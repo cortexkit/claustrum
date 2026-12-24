@@ -1,0 +1,1417 @@
+{
+  "approve": {
+    "local-desktop": {
+      "answer": {
+        "method": "consent.answer",
+        "params": {
+          "choiceId": "approve",
+          "clientFeatures": [
+            "grant-card",
+            "grant-card-groups",
+            "grant-card-secrets",
+            "grant-card-batch"
+          ],
+          "elicitationId": "el_1",
+          "grantListSignature": {
+            "digests": [
+              "4ca46d2ef05162e3dc0c984361a123c304e9fe18f36a0f295160fff4eda3c04e",
+              "d3e13605d7e473be55ecede449e4c1b6c49f95b0ef3d424a6d4204e78c676834"
+            ],
+            "signature_b64url": "MEUCIQC2i2uXeaelFTN0FYjMe7lb0URGkzMxw_cnWkKovynclwIgXTpeVRR54sbmMLARkjG9-K_ZCC2hj8DQT8pD6q77Mtg",
+            "signer": "234513359908e5dea488ab31ee9a4cfa5c0b74485107f090ca6d9a869ad9b47d"
+          }
+        },
+        "reply": {
+          "alreadyAnswered": false,
+          "elicitation": {
+            "answeredAtMs": 1800000000000,
+            "answeredChoiceId": "approve",
+            "answeredSurface": "operator_app",
+            "createdAtMs": 1800000000000,
+            "default": "decline",
+            "elicitationId": "el_1",
+            "expiresAtMs": 1800000100000,
+            "facts": [
+              {
+                "label": "Can send",
+                "value": "Use this secret"
+              },
+              {
+                "label": "Can send",
+                "value": "Use this secret"
+              }
+            ],
+            "grant": {
+              "records": [
+                {
+                  "card": {
+                    "computers": [
+                      {
+                        "clash": false,
+                        "machine_id": "10000000000000000000000000000000",
+                        "name": "Study computer",
+                        "name_source": "paired",
+                        "short_id": "10000000"
+                      }
+                    ],
+                    "decision": "keep_existing",
+                    "expert": {
+                      "grant_id": "40404040404040404040404040404040",
+                      "issuer": "claustrum",
+                      "rows": [
+                        {
+                          "actions": [
+                            {
+                              "definition_digest": "68830269f3dbeae0fb95c89a3522b703a9dde4cfd673c99db667954f3e4f8bbe",
+                              "id": "use"
+                            }
+                          ],
+                          "row_key": "agent:agent-A|secret:github-token|*"
+                        }
+                      ]
+                    },
+                    "expires_at_ms": null,
+                    "replaces": [],
+                    "rows": [
+                      {
+                        "changes": [],
+                        "holder": {
+                          "id": "agent-A",
+                          "name": "Cedar",
+                          "name_source": "directory",
+                          "workers": false
+                        },
+                        "reads": [],
+                        "resource": null,
+                        "row_key": "agent:agent-A|secret:github-token|*",
+                        "sends": [
+                          "Use this secret"
+                        ],
+                        "subject": {
+                          "destination": {
+                            "kind": "agent_api_key",
+                            "use": {
+                              "host": "api.github.com",
+                              "location": "authorization_bearer",
+                              "path_prefix": "/repos"
+                            }
+                          },
+                          "destination_line": "Sent only to api.github.com/repos",
+                          "id": "github-token",
+                          "name": "Secret github-token",
+                          "name_source": "payload"
+                        }
+                      }
+                    ],
+                    "title": "Keep these permissions?"
+                  },
+                  "payload_b64url": "eyJjb21wdXRlcnMiOlsiMTAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAiXSwiZGVjaXNpb24iOiJrZWVwX2V4aXN0aW5nIiwiZXhwaXJlc19hdF9tcyI6bnVsbCwiZ3JhbnRfaWQiOiI0MDQwNDA0MDQwNDA0MDQwNDA0MDQwNDA0MDQwNDA0MCIsImlzc3VlciI6ImNsYXVzdHJ1bSIsImtpbmQiOiJncmFudC1wYXlsb2FkL3YyIiwicmVwbGFjZXMiOltdLCJyb3dzIjpbeyJhY3Rpb25zIjpbeyJkZWZpbml0aW9uX2RpZ2VzdCI6IjY4ODMwMjY5ZjNkYmVhZTBmYjk1Yzg5YTM1MjJiNzAzYTlkZGU0Y2ZkNjczYzk5ZGI2Njc5NTRmM2U0ZjhiYmUiLCJlZmZlY3QiOiJzZW5kIiwiaWQiOiJ1c2UiLCJsYWJlbCI6IlVzZSB0aGlzIHNlY3JldCJ9XSwiaG9sZGVyIjp7ImFnZW50X2lkIjoiYWdlbnQtQSIsImtpbmQiOiJhZ2VudCIsIndvcmtlcnMiOmZhbHNlfSwic3ViamVjdCI6eyJkZXN0aW5hdGlvbiI6eyJraW5kIjoiYWdlbnRfYXBpX2tleSIsInVzZSI6eyJob3N0IjoiYXBpLmdpdGh1Yi5jb20iLCJsb2NhdGlvbiI6ImF1dGhvcml6YXRpb25fYmVhcmVyIiwicGF0aF9wcmVmaXgiOiIvcmVwb3MifX0sImlkIjoiZ2l0aHViLXRva2VuIiwia2luZCI6InNlY3JldCJ9fV19",
+                  "record_b64url": "eyJjb21wdXRlcnMiOlsiMTAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAiXSwiZGVsaXZlcl91bnRpbF9tcyI6MTgwMDAwMDYwMDAwMCwiZmxlZXRfaWQiOiIxMjEyMTIxMjEyMTIxMjEyMTIxMjEyMTIxMjEyMTIxMiIsImlkIjoiNDA0MDQwNDA0MDQwNDA0MDQwNDA0MDQwNDA0MDQwNDAiLCJpc3N1ZWRfYXRfbXMiOjE3OTk5OTk5OTkwMDAsImlzc3VlciI6ImNsYXVzdHJ1bSIsImtpbmQiOiJmbGVldC1ncmFudC92MSIsInBheWxvYWRfZGlnZXN0IjoiZjk1ZTc3Y2FhM2E4NzU1YTliY2I2NTcyYTcwN2EzM2JkMjgwMDY0NmVjYTUzN2ViODQ1MjdmZjM0MjU3OGNkMyJ9"
+                },
+                {
+                  "card": {
+                    "computers": [
+                      {
+                        "clash": false,
+                        "machine_id": "10000000000000000000000000000000",
+                        "name": "Study computer",
+                        "name_source": "paired",
+                        "short_id": "10000000"
+                      }
+                    ],
+                    "decision": "keep_existing",
+                    "expert": {
+                      "grant_id": "3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e",
+                      "issuer": "claustrum",
+                      "rows": [
+                        {
+                          "actions": [
+                            {
+                              "definition_digest": "68830269f3dbeae0fb95c89a3522b703a9dde4cfd673c99db667954f3e4f8bbe",
+                              "id": "use"
+                            }
+                          ],
+                          "row_key": "flow:10000000000000000000000000000000:daily-fetch:install-A:7:abababababababababababababababababababababababababababababababab|secret:github-token|*"
+                        }
+                      ]
+                    },
+                    "expires_at_ms": null,
+                    "replaces": [],
+                    "rows": [
+                      {
+                        "changes": [],
+                        "holder": {
+                          "flow": {
+                            "code_hash_short": "abababababab",
+                            "computer": {
+                              "name": "Study computer",
+                              "name_source": "paired"
+                            },
+                            "flow_id": "daily-fetch",
+                            "install_id": "install-A",
+                            "machine_id": "10000000000000000000000000000000",
+                            "version": 7
+                          },
+                          "id": "daily-fetch",
+                          "name": "daily-fetch",
+                          "name_source": "payload"
+                        },
+                        "methods": [
+                          "GET",
+                          "POST"
+                        ],
+                        "reads": [],
+                        "resource": null,
+                        "row_key": "flow:10000000000000000000000000000000:daily-fetch:install-A:7:abababababababababababababababababababababababababababababababab|secret:github-token|*",
+                        "sends": [
+                          "Use this secret"
+                        ],
+                        "subject": {
+                          "destination": {
+                            "kind": "agent_api_key",
+                            "use": {
+                              "host": "api.github.com",
+                              "location": "authorization_bearer",
+                              "path_prefix": "/repos"
+                            }
+                          },
+                          "destination_line": "Sent only to api.github.com/repos",
+                          "id": "github-token",
+                          "name": "Secret github-token",
+                          "name_source": "payload"
+                        }
+                      }
+                    ],
+                    "title": "Keep these permissions?"
+                  },
+                  "payload_b64url": "eyJjb21wdXRlcnMiOlsiMTAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAiXSwiZGVjaXNpb24iOiJrZWVwX2V4aXN0aW5nIiwiZXhwaXJlc19hdF9tcyI6bnVsbCwiZ3JhbnRfaWQiOiIzZTNlM2UzZTNlM2UzZTNlM2UzZTNlM2UzZTNlM2UzZSIsImlzc3VlciI6ImNsYXVzdHJ1bSIsImtpbmQiOiJncmFudC1wYXlsb2FkL3YyIiwicmVwbGFjZXMiOltdLCJyb3dzIjpbeyJhY3Rpb25zIjpbeyJkZWZpbml0aW9uX2RpZ2VzdCI6IjY4ODMwMjY5ZjNkYmVhZTBmYjk1Yzg5YTM1MjJiNzAzYTlkZGU0Y2ZkNjczYzk5ZGI2Njc5NTRmM2U0ZjhiYmUiLCJlZmZlY3QiOiJzZW5kIiwiaWQiOiJ1c2UiLCJsYWJlbCI6IlVzZSB0aGlzIHNlY3JldCJ9XSwiaG9sZGVyIjp7ImNvZGVfaGFzaCI6ImFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWIiLCJmbG93X2lkIjoiZGFpbHktZmV0Y2giLCJpbnN0YWxsX2lkIjoiaW5zdGFsbC1BIiwia2luZCI6ImZsb3ciLCJtYWNoaW5lX2lkIjoiMTAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAiLCJ2ZXJzaW9uIjo3fSwibWV0aG9kcyI6WyJHRVQiLCJQT1NUIl0sInN1YmplY3QiOnsiZGVzdGluYXRpb24iOnsia2luZCI6ImFnZW50X2FwaV9rZXkiLCJ1c2UiOnsiaG9zdCI6ImFwaS5naXRodWIuY29tIiwibG9jYXRpb24iOiJhdXRob3JpemF0aW9uX2JlYXJlciIsInBhdGhfcHJlZml4IjoiL3JlcG9zIn19LCJpZCI6ImdpdGh1Yi10b2tlbiIsImtpbmQiOiJzZWNyZXQifX1dfQ",
+                  "record_b64url": "eyJjb21wdXRlcnMiOlsiMTAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAiXSwiZGVsaXZlcl91bnRpbF9tcyI6MTgwMDAwMDEwMDAwMCwiZmxlZXRfaWQiOiIxMjEyMTIxMjEyMTIxMjEyMTIxMjEyMTIxMjEyMTIxMiIsImlkIjoiM2UzZTNlM2UzZTNlM2UzZTNlM2UzZTNlM2UzZTNlM2UiLCJpc3N1ZWRfYXRfbXMiOjE3OTk5OTk5OTkwMDAsImlzc3VlciI6ImNsYXVzdHJ1bSIsImtpbmQiOiJmbGVldC1ncmFudC92MSIsInBheWxvYWRfZGlnZXN0IjoiMDQzY2ExZGRkZThkMGUwZjAxNWY3Yjg2MDM4MWJkOWFjNmIzYTAzMTNkMmRjZGU4Mjg3NDc3MGU2MjZlN2IyYSJ9"
+                }
+              ]
+            },
+            "kind": "grant",
+            "lateExecution": "notify_only",
+            "materialDamage": false,
+            "onExpiry": "deny",
+            "options": [
+              {
+                "effect": "grant",
+                "id": "approve",
+                "label": "Approve"
+              },
+              {
+                "effect": "decline",
+                "id": "decline",
+                "label": "Decline"
+              }
+            ],
+            "prompt": "2 permissions for 1 Fonso and 1 automation, on Study computer.",
+            "requesterLabel": "reserved:claustrum",
+            "requesterName": "Credential Vault",
+            "scope": {},
+            "state": "answered",
+            "subject": {
+              "label": "Credential Vault"
+            },
+            "target": {
+              "kind": "grant",
+              "label": "Grant"
+            },
+            "title": "Keep these permissions?",
+            "urgency": "normal"
+          },
+          "ok": true
+        }
+      },
+      "filer_get": {
+        "method": "consent.get",
+        "params": {
+          "elicitation_id": "el_1"
+        },
+        "reply": {
+          "answered_at_ms": 1800000000000,
+          "answered_choice_id": "approve",
+          "answered_surface": "operator_app",
+          "answered_uptime_ms": 0,
+          "created_at_ms": 1800000000000,
+          "default": "decline",
+          "elicitation_id": "el_1",
+          "expires_at_ms": 1800000100000,
+          "facts": [
+            {
+              "label": "Can send",
+              "value": "Use this secret"
+            },
+            {
+              "label": "Can send",
+              "value": "Use this secret"
+            }
+          ],
+          "grant": {
+            "records": [
+              {
+                "payload_b64url": "eyJjb21wdXRlcnMiOlsiMTAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAiXSwiZGVjaXNpb24iOiJrZWVwX2V4aXN0aW5nIiwiZXhwaXJlc19hdF9tcyI6bnVsbCwiZ3JhbnRfaWQiOiI0MDQwNDA0MDQwNDA0MDQwNDA0MDQwNDA0MDQwNDA0MCIsImlzc3VlciI6ImNsYXVzdHJ1bSIsImtpbmQiOiJncmFudC1wYXlsb2FkL3YyIiwicmVwbGFjZXMiOltdLCJyb3dzIjpbeyJhY3Rpb25zIjpbeyJkZWZpbml0aW9uX2RpZ2VzdCI6IjY4ODMwMjY5ZjNkYmVhZTBmYjk1Yzg5YTM1MjJiNzAzYTlkZGU0Y2ZkNjczYzk5ZGI2Njc5NTRmM2U0ZjhiYmUiLCJlZmZlY3QiOiJzZW5kIiwiaWQiOiJ1c2UiLCJsYWJlbCI6IlVzZSB0aGlzIHNlY3JldCJ9XSwiaG9sZGVyIjp7ImFnZW50X2lkIjoiYWdlbnQtQSIsImtpbmQiOiJhZ2VudCIsIndvcmtlcnMiOmZhbHNlfSwic3ViamVjdCI6eyJkZXN0aW5hdGlvbiI6eyJraW5kIjoiYWdlbnRfYXBpX2tleSIsInVzZSI6eyJob3N0IjoiYXBpLmdpdGh1Yi5jb20iLCJsb2NhdGlvbiI6ImF1dGhvcml6YXRpb25fYmVhcmVyIiwicGF0aF9wcmVmaXgiOiIvcmVwb3MifX0sImlkIjoiZ2l0aHViLXRva2VuIiwia2luZCI6InNlY3JldCJ9fV19",
+                "record_b64url": "eyJjb21wdXRlcnMiOlsiMTAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAiXSwiZGVsaXZlcl91bnRpbF9tcyI6MTgwMDAwMDYwMDAwMCwiZmxlZXRfaWQiOiIxMjEyMTIxMjEyMTIxMjEyMTIxMjEyMTIxMjEyMTIxMiIsImlkIjoiNDA0MDQwNDA0MDQwNDA0MDQwNDA0MDQwNDA0MDQwNDAiLCJpc3N1ZWRfYXRfbXMiOjE3OTk5OTk5OTkwMDAsImlzc3VlciI6ImNsYXVzdHJ1bSIsImtpbmQiOiJmbGVldC1ncmFudC92MSIsInBheWxvYWRfZGlnZXN0IjoiZjk1ZTc3Y2FhM2E4NzU1YTliY2I2NTcyYTcwN2EzM2JkMjgwMDY0NmVjYTUzN2ViODQ1MjdmZjM0MjU3OGNkMyJ9"
+              },
+              {
+                "payload_b64url": "eyJjb21wdXRlcnMiOlsiMTAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAiXSwiZGVjaXNpb24iOiJrZWVwX2V4aXN0aW5nIiwiZXhwaXJlc19hdF9tcyI6bnVsbCwiZ3JhbnRfaWQiOiIzZTNlM2UzZTNlM2UzZTNlM2UzZTNlM2UzZTNlM2UzZSIsImlzc3VlciI6ImNsYXVzdHJ1bSIsImtpbmQiOiJncmFudC1wYXlsb2FkL3YyIiwicmVwbGFjZXMiOltdLCJyb3dzIjpbeyJhY3Rpb25zIjpbeyJkZWZpbml0aW9uX2RpZ2VzdCI6IjY4ODMwMjY5ZjNkYmVhZTBmYjk1Yzg5YTM1MjJiNzAzYTlkZGU0Y2ZkNjczYzk5ZGI2Njc5NTRmM2U0ZjhiYmUiLCJlZmZlY3QiOiJzZW5kIiwiaWQiOiJ1c2UiLCJsYWJlbCI6IlVzZSB0aGlzIHNlY3JldCJ9XSwiaG9sZGVyIjp7ImNvZGVfaGFzaCI6ImFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWIiLCJmbG93X2lkIjoiZGFpbHktZmV0Y2giLCJpbnN0YWxsX2lkIjoiaW5zdGFsbC1BIiwia2luZCI6ImZsb3ciLCJtYWNoaW5lX2lkIjoiMTAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAiLCJ2ZXJzaW9uIjo3fSwibWV0aG9kcyI6WyJHRVQiLCJQT1NUIl0sInN1YmplY3QiOnsiZGVzdGluYXRpb24iOnsia2luZCI6ImFnZW50X2FwaV9rZXkiLCJ1c2UiOnsiaG9zdCI6ImFwaS5naXRodWIuY29tIiwibG9jYXRpb24iOiJhdXRob3JpemF0aW9uX2JlYXJlciIsInBhdGhfcHJlZml4IjoiL3JlcG9zIn19LCJpZCI6ImdpdGh1Yi10b2tlbiIsImtpbmQiOiJzZWNyZXQifX1dfQ",
+                "record_b64url": "eyJjb21wdXRlcnMiOlsiMTAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAiXSwiZGVsaXZlcl91bnRpbF9tcyI6MTgwMDAwMDEwMDAwMCwiZmxlZXRfaWQiOiIxMjEyMTIxMjEyMTIxMjEyMTIxMjEyMTIxMjEyMTIxMiIsImlkIjoiM2UzZTNlM2UzZTNlM2UzZTNlM2UzZTNlM2UzZTNlM2UiLCJpc3N1ZWRfYXRfbXMiOjE3OTk5OTk5OTkwMDAsImlzc3VlciI6ImNsYXVzdHJ1bSIsImtpbmQiOiJmbGVldC1ncmFudC92MSIsInBheWxvYWRfZGlnZXN0IjoiMDQzY2ExZGRkZThkMGUwZjAxNWY3Yjg2MDM4MWJkOWFjNmIzYTAzMTNkMmRjZGU4Mjg3NDc3MGU2MjZlN2IyYSJ9"
+              }
+            ]
+          },
+          "grant_containers": [
+            {
+              "container_b64url": "eyJyZWNvcmQiOnsiY29tcHV0ZXJzIjpbIjEwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwIl0sImRlbGl2ZXJfdW50aWxfbXMiOjE4MDAwMDA2MDAwMDAsImZsZWV0X2lkIjoiMTIxMjEyMTIxMjEyMTIxMjEyMTIxMjEyMTIxMjEyMTIiLCJpZCI6IjQwNDA0MDQwNDA0MDQwNDA0MDQwNDA0MDQwNDA0MDQwIiwiaXNzdWVkX2F0X21zIjoxNzk5OTk5OTk5MDAwLCJpc3N1ZXIiOiJjbGF1c3RydW0iLCJraW5kIjoiZmxlZXQtZ3JhbnQvdjEiLCJwYXlsb2FkX2RpZ2VzdCI6ImY5NWU3N2NhYTNhODc1NWE5YmNiNjU3MmE3MDdhMzNiZDI4MDA2NDZlY2E1MzdlYjg0NTI3ZmYzNDI1NzhjZDMifSwic2lnbmVyIjp7ImtleSI6ImRldmljZSIsImZpbmdlcnByaW50IjoiMjM0NTEzMzU5OTA4ZTVkZWE0ODhhYjMxZWU5YTRjZmE1YzBiNzQ0ODUxMDdmMDkwY2E2ZDlhODY5YWQ5YjQ3ZCJ9LCJzaWduYXR1cmUiOiJNRVVDSVFDMmkydVhlYWVsRlROMEZZak1lN2xiMFVSR2t6TXh3X2NuV2tLb3Z5bmNsd0lnWFRwZVZSUjU0c2JtTUxBUmtqRzktS19aQ0MyaGo4RFFUOHBENnE3N010ZyIsImRpZ2VzdHMiOlsiNGNhNDZkMmVmMDUxNjJlM2RjMGM5ODQzNjFhMTIzYzMwNGU5ZmUxOGYzNmEwZjI5NTE2MGZmZjRlZGEzYzA0ZSIsImQzZTEzNjA1ZDdlNDczYmU1NWVjZWRlNDQ5ZTRjMWI2YzQ5Zjk1YjBlZjNkNDI0YTZkNDIwNGU3OGM2NzY4MzQiXSwicGF5bG9hZCI6ImV5SmpiMjF3ZFhSbGNuTWlPbHNpTVRBd01EQXdNREF3TURBd01EQXdNREF3TURBd01EQXdNREF3TURBd01EQWlYU3dpWkdWamFYTnBiMjRpT2lKclpXVndYMlY0YVhOMGFXNW5JaXdpWlhod2FYSmxjMTloZEY5dGN5STZiblZzYkN3aVozSmhiblJmYVdRaU9pSTBNRFF3TkRBME1EUXdOREEwTURRd05EQTBNRFF3TkRBME1EUXdOREEwTUNJc0ltbHpjM1ZsY2lJNkltTnNZWFZ6ZEhKMWJTSXNJbXRwYm1RaU9pSm5jbUZ1ZEMxd1lYbHNiMkZrTDNZeUlpd2ljbVZ3YkdGalpYTWlPbHRkTENKeWIzZHpJanBiZXlKaFkzUnBiMjV6SWpwYmV5SmtaV1pwYm1sMGFXOXVYMlJwWjJWemRDSTZJalk0T0RNd01qWTVaak5rWW1WaFpUQm1ZamsxWXpnNVlUTTFNakppTnpBellUbGtaR1UwWTJaa05qY3pZems1WkdJMk5qYzVOVFJtTTJVMFpqaGlZbVVpTENKbFptWmxZM1FpT2lKelpXNWtJaXdpYVdRaU9pSjFjMlVpTENKc1lXSmxiQ0k2SWxWelpTQjBhR2x6SUhObFkzSmxkQ0o5WFN3aWFHOXNaR1Z5SWpwN0ltRm5aVzUwWDJsa0lqb2lZV2RsYm5RdFFTSXNJbXRwYm1RaU9pSmhaMlZ1ZENJc0luZHZjbXRsY25NaU9tWmhiSE5sZlN3aWMzVmlhbVZqZENJNmV5SmtaWE4wYVc1aGRHbHZiaUk2ZXlKcmFXNWtJam9pWVdkbGJuUmZZWEJwWDJ0bGVTSXNJblZ6WlNJNmV5Sm9iM04wSWpvaVlYQnBMbWRwZEdoMVlpNWpiMjBpTENKc2IyTmhkR2x2YmlJNkltRjFkR2h2Y21sNllYUnBiMjVmWW1WaGNtVnlJaXdpY0dGMGFGOXdjbVZtYVhnaU9pSXZjbVZ3YjNNaWZYMHNJbWxrSWpvaVoybDBhSFZpTFhSdmEyVnVJaXdpYTJsdVpDSTZJbk5sWTNKbGRDSjlmVjE5In0",
+              "grant_id": "40404040404040404040404040404040"
+            },
+            {
+              "container_b64url": "eyJyZWNvcmQiOnsiY29tcHV0ZXJzIjpbIjEwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwIl0sImRlbGl2ZXJfdW50aWxfbXMiOjE4MDAwMDAxMDAwMDAsImZsZWV0X2lkIjoiMTIxMjEyMTIxMjEyMTIxMjEyMTIxMjEyMTIxMjEyMTIiLCJpZCI6IjNlM2UzZTNlM2UzZTNlM2UzZTNlM2UzZTNlM2UzZTNlIiwiaXNzdWVkX2F0X21zIjoxNzk5OTk5OTk5MDAwLCJpc3N1ZXIiOiJjbGF1c3RydW0iLCJraW5kIjoiZmxlZXQtZ3JhbnQvdjEiLCJwYXlsb2FkX2RpZ2VzdCI6IjA0M2NhMWRkZGU4ZDBlMGYwMTVmN2I4NjAzODFiZDlhYzZiM2EwMzEzZDJkY2RlODI4NzQ3NzBlNjI2ZTdiMmEifSwic2lnbmVyIjp7ImtleSI6ImRldmljZSIsImZpbmdlcnByaW50IjoiMjM0NTEzMzU5OTA4ZTVkZWE0ODhhYjMxZWU5YTRjZmE1YzBiNzQ0ODUxMDdmMDkwY2E2ZDlhODY5YWQ5YjQ3ZCJ9LCJzaWduYXR1cmUiOiJNRVVDSVFDMmkydVhlYWVsRlROMEZZak1lN2xiMFVSR2t6TXh3X2NuV2tLb3Z5bmNsd0lnWFRwZVZSUjU0c2JtTUxBUmtqRzktS19aQ0MyaGo4RFFUOHBENnE3N010ZyIsImRpZ2VzdHMiOlsiNGNhNDZkMmVmMDUxNjJlM2RjMGM5ODQzNjFhMTIzYzMwNGU5ZmUxOGYzNmEwZjI5NTE2MGZmZjRlZGEzYzA0ZSIsImQzZTEzNjA1ZDdlNDczYmU1NWVjZWRlNDQ5ZTRjMWI2YzQ5Zjk1YjBlZjNkNDI0YTZkNDIwNGU3OGM2NzY4MzQiXSwicGF5bG9hZCI6ImV5SmpiMjF3ZFhSbGNuTWlPbHNpTVRBd01EQXdNREF3TURBd01EQXdNREF3TURBd01EQXdNREF3TURBd01EQWlYU3dpWkdWamFYTnBiMjRpT2lKclpXVndYMlY0YVhOMGFXNW5JaXdpWlhod2FYSmxjMTloZEY5dGN5STZiblZzYkN3aVozSmhiblJmYVdRaU9pSXpaVE5sTTJVelpUTmxNMlV6WlRObE0yVXpaVE5sTTJVelpUTmxNMlV6WlNJc0ltbHpjM1ZsY2lJNkltTnNZWFZ6ZEhKMWJTSXNJbXRwYm1RaU9pSm5jbUZ1ZEMxd1lYbHNiMkZrTDNZeUlpd2ljbVZ3YkdGalpYTWlPbHRkTENKeWIzZHpJanBiZXlKaFkzUnBiMjV6SWpwYmV5SmtaV1pwYm1sMGFXOXVYMlJwWjJWemRDSTZJalk0T0RNd01qWTVaak5rWW1WaFpUQm1ZamsxWXpnNVlUTTFNakppTnpBellUbGtaR1UwWTJaa05qY3pZems1WkdJMk5qYzVOVFJtTTJVMFpqaGlZbVVpTENKbFptWmxZM1FpT2lKelpXNWtJaXdpYVdRaU9pSjFjMlVpTENKc1lXSmxiQ0k2SWxWelpTQjBhR2x6SUhObFkzSmxkQ0o5WFN3aWFHOXNaR1Z5SWpwN0ltTnZaR1ZmYUdGemFDSTZJbUZpWVdKaFltRmlZV0poWW1GaVlXSmhZbUZpWVdKaFltRmlZV0poWW1GaVlXSmhZbUZpWVdKaFltRmlZV0poWW1GaVlXSmhZbUZpWVdKaFltRmlZV0lpTENKbWJHOTNYMmxrSWpvaVpHRnBiSGt0Wm1WMFkyZ2lMQ0pwYm5OMFlXeHNYMmxrSWpvaWFXNXpkR0ZzYkMxQklpd2lhMmx1WkNJNkltWnNiM2NpTENKdFlXTm9hVzVsWDJsa0lqb2lNVEF3TURBd01EQXdNREF3TURBd01EQXdNREF3TURBd01EQXdNREF3TURBaUxDSjJaWEp6YVc5dUlqbzNmU3dpYldWMGFHOWtjeUk2V3lKSFJWUWlMQ0pRVDFOVUlsMHNJbk4xWW1wbFkzUWlPbnNpWkdWemRHbHVZWFJwYjI0aU9uc2lhMmx1WkNJNkltRm5aVzUwWDJGd2FWOXJaWGtpTENKMWMyVWlPbnNpYUc5emRDSTZJbUZ3YVM1bmFYUm9kV0l1WTI5dElpd2liRzlqWVhScGIyNGlPaUpoZFhSb2IzSnBlbUYwYVc5dVgySmxZWEpsY2lJc0luQmhkR2hmY0hKbFptbDRJam9pTDNKbGNHOXpJbjE5TENKcFpDSTZJbWRwZEdoMVlpMTBiMnRsYmlJc0ltdHBibVFpT2lKelpXTnlaWFFpZlgxZGZRIn0",
+              "grant_id": "3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e"
+            }
+          ],
+          "kind": "grant",
+          "late_execution": "notify_only",
+          "material_damage": false,
+          "on_expiry": "deny",
+          "options": [
+            {
+              "effect": "grant",
+              "id": "approve",
+              "label": "Approve"
+            },
+            {
+              "effect": "decline",
+              "id": "decline",
+              "label": "Decline"
+            }
+          ],
+          "prompt": "2 permissions on 1 computer.",
+          "requester_label": "reserved:claustrum",
+          "scope": {},
+          "state": "answered",
+          "subject": {
+            "label": "Credential Vault"
+          },
+          "target": {
+            "kind": "grant",
+            "label": "Grant"
+          },
+          "title": "Keep these permissions?",
+          "urgency": "normal"
+        }
+      }
+    },
+    "paired-desktop": {
+      "answer": {
+        "method": "consent.answer",
+        "params": {
+          "choiceId": "approve",
+          "clientFeatures": [
+            "grant-card",
+            "grant-card-groups",
+            "grant-card-secrets",
+            "grant-card-batch"
+          ],
+          "elicitationId": "el_1",
+          "grantListSignature": {
+            "digests": [
+              "4ca46d2ef05162e3dc0c984361a123c304e9fe18f36a0f295160fff4eda3c04e",
+              "d3e13605d7e473be55ecede449e4c1b6c49f95b0ef3d424a6d4204e78c676834"
+            ],
+            "signature_b64url": "MEQCIElFH2mNkEOCTeAkTyBW9Jl1lyekQMK579G_I7Zpf_ElAiBHidE8viUNYz3HV1SSvEE8BzS2HSG4UoCNUnMw8VYgiw",
+            "signer": "2bad0fd610d99eae443e932a26142bca1e5fa995b4518452827e78ef1f317ff0"
+          }
+        },
+        "reply": {
+          "alreadyAnswered": false,
+          "elicitation": {
+            "answeredAtMs": 1800000000000,
+            "answeredChoiceId": "approve",
+            "answeredDevice": "20000000000000000000000000000000",
+            "createdAtMs": 1800000000000,
+            "default": "decline",
+            "elicitationId": "el_1",
+            "expiresAtMs": 1800000100000,
+            "facts": [
+              {
+                "label": "Can send",
+                "value": "Use this secret"
+              },
+              {
+                "label": "Can send",
+                "value": "Use this secret"
+              }
+            ],
+            "grant": {
+              "records": [
+                {
+                  "card": {
+                    "computers": [
+                      {
+                        "clash": false,
+                        "machine_id": "10000000000000000000000000000000",
+                        "name": "Study computer",
+                        "name_source": "paired",
+                        "short_id": "10000000"
+                      }
+                    ],
+                    "decision": "keep_existing",
+                    "expert": {
+                      "grant_id": "40404040404040404040404040404040",
+                      "issuer": "claustrum",
+                      "rows": [
+                        {
+                          "actions": [
+                            {
+                              "definition_digest": "68830269f3dbeae0fb95c89a3522b703a9dde4cfd673c99db667954f3e4f8bbe",
+                              "id": "use"
+                            }
+                          ],
+                          "row_key": "agent:agent-A|secret:github-token|*"
+                        }
+                      ]
+                    },
+                    "expires_at_ms": null,
+                    "replaces": [],
+                    "rows": [
+                      {
+                        "changes": [],
+                        "holder": {
+                          "id": "agent-A",
+                          "name": "Cedar",
+                          "name_source": "directory",
+                          "workers": false
+                        },
+                        "reads": [],
+                        "resource": null,
+                        "row_key": "agent:agent-A|secret:github-token|*",
+                        "sends": [
+                          "Use this secret"
+                        ],
+                        "subject": {
+                          "destination": {
+                            "kind": "agent_api_key",
+                            "use": {
+                              "host": "api.github.com",
+                              "location": "authorization_bearer",
+                              "path_prefix": "/repos"
+                            }
+                          },
+                          "destination_line": "Sent only to api.github.com/repos",
+                          "id": "github-token",
+                          "name": "Secret github-token",
+                          "name_source": "payload"
+                        }
+                      }
+                    ],
+                    "title": "Keep these permissions?"
+                  },
+                  "payload_b64url": "eyJjb21wdXRlcnMiOlsiMTAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAiXSwiZGVjaXNpb24iOiJrZWVwX2V4aXN0aW5nIiwiZXhwaXJlc19hdF9tcyI6bnVsbCwiZ3JhbnRfaWQiOiI0MDQwNDA0MDQwNDA0MDQwNDA0MDQwNDA0MDQwNDA0MCIsImlzc3VlciI6ImNsYXVzdHJ1bSIsImtpbmQiOiJncmFudC1wYXlsb2FkL3YyIiwicmVwbGFjZXMiOltdLCJyb3dzIjpbeyJhY3Rpb25zIjpbeyJkZWZpbml0aW9uX2RpZ2VzdCI6IjY4ODMwMjY5ZjNkYmVhZTBmYjk1Yzg5YTM1MjJiNzAzYTlkZGU0Y2ZkNjczYzk5ZGI2Njc5NTRmM2U0ZjhiYmUiLCJlZmZlY3QiOiJzZW5kIiwiaWQiOiJ1c2UiLCJsYWJlbCI6IlVzZSB0aGlzIHNlY3JldCJ9XSwiaG9sZGVyIjp7ImFnZW50X2lkIjoiYWdlbnQtQSIsImtpbmQiOiJhZ2VudCIsIndvcmtlcnMiOmZhbHNlfSwic3ViamVjdCI6eyJkZXN0aW5hdGlvbiI6eyJraW5kIjoiYWdlbnRfYXBpX2tleSIsInVzZSI6eyJob3N0IjoiYXBpLmdpdGh1Yi5jb20iLCJsb2NhdGlvbiI6ImF1dGhvcml6YXRpb25fYmVhcmVyIiwicGF0aF9wcmVmaXgiOiIvcmVwb3MifX0sImlkIjoiZ2l0aHViLXRva2VuIiwia2luZCI6InNlY3JldCJ9fV19",
+                  "record_b64url": "eyJjb21wdXRlcnMiOlsiMTAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAiXSwiZGVsaXZlcl91bnRpbF9tcyI6MTgwMDAwMDYwMDAwMCwiZmxlZXRfaWQiOiIxMjEyMTIxMjEyMTIxMjEyMTIxMjEyMTIxMjEyMTIxMiIsImlkIjoiNDA0MDQwNDA0MDQwNDA0MDQwNDA0MDQwNDA0MDQwNDAiLCJpc3N1ZWRfYXRfbXMiOjE3OTk5OTk5OTkwMDAsImlzc3VlciI6ImNsYXVzdHJ1bSIsImtpbmQiOiJmbGVldC1ncmFudC92MSIsInBheWxvYWRfZGlnZXN0IjoiZjk1ZTc3Y2FhM2E4NzU1YTliY2I2NTcyYTcwN2EzM2JkMjgwMDY0NmVjYTUzN2ViODQ1MjdmZjM0MjU3OGNkMyJ9"
+                },
+                {
+                  "card": {
+                    "computers": [
+                      {
+                        "clash": false,
+                        "machine_id": "10000000000000000000000000000000",
+                        "name": "Study computer",
+                        "name_source": "paired",
+                        "short_id": "10000000"
+                      }
+                    ],
+                    "decision": "keep_existing",
+                    "expert": {
+                      "grant_id": "3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e",
+                      "issuer": "claustrum",
+                      "rows": [
+                        {
+                          "actions": [
+                            {
+                              "definition_digest": "68830269f3dbeae0fb95c89a3522b703a9dde4cfd673c99db667954f3e4f8bbe",
+                              "id": "use"
+                            }
+                          ],
+                          "row_key": "flow:10000000000000000000000000000000:daily-fetch:install-A:7:abababababababababababababababababababababababababababababababab|secret:github-token|*"
+                        }
+                      ]
+                    },
+                    "expires_at_ms": null,
+                    "replaces": [],
+                    "rows": [
+                      {
+                        "changes": [],
+                        "holder": {
+                          "flow": {
+                            "code_hash_short": "abababababab",
+                            "computer": {
+                              "name": "Study computer",
+                              "name_source": "paired"
+                            },
+                            "flow_id": "daily-fetch",
+                            "install_id": "install-A",
+                            "machine_id": "10000000000000000000000000000000",
+                            "version": 7
+                          },
+                          "id": "daily-fetch",
+                          "name": "daily-fetch",
+                          "name_source": "payload"
+                        },
+                        "methods": [
+                          "GET",
+                          "POST"
+                        ],
+                        "reads": [],
+                        "resource": null,
+                        "row_key": "flow:10000000000000000000000000000000:daily-fetch:install-A:7:abababababababababababababababababababababababababababababababab|secret:github-token|*",
+                        "sends": [
+                          "Use this secret"
+                        ],
+                        "subject": {
+                          "destination": {
+                            "kind": "agent_api_key",
+                            "use": {
+                              "host": "api.github.com",
+                              "location": "authorization_bearer",
+                              "path_prefix": "/repos"
+                            }
+                          },
+                          "destination_line": "Sent only to api.github.com/repos",
+                          "id": "github-token",
+                          "name": "Secret github-token",
+                          "name_source": "payload"
+                        }
+                      }
+                    ],
+                    "title": "Keep these permissions?"
+                  },
+                  "payload_b64url": "eyJjb21wdXRlcnMiOlsiMTAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAiXSwiZGVjaXNpb24iOiJrZWVwX2V4aXN0aW5nIiwiZXhwaXJlc19hdF9tcyI6bnVsbCwiZ3JhbnRfaWQiOiIzZTNlM2UzZTNlM2UzZTNlM2UzZTNlM2UzZTNlM2UzZSIsImlzc3VlciI6ImNsYXVzdHJ1bSIsImtpbmQiOiJncmFudC1wYXlsb2FkL3YyIiwicmVwbGFjZXMiOltdLCJyb3dzIjpbeyJhY3Rpb25zIjpbeyJkZWZpbml0aW9uX2RpZ2VzdCI6IjY4ODMwMjY5ZjNkYmVhZTBmYjk1Yzg5YTM1MjJiNzAzYTlkZGU0Y2ZkNjczYzk5ZGI2Njc5NTRmM2U0ZjhiYmUiLCJlZmZlY3QiOiJzZW5kIiwiaWQiOiJ1c2UiLCJsYWJlbCI6IlVzZSB0aGlzIHNlY3JldCJ9XSwiaG9sZGVyIjp7ImNvZGVfaGFzaCI6ImFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWIiLCJmbG93X2lkIjoiZGFpbHktZmV0Y2giLCJpbnN0YWxsX2lkIjoiaW5zdGFsbC1BIiwia2luZCI6ImZsb3ciLCJtYWNoaW5lX2lkIjoiMTAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAiLCJ2ZXJzaW9uIjo3fSwibWV0aG9kcyI6WyJHRVQiLCJQT1NUIl0sInN1YmplY3QiOnsiZGVzdGluYXRpb24iOnsia2luZCI6ImFnZW50X2FwaV9rZXkiLCJ1c2UiOnsiaG9zdCI6ImFwaS5naXRodWIuY29tIiwibG9jYXRpb24iOiJhdXRob3JpemF0aW9uX2JlYXJlciIsInBhdGhfcHJlZml4IjoiL3JlcG9zIn19LCJpZCI6ImdpdGh1Yi10b2tlbiIsImtpbmQiOiJzZWNyZXQifX1dfQ",
+                  "record_b64url": "eyJjb21wdXRlcnMiOlsiMTAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAiXSwiZGVsaXZlcl91bnRpbF9tcyI6MTgwMDAwMDEwMDAwMCwiZmxlZXRfaWQiOiIxMjEyMTIxMjEyMTIxMjEyMTIxMjEyMTIxMjEyMTIxMiIsImlkIjoiM2UzZTNlM2UzZTNlM2UzZTNlM2UzZTNlM2UzZTNlM2UiLCJpc3N1ZWRfYXRfbXMiOjE3OTk5OTk5OTkwMDAsImlzc3VlciI6ImNsYXVzdHJ1bSIsImtpbmQiOiJmbGVldC1ncmFudC92MSIsInBheWxvYWRfZGlnZXN0IjoiMDQzY2ExZGRkZThkMGUwZjAxNWY3Yjg2MDM4MWJkOWFjNmIzYTAzMTNkMmRjZGU4Mjg3NDc3MGU2MjZlN2IyYSJ9"
+                }
+              ]
+            },
+            "kind": "grant",
+            "lateExecution": "notify_only",
+            "materialDamage": false,
+            "onExpiry": "deny",
+            "options": [
+              {
+                "effect": "grant",
+                "id": "approve",
+                "label": "Approve"
+              },
+              {
+                "effect": "decline",
+                "id": "decline",
+                "label": "Decline"
+              }
+            ],
+            "prompt": "2 permissions for 1 Fonso and 1 automation, on Study computer.",
+            "requesterLabel": "reserved:claustrum",
+            "requesterName": "Credential Vault",
+            "scope": {},
+            "state": "answered",
+            "subject": {
+              "label": "Credential Vault"
+            },
+            "target": {
+              "kind": "grant",
+              "label": "Grant"
+            },
+            "title": "Keep these permissions?",
+            "urgency": "normal"
+          },
+          "ok": true
+        }
+      },
+      "filer_get": {
+        "method": "consent.get",
+        "params": {
+          "elicitation_id": "el_1"
+        },
+        "reply": {
+          "answered_at_ms": 1800000000000,
+          "answered_choice_id": "approve",
+          "answered_device": "20000000000000000000000000000000",
+          "answered_uptime_ms": 0,
+          "created_at_ms": 1800000000000,
+          "default": "decline",
+          "elicitation_id": "el_1",
+          "expires_at_ms": 1800000100000,
+          "facts": [
+            {
+              "label": "Can send",
+              "value": "Use this secret"
+            },
+            {
+              "label": "Can send",
+              "value": "Use this secret"
+            }
+          ],
+          "grant": {
+            "records": [
+              {
+                "payload_b64url": "eyJjb21wdXRlcnMiOlsiMTAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAiXSwiZGVjaXNpb24iOiJrZWVwX2V4aXN0aW5nIiwiZXhwaXJlc19hdF9tcyI6bnVsbCwiZ3JhbnRfaWQiOiI0MDQwNDA0MDQwNDA0MDQwNDA0MDQwNDA0MDQwNDA0MCIsImlzc3VlciI6ImNsYXVzdHJ1bSIsImtpbmQiOiJncmFudC1wYXlsb2FkL3YyIiwicmVwbGFjZXMiOltdLCJyb3dzIjpbeyJhY3Rpb25zIjpbeyJkZWZpbml0aW9uX2RpZ2VzdCI6IjY4ODMwMjY5ZjNkYmVhZTBmYjk1Yzg5YTM1MjJiNzAzYTlkZGU0Y2ZkNjczYzk5ZGI2Njc5NTRmM2U0ZjhiYmUiLCJlZmZlY3QiOiJzZW5kIiwiaWQiOiJ1c2UiLCJsYWJlbCI6IlVzZSB0aGlzIHNlY3JldCJ9XSwiaG9sZGVyIjp7ImFnZW50X2lkIjoiYWdlbnQtQSIsImtpbmQiOiJhZ2VudCIsIndvcmtlcnMiOmZhbHNlfSwic3ViamVjdCI6eyJkZXN0aW5hdGlvbiI6eyJraW5kIjoiYWdlbnRfYXBpX2tleSIsInVzZSI6eyJob3N0IjoiYXBpLmdpdGh1Yi5jb20iLCJsb2NhdGlvbiI6ImF1dGhvcml6YXRpb25fYmVhcmVyIiwicGF0aF9wcmVmaXgiOiIvcmVwb3MifX0sImlkIjoiZ2l0aHViLXRva2VuIiwia2luZCI6InNlY3JldCJ9fV19",
+                "record_b64url": "eyJjb21wdXRlcnMiOlsiMTAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAiXSwiZGVsaXZlcl91bnRpbF9tcyI6MTgwMDAwMDYwMDAwMCwiZmxlZXRfaWQiOiIxMjEyMTIxMjEyMTIxMjEyMTIxMjEyMTIxMjEyMTIxMiIsImlkIjoiNDA0MDQwNDA0MDQwNDA0MDQwNDA0MDQwNDA0MDQwNDAiLCJpc3N1ZWRfYXRfbXMiOjE3OTk5OTk5OTkwMDAsImlzc3VlciI6ImNsYXVzdHJ1bSIsImtpbmQiOiJmbGVldC1ncmFudC92MSIsInBheWxvYWRfZGlnZXN0IjoiZjk1ZTc3Y2FhM2E4NzU1YTliY2I2NTcyYTcwN2EzM2JkMjgwMDY0NmVjYTUzN2ViODQ1MjdmZjM0MjU3OGNkMyJ9"
+              },
+              {
+                "payload_b64url": "eyJjb21wdXRlcnMiOlsiMTAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAiXSwiZGVjaXNpb24iOiJrZWVwX2V4aXN0aW5nIiwiZXhwaXJlc19hdF9tcyI6bnVsbCwiZ3JhbnRfaWQiOiIzZTNlM2UzZTNlM2UzZTNlM2UzZTNlM2UzZTNlM2UzZSIsImlzc3VlciI6ImNsYXVzdHJ1bSIsImtpbmQiOiJncmFudC1wYXlsb2FkL3YyIiwicmVwbGFjZXMiOltdLCJyb3dzIjpbeyJhY3Rpb25zIjpbeyJkZWZpbml0aW9uX2RpZ2VzdCI6IjY4ODMwMjY5ZjNkYmVhZTBmYjk1Yzg5YTM1MjJiNzAzYTlkZGU0Y2ZkNjczYzk5ZGI2Njc5NTRmM2U0ZjhiYmUiLCJlZmZlY3QiOiJzZW5kIiwiaWQiOiJ1c2UiLCJsYWJlbCI6IlVzZSB0aGlzIHNlY3JldCJ9XSwiaG9sZGVyIjp7ImNvZGVfaGFzaCI6ImFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWIiLCJmbG93X2lkIjoiZGFpbHktZmV0Y2giLCJpbnN0YWxsX2lkIjoiaW5zdGFsbC1BIiwia2luZCI6ImZsb3ciLCJtYWNoaW5lX2lkIjoiMTAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAiLCJ2ZXJzaW9uIjo3fSwibWV0aG9kcyI6WyJHRVQiLCJQT1NUIl0sInN1YmplY3QiOnsiZGVzdGluYXRpb24iOnsia2luZCI6ImFnZW50X2FwaV9rZXkiLCJ1c2UiOnsiaG9zdCI6ImFwaS5naXRodWIuY29tIiwibG9jYXRpb24iOiJhdXRob3JpemF0aW9uX2JlYXJlciIsInBhdGhfcHJlZml4IjoiL3JlcG9zIn19LCJpZCI6ImdpdGh1Yi10b2tlbiIsImtpbmQiOiJzZWNyZXQifX1dfQ",
+                "record_b64url": "eyJjb21wdXRlcnMiOlsiMTAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAiXSwiZGVsaXZlcl91bnRpbF9tcyI6MTgwMDAwMDEwMDAwMCwiZmxlZXRfaWQiOiIxMjEyMTIxMjEyMTIxMjEyMTIxMjEyMTIxMjEyMTIxMiIsImlkIjoiM2UzZTNlM2UzZTNlM2UzZTNlM2UzZTNlM2UzZTNlM2UiLCJpc3N1ZWRfYXRfbXMiOjE3OTk5OTk5OTkwMDAsImlzc3VlciI6ImNsYXVzdHJ1bSIsImtpbmQiOiJmbGVldC1ncmFudC92MSIsInBheWxvYWRfZGlnZXN0IjoiMDQzY2ExZGRkZThkMGUwZjAxNWY3Yjg2MDM4MWJkOWFjNmIzYTAzMTNkMmRjZGU4Mjg3NDc3MGU2MjZlN2IyYSJ9"
+              }
+            ]
+          },
+          "grant_containers": [
+            {
+              "container_b64url": "eyJyZWNvcmQiOnsiY29tcHV0ZXJzIjpbIjEwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwIl0sImRlbGl2ZXJfdW50aWxfbXMiOjE4MDAwMDA2MDAwMDAsImZsZWV0X2lkIjoiMTIxMjEyMTIxMjEyMTIxMjEyMTIxMjEyMTIxMjEyMTIiLCJpZCI6IjQwNDA0MDQwNDA0MDQwNDA0MDQwNDA0MDQwNDA0MDQwIiwiaXNzdWVkX2F0X21zIjoxNzk5OTk5OTk5MDAwLCJpc3N1ZXIiOiJjbGF1c3RydW0iLCJraW5kIjoiZmxlZXQtZ3JhbnQvdjEiLCJwYXlsb2FkX2RpZ2VzdCI6ImY5NWU3N2NhYTNhODc1NWE5YmNiNjU3MmE3MDdhMzNiZDI4MDA2NDZlY2E1MzdlYjg0NTI3ZmYzNDI1NzhjZDMifSwic2lnbmVyIjp7ImtleSI6ImRldmljZSIsImZpbmdlcnByaW50IjoiMmJhZDBmZDYxMGQ5OWVhZTQ0M2U5MzJhMjYxNDJiY2ExZTVmYTk5NWI0NTE4NDUyODI3ZTc4ZWYxZjMxN2ZmMCJ9LCJzaWduYXR1cmUiOiJNRVFDSUVsRkgybU5rRU9DVGVBa1R5Qlc5SmwxbHlla1FNSzU3OUdfSTdacGZfRWxBaUJIaWRFOHZpVU5ZejNIVjFTU3ZFRThCelMySFNHNFVvQ05Vbk13OFZZZ2l3IiwiZGlnZXN0cyI6WyI0Y2E0NmQyZWYwNTE2MmUzZGMwYzk4NDM2MWExMjNjMzA0ZTlmZTE4ZjM2YTBmMjk1MTYwZmZmNGVkYTNjMDRlIiwiZDNlMTM2MDVkN2U0NzNiZTU1ZWNlZGU0NDllNGMxYjZjNDlmOTViMGVmM2Q0MjRhNmQ0MjA0ZTc4YzY3NjgzNCJdLCJwYXlsb2FkIjoiZXlKamIyMXdkWFJsY25NaU9sc2lNVEF3TURBd01EQXdNREF3TURBd01EQXdNREF3TURBd01EQXdNREF3TURBaVhTd2laR1ZqYVhOcGIyNGlPaUpyWldWd1gyVjRhWE4wYVc1bklpd2laWGh3YVhKbGMxOWhkRjl0Y3lJNmJuVnNiQ3dpWjNKaGJuUmZhV1FpT2lJME1EUXdOREEwTURRd05EQTBNRFF3TkRBME1EUXdOREEwTURRd05EQTBNQ0lzSW1semMzVmxjaUk2SW1Oc1lYVnpkSEoxYlNJc0ltdHBibVFpT2lKbmNtRnVkQzF3WVhsc2IyRmtMM1l5SWl3aWNtVndiR0ZqWlhNaU9sdGRMQ0p5YjNkeklqcGJleUpoWTNScGIyNXpJanBiZXlKa1pXWnBibWwwYVc5dVgyUnBaMlZ6ZENJNklqWTRPRE13TWpZNVpqTmtZbVZoWlRCbVlqazFZemc1WVRNMU1qSmlOekF6WVRsa1pHVTBZMlprTmpjell6azVaR0kyTmpjNU5UUm1NMlUwWmpoaVltVWlMQ0psWm1abFkzUWlPaUp6Wlc1a0lpd2lhV1FpT2lKMWMyVWlMQ0pzWVdKbGJDSTZJbFZ6WlNCMGFHbHpJSE5sWTNKbGRDSjlYU3dpYUc5c1pHVnlJanA3SW1GblpXNTBYMmxrSWpvaVlXZGxiblF0UVNJc0ltdHBibVFpT2lKaFoyVnVkQ0lzSW5kdmNtdGxjbk1pT21aaGJITmxmU3dpYzNWaWFtVmpkQ0k2ZXlKa1pYTjBhVzVoZEdsdmJpSTZleUpyYVc1a0lqb2lZV2RsYm5SZllYQnBYMnRsZVNJc0luVnpaU0k2ZXlKb2IzTjBJam9pWVhCcExtZHBkR2gxWWk1amIyMGlMQ0pzYjJOaGRHbHZiaUk2SW1GMWRHaHZjbWw2WVhScGIyNWZZbVZoY21WeUlpd2ljR0YwYUY5d2NtVm1hWGdpT2lJdmNtVndiM01pZlgwc0ltbGtJam9pWjJsMGFIVmlMWFJ2YTJWdUlpd2lhMmx1WkNJNkluTmxZM0psZENKOWZWMTkifQ",
+              "grant_id": "40404040404040404040404040404040"
+            },
+            {
+              "container_b64url": "eyJyZWNvcmQiOnsiY29tcHV0ZXJzIjpbIjEwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwIl0sImRlbGl2ZXJfdW50aWxfbXMiOjE4MDAwMDAxMDAwMDAsImZsZWV0X2lkIjoiMTIxMjEyMTIxMjEyMTIxMjEyMTIxMjEyMTIxMjEyMTIiLCJpZCI6IjNlM2UzZTNlM2UzZTNlM2UzZTNlM2UzZTNlM2UzZTNlIiwiaXNzdWVkX2F0X21zIjoxNzk5OTk5OTk5MDAwLCJpc3N1ZXIiOiJjbGF1c3RydW0iLCJraW5kIjoiZmxlZXQtZ3JhbnQvdjEiLCJwYXlsb2FkX2RpZ2VzdCI6IjA0M2NhMWRkZGU4ZDBlMGYwMTVmN2I4NjAzODFiZDlhYzZiM2EwMzEzZDJkY2RlODI4NzQ3NzBlNjI2ZTdiMmEifSwic2lnbmVyIjp7ImtleSI6ImRldmljZSIsImZpbmdlcnByaW50IjoiMmJhZDBmZDYxMGQ5OWVhZTQ0M2U5MzJhMjYxNDJiY2ExZTVmYTk5NWI0NTE4NDUyODI3ZTc4ZWYxZjMxN2ZmMCJ9LCJzaWduYXR1cmUiOiJNRVFDSUVsRkgybU5rRU9DVGVBa1R5Qlc5SmwxbHlla1FNSzU3OUdfSTdacGZfRWxBaUJIaWRFOHZpVU5ZejNIVjFTU3ZFRThCelMySFNHNFVvQ05Vbk13OFZZZ2l3IiwiZGlnZXN0cyI6WyI0Y2E0NmQyZWYwNTE2MmUzZGMwYzk4NDM2MWExMjNjMzA0ZTlmZTE4ZjM2YTBmMjk1MTYwZmZmNGVkYTNjMDRlIiwiZDNlMTM2MDVkN2U0NzNiZTU1ZWNlZGU0NDllNGMxYjZjNDlmOTViMGVmM2Q0MjRhNmQ0MjA0ZTc4YzY3NjgzNCJdLCJwYXlsb2FkIjoiZXlKamIyMXdkWFJsY25NaU9sc2lNVEF3TURBd01EQXdNREF3TURBd01EQXdNREF3TURBd01EQXdNREF3TURBaVhTd2laR1ZqYVhOcGIyNGlPaUpyWldWd1gyVjRhWE4wYVc1bklpd2laWGh3YVhKbGMxOWhkRjl0Y3lJNmJuVnNiQ3dpWjNKaGJuUmZhV1FpT2lJelpUTmxNMlV6WlRObE0yVXpaVE5sTTJVelpUTmxNMlV6WlRObE0yVXpaU0lzSW1semMzVmxjaUk2SW1Oc1lYVnpkSEoxYlNJc0ltdHBibVFpT2lKbmNtRnVkQzF3WVhsc2IyRmtMM1l5SWl3aWNtVndiR0ZqWlhNaU9sdGRMQ0p5YjNkeklqcGJleUpoWTNScGIyNXpJanBiZXlKa1pXWnBibWwwYVc5dVgyUnBaMlZ6ZENJNklqWTRPRE13TWpZNVpqTmtZbVZoWlRCbVlqazFZemc1WVRNMU1qSmlOekF6WVRsa1pHVTBZMlprTmpjell6azVaR0kyTmpjNU5UUm1NMlUwWmpoaVltVWlMQ0psWm1abFkzUWlPaUp6Wlc1a0lpd2lhV1FpT2lKMWMyVWlMQ0pzWVdKbGJDSTZJbFZ6WlNCMGFHbHpJSE5sWTNKbGRDSjlYU3dpYUc5c1pHVnlJanA3SW1OdlpHVmZhR0Z6YUNJNkltRmlZV0poWW1GaVlXSmhZbUZpWVdKaFltRmlZV0poWW1GaVlXSmhZbUZpWVdKaFltRmlZV0poWW1GaVlXSmhZbUZpWVdKaFltRmlZV0poWW1GaVlXSWlMQ0ptYkc5M1gybGtJam9pWkdGcGJIa3RabVYwWTJnaUxDSnBibk4wWVd4c1gybGtJam9pYVc1emRHRnNiQzFCSWl3aWEybHVaQ0k2SW1ac2IzY2lMQ0p0WVdOb2FXNWxYMmxrSWpvaU1UQXdNREF3TURBd01EQXdNREF3TURBd01EQXdNREF3TURBd01EQXdNREFpTENKMlpYSnphVzl1SWpvM2ZTd2liV1YwYUc5a2N5STZXeUpIUlZRaUxDSlFUMU5VSWwwc0luTjFZbXBsWTNRaU9uc2laR1Z6ZEdsdVlYUnBiMjRpT25zaWEybHVaQ0k2SW1GblpXNTBYMkZ3YVY5clpYa2lMQ0oxYzJVaU9uc2lhRzl6ZENJNkltRndhUzVuYVhSb2RXSXVZMjl0SWl3aWJHOWpZWFJwYjI0aU9pSmhkWFJvYjNKcGVtRjBhVzl1WDJKbFlYSmxjaUlzSW5CaGRHaGZjSEpsWm1sNElqb2lMM0psY0c5ekluMTlMQ0pwWkNJNkltZHBkR2gxWWkxMGIydGxiaUlzSW10cGJtUWlPaUp6WldOeVpYUWlmWDFkZlEifQ",
+              "grant_id": "3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e"
+            }
+          ],
+          "kind": "grant",
+          "late_execution": "notify_only",
+          "material_damage": false,
+          "on_expiry": "deny",
+          "options": [
+            {
+              "effect": "grant",
+              "id": "approve",
+              "label": "Approve"
+            },
+            {
+              "effect": "decline",
+              "id": "decline",
+              "label": "Decline"
+            }
+          ],
+          "prompt": "2 permissions on 1 computer.",
+          "requester_label": "reserved:claustrum",
+          "scope": {},
+          "state": "answered",
+          "subject": {
+            "label": "Credential Vault"
+          },
+          "target": {
+            "kind": "grant",
+            "label": "Grant"
+          },
+          "title": "Keep these permissions?",
+          "urgency": "normal"
+        }
+      }
+    },
+    "paired-phone": {
+      "answer": {
+        "method": "consent.answer",
+        "params": {
+          "choiceId": "approve",
+          "clientFeatures": [
+            "grant-card",
+            "grant-card-groups",
+            "grant-card-secrets",
+            "grant-card-batch"
+          ],
+          "elicitationId": "el_1",
+          "grantListSignature": {
+            "digests": [
+              "4ca46d2ef05162e3dc0c984361a123c304e9fe18f36a0f295160fff4eda3c04e",
+              "d3e13605d7e473be55ecede449e4c1b6c49f95b0ef3d424a6d4204e78c676834"
+            ],
+            "signature_b64url": "MEUCIQCqlzfdBMWc6kgJfTmtDeyHH4frwDt9kfjGcrFl4eKC7wIgefYUqNmFEHe6FWqmriajOvjHufi6WCO5qmVFIhrmh6Y",
+            "signer": "c8f193e678e762f9c4b28fc9e11a6e43d5cd792d2e1e376e56b80a76f22744ac"
+          }
+        },
+        "reply": {
+          "alreadyAnswered": false,
+          "elicitation": {
+            "answeredAtMs": 1800000000000,
+            "answeredChoiceId": "approve",
+            "answeredDevice": "20000000000000000000000000000000",
+            "createdAtMs": 1800000000000,
+            "default": "decline",
+            "elicitationId": "el_1",
+            "expiresAtMs": 1800000100000,
+            "facts": [
+              {
+                "label": "Can send",
+                "value": "Use this secret"
+              },
+              {
+                "label": "Can send",
+                "value": "Use this secret"
+              }
+            ],
+            "grant": {
+              "records": [
+                {
+                  "card": {
+                    "computers": [
+                      {
+                        "clash": false,
+                        "machine_id": "10000000000000000000000000000000",
+                        "name": "Study computer",
+                        "name_source": "paired",
+                        "short_id": "10000000"
+                      }
+                    ],
+                    "decision": "keep_existing",
+                    "expert": {
+                      "grant_id": "40404040404040404040404040404040",
+                      "issuer": "claustrum",
+                      "rows": [
+                        {
+                          "actions": [
+                            {
+                              "definition_digest": "68830269f3dbeae0fb95c89a3522b703a9dde4cfd673c99db667954f3e4f8bbe",
+                              "id": "use"
+                            }
+                          ],
+                          "row_key": "agent:agent-A|secret:github-token|*"
+                        }
+                      ]
+                    },
+                    "expires_at_ms": null,
+                    "replaces": [],
+                    "rows": [
+                      {
+                        "changes": [],
+                        "holder": {
+                          "id": "agent-A",
+                          "name": "Cedar",
+                          "name_source": "directory",
+                          "workers": false
+                        },
+                        "reads": [],
+                        "resource": null,
+                        "row_key": "agent:agent-A|secret:github-token|*",
+                        "sends": [
+                          "Use this secret"
+                        ],
+                        "subject": {
+                          "destination": {
+                            "kind": "agent_api_key",
+                            "use": {
+                              "host": "api.github.com",
+                              "location": "authorization_bearer",
+                              "path_prefix": "/repos"
+                            }
+                          },
+                          "destination_line": "Sent only to api.github.com/repos",
+                          "id": "github-token",
+                          "name": "Secret github-token",
+                          "name_source": "payload"
+                        }
+                      }
+                    ],
+                    "title": "Keep these permissions?"
+                  },
+                  "payload_b64url": "eyJjb21wdXRlcnMiOlsiMTAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAiXSwiZGVjaXNpb24iOiJrZWVwX2V4aXN0aW5nIiwiZXhwaXJlc19hdF9tcyI6bnVsbCwiZ3JhbnRfaWQiOiI0MDQwNDA0MDQwNDA0MDQwNDA0MDQwNDA0MDQwNDA0MCIsImlzc3VlciI6ImNsYXVzdHJ1bSIsImtpbmQiOiJncmFudC1wYXlsb2FkL3YyIiwicmVwbGFjZXMiOltdLCJyb3dzIjpbeyJhY3Rpb25zIjpbeyJkZWZpbml0aW9uX2RpZ2VzdCI6IjY4ODMwMjY5ZjNkYmVhZTBmYjk1Yzg5YTM1MjJiNzAzYTlkZGU0Y2ZkNjczYzk5ZGI2Njc5NTRmM2U0ZjhiYmUiLCJlZmZlY3QiOiJzZW5kIiwiaWQiOiJ1c2UiLCJsYWJlbCI6IlVzZSB0aGlzIHNlY3JldCJ9XSwiaG9sZGVyIjp7ImFnZW50X2lkIjoiYWdlbnQtQSIsImtpbmQiOiJhZ2VudCIsIndvcmtlcnMiOmZhbHNlfSwic3ViamVjdCI6eyJkZXN0aW5hdGlvbiI6eyJraW5kIjoiYWdlbnRfYXBpX2tleSIsInVzZSI6eyJob3N0IjoiYXBpLmdpdGh1Yi5jb20iLCJsb2NhdGlvbiI6ImF1dGhvcml6YXRpb25fYmVhcmVyIiwicGF0aF9wcmVmaXgiOiIvcmVwb3MifX0sImlkIjoiZ2l0aHViLXRva2VuIiwia2luZCI6InNlY3JldCJ9fV19",
+                  "record_b64url": "eyJjb21wdXRlcnMiOlsiMTAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAiXSwiZGVsaXZlcl91bnRpbF9tcyI6MTgwMDAwMDYwMDAwMCwiZmxlZXRfaWQiOiIxMjEyMTIxMjEyMTIxMjEyMTIxMjEyMTIxMjEyMTIxMiIsImlkIjoiNDA0MDQwNDA0MDQwNDA0MDQwNDA0MDQwNDA0MDQwNDAiLCJpc3N1ZWRfYXRfbXMiOjE3OTk5OTk5OTkwMDAsImlzc3VlciI6ImNsYXVzdHJ1bSIsImtpbmQiOiJmbGVldC1ncmFudC92MSIsInBheWxvYWRfZGlnZXN0IjoiZjk1ZTc3Y2FhM2E4NzU1YTliY2I2NTcyYTcwN2EzM2JkMjgwMDY0NmVjYTUzN2ViODQ1MjdmZjM0MjU3OGNkMyJ9"
+                },
+                {
+                  "card": {
+                    "computers": [
+                      {
+                        "clash": false,
+                        "machine_id": "10000000000000000000000000000000",
+                        "name": "Study computer",
+                        "name_source": "paired",
+                        "short_id": "10000000"
+                      }
+                    ],
+                    "decision": "keep_existing",
+                    "expert": {
+                      "grant_id": "3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e",
+                      "issuer": "claustrum",
+                      "rows": [
+                        {
+                          "actions": [
+                            {
+                              "definition_digest": "68830269f3dbeae0fb95c89a3522b703a9dde4cfd673c99db667954f3e4f8bbe",
+                              "id": "use"
+                            }
+                          ],
+                          "row_key": "flow:10000000000000000000000000000000:daily-fetch:install-A:7:abababababababababababababababababababababababababababababababab|secret:github-token|*"
+                        }
+                      ]
+                    },
+                    "expires_at_ms": null,
+                    "replaces": [],
+                    "rows": [
+                      {
+                        "changes": [],
+                        "holder": {
+                          "flow": {
+                            "code_hash_short": "abababababab",
+                            "computer": {
+                              "name": "Study computer",
+                              "name_source": "paired"
+                            },
+                            "flow_id": "daily-fetch",
+                            "install_id": "install-A",
+                            "machine_id": "10000000000000000000000000000000",
+                            "version": 7
+                          },
+                          "id": "daily-fetch",
+                          "name": "daily-fetch",
+                          "name_source": "payload"
+                        },
+                        "methods": [
+                          "GET",
+                          "POST"
+                        ],
+                        "reads": [],
+                        "resource": null,
+                        "row_key": "flow:10000000000000000000000000000000:daily-fetch:install-A:7:abababababababababababababababababababababababababababababababab|secret:github-token|*",
+                        "sends": [
+                          "Use this secret"
+                        ],
+                        "subject": {
+                          "destination": {
+                            "kind": "agent_api_key",
+                            "use": {
+                              "host": "api.github.com",
+                              "location": "authorization_bearer",
+                              "path_prefix": "/repos"
+                            }
+                          },
+                          "destination_line": "Sent only to api.github.com/repos",
+                          "id": "github-token",
+                          "name": "Secret github-token",
+                          "name_source": "payload"
+                        }
+                      }
+                    ],
+                    "title": "Keep these permissions?"
+                  },
+                  "payload_b64url": "eyJjb21wdXRlcnMiOlsiMTAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAiXSwiZGVjaXNpb24iOiJrZWVwX2V4aXN0aW5nIiwiZXhwaXJlc19hdF9tcyI6bnVsbCwiZ3JhbnRfaWQiOiIzZTNlM2UzZTNlM2UzZTNlM2UzZTNlM2UzZTNlM2UzZSIsImlzc3VlciI6ImNsYXVzdHJ1bSIsImtpbmQiOiJncmFudC1wYXlsb2FkL3YyIiwicmVwbGFjZXMiOltdLCJyb3dzIjpbeyJhY3Rpb25zIjpbeyJkZWZpbml0aW9uX2RpZ2VzdCI6IjY4ODMwMjY5ZjNkYmVhZTBmYjk1Yzg5YTM1MjJiNzAzYTlkZGU0Y2ZkNjczYzk5ZGI2Njc5NTRmM2U0ZjhiYmUiLCJlZmZlY3QiOiJzZW5kIiwiaWQiOiJ1c2UiLCJsYWJlbCI6IlVzZSB0aGlzIHNlY3JldCJ9XSwiaG9sZGVyIjp7ImNvZGVfaGFzaCI6ImFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWIiLCJmbG93X2lkIjoiZGFpbHktZmV0Y2giLCJpbnN0YWxsX2lkIjoiaW5zdGFsbC1BIiwia2luZCI6ImZsb3ciLCJtYWNoaW5lX2lkIjoiMTAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAiLCJ2ZXJzaW9uIjo3fSwibWV0aG9kcyI6WyJHRVQiLCJQT1NUIl0sInN1YmplY3QiOnsiZGVzdGluYXRpb24iOnsia2luZCI6ImFnZW50X2FwaV9rZXkiLCJ1c2UiOnsiaG9zdCI6ImFwaS5naXRodWIuY29tIiwibG9jYXRpb24iOiJhdXRob3JpemF0aW9uX2JlYXJlciIsInBhdGhfcHJlZml4IjoiL3JlcG9zIn19LCJpZCI6ImdpdGh1Yi10b2tlbiIsImtpbmQiOiJzZWNyZXQifX1dfQ",
+                  "record_b64url": "eyJjb21wdXRlcnMiOlsiMTAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAiXSwiZGVsaXZlcl91bnRpbF9tcyI6MTgwMDAwMDEwMDAwMCwiZmxlZXRfaWQiOiIxMjEyMTIxMjEyMTIxMjEyMTIxMjEyMTIxMjEyMTIxMiIsImlkIjoiM2UzZTNlM2UzZTNlM2UzZTNlM2UzZTNlM2UzZTNlM2UiLCJpc3N1ZWRfYXRfbXMiOjE3OTk5OTk5OTkwMDAsImlzc3VlciI6ImNsYXVzdHJ1bSIsImtpbmQiOiJmbGVldC1ncmFudC92MSIsInBheWxvYWRfZGlnZXN0IjoiMDQzY2ExZGRkZThkMGUwZjAxNWY3Yjg2MDM4MWJkOWFjNmIzYTAzMTNkMmRjZGU4Mjg3NDc3MGU2MjZlN2IyYSJ9"
+                }
+              ]
+            },
+            "kind": "grant",
+            "lateExecution": "notify_only",
+            "materialDamage": false,
+            "onExpiry": "deny",
+            "options": [
+              {
+                "effect": "grant",
+                "id": "approve",
+                "label": "Approve"
+              },
+              {
+                "effect": "decline",
+                "id": "decline",
+                "label": "Decline"
+              }
+            ],
+            "prompt": "2 permissions for 1 Fonso and 1 automation, on Study computer.",
+            "requesterLabel": "reserved:claustrum",
+            "requesterName": "Credential Vault",
+            "scope": {},
+            "state": "answered",
+            "subject": {
+              "label": "Credential Vault"
+            },
+            "target": {
+              "kind": "grant",
+              "label": "Grant"
+            },
+            "title": "Keep these permissions?",
+            "urgency": "normal"
+          },
+          "ok": true
+        }
+      },
+      "filer_get": {
+        "method": "consent.get",
+        "params": {
+          "elicitation_id": "el_1"
+        },
+        "reply": {
+          "answered_at_ms": 1800000000000,
+          "answered_choice_id": "approve",
+          "answered_device": "20000000000000000000000000000000",
+          "answered_uptime_ms": 0,
+          "created_at_ms": 1800000000000,
+          "default": "decline",
+          "elicitation_id": "el_1",
+          "expires_at_ms": 1800000100000,
+          "facts": [
+            {
+              "label": "Can send",
+              "value": "Use this secret"
+            },
+            {
+              "label": "Can send",
+              "value": "Use this secret"
+            }
+          ],
+          "grant": {
+            "records": [
+              {
+                "payload_b64url": "eyJjb21wdXRlcnMiOlsiMTAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAiXSwiZGVjaXNpb24iOiJrZWVwX2V4aXN0aW5nIiwiZXhwaXJlc19hdF9tcyI6bnVsbCwiZ3JhbnRfaWQiOiI0MDQwNDA0MDQwNDA0MDQwNDA0MDQwNDA0MDQwNDA0MCIsImlzc3VlciI6ImNsYXVzdHJ1bSIsImtpbmQiOiJncmFudC1wYXlsb2FkL3YyIiwicmVwbGFjZXMiOltdLCJyb3dzIjpbeyJhY3Rpb25zIjpbeyJkZWZpbml0aW9uX2RpZ2VzdCI6IjY4ODMwMjY5ZjNkYmVhZTBmYjk1Yzg5YTM1MjJiNzAzYTlkZGU0Y2ZkNjczYzk5ZGI2Njc5NTRmM2U0ZjhiYmUiLCJlZmZlY3QiOiJzZW5kIiwiaWQiOiJ1c2UiLCJsYWJlbCI6IlVzZSB0aGlzIHNlY3JldCJ9XSwiaG9sZGVyIjp7ImFnZW50X2lkIjoiYWdlbnQtQSIsImtpbmQiOiJhZ2VudCIsIndvcmtlcnMiOmZhbHNlfSwic3ViamVjdCI6eyJkZXN0aW5hdGlvbiI6eyJraW5kIjoiYWdlbnRfYXBpX2tleSIsInVzZSI6eyJob3N0IjoiYXBpLmdpdGh1Yi5jb20iLCJsb2NhdGlvbiI6ImF1dGhvcml6YXRpb25fYmVhcmVyIiwicGF0aF9wcmVmaXgiOiIvcmVwb3MifX0sImlkIjoiZ2l0aHViLXRva2VuIiwia2luZCI6InNlY3JldCJ9fV19",
+                "record_b64url": "eyJjb21wdXRlcnMiOlsiMTAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAiXSwiZGVsaXZlcl91bnRpbF9tcyI6MTgwMDAwMDYwMDAwMCwiZmxlZXRfaWQiOiIxMjEyMTIxMjEyMTIxMjEyMTIxMjEyMTIxMjEyMTIxMiIsImlkIjoiNDA0MDQwNDA0MDQwNDA0MDQwNDA0MDQwNDA0MDQwNDAiLCJpc3N1ZWRfYXRfbXMiOjE3OTk5OTk5OTkwMDAsImlzc3VlciI6ImNsYXVzdHJ1bSIsImtpbmQiOiJmbGVldC1ncmFudC92MSIsInBheWxvYWRfZGlnZXN0IjoiZjk1ZTc3Y2FhM2E4NzU1YTliY2I2NTcyYTcwN2EzM2JkMjgwMDY0NmVjYTUzN2ViODQ1MjdmZjM0MjU3OGNkMyJ9"
+              },
+              {
+                "payload_b64url": "eyJjb21wdXRlcnMiOlsiMTAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAiXSwiZGVjaXNpb24iOiJrZWVwX2V4aXN0aW5nIiwiZXhwaXJlc19hdF9tcyI6bnVsbCwiZ3JhbnRfaWQiOiIzZTNlM2UzZTNlM2UzZTNlM2UzZTNlM2UzZTNlM2UzZSIsImlzc3VlciI6ImNsYXVzdHJ1bSIsImtpbmQiOiJncmFudC1wYXlsb2FkL3YyIiwicmVwbGFjZXMiOltdLCJyb3dzIjpbeyJhY3Rpb25zIjpbeyJkZWZpbml0aW9uX2RpZ2VzdCI6IjY4ODMwMjY5ZjNkYmVhZTBmYjk1Yzg5YTM1MjJiNzAzYTlkZGU0Y2ZkNjczYzk5ZGI2Njc5NTRmM2U0ZjhiYmUiLCJlZmZlY3QiOiJzZW5kIiwiaWQiOiJ1c2UiLCJsYWJlbCI6IlVzZSB0aGlzIHNlY3JldCJ9XSwiaG9sZGVyIjp7ImNvZGVfaGFzaCI6ImFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWIiLCJmbG93X2lkIjoiZGFpbHktZmV0Y2giLCJpbnN0YWxsX2lkIjoiaW5zdGFsbC1BIiwia2luZCI6ImZsb3ciLCJtYWNoaW5lX2lkIjoiMTAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAiLCJ2ZXJzaW9uIjo3fSwibWV0aG9kcyI6WyJHRVQiLCJQT1NUIl0sInN1YmplY3QiOnsiZGVzdGluYXRpb24iOnsia2luZCI6ImFnZW50X2FwaV9rZXkiLCJ1c2UiOnsiaG9zdCI6ImFwaS5naXRodWIuY29tIiwibG9jYXRpb24iOiJhdXRob3JpemF0aW9uX2JlYXJlciIsInBhdGhfcHJlZml4IjoiL3JlcG9zIn19LCJpZCI6ImdpdGh1Yi10b2tlbiIsImtpbmQiOiJzZWNyZXQifX1dfQ",
+                "record_b64url": "eyJjb21wdXRlcnMiOlsiMTAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAiXSwiZGVsaXZlcl91bnRpbF9tcyI6MTgwMDAwMDEwMDAwMCwiZmxlZXRfaWQiOiIxMjEyMTIxMjEyMTIxMjEyMTIxMjEyMTIxMjEyMTIxMiIsImlkIjoiM2UzZTNlM2UzZTNlM2UzZTNlM2UzZTNlM2UzZTNlM2UiLCJpc3N1ZWRfYXRfbXMiOjE3OTk5OTk5OTkwMDAsImlzc3VlciI6ImNsYXVzdHJ1bSIsImtpbmQiOiJmbGVldC1ncmFudC92MSIsInBheWxvYWRfZGlnZXN0IjoiMDQzY2ExZGRkZThkMGUwZjAxNWY3Yjg2MDM4MWJkOWFjNmIzYTAzMTNkMmRjZGU4Mjg3NDc3MGU2MjZlN2IyYSJ9"
+              }
+            ]
+          },
+          "grant_containers": [
+            {
+              "container_b64url": "eyJyZWNvcmQiOnsiY29tcHV0ZXJzIjpbIjEwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwIl0sImRlbGl2ZXJfdW50aWxfbXMiOjE4MDAwMDA2MDAwMDAsImZsZWV0X2lkIjoiMTIxMjEyMTIxMjEyMTIxMjEyMTIxMjEyMTIxMjEyMTIiLCJpZCI6IjQwNDA0MDQwNDA0MDQwNDA0MDQwNDA0MDQwNDA0MDQwIiwiaXNzdWVkX2F0X21zIjoxNzk5OTk5OTk5MDAwLCJpc3N1ZXIiOiJjbGF1c3RydW0iLCJraW5kIjoiZmxlZXQtZ3JhbnQvdjEiLCJwYXlsb2FkX2RpZ2VzdCI6ImY5NWU3N2NhYTNhODc1NWE5YmNiNjU3MmE3MDdhMzNiZDI4MDA2NDZlY2E1MzdlYjg0NTI3ZmYzNDI1NzhjZDMifSwic2lnbmVyIjp7ImtleSI6ImRldmljZSIsImZpbmdlcnByaW50IjoiYzhmMTkzZTY3OGU3NjJmOWM0YjI4ZmM5ZTExYTZlNDNkNWNkNzkyZDJlMWUzNzZlNTZiODBhNzZmMjI3NDRhYyJ9LCJzaWduYXR1cmUiOiJNRVVDSVFDcWx6ZmRCTVdjNmtnSmZUbXREZXlISDRmcndEdDlrZmpHY3JGbDRlS0M3d0lnZWZZVXFObUZFSGU2RldxbXJpYWpPdmpIdWZpNldDTzVxbVZGSWhybWg2WSIsImRpZ2VzdHMiOlsiNGNhNDZkMmVmMDUxNjJlM2RjMGM5ODQzNjFhMTIzYzMwNGU5ZmUxOGYzNmEwZjI5NTE2MGZmZjRlZGEzYzA0ZSIsImQzZTEzNjA1ZDdlNDczYmU1NWVjZWRlNDQ5ZTRjMWI2YzQ5Zjk1YjBlZjNkNDI0YTZkNDIwNGU3OGM2NzY4MzQiXSwicGF5bG9hZCI6ImV5SmpiMjF3ZFhSbGNuTWlPbHNpTVRBd01EQXdNREF3TURBd01EQXdNREF3TURBd01EQXdNREF3TURBd01EQWlYU3dpWkdWamFYTnBiMjRpT2lKclpXVndYMlY0YVhOMGFXNW5JaXdpWlhod2FYSmxjMTloZEY5dGN5STZiblZzYkN3aVozSmhiblJmYVdRaU9pSTBNRFF3TkRBME1EUXdOREEwTURRd05EQTBNRFF3TkRBME1EUXdOREEwTUNJc0ltbHpjM1ZsY2lJNkltTnNZWFZ6ZEhKMWJTSXNJbXRwYm1RaU9pSm5jbUZ1ZEMxd1lYbHNiMkZrTDNZeUlpd2ljbVZ3YkdGalpYTWlPbHRkTENKeWIzZHpJanBiZXlKaFkzUnBiMjV6SWpwYmV5SmtaV1pwYm1sMGFXOXVYMlJwWjJWemRDSTZJalk0T0RNd01qWTVaak5rWW1WaFpUQm1ZamsxWXpnNVlUTTFNakppTnpBellUbGtaR1UwWTJaa05qY3pZems1WkdJMk5qYzVOVFJtTTJVMFpqaGlZbVVpTENKbFptWmxZM1FpT2lKelpXNWtJaXdpYVdRaU9pSjFjMlVpTENKc1lXSmxiQ0k2SWxWelpTQjBhR2x6SUhObFkzSmxkQ0o5WFN3aWFHOXNaR1Z5SWpwN0ltRm5aVzUwWDJsa0lqb2lZV2RsYm5RdFFTSXNJbXRwYm1RaU9pSmhaMlZ1ZENJc0luZHZjbXRsY25NaU9tWmhiSE5sZlN3aWMzVmlhbVZqZENJNmV5SmtaWE4wYVc1aGRHbHZiaUk2ZXlKcmFXNWtJam9pWVdkbGJuUmZZWEJwWDJ0bGVTSXNJblZ6WlNJNmV5Sm9iM04wSWpvaVlYQnBMbWRwZEdoMVlpNWpiMjBpTENKc2IyTmhkR2x2YmlJNkltRjFkR2h2Y21sNllYUnBiMjVmWW1WaGNtVnlJaXdpY0dGMGFGOXdjbVZtYVhnaU9pSXZjbVZ3YjNNaWZYMHNJbWxrSWpvaVoybDBhSFZpTFhSdmEyVnVJaXdpYTJsdVpDSTZJbk5sWTNKbGRDSjlmVjE5In0",
+              "grant_id": "40404040404040404040404040404040"
+            },
+            {
+              "container_b64url": "eyJyZWNvcmQiOnsiY29tcHV0ZXJzIjpbIjEwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwIl0sImRlbGl2ZXJfdW50aWxfbXMiOjE4MDAwMDAxMDAwMDAsImZsZWV0X2lkIjoiMTIxMjEyMTIxMjEyMTIxMjEyMTIxMjEyMTIxMjEyMTIiLCJpZCI6IjNlM2UzZTNlM2UzZTNlM2UzZTNlM2UzZTNlM2UzZTNlIiwiaXNzdWVkX2F0X21zIjoxNzk5OTk5OTk5MDAwLCJpc3N1ZXIiOiJjbGF1c3RydW0iLCJraW5kIjoiZmxlZXQtZ3JhbnQvdjEiLCJwYXlsb2FkX2RpZ2VzdCI6IjA0M2NhMWRkZGU4ZDBlMGYwMTVmN2I4NjAzODFiZDlhYzZiM2EwMzEzZDJkY2RlODI4NzQ3NzBlNjI2ZTdiMmEifSwic2lnbmVyIjp7ImtleSI6ImRldmljZSIsImZpbmdlcnByaW50IjoiYzhmMTkzZTY3OGU3NjJmOWM0YjI4ZmM5ZTExYTZlNDNkNWNkNzkyZDJlMWUzNzZlNTZiODBhNzZmMjI3NDRhYyJ9LCJzaWduYXR1cmUiOiJNRVVDSVFDcWx6ZmRCTVdjNmtnSmZUbXREZXlISDRmcndEdDlrZmpHY3JGbDRlS0M3d0lnZWZZVXFObUZFSGU2RldxbXJpYWpPdmpIdWZpNldDTzVxbVZGSWhybWg2WSIsImRpZ2VzdHMiOlsiNGNhNDZkMmVmMDUxNjJlM2RjMGM5ODQzNjFhMTIzYzMwNGU5ZmUxOGYzNmEwZjI5NTE2MGZmZjRlZGEzYzA0ZSIsImQzZTEzNjA1ZDdlNDczYmU1NWVjZWRlNDQ5ZTRjMWI2YzQ5Zjk1YjBlZjNkNDI0YTZkNDIwNGU3OGM2NzY4MzQiXSwicGF5bG9hZCI6ImV5SmpiMjF3ZFhSbGNuTWlPbHNpTVRBd01EQXdNREF3TURBd01EQXdNREF3TURBd01EQXdNREF3TURBd01EQWlYU3dpWkdWamFYTnBiMjRpT2lKclpXVndYMlY0YVhOMGFXNW5JaXdpWlhod2FYSmxjMTloZEY5dGN5STZiblZzYkN3aVozSmhiblJmYVdRaU9pSXpaVE5sTTJVelpUTmxNMlV6WlRObE0yVXpaVE5sTTJVelpUTmxNMlV6WlNJc0ltbHpjM1ZsY2lJNkltTnNZWFZ6ZEhKMWJTSXNJbXRwYm1RaU9pSm5jbUZ1ZEMxd1lYbHNiMkZrTDNZeUlpd2ljbVZ3YkdGalpYTWlPbHRkTENKeWIzZHpJanBiZXlKaFkzUnBiMjV6SWpwYmV5SmtaV1pwYm1sMGFXOXVYMlJwWjJWemRDSTZJalk0T0RNd01qWTVaak5rWW1WaFpUQm1ZamsxWXpnNVlUTTFNakppTnpBellUbGtaR1UwWTJaa05qY3pZems1WkdJMk5qYzVOVFJtTTJVMFpqaGlZbVVpTENKbFptWmxZM1FpT2lKelpXNWtJaXdpYVdRaU9pSjFjMlVpTENKc1lXSmxiQ0k2SWxWelpTQjBhR2x6SUhObFkzSmxkQ0o5WFN3aWFHOXNaR1Z5SWpwN0ltTnZaR1ZmYUdGemFDSTZJbUZpWVdKaFltRmlZV0poWW1GaVlXSmhZbUZpWVdKaFltRmlZV0poWW1GaVlXSmhZbUZpWVdKaFltRmlZV0poWW1GaVlXSmhZbUZpWVdKaFltRmlZV0lpTENKbWJHOTNYMmxrSWpvaVpHRnBiSGt0Wm1WMFkyZ2lMQ0pwYm5OMFlXeHNYMmxrSWpvaWFXNXpkR0ZzYkMxQklpd2lhMmx1WkNJNkltWnNiM2NpTENKdFlXTm9hVzVsWDJsa0lqb2lNVEF3TURBd01EQXdNREF3TURBd01EQXdNREF3TURBd01EQXdNREF3TURBaUxDSjJaWEp6YVc5dUlqbzNmU3dpYldWMGFHOWtjeUk2V3lKSFJWUWlMQ0pRVDFOVUlsMHNJbk4xWW1wbFkzUWlPbnNpWkdWemRHbHVZWFJwYjI0aU9uc2lhMmx1WkNJNkltRm5aVzUwWDJGd2FWOXJaWGtpTENKMWMyVWlPbnNpYUc5emRDSTZJbUZ3YVM1bmFYUm9kV0l1WTI5dElpd2liRzlqWVhScGIyNGlPaUpoZFhSb2IzSnBlbUYwYVc5dVgySmxZWEpsY2lJc0luQmhkR2hmY0hKbFptbDRJam9pTDNKbGNHOXpJbjE5TENKcFpDSTZJbWRwZEdoMVlpMTBiMnRsYmlJc0ltdHBibVFpT2lKelpXTnlaWFFpZlgxZGZRIn0",
+              "grant_id": "3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e"
+            }
+          ],
+          "kind": "grant",
+          "late_execution": "notify_only",
+          "material_damage": false,
+          "on_expiry": "deny",
+          "options": [
+            {
+              "effect": "grant",
+              "id": "approve",
+              "label": "Approve"
+            },
+            {
+              "effect": "decline",
+              "id": "decline",
+              "label": "Decline"
+            }
+          ],
+          "prompt": "2 permissions on 1 computer.",
+          "requester_label": "reserved:claustrum",
+          "scope": {},
+          "state": "answered",
+          "subject": {
+            "label": "Credential Vault"
+          },
+          "target": {
+            "kind": "grant",
+            "label": "Grant"
+          },
+          "title": "Keep these permissions?",
+          "urgency": "normal"
+        }
+      }
+    }
+  },
+  "decline": {
+    "answer": {
+      "method": "consent.answer",
+      "params": {
+        "choiceId": "decline",
+        "clientFeatures": [
+          "grant-card",
+          "grant-card-groups",
+          "grant-card-secrets",
+          "grant-card-batch"
+        ],
+        "elicitationId": "el_1"
+      },
+      "reply": {
+        "alreadyAnswered": false,
+        "elicitation": {
+          "answeredAtMs": 1800000000000,
+          "answeredChoiceId": "decline",
+          "answeredDevice": "20000000000000000000000000000000",
+          "createdAtMs": 1800000000000,
+          "default": "decline",
+          "elicitationId": "el_1",
+          "expiresAtMs": 1800000100000,
+          "facts": [
+            {
+              "label": "Can send",
+              "value": "Use this secret"
+            },
+            {
+              "label": "Can send",
+              "value": "Use this secret"
+            }
+          ],
+          "grant": {
+            "records": [
+              {
+                "card": {
+                  "computers": [
+                    {
+                      "clash": false,
+                      "machine_id": "10000000000000000000000000000000",
+                      "name": "Study computer",
+                      "name_source": "paired",
+                      "short_id": "10000000"
+                    }
+                  ],
+                  "decision": "keep_existing",
+                  "expert": {
+                    "grant_id": "40404040404040404040404040404040",
+                    "issuer": "claustrum",
+                    "rows": [
+                      {
+                        "actions": [
+                          {
+                            "definition_digest": "68830269f3dbeae0fb95c89a3522b703a9dde4cfd673c99db667954f3e4f8bbe",
+                            "id": "use"
+                          }
+                        ],
+                        "row_key": "agent:agent-A|secret:github-token|*"
+                      }
+                    ]
+                  },
+                  "expires_at_ms": null,
+                  "replaces": [],
+                  "rows": [
+                    {
+                      "changes": [],
+                      "holder": {
+                        "id": "agent-A",
+                        "name": "Cedar",
+                        "name_source": "directory",
+                        "workers": false
+                      },
+                      "reads": [],
+                      "resource": null,
+                      "row_key": "agent:agent-A|secret:github-token|*",
+                      "sends": [
+                        "Use this secret"
+                      ],
+                      "subject": {
+                        "destination": {
+                          "kind": "agent_api_key",
+                          "use": {
+                            "host": "api.github.com",
+                            "location": "authorization_bearer",
+                            "path_prefix": "/repos"
+                          }
+                        },
+                        "destination_line": "Sent only to api.github.com/repos",
+                        "id": "github-token",
+                        "name": "Secret github-token",
+                        "name_source": "payload"
+                      }
+                    }
+                  ],
+                  "title": "Keep these permissions?"
+                },
+                "payload_b64url": "eyJjb21wdXRlcnMiOlsiMTAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAiXSwiZGVjaXNpb24iOiJrZWVwX2V4aXN0aW5nIiwiZXhwaXJlc19hdF9tcyI6bnVsbCwiZ3JhbnRfaWQiOiI0MDQwNDA0MDQwNDA0MDQwNDA0MDQwNDA0MDQwNDA0MCIsImlzc3VlciI6ImNsYXVzdHJ1bSIsImtpbmQiOiJncmFudC1wYXlsb2FkL3YyIiwicmVwbGFjZXMiOltdLCJyb3dzIjpbeyJhY3Rpb25zIjpbeyJkZWZpbml0aW9uX2RpZ2VzdCI6IjY4ODMwMjY5ZjNkYmVhZTBmYjk1Yzg5YTM1MjJiNzAzYTlkZGU0Y2ZkNjczYzk5ZGI2Njc5NTRmM2U0ZjhiYmUiLCJlZmZlY3QiOiJzZW5kIiwiaWQiOiJ1c2UiLCJsYWJlbCI6IlVzZSB0aGlzIHNlY3JldCJ9XSwiaG9sZGVyIjp7ImFnZW50X2lkIjoiYWdlbnQtQSIsImtpbmQiOiJhZ2VudCIsIndvcmtlcnMiOmZhbHNlfSwic3ViamVjdCI6eyJkZXN0aW5hdGlvbiI6eyJraW5kIjoiYWdlbnRfYXBpX2tleSIsInVzZSI6eyJob3N0IjoiYXBpLmdpdGh1Yi5jb20iLCJsb2NhdGlvbiI6ImF1dGhvcml6YXRpb25fYmVhcmVyIiwicGF0aF9wcmVmaXgiOiIvcmVwb3MifX0sImlkIjoiZ2l0aHViLXRva2VuIiwia2luZCI6InNlY3JldCJ9fV19",
+                "record_b64url": "eyJjb21wdXRlcnMiOlsiMTAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAiXSwiZGVsaXZlcl91bnRpbF9tcyI6MTgwMDAwMDYwMDAwMCwiZmxlZXRfaWQiOiIxMjEyMTIxMjEyMTIxMjEyMTIxMjEyMTIxMjEyMTIxMiIsImlkIjoiNDA0MDQwNDA0MDQwNDA0MDQwNDA0MDQwNDA0MDQwNDAiLCJpc3N1ZWRfYXRfbXMiOjE3OTk5OTk5OTkwMDAsImlzc3VlciI6ImNsYXVzdHJ1bSIsImtpbmQiOiJmbGVldC1ncmFudC92MSIsInBheWxvYWRfZGlnZXN0IjoiZjk1ZTc3Y2FhM2E4NzU1YTliY2I2NTcyYTcwN2EzM2JkMjgwMDY0NmVjYTUzN2ViODQ1MjdmZjM0MjU3OGNkMyJ9"
+              },
+              {
+                "card": {
+                  "computers": [
+                    {
+                      "clash": false,
+                      "machine_id": "10000000000000000000000000000000",
+                      "name": "Study computer",
+                      "name_source": "paired",
+                      "short_id": "10000000"
+                    }
+                  ],
+                  "decision": "keep_existing",
+                  "expert": {
+                    "grant_id": "3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e",
+                    "issuer": "claustrum",
+                    "rows": [
+                      {
+                        "actions": [
+                          {
+                            "definition_digest": "68830269f3dbeae0fb95c89a3522b703a9dde4cfd673c99db667954f3e4f8bbe",
+                            "id": "use"
+                          }
+                        ],
+                        "row_key": "flow:10000000000000000000000000000000:daily-fetch:install-A:7:abababababababababababababababababababababababababababababababab|secret:github-token|*"
+                      }
+                    ]
+                  },
+                  "expires_at_ms": null,
+                  "replaces": [],
+                  "rows": [
+                    {
+                      "changes": [],
+                      "holder": {
+                        "flow": {
+                          "code_hash_short": "abababababab",
+                          "computer": {
+                            "name": "Study computer",
+                            "name_source": "paired"
+                          },
+                          "flow_id": "daily-fetch",
+                          "install_id": "install-A",
+                          "machine_id": "10000000000000000000000000000000",
+                          "version": 7
+                        },
+                        "id": "daily-fetch",
+                        "name": "daily-fetch",
+                        "name_source": "payload"
+                      },
+                      "methods": [
+                        "GET",
+                        "POST"
+                      ],
+                      "reads": [],
+                      "resource": null,
+                      "row_key": "flow:10000000000000000000000000000000:daily-fetch:install-A:7:abababababababababababababababababababababababababababababababab|secret:github-token|*",
+                      "sends": [
+                        "Use this secret"
+                      ],
+                      "subject": {
+                        "destination": {
+                          "kind": "agent_api_key",
+                          "use": {
+                            "host": "api.github.com",
+                            "location": "authorization_bearer",
+                            "path_prefix": "/repos"
+                          }
+                        },
+                        "destination_line": "Sent only to api.github.com/repos",
+                        "id": "github-token",
+                        "name": "Secret github-token",
+                        "name_source": "payload"
+                      }
+                    }
+                  ],
+                  "title": "Keep these permissions?"
+                },
+                "payload_b64url": "eyJjb21wdXRlcnMiOlsiMTAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAiXSwiZGVjaXNpb24iOiJrZWVwX2V4aXN0aW5nIiwiZXhwaXJlc19hdF9tcyI6bnVsbCwiZ3JhbnRfaWQiOiIzZTNlM2UzZTNlM2UzZTNlM2UzZTNlM2UzZTNlM2UzZSIsImlzc3VlciI6ImNsYXVzdHJ1bSIsImtpbmQiOiJncmFudC1wYXlsb2FkL3YyIiwicmVwbGFjZXMiOltdLCJyb3dzIjpbeyJhY3Rpb25zIjpbeyJkZWZpbml0aW9uX2RpZ2VzdCI6IjY4ODMwMjY5ZjNkYmVhZTBmYjk1Yzg5YTM1MjJiNzAzYTlkZGU0Y2ZkNjczYzk5ZGI2Njc5NTRmM2U0ZjhiYmUiLCJlZmZlY3QiOiJzZW5kIiwiaWQiOiJ1c2UiLCJsYWJlbCI6IlVzZSB0aGlzIHNlY3JldCJ9XSwiaG9sZGVyIjp7ImNvZGVfaGFzaCI6ImFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWIiLCJmbG93X2lkIjoiZGFpbHktZmV0Y2giLCJpbnN0YWxsX2lkIjoiaW5zdGFsbC1BIiwia2luZCI6ImZsb3ciLCJtYWNoaW5lX2lkIjoiMTAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAiLCJ2ZXJzaW9uIjo3fSwibWV0aG9kcyI6WyJHRVQiLCJQT1NUIl0sInN1YmplY3QiOnsiZGVzdGluYXRpb24iOnsia2luZCI6ImFnZW50X2FwaV9rZXkiLCJ1c2UiOnsiaG9zdCI6ImFwaS5naXRodWIuY29tIiwibG9jYXRpb24iOiJhdXRob3JpemF0aW9uX2JlYXJlciIsInBhdGhfcHJlZml4IjoiL3JlcG9zIn19LCJpZCI6ImdpdGh1Yi10b2tlbiIsImtpbmQiOiJzZWNyZXQifX1dfQ",
+                "record_b64url": "eyJjb21wdXRlcnMiOlsiMTAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAiXSwiZGVsaXZlcl91bnRpbF9tcyI6MTgwMDAwMDEwMDAwMCwiZmxlZXRfaWQiOiIxMjEyMTIxMjEyMTIxMjEyMTIxMjEyMTIxMjEyMTIxMiIsImlkIjoiM2UzZTNlM2UzZTNlM2UzZTNlM2UzZTNlM2UzZTNlM2UiLCJpc3N1ZWRfYXRfbXMiOjE3OTk5OTk5OTkwMDAsImlzc3VlciI6ImNsYXVzdHJ1bSIsImtpbmQiOiJmbGVldC1ncmFudC92MSIsInBheWxvYWRfZGlnZXN0IjoiMDQzY2ExZGRkZThkMGUwZjAxNWY3Yjg2MDM4MWJkOWFjNmIzYTAzMTNkMmRjZGU4Mjg3NDc3MGU2MjZlN2IyYSJ9"
+              }
+            ]
+          },
+          "kind": "grant",
+          "lateExecution": "notify_only",
+          "materialDamage": false,
+          "onExpiry": "deny",
+          "options": [
+            {
+              "effect": "grant",
+              "id": "approve",
+              "label": "Approve"
+            },
+            {
+              "effect": "decline",
+              "id": "decline",
+              "label": "Decline"
+            }
+          ],
+          "prompt": "2 permissions for 1 Fonso and 1 automation, on Study computer.",
+          "requesterLabel": "reserved:claustrum",
+          "requesterName": "Credential Vault",
+          "scope": {},
+          "state": "answered",
+          "subject": {
+            "label": "Credential Vault"
+          },
+          "target": {
+            "kind": "grant",
+            "label": "Grant"
+          },
+          "title": "Keep these permissions?",
+          "urgency": "normal"
+        },
+        "ok": true
+      }
+    },
+    "filer_get": {
+      "method": "consent.get",
+      "params": {
+        "elicitation_id": "el_1"
+      },
+      "reply": {
+        "answered_at_ms": 1800000000000,
+        "answered_choice_id": "decline",
+        "answered_device": "20000000000000000000000000000000",
+        "answered_uptime_ms": 0,
+        "created_at_ms": 1800000000000,
+        "default": "decline",
+        "elicitation_id": "el_1",
+        "expires_at_ms": 1800000100000,
+        "facts": [
+          {
+            "label": "Can send",
+            "value": "Use this secret"
+          },
+          {
+            "label": "Can send",
+            "value": "Use this secret"
+          }
+        ],
+        "grant": {
+          "records": [
+            {
+              "payload_b64url": "eyJjb21wdXRlcnMiOlsiMTAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAiXSwiZGVjaXNpb24iOiJrZWVwX2V4aXN0aW5nIiwiZXhwaXJlc19hdF9tcyI6bnVsbCwiZ3JhbnRfaWQiOiI0MDQwNDA0MDQwNDA0MDQwNDA0MDQwNDA0MDQwNDA0MCIsImlzc3VlciI6ImNsYXVzdHJ1bSIsImtpbmQiOiJncmFudC1wYXlsb2FkL3YyIiwicmVwbGFjZXMiOltdLCJyb3dzIjpbeyJhY3Rpb25zIjpbeyJkZWZpbml0aW9uX2RpZ2VzdCI6IjY4ODMwMjY5ZjNkYmVhZTBmYjk1Yzg5YTM1MjJiNzAzYTlkZGU0Y2ZkNjczYzk5ZGI2Njc5NTRmM2U0ZjhiYmUiLCJlZmZlY3QiOiJzZW5kIiwiaWQiOiJ1c2UiLCJsYWJlbCI6IlVzZSB0aGlzIHNlY3JldCJ9XSwiaG9sZGVyIjp7ImFnZW50X2lkIjoiYWdlbnQtQSIsImtpbmQiOiJhZ2VudCIsIndvcmtlcnMiOmZhbHNlfSwic3ViamVjdCI6eyJkZXN0aW5hdGlvbiI6eyJraW5kIjoiYWdlbnRfYXBpX2tleSIsInVzZSI6eyJob3N0IjoiYXBpLmdpdGh1Yi5jb20iLCJsb2NhdGlvbiI6ImF1dGhvcml6YXRpb25fYmVhcmVyIiwicGF0aF9wcmVmaXgiOiIvcmVwb3MifX0sImlkIjoiZ2l0aHViLXRva2VuIiwia2luZCI6InNlY3JldCJ9fV19",
+              "record_b64url": "eyJjb21wdXRlcnMiOlsiMTAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAiXSwiZGVsaXZlcl91bnRpbF9tcyI6MTgwMDAwMDYwMDAwMCwiZmxlZXRfaWQiOiIxMjEyMTIxMjEyMTIxMjEyMTIxMjEyMTIxMjEyMTIxMiIsImlkIjoiNDA0MDQwNDA0MDQwNDA0MDQwNDA0MDQwNDA0MDQwNDAiLCJpc3N1ZWRfYXRfbXMiOjE3OTk5OTk5OTkwMDAsImlzc3VlciI6ImNsYXVzdHJ1bSIsImtpbmQiOiJmbGVldC1ncmFudC92MSIsInBheWxvYWRfZGlnZXN0IjoiZjk1ZTc3Y2FhM2E4NzU1YTliY2I2NTcyYTcwN2EzM2JkMjgwMDY0NmVjYTUzN2ViODQ1MjdmZjM0MjU3OGNkMyJ9"
+            },
+            {
+              "payload_b64url": "eyJjb21wdXRlcnMiOlsiMTAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAiXSwiZGVjaXNpb24iOiJrZWVwX2V4aXN0aW5nIiwiZXhwaXJlc19hdF9tcyI6bnVsbCwiZ3JhbnRfaWQiOiIzZTNlM2UzZTNlM2UzZTNlM2UzZTNlM2UzZTNlM2UzZSIsImlzc3VlciI6ImNsYXVzdHJ1bSIsImtpbmQiOiJncmFudC1wYXlsb2FkL3YyIiwicmVwbGFjZXMiOltdLCJyb3dzIjpbeyJhY3Rpb25zIjpbeyJkZWZpbml0aW9uX2RpZ2VzdCI6IjY4ODMwMjY5ZjNkYmVhZTBmYjk1Yzg5YTM1MjJiNzAzYTlkZGU0Y2ZkNjczYzk5ZGI2Njc5NTRmM2U0ZjhiYmUiLCJlZmZlY3QiOiJzZW5kIiwiaWQiOiJ1c2UiLCJsYWJlbCI6IlVzZSB0aGlzIHNlY3JldCJ9XSwiaG9sZGVyIjp7ImNvZGVfaGFzaCI6ImFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWIiLCJmbG93X2lkIjoiZGFpbHktZmV0Y2giLCJpbnN0YWxsX2lkIjoiaW5zdGFsbC1BIiwia2luZCI6ImZsb3ciLCJtYWNoaW5lX2lkIjoiMTAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAiLCJ2ZXJzaW9uIjo3fSwibWV0aG9kcyI6WyJHRVQiLCJQT1NUIl0sInN1YmplY3QiOnsiZGVzdGluYXRpb24iOnsia2luZCI6ImFnZW50X2FwaV9rZXkiLCJ1c2UiOnsiaG9zdCI6ImFwaS5naXRodWIuY29tIiwibG9jYXRpb24iOiJhdXRob3JpemF0aW9uX2JlYXJlciIsInBhdGhfcHJlZml4IjoiL3JlcG9zIn19LCJpZCI6ImdpdGh1Yi10b2tlbiIsImtpbmQiOiJzZWNyZXQifX1dfQ",
+              "record_b64url": "eyJjb21wdXRlcnMiOlsiMTAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAiXSwiZGVsaXZlcl91bnRpbF9tcyI6MTgwMDAwMDEwMDAwMCwiZmxlZXRfaWQiOiIxMjEyMTIxMjEyMTIxMjEyMTIxMjEyMTIxMjEyMTIxMiIsImlkIjoiM2UzZTNlM2UzZTNlM2UzZTNlM2UzZTNlM2UzZTNlM2UiLCJpc3N1ZWRfYXRfbXMiOjE3OTk5OTk5OTkwMDAsImlzc3VlciI6ImNsYXVzdHJ1bSIsImtpbmQiOiJmbGVldC1ncmFudC92MSIsInBheWxvYWRfZGlnZXN0IjoiMDQzY2ExZGRkZThkMGUwZjAxNWY3Yjg2MDM4MWJkOWFjNmIzYTAzMTNkMmRjZGU4Mjg3NDc3MGU2MjZlN2IyYSJ9"
+            }
+          ]
+        },
+        "kind": "grant",
+        "late_execution": "notify_only",
+        "material_damage": false,
+        "on_expiry": "deny",
+        "options": [
+          {
+            "effect": "grant",
+            "id": "approve",
+            "label": "Approve"
+          },
+          {
+            "effect": "decline",
+            "id": "decline",
+            "label": "Decline"
+          }
+        ],
+        "prompt": "2 permissions on 1 computer.",
+        "requester_label": "reserved:claustrum",
+        "scope": {},
+        "state": "answered",
+        "subject": {
+          "label": "Credential Vault"
+        },
+        "target": {
+          "kind": "grant",
+          "label": "Grant"
+        },
+        "title": "Keep these permissions?",
+        "urgency": "normal"
+      }
+    }
+  },
+  "filing": {
+    "method": "consent.request",
+    "params": {
+      "grant": {
+        "records": [
+          {
+            "payload_b64url": "eyJjb21wdXRlcnMiOlsiMTAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAiXSwiZGVjaXNpb24iOiJrZWVwX2V4aXN0aW5nIiwiZXhwaXJlc19hdF9tcyI6bnVsbCwiZ3JhbnRfaWQiOiI0MDQwNDA0MDQwNDA0MDQwNDA0MDQwNDA0MDQwNDA0MCIsImlzc3VlciI6ImNsYXVzdHJ1bSIsImtpbmQiOiJncmFudC1wYXlsb2FkL3YyIiwicmVwbGFjZXMiOltdLCJyb3dzIjpbeyJhY3Rpb25zIjpbeyJkZWZpbml0aW9uX2RpZ2VzdCI6IjY4ODMwMjY5ZjNkYmVhZTBmYjk1Yzg5YTM1MjJiNzAzYTlkZGU0Y2ZkNjczYzk5ZGI2Njc5NTRmM2U0ZjhiYmUiLCJlZmZlY3QiOiJzZW5kIiwiaWQiOiJ1c2UiLCJsYWJlbCI6IlVzZSB0aGlzIHNlY3JldCJ9XSwiaG9sZGVyIjp7ImFnZW50X2lkIjoiYWdlbnQtQSIsImtpbmQiOiJhZ2VudCIsIndvcmtlcnMiOmZhbHNlfSwic3ViamVjdCI6eyJkZXN0aW5hdGlvbiI6eyJraW5kIjoiYWdlbnRfYXBpX2tleSIsInVzZSI6eyJob3N0IjoiYXBpLmdpdGh1Yi5jb20iLCJsb2NhdGlvbiI6ImF1dGhvcml6YXRpb25fYmVhcmVyIiwicGF0aF9wcmVmaXgiOiIvcmVwb3MifX0sImlkIjoiZ2l0aHViLXRva2VuIiwia2luZCI6InNlY3JldCJ9fV19",
+            "record_b64url": "eyJjb21wdXRlcnMiOlsiMTAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAiXSwiZGVsaXZlcl91bnRpbF9tcyI6MTgwMDAwMDYwMDAwMCwiZmxlZXRfaWQiOiIxMjEyMTIxMjEyMTIxMjEyMTIxMjEyMTIxMjEyMTIxMiIsImlkIjoiNDA0MDQwNDA0MDQwNDA0MDQwNDA0MDQwNDA0MDQwNDAiLCJpc3N1ZWRfYXRfbXMiOjE3OTk5OTk5OTkwMDAsImlzc3VlciI6ImNsYXVzdHJ1bSIsImtpbmQiOiJmbGVldC1ncmFudC92MSIsInBheWxvYWRfZGlnZXN0IjoiZjk1ZTc3Y2FhM2E4NzU1YTliY2I2NTcyYTcwN2EzM2JkMjgwMDY0NmVjYTUzN2ViODQ1MjdmZjM0MjU3OGNkMyJ9"
+          },
+          {
+            "payload_b64url": "eyJjb21wdXRlcnMiOlsiMTAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAiXSwiZGVjaXNpb24iOiJrZWVwX2V4aXN0aW5nIiwiZXhwaXJlc19hdF9tcyI6bnVsbCwiZ3JhbnRfaWQiOiIzZTNlM2UzZTNlM2UzZTNlM2UzZTNlM2UzZTNlM2UzZSIsImlzc3VlciI6ImNsYXVzdHJ1bSIsImtpbmQiOiJncmFudC1wYXlsb2FkL3YyIiwicmVwbGFjZXMiOltdLCJyb3dzIjpbeyJhY3Rpb25zIjpbeyJkZWZpbml0aW9uX2RpZ2VzdCI6IjY4ODMwMjY5ZjNkYmVhZTBmYjk1Yzg5YTM1MjJiNzAzYTlkZGU0Y2ZkNjczYzk5ZGI2Njc5NTRmM2U0ZjhiYmUiLCJlZmZlY3QiOiJzZW5kIiwiaWQiOiJ1c2UiLCJsYWJlbCI6IlVzZSB0aGlzIHNlY3JldCJ9XSwiaG9sZGVyIjp7ImNvZGVfaGFzaCI6ImFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWIiLCJmbG93X2lkIjoiZGFpbHktZmV0Y2giLCJpbnN0YWxsX2lkIjoiaW5zdGFsbC1BIiwia2luZCI6ImZsb3ciLCJtYWNoaW5lX2lkIjoiMTAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAiLCJ2ZXJzaW9uIjo3fSwibWV0aG9kcyI6WyJHRVQiLCJQT1NUIl0sInN1YmplY3QiOnsiZGVzdGluYXRpb24iOnsia2luZCI6ImFnZW50X2FwaV9rZXkiLCJ1c2UiOnsiaG9zdCI6ImFwaS5naXRodWIuY29tIiwibG9jYXRpb24iOiJhdXRob3JpemF0aW9uX2JlYXJlciIsInBhdGhfcHJlZml4IjoiL3JlcG9zIn19LCJpZCI6ImdpdGh1Yi10b2tlbiIsImtpbmQiOiJzZWNyZXQifX1dfQ",
+            "record_b64url": "eyJjb21wdXRlcnMiOlsiMTAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAiXSwiZGVsaXZlcl91bnRpbF9tcyI6MTgwMDAwMDEwMDAwMCwiZmxlZXRfaWQiOiIxMjEyMTIxMjEyMTIxMjEyMTIxMjEyMTIxMjEyMTIxMiIsImlkIjoiM2UzZTNlM2UzZTNlM2UzZTNlM2UzZTNlM2UzZTNlM2UiLCJpc3N1ZWRfYXRfbXMiOjE3OTk5OTk5OTkwMDAsImlzc3VlciI6ImNsYXVzdHJ1bSIsImtpbmQiOiJmbGVldC1ncmFudC92MSIsInBheWxvYWRfZGlnZXN0IjoiMDQzY2ExZGRkZThkMGUwZjAxNWY3Yjg2MDM4MWJkOWFjNmIzYTAzMTNkMmRjZGU4Mjg3NDc3MGU2MjZlN2IyYSJ9"
+          }
+        ]
+      },
+      "kind": "grant"
+    },
+    "reply": {
+      "elicitation_id": "el_1"
+    }
+  },
+  "get": {
+    "method": "consent.get",
+    "params": {
+      "clientFeatures": [
+        "grant-card",
+        "grant-card-groups",
+        "grant-card-secrets",
+        "grant-card-batch"
+      ],
+      "elicitationId": "el_1"
+    },
+    "reply": {
+      "createdAtMs": 1800000000000,
+      "default": "decline",
+      "elicitationId": "el_1",
+      "expiresAtMs": 1800000100000,
+      "facts": [
+        {
+          "label": "Can send",
+          "value": "Use this secret"
+        },
+        {
+          "label": "Can send",
+          "value": "Use this secret"
+        }
+      ],
+      "grant": {
+        "records": [
+          {
+            "card": {
+              "computers": [
+                {
+                  "clash": false,
+                  "machine_id": "10000000000000000000000000000000",
+                  "name": "Study computer",
+                  "name_source": "paired",
+                  "short_id": "10000000"
+                }
+              ],
+              "decision": "keep_existing",
+              "expert": {
+                "grant_id": "40404040404040404040404040404040",
+                "issuer": "claustrum",
+                "rows": [
+                  {
+                    "actions": [
+                      {
+                        "definition_digest": "68830269f3dbeae0fb95c89a3522b703a9dde4cfd673c99db667954f3e4f8bbe",
+                        "id": "use"
+                      }
+                    ],
+                    "row_key": "agent:agent-A|secret:github-token|*"
+                  }
+                ]
+              },
+              "expires_at_ms": null,
+              "replaces": [],
+              "rows": [
+                {
+                  "changes": [],
+                  "holder": {
+                    "id": "agent-A",
+                    "name": "Cedar",
+                    "name_source": "directory",
+                    "workers": false
+                  },
+                  "reads": [],
+                  "resource": null,
+                  "row_key": "agent:agent-A|secret:github-token|*",
+                  "sends": [
+                    "Use this secret"
+                  ],
+                  "subject": {
+                    "destination": {
+                      "kind": "agent_api_key",
+                      "use": {
+                        "host": "api.github.com",
+                        "location": "authorization_bearer",
+                        "path_prefix": "/repos"
+                      }
+                    },
+                    "destination_line": "Sent only to api.github.com/repos",
+                    "id": "github-token",
+                    "name": "Secret github-token",
+                    "name_source": "payload"
+                  }
+                }
+              ],
+              "title": "Keep these permissions?"
+            },
+            "payload_b64url": "eyJjb21wdXRlcnMiOlsiMTAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAiXSwiZGVjaXNpb24iOiJrZWVwX2V4aXN0aW5nIiwiZXhwaXJlc19hdF9tcyI6bnVsbCwiZ3JhbnRfaWQiOiI0MDQwNDA0MDQwNDA0MDQwNDA0MDQwNDA0MDQwNDA0MCIsImlzc3VlciI6ImNsYXVzdHJ1bSIsImtpbmQiOiJncmFudC1wYXlsb2FkL3YyIiwicmVwbGFjZXMiOltdLCJyb3dzIjpbeyJhY3Rpb25zIjpbeyJkZWZpbml0aW9uX2RpZ2VzdCI6IjY4ODMwMjY5ZjNkYmVhZTBmYjk1Yzg5YTM1MjJiNzAzYTlkZGU0Y2ZkNjczYzk5ZGI2Njc5NTRmM2U0ZjhiYmUiLCJlZmZlY3QiOiJzZW5kIiwiaWQiOiJ1c2UiLCJsYWJlbCI6IlVzZSB0aGlzIHNlY3JldCJ9XSwiaG9sZGVyIjp7ImFnZW50X2lkIjoiYWdlbnQtQSIsImtpbmQiOiJhZ2VudCIsIndvcmtlcnMiOmZhbHNlfSwic3ViamVjdCI6eyJkZXN0aW5hdGlvbiI6eyJraW5kIjoiYWdlbnRfYXBpX2tleSIsInVzZSI6eyJob3N0IjoiYXBpLmdpdGh1Yi5jb20iLCJsb2NhdGlvbiI6ImF1dGhvcml6YXRpb25fYmVhcmVyIiwicGF0aF9wcmVmaXgiOiIvcmVwb3MifX0sImlkIjoiZ2l0aHViLXRva2VuIiwia2luZCI6InNlY3JldCJ9fV19",
+            "record_b64url": "eyJjb21wdXRlcnMiOlsiMTAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAiXSwiZGVsaXZlcl91bnRpbF9tcyI6MTgwMDAwMDYwMDAwMCwiZmxlZXRfaWQiOiIxMjEyMTIxMjEyMTIxMjEyMTIxMjEyMTIxMjEyMTIxMiIsImlkIjoiNDA0MDQwNDA0MDQwNDA0MDQwNDA0MDQwNDA0MDQwNDAiLCJpc3N1ZWRfYXRfbXMiOjE3OTk5OTk5OTkwMDAsImlzc3VlciI6ImNsYXVzdHJ1bSIsImtpbmQiOiJmbGVldC1ncmFudC92MSIsInBheWxvYWRfZGlnZXN0IjoiZjk1ZTc3Y2FhM2E4NzU1YTliY2I2NTcyYTcwN2EzM2JkMjgwMDY0NmVjYTUzN2ViODQ1MjdmZjM0MjU3OGNkMyJ9"
+          },
+          {
+            "card": {
+              "computers": [
+                {
+                  "clash": false,
+                  "machine_id": "10000000000000000000000000000000",
+                  "name": "Study computer",
+                  "name_source": "paired",
+                  "short_id": "10000000"
+                }
+              ],
+              "decision": "keep_existing",
+              "expert": {
+                "grant_id": "3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e",
+                "issuer": "claustrum",
+                "rows": [
+                  {
+                    "actions": [
+                      {
+                        "definition_digest": "68830269f3dbeae0fb95c89a3522b703a9dde4cfd673c99db667954f3e4f8bbe",
+                        "id": "use"
+                      }
+                    ],
+                    "row_key": "flow:10000000000000000000000000000000:daily-fetch:install-A:7:abababababababababababababababababababababababababababababababab|secret:github-token|*"
+                  }
+                ]
+              },
+              "expires_at_ms": null,
+              "replaces": [],
+              "rows": [
+                {
+                  "changes": [],
+                  "holder": {
+                    "flow": {
+                      "code_hash_short": "abababababab",
+                      "computer": {
+                        "name": "Study computer",
+                        "name_source": "paired"
+                      },
+                      "flow_id": "daily-fetch",
+                      "install_id": "install-A",
+                      "machine_id": "10000000000000000000000000000000",
+                      "version": 7
+                    },
+                    "id": "daily-fetch",
+                    "name": "daily-fetch",
+                    "name_source": "payload"
+                  },
+                  "methods": [
+                    "GET",
+                    "POST"
+                  ],
+                  "reads": [],
+                  "resource": null,
+                  "row_key": "flow:10000000000000000000000000000000:daily-fetch:install-A:7:abababababababababababababababababababababababababababababababab|secret:github-token|*",
+                  "sends": [
+                    "Use this secret"
+                  ],
+                  "subject": {
+                    "destination": {
+                      "kind": "agent_api_key",
+                      "use": {
+                        "host": "api.github.com",
+                        "location": "authorization_bearer",
+                        "path_prefix": "/repos"
+                      }
+                    },
+                    "destination_line": "Sent only to api.github.com/repos",
+                    "id": "github-token",
+                    "name": "Secret github-token",
+                    "name_source": "payload"
+                  }
+                }
+              ],
+              "title": "Keep these permissions?"
+            },
+            "payload_b64url": "eyJjb21wdXRlcnMiOlsiMTAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAiXSwiZGVjaXNpb24iOiJrZWVwX2V4aXN0aW5nIiwiZXhwaXJlc19hdF9tcyI6bnVsbCwiZ3JhbnRfaWQiOiIzZTNlM2UzZTNlM2UzZTNlM2UzZTNlM2UzZTNlM2UzZSIsImlzc3VlciI6ImNsYXVzdHJ1bSIsImtpbmQiOiJncmFudC1wYXlsb2FkL3YyIiwicmVwbGFjZXMiOltdLCJyb3dzIjpbeyJhY3Rpb25zIjpbeyJkZWZpbml0aW9uX2RpZ2VzdCI6IjY4ODMwMjY5ZjNkYmVhZTBmYjk1Yzg5YTM1MjJiNzAzYTlkZGU0Y2ZkNjczYzk5ZGI2Njc5NTRmM2U0ZjhiYmUiLCJlZmZlY3QiOiJzZW5kIiwiaWQiOiJ1c2UiLCJsYWJlbCI6IlVzZSB0aGlzIHNlY3JldCJ9XSwiaG9sZGVyIjp7ImNvZGVfaGFzaCI6ImFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWIiLCJmbG93X2lkIjoiZGFpbHktZmV0Y2giLCJpbnN0YWxsX2lkIjoiaW5zdGFsbC1BIiwia2luZCI6ImZsb3ciLCJtYWNoaW5lX2lkIjoiMTAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAiLCJ2ZXJzaW9uIjo3fSwibWV0aG9kcyI6WyJHRVQiLCJQT1NUIl0sInN1YmplY3QiOnsiZGVzdGluYXRpb24iOnsia2luZCI6ImFnZW50X2FwaV9rZXkiLCJ1c2UiOnsiaG9zdCI6ImFwaS5naXRodWIuY29tIiwibG9jYXRpb24iOiJhdXRob3JpemF0aW9uX2JlYXJlciIsInBhdGhfcHJlZml4IjoiL3JlcG9zIn19LCJpZCI6ImdpdGh1Yi10b2tlbiIsImtpbmQiOiJzZWNyZXQifX1dfQ",
+            "record_b64url": "eyJjb21wdXRlcnMiOlsiMTAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAiXSwiZGVsaXZlcl91bnRpbF9tcyI6MTgwMDAwMDEwMDAwMCwiZmxlZXRfaWQiOiIxMjEyMTIxMjEyMTIxMjEyMTIxMjEyMTIxMjEyMTIxMiIsImlkIjoiM2UzZTNlM2UzZTNlM2UzZTNlM2UzZTNlM2UzZTNlM2UiLCJpc3N1ZWRfYXRfbXMiOjE3OTk5OTk5OTkwMDAsImlzc3VlciI6ImNsYXVzdHJ1bSIsImtpbmQiOiJmbGVldC1ncmFudC92MSIsInBheWxvYWRfZGlnZXN0IjoiMDQzY2ExZGRkZThkMGUwZjAxNWY3Yjg2MDM4MWJkOWFjNmIzYTAzMTNkMmRjZGU4Mjg3NDc3MGU2MjZlN2IyYSJ9"
+          }
+        ]
+      },
+      "kind": "grant",
+      "lateExecution": "notify_only",
+      "materialDamage": false,
+      "onExpiry": "deny",
+      "options": [
+        {
+          "effect": "grant",
+          "id": "approve",
+          "label": "Approve"
+        },
+        {
+          "effect": "decline",
+          "id": "decline",
+          "label": "Decline"
+        }
+      ],
+      "prompt": "2 permissions for 1 Fonso and 1 automation, on Study computer.",
+      "requesterLabel": "reserved:claustrum",
+      "requesterName": "Credential Vault",
+      "scope": {},
+      "state": "pending",
+      "subject": {
+        "label": "Credential Vault"
+      },
+      "target": {
+        "kind": "grant",
+        "label": "Grant"
+      },
+      "title": "Keep these permissions?",
+      "urgency": "normal"
+    }
+  }
+}

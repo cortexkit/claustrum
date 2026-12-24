@@ -8,7 +8,7 @@ use crate::agent_secret::{
 
 const TEST_HOST: &str = "x.test";
 
-fn decode_payload(
+pub(super) fn decode_payload(
     record: &Record,
     payload: &[u8],
 ) -> Result<GrantPayload, cingulate_grant::Refusal> {

@@ -9,6 +9,8 @@ use credentials_core::{fleet_record_guard::with_fixed_ids, CredentialKind, Vault
 use rusqlite::OptionalExtension;
 use subc_protocol::FrameType;
 
+#[path = "approvals_list_replay.rs"]
+mod approvals_list_replay;
 #[path = "flow_install_status_samples.rs"]
 mod flow_install_status_samples;
 #[path = "permissions_entry_row_samples.rs"]

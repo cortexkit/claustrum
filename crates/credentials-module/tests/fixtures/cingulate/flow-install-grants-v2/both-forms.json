@@ -1,0 +1,350 @@
+{
+  "grant-signatures-after-the-list": {
+    "method": "consent.answer",
+    "params": {
+      "choiceId": "install",
+      "clientFeatures": [
+        "secret-use-approval",
+        "flow-install-grants"
+      ],
+      "elicitationId": "el_1",
+      "grantSignatures": [
+        {
+          "grant_id": "0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b",
+          "signature_b64url": "MEQCIGRc9VD8dsQ6iFk0qAeJv8ppbrn92LmTVQMDwlEcn6LEAiA-o-UrLyneAV-ecizrc-XPiesAY6g7bOY7hJxptb6HDA",
+          "signer": "c8f193e678e762f9c4b28fc9e11a6e43d5cd792d2e1e376e56b80a76f22744ac"
+        },
+        {
+          "grant_id": "0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c",
+          "signature_b64url": "MEUCIQDzIVKKCcrYTY1V1SQf9lI4kmV6m42MsnirWptDJSoKmAIgVvAOmrP67SO2NyX6q1yqhgMGBdvJsCOum2zrLYo8jYA",
+          "signer": "c8f193e678e762f9c4b28fc9e11a6e43d5cd792d2e1e376e56b80a76f22744ac"
+        }
+      ]
+    },
+    "reply": {
+      "code": "conflict",
+      "elicitation": {
+        "answeredAtMs": 1800000000000,
+        "answeredChoiceId": "install",
+        "answeredDevice": "20000000000000000000000000000000",
+        "createdAtMs": 1800000000000,
+        "default": "decline",
+        "elicitationId": "el_1",
+        "expiresAtMs": 1800000600000,
+        "facts": [],
+        "flowInstall": {
+          "flow": "daily-fetch",
+          "flow_identity": {
+            "code_hash": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+            "flow_id": "daily-fetch",
+            "install_id": "install-A",
+            "version": 7
+          },
+          "secrets": [
+            {
+              "grant": {
+                "payload_b64url": "eyJjb21wdXRlcnMiOlsiMTAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAiXSwiZGVjaXNpb24iOiJ1c2UiLCJleHBpcmVzX2F0X21zIjpudWxsLCJncmFudF9pZCI6IjBiMGIwYjBiMGIwYjBiMGIwYjBiMGIwYjBiMGIwYjBiIiwiaXNzdWVyIjoiY2xhdXN0cnVtIiwia2luZCI6ImdyYW50LXBheWxvYWQvdjIiLCJyZXBsYWNlcyI6W10sInJvd3MiOlt7ImFjdGlvbnMiOlt7ImRlZmluaXRpb25fZGlnZXN0IjoiNjg4MzAyNjlmM2RiZWFlMGZiOTVjODlhMzUyMmI3MDNhOWRkZTRjZmQ2NzNjOTlkYjY2Nzk1NGYzZTRmOGJiZSIsImVmZmVjdCI6InNlbmQiLCJpZCI6InVzZSIsImxhYmVsIjoiVXNlIHRoaXMgc2VjcmV0In1dLCJob2xkZXIiOnsiY29kZV9oYXNoIjoiMDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWYwMTIzNDU2Nzg5YWJjZGVmMDEyMzQ1Njc4OWFiY2RlZiIsImZsb3dfaWQiOiJkYWlseS1mZXRjaCIsImluc3RhbGxfaWQiOiJpbnN0YWxsLUEiLCJraW5kIjoiZmxvdyIsIm1hY2hpbmVfaWQiOiIxMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMCIsInZlcnNpb24iOjd9LCJtZXRob2RzIjpbIkdFVCIsIlBPU1QiXSwic3ViamVjdCI6eyJkZXN0aW5hdGlvbiI6eyJraW5kIjoiYWdlbnRfYXBpX2tleSIsInVzZSI6eyJob3N0IjoiYXBpLmdpdGh1Yi5jb20iLCJsb2NhdGlvbiI6ImF1dGhvcml6YXRpb25fYmVhcmVyIiwicGF0aF9wcmVmaXgiOiIvcmVwb3MifX0sImlkIjoiZ2l0aHViLXRva2VuIiwia2luZCI6InNlY3JldCJ9fV19",
+                "record_b64url": "eyJjb21wdXRlcnMiOlsiMTAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAiXSwiZGVsaXZlcl91bnRpbF9tcyI6MTgwMDAwMDYwMDAwMCwiZmxlZXRfaWQiOiIxMjEyMTIxMjEyMTIxMjEyMTIxMjEyMTIxMjEyMTIxMiIsImlkIjoiMGIwYjBiMGIwYjBiMGIwYjBiMGIwYjBiMGIwYjBiMGIiLCJpc3N1ZWRfYXRfbXMiOjE3OTk5OTk5OTkwMDAsImlzc3VlciI6ImNsYXVzdHJ1bSIsImtpbmQiOiJmbGVldC1ncmFudC92MSIsInBheWxvYWRfZGlnZXN0IjoiZjA2YzgxYjBmNzI0YWFhODQzNjI5N2VkMWZiOWRiMDhmOWIwMTU1YTA4OTVhZTg4MjdmMzU2ZWY1YmJkNzVmYSJ9",
+                "rows": [
+                  {
+                    "changes": [],
+                    "holder": {
+                      "flow": {
+                        "code_hash_short": "0123456789ab",
+                        "computer": {
+                          "name": "Study computer",
+                          "name_source": "paired"
+                        },
+                        "flow_id": "daily-fetch",
+                        "install_id": "install-A",
+                        "machine_id": "10000000000000000000000000000000",
+                        "version": 7
+                      },
+                      "id": "daily-fetch",
+                      "name": "daily-fetch",
+                      "name_source": "payload"
+                    },
+                    "methods": [
+                      "GET",
+                      "POST"
+                    ],
+                    "reads": [],
+                    "resource": null,
+                    "row_key": "flow:10000000000000000000000000000000:daily-fetch:install-A:7:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef|secret:github-token|*",
+                    "sends": [
+                      "Use this secret"
+                    ],
+                    "subject": {
+                      "destination": {
+                        "kind": "agent_api_key",
+                        "use": {
+                          "host": "api.github.com",
+                          "location": "authorization_bearer",
+                          "path_prefix": "/repos"
+                        }
+                      },
+                      "destination_line": "Sent only to api.github.com/repos",
+                      "id": "github-token",
+                      "name": "Secret github-token",
+                      "name_source": "payload"
+                    }
+                  }
+                ]
+              },
+              "request_id": "01HF7YAT000000000000000011"
+            },
+            {
+              "grant": {
+                "payload_b64url": "eyJjb21wdXRlcnMiOlsiMTAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAiXSwiZGVjaXNpb24iOiJ1c2UiLCJleHBpcmVzX2F0X21zIjpudWxsLCJncmFudF9pZCI6IjBjMGMwYzBjMGMwYzBjMGMwYzBjMGMwYzBjMGMwYzBjIiwiaXNzdWVyIjoiY2xhdXN0cnVtIiwia2luZCI6ImdyYW50LXBheWxvYWQvdjIiLCJyZXBsYWNlcyI6W10sInJvd3MiOlt7ImFjdGlvbnMiOlt7ImRlZmluaXRpb25fZGlnZXN0IjoiNjg4MzAyNjlmM2RiZWFlMGZiOTVjODlhMzUyMmI3MDNhOWRkZTRjZmQ2NzNjOTlkYjY2Nzk1NGYzZTRmOGJiZSIsImVmZmVjdCI6InNlbmQiLCJpZCI6InVzZSIsImxhYmVsIjoiVXNlIHRoaXMgc2VjcmV0In1dLCJob2xkZXIiOnsiY29kZV9oYXNoIjoiMDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWYwMTIzNDU2Nzg5YWJjZGVmMDEyMzQ1Njc4OWFiY2RlZiIsImZsb3dfaWQiOiJkYWlseS1mZXRjaCIsImluc3RhbGxfaWQiOiJpbnN0YWxsLUEiLCJraW5kIjoiZmxvdyIsIm1hY2hpbmVfaWQiOiIxMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMCIsInZlcnNpb24iOjd9LCJzdWJqZWN0Ijp7ImRlc3RpbmF0aW9uIjp7ImtpbmQiOiJzaXRlX2xvZ2luIiwidXNlIjp7Im9yaWdpbiI6Imh0dHBzOi8vYWNjb3VudHMuZXhhbXBsZS5jb20ifX0sImlkIjoic2l0ZS1wYXNzd29yZCIsImtpbmQiOiJzZWNyZXQifX1dfQ",
+                "record_b64url": "eyJjb21wdXRlcnMiOlsiMTAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAiXSwiZGVsaXZlcl91bnRpbF9tcyI6MTgwMDAwMDYwMDAwMCwiZmxlZXRfaWQiOiIxMjEyMTIxMjEyMTIxMjEyMTIxMjEyMTIxMjEyMTIxMiIsImlkIjoiMGMwYzBjMGMwYzBjMGMwYzBjMGMwYzBjMGMwYzBjMGMiLCJpc3N1ZWRfYXRfbXMiOjE3OTk5OTk5OTkwMDAsImlzc3VlciI6ImNsYXVzdHJ1bSIsImtpbmQiOiJmbGVldC1ncmFudC92MSIsInBheWxvYWRfZGlnZXN0IjoiY2QwMDZkZjZjMWI5NDNiOGExZjVjNjc2ZTUwYjMyNzgwODQ2N2NiYmEwZTNhZjc0M2VmMDgyMzQ1MTk2NzFhZCJ9",
+                "rows": [
+                  {
+                    "changes": [],
+                    "holder": {
+                      "flow": {
+                        "code_hash_short": "0123456789ab",
+                        "computer": {
+                          "name": "Study computer",
+                          "name_source": "paired"
+                        },
+                        "flow_id": "daily-fetch",
+                        "install_id": "install-A",
+                        "machine_id": "10000000000000000000000000000000",
+                        "version": 7
+                      },
+                      "id": "daily-fetch",
+                      "name": "daily-fetch",
+                      "name_source": "payload"
+                    },
+                    "reads": [],
+                    "resource": null,
+                    "row_key": "flow:10000000000000000000000000000000:daily-fetch:install-A:7:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef|secret:site-password|*",
+                    "sends": [
+                      "Use this secret"
+                    ],
+                    "subject": {
+                      "destination": {
+                        "kind": "site_login",
+                        "use": {
+                          "origin": "https://accounts.example.com"
+                        }
+                      },
+                      "destination_line": "Sent only to https://accounts.example.com",
+                      "id": "site-password",
+                      "name": "Secret site-password",
+                      "name_source": "payload"
+                    }
+                  }
+                ]
+              },
+              "request_id": "01HF7YAT000000000000000012"
+            }
+          ]
+        },
+        "kind": "flow_install",
+        "lateExecution": "notify_only",
+        "materialDamage": false,
+        "onExpiry": "deny",
+        "options": [
+          {
+            "effect": "grant",
+            "id": "install",
+            "label": "Install"
+          },
+          {
+            "effect": "decline",
+            "id": "decline",
+            "label": "Decline"
+          }
+        ],
+        "prompt": "Review the automation and the vault access it will use.",
+        "requesterLabel": "reserved:basal",
+        "requesterName": "Automations",
+        "scope": {},
+        "state": "answered",
+        "subject": {
+          "label": "reserved:basal"
+        },
+        "target": {
+          "kind": "flow",
+          "label": "daily-fetch"
+        },
+        "title": "Install daily-fetch",
+        "urgency": "normal"
+      },
+      "ok": false
+    }
+  },
+  "the-list-after-grant-signatures": {
+    "method": "consent.answer",
+    "params": {
+      "choiceId": "install",
+      "clientFeatures": [
+        "secret-use-approval",
+        "flow-install-grants"
+      ],
+      "elicitationId": "el_1",
+      "grantListSignature": {
+        "digests": [
+          "773de7b3db34f3f557361e8cf9a6d1ecd24c03341b842e2b13618053e5ff8a77",
+          "aae123d17fbb0cb1878717f9953fed4a79d217dc79f00e0ffa47abfe95814115"
+        ],
+        "signature_b64url": "MEUCIQDmO009Gk0n9V85bFWfYHerx_8wYgPAJZY7OQB2ytNn1wIgWIA48XLbGooU66Ac9oAg_OHibQas2EyjIL9M3fffO_U",
+        "signer": "c8f193e678e762f9c4b28fc9e11a6e43d5cd792d2e1e376e56b80a76f22744ac"
+      }
+    },
+    "reply": {
+      "code": "conflict",
+      "elicitation": {
+        "answeredAtMs": 1800000000000,
+        "answeredChoiceId": "install",
+        "answeredDevice": "20000000000000000000000000000000",
+        "createdAtMs": 1800000000000,
+        "default": "decline",
+        "elicitationId": "el_1",
+        "expiresAtMs": 1800000600000,
+        "facts": [],
+        "flowInstall": {
+          "flow": "daily-fetch",
+          "flow_identity": {
+            "code_hash": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+            "flow_id": "daily-fetch",
+            "install_id": "install-A",
+            "version": 7
+          },
+          "secrets": [
+            {
+              "grant": {
+                "payload_b64url": "eyJjb21wdXRlcnMiOlsiMTAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAiXSwiZGVjaXNpb24iOiJ1c2UiLCJleHBpcmVzX2F0X21zIjpudWxsLCJncmFudF9pZCI6IjBiMGIwYjBiMGIwYjBiMGIwYjBiMGIwYjBiMGIwYjBiIiwiaXNzdWVyIjoiY2xhdXN0cnVtIiwia2luZCI6ImdyYW50LXBheWxvYWQvdjIiLCJyZXBsYWNlcyI6W10sInJvd3MiOlt7ImFjdGlvbnMiOlt7ImRlZmluaXRpb25fZGlnZXN0IjoiNjg4MzAyNjlmM2RiZWFlMGZiOTVjODlhMzUyMmI3MDNhOWRkZTRjZmQ2NzNjOTlkYjY2Nzk1NGYzZTRmOGJiZSIsImVmZmVjdCI6InNlbmQiLCJpZCI6InVzZSIsImxhYmVsIjoiVXNlIHRoaXMgc2VjcmV0In1dLCJob2xkZXIiOnsiY29kZV9oYXNoIjoiMDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWYwMTIzNDU2Nzg5YWJjZGVmMDEyMzQ1Njc4OWFiY2RlZiIsImZsb3dfaWQiOiJkYWlseS1mZXRjaCIsImluc3RhbGxfaWQiOiJpbnN0YWxsLUEiLCJraW5kIjoiZmxvdyIsIm1hY2hpbmVfaWQiOiIxMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMCIsInZlcnNpb24iOjd9LCJtZXRob2RzIjpbIkdFVCIsIlBPU1QiXSwic3ViamVjdCI6eyJkZXN0aW5hdGlvbiI6eyJraW5kIjoiYWdlbnRfYXBpX2tleSIsInVzZSI6eyJob3N0IjoiYXBpLmdpdGh1Yi5jb20iLCJsb2NhdGlvbiI6ImF1dGhvcml6YXRpb25fYmVhcmVyIiwicGF0aF9wcmVmaXgiOiIvcmVwb3MifX0sImlkIjoiZ2l0aHViLXRva2VuIiwia2luZCI6InNlY3JldCJ9fV19",
+                "record_b64url": "eyJjb21wdXRlcnMiOlsiMTAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAiXSwiZGVsaXZlcl91bnRpbF9tcyI6MTgwMDAwMDYwMDAwMCwiZmxlZXRfaWQiOiIxMjEyMTIxMjEyMTIxMjEyMTIxMjEyMTIxMjEyMTIxMiIsImlkIjoiMGIwYjBiMGIwYjBiMGIwYjBiMGIwYjBiMGIwYjBiMGIiLCJpc3N1ZWRfYXRfbXMiOjE3OTk5OTk5OTkwMDAsImlzc3VlciI6ImNsYXVzdHJ1bSIsImtpbmQiOiJmbGVldC1ncmFudC92MSIsInBheWxvYWRfZGlnZXN0IjoiZjA2YzgxYjBmNzI0YWFhODQzNjI5N2VkMWZiOWRiMDhmOWIwMTU1YTA4OTVhZTg4MjdmMzU2ZWY1YmJkNzVmYSJ9",
+                "rows": [
+                  {
+                    "changes": [],
+                    "holder": {
+                      "flow": {
+                        "code_hash_short": "0123456789ab",
+                        "computer": {
+                          "name": "Study computer",
+                          "name_source": "paired"
+                        },
+                        "flow_id": "daily-fetch",
+                        "install_id": "install-A",
+                        "machine_id": "10000000000000000000000000000000",
+                        "version": 7
+                      },
+                      "id": "daily-fetch",
+                      "name": "daily-fetch",
+                      "name_source": "payload"
+                    },
+                    "methods": [
+                      "GET",
+                      "POST"
+                    ],
+                    "reads": [],
+                    "resource": null,
+                    "row_key": "flow:10000000000000000000000000000000:daily-fetch:install-A:7:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef|secret:github-token|*",
+                    "sends": [
+                      "Use this secret"
+                    ],
+                    "subject": {
+                      "destination": {
+                        "kind": "agent_api_key",
+                        "use": {
+                          "host": "api.github.com",
+                          "location": "authorization_bearer",
+                          "path_prefix": "/repos"
+                        }
+                      },
+                      "destination_line": "Sent only to api.github.com/repos",
+                      "id": "github-token",
+                      "name": "Secret github-token",
+                      "name_source": "payload"
+                    }
+                  }
+                ]
+              },
+              "request_id": "01HF7YAT000000000000000011"
+            },
+            {
+              "grant": {
+                "payload_b64url": "eyJjb21wdXRlcnMiOlsiMTAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAiXSwiZGVjaXNpb24iOiJ1c2UiLCJleHBpcmVzX2F0X21zIjpudWxsLCJncmFudF9pZCI6IjBjMGMwYzBjMGMwYzBjMGMwYzBjMGMwYzBjMGMwYzBjIiwiaXNzdWVyIjoiY2xhdXN0cnVtIiwia2luZCI6ImdyYW50LXBheWxvYWQvdjIiLCJyZXBsYWNlcyI6W10sInJvd3MiOlt7ImFjdGlvbnMiOlt7ImRlZmluaXRpb25fZGlnZXN0IjoiNjg4MzAyNjlmM2RiZWFlMGZiOTVjODlhMzUyMmI3MDNhOWRkZTRjZmQ2NzNjOTlkYjY2Nzk1NGYzZTRmOGJiZSIsImVmZmVjdCI6InNlbmQiLCJpZCI6InVzZSIsImxhYmVsIjoiVXNlIHRoaXMgc2VjcmV0In1dLCJob2xkZXIiOnsiY29kZV9oYXNoIjoiMDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWYwMTIzNDU2Nzg5YWJjZGVmMDEyMzQ1Njc4OWFiY2RlZiIsImZsb3dfaWQiOiJkYWlseS1mZXRjaCIsImluc3RhbGxfaWQiOiJpbnN0YWxsLUEiLCJraW5kIjoiZmxvdyIsIm1hY2hpbmVfaWQiOiIxMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMCIsInZlcnNpb24iOjd9LCJzdWJqZWN0Ijp7ImRlc3RpbmF0aW9uIjp7ImtpbmQiOiJzaXRlX2xvZ2luIiwidXNlIjp7Im9yaWdpbiI6Imh0dHBzOi8vYWNjb3VudHMuZXhhbXBsZS5jb20ifX0sImlkIjoic2l0ZS1wYXNzd29yZCIsImtpbmQiOiJzZWNyZXQifX1dfQ",
+                "record_b64url": "eyJjb21wdXRlcnMiOlsiMTAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAiXSwiZGVsaXZlcl91bnRpbF9tcyI6MTgwMDAwMDYwMDAwMCwiZmxlZXRfaWQiOiIxMjEyMTIxMjEyMTIxMjEyMTIxMjEyMTIxMjEyMTIxMiIsImlkIjoiMGMwYzBjMGMwYzBjMGMwYzBjMGMwYzBjMGMwYzBjMGMiLCJpc3N1ZWRfYXRfbXMiOjE3OTk5OTk5OTkwMDAsImlzc3VlciI6ImNsYXVzdHJ1bSIsImtpbmQiOiJmbGVldC1ncmFudC92MSIsInBheWxvYWRfZGlnZXN0IjoiY2QwMDZkZjZjMWI5NDNiOGExZjVjNjc2ZTUwYjMyNzgwODQ2N2NiYmEwZTNhZjc0M2VmMDgyMzQ1MTk2NzFhZCJ9",
+                "rows": [
+                  {
+                    "changes": [],
+                    "holder": {
+                      "flow": {
+                        "code_hash_short": "0123456789ab",
+                        "computer": {
+                          "name": "Study computer",
+                          "name_source": "paired"
+                        },
+                        "flow_id": "daily-fetch",
+                        "install_id": "install-A",
+                        "machine_id": "10000000000000000000000000000000",
+                        "version": 7
+                      },
+                      "id": "daily-fetch",
+                      "name": "daily-fetch",
+                      "name_source": "payload"
+                    },
+                    "reads": [],
+                    "resource": null,
+                    "row_key": "flow:10000000000000000000000000000000:daily-fetch:install-A:7:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef|secret:site-password|*",
+                    "sends": [
+                      "Use this secret"
+                    ],
+                    "subject": {
+                      "destination": {
+                        "kind": "site_login",
+                        "use": {
+                          "origin": "https://accounts.example.com"
+                        }
+                      },
+                      "destination_line": "Sent only to https://accounts.example.com",
+                      "id": "site-password",
+                      "name": "Secret site-password",
+                      "name_source": "payload"
+                    }
+                  }
+                ]
+              },
+              "request_id": "01HF7YAT000000000000000012"
+            }
+          ]
+        },
+        "kind": "flow_install",
+        "lateExecution": "notify_only",
+        "materialDamage": false,
+        "onExpiry": "deny",
+        "options": [
+          {
+            "effect": "grant",
+            "id": "install",
+            "label": "Install"
+          },
+          {
+            "effect": "decline",
+            "id": "decline",
+            "label": "Decline"
+          }
+        ],
+        "prompt": "Review the automation and the vault access it will use.",
+        "requesterLabel": "reserved:basal",
+        "requesterName": "Automations",
+        "scope": {},
+        "state": "answered",
+        "subject": {
+          "label": "reserved:basal"
+        },
+        "target": {
+          "kind": "flow",
+          "label": "daily-fetch"
+        },
+        "title": "Install daily-fetch",
+        "urgency": "normal"
+      },
+      "ok": false
+    }
+  }
+}

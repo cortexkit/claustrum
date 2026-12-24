@@ -1,0 +1,445 @@
+{
+  "33-digests": {
+    "error": {
+      "code": "elicitation_invalid_answer",
+      "message": "grantListSignature.digests must be an array of 2 to 32 digests"
+    },
+    "method": "consent.answer",
+    "params": {
+      "choiceId": "install",
+      "clientFeatures": [
+        "secret-use-approval",
+        "flow-install-grants"
+      ],
+      "elicitationId": "el_1",
+      "grantListSignature": {
+        "digests": [
+          "0000000000000000000000000000000000000000000000000000000000000000",
+          "0000000000000000000000000000000000000000000000000000000000000001",
+          "0000000000000000000000000000000000000000000000000000000000000002",
+          "0000000000000000000000000000000000000000000000000000000000000003",
+          "0000000000000000000000000000000000000000000000000000000000000004",
+          "0000000000000000000000000000000000000000000000000000000000000005",
+          "0000000000000000000000000000000000000000000000000000000000000006",
+          "0000000000000000000000000000000000000000000000000000000000000007",
+          "0000000000000000000000000000000000000000000000000000000000000008",
+          "0000000000000000000000000000000000000000000000000000000000000009",
+          "000000000000000000000000000000000000000000000000000000000000000a",
+          "000000000000000000000000000000000000000000000000000000000000000b",
+          "000000000000000000000000000000000000000000000000000000000000000c",
+          "000000000000000000000000000000000000000000000000000000000000000d",
+          "000000000000000000000000000000000000000000000000000000000000000e",
+          "000000000000000000000000000000000000000000000000000000000000000f",
+          "0000000000000000000000000000000000000000000000000000000000000010",
+          "0000000000000000000000000000000000000000000000000000000000000011",
+          "0000000000000000000000000000000000000000000000000000000000000012",
+          "0000000000000000000000000000000000000000000000000000000000000013",
+          "0000000000000000000000000000000000000000000000000000000000000014",
+          "0000000000000000000000000000000000000000000000000000000000000015",
+          "0000000000000000000000000000000000000000000000000000000000000016",
+          "0000000000000000000000000000000000000000000000000000000000000017",
+          "0000000000000000000000000000000000000000000000000000000000000018",
+          "0000000000000000000000000000000000000000000000000000000000000019",
+          "000000000000000000000000000000000000000000000000000000000000001a",
+          "000000000000000000000000000000000000000000000000000000000000001b",
+          "000000000000000000000000000000000000000000000000000000000000001c",
+          "000000000000000000000000000000000000000000000000000000000000001d",
+          "000000000000000000000000000000000000000000000000000000000000001e",
+          "000000000000000000000000000000000000000000000000000000000000001f",
+          "0000000000000000000000000000000000000000000000000000000000000020"
+        ],
+        "signature_b64url": "MEUCIQDmO009Gk0n9V85bFWfYHerx_8wYgPAJZY7OQB2ytNn1wIgWIA48XLbGooU66Ac9oAg_OHibQas2EyjIL9M3fffO_U",
+        "signer": "c8f193e678e762f9c4b28fc9e11a6e43d5cd792d2e1e376e56b80a76f22744ac"
+      }
+    }
+  },
+  "descending-digests": {
+    "error": {
+      "code": "elicitation_invalid_answer",
+      "message": "grantListSignature.digests must be strictly ascending"
+    },
+    "method": "consent.answer",
+    "params": {
+      "choiceId": "install",
+      "clientFeatures": [
+        "secret-use-approval",
+        "flow-install-grants"
+      ],
+      "elicitationId": "el_1",
+      "grantListSignature": {
+        "digests": [
+          "aae123d17fbb0cb1878717f9953fed4a79d217dc79f00e0ffa47abfe95814115",
+          "773de7b3db34f3f557361e8cf9a6d1ecd24c03341b842e2b13618053e5ff8a77"
+        ],
+        "signature_b64url": "MEUCIQDmO009Gk0n9V85bFWfYHerx_8wYgPAJZY7OQB2ytNn1wIgWIA48XLbGooU66Ac9oAg_OHibQas2EyjIL9M3fffO_U",
+        "signer": "c8f193e678e762f9c4b28fc9e11a6e43d5cd792d2e1e376e56b80a76f22744ac"
+      }
+    }
+  },
+  "digest-of-a-record-missing": {
+    "error": {
+      "code": "elicitation_invalid_answer",
+      "message": "grantListSignature.digests must hold the digest of every record on this card"
+    },
+    "method": "consent.answer",
+    "params": {
+      "choiceId": "install",
+      "clientFeatures": [
+        "secret-use-approval",
+        "flow-install-grants"
+      ],
+      "elicitationId": "el_1",
+      "grantListSignature": {
+        "digests": [
+          "484e796d66c31030eca9c5d54b0f0961d08bddbea86b2ebfe8f1dbef50b6ebaa",
+          "aae123d17fbb0cb1878717f9953fed4a79d217dc79f00e0ffa47abfe95814115"
+        ],
+        "signature_b64url": "MEUCIQCnTHEHOPjhdK8t1vIw8bJ_b_X4trmMXhfSem1w9v_EugIgDlWyp2LaXii-H6Wrgv4Yu-WHRL7mc8noTNkHwyFBBIM",
+        "signer": "c8f193e678e762f9c4b28fc9e11a6e43d5cd792d2e1e376e56b80a76f22744ac"
+      }
+    }
+  },
+  "digest-of-no-record": {
+    "error": {
+      "code": "elicitation_invalid_answer",
+      "message": "grantListSignature.digests holds a digest that is not of a record on this card"
+    },
+    "method": "consent.answer",
+    "params": {
+      "choiceId": "install",
+      "clientFeatures": [
+        "secret-use-approval",
+        "flow-install-grants"
+      ],
+      "elicitationId": "el_1",
+      "grantListSignature": {
+        "digests": [
+          "484e796d66c31030eca9c5d54b0f0961d08bddbea86b2ebfe8f1dbef50b6ebaa",
+          "773de7b3db34f3f557361e8cf9a6d1ecd24c03341b842e2b13618053e5ff8a77",
+          "aae123d17fbb0cb1878717f9953fed4a79d217dc79f00e0ffa47abfe95814115"
+        ],
+        "signature_b64url": "MEQCIAYrCsVGFywlMkPbsaY9p7HUe10J-Y6qjrmy7nvLR-gvAiBpouLYvyFNyy97nh2pfwDMlR2gRWVNwsV4Rr0BSR0lOg",
+        "signer": "c8f193e678e762f9c4b28fc9e11a6e43d5cd792d2e1e376e56b80a76f22744ac"
+      }
+    }
+  },
+  "digests-missing": {
+    "error": {
+      "code": "elicitation_invalid_answer",
+      "message": "grantListSignature.digests must be an array of 2 to 32 digests"
+    },
+    "method": "consent.answer",
+    "params": {
+      "choiceId": "install",
+      "clientFeatures": [
+        "secret-use-approval",
+        "flow-install-grants"
+      ],
+      "elicitationId": "el_1",
+      "grantListSignature": {
+        "signature_b64url": "MEUCIQDmO009Gk0n9V85bFWfYHerx_8wYgPAJZY7OQB2ytNn1wIgWIA48XLbGooU66Ac9oAg_OHibQas2EyjIL9M3fffO_U",
+        "signer": "c8f193e678e762f9c4b28fc9e11a6e43d5cd792d2e1e376e56b80a76f22744ac"
+      }
+    }
+  },
+  "envelope-digest-missing": {
+    "error": {
+      "code": "elicitation_invalid_answer",
+      "message": "grantListSignature.digests must hold exactly one digest besides the records': the approval envelope for this card's connections"
+    },
+    "method": "consent.answer",
+    "params": {
+      "choiceId": "install",
+      "clientFeatures": [
+        "secret-use-approval",
+        "flow-install-grants",
+        "flow-install-entry-statements",
+        "flow-install-fleet-statements"
+      ],
+      "elicitationId": "el_1",
+      "grantListSignature": {
+        "digests": [
+          "773de7b3db34f3f557361e8cf9a6d1ecd24c03341b842e2b13618053e5ff8a77",
+          "aae123d17fbb0cb1878717f9953fed4a79d217dc79f00e0ffa47abfe95814115"
+        ],
+        "signature_b64url": "MEUCIQDmO009Gk0n9V85bFWfYHerx_8wYgPAJZY7OQB2ytNn1wIgWIA48XLbGooU66Ac9oAg_OHibQas2EyjIL9M3fffO_U",
+        "signer": "c8f193e678e762f9c4b28fc9e11a6e43d5cd792d2e1e376e56b80a76f22744ac"
+      }
+    }
+  },
+  "malformed-signature": {
+    "error": {
+      "code": "elicitation_invalid_answer",
+      "message": "grantListSignature.signature_b64url must decode to 256 bytes or a P-256 DER sequence"
+    },
+    "method": "consent.answer",
+    "params": {
+      "choiceId": "install",
+      "clientFeatures": [
+        "secret-use-approval",
+        "flow-install-grants"
+      ],
+      "elicitationId": "el_1",
+      "grantListSignature": {
+        "digests": [
+          "773de7b3db34f3f557361e8cf9a6d1ecd24c03341b842e2b13618053e5ff8a77",
+          "aae123d17fbb0cb1878717f9953fed4a79d217dc79f00e0ffa47abfe95814115"
+        ],
+        "signature_b64url": "AAAA",
+        "signer": "c8f193e678e762f9c4b28fc9e11a6e43d5cd792d2e1e376e56b80a76f22744ac"
+      }
+    }
+  },
+  "malformed-signer": {
+    "error": {
+      "code": "elicitation_invalid_answer",
+      "message": "grantListSignature.signer must be 64 lowercase hex characters"
+    },
+    "method": "consent.answer",
+    "params": {
+      "choiceId": "install",
+      "clientFeatures": [
+        "secret-use-approval",
+        "flow-install-grants"
+      ],
+      "elicitationId": "el_1",
+      "grantListSignature": {
+        "digests": [
+          "773de7b3db34f3f557361e8cf9a6d1ecd24c03341b842e2b13618053e5ff8a77",
+          "aae123d17fbb0cb1878717f9953fed4a79d217dc79f00e0ffa47abfe95814115"
+        ],
+        "signature_b64url": "MEUCIQDmO009Gk0n9V85bFWfYHerx_8wYgPAJZY7OQB2ytNn1wIgWIA48XLbGooU66Ac9oAg_OHibQas2EyjIL9M3fffO_U",
+        "signer": "AB"
+      }
+    }
+  },
+  "not-an-object": {
+    "error": {
+      "code": "elicitation_invalid_answer",
+      "message": "grantListSignature must be an object: {signer, digests, signature_b64url}"
+    },
+    "method": "consent.answer",
+    "params": {
+      "choiceId": "install",
+      "clientFeatures": [
+        "secret-use-approval",
+        "flow-install-grants"
+      ],
+      "elicitationId": "el_1",
+      "grantListSignature": []
+    }
+  },
+  "on-a-card-with-one-key": {
+    "error": {
+      "code": "elicitation_invalid_answer",
+      "message": "grantListSignature requires a choice that approves permissions and signs 2 to 32 things"
+    },
+    "method": "consent.answer",
+    "params": {
+      "choiceId": "install",
+      "clientFeatures": [
+        "secret-use-approval",
+        "flow-install-grants"
+      ],
+      "elicitationId": "el_1",
+      "grantListSignature": {
+        "digests": [
+          "484e796d66c31030eca9c5d54b0f0961d08bddbea86b2ebfe8f1dbef50b6ebaa",
+          "aae123d17fbb0cb1878717f9953fed4a79d217dc79f00e0ffa47abfe95814115"
+        ],
+        "signature_b64url": "MEUCIQCnTHEHOPjhdK8t1vIw8bJ_b_X4trmMXhfSem1w9v_EugIgDlWyp2LaXii-H6Wrgv4Yu-WHRL7mc8noTNkHwyFBBIM",
+        "signer": "c8f193e678e762f9c4b28fc9e11a6e43d5cd792d2e1e376e56b80a76f22744ac"
+      }
+    }
+  },
+  "on-a-card-with-only-a-connection": {
+    "error": {
+      "code": "elicitation_invalid_answer",
+      "message": "grantListSignature requires a choice that approves permissions and signs 2 to 32 things"
+    },
+    "method": "consent.answer",
+    "params": {
+      "choiceId": "approve",
+      "clientFeatures": [
+        "secret-use-approval",
+        "flow-install-entry-statements",
+        "flow-install-fleet-statements"
+      ],
+      "elicitationId": "el_1",
+      "grantListSignature": {
+        "digests": [
+          "484e796d66c31030eca9c5d54b0f0961d08bddbea86b2ebfe8f1dbef50b6ebaa",
+          "4c503ca67761e5c4aaecfe996244c25d8c0b40902d1085c85b4468bd567548c6"
+        ],
+        "signature_b64url": "MEUCIQDy1aSyYqq5tMa5pi2-CYEl4r0Kq61ATZL_FB31tw4veAIgVq1IfpoSY48E-XV0WINJItEvSHleAD1CGqQGatc3Btk",
+        "signer": "c8f193e678e762f9c4b28fc9e11a6e43d5cd792d2e1e376e56b80a76f22744ac"
+      }
+    }
+  },
+  "on-a-decline": {
+    "error": {
+      "code": "elicitation_invalid_answer",
+      "message": "grantListSignature requires a choice that approves permissions and signs 2 to 32 things"
+    },
+    "method": "consent.answer",
+    "params": {
+      "choiceId": "decline",
+      "clientFeatures": [
+        "secret-use-approval",
+        "flow-install-grants"
+      ],
+      "elicitationId": "el_1",
+      "grantListSignature": {
+        "digests": [
+          "773de7b3db34f3f557361e8cf9a6d1ecd24c03341b842e2b13618053e5ff8a77",
+          "aae123d17fbb0cb1878717f9953fed4a79d217dc79f00e0ffa47abfe95814115"
+        ],
+        "signature_b64url": "MEUCIQDmO009Gk0n9V85bFWfYHerx_8wYgPAJZY7OQB2ytNn1wIgWIA48XLbGooU66Ac9oAg_OHibQas2EyjIL9M3fffO_U",
+        "signer": "c8f193e678e762f9c4b28fc9e11a6e43d5cd792d2e1e376e56b80a76f22744ac"
+      }
+    }
+  },
+  "one-digest": {
+    "error": {
+      "code": "elicitation_invalid_answer",
+      "message": "grantListSignature.digests must be an array of 2 to 32 digests"
+    },
+    "method": "consent.answer",
+    "params": {
+      "choiceId": "install",
+      "clientFeatures": [
+        "secret-use-approval",
+        "flow-install-grants"
+      ],
+      "elicitationId": "el_1",
+      "grantListSignature": {
+        "digests": [
+          "773de7b3db34f3f557361e8cf9a6d1ecd24c03341b842e2b13618053e5ff8a77"
+        ],
+        "signature_b64url": "MEUCIQDmO009Gk0n9V85bFWfYHerx_8wYgPAJZY7OQB2ytNn1wIgWIA48XLbGooU66Ac9oAg_OHibQas2EyjIL9M3fffO_U",
+        "signer": "c8f193e678e762f9c4b28fc9e11a6e43d5cd792d2e1e376e56b80a76f22744ac"
+      }
+    }
+  },
+  "repeated-digest": {
+    "error": {
+      "code": "elicitation_invalid_answer",
+      "message": "grantListSignature.digests must be strictly ascending"
+    },
+    "method": "consent.answer",
+    "params": {
+      "choiceId": "install",
+      "clientFeatures": [
+        "secret-use-approval",
+        "flow-install-grants"
+      ],
+      "elicitationId": "el_1",
+      "grantListSignature": {
+        "digests": [
+          "773de7b3db34f3f557361e8cf9a6d1ecd24c03341b842e2b13618053e5ff8a77",
+          "773de7b3db34f3f557361e8cf9a6d1ecd24c03341b842e2b13618053e5ff8a77"
+        ],
+        "signature_b64url": "MEUCIQDmO009Gk0n9V85bFWfYHerx_8wYgPAJZY7OQB2ytNn1wIgWIA48XLbGooU66Ac9oAg_OHibQas2EyjIL9M3fffO_U",
+        "signer": "c8f193e678e762f9c4b28fc9e11a6e43d5cd792d2e1e376e56b80a76f22744ac"
+      }
+    }
+  },
+  "two-digests-besides-the-records": {
+    "error": {
+      "code": "elicitation_invalid_answer",
+      "message": "grantListSignature.digests must hold exactly one digest besides the records': the approval envelope for this card's connections"
+    },
+    "method": "consent.answer",
+    "params": {
+      "choiceId": "install",
+      "clientFeatures": [
+        "secret-use-approval",
+        "flow-install-grants",
+        "flow-install-entry-statements",
+        "flow-install-fleet-statements"
+      ],
+      "elicitationId": "el_1",
+      "grantListSignature": {
+        "digests": [
+          "484e796d66c31030eca9c5d54b0f0961d08bddbea86b2ebfe8f1dbef50b6ebaa",
+          "773de7b3db34f3f557361e8cf9a6d1ecd24c03341b842e2b13618053e5ff8a77",
+          "a4b2463b74e22e50b4dcb8f6eb1108e4c3d723e68ac2b60b1e6ba2e72d6cfd3d",
+          "aae123d17fbb0cb1878717f9953fed4a79d217dc79f00e0ffa47abfe95814115"
+        ],
+        "signature_b64url": "MEUCIQCkDvP1rTuDqOeOvqo5-TfXmFsx4eOO-zqQ81vdKcsoCQIgZxPa2qlqyWxGGKtZRV3rNDgTLrWJ9yaH6edg1j9CfQo",
+        "signer": "c8f193e678e762f9c4b28fc9e11a6e43d5cd792d2e1e376e56b80a76f22744ac"
+      }
+    }
+  },
+  "unknown-member": {
+    "error": {
+      "code": "elicitation_invalid_answer",
+      "message": "grantListSignature contains an unknown member"
+    },
+    "method": "consent.answer",
+    "params": {
+      "choiceId": "install",
+      "clientFeatures": [
+        "secret-use-approval",
+        "flow-install-grants"
+      ],
+      "elicitationId": "el_1",
+      "grantListSignature": {
+        "digests": [
+          "773de7b3db34f3f557361e8cf9a6d1ecd24c03341b842e2b13618053e5ff8a77",
+          "aae123d17fbb0cb1878717f9953fed4a79d217dc79f00e0ffa47abfe95814115"
+        ],
+        "grant_id": "1",
+        "signature_b64url": "MEUCIQDmO009Gk0n9V85bFWfYHerx_8wYgPAJZY7OQB2ytNn1wIgWIA48XLbGooU66Ac9oAg_OHibQas2EyjIL9M3fffO_U",
+        "signer": "c8f193e678e762f9c4b28fc9e11a6e43d5cd792d2e1e376e56b80a76f22744ac"
+      }
+    }
+  },
+  "uppercase-digest": {
+    "error": {
+      "code": "elicitation_invalid_answer",
+      "message": "grantListSignature.digests must hold lowercase SHA-256 hex"
+    },
+    "method": "consent.answer",
+    "params": {
+      "choiceId": "install",
+      "clientFeatures": [
+        "secret-use-approval",
+        "flow-install-grants"
+      ],
+      "elicitationId": "el_1",
+      "grantListSignature": {
+        "digests": [
+          "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+          "aae123d17fbb0cb1878717f9953fed4a79d217dc79f00e0ffa47abfe95814115"
+        ],
+        "signature_b64url": "MEUCIQDmO009Gk0n9V85bFWfYHerx_8wYgPAJZY7OQB2ytNn1wIgWIA48XLbGooU66Ac9oAg_OHibQas2EyjIL9M3fffO_U",
+        "signer": "c8f193e678e762f9c4b28fc9e11a6e43d5cd792d2e1e376e56b80a76f22744ac"
+      }
+    }
+  },
+  "with-grant-signatures": {
+    "error": {
+      "code": "elicitation_invalid_answer",
+      "message": "grantListSignature and grantSignatures exclude each other"
+    },
+    "method": "consent.answer",
+    "params": {
+      "choiceId": "install",
+      "clientFeatures": [
+        "secret-use-approval",
+        "flow-install-grants"
+      ],
+      "elicitationId": "el_1",
+      "grantListSignature": {
+        "digests": [
+          "773de7b3db34f3f557361e8cf9a6d1ecd24c03341b842e2b13618053e5ff8a77",
+          "aae123d17fbb0cb1878717f9953fed4a79d217dc79f00e0ffa47abfe95814115"
+        ],
+        "signature_b64url": "MEUCIQDmO009Gk0n9V85bFWfYHerx_8wYgPAJZY7OQB2ytNn1wIgWIA48XLbGooU66Ac9oAg_OHibQas2EyjIL9M3fffO_U",
+        "signer": "c8f193e678e762f9c4b28fc9e11a6e43d5cd792d2e1e376e56b80a76f22744ac"
+      },
+      "grantSignatures": []
+    }
+  }
+}

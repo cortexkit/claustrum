@@ -12526,6 +12526,8 @@ See the [recorded requests](../crates/credentials-module/tests/fixtures/grant-su
 | Source | Pinned revision | Vendored sample set | SHA-256 of `SHA256SUMS` |
 |---|---|---|---|
 | Cingulate `test-vectors/grant-card-v2.3` | `grant-card-v2.3` (tag object `a82f52c7`, commit `56950bb650e66ddcd9b3634cfecd77850804aa6f`) | [Verbatim served samples](../crates/credentials-module/tests/fixtures/cingulate/grant-card-v2.3/) | `7b29b86b68c436e4c6a830be305535f336c64e710249752406c6ca571b8fcf39` |
+| Cingulate `test-vectors/grant-card-batch-v2` | pretag: copied before the set was tagged | [Verbatim recorded samples](../crates/credentials-module/tests/fixtures/cingulate/grant-card-batch-v2/) | `3b79ac14d50abbff47527848e2be16c8d99fc6a323e4ed02e0d306387b3304b8` |
+| Cingulate `test-vectors/flow-install-grants-v2` | pretag: copied before the set was tagged | [Verbatim recorded samples](../crates/credentials-module/tests/fixtures/cingulate/flow-install-grants-v2/) | `9e5c4a880d853a24b33cf40acb5b6e31347daf556df76ec54470680059ce3fad` |
 
 ### Recorded samples
 

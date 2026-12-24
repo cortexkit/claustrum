@@ -5,6 +5,7 @@ use std::{fs, path::Path};
 use super::*;
 
 const DIR: &str = "tests/fixtures/approver-key-v1";
+const LIFT_DIR: &str = "tests/fixtures/approver-sign-lift-v1";
 
 #[derive(Default)]
 struct Recorder(Vec<Value>);
@@ -150,14 +151,166 @@ async fn approver_key_pins_producer_samples() {
         .call(&mut rig, "status-after-delete", STATUS, empty())
         .await;
 
-    pin(&json!({
-        "format": "approver-key-v1",
-        "public_key_b64url": URL_SAFE_NO_PAD.encode(&public_key),
-        "key_fingerprint": fp,
-        "computer": MEMBER,
-        "machine_id": MACHINE,
-        "cases": record.0,
-    }));
+    pin(
+        DIR,
+        &json!({
+            "format": "approver-key-v1",
+            "public_key_b64url": URL_SAFE_NO_PAD.encode(&public_key),
+            "key_fingerprint": fp,
+            "computer": MEMBER,
+            "machine_id": MACHINE,
+            "cases": record.0,
+        }),
+    );
+}
+
+/// A lift of one deny, of several, and every refusal that a lift adds to `approver.sign`.
+#[tokio::test]
+async fn approver_sign_lift_pins_producer_samples() {
+    let mut record = Recorder::default();
+    let mut rig = Rig::new(141);
+    let public_key = rig.create().await;
+    let tap = rig.create_tap_key().await;
+    let fp = fingerprint(&public_key);
+    let at = NOW as u64;
+    let three = || texts::three_denies();
+    let one = || three().drain(..1).collect::<Vec<_>>();
+    let mut here = texts::deny_of(4, vec![texts::no_email_to("press@example.com")]);
+    here.computers = texts::DenyComputers::Listed(vec![MACHINE.into()]);
+    let here = texts::denied(here, at);
+
+    for (case, denies) in [
+        ("sign-lift-one", one()),
+        ("sign-lift-several", three()),
+        ("sign-lift-this-computer", vec![here.clone()]),
+    ] {
+        let text = texts::lift(&fp, denies);
+        let signed = rig.signatures().len();
+        let body = record.call(&mut rig, case, SIGN, params(&text)).await;
+        verified(&body["result"], &text.input, &public_key);
+        assert_eq!(body["result"].as_object().unwrap().len(), 1);
+        let rows = rig.signatures().split_off(signed);
+        assert_eq!(rows.len(), 1, "{case}");
+        assert_eq!(rows[0].payload_hash, Some(fingerprint(&text.input)));
+        assert!(record.0.last().unwrap()["question"].is_string(), "{case}");
+    }
+
+    let several = texts::lift(&fp, three());
+    let with = |change: &dyn Fn(&mut Vec<LiftedDocuments>)| {
+        let mut text = several.clone();
+        change(text.denies.as_mut().unwrap());
+        text
+    };
+    let mut without_denies = several.clone();
+    without_denies.denies = None;
+    let other = texts::deny_of(2, vec![texts::no_email_to("sales@example.com")]);
+    let other = texts::denied(other, at);
+    let dated = |at: u64| texts::changed_lift(&fp, three(), |lift| lift.issued_at_ms = at);
+    let mut with_payloads = several.clone();
+    with_payloads.payloads = Some(vec![three().remove(0).payload]);
+    let mut with_statement = several.clone();
+    with_statement.tap_statement = Some(credentials_core::store::approver_key::tap_key_statement(
+        &fp, &tap,
+    ));
+    let mut with_envelope = several.clone();
+    with_envelope.envelope = texts::keys_and_connection(&fp).envelope;
+    let mut listed = several.clone();
+    texts::relist(&fp, &mut listed);
+    let mut permission = texts::permission(&fp, texts::one_bot());
+    permission.denies = several.denies.clone();
+    let everywhere = texts::changed_lift(&fp, vec![here], |lift| {
+        lift.computers = texts::Computers::Fleet;
+    });
+    let entry = |index: usize| json!({ "index": index });
+    let nobody = || Value::Null;
+    for (case, text, detail) in [
+        ("denies-missing", without_denies, nobody()),
+        (
+            "denies-too-short",
+            with(&|denies| drop(denies.pop())),
+            nobody(),
+        ),
+        (
+            "denies-too-long",
+            with(&|denies| denies.push(other.clone())),
+            nobody(),
+        ),
+        (
+            "denies-in-another-order",
+            with(&|denies| denies.swap(1, 2)),
+            entry(1),
+        ),
+        (
+            "another-deny-with-the-same-id",
+            with(&|denies| denies[1] = other.clone()),
+            entry(1),
+        ),
+        (
+            "payload-of-another-deny",
+            with(&|denies| denies[2].payload = denies[0].payload.clone()),
+            entry(2),
+        ),
+        (
+            "record-not-canonical",
+            with(&|denies| denies[0].record.push(b' ')),
+            entry(0),
+        ),
+        (
+            "payload-not-canonical",
+            with(&|denies| denies[0].payload.push(b' ')),
+            entry(0),
+        ),
+        // The denies are dated one, two and three milliseconds after this moment.
+        ("dated-before-a-deny", dated(at - 86_400_000 + 1), entry(1)),
+        // The year 2100, which is ahead of every clock that runs this test.
+        ("dated-ahead", dated(4_102_444_800_000), nobody()),
+        ("other-computers-than-a-deny", everywhere, entry(0)),
+        ("beside-payloads", with_payloads, nobody()),
+        ("beside-an-envelope", with_envelope, nobody()),
+        ("beside-a-second-key-statement", with_statement, nobody()),
+        ("in-a-list", listed, nobody()),
+        ("denies-beside-a-permission", permission, nobody()),
+        (
+            "for-another-key",
+            texts::lift(&"cd".repeat(32), three()),
+            nobody(),
+        ),
+    ] {
+        let case = format!("refused-lift-{case}");
+        let body = record.call(&mut rig, &case, SIGN, params(&text)).await;
+        assert_eq!(body["result"], not_signable(detail), "{case}");
+        assert!(record.0.last().unwrap()["question"].is_null(), "{case}");
+    }
+    let mut unread = params(&several);
+    unread["denies"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("payload_b64url");
+    record
+        .call(&mut rig, "refused-lift-invalid-params", SIGN, unread)
+        .await;
+    rig.answer_with(no_answer(error_codes::OPERATOR_DECLINED, "person"));
+    record
+        .call(&mut rig, "refused-lift-declined", SIGN, params(&several))
+        .await;
+    assert_eq!(rig.signatures().len(), 3);
+
+    pin(
+        LIFT_DIR,
+        &json!({
+            "format": "approver-sign-lift-v1",
+            "public_key_b64url": URL_SAFE_NO_PAD.encode(&public_key),
+            "key_fingerprint": fp,
+            "computer": MEMBER,
+            "machine_id": MACHINE,
+            "cases": record.0,
+        }),
+    );
+    // Whoever copies the samples compares them with the digest in the contract.
+    let sums = Path::new(env!("CARGO_MANIFEST_DIR")).join(LIFT_DIR);
+    let sums = fingerprint(&fs::read(sums.join("SHA256SUMS")).unwrap());
+    let contract = include_str!("../../../docs/wire-contract-v1.md");
+    assert!(contract.contains(&format!("`{sums}`")), "{sums}");
 }
 
 async fn record_sign_refusals(
@@ -306,8 +459,8 @@ async fn record_card_refusals(record: &mut Recorder, rig: &mut Rig, fp: &str) {
     }
 }
 
-fn pin(samples: &Value) {
-    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join(DIR);
+fn pin(dir: &str, samples: &Value) {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join(dir);
     let bytes = format!("{}\n", serde_json::to_string_pretty(samples).unwrap());
     let readme = fs::read(dir.join("README.md")).unwrap();
     let sums = format!(

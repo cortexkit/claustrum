@@ -11330,10 +11330,11 @@ desktop fleet key above: a direct, unscoped route stamped
 |---|---|---|
 | `approver.key_status` | `{}` | `{state:"none"}` or `{state:"held", public_key_b64url}` |
 | `approver.key_create` | `{}` | `{state:"held", public_key_b64url}` |
-| `approver.sign` | `{input_b64url, statements_b64url, payloads_b64url?, envelope?, tap_statement_b64url?}` | `{signature_b64url}`, with `tap_statement_b64url` also `tap_signature_b64url` |
+| `approver.sign` | `{input_b64url, statements_b64url, payloads_b64url?, envelope?, tap_statement_b64url?, denies?}` | `{signature_b64url}`, with `tap_statement_b64url` also `tap_signature_b64url` |
 | `approver.key_delete` | `{}` | `{state:"none"}` |
 
-`envelope` is `{envelope_b64url, statements_b64url}`. Missing, mistyped or unknown
+`envelope` is `{envelope_b64url, statements_b64url}`, and `denies` is a list of
+`{record_b64url, payload_b64url}`. Missing, mistyped or unknown
 fields, base64 that isn't strict unpadded base64url, no statement, more than 32
 parts (statements, and the envelope as one) and an envelope without 1 to 16
 statements give an `invalid_params` frame.
@@ -11358,6 +11359,7 @@ once after the answer. It accepts:
 |---|---|---|---|
 | `fleet-signature/v1`: the `cortexkit_fleet_records` signing input of one `fleet-grant/v1` record, signer `device` with this key's fingerprint | the record's canonical bytes | its grant payload | absent |
 | `signature-list/v1`: a card with 2 to 32 signed things | the card's records, in its order | one payload for each record, in the same order | the card's `ck-secret-use-envelope/v1`, if it has one |
+| `fleet-signature/v1`: the signing input of one `fleet-deny-lift/v1` record, with the same signer | the lift's canonical bytes | absent; [`denies`](#taking-back-a-lasting-dont-allow) stands beside it | absent |
 | `ck-secret-use-envelope/v1` | one statement for each item, in the order of the items | absent | absent |
 | `ck-manifest-binding-envelope/v1`, `ck-vault-access-envelope/v1`, `ck-vault-recovery-passkey-envelope/v1` | the one statement | absent | absent |
 | `ck-tap-key/v1`: the statement about [the key for everyday permissions](#the-key-for-everyday-permissions) | the same bytes as `input` | absent | absent |
@@ -11380,7 +11382,7 @@ duration means, an issue time more than two minutes ahead of this computer's
 clock, a list that isn't exactly the sorted digests of the parts, and a name that
 can't be shown as it is. One bad part refuses the whole call. If the fault is in
 one record or its payload, `detail.index` is its position; if it is in the
-envelope of a card, `detail.part` is `"envelope"`. `fleet-revoke/v1`,
+envelope of a card, `detail.part` is `"envelope"`. `fleet-deny/v1`, `fleet-revoke/v1`,
 `fleet-setting/v1` and `ck-config-consent-local/v1` are not signable.
 
 **The question** is one line of at most 200 characters. It names who is allowed
@@ -11432,6 +11434,63 @@ row; a signature's row holds the SHA-256 of `input`.
 
 Producer samples:
 [`approver-key-v1`](../crates/credentials-module/tests/fixtures/approver-key-v1/).
+
+#### Taking back a lasting "Don't allow"
+
+A lasting "Don't allow" is a `fleet-deny/v1` record. Only one of the person's own devices may
+sign the `fleet-deny-lift/v1` record that ends it. `approver.sign` signs a lift with this
+computer's approval key, after the same question to the person as for every other text. A vault
+that can do this lists the capability `approver-sign-lift/v1`. An older one refuses the member
+`denies` as `invalid_params`.
+
+```json
+{"input_b64url": "…", "statements_b64url": ["…"],
+ "denies": [{"record_b64url": "…", "payload_b64url": "…"}]}
+```
+
+- `input` is the `fleet-signature/v1` input of exactly one lift, signer `device` with this
+  key's fingerprint, and `statements_b64url` holds that one record. A lift has no payload, and a
+  `signature-list/v1` never holds one.
+- `denies` has one entry for each entry of the lift's `lifts`, in the same order: the canonical
+  bytes of the `fleet-deny/v1` record and of its `deny-payload/v1`.
+- `payloads_b64url`, `envelope` and `tap_statement_b64url` are absent. With any other `input`,
+  `denies` is absent, too.
+
+The vault reads all of it before anybody is asked. Everything else than this is
+`text_not_signable`:
+
+| Fault | `detail` |
+|---|---|
+| `denies` is missing, too short, too long, or beside another member or another kind of text | none |
+| The lift itself can't be read, is for another key, or is dated more than two minutes ahead | none |
+| A deny isn't the one that the lift names there: another order, id or digest, or bytes that aren't canonical | `index` |
+| A payload isn't the one that its deny names, or the vault can't read it completely | `index` |
+| A deny has another `fleet_id`, `issuer` or `computers` than the lift | `index` |
+| The lift is dated before the deny. It would count for nothing | `index` |
+| The question can't show a name as it is, or is too long even with short names | none |
+
+`detail.index` is the position in `denies`.
+
+The question comes only from the payloads: "Allow again: Cedar (agent …4444) may send email with
+the connection gmail to press@example.com on all your computers." The last words stand there for
+`"computers":"fleet"`. For this computer alone there are none, and for others it says "on the
+computer 0000000b" or "on 3 computers". With several rows, in one deny or in several, it names
+the first one and counts all: ", and 2 more. 3 permissions, listed in Alfonso." When the line is
+too long, further actions of the first row become "and 5 more". Then names are shortened as in
+every other question, a long name of an action, too. At last the sentence that says the number
+again goes. The words for the computers and "and 2 more" are never cut.
+
+The answer counts for the lift and its denies: with the question the vault keeps the SHA-256
+over the 32-byte SHA-256 digests of `input` and then, for each deny, of its record and its
+payload, and it compares that when it signs. There is one signature and one audit row, with the
+SHA-256 of `input`. The [key for everyday permissions](#the-key-for-everyday-permissions) never
+signs a lift.
+
+Producer samples:
+[`approver-sign-lift-v1`](../crates/credentials-module/tests/fixtures/approver-sign-lift-v1/).
+The SHA-256 of its `SHA256SUMS` is
+`b9fd6707fce6e8baf61eaa4d24002e6a37e11e7fb9b181ab154295de04e2a8cf`.
+The folder's README has the command that writes the samples again.
 
 ### The key for everyday permissions
 

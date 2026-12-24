@@ -461,6 +461,15 @@ fn params(text: &ApproverText) -> Value {
     if let Some(statement) = &text.tap_statement {
         params["tap_statement_b64url"] = json!(URL_SAFE_NO_PAD.encode(statement));
     }
+    if let Some(denies) = &text.denies {
+        let entry = |deny: &LiftedDocuments| {
+            json!({
+                "record_b64url": URL_SAFE_NO_PAD.encode(&deny.record),
+                "payload_b64url": URL_SAFE_NO_PAD.encode(&deny.payload),
+            })
+        };
+        params["denies"] = json!(denies.iter().map(entry).collect::<Vec<_>>());
+    }
     params
 }
 
@@ -566,6 +575,28 @@ async fn approver_parameters_are_closed() {
         (SIGN, with("tap_statement_b64url", Value::Null)),
         (SIGN, with("tap_statement_b64url", json!("not base64!"))),
         (SIGN, with("tap_statement_b64url", json!(["AA"]))),
+        (SIGN, with("denies", Value::Null)),
+        (SIGN, with("denies", json!(["AA"]))),
+        (SIGN, with("denies", json!([{"record_b64url":"AA"}]))),
+        (
+            SIGN,
+            with(
+                "denies",
+                json!([{"record_b64url":"AA", "payload_b64url":"not base64!"}]),
+            ),
+        ),
+        (
+            SIGN,
+            with(
+                "denies",
+                json!([{"record_b64url":"AA", "payload_b64url":"AA", "id":"AA"}]),
+            ),
+        ),
+        (
+            TAP_SIGN,
+            json!({"input_b64url":"AA", "statement_b64url":"AA", "payload_b64url":"AA",
+                "denies":[]}),
+        ),
         (STATUS, json!([])),
         (SIGN, json!({})),
         (SIGN, json!([])),
@@ -1488,11 +1519,19 @@ async fn approver_tap_sign_finds_nothing_everyday_yet() {
             "{issuer}"
         );
     }
+    // Taking back a "Don't allow" takes the first key, also with everything in its place.
+    let lift = texts::lift(&tap, texts::three_denies().split_off(2));
+    let lift = json!({
+        "input_b64url": URL_SAFE_NO_PAD.encode(&lift.input),
+        "statement_b64url": URL_SAFE_NO_PAD.encode(&lift.statements[0]),
+        "payload_b64url": URL_SAFE_NO_PAD.encode(&lift.denies.unwrap()[0].payload),
+    });
     // An unreadable text and the first key's text are refused for what they are.
     for params in [
         params(&first, "plexus", now),
         params(&tap, "plexus", now + 600_000),
         json!({"input_b64url":"AA", "statement_b64url":"AA", "payload_b64url":"AA"}),
+        lift,
     ] {
         assert_eq!(rig.call(TAP_SIGN, params).await, not_signable(Value::Null));
     }
@@ -1703,7 +1742,10 @@ async fn approver_log_lines_name_no_key_text_or_signature() {
         "daily-report".to_owned(),
         "Cedar".to_owned(),
     ];
-    for (_, text) in texts::every_kind(&fp) {
+    let mut kinds = texts::every_kind(&fp);
+    kinds.push(("lift", texts::lift(&fp, texts::three_denies())));
+    forbidden.push("press@example.com".to_owned());
+    for (_, text) in kinds {
         let params = params(&text);
         forbidden.push(params["input_b64url"].as_str().unwrap().to_owned());
         forbidden.push(fingerprint(&text.input));

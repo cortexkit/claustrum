@@ -19,8 +19,8 @@ use credentials_core::{
     federation::is_lower_hex_sha256,
     store::{
         approver_key::{
-            ApprovalText, CardEnvelope, FaultyPart, HeldApproverKey, NewApproverKey, Reader,
-            SignableText, TapRefusal, TapText, MAX_CARD_DIGESTS,
+            ApprovalText, CardEnvelope, FaultyPart, HeldApproverKey, LiftedDocuments,
+            NewApproverKey, Reader, SignableText, TapRefusal, TapText, MAX_CARD_DIGESTS,
         },
         fleet_records::DesktopKeyChange,
     },
@@ -56,6 +56,8 @@ pub(crate) const TAP_STATUS: &str = "approver.tap_key_status";
 pub(crate) const TAP_CREATE: &str = "approver.tap_key_create";
 pub(crate) const TAP_SIGN: &str = "approver.tap_sign";
 pub(crate) const TAP_DELETE: &str = "approver.tap_key_delete";
+/// `approver.sign` also signs a `fleet-deny-lift/v1` record, with `denies` beside it.
+pub(crate) const LIFT_CAPABILITY: &str = "approver-sign-lift/v1";
 // The manifest names no capability for the tap key while the vault finds no permission
 // everyday and so signs nothing with it.
 
@@ -140,6 +142,15 @@ struct SignWire<'a> {
     envelope: Option<EnvelopeWire<'a>>,
     #[serde(default, borrow, deserialize_with = "present")]
     tap_statement_b64url: Option<&'a str>,
+    #[serde(default, borrow, deserialize_with = "present")]
+    denies: Option<Vec<DenyWire<'a>>>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DenyWire<'a> {
+    record_b64url: &'a str,
+    payload_b64url: &'a str,
 }
 
 #[derive(Deserialize)]
@@ -210,6 +221,18 @@ fn sign_params(params: &Value) -> Option<ApprovalText> {
         },
         tap_statement: match wire.tap_statement_b64url {
             Some(statement) => Some(decode(statement)?),
+            None => None,
+        },
+        denies: match wire.denies {
+            Some(denies) => {
+                let documents = denies.into_iter().map(|deny| {
+                    Some(LiftedDocuments {
+                        record: decode(deny.record_b64url)?,
+                        payload: decode(deny.payload_b64url)?,
+                    })
+                });
+                Some(documents.collect::<Option<Vec<_>>>()?)
+            }
             None => None,
         },
     })

@@ -19,6 +19,8 @@ use crate::{
 
 #[path = "store_approver_tap_key_tests.rs"]
 mod tap_key;
+#[path = "store_approver_lift_tests.rs"]
+mod lift;
 
 const SCALAR: [u8; 32] = [0x21; 32];
 const OTHER_MACHINE: &str = "0000000000000000000000000000000b";

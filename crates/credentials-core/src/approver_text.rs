@@ -9,10 +9,13 @@
 
 use base64::prelude::{Engine as _, BASE64_URL_SAFE_NO_PAD};
 use cingulate_grant::{
-    resource_label, Decision, GrantPayload, Holder, RecordFacts, Resource, ResourceKind, Row,
-    SecretDestination, SecretKind, Subject, SubjectKind,
+    resource_label, Decision, DenyAction, DenyComputers, DenyHolder, DenyPayload, DenyRecordFacts,
+    DenyRow, GrantPayload, Holder, RecordFacts, Resource, ResourceKind, Row, SecretDestination,
+    SecretKind, Subject, SubjectKind,
 };
-use cortexkit_fleet_records::{list_signing_input, signing_input, Computers, Record, Signer};
+use cortexkit_fleet_records::{
+    list_signing_input, signing_input, Computers, DenyLift, LiftedDeny, Record, Signer,
+};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::collections::HashSet;
@@ -46,13 +49,14 @@ use crate::{
 /// match, or something in it that the vault can't read or can't show.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct TextNotSignable {
-    /// The part at fault, if it is one particular part of a card.
+    /// The part at fault, if it is one particular part of a card or of a lift.
     pub part: Option<FaultyPart>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FaultyPart {
-    /// The position of a permission record or its payload.
+    /// The position of a permission record or its payload or, for a lift, of a deny or its
+    /// payload.
     Record(usize),
     Envelope,
 }
@@ -94,6 +98,15 @@ pub struct ApprovalText {
     /// The statement by which this key approves the vault's second key. It is signed by
     /// itself after the same answer, beside permission records only.
     pub tap_statement: Option<Vec<u8>>,
+    /// For a `fleet-deny-lift/v1` record only: what it names by id and digest, in its order.
+    pub denies: Option<Vec<LiftedDocuments>>,
+}
+
+/// A `fleet-deny/v1` record that a lift ends, and the payload that says what it forbids.
+#[derive(Clone)]
+pub struct LiftedDocuments {
+    pub record: Vec<u8>,
+    pub payload: Vec<u8>,
 }
 
 /// The `ck-secret-use-envelope/v1` of a card that also has permission records.
@@ -108,6 +121,7 @@ pub struct CardEnvelope {
 pub struct SignableText {
     input: Vec<u8>,
     tap_statement: Option<Vec<u8>>,
+    denies: Vec<LiftedDocuments>,
     question: String,
     /// What the question was written for, as [`question_digest`] gives it.
     question_digest: [u8; 32],
@@ -115,17 +129,29 @@ pub struct SignableText {
     tap_key: Option<Vec<u8>>,
 }
 
-/// Names everything that one answer lets the vault sign: SHA-256 of the input or, with a
-/// statement about the second key, SHA-256 over the digests of the input and the statement.
-fn question_digest(input: &[u8], tap_statement: Option<&[u8]>) -> [u8; 32] {
+/// Names everything that one answer lets the vault sign and, for a lift, everything that its
+/// question was written from. That is SHA-256 of the input or, with more documents, SHA-256
+/// over the digests of all of them: the input, the statement about the second key, and the
+/// record and payload of each deny. A statement and denies never come together, so the number
+/// of digests tells which of them they are.
+fn question_digest(
+    input: &[u8],
+    tap_statement: Option<&[u8]>,
+    denies: &[LiftedDocuments],
+) -> [u8; 32] {
     let input = Sha256::digest(input);
-    let Some(statement) = tap_statement else {
+    if tap_statement.is_none() && denies.is_empty() {
         return input.into();
-    };
-    let mut both = Sha256::new();
-    both.update(input);
-    both.update(Sha256::digest(statement));
-    both.finalize().into()
+    }
+    let mut all = Sha256::new();
+    all.update(input);
+    let denies = denies
+        .iter()
+        .flat_map(|deny| [deny.record.as_slice(), &deny.payload]);
+    for document in tap_statement.into_iter().chain(denies) {
+        all.update(Sha256::digest(document));
+    }
+    all.finalize().into()
 }
 
 /// The text by which the first key approves the second one, as Connected Devices takes it.
@@ -155,11 +181,12 @@ impl SignableText {
         &self.question
     }
 
-    /// The input and the statement about the second key, if they are what the question was
-    /// written for.
+    /// The input and the statement about the second key, if they and the denies are what the
+    /// question was written for.
     pub(super) fn confirmed(&self) -> Option<(&[u8], Option<&[u8]>)> {
         let texts = (self.input.as_slice(), self.tap_statement.as_deref());
-        (question_digest(texts.0, texts.1) == self.question_digest).then_some(texts)
+        let digest = question_digest(texts.0, texts.1, &self.denies);
+        (digest == self.question_digest).then_some(texts)
     }
 
     /// The second key that the text approves. The vault must still hold it when it signs.
@@ -236,13 +263,15 @@ impl EncryptedStore {
                 .map(|key| tap_key_statement(reader.fingerprint, key)),
             bot_name: &|app_id| self.bot_name(app_id).ok().flatten(),
         };
+        let denies = text.denies.as_deref().unwrap_or_default();
         let approves_tap_key =
             text.tap_statement.is_some() || known.tap_statement.as_ref() == Some(&text.input);
         Ok(read_question(&known, text).map(|question| SignableText {
             input: text.input.clone(),
             tap_statement: text.tap_statement.clone(),
+            denies: denies.to_vec(),
             question,
-            question_digest: question_digest(&text.input, text.tap_statement.as_deref()),
+            question_digest: question_digest(&text.input, text.tap_statement.as_deref(), denies),
             key_fingerprint: reader.fingerprint.to_owned(),
             tap_key: tap_key.filter(|_| approves_tap_key),
         }))
@@ -253,9 +282,14 @@ fn read_question(known: &Known<'_>, text: &ApprovalText) -> Result<String, TextN
     let (input, statements) = (text.input.as_slice(), text.statements.as_slice());
     let head: Value = serde_json::from_slice(input).map_err(|_| Unreadable)?;
     need(text.tap_statement.is_none() || text.tap_statement == known.tap_statement)?;
-    match head.get("kind").and_then(Value::as_str) {
+    let kind = head.get("kind").and_then(Value::as_str);
+    need(text.denies.is_none() || kind == Some("fleet-signature/v1"))?;
+    match kind {
         Some("fleet-signature/v1") => {
             need(statements.len() == 1 && text.envelope.is_none())?;
+            if let Some(denies) = &text.denies {
+                return lift_question(known, text, &statements[0], denies);
+            }
             return permission_card(known, text, |records| {
                 let signer = Signer::Device {
                     fingerprint: known.fingerprint.to_owned(),
@@ -663,16 +697,21 @@ fn permission(known: &Known<'_>, record: &PermissionRecord, row: &Row) -> Read<V
         }
     }
     parts.extend(row.resource().into_iter().flat_map(resource_parts));
-    match record.computers.as_slice() {
-        [own] if own == known.machine => {}
-        [other] => {
-            parts.push(words(" on the computer "));
-            parts.push(name(short_computer(other).to_owned()));
-        }
-        all => parts.push(words(format!(" on {} computers", all.len()))),
-    }
+    parts.extend(on_computers(known, &record.computers));
     parts.push(words(until(known, record.payload.expires_at_ms())?));
     Ok(parts)
+}
+
+/// Nothing for this computer alone, which is where the person reads the question.
+fn on_computers(known: &Known<'_>, computers: &[String]) -> Vec<Part> {
+    match computers {
+        [own] if own == known.machine => Vec::new(),
+        [other] => vec![
+            words(" on the computer "),
+            name(short_computer(other).to_owned()),
+        ],
+        all => vec![words(format!(" on {} computers", all.len()))],
+    }
 }
 
 /// This vault enforces its own GitHub permissions by digest. A label that says something
@@ -724,8 +763,15 @@ fn flow_parts(flow_id: &str, version: impl std::fmt::Display) -> Vec<Part> {
 }
 
 fn subject_parts(known: &Known<'_>, subject: &Subject) -> Read<Vec<Part>> {
-    let id = subject.id.as_str();
-    let mut parts = match subject.kind {
+    let mut parts = named_subject(known, subject.kind, &subject.id);
+    if let Some(destination) = &subject.destination {
+        parts.extend(destination_parts(destination)?);
+    }
+    Ok(parts)
+}
+
+fn named_subject(known: &Known<'_>, kind: SubjectKind, id: &str) -> Vec<Part> {
+    match kind {
         SubjectKind::Bot => {
             let slug = id
                 .strip_prefix("github_app:")
@@ -737,11 +783,7 @@ fn subject_parts(known: &Known<'_>, subject: &Subject) -> Read<Vec<Part>> {
         SubjectKind::Ability => vec![words("the ability "), name(id)],
         SubjectKind::Credential => vec![words("the sign-in "), name(id)],
         SubjectKind::Secret => vec![words("the secret "), name(id)],
-    };
-    if let Some(destination) = &subject.destination {
-        parts.extend(destination_parts(destination)?);
     }
-    Ok(parts)
 }
 
 fn destination_parts(destination: &SecretDestination) -> Read<Vec<Part>> {
@@ -780,6 +822,201 @@ fn resource_parts(resource: &Resource) -> Vec<Part> {
 fn served_place(resource: &Resource) -> Part {
     let text = resource_label(resource.kind, &resource.key);
     name(text.unwrap_or_else(|| resource.key.clone()))
+}
+
+// ---- a lasting "Don't allow" that is taken back ----------------------------------------
+
+/// Read a `fleet-deny-lift/v1` record and every deny it ends. The question comes from the
+/// payloads of those denies, because the lift itself says only which records it ends.
+fn lift_question(
+    known: &Known<'_>,
+    text: &ApprovalText,
+    statement: &[u8],
+    denies: &[LiftedDocuments],
+) -> Result<String, TextNotSignable> {
+    need(text.payloads.is_none() && text.tap_statement.is_none())?;
+    let record = Record::decode(statement).map_err(|_| Unreadable)?;
+    let signer = Signer::Device {
+        fingerprint: known.fingerprint.to_owned(),
+    };
+    need(signing_input(&record, &signer) == text.input)?;
+    let Record::DenyLift(lift) = record else {
+        return Err(Unreadable.into());
+    };
+    not_from_the_future(known.now_ms, lift.issued_at_ms)?;
+    need(denies.len() == lift.lifts.len())?;
+    let mut payloads = Vec::new();
+    for (index, (named, documents)) in lift.lifts.iter().zip(denies).enumerate() {
+        let read = lifted_deny(&lift, named, documents);
+        payloads.push(read.map_err(|fault| fault.at(FaultyPart::Record(index)))?);
+    }
+    let rows: Vec<_> = payloads.iter().flat_map(DenyPayload::rows).collect();
+    let first = rows.first().ok_or(Unreadable)?;
+    let ask = |labels: usize| -> Read<Vec<Part>> {
+        let mut parts = vec![words("Allow again: ")];
+        parts.extend(allowed_again(known, first, labels)?);
+        parts.extend(match &lift.computers {
+            Computers::Fleet => vec![words(" on all your computers")],
+            Computers::Listed(computers) => on_computers(known, computers),
+        });
+        Ok(parts)
+    };
+    // As many of the forbidden actions as fit while everything else stays whole, but one at
+    // least. After that the names are shortened, and at last the number stands there only once.
+    for labels in (2..=first.actions().map_or(0, <[_]>::len)).rev() {
+        let parts = with_number(ask(labels)?, rows.len(), "permissions");
+        if fits_whole(&parts, "") {
+            return Ok(compose(parts)?);
+        }
+    }
+    let full = compose(with_number(ask(1)?, rows.len(), "permissions"));
+    Ok(full.or_else(|_| {
+        need(rows.len() > 1)?;
+        let mut short = ask(1)?;
+        short.push(words(format!(", and {} more.", rows.len() - 1)));
+        compose(short)
+    })?)
+}
+
+/// The payload of one deny, if the lift ends exactly this deny.
+///
+/// The module that enforces a deny is its issuer, and it takes only a lift for the same fleet
+/// and issuer that isn't dated before the deny. A lift is sent to the computers that it names
+/// itself. If those aren't the deny's, the deny goes on counting somewhere, or a computer
+/// waits for a deny that never comes.
+fn lifted_deny(
+    lift: &DenyLift,
+    named: &LiftedDeny,
+    documents: &LiftedDocuments,
+) -> Read<DenyPayload> {
+    need(sha256_hex_of_bytes(&documents.record) == named.deny_digest)?;
+    let Ok(Record::Deny(deny)) = Record::decode(&documents.record) else {
+        return Err(Unreadable);
+    };
+    need(deny.id == named.deny_id)?;
+    need(deny.fleet_id == lift.fleet_id && deny.issuer == lift.issuer)?;
+    need(deny.computers == lift.computers)?;
+    need(deny.issued_at_ms <= lift.issued_at_ms)?;
+    let computers = match deny.computers {
+        Computers::Fleet => DenyComputers::Fleet,
+        Computers::Listed(ids) => DenyComputers::Listed(ids),
+    };
+    let facts = DenyRecordFacts {
+        id: &deny.id,
+        issuer: &deny.issuer,
+        computers: &computers,
+        payload_digest: &deny.payload_digest,
+    };
+    DenyPayload::decode(&documents.payload, facts).map_err(|_| Unreadable)
+}
+
+/// What `render_deny` says that nobody may do, said as what is allowed again. `labels` is how
+/// many of the row's actions to name.
+fn allowed_again(known: &Known<'_>, row: &DenyRow, labels: usize) -> Read<Vec<Part>> {
+    let mut parts = match row.holder() {
+        DenyHolder::Agent { agent_id } => known.fonso(agent_id),
+        DenyHolder::Project { project_root } => {
+            vec![words("every Fonso in the project "), name(project_root)]
+        }
+        DenyHolder::EveryAgent => vec![words("every Fonso")],
+    };
+    parts.push(words(" may "));
+    let subject = row.subject();
+    // The library has one fixed name for the built-in browser, and leaves it out where the
+    // action says enough.
+    let browser = subject.kind == SubjectKind::Ability && subject.id == "browser";
+    let (alone, with_subject) = if browser {
+        (vec![words("Browser")], Vec::new())
+    } else {
+        let mut with = vec![words(" with ")];
+        with.extend(named_subject(known, subject.kind, &subject.id));
+        (named_subject(known, subject.kind, &subject.id), with)
+    };
+    match (row.actions(), row.resource()) {
+        (Some(actions), resource) => {
+            parts.extend(action_labels(actions, labels));
+            parts.extend(with_subject);
+            if let Some(resource) = resource {
+                parts.extend(denied_place(resource, " to ")?);
+            }
+        }
+        (None, Some(resource)) if resource.kind == ResourceKind::Website => {
+            parts.extend(denied_place_name(resource, "open ")?);
+            parts.extend(with_subject);
+        }
+        (None, resource) => {
+            parts.push(words("use "));
+            parts.extend(alone);
+            if let Some(resource) = resource {
+                parts.extend(denied_place(resource, " for ")?);
+            }
+        }
+    }
+    Ok(parts)
+}
+
+/// The first `shown` labels, and how many more there are.
+fn action_labels(actions: &[DenyAction], shown: usize) -> Vec<Part> {
+    let mut labels: Vec<_> = actions
+        .iter()
+        .take(shown)
+        .map(|action| {
+            let mut letters = action.label.chars();
+            let first = letters.next().into_iter().flat_map(char::to_lowercase);
+            first.chain(letters).collect::<String>()
+        })
+        .collect();
+    let more = actions.len() - labels.len();
+    let last = if more == 0 && labels.len() > 1 {
+        labels.pop()
+    } else {
+        None
+    };
+    let mut text = labels.join(", ");
+    if let Some(last) = last {
+        text = format!("{text} and {last}");
+    }
+    let mut parts = vec![name(text)];
+    if more > 0 {
+        parts.push(words(format!(" and {more} more")));
+    }
+    parts
+}
+
+/// The place that a deny names. `to_email` leads to an email address.
+fn denied_place(resource: &Resource, to_email: &str) -> Read<Vec<Part>> {
+    match resource.kind {
+        ResourceKind::Email => denied_place_name(resource, to_email),
+        ResourceKind::Website => denied_place_name(resource, " on "),
+        _ => Ok(resource_parts(resource)),
+    }
+}
+
+/// An email or website key in the words of `render_deny`. They differ from the label of a
+/// permission, where "www.example.com only" would read as if nothing else were allowed. Only
+/// the address or the domain can be cut, so "anyone at" and "everything below it" stay.
+fn denied_place_name(resource: &Resource, leading: &str) -> Read<Vec<Part>> {
+    let key = resource.key.as_str();
+    let (before, place, after) = match (resource.kind, key.split_once(':')) {
+        (ResourceKind::Email, None) if key == "anyone" => ("anyone", None, ""),
+        (ResourceKind::Email, Some(("exact", address))) => ("", Some(address), ""),
+        (ResourceKind::Email, Some(("domain", domain))) => ("anyone at ", Some(domain), ""),
+        (ResourceKind::Website, None) if key == "public" => ("any public website", None, ""),
+        (ResourceKind::Website, Some(("domain", domain))) => {
+            ("", Some(domain), " and everything below it")
+        }
+        // A refused site counts for every scheme and port, so the question names its host.
+        (ResourceKind::Website, Some(("site", origin))) => {
+            let (_, address) = origin.split_once("://").ok_or(Unreadable)?;
+            let host = address.split(':').next().unwrap_or(address);
+            ("", Some(host), "")
+        }
+        _ => return Err(Unreadable),
+    };
+    let mut parts = vec![words(format!("{leading}{before}"))];
+    parts.extend(place.map(name));
+    parts.push(words(after));
+    Ok(parts)
 }
 
 // ---- the second key -------------------------------------------------------------------
@@ -1382,26 +1619,28 @@ mod tests {
         assert!(ask(300, 17).contains(&format!(" for {} once", "h".repeat(17))));
     }
 
+    fn hex(digest: [u8; 32]) -> String {
+        digest.iter().map(|byte| format!("{byte:02x}")).collect()
+    }
+
     #[test]
     fn approver_question_digest_covers_the_input_and_the_second_keys_statement() {
-        let hex = |digest: [u8; 32]| -> String {
-            digest.iter().map(|byte| format!("{byte:02x}")).collect()
-        };
         // Computed with another program: SHA-256 over the two digests, the input's first.
         assert_eq!(
-            hex(question_digest(b"input", Some(b"statement"))),
+            hex(question_digest(b"input", Some(b"statement"), &[])),
             "79cb00e9f1ee03f4687a22c4add7246ccd329c595f8eeb8e5365c9ea29d74631"
         );
         assert_eq!(
-            hex(question_digest(b"input", None)),
+            hex(question_digest(b"input", None, &[])),
             "c96c6d5be8d08a12e7b5cdc1b207fa6b2430974c86803d8891675e76fd992c20"
         );
 
         let asked = |input: &[u8], statement: Option<&[u8]>| SignableText {
             input: input.to_vec(),
             tap_statement: statement.map(<[u8]>::to_vec),
+            denies: Vec::new(),
             question: String::new(),
-            question_digest: question_digest(b"input", Some(b"statement")),
+            question_digest: question_digest(b"input", Some(b"statement"), &[]),
             key_fingerprint: String::new(),
             tap_key: None,
         };
@@ -1419,6 +1658,55 @@ mod tests {
         ] {
             assert_eq!(changed.confirmed(), None);
         }
+    }
+
+    /// The person was asked about the denies, so a change of any of them after the question
+    /// leaves nothing to sign.
+    #[test]
+    fn approver_question_digest_covers_every_deny_that_a_lift_ends() {
+        let deny = |record: &str, payload: &str| LiftedDocuments {
+            record: record.as_bytes().to_vec(),
+            payload: payload.as_bytes().to_vec(),
+        };
+        let asked = || vec![deny("record 1", "payload 1"), deny("record 2", "payload 2")];
+        let digest = question_digest(b"input", None, &asked());
+        // Computed with another program: SHA-256 over the five digests in this order.
+        assert_eq!(
+            hex(digest),
+            "4d1ce084634e34d1bc896b18bb70dcf5f791a068e2b2bbe56358748e534c1006"
+        );
+        let text = |input: &[u8], tap_statement: Option<&[u8]>, denies| SignableText {
+            input: input.to_vec(),
+            tap_statement: tap_statement.map(<[u8]>::to_vec),
+            denies,
+            question: String::new(),
+            question_digest: digest,
+            key_fingerprint: String::new(),
+            tap_key: None,
+        };
+        assert_eq!(
+            text(b"input", None, asked()).confirmed(),
+            Some((b"input".as_slice(), None))
+        );
+        let mut swapped = asked();
+        swapped.swap(0, 1);
+        for (why, denies) in [
+            (
+                "a record",
+                vec![deny("other", "payload 1"), asked().remove(1)],
+            ),
+            (
+                "a payload",
+                vec![asked().remove(0), deny("record 2", "other")],
+            ),
+            ("the order", swapped),
+            ("one less", vec![asked().remove(0)]),
+            ("none", Vec::new()),
+        ] {
+            assert_eq!(text(b"input", None, denies).confirmed(), None, "{why}");
+        }
+        assert_eq!(text(b"other", None, asked()).confirmed(), None);
+        assert_eq!(text(b"input", Some(b"more"), asked()).confirmed(), None);
     }
 
     /// Two long names around `words`, so that each gets half of what the words leave.

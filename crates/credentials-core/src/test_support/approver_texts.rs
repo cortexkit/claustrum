@@ -2,10 +2,13 @@
 //! that write the real ones.
 
 use cingulate_grant::{
-    Action, Decision, Effect, GrantInput, Holder, RowInput, SecretDestination, SecretKind, Subject,
-    SubjectKind,
+    resource_label, Action, Decision, DenyAction, DenyHolder, DenyInput, DenyPayload, DenyRowInput,
+    DenySubject, Effect, GrantInput, Holder, Resource, ResourceKind, RowInput, SecretDestination,
+    SecretKind, Subject, SubjectKind,
 };
-use cortexkit_fleet_records::{encode_container, signing_input, Record, Signer};
+use cortexkit_fleet_records::{
+    encode_container, signing_input, Deny, DenyLift, LiftedDeny, Record, Signer,
+};
 use serde_json::{json, Value};
 
 use super::fleet_records::{bot_row, grant};
@@ -28,7 +31,10 @@ pub const AGENT: &str = "agent_4444444444444444";
 const INCARNATION: &str = "00000000000000000000000000000149";
 const EXPIRY: i64 = NOW + 600_000;
 
-pub use crate::store::approver_key::{ApprovalText as ApproverText, CardEnvelope};
+pub use cingulate_grant::DenyComputers;
+pub use cortexkit_fleet_records::Computers;
+
+pub use crate::store::approver_key::{ApprovalText as ApproverText, CardEnvelope, LiftedDocuments};
 
 /// This computer's clock in the fixtures: one hour ahead of UTC.
 pub fn local_time(at_ms: i64) -> Option<chrono::NaiveDateTime> {
@@ -64,6 +70,7 @@ pub fn permission_at(fingerprint: &str, input: GrantInput, issued_at_ms: u64) ->
         payloads: Some(vec![payload]),
         envelope: None,
         tap_statement: None,
+        denies: None,
     }
 }
 
@@ -226,6 +233,145 @@ pub fn flow_holder() -> Holder {
         version: flow.version as i64,
         code_hash: flow.code_hash,
     }
+}
+
+// ---- a lasting "Don't allow", and the record that takes it back --------------------------
+
+/// What `rows` forbid on every computer. Each `n` gives another id, ascending with `n`.
+pub fn deny_of(n: u8, rows: Vec<DenyRowInput>) -> DenyInput {
+    DenyInput {
+        deny_id: format!("{n:032x}"),
+        issuer: "plexus".into(),
+        computers: DenyComputers::Fleet,
+        rows,
+    }
+}
+
+pub fn deny_row(
+    holder: DenyHolder,
+    subject: (SubjectKind, &str),
+    resource: Option<(ResourceKind, &str)>,
+    actions: &[&str],
+) -> DenyRowInput {
+    DenyRowInput {
+        holder,
+        subject: DenySubject {
+            kind: subject.0,
+            id: subject.1.into(),
+        },
+        resource: resource.map(|(kind, key)| Resource {
+            kind,
+            key: key.into(),
+            label: resource_label(kind, key).unwrap_or_else(|| key.into()),
+        }),
+        actions: (!actions.is_empty()).then(|| {
+            let action = |label: &&str| DenyAction {
+                id: format!("test.{}", label.to_lowercase().replace(' ', "_")),
+                label: (*label).into(),
+            };
+            actions.iter().map(action).collect()
+        }),
+    }
+}
+
+/// The Fonso may not send email to one address.
+pub fn no_email_to(address: &str) -> DenyRowInput {
+    deny_row(
+        DenyHolder::Agent {
+            agent_id: AGENT.into(),
+        },
+        (SubjectKind::Connection, "gmail"),
+        Some((ResourceKind::Email, &format!("exact:{address}"))),
+        &["Send email"],
+    )
+}
+
+pub fn denied(input: DenyInput, issued_at_ms: u64) -> LiftedDocuments {
+    let payload = DenyPayload::encode(input.clone()).unwrap();
+    let record = Record::Deny(Deny {
+        id: input.deny_id,
+        fleet_id: FLEET.into(),
+        issuer: input.issuer,
+        computers: match input.computers {
+            DenyComputers::Fleet => Computers::Fleet,
+            DenyComputers::Listed(ids) => Computers::Listed(ids),
+        },
+        payload_digest: payload.payload_digest(),
+        issued_at_ms,
+    });
+    LiftedDocuments {
+        record: record.canonical_bytes().unwrap(),
+        payload: payload.canonical_bytes().to_vec(),
+    }
+}
+
+/// The text that lifts all of `denies`.
+pub fn lift(fingerprint: &str, denies: Vec<LiftedDocuments>) -> ApproverText {
+    changed_lift(fingerprint, denies, |_| ())
+}
+
+/// The same with a `change` to the record, and the text for the changed record.
+pub fn changed_lift(
+    fingerprint: &str,
+    denies: Vec<LiftedDocuments>,
+    change: impl FnOnce(&mut DenyLift),
+) -> ApproverText {
+    let records: Vec<_> = denies
+        .iter()
+        .map(|deny| match Record::decode(&deny.record).unwrap() {
+            Record::Deny(record) => (record, sha256_hex(&deny.record)),
+            other => panic!("not a deny: {other:?}"),
+        })
+        .collect();
+    let mut lift = DenyLift {
+        id: "11".repeat(16),
+        fleet_id: records[0].0.fleet_id.clone(),
+        issuer: records[0].0.issuer.clone(),
+        computers: records[0].0.computers.clone(),
+        lifts: records
+            .iter()
+            .map(|(record, digest)| LiftedDeny {
+                deny_id: record.id.clone(),
+                deny_digest: digest.clone(),
+            })
+            .collect(),
+        issued_at_ms: NOW as u64,
+    };
+    change(&mut lift);
+    let record = Record::DenyLift(lift);
+    let signer = Signer::Device {
+        fingerprint: fingerprint.into(),
+    };
+    ApproverText {
+        input: signing_input(&record, &signer),
+        statements: vec![record.canonical_bytes().unwrap()],
+        denies: Some(denies),
+        ..ApproverText::default()
+    }
+}
+
+/// Three denies: for one Fonso, for a project, and for every Fonso.
+pub fn three_denies() -> Vec<LiftedDocuments> {
+    let garden = DenyHolder::Project {
+        project_root: "/work/garden".into(),
+    };
+    let website = Some((ResourceKind::Website, "domain:example.net"));
+    let shop = Some((ResourceKind::Website, "site:https://shop.example.com"));
+    let rows = [
+        no_email_to("press@example.com"),
+        deny_row(garden, (SubjectKind::Ability, "browser"), website, &[]),
+        deny_row(
+            DenyHolder::EveryAgent,
+            (SubjectKind::Ability, "browser"),
+            shop,
+            &["Buy"],
+        ),
+    ];
+    let yesterday = NOW as u64 - 86_400_000;
+    (1..)
+        .zip(rows)
+        .map(|(n, row)| denied(deny_of(n, vec![row]), yesterday + u64::from(n)))
+        .collect()
 }
 
 // ---- statements ------------------------------------------------------------------------
@@ -435,6 +581,7 @@ pub fn secret_envelope(
         payloads: None,
         envelope: None,
         tap_statement: None,
+        denies: None,
     }
 }
 
@@ -455,6 +602,7 @@ pub fn envelope(fingerprint: &str, tag: &str, id_member: &str, statement: Vec<u8
         payloads: None,
         envelope: None,
         tap_statement: None,
+        denies: None,
     }
 }
 

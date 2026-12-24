@@ -23,9 +23,13 @@ when `aft`, and `cerebellum` where it is installed, declare it.
      answer to the use.
    - `pending_limit` with `reason: "declined"`: the person said no. The vault files no card
      for this Fonso and secret for 60 seconds.
-   - another `request_id`: the earlier card is over without a yes, and this call has already
-     filed the next one. Don't wait for the new card as if it were the old one; say that
-     the request ran out.
+   - another `request_id` at or after the known card's `expires_at_ms`: that card ran out,
+     and this call has already filed the next one. Don't wait for the new card as if it
+     were the old one; say that the request ran out.
+
+A different `request_id` before the known card's end is no reason to stop. Two commands of
+one chat can wait for the same card, the person says "once", and the first command uses it
+up. The second command's call has then filed a new card that the person sees; wait for it.
 
 `expires_at_ms` is when the open card ends. While an answer is being checked it can move to
 a later time, because a signed answer may arrive later than the card's own end. The

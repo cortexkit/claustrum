@@ -9938,7 +9938,11 @@ with the commit.
 
 If a condition is not met, nothing changes and nothing is reported as a fault. When a
 readiness check fails, the vault logs its refusal once, and again only when it changes;
-`ck auth secret switch status` says it in words while the vault runs. The vault
+`ck auth secret switch status` says it in words while the vault runs. Both also apply while
+the vault waits for something that ends without help (a temporary permission, an open
+request, an unfinished switch, the group's name or records): the vault then makes the
+readiness checks every five minutes, and `status` names what must end first and what is
+still missing after it. The vault
 looks again after each write to its store, when the last open request or temporary
 permission ends, and every five minutes. A new vault and a vault from an older version
 follow the same rule. A vault with a lasting old permission stays in `forwarded` until

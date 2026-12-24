@@ -1,26 +1,28 @@
 # Credential Vault
 
-The Credential Vault (module id `claustrum`) keeps your logins, API keys, browser sessions and signing keys encrypted on your computer, and gives each CortexKit module only the credentials you allow it to use. It signs in to providers for you, keeps those logins fresh, records every change in a tamper-evident log, and asks your permission before a Fonso (your long-lived AI partner) can use a secret. You answer in the Alfonso app on this computer or on a paired phone.
+You sign in to your AI providers, GitHub and other services once, and CortexKit keeps those logins working. The Credential Vault stores them, together with your API keys and passwords, encrypted on your computer. Each part of CortexKit gets only what you allow. Before a Fonso (your long-lived AI partner) can use a password or key of yours, the vault asks you, in the Alfonso app on this computer or on a paired phone.
+
+You use it with `ck auth` commands. Run them in a terminal on the computer where CortexKit runs.
 
 ## What it does
 
 - **Holds your credentials.** Logins, API keys, connection strings, cookies and other secrets live in one encrypted store, not in each tool's files.
-- **Keeps logins working.** Only the vault refreshes OAuth tokens, and refresh tokens never leave it, so two tools can't race each other into a provider revoking the login.
-- **Gives each module only what you allow.** A module or plugin can use a credential only if a grant covers it, and each grant allows one action, such as reading a token or signing.
+- **Keeps logins working.** Most logins must be renewed every few hours. Many providers end the whole login if two programs try that at the same time. So only the vault renews them, and it never hands out what is needed for it.
+- **Gives each module only what you allow.** A module or plugin can use a credential only if you gave it that permission, and each permission allows one action, such as reading or signing. The commands call a permission a "grant".
 - **Lets Fonsos use secrets without seeing them.** After you approve, the vault puts the password or API key into the Fonso's request.
-- **Shares with your paired computers.** Logins are shared without the refresh token leaving the vault that holds the login. Saved keys and secrets are copied, encrypted, to the paired computers you share with.
+- **Shares with your paired computers.** A login stays in the vault where you signed in, and your other computers get short-lived access from it. Saved keys and secrets are copied, encrypted, to the paired computers you share with.
 
 Modules that use it:
 
 - **Model Runner** calls models with your logins and keys; **AI Model Routing** sees their names, plans and state, never values; **Usage Limits** receives quota readings the vault vouches for.
 - **Third-Party Harnesses** sign-in plugins let OpenCode, Pi and Claude Code use your model logins.
 - **Agent Foundational Toolkit**, **Browser and Computer Use** and **Automations** use Fonso secrets you approved; **Service Connections** uses GitHub App keys.
-- **Context and Memory Manager** and **Agents and Projects** sign and seal shared records with vault keys.
+- **Context and Memory Manager** and **Fonsos and Projects** sign and seal shared records with vault keys.
 - **Connected Devices** pairs your computers and carries approvals; **Approvals** shows the vault's approval cards.
 
 ## How to use it
 
-**Install.** Run `ck upgrade`, then `ck setup claustrum`. Setup creates the master key and finds out by itself where this computer keeps it safe; if it was interrupted first, run `ck auth bootstrap`. Check with `ck auth status`.
+**Install.** The vault comes with CortexKit: `ck setup` installs it. To add it later, run `ck upgrade`, then `ck setup claustrum`. Setup creates the key that locks the vault (the master key) and finds out by itself where this computer keeps it safe; if it was interrupted first, run `ck auth bootstrap`. Check with `ck auth status`.
 
 **Sign in to a provider.** Run `ck auth login` and pick a provider. The vault makes its own login, separate from any other tool's. Give a second account a label:
 
@@ -30,9 +32,22 @@ ck auth login --provider anthropic --id oauth:anthropic:work
 
 **Store an API key or other secret.** Run `ck auth put`, pick the kind, name it, and paste the value at the hidden prompt, which keeps it out of shell history.
 
-**Connect a plugin.** A plugin running outside CortexKit, such as a sign-in plugin for OpenCode or Pi, asks to enroll. Approve it with `ck auth enroll approve`, or request approval in the desktop app and confirm on your approving device.
+**Connect a plugin.** A plugin running outside CortexKit, such as a sign-in plugin for OpenCode or Pi, asks for access. The request shows up in the Alfonso app, where you approve it. In the terminal, list the waiting requests, and approve one with its id:
 
-**Give a module access.** Run `ck auth grant` with the module, the credential or category, and the action. An API key you pick in a module's settings is granted to it when you approve the setting.
+```sh
+ck auth enroll list
+ck auth enroll approve --request-id <id> --grant-requested
+```
+
+`--grant-requested` also gives the plugin the permissions it asked for.
+
+**Give a plugin more access.** You rarely need this: CortexKit's own modules have the permissions they need, and an API key you pick in a module's settings is allowed when you approve the setting. By hand, name the plugin (`ck auth enroll list` shows it), what it may use and what it may do. This lets a plugin use all your AI model logins:
+
+```sh
+ck auth grant --principal enrolled:<name> --selector-kind category --selector llm-provider --operation read
+```
+
+`ck auth grants` lists what you allowed, and `ck auth revoke-grant` with the same options takes it back.
 
 **Fix a login.** Sign in again on the same id; modules keep working without new setup:
 
@@ -59,8 +74,8 @@ What you turn off stays off, also after an update. Run the same command with `on
   - Linux with a desktop: in your keyring (Secret Service: GNOME Keyring or KWallet). It opens when you sign in at the desktop.
   - Linux server, newer systems (Ubuntu 26.04, Debian 13, Fedora 41 or newer): in a file that the system encrypted for this computer and your account. It opens by itself after a restart.
   - Linux server, older systems: the vault needs a password that you choose, because the system can't encrypt the key for your account. After each restart of the computer the vault is locked until you run `ck auth unlock` once. The password is stored nowhere; if you forget it, only your recovery key helps. Run `loginctl enable-linger` once, or the vault asks again after you log out.
-- **Process hardening** on all three systems blocks the usual ways another program running as you could attach to the vault and read its memory. An administrator account can still get past it.
-- **Desktop app vault actions** (asking for plugin and access approvals, signing out or removing a credential) work on macOS today. On Linux and Windows, use `ck auth`.
+- **Protection while it runs.** On all three systems, other programs can't easily read the vault's memory. This doesn't stop everything: an administrator can get past it, and see [Known limits](#security) for what a program that runs as you can do.
+- **Vault actions in the Alfonso app** (asking for plugin and access approvals, signing out or removing a credential) work on macOS today. On Linux and Windows, use `ck auth`.
 - **Linux without a screen:** "Verify it's you" asks for your account's password in the terminal where you run `ck auth`. The `polkit` package must be installed and the account needs a password.
 - **Supported systems:** Apple Silicon Macs, and Linux and Windows on x64 and ARM64. Intel Macs aren't supported.
 
@@ -93,10 +108,13 @@ What you turn off stays off, also after an update. Run the same command with `on
 - Some MCP servers give no way to renew a sign-in. The vault keeps such a login until its token ends, and then asks you to sign in again.
 - Some providers, Anthropic among them, end the whole login when another tool uses the same refresh token. Sign in with `ck auth login` rather than sharing a login with another tool.
 - Restoring a backup needs the original master key, carried over separately, and brings back access you revoked since. Never run a restored copy next to the live vault: both refresh the same logins and can get them revoked. Other backup tools, such as Time Machine, also copy the data folder unless you exclude it.
+- If you lose every computer, the vault can't come back from CortexKit's cloud backup yet. Sign in and add your keys again on the new computer.
 
 ## Settings
 
-Settings live in `claustrum.jsonc` in the CortexKit config folder (`~/.config/cortexkit/` on macOS and Linux, your roaming `APPDATA` folder on Windows) and apply without a restart. If you've locked CortexKit's configuration with `ck config stamp`, an edit is only a proposal: review it with `ck config plan`, then `ck config apply <digest>`, and approve it in the desktop app or on your phone (a small change may need only your computer's own prompt).
+The vault has two settings. They are in the file `claustrum.jsonc` in the CortexKit config folder: `~/.config/cortexkit/` on macOS and Linux, and `%APPDATA%\cortexkit\` on Windows. Edit it with any text editor. A change applies without a restart.
+
+If CortexKit asks you to approve changed settings (settings approval is on), run `ck config plan` to see the change and `ck config apply <digest>` to approve it.
 
 ### `/login_sharing`
 
@@ -141,16 +159,20 @@ The vault's commands are `ck auth <verb>`; `ck auth help <verb>` shows each one'
 | `key status` | Where the vault keeps its master key, and whether it can be read now | `ck auth key status` |
 | `recover` | Open a vault folder that came from another computer with your recovery key | `ck auth recover --data-dir <folder>` |
 | `events` | Why a credential stopped working | `ck auth events --limit 50` |
-| `verify-audit` | Check the audit chain; add `--store` to also run SQLite `quick_check` on the same live snapshot | `ck auth verify-audit [--store]` |
+| `verify-audit` | Check that nobody changed the log; with `--store`, also check the vault's database for damage | `ck auth verify-audit --store` |
 
 ## Troubleshooting
 
-**Health.** `ck auth status` and the vault's health line show one of:
+**What to do when `ck auth status` isn't `ok`:**
 
-- `ok`: the store is readable and every credential is working or signed out on purpose.
-- `degraded` with "Locked": the vault waits for its password. Run `ck auth unlock`.
-- `degraded`: still serving, but a credential needs signing in again or can't be read, or a login couldn't be renewed for more than a day, or the hub that shares logins has been unreachable for over a minute (`bus_unreachable (hub)`), or the vault could not read the permission removals made while it was off (`permission_removals_unread`). In the last case, permissions given on an approval card wait until it can; check that the Message Bus module runs.
-- `failing`: the store can't be read, another vault process took over, or the health check stalled. Check the disk and restart the module.
+| What you see | What to do |
+|---|---|
+| "Locked" | The computer was restarted. Run `ck auth unlock` and enter the vault's password. |
+| A login needs signing in again | `ck auth login --provider <provider> --id <id> --replace` |
+| A login couldn't be renewed for more than a day | Check the internet connection. `ck auth events` shows the provider's answer. |
+| `bus_unreachable (hub)` | Your computers can't share right now. Everything on this computer works. If it stays, run `ck doctor`. |
+| `permission_removals_unread` | Permissions from approval cards wait until the vault knows which ones you removed while it was off. Run `ck doctor`: the Message Bus module, which carries these messages, must run. |
+| `failing` | The vault can't read its data. Check that the disk isn't full, then run `ck module restart claustrum`. |
 
 **`ck doctor`** checks that the vault's program is installed and that it runs healthy. When logins need signing in again, it names up to three of them and ends with the `ck auth login … --replace` command to run. Fill in any `<provider>` or `<id>` from `ck auth list`. Credentials it says can't be read must be added again.
 

@@ -1230,6 +1230,57 @@ mod connectors_contract {
         surface.watches.finish_all().await.unwrap();
     }
 
+    /// A declared operation that no path serves fails only when somebody calls it: tests
+    /// that call its handler directly still pass. So each one goes in as a real frame.
+    #[tokio::test]
+    async fn every_declared_operation_is_served() {
+        let (surface, admin, _store) = scoped_rig(241);
+        let routes = Arc::new(RouteEpochs::default());
+        let (control, _controls) = mpsc::channel(1);
+        let (route, mut replies) = mpsc::channel(64);
+        let egress = Egress { control, route };
+        let manifest = manifest("claustrum", None);
+        let declared = manifest.provides.iter().flat_map(|role| match role {
+            ProviderRole::ManagementSurface { operations, .. } => operations.as_slice(),
+            _ => &[],
+        });
+        let undeclared = "credential.no_such_call".to_owned();
+        let mut called = 0;
+        // The first call must be refused as unknown, or this test could never fail.
+        for (channel, name) in
+            (100u16..).zip(std::iter::once(&undeclared).chain(declared.map(|op| &op.name)))
+        {
+            routes.install(channel, 1);
+            admin.record_bind_at(channel, 1, subc_protocol::Principal::Direct, "");
+            handle_frame(
+                declared_request(channel, name, json!({})),
+                &egress,
+                &surface,
+                &admin,
+                &routes,
+            )
+            .await
+            .unwrap();
+            let reply = loop {
+                let frame =
+                    tokio::time::timeout(std::time::Duration::from_secs(60), replies.recv())
+                        .await
+                        .unwrap_or_else(|_| panic!("{name} never answered"))
+                        .unwrap();
+                if frame.header.channel == channel {
+                    break String::from_utf8_lossy(&frame.body).into_owned();
+                }
+            };
+            assert_eq!(
+                reply.contains("\"unknown_method\""),
+                name == &undeclared,
+                "{name}: {reply}"
+            );
+            called += 1;
+        }
+        assert!(called > 100, "only {called} operations were called");
+    }
+
     #[test]
     fn declared_manifest_classifies_every_operation_and_addressing_form() {
         let manifest = manifest("claustrum", None);

@@ -512,6 +512,12 @@ impl EncryptedStore {
             list(tx)?
         };
         self.mark_waiting_computers(tx, &mut reply)?;
+        // A phone can't read module capabilities, so the list says whether a deposit with a
+        // port or an IP address would be taken now. A vault that refuses deposits because
+        // the secrets live elsewhere refuses this list as well.
+        if self.approvals_shows_ports() && self.deposit_keys_tx(tx).is_ok() {
+            reply["rule_ports"] = json!(true);
+        }
         Ok(reply)
     }
 

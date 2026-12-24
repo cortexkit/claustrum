@@ -51,8 +51,9 @@ dependencies = [
 
 [[package]]
 name = "aft-secret-rules"
-version = "0.74.0"
-source = "git+https://github.com/cortexkit/aft?rev=bfe204d80b6d8b414dca59f824db7a5d45f5d083#bfe204d80b6d8b414dca59f824db7a5d45f5d083"
+version = "0.74.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "acfe820d343ae4551eb9ba7444811cdb92a0695a8ab76abb9836dd4e77f01fef"
 dependencies = [
  "idna",
  "serde",
@@ -581,7 +582,7 @@ checksum = "e0921b3876b3a1df8a1c9f912e7f94342458022c2e84288015893d83c4d62a79"
 name = "claustrum-model"
 version = "0.6.0"
 dependencies = [
- "aft-secret-rules 0.74.0",
+ "aft-secret-rules 0.74.1",
  "base64 0.22.1",
  "chacha20poly1305",
  "chrono",
@@ -602,7 +603,7 @@ dependencies = [
 name = "claustrum-providers"
 version = "0.6.0"
 dependencies = [
- "aft-secret-rules 0.74.0",
+ "aft-secret-rules 0.74.1",
  "async-trait",
  "base64 0.22.1",
  "chrono",
@@ -972,7 +973,7 @@ dependencies = [
 name = "credentials-core"
 version = "0.6.0"
 dependencies = [
- "aft-secret-rules 0.74.0",
+ "aft-secret-rules 0.74.1",
  "argon2",
  "async-trait",
  "aws-lc-rs",

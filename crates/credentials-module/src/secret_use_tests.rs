@@ -44,6 +44,70 @@ fn body(answer: UseAnswer) -> Value {
 }
 
 #[test]
+fn secret_targets_accepts_64_names_and_refuses_65() {
+    let (_root, store) = rig("targets-grammar");
+    let aft = principal("aft");
+    let names = |count: usize| (0..count).map(|n| format!("key-{n}")).collect::<Vec<_>>();
+    let ask = |params: &Value| body(serve_targets(&store, Some(&aft), params));
+    let with = |names: Value| json!({"names":names,"stamp":stamp(ScopeKind::Head)});
+    let empty = json!({"targets":[]});
+    let invalid = json!({"transport":"invalid_params"});
+    assert_eq!(ask(&with(json!(names(MAX_SECRET_TARGET_NAMES)))), empty);
+    assert_eq!(
+        ask(&with(json!(names(MAX_SECRET_TARGET_NAMES + 1)))),
+        invalid
+    );
+    assert_eq!(ask(&with(json!([]))), empty);
+    for malformed in [
+        json!(["bad name"]),
+        json!([""]),
+        json!([7]),
+        json!("key"),
+        Value::Null,
+    ] {
+        assert_eq!(ask(&with(malformed.clone())), invalid, "{malformed}");
+    }
+    let mut unknown = with(json!(["key"]));
+    unknown["target"] = json!({});
+    assert_eq!(ask(&unknown), invalid);
+}
+
+#[test]
+fn secret_targets_admits_the_caller_and_the_fonso_like_secret_use() {
+    let (_root, store) = rig("targets-admission");
+    let refused = SecretError::NotFound.body();
+    let good = json!({"names":["key"],"stamp":stamp(ScopeKind::Head)});
+    for caller in ["cerebellum", "basal", "cingulate", "prefrontal"] {
+        for params in [&good, &json!({})] {
+            assert_eq!(
+                body(serve_targets(&store, Some(&principal(caller)), params)),
+                refused
+            );
+        }
+    }
+    assert_eq!(
+        body(serve_targets(&store, Some(&Principal::Direct), &good)),
+        refused
+    );
+    let aft = principal("aft");
+    let mut flow_read = good.clone();
+    flow_read["stamp"]["attributes"]["flow_id"] = json!("daily-fetch");
+    for stamp in [json!({}), flow_read["stamp"].clone()] {
+        let call = json!({"names":["key"],"stamp":stamp});
+        assert_eq!(
+            body(serve_targets(&store, Some(&aft), &call)),
+            not_found_because("no_fonso")
+        );
+        let mut used = params();
+        used["stamp"] = stamp;
+        assert_eq!(
+            body(serve(&store, Some(&aft), &used, || 1000)),
+            not_found_because("no_fonso")
+        );
+    }
+}
+
+#[test]
 fn secret_use_query_accepts_2048_bytes_and_refuses_2049() {
     let (_root, store) = rig("query-grammar");
     let aft = principal("aft");

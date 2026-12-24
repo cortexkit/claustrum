@@ -1,0 +1,212 @@
+[
+  {
+    "case": "only-a-rule-with-a-port",
+    "reply": {
+      "error": {
+        "class": "permanent",
+        "code": "not_found"
+      }
+    },
+    "request": {
+      "method": "secret.request_flow_approval",
+      "params": {
+        "flow": {
+          "code_hash": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+          "flow_id": "daily-fetch",
+          "install_id": "install-A",
+          "version": 7
+        },
+        "methods": [
+          "GET"
+        ],
+        "name": "name-and-port",
+        "target": {
+          "host": "nas.home.example",
+          "path": "/status",
+          "scheme": "https"
+        }
+      }
+    }
+  },
+  {
+    "case": "the-rules-for-443-alone",
+    "reply": {
+      "expires_at_ms": 1700086400000,
+      "request_id": "01HF7YAT000000000000000009",
+      "statement_b64url": "eyJkdXJhdGlvbnMiOlsidmVyc2lvbiJdLCJmbG93Ijp7ImNvZGVfaGFzaCI6IjAxMjM0NTY3ODlhYmNkZWYwMTIzNDU2Nzg5YWJjZGVmMDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWYiLCJmbG93X2lkIjoiZGFpbHktZmV0Y2giLCJpbnN0YWxsX2lkIjoiaW5zdGFsbC1BIiwidmVyc2lvbiI6N30sIm1lbWJlcl9pZCI6ImZlZC1jb21wdXRlcjoyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMiIsInJlcXVlc3RfZXhwaXJlc19hdF9tcyI6MTcwMDA4NjQwMDAwMCwicmVxdWVzdF9pZCI6IjAxSEY3WUFUMDAwMDAwMDAwMDAwMDAwMDA5Iiwic2VjcmV0Ijp7ImluY2FybmF0aW9uIjoiMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDQiLCJraW5kIjoiYWdlbnRfYXBpX2tleSIsIm5hbWUiOiJtaXhlZCJ9LCJ1c2UiOnsibG9jYXRpb24iOiJoZWFkZXI6eC1hcGkta2V5IiwibWV0aG9kcyI6WyJHRVQiXSwicnVsZXMiOlt7Imhvc3QiOiJhcGkuZXhhbXBsZSIsInBhdGhfcHJlZml4IjoiL3YxIn0seyJob3N0IjoibmFzLmhvbWUuZXhhbXBsZSIsInBhdGhfcHJlZml4IjoiIn1dfSwidiI6ImNrLXNlY3JldC1mbG93LXN0YXRlbWVudC92MyJ9",
+      "status": "approval_required"
+    },
+    "request": {
+      "method": "secret.request_flow_approval",
+      "params": {
+        "flow": {
+          "code_hash": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+          "flow_id": "daily-fetch",
+          "install_id": "install-A",
+          "version": 7
+        },
+        "methods": [
+          "GET"
+        ],
+        "name": "mixed",
+        "target": {
+          "host": "nas.home.example",
+          "path": "/status",
+          "scheme": "https"
+        }
+      }
+    },
+    "statement": {
+      "durations": [
+        "version"
+      ],
+      "flow": {
+        "code_hash": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+        "flow_id": "daily-fetch",
+        "install_id": "install-A",
+        "version": 7
+      },
+      "member_id": "fed-computer:22222222222222222222222222222222",
+      "request_expires_at_ms": 1700086400000,
+      "request_id": "01HF7YAT000000000000000009",
+      "secret": {
+        "incarnation": "00000000000000000000000000000004",
+        "kind": "agent_api_key",
+        "name": "mixed"
+      },
+      "use": {
+        "location": "header:x-api-key",
+        "methods": [
+          "GET"
+        ],
+        "rules": [
+          {
+            "host": "api.example",
+            "path_prefix": "/v1"
+          },
+          {
+            "host": "nas.home.example",
+            "path_prefix": ""
+          }
+        ]
+      },
+      "v": "ck-secret-flow-statement/v3"
+    }
+  },
+  {
+    "case": "a-target-with-a-port",
+    "reply": {
+      "error": {
+        "class": "permanent",
+        "code": "not_found"
+      }
+    },
+    "request": {
+      "method": "secret.request_flow_approval",
+      "params": {
+        "flow": {
+          "code_hash": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+          "flow_id": "daily-fetch",
+          "install_id": "install-A",
+          "version": 7
+        },
+        "methods": [
+          "GET"
+        ],
+        "name": "mixed",
+        "target": {
+          "host": "nas.home.example",
+          "path": "/status",
+          "port": 8443,
+          "scheme": "https"
+        }
+      }
+    }
+  },
+  {
+    "case": "an-address-as-the-only-host",
+    "reply": {
+      "expires_at_ms": 1700086400000,
+      "request_id": "01HF7YAT000000000000000010",
+      "statement_b64url": "eyJkdXJhdGlvbnMiOlsidmVyc2lvbiJdLCJmbG93Ijp7ImNvZGVfaGFzaCI6IjAxMjM0NTY3ODlhYmNkZWYwMTIzNDU2Nzg5YWJjZGVmMDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWYiLCJmbG93X2lkIjoiZGFpbHktZmV0Y2giLCJpbnN0YWxsX2lkIjoiaW5zdGFsbC1BIiwidmVyc2lvbiI6N30sIm1lbWJlcl9pZCI6ImZlZC1jb21wdXRlcjoyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMiIsInJlcXVlc3RfZXhwaXJlc19hdF9tcyI6MTcwMDA4NjQwMDAwMCwicmVxdWVzdF9pZCI6IjAxSEY3WUFUMDAwMDAwMDAwMDAwMDAwMDEwIiwic2VjcmV0Ijp7ImluY2FybmF0aW9uIjoiMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDIiLCJraW5kIjoiYWdlbnRfYXBpX2tleSIsIm5hbWUiOiJpcHY0In0sInVzZSI6eyJob3N0IjoiMTkyLjAuMi4xMCIsImxvY2F0aW9uIjoiaGVhZGVyOngtYXBpLWtleSIsIm1ldGhvZHMiOlsiR0VUIl0sInBhdGhfcHJlZml4IjoiIn0sInYiOiJjay1zZWNyZXQtZmxvdy1zdGF0ZW1lbnQvdjEifQ",
+      "status": "approval_required"
+    },
+    "request": {
+      "method": "secret.request_flow_approval",
+      "params": {
+        "flow": {
+          "code_hash": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+          "flow_id": "daily-fetch",
+          "install_id": "install-A",
+          "version": 7
+        },
+        "methods": [
+          "GET"
+        ],
+        "name": "ipv4",
+        "target": {
+          "host": "192.0.2.10",
+          "path": "/status",
+          "scheme": "https"
+        }
+      }
+    },
+    "statement": {
+      "durations": [
+        "version"
+      ],
+      "flow": {
+        "code_hash": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+        "flow_id": "daily-fetch",
+        "install_id": "install-A",
+        "version": 7
+      },
+      "member_id": "fed-computer:22222222222222222222222222222222",
+      "request_expires_at_ms": 1700086400000,
+      "request_id": "01HF7YAT000000000000000010",
+      "secret": {
+        "incarnation": "00000000000000000000000000000002",
+        "kind": "agent_api_key",
+        "name": "ipv4"
+      },
+      "use": {
+        "host": "192.0.2.10",
+        "location": "header:x-api-key",
+        "methods": [
+          "GET"
+        ],
+        "path_prefix": ""
+      },
+      "v": "ck-secret-flow-statement/v1"
+    }
+  },
+  {
+    "case": "an-address-among-other-hosts",
+    "reply": {
+      "error": {
+        "class": "permanent",
+        "code": "not_found"
+      }
+    },
+    "request": {
+      "method": "secret.request_flow_approval",
+      "params": {
+        "flow": {
+          "code_hash": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+          "flow_id": "daily-fetch",
+          "install_id": "install-A",
+          "version": 7
+        },
+        "methods": [
+          "GET"
+        ],
+        "name": "mixed",
+        "target": {
+          "host": "192.0.2.10",
+          "path": "/status",
+          "scheme": "https"
+        }
+      }
+    }
+  }
+]

@@ -327,7 +327,9 @@ async fn serve_with_passkey_and_page(
             let reply =
                 federation::callosum_lookup(client, "callosum.paired_devices_read", deadline).await;
             let pairing = federation::ingress::lookup_approver_pairing(&reply, device);
-            if matches!(pairing, Lookup::Found(_)) && deposits_port_or_address(method, params) {
+            if matches!(pairing, Lookup::Found(_))
+                && (method == LIST_OP || deposits_port_or_address(method, params))
+            {
                 crate::secret_ports::refresh(&ports_store, client).await;
             }
             pairing

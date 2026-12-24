@@ -1,0 +1,686 @@
+{
+  "address-in-another-spelling": {
+    "install_card": {
+      "method": "consent.request",
+      "params": {
+        "default": "decline",
+        "flow_install": {
+          "flow": "daily-fetch",
+          "flow_identity": {
+            "code_hash": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+            "flow_id": "daily-fetch",
+            "install_id": "install-A",
+            "version": 7
+          },
+          "manifest": {
+            "opaque": true
+          },
+          "secrets": [
+            {
+              "request_id": "01HF7YAT000000000000000001",
+              "statement_b64url": "eyJkdXJhdGlvbnMiOlsidmVyc2lvbiJdLCJmbG93Ijp7ImNvZGVfaGFzaCI6IjAxMjM0NTY3ODlhYmNkZWYwMTIzNDU2Nzg5YWJjZGVmMDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWYiLCJmbG93X2lkIjoiZGFpbHktZmV0Y2giLCJpbnN0YWxsX2lkIjoiaW5zdGFsbC1BIiwidmVyc2lvbiI6N30sIm1lbWJlcl9pZCI6ImZlZC1jb21wdXRlcjoyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMiIsInJlcXVlc3RfZXhwaXJlc19hdF9tcyI6MTcwMDAwMDYwMDAwMCwicmVxdWVzdF9pZCI6IjAxSEY3WUFUMDAwMDAwMDAwMDAwMDAwMDAxIiwic2VjcmV0Ijp7ImluY2FybmF0aW9uIjoiMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAxNDkiLCJraW5kIjoiYWdlbnRfYXBpX2tleSIsIm5hbWUiOiJleGFtcGxlLWtleSJ9LCJ1c2UiOnsiaG9zdCI6ImFwaS5leGFtcGxlLmNvbSIsImxvY2F0aW9uIjoiaGVhZGVyOngtYXBpLWtleSIsIm1ldGhvZHMiOlsiR0VUIl0sInBhdGhfcHJlZml4IjoiL3YxIn0sInYiOiJjay1zZWNyZXQtZmxvdy1zdGF0ZW1lbnQvdjEifQ"
+            },
+            {
+              "request_id": "01HF7YAT000000000000000002",
+              "statement_b64url": "eyJkdXJhdGlvbnMiOlsidmVyc2lvbiJdLCJmbG93Ijp7ImNvZGVfaGFzaCI6IjAxMjM0NTY3ODlhYmNkZWYwMTIzNDU2Nzg5YWJjZGVmMDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWYiLCJmbG93X2lkIjoiZGFpbHktZmV0Y2giLCJpbnN0YWxsX2lkIjoiaW5zdGFsbC1BIiwidmVyc2lvbiI6N30sIm1lbWJlcl9pZCI6ImZlZC1jb21wdXRlcjoyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMiIsInJlcXVlc3RfZXhwaXJlc19hdF9tcyI6MTcwMDAwMDYwMDAwMCwicmVxdWVzdF9pZCI6IjAxSEY3WUFUMDAwMDAwMDAwMDAwMDAwMDAyIiwic2VjcmV0Ijp7ImluY2FybmF0aW9uIjoiMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAxNTAiLCJraW5kIjoiYWdlbnRfYXBpX2tleSIsIm5hbWUiOiJob21lLXNlcnZlci1rZXkifSwidXNlIjp7Imhvc3QiOiIyMDAxOmRiODowOjA6MDowOjA6MSIsImxvY2F0aW9uIjoiaGVhZGVyOngtYXBpLWtleSIsIm1ldGhvZHMiOlsiR0VUIl0sInBhdGhfcHJlZml4IjoiIiwicG9ydCI6ODQ0M30sInYiOiJjay1zZWNyZXQtZmxvdy1zdGF0ZW1lbnQvdjEifQ"
+            }
+          ]
+        },
+        "kind": "flow_install",
+        "late_execution": "notify_only",
+        "material_damage": false,
+        "on_expiry": "deny",
+        "options": [
+          {
+            "effect": "grant",
+            "id": "install",
+            "label": "Install"
+          },
+          {
+            "effect": "decline",
+            "id": "decline",
+            "label": "Decline"
+          }
+        ],
+        "prompt": "Review the flow and its vault access.",
+        "scope": {},
+        "target": {
+          "kind": "flow",
+          "label": "daily-fetch"
+        },
+        "title": "Install daily-fetch",
+        "urgency": "normal"
+      },
+      "reply": {
+        "error": {
+          "code": "elicitation_invalid_flow_secrets",
+          "message": "flow_install.secrets[1] statement use.host must be nonempty and contain no wildcard"
+        }
+      }
+    },
+    "permission_card": {
+      "method": "consent.request",
+      "params": {
+        "grant": {
+          "payload_b64url": "eyJjb21wdXRlcnMiOlsiMTAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAiLCIyMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMCJdLCJkZWNpc2lvbiI6InVzZSIsImV4cGlyZXNfYXRfbXMiOm51bGwsImdyYW50X2lkIjoiMzYzNjM2MzYzNjM2MzYzNjM2MzYzNjM2MzYzNjM2MzYiLCJpc3N1ZXIiOiJjbGF1c3RydW0iLCJraW5kIjoiZ3JhbnQtcGF5bG9hZC92MiIsInJlcGxhY2VzIjpbXSwicm93cyI6W3siYWN0aW9ucyI6W3siZGVmaW5pdGlvbl9kaWdlc3QiOiI2ODgzMDI2OWYzZGJlYWUwZmI5NWM4OWEzNTIyYjcwM2E5ZGRlNGNmZDY3M2M5OWRiNjY3OTU0ZjNlNGY4YmJlIiwiZWZmZWN0Ijoic2VuZCIsImlkIjoidXNlIiwibGFiZWwiOiJVc2UgdGhpcyBzZWNyZXQifV0sImhvbGRlciI6eyJhZ2VudF9pZCI6ImFnZW50LUEiLCJraW5kIjoiYWdlbnQiLCJ3b3JrZXJzIjpmYWxzZX0sInN1YmplY3QiOnsiZGVzdGluYXRpb24iOnsia2luZCI6ImFnZW50X2FwaV9rZXkiLCJ1c2UiOnsiaG9zdCI6IjIwMDE6ZGI4OjA6MDowOjA6MDoxIiwibG9jYXRpb24iOiJoZWFkZXI6eC1hcGkta2V5IiwicGF0aF9wcmVmaXgiOiIiLCJwb3J0Ijo4NDQzfX0sImlkIjoiaG9tZS1zZXJ2ZXIta2V5Iiwia2luZCI6InNlY3JldCJ9fV19",
+          "record_b64url": "eyJjb21wdXRlcnMiOlsiMTAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAiLCIyMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMCJdLCJkZWxpdmVyX3VudGlsX21zIjoxODAwMDAwNjAwMDAwLCJmbGVldF9pZCI6IjEyMTIxMjEyMTIxMjEyMTIxMjEyMTIxMjEyMTIxMjEyIiwiaWQiOiIzNjM2MzYzNjM2MzYzNjM2MzYzNjM2MzYzNjM2MzYzNiIsImlzc3VlZF9hdF9tcyI6MTc5OTk5OTk5OTAwMCwiaXNzdWVyIjoiY2xhdXN0cnVtIiwia2luZCI6ImZsZWV0LWdyYW50L3YxIiwicGF5bG9hZF9kaWdlc3QiOiIzMGM5MzgzNmIyZjBkYjkyNzljZDMzNzQyY2VmNmIyYTlmNjQ2YzM5YzQ3Nzc3MzZlOTgyNTliZWJlOTg1ZTI2In0"
+        },
+        "kind": "grant"
+      },
+      "reply": {
+        "error": {
+          "code": "elicitation_invalid_request",
+          "message": "grant.payload_b64url: invalid_field at rows[0].subject.destination.use.host"
+        }
+      }
+    }
+  },
+  "port-0": {
+    "install_card": {
+      "method": "consent.request",
+      "params": {
+        "default": "decline",
+        "flow_install": {
+          "flow": "daily-fetch",
+          "flow_identity": {
+            "code_hash": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+            "flow_id": "daily-fetch",
+            "install_id": "install-A",
+            "version": 7
+          },
+          "manifest": {
+            "opaque": true
+          },
+          "secrets": [
+            {
+              "request_id": "01HF7YAT000000000000000001",
+              "statement_b64url": "eyJkdXJhdGlvbnMiOlsidmVyc2lvbiJdLCJmbG93Ijp7ImNvZGVfaGFzaCI6IjAxMjM0NTY3ODlhYmNkZWYwMTIzNDU2Nzg5YWJjZGVmMDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWYiLCJmbG93X2lkIjoiZGFpbHktZmV0Y2giLCJpbnN0YWxsX2lkIjoiaW5zdGFsbC1BIiwidmVyc2lvbiI6N30sIm1lbWJlcl9pZCI6ImZlZC1jb21wdXRlcjoyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMiIsInJlcXVlc3RfZXhwaXJlc19hdF9tcyI6MTcwMDAwMDYwMDAwMCwicmVxdWVzdF9pZCI6IjAxSEY3WUFUMDAwMDAwMDAwMDAwMDAwMDAxIiwic2VjcmV0Ijp7ImluY2FybmF0aW9uIjoiMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAxNDkiLCJraW5kIjoiYWdlbnRfYXBpX2tleSIsIm5hbWUiOiJleGFtcGxlLWtleSJ9LCJ1c2UiOnsiaG9zdCI6ImFwaS5leGFtcGxlLmNvbSIsImxvY2F0aW9uIjoiaGVhZGVyOngtYXBpLWtleSIsIm1ldGhvZHMiOlsiR0VUIl0sInBhdGhfcHJlZml4IjoiL3YxIn0sInYiOiJjay1zZWNyZXQtZmxvdy1zdGF0ZW1lbnQvdjEifQ"
+            },
+            {
+              "request_id": "01HF7YAT000000000000000002",
+              "statement_b64url": "eyJkdXJhdGlvbnMiOlsidmVyc2lvbiJdLCJmbG93Ijp7ImNvZGVfaGFzaCI6IjAxMjM0NTY3ODlhYmNkZWYwMTIzNDU2Nzg5YWJjZGVmMDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWYiLCJmbG93X2lkIjoiZGFpbHktZmV0Y2giLCJpbnN0YWxsX2lkIjoiaW5zdGFsbC1BIiwidmVyc2lvbiI6N30sIm1lbWJlcl9pZCI6ImZlZC1jb21wdXRlcjoyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMiIsInJlcXVlc3RfZXhwaXJlc19hdF9tcyI6MTcwMDAwMDYwMDAwMCwicmVxdWVzdF9pZCI6IjAxSEY3WUFUMDAwMDAwMDAwMDAwMDAwMDAyIiwic2VjcmV0Ijp7ImluY2FybmF0aW9uIjoiMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAxNTAiLCJraW5kIjoiYWdlbnRfYXBpX2tleSIsIm5hbWUiOiJob21lLXNlcnZlci1rZXkifSwidXNlIjp7Imhvc3QiOiJuYXMuaG9tZS5leGFtcGxlIiwibG9jYXRpb24iOiJoZWFkZXI6eC1hcGkta2V5IiwibWV0aG9kcyI6WyJHRVQiXSwicGF0aF9wcmVmaXgiOiIiLCJwb3J0IjowfSwidiI6ImNrLXNlY3JldC1mbG93LXN0YXRlbWVudC92MSJ9"
+            }
+          ]
+        },
+        "kind": "flow_install",
+        "late_execution": "notify_only",
+        "material_damage": false,
+        "on_expiry": "deny",
+        "options": [
+          {
+            "effect": "grant",
+            "id": "install",
+            "label": "Install"
+          },
+          {
+            "effect": "decline",
+            "id": "decline",
+            "label": "Decline"
+          }
+        ],
+        "prompt": "Review the flow and its vault access.",
+        "scope": {},
+        "target": {
+          "kind": "flow",
+          "label": "daily-fetch"
+        },
+        "title": "Install daily-fetch",
+        "urgency": "normal"
+      },
+      "reply": {
+        "error": {
+          "code": "elicitation_invalid_flow_secrets",
+          "message": "flow_install.secrets[1] statement use.port must be a whole number from 1 to 65535 and must be left out when it is 443"
+        }
+      }
+    },
+    "permission_card": {
+      "method": "consent.request",
+      "params": {
+        "grant": {
+          "payload_b64url": "eyJjb21wdXRlcnMiOlsiMTAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAiLCIyMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMCJdLCJkZWNpc2lvbiI6InVzZSIsImV4cGlyZXNfYXRfbXMiOm51bGwsImdyYW50X2lkIjoiMzYzNjM2MzYzNjM2MzYzNjM2MzYzNjM2MzYzNjM2MzYiLCJpc3N1ZXIiOiJjbGF1c3RydW0iLCJraW5kIjoiZ3JhbnQtcGF5bG9hZC92MiIsInJlcGxhY2VzIjpbXSwicm93cyI6W3siYWN0aW9ucyI6W3siZGVmaW5pdGlvbl9kaWdlc3QiOiI2ODgzMDI2OWYzZGJlYWUwZmI5NWM4OWEzNTIyYjcwM2E5ZGRlNGNmZDY3M2M5OWRiNjY3OTU0ZjNlNGY4YmJlIiwiZWZmZWN0Ijoic2VuZCIsImlkIjoidXNlIiwibGFiZWwiOiJVc2UgdGhpcyBzZWNyZXQifV0sImhvbGRlciI6eyJhZ2VudF9pZCI6ImFnZW50LUEiLCJraW5kIjoiYWdlbnQiLCJ3b3JrZXJzIjpmYWxzZX0sInN1YmplY3QiOnsiZGVzdGluYXRpb24iOnsia2luZCI6ImFnZW50X2FwaV9rZXkiLCJ1c2UiOnsiaG9zdCI6Im5hcy5ob21lLmV4YW1wbGUiLCJsb2NhdGlvbiI6ImhlYWRlcjp4LWFwaS1rZXkiLCJwYXRoX3ByZWZpeCI6IiIsInBvcnQiOjB9fSwiaWQiOiJob21lLXNlcnZlci1rZXkiLCJraW5kIjoic2VjcmV0In19XX0",
+          "record_b64url": "eyJjb21wdXRlcnMiOlsiMTAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAiLCIyMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMCJdLCJkZWxpdmVyX3VudGlsX21zIjoxODAwMDAwNjAwMDAwLCJmbGVldF9pZCI6IjEyMTIxMjEyMTIxMjEyMTIxMjEyMTIxMjEyMTIxMjEyIiwiaWQiOiIzNjM2MzYzNjM2MzYzNjM2MzYzNjM2MzYzNjM2MzYzNiIsImlzc3VlZF9hdF9tcyI6MTc5OTk5OTk5OTAwMCwiaXNzdWVyIjoiY2xhdXN0cnVtIiwia2luZCI6ImZsZWV0LWdyYW50L3YxIiwicGF5bG9hZF9kaWdlc3QiOiIyOGEwNmE5NWExYjNjZmFhZTNmNGFiMTRmZmJjMjdiNTBmY2MzZGJkMjlhMTRhMDQyZTIxYWM0MTRhMjRhZDJjIn0"
+        },
+        "kind": "grant"
+      },
+      "reply": {
+        "error": {
+          "code": "elicitation_invalid_request",
+          "message": "grant.payload_b64url: invalid_field at rows[0].subject.destination.use.port"
+        }
+      }
+    }
+  },
+  "port-443": {
+    "install_card": {
+      "method": "consent.request",
+      "params": {
+        "default": "decline",
+        "flow_install": {
+          "flow": "daily-fetch",
+          "flow_identity": {
+            "code_hash": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+            "flow_id": "daily-fetch",
+            "install_id": "install-A",
+            "version": 7
+          },
+          "manifest": {
+            "opaque": true
+          },
+          "secrets": [
+            {
+              "request_id": "01HF7YAT000000000000000001",
+              "statement_b64url": "eyJkdXJhdGlvbnMiOlsidmVyc2lvbiJdLCJmbG93Ijp7ImNvZGVfaGFzaCI6IjAxMjM0NTY3ODlhYmNkZWYwMTIzNDU2Nzg5YWJjZGVmMDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWYiLCJmbG93X2lkIjoiZGFpbHktZmV0Y2giLCJpbnN0YWxsX2lkIjoiaW5zdGFsbC1BIiwidmVyc2lvbiI6N30sIm1lbWJlcl9pZCI6ImZlZC1jb21wdXRlcjoyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMiIsInJlcXVlc3RfZXhwaXJlc19hdF9tcyI6MTcwMDAwMDYwMDAwMCwicmVxdWVzdF9pZCI6IjAxSEY3WUFUMDAwMDAwMDAwMDAwMDAwMDAxIiwic2VjcmV0Ijp7ImluY2FybmF0aW9uIjoiMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAxNDkiLCJraW5kIjoiYWdlbnRfYXBpX2tleSIsIm5hbWUiOiJleGFtcGxlLWtleSJ9LCJ1c2UiOnsiaG9zdCI6ImFwaS5leGFtcGxlLmNvbSIsImxvY2F0aW9uIjoiaGVhZGVyOngtYXBpLWtleSIsIm1ldGhvZHMiOlsiR0VUIl0sInBhdGhfcHJlZml4IjoiL3YxIn0sInYiOiJjay1zZWNyZXQtZmxvdy1zdGF0ZW1lbnQvdjEifQ"
+            },
+            {
+              "request_id": "01HF7YAT000000000000000002",
+              "statement_b64url": "eyJkdXJhdGlvbnMiOlsidmVyc2lvbiJdLCJmbG93Ijp7ImNvZGVfaGFzaCI6IjAxMjM0NTY3ODlhYmNkZWYwMTIzNDU2Nzg5YWJjZGVmMDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWYiLCJmbG93X2lkIjoiZGFpbHktZmV0Y2giLCJpbnN0YWxsX2lkIjoiaW5zdGFsbC1BIiwidmVyc2lvbiI6N30sIm1lbWJlcl9pZCI6ImZlZC1jb21wdXRlcjoyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMiIsInJlcXVlc3RfZXhwaXJlc19hdF9tcyI6MTcwMDAwMDYwMDAwMCwicmVxdWVzdF9pZCI6IjAxSEY3WUFUMDAwMDAwMDAwMDAwMDAwMDAyIiwic2VjcmV0Ijp7ImluY2FybmF0aW9uIjoiMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAxNTAiLCJraW5kIjoiYWdlbnRfYXBpX2tleSIsIm5hbWUiOiJob21lLXNlcnZlci1rZXkifSwidXNlIjp7Imhvc3QiOiJuYXMuaG9tZS5leGFtcGxlIiwibG9jYXRpb24iOiJoZWFkZXI6eC1hcGkta2V5IiwibWV0aG9kcyI6WyJHRVQiXSwicGF0aF9wcmVmaXgiOiIiLCJwb3J0Ijo0NDN9LCJ2IjoiY2stc2VjcmV0LWZsb3ctc3RhdGVtZW50L3YxIn0"
+            }
+          ]
+        },
+        "kind": "flow_install",
+        "late_execution": "notify_only",
+        "material_damage": false,
+        "on_expiry": "deny",
+        "options": [
+          {
+            "effect": "grant",
+            "id": "install",
+            "label": "Install"
+          },
+          {
+            "effect": "decline",
+            "id": "decline",
+            "label": "Decline"
+          }
+        ],
+        "prompt": "Review the flow and its vault access.",
+        "scope": {},
+        "target": {
+          "kind": "flow",
+          "label": "daily-fetch"
+        },
+        "title": "Install daily-fetch",
+        "urgency": "normal"
+      },
+      "reply": {
+        "error": {
+          "code": "elicitation_invalid_flow_secrets",
+          "message": "flow_install.secrets[1] statement use.port must be a whole number from 1 to 65535 and must be left out when it is 443"
+        }
+      }
+    },
+    "permission_card": {
+      "method": "consent.request",
+      "params": {
+        "grant": {
+          "payload_b64url": "eyJjb21wdXRlcnMiOlsiMTAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAiLCIyMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMCJdLCJkZWNpc2lvbiI6InVzZSIsImV4cGlyZXNfYXRfbXMiOm51bGwsImdyYW50X2lkIjoiMzYzNjM2MzYzNjM2MzYzNjM2MzYzNjM2MzYzNjM2MzYiLCJpc3N1ZXIiOiJjbGF1c3RydW0iLCJraW5kIjoiZ3JhbnQtcGF5bG9hZC92MiIsInJlcGxhY2VzIjpbXSwicm93cyI6W3siYWN0aW9ucyI6W3siZGVmaW5pdGlvbl9kaWdlc3QiOiI2ODgzMDI2OWYzZGJlYWUwZmI5NWM4OWEzNTIyYjcwM2E5ZGRlNGNmZDY3M2M5OWRiNjY3OTU0ZjNlNGY4YmJlIiwiZWZmZWN0Ijoic2VuZCIsImlkIjoidXNlIiwibGFiZWwiOiJVc2UgdGhpcyBzZWNyZXQifV0sImhvbGRlciI6eyJhZ2VudF9pZCI6ImFnZW50LUEiLCJraW5kIjoiYWdlbnQiLCJ3b3JrZXJzIjpmYWxzZX0sInN1YmplY3QiOnsiZGVzdGluYXRpb24iOnsia2luZCI6ImFnZW50X2FwaV9rZXkiLCJ1c2UiOnsiaG9zdCI6Im5hcy5ob21lLmV4YW1wbGUiLCJsb2NhdGlvbiI6ImhlYWRlcjp4LWFwaS1rZXkiLCJwYXRoX3ByZWZpeCI6IiIsInBvcnQiOjQ0M319LCJpZCI6ImhvbWUtc2VydmVyLWtleSIsImtpbmQiOiJzZWNyZXQifX1dfQ",
+          "record_b64url": "eyJjb21wdXRlcnMiOlsiMTAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAiLCIyMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMCJdLCJkZWxpdmVyX3VudGlsX21zIjoxODAwMDAwNjAwMDAwLCJmbGVldF9pZCI6IjEyMTIxMjEyMTIxMjEyMTIxMjEyMTIxMjEyMTIxMjEyIiwiaWQiOiIzNjM2MzYzNjM2MzYzNjM2MzYzNjM2MzYzNjM2MzYzNiIsImlzc3VlZF9hdF9tcyI6MTc5OTk5OTk5OTAwMCwiaXNzdWVyIjoiY2xhdXN0cnVtIiwia2luZCI6ImZsZWV0LWdyYW50L3YxIiwicGF5bG9hZF9kaWdlc3QiOiIxYzdjZWNmM2U0MjU3ZjBiZjQwNjUwNWFlYzk2N2JlMmVjYmY5ZDJkYTExZTUzZjNjZDQzMDg2MjgzOWJhMDdkIn0"
+        },
+        "kind": "grant"
+      },
+      "reply": {
+        "error": {
+          "code": "elicitation_invalid_request",
+          "message": "grant.payload_b64url: invalid_field at rows[0].subject.destination.use.port"
+        }
+      }
+    }
+  },
+  "port-443-in-a-rule": {
+    "install_card": {
+      "method": "consent.request",
+      "params": {
+        "default": "decline",
+        "flow_install": {
+          "flow": "daily-fetch",
+          "flow_identity": {
+            "code_hash": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+            "flow_id": "daily-fetch",
+            "install_id": "install-A",
+            "version": 7
+          },
+          "manifest": {
+            "opaque": true
+          },
+          "secrets": [
+            {
+              "request_id": "01HF7YAT000000000000000001",
+              "statement_b64url": "eyJkdXJhdGlvbnMiOlsidmVyc2lvbiJdLCJmbG93Ijp7ImNvZGVfaGFzaCI6IjAxMjM0NTY3ODlhYmNkZWYwMTIzNDU2Nzg5YWJjZGVmMDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWYiLCJmbG93X2lkIjoiZGFpbHktZmV0Y2giLCJpbnN0YWxsX2lkIjoiaW5zdGFsbC1BIiwidmVyc2lvbiI6N30sIm1lbWJlcl9pZCI6ImZlZC1jb21wdXRlcjoyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMiIsInJlcXVlc3RfZXhwaXJlc19hdF9tcyI6MTcwMDAwMDYwMDAwMCwicmVxdWVzdF9pZCI6IjAxSEY3WUFUMDAwMDAwMDAwMDAwMDAwMDAxIiwic2VjcmV0Ijp7ImluY2FybmF0aW9uIjoiMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAxNDkiLCJraW5kIjoiYWdlbnRfYXBpX2tleSIsIm5hbWUiOiJleGFtcGxlLWtleSJ9LCJ1c2UiOnsiaG9zdCI6ImFwaS5leGFtcGxlLmNvbSIsImxvY2F0aW9uIjoiaGVhZGVyOngtYXBpLWtleSIsIm1ldGhvZHMiOlsiR0VUIl0sInBhdGhfcHJlZml4IjoiL3YxIn0sInYiOiJjay1zZWNyZXQtZmxvdy1zdGF0ZW1lbnQvdjEifQ"
+            },
+            {
+              "request_id": "01HF7YAT000000000000000002",
+              "statement_b64url": "eyJkdXJhdGlvbnMiOlsidmVyc2lvbiJdLCJmbG93Ijp7ImNvZGVfaGFzaCI6IjAxMjM0NTY3ODlhYmNkZWYwMTIzNDU2Nzg5YWJjZGVmMDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWYiLCJmbG93X2lkIjoiZGFpbHktZmV0Y2giLCJpbnN0YWxsX2lkIjoiaW5zdGFsbC1BIiwidmVyc2lvbiI6N30sIm1lbWJlcl9pZCI6ImZlZC1jb21wdXRlcjoyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMiIsInJlcXVlc3RfZXhwaXJlc19hdF9tcyI6MTcwMDAwMDYwMDAwMCwicmVxdWVzdF9pZCI6IjAxSEY3WUFUMDAwMDAwMDAwMDAwMDAwMDAyIiwic2VjcmV0Ijp7ImluY2FybmF0aW9uIjoiMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAxNTAiLCJraW5kIjoiYWdlbnRfYXBpX2tleSIsIm5hbWUiOiJob21lLXNlcnZlci1rZXkifSwidXNlIjp7ImxvY2F0aW9uIjoiaGVhZGVyOngtYXBpLWtleSIsIm1ldGhvZHMiOlsiR0VUIl0sInJ1bGVzIjpbeyJob3N0IjoiYXBpLmV4YW1wbGUuY29tIiwicGF0aF9wcmVmaXgiOiIvdjEifSx7Imhvc3QiOiJuYXMuaG9tZS5leGFtcGxlIiwicGF0aF9wcmVmaXgiOiIiLCJwb3J0Ijo0NDN9XX0sInYiOiJjay1zZWNyZXQtZmxvdy1zdGF0ZW1lbnQvdjMifQ"
+            }
+          ]
+        },
+        "kind": "flow_install",
+        "late_execution": "notify_only",
+        "material_damage": false,
+        "on_expiry": "deny",
+        "options": [
+          {
+            "effect": "grant",
+            "id": "install",
+            "label": "Install"
+          },
+          {
+            "effect": "decline",
+            "id": "decline",
+            "label": "Decline"
+          }
+        ],
+        "prompt": "Review the flow and its vault access.",
+        "scope": {},
+        "target": {
+          "kind": "flow",
+          "label": "daily-fetch"
+        },
+        "title": "Install daily-fetch",
+        "urgency": "normal"
+      },
+      "reply": {
+        "error": {
+          "code": "elicitation_invalid_flow_secrets",
+          "message": "flow_install.secrets[1] statement use.rules port must be a whole number from 1 to 65535 and must be left out when it is 443"
+        }
+      }
+    },
+    "permission_card": {
+      "method": "consent.request",
+      "params": {
+        "grant": {
+          "payload_b64url": "eyJjb21wdXRlcnMiOlsiMTAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAiLCIyMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMCJdLCJkZWNpc2lvbiI6InVzZSIsImV4cGlyZXNfYXRfbXMiOm51bGwsImdyYW50X2lkIjoiMzYzNjM2MzYzNjM2MzYzNjM2MzYzNjM2MzYzNjM2MzYiLCJpc3N1ZXIiOiJjbGF1c3RydW0iLCJraW5kIjoiZ3JhbnQtcGF5bG9hZC92MiIsInJlcGxhY2VzIjpbXSwicm93cyI6W3siYWN0aW9ucyI6W3siZGVmaW5pdGlvbl9kaWdlc3QiOiI2ODgzMDI2OWYzZGJlYWUwZmI5NWM4OWEzNTIyYjcwM2E5ZGRlNGNmZDY3M2M5OWRiNjY3OTU0ZjNlNGY4YmJlIiwiZWZmZWN0Ijoic2VuZCIsImlkIjoidXNlIiwibGFiZWwiOiJVc2UgdGhpcyBzZWNyZXQifV0sImhvbGRlciI6eyJhZ2VudF9pZCI6ImFnZW50LUEiLCJraW5kIjoiYWdlbnQiLCJ3b3JrZXJzIjpmYWxzZX0sInN1YmplY3QiOnsiZGVzdGluYXRpb24iOnsia2luZCI6ImFnZW50X2FwaV9rZXkiLCJ1c2UiOnsibG9jYXRpb24iOiJoZWFkZXI6eC1hcGkta2V5IiwicnVsZXMiOlt7Imhvc3QiOiJhcGkuZXhhbXBsZS5jb20iLCJwYXRoX3ByZWZpeCI6Ii92MSJ9LHsiaG9zdCI6Im5hcy5ob21lLmV4YW1wbGUiLCJwYXRoX3ByZWZpeCI6IiIsInBvcnQiOjQ0M31dfX0sImlkIjoiaG9tZS1zZXJ2ZXIta2V5Iiwia2luZCI6InNlY3JldCJ9fV19",
+          "record_b64url": "eyJjb21wdXRlcnMiOlsiMTAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAiLCIyMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMCJdLCJkZWxpdmVyX3VudGlsX21zIjoxODAwMDAwNjAwMDAwLCJmbGVldF9pZCI6IjEyMTIxMjEyMTIxMjEyMTIxMjEyMTIxMjEyMTIxMjEyIiwiaWQiOiIzNjM2MzYzNjM2MzYzNjM2MzYzNjM2MzYzNjM2MzYzNiIsImlzc3VlZF9hdF9tcyI6MTc5OTk5OTk5OTAwMCwiaXNzdWVyIjoiY2xhdXN0cnVtIiwia2luZCI6ImZsZWV0LWdyYW50L3YxIiwicGF5bG9hZF9kaWdlc3QiOiI2ZmE2MmE4MmU5ZGYxM2M0M2ExNmU2MDZiMzI3NjkxYzE2MDZmNDU2NDc0ZjYwZDEyN2M3MjM1ODc3OTU4ZGFiIn0"
+        },
+        "kind": "grant"
+      },
+      "reply": {
+        "error": {
+          "code": "elicitation_invalid_request",
+          "message": "grant.payload_b64url: invalid_field at rows[0].subject.destination.use.rules[1].port"
+        }
+      }
+    }
+  },
+  "port-65536": {
+    "install_card": {
+      "method": "consent.request",
+      "params": {
+        "default": "decline",
+        "flow_install": {
+          "flow": "daily-fetch",
+          "flow_identity": {
+            "code_hash": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+            "flow_id": "daily-fetch",
+            "install_id": "install-A",
+            "version": 7
+          },
+          "manifest": {
+            "opaque": true
+          },
+          "secrets": [
+            {
+              "request_id": "01HF7YAT000000000000000001",
+              "statement_b64url": "eyJkdXJhdGlvbnMiOlsidmVyc2lvbiJdLCJmbG93Ijp7ImNvZGVfaGFzaCI6IjAxMjM0NTY3ODlhYmNkZWYwMTIzNDU2Nzg5YWJjZGVmMDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWYiLCJmbG93X2lkIjoiZGFpbHktZmV0Y2giLCJpbnN0YWxsX2lkIjoiaW5zdGFsbC1BIiwidmVyc2lvbiI6N30sIm1lbWJlcl9pZCI6ImZlZC1jb21wdXRlcjoyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMiIsInJlcXVlc3RfZXhwaXJlc19hdF9tcyI6MTcwMDAwMDYwMDAwMCwicmVxdWVzdF9pZCI6IjAxSEY3WUFUMDAwMDAwMDAwMDAwMDAwMDAxIiwic2VjcmV0Ijp7ImluY2FybmF0aW9uIjoiMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAxNDkiLCJraW5kIjoiYWdlbnRfYXBpX2tleSIsIm5hbWUiOiJleGFtcGxlLWtleSJ9LCJ1c2UiOnsiaG9zdCI6ImFwaS5leGFtcGxlLmNvbSIsImxvY2F0aW9uIjoiaGVhZGVyOngtYXBpLWtleSIsIm1ldGhvZHMiOlsiR0VUIl0sInBhdGhfcHJlZml4IjoiL3YxIn0sInYiOiJjay1zZWNyZXQtZmxvdy1zdGF0ZW1lbnQvdjEifQ"
+            },
+            {
+              "request_id": "01HF7YAT000000000000000002",
+              "statement_b64url": "eyJkdXJhdGlvbnMiOlsidmVyc2lvbiJdLCJmbG93Ijp7ImNvZGVfaGFzaCI6IjAxMjM0NTY3ODlhYmNkZWYwMTIzNDU2Nzg5YWJjZGVmMDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWYiLCJmbG93X2lkIjoiZGFpbHktZmV0Y2giLCJpbnN0YWxsX2lkIjoiaW5zdGFsbC1BIiwidmVyc2lvbiI6N30sIm1lbWJlcl9pZCI6ImZlZC1jb21wdXRlcjoyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMiIsInJlcXVlc3RfZXhwaXJlc19hdF9tcyI6MTcwMDAwMDYwMDAwMCwicmVxdWVzdF9pZCI6IjAxSEY3WUFUMDAwMDAwMDAwMDAwMDAwMDAyIiwic2VjcmV0Ijp7ImluY2FybmF0aW9uIjoiMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAxNTAiLCJraW5kIjoiYWdlbnRfYXBpX2tleSIsIm5hbWUiOiJob21lLXNlcnZlci1rZXkifSwidXNlIjp7Imhvc3QiOiJuYXMuaG9tZS5leGFtcGxlIiwibG9jYXRpb24iOiJoZWFkZXI6eC1hcGkta2V5IiwibWV0aG9kcyI6WyJHRVQiXSwicGF0aF9wcmVmaXgiOiIiLCJwb3J0Ijo2NTUzNn0sInYiOiJjay1zZWNyZXQtZmxvdy1zdGF0ZW1lbnQvdjEifQ"
+            }
+          ]
+        },
+        "kind": "flow_install",
+        "late_execution": "notify_only",
+        "material_damage": false,
+        "on_expiry": "deny",
+        "options": [
+          {
+            "effect": "grant",
+            "id": "install",
+            "label": "Install"
+          },
+          {
+            "effect": "decline",
+            "id": "decline",
+            "label": "Decline"
+          }
+        ],
+        "prompt": "Review the flow and its vault access.",
+        "scope": {},
+        "target": {
+          "kind": "flow",
+          "label": "daily-fetch"
+        },
+        "title": "Install daily-fetch",
+        "urgency": "normal"
+      },
+      "reply": {
+        "error": {
+          "code": "elicitation_invalid_flow_secrets",
+          "message": "flow_install.secrets[1] statement use.port must be a whole number from 1 to 65535 and must be left out when it is 443"
+        }
+      }
+    },
+    "permission_card": {
+      "method": "consent.request",
+      "params": {
+        "grant": {
+          "payload_b64url": "eyJjb21wdXRlcnMiOlsiMTAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAiLCIyMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMCJdLCJkZWNpc2lvbiI6InVzZSIsImV4cGlyZXNfYXRfbXMiOm51bGwsImdyYW50X2lkIjoiMzYzNjM2MzYzNjM2MzYzNjM2MzYzNjM2MzYzNjM2MzYiLCJpc3N1ZXIiOiJjbGF1c3RydW0iLCJraW5kIjoiZ3JhbnQtcGF5bG9hZC92MiIsInJlcGxhY2VzIjpbXSwicm93cyI6W3siYWN0aW9ucyI6W3siZGVmaW5pdGlvbl9kaWdlc3QiOiI2ODgzMDI2OWYzZGJlYWUwZmI5NWM4OWEzNTIyYjcwM2E5ZGRlNGNmZDY3M2M5OWRiNjY3OTU0ZjNlNGY4YmJlIiwiZWZmZWN0Ijoic2VuZCIsImlkIjoidXNlIiwibGFiZWwiOiJVc2UgdGhpcyBzZWNyZXQifV0sImhvbGRlciI6eyJhZ2VudF9pZCI6ImFnZW50LUEiLCJraW5kIjoiYWdlbnQiLCJ3b3JrZXJzIjpmYWxzZX0sInN1YmplY3QiOnsiZGVzdGluYXRpb24iOnsia2luZCI6ImFnZW50X2FwaV9rZXkiLCJ1c2UiOnsiaG9zdCI6Im5hcy5ob21lLmV4YW1wbGUiLCJsb2NhdGlvbiI6ImhlYWRlcjp4LWFwaS1rZXkiLCJwYXRoX3ByZWZpeCI6IiIsInBvcnQiOjY1NTM2fX0sImlkIjoiaG9tZS1zZXJ2ZXIta2V5Iiwia2luZCI6InNlY3JldCJ9fV19",
+          "record_b64url": "eyJjb21wdXRlcnMiOlsiMTAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAiLCIyMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMCJdLCJkZWxpdmVyX3VudGlsX21zIjoxODAwMDAwNjAwMDAwLCJmbGVldF9pZCI6IjEyMTIxMjEyMTIxMjEyMTIxMjEyMTIxMjEyMTIxMjEyIiwiaWQiOiIzNjM2MzYzNjM2MzYzNjM2MzYzNjM2MzYzNjM2MzYzNiIsImlzc3VlZF9hdF9tcyI6MTc5OTk5OTk5OTAwMCwiaXNzdWVyIjoiY2xhdXN0cnVtIiwia2luZCI6ImZsZWV0LWdyYW50L3YxIiwicGF5bG9hZF9kaWdlc3QiOiI3NjA5OTBhMGNiZDM4ZDA3NzVmZGQ0NjVjODY3ODMxYTQxOTZiOTcxNjBkNzdmZjlmZTI5MDAzYzI4MjQ0ZjI0In0"
+        },
+        "kind": "grant"
+      },
+      "reply": {
+        "error": {
+          "code": "elicitation_invalid_request",
+          "message": "grant.payload_b64url: invalid_field at rows[0].subject.destination.use.port"
+        }
+      }
+    }
+  },
+  "port-null": {
+    "install_card": {
+      "method": "consent.request",
+      "params": {
+        "default": "decline",
+        "flow_install": {
+          "flow": "daily-fetch",
+          "flow_identity": {
+            "code_hash": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+            "flow_id": "daily-fetch",
+            "install_id": "install-A",
+            "version": 7
+          },
+          "manifest": {
+            "opaque": true
+          },
+          "secrets": [
+            {
+              "request_id": "01HF7YAT000000000000000001",
+              "statement_b64url": "eyJkdXJhdGlvbnMiOlsidmVyc2lvbiJdLCJmbG93Ijp7ImNvZGVfaGFzaCI6IjAxMjM0NTY3ODlhYmNkZWYwMTIzNDU2Nzg5YWJjZGVmMDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWYiLCJmbG93X2lkIjoiZGFpbHktZmV0Y2giLCJpbnN0YWxsX2lkIjoiaW5zdGFsbC1BIiwidmVyc2lvbiI6N30sIm1lbWJlcl9pZCI6ImZlZC1jb21wdXRlcjoyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMiIsInJlcXVlc3RfZXhwaXJlc19hdF9tcyI6MTcwMDAwMDYwMDAwMCwicmVxdWVzdF9pZCI6IjAxSEY3WUFUMDAwMDAwMDAwMDAwMDAwMDAxIiwic2VjcmV0Ijp7ImluY2FybmF0aW9uIjoiMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAxNDkiLCJraW5kIjoiYWdlbnRfYXBpX2tleSIsIm5hbWUiOiJleGFtcGxlLWtleSJ9LCJ1c2UiOnsiaG9zdCI6ImFwaS5leGFtcGxlLmNvbSIsImxvY2F0aW9uIjoiaGVhZGVyOngtYXBpLWtleSIsIm1ldGhvZHMiOlsiR0VUIl0sInBhdGhfcHJlZml4IjoiL3YxIn0sInYiOiJjay1zZWNyZXQtZmxvdy1zdGF0ZW1lbnQvdjEifQ"
+            },
+            {
+              "request_id": "01HF7YAT000000000000000002",
+              "statement_b64url": "eyJkdXJhdGlvbnMiOlsidmVyc2lvbiJdLCJmbG93Ijp7ImNvZGVfaGFzaCI6IjAxMjM0NTY3ODlhYmNkZWYwMTIzNDU2Nzg5YWJjZGVmMDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWYiLCJmbG93X2lkIjoiZGFpbHktZmV0Y2giLCJpbnN0YWxsX2lkIjoiaW5zdGFsbC1BIiwidmVyc2lvbiI6N30sIm1lbWJlcl9pZCI6ImZlZC1jb21wdXRlcjoyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMiIsInJlcXVlc3RfZXhwaXJlc19hdF9tcyI6MTcwMDAwMDYwMDAwMCwicmVxdWVzdF9pZCI6IjAxSEY3WUFUMDAwMDAwMDAwMDAwMDAwMDAyIiwic2VjcmV0Ijp7ImluY2FybmF0aW9uIjoiMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAxNTAiLCJraW5kIjoiYWdlbnRfYXBpX2tleSIsIm5hbWUiOiJob21lLXNlcnZlci1rZXkifSwidXNlIjp7Imhvc3QiOiJuYXMuaG9tZS5leGFtcGxlIiwibG9jYXRpb24iOiJoZWFkZXI6eC1hcGkta2V5IiwibWV0aG9kcyI6WyJHRVQiXSwicGF0aF9wcmVmaXgiOiIiLCJwb3J0IjpudWxsfSwidiI6ImNrLXNlY3JldC1mbG93LXN0YXRlbWVudC92MSJ9"
+            }
+          ]
+        },
+        "kind": "flow_install",
+        "late_execution": "notify_only",
+        "material_damage": false,
+        "on_expiry": "deny",
+        "options": [
+          {
+            "effect": "grant",
+            "id": "install",
+            "label": "Install"
+          },
+          {
+            "effect": "decline",
+            "id": "decline",
+            "label": "Decline"
+          }
+        ],
+        "prompt": "Review the flow and its vault access.",
+        "scope": {},
+        "target": {
+          "kind": "flow",
+          "label": "daily-fetch"
+        },
+        "title": "Install daily-fetch",
+        "urgency": "normal"
+      },
+      "reply": {
+        "error": {
+          "code": "elicitation_invalid_flow_secrets",
+          "message": "flow_install.secrets[1] statement use.port must be a whole number from 1 to 65535 and must be left out when it is 443"
+        }
+      }
+    },
+    "permission_card": {
+      "method": "consent.request",
+      "params": {
+        "grant": {
+          "payload_b64url": "eyJjb21wdXRlcnMiOlsiMTAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAiLCIyMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMCJdLCJkZWNpc2lvbiI6InVzZSIsImV4cGlyZXNfYXRfbXMiOm51bGwsImdyYW50X2lkIjoiMzYzNjM2MzYzNjM2MzYzNjM2MzYzNjM2MzYzNjM2MzYiLCJpc3N1ZXIiOiJjbGF1c3RydW0iLCJraW5kIjoiZ3JhbnQtcGF5bG9hZC92MiIsInJlcGxhY2VzIjpbXSwicm93cyI6W3siYWN0aW9ucyI6W3siZGVmaW5pdGlvbl9kaWdlc3QiOiI2ODgzMDI2OWYzZGJlYWUwZmI5NWM4OWEzNTIyYjcwM2E5ZGRlNGNmZDY3M2M5OWRiNjY3OTU0ZjNlNGY4YmJlIiwiZWZmZWN0Ijoic2VuZCIsImlkIjoidXNlIiwibGFiZWwiOiJVc2UgdGhpcyBzZWNyZXQifV0sImhvbGRlciI6eyJhZ2VudF9pZCI6ImFnZW50LUEiLCJraW5kIjoiYWdlbnQiLCJ3b3JrZXJzIjpmYWxzZX0sInN1YmplY3QiOnsiZGVzdGluYXRpb24iOnsia2luZCI6ImFnZW50X2FwaV9rZXkiLCJ1c2UiOnsiaG9zdCI6Im5hcy5ob21lLmV4YW1wbGUiLCJsb2NhdGlvbiI6ImhlYWRlcjp4LWFwaS1rZXkiLCJwYXRoX3ByZWZpeCI6IiIsInBvcnQiOm51bGx9fSwiaWQiOiJob21lLXNlcnZlci1rZXkiLCJraW5kIjoic2VjcmV0In19XX0",
+          "record_b64url": "eyJjb21wdXRlcnMiOlsiMTAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAiLCIyMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMCJdLCJkZWxpdmVyX3VudGlsX21zIjoxODAwMDAwNjAwMDAwLCJmbGVldF9pZCI6IjEyMTIxMjEyMTIxMjEyMTIxMjEyMTIxMjEyMTIxMjEyIiwiaWQiOiIzNjM2MzYzNjM2MzYzNjM2MzYzNjM2MzYzNjM2MzYzNiIsImlzc3VlZF9hdF9tcyI6MTc5OTk5OTk5OTAwMCwiaXNzdWVyIjoiY2xhdXN0cnVtIiwia2luZCI6ImZsZWV0LWdyYW50L3YxIiwicGF5bG9hZF9kaWdlc3QiOiIzNmQwN2U2ZTAyMTg0ZmE1NDI3ZWFjNTQzZDBiYzhmNzg0NmM0NDk4NGZhMzNmYTZlYmZkMWI2ZDBmYzA0YmI3In0"
+        },
+        "kind": "grant"
+      },
+      "reply": {
+        "error": {
+          "code": "elicitation_invalid_request",
+          "message": "grant.payload_b64url: invalid_field at rows[0].subject.destination.use.port"
+        }
+      }
+    }
+  },
+  "port-on-an-origin": {
+    "install_card": {
+      "method": "consent.request",
+      "params": {
+        "default": "decline",
+        "flow_install": {
+          "flow": "daily-fetch",
+          "flow_identity": {
+            "code_hash": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+            "flow_id": "daily-fetch",
+            "install_id": "install-A",
+            "version": 7
+          },
+          "manifest": {
+            "opaque": true
+          },
+          "secrets": [
+            {
+              "request_id": "01HF7YAT000000000000000001",
+              "statement_b64url": "eyJkdXJhdGlvbnMiOlsidmVyc2lvbiJdLCJmbG93Ijp7ImNvZGVfaGFzaCI6IjAxMjM0NTY3ODlhYmNkZWYwMTIzNDU2Nzg5YWJjZGVmMDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWYiLCJmbG93X2lkIjoiZGFpbHktZmV0Y2giLCJpbnN0YWxsX2lkIjoiaW5zdGFsbC1BIiwidmVyc2lvbiI6N30sIm1lbWJlcl9pZCI6ImZlZC1jb21wdXRlcjoyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMiIsInJlcXVlc3RfZXhwaXJlc19hdF9tcyI6MTcwMDAwMDYwMDAwMCwicmVxdWVzdF9pZCI6IjAxSEY3WUFUMDAwMDAwMDAwMDAwMDAwMDAxIiwic2VjcmV0Ijp7ImluY2FybmF0aW9uIjoiMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAxNDkiLCJraW5kIjoiYWdlbnRfYXBpX2tleSIsIm5hbWUiOiJleGFtcGxlLWtleSJ9LCJ1c2UiOnsiaG9zdCI6ImFwaS5leGFtcGxlLmNvbSIsImxvY2F0aW9uIjoiaGVhZGVyOngtYXBpLWtleSIsIm1ldGhvZHMiOlsiR0VUIl0sInBhdGhfcHJlZml4IjoiL3YxIn0sInYiOiJjay1zZWNyZXQtZmxvdy1zdGF0ZW1lbnQvdjEifQ"
+            },
+            {
+              "request_id": "01HF7YAT000000000000000002",
+              "statement_b64url": "eyJkdXJhdGlvbnMiOlsidmVyc2lvbiJdLCJmbG93Ijp7ImNvZGVfaGFzaCI6IjAxMjM0NTY3ODlhYmNkZWYwMTIzNDU2Nzg5YWJjZGVmMDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWYiLCJmbG93X2lkIjoiZGFpbHktZmV0Y2giLCJpbnN0YWxsX2lkIjoiaW5zdGFsbC1BIiwidmVyc2lvbiI6N30sIm1lbWJlcl9pZCI6ImZlZC1jb21wdXRlcjoyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMiIsInJlcXVlc3RfZXhwaXJlc19hdF9tcyI6MTcwMDAwMDYwMDAwMCwicmVxdWVzdF9pZCI6IjAxSEY3WUFUMDAwMDAwMDAwMDAwMDAwMDAyIiwic2VjcmV0Ijp7ImluY2FybmF0aW9uIjoiMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAxNTAiLCJraW5kIjoic2l0ZV9sb2dpbiIsIm5hbWUiOiJob21lLXNlcnZlci1rZXkifSwidXNlIjp7Im9yaWdpbiI6Imh0dHBzOi8vbmFzLmhvbWUuZXhhbXBsZSIsInBvcnQiOjg0NDN9LCJ2IjoiY2stc2VjcmV0LWZsb3ctc3RhdGVtZW50L3YxIn0"
+            }
+          ]
+        },
+        "kind": "flow_install",
+        "late_execution": "notify_only",
+        "material_damage": false,
+        "on_expiry": "deny",
+        "options": [
+          {
+            "effect": "grant",
+            "id": "install",
+            "label": "Install"
+          },
+          {
+            "effect": "decline",
+            "id": "decline",
+            "label": "Decline"
+          }
+        ],
+        "prompt": "Review the flow and its vault access.",
+        "scope": {},
+        "target": {
+          "kind": "flow",
+          "label": "daily-fetch"
+        },
+        "title": "Install daily-fetch",
+        "urgency": "normal"
+      },
+      "reply": {
+        "error": {
+          "code": "elicitation_invalid_flow_secrets",
+          "message": "invalid flow secret statements"
+        }
+      }
+    },
+    "permission_card": {
+      "method": "consent.request",
+      "params": {
+        "grant": {
+          "payload_b64url": "eyJjb21wdXRlcnMiOlsiMTAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAiLCIyMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMCJdLCJkZWNpc2lvbiI6InVzZSIsImV4cGlyZXNfYXRfbXMiOm51bGwsImdyYW50X2lkIjoiMzYzNjM2MzYzNjM2MzYzNjM2MzYzNjM2MzYzNjM2MzYiLCJpc3N1ZXIiOiJjbGF1c3RydW0iLCJraW5kIjoiZ3JhbnQtcGF5bG9hZC92MiIsInJlcGxhY2VzIjpbXSwicm93cyI6W3siYWN0aW9ucyI6W3siZGVmaW5pdGlvbl9kaWdlc3QiOiI2ODgzMDI2OWYzZGJlYWUwZmI5NWM4OWEzNTIyYjcwM2E5ZGRlNGNmZDY3M2M5OWRiNjY3OTU0ZjNlNGY4YmJlIiwiZWZmZWN0Ijoic2VuZCIsImlkIjoidXNlIiwibGFiZWwiOiJVc2UgdGhpcyBzZWNyZXQifV0sImhvbGRlciI6eyJhZ2VudF9pZCI6ImFnZW50LUEiLCJraW5kIjoiYWdlbnQiLCJ3b3JrZXJzIjpmYWxzZX0sInN1YmplY3QiOnsiZGVzdGluYXRpb24iOnsia2luZCI6InNpdGVfbG9naW4iLCJ1c2UiOnsib3JpZ2luIjoiaHR0cHM6Ly9uYXMuaG9tZS5leGFtcGxlIiwicG9ydCI6ODQ0M319LCJpZCI6ImhvbWUtc2VydmVyLWtleSIsImtpbmQiOiJzZWNyZXQifX1dfQ",
+          "record_b64url": "eyJjb21wdXRlcnMiOlsiMTAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAiLCIyMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMCJdLCJkZWxpdmVyX3VudGlsX21zIjoxODAwMDAwNjAwMDAwLCJmbGVldF9pZCI6IjEyMTIxMjEyMTIxMjEyMTIxMjEyMTIxMjEyMTIxMjEyIiwiaWQiOiIzNjM2MzYzNjM2MzYzNjM2MzYzNjM2MzYzNjM2MzYzNiIsImlzc3VlZF9hdF9tcyI6MTc5OTk5OTk5OTAwMCwiaXNzdWVyIjoiY2xhdXN0cnVtIiwia2luZCI6ImZsZWV0LWdyYW50L3YxIiwicGF5bG9hZF9kaWdlc3QiOiJmYWEzYWY3MjYxNzk0N2QzNDU4Mjc3NWMxZDc2ZTMyZWQ4ZDc0MTRmYzA5YzhkMWJkNzRjYWU2YWM1NTg2MjIyIn0"
+        },
+        "kind": "grant"
+      },
+      "reply": {
+        "error": {
+          "code": "elicitation_invalid_request",
+          "message": "grant.payload_b64url: invalid_field at rows[0].subject.destination.use.port"
+        }
+      }
+    }
+  },
+  "port-string": {
+    "install_card": {
+      "method": "consent.request",
+      "params": {
+        "default": "decline",
+        "flow_install": {
+          "flow": "daily-fetch",
+          "flow_identity": {
+            "code_hash": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+            "flow_id": "daily-fetch",
+            "install_id": "install-A",
+            "version": 7
+          },
+          "manifest": {
+            "opaque": true
+          },
+          "secrets": [
+            {
+              "request_id": "01HF7YAT000000000000000001",
+              "statement_b64url": "eyJkdXJhdGlvbnMiOlsidmVyc2lvbiJdLCJmbG93Ijp7ImNvZGVfaGFzaCI6IjAxMjM0NTY3ODlhYmNkZWYwMTIzNDU2Nzg5YWJjZGVmMDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWYiLCJmbG93X2lkIjoiZGFpbHktZmV0Y2giLCJpbnN0YWxsX2lkIjoiaW5zdGFsbC1BIiwidmVyc2lvbiI6N30sIm1lbWJlcl9pZCI6ImZlZC1jb21wdXRlcjoyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMiIsInJlcXVlc3RfZXhwaXJlc19hdF9tcyI6MTcwMDAwMDYwMDAwMCwicmVxdWVzdF9pZCI6IjAxSEY3WUFUMDAwMDAwMDAwMDAwMDAwMDAxIiwic2VjcmV0Ijp7ImluY2FybmF0aW9uIjoiMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAxNDkiLCJraW5kIjoiYWdlbnRfYXBpX2tleSIsIm5hbWUiOiJleGFtcGxlLWtleSJ9LCJ1c2UiOnsiaG9zdCI6ImFwaS5leGFtcGxlLmNvbSIsImxvY2F0aW9uIjoiaGVhZGVyOngtYXBpLWtleSIsIm1ldGhvZHMiOlsiR0VUIl0sInBhdGhfcHJlZml4IjoiL3YxIn0sInYiOiJjay1zZWNyZXQtZmxvdy1zdGF0ZW1lbnQvdjEifQ"
+            },
+            {
+              "request_id": "01HF7YAT000000000000000002",
+              "statement_b64url": "eyJkdXJhdGlvbnMiOlsidmVyc2lvbiJdLCJmbG93Ijp7ImNvZGVfaGFzaCI6IjAxMjM0NTY3ODlhYmNkZWYwMTIzNDU2Nzg5YWJjZGVmMDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWYiLCJmbG93X2lkIjoiZGFpbHktZmV0Y2giLCJpbnN0YWxsX2lkIjoiaW5zdGFsbC1BIiwidmVyc2lvbiI6N30sIm1lbWJlcl9pZCI6ImZlZC1jb21wdXRlcjoyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMiIsInJlcXVlc3RfZXhwaXJlc19hdF9tcyI6MTcwMDAwMDYwMDAwMCwicmVxdWVzdF9pZCI6IjAxSEY3WUFUMDAwMDAwMDAwMDAwMDAwMDAyIiwic2VjcmV0Ijp7ImluY2FybmF0aW9uIjoiMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAxNTAiLCJraW5kIjoiYWdlbnRfYXBpX2tleSIsIm5hbWUiOiJob21lLXNlcnZlci1rZXkifSwidXNlIjp7Imhvc3QiOiJuYXMuaG9tZS5leGFtcGxlIiwibG9jYXRpb24iOiJoZWFkZXI6eC1hcGkta2V5IiwibWV0aG9kcyI6WyJHRVQiXSwicGF0aF9wcmVmaXgiOiIiLCJwb3J0IjoiODQ0MyJ9LCJ2IjoiY2stc2VjcmV0LWZsb3ctc3RhdGVtZW50L3YxIn0"
+            }
+          ]
+        },
+        "kind": "flow_install",
+        "late_execution": "notify_only",
+        "material_damage": false,
+        "on_expiry": "deny",
+        "options": [
+          {
+            "effect": "grant",
+            "id": "install",
+            "label": "Install"
+          },
+          {
+            "effect": "decline",
+            "id": "decline",
+            "label": "Decline"
+          }
+        ],
+        "prompt": "Review the flow and its vault access.",
+        "scope": {},
+        "target": {
+          "kind": "flow",
+          "label": "daily-fetch"
+        },
+        "title": "Install daily-fetch",
+        "urgency": "normal"
+      },
+      "reply": {
+        "error": {
+          "code": "elicitation_invalid_flow_secrets",
+          "message": "flow_install.secrets[1] statement use.port must be a whole number from 1 to 65535 and must be left out when it is 443"
+        }
+      }
+    },
+    "permission_card": {
+      "method": "consent.request",
+      "params": {
+        "grant": {
+          "payload_b64url": "eyJjb21wdXRlcnMiOlsiMTAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAiLCIyMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMCJdLCJkZWNpc2lvbiI6InVzZSIsImV4cGlyZXNfYXRfbXMiOm51bGwsImdyYW50X2lkIjoiMzYzNjM2MzYzNjM2MzYzNjM2MzYzNjM2MzYzNjM2MzYiLCJpc3N1ZXIiOiJjbGF1c3RydW0iLCJraW5kIjoiZ3JhbnQtcGF5bG9hZC92MiIsInJlcGxhY2VzIjpbXSwicm93cyI6W3siYWN0aW9ucyI6W3siZGVmaW5pdGlvbl9kaWdlc3QiOiI2ODgzMDI2OWYzZGJlYWUwZmI5NWM4OWEzNTIyYjcwM2E5ZGRlNGNmZDY3M2M5OWRiNjY3OTU0ZjNlNGY4YmJlIiwiZWZmZWN0Ijoic2VuZCIsImlkIjoidXNlIiwibGFiZWwiOiJVc2UgdGhpcyBzZWNyZXQifV0sImhvbGRlciI6eyJhZ2VudF9pZCI6ImFnZW50LUEiLCJraW5kIjoiYWdlbnQiLCJ3b3JrZXJzIjpmYWxzZX0sInN1YmplY3QiOnsiZGVzdGluYXRpb24iOnsia2luZCI6ImFnZW50X2FwaV9rZXkiLCJ1c2UiOnsiaG9zdCI6Im5hcy5ob21lLmV4YW1wbGUiLCJsb2NhdGlvbiI6ImhlYWRlcjp4LWFwaS1rZXkiLCJwYXRoX3ByZWZpeCI6IiIsInBvcnQiOiI4NDQzIn19LCJpZCI6ImhvbWUtc2VydmVyLWtleSIsImtpbmQiOiJzZWNyZXQifX1dfQ",
+          "record_b64url": "eyJjb21wdXRlcnMiOlsiMTAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAiLCIyMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMCJdLCJkZWxpdmVyX3VudGlsX21zIjoxODAwMDAwNjAwMDAwLCJmbGVldF9pZCI6IjEyMTIxMjEyMTIxMjEyMTIxMjEyMTIxMjEyMTIxMjEyIiwiaWQiOiIzNjM2MzYzNjM2MzYzNjM2MzYzNjM2MzYzNjM2MzYzNiIsImlzc3VlZF9hdF9tcyI6MTc5OTk5OTk5OTAwMCwiaXNzdWVyIjoiY2xhdXN0cnVtIiwia2luZCI6ImZsZWV0LWdyYW50L3YxIiwicGF5bG9hZF9kaWdlc3QiOiJjMmM5YmViMzcyZTIzNmYxYWM0OTA3ZGVkODcxNjVkZDU3NDU5NzA4ZTQyYmMyYTNkYmFlZmFlNDIzYjE4OTZlIn0"
+        },
+        "kind": "grant"
+      },
+      "reply": {
+        "error": {
+          "code": "elicitation_invalid_request",
+          "message": "grant.payload_b64url: invalid_field at rows[0].subject.destination.use.port"
+        }
+      }
+    }
+  },
+  "rules-in-wrong-order": {
+    "install_card": {
+      "method": "consent.request",
+      "params": {
+        "default": "decline",
+        "flow_install": {
+          "flow": "daily-fetch",
+          "flow_identity": {
+            "code_hash": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+            "flow_id": "daily-fetch",
+            "install_id": "install-A",
+            "version": 7
+          },
+          "manifest": {
+            "opaque": true
+          },
+          "secrets": [
+            {
+              "request_id": "01HF7YAT000000000000000001",
+              "statement_b64url": "eyJkdXJhdGlvbnMiOlsidmVyc2lvbiJdLCJmbG93Ijp7ImNvZGVfaGFzaCI6IjAxMjM0NTY3ODlhYmNkZWYwMTIzNDU2Nzg5YWJjZGVmMDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWYiLCJmbG93X2lkIjoiZGFpbHktZmV0Y2giLCJpbnN0YWxsX2lkIjoiaW5zdGFsbC1BIiwidmVyc2lvbiI6N30sIm1lbWJlcl9pZCI6ImZlZC1jb21wdXRlcjoyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMiIsInJlcXVlc3RfZXhwaXJlc19hdF9tcyI6MTcwMDAwMDYwMDAwMCwicmVxdWVzdF9pZCI6IjAxSEY3WUFUMDAwMDAwMDAwMDAwMDAwMDAxIiwic2VjcmV0Ijp7ImluY2FybmF0aW9uIjoiMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAxNDkiLCJraW5kIjoiYWdlbnRfYXBpX2tleSIsIm5hbWUiOiJleGFtcGxlLWtleSJ9LCJ1c2UiOnsiaG9zdCI6ImFwaS5leGFtcGxlLmNvbSIsImxvY2F0aW9uIjoiaGVhZGVyOngtYXBpLWtleSIsIm1ldGhvZHMiOlsiR0VUIl0sInBhdGhfcHJlZml4IjoiL3YxIn0sInYiOiJjay1zZWNyZXQtZmxvdy1zdGF0ZW1lbnQvdjEifQ"
+            },
+            {
+              "request_id": "01HF7YAT000000000000000002",
+              "statement_b64url": "eyJkdXJhdGlvbnMiOlsidmVyc2lvbiJdLCJmbG93Ijp7ImNvZGVfaGFzaCI6IjAxMjM0NTY3ODlhYmNkZWYwMTIzNDU2Nzg5YWJjZGVmMDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWYiLCJmbG93X2lkIjoiZGFpbHktZmV0Y2giLCJpbnN0YWxsX2lkIjoiaW5zdGFsbC1BIiwidmVyc2lvbiI6N30sIm1lbWJlcl9pZCI6ImZlZC1jb21wdXRlcjoyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMiIsInJlcXVlc3RfZXhwaXJlc19hdF9tcyI6MTcwMDAwMDYwMDAwMCwicmVxdWVzdF9pZCI6IjAxSEY3WUFUMDAwMDAwMDAwMDAwMDAwMDAyIiwic2VjcmV0Ijp7ImluY2FybmF0aW9uIjoiMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAxNTAiLCJraW5kIjoiYWdlbnRfYXBpX2tleSIsIm5hbWUiOiJob21lLXNlcnZlci1rZXkifSwidXNlIjp7ImxvY2F0aW9uIjoiaGVhZGVyOngtYXBpLWtleSIsIm1ldGhvZHMiOlsiR0VUIl0sInJ1bGVzIjpbeyJob3N0IjoibmFzLmhvbWUuZXhhbXBsZSIsInBhdGhfcHJlZml4IjoiIiwicG9ydCI6ODQ0M30seyJob3N0IjoibmFzLmhvbWUuZXhhbXBsZSIsInBhdGhfcHJlZml4IjoiIn1dfSwidiI6ImNrLXNlY3JldC1mbG93LXN0YXRlbWVudC92MyJ9"
+            }
+          ]
+        },
+        "kind": "flow_install",
+        "late_execution": "notify_only",
+        "material_damage": false,
+        "on_expiry": "deny",
+        "options": [
+          {
+            "effect": "grant",
+            "id": "install",
+            "label": "Install"
+          },
+          {
+            "effect": "decline",
+            "id": "decline",
+            "label": "Decline"
+          }
+        ],
+        "prompt": "Review the flow and its vault access.",
+        "scope": {},
+        "target": {
+          "kind": "flow",
+          "label": "daily-fetch"
+        },
+        "title": "Install daily-fetch",
+        "urgency": "normal"
+      },
+      "reply": {
+        "error": {
+          "code": "elicitation_invalid_flow_secrets",
+          "message": "flow_install.secrets[1] statement use.rules must be strictly ascending by host, then path_prefix, then port"
+        }
+      }
+    },
+    "permission_card": {
+      "method": "consent.request",
+      "params": {
+        "grant": {
+          "payload_b64url": "eyJjb21wdXRlcnMiOlsiMTAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAiLCIyMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMCJdLCJkZWNpc2lvbiI6InVzZSIsImV4cGlyZXNfYXRfbXMiOm51bGwsImdyYW50X2lkIjoiMzYzNjM2MzYzNjM2MzYzNjM2MzYzNjM2MzYzNjM2MzYiLCJpc3N1ZXIiOiJjbGF1c3RydW0iLCJraW5kIjoiZ3JhbnQtcGF5bG9hZC92MiIsInJlcGxhY2VzIjpbXSwicm93cyI6W3siYWN0aW9ucyI6W3siZGVmaW5pdGlvbl9kaWdlc3QiOiI2ODgzMDI2OWYzZGJlYWUwZmI5NWM4OWEzNTIyYjcwM2E5ZGRlNGNmZDY3M2M5OWRiNjY3OTU0ZjNlNGY4YmJlIiwiZWZmZWN0Ijoic2VuZCIsImlkIjoidXNlIiwibGFiZWwiOiJVc2UgdGhpcyBzZWNyZXQifV0sImhvbGRlciI6eyJhZ2VudF9pZCI6ImFnZW50LUEiLCJraW5kIjoiYWdlbnQiLCJ3b3JrZXJzIjpmYWxzZX0sInN1YmplY3QiOnsiZGVzdGluYXRpb24iOnsia2luZCI6ImFnZW50X2FwaV9rZXkiLCJ1c2UiOnsibG9jYXRpb24iOiJoZWFkZXI6eC1hcGkta2V5IiwicnVsZXMiOlt7Imhvc3QiOiJuYXMuaG9tZS5leGFtcGxlIiwicGF0aF9wcmVmaXgiOiIiLCJwb3J0Ijo4NDQzfSx7Imhvc3QiOiJuYXMuaG9tZS5leGFtcGxlIiwicGF0aF9wcmVmaXgiOiIifV19fSwiaWQiOiJob21lLXNlcnZlci1rZXkiLCJraW5kIjoic2VjcmV0In19XX0",
+          "record_b64url": "eyJjb21wdXRlcnMiOlsiMTAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAiLCIyMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMCJdLCJkZWxpdmVyX3VudGlsX21zIjoxODAwMDAwNjAwMDAwLCJmbGVldF9pZCI6IjEyMTIxMjEyMTIxMjEyMTIxMjEyMTIxMjEyMTIxMjEyIiwiaWQiOiIzNjM2MzYzNjM2MzYzNjM2MzYzNjM2MzYzNjM2MzYzNiIsImlzc3VlZF9hdF9tcyI6MTc5OTk5OTk5OTAwMCwiaXNzdWVyIjoiY2xhdXN0cnVtIiwia2luZCI6ImZsZWV0LWdyYW50L3YxIiwicGF5bG9hZF9kaWdlc3QiOiJkOWNjMmQ1Zjg5MDU4MzViODMyNDMyNzRjOGFhY2U2M2NhYzA1OTIxMjM4YTExNWNhZjVhNGUxODIzMTczZjE5In0"
+        },
+        "kind": "grant"
+      },
+      "reply": {
+        "error": {
+          "code": "elicitation_invalid_request",
+          "message": "grant.payload_b64url: invalid_field at rows[0].subject.destination.use.rules[1]"
+        }
+      }
+    }
+  }
+}

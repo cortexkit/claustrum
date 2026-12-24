@@ -273,7 +273,7 @@ impl EncryptedStore {
                             state.hold(&records)?;
                         }
                         // Approvals would refuse the card, so say why instead of letting the
-                        // Fonso wait for a card nobody can see.
+                        // caller wait for a card nobody can see.
                         if self.port_rule_unsupported(&record.scope) {
                             return Ok(Err(SecretError::SecretPortUnsupported.into()));
                         }

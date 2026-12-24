@@ -34,6 +34,8 @@ ck auth login --provider anthropic --id oauth:anthropic:work
 
 A service key you save for a Fonso with `ck auth secret put` must have at least 16 characters.
 
+The key's service may answer on another port or have only an IP address, as in many home and company networks: `--host nas.home.example:8443`, `--host 192.0.2.10` or `--host '[2001:db8::1]:8443'`. It must use `https` with a certificate this computer trusts. If a private authority issued the certificate, install that authority on the computer first. A service on this computer itself can't have a saved key.
+
 **Connect a plugin.** A plugin running outside CortexKit, such as a sign-in plugin for OpenCode or Pi, asks for access. The request shows up in the Alfonso app, where you approve it. In the terminal, list the waiting requests, and approve one with its id:
 
 ```sh

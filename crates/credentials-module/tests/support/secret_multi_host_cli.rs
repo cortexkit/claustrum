@@ -702,3 +702,51 @@ fn secret_basic_auth_setting_and_put_work_offline_online_with_lease_free_status(
     assert!(help.lines().all(|line| line.chars().count() <= 80));
     assert!(stdout_ok(vault.run(&["help"])).contains("basic-auth"));
 }
+
+#[test]
+fn a_port_or_address_is_checked_before_the_key_and_refused_without_approvals() {
+    let vault = GrantCliVault::new("secret-port-put");
+    vault.bootstrap();
+    let file = material_file(&vault.root, 0o600, MATERIAL_CANARY);
+    let put = |flag: &str, address: &str| {
+        let out = vault.run(&[
+            "secret",
+            "put",
+            "nas",
+            "--kind",
+            "api-key",
+            flag,
+            address,
+            "--material-file",
+            file.to_str().unwrap(),
+        ]);
+        assert!(!out.status.success(), "{address}");
+        String::from_utf8(out.stderr).unwrap()
+    };
+    // Offline the vault can't ask whether Approvals shows ports, so it saves nothing.
+    for (flag, address) in [
+        ("--host", "nas.home.example:8443"),
+        ("--host", "192.0.2.10"),
+        ("--host", "[2001:db8::1]:8443"),
+        ("--rule", "nas.home.example:8443/v1"),
+    ] {
+        let refused = put(flag, address);
+        assert!(
+            refused.contains("Approvals on this computer can't show a port yet. Update CortexKit, then try again. Nothing was saved."),
+            "{address}: {refused}"
+        );
+    }
+    std::fs::remove_file(&file).unwrap();
+    for address in [
+        "x.test:443",
+        "127.0.0.1:8443",
+        "127.1",
+        "[fe80::1]",
+        "x.test:70000",
+    ] {
+        let refused = put("--host", address);
+        assert!(refused.contains("--host"), "{address}: {refused}");
+        assert!(!refused.contains("material file"), "{address}: {refused}");
+    }
+    assert!(agent_secret_listing(&vault.data_dir).secrets.is_empty());
+}

@@ -1097,6 +1097,8 @@ production-build attestation before trying an approval.
 ```sh
 ck auth secret put ops-github --kind api-key --host api.github.com \
   --path-prefix /repos --location header:X-Api-Key --material-file ~/.config/gh.key
+ck auth secret put ops-nas --kind api-key --host nas.home.example:8443 \
+  --material-file ~/.config/nas.key
 ck auth secret put ops-board --kind site-login --origin https://board.example.com \
   --material-file ~/.config/board.login
 ck auth secret list

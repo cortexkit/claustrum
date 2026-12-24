@@ -200,6 +200,14 @@ computer in Connected Devices, before or after. Until you do, a key that was cha
 lost computer after the backup can be missing on the new one, although another computer has
 it.
 
+## Go back to an older vault version
+
+Vaults that don't know ports and IP addresses in a secret's rules refuse a whole list that
+contains one. The others don't send them such secrets until they are updated. After a step
+back they still do, because the newer vault's features entry stays on the hub. Before
+installing an older version, delete every secret with a port or an IP address, or mark it
+with `ck auth secret this-computer-only --name <name>`.
+
 ## Restore a vault (abandonment)
 
 1. Prefer a recent backup. One from before the first exchange works too, but every

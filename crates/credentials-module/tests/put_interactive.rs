@@ -1563,6 +1563,7 @@ fn login_picker_cannot_replace_a_different_explicit_id() {
                         token_url: String::new(),
                         client_id: None,
                         client_secret: None,
+                        service_resource: None,
                         scopes: vec![],
                     },
                     value.as_bytes().to_vec(),

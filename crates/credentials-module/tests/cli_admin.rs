@@ -690,6 +690,7 @@ fn github_app_oauth() -> credentials_core::oauth::OAuthCredential {
         token_url: String::new(),
         client_id: Some("Iv23lilSfNz1vScb8un3".into()),
         client_secret: None,
+        service_resource: None,
         scopes: Vec::new(),
     }
 }
@@ -1221,6 +1222,7 @@ fn usable_reports_an_unsupported_refresh_adapter_separately() {
                 token_url: String::new(),
                 client_id: None,
                 client_secret: None,
+                service_resource: None,
                 scopes: Vec::new(),
             },
             b"test-material".to_vec(),
@@ -4159,6 +4161,7 @@ fn import_and_set_identity_attach_sticky_account_metadata_without_replacing_secr
             token_url: "https://fixture.invalid/token".to_string(),
             client_id: Some("fixture-client".to_string()),
             client_secret: Some("test-client-secret".to_string().into()),
+            service_resource: None,
             scopes: vec!["scope-a".to_string(), "scope-b".to_string()],
         },
         b"opaque-fixture-access".to_vec(),
@@ -6489,6 +6492,7 @@ fn usable_does_not_promise_a_refresh_the_state_makes_unreachable() {
                     token_url: "https://example.invalid/token".into(),
                     client_id: None,
                     client_secret: None,
+                    service_resource: None,
                     scopes: Vec::new(),
                 },
                 b"stale".to_vec(),

@@ -121,6 +121,7 @@ async fn federation_token_and_report_fixtures_match_the_home_producer() {
                 token_url: "https://fixture.invalid/token".into(),
                 client_id: None,
                 client_secret: None,
+                service_resource: None,
                 scopes: vec![],
             },
             access.into_bytes(),

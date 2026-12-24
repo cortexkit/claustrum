@@ -12915,7 +12915,8 @@ The hosted MCP providers in § 16a use OAuth with PKCE S256 (loopback only on
 desktop). A start, including a replacement, discovers pinned authorization-server
 metadata and registers a client for the exact loopback redirect. Registration and
 discovery use the existing five-minute start limit and `login_start_failed`
-refusal. Notion, Linear, Atlassian, Canva, Stripe and Vercel register public clients
+refusal, except that a service which doesn't let the vault register refuses with
+[`registration_refused`](#registration-refused). Notion, Linear, Atlassian, Canva, Stripe and Vercel register public clients
 and do not use a client secret. Figma and Supabase require a client secret in
 the registration reply. The vault keeps it private and uses HTTP Basic client
 authentication for both the token exchange and refresh. The desktop receives
@@ -12979,12 +12980,33 @@ uses the vault HTTP client's response size and request time limits.
 
 The vault probes the server with an unauthenticated POST. It checks a 401 Bearer
 challenge's `resource_metadata` URL first, then the path-aware and root RFC 9728
-well-known URLs. If a document is found, its `resource` must equal the server URL
-and the first `authorization_servers` entry supplies the issuer. The vault checks
+well-known URLs. If a document is found, its `resource` must name this server (see
+below) and the first `authorization_servers` entry supplies the issuer. The vault checks
 path-aware then root RFC 8414 metadata and requires exact issuer equality. If no
 protected-resource document exists, it uses root RFC 8414 metadata on the
 server's origin. A challenge `scope` takes precedence over space-joined protected-
 resource `scopes_supported`; when neither is available, no scope is sent.
+
+<a id="names-an-mcp-server-may-give-itself"></a>
+**Names an MCP server may give itself.** The `resource` in a server's document follows
+the address rules above. The vault compares it with the server URL as parsed URLs and
+accepts two names:
+
+- The same address: scheme, host, port, path and query are equal. One slash at the end of
+  the path doesn't count, so `https://host` equals `https://host/`.
+- The whole server: the server URL's origin, with an empty path or `/` and no query. For
+  example, `https://mcp.example.com/mcp` may name itself `https://mcp.example.com`. The
+  document must come from `/.well-known/oauth-protected-resource` at that origin, after
+  redirects. If a document from another place names the origin, the vault fetches the
+  origin's own document. That one must also name the origin, with the same first
+  `authorization_servers` entry, and the vault then uses it instead of the other one.
+
+The condition protects servers that host several tenants under different paths. A tenant
+can point the 401 challenge at a document of its own that names the whole server, and a
+token for that name would open the other tenants' data. Only the server itself controls
+the well-known place at its origin. Every other name is refused as `discovery_failed`
+(permanent): another host, scheme or port, a sibling or longer path, a parent path that
+isn't the origin, another query, userinfo or a fragment.
 
 The vault only sends a code to the server that issued it (RFC 9207). If the callback
 carries `iss`, it must equal the issuer exactly. If the metadata says
@@ -13012,13 +13034,28 @@ is advertised, or refuses with `registration_unsupported` if neither is offered.
 A refusal at authorize or token exchange does not trigger a retry with dynamic
 registration. Existing records keep their client until replaced.
 
+<a id="registration-refused"></a>
+Some services register only programs they have approved. If the registration endpoint
+answers 400, 401, 403 or 422, `login.start` refuses with `registration_refused`
+(`permanent`), because trying again doesn't help. This also applies to the hosted MCP
+providers. Any other failed registration is `login_start_failed` (`transient`).
+`ck auth login` prints the same message, followed by the HTTP status.
+
 Both paths use an authorization code and PKCE S256. Dynamic registration uses
 `token_endpoint_auth_method: "none"` and the same loopback redirect as the token
-exchange. Authorize, token exchange and every refresh carry the exact `resource`.
+exchange. Authorize, token exchange and every refresh carry one OAuth `resource`: the
+name that the server's document gives, in the server's own spelling, because the
+authorization server compares it with the name it knows. Without a document, it is the
+exact server URL from `login.start`. The record's visible `resource`, in every listing and
+event, is always that exact server URL, so that other programs find the login by it. If
+the server's name is spelled differently, only the sealed record keeps it, and no reply
+shows it. A record without a kept name refreshes with its server URL. The hosted MCP
+providers send their pinned `resource`.
 The `oauth` record uses provider `mcp`, `auth_method: "oauth"` and the `connector`
-and `mcp-native` groups. The sealed record keeps the resource, issuer, token endpoint and client id, plus
+and `mcp-native` groups. The sealed record keeps the server URL, the server's own name if it is spelled
+differently, the issuer, token endpoint and client id, plus
 any secret returned by registration. The public client does not send such a
-secret. Refresh uses that recorded endpoint and resource without rediscovery.
+secret. Refresh uses that recorded endpoint and name without rediscovery.
 `invalid_grant`, `invalid_client` and `unauthorized_client` latch `needs_reauth`: the
 client was registered for this login alone, so a server that has forgotten it won't
 accept it again. The same applies to the hosted MCP providers. Other refusals and
@@ -13036,8 +13073,9 @@ The token's only receiving host is the server URL's host, not the authorization 
 |---|---|---|
 | `address_refused` | permanent | A URL or discovery redirect violates the address rules. |
 | `registration_unsupported` | permanent | Neither client document support nor a dynamic `registration_endpoint` was advertised. |
+| `registration_refused` | permanent | The registration endpoint answered 400, 401, 403 or 422. Message: "This service only lets in programs it has approved, and CortexKit isn't one of them yet." |
 | `mcp_client_document_changed` | permanent | The hosted client document did not match the pinned digest. |
-| `login_start_failed` | transient | The hosted client document could not be fetched in full, or did not return HTTP 200. |
+| `login_start_failed` | transient | The hosted client document could not be fetched in full, or did not return HTTP 200. Or registering the client failed in another way than `registration_refused`. |
 | `pkce_unsupported` | permanent | `code_challenge_methods_supported` did not include `S256` or was absent. |
 | `discovery_failed` | permanent | Metadata was malformed, mismatched, missing required data, or refused by the server; or the sign-in page or token address belongs to another service than the server's issuer. The `message` tells the two apart. |
 | `discovery_failed` | transient | The discovery request failed at the transport or returned HTTP 5xx. |
@@ -13157,6 +13195,7 @@ are listed separately in § 20. A refused `login.watch` does not open a stream.
 | `login_port_busy` | `transient` | The local login port is unavailable. |
 | `provider_error` | `transient` | The provider could not start device login. |
 | `login_start_failed` | `transient` | The vault could not start login. |
+| `registration_refused` | `permanent` | This service only lets in programs it has approved, and CortexKit isn't one of them yet. |
 | `callback_invalid` | `permanent` | The login callback is invalid. |
 
 The typed `provider_error` refusal is specific to device authorization in

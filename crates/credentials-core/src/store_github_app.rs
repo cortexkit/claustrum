@@ -432,6 +432,7 @@ impl EncryptedStore {
             token_url: String::new(),
             client_id: Some(client_id.into()),
             client_secret: None,
+            service_resource: None,
             scopes: Vec::new(),
         };
         let record = VaultRecord::new_oauth("operator", ADAPTER_NAME, oauth, Vec::new());

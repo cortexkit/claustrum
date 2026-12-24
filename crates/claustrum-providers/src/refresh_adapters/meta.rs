@@ -84,6 +84,7 @@ pub async fn login_record(
         token_url: KEY_URL.into(),
         client_id: Some(CLIENT_ID.into()),
         client_secret: None,
+        service_resource: None,
         scopes: vec![],
     };
     let payload = SecretBytes::new(oauth.access_token.expose().as_bytes().to_vec());

@@ -96,6 +96,7 @@ async fn main() {
             token_url: "https://t.test/token".into(),
             client_id: Some("c".into()),
             client_secret: None,
+            service_resource: None,
             scopes: vec![],
         },
         b"old-access".to_vec(),

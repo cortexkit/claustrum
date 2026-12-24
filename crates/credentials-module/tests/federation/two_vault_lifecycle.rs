@@ -333,6 +333,7 @@ fn login(org: &str) -> VaultRecord {
             token_url: String::new(),
             client_id: None,
             client_secret: None,
+            service_resource: None,
             scopes: vec![],
         },
         Vec::new(),

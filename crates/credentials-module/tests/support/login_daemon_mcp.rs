@@ -604,6 +604,178 @@ async fn assert_document_start_refuses(
     assert_eq!(requests[3].url, CLIENT_DOCUMENT_URL);
 }
 
+/// The replies of a server that names itself `name` and registers clients.
+fn named_server_replies(name: &str, documents: usize) -> Vec<HttpResponse> {
+    let mut replies = vec![provider_reply(401, json!(null))];
+    replies.extend((0..documents).map(|_| {
+        provider_reply(
+            200,
+            json!({"resource": name, "authorization_servers": [DOCUMENT_ISSUER]}),
+        )
+    }));
+    replies.extend(sign_in_replies(
+        DOCUMENT_ISSUER,
+        "public-mcp",
+        "inert-refresh",
+    ));
+    replies
+}
+
+/// Airtable and Stripe name their whole server, not the address the person enters. The
+/// authorization server wants its own name in all three requests, while other programs
+/// find the login by the person's address.
+#[tokio::test]
+async fn generic_mcp_sends_the_servers_own_name_and_shows_the_entered_address() {
+    // Without a hint from the server, Airtable's document is found below `/mcp` first, and
+    // the one at the origin confirms it. Stripe's address is the origin already.
+    for (address, name, documents) in [
+        (
+            "https://mcp.airtable.com/mcp",
+            "https://mcp.airtable.com",
+            2,
+        ),
+        ("https://mcp.stripe.com/", "https://mcp.stripe.com", 1),
+    ] {
+        let rotated = |n: u8| {
+            provider_reply(
+                200,
+                json!({"access_token": format!("inert-{n}"), "refresh_token": format!("inert-next-{n}"), "expires_in": 3600}),
+            )
+        };
+        let mut replies = named_server_replies(name, documents);
+        replies.extend([rotated(1), rotated(2)]);
+        // On the second sign-in, the server uses the person's address as its name.
+        replies.extend(named_server_replies(address, 1));
+        replies.push(rotated(3));
+        let http = Arc::new(FixtureTransport::new(replies.into_iter().map(Ok).collect()));
+        let rig = rig(TestHooks {
+            transport: Some(http.clone()),
+            ..Default::default()
+        });
+        bind_desktop(&rig).await;
+        let credential_id = format!("oauth:mcp:{}", name.strip_prefix("https://").unwrap());
+        let start = json!({"provider": "mcp", "resource": address, "replace": false});
+        let authorize = sign_in(&rig, start, &credential_id).await;
+        assert_eq!(
+            params(authorize.query().unwrap().as_bytes())["resource"],
+            name
+        );
+
+        let engine = RefreshEngine::new(
+            rig.store.clone(),
+            registered_refresh_adapters(Default::default()),
+            http.clone(),
+        );
+        // The second refresh reads the record that the first one wrote.
+        for _ in 0..2 {
+            engine
+                .get_with_refresh_status(&credential_id, None, true)
+                .await
+                .unwrap();
+        }
+        let requests = http.requests();
+        let sent: Vec<_> = requests
+            .iter()
+            .filter(|request| request.url.ends_with("/discovered-token"))
+            .map(|request| params(&request.body))
+            .map(|body| (body["grant_type"].clone(), body["resource"].clone()))
+            .collect();
+        assert_eq!(
+            sent,
+            ["authorization_code", "refresh_token", "refresh_token"]
+                .map(|grant| (grant.to_owned(), name.to_owned()))
+        );
+
+        let record = rig.store.get(&credential_id).unwrap();
+        assert_eq!(record.resource.as_deref(), Some(address));
+        assert_eq!(
+            record.oauth.unwrap().service_resource.as_deref(),
+            Some(name)
+        );
+        let meta = rig.store.meta(&credential_id).unwrap();
+        assert_eq!(meta.resource.as_deref(), Some(address));
+        let listed = call(&rig, "connectors.list", json!({})).await;
+        let row = listed["rows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["id"] == credential_id)
+            .unwrap();
+        assert_eq!(row["resource"], address);
+        assert!(!listed.to_string().contains(&format!("\"{name}\"")));
+
+        // Signing in again replaces the recorded name together with the tokens.
+        let again =
+            json!({"provider": "mcp", "resource": address, "id": credential_id, "replace": true});
+        let authorize = sign_in(&rig, again, &credential_id).await;
+        assert_eq!(
+            params(authorize.query().unwrap().as_bytes())["resource"],
+            address
+        );
+        engine
+            .get_with_refresh_status(&credential_id, None, true)
+            .await
+            .unwrap();
+        let last = http.requests().pop().unwrap();
+        assert_eq!(params(&last.body)["resource"], address);
+        let record = rig.store.get(&credential_id).unwrap();
+        assert_eq!(record.oauth.unwrap().service_resource, None);
+    }
+}
+
+#[tokio::test]
+async fn an_mcp_service_that_refuses_to_register_the_vault_is_not_worth_a_retry() {
+    let figma = RECORDED.iter().find(|row| row.key == "figma").unwrap();
+    let [probe, protected, _] =
+        document_discovery_replies(DOCUMENT_RESOURCE, DOCUMENT_ISSUER, true);
+    let [metadata, _, _] = sign_in_replies(DOCUMENT_ISSUER, "", "");
+    for (start, before) in [
+        (
+            json!({"provider": "mcp", "resource": DOCUMENT_RESOURCE, "replace": false}),
+            vec![probe, protected, metadata],
+        ),
+        (
+            json!({"provider": "figma", "replace": false}),
+            vec![figma.metadata_reply()],
+        ),
+    ] {
+        for (status, expected) in [
+            (
+                403,
+                json!({
+                    "code": "registration_refused",
+                    "class": "permanent",
+                    "message": "This service only lets in programs it has approved, and CortexKit isn't one of them yet.",
+                }),
+            ),
+            (
+                500,
+                json!({
+                    "code": "login_start_failed",
+                    "class": "transient",
+                    "message": "The vault could not start login.",
+                }),
+            ),
+        ] {
+            let replies = before
+                .iter()
+                .cloned()
+                .chain([provider_reply(status, json!({"error": "refused"}))])
+                .map(Ok);
+            let http = Arc::new(FixtureTransport::new(replies.collect()));
+            let rig = rig(TestHooks {
+                transport: Some(http.clone()),
+                ..Default::default()
+            });
+            bind_desktop(&rig).await;
+            let reply = call(&rig, "login.start", start.clone()).await;
+            assert_eq!(reply["error"], expected);
+            assert_no_session(&rig);
+            assert_eq!(http.requests().len(), before.len() + 1);
+        }
+    }
+}
+
 #[tokio::test]
 async fn generic_mcp_desktop_uses_the_resource_hint_for_registration_token_and_refresh() {
     let (standin, server) = StandIn::start_with(true, |addr| {
@@ -739,6 +911,7 @@ async fn generic_mcp_desktop_refuses_a_different_resource_for_the_same_id_before
             token_url: "https://server.example.test/token".into(),
             client_id: Some("public-client".into()),
             client_secret: None,
+            service_resource: None,
             scopes: Vec::new(),
         },
         b"inert-access".to_vec(),

@@ -51,6 +51,7 @@ fn record(adapter: &str, expires_at_ms: i64) -> VaultRecord {
             token_url: credentials_core::refresh_adapters::xai::TOKEN_URL.into(),
             client_id: None,
             client_secret: None,
+            service_resource: None,
             scopes: vec![],
         },
         b"old-access".to_vec(),

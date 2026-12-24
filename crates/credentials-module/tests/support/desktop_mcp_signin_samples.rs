@@ -148,6 +148,7 @@ async fn capture_connectors(rig: &Rig) -> [(String, Value); 2] {
             token_url: format!("{ISSUER}/token"),
             client_id: None,
             client_secret: None,
+            service_resource: None,
             scopes: Vec::new(),
         };
         let record = VaultRecord::new_oauth("fixture", adapter, oauth, ACCESS.as_bytes().to_vec());

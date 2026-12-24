@@ -48,6 +48,13 @@ pub struct OAuthCredential {
     /// the tokens; never part of a consumer read or non-secret metadata.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub client_secret: Option<SecretString>,
+    /// The name that an MCP server gives itself, in its own spelling. The OAuth
+    /// `resource` parameter carries it on every refresh, because the authorization
+    /// server compares it with the name it knows. Present only when it differs from the
+    /// address the person signed in with, which is the record's visible `resource`.
+    /// Not a secret, but no listing, log or `Debug` output shows it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub service_resource: Option<String>,
     /// The granted scopes, when the source records them (re-sent on refresh by
     /// providers that require it). Empty when not applicable.
     #[serde(default)]
@@ -153,6 +160,7 @@ impl OAuthCredential {
             token_url: String::new(),
             client_id: None,
             client_secret: None,
+            service_resource: None,
             scopes: Vec::new(),
         })
     }
@@ -188,6 +196,7 @@ impl OAuthCredential {
             token_url: String::new(),
             client_id: None,
             client_secret: None,
+            service_resource: None,
             scopes: Vec::new(),
         })
     }
@@ -284,6 +293,7 @@ pub fn import_antigravity_account(
             token_url: String::new(),
             client_id: None,
             client_secret: None,
+            service_resource: None,
             scopes: Vec::new(),
         },
         // Empty is not a value: the field is optional in the store, and an empty
@@ -400,6 +410,8 @@ impl std::fmt::Debug for OAuthCredential {
                 &self.client_secret.as_ref().map(|_| "<redacted>"),
             )
             .field("scopes", &self.scopes)
+            // `service_resource` is left out: a reader who needs the server finds it
+            // under the record's own `resource`.
             .finish()
     }
 }
@@ -465,6 +477,7 @@ mod tests {
             token_url: "https://example.test/oauth/token".into(),
             client_id: Some("client-1".into()),
             client_secret: Some("test-client-secret".to_string().into()),
+            service_resource: None,
             scopes: vec!["a".into(), "b".into()],
         }
     }
@@ -507,6 +520,23 @@ mod tests {
             .unwrap()
             .get("client_secret")
             .is_none());
+    }
+
+    #[test]
+    fn oauth_without_a_service_name_still_decodes_and_omits_it() {
+        let raw = r#"{"access_token":"test-access","refresh_token":"test-refresh","expires_at_ms":null,"token_url":"","client_id":null}"#;
+        let mut credential: OAuthCredential = serde_json::from_str(raw).unwrap();
+        assert_eq!(credential.service_resource, None);
+        let json = serde_json::to_value(&credential).unwrap();
+        assert!(json.get("service_resource").is_none());
+
+        credential.service_resource = Some("https://named.example.test".into());
+        let json = serde_json::to_vec(&credential).unwrap();
+        assert_eq!(
+            serde_json::from_slice::<OAuthCredential>(&json).unwrap(),
+            credential
+        );
+        assert!(!format!("{credential:?}").contains("named.example.test"));
     }
 
     #[test]

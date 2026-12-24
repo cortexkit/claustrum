@@ -294,6 +294,7 @@ impl Rig {
                 token_url: String::new(),
                 client_id: Some(format!("client-{}", bot.app_id)),
                 client_secret: None,
+                service_resource: None,
                 scopes: vec![],
             };
             let record =

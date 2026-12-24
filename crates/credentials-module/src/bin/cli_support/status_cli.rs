@@ -1754,6 +1754,7 @@ mod tests {
                             token_url: String::new(),
                             client_id: None,
                             client_secret: None,
+                            service_resource: None,
                             scopes: vec![],
                         },
                         b"synthetic-access".to_vec(),

@@ -127,6 +127,7 @@ mod tests {
             token_url: TOKEN_URL.into(),
             client_id: Some(CLIENT_ID.into()),
             client_secret: None,
+            service_resource: None,
             scopes: vec!["read:user".into()],
         }
     }

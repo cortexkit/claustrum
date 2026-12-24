@@ -889,6 +889,7 @@ async fn a_report_leaves_a_refreshable_credential_active_rather_than_latching() 
             token_url: String::new(),
             client_id: Some("Iv1.deployprobe".into()),
             client_secret: None,
+            service_resource: None,
             scopes: Vec::new(),
         };
         store

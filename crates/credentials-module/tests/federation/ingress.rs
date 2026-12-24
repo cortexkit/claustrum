@@ -241,6 +241,7 @@ fn oauth_record(adapter: &str, access: &str, refresh: &str, secret: Option<&str>
             token_url: "https://token.test/oauth".into(),
             client_id: Some("client".into()),
             client_secret: secret.map(|secret| secret.to_string().into()),
+            service_resource: None,
             scopes: vec![],
         },
         access.as_bytes().to_vec(),

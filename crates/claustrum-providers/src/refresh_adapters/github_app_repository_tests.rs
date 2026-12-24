@@ -21,6 +21,7 @@ fn credential() -> OAuthCredential {
         token_url: String::new(),
         client_id: Some(installation[0]["client_id"].as_str().unwrap().to_owned()),
         client_secret: None,
+        service_resource: None,
         scopes: vec![],
     }
 }

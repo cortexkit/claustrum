@@ -86,6 +86,46 @@ impl Resource {
         check_address(&url, is_loopback(&self.url))?;
         Ok(url)
     }
+
+    /// How a server's own name relates to the address the person gave.
+    fn claim(&self, name: &str) -> Result<Claim, DiscoveryError> {
+        let named = self
+            .endpoint(name)
+            .map_err(|_| DiscoveryError::InvalidMetadata)?;
+        if named.origin() != self.url.origin() {
+            return Err(DiscoveryError::InvalidMetadata);
+        }
+        if path_without_end_slash(&named) == path_without_end_slash(&self.url)
+            && named.query() == self.url.query()
+        {
+            Ok(Claim::SameAddress)
+        } else if named.path() == "/" && named.query().is_none() {
+            Ok(Claim::WholeServer)
+        } else {
+            Err(DiscoveryError::InvalidMetadata)
+        }
+    }
+
+    /// The one place that speaks for the whole server.
+    fn origin_document(&self) -> Url {
+        let mut url = self.url.clone();
+        url.set_path(PROTECTED_RESOURCE);
+        url.set_query(None);
+        url
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum Claim {
+    /// The same address, apart from one slash at the end of the path.
+    SameAddress,
+    /// The origin of an address that has a path or a query.
+    WholeServer,
+}
+
+fn path_without_end_slash(url: &Url) -> &str {
+    let path = url.path();
+    path.strip_suffix('/').unwrap_or(path)
 }
 
 fn parse_absolute(raw: &str) -> Result<Url, DiscoveryError> {
@@ -158,6 +198,8 @@ pub(super) struct AuthorizationEndpoints {
     pub authorize: String,
     pub token: String,
     pub scope: Option<String>,
+    /// The name the server gives itself, if it isn't the address the person gave.
+    pub service_resource: Option<String>,
 }
 
 /// Who a sign-in was started with. The callback is checked against it before the code
@@ -180,7 +222,7 @@ pub(super) async fn discover(
     resource: &Resource,
     http: &dyn HttpTransport,
 ) -> Result<(AuthorizationEndpoints, ClientSelection), DiscoveryError> {
-    let probe = fetch(http, resource, resource.url.clone(), true).await?;
+    let (probe, _) = fetch(http, resource, resource.url.clone(), true).await?;
     let challenge = match probe.response.status {
         401 => bearer_challenge(&probe.authenticate)?,
         500..=599 => return Err(DiscoveryError::Unavailable),
@@ -192,7 +234,7 @@ pub(super) async fn discover(
         .as_deref()
         .map(|url| resource.endpoint(url))
         .transpose()?;
-    let protected: Option<ProtectedResource> = well_known(
+    let protected: Option<(ProtectedResource, Url)> = well_known(
         http,
         resource,
         &resource.url,
@@ -201,10 +243,12 @@ pub(super) async fn discover(
         hinted,
     )
     .await?;
-    let (issuer, scope, fallback) = if let Some(protected) = protected {
-        if protected.resource != resource.exact {
-            return Err(DiscoveryError::InvalidMetadata);
-        }
+    let (issuer, scope, service_resource, fallback) = if let Some((protected, from)) = protected {
+        let protected = match resource.claim(&protected.resource)? {
+            Claim::SameAddress => protected,
+            Claim::WholeServer => confirm_whole_server(http, resource, protected, from).await?,
+        };
+        let service_resource = (protected.resource != resource.exact).then_some(protected.resource);
         let issuer = protected
             .authorization_servers
             .into_iter()
@@ -213,11 +257,12 @@ pub(super) async fn discover(
         let scope = challenge.scope.or_else(|| {
             (!protected.scopes_supported.is_empty()).then(|| protected.scopes_supported.join(" "))
         });
-        (issuer, scope, false)
+        (issuer, scope, service_resource, false)
     } else {
         (
             resource.url.origin().ascii_serialization(),
             challenge.scope,
+            None,
             true,
         )
     };
@@ -227,7 +272,7 @@ pub(super) async fn discover(
     } else {
         issuer_url.path().trim_end_matches('/')
     };
-    let metadata: AuthorizationServer = well_known(
+    let (metadata, _): (AuthorizationServer, _) = well_known(
         http,
         resource,
         &issuer_url,
@@ -299,9 +344,41 @@ pub(super) async fn discover(
             authorize: metadata.authorization_endpoint,
             token: metadata.token_endpoint,
             scope,
+            service_resource,
         },
         client,
     ))
+}
+
+/// Accept a document that names the whole server only from the place that the server
+/// itself controls: `/.well-known/oauth-protected-resource` at its origin.
+///
+/// One host may serve many tenants under different paths. A tenant can point the 401
+/// challenge at a document of its own that names the origin. A token issued for that name
+/// would open the other tenants' data as well. So a document from anywhere else counts
+/// only if the origin's own one says the same, and then the origin's one is used.
+async fn confirm_whole_server(
+    http: &dyn HttpTransport,
+    resource: &Resource,
+    claimed: ProtectedResource,
+    from: Url,
+) -> Result<ProtectedResource, DiscoveryError> {
+    let origin_document = resource.origin_document();
+    if from == origin_document {
+        return Ok(claimed);
+    }
+    let (own, from): (ProtectedResource, _) =
+        fetch_document(http, resource, origin_document.clone())
+            .await?
+            .ok_or(DiscoveryError::InvalidMetadata)?;
+    if from == origin_document
+        && resource.claim(&own.resource)? == Claim::WholeServer
+        && own.authorization_servers.first() == claimed.authorization_servers.first()
+    {
+        Ok(own)
+    } else {
+        Err(DiscoveryError::InvalidMetadata)
+    }
 }
 
 /// Whether two addresses belong to the same service: the same host, or two hosts under
@@ -347,7 +424,7 @@ async fn well_known<T: DeserializeOwned>(
     name: &str,
     path: &str,
     hinted: Option<Url>,
-) -> Result<Option<T>, DiscoveryError> {
+) -> Result<Option<(T, Url)>, DiscoveryError> {
     let mut urls = Vec::new();
     urls.extend(hinted);
     let mut root = origin.clone();
@@ -364,35 +441,48 @@ async fn well_known<T: DeserializeOwned>(
         urls.push(root);
     }
     for url in urls {
-        let reply = fetch(http, resource, url, false).await?.response;
-        match reply.status {
-            200 => {
-                let body = reply.body.ok_or(DiscoveryError::InvalidMetadata)?;
-                return serde_json::from_slice(&body)
-                    .map(Some)
-                    .map_err(|_| DiscoveryError::InvalidMetadata);
-            }
-            404 | 410 => continue,
-            500..=599 => return Err(DiscoveryError::Unavailable),
-            _ => return Err(DiscoveryError::InvalidMetadata),
+        if let Some(found) = fetch_document(http, resource, url).await? {
+            return Ok(Some(found));
         }
     }
     Ok(None)
 }
 
+/// Fetch one document, and say which address it came from after redirects. `None` if
+/// there is none at `url`.
+async fn fetch_document<T: DeserializeOwned>(
+    http: &dyn HttpTransport,
+    resource: &Resource,
+    url: Url,
+) -> Result<Option<(T, Url)>, DiscoveryError> {
+    let (reply, from) = fetch(http, resource, url, false).await?;
+    match reply.response.status {
+        200 => {
+            let body = reply.response.body.ok_or(DiscoveryError::InvalidMetadata)?;
+            serde_json::from_slice(&body)
+                .map(|document| Some((document, from)))
+                .map_err(|_| DiscoveryError::InvalidMetadata)
+        }
+        404 | 410 => Ok(None),
+        500..=599 => Err(DiscoveryError::Unavailable),
+        _ => Err(DiscoveryError::InvalidMetadata),
+    }
+}
+
+/// Follow redirects on the same host. Returns the reply and the address it came from.
 async fn fetch(
     http: &dyn HttpTransport,
     resource: &Resource,
     mut url: Url,
     mut probe: bool,
-) -> Result<OAuthDiscoveryResponse, DiscoveryError> {
+) -> Result<(OAuthDiscoveryResponse, Url), DiscoveryError> {
     for redirects in 0..=MAX_DISCOVERY_REDIRECTS {
         let reply = http
             .oauth_discovery(url.as_str(), probe)
             .await
             .map_err(|_| DiscoveryError::Unavailable)?;
         if !matches!(reply.response.status, 301 | 302 | 303 | 307 | 308) {
-            return Ok(reply);
+            return Ok((reply, url));
         }
         let [location] = reply.location.as_slice() else {
             return Err(DiscoveryError::InvalidMetadata);

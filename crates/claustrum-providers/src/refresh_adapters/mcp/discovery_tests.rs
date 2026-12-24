@@ -544,3 +544,214 @@ async fn mcp_discovery_accepts_the_recorded_metadata_of_well_known_servers() {
         Some(DiscoveryError::OtherService)
     );
 }
+
+fn claims(resource: &str, issuer: &str) -> OAuthDiscoveryResponse {
+    json_reply(json!({"resource": resource, "authorization_servers": [issuer]}))
+}
+
+fn challenge_naming(metadata: &str) -> OAuthDiscoveryResponse {
+    let mut probe = reply(401, b"");
+    probe
+        .authenticate
+        .push(format!("Bearer resource_metadata=\"{metadata}\"").into_bytes());
+    probe
+}
+
+fn service_name(
+    result: Result<Discovery, DiscoveryError>,
+) -> Result<Option<String>, DiscoveryError> {
+    result.map(|(endpoints, _)| endpoints.service_resource)
+}
+
+/// Airtable's challenge names the document at its origin, and Stripe has no other one.
+#[tokio::test]
+async fn mcp_discovery_accepts_the_origin_as_the_name_of_airtable_and_stripe() {
+    const AIRTABLE: &str = "https://mcp.airtable.com/.well-known/oauth-protected-resource";
+    let result = Replay::new(vec![
+        (
+            "https://mcp.airtable.com/mcp",
+            true,
+            Ok(challenge_naming(AIRTABLE)),
+        ),
+        (
+            AIRTABLE,
+            false,
+            Ok(claims("https://mcp.airtable.com", ISSUER)),
+        ),
+        (AS_PATH, false, Ok(json_reply(metadata(ISSUER)))),
+    ])
+    .run("https://mcp.airtable.com/mcp")
+    .await;
+    assert_eq!(
+        service_name(result),
+        Ok(Some("https://mcp.airtable.com".into()))
+    );
+
+    let result = Replay::new(vec![
+        ("https://mcp.stripe.com/", true, Ok(reply(401, b""))),
+        (
+            "https://mcp.stripe.com/.well-known/oauth-protected-resource",
+            false,
+            Ok(claims("https://mcp.stripe.com", ISSUER)),
+        ),
+        (AS_PATH, false, Ok(json_reply(metadata(ISSUER)))),
+    ])
+    .run("https://mcp.stripe.com/")
+    .await;
+    assert_eq!(
+        service_name(result),
+        Ok(Some("https://mcp.stripe.com".into()))
+    );
+}
+
+#[test]
+fn a_server_name_is_the_same_address_the_whole_server_or_refused() {
+    let claim = |address: &str, name: &str| Resource::parse(address.into()).unwrap().claim(name);
+    for (address, name) in [
+        ("https://host.test", "https://host.test/"),
+        ("https://host.test/", "https://host.test"),
+        ("https://host.test/mcp", "https://host.test/mcp/"),
+        ("https://host.test/mcp/", "https://host.test/mcp"),
+        ("https://host.test/mcp", "HTTPS://HOST.test:443/mcp"),
+        ("https://host.test/mcp?a=1", "https://host.test/mcp/?a=1"),
+        ("http://localhost:81/mcp", "http://localhost:81/mcp/"),
+    ] {
+        assert_eq!(
+            claim(address, name),
+            Ok(Claim::SameAddress),
+            "{address} {name}"
+        );
+    }
+    for (address, name) in [
+        ("https://host.test/mcp", "https://host.test"),
+        ("https://host.test/a/b?c=1", "https://host.test/"),
+        ("https://host.test/?tenant=1", "https://host.test"),
+    ] {
+        assert_eq!(
+            claim(address, name),
+            Ok(Claim::WholeServer),
+            "{address} {name}"
+        );
+    }
+    for (address, name) in [
+        ("https://host.test/mcp", "https://other.test/mcp"),
+        ("https://host.test/mcp", "https://other.test"),
+        ("https://host.test/mcp", "https://sub.host.test"),
+        ("https://host.test/mcp", "https://host.test:8443/mcp"),
+        ("https://host.test/mcp", "https://host.test:8443"),
+        ("https://host.test/mcp", "http://host.test/mcp"),
+        ("https://localhost/mcp", "http://localhost/mcp"),
+        ("https://localhost/mcp", "http://localhost"),
+        ("https://host.test/mcp", "https://host.test/mcp-other"),
+        ("https://host.test/a/b", "https://host.test/a"),
+        ("https://host.test/a", "https://host.test/a/b"),
+        ("https://host.test", "https://host.test/mcp"),
+        ("https://host.test/mcp", "https://host.test/mcp//"),
+        ("https://host.test/mcp?a=1", "https://host.test/mcp?a=2"),
+        ("https://host.test/mcp?a=1", "https://host.test/mcp"),
+        ("https://host.test/mcp", "https://host.test/mcp?a=1"),
+        ("https://host.test/mcp", "https://host.test/?a=1"),
+        ("https://host.test/mcp", "https://name@host.test/mcp"),
+        ("https://host.test/mcp", "https://host.test/mcp#part"),
+        ("https://host.test/mcp", "host.test/mcp"),
+        ("https://host.test/mcp", ""),
+    ] {
+        assert_eq!(
+            claim(address, name),
+            Err(DiscoveryError::InvalidMetadata),
+            "{address} {name}"
+        );
+    }
+}
+
+/// Any tenant of a shared host can publish a document under its own path. Such a
+/// document can't claim the whole host unless the host itself says the same.
+#[tokio::test]
+async fn mcp_discovery_refuses_the_whole_server_from_a_place_a_tenant_controls() {
+    const TENANT: &str = "https://server.example.test/tenant-a/prm.json";
+    const ORIGIN: &str = "https://server.example.test";
+    let run = |own: Vec<Expected>| async move {
+        let mut requests = vec![
+            (MCP, true, Ok(challenge_naming(TENANT))),
+            (TENANT, false, Ok(claims(ORIGIN, ISSUER))),
+        ];
+        requests.extend(own);
+        service_name(Replay::new(requests).run(MCP).await)
+    };
+    let mut moved = reply(302, b"");
+    moved.location = vec![b"/tenant-a/prm.json".to_vec()];
+    for own in [
+        vec![(PRM_ROOT, false, Ok(reply(404, b"")))],
+        vec![(PRM_ROOT, false, Ok(claims(MCP, ISSUER)))],
+        vec![(
+            PRM_ROOT,
+            false,
+            Ok(claims("https://other.example.test", ISSUER)),
+        )],
+        vec![(PRM_ROOT, false, Ok(claims(ORIGIN, "https://evil.test")))],
+        // The origin's address only leads back to the tenant's document.
+        vec![
+            (PRM_ROOT, false, Ok(moved)),
+            (TENANT, false, Ok(claims(ORIGIN, ISSUER))),
+        ],
+    ] {
+        assert_eq!(run(own).await, Err(DiscoveryError::InvalidMetadata));
+    }
+    assert_eq!(
+        run(vec![(PRM_ROOT, false, Ok(reply(503, b"")))]).await,
+        Err(DiscoveryError::Unavailable)
+    );
+
+    // The origin says the same. Its own document is used, with its own spelling.
+    assert_eq!(
+        run(vec![
+            (
+                PRM_ROOT,
+                false,
+                Ok(claims("https://server.example.test/", ISSUER))
+            ),
+            (AS_PATH, false, Ok(json_reply(metadata(ISSUER)))),
+        ])
+        .await,
+        Ok(Some("https://server.example.test/".into()))
+    );
+
+    // Where the document really came from counts, not the address in the challenge.
+    let mut moved = reply(302, b"");
+    moved.location = vec![b"/.well-known/oauth-protected-resource".to_vec()];
+    let result = Replay::new(vec![
+        (MCP, true, Ok(challenge_naming(TENANT))),
+        (TENANT, false, Ok(moved)),
+        (PRM_ROOT, false, Ok(claims(ORIGIN, ISSUER))),
+        (AS_PATH, false, Ok(json_reply(metadata(ISSUER)))),
+    ])
+    .run(MCP)
+    .await;
+    assert_eq!(service_name(result), Ok(Some(ORIGIN.into())));
+
+    // The same path on another host is not this server's place.
+    let result = Replay::new(vec![
+        (
+            MCP,
+            true,
+            Ok(challenge_naming(
+                "https://evil.test/.well-known/oauth-protected-resource",
+            )),
+        ),
+        (
+            "https://evil.test/.well-known/oauth-protected-resource",
+            false,
+            Ok(claims(ORIGIN, ISSUER)),
+        ),
+        (PRM_ROOT, false, Ok(reply(404, b""))),
+    ])
+    .run(MCP)
+    .await;
+    assert_eq!(service_name(result), Err(DiscoveryError::InvalidMetadata));
+}
+
+#[tokio::test]
+async fn mcp_discovery_records_no_name_when_it_is_the_entered_address() {
+    let (endpoints, _) = discover_metadata(metadata(ISSUER)).await.unwrap();
+    assert_eq!(endpoints.service_resource, None);
+}

@@ -142,6 +142,7 @@ pub(crate) async fn exchange(
         token_url: TOKEN_URL.into(),
         client_id: Some(sign_in.client_id),
         client_secret: Some(sign_in.client_secret),
+        service_resource: None,
         scopes: granted,
     };
     Ok(

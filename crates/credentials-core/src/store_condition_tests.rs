@@ -24,6 +24,7 @@ fn login(adapter: &str) -> VaultRecord {
             token_url: String::new(),
             client_id: None,
             client_secret: None,
+            service_resource: None,
             scopes: Vec::new(),
         },
         b"access".to_vec(),

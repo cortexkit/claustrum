@@ -140,6 +140,7 @@ fn gh_manifest_proposal_oauth_read_never_quarantines_or_writes() {
         token_url: String::new(),
         client_id: Some("test-client".into()),
         client_secret: None,
+        service_resource: None,
         scopes: vec![],
     };
     store

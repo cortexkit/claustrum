@@ -1574,6 +1574,7 @@ async fn connect_describe_samples_pin_catalog_and_connected_only_on_both_routes(
             token_url: String::new(),
             client_id: None,
             client_secret: None,
+            service_resource: None,
             scopes: vec![],
         },
         b"never-described".to_vec(),
@@ -1757,6 +1758,7 @@ async fn login_providers_own_client_sample_on_both_routes() {
             token_url: String::new(),
             client_id: Some("synthetic-client".into()),
             client_secret: Some("synthetic-client-secret".to_owned().into()),
+            service_resource: None,
             scopes: vec!["openid".into(), "email".into()],
         },
         b"synthetic-credential".to_vec(),
@@ -1840,6 +1842,7 @@ async fn connect_describe_own_client_sample_on_both_routes() {
             token_url: String::new(),
             client_id: Some("synthetic-client".into()),
             client_secret: Some("synthetic-client-secret".to_owned().into()),
+            service_resource: None,
             scopes: vec!["openid".into(), "email".into()],
         },
         b"synthetic-credential".to_vec(),
@@ -1946,6 +1949,7 @@ async fn connect_flow_own_client_start_samples() {
                 token_url: String::new(),
                 client_id: Some(client_id),
                 client_secret: Some(client_secret.into()),
+                service_resource: None,
                 scopes,
             }, b"synthetic-credential".to_vec())
             .with_identity(RecordIdentity { account_id: Some(account.into()), ..Default::default() });

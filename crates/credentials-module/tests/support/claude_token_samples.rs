@@ -19,6 +19,7 @@ pub(crate) fn seed_inventory(store: &EncryptedStore, db_path: &Path) {
                 token_url: String::new(),
                 client_id: None,
                 client_secret: None,
+                service_resource: None,
                 scopes: vec![],
             },
             b"fixture-private-access".to_vec(),

@@ -1440,6 +1440,7 @@ mod tests {
             token_url: String::new(),
             client_id: Some(recorded_client_id()),
             client_secret: None,
+            service_resource: None,
             scopes: vec![],
         }
     }

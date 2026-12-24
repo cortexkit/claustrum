@@ -483,6 +483,7 @@ async fn every_kind_that_logout_accepts_can_be_reactivated_and_read() {
             token_url: "https://api.anthropic.com/v1/oauth/token".into(),
             client_id: None,
             client_secret: None,
+            service_resource: None,
             scopes: Vec::new(),
         },
         b"token".to_vec(),

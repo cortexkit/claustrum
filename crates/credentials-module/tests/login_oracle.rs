@@ -227,6 +227,44 @@ fn mcp_cli_refuses_a_changed_client_document_and_names_its_digest() {
 }
 
 #[test]
+fn mcp_cli_says_that_the_service_does_not_let_the_vault_register() {
+    const RESOURCE: &str = "https://server.example.test/team/mcp";
+    const ISSUER: &str = "https://issuer.example.test";
+    let inputs: Inputs = serde_json::from_str(INPUTS).unwrap();
+    let vault = Vault::new("mcp-cli-registration-refused", &inputs);
+    let case = Case {
+        name: "registration refused".into(),
+        provider: "mcp".into(),
+        id: "oauth:mcp:server.example.test".into(),
+        device: false,
+        browser: None,
+        key: None,
+        account_id: None,
+        replies: vec![
+            json!({"method":"POST","url":RESOURCE,"status":401,"body":null}),
+            json!({"method":"GET","url":"https://server.example.test/.well-known/oauth-protected-resource/team/mcp","status":200,
+                   "body":{"resource":RESOURCE,"authorization_servers":[ISSUER]}}),
+            json!({"method":"GET","url":format!("{ISSUER}/.well-known/oauth-authorization-server"),"status":200,"body":{
+                "issuer":ISSUER,"authorization_endpoint":format!("{ISSUER}/authorize"),"token_endpoint":format!("{ISSUER}/token"),
+                "registration_endpoint":format!("{ISSUER}/register"),"code_challenge_methods_supported":["S256"]}}),
+            json!({"method":"POST","url":format!("{ISSUER}/register"),"status":403,"body":{}}),
+        ],
+    };
+    let output = vault
+        .login_command(&case, inputs.wall_ms)
+        .args(["--resource", RESOURCE])
+        .args(["--approve-on", "other", "--browser", "show"])
+        .output()
+        .expect("run ck-auth login");
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert_eq!(output.status.code(), Some(1), "{stderr}");
+    assert!(
+        stderr.contains("This service only lets in programs it has approved, and CortexKit isn't one of them yet. (HTTP 403)"),
+        "{stderr}"
+    );
+}
+
+#[test]
 fn mcp_cli_scope_adds_to_the_recorded_grant_and_keeps_it_when_the_server_grants_less() {
     const RESOURCE: &str = "https://server.example.test/team/mcp";
     const ISSUER: &str = "https://issuer.example.test";

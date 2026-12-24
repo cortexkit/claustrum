@@ -74,6 +74,7 @@ fn oauth_record(
             token_url: "https://token.test/oauth".into(),
             client_id: Some("client".into()),
             client_secret: None,
+            service_resource: None,
             scopes: vec![],
         },
         access.as_bytes().to_vec(),

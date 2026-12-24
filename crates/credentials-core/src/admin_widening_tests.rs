@@ -165,6 +165,7 @@ fn approval_preview_serialization_blanks_all_secret_material() {
             token_url: String::new(),
             client_id: None,
             client_secret: Some("client-sentinel".to_owned().into()),
+            service_resource: None,
             scopes: Vec::new(),
         },
         payload.to_vec(),

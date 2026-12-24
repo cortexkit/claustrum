@@ -279,7 +279,10 @@ pub struct Registration {
     pub redirect_uri: String,
     client_auth: ClientAuth,
     client_secret: Option<SecretString>,
-    resource: String,
+    /// The server's address as the person gave it.
+    address: String,
+    /// The name the server gives itself, if that isn't `address`.
+    service_resource: Option<String>,
     scope: Option<String>,
 }
 
@@ -293,8 +296,20 @@ impl Registration {
         self.client_secret.as_ref()
     }
 
+    /// The server's address as the person gave it. Other programs find the login by it.
+    pub fn address(&self) -> &str {
+        &self.address
+    }
+
+    /// The name the server gives itself, if that isn't [`address`](Self::address).
+    pub fn service_resource(&self) -> Option<&str> {
+        self.service_resource.as_deref()
+    }
+
+    /// The OAuth `resource` parameter of this sign-in. The authorization server compares
+    /// it with the server's own name, so that name wins over the person's spelling.
     pub fn resource(&self) -> &str {
-        &self.resource
+        self.service_resource().unwrap_or(&self.address)
     }
 
     /// The scope string this sign-in requests, which isn't what it is granted.
@@ -425,6 +440,7 @@ pub async fn register(
             authorize: metadata.authorization_endpoint,
             token: metadata.token_endpoint,
             scope: (!profile.scopes.is_empty()).then(|| profile.scopes.join(" ")),
+            service_resource: None,
         },
         &metadata.registration_endpoint,
         profile.resource.to_owned(),
@@ -469,7 +485,7 @@ pub async fn prepare_generic(
         // client for a scope that its registration didn't name.
         endpoints.scope = Some(more.request(endpoints.scope.as_deref()));
     }
-    let resource = resource.as_str().into();
+    let address = resource.as_str().into();
     match client {
         discovery::ClientSelection::Document => {
             verify_client_document(http).await?;
@@ -481,14 +497,15 @@ pub async fn prepare_generic(
                 redirect_uri,
                 client_auth: ClientAuth::Public,
                 client_secret: None,
-                resource,
+                address,
+                service_resource: endpoints.service_resource,
                 scope: endpoints.scope,
             })
         }
         discovery::ClientSelection::Dynamic(register) => register_client(
             endpoints,
             &register,
-            resource,
+            address,
             ClientAuth::Public,
             true,
             redirect_uri,
@@ -524,7 +541,7 @@ async fn verify_client_document(http: &dyn HttpTransport) -> Result<(), GenericL
 async fn register_client(
     endpoints: discovery::AuthorizationEndpoints,
     registration_endpoint: &str,
-    resource: String,
+    address: String,
     client_auth: ClientAuth,
     keep_public_secret: bool,
     redirect_uri: String,
@@ -550,6 +567,10 @@ async fn register_client(
         )
         .await
         .map_err(|_| LoginError::Transport("MCP client registration failed".into()))?;
+    // Trying again won't help with these: the server doesn't let this program register.
+    if matches!(response.status, 400 | 401 | 403 | 422) {
+        return Err(LoginError::RegistrationRefused(response.status));
+    }
     if !matches!(response.status, 200 | 201) {
         return Err(LoginError::Status(
             response.status,
@@ -592,7 +613,8 @@ async fn register_client(
         redirect_uri,
         client_auth,
         client_secret,
-        resource,
+        address,
+        service_resource: endpoints.service_resource,
         scope: endpoints.scope,
     })
 }
@@ -799,7 +821,10 @@ impl RefreshAdapter for GenericMcpAdapter {
         resource
             .endpoint(&cred.token_url)
             .map_err(|_| RefreshError::InvalidGrant("unapproved MCP token endpoint".into()))?;
-        refresh_exchange(ClientAuth::Public, resource.as_str(), cred, http)
+        // Records without the server's own name were signed in with the address itself.
+        let name = cred.service_resource.as_deref();
+        let name = name.unwrap_or_else(|| resource.as_str());
+        refresh_exchange(ClientAuth::Public, name, cred, http)
             .await
             .map(|tokens| (tokens, None))
     }
@@ -885,6 +910,7 @@ mod tests {
                 token_url,
                 client_id: Some("public-test-client".into()),
                 client_secret: Some("unexpected-inert-secret".to_owned().into()),
+                service_resource: None,
                 scopes: Vec::new(),
             };
             let http = FixtureTransport::ok(200, r#"{"access_token":"inert-new-access"}"#);
@@ -923,6 +949,7 @@ mod tests {
             token_url: "https://mcp.notion.com/token".into(),
             client_id: Some("public-test-client".into()),
             client_secret: None,
+            service_resource: None,
             scopes: Vec::new(),
         };
         for reply in [
@@ -939,6 +966,66 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn generic_mcp_refresh_sends_the_recorded_name_or_else_the_address() {
+        const ADDRESS: &str = "https://server.example.test/mcp";
+        const NAME: &str = "https://server.example.test";
+        // A login as it was stored before the server's own name was kept.
+        let mut cred: OAuthCredential = serde_json::from_value(json!({
+            "access_token": "inert-access", "refresh_token": "inert-refresh",
+            "expires_at_ms": null, "token_url": "https://server.example.test/token",
+            "client_id": "public-test-client", "scopes": [],
+        }))
+        .unwrap();
+        for (name, sent) in [(None, ADDRESS), (Some(NAME), NAME)] {
+            cred.service_resource = name.map(str::to_owned);
+            let http = FixtureTransport::ok(200, r#"{"access_token":"inert-new-access"}"#);
+            GenericMcpAdapter
+                .refresh_for_record_with_metadata("oauth:mcp", &cred, Some(ADDRESS), &http)
+                .await
+                .unwrap();
+            let body = &http.requests()[0].body;
+            let fields: std::collections::BTreeMap<_, _> =
+                url::form_urlencoded::parse(body).collect();
+            assert_eq!(fields["resource"], sent);
+        }
+    }
+
+    #[tokio::test]
+    async fn only_a_lasting_refusal_to_register_says_the_program_is_not_let_in() {
+        for (status, refused) in [
+            (400, true),
+            (401, true),
+            (403, true),
+            (422, true),
+            (404, false),
+            (408, false),
+            (429, false),
+            (500, false),
+        ] {
+            let reply = |status, body: Value| {
+                Ok(HttpResponse {
+                    status,
+                    body: body.to_string().into_bytes(),
+                })
+            };
+            let http =
+                FixtureTransport::new(vec![reply(200, metadata()), reply(status, json!({}))]);
+            let redirect = "http://127.0.0.1:54545/callback".to_owned();
+            match register(NOTION, redirect, &http).await.err().unwrap() {
+                LoginError::RegistrationRefused(sent) => assert!(refused && sent == status),
+                LoginError::Status(sent, _) => assert!(!refused && sent == status),
+                other => panic!("{status}: {other}"),
+            }
+        }
+        // A refused metadata request says nothing about the program.
+        let http = FixtureTransport::ok(403, "{}");
+        assert!(matches!(
+            register(NOTION, String::new(), &http).await,
+            Err(LoginError::Status(403, _))
+        ));
+    }
+
+    #[tokio::test]
     async fn an_mcp_login_ends_when_the_server_forgot_its_client() {
         let cred = OAuthCredential {
             access_token: "inert-access".to_owned().into(),
@@ -947,6 +1034,7 @@ mod tests {
             token_url: "https://mcp.notion.com/token".into(),
             client_id: Some("public-test-client".into()),
             client_secret: None,
+            service_resource: None,
             scopes: Vec::new(),
         };
         let resource = Some("https://mcp.notion.com/mcp");
@@ -1190,7 +1278,8 @@ mod tests {
             redirect_uri: String::new(),
             client_auth: ClientAuth::Public,
             client_secret: None,
-            resource: String::new(),
+            address: String::new(),
+            service_resource: None,
             scope: scope.map(str::to_owned),
         };
         let names = |names: &[&str]| Some(names.iter().map(|s| s.to_string()).collect::<Vec<_>>());

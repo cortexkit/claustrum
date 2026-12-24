@@ -287,6 +287,7 @@ mod tests {
             token_url: TOKEN_URL.into(),
             client_id: Some("client.apps.googleusercontent.com".into()),
             client_secret: None,
+            service_resource: None,
             scopes: vec![],
         }
     }

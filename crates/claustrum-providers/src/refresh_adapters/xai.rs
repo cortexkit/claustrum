@@ -209,6 +209,7 @@ mod tests {
             token_url: TOKEN_URL.into(),
             client_id: None, // exercise the default client id
             client_secret: None,
+            service_resource: None,
             scopes: vec![],
         }
     }

@@ -49,6 +49,7 @@ fn vault(tag: &str, agents: &[(&str, &str)]) -> GrantCliVault {
         token_url: String::new(),
         client_id: Some("fixture-client".into()),
         client_secret: None,
+        service_resource: None,
         scopes: Vec::new(),
     };
     store

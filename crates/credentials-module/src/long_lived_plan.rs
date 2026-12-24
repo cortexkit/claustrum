@@ -205,6 +205,7 @@ mod tests {
                 token_url: String::new(),
                 client_id: None,
                 client_secret: None,
+                service_resource: None,
                 scopes: Vec::new(),
             },
             b"fixture-plan-at".to_vec(),

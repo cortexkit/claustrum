@@ -511,7 +511,7 @@ impl EncryptedStore {
         // A phone can't read module capabilities, so the list says whether a deposit with a
         // port or an IP address would be taken now. A vault that refuses deposits because
         // the secrets live elsewhere refuses this list as well.
-        if self.approvals_shows_ports() && self.deposit_keys_tx(tx).is_ok() {
+        if self.takes_port_rules(tx)? && self.deposit_keys_tx(tx).is_ok() {
             reply["rule_ports"] = json!(true);
         }
         Ok(reply)
@@ -893,7 +893,7 @@ impl EncryptedStore {
         if d.scope.is_basic_auth() && !basic_auth_enabled(tx) {
             return Ok(Err(SecretError::SecretBasicAuthDisabled));
         }
-        if self.port_rule_unsupported(&d.scope) {
+        if self.port_rule_unsupported(tx, &d.scope)? {
             return Ok(Err(SecretError::SecretPortUnsupported));
         }
         if d.member_id != member {

@@ -118,12 +118,12 @@ fn a_port_or_address_is_saved_only_while_approvals_can_show_it() {
         );
         assert_eq!(refused.wire_class(), Some("permanent"));
         assert_eq!(list(&store), Vec::<Value>::new());
-        store.set_approvals_show_ports(true);
+        store.set_port_rules_ready(true);
         assert_eq!(save(&store, "nas", fields).unwrap()["status"], "stored");
         store
             .secret_operator_delete_audited("nas", "fixture")
             .unwrap();
-        store.set_approvals_show_ports(false);
+        store.set_port_rules_ready(false);
     }
     // A name on port 443 never needed Approvals to say anything.
     save(&store, "plain", json!({"host":"x.test"})).unwrap();
@@ -132,7 +132,7 @@ fn a_port_or_address_is_saved_only_while_approvals_can_show_it() {
 #[test]
 fn one_rule_with_a_port_needs_no_setting_for_several_hosts() {
     let (_root, store) = setup("ports-multi-host-off");
-    store.set_approvals_show_ports(true);
+    store.set_port_rules_ready(true);
     several_hosts(&store, false);
     save(
         &store,
@@ -216,7 +216,7 @@ fn a_phone_deposit_with_a_port_opens_only_over_the_framed_port() {
     let good = deposit(scope(8443), scope(8443));
     assert_eq!(offered(), None);
     assert_eq!(phone(&good), Err(SecretError::SecretPortUnsupported));
-    store.set_approvals_show_ports(true);
+    store.set_port_rules_ready(true);
     assert_eq!(offered(), Some(json!(true)));
     // The port is authenticated: one sealed for another port doesn't open.
     assert_eq!(
@@ -225,14 +225,14 @@ fn a_phone_deposit_with_a_port_opens_only_over_the_framed_port() {
     );
     assert_eq!(phone(&good).unwrap()["status"], "stored");
     // A replay is answered from its receipt, whatever Approvals can show by then.
-    store.set_approvals_show_ports(false);
+    store.set_port_rules_ready(false);
     assert_eq!(phone(&good).unwrap()["status"], "already_stored");
 }
 
 #[test]
 fn a_vault_that_takes_no_deposit_offers_no_ports_in_its_list() {
     let (_root, store) = rig("ports-no-deposit-key", 61);
-    store.set_approvals_show_ports(true);
+    store.set_port_rules_ready(true);
     let list = || store.secret_desktop_list(|| 1_000).unwrap();
     assert_eq!(list(), json!({"secrets":[]}));
     store.ensure_secret_deposit_key().unwrap();
@@ -248,9 +248,59 @@ fn a_vault_that_takes_no_deposit_offers_no_ports_in_its_list() {
 }
 
 #[test]
+fn with_fleet_permissions_ports_are_taken_only_if_the_record_can_sign_them() {
+    use crate::fleet_record_guard::{
+        AgentPermissionDuration, FleetRecordGuard, SecretPermissionInput,
+    };
+    let (_root, store) = setup("ports-fleet-records");
+    store.set_port_rules_ready(true);
+    let offered = || {
+        let list = store.secret_desktop_list(|| 1_000).unwrap();
+        list.get("rule_ports").cloned()
+    };
+    assert_eq!(offered(), Some(json!(true)));
+    store
+        .with_raw_conn(|conn| conn.execute("UPDATE secret_permission_state SET mode='fleet'", []))
+        .unwrap();
+    for fields in [
+        json!({"host":"nas.home.example","port":8443}),
+        json!({"host":"192.0.2.10"}),
+        json!({"rules":[{"host":"2001:db8::1","port":8443},{"host":"x.test"}]}),
+    ] {
+        // The record a use of this key would need, built the way the vault builds it.
+        let scope = SecretScope::from_input("agent_api_key", &fields, Some(BEARER)).unwrap();
+        let input = SecretPermissionInput::Agent {
+            name: "nas",
+            agent_id: "agent-A",
+            duration: AgentPermissionDuration::Hour,
+            destination: &scope,
+        };
+        let signed = FleetRecordGuard::new(FP.into())
+            .build_secret_permission(&"a".repeat(32), 1_700_000_000_000, vec![], input)
+            .is_ok();
+        assert_eq!(offered(), signed.then_some(json!(true)), "{fields}");
+        match save(&store, "nas", fields.clone()) {
+            Ok(_) => {
+                assert!(signed, "{fields} was saved but can't be used");
+                store
+                    .secret_operator_delete_audited("nas", "fixture")
+                    .unwrap();
+            }
+            Err(refused) => {
+                assert!(!signed, "{fields} could be used but was refused");
+                assert_eq!(refused.wire_code(), Some("secret_port_unsupported"));
+                assert_eq!(list(&store), Vec::<Value>::new());
+            }
+        }
+    }
+    // Names on port 443 go on as before.
+    save(&store, "plain", json!({"host":"x.test"})).unwrap();
+}
+
+#[test]
 fn secret_use_takes_only_the_exact_port() {
     let (_root, store) = setup("ports-use");
-    store.set_approvals_show_ports(true);
+    store.set_port_rules_ready(true);
     save(
         &store,
         "nas",
@@ -300,7 +350,7 @@ fn age(store: &EncryptedStore, name: &str, sql: &str) {
 #[test]
 fn a_stored_address_that_is_refused_now_stays_listed_and_can_be_deleted() {
     let (root, store) = setup("ports-refused-rows");
-    store.set_approvals_show_ports(true);
+    store.set_port_rules_ready(true);
     save(&store, "flat", json!({"host":"x.test","path_prefix":"/v1"})).unwrap();
     save(
         &store,
@@ -393,7 +443,7 @@ fn install(
 #[test]
 fn an_automation_never_gets_a_rule_with_a_port() {
     let (_root, store) = setup("ports-automation");
-    store.set_approvals_show_ports(true);
+    store.set_port_rules_ready(true);
     let host = "nas.home.example";
     save(&store, "port", json!({"host":host,"port":8443})).unwrap();
     save(
@@ -410,7 +460,7 @@ fn an_automation_never_gets_a_rule_with_a_port() {
     assert_eq!(install(&store, "both", host, 8443), uncovered);
 
     // An older Approvals is enough, because the card shows no port.
-    store.set_approvals_show_ports(false);
+    store.set_port_rules_ready(false);
     let statement = install(&store, "both", host, 443).unwrap();
     assert_eq!(statement["v"], "ck-secret-flow-statement/v1");
     assert_eq!(
@@ -422,7 +472,7 @@ fn an_automation_never_gets_a_rule_with_a_port() {
 #[test]
 fn an_automation_on_an_unrecorded_grant_gets_an_address_only_as_the_only_host() {
     let (_root, store) = setup("ports-automation-address");
-    store.set_approvals_show_ports(true);
+    store.set_port_rules_ready(true);
     save(
         &store,
         "address",
@@ -471,7 +521,7 @@ fn an_automation_on_an_unrecorded_grant_gets_an_address_only_as_the_only_host() 
     assert_eq!(run("x.test"), Ok(json!("released")));
     assert_eq!(run("192.0.2.10"), Err(SecretError::NotFound));
 
-    store.set_approvals_show_ports(false);
+    store.set_port_rules_ready(false);
     assert_eq!(
         install(&store, "address", "192.0.2.10", 443),
         Err(SecretError::SecretPortUnsupported)
@@ -481,7 +531,7 @@ fn an_automation_on_an_unrecorded_grant_gets_an_address_only_as_the_only_host() 
 #[test]
 fn a_card_with_a_port_or_address_is_refused_while_approvals_cannot_show_it() {
     let (_root, store) = setup("ports-card-gate");
-    store.set_approvals_show_ports(true);
+    store.set_port_rules_ready(true);
     save(
         &store,
         "nas",
@@ -490,7 +540,7 @@ fn a_card_with_a_port_or_address_is_refused_while_approvals_cannot_show_it() {
     .unwrap();
     save(&store, "address", json!({"host":"192.0.2.10"})).unwrap();
     save(&store, "plain", json!({"host":"x.test"})).unwrap();
-    store.set_approvals_show_ports(false);
+    store.set_port_rules_ready(false);
     let waiting = || -> i64 {
         store
             .with_raw_conn(|conn| {
@@ -519,7 +569,7 @@ fn a_card_with_a_port_or_address_is_refused_while_approvals_cannot_show_it() {
         ask(&store, "plain", "x.test", 443)["status"],
         "approval_required"
     );
-    store.set_approvals_show_ports(true);
+    store.set_port_rules_ready(true);
     assert_eq!(
         ask(&store, "nas", "nas.home.example", 8443)["status"],
         "approval_required"
@@ -529,7 +579,7 @@ fn a_card_with_a_port_or_address_is_refused_while_approvals_cannot_show_it() {
 #[test]
 fn port_targets_name_only_what_secret_use_would_accept_before_a_permission() {
     let (_root, store) = setup("ports-targets");
-    store.set_approvals_show_ports(true);
+    store.set_port_rules_ready(true);
     save(
         &store,
         "nas",

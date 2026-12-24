@@ -1521,7 +1521,7 @@ async fn targets_on_other_ports_are_asked_of_the_home_without_a_trace() {
     assert_eq!(catalogue_kind(OP_SECRET_TARGETS), Some(OpKind::Query));
     assert_eq!(catalogue_kind("secret.targets"), Some(OpKind::Query));
     let rig = Rig::new("secret-forward-targets").await;
-    rig.a.store.set_approvals_show_ports(true);
+    rig.a.store.set_port_rules_ready(true);
     let mut nas = api_key_put();
     nas.name = "nas".into();
     nas.host = Some("nas.home.example".into());
@@ -1576,7 +1576,7 @@ async fn targets_on_other_ports_are_asked_of_the_home_without_a_trace() {
 #[tokio::test]
 async fn a_forwarded_use_of_a_port_needs_the_homes_approvals_to_show_it() {
     let rig = Rig::new("secret-forward-port-card").await;
-    rig.a.store.set_approvals_show_ports(true);
+    rig.a.store.set_port_rules_ready(true);
     let mut nas = api_key_put();
     nas.name = "nas".into();
     nas.host = Some("nas.home.example".into());
@@ -1586,13 +1586,13 @@ async fn a_forwarded_use_of_a_port_needs_the_homes_approvals_to_show_it() {
     call["name"] = json!("nas");
     call["target"]["host"] = json!("nas.home.example");
     call["target"]["port"] = json!(8443);
-    rig.a.store.set_approvals_show_ports(false);
+    rig.a.store.set_port_rules_ready(false);
     let refused = rig.use_on_b("aft", &call).await;
     assert_eq!(
         refused,
         json!({"error":{"code":"secret_port_unsupported","class":"permanent"}})
     );
-    rig.a.store.set_approvals_show_ports(true);
+    rig.a.store.set_port_rules_ready(true);
     let asked = rig.use_on_b("aft", &call).await;
     let statement = statement(&asked);
     assert_eq!(statement["v"], "ck-secret-use-statement/v2");

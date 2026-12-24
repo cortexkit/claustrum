@@ -127,13 +127,14 @@ impl FleetRecordGuard {
         now: i64,
     ) -> rusqlite::Result<Vec<(SwitchItem, Option<BuiltSecretPermission>)>> {
         let items = tx.secret_switch_inventory(self.secret_catalog(), heads, self.machine_id())?;
+        let ports = tx.takes_port_rules()?;
         Ok(items
             .into_iter()
             .map(|mut item| {
                 let built = item.plan.as_ref().map(|plan| match plan {
                     // Approvals would refuse the whole switch card for one such row.
                     SwitchPlan::Agent { scope, .. } | SwitchPlan::FlowSecret { scope, .. }
-                        if tx.port_rule_unsupported(scope) =>
+                        if scope.names_port_or_address() && !ports =>
                     {
                         Err(crate::agent_secret::SecretError::SecretPortUnsupported)
                     }

@@ -147,7 +147,7 @@ impl Rig {
                 &VaultRecord::new_static(CredentialKind::KemKey, "test", recipient, None),
             )
             .unwrap();
-        store.set_approvals_show_ports(true);
+        store.set_port_rules_ready(true);
         let rig = Self {
             store,
             sql: rusqlite::Connection::open(path).unwrap(),
@@ -396,12 +396,12 @@ async fn record() -> BTreeMap<&'static str, Value> {
     let cases = cases();
 
     let mut rig = Rig::new().await;
-    rig.store.set_approvals_show_ports(false);
+    rig.store.set_port_rules_ready(false);
     let old = rig.put("old-approvals", &cases[0].scope());
     let without_ports = rig.phone("secret.list", &json!({})).await;
     assert!(without_ports.get("rule_ports").is_none());
     assert_eq!(old["reply"]["error"]["code"], "secret_port_unsupported");
-    rig.store.set_approvals_show_ports(true);
+    rig.store.set_port_rules_ready(true);
     let mut puts: Vec<_> = cases.iter().map(|case| rig.put(case.name, &case.scope())).collect();
     puts.push(old);
     files.insert("put.json", json!(puts));

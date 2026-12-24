@@ -5854,8 +5854,9 @@ ssh_keys?: [{credential_id, incarnation, fingerprint, grants}], rule_ports?: tru
 `location` and `path_prefix` (omitted when it covers every path); a login carries `origin`.
 `port` stands beside `host` only when the rule names one ([Ports and IP addresses](#ports-and-ip-addresses-in-api-key-rules)).
 At the top of the reply, `rule_ports: true` says that this vault would take a `secret.deposit`
-with a port or an IP address right now, by the deposit's own checks: Approvals on this
-computer shows such rules, and the vault can take deposits. Otherwise the member is absent,
+with a port or an IP address right now, by the deposit's own checks: Approvals and
+Code Tools on this computer read such rules, a vault with fleet permissions can sign them in a permission
+record, and the vault can take deposits. Otherwise the member is absent,
 never `false`. Every route that serves the list carries it, because a paired phone can't read
 the capabilities of modules.
 `state` is `active` or `corrupt`. A secret [marked this computer only](#adminset_this_computer_only)
@@ -7006,7 +7007,7 @@ the message is fixed text and never echoes the request.
 | `secret_key_unusable` | `permanent` | result error | a new service key cannot be used; includes `reason` and, for `too_short` only, `min_length` |
 | `secret_setup_incomplete` | `permanent` | result error | this vault's member id is unset, or its deposit key is unusable |
 | `secret_multi_host_disabled` | `permanent` | result error | creating an API key with multiple rules or a wildcard, or a login with multiple origins, while `secret.multi_host` is off or unreadable |
-| `secret_port_unsupported` | `permanent` | result error | creating a secret whose rule names a port or an IP address, or a use or automation request that needs a card for one, while Approvals on this computer doesn't declare `secret-rule-port/v1`; nothing was stored |
+| `secret_port_unsupported` | `permanent` | result error | creating a secret whose rule names a port or an IP address, or a use or automation request that needs a card for one, while Approvals or Code Tools on this computer doesn't declare `secret-rule-port/v1`, or while this vault uses fleet permissions and can't sign such a rule in a permission record; nothing was stored |
 | `secret_basic_auth_disabled` | `permanent` | result error | creating a Basic sign-in secret while `secret.basic_auth` is off or unreadable |
 | `secret_local_programs_disabled` | `permanent` | result error or refused `secret.approve` item | creating or depositing a local-program secret, or approving a local-program item, while `secret.local_programs` is off or unreadable |
 | `pairing_unavailable` | `transient` | result error | callosum did not answer the pairing lookup within the 1,500 ms budget |
@@ -7392,11 +7393,14 @@ prefix can only be that rule's port.
 
 **Capability.** Whoever can show and check such a rule declares `secret-rule-port/v1`; this
 vault does. It saves a new secret whose rule names a port or an IP address, and files a card
-for one, only if the Approvals on this computer lists the capability under
-`capabilities.provides` in `catalog.list`. Without it, or without an answer, the vault
+for one, only if Approvals (`cingulate`) and Code Tools (`aft`) on this computer each list the
+capability under `capabilities.provides` in `catalog.list`: the first shows the rule on the
+card, the second gives the key to a command. Without both, or without an answer, the vault
 refuses with `secret_port_unsupported` and stores nothing. The check comes after the
 multi-host setting for a new secret and after the grant lookup for a use, so a use that a
 permission already covers goes on. The offline command line can't ask and refuses as well.
+A vault with fleet permissions refuses in the same way while the `cingulate-grant` version it
+was built with can't sign such a rule: a key that can be saved but never used helps nobody.
 
 **Automations.** An automation names a host and a path and always means port 443. For
 `secret.request_flow_approval` and a flow-run `secret.use`, rules with a port don't exist. If

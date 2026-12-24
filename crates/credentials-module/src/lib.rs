@@ -61,7 +61,6 @@ mod agent_residence;
 // list of installed readers. Its unit tests run in the daemon binary's test build.
 #[cfg(not(test))]
 pub mod secret_switch_preflight;
-#[cfg(not(test))]
 mod supervisor_catalog;
 
 /// Expose only mapped member IDs to the external Callosum test harness.

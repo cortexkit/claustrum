@@ -1639,8 +1639,9 @@ pub struct EncryptedStore {
     policy_token_memo: policy_token::ParsedPolicyMemo,
     token_keys: Mutex<token_serving::TokenRuntime>,
     active_sync_sends: std::sync::Arc<AtomicU64>,
-    /// Whether Approvals on this computer can show a rule with a port or an IP address.
-    approvals_show_ports: AtomicBool,
+    /// Whether Approvals and Code Tools on this computer read a rule with a port or an IP
+    /// address.
+    port_rules_ready: AtomicBool,
     key: MasterKey,
     key_id: KeyId,
     // The audit-chain HMAC key, held in a zeroizing buffer so it is scrubbed from memory
@@ -2393,7 +2394,7 @@ impl EncryptedStore {
             policy_token_memo: policy_token::ParsedPolicyMemo::default(),
             token_keys: Mutex::default(),
             active_sync_sends: Default::default(),
-            approvals_show_ports: AtomicBool::new(false),
+            port_rules_ready: AtomicBool::new(false),
             key,
             key_id,
             audit_key,

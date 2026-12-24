@@ -37,7 +37,7 @@ fn setup(label: &str) -> (crate::test_support::TestTempDir, EncryptedStore, Publ
     store
         .record_verified_sync_target(&target(&public), None, || true)
         .unwrap();
-    store.set_approvals_show_ports(true);
+    store.set_port_rules_ready(true);
     store
         .set_secret_multi_host_audited(true, AuditCtx::admin(AuditOp::SecretMultiHostSet))
         .unwrap();

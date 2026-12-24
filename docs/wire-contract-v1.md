@@ -499,7 +499,24 @@ The ceremony is `auth.enroll_propose` → operator approval → `auth.enroll_pol
    a name it does not hold from collecting a token even if approval is granted by mistake.
 3. **Poll.** Send `request_secret` as the original 64 lowercase hex characters,
    not the hash. The first successful poll, authenticated by that secret, mints the
-   token. Only `pending` means keep polling; every other outcome is terminal.
+   token. `pending` means keep polling; every other reply is terminal.
+
+   **If the reply is lost** (the connection breaks or times out before you have read
+   it), poll again with the same `request_id` and `request_secret`. The vault stores
+   only the token's hash, so it can't send the same token twice. For 10 minutes after
+   the first collection it answers with a new token instead, in the same `approved`
+   form with `token_generation` 1, and the token from the earlier reply stops working
+   in the same transaction. **Use only the newest token.** Don't poll again once you
+   have saved a token, because that replaces it. If you are left with several
+   replies and can't tell which is the newest, poll once more. The 10 minutes count
+   from the first collection, and collecting again doesn't extend them.
+
+   A collected request answers `already_consumed` when nothing more is handed out:
+   the 10 minutes are over, the token was rotated (`auth.enroll_rotate`) or reissued
+   by the operator, or the enrollment was revoked. The refusal changes nothing, so a
+   token you already hold keeps working if it did before. If you hold none, the operator can
+   issue one with `ck auth enroll reissue`. A wrong secret answers `not_found`, as
+   before, and changes nothing.
 4. **Persist at `0600`** with a parent directory that is not group- or world-writable.
 
 **Operator approval and revocation.** The master-key-authenticated `admin.op` body

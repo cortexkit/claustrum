@@ -14,6 +14,10 @@ use crate::store::StoreOpError;
 
 pub const ENROLLMENT_LIVE_LIMIT: i64 = 16;
 pub const ENROLLMENT_PENDING_TTL_MS: i64 = 15 * 60 * 1_000;
+/// THRESHOLD: how long after a plugin first collected its token the same request can
+/// still collect a replacement, for a plugin whose reply was lost on the way. Counted from
+/// the first collection only, so collecting again never extends it.
+pub const ENROLLMENT_RECOLLECT_LIMIT_MS: i64 = 10 * 60 * 1_000;
 pub const ENROLLMENT_TERMINAL_MAX_ROWS: i64 = 256;
 pub const ENROLLMENT_TERMINAL_RETENTION_MS: i64 = 24 * 60 * 60 * 1_000;
 

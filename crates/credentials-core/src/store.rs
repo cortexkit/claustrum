@@ -55,8 +55,8 @@ use crate::enrollment::{
     constant_time_hash_eq, enrollment_secret_hash, is_lower_hex_32, mint_hex_32,
     valid_enrollment_name, EnrollmentError, EnrollmentPoll, EnrollmentProposal, EnrollmentRefusal,
     EnrollmentRotation, ENROLLMENT_LIVE_LIMIT, ENROLLMENT_PENDING_TTL_MS,
-    ENROLLMENT_TERMINAL_MAX_ROWS, ENROLLMENT_TERMINAL_RETENTION_MS, ENROLL_EXPIRE_SUBJECT,
-    ENROLL_POLL_SUBJECT, ENROLL_PROPOSE_SUBJECT,
+    ENROLLMENT_RECOLLECT_LIMIT_MS, ENROLLMENT_TERMINAL_MAX_ROWS, ENROLLMENT_TERMINAL_RETENTION_MS,
+    ENROLL_EXPIRE_SUBJECT, ENROLL_POLL_SUBJECT, ENROLL_PROPOSE_SUBJECT,
 };
 use crate::envelope::{self, EnvelopeError, RecordBinding};
 use crate::key::{KeyId, MasterKey};

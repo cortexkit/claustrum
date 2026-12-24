@@ -1921,6 +1921,8 @@ fn help_verb(verb: &str) -> String {
              Token rotation keeps the same consumer and preserves its grants.\n\
              reissue prints the new token on stdout alone; protect the destination file\n\
              before redirecting it. The previous token stops working immediately.\n\
+             A consumer whose token got lost on the way can collect a new one itself for\n\
+             10 minutes after it first collected. Use reissue after that.\n\
              list is read-only and takes no lease. awaiting-poll means admitted but never\n\
              collected, which is a stalled handover rather than a live consumer."
         }

@@ -4308,27 +4308,26 @@ fn approved_restart_poll_rotation_and_total_poll_transitions_hold() {
         first.join().expect("first poll"),
         second.join().expect("second poll"),
     ];
-    let approved = outcomes
-        .iter()
-        .find_map(|outcome| match outcome {
+    // Both polls carry the request's own secret, so the later one replaces the token the
+    // earlier one collected. Whichever order they ran in, one returned token is live.
+    let collected: Vec<(String, u64)> = outcomes
+        .into_iter()
+        .map(|outcome| match outcome {
             Ok(EnrollmentPoll::Approved {
                 token,
                 token_generation,
                 ..
-            }) => Some((token.clone(), *token_generation)),
-            _ => None,
+            }) => (token, token_generation),
+            other => panic!("both polls collect a token, got {other:?}"),
         })
-        .expect("exactly one poll delivers");
-    assert_eq!(
-        outcomes
-            .iter()
-            .filter(|outcome| matches!(
-                outcome,
-                Err(EnrollmentError::Refused(EnrollmentRefusal::AlreadyConsumed))
-            ))
-            .count(),
-        1
-    );
+        .collect();
+    assert_ne!(collected[0].0, collected[1].0);
+    let live: Vec<(String, u64)> = collected
+        .into_iter()
+        .filter(|(token, _)| store.resolve_enrollment_token(token).unwrap().is_some())
+        .collect();
+    assert_eq!(live.len(), 1, "exactly one returned token stays live");
+    let approved = live[0].clone();
     assert_eq!(approved.1, 1);
     assert!(is_lower_hex_32(&approved.0));
     assert_eq!(
@@ -4383,6 +4382,10 @@ fn approved_restart_poll_rotation_and_total_poll_transitions_hold() {
         .rotate_enrollment(&approved.0, 1)
         .expect("rotate to two");
     assert_eq!(rotated.token_generation, 2);
+    assert!(matches!(
+        store.poll_enrollment(&proposal.request_id, &secret),
+        Err(EnrollmentError::Refused(EnrollmentRefusal::AlreadyConsumed))
+    ));
     assert_eq!(
         store.read_audit(None).expect("audit").len(),
         chain_before_rotate + 1

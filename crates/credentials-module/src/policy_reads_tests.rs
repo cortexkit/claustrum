@@ -414,7 +414,7 @@ async fn policy_active_reply_bytes(rig: &mut Rig, corr: u64) -> Vec<u8> {
         (reply.header.ty, reply.header.corr),
         (FrameType::Response, corr)
     );
-    reply.body.as_slice().to_vec()
+    reply.body.to_vec()
 }
 
 #[tokio::test]

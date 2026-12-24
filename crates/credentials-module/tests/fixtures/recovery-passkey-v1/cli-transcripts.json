@@ -74,12 +74,12 @@
     },
     "key_store_occupied": {
       "stdout": "",
-      "stderr": "refused: key_store_occupied\n",
+      "stderr": "refused: key_store_occupied\nthe key file '<test-root>/recover/master.key' is there already and is another vault's; name a file that doesn't exist yet\n",
       "exit_status": 20
     },
     "key_store_unavailable": {
       "stdout": "",
-      "stderr": "refused: key_store_unavailable\n",
+      "stderr": "refused: key_store_unavailable\nthe key can't be stored in '<test-root>/recover/master.key'; check the folder and its permissions\n",
       "exit_status": 21
     },
     "passkey_secret_required": {
@@ -119,7 +119,7 @@
     },
     "recovery_wrap_missing": {
       "stdout": "",
-      "stderr": "refused: recovery_wrap_missing\n",
+      "stderr": "refused: recovery_wrap_missing\nthis vault has no recovery files; to get a vault back from your Engram backup, run ck auth recover --from-backup --account-file <file>\n",
       "exit_status": 16
     },
     "recovery_wrap_stale": {

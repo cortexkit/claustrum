@@ -2099,6 +2099,9 @@ mod transfer_key_fence_tests;
 
 #[path = "store_access_switches.rs"]
 mod access_switches;
+#[path = "store_unused.rs"]
+mod unused;
+pub use unused::vault_never_held_anything;
 #[path = "store_agent_secrets.rs"]
 mod store_agent_secrets;
 #[path = "sync_key.rs"]

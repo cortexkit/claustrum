@@ -37,6 +37,9 @@ fn session_bus_in(home: &Path) -> String {
     format!("unix:path={}", home.join("no-session-bus").display())
 }
 
+/// Names the program that a test build of `ck-auth` runs for `systemd-creds`.
+pub const SYSTEMD_CREDS: &str = "CK_TEST_SYSTEMD_CREDS";
+
 /// Point every location `ck-auth` discovers on its own at the scratch home, and drop
 /// the variables that would select a real master key, a real daemon connection or the
 /// user's keyring.
@@ -63,6 +66,9 @@ pub fn isolate_in<'a>(command: &'a mut Command, home: &Path) -> &'a mut Command 
         .env_remove("XDG_RUNTIME_DIR")
         .env("DBUS_SESSION_BUS_ADDRESS", session_bus_in(home))
         .env_remove("DBUS_SESSION_BUS_PID")
+        // No systemd either, so that a test finds the same ways of keeping a key on every
+        // Linux. A test that needs this one puts a stand-in at the path afterwards.
+        .env(SYSTEMD_CREDS, home.join("no-systemd-creds"))
         .env_remove("CK_MASTER_KEY_PATH")
         .env_remove("SUBC_CONNECTION_FILE")
         .env_remove("CK_AUTH_TEST_LOGIN_WALL_MS")

@@ -25,7 +25,7 @@ struct Place {
 
 impl Place {
     fn new(tag: &str) -> Self {
-        Self::with_limit(tag, LIMIT)
+        Self::with_limit(tag, CALL_LIMIT)
     }
 
     fn with_limit(tag: &str, limit: Duration) -> Self {
@@ -69,6 +69,11 @@ impl Place {
 
 fn message<T>(result: Result<T, MasterKeyError>) -> String {
     result.err().expect("expected a refusal").to_string()
+}
+
+/// Move a file or folder as a person would.
+fn move_to(from: impl AsRef<Path>, to: impl AsRef<Path>) {
+    fs::rename(from, to).unwrap();
 }
 
 #[test]
@@ -163,11 +168,27 @@ fn system_credential_ends_a_program_that_hangs_or_asks() {
         assert!(refusal.contains("did not answer within"), "{refusal}");
         assert!(!place.root.join("vault-key").exists());
     }
-    assert_eq!(SystemCredential::default().limit, Duration::from_secs(10));
+    assert_eq!(SystemCredential::default().limit, CALL_LIMIT);
     assert_eq!(
         SystemCredential::default().program,
         Path::new("/usr/bin/systemd-creds")
     );
+}
+
+#[test]
+fn system_credential_call_may_take_just_under_ten_seconds_but_not_ten() {
+    let started = Instant::now();
+    let deadline = Deadline {
+        started,
+        limit: CALL_LIMIT,
+    };
+    let last = Duration::from_millis(9_999);
+    assert_eq!(
+        deadline.left(started + last),
+        Some(Duration::from_millis(1))
+    );
+    assert_eq!(deadline.left(started + Duration::from_secs(10)), None);
+    assert_eq!(deadline.left(started + Duration::from_secs(11)), None);
 }
 
 #[test]
@@ -201,7 +222,7 @@ fn system_credential_refuses_bad_answers_and_keeps_the_key_it_has() {
             Err(MasterKeyError::NativeStoreUnavailable { .. })
         ));
     }
-    let missing = SystemCredential::with_program(place.root.join("not-there"), LIMIT);
+    let missing = SystemCredential::with_program(place.root.join("not-there"), CALL_LIMIT);
     let refusal = message(missing.load_slot(&place.vault(), KeySlot::Current));
     assert!(refusal.contains("has no systemd-creds"), "{refusal}");
 }
@@ -276,10 +297,10 @@ fn system_credential_refuses_a_folder_or_file_open_to_others() {
     set(&folder, 0o700);
 
     let elsewhere = place.root.join("elsewhere");
-    fs::rename(&file, &elsewhere).unwrap();
+    move_to(&file, &elsewhere);
     symlink(&elsewhere, &file).unwrap();
     assert!(message(load()).contains("not a symlink"));
-    fs::rename(&folder, place.root.join("real")).unwrap();
+    move_to(&folder, place.root.join("real"));
     symlink(place.root.join("real"), &folder).unwrap();
     assert!(message(load()).contains("not a link"));
 }
@@ -351,6 +372,23 @@ fn system_credential_write_replaces_what_a_stopped_write_left() {
     let new = place.put(KeySlot::Current, 2);
     assert_eq!(place.id(KeySlot::Current), Some(new));
     assert!(!left.exists());
+}
+
+#[test]
+fn system_credential_keeps_a_file_that_only_another_computer_can_open() {
+    let place = Place::new("moved-home");
+    place.put(KeySlot::Next, 1);
+    // What this computer can't open looks like the credential of another name.
+    move_to(place.file(KeySlot::Next), place.file(KeySlot::Current));
+    let foreign = fs::read(place.file(KeySlot::Current)).unwrap();
+    assert!(place
+        .store
+        .load_slot(&place.vault(), KeySlot::Current)
+        .is_err());
+    let new = place.put(KeySlot::Current, 2);
+    assert_eq!(place.id(KeySlot::Current), Some(new));
+    let kept = place.root.join("vault-key/master-key.cred.unopened");
+    assert_eq!(fs::read(kept).unwrap(), foreign);
 }
 
 /// Does what the store does, and fails from the given write on, like a computer that

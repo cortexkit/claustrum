@@ -36,43 +36,18 @@ pub(super) const UNLOCK_HELP: &str = "ck auth unlock [--password-stdin]\n\
     Exit 0 when the vault is open, also if it was open before. Exit 52 when the\n\
     password is wrong. Only on Linux.";
 
-pub(super) const BOOTSTRAP_HELP: &str = "ck auth bootstrap [--password-stdin]\n\
+pub(super) const KEY_PASSWORD_HELP: &str = "ck auth key password [--password-stdin]\n\
     \n\
-    \x20 --password-stdin  put the key behind a password, read as one line from a pipe\n\
+    \x20 --password-stdin  read from a pipe: the current password on the first line\n\
+    \x20                   if the vault has one, then the new password\n\
     \n\
     NOTES\n\
-    Initialize a new vault: provision the master key and seal the audit key (ALWAYS\n\
-    offline). An existing vault is left unchanged (idempotent).\n\
-    With --password-stdin, the vault is locked after each restart of the computer\n\
-    until you run ck auth unlock. The password needs at least 12 characters (exit 51\n\
-    if it is shorter). Nobody can recover it for you: make a recovery key as well,\n\
-    with ck auth recovery-key create. Only on Linux.";
-
-pub(super) fn key_help(path: &str) -> &'static str {
-    match path {
-        "key password" => {
-            "ck auth key password [--password-stdin]\n\
-            \n\
-            \x20 --password-stdin  read from a pipe: the current password on the first line\n\
-            \x20                   if the vault has one, then the new password\n\
-            \n\
-            NOTES\n\
-            Set or change the vault's password. A vault that keeps its key another way\n\
-            moves to a password: the key is sealed, checked, and then deleted from its\n\
-            old place. Stop the vault first for a move (ck module stop claustrum).\n\
-            Changing a password works while the vault runs, and leaves it open.\n\
-            Exit 51: the new password has fewer than 12 characters. Exit 52: the current\n\
-            password is wrong. In both cases nothing was changed. Only on Linux."
-        }
-        _ => {
-            "ck auth key <password>\n\
-            \n\
-            Manage how the vault's own key is kept.\n\
-            \n\
-            \x20 password  set or change the password that protects the key"
-        }
-    }
-}
+    Set or change the vault's password. A vault that keeps its key another way\n\
+    moves to a password: the key is sealed, checked, and then deleted from its\n\
+    old place. Stop the vault first for a move (ck module stop claustrum).\n\
+    Changing a password works while the vault runs, and leaves it open.\n\
+    Exit 51: the new password has fewer than 12 characters. Exit 52: the current\n\
+    password is wrong. In both cases nothing was changed. Only on Linux.";
 
 /// Passwords for the vault's key exist only where the system doesn't already keep it.
 fn require_linux(platform: &str) -> Result<(), CliError> {
@@ -282,18 +257,10 @@ pub(super) fn cmd_bootstrap(global: &GlobalArgs, options: &ParsedOptions) -> Res
     Ok(())
 }
 
-pub(super) fn cmd_key(
+pub(super) fn cmd_key_password(
     global: &GlobalArgs,
-    args: &[String],
     options: &ParsedOptions,
 ) -> Result<(), CliError> {
-    match args.first().map(String::as_str) {
-        Some("password") => cmd_key_password(global, options),
-        _ => Err(CliError::Usage(key_help("key").into())),
-    }
-}
-
-fn cmd_key_password(global: &GlobalArgs, options: &ParsedOptions) -> Result<(), CliError> {
     require_linux(std::env::consts::OS)?;
     let store = PasswordStore::system();
     let dir = &global.data_dir;

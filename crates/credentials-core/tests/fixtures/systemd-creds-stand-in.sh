@@ -35,6 +35,10 @@ case $mode in
     printf 'Password: ' >&2
     exec sleep 1000
     ;;
+  older)
+    echo "systemd-creds: unrecognized option '--user'" >&2
+    exit 1
+    ;;
   refuse)
     echo "no permission" >&2
     exit 1

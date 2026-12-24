@@ -53,16 +53,20 @@ use zeroize::Zeroizing;
 
 use crate::key::{KeyId, MasterKey, MASTER_KEY_LEN};
 
+mod aside;
 mod choice;
 #[cfg(unix)]
 // Stores for Linux keep their files in this folder. Other Unix builds compile only some.
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 mod key_folder;
+#[cfg(test)]
+mod memory_stores;
 mod native;
 mod password;
 mod source_record;
+pub use aside::{aside_folder, finish_setting_aside, set_key_aside, set_vault_aside};
 pub use choice::{
-    choose_key_source, look_at_recovery_custody, preflight_recovery_custody, KeyChoice,
+    choose_key_source, key_status, look_at_recovery_custody, preflight_recovery_custody, KeyChoice,
     RefusedSource,
 };
 pub use native::{CredentialManager, SecretService, SystemCredential};
@@ -263,9 +267,8 @@ impl std::fmt::Display for MasterKeyError {
                  vault needs it to stay open with a password"
             ),
             MasterKeyError::NotBootstrapped => f.write_str(
-                "no master key has been provisioned; run `ck auth bootstrap` for a new vault, \
-                 optionally selecting --key-path / CK_MASTER_KEY_PATH; for a recorded vault, \
-                 restore the missing key in its recorded backend instead of bootstrapping",
+                "no master key has been provisioned; run `ck auth bootstrap` for a new vault; \
+                 for a recorded vault, restore the missing key in its recorded backend instead of bootstrapping",
             ),
             MasterKeyError::SetupIncomplete { keychain } => {
                 let source = if *keychain { "the login keychain" } else { "its recorded key store" };
@@ -360,9 +363,10 @@ impl std::fmt::Display for MasterKeyError {
             }
             MasterKeyError::KeychainExec(m) => write!(f, "keychain command failed: {m}"),
             MasterKeyError::KeychainUnavailable => f.write_str(
-                "this platform has no macOS keychain (the `security` command is not \
-                 present); pass --key-path <file> or CK_MASTER_KEY_PATH=<file> for a new vault; \
-                 a recorded keychain vault must be opened on macOS",
+                "this vault keeps its key in a macOS keychain, and this computer has none (the \
+                 `security` command is not present); bring the vault back here with its \
+                 recovery key: `ck auth recover --data-dir <vault folder>`; if its key is in a file instead, name that \
+                 file with --key-path <file> or CK_MASTER_KEY_PATH=<file>",
             ),
             MasterKeyError::NativeStoreUnavailable {
                 backend: "secret-service",
@@ -383,7 +387,7 @@ impl std::fmt::Display for MasterKeyError {
                 "system-credential: the system can't encrypt or open the vault's key: {reason}\n  \
                  such a key opens only on the computer and under the account that made it\n  \
                  if this is another computer or a new installation, bring the vault back with \
-                 its recovery key: `ck auth recover`",
+                 its recovery key: `ck auth recover --data-dir <vault folder>`",
             ),
             MasterKeyError::NativeStoreUnavailable { backend, reason } => write!(
                 f,
@@ -923,13 +927,14 @@ fn bootstrap_with_backend(
     };
     if provisioned {
         // A setup that stopped between the key and the record is finished here. Without
-        // the record the vault would look for its key in the system's first store.
+        // the record a vault on Linux would look for its key in the keyring.
         source_record::record_source(&config.data_dir, &config.source)?;
         return Err(MasterKeyError::KeyAlreadyProvisioned(
             "current key slot is already provisioned".to_string(),
         ));
     }
-    // Whether or not a record is there: a vault that came back from a backup has none.
+    // Also when no `key-source` record is there: a backup never contains that file, so a
+    // sealed vault that came back from one has no record.
     if state != StoreKeyState::NeverKeyed {
         return Err(choice::sealed_elsewhere(&config.data_dir, state));
     }

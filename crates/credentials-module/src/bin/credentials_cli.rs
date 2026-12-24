@@ -75,6 +75,9 @@ use keys_cli::{
     cmd_sign,
 };
 
+#[path = "cli_support/key_cli.rs"]
+mod key_cli;
+
 #[path = "cli_support/command_paths.rs"]
 mod command_paths;
 #[path = "cli_support/credential_cli.rs"]
@@ -296,6 +299,8 @@ enum CliError {
     VaultRestarting(String),
     /// The master key could not be resolved (locked / absent / wrong).
     MasterKey(MasterKeyError),
+    /// Nothing on this computer keeps a key safe without a password. Nothing was written.
+    PasswordNeeded,
     VaultInRoaming(PathBuf),
     Recovery {
         code: RecoveryRefusal,
@@ -485,6 +490,7 @@ impl CliError {
             CliError::MasterKey(MasterKeyError::PasswordTooShort) => ExitCode::from(51),
             CliError::MasterKey(MasterKeyError::WrongPassword) => ExitCode::from(52),
             CliError::MasterKey(_) => ExitCode::from(4),
+            CliError::PasswordNeeded => ExitCode::from(50),
             CliError::VaultInRoaming(_) => ExitCode::from(41),
             // A dispatched-but-unknown outcome gets its own code so a script does not
             // treat it as a clean failure and blindly retry a possibly-committed op.
@@ -543,8 +549,8 @@ impl std::fmt::Display for CliError {
             CliError::VaultRestarting(m) => f.write_str(m),
             CliError::MasterKey(MasterKeyError::NotBootstrapped) => write!(
                 f,
-                "master key: no master key has been provisioned; run `ck auth bootstrap`, or \
-                 verify --key-path points to an existing operator key file"
+                "master key: no master key has been provisioned; run `ck auth bootstrap` for a \
+                 new vault, or `ck auth key status` to see where the key of this one should be"
             ),
             // Whole sentences for a person; "master key" would only add a word to look up.
             CliError::MasterKey(
@@ -553,6 +559,10 @@ impl std::fmt::Display for CliError {
                 | MasterKeyError::WrongPassword),
             ) => write!(f, "{e}"),
             CliError::MasterKey(e) => write!(f, "master key: {e}"),
+            CliError::PasswordNeeded => f.write_str(
+                "this computer can't keep the vault's key safe by itself, so the vault needs \
+                 a password, which `ck setup claustrum` asks you for (nothing was written)",
+            ),
             CliError::VaultInRoaming(path) => write!(
                 f,
                 "the Windows vault is still in the Roaming folder ({}). \
@@ -766,15 +776,18 @@ fn run_args(args: Vec<String>) -> Result<(), CliError> {
     if command == "verify-audit" && options.has_flag("--store") {
         return cmd_verify_audit_store(&globals);
     }
+    if command == "bootstrap" && !options.has_flag(password_cli::STDIN_FLAG) {
+        return cmd_bootstrap(&globals, &options);
+    }
+    if command == "key" && args.first().is_some_and(|what| what == "status") {
+        return key_cli::cmd_key(&globals, &args, &options);
+    }
     let global = resolve_globals(&globals)?;
 
     match command.as_str() {
-        "bootstrap" if options.has_flag(password_cli::STDIN_FLAG) => {
-            password_cli::cmd_bootstrap(&global, &options)
-        }
-        "bootstrap" => cmd_bootstrap(&global),
+        "bootstrap" => password_cli::cmd_bootstrap(&global, &options),
         "unlock" => password_cli::cmd_unlock(&global, &options),
-        "key" => password_cli::cmd_key(&global, &args, &options),
+        "key" => password_cli::cmd_key_password(&global, &options),
         "put" => cmd_put(&global, &args, options),
         "mint-signing-key" => cmd_mint_signing_key(&global, &args),
         "public-key" => keys_cli::cmd_public_key(&global, &args),
@@ -869,6 +882,7 @@ fn verb_flags(command: &str, subcommand: &str) -> FlagSpec {
     match command {
         "recovery-key" => return recovery_cli::flag_spec(subcommand),
         "sync" => return cli_support::sync_cli::flag_spec(subcommand),
+        "key" => return key_cli::flag_spec(subcommand),
         "github-app" => return github_app_cli::flag_spec(subcommand),
         "module-secret" => {
             return (
@@ -891,7 +905,6 @@ fn verb_flags(command: &str, subcommand: &str) -> FlagSpec {
             )
         }
         "ssh-key" if subcommand == "allow" => return (&["--target"], &[]),
-        "key" if subcommand == "password" => return (&[], &[password_cli::STDIN_FLAG]),
         _ => (),
     }
     let value_flags: &[&str] = match command {
@@ -983,7 +996,7 @@ fn verb_flags(command: &str, subcommand: &str) -> FlagSpec {
     };
     // Boolean (valueless) flags accepted per command.
     let bool_flags: &[&str] = match command {
-        "bootstrap" | "unlock" => &[password_cli::STDIN_FLAG],
+        "unlock" => &[password_cli::STDIN_FLAG],
         "set-providers" => &["--set", "--add", "--remove"],
         "put" => &["--replace", "--this-computer-only"],
         "this-computer-only" => &["--off"],
@@ -1012,7 +1025,8 @@ fn verb_flags(command: &str, subcommand: &str) -> FlagSpec {
             "--grant-requested",
             "--no-grants",
         ],
-        "recover" => &["--passkey-secret-stdin", "--from-backup"],
+        "bootstrap" => &["--check", "--json", password_cli::STDIN_FLAG],
+        "recover" => &["--passkey-secret-stdin", "--from-backup", "--set-aside"],
         _ => &[],
     };
     (value_flags, bool_flags)
@@ -1289,6 +1303,19 @@ fn scan_verb_args(
             "github" => cli_support::github_bindings_cli::guard_args(&args)?,
             "policy" => cli_support::policy_cli::guard_args(&args)?,
             "policy-root" => keys_cli::guard_policy_root_args(&args)?,
+            "key" => key_cli::guard_args(&args)?,
+            "bootstrap"
+                if options.has_flag("--check") && options.has_flag(password_cli::STDIN_FLAG) =>
+            {
+                return Err(CliError::Usage(
+                    "--check only looks; leave --password-stdin out".into(),
+                ));
+            }
+            "bootstrap" if options.has_flag("--json") && !options.has_flag("--check") => {
+                return Err(CliError::Usage(
+                    "--json requires --check; see `ck auth bootstrap --help`".into(),
+                ));
+            }
             "secret" => cli_support::secret_cli::guard_args(&args)?,
             "recovery-key" => recovery_cli::guard_args(&args, &options)?,
             "sync" => cli_support::sync_cli::guard_args(&args, &options)?,
@@ -1389,7 +1416,7 @@ const USAGE_SHORT: &str = "ck auth — CortexKit provider-credential vault\n\
          recovery-key        manage a recovery key or request a phone passkey file\n\
        bootstrap           initialize a new vault (offline)\n\
        unlock              open a vault with its password after a restart (Linux)\n\
-       key                 set or change the vault's password (Linux)\n\
+       key                 show where the vault keeps its key, or set its password\n\
      \n\
      See login, put and import help for when new keys ask about voice and media.\n\
      \n\
@@ -1472,6 +1499,9 @@ fn help_verb(verb: &str) -> String {
     }
     if verb == "policy" || verb.starts_with("policy ") {
         return cli_support::policy_cli::help_text(verb.strip_prefix("policy "));
+    }
+    if verb == "key" || verb.starts_with("key ") {
+        return key_cli::help_text(verb).into();
     }
     if verb == "policy-root" || verb.starts_with("policy-root ") {
         return keys_cli::policy_root_help(verb).to_string();
@@ -2440,9 +2470,36 @@ fn help_verb(verb: &str) -> String {
              Re-seal readable rows under the new key. Rows newly marked corrupt are listed\n\
              separately from rows already marked corrupt before rotation."
         }
-        "bootstrap" => password_cli::BOOTSTRAP_HELP,
         "unlock" => password_cli::UNLOCK_HELP,
-        "key" | "key password" => password_cli::key_help(verb),
+        "bootstrap" => {
+            "ck auth bootstrap [--check [--json]] [--password-stdin]\n\
+             \n\
+             \x20 --check  try how this computer can keep the vault's key; change nothing\n\
+             \x20 --json   print the answer of --check as JSON\n\
+             \x20 --password-stdin  Linux: put the key behind a password, read as one line\n\
+             \x20                   from a pipe\n\
+             \n\
+             NOTES\n\
+             Set up a new vault: make its master key. Stop the vault first. A vault that\n\
+             has a key is left as it is, so running this again does no harm.\n\
+             \n\
+             The master key never lies on the disk in plain text. On macOS it is in your\n\
+             login keychain, on Windows in Credential Manager. On Linux this command\n\
+             takes the first way that really works:\n\
+             \x20 1. the keyring, if one is open (a desktop you are signed in to)\n\
+             \x20 2. a key file that systemd 256 or newer encrypts for this computer and\n\
+             \x20    your account; it opens by itself after a restart\n\
+             \x20 3. a password. If only that is left, nothing is written and the exit\n\
+             \x20    status is 50.\n\
+             \n\
+             With --password-stdin, the vault is locked after each restart of the computer\n\
+             until you run ck auth unlock. The password needs at least 12 characters (exit\n\
+             51 if it is shorter). Nobody can recover it for you: make a recovery key as\n\
+             well, with ck auth recovery-key create.\n\
+             \n\
+             A folder that came back from a backup already has its key: use\n\
+             ck auth recover, not this command."
+        }
         "overrides" => return usage_short(),
         _ => return format!("no help for '{verb}'\n\n{}", usage_short()),
     };

@@ -232,6 +232,13 @@ fn every_command_path_handles_json_or_names_it_in_the_refusal() {
                 // This flag selects an input file; it isn't a JSON output switch.
                 check_refusal(home.run(AUTH, &args), &args, "--json", "requires a value");
             }
+            // Answers for a computer without a vault as well.
+            "key status" => {
+                let output = home.run(AUTH, &args);
+                assert!(output.status.success(), "{output:?}");
+                let json = serde_json::from_slice::<serde_json::Value>(&output.stdout).unwrap();
+                assert_eq!(json, serde_json::json!({"key_source": null, "open": false}));
+            }
             "list" | "status" | "sync status" => {
                 let vault = Home::new();
                 let globals = ["--data-dir", "vault", "--key-path", "master.key"];

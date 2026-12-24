@@ -299,17 +299,23 @@ struct TerminalOutput {
 }
 
 impl TerminalOutput {
+    fn lines(&self) -> Vec<&str> {
+        self.screen
+            .expose()
+            .lines()
+            .map(str::trim_end)
+            .filter(|line| {
+                !line.is_empty()
+                    && *line != WORDS_PROMPT.trim_end()
+                    && *line != FILE_PROMPT.trim_end()
+            })
+            .collect()
+    }
+
     fn line(&self, exit: i32, expected: &str) {
         assert_eq!(self.exit, Some(exit), "unexpected exit for {expected}");
         assert!(
-            self.screen
-                .expose()
-                .lines()
-                .map(str::trim_end)
-                .filter(|line| !line.is_empty()
-                    && *line != WORDS_PROMPT.trim_end()
-                    && *line != FILE_PROMPT.trim_end())
-                .eq([expected]),
+            self.lines() == [expected],
             "unexpected terminal output for {expected}"
         );
     }
@@ -317,6 +323,16 @@ impl TerminalOutput {
     fn refused(&self, exit: i32, code: &str) {
         assert!(self.stdout.expose().is_empty(), "refusal wrote to stdout");
         self.line(exit, &format!("refused: {code}"));
+    }
+
+    /// A refusal that also says what to do, in the line after it.
+    fn refused_with(&self, exit: i32, code: &str, advice: &str) {
+        assert!(self.stdout.expose().is_empty(), "refusal wrote to stdout");
+        assert_eq!(self.exit, Some(exit), "unexpected exit for {code}");
+        let lines = self.lines();
+        assert_eq!(lines.len(), 2, "unexpected terminal output for {code}");
+        assert_eq!(lines[0], format!("refused: {code}"));
+        assert!(lines[1].contains(advice), "missing advice for {code}");
     }
 
     fn recovered(&self, verb: &str) {
@@ -439,7 +455,7 @@ fn recover_preflight_checks_the_audit_row_and_wrap_before_prompting() {
         }
         let before = vault.snapshot();
         let output = vault.terminal(&[], &[]);
-        output.refused(16, "recovery_wrap_missing");
+        output.refused_with(16, "recovery_wrap_missing", "ck auth recover --from-backup");
         output.no_prompt();
         vault.snapshot().assert_unchanged(&before);
     }
@@ -532,25 +548,31 @@ fn recover_preflight_refuses_other_keys_in_either_slot_including_leftover_next()
     let other = MasterKey::from_bytes([0x62; 32]);
     vault.set_slot(KeySlot::Current, &other);
     let before = vault.snapshot();
-    vault
-        .words(&recovery_key())
-        .refused(20, "key_store_occupied");
+    vault.words(&recovery_key()).refused_with(
+        20,
+        "key_store_occupied",
+        "name a file that doesn't exist yet",
+    );
     vault.snapshot().assert_unchanged(&before);
 
     vault.set_slot(KeySlot::Current, &master_key());
     vault.set_slot(KeySlot::Next, &other);
     let before = vault.snapshot();
-    vault
-        .words(&recovery_key())
-        .refused(20, "key_store_occupied");
+    vault.words(&recovery_key()).refused_with(
+        20,
+        "key_store_occupied",
+        "name a file that doesn't exist yet",
+    );
     vault.snapshot().assert_unchanged(&before);
 
     let next = vault.key_path.with_extension("key.next");
     fs::set_permissions(&next, fs::Permissions::from_mode(0o644)).unwrap();
     let before = vault.snapshot();
-    vault
-        .words(&recovery_key())
-        .refused(21, "key_store_unavailable");
+    vault.words(&recovery_key()).refused_with(
+        21,
+        "key_store_unavailable",
+        "check the folder and its permissions",
+    );
     vault.snapshot().assert_unchanged(&before);
 
     fs::set_permissions(&next, fs::Permissions::from_mode(0o600)).unwrap();

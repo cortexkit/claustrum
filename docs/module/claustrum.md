@@ -20,7 +20,7 @@ Modules that use it:
 
 ## How to use it
 
-**Install.** Run `ck upgrade`, then `ck setup claustrum`. Setup creates the master key; if it was interrupted first, run `ck auth bootstrap`. Check with `ck auth status`.
+**Install.** Run `ck upgrade`, then `ck setup claustrum`. Setup creates the master key and finds out by itself where this computer keeps it safe; if it was interrupted first, run `ck auth bootstrap`. Check with `ck auth status`.
 
 **Sign in to a provider.** Run `ck auth login` and pick a provider. The vault makes its own login, separate from any other tool's. Give a second account a label:
 
@@ -53,12 +53,12 @@ What you turn off stays off, also after an update. Run the same command with `on
 ## Features
 
 - **Built-in sign-in** for Anthropic, OpenAI, xAI, Google, GitHub Copilot and more, plus many API-key and web-search providers, checking keys where the provider allows.
-- **Master key storage, per platform:**
-  - macOS: the login Keychain. In a desktop session, a locked keychain shows the system unlock prompt.
-  - Linux: Secret Service (GNOME Keyring or KWallet). The keyring must already be unlocked; the vault never prompts.
-  - Windows: Credential Manager, protected by Windows' own per-user encryption. With a roaming domain profile the key roams too; use a key file to keep it on one computer.
-  - Any platform: a key file kept outside the vault's data folder, for headless machines.
-  - Linux server without a desktop: a password that you choose. After each restart of the computer the vault is locked until you run `ck auth unlock` once. The password is stored nowhere; if you forget it, only your recovery key helps. Run `loginctl enable-linger` once, or the vault asks again after you log out.
+- **Where the master key is.** One key locks everything in the vault. It never lies on your disk in plain text. `ck auth key status` shows where it is.
+  - macOS: in your login Keychain. In a desktop session, a locked keychain shows the system unlock prompt.
+  - Windows: in Credential Manager, protected by Windows' own per-user encryption. With a roaming domain profile the key roams too.
+  - Linux with a desktop: in your keyring (Secret Service: GNOME Keyring or KWallet). It opens when you sign in at the desktop.
+  - Linux server, newer systems (Ubuntu 26.04, Debian 13, Fedora 41 or newer): in a file that the system encrypted for this computer and your account. It opens by itself after a restart.
+  - Linux server, older systems: the vault needs a password that you choose, because the system can't encrypt the key for your account. After each restart of the computer the vault is locked until you run `ck auth unlock` once. The password is stored nowhere; if you forget it, only your recovery key helps. Run `loginctl enable-linger` once, or the vault asks again after you log out.
 - **Process hardening** on all three systems blocks the usual ways another program running as you could attach to the vault and read its memory. An administrator account can still get past it.
 - **Desktop app vault actions** (asking for plugin and access approvals, signing out or removing a credential) work on macOS today. On Linux and Windows, use `ck auth`.
 - **Linux without a screen:** "Verify it's you" asks for your account's password in the terminal where you run `ck auth`. The `polkit` package must be installed and the account needs a password.
@@ -66,7 +66,7 @@ What you turn off stays off, also after an update. Run the same command with `on
 
 ## Security
 
-**What it stores, and where.** The store lives in `~/.local/share/cortexkit/claustrum/` on macOS and Linux, and in `%LOCALAPPDATA%\cortexkit\claustrum\` on Windows. Each record is encrypted on its own and bound to its name and version, so it can't be moved or swapped. The master key stays in your OS key store or key file, never in the data folder, and backups don't contain it.
+**What it stores, and where.** The store lives in `~/.local/share/cortexkit/claustrum/` on macOS and Linux, and in `%LOCALAPPDATA%\cortexkit\claustrum\` on Windows. Each record is encrypted on its own and bound to its name and version, so it can't be moved or swapped. The master key is never in that folder, and the backups that CortexKit makes don't contain it. On a Linux server the encrypted key is in the folder beside it, `~/.local/share/cortexkit/claustrum-key/`. A copy of your home folder can't be opened on another computer. A copy of the whole disk can't either, if the computer has a security chip (TPM); without one, encrypt the disk.
 
 **What it can reach.** The sign-in and token addresses of the providers it supports and, for sharing, your paired computers through Connected Devices.
 
@@ -138,6 +138,8 @@ The vault's commands are `ck auth <verb>`; `ck auth help <verb>` shows each one'
 | `remote list` | Logins this vault uses from another computer | `ck auth remote list` |
 | `transfer` | Send a static key to a paired computer, or accept one | `ck auth transfer send --id apikey:groq --to <member>` |
 | `secret` | Manage Fonso secrets and their grants | `ck auth secret list` |
+| `key status` | Where the vault keeps its master key, and whether it can be read now | `ck auth key status` |
+| `recover` | Open a vault folder that came from another computer with your recovery key | `ck auth recover --data-dir <folder>` |
 | `events` | Why a credential stopped working | `ck auth events --limit 50` |
 | `verify-audit` | Check the audit chain; add `--store` to also run SQLite `quick_check` on the same live snapshot | `ck auth verify-audit [--store]` |
 
@@ -156,7 +158,7 @@ The vault's commands are `ck auth <verb>`; `ck auth help <verb>` shows each one'
 
 - *A login keeps needing sign-in.* `ck auth events` shows why. If a module reported a refusal but the vault's own refreshes were fine, try `ck auth reactivate --id <id>`; if it fails again soon, sign in again with `--replace`.
 - *"Locked. Enter the vault's password with `ck auth unlock`."* The computer was restarted. Run the command there once. Modules and Fonsos that need the vault wait until then and go on by themselves.
-- *The master key can't be found (exit code 4).* Unlock your keychain, keyring or Credential Manager, or check the key file's path and permissions. Never create a new master key: the store can't be read without the original.
+- *The master key can't be found (exit code 4).* `ck auth key status` shows where the key should be and why it can't be read. On a Mac, unlock your login keychain. On Windows, sign in as the vault's owner. On a Linux desktop, sign in at the computer itself: a login over SSH doesn't open the keyring. After a new installation of the system, get the vault back with your recovery key: `ck auth recover --data-dir ~/.local/share/cortexkit/claustrum`. Never create a new master key: the store can't be read without the original.
 - *A plugin can't see a credential.* Check `ck auth enroll list` and `ck auth grants`. A category grant reaches only credentials in that category.
 - *Shared logins don't appear on another computer.* Both computers need Connected Devices, must be paired, and must have `/login_sharing` on. Member mapping must be on too; it is, unless you ran `ck auth federation mapping off`. Check `ck auth remote list` there.
 - *The audit check fails.* A message about no key slot means the wrong key or vault, not tampering.

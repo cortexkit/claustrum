@@ -34,6 +34,21 @@ const ALLOWED: &[(&str, &str)] = &[
         "crates/credentials-module/src/account_token_tests.rs",
         "std::fs::rename(&path, rig.root.join(\"real.json\")).unwrap();",
     ),
+    // Move a whole vault folder to a new name; no file is replaced. The parent
+    // folder is synced after it, before the key is removed from its old name.
+    (
+        "crates/credentials-core/src/resolver/aside.rs",
+        "let moved = cleared.and_then(|()| std::fs::rename(data_dir, &aside));",
+    ),
+    // Test code (#[cfg(test)] module files): moves fixture files and folders on purpose.
+    (
+        "crates/credentials-core/src/resolver/aside_tests.rs",
+        "fs::rename(from, to).unwrap();",
+    ),
+    (
+        "crates/credentials-core/src/resolver/native/system_credential_tests.rs",
+        "fs::rename(from, to).unwrap();",
+    ),
 ];
 
 /// The trimmed code part of each line of `text` that calls `fs::rename(`.

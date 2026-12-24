@@ -10,7 +10,7 @@ use super::*;
 use crate::federation::MEMBER_MAPPING_SETTING;
 
 /// Each switch with the audit operation its operator command writes.
-const ACCESS_SWITCHES: [(&str, AuditOp); 6] = [
+pub(super) const ACCESS_SWITCHES: [(&str, AuditOp); 6] = [
     (MEMBER_MAPPING_SETTING, AuditOp::FederationGateSet),
     (PHONE_MAPPING_SETTING, AuditOp::SecretPhoneGateSet),
     (DESKTOP_CONFIRM_SETTING, AuditOp::SecretDesktopConfirmSet),

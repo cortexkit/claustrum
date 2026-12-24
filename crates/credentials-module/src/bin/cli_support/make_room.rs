@@ -1,0 +1,337 @@
+//! Making room for a recovered vault: a vault or a key that is where the recovered one
+//! belongs moves aside, and nothing of it is lost.
+//!
+//! A vault that never held anything moves by itself. Anything else moves only if the
+//! person says so, with `--set-aside` or at the question. The look comes before anything
+//! is downloaded; the move comes last, when the recovered vault is ready to take the place.
+
+use crate::{
+    descriptor_for, recovery_cli::RecoveryRefusal, resolver, status_cli::format_ts_ms, CliError,
+    ParsedOptions,
+};
+use cortexkit_store::{acquire_store_lease, StoreError, StoreLease};
+use credentials_core::{
+    resolver::{KeySlot, KeySource, RecoveryCustodyError},
+    store::vault_never_held_anything,
+    usable::{open_store_read_only, read_db_key_id_read_only},
+};
+use resolver::{aside_folder, shell_quoted};
+use std::{
+    io::{self, IsTerminal, Write},
+    path::{Path, PathBuf},
+    process::ExitCode,
+};
+
+const QUESTION: &str = "Move this vault aside and recover the backup here?";
+
+/// What has to move before the recovered vault can be put in its place.
+#[derive(Debug, PartialEq)]
+pub(crate) enum Room {
+    Free,
+    Vault {
+        empty: bool,
+    },
+    /// Only a key, whose vault somebody moved away.
+    Key,
+}
+
+pub(crate) struct Place<'a> {
+    pub(crate) data_dir: &'a Path,
+    pub(crate) key_path: Option<&'a Path>,
+    pub(crate) globals: &'a ParsedOptions,
+    pub(crate) options: &'a ParsedOptions,
+}
+
+impl Place<'_> {
+    /// Look at the vault that is where the backup's vault belongs.
+    pub(crate) fn look_at_vault(&self) -> Result<Room, CliError> {
+        let _lease = stopped_vault(self.data_dir)?;
+        // A key file that is there belongs to this vault or to another one, and it stays.
+        if let Some(path) = self.key_path.filter(|path| path.symlink_metadata().is_ok()) {
+            return Err(key_file_in_use(path));
+        }
+        // This vault's own key moves with it. A store that is shut is found out now.
+        self.look_at_key_store()?;
+        if vault_never_held_anything(self.data_dir) {
+            return Ok(Room::Vault { empty: true });
+        }
+        let ways = self.ways(self.vault_refusal());
+        if self.allowed(&ways, RecoveryRefusal::BackupVaultExists)? {
+            return Ok(Room::Vault { empty: false });
+        }
+        Err(RecoveryRefusal::BackupVaultExists.with_detail(ways))
+    }
+
+    /// Look at the key store when no vault is there. A key in it belongs to a vault that
+    /// was moved away by hand.
+    pub(crate) fn look_at_key(&self) -> Result<Room, CliError> {
+        if self.key_path.is_some() {
+            // It may hold the backup's own key. `check_key_file_is_for` finds that out.
+            return Ok(Room::Free);
+        }
+        resolver::finish_setting_aside(self.data_dir).map_err(CliError::MasterKey)?;
+        if !self.look_at_key_store()? {
+            return Ok(Room::Free);
+        }
+        if self.options.has_flag("--set-aside") {
+            return Ok(Room::Key);
+        }
+        Err(RecoveryRefusal::KeyStoreOccupied.with_detail(self.ways(left_key(self.data_dir))))
+    }
+
+    /// Whether a key is stored for this folder. An error if the recovered key couldn't be.
+    fn look_at_key_store(&self) -> Result<bool, CliError> {
+        if self.key_path.is_some() {
+            return Ok(false);
+        }
+        match resolver::look_at_recovery_custody(self.data_dir, None) {
+            Ok(()) => Ok(false),
+            Err(RecoveryCustodyError::Occupied) => Ok(true),
+            // The person can give a password, which is asked for when the key is stored.
+            Err(RecoveryCustodyError::Unavailable) if asks_for_password() => Ok(false),
+            Err(RecoveryCustodyError::Unavailable) => Err(key_store_unavailable(None)),
+        }
+    }
+
+    fn vault_refusal(&self) -> String {
+        let dir = shell_quoted(self.data_dir);
+        let mut text = format!("There is a vault in {dir} that holds something. ");
+        // Somebody may have put the backup there by hand and only wants its key back.
+        if has_files(&self.data_dir.join("recovery")) {
+            text += &format!(
+                "To recover that vault itself, run:\n  ck auth recover --data-dir {dir}\n"
+            );
+        }
+        text
+    }
+
+    /// Both ways out, each as a command to paste.
+    fn ways(&self, found: String) -> String {
+        let new = free_name(self.data_dir, "-recovered");
+        let aside = aside_folder(self.data_dir, &today());
+        format!(
+            "{found}Nothing was changed. There are two ways to get your backup.\n\
+             Leave everything here as it is and recover into a new folder:\n  {}\n\
+             Or move what is here to {}, where it still opens, and recover here:\n  {}",
+            self.command(Some(&new), false),
+            shell_quoted(&aside),
+            self.command(None, true),
+        )
+    }
+
+    /// The command as the person gave it, with another folder or with `--set-aside`.
+    fn command(&self, data_dir: Option<&Path>, set_aside: bool) -> String {
+        let mut command = String::from("ck auth recover");
+        let from_backup = self.options.has_flag("--from-backup");
+        if from_backup {
+            command += " --from-backup";
+        }
+        let given = self.globals.values.iter().chain(&self.options.values);
+        for (flag, value) in given.filter(|(flag, _)| *flag != "--data-dir") {
+            command += &format!(" {flag} {}", shell_quoted(Path::new(value)));
+        }
+        let data_dir = data_dir
+            .map(Path::to_owned)
+            .or_else(|| self.globals.optional("--data-dir").map(PathBuf::from));
+        if let Some(data_dir) = data_dir {
+            command += &format!(" --data-dir {}", shell_quoted(&data_dir));
+        }
+        if self.options.has_flag("--passkey-secret-stdin") {
+            command += " --passkey-secret-stdin";
+        }
+        if set_aside {
+            command += " --set-aside";
+        }
+        command
+    }
+
+    fn allowed(&self, refusal: &str, code: RecoveryRefusal) -> Result<bool, CliError> {
+        if self.options.has_flag("--set-aside") {
+            return Ok(true);
+        }
+        if !io::stdin().is_terminal() || !io::stderr().is_terminal() {
+            return Ok(false);
+        }
+        eprintln!("refused: {}\n{refusal}\n", code.name());
+        let aside = shell_quoted(&aside_folder(self.data_dir, &today()));
+        eprint!("{QUESTION} Your current vault stays in {aside}. [y/N] ");
+        let read = |error: io::Error| CliError::Io(error.to_string());
+        io::stderr().flush().map_err(read)?;
+        let mut answer = String::new();
+        io::stdin().read_line(&mut answer).map_err(read)?;
+        if matches!(answer.trim().to_ascii_lowercase().as_str(), "y" | "yes") {
+            return Ok(true);
+        }
+        // The refusal stands on the screen already.
+        Err(CliError::Reported(ExitCode::from(code as u8)))
+    }
+}
+
+impl Room {
+    /// Move aside what stands in the place, and say where it is now.
+    pub(crate) fn make(self, data_dir: &Path) -> Result<(), CliError> {
+        let date = today();
+        match self {
+            Room::Free => {}
+            Room::Vault { empty } => {
+                let lease = stopped_vault(data_dir)?;
+                // Something may have come into it since the first look.
+                if empty && !vault_never_held_anything(data_dir) {
+                    return Err(RecoveryRefusal::BackupVaultExists.with_detail(format!(
+                        "the vault in {} is no longer empty; nothing was changed, run the command again",
+                        shell_quoted(data_dir)
+                    )));
+                }
+                let aside = resolver::set_vault_aside(data_dir, &date, lease, empty)
+                    .map_err(CliError::MasterKey)?;
+                let aside = shell_quoted(&aside);
+                if empty {
+                    eprintln!("The empty vault that was here is now in {aside}.");
+                } else {
+                    eprintln!(
+                        "The vault that was here is now in {aside}. To look into it, run ck auth list --data-dir {aside}"
+                    );
+                }
+            }
+            Room::Key => {
+                let aside =
+                    resolver::set_key_aside(data_dir, &date).map_err(CliError::MasterKey)?;
+                eprintln!(
+                    "The key that was kept here now belongs to {}. Put the files of the vault you moved into that folder, and it opens there.",
+                    shell_quoted(&aside)
+                );
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Refuse a key file with a key other than the one the downloaded store is sealed under,
+/// while nothing on this computer has changed yet.
+pub(crate) fn check_key_file_is_for(
+    store: &Path,
+    data_dir: &Path,
+    key_path: Option<&Path>,
+) -> Result<(), CliError> {
+    let Some(path) = key_path else {
+        return Ok(());
+    };
+    let sealed_under = open_store_read_only(store)
+        .ok()
+        .and_then(|conn| read_db_key_id_read_only(&conn));
+    let backend = KeySource::OperatorPath { path: path.into() }.backend();
+    for slot in [KeySlot::Current, KeySlot::Next] {
+        let key = backend
+            .load_slot(data_dir, slot)
+            .map_err(|_| key_store_unavailable(Some(path)))?;
+        if key.is_some_and(|key| Some(key.key_id()) != sealed_under) {
+            return Err(key_file_in_use(path));
+        }
+    }
+    Ok(())
+}
+
+/// The key store refused a recovery whose vault is already in its folder.
+pub(crate) fn occupied(place: &Place) -> CliError {
+    match place.key_path {
+        Some(path) => key_file_in_use(path),
+        None => {
+            let new = free_name(place.data_dir, "-recovered");
+            let rename = if cfg!(windows) {
+                "Move-Item -LiteralPath"
+            } else {
+                "mv"
+            };
+            RecoveryRefusal::KeyStoreOccupied.with_detail(format!(
+                "{}Nothing was changed. There are two ways to recover this vault.\n\
+                 Give its folder another name and recover it there:\n  {rename} {} {}\n  {}\n\
+                 Or keep the other vault's key for later and recover here:\n  {}",
+                left_key(place.data_dir),
+                shell_quoted(place.data_dir),
+                shell_quoted(&new),
+                place.command(Some(&new), false),
+                place.command(None, true),
+            ))
+        }
+    }
+}
+
+fn left_key(data_dir: &Path) -> String {
+    format!(
+        "This computer still keeps the key of another vault that was in {}. If you moved \
+         that vault away, its key stayed here. ",
+        shell_quoted(data_dir)
+    )
+}
+
+fn key_file_in_use(path: &Path) -> CliError {
+    RecoveryRefusal::KeyStoreOccupied.with_detail(format!(
+        "the key file {} is there already and is another vault's; name a file that doesn't exist yet",
+        shell_quoted(path)
+    ))
+}
+
+/// Whether a recovery without another place for the key goes on and asks for a password.
+fn asks_for_password() -> bool {
+    cfg!(target_os = "linux") && io::stdin().is_terminal()
+}
+
+pub(crate) fn key_store_unavailable(key_path: Option<&Path>) -> CliError {
+    let detail = match key_path {
+        Some(path) => format!(
+            "the key can't be stored in {}; check the folder and its permissions",
+            shell_quoted(path)
+        ),
+        None if cfg!(target_os = "linux") => {
+            "this computer has no open keyring and can't encrypt the vault's key itself, so the \
+             vault needs a password; run this command in a terminal, where it asks for one"
+                .into()
+        }
+        None if cfg!(target_os = "macos") => {
+            "the login keychain is locked, as it is over SSH; open it with \
+             `security unlock-keychain ~/Library/Keychains/login.keychain-db` and run the \
+             command again"
+                .into()
+        }
+        None => "sign in to Windows as the owner of this vault and run the command again".into(),
+    };
+    RecoveryRefusal::KeyStoreUnavailable.with_detail(detail)
+}
+
+/// Hold the lease of the vault that is there. A running vault must not lose its folder.
+fn stopped_vault(data_dir: &Path) -> Result<StoreLease, CliError> {
+    acquire_store_lease(&descriptor_for(data_dir)).map_err(|error| match error {
+        StoreError::Lease(_) => CliError::DaemonRunning {
+            route_path_exists: false,
+        },
+        other => CliError::StoreOpen(other),
+    })
+}
+
+fn has_files(folder: &Path) -> bool {
+    std::fs::read_dir(folder).is_ok_and(|mut entries| entries.next().is_some())
+}
+
+fn free_name(data_dir: &Path, suffix: &str) -> PathBuf {
+    let name = data_dir.file_name().unwrap_or_default();
+    (1..)
+        .map(|n| {
+            let mut new = name.to_os_string();
+            new.push(suffix);
+            if n > 1 {
+                new.push(format!("-{n}"));
+            }
+            data_dir.with_file_name(new)
+        })
+        .find(|new| new.symlink_metadata().is_err())
+        .expect("the names don't run out")
+}
+
+fn today() -> String {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default();
+    let mut date = format_ts_ms(now.as_millis() as i64);
+    date.truncate(10);
+    date
+}

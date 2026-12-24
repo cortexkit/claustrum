@@ -30,6 +30,35 @@ pub struct RefusedSource {
     pub reason: MasterKeyError,
 }
 
+impl KeyChoice {
+    /// Why the first way isn't the one that is used, as one sentence for a person.
+    pub fn why(&self) -> Option<String> {
+        let mut reasons = self.refused.iter().map(|refused| {
+            let reason = refused.reason.to_string();
+            match refused.source {
+                KeySource::SystemCredential
+                    if ["has no systemd-creds", "unrecognized option"]
+                        .iter()
+                        .any(|old| reason.contains(old)) =>
+                {
+                    "this Linux has no systemd credentials for accounts"
+                }
+                KeySource::SystemCredential => {
+                    "the system could not encrypt a test key for this account"
+                }
+                _ => "no keyring is open",
+            }
+        });
+        let first = reasons.next()?;
+        let mut sentence = first[..1].to_uppercase() + &first[1..];
+        for reason in reasons {
+            sentence += ", and ";
+            sentence += reason;
+        }
+        Some(sentence + ".")
+    }
+}
+
 /// The ways that need no person, best first.
 pub(super) fn sources_for(platform: &str) -> Vec<KeySource> {
     let mut sources = vec![native_source_for(platform)];
@@ -75,10 +104,9 @@ pub(super) fn choose(
         let existing = state != StoreKeyState::NeverKeyed
             || match backends(&source).load_slot(data_dir, KeySlot::Current) {
                 Ok(key) => key.is_some(),
-                // The record says that there is a key. That it can't be read now is for
-                // the command that needs it to report.
-                Err(_) if recorded => true,
-                Err(error) => return Err(error),
+                // A record says that there is a key. That it can't be read now, or that a
+                // named key file can't be used, is for the command that needs it to report.
+                Err(_) => recorded,
             };
         return Ok(found(source, existing));
     }
@@ -112,6 +140,32 @@ pub(super) fn choose(
         existing: false,
         refused,
     })
+}
+
+/// Where the vault keeps its key, and whether the key can be read now. `None` for a vault
+/// without one. Changes nothing.
+#[allow(clippy::type_complexity)]
+pub fn key_status(
+    data_dir: &Path,
+    flag_path: Option<&Path>,
+) -> Result<Option<(KeySource, Result<(), MasterKeyError>)>, MasterKeyError> {
+    let env_path = std::env::var_os("CK_MASTER_KEY_PATH").map(PathBuf::from);
+    let source =
+        source_record::recorded_or_requested_source(data_dir, flag_path, env_path.as_deref())?;
+    let key_id = source_record::store_key_id(data_dir)?;
+    // Only a macOS vault from before the record can be sealed without having one.
+    let Some(source) = source.or(key_id.map(|_| KeySource::Keychain)) else {
+        return Ok(None);
+    };
+    let config = ResolverConfig {
+        data_dir: data_dir.into(),
+        source,
+    };
+    let open = match key_id {
+        Some(key_id) => super::resolve_for_db_read_only(&config, key_id),
+        None => super::resolve_read_only(&config),
+    };
+    Ok(Some((config.source, open.map(drop))))
 }
 
 pub(super) fn sealed_elsewhere(data_dir: &Path, state: StoreKeyState) -> MasterKeyError {
@@ -262,9 +316,19 @@ pub(super) fn recovery_source(
     for source in sources {
         // Every way is looked at before one is chosen. A key of another vault in any of
         // them must not be passed over.
-        match inspect_recovery_slots(backends(&source).as_ref(), data_dir, key_id) {
+        let backend = backends(&source);
+        match inspect_recovery_slots(backend.as_ref(), data_dir, key_id) {
             Ok(true) => return Ok((source, true)),
             Ok(false) => free.push(source),
+            // A home folder copied from another computer brings a key file that only the
+            // other computer can open. Recovery is the way out of that, so it doesn't
+            // stand in the way if the system does encrypt and open a key of its own.
+            Err(RecoveryCustodyError::Unavailable)
+                if source == KeySource::SystemCredential
+                    && only_unopenable(backend.as_ref(), data_dir) =>
+            {
+                free.push(source);
+            }
             Err(RecoveryCustodyError::Unavailable) => {}
             Err(RecoveryCustodyError::Occupied) => return Err(RecoveryCustodyError::Occupied),
         }
@@ -283,6 +347,15 @@ pub(super) fn recovery_source(
         .find(|source| only_way || try_store(backends(source).as_ref(), data_dir).is_ok())
         .map(|source| (source, false))
         .ok_or(RecoveryCustodyError::Unavailable)
+}
+
+fn only_unopenable(backend: &dyn MasterKeyStore, data_dir: &Path) -> bool {
+    [KeySlot::Current, KeySlot::Next].into_iter().all(|slot| {
+        matches!(
+            backend.load_slot(data_dir, slot),
+            Ok(None) | Err(MasterKeyError::NativeStoreUnavailable { .. })
+        )
+    })
 }
 
 pub(super) fn inspect_recovery_slots(

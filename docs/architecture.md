@@ -206,10 +206,14 @@ data, so changing one makes every existing vault unreadable. `scripts/endpoint-h
 refuses an unreviewed change to that list.
 
 The master key lives in one recorded backend, named in `<data_dir>/key-source`:
-`keychain` (macOS), `credential-manager` (Windows), `secret-service` (Linux), `password`
-(a Linux file sealed with a password, `resolver/password.rs`), or
+`keychain` (macOS), `credential-manager` (Windows), `secret-service`, `system-credential` or
+`password` (Linux; `password` is a file sealed with a password, `resolver/password.rs`), or
 `file:<absolute path>` for an operator-held key file outside the data directory. A key
 file inside the data directory is refused (`resolver::tests::key_under_data_dir_is_rejected`).
+A new vault on Linux takes the first of its two ways that passes a trial
+(`resolver::choice`). `system-credential` is a file that `systemd-creds --user` encrypted, in
+the folder `<data_dir>-key` beside the data directory, so that a copy of the data directory
+alone never holds both the records and the key (`resolver::key_folder`).
 Native stores keep a current and a next slot, so rotation re-wraps every record and the
 sealed audit key in one transaction and a crash at any cut point reopens under whichever
 key matches (`crash_after_rewrap_resolves_to_next_and_never_bricks` and its siblings in

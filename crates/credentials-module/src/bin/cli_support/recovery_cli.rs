@@ -5,6 +5,7 @@ mod online;
 
 use super::{
     admin_client::{self, RouteCommit},
+    cli_support::make_room::{self, Place, Room},
     descriptor_for, resolve_data_dir, resolve_subc_connection, resolver, store_path_in,
     tokio_block_on, CliError, EncryptedStore, FlagSpec, MasterKeyError, ParsedOptions,
     ResolverConfig, StoreError,
@@ -258,18 +259,22 @@ pub(super) fn help_text(verb: &str) -> &'static str {
         "recover" => {
             "ck auth recover --data-dir <folder> [--key-path <file>] [flags]\n\
             ck auth recover --from-backup --account-file <file> [--computer <32 hex>]\n\
-            \x20               [--recovery-file <file> [--passkey-secret-stdin]]\n\n\
+            \x20               [--recovery-file <file> [--passkey-secret-stdin]]\n\
+            \x20               [--set-aside]\n\n\
             \x20 --from-backup         recover a vault from Engram\n\
             \x20 --account-file <file> read the private account token for --from-backup\n\
             \x20 --computer <32 hex>   select the computer whose backup to restore\n\
             \x20 --recovery-file <file> use a password or passkey file instead of words\n\
-            \x20 --passkey-secret-stdin read the passkey secret from stdin\n\n\
+            \x20 --passkey-secret-stdin read the passkey secret from stdin\n\
+            \x20 --set-aside           move the vault or key that is in the place aside\n\n\
             NOTES\n\
             Stop the vault module before running either form. Without --from-backup,\n\
-            point --data-dir at the restored vault. Use --key-path for a key file\n\
-            instead of the OS key store.\n\n\
-            --from-backup requires Engram with private restore support. The destination\n\
-            (--data-dir or the default vault directory) must not already exist.\n\
+            point --data-dir at the restored vault.\n\n\
+            --from-backup requires Engram with private restore support. It puts the\n\
+            vault into --data-dir or the default vault directory. A vault there that\n\
+            never held anything moves aside by itself. One that holds something stays,\n\
+            unless you give --set-aside: then it moves with its key to a folder named\n\
+            <vault folder>.aside-<date> beside it, and still opens there.\n\
             Use ck account human-token --output <file> to create the account file.\n\
             Use --computer with a 32-character lowercase hex id to select a backup\n\
             computer when more than one has a recoverable vault.\n\n\
@@ -520,7 +525,9 @@ pub(super) fn cmd_recover(
         globals,
         options,
         prompt_recovery_input,
-        resolver::preflight_recovery_custody,
+        |data_dir, key_path, key_id| {
+            custody_with_room(data_dir, key_path, key_id, options.has_flag("--set-aside"))
+        },
     )?;
     complete_recover(
         verified,
@@ -539,7 +546,9 @@ pub(super) fn recover_with_held_key(
         data_dir,
         key_path,
         move || Ok(held_key),
-        resolver::preflight_recovery_custody,
+        |data_dir, key_path, key_id| custody_with_room(data_dir, key_path, key_id, false),
+        // The key store was looked at before the download, so this key is a new one.
+        || RecoveryRefusal::KeyStoreOccupied.into(),
     )?;
     complete_recover(
         verified,
@@ -547,6 +556,31 @@ pub(super) fn recover_with_held_key(
         RecoveryCustody::install_current,
         io::stdout(),
     )
+}
+
+/// The place for the recovered key. A copy of a key that was set aside earlier is removed,
+/// and with `--set-aside` any other vault's key moves aside.
+fn custody_with_room(
+    data_dir: &Path,
+    key_path: Option<&Path>,
+    key_id: credentials_core::KeyId,
+    set_aside: bool,
+) -> Result<RecoveryCustody, RecoveryCustodyError> {
+    let look = || resolver::preflight_recovery_custody(data_dir, key_path, key_id);
+    let first = look();
+    if key_path.is_some() || !matches!(first, Err(RecoveryCustodyError::Occupied)) {
+        return first;
+    }
+    let _ = resolver::finish_setting_aside(data_dir);
+    match look() {
+        Err(RecoveryCustodyError::Occupied) if set_aside => {
+            Room::Key
+                .make(data_dir)
+                .map_err(|_| RecoveryCustodyError::Unavailable)?;
+            look()
+        }
+        second => second,
+    }
 }
 
 fn complete_recover(
@@ -577,7 +611,8 @@ fn complete_recover(
             );
         }
     }
-    install_current(&custody, &master_key).map_err(custody_error)?;
+    install_current(&custody, &master_key)
+        .map_err(|_| make_room::key_store_unavailable(recovery_key_path(&custody)))?;
     custody
         .replace_source_record()
         .map_err(CliError::MasterKey)?;
@@ -606,7 +641,22 @@ fn preflight_recover(
         key_path.as_deref(),
         || read_recovery_key_with_prompt(options, prompt),
         inspect_custody,
+        || {
+            make_room::occupied(&Place {
+                data_dir: &data_dir,
+                key_path: key_path.as_deref(),
+                globals,
+                options,
+            })
+        },
     )
+}
+
+fn recovery_key_path(custody: &RecoveryCustody) -> Option<&Path> {
+    match &custody.config.source {
+        resolver::KeySource::OperatorPath { path } => Some(path),
+        _ => None,
+    }
 }
 
 pub(super) fn read_recovery_key(options: &ParsedOptions) -> Result<RecoveryKey, CliError> {
@@ -634,6 +684,7 @@ fn preflight_recover_at(
         Option<&Path>,
         credentials_core::KeyId,
     ) -> Result<RecoveryCustody, RecoveryCustodyError>,
+    occupied: impl FnOnce() -> CliError,
 ) -> Result<(AuthenticatedRecovery, RecoveryCustody), CliError> {
     require_existing_store(data_dir)?;
     let preflight = RecoveryPreflight::open(&descriptor_for(data_dir)).map_err(recover_error)?;
@@ -642,26 +693,16 @@ fn preflight_recover_at(
     let custody = match inspect_custody(data_dir, key_path, verified.key_id()) {
         // This Linux computer has no store for the key, so only a person's password is left.
         Err(RecoveryCustodyError::Unavailable)
-            if cfg!(target_os = "linux") && key_path.is_none() =>
+            if cfg!(target_os = "linux") && key_path.is_none() && io::stdin().is_terminal() =>
         {
-            if !io::stdin().is_terminal() {
-                return Err(RecoveryRefusal::KeyStoreUnavailable.with_detail(
-                    "this computer needs a password for the vault; run the command in a terminal",
-                ));
-            }
             super::password_cli::recovery_custody(data_dir)?
         }
-        result => result.map_err(custody_error)?,
+        result => result.map_err(|error| match error {
+            RecoveryCustodyError::Occupied => occupied(),
+            RecoveryCustodyError::Unavailable => make_room::key_store_unavailable(key_path),
+        })?,
     };
     Ok((verified, custody))
-}
-
-fn custody_error(error: RecoveryCustodyError) -> CliError {
-    match error {
-        RecoveryCustodyError::Unavailable => RecoveryRefusal::KeyStoreUnavailable,
-        RecoveryCustodyError::Occupied => RecoveryRefusal::KeyStoreOccupied,
-    }
-    .into()
 }
 
 fn recover_error(error: PreflightError) -> CliError {
@@ -672,7 +713,12 @@ fn recover_error(error: PreflightError) -> CliError {
             }
         }
         PreflightError::StoreUnreadable => RecoveryRefusal::RecoveryStoreUnreadable,
-        PreflightError::WrapMissing => RecoveryRefusal::RecoveryWrapMissing,
+        PreflightError::WrapMissing => {
+            return RecoveryRefusal::RecoveryWrapMissing.with_detail(
+                "this vault has no recovery files; to get a vault back from your Engram \
+                 backup, run ck auth recover --from-backup --account-file <file>",
+            )
+        }
         PreflightError::WrapUnreadable => RecoveryRefusal::RecoveryWrapUnreadable,
         PreflightError::InputInvalid => RecoveryRefusal::RecoveryInputInvalid,
         PreflightError::WrapStale => RecoveryRefusal::RecoveryWrapStale,
@@ -1840,7 +1886,9 @@ mod tests {
         assert_eq!(*backend.calls.borrow(), ["store", "read"]);
         let error = outcome.expect_err("a different Current key must refuse key_store_unavailable");
         assert_eq!(error.exit_code(), ExitCode::from(21));
-        assert_eq!(error.to_string(), "refused: key_store_unavailable");
+        assert!(error
+            .to_string()
+            .starts_with("refused: key_store_unavailable\nthe key can't be stored in '"));
         assert_eq!(
             fs::read(record).unwrap(),
             original,

@@ -70,13 +70,19 @@ impl KeyFolder {
         // stopped write left behind is replaced here instead of piling up.
         let temp = self.path.join(format!(".{name}.tmp"));
         remove_if_present(&temp)?;
-        let written = write_key_file(&temp, bytes)
-            .and_then(|()| std::fs::rename(&temp, &path).map_err(MasterKeyError::Io));
+        let written = write_key_file(&temp, bytes).and_then(|()| {
+            cortexkit_lease::durable_replace(&temp, &path).map_err(MasterKeyError::Io)
+        });
         if written.is_err() {
             let _ = std::fs::remove_file(&temp);
         }
-        written?;
-        fsync_parent_dir(&path).map_err(MasterKeyError::Io)
+        written
+    }
+
+    /// Give a file another name in the same folder.
+    pub(super) fn keep_as(&self, name: &str, new_name: &str) -> Result<(), MasterKeyError> {
+        cortexkit_lease::durable_replace(&self.path.join(name), &self.path.join(new_name))
+            .map_err(MasterKeyError::Io)
     }
 
     /// Remove a file, and the folder with it once nothing is left inside.

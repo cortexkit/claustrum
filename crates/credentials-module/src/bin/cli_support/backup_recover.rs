@@ -35,7 +35,10 @@ pub(crate) mod flow {
 
     use super::{CliError, ParsedOptions, RecoveryRefusal};
     use crate::{
-        cli_support::backup_account_file::{read_account_file, BackupAccount},
+        cli_support::{
+            backup_account_file::{read_account_file, BackupAccount},
+            make_room::{self, Place, Room},
+        },
         discover_subc_connection_file,
         engram_catalog::ENGRAM_CATALOG_JSON,
         recovery_cli, resolve_data_dir,
@@ -59,6 +62,7 @@ pub(crate) mod flow {
         pub(crate) key: RecoveryKey,
         pub(crate) route: ManagementRoute<BoxedRouteStream>,
         pub(crate) candidate: Candidate,
+        pub(crate) room: Room,
     }
 
     pub(crate) async fn run(
@@ -77,6 +81,7 @@ pub(crate) mod flow {
             key,
             mut route,
             candidate,
+            room,
         } = prepared;
 
         let publication = async {
@@ -91,6 +96,9 @@ pub(crate) mod flow {
                 .into_stream()
                 .ok_or_else(|| engram_unavailable("could not read the CortexKit module catalog"))?;
             check_catalog(&mut stream).await?;
+            let store = assembled.vault.join(&assembled.store);
+            make_room::check_key_file_is_for(&store, &data_dir, key_path.as_deref())?;
+            room.make(&data_dir)?;
             assembled.publish(&data_dir)
         }
         .await;
@@ -132,7 +140,13 @@ pub(crate) mod flow {
         if let Some(path) = key_path.as_deref() {
             recovery_cli::check_key_path(&data_dir, path)?;
         }
-        check_destination(&data_dir)?;
+        let place = Place {
+            data_dir: &data_dir,
+            key_path: key_path.as_deref(),
+            globals,
+            options,
+        };
+        let room = check_destination(&place)?;
 
         let account = read_account_file(Path::new(&account_file)).map_err(|code| {
             code.with_detail(
@@ -153,6 +167,7 @@ pub(crate) mod flow {
             key,
             route,
             candidate,
+            room,
         })
     }
 
@@ -160,12 +175,17 @@ pub(crate) mod flow {
         id.len() == 32 && id.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
     }
 
-    fn check_destination(data_dir: &Path) -> Result<(), CliError> {
+    /// Look at the place for the recovered vault before asking for anything or downloading.
+    fn check_destination(place: &Place) -> Result<Room, CliError> {
+        let data_dir = place.data_dir;
         let Some(parent) = data_dir.parent().filter(|_| data_dir.file_name().is_some()) else {
             return Err(RecoveryRefusal::BackupVaultExists
                 .with_detail("use a destination with a parent and a file name"));
         };
         match fs::symlink_metadata(data_dir) {
+            Ok(metadata) if metadata.is_dir() && data_dir.join("store.db").is_file() => {
+                return place.look_at_vault();
+            }
             Ok(_) => return Err(destination_exists(data_dir)),
             Err(error) if error.kind() == ErrorKind::NotFound => (),
             Err(_) => {
@@ -187,17 +207,15 @@ pub(crate) mod flow {
                 "could not create the destination's parent {}",
                 quote_path(parent)
             ))
-        })
+        })?;
+        place.look_at_key()
     }
 
     fn destination_exists(data_dir: &Path) -> CliError {
-        let path = quote_path(data_dir);
-        let detail = if fs::symlink_metadata(data_dir.join("store.db")).is_ok() {
-            format!("a vault already exists; use ck auth recover --data-dir {path}")
-        } else {
-            format!("the destination {path} already exists; move it aside and rerun")
-        };
-        RecoveryRefusal::BackupVaultExists.with_detail(detail)
+        RecoveryRefusal::BackupVaultExists.with_detail(format!(
+            "the destination {} already exists; move it aside and rerun",
+            quote_path(data_dir)
+        ))
     }
 
     #[cfg(unix)]
@@ -1086,6 +1104,8 @@ pub(crate) mod flow {
             let scratch = TestTempDir::new("backup-recover-preflight");
             let data_dir = scratch.path().join("vaults/new");
             let key_path = data_dir.join("operator-key");
+            // A key file, so that the test never looks at the key store of the computer.
+            let free_key_path = scratch.path().join("free-key");
             let data_dir_arg = data_dir.to_str().unwrap();
             let mut args = vec![
                 "recover",
@@ -1111,7 +1131,8 @@ pub(crate) mod flow {
             assert!(matches!(run_cli(&args), Err(CliError::MasterKey(_))));
             assert!(!data_dir.parent().unwrap().exists());
 
-            args.truncate(args.len() - 2);
+            args.pop();
+            args.push(free_key_path.to_str().unwrap());
             fs::create_dir_all(&data_dir).unwrap();
             refusal(run_cli(&args), 32, "move it aside");
             assert!(data_dir.read_dir().unwrap().next().is_none());
@@ -1133,6 +1154,17 @@ pub(crate) mod flow {
         #[test]
         fn backup_destination_refuses_existing_names_and_makes_only_private_parents() {
             let scratch = TestTempDir::new("backup-recover-destination");
+            let key_path = scratch.path().join("free-key");
+            let globals = ParsedOptions::default();
+            let options = ParsedOptions::default();
+            let check_destination = |data_dir: &Path| {
+                check_destination(&Place {
+                    data_dir,
+                    key_path: Some(&key_path),
+                    globals: &globals,
+                    options: &options,
+                })
+            };
             refusal(
                 check_destination(Path::new("/")),
                 32,
@@ -1146,7 +1178,7 @@ pub(crate) mod flow {
             assert!(!scratch.path().join("missing").exists());
 
             let vault = scratch.path().join("one/two/o'vault");
-            check_destination(&vault).unwrap();
+            assert_eq!(check_destination(&vault).unwrap(), Room::Free);
             assert!(!vault.exists());
             for parent in ["one", "one/two"] {
                 assert_private_dir(&scratch.path().join(parent));
@@ -1161,9 +1193,13 @@ pub(crate) mod flow {
             fs::write(&vault, []).unwrap();
             refusal(check_destination(&vault), 32, "move it aside");
             fs::remove_file(&vault).unwrap();
-            fs::create_dir(&vault).unwrap();
+            create_private_dir(&vault).unwrap();
             refusal(check_destination(&vault), 32, "move it aside");
-            fs::write(vault.join("store.db"), []).unwrap();
+            fs::write(vault.join("store.db"), b"not a database").unwrap();
+            let message = refusal(check_destination(&vault), 32, "that holds something");
+            assert!(!message.contains("To recover that vault itself"));
+            fs::create_dir(vault.join("recovery")).unwrap();
+            fs::write(vault.join("recovery/wrap"), []).unwrap();
             refusal(
                 check_destination(&vault),
                 32,
@@ -1173,6 +1209,8 @@ pub(crate) mod flow {
             assert!(quote_path(&vault).ends_with("o'\\''vault'"));
             #[cfg(windows)]
             assert!(quote_path(&vault).ends_with("o''vault'"));
+            fs::write(&key_path, []).unwrap();
+            refusal(check_destination(&vault), 20, "is there already");
         }
 
         #[tokio::test]
@@ -1453,6 +1491,7 @@ pub(crate) mod flow {
                 data_dir,
                 key_path: None,
                 key: RecoveryKey::new([7; 32]),
+                room: Room::Free,
                 candidate: Candidate {
                     computer: FIRST.into(),
                     generation: 17,

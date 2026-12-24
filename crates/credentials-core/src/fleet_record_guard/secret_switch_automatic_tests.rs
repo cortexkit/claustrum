@@ -10,6 +10,9 @@ const NOW: u64 = 1_000;
 /// `forwarded_rig`'s helpers give temporary permissions and requests this end.
 const FAR_END: i64 = 9_999_999_999_999;
 
+/// One change to a vault that is ready to move.
+type Change = fn(&EncryptedStore);
+
 /// A forwarding vault that meets every condition the store knows: bot permissions on cards,
 /// a named fleet, and one delivery receipt for it.
 fn ready_rig() -> (TestTempDir, StorageDescriptor, EncryptedStore) {
@@ -123,7 +126,7 @@ fn a_vault_with_nothing_to_lose_moves_once_and_files_no_card() {
 
 #[test]
 fn one_live_old_permission_of_any_kind_keeps_the_vault_where_it_is() {
-    let seeds: [(&str, fn(&EncryptedStore), AutomaticSwitchHold); 5] = [
+    let seeds: [(&str, Change, AutomaticSwitchHold); 5] = [
         (
             "an agent's permission",
             |store| agent_grant(store, "a", "permanent", "head", "scope", Some(AGENT), ""),
@@ -182,7 +185,7 @@ fn one_live_old_permission_of_any_kind_keeps_the_vault_where_it_is() {
 #[test]
 fn an_open_request_holds_the_vault_until_its_end() {
     for file in [
-        (|store: &EncryptedStore| pending(store, "r", "approve", false)) as fn(&EncryptedStore),
+        (|store: &EncryptedStore| pending(store, "r", "approve", false)) as Change,
         |store| pending(store, "r", "delete", false),
         |store| pending_connection(store, "r"),
     ] {
@@ -206,7 +209,7 @@ fn an_open_request_holds_the_vault_until_its_end() {
 
 #[test]
 fn each_missing_condition_of_this_vault_holds_it_and_writes_nothing() {
-    let cases: [(fn(&EncryptedStore), AutomaticSwitchHold); 7] = [
+    let cases: [(Change, AutomaticSwitchHold); 7] = [
         (
             |store| {
                 sql(

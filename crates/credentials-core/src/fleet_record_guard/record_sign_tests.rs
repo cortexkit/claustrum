@@ -638,7 +638,7 @@ fn deny_sign_replays_connected_devices_fleet_deny_v1() {
         .decode(delivered["container_b64url"].as_str().unwrap())
         .unwrap();
     let mut delivered: Value = serde_json::from_slice(&delivered).unwrap();
-    // The set was signed with another computer's test key.
+    // The samples' signature was made with another test key, so only the rest can match.
     for container in [&mut container, &mut delivered] {
         assert!(container["signature"].take().is_string());
     }

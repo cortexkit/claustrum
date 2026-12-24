@@ -1231,6 +1231,10 @@ pub(super) async fn write_entry(
 }
 
 #[cfg(test)]
+#[path = "sync_mesh_tests.rs"]
+mod mesh_tests;
+
+#[cfg(test)]
 mod tests {
     use base64::{engine::general_purpose::STANDARD, Engine as _};
     use cortexkit_store::{open_sqlite, Isolation, StorageBackend, StorageDescriptor};

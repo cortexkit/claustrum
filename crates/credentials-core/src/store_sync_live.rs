@@ -729,6 +729,38 @@ impl EncryptedStore {
         })?)
     }
 
+    /// Item id and payload of a credential's live sync items, own and received, and
+    /// whether each is the one in use.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn live_sync_payloads_for_test(
+        &self,
+        id: &str,
+    ) -> Result<Vec<(String, Vec<u8>, bool)>, StoreOpError> {
+        Ok(self.store.with_read(|conn| {
+            let retained = apply::load_retained(conn, &self.key)?;
+            let mut live = read_live(conn, &self.key, "", &retained)?;
+            let name = ItemName {
+                domain: Domain::Credential,
+                id: id.into(),
+            };
+            let in_use = backings(conn)?.remove(&name);
+            Ok(live
+                .by_name
+                .remove(&name)
+                .unwrap_or_default()
+                .into_iter()
+                .filter_map(|candidate| match candidate.value {
+                    SyncValue::Credential(value) => {
+                        let used = in_use.as_ref() == Some(&candidate.id);
+                        let payload = value.record.payload.expose().to_vec();
+                        Some((candidate.id, payload, used))
+                    }
+                    SyncValue::Secret(..) => None,
+                })
+                .collect())
+        })?)
+    }
+
     /// Before building an ordinary outgoing list for this recipient, require
     /// `Ok(true)`. `Ok(false)` records `own_item_unreadable`; an error also
     /// blocks publication. Do not gate key entries, `ended`, or empty abandon

@@ -95,10 +95,15 @@ async-trait = "0.1"
 # negotiated_protocol` measures what each provider token endpoint would negotiate
 # without the pin.
 #
-# Keep reqwest's WebPKI roots and install the AWS-LC provider in our code.
-# The Message Bus dependency also enables ring, so rustls cannot pick automatically.
+# Keep reqwest's rustls connector (`__rustls` via the manual-roots feature) without
+# reqwest's built-in WebPKI root list: clients pass preconfigured `cortexkit-tls`
+# settings (`use_preconfigured_tls`), which check the built-in Mozilla roots first and
+# the computer's own list only for an unknown issuer, and set ALPN themselves.
+# Install the AWS-LC provider in our code. The Message Bus dependency also enables ring,
+# so rustls cannot pick automatically.
+cortexkit-tls = "0.1.0"
 reqwest = { version = "0.12", default-features = false, features = [
-  "rustls-tls-webpki-roots-no-provider",
+  "rustls-tls-manual-roots-no-provider",
   "json",
   "http2",
 ] }

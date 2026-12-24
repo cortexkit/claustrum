@@ -18,7 +18,7 @@
 //!
 //! Run with: cargo run -p credentials-core --example negotiated_protocol
 
-use credentials_core::http::{ensure_tls_provider, ReqwestTransport};
+use credentials_core::http::{ensure_tls_provider, tls_client_config, ReqwestTransport};
 use credentials_core::refresh_adapters::{
     anthropic, antigravity, cursor, devin, github_app, github_copilot, google, kimi, meta, openai,
     snowflake, xai, HttpTransport,
@@ -73,8 +73,17 @@ async fn main() {
     // now a measurement of what the workspace's feature set MAKES AVAILABLE, not of
     // what production does. Both are worth knowing and they are no longer the same
     // thing: this arm says what would happen if the pin were removed, which is the
-    // question anyone removing it will have.
+    // question anyone removing it will have. Certificate trust and ALPN are set as
+    // they are for clients that offer HTTP/2.
+    let tls = match tls_client_config(&["h2", "http/1.1"]) {
+        Ok(tls) => tls,
+        Err(why) => {
+            eprintln!("could not configure TLS: {why}");
+            std::process::exit(1);
+        }
+    };
     let client = match reqwest::Client::builder()
+        .use_preconfigured_tls(tls)
         .timeout(std::time::Duration::from_secs(15))
         .build()
     {
@@ -125,7 +134,15 @@ async fn main() {
     // the same servers in the same run.
     println!();
     println!("control: the same client restricted to HTTP/1.1 (the pre-change shape)");
+    let control_tls = match tls_client_config(&["http/1.1"]) {
+        Ok(tls) => tls,
+        Err(why) => {
+            eprintln!("could not configure control TLS: {why}");
+            std::process::exit(1);
+        }
+    };
     let control = match reqwest::Client::builder()
+        .use_preconfigured_tls(control_tls)
         .timeout(std::time::Duration::from_secs(15))
         .http1_only()
         .build()

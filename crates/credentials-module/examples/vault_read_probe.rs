@@ -1911,7 +1911,24 @@ async fn print_anthropic_headers(key: &[u8]) {
         println!("   anthropic-headers: payload is not UTF-8, nothing sent");
         return;
     };
-    let response = reqwest::Client::new()
+    let tls = match credentials_core::http::tls_client_config(&["h2", "http/1.1"]) {
+        Ok(tls) => tls,
+        Err(error) => {
+            println!("   anthropic-headers: could not configure TLS: {error}");
+            return;
+        }
+    };
+    let client = match reqwest::Client::builder()
+        .use_preconfigured_tls(tls)
+        .build()
+    {
+        Ok(client) => client,
+        Err(error) => {
+            println!("   anthropic-headers: could not build HTTP client: {error}");
+            return;
+        }
+    };
+    let response = client
         .get("https://api.anthropic.com/v1/models")
         .header("x-api-key", key.trim())
         .header("anthropic-version", "2023-06-01")
@@ -1948,7 +1965,23 @@ async fn probe_meta_cache(key: &[u8], model: &str) {
         return;
     };
     let auth = format!("Bearer {}", key.trim());
-    let client = reqwest::Client::new();
+    let tls = match credentials_core::http::tls_client_config(&["h2", "http/1.1"]) {
+        Ok(tls) => tls,
+        Err(error) => {
+            println!("   meta-cache: could not configure TLS: {error}");
+            return;
+        }
+    };
+    let client = match reqwest::Client::builder()
+        .use_preconfigured_tls(tls)
+        .build()
+    {
+        Ok(client) => client,
+        Err(error) => {
+            println!("   meta-cache: could not build HTTP client: {error}");
+            return;
+        }
+    };
     // A fixed, deterministic prefix well over 4k tokens; a run nonce keeps it from
     // matching any earlier probe's cache entry, so a hit can only come from this run.
     let nonce = std::process::id();
@@ -2008,7 +2041,23 @@ async fn print_meta_models(key: &[u8], model: &str) {
         println!("   meta-models: payload is not UTF-8, nothing sent");
         return;
     };
-    let client = reqwest::Client::new();
+    let tls = match credentials_core::http::tls_client_config(&["h2", "http/1.1"]) {
+        Ok(tls) => tls,
+        Err(error) => {
+            println!("   meta-models: could not configure TLS: {error}");
+            return;
+        }
+    };
+    let client = match reqwest::Client::builder()
+        .use_preconfigured_tls(tls)
+        .build()
+    {
+        Ok(client) => client,
+        Err(error) => {
+            println!("   meta-models: could not build HTTP client: {error}");
+            return;
+        }
+    };
     let auth = format!("Bearer {}", key.trim());
     match client
         .get("https://api.meta.ai/v1/models")

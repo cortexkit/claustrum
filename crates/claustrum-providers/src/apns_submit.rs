@@ -302,7 +302,10 @@ pub async fn submit(
         req = req.header(name, value);
     }
 
-    let response = req.send().await.map_err(|e| e.to_string())?;
+    let response = req
+        .send()
+        .await
+        .map_err(|e| crate::http::transport_error_text(&e))?;
     let status = response.status().as_u16();
     // Read apns-id BEFORE consuming the body: it is Apple's identifier for the
     // notification and the only handle a support conversation can use, so losing it

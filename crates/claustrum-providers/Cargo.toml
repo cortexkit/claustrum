@@ -18,6 +18,7 @@ serde_json = { workspace = true }
 async-trait = { workspace = true }
 reqwest = { workspace = true }
 rustls = { workspace = true }
+cortexkit-tls = { workspace = true }
 chrono = { workspace = true }
 url = { workspace = true }
 tokio = { workspace = true }

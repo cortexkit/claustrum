@@ -87,6 +87,8 @@ The macOS programs are Developer ID signed and notarized, so Gatekeeper can appr
 program extracted from a browser-downloaded ZIP; macOS may contact Apple for its ticket.
 For manual downloads, see the [release asset names](docs/operator-runbook.md#release-assets).
 
+On networks that inspect connections, CortexKit uses the certificates your computer trusts.
+
 - [Operator runbook](docs/operator-runbook.md): install, master key, logins, grants and
   enrollments, backups and restore, key rotation, deploy and rollback.
 - [Wire contract](docs/wire-contract-v1.md): the consumer-facing read surface.

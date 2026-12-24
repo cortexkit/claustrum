@@ -102,7 +102,7 @@ impl RefreshAdapter for GithubCopilotAdapter {
                     scope: Default::default(),
                 })
             }
-            401 => Err(RefreshError::InvalidGrant(
+            401 if !response.is_html_page() => Err(RefreshError::InvalidGrant(
                 "GitHub OAuth token was rejected by Copilot".into(),
             )),
             403 => Err(forbidden(&response.body)),

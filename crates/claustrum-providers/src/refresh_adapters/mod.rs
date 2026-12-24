@@ -405,6 +405,17 @@ pub struct HttpResponse {
     pub body: Vec<u8>,
 }
 
+impl HttpResponse {
+    /// True if the body is an HTML page. A proxy, filter or CDN in front of a token
+    /// endpoint sends such a page; the endpoint itself does not. Some of them put white
+    /// space or a byte order mark before the page.
+    pub(crate) fn is_html_page(&self) -> bool {
+        let body = self.body.trim_ascii_start();
+        let body = body.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(body);
+        body.trim_ascii_start().starts_with(b"<")
+    }
+}
+
 /// Minimal `application/x-www-form-urlencoded` encoder for the form-POST refresh
 /// adapters (Google, xAI). Percent-encodes everything outside the unreserved set,
 /// so OAuth token/secret values (which contain `/`, `+`, `=`) are escaped safely.
@@ -631,6 +642,79 @@ mod token_response_rules {
                 tokens.refresh_token.expose(),
                 rotated.unwrap_or("old-refresh")
             );
+        }
+    }
+    #[test]
+    fn only_a_body_that_starts_with_a_tag_is_an_html_page() {
+        let is_page = |body: &[u8]| {
+            HttpResponse {
+                status: 401,
+                body: body.to_vec(),
+            }
+            .is_html_page()
+        };
+        for page in [
+            b"<html>".as_slice(),
+            b" \r\n\t<!DOCTYPE html>",
+            b"\xEF\xBB\xBF<html>",
+            b"\n\xEF\xBB\xBF\n<html>",
+        ] {
+            assert!(is_page(page), "{page:?}");
+        }
+        for answer in [
+            b"".as_slice(),
+            b" \n",
+            b"\xEF\xBB\xBF",
+            b"rejected",
+            b"token <expired>",
+            br#"{"error":"invalid_grant"}"#,
+            b"\xEF\xBB\xBF{\"error\":\"<html>\"}",
+        ] {
+            assert!(!is_page(answer), "{answer:?}");
+        }
+    }
+    #[tokio::test]
+    async fn an_html_page_never_declares_a_login_dead() {
+        let credential = crate::oauth::OAuthCredential {
+            // Meta stores its session as JSON; the other adapters treat this as opaque.
+            refresh_token: r#"{"identity_token":"old-refresh"}"#.to_string().into(),
+            token_url: "https://provider.example/token".into(),
+            ..credential()
+        };
+        let mut asked = std::collections::BTreeSet::new();
+        let mut wrong = Vec::new();
+        for adapter in registered_refresh_adapters(std::path::PathBuf::from("unused")) {
+            for status in [400u16, 401, 403] {
+                let page = || {
+                    Ok(HttpResponse {
+                        status,
+                        body: b"\xEF\xBB\xBF\r\n <!DOCTYPE html><html><body>Sign in</body></html>"
+                            .to_vec(),
+                    })
+                };
+                let http = FixtureTransport::new(vec![page(), page(), page()]);
+                let result = adapter.refresh(&credential, &http).await;
+                // An adapter that refuses this credential before it asks is not under test.
+                if http.requests().is_empty() {
+                    continue;
+                }
+                asked.insert(adapter.name().to_string());
+                if !matches!(result, Err(RefreshError::Status(got, _)) if got == status) {
+                    wrong.push(format!("{} {status}: {result:?}", adapter.name()));
+                }
+            }
+        }
+        assert!(wrong.is_empty(), "{wrong:#?}");
+        for name in [
+            "anthropic",
+            "cursor",
+            "openai",
+            "snowflake",
+            "xai",
+            "github-copilot",
+            "meta",
+        ] {
+            assert!(asked.contains(name), "{name} sent no request: {asked:?}");
         }
     }
     #[tokio::test]

@@ -218,7 +218,7 @@ async fn mint_key(
     {
         return Err(RefreshError::SubscriptionRequired);
     }
-    if response.status == 401 || response.status == 403 {
+    if matches!(response.status, 401 | 403) && !response.is_html_page() {
         return Err(RefreshError::InvalidGrant(
             "Meta session expired; re-login required".into(),
         ));

@@ -1480,7 +1480,7 @@ pub(super) fn cmd_usable(global: &GlobalArgs) -> Result<(), CliError> {
                 // attempt a refresh -- so there is no next get, and the phrase invites
                 // an operator to wait for a recovery that cannot arrive.
                 //
-                // Live instance: oauth:anthropic:ufuk3 sat needs_reauth for five hours
+                // Live instance: one login sat needs_reauth for five hours
                 // reading "refreshes on next get", while three sibling anthropic
                 // accounts refreshed normally around it.
                 let refresh_reachable = row.state != "needs_reauth";

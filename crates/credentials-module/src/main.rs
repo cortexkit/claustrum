@@ -6396,7 +6396,7 @@ mod tests {
         )
     }
 
-    const DEPOSIT_COOKIE_ID: &str = "cookie:ollama.com:ufuk";
+    const DEPOSIT_COOKIE_ID: &str = "cookie:example.com:ada";
 
     fn deposit_cookie_params() -> serde_json::Value {
         json!({"id": DEPOSIT_COOKIE_ID, "cookie": "session=abc", "consent_ref": "consent-123"})
@@ -6908,7 +6908,7 @@ mod tests {
             assert!(!entry.alarm);
             assert_ne!(
                 entry.payload_hash.as_deref(),
-                Some("d523e692e03fc04a7700e325960047a0283a062980239e5ea7ad03b4eac9bcb7")
+                Some("0b923ceb59994b10c0369c3ce28c0925816242305ed3cf4cfa9943682a794184")
             );
             assert_eq!(entry.payload_hash.as_deref(), Some(fingerprint.as_str()));
         }

@@ -67,15 +67,15 @@ mod tests {
     fn deposit_cookie_hash_matches_independently_computed_literal_preimage() {
         // Computed with Python hashlib and struct.pack('>I', length), independently
         // of the Rust helper. The inner digest below is 32 raw bytes.
-        let preimage = "636b2d6465706f7369742d636f6f6b69652f763100000016636f6f6b69653a6f6c6c616d612e636f6d3a7566756b0000000b636f6e73656e742d313233a47daa9671e781e941fe41c1fd65a2115d045c0f02f061b11e8511a512278a79";
+        let preimage = "636b2d6465706f7369742d636f6f6b69652f763100000016636f6f6b69653a6578616d706c652e636f6d3a6164610000000b636f6e73656e742d313233a47daa9671e781e941fe41c1fd65a2115d045c0f02f061b11e8511a512278a79";
         let bytes: Vec<u8> = (0..preimage.len())
             .step_by(2)
             .map(|i| u8::from_str_radix(&preimage[i..i + 2], 16).unwrap())
             .collect();
-        let expected = "d523e692e03fc04a7700e325960047a0283a062980239e5ea7ad03b4eac9bcb7";
+        let expected = "0b923ceb59994b10c0369c3ce28c0925816242305ed3cf4cfa9943682a794184";
         assert_eq!(format!("{:x}", Sha256::digest(&bytes)), expected);
         assert_eq!(
-            deposit_cookie_payload_hash("cookie:ollama.com:ufuk", "consent-123", b"session=abc"),
+            deposit_cookie_payload_hash("cookie:example.com:ada", "consent-123", b"session=abc"),
             expected
         );
     }

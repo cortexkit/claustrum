@@ -4,12 +4,12 @@
     "params": {
       "consent_ref": "consent-123",
       "cookie": "session=fixture-redeposit",
-      "id": "cookie:ollama.com:ufuk"
+      "id": "cookie:example.com:ada"
     }
   },
   "response": {
     "result": {
-      "id": "cookie:ollama.com:ufuk",
+      "id": "cookie:example.com:ada",
       "outcome": "replaced",
       "record_version": 2
     }

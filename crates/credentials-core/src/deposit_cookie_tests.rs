@@ -2,9 +2,9 @@ use super::*;
 use crate::secret::Secret;
 use crate::store::taxonomy_tests::{rig, sqlite};
 
-const ID: &str = "cookie:ollama.com:ufuk";
+const ID: &str = "cookie:example.com:ada";
 const CALLER: &str = "reserved:cerebellum";
-const HASH: &str = "d523e692e03fc04a7700e325960047a0283a062980239e5ea7ad03b4eac9bcb7";
+const HASH: &str = "0b923ceb59994b10c0369c3ce28c0925816242305ed3cf4cfa9943682a794184";
 
 fn deposit(store: &EncryptedStore) -> Result<DepositCookieOutcome, StoreOpError> {
     store.deposit_cookie(

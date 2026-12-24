@@ -2094,17 +2094,17 @@ fn transfer_accept_refuses_an_id_held_by_a_remote_record() {
 #[test]
 fn deposit_cookie_refuses_an_id_held_by_a_remote_record() {
     let (_root, store) = rig("federation-cookie", 200);
-    add_remote(&store, "cookie:ollama.com:ufuk");
+    add_remote(&store, "cookie:example.com:ada");
     let result = store
         .deposit_cookie(
-            "cookie:ollama.com:ufuk",
+            "cookie:example.com:ada",
             &Secret::new("session=abc".to_owned()),
             "consent-123",
             None,
             "reserved:cerebellum",
         )
         .map(|_| serde_json::Value::Null);
-    assert_refused_as_remote(&store, "cookie:ollama.com:ufuk", result);
+    assert_refused_as_remote(&store, "cookie:example.com:ada", result);
 }
 
 #[test]

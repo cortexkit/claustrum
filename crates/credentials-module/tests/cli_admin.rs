@@ -6430,7 +6430,7 @@ fn events_discloses_that_the_retention_cap_discarded_older_rows() {
 ///
 /// The old line said "refreshes on next get" for both, which is true of the MATERIAL
 /// and false of the RECORD -- and it invites an operator to wait for a recovery that
-/// cannot arrive. Live instance: oauth:anthropic:ufuk3 read that way for five hours
+/// cannot arrive. Live instance: one login read that way for five hours
 /// while three sibling accounts refreshed normally around it.
 ///
 /// Both arms asserted together, because the fix is a discrimination: making every

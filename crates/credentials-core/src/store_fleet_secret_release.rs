@@ -272,7 +272,7 @@ impl EncryptedStore {
                         for state in mismatched {
                             state.hold(&records)?;
                         }
-                        if let Err(error) = super::super::fleet_agent_cards::prepare(
+                        match super::super::fleet_agent_cards::prepare(
                             raw,
                             &records,
                             &guard,
@@ -282,13 +282,15 @@ impl EncryptedStore {
                             CardSubject::Secret(&record),
                             now,
                         )? {
+                            Ok(open) => self.note_agent_card_ask(open.as_deref()),
                             // The card producer finds nothing only when the call names no
                             // agent to ask for.
-                            return Ok(Err(if error == SecretError::NotFound {
-                                SecretUseRefusal::not_found(NotFoundReason::NoFonso)
-                            } else {
-                                error.into()
-                            }));
+                            Err(SecretError::NotFound) => {
+                                return Ok(Err(SecretUseRefusal::not_found(
+                                    NotFoundReason::NoFonso,
+                                )))
+                            }
+                            Err(error) => return Ok(Err(error.into())),
                         }
                     } else {
                         if gated {
@@ -378,7 +380,10 @@ impl EncryptedStore {
             },
             now,
         )?;
-        Ok(filed.map(|()| None))
+        Ok(filed.map(|open| {
+            self.note_agent_card_ask(open.as_deref());
+            None
+        }))
     }
 
     pub fn secret_release_mode_is_fleet(&self) -> Result<bool, SecretError> {

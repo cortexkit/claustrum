@@ -23,6 +23,9 @@ use serde_json::{json, Value};
 #[path = "store_fleet_agent_answers.rs"]
 mod answers;
 pub(in crate::store) use answers::CardItem;
+#[path = "store_fleet_agent_card_asks.rs"]
+mod asks;
+pub(in crate::store) use asks::CardAsks;
 #[path = "store_secret_card_cleanup.rs"]
 mod cleanup;
 pub(in crate::store) use cleanup::NEVER_CLEANED;
@@ -125,6 +128,7 @@ pub(super) fn ssh_local_use(local: &LocalUse, name: &str, fingerprint: &str) -> 
 /// so `approval_required` never stands for a card nobody can see. Keep a pending card's filed
 /// bytes intact: direct approval can refuse an old issuer with `wrong_computer`, while feed
 /// settlement still checks the answer against the original statement digest.
+/// Returns the request id of the card that is open for this call, if there is one.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn prepare(
     tx: &Transaction<'_>,
@@ -135,14 +139,14 @@ pub(super) fn prepare(
     call: &SecretUse,
     subject: CardSubject<'_>,
     now: i64,
-) -> rusqlite::Result<Result<(), SecretError>> {
+) -> rusqlite::Result<Result<Option<String>, SecretError>> {
     // Admission may have read forwarded mode just before the vault switched to fleet.
     let Some(agent) = call.agent_id.as_deref() else {
         return Ok(Err(SecretError::NotFound));
     };
     let fleet = records.current_fleet()?;
     if fleet.is_empty() {
-        return Ok(Ok(()));
+        return Ok(Ok(None));
     }
     let incarnation = subject.incarnation();
     let local_program = matches!(call.target, UseTarget::LocalProgram(_));
@@ -164,7 +168,7 @@ pub(super) fn prepare(
         |r| r.get(0),
     )?;
     if latest.is_some_and(|latest| epoch < latest) {
-        return Ok(Ok(()));
+        return Ok(Ok(None));
     }
     answers::close_ended_answers(tx, now)?;
     // A head card whose local answer still awaits its signature check stays current.
@@ -189,8 +193,9 @@ pub(super) fn prepare(
     )?;
     if let UseTarget::LocalProgram(local) = &call.target {
         let reviewed = subject.stored_local_use(&call.name, local);
-        if answers::open_local_card(tx, machine, asking, call, incarnation, &reviewed)? {
-            return Ok(Ok(()));
+        let open = answers::open_local_card(tx, machine, asking, call, incarnation, &reviewed)?;
+        if open.is_some() {
+            return Ok(Ok(open));
         }
     } else {
         let prior: Option<(String, bool)> = tx.query_row(
@@ -204,7 +209,7 @@ pub(super) fn prepare(
             |r| Ok((r.get(0)?, r.get(1)?)),
         ).optional()?;
         match prior {
-            Some((_, true)) => return Ok(Ok(())),
+            Some((id, true)) => return Ok(Ok(Some(id))),
             Some((id, false)) => close(tx, &id)?,
             None => {}
         }
@@ -319,7 +324,7 @@ pub(super) fn prepare(
         params![id, fleet, machine, head, call.name, incarnation, asking.owner, asking.kind,
             asking.scope_ref, epoch, call.coverage, encode(&body)?, expiry, local_program],
     )?;
-    Ok(Ok(()))
+    Ok(Ok(Some(id)))
 }
 
 fn encode(value: &Value) -> rusqlite::Result<Vec<u8>> {

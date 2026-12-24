@@ -1043,7 +1043,8 @@ async fn run(
     let cingulate = Cingulate::new(outbound);
     let mut acknowledged = Some(0);
     loop {
-        let mut next = Instant::now() + PASS_INTERVAL;
+        let started = Instant::now();
+        let mut next = started + PASS_INTERVAL;
         let active = run_pass(&cingulate, store, phone, &mut acknowledged).await;
         waiting(active);
         if active {
@@ -1051,6 +1052,11 @@ async fn run(
             // A tick elapsed during the pass is discarded, not queued behind it.
             if next <= now {
                 next = now + PASS_INTERVAL;
+            }
+            // Approvals hears that nobody waits for a card at that moment, not with the next
+            // ordinary pass after it.
+            if let Some(unasked) = store.next_unasked_agent_card(started) {
+                next = next.min(unasked);
             }
             tokio::select! {
                 () = phone.wake().notified() => {},

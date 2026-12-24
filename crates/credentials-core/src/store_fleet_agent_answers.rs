@@ -178,8 +178,8 @@ fn decline(tx: &Transaction<'_>, card: &Card, now: i64) -> rusqlite::Result<()> 
     reject(tx, &card.request_id)
 }
 
-/// Whether an open card already asks for exactly this local-program use, `reviewed`, for the
-/// same agent and asking scope. Several different uses can wait side by side, so the stored
+/// The request id of the open card that already asks for exactly this local-program use,
+/// `reviewed`, for the same agent and asking scope. Several different uses can wait side by side, so the stored
 /// statement of each open card is compared.
 pub(super) fn open_local_card(
     tx: &Transaction<'_>,
@@ -188,7 +188,7 @@ pub(super) fn open_local_card(
     call: &SecretUse,
     incarnation: &str,
     reviewed: &str,
-) -> rusqlite::Result<bool> {
+) -> rusqlite::Result<Option<String>> {
     let mut open = tx.prepare(
         "SELECT request_id FROM secret_agent_cards
           WHERE active = 1 AND local_program = 1 AND computer_id = ?1 AND secret_name = ?2
@@ -220,10 +220,10 @@ pub(super) fn open_local_card(
         if statement["agent_id"].as_str() == call.agent_id.as_deref()
             && local_use(&card, &statement).flatten().as_deref() == Some(reviewed)
         {
-            return Ok(true);
+            return Ok(Some(id));
         }
     }
-    Ok(false)
+    Ok(None)
 }
 
 /// Whether the person declined this agent and secret so recently that no new card is filed.

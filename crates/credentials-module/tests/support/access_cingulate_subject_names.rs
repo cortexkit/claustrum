@@ -27,10 +27,10 @@ const GRANTS: &str = "grant-payload-v2/v1";
 const NAMES: &str = "grant-subject-names/v1";
 
 /// Fix the filing clock on this thread, and restore it when dropped.
-struct FixedClock(Option<i64>);
+pub(super) struct FixedClock(Option<i64>);
 
 impl FixedClock {
-    fn at(now: i64) -> Self {
+    pub(super) fn at(now: i64) -> Self {
         Self(crate::secret_phone::APPROVAL_TEST_CLOCK_MS.replace(Some(now)))
     }
 }

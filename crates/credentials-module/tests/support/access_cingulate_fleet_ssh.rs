@@ -42,7 +42,7 @@ fn userauth() -> Vec<u8> {
     data
 }
 
-fn seed_ssh_key(f: &Fixture) {
+pub(super) fn seed_ssh_key(f: &Fixture) {
     let store = &f.rig.store;
     store
         .set_secret_local_programs_audited(true, AuditCtx::admin(AuditOp::SecretLocalProgramsSet))
@@ -73,14 +73,14 @@ fn seed_ssh_key(f: &Fixture) {
         .unwrap();
 }
 
-fn ssh_sign_params(stamp: impl serde::Serialize) -> Value {
+pub(super) fn ssh_sign_params(stamp: impl serde::Serialize) -> Value {
     json!({"key":SSH_KEY, "stamp":stamp,
         "target":{"user":"alice","host":"127.0.0.1","port":22},
         "command":"ssh alice@127.0.0.1", "workdir":"/home/alice",
         "data":BASE64_URL_SAFE_NO_PAD.encode(userauth())})
 }
 
-fn ssh_sign(f: &Fixture, params: &Value, now: i64) -> Value {
+pub(super) fn ssh_sign(f: &Fixture, params: &Value, now: i64) -> Value {
     let answer = crate::secret_use::serve_ssh_sign_on_machine(
         &f.rig.store,
         Some(MIGRATION_MACHINE),

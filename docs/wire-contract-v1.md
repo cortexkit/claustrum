@@ -6133,6 +6133,29 @@ declined a card for the same Fonso and secret (SSH and `sudo` included). After t
 seconds a new call files a new card with a new request id; the declined request stays
 declined. The refusal carries no time to wait.
 
+**When the program stops asking.** A program that waits for the answer repeats its call
+every few seconds. When no call has asked for an open card for 30 seconds, the vault sends
+`consent.detach` with `{"elicitation_id":"<id>"}` for it. Approvals then tells the chat
+that asked when the card is answered or expires. This covers every card of this section: a
+Fonso's, a worker's, `sudo` and SSH.
+
+- The vault sends it only when `cingulate` declares `consent-detach-vault/v1`, on the route
+  that files these cards.
+- It sends it once for each card. A failed call is repeated about every 10 seconds while the
+  card is open. The refusals `elicitation_requester_refused`, `elicitation_not_found`,
+  `elicitation_not_owner` and `elicitation_invalid_request` are not repeated.
+- The times are kept in memory. After a start of the vault every open card counts as just
+  asked for, so Approvals can get the call a second time, which changes nothing there.
+- A later call for the same use still finds the open card. It files no second card and does
+  not take the `consent.detach` back.
+- If the card was already settled, the reply is its record. The vault applies it like the
+  same record from `consent.answers`, and an answer that comes on both ways counts once.
+
+The vault sends no `consent.detach` for its other cards: permissions for bots, access
+requests of plugins and the re-approval card of the secrets switch. Cards for automations
+and connections are filed by other modules. See the [samples from
+Approvals](../crates/credentials-module/tests/fixtures/cingulate/vault-late-answers-v1/README.md).
+
 The vault deletes a closed card and its request 30 days after its deadline. It keeps the
 prepared record behind a permission that is still accepted or that a recovery has yet to
 receive again. An answer that arrives later grants nothing.
@@ -12630,6 +12653,7 @@ with a 20-second deadline per call and never while a store write is open:
 |---|---|---|
 | `consent.request` | `{"kind":"vault_access","vault_access":{"statement_b64url":"<statement>"}}` | `{"elicitation_id":"<id>"}` |
 | `consent.withdraw` | `{"elicitation_id":"<id>"}` | the card's record, `withdrawn` for a pending card |
+| `consent.detach` | `{"elicitation_id":"<id>"}`, only for a card about a [saved secret](#secretuse-the-sender-contract) | the card's record, with `detached: true` for a pending card |
 | `consent.answers` | `{"since":<cursor>}`, `0` on first use | `{records, cursor, continuation?}` |
 | `consent.ack` | `{"cursor":<cursor>}` | `{"ok":true}` |
 
@@ -12730,6 +12754,7 @@ See the [recorded requests](../crates/credentials-module/tests/fixtures/grant-su
 | Cingulate `test-vectors/grant-card-v2.3` | `grant-card-v2.3` (tag object `a82f52c7`, commit `56950bb650e66ddcd9b3634cfecd77850804aa6f`) | [Verbatim served samples](../crates/credentials-module/tests/fixtures/cingulate/grant-card-v2.3/) | `7b29b86b68c436e4c6a830be305535f336c64e710249752406c6ca571b8fcf39` |
 | Cingulate `test-vectors/grant-card-batch-v2` | tag `grant-card-batch-v2` | [Verbatim recorded samples](../crates/credentials-module/tests/fixtures/cingulate/grant-card-batch-v2/) | `3accae6b2dc099a356a1849cac961c966ad13c1770d12db1107a66fc849a1bca` |
 | Cingulate `test-vectors/flow-install-grants-v2` | tag `flow-install-grants-v2` | [Verbatim recorded samples](../crates/credentials-module/tests/fixtures/cingulate/flow-install-grants-v2/) | `00e8985baacc6228eeef1ecdf1151d8c3fba11374117771186aaa523f4700030` |
+| Cingulate `test-vectors/vault-late-answers-v1` | commit `f3d8fa1522768653f19040c158017a36e37c5b30` (no tag yet) | [Verbatim recorded samples](../crates/credentials-module/tests/fixtures/cingulate/vault-late-answers-v1/) | `fdb65375895d945412c3a3a711ab3624bc5d0c9831aeca17e33d18addf004ead` |
 
 ### Recorded samples
 

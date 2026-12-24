@@ -7,11 +7,8 @@ including the set's own `README.md`, so don't edit anything inside a folder.
 | Folder | Origin | SHA-256 of `SHA256SUMS` |
 |---|---|---|
 | `grant-card-v2.3` | `test-vectors/grant-card-v2.3`, tag `grant-card-v2.3` | `7b29b86b68c436e4c6a830be305535f336c64e710249752406c6ca571b8fcf39` |
-| `grant-card-batch-v2` | `test-vectors/grant-card-batch-v2`, **pretag**: copied before the set was tagged | `3b79ac14d50abbff47527848e2be16c8d99fc6a323e4ed02e0d306387b3304b8` |
-| `flow-install-grants-v2` | `test-vectors/flow-install-grants-v2`, **pretag**: copied before the set was tagged | `9e5c4a880d853a24b33cf40acb5b6e31347daf556df76ec54470680059ce3fad` |
-
-A pretag set can still change until it is tagged. When it is, compare the tag's
-`SHA256SUMS` with the hash here and write the tag into the table.
+| `grant-card-batch-v2` | `test-vectors/grant-card-batch-v2`, tag `grant-card-batch-v2` | `3accae6b2dc099a356a1849cac961c966ad13c1770d12db1107a66fc849a1bca` |
+| `flow-install-grants-v2` | `test-vectors/flow-install-grants-v2`, tag `flow-install-grants-v2` | `00e8985baacc6228eeef1ecdf1151d8c3fba11374117771186aaa523f4700030` |
 
 `grant-card-batch-v2` and `flow-install-grants-v2` show a card that a device answered
 with one signature for all its permissions. The vault delivers their record containers in

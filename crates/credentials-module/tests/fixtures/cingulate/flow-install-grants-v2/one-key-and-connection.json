@@ -2017,6 +2017,7 @@
       "prompt": "Install daily fetch?",
       "requesterLabel": "reserved:basal",
       "requesterName": "Automations",
+      "signatureList": true,
       "source": {
         "language": "javascript",
         "text": "return 1;"

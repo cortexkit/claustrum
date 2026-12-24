@@ -1402,6 +1402,7 @@
       "requesterLabel": "reserved:claustrum",
       "requesterName": "Credential Vault",
       "scope": {},
+      "signatureList": true,
       "state": "pending",
       "subject": {
         "label": "Credential Vault"

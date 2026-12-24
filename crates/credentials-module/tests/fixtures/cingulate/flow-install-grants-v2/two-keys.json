@@ -1211,6 +1211,7 @@
       "requesterLabel": "reserved:basal",
       "requesterName": "Automations",
       "scope": {},
+      "signatureList": true,
       "state": "pending",
       "subject": {
         "label": "reserved:basal"

@@ -1,0 +1,1196 @@
+{
+  "connected-devices-too-old": {
+    "get": {
+      "method": "consent.get",
+      "params": {
+        "clientFeatures": [
+          "grant-card",
+          "grant-card-groups",
+          "grant-card-secrets",
+          "grant-card-batch"
+        ],
+        "elicitationId": "el_1"
+      },
+      "reply": {
+        "createdAtMs": 1800000000000,
+        "default": "decline",
+        "elicitationId": "el_1",
+        "expiresAtMs": 1800000100000,
+        "facts": [
+          {
+            "label": "Can send",
+            "value": "Use this secret"
+          },
+          {
+            "label": "Can send",
+            "value": "Use this secret"
+          }
+        ],
+        "grant": {
+          "records": [
+            {
+              "card": {
+                "computers": [
+                  {
+                    "clash": false,
+                    "machine_id": "10000000000000000000000000000000",
+                    "name": "Study computer",
+                    "name_source": "paired",
+                    "short_id": "10000000"
+                  }
+                ],
+                "decision": "keep_existing",
+                "expert": {
+                  "grant_id": "40404040404040404040404040404040",
+                  "issuer": "claustrum",
+                  "rows": [
+                    {
+                      "actions": [
+                        {
+                          "definition_digest": "68830269f3dbeae0fb95c89a3522b703a9dde4cfd673c99db667954f3e4f8bbe",
+                          "id": "use"
+                        }
+                      ],
+                      "row_key": "agent:agent-A|secret:github-token|*"
+                    }
+                  ]
+                },
+                "expires_at_ms": null,
+                "replaces": [],
+                "rows": [
+                  {
+                    "changes": [],
+                    "holder": {
+                      "id": "agent-A",
+                      "name": "Cedar",
+                      "name_source": "directory",
+                      "workers": false
+                    },
+                    "reads": [],
+                    "resource": null,
+                    "row_key": "agent:agent-A|secret:github-token|*",
+                    "sends": [
+                      "Use this secret"
+                    ],
+                    "subject": {
+                      "destination": {
+                        "kind": "agent_api_key",
+                        "use": {
+                          "host": "api.github.com",
+                          "location": "authorization_bearer",
+                          "path_prefix": "/repos"
+                        }
+                      },
+                      "destination_line": "Sent only to api.github.com/repos",
+                      "id": "github-token",
+                      "name": "Secret github-token",
+                      "name_source": "payload"
+                    }
+                  }
+                ],
+                "title": "Keep these permissions?"
+              },
+              "payload_b64url": "eyJjb21wdXRlcnMiOlsiMTAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAiXSwiZGVjaXNpb24iOiJrZWVwX2V4aXN0aW5nIiwiZXhwaXJlc19hdF9tcyI6bnVsbCwiZ3JhbnRfaWQiOiI0MDQwNDA0MDQwNDA0MDQwNDA0MDQwNDA0MDQwNDA0MCIsImlzc3VlciI6ImNsYXVzdHJ1bSIsImtpbmQiOiJncmFudC1wYXlsb2FkL3YyIiwicmVwbGFjZXMiOltdLCJyb3dzIjpbeyJhY3Rpb25zIjpbeyJkZWZpbml0aW9uX2RpZ2VzdCI6IjY4ODMwMjY5ZjNkYmVhZTBmYjk1Yzg5YTM1MjJiNzAzYTlkZGU0Y2ZkNjczYzk5ZGI2Njc5NTRmM2U0ZjhiYmUiLCJlZmZlY3QiOiJzZW5kIiwiaWQiOiJ1c2UiLCJsYWJlbCI6IlVzZSB0aGlzIHNlY3JldCJ9XSwiaG9sZGVyIjp7ImFnZW50X2lkIjoiYWdlbnQtQSIsImtpbmQiOiJhZ2VudCIsIndvcmtlcnMiOmZhbHNlfSwic3ViamVjdCI6eyJkZXN0aW5hdGlvbiI6eyJraW5kIjoiYWdlbnRfYXBpX2tleSIsInVzZSI6eyJob3N0IjoiYXBpLmdpdGh1Yi5jb20iLCJsb2NhdGlvbiI6ImF1dGhvcml6YXRpb25fYmVhcmVyIiwicGF0aF9wcmVmaXgiOiIvcmVwb3MifX0sImlkIjoiZ2l0aHViLXRva2VuIiwia2luZCI6InNlY3JldCJ9fV19",
+              "record_b64url": "eyJjb21wdXRlcnMiOlsiMTAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAiXSwiZGVsaXZlcl91bnRpbF9tcyI6MTgwMDAwMDYwMDAwMCwiZmxlZXRfaWQiOiIxMjEyMTIxMjEyMTIxMjEyMTIxMjEyMTIxMjEyMTIxMiIsImlkIjoiNDA0MDQwNDA0MDQwNDA0MDQwNDA0MDQwNDA0MDQwNDAiLCJpc3N1ZWRfYXRfbXMiOjE3OTk5OTk5OTkwMDAsImlzc3VlciI6ImNsYXVzdHJ1bSIsImtpbmQiOiJmbGVldC1ncmFudC92MSIsInBheWxvYWRfZGlnZXN0IjoiZjk1ZTc3Y2FhM2E4NzU1YTliY2I2NTcyYTcwN2EzM2JkMjgwMDY0NmVjYTUzN2ViODQ1MjdmZjM0MjU3OGNkMyJ9"
+            },
+            {
+              "card": {
+                "computers": [
+                  {
+                    "clash": false,
+                    "machine_id": "10000000000000000000000000000000",
+                    "name": "Study computer",
+                    "name_source": "paired",
+                    "short_id": "10000000"
+                  }
+                ],
+                "decision": "keep_existing",
+                "expert": {
+                  "grant_id": "3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e",
+                  "issuer": "claustrum",
+                  "rows": [
+                    {
+                      "actions": [
+                        {
+                          "definition_digest": "68830269f3dbeae0fb95c89a3522b703a9dde4cfd673c99db667954f3e4f8bbe",
+                          "id": "use"
+                        }
+                      ],
+                      "row_key": "flow:10000000000000000000000000000000:daily-fetch:install-A:7:abababababababababababababababababababababababababababababababab|secret:github-token|*"
+                    }
+                  ]
+                },
+                "expires_at_ms": null,
+                "replaces": [],
+                "rows": [
+                  {
+                    "changes": [],
+                    "holder": {
+                      "flow": {
+                        "code_hash_short": "abababababab",
+                        "computer": {
+                          "name": "Study computer",
+                          "name_source": "paired"
+                        },
+                        "flow_id": "daily-fetch",
+                        "install_id": "install-A",
+                        "machine_id": "10000000000000000000000000000000",
+                        "version": 7
+                      },
+                      "id": "daily-fetch",
+                      "name": "daily-fetch",
+                      "name_source": "payload"
+                    },
+                    "methods": [
+                      "GET",
+                      "POST"
+                    ],
+                    "reads": [],
+                    "resource": null,
+                    "row_key": "flow:10000000000000000000000000000000:daily-fetch:install-A:7:abababababababababababababababababababababababababababababababab|secret:github-token|*",
+                    "sends": [
+                      "Use this secret"
+                    ],
+                    "subject": {
+                      "destination": {
+                        "kind": "agent_api_key",
+                        "use": {
+                          "host": "api.github.com",
+                          "location": "authorization_bearer",
+                          "path_prefix": "/repos"
+                        }
+                      },
+                      "destination_line": "Sent only to api.github.com/repos",
+                      "id": "github-token",
+                      "name": "Secret github-token",
+                      "name_source": "payload"
+                    }
+                  }
+                ],
+                "title": "Keep these permissions?"
+              },
+              "payload_b64url": "eyJjb21wdXRlcnMiOlsiMTAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAiXSwiZGVjaXNpb24iOiJrZWVwX2V4aXN0aW5nIiwiZXhwaXJlc19hdF9tcyI6bnVsbCwiZ3JhbnRfaWQiOiIzZTNlM2UzZTNlM2UzZTNlM2UzZTNlM2UzZTNlM2UzZSIsImlzc3VlciI6ImNsYXVzdHJ1bSIsImtpbmQiOiJncmFudC1wYXlsb2FkL3YyIiwicmVwbGFjZXMiOltdLCJyb3dzIjpbeyJhY3Rpb25zIjpbeyJkZWZpbml0aW9uX2RpZ2VzdCI6IjY4ODMwMjY5ZjNkYmVhZTBmYjk1Yzg5YTM1MjJiNzAzYTlkZGU0Y2ZkNjczYzk5ZGI2Njc5NTRmM2U0ZjhiYmUiLCJlZmZlY3QiOiJzZW5kIiwiaWQiOiJ1c2UiLCJsYWJlbCI6IlVzZSB0aGlzIHNlY3JldCJ9XSwiaG9sZGVyIjp7ImNvZGVfaGFzaCI6ImFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWIiLCJmbG93X2lkIjoiZGFpbHktZmV0Y2giLCJpbnN0YWxsX2lkIjoiaW5zdGFsbC1BIiwia2luZCI6ImZsb3ciLCJtYWNoaW5lX2lkIjoiMTAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAiLCJ2ZXJzaW9uIjo3fSwibWV0aG9kcyI6WyJHRVQiLCJQT1NUIl0sInN1YmplY3QiOnsiZGVzdGluYXRpb24iOnsia2luZCI6ImFnZW50X2FwaV9rZXkiLCJ1c2UiOnsiaG9zdCI6ImFwaS5naXRodWIuY29tIiwibG9jYXRpb24iOiJhdXRob3JpemF0aW9uX2JlYXJlciIsInBhdGhfcHJlZml4IjoiL3JlcG9zIn19LCJpZCI6ImdpdGh1Yi10b2tlbiIsImtpbmQiOiJzZWNyZXQifX1dfQ",
+              "record_b64url": "eyJjb21wdXRlcnMiOlsiMTAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAiXSwiZGVsaXZlcl91bnRpbF9tcyI6MTgwMDAwMDEwMDAwMCwiZmxlZXRfaWQiOiIxMjEyMTIxMjEyMTIxMjEyMTIxMjEyMTIxMjEyMTIxMiIsImlkIjoiM2UzZTNlM2UzZTNlM2UzZTNlM2UzZTNlM2UzZTNlM2UiLCJpc3N1ZWRfYXRfbXMiOjE3OTk5OTk5OTkwMDAsImlzc3VlciI6ImNsYXVzdHJ1bSIsImtpbmQiOiJmbGVldC1ncmFudC92MSIsInBheWxvYWRfZGlnZXN0IjoiMDQzY2ExZGRkZThkMGUwZjAxNWY3Yjg2MDM4MWJkOWFjNmIzYTAzMTNkMmRjZGU4Mjg3NDc3MGU2MjZlN2IyYSJ9"
+            }
+          ]
+        },
+        "kind": "grant",
+        "lateExecution": "notify_only",
+        "materialDamage": false,
+        "onExpiry": "deny",
+        "options": [
+          {
+            "effect": "grant",
+            "id": "approve",
+            "label": "Approve"
+          },
+          {
+            "effect": "decline",
+            "id": "decline",
+            "label": "Decline"
+          }
+        ],
+        "prompt": "2 permissions for 1 Fonso and 1 automation, on Study computer.",
+        "requesterLabel": "reserved:claustrum",
+        "requesterName": "Credential Vault",
+        "scope": {},
+        "signatureList": false,
+        "state": "pending",
+        "subject": {
+          "label": "Credential Vault"
+        },
+        "target": {
+          "kind": "grant",
+          "label": "Grant"
+        },
+        "title": "Keep these permissions?",
+        "urgency": "normal"
+      }
+    },
+    "modules_with_signature_list": {
+      "callosum": false,
+      "cingulate": true,
+      "claustrum": true
+    }
+  },
+  "everything-up-to-date": {
+    "get": {
+      "method": "consent.get",
+      "params": {
+        "clientFeatures": [
+          "grant-card",
+          "grant-card-groups",
+          "grant-card-secrets",
+          "grant-card-batch"
+        ],
+        "elicitationId": "el_1"
+      },
+      "reply": {
+        "createdAtMs": 1800000000000,
+        "default": "decline",
+        "elicitationId": "el_1",
+        "expiresAtMs": 1800000100000,
+        "facts": [
+          {
+            "label": "Can send",
+            "value": "Use this secret"
+          },
+          {
+            "label": "Can send",
+            "value": "Use this secret"
+          }
+        ],
+        "grant": {
+          "records": [
+            {
+              "card": {
+                "computers": [
+                  {
+                    "clash": false,
+                    "machine_id": "10000000000000000000000000000000",
+                    "name": "Study computer",
+                    "name_source": "paired",
+                    "short_id": "10000000"
+                  }
+                ],
+                "decision": "keep_existing",
+                "expert": {
+                  "grant_id": "40404040404040404040404040404040",
+                  "issuer": "claustrum",
+                  "rows": [
+                    {
+                      "actions": [
+                        {
+                          "definition_digest": "68830269f3dbeae0fb95c89a3522b703a9dde4cfd673c99db667954f3e4f8bbe",
+                          "id": "use"
+                        }
+                      ],
+                      "row_key": "agent:agent-A|secret:github-token|*"
+                    }
+                  ]
+                },
+                "expires_at_ms": null,
+                "replaces": [],
+                "rows": [
+                  {
+                    "changes": [],
+                    "holder": {
+                      "id": "agent-A",
+                      "name": "Cedar",
+                      "name_source": "directory",
+                      "workers": false
+                    },
+                    "reads": [],
+                    "resource": null,
+                    "row_key": "agent:agent-A|secret:github-token|*",
+                    "sends": [
+                      "Use this secret"
+                    ],
+                    "subject": {
+                      "destination": {
+                        "kind": "agent_api_key",
+                        "use": {
+                          "host": "api.github.com",
+                          "location": "authorization_bearer",
+                          "path_prefix": "/repos"
+                        }
+                      },
+                      "destination_line": "Sent only to api.github.com/repos",
+                      "id": "github-token",
+                      "name": "Secret github-token",
+                      "name_source": "payload"
+                    }
+                  }
+                ],
+                "title": "Keep these permissions?"
+              },
+              "payload_b64url": "eyJjb21wdXRlcnMiOlsiMTAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAiXSwiZGVjaXNpb24iOiJrZWVwX2V4aXN0aW5nIiwiZXhwaXJlc19hdF9tcyI6bnVsbCwiZ3JhbnRfaWQiOiI0MDQwNDA0MDQwNDA0MDQwNDA0MDQwNDA0MDQwNDA0MCIsImlzc3VlciI6ImNsYXVzdHJ1bSIsImtpbmQiOiJncmFudC1wYXlsb2FkL3YyIiwicmVwbGFjZXMiOltdLCJyb3dzIjpbeyJhY3Rpb25zIjpbeyJkZWZpbml0aW9uX2RpZ2VzdCI6IjY4ODMwMjY5ZjNkYmVhZTBmYjk1Yzg5YTM1MjJiNzAzYTlkZGU0Y2ZkNjczYzk5ZGI2Njc5NTRmM2U0ZjhiYmUiLCJlZmZlY3QiOiJzZW5kIiwiaWQiOiJ1c2UiLCJsYWJlbCI6IlVzZSB0aGlzIHNlY3JldCJ9XSwiaG9sZGVyIjp7ImFnZW50X2lkIjoiYWdlbnQtQSIsImtpbmQiOiJhZ2VudCIsIndvcmtlcnMiOmZhbHNlfSwic3ViamVjdCI6eyJkZXN0aW5hdGlvbiI6eyJraW5kIjoiYWdlbnRfYXBpX2tleSIsInVzZSI6eyJob3N0IjoiYXBpLmdpdGh1Yi5jb20iLCJsb2NhdGlvbiI6ImF1dGhvcml6YXRpb25fYmVhcmVyIiwicGF0aF9wcmVmaXgiOiIvcmVwb3MifX0sImlkIjoiZ2l0aHViLXRva2VuIiwia2luZCI6InNlY3JldCJ9fV19",
+              "record_b64url": "eyJjb21wdXRlcnMiOlsiMTAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAiXSwiZGVsaXZlcl91bnRpbF9tcyI6MTgwMDAwMDYwMDAwMCwiZmxlZXRfaWQiOiIxMjEyMTIxMjEyMTIxMjEyMTIxMjEyMTIxMjEyMTIxMiIsImlkIjoiNDA0MDQwNDA0MDQwNDA0MDQwNDA0MDQwNDA0MDQwNDAiLCJpc3N1ZWRfYXRfbXMiOjE3OTk5OTk5OTkwMDAsImlzc3VlciI6ImNsYXVzdHJ1bSIsImtpbmQiOiJmbGVldC1ncmFudC92MSIsInBheWxvYWRfZGlnZXN0IjoiZjk1ZTc3Y2FhM2E4NzU1YTliY2I2NTcyYTcwN2EzM2JkMjgwMDY0NmVjYTUzN2ViODQ1MjdmZjM0MjU3OGNkMyJ9"
+            },
+            {
+              "card": {
+                "computers": [
+                  {
+                    "clash": false,
+                    "machine_id": "10000000000000000000000000000000",
+                    "name": "Study computer",
+                    "name_source": "paired",
+                    "short_id": "10000000"
+                  }
+                ],
+                "decision": "keep_existing",
+                "expert": {
+                  "grant_id": "3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e",
+                  "issuer": "claustrum",
+                  "rows": [
+                    {
+                      "actions": [
+                        {
+                          "definition_digest": "68830269f3dbeae0fb95c89a3522b703a9dde4cfd673c99db667954f3e4f8bbe",
+                          "id": "use"
+                        }
+                      ],
+                      "row_key": "flow:10000000000000000000000000000000:daily-fetch:install-A:7:abababababababababababababababababababababababababababababababab|secret:github-token|*"
+                    }
+                  ]
+                },
+                "expires_at_ms": null,
+                "replaces": [],
+                "rows": [
+                  {
+                    "changes": [],
+                    "holder": {
+                      "flow": {
+                        "code_hash_short": "abababababab",
+                        "computer": {
+                          "name": "Study computer",
+                          "name_source": "paired"
+                        },
+                        "flow_id": "daily-fetch",
+                        "install_id": "install-A",
+                        "machine_id": "10000000000000000000000000000000",
+                        "version": 7
+                      },
+                      "id": "daily-fetch",
+                      "name": "daily-fetch",
+                      "name_source": "payload"
+                    },
+                    "methods": [
+                      "GET",
+                      "POST"
+                    ],
+                    "reads": [],
+                    "resource": null,
+                    "row_key": "flow:10000000000000000000000000000000:daily-fetch:install-A:7:abababababababababababababababababababababababababababababababab|secret:github-token|*",
+                    "sends": [
+                      "Use this secret"
+                    ],
+                    "subject": {
+                      "destination": {
+                        "kind": "agent_api_key",
+                        "use": {
+                          "host": "api.github.com",
+                          "location": "authorization_bearer",
+                          "path_prefix": "/repos"
+                        }
+                      },
+                      "destination_line": "Sent only to api.github.com/repos",
+                      "id": "github-token",
+                      "name": "Secret github-token",
+                      "name_source": "payload"
+                    }
+                  }
+                ],
+                "title": "Keep these permissions?"
+              },
+              "payload_b64url": "eyJjb21wdXRlcnMiOlsiMTAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAiXSwiZGVjaXNpb24iOiJrZWVwX2V4aXN0aW5nIiwiZXhwaXJlc19hdF9tcyI6bnVsbCwiZ3JhbnRfaWQiOiIzZTNlM2UzZTNlM2UzZTNlM2UzZTNlM2UzZTNlM2UzZSIsImlzc3VlciI6ImNsYXVzdHJ1bSIsImtpbmQiOiJncmFudC1wYXlsb2FkL3YyIiwicmVwbGFjZXMiOltdLCJyb3dzIjpbeyJhY3Rpb25zIjpbeyJkZWZpbml0aW9uX2RpZ2VzdCI6IjY4ODMwMjY5ZjNkYmVhZTBmYjk1Yzg5YTM1MjJiNzAzYTlkZGU0Y2ZkNjczYzk5ZGI2Njc5NTRmM2U0ZjhiYmUiLCJlZmZlY3QiOiJzZW5kIiwiaWQiOiJ1c2UiLCJsYWJlbCI6IlVzZSB0aGlzIHNlY3JldCJ9XSwiaG9sZGVyIjp7ImNvZGVfaGFzaCI6ImFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWIiLCJmbG93X2lkIjoiZGFpbHktZmV0Y2giLCJpbnN0YWxsX2lkIjoiaW5zdGFsbC1BIiwia2luZCI6ImZsb3ciLCJtYWNoaW5lX2lkIjoiMTAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAiLCJ2ZXJzaW9uIjo3fSwibWV0aG9kcyI6WyJHRVQiLCJQT1NUIl0sInN1YmplY3QiOnsiZGVzdGluYXRpb24iOnsia2luZCI6ImFnZW50X2FwaV9rZXkiLCJ1c2UiOnsiaG9zdCI6ImFwaS5naXRodWIuY29tIiwibG9jYXRpb24iOiJhdXRob3JpemF0aW9uX2JlYXJlciIsInBhdGhfcHJlZml4IjoiL3JlcG9zIn19LCJpZCI6ImdpdGh1Yi10b2tlbiIsImtpbmQiOiJzZWNyZXQifX1dfQ",
+              "record_b64url": "eyJjb21wdXRlcnMiOlsiMTAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAiXSwiZGVsaXZlcl91bnRpbF9tcyI6MTgwMDAwMDEwMDAwMCwiZmxlZXRfaWQiOiIxMjEyMTIxMjEyMTIxMjEyMTIxMjEyMTIxMjEyMTIxMiIsImlkIjoiM2UzZTNlM2UzZTNlM2UzZTNlM2UzZTNlM2UzZTNlM2UiLCJpc3N1ZWRfYXRfbXMiOjE3OTk5OTk5OTkwMDAsImlzc3VlciI6ImNsYXVzdHJ1bSIsImtpbmQiOiJmbGVldC1ncmFudC92MSIsInBheWxvYWRfZGlnZXN0IjoiMDQzY2ExZGRkZThkMGUwZjAxNWY3Yjg2MDM4MWJkOWFjNmIzYTAzMTNkMmRjZGU4Mjg3NDc3MGU2MjZlN2IyYSJ9"
+            }
+          ]
+        },
+        "kind": "grant",
+        "lateExecution": "notify_only",
+        "materialDamage": false,
+        "onExpiry": "deny",
+        "options": [
+          {
+            "effect": "grant",
+            "id": "approve",
+            "label": "Approve"
+          },
+          {
+            "effect": "decline",
+            "id": "decline",
+            "label": "Decline"
+          }
+        ],
+        "prompt": "2 permissions for 1 Fonso and 1 automation, on Study computer.",
+        "requesterLabel": "reserved:claustrum",
+        "requesterName": "Credential Vault",
+        "scope": {},
+        "signatureList": true,
+        "state": "pending",
+        "subject": {
+          "label": "Credential Vault"
+        },
+        "target": {
+          "kind": "grant",
+          "label": "Grant"
+        },
+        "title": "Keep these permissions?",
+        "urgency": "normal"
+      }
+    },
+    "modules_with_signature_list": {
+      "callosum": true,
+      "cingulate": true,
+      "claustrum": true
+    }
+  },
+  "module-list-unreadable": {
+    "get": {
+      "method": "consent.get",
+      "params": {
+        "clientFeatures": [
+          "grant-card",
+          "grant-card-groups",
+          "grant-card-secrets",
+          "grant-card-batch"
+        ],
+        "elicitationId": "el_1"
+      },
+      "reply": {
+        "createdAtMs": 1800000000000,
+        "default": "decline",
+        "elicitationId": "el_1",
+        "expiresAtMs": 1800000100000,
+        "facts": [
+          {
+            "label": "Can send",
+            "value": "Use this secret"
+          },
+          {
+            "label": "Can send",
+            "value": "Use this secret"
+          }
+        ],
+        "grant": {
+          "records": [
+            {
+              "card": {
+                "computers": [
+                  {
+                    "clash": false,
+                    "machine_id": "10000000000000000000000000000000",
+                    "name": "Study computer",
+                    "name_source": "paired",
+                    "short_id": "10000000"
+                  }
+                ],
+                "decision": "keep_existing",
+                "expert": {
+                  "grant_id": "40404040404040404040404040404040",
+                  "issuer": "claustrum",
+                  "rows": [
+                    {
+                      "actions": [
+                        {
+                          "definition_digest": "68830269f3dbeae0fb95c89a3522b703a9dde4cfd673c99db667954f3e4f8bbe",
+                          "id": "use"
+                        }
+                      ],
+                      "row_key": "agent:agent-A|secret:github-token|*"
+                    }
+                  ]
+                },
+                "expires_at_ms": null,
+                "replaces": [],
+                "rows": [
+                  {
+                    "changes": [],
+                    "holder": {
+                      "id": "agent-A",
+                      "name": "Cedar",
+                      "name_source": "directory",
+                      "workers": false
+                    },
+                    "reads": [],
+                    "resource": null,
+                    "row_key": "agent:agent-A|secret:github-token|*",
+                    "sends": [
+                      "Use this secret"
+                    ],
+                    "subject": {
+                      "destination": {
+                        "kind": "agent_api_key",
+                        "use": {
+                          "host": "api.github.com",
+                          "location": "authorization_bearer",
+                          "path_prefix": "/repos"
+                        }
+                      },
+                      "destination_line": "Sent only to api.github.com/repos",
+                      "id": "github-token",
+                      "name": "Secret github-token",
+                      "name_source": "payload"
+                    }
+                  }
+                ],
+                "title": "Keep these permissions?"
+              },
+              "payload_b64url": "eyJjb21wdXRlcnMiOlsiMTAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAiXSwiZGVjaXNpb24iOiJrZWVwX2V4aXN0aW5nIiwiZXhwaXJlc19hdF9tcyI6bnVsbCwiZ3JhbnRfaWQiOiI0MDQwNDA0MDQwNDA0MDQwNDA0MDQwNDA0MDQwNDA0MCIsImlzc3VlciI6ImNsYXVzdHJ1bSIsImtpbmQiOiJncmFudC1wYXlsb2FkL3YyIiwicmVwbGFjZXMiOltdLCJyb3dzIjpbeyJhY3Rpb25zIjpbeyJkZWZpbml0aW9uX2RpZ2VzdCI6IjY4ODMwMjY5ZjNkYmVhZTBmYjk1Yzg5YTM1MjJiNzAzYTlkZGU0Y2ZkNjczYzk5ZGI2Njc5NTRmM2U0ZjhiYmUiLCJlZmZlY3QiOiJzZW5kIiwiaWQiOiJ1c2UiLCJsYWJlbCI6IlVzZSB0aGlzIHNlY3JldCJ9XSwiaG9sZGVyIjp7ImFnZW50X2lkIjoiYWdlbnQtQSIsImtpbmQiOiJhZ2VudCIsIndvcmtlcnMiOmZhbHNlfSwic3ViamVjdCI6eyJkZXN0aW5hdGlvbiI6eyJraW5kIjoiYWdlbnRfYXBpX2tleSIsInVzZSI6eyJob3N0IjoiYXBpLmdpdGh1Yi5jb20iLCJsb2NhdGlvbiI6ImF1dGhvcml6YXRpb25fYmVhcmVyIiwicGF0aF9wcmVmaXgiOiIvcmVwb3MifX0sImlkIjoiZ2l0aHViLXRva2VuIiwia2luZCI6InNlY3JldCJ9fV19",
+              "record_b64url": "eyJjb21wdXRlcnMiOlsiMTAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAiXSwiZGVsaXZlcl91bnRpbF9tcyI6MTgwMDAwMDYwMDAwMCwiZmxlZXRfaWQiOiIxMjEyMTIxMjEyMTIxMjEyMTIxMjEyMTIxMjEyMTIxMiIsImlkIjoiNDA0MDQwNDA0MDQwNDA0MDQwNDA0MDQwNDA0MDQwNDAiLCJpc3N1ZWRfYXRfbXMiOjE3OTk5OTk5OTkwMDAsImlzc3VlciI6ImNsYXVzdHJ1bSIsImtpbmQiOiJmbGVldC1ncmFudC92MSIsInBheWxvYWRfZGlnZXN0IjoiZjk1ZTc3Y2FhM2E4NzU1YTliY2I2NTcyYTcwN2EzM2JkMjgwMDY0NmVjYTUzN2ViODQ1MjdmZjM0MjU3OGNkMyJ9"
+            },
+            {
+              "card": {
+                "computers": [
+                  {
+                    "clash": false,
+                    "machine_id": "10000000000000000000000000000000",
+                    "name": "Study computer",
+                    "name_source": "paired",
+                    "short_id": "10000000"
+                  }
+                ],
+                "decision": "keep_existing",
+                "expert": {
+                  "grant_id": "3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e",
+                  "issuer": "claustrum",
+                  "rows": [
+                    {
+                      "actions": [
+                        {
+                          "definition_digest": "68830269f3dbeae0fb95c89a3522b703a9dde4cfd673c99db667954f3e4f8bbe",
+                          "id": "use"
+                        }
+                      ],
+                      "row_key": "flow:10000000000000000000000000000000:daily-fetch:install-A:7:abababababababababababababababababababababababababababababababab|secret:github-token|*"
+                    }
+                  ]
+                },
+                "expires_at_ms": null,
+                "replaces": [],
+                "rows": [
+                  {
+                    "changes": [],
+                    "holder": {
+                      "flow": {
+                        "code_hash_short": "abababababab",
+                        "computer": {
+                          "name": "Study computer",
+                          "name_source": "paired"
+                        },
+                        "flow_id": "daily-fetch",
+                        "install_id": "install-A",
+                        "machine_id": "10000000000000000000000000000000",
+                        "version": 7
+                      },
+                      "id": "daily-fetch",
+                      "name": "daily-fetch",
+                      "name_source": "payload"
+                    },
+                    "methods": [
+                      "GET",
+                      "POST"
+                    ],
+                    "reads": [],
+                    "resource": null,
+                    "row_key": "flow:10000000000000000000000000000000:daily-fetch:install-A:7:abababababababababababababababababababababababababababababababab|secret:github-token|*",
+                    "sends": [
+                      "Use this secret"
+                    ],
+                    "subject": {
+                      "destination": {
+                        "kind": "agent_api_key",
+                        "use": {
+                          "host": "api.github.com",
+                          "location": "authorization_bearer",
+                          "path_prefix": "/repos"
+                        }
+                      },
+                      "destination_line": "Sent only to api.github.com/repos",
+                      "id": "github-token",
+                      "name": "Secret github-token",
+                      "name_source": "payload"
+                    }
+                  }
+                ],
+                "title": "Keep these permissions?"
+              },
+              "payload_b64url": "eyJjb21wdXRlcnMiOlsiMTAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAiXSwiZGVjaXNpb24iOiJrZWVwX2V4aXN0aW5nIiwiZXhwaXJlc19hdF9tcyI6bnVsbCwiZ3JhbnRfaWQiOiIzZTNlM2UzZTNlM2UzZTNlM2UzZTNlM2UzZTNlM2UzZSIsImlzc3VlciI6ImNsYXVzdHJ1bSIsImtpbmQiOiJncmFudC1wYXlsb2FkL3YyIiwicmVwbGFjZXMiOltdLCJyb3dzIjpbeyJhY3Rpb25zIjpbeyJkZWZpbml0aW9uX2RpZ2VzdCI6IjY4ODMwMjY5ZjNkYmVhZTBmYjk1Yzg5YTM1MjJiNzAzYTlkZGU0Y2ZkNjczYzk5ZGI2Njc5NTRmM2U0ZjhiYmUiLCJlZmZlY3QiOiJzZW5kIiwiaWQiOiJ1c2UiLCJsYWJlbCI6IlVzZSB0aGlzIHNlY3JldCJ9XSwiaG9sZGVyIjp7ImNvZGVfaGFzaCI6ImFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWIiLCJmbG93X2lkIjoiZGFpbHktZmV0Y2giLCJpbnN0YWxsX2lkIjoiaW5zdGFsbC1BIiwia2luZCI6ImZsb3ciLCJtYWNoaW5lX2lkIjoiMTAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAiLCJ2ZXJzaW9uIjo3fSwibWV0aG9kcyI6WyJHRVQiLCJQT1NUIl0sInN1YmplY3QiOnsiZGVzdGluYXRpb24iOnsia2luZCI6ImFnZW50X2FwaV9rZXkiLCJ1c2UiOnsiaG9zdCI6ImFwaS5naXRodWIuY29tIiwibG9jYXRpb24iOiJhdXRob3JpemF0aW9uX2JlYXJlciIsInBhdGhfcHJlZml4IjoiL3JlcG9zIn19LCJpZCI6ImdpdGh1Yi10b2tlbiIsImtpbmQiOiJzZWNyZXQifX1dfQ",
+              "record_b64url": "eyJjb21wdXRlcnMiOlsiMTAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAiXSwiZGVsaXZlcl91bnRpbF9tcyI6MTgwMDAwMDEwMDAwMCwiZmxlZXRfaWQiOiIxMjEyMTIxMjEyMTIxMjEyMTIxMjEyMTIxMjEyMTIxMiIsImlkIjoiM2UzZTNlM2UzZTNlM2UzZTNlM2UzZTNlM2UzZTNlM2UiLCJpc3N1ZWRfYXRfbXMiOjE3OTk5OTk5OTkwMDAsImlzc3VlciI6ImNsYXVzdHJ1bSIsImtpbmQiOiJmbGVldC1ncmFudC92MSIsInBheWxvYWRfZGlnZXN0IjoiMDQzY2ExZGRkZThkMGUwZjAxNWY3Yjg2MDM4MWJkOWFjNmIzYTAzMTNkMmRjZGU4Mjg3NDc3MGU2MjZlN2IyYSJ9"
+            }
+          ]
+        },
+        "kind": "grant",
+        "lateExecution": "notify_only",
+        "materialDamage": false,
+        "onExpiry": "deny",
+        "options": [
+          {
+            "effect": "grant",
+            "id": "approve",
+            "label": "Approve"
+          },
+          {
+            "effect": "decline",
+            "id": "decline",
+            "label": "Decline"
+          }
+        ],
+        "prompt": "2 permissions for 1 Fonso and 1 automation, on Study computer.",
+        "requesterLabel": "reserved:claustrum",
+        "requesterName": "Credential Vault",
+        "scope": {},
+        "signatureList": false,
+        "state": "pending",
+        "subject": {
+          "label": "Credential Vault"
+        },
+        "target": {
+          "kind": "grant",
+          "label": "Grant"
+        },
+        "title": "Keep these permissions?",
+        "urgency": "normal"
+      }
+    },
+    "modules_with_signature_list": null
+  },
+  "one-signed-thing": {
+    "get": {
+      "method": "consent.get",
+      "params": {
+        "clientFeatures": [
+          "grant-card",
+          "grant-card-groups",
+          "grant-card-secrets",
+          "grant-card-batch"
+        ],
+        "elicitationId": "el_1"
+      },
+      "reply": {
+        "createdAtMs": 1800000000000,
+        "default": "decline",
+        "elicitationId": "el_1",
+        "expiresAtMs": 1800000600000,
+        "facts": [
+          {
+            "label": "Can send",
+            "value": "Use this secret"
+          }
+        ],
+        "grant": {
+          "card": {
+            "computers": [
+              {
+                "clash": false,
+                "machine_id": "10000000000000000000000000000000",
+                "name": "Study computer",
+                "name_source": "paired",
+                "short_id": "10000000"
+              }
+            ],
+            "decision": "keep_existing",
+            "expert": {
+              "grant_id": "40404040404040404040404040404040",
+              "issuer": "claustrum",
+              "rows": [
+                {
+                  "actions": [
+                    {
+                      "definition_digest": "68830269f3dbeae0fb95c89a3522b703a9dde4cfd673c99db667954f3e4f8bbe",
+                      "id": "use"
+                    }
+                  ],
+                  "row_key": "agent:agent-A|secret:github-token|*"
+                }
+              ]
+            },
+            "expires_at_ms": null,
+            "replaces": [],
+            "rows": [
+              {
+                "changes": [],
+                "holder": {
+                  "id": "agent-A",
+                  "name": "Cedar",
+                  "name_source": "directory",
+                  "workers": false
+                },
+                "reads": [],
+                "resource": null,
+                "row_key": "agent:agent-A|secret:github-token|*",
+                "sends": [
+                  "Use this secret"
+                ],
+                "subject": {
+                  "destination": {
+                    "kind": "agent_api_key",
+                    "use": {
+                      "host": "api.github.com",
+                      "location": "authorization_bearer",
+                      "path_prefix": "/repos"
+                    }
+                  },
+                  "destination_line": "Sent only to api.github.com/repos",
+                  "id": "github-token",
+                  "name": "Secret github-token",
+                  "name_source": "payload"
+                }
+              }
+            ],
+            "title": "Keep these permissions?"
+          },
+          "payload_b64url": "eyJjb21wdXRlcnMiOlsiMTAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAiXSwiZGVjaXNpb24iOiJrZWVwX2V4aXN0aW5nIiwiZXhwaXJlc19hdF9tcyI6bnVsbCwiZ3JhbnRfaWQiOiI0MDQwNDA0MDQwNDA0MDQwNDA0MDQwNDA0MDQwNDA0MCIsImlzc3VlciI6ImNsYXVzdHJ1bSIsImtpbmQiOiJncmFudC1wYXlsb2FkL3YyIiwicmVwbGFjZXMiOltdLCJyb3dzIjpbeyJhY3Rpb25zIjpbeyJkZWZpbml0aW9uX2RpZ2VzdCI6IjY4ODMwMjY5ZjNkYmVhZTBmYjk1Yzg5YTM1MjJiNzAzYTlkZGU0Y2ZkNjczYzk5ZGI2Njc5NTRmM2U0ZjhiYmUiLCJlZmZlY3QiOiJzZW5kIiwiaWQiOiJ1c2UiLCJsYWJlbCI6IlVzZSB0aGlzIHNlY3JldCJ9XSwiaG9sZGVyIjp7ImFnZW50X2lkIjoiYWdlbnQtQSIsImtpbmQiOiJhZ2VudCIsIndvcmtlcnMiOmZhbHNlfSwic3ViamVjdCI6eyJkZXN0aW5hdGlvbiI6eyJraW5kIjoiYWdlbnRfYXBpX2tleSIsInVzZSI6eyJob3N0IjoiYXBpLmdpdGh1Yi5jb20iLCJsb2NhdGlvbiI6ImF1dGhvcml6YXRpb25fYmVhcmVyIiwicGF0aF9wcmVmaXgiOiIvcmVwb3MifX0sImlkIjoiZ2l0aHViLXRva2VuIiwia2luZCI6InNlY3JldCJ9fV19",
+          "record_b64url": "eyJjb21wdXRlcnMiOlsiMTAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAiXSwiZGVsaXZlcl91bnRpbF9tcyI6MTgwMDAwMDYwMDAwMCwiZmxlZXRfaWQiOiIxMjEyMTIxMjEyMTIxMjEyMTIxMjEyMTIxMjEyMTIxMiIsImlkIjoiNDA0MDQwNDA0MDQwNDA0MDQwNDA0MDQwNDA0MDQwNDAiLCJpc3N1ZWRfYXRfbXMiOjE3OTk5OTk5OTkwMDAsImlzc3VlciI6ImNsYXVzdHJ1bSIsImtpbmQiOiJmbGVldC1ncmFudC92MSIsInBheWxvYWRfZGlnZXN0IjoiZjk1ZTc3Y2FhM2E4NzU1YTliY2I2NTcyYTcwN2EzM2JkMjgwMDY0NmVjYTUzN2ViODQ1MjdmZjM0MjU3OGNkMyJ9"
+        },
+        "kind": "grant",
+        "lateExecution": "notify_only",
+        "materialDamage": false,
+        "onExpiry": "deny",
+        "options": [
+          {
+            "effect": "grant",
+            "id": "approve",
+            "label": "Approve"
+          },
+          {
+            "effect": "decline",
+            "id": "decline",
+            "label": "Decline"
+          }
+        ],
+        "prompt": "Secret github-token, sent only to api.github.com/repos. For Cedar, on Study computer.",
+        "requesterLabel": "reserved:claustrum",
+        "requesterName": "Credential Vault",
+        "scope": {},
+        "state": "pending",
+        "subject": {
+          "label": "Credential Vault"
+        },
+        "target": {
+          "kind": "grant",
+          "label": "Grant"
+        },
+        "title": "Keep these permissions?",
+        "urgency": "normal"
+      }
+    },
+    "modules_with_signature_list": {
+      "callosum": true,
+      "cingulate": true,
+      "claustrum": true
+    }
+  },
+  "settled": {
+    "get": {
+      "method": "consent.get",
+      "params": {
+        "clientFeatures": [
+          "grant-card",
+          "grant-card-groups",
+          "grant-card-secrets",
+          "grant-card-batch"
+        ],
+        "elicitationId": "el_1"
+      },
+      "reply": {
+        "answeredAtMs": 1800000000000,
+        "answeredChoiceId": "approve",
+        "answeredDevice": "20000000000000000000000000000000",
+        "createdAtMs": 1800000000000,
+        "default": "decline",
+        "elicitationId": "el_1",
+        "expiresAtMs": 1800000100000,
+        "facts": [
+          {
+            "label": "Can send",
+            "value": "Use this secret"
+          },
+          {
+            "label": "Can send",
+            "value": "Use this secret"
+          }
+        ],
+        "grant": {
+          "records": [
+            {
+              "card": {
+                "computers": [
+                  {
+                    "clash": false,
+                    "machine_id": "10000000000000000000000000000000",
+                    "name": "Study computer",
+                    "name_source": "paired",
+                    "short_id": "10000000"
+                  }
+                ],
+                "decision": "keep_existing",
+                "expert": {
+                  "grant_id": "40404040404040404040404040404040",
+                  "issuer": "claustrum",
+                  "rows": [
+                    {
+                      "actions": [
+                        {
+                          "definition_digest": "68830269f3dbeae0fb95c89a3522b703a9dde4cfd673c99db667954f3e4f8bbe",
+                          "id": "use"
+                        }
+                      ],
+                      "row_key": "agent:agent-A|secret:github-token|*"
+                    }
+                  ]
+                },
+                "expires_at_ms": null,
+                "replaces": [],
+                "rows": [
+                  {
+                    "changes": [],
+                    "holder": {
+                      "id": "agent-A",
+                      "name": "Cedar",
+                      "name_source": "directory",
+                      "workers": false
+                    },
+                    "reads": [],
+                    "resource": null,
+                    "row_key": "agent:agent-A|secret:github-token|*",
+                    "sends": [
+                      "Use this secret"
+                    ],
+                    "subject": {
+                      "destination": {
+                        "kind": "agent_api_key",
+                        "use": {
+                          "host": "api.github.com",
+                          "location": "authorization_bearer",
+                          "path_prefix": "/repos"
+                        }
+                      },
+                      "destination_line": "Sent only to api.github.com/repos",
+                      "id": "github-token",
+                      "name": "Secret github-token",
+                      "name_source": "payload"
+                    }
+                  }
+                ],
+                "title": "Keep these permissions?"
+              },
+              "payload_b64url": "eyJjb21wdXRlcnMiOlsiMTAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAiXSwiZGVjaXNpb24iOiJrZWVwX2V4aXN0aW5nIiwiZXhwaXJlc19hdF9tcyI6bnVsbCwiZ3JhbnRfaWQiOiI0MDQwNDA0MDQwNDA0MDQwNDA0MDQwNDA0MDQwNDA0MCIsImlzc3VlciI6ImNsYXVzdHJ1bSIsImtpbmQiOiJncmFudC1wYXlsb2FkL3YyIiwicmVwbGFjZXMiOltdLCJyb3dzIjpbeyJhY3Rpb25zIjpbeyJkZWZpbml0aW9uX2RpZ2VzdCI6IjY4ODMwMjY5ZjNkYmVhZTBmYjk1Yzg5YTM1MjJiNzAzYTlkZGU0Y2ZkNjczYzk5ZGI2Njc5NTRmM2U0ZjhiYmUiLCJlZmZlY3QiOiJzZW5kIiwiaWQiOiJ1c2UiLCJsYWJlbCI6IlVzZSB0aGlzIHNlY3JldCJ9XSwiaG9sZGVyIjp7ImFnZW50X2lkIjoiYWdlbnQtQSIsImtpbmQiOiJhZ2VudCIsIndvcmtlcnMiOmZhbHNlfSwic3ViamVjdCI6eyJkZXN0aW5hdGlvbiI6eyJraW5kIjoiYWdlbnRfYXBpX2tleSIsInVzZSI6eyJob3N0IjoiYXBpLmdpdGh1Yi5jb20iLCJsb2NhdGlvbiI6ImF1dGhvcml6YXRpb25fYmVhcmVyIiwicGF0aF9wcmVmaXgiOiIvcmVwb3MifX0sImlkIjoiZ2l0aHViLXRva2VuIiwia2luZCI6InNlY3JldCJ9fV19",
+              "record_b64url": "eyJjb21wdXRlcnMiOlsiMTAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAiXSwiZGVsaXZlcl91bnRpbF9tcyI6MTgwMDAwMDYwMDAwMCwiZmxlZXRfaWQiOiIxMjEyMTIxMjEyMTIxMjEyMTIxMjEyMTIxMjEyMTIxMiIsImlkIjoiNDA0MDQwNDA0MDQwNDA0MDQwNDA0MDQwNDA0MDQwNDAiLCJpc3N1ZWRfYXRfbXMiOjE3OTk5OTk5OTkwMDAsImlzc3VlciI6ImNsYXVzdHJ1bSIsImtpbmQiOiJmbGVldC1ncmFudC92MSIsInBheWxvYWRfZGlnZXN0IjoiZjk1ZTc3Y2FhM2E4NzU1YTliY2I2NTcyYTcwN2EzM2JkMjgwMDY0NmVjYTUzN2ViODQ1MjdmZjM0MjU3OGNkMyJ9"
+            },
+            {
+              "card": {
+                "computers": [
+                  {
+                    "clash": false,
+                    "machine_id": "10000000000000000000000000000000",
+                    "name": "Study computer",
+                    "name_source": "paired",
+                    "short_id": "10000000"
+                  }
+                ],
+                "decision": "keep_existing",
+                "expert": {
+                  "grant_id": "3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e",
+                  "issuer": "claustrum",
+                  "rows": [
+                    {
+                      "actions": [
+                        {
+                          "definition_digest": "68830269f3dbeae0fb95c89a3522b703a9dde4cfd673c99db667954f3e4f8bbe",
+                          "id": "use"
+                        }
+                      ],
+                      "row_key": "flow:10000000000000000000000000000000:daily-fetch:install-A:7:abababababababababababababababababababababababababababababababab|secret:github-token|*"
+                    }
+                  ]
+                },
+                "expires_at_ms": null,
+                "replaces": [],
+                "rows": [
+                  {
+                    "changes": [],
+                    "holder": {
+                      "flow": {
+                        "code_hash_short": "abababababab",
+                        "computer": {
+                          "name": "Study computer",
+                          "name_source": "paired"
+                        },
+                        "flow_id": "daily-fetch",
+                        "install_id": "install-A",
+                        "machine_id": "10000000000000000000000000000000",
+                        "version": 7
+                      },
+                      "id": "daily-fetch",
+                      "name": "daily-fetch",
+                      "name_source": "payload"
+                    },
+                    "methods": [
+                      "GET",
+                      "POST"
+                    ],
+                    "reads": [],
+                    "resource": null,
+                    "row_key": "flow:10000000000000000000000000000000:daily-fetch:install-A:7:abababababababababababababababababababababababababababababababab|secret:github-token|*",
+                    "sends": [
+                      "Use this secret"
+                    ],
+                    "subject": {
+                      "destination": {
+                        "kind": "agent_api_key",
+                        "use": {
+                          "host": "api.github.com",
+                          "location": "authorization_bearer",
+                          "path_prefix": "/repos"
+                        }
+                      },
+                      "destination_line": "Sent only to api.github.com/repos",
+                      "id": "github-token",
+                      "name": "Secret github-token",
+                      "name_source": "payload"
+                    }
+                  }
+                ],
+                "title": "Keep these permissions?"
+              },
+              "payload_b64url": "eyJjb21wdXRlcnMiOlsiMTAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAiXSwiZGVjaXNpb24iOiJrZWVwX2V4aXN0aW5nIiwiZXhwaXJlc19hdF9tcyI6bnVsbCwiZ3JhbnRfaWQiOiIzZTNlM2UzZTNlM2UzZTNlM2UzZTNlM2UzZTNlM2UzZSIsImlzc3VlciI6ImNsYXVzdHJ1bSIsImtpbmQiOiJncmFudC1wYXlsb2FkL3YyIiwicmVwbGFjZXMiOltdLCJyb3dzIjpbeyJhY3Rpb25zIjpbeyJkZWZpbml0aW9uX2RpZ2VzdCI6IjY4ODMwMjY5ZjNkYmVhZTBmYjk1Yzg5YTM1MjJiNzAzYTlkZGU0Y2ZkNjczYzk5ZGI2Njc5NTRmM2U0ZjhiYmUiLCJlZmZlY3QiOiJzZW5kIiwiaWQiOiJ1c2UiLCJsYWJlbCI6IlVzZSB0aGlzIHNlY3JldCJ9XSwiaG9sZGVyIjp7ImNvZGVfaGFzaCI6ImFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWIiLCJmbG93X2lkIjoiZGFpbHktZmV0Y2giLCJpbnN0YWxsX2lkIjoiaW5zdGFsbC1BIiwia2luZCI6ImZsb3ciLCJtYWNoaW5lX2lkIjoiMTAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAiLCJ2ZXJzaW9uIjo3fSwibWV0aG9kcyI6WyJHRVQiLCJQT1NUIl0sInN1YmplY3QiOnsiZGVzdGluYXRpb24iOnsia2luZCI6ImFnZW50X2FwaV9rZXkiLCJ1c2UiOnsiaG9zdCI6ImFwaS5naXRodWIuY29tIiwibG9jYXRpb24iOiJhdXRob3JpemF0aW9uX2JlYXJlciIsInBhdGhfcHJlZml4IjoiL3JlcG9zIn19LCJpZCI6ImdpdGh1Yi10b2tlbiIsImtpbmQiOiJzZWNyZXQifX1dfQ",
+              "record_b64url": "eyJjb21wdXRlcnMiOlsiMTAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAiXSwiZGVsaXZlcl91bnRpbF9tcyI6MTgwMDAwMDEwMDAwMCwiZmxlZXRfaWQiOiIxMjEyMTIxMjEyMTIxMjEyMTIxMjEyMTIxMjEyMTIxMiIsImlkIjoiM2UzZTNlM2UzZTNlM2UzZTNlM2UzZTNlM2UzZTNlM2UiLCJpc3N1ZWRfYXRfbXMiOjE3OTk5OTk5OTkwMDAsImlzc3VlciI6ImNsYXVzdHJ1bSIsImtpbmQiOiJmbGVldC1ncmFudC92MSIsInBheWxvYWRfZGlnZXN0IjoiMDQzY2ExZGRkZThkMGUwZjAxNWY3Yjg2MDM4MWJkOWFjNmIzYTAzMTNkMmRjZGU4Mjg3NDc3MGU2MjZlN2IyYSJ9"
+            }
+          ]
+        },
+        "kind": "grant",
+        "lateExecution": "notify_only",
+        "materialDamage": false,
+        "onExpiry": "deny",
+        "options": [
+          {
+            "effect": "grant",
+            "id": "approve",
+            "label": "Approve"
+          },
+          {
+            "effect": "decline",
+            "id": "decline",
+            "label": "Decline"
+          }
+        ],
+        "prompt": "2 permissions for 1 Fonso and 1 automation, on Study computer.",
+        "requesterLabel": "reserved:claustrum",
+        "requesterName": "Credential Vault",
+        "scope": {},
+        "state": "answered",
+        "subject": {
+          "label": "Credential Vault"
+        },
+        "target": {
+          "kind": "grant",
+          "label": "Grant"
+        },
+        "title": "Keep these permissions?",
+        "urgency": "normal"
+      }
+    },
+    "modules_with_signature_list": {
+      "callosum": true,
+      "cingulate": true,
+      "claustrum": true
+    }
+  },
+  "vault-too-old": {
+    "get": {
+      "method": "consent.get",
+      "params": {
+        "clientFeatures": [
+          "grant-card",
+          "grant-card-groups",
+          "grant-card-secrets",
+          "grant-card-batch"
+        ],
+        "elicitationId": "el_1"
+      },
+      "reply": {
+        "createdAtMs": 1800000000000,
+        "default": "decline",
+        "elicitationId": "el_1",
+        "expiresAtMs": 1800000100000,
+        "facts": [
+          {
+            "label": "Can send",
+            "value": "Use this secret"
+          },
+          {
+            "label": "Can send",
+            "value": "Use this secret"
+          }
+        ],
+        "grant": {
+          "records": [
+            {
+              "card": {
+                "computers": [
+                  {
+                    "clash": false,
+                    "machine_id": "10000000000000000000000000000000",
+                    "name": "Study computer",
+                    "name_source": "paired",
+                    "short_id": "10000000"
+                  }
+                ],
+                "decision": "keep_existing",
+                "expert": {
+                  "grant_id": "40404040404040404040404040404040",
+                  "issuer": "claustrum",
+                  "rows": [
+                    {
+                      "actions": [
+                        {
+                          "definition_digest": "68830269f3dbeae0fb95c89a3522b703a9dde4cfd673c99db667954f3e4f8bbe",
+                          "id": "use"
+                        }
+                      ],
+                      "row_key": "agent:agent-A|secret:github-token|*"
+                    }
+                  ]
+                },
+                "expires_at_ms": null,
+                "replaces": [],
+                "rows": [
+                  {
+                    "changes": [],
+                    "holder": {
+                      "id": "agent-A",
+                      "name": "Cedar",
+                      "name_source": "directory",
+                      "workers": false
+                    },
+                    "reads": [],
+                    "resource": null,
+                    "row_key": "agent:agent-A|secret:github-token|*",
+                    "sends": [
+                      "Use this secret"
+                    ],
+                    "subject": {
+                      "destination": {
+                        "kind": "agent_api_key",
+                        "use": {
+                          "host": "api.github.com",
+                          "location": "authorization_bearer",
+                          "path_prefix": "/repos"
+                        }
+                      },
+                      "destination_line": "Sent only to api.github.com/repos",
+                      "id": "github-token",
+                      "name": "Secret github-token",
+                      "name_source": "payload"
+                    }
+                  }
+                ],
+                "title": "Keep these permissions?"
+              },
+              "payload_b64url": "eyJjb21wdXRlcnMiOlsiMTAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAiXSwiZGVjaXNpb24iOiJrZWVwX2V4aXN0aW5nIiwiZXhwaXJlc19hdF9tcyI6bnVsbCwiZ3JhbnRfaWQiOiI0MDQwNDA0MDQwNDA0MDQwNDA0MDQwNDA0MDQwNDA0MCIsImlzc3VlciI6ImNsYXVzdHJ1bSIsImtpbmQiOiJncmFudC1wYXlsb2FkL3YyIiwicmVwbGFjZXMiOltdLCJyb3dzIjpbeyJhY3Rpb25zIjpbeyJkZWZpbml0aW9uX2RpZ2VzdCI6IjY4ODMwMjY5ZjNkYmVhZTBmYjk1Yzg5YTM1MjJiNzAzYTlkZGU0Y2ZkNjczYzk5ZGI2Njc5NTRmM2U0ZjhiYmUiLCJlZmZlY3QiOiJzZW5kIiwiaWQiOiJ1c2UiLCJsYWJlbCI6IlVzZSB0aGlzIHNlY3JldCJ9XSwiaG9sZGVyIjp7ImFnZW50X2lkIjoiYWdlbnQtQSIsImtpbmQiOiJhZ2VudCIsIndvcmtlcnMiOmZhbHNlfSwic3ViamVjdCI6eyJkZXN0aW5hdGlvbiI6eyJraW5kIjoiYWdlbnRfYXBpX2tleSIsInVzZSI6eyJob3N0IjoiYXBpLmdpdGh1Yi5jb20iLCJsb2NhdGlvbiI6ImF1dGhvcml6YXRpb25fYmVhcmVyIiwicGF0aF9wcmVmaXgiOiIvcmVwb3MifX0sImlkIjoiZ2l0aHViLXRva2VuIiwia2luZCI6InNlY3JldCJ9fV19",
+              "record_b64url": "eyJjb21wdXRlcnMiOlsiMTAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAiXSwiZGVsaXZlcl91bnRpbF9tcyI6MTgwMDAwMDYwMDAwMCwiZmxlZXRfaWQiOiIxMjEyMTIxMjEyMTIxMjEyMTIxMjEyMTIxMjEyMTIxMiIsImlkIjoiNDA0MDQwNDA0MDQwNDA0MDQwNDA0MDQwNDA0MDQwNDAiLCJpc3N1ZWRfYXRfbXMiOjE3OTk5OTk5OTkwMDAsImlzc3VlciI6ImNsYXVzdHJ1bSIsImtpbmQiOiJmbGVldC1ncmFudC92MSIsInBheWxvYWRfZGlnZXN0IjoiZjk1ZTc3Y2FhM2E4NzU1YTliY2I2NTcyYTcwN2EzM2JkMjgwMDY0NmVjYTUzN2ViODQ1MjdmZjM0MjU3OGNkMyJ9"
+            },
+            {
+              "card": {
+                "computers": [
+                  {
+                    "clash": false,
+                    "machine_id": "10000000000000000000000000000000",
+                    "name": "Study computer",
+                    "name_source": "paired",
+                    "short_id": "10000000"
+                  }
+                ],
+                "decision": "keep_existing",
+                "expert": {
+                  "grant_id": "3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e",
+                  "issuer": "claustrum",
+                  "rows": [
+                    {
+                      "actions": [
+                        {
+                          "definition_digest": "68830269f3dbeae0fb95c89a3522b703a9dde4cfd673c99db667954f3e4f8bbe",
+                          "id": "use"
+                        }
+                      ],
+                      "row_key": "flow:10000000000000000000000000000000:daily-fetch:install-A:7:abababababababababababababababababababababababababababababababab|secret:github-token|*"
+                    }
+                  ]
+                },
+                "expires_at_ms": null,
+                "replaces": [],
+                "rows": [
+                  {
+                    "changes": [],
+                    "holder": {
+                      "flow": {
+                        "code_hash_short": "abababababab",
+                        "computer": {
+                          "name": "Study computer",
+                          "name_source": "paired"
+                        },
+                        "flow_id": "daily-fetch",
+                        "install_id": "install-A",
+                        "machine_id": "10000000000000000000000000000000",
+                        "version": 7
+                      },
+                      "id": "daily-fetch",
+                      "name": "daily-fetch",
+                      "name_source": "payload"
+                    },
+                    "methods": [
+                      "GET",
+                      "POST"
+                    ],
+                    "reads": [],
+                    "resource": null,
+                    "row_key": "flow:10000000000000000000000000000000:daily-fetch:install-A:7:abababababababababababababababababababababababababababababababab|secret:github-token|*",
+                    "sends": [
+                      "Use this secret"
+                    ],
+                    "subject": {
+                      "destination": {
+                        "kind": "agent_api_key",
+                        "use": {
+                          "host": "api.github.com",
+                          "location": "authorization_bearer",
+                          "path_prefix": "/repos"
+                        }
+                      },
+                      "destination_line": "Sent only to api.github.com/repos",
+                      "id": "github-token",
+                      "name": "Secret github-token",
+                      "name_source": "payload"
+                    }
+                  }
+                ],
+                "title": "Keep these permissions?"
+              },
+              "payload_b64url": "eyJjb21wdXRlcnMiOlsiMTAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAiXSwiZGVjaXNpb24iOiJrZWVwX2V4aXN0aW5nIiwiZXhwaXJlc19hdF9tcyI6bnVsbCwiZ3JhbnRfaWQiOiIzZTNlM2UzZTNlM2UzZTNlM2UzZTNlM2UzZTNlM2UzZSIsImlzc3VlciI6ImNsYXVzdHJ1bSIsImtpbmQiOiJncmFudC1wYXlsb2FkL3YyIiwicmVwbGFjZXMiOltdLCJyb3dzIjpbeyJhY3Rpb25zIjpbeyJkZWZpbml0aW9uX2RpZ2VzdCI6IjY4ODMwMjY5ZjNkYmVhZTBmYjk1Yzg5YTM1MjJiNzAzYTlkZGU0Y2ZkNjczYzk5ZGI2Njc5NTRmM2U0ZjhiYmUiLCJlZmZlY3QiOiJzZW5kIiwiaWQiOiJ1c2UiLCJsYWJlbCI6IlVzZSB0aGlzIHNlY3JldCJ9XSwiaG9sZGVyIjp7ImNvZGVfaGFzaCI6ImFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWIiLCJmbG93X2lkIjoiZGFpbHktZmV0Y2giLCJpbnN0YWxsX2lkIjoiaW5zdGFsbC1BIiwia2luZCI6ImZsb3ciLCJtYWNoaW5lX2lkIjoiMTAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAiLCJ2ZXJzaW9uIjo3fSwibWV0aG9kcyI6WyJHRVQiLCJQT1NUIl0sInN1YmplY3QiOnsiZGVzdGluYXRpb24iOnsia2luZCI6ImFnZW50X2FwaV9rZXkiLCJ1c2UiOnsiaG9zdCI6ImFwaS5naXRodWIuY29tIiwibG9jYXRpb24iOiJhdXRob3JpemF0aW9uX2JlYXJlciIsInBhdGhfcHJlZml4IjoiL3JlcG9zIn19LCJpZCI6ImdpdGh1Yi10b2tlbiIsImtpbmQiOiJzZWNyZXQifX1dfQ",
+              "record_b64url": "eyJjb21wdXRlcnMiOlsiMTAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAiXSwiZGVsaXZlcl91bnRpbF9tcyI6MTgwMDAwMDEwMDAwMCwiZmxlZXRfaWQiOiIxMjEyMTIxMjEyMTIxMjEyMTIxMjEyMTIxMjEyMTIxMiIsImlkIjoiM2UzZTNlM2UzZTNlM2UzZTNlM2UzZTNlM2UzZTNlM2UiLCJpc3N1ZWRfYXRfbXMiOjE3OTk5OTk5OTkwMDAsImlzc3VlciI6ImNsYXVzdHJ1bSIsImtpbmQiOiJmbGVldC1ncmFudC92MSIsInBheWxvYWRfZGlnZXN0IjoiMDQzY2ExZGRkZThkMGUwZjAxNWY3Yjg2MDM4MWJkOWFjNmIzYTAzMTNkMmRjZGU4Mjg3NDc3MGU2MjZlN2IyYSJ9"
+            }
+          ]
+        },
+        "kind": "grant",
+        "lateExecution": "notify_only",
+        "materialDamage": false,
+        "onExpiry": "deny",
+        "options": [
+          {
+            "effect": "grant",
+            "id": "approve",
+            "label": "Approve"
+          },
+          {
+            "effect": "decline",
+            "id": "decline",
+            "label": "Decline"
+          }
+        ],
+        "prompt": "2 permissions for 1 Fonso and 1 automation, on Study computer.",
+        "requesterLabel": "reserved:claustrum",
+        "requesterName": "Credential Vault",
+        "scope": {},
+        "signatureList": false,
+        "state": "pending",
+        "subject": {
+          "label": "Credential Vault"
+        },
+        "target": {
+          "kind": "grant",
+          "label": "Grant"
+        },
+        "title": "Keep these permissions?",
+        "urgency": "normal"
+      }
+    },
+    "modules_with_signature_list": {
+      "callosum": true,
+      "cingulate": true,
+      "claustrum": false
+    }
+  }
+}

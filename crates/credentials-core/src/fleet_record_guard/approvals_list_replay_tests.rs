@@ -251,11 +251,11 @@ fn hold(
 fn the_vendored_approvals_sets_are_the_reviewed_ones() {
     assert_eq!(
         sha256_hex_of_bytes(BATCH_SUMS.as_bytes()),
-        "3b79ac14d50abbff47527848e2be16c8d99fc6a323e4ed02e0d306387b3304b8"
+        "3accae6b2dc099a356a1849cac961c966ad13c1770d12db1107a66fc849a1bca"
     );
     assert_eq!(
         sha256_hex_of_bytes(INSTALL_SUMS.as_bytes()),
-        "9e5c4a880d853a24b33cf40acb5b6e31347daf556df76ec54470680059ce3fad"
+        "00e8985baacc6228eeef1ecdf1151d8c3fba11374117771186aaa523f4700030"
     );
     let sets = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../credentials-module/tests/fixtures/cingulate");

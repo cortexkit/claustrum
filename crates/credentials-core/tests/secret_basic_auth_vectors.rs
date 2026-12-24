@@ -72,6 +72,7 @@ fn request(named: bool) -> Value {
 }
 fn put(name: &str, location: &str) -> SecretPut {
     SecretPut {
+        port: None,
         name: name.into(),
         kind: "agent_api_key".into(),
         host: Some("x.test".into()),

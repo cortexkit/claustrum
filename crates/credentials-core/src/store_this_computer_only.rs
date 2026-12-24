@@ -568,6 +568,7 @@ mod tests {
                 b"fixture-service-key".to_vec(),
             ));
             let put = crate::agent_secret::SecretPut {
+                port: None,
                 name: name.into(),
                 kind: "agent_api_key".into(),
                 host: Some("x.test".into()),

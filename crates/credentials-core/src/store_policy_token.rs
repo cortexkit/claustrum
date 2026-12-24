@@ -5,14 +5,14 @@ use std::{
     sync::{Arc, Mutex},
 };
 
-use rusqlite::{params, Connection, OptionalExtension, Transaction};
+use rusqlite::{Connection, OptionalExtension, Transaction};
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 
 use crate::{
     agent_policy::{
         github_vocabulary::{release_kind, DEFAULT_GITHUB_VOCABULARY},
-        AgentPolicy, Approval, Binding, Class, Identity, Kind,
+        permission_rank, AgentPolicy, Approval, Binding, Kind,
     },
     envelope::EnvelopeError,
     fleet_record_guard::{fleet_inventory_for, withhold_uncovered_fallbacks, FleetInventoryPair},
@@ -213,7 +213,7 @@ impl EncryptedStore {
             tx.execute(
                 "INSERT INTO settings (name, value, updated_at_ms) VALUES (?1, ?2, 0) \
                  ON CONFLICT(name) DO UPDATE SET value = excluded.value, updated_at_ms = excluded.updated_at_ms",
-                params![AUTHORIZATION_MODE_SETTING, value],
+                rusqlite::params![AUTHORIZATION_MODE_SETTING, value],
             )?;
             Ok(())
         })?;
@@ -762,7 +762,7 @@ fn grants_plan(
         }
     }
     let Some(permissions) = release_kind(&request.kind)
-        .and_then(kind_permissions)
+        .and_then(Kind::agent_permissions)
         .filter(|permissions| !permissions.is_empty())
     else {
         return Ok(Err(Error::ScopeUnavailable));
@@ -843,13 +843,6 @@ pub(super) fn bot_grant_row_key(holder: &str, app_id: &str, resource: &str) -> S
     format!("agent:{holder}|bot:github_app:{app_id}|repository:github:{resource}")
 }
 
-pub(super) fn kind_permissions(kind: &Kind) -> Option<&BTreeMap<String, String>> {
-    if kind.class == Class::Denied || kind.identity != Identity::Agent {
-        return None;
-    }
-    Some(&kind.credential.as_ref()?.github_permissions)
-}
-
 struct AuthorizedScope<'a> {
     agent: &'a str,
     approval: Approval,
@@ -872,7 +865,7 @@ fn authorized_scope<'a>(
         return Ok(Err(Error::NotFound));
     };
     let Some((kind, permissions)) =
-        request_kind(ready, request).and_then(|kind| Some((kind, kind_permissions(kind)?)))
+        request_kind(ready, request).and_then(|kind| Some((kind, kind.agent_permissions()?)))
     else {
         return Ok(Err(Error::NotFound));
     };
@@ -899,7 +892,7 @@ fn authorized_scope<'a>(
             return Ok(Err(Error::NotFound));
         };
         let Some((kind, other_permissions)) =
-            request_kind(&policy, request).and_then(|kind| Some((kind, kind_permissions(kind)?)))
+            request_kind(&policy, request).and_then(|kind| Some((kind, kind.agent_permissions()?)))
         else {
             return Ok(Err(Error::NotFound));
         };
@@ -931,15 +924,6 @@ fn authorized_scope<'a>(
         repositories,
         permissions,
     }))
-}
-
-fn permission_rank(level: &str) -> u8 {
-    match level {
-        "read" => 0,
-        "write" => 1,
-        "admin" => 2,
-        _ => unreachable!("policy parser validates permission levels"),
-    }
 }
 
 fn checked_repositories(repositories: Vec<String>) -> Result<Vec<String>, PolicyTokenError> {

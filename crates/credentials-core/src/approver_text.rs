@@ -7,7 +7,6 @@
 //! refused instead of being signed unseen. The only words from elsewhere are the names of a
 //! Fonso and a bot, which stand beside or for an id that the text itself holds.
 
-use base64::prelude::{Engine as _, BASE64_URL_SAFE_NO_PAD};
 use cingulate_grant::{
     Decision, GrantPayload, Holder, RecordFacts, Resource, ResourceKind, Row, SecretDestination,
     SecretKind, Subject, SubjectKind,
@@ -1030,17 +1029,7 @@ fn rebuild_secret_statement(known: &Known<'_>, statement: &Value) -> Option<(Vec
 
 /// The scope a statement's `use` object describes, checked as a stored scope is.
 fn scope_from_use(kind: &str, fields: &Value) -> Option<SecretScope> {
-    let text = |key: &str| fields.get(key).and_then(Value::as_str);
-    let list = |key: &str| fields.get(key).map(Value::to_string);
-    SecretScope::from_columns(
-        kind,
-        text("host"),
-        text("path_prefix").filter(|prefix| !prefix.is_empty()),
-        text("location"),
-        text("origin"),
-        list("rules").or_else(|| list("origins")).as_deref(),
-    )
-    .ok()
+    SecretScope::from_use(kind, fields).ok()
 }
 
 fn split_methods(fields: &Value) -> Option<(Option<Vec<String>>, Value)> {
@@ -1051,14 +1040,13 @@ fn split_methods(fields: &Value) -> Option<(Option<Vec<String>>, Value)> {
 }
 
 fn targets(scope: &SecretScope) -> String {
-    let at = |host: &str, prefix: Option<&str>| format!("{host}{}", prefix.unwrap_or(""));
     match scope {
         SecretScope::ApiKey {
             host, path_prefix, ..
-        } => at(host, path_prefix.as_deref()),
+        } => agent_secret::shown_address(host, None, path_prefix.as_deref()),
         SecretScope::ApiKeyRules { rules, .. } => rules
             .iter()
-            .map(|rule| at(&rule.host, rule.path_prefix.as_deref()))
+            .map(agent_secret::SecretRule::shown)
             .collect::<Vec<_>>()
             .join(", "),
         SecretScope::SiteLogin { origin } => origin.clone(),
@@ -1204,12 +1192,11 @@ fn access_envelope(known: &Known<'_>, input: &[u8], statement: &[u8]) -> Read<St
 }
 
 fn passkey_envelope(known: &Known<'_>, input: &[u8], statement: &[u8]) -> Read<String> {
-    let envelope = passkey_phone::Envelope::read_unverified(input, known.fingerprint)
-        .map_err(|_| Unreadable)?;
+    let envelope =
+        passkey_phone::Envelope::from_bytes(input, known.fingerprint).map_err(|_| Unreadable)?;
     not_from_the_future(known, envelope.issued_at_ms)?;
     need(sha256_hex_of_bytes(statement) == envelope.statement_sha256)?;
-    let read = passkey_phone::Statement::decode(&BASE64_URL_SAFE_NO_PAD.encode(statement))
-        .map_err(|_| Unreadable)?;
+    let read = passkey_phone::Statement::from_bytes(statement).map_err(|_| Unreadable)?;
     need(read.request_id == envelope.request_id)?;
     let mut parts = vec![
         words("Make a recovery file that your passkey opens, for the recovery key "),

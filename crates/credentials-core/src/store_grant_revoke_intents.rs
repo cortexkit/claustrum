@@ -2,7 +2,10 @@ use cortexkit_fleet_records::{fingerprint, Cancel, Computers, Record};
 use rusqlite::{params, types::Type, Error, Row, Transaction};
 use serde::Serialize;
 
-use crate::store::{fleet_records::Intent, get_sql_uint, sql_i64};
+use crate::store::{
+    fleet_records::{more_grants, Intent},
+    get_sql_uint, sql_i64,
+};
 
 pub(in crate::store) fn invalid_stored_value() -> Error {
     Error::FromSqlConversionFailure(0, Type::Blob, "invalid stored revoke data".into())
@@ -41,8 +44,15 @@ pub(super) enum Evidence {
     Failure(FleetRevokeFailure),
 }
 
+/// The columns that [`StoredIntent::read`] expects.
+const INTENT: &str = "SELECT record_id, fleet_id, issued_at_ms, row_key, computers, kind, state,
+    record_digest, accepted_record_digest, refusal_cause, record, machine_id, grant_id, action_id,
+    more_grants FROM fleet_local_revoke_intents";
+
 pub(in crate::store) struct StoredIntent {
     pub(super) reference: IntentReference,
+    /// The grants whose row the removal cancels; the first one is the intent's own.
+    pub(super) grants: Vec<String>,
     pub(super) row_key: Option<String>,
     pub(super) scope: Option<Computers>,
     pub(super) reviewed: bool,
@@ -58,15 +68,20 @@ impl StoredIntent {
         tx: &Transaction<'_>,
         rowid: i64,
     ) -> rusqlite::Result<(Vec<u8>, bool)> {
+        tx.query_row(&format!("{INTENT} WHERE rowid = ?1"), [rowid], |row| {
+            let intent = Self::read(row)?;
+            Ok((
+                intent.record.ok_or_else(invalid_stored_value)?,
+                intent.reviewed,
+            ))
+        })
+    }
+
+    pub(super) fn by_record(tx: &Transaction<'_>, record_id: &str) -> rusqlite::Result<Self> {
         tx.query_row(
-            "SELECT record_id, fleet_id, issued_at_ms, row_key, computers, kind, state,
-                    record_digest, accepted_record_digest, refusal_cause, record, machine_id, grant_id
-             FROM fleet_local_revoke_intents WHERE rowid = ?1",
-            [rowid],
-            |row| {
-                let intent = Self::read(row, &row.get::<_, String>(12)?)?;
-                Ok((intent.record.ok_or_else(invalid_stored_value)?, intent.reviewed))
-            },
+            &format!("{INTENT} WHERE record_id = ?1"),
+            [record_id],
+            Self::read,
         )
     }
 
@@ -75,17 +90,17 @@ impl StoredIntent {
         grant_id: &str,
         row_key: &str,
     ) -> rusqlite::Result<Vec<Self>> {
-        let mut stmt = tx.prepare(
-            "SELECT record_id, fleet_id, issued_at_ms, row_key, computers, kind, state,
-                    record_digest, accepted_record_digest, refusal_cause, record, machine_id
-             FROM fleet_local_revoke_intents WHERE grant_id = ?1 AND (row_key IS NULL OR row_key = ?2)
-             ORDER BY rowid DESC",
-        )?;
-        let rows = stmt.query_map(params![grant_id, row_key], |row| Self::read(row, grant_id))?;
+        let mut stmt = tx.prepare(&format!(
+            "{INTENT} WHERE grant_id = ?1 AND (row_key IS NULL OR row_key = ?2) ORDER BY rowid DESC"
+        ))?;
+        let rows = stmt.query_map(params![grant_id, row_key], Self::read)?;
         rows.collect()
     }
 
-    fn read(row: &Row<'_>, grant_id: &str) -> rusqlite::Result<Self> {
+    fn read(row: &Row<'_>) -> rusqlite::Result<Self> {
+        let mut grants: Vec<String> = vec![row.get(12)?];
+        let action_id: Option<String> = row.get(13)?;
+        grants.extend(more_grants(row.get(14)?)?);
         let reference = IntentReference {
             record_id: row.get(0)?,
             fleet_id: row.get(1)?,
@@ -133,12 +148,14 @@ impl StoredIntent {
                             && revoke.fleet_id == reference.fleet_id
                             && revoke.issued_at_ms == reference.issued_at_ms
                             && Some(&revoke.computers) == scope.as_ref()
-                            && revoke.cancels
-                                == [Cancel::Grant {
-                                    grant_id: grant_id.into(),
+                            && revoke.cancels.iter().eq(&grants
+                                .iter()
+                                .map(|grant_id| Cancel::Grant {
+                                    grant_id: grant_id.clone(),
                                     row_key: row_key.clone(),
-                                    action_id: None,
-                                }]
+                                    action_id: action_id.clone(),
+                                })
+                                .collect::<Vec<_>>())
                     })
             }
             _ => false,
@@ -148,6 +165,7 @@ impl StoredIntent {
         }
         Ok(Self {
             reference,
+            grants,
             row_key,
             scope,
             reviewed,
@@ -157,6 +175,11 @@ impl StoredIntent {
             accepted_digest,
             cause,
         })
+    }
+
+    /// Whether the removal is still going to be signed, or has been.
+    pub(super) fn is_open(&self) -> bool {
+        self.state != "refused"
     }
 
     /// Proof takes precedence over a later refusal. A queue receipt or exact-byte
@@ -207,12 +230,6 @@ pub(super) fn queue(
     computers: &Computers,
     now: u64,
 ) -> rusqlite::Result<(IntentReference, Evidence)> {
-    let Computers::Listed(listed) = computers else {
-        return Err(invalid_stored_value());
-    };
-    let [machine] = listed.as_slice() else {
-        return Err(invalid_stored_value());
-    };
     let mut slot = intents.into_iter().filter(|intent| {
         intent.reviewed
             && intent.reference.fleet_id == fleet
@@ -236,14 +253,46 @@ pub(super) fn queue(
         let evidence = intent.evidence(tx)?;
         return Ok((intent.reference, evidence));
     }
-    let intent = Intent::new(grant_id, cancel_row, now)?;
+    queue_new(
+        tx,
+        fleet,
+        &[grant_id.to_owned()],
+        cancel_row,
+        computers,
+        now,
+    )
+}
+
+/// Queue one removal of the same row of all `grants`. The first one must not have an open
+/// reviewed removal yet.
+pub(super) fn queue_new(
+    tx: &Transaction<'_>,
+    fleet: &str,
+    grants: &[String],
+    cancel_row: Option<&str>,
+    computers: &Computers,
+    now: u64,
+) -> rusqlite::Result<(IntentReference, Evidence)> {
+    let (Computers::Listed(listed), Some((grant_id, more_grants))) =
+        (computers, grants.split_first())
+    else {
+        return Err(invalid_stored_value());
+    };
+    let [machine] = listed.as_slice() else {
+        return Err(invalid_stored_value());
+    };
+    let intent = Intent::new(grant_id, cancel_row, now)?.and_grants(more_grants.to_vec());
+    let more_grants = (!more_grants.is_empty())
+        .then(|| serde_json::to_string(more_grants))
+        .transpose()
+        .map_err(|_| Error::InvalidQuery)?;
     let (bytes, digest) = intent.build_with_scope(fleet, computers.clone())?;
     let scope = serde_json::to_string(computers).map_err(|_| Error::InvalidQuery)?;
     tx.execute(
         "INSERT INTO fleet_local_revoke_intents
             (record_id, grant_id, row_key, fleet_id, machine_id, issued_at_ms, state,
-             record, record_digest, kind, computers)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'unsent', ?7, ?8, 'reviewed', ?9)",
+             record, record_digest, kind, computers, more_grants)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'unsent', ?7, ?8, 'reviewed', ?9, ?10)",
         params![
             intent.record_id,
             grant_id,
@@ -253,7 +302,8 @@ pub(super) fn queue(
             sql_i64(now)?,
             bytes,
             digest,
-            scope
+            scope,
+            more_grants
         ],
     )?;
     Ok((

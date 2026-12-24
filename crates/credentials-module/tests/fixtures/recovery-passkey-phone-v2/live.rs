@@ -65,19 +65,25 @@ impl Samples {
 
 /// File through the real admin handler and capture what the Cingulate stand-in received.
 async fn file_sample_card(phone: &PhoneRig, key_id: &str) -> (Value, Value, Card) {
+    let device =
+        json!({"class": "phone", "pairing_id": "phone-passkey-pair", "fingerprint": SC_FP});
+    file_sample_card_for(phone, key_id, device).await
+}
+
+async fn file_sample_card_for(
+    phone: &PhoneRig,
+    key_id: &str,
+    device: Value,
+) -> (Value, Value, Card) {
     let rig = &phone.rig;
     assert!(rig
         .admin
         .attach_phone_requests(rig.routes.phone_requests().clone()));
     let roster = json!({
-        "devices": [{"class": "phone", "pairing_id": "phone-passkey-pair", "fingerprint": SC_FP}],
+        "devices": [device],
         "self": {"static_public_key_hex": "ab".repeat(32)},
     });
-    phone.stand.answer(
-        TARGET_MODULE,
-        "callosum.paired_devices_read",
-        Reply::Ok(roster.clone()),
-    );
+    phone.answer_roster(roster.clone());
     let live_card_id = format!("card-{}", std::process::id());
     let filed = json!({"elicitation_id": live_card_id});
     phone
@@ -113,7 +119,7 @@ async fn file_sample_card(phone: &PhoneRig, key_id: &str) -> (Value, Value, Card
         filing,
         json!({"kind":"vault_recovery_passkey", "vault_recovery_passkey":{"statement_b64url":encoded}})
     );
-    let statement = Statement::decode(encoded).unwrap();
+    let statement = Statement::decode_for_any_computer(encoded).unwrap();
     let computer = federation::decode_self_member(&roster);
     assert_eq!(
         computer,
@@ -177,7 +183,7 @@ async fn phone_passkey_samples_match_the_live_handlers() {
     let inputs = &desktop["inputs"];
     let recovery: [u8; 32] = wire::unhex(&inputs["recovery_key_hex"]).try_into().unwrap();
     let fixed_input = wire::unhex(&inputs["prf_input_hex"]).try_into().unwrap();
-    let prf = Secret::new(wire::unhex(&inputs["prf_output_hex"]).try_into().unwrap());
+    let prf = PrfOutput::new(wire::unhex(&inputs["prf_output_hex"]).try_into().unwrap());
     let credential = wire::unhex(&inputs["credential_id_hex"]);
     // Keep the live and recorded statements' PRF inputs equal. Normalizing the
     // transport keys below must not change the input that the vault sealed into the file.
@@ -190,14 +196,7 @@ async fn phone_passkey_samples_match_the_live_handlers() {
     let (mut filing, mut filed, card) = file_sample_card(&phone, &key_id).await;
     assert_eq!(card.statement.prf_input_b64url, sc_b64(&fixed_input));
     let evaluated_input = evaluated_prf_input(&card.statement.computer, &fixed_input);
-    let live_payload = seal_payload_for_test(
-        &wire::b64(&json!(card.statement.kem_public_b64url)),
-        &statement_sha256(&card.bytes),
-        credential.clone(),
-        &wire::NONCE,
-        &prf,
-    )
-    .unwrap();
+    let live_payload = seal_answer(&card.bytes, &credential, prf.expose()).unwrap();
     let live_params = phone.sign(
         &card,
         seal_params(
@@ -282,7 +281,7 @@ async fn phone_passkey_samples_match_the_live_handlers() {
     let mut envelope: Value =
         serde_json::from_slice(&wire::b64(&live_params["envelope_b64url"])).unwrap();
     envelope["statement_sha256"] = json!(wire::hex(&salt));
-    envelope["payload_sha256"] = json!(wire::hex(&decoded.payload.sha256()));
+    envelope["payload_sha256"] = json!(wire::hex(&decoded.payload.payload_sha256()));
     let envelope = serde_json::to_vec(&envelope).unwrap();
     let sig: Signature = wire::signer().sign(&envelope);
     params["envelope_b64url"] = json!(sc_b64(&envelope));

@@ -8,9 +8,14 @@ use std::{fs, path::Path};
 const DIR: &str = "tests/fixtures/secret-fleet-readers-v1.1";
 
 pub(crate) fn pin(file: &str, cases: &Value, secrets: &[&[u8]]) {
+    pin_in(DIR, file, cases, secrets);
+}
+
+/// The same for the sample set in another folder.
+pub(crate) fn pin_in(folder: &str, file: &str, cases: &Value, secrets: &[&[u8]]) {
     let text = serde_json::to_string_pretty(cases).unwrap() + "\n";
     assert_no_secret_value(&text, secrets);
-    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join(DIR);
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join(folder);
     let path = dir.join(file);
     if std::env::var("CK_EMIT_SECRET_VECTORS").as_deref() == Ok("1") {
         fs::write(&path, text).unwrap();

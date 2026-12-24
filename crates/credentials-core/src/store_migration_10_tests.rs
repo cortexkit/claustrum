@@ -1564,7 +1564,7 @@ fn migration_86_drops_broker_action_requests_and_keeps_verifiable_audit_history(
         },
     })
     .unwrap();
-    EncryptedStore::migrate_with_key(&sqlite, &key()).unwrap();
+    migrate_through_for_test(&sqlite, DROP_BROKER_ACTION_SCHEMA_VERSION).unwrap();
     assert_eq!(
         schema_version_of(&sqlite),
         DROP_BROKER_ACTION_SCHEMA_VERSION
@@ -1584,6 +1584,7 @@ fn migration_86_drops_broker_action_requests_and_keeps_verifiable_audit_history(
         remaining_objects, 0,
         "table, triggers and indexes must all be gone"
     );
+    EncryptedStore::migrate_with_key(&sqlite, &key()).unwrap();
     let _store = EncryptedStore::open(sqlite, key()).unwrap();
     assert_eq!(
         super::audit_store::read_audit_read_only(&path, None).unwrap(),
@@ -1778,7 +1779,9 @@ fn remove_fleet_record_and_charge_basis_additions(tables: &mut TableRows) {
         "agent_policy_migration_withdrawals",
         "approver_key",
         "approver_key_withdrawals",
+        "bot_grant_declined_groups",
         "bot_grant_declined_repos",
+        "bot_grant_proposal_groups",
         "bot_grant_proposal_repos",
         "bot_grant_proposals",
         "catalog_charge_basis_copy",
@@ -1790,10 +1793,15 @@ fn remove_fleet_record_and_charge_basis_additions(tables: &mut TableRows) {
         "fleet_desktop_key",
         "fleet_grant_rows",
         "fleet_held_records",
+        "fleet_join",
+        "fleet_join_card_records",
+        "fleet_join_cards",
+        "fleet_join_keep",
         "fleet_peer_key_versions",
         "fleet_record_containers",
         "fleet_record_removals",
         "fleet_local_revoke_intents",
+        "fleet_local_action_removals",
         "fleet_local_removals",
         "fleet_paused_fleets",
         "fleet_own_key_history",

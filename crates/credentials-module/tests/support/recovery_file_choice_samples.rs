@@ -117,7 +117,7 @@ fn seal_sample(
     assert_eq!(prepared["rp_id"], "recovery.cortexkit.io");
     assert_eq!(file.prf_input().as_slice(), prf_input);
     assert_eq!(file.credential_id(), PASSKEY_CREDENTIAL);
-    assert_eq!(recovery_key_id(&file.open(&Secret::new(PASSKEY_PRF)).unwrap()), id);
+    assert_eq!(recovery_key_id(&file.open(&PrfOutput::new(PASSKEY_PRF)).unwrap()), id);
     assert_eq!(body(step)["recovery_key_id"], id);
     let suffix = format!("{:x}", Sha256::digest(PASSKEY_CREDENTIAL));
     assert_eq!(

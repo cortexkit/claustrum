@@ -26,10 +26,13 @@ use crate::{
     federation::{management_surface, OutboundClient, OutboundError, RouteCall},
     recovery_passkey_phone::{self, PhoneRequests, Settlement},
     secret_phone::approval_clock,
+    secret_switch_preflight::APPROVALS_ROUTE,
 };
 
 #[path = "access_cingulate_agent_cards.rs"]
 mod agent_cards;
+#[path = "access_cingulate_join.rs"]
+pub(crate) mod join;
 // The module tests below drive the store directly with the wall clock.
 #[cfg(test)]
 use crate::secret_phone::wall_now_ms;
@@ -47,7 +50,7 @@ impl<'a> Cingulate<'a> {
     async fn call_raw(&self, method: &str, params: Value) -> Result<Value, OutboundError> {
         self.0
             .call(
-                "cingulate-access",
+                APPROVALS_ROUTE,
                 RouteCall {
                     target: management_surface("cingulate"),
                     prelude: None,
@@ -1042,7 +1045,8 @@ async fn run(
     let cingulate = Cingulate::new(outbound);
     let mut acknowledged = Some(0);
     loop {
-        let mut next = Instant::now() + PASS_INTERVAL;
+        let started = Instant::now();
+        let mut next = started + PASS_INTERVAL;
         let active = run_pass(&cingulate, store, phone, &mut acknowledged).await;
         waiting(active);
         if active {
@@ -1050,6 +1054,11 @@ async fn run(
             // A tick elapsed during the pass is discarded, not queued behind it.
             if next <= now {
                 next = now + PASS_INTERVAL;
+            }
+            // Approvals hears that nobody waits for a card at that moment, not with the next
+            // ordinary pass after it.
+            if let Some(unasked) = store.next_unasked_agent_card(started) {
+                next = next.min(unasked);
             }
             tokio::select! {
                 () = phone.wake().notified() => {},

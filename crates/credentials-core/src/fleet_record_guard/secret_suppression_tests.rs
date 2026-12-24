@@ -75,7 +75,7 @@ async fn suppression_on_each_secret_hold_exit() {
             applied()
         );
         assert!(store
-            .with_fleet_record_read(|tx| effective_revoke_pairs(tx, FLEET, row, 13))
+            .with_fleet_record_read(|tx| effective_revoke_pairs(tx, FLEET, row, None, 13))
             .unwrap()
             .is_empty());
         assert_eq!(count(&store, "first_verified_fleet"), 1);
@@ -156,7 +156,9 @@ async fn suppression_off_target_verification_only_binds_until_acceptance() {
             assert_eq!(count(&store, "fleet_local_removals"), 0);
             assert_eq!(
                 store
-                    .with_fleet_record_read(|tx| effective_revoke_pairs(tx, fleet_id, row, 13))
+                    .with_fleet_record_read(|tx| effective_revoke_pairs(
+                        tx, fleet_id, row, None, 13
+                    ))
                     .unwrap()
                     .len(),
                 1

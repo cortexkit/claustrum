@@ -10,11 +10,16 @@ use cingulate_grant::{Effect, Group};
 use serde::{Serialize, Serializer};
 
 use super::{
-    definition_digest, encode_jcs, github_rule_set_for_named_release, policy_sha256, Class, Kind,
-    Request, RuleSet,
+    definition_digest, encode_jcs, github_rule_set_for_named_release, permission_rank,
+    policy_sha256, Class, Kind, Request, RuleSet,
 };
 
 mod presentation;
+
+/// Starting test runs and releases has a row of its own on the Permissions page, so that a
+/// person can remove it there alone. The group has only this action.
+pub(crate) const START_RUNS_GROUP: &str = "github.group.start_runs";
+pub(crate) const START_RUNS_ACTION: &str = "github.actions.workflow.dispatch";
 
 const V1_RULES_RELEASE: &str = "cortexkit-defaults-2026.12.6";
 const V1_3_RULES_RELEASE: &str = "cortexkit-defaults-2026.12.7";
@@ -113,9 +118,12 @@ pub(crate) const V1_5: Version<'static> = Version {
 pub(crate) const LATER_READ: &str = "github.later.get";
 
 pub(crate) const CARRIED_VERSIONS: &[Version<'static>] = &[V1, V1_1, V1_2, V1_3, V1_4, V1_5];
-/// The version whose groups the vault writes into new grants. It only decides what is
-/// offered: grants of every carried version stay valid.
-const GRANTED_VERSION: Version<'static> = V1_4;
+/// The version whose groups the vault offers a bot. It only decides what is offered:
+/// grants of every carried version stay valid.
+const GRANTED_VERSION: Version<'static> = V1_5;
+/// The version whose groups replace an old signed policy: Read, Change and Send. A person
+/// chose that policy before the newer groups existed, so the migration never adds them.
+const MIGRATED_VERSION: Version<'static> = V1_4;
 
 /// Compiled actions and groups for a release's carried GitHub vocabulary versions.
 /// Withdraw a version by removing it from `CARRIED_VERSIONS`, not by deleting its
@@ -168,14 +176,14 @@ struct VocabularyAction<'a> {
 
 #[derive(Debug, Serialize)]
 pub(crate) struct GithubActionGroup<'a> {
-    id: &'static str,
+    pub(crate) id: &'static str,
     #[serde(skip)]
     version: &'static str,
     pub(crate) label: &'static str,
     pub(crate) effect: Effect,
     #[serde(serialize_with = "serialize_member_ids")]
     pub(crate) members: Vec<GithubGroupMember<'a>>,
-    digest: String,
+    pub(crate) digest: String,
 }
 
 #[derive(Debug, Serialize)]
@@ -329,11 +337,57 @@ impl CarriedGithubVocabulary {
 }
 
 impl CarriedGithubVocabulary {
-    /// The groups that the policy migration and new bot grants offer.
+    /// Read, Change and Send: what the policy migration offers, what every first
+    /// permission card asks for, and what makes a repository count as permitted.
     pub(crate) fn migration_groups(&self) -> impl Iterator<Item = &GithubActionGroup<'static>> {
         self.groups
             .iter()
-            .filter(|group| group.version == GRANTED_VERSION.kind)
+            .filter(|group| group.version == MIGRATED_VERSION.kind)
+    }
+
+    /// The offered groups beyond Read, Change and Send. A bot is asked for one only when
+    /// its App's installation can use it.
+    pub(crate) fn added_groups(&self) -> impl Iterator<Item = &GithubActionGroup<'static>> {
+        self.groups.iter().filter(|group| {
+            group.version == GRANTED_VERSION.kind
+                && !self.migration_groups().any(|base| base.id == group.id)
+        })
+    }
+
+    /// Whether an App installation with these GitHub permissions can get a token for every
+    /// kind behind the group's actions.
+    pub(crate) fn group_is_usable(
+        &self,
+        group: &GithubActionGroup<'_>,
+        installation: &BTreeMap<String, String>,
+    ) -> bool {
+        group.members.iter().all(|member| {
+            self.member_kinds(member).is_some_and(|kinds| {
+                kinds.iter().all(|kind| {
+                    release_kind(kind)
+                        .and_then(Kind::agent_permissions)
+                        .is_some_and(|needed| {
+                            needed.iter().all(|(name, level)| {
+                                installation.get(name).is_some_and(|granted| {
+                                    permission_rank(granted) >= permission_rank(level)
+                                })
+                            })
+                        })
+                })
+            })
+        })
+    }
+
+    /// What a first permission card asks for: Read, Change and Send, and the added groups
+    /// that the installation can use.
+    pub(crate) fn first_card_groups(&self, installation: &BTreeMap<String, String>) -> Vec<Group> {
+        self.migration_groups()
+            .chain(
+                self.added_groups()
+                    .filter(|group| self.group_is_usable(group, installation)),
+            )
+            .map(GithubActionGroup::grant_group)
+            .collect()
     }
 
     pub(crate) fn member_kinds(&self, member: &GithubGroupMember<'_>) -> Option<&BTreeSet<&str>> {

@@ -489,6 +489,7 @@ pub async fn serve(
     store: Arc<EncryptedStore>,
     client: Option<&OutboundClient>,
     principal: Option<&Principal>,
+    machine: Option<&str>,
     method: &str,
     params: &Value,
 ) -> Answer {
@@ -509,10 +510,19 @@ pub async fn serve(
         } else {
             Vec::new()
         };
+        let machine = machine.map(str::to_owned);
+        let clock = crate::secret_phone::approval_clock();
         // The store re-reads Self and removals in its transaction after the peer read.
         tokio::task::spawn_blocking(move || {
             let mut item_refusals = Vec::new();
-            let reply = execute(&store, sealer, command, &peers, &mut item_refusals)?;
+            let reply = execute(
+                &store,
+                (machine.as_deref(), clock()),
+                sealer,
+                command,
+                &peers,
+                &mut item_refusals,
+            )?;
             Ok((reply, item_refusals))
         })
         .await
@@ -538,6 +548,7 @@ pub async fn serve(
 
 fn execute(
     store: &EncryptedStore,
+    (machine, now_ms): (Option<&str>, i64),
     sealer: FleetSealer,
     command: Command,
     peers: &[FleetPeer],
@@ -596,7 +607,18 @@ fn execute(
         }
         Command::NameCurrent(fleet) => wire(store.fleet_name_current(&fleet)?),
         Command::List => wire(store.fleet_list()?),
-        Command::Adopt(fleet) => wire(store.fleet_adopt(&fleet)?),
+        Command::Adopt(fleet) => {
+            let (adopted, kept) = store.fleet_adopt_on(&fleet, machine, now_ms)?;
+            if kept.bots + kept.keys > 0 {
+                tracing::info!(
+                    target: "claustrum",
+                    bots = kept.bots,
+                    keys = kept.keys,
+                    "wrote down which permissions counted before this computer joined another fleet"
+                );
+            }
+            wire(adopted)
+        }
         Command::Drop(fleet) => wire(store.fleet_drop(&fleet)?),
     }
 }

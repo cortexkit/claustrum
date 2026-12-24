@@ -1136,7 +1136,7 @@ fn approver_signature_passes_the_vaults_own_verifier_for_every_envelope() {
             }
             Some("ck-vault-recovery-passkey-envelope/v1") => {
                 // The signature is what matters here; the passkey payload has its own tests.
-                crate::recovery::passkey_phone::Envelope::read_unverified(&text.input, fp).unwrap();
+                crate::recovery::passkey_phone::Envelope::from_bytes(&text.input, fp).unwrap();
             }
             None if head["kind"] == "signature-list/v1" => {
                 // The fixtures write this text out, and the check above is all that a reader

@@ -1,0 +1,354 @@
+use super::{
+    live::WITHOUT_PORT_RULES,
+    transport::{SyncWrite, SyncWriteTarget},
+    *,
+};
+use crate::{
+    agent_secret::{deposit_plaintext, SecretMaterial, SecretPut},
+    store::taxonomy_tests::rig,
+    sync_seal::PublicKey,
+};
+use base64::{
+    engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD},
+    Engine as _,
+};
+use serde_json::{json, Value};
+
+const OWN: &str = "11111111111111111111111111111111";
+const PEER: &str = "22222222222222222222222222222222";
+const STREAM: &str = "3333333333333333333333333333333333333333333333333333333333333333";
+const BEARER: &str = "authorization_bearer";
+
+fn setup(label: &str) -> (crate::test_support::TestTempDir, EncryptedStore, PublicKey) {
+    let (root, store) = rig(label, 53);
+    let public = store.ensure_sync_key().unwrap();
+    store
+        .fenced_write(|tx| {
+            federation_store::write_setting_tx(
+                tx,
+                crate::federation::MEMBER_MAPPING_SETTING,
+                "true",
+            )?;
+            let token = recovery_id_tx(tx)?.unwrap();
+            assert!(end_sync_recovery_tx(tx, &token)?);
+            Ok(())
+        })
+        .unwrap();
+    store
+        .record_verified_sync_target(&target(&public), None, || true)
+        .unwrap();
+    store.set_port_rules_ready(true);
+    store
+        .set_secret_multi_host_audited(true, AuditCtx::admin(AuditOp::SecretMultiHostSet))
+        .unwrap();
+    (root, store, public)
+}
+
+fn target(key: &PublicKey) -> SyncWriteTarget<'_> {
+    SyncWriteTarget {
+        fingerprint: PEER,
+        stream_key: STREAM,
+        box_id: PEER,
+        key,
+    }
+}
+
+fn material() -> SecretMaterial {
+    SecretMaterial::ApiKey(crate::secret::Secret::new(b"fixture-service-key".to_vec()))
+}
+
+fn save(store: &EncryptedStore, name: &str, fields: Value) {
+    let put = SecretPut {
+        kind: "agent_api_key".into(),
+        name: name.into(),
+        host: fields["host"].as_str().map(str::to_owned),
+        path_prefix: None,
+        port: fields["port"].as_u64().map(|port| port as u16),
+        location: Some(BEARER.into()),
+        origin: None,
+        rules: fields.get("rules").cloned(),
+        origins: None,
+        program: None,
+        r#use: None,
+        targets: None,
+        material_b64url: URL_SAFE_NO_PAD.encode(deposit_plaintext(&material()).expose()),
+    };
+    store.secret_put_audited(&put, "fixture").unwrap();
+}
+
+fn declare(store: &EncryptedStore, capabilities: &[&str]) {
+    let capabilities = capabilities.iter().map(|name| (*name).to_owned()).collect();
+    store
+        .record_sync_peer_features(vec![(PEER.into(), STREAM.into(), capabilities)], || true)
+        .unwrap();
+}
+
+fn prepare(store: &EncryptedStore, key: &PublicKey) -> Option<SyncWrite> {
+    store
+        .prepare_sync_write(&target(key), OWN, &key.key_id(), true, false)
+        .unwrap()
+}
+
+fn names(write: &SyncWrite) -> Vec<String> {
+    let list: Value = serde_json::from_slice(write.plaintext()).unwrap();
+    let mut names: Vec<_> = list["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|item| item["name"]["id"].as_str().unwrap().to_owned())
+        .collect();
+    names.sort();
+    names
+}
+
+fn deliver(store: &EncryptedStore, key: &PublicKey, write: &SyncWrite) {
+    let _held = store
+        .reserve_sync_write(&target(key), OWN, write)
+        .unwrap()
+        .unwrap();
+    store
+        .record_sync_delivery(&target(key), OWN, write)
+        .unwrap();
+}
+
+fn rows(store: &EncryptedStore) -> Vec<Value> {
+    let reply = store.secret_desktop_list(|| 1_000).unwrap();
+    reply["secrets"].as_array().unwrap().clone()
+}
+
+fn waiting(store: &EncryptedStore, name: &str) -> Option<Value> {
+    rows(store)
+        .into_iter()
+        .find(|row| row["name"] == name)
+        .unwrap()
+        .get("waiting_computers")
+        .cloned()
+}
+
+fn incoming(items: Value, held: Value) -> Value {
+    json!({"kind":"list","generation":"1","items":items,"notes":[],
+        "for_you":{"floor":"0","held":held,"deleted":[],"regressed":[],"notes_done":[]}})
+}
+
+fn receive(store: &EncryptedStore, mut list: Value, generation: u64) -> SyncApplyOutcome {
+    list["generation"] = json!(generation.to_string());
+    store
+        .apply_verified_sync_list(
+            &SyncReadContext {
+                fingerprint: PEER,
+                stream_key: STREAM,
+                writer_box: PEER,
+                own_box: OWN,
+                generation,
+            },
+            &serde_json::to_vec(&list).unwrap(),
+        )
+        .unwrap()
+}
+
+fn item(id: &str, name: &str, scope: Value) -> Value {
+    json!({"item_id":id,"owner":PEER,"name":{"domain":"secret","id":name},"version":1,
+        "created_at_ms":10,"value":{"kind":"agent_api_key","scope":scope,
+            "material":STANDARD.encode(deposit_plaintext(&material()).expose())}})
+}
+
+#[test]
+fn a_vault_that_does_not_declare_ports_gets_everything_but_them() {
+    let (_root, store, key) = setup("sync-hold-back");
+    save(&store, "plain", json!({"host":"x.test"}));
+    save(
+        &store,
+        "port",
+        json!({"host":"nas.home.example","port":8443}),
+    );
+    save(&store, "address", json!({"host":"192.0.2.10"}));
+    save(
+        &store,
+        "mixed",
+        json!({"rules":[{"host":"x.test"},{"host":"y.test","port":8443}]}),
+    );
+    save(
+        &store,
+        "several",
+        json!({"rules":[{"host":"x.test"},{"host":"y.test"}]}),
+    );
+    let first = prepare(&store, &key).unwrap();
+    assert_eq!(names(&first), ["plain", "several"]);
+    deliver(&store, &key, &first);
+    declare(&store, &["something-else/v1"]);
+    assert!(
+        prepare(&store, &key).is_none(),
+        "nothing changed for this peer"
+    );
+    for name in ["port", "address", "mixed"] {
+        assert_eq!(
+            waiting(&store, name),
+            Some(json!([format!("fed-computer:{PEER}")])),
+            "{name}"
+        );
+    }
+    assert_eq!(waiting(&store, "plain"), None);
+
+    // The declaration alone sends what was held back.
+    declare(&store, &["secret-rule-port/v1"]);
+    let after = prepare(&store, &key).unwrap();
+    assert_eq!(
+        names(&after),
+        ["address", "mixed", "plain", "port", "several"]
+    );
+    deliver(&store, &key, &after);
+    assert_eq!(waiting(&store, "port"), None);
+}
+
+#[test]
+fn a_withdrawn_declaration_deletes_nothing_the_peer_already_holds() {
+    let (_root, store, key) = setup("sync-no-recall");
+    save(
+        &store,
+        "port",
+        json!({"host":"nas.home.example","port":8443}),
+    );
+    declare(&store, &["secret-rule-port/v1"]);
+    let sent = prepare(&store, &key).unwrap();
+    deliver(&store, &key, &sent);
+    let list: Value = serde_json::from_slice(sent.plaintext()).unwrap();
+    let held = json!([{"item_id":list["items"][0]["item_id"],"version":1}]);
+    assert_eq!(
+        receive(&store, incoming(json!([]), held), 1),
+        SyncApplyOutcome::Applied
+    );
+
+    declare(&store, &[]);
+    save(&store, "later", json!({"host":"192.0.2.10"}));
+    save(&store, "plain", json!({"host":"x.test"}));
+    assert_eq!(names(&prepare(&store, &key).unwrap()), ["plain", "port"]);
+    assert_eq!(waiting(&store, "port"), None);
+    assert!(waiting(&store, "later").is_some());
+}
+
+#[test]
+fn a_computer_that_left_or_a_paused_sync_is_not_waited_for() {
+    let (_root, store, _key) = setup("sync-not-waiting");
+    save(
+        &store,
+        "port",
+        json!({"host":"nas.home.example","port":8443}),
+    );
+    declare(&store, &[]);
+    assert!(waiting(&store, "port").is_some());
+    store
+        .record_sync_peer_features(Vec::new(), || true)
+        .unwrap();
+    assert_eq!(waiting(&store, "port"), None);
+    declare(&store, &[]);
+    store.record_secrets_sync(false).unwrap();
+    assert_eq!(waiting(&store, "port"), None);
+}
+
+#[test]
+fn an_unreadable_secret_waits_and_is_taken_in_after_an_update() {
+    let (_root, store, key) = setup("sync-waiting-item");
+    let port = json!({"host":"nas.home.example","path_prefix":"","port":8443,"location":BEARER});
+    let plain = json!({"host":"x.test","path_prefix":"","location":BEARER});
+    let list = incoming(
+        json!([
+            item(&"a".repeat(32), "nas", port.clone()),
+            item(&"b".repeat(32), "plain", plain),
+        ]),
+        json!([]),
+    );
+    WITHOUT_PORT_RULES.set(true);
+    assert_eq!(receive(&store, list, 1), SyncApplyOutcome::Applied);
+    let listed = || {
+        rows(&store)
+            .iter()
+            .map(|row| row["name"].clone())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(listed(), ["plain"], "the readable one is installed at once");
+    let publish = || {
+        store
+            .prepare_sync_publish(&[(PEER, STREAM, PEER)], |_, _, _| true, || true)
+            .unwrap()
+    };
+    publish();
+    assert_eq!(listed(), ["plain"]);
+    let feedback = serde_json::to_value(store.sync_feedback_for(PEER, STREAM).unwrap()).unwrap();
+    assert_eq!(
+        feedback["held"].as_array().unwrap().len(),
+        2,
+        "both count as received"
+    );
+
+    // The updated vault reads it from what it kept; the peer sends nothing again.
+    WITHOUT_PORT_RULES.set(false);
+    publish();
+    assert_eq!(listed(), ["nas", "plain"]);
+    let nas = &rows(&store)[0];
+    assert_eq!((&nas["host"], &nas["port"]), (&port["host"], &port["port"]));
+    let _ = key;
+}
+
+#[test]
+fn an_unknown_scope_member_waits_but_other_damage_still_refuses_the_list() {
+    let (_root, store, _key) = setup("sync-waiting-limits");
+    let scope = json!({"host":"x.test","path_prefix":"","tls":"private","location":BEARER});
+    let good = item(&"a".repeat(32), "later", scope.clone());
+    assert_eq!(
+        receive(&store, incoming(json!([good]), json!([])), 1),
+        SyncApplyOutcome::Applied
+    );
+    assert!(rows(&store).is_empty());
+    for (member, value) in [
+        ("material", json!("AA==")),
+        ("kind", json!("local_program")),
+        ("scope", json!("x.test")),
+    ] {
+        let mut bad = item(&"b".repeat(32), "bad", scope.clone());
+        bad["value"][member] = value;
+        assert!(
+            matches!(
+                receive(&store, incoming(json!([bad]), json!([])), 2),
+                SyncApplyOutcome::Rejected(_)
+            ),
+            "{member}"
+        );
+    }
+}
+
+#[test]
+fn an_own_address_that_is_refused_now_neither_stops_the_list_nor_deletes_copies() {
+    let (_root, store, key) = setup("sync-refused-own");
+    save(&store, "old", json!({"host":"x.test"}));
+    save(&store, "plain", json!({"host":"y.test"}));
+    // What a vault from before the present rules stored and still publishes.
+    store
+        .fenced_write(|tx| {
+            let (id, version): (String, u64) = tx.query_row(
+                "SELECT item_id, version FROM sync_owned_items WHERE name='old'",
+                [],
+                |row| Ok((row.get(0)?, get_sql_uint(row, 1)?)),
+            )?;
+            let mut value = item(
+                &id,
+                "old",
+                json!({"host":"127.1","path_prefix":"","location":BEARER}),
+            );
+            let value = serde_json::to_vec(&value["value"].take()).unwrap();
+            let blob = seal_owned_value(&store.key, SyncName::Secret("old"), &id, version, &value)?;
+            tx.execute(
+                "UPDATE sync_owned_items SET envelope=?1 WHERE item_id=?2",
+                rusqlite::params![blob, id],
+            )?;
+            tx.execute("UPDATE agent_secrets SET host='127.1' WHERE name='old'", [])
+        })
+        .unwrap();
+    declare(&store, &[]);
+    assert_eq!(names(&prepare(&store, &key).unwrap()), ["old", "plain"]);
+    assert_eq!(rows(&store).len(), 2);
+    // Deleting it here takes it off the list, which deletes it on the other computers.
+    store
+        .secret_operator_delete_audited("old", "fixture")
+        .unwrap();
+    assert_eq!(names(&prepare(&store, &key).unwrap()), ["plain"]);
+}

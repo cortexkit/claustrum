@@ -92,13 +92,16 @@ pub(super) async fn ready() -> Fixture {
         .store
         .set_authorization_mode_for_test("grants")
         .unwrap();
-    f.stand
-        .set_catalog_modules(fleet_agent_catalog(&REQUIRED_APPROVALS_CAPABILITIES));
+    f.stand.set_catalog_modules(switch_catalog(
+        &REQUIRED_APPROVALS_CAPABILITIES,
+        &[waiting_sender("aft")],
+    ));
     f.rig
         .store
         .fleet_records_caught_up(MIGRATION_FLEET, 1)
         .unwrap();
     f.answer(PAIRED_DEVICES, paired_devices());
+    f.answer(APP_FEATURES, apps(&[("desktop", &[])]));
     f.answer(
         FLEET_IDENTITY,
         Reply::Ok(json!({"agents": HEADS
@@ -210,6 +213,7 @@ async fn dry_run_reports_the_plan_and_each_refusal_by_code_and_writes_nothing() 
     assert_eq!(first["confirmed"], false);
 
     f.stand.forget_answers();
+    f.answer(APP_FEATURES, apps(&[("desktop", &[])]));
     f.answer(PAIRED_DEVICES, Reply::RetrySafe("unavailable".into()));
     let unread = dry_run(&f, &all_readers()).await.unwrap();
     assert_eq!(unread["refusal"]["code"], "fleet_delivery_not_ready");
@@ -251,14 +255,76 @@ async fn start_refuses_each_failed_check_and_leaves_nothing_prepared() {
     assert!(refused(start(&f, &all_readers()).await).starts_with("secrets_sync_disabled/"));
     f.rig.store.record_secrets_sync(true).unwrap();
 
-    f.stand
-        .set_catalog_modules(fleet_agent_catalog(&REQUIRED_APPROVALS_CAPABILITIES[1..]));
+    f.stand.set_catalog_modules(switch_catalog(
+        &REQUIRED_APPROVALS_CAPABILITIES[1..],
+        &[waiting_sender("aft")],
+    ));
     assert_eq!(
         refused(start(&f, &all_readers()).await),
         "approvals_capability_missing/permanent: capability=flow-install-grants/v1"
     );
-    f.stand
-        .set_catalog_modules(fleet_agent_catalog(&REQUIRED_APPROVALS_CAPABILITIES));
+    f.stand.set_catalog_modules(switch_catalog(
+        &REQUIRED_APPROVALS_CAPABILITIES,
+        &[waiting_sender("aft")],
+    ));
+
+    let senders = |modules: &[Value]| {
+        f.stand
+            .set_catalog_modules(switch_catalog(&REQUIRED_APPROVALS_CAPABILITIES, modules));
+    };
+    let before = dump(&f);
+    let old_browser = json!({"module_id":"cerebellum", "capabilities":{"provides":["x/v1"]}});
+    for (modules, missing) in [
+        (vec![], "aft"),
+        (vec![waiting_sender("aft"), old_browser], "cerebellum"),
+    ] {
+        senders(&modules);
+        assert_eq!(
+            refused(start(&f, &all_readers()).await),
+            format!(
+                "sender_capability_missing/permanent: module={missing} \
+                 capability=secret-use-fleet/v1"
+            )
+        );
+        let plan = dry_run(&f, &all_readers()).await.unwrap();
+        assert_eq!(plan["ready"], false);
+        assert_eq!(
+            plan["refusal"],
+            json!({
+                "code": "sender_capability_missing", "module": missing,
+                "capability": "secret-use-fleet/v1",
+            })
+        );
+    }
+    senders(&[waiting_sender("aft"), waiting_sender("cerebellum")]);
+    let lacking: &[&str] = &["grant-card-alternatives"];
+    for (answer, message, refusal) in [
+        (
+            apps(&[("desktop", &[]), ("phone", lacking)]),
+            "apps_feature_missing/permanent: kind=phone feature=grant-card-alternatives",
+            json!({
+                "code": "apps_feature_missing", "kind": "phone",
+                "feature": "grant-card-alternatives",
+            }),
+        ),
+        (
+            apps(&[]),
+            "apps_not_seen/transient",
+            json!({"code": "apps_not_seen"}),
+        ),
+        (
+            Reply::RouteRefusal("unavailable".into()),
+            "apps_unreadable/transient",
+            json!({"code": "apps_unreadable"}),
+        ),
+    ] {
+        f.answer(APP_FEATURES, answer);
+        assert_eq!(refused(start(&f, &all_readers()).await), message);
+        let plan = dry_run(&f, &all_readers()).await.unwrap();
+        assert_eq!(plan["refusal"], refusal);
+    }
+    f.answer(APP_FEATURES, apps(&[("desktop", &[]), ("phone", &[])]));
+    assert_eq!(dump(&f), before);
 
     // No receipt for the current fleet: one for another fleet does not count.
     let receipts = |fleet: &str| {
@@ -310,10 +376,12 @@ async fn start_refuses_each_failed_check_and_leaves_nothing_prepared() {
         .store
         .set_authorization_mode_for_test("grants")
         .unwrap();
-    unidentified
-        .stand
-        .set_catalog_modules(fleet_agent_catalog(&REQUIRED_APPROVALS_CAPABILITIES));
+    unidentified.stand.set_catalog_modules(switch_catalog(
+        &REQUIRED_APPROVALS_CAPABILITIES,
+        &[waiting_sender("aft")],
+    ));
     unidentified.answer(PAIRED_DEVICES, paired_devices());
+    unidentified.answer(APP_FEATURES, apps(&[("desktop", &[])]));
     assert_eq!(
         refused(start(&unidentified, &all_readers()).await),
         "machine_id_unavailable/permanent"

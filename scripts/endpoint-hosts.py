@@ -40,6 +40,7 @@ SOURCE_DIRS = [
     ROOT / "crates" / "credentials-module" / "src",
     ROOT / "crates" / "claustrum-model" / "src",
     ROOT / "crates" / "claustrum-providers" / "src",
+    ROOT / "crates" / "recovery-file" / "src",
 ]
 MANIFEST = ROOT / "docs" / "endpoint-hosts.txt"
 

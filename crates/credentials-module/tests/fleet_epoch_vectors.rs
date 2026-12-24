@@ -135,6 +135,7 @@ async fn call_as(
         Some(&Principal::Reserved {
             module_id: module.into(),
         }),
+        None,
         method,
         &params,
     )
@@ -502,6 +503,7 @@ async fn fleet_epoch_samples_are_producer_generated_and_pinned() {
         Some(&Principal::Reserved {
             module_id: "other".into(),
         }),
+        None,
         "fleet.epoch_status",
         &json!({}),
     )

@@ -1,0 +1,1158 @@
+//! The card that keeps a computer's permissions after it joins another fleet.
+
+use super::*;
+
+use crate::store::fleet_records::{
+    JoinCounts, JoinEvent, JoinStep, VerifiedHead, MAX_JOIN_KEEP_AGE_MS, MIN_JOIN_CARD_PAUSE_MS,
+};
+use crate::store::{
+    BotGrantList, BotGrantListInput, BotGrantRepositoryStatus, InstallationRepository,
+    MigrationCardAnswer, MigrationFilingOutcome,
+};
+use base64::prelude::BASE64_URL_SAFE_NO_PAD;
+use cingulate_grant::{GrantPayload, RecordFacts};
+use fixtures::bot_row;
+use std::collections::BTreeSet;
+
+const HEAD_B: &str = "agent_example_b";
+const DAY: i64 = 24 * 60 * 60 * 1_000;
+/// When the computer joins. Its permissions were given an hour earlier.
+const JOIN: i64 = 1_700_000_000_000;
+const GIVEN: u64 = JOIN as u64 - 3_600_000;
+
+struct Rig {
+    _dir: TestTempDir,
+    descriptor: StorageDescriptor,
+    store: EncryptedStore,
+    guard: FleetRecordGuard,
+    device: SigningKey,
+}
+
+fn heads() -> Vec<VerifiedHead> {
+    [AGENT, HEAD_B]
+        .into_iter()
+        .map(|agent_id| VerifiedHead {
+            agent_id: agent_id.into(),
+            display_name: agent_id.into(),
+        })
+        .collect()
+}
+
+impl Rig {
+    /// A computer in `FLEET` with the bots 101 of `AGENT` and 102 of `HEAD_B` and the secret
+    /// `sample`. It also holds `FLEET_B`, which it can join.
+    fn new() -> Self {
+        let (dir, descriptor, store) = secret_rig();
+        store.set_authorization_mode_for_test("grants").unwrap();
+        app(&store, "bot-one", "101", Some(AGENT));
+        app(&store, "bot-two", "102", Some(HEAD_B));
+        seed_secret(&store);
+        store
+            .with_raw_conn(|conn| {
+                let member = format!("fed-computer:{MACHINE}");
+                conn.execute(
+                    "INSERT INTO settings (name, value, updated_at_ms) VALUES ('federation.self_member', ?1, 0)",
+                    [&member],
+                )?;
+                for fleet in [FLEET, FLEET_B, FLEET_C] {
+                    conn.execute(
+                        "INSERT INTO fleet_epochs (fleet, epoch, key, minter, members_json, state, created_at_ms)
+                         VALUES (?1, 1, x'00', ?2, json_array(?2), 'current', 1)",
+                        params![fleet, member],
+                    )?;
+                }
+                Ok(())
+            })
+            .unwrap();
+        Self {
+            _dir: dir,
+            descriptor,
+            store,
+            guard: FleetRecordGuard::new(MACHINE.into()),
+            device: key(77),
+        }
+    }
+
+    async fn deliver(&self, container: &[u8], now: u64) -> RecordAnswer {
+        let book = Book {
+            keys: vec![public(&self.device, None)],
+            calls: &Cell::new(0),
+        };
+        deliver(
+            &self.guard,
+            &self.store,
+            container,
+            now,
+            &book,
+            &Reports::default(),
+        )
+        .await
+    }
+
+    async fn give(&self, input: GrantInput, fleet: &str, at: u64) -> RecordKey {
+        let until = at + DAY as u64;
+        let (record, payload) = fixtures::grant(input, fleet, at, until);
+        if payload_is_secret(&payload) {
+            let destination = known_secret(1).0;
+            prepare(&self.store, &record, &payload, None, &destination);
+        }
+        let container = signed(&record, Some(&payload), &device(&self.device), &self.device);
+        assert_eq!(self.deliver(&container, at + 1).await, applied());
+        record_key(&record)
+    }
+
+    /// `n` is the record id. The bot of `agent` may write in `repos`.
+    async fn give_bot(&self, n: u8, agent: &str, app: &str, repos: &[&str]) -> RecordKey {
+        self.give(bot_input(n, agent, app, repos), FLEET, GIVEN)
+            .await
+    }
+
+    async fn give_key(&self, n: u8, agent: &str) -> RecordKey {
+        self.give(key_input(n, agent), FLEET, GIVEN).await
+    }
+
+    fn join(&self, fleet: &str, at: i64) -> JoinCounts {
+        let (adopted, kept) = self.store.fleet_adopt_on(fleet, Some(MACHINE), at).unwrap();
+        assert!(adopted.adopted);
+        kept
+    }
+
+    fn records_arrive(&self, fleet: &str) {
+        self.store.fleet_records_caught_up(fleet, 1).unwrap();
+    }
+
+    /// Join `FLEET_B` and let its records arrive.
+    fn joined(&self) -> JoinCounts {
+        let kept = self.join(FLEET_B, JOIN);
+        self.records_arrive(FLEET_B);
+        kept
+    }
+
+    fn make(&self, at: i64) -> bool {
+        self.guard
+            .make_join_card(&self.store, at, &heads())
+            .unwrap()
+    }
+
+    /// The card as it is sent to Approvals, filed there as `id`.
+    fn file(&self, id: &str, at: i64) -> Card {
+        let attempt = self
+            .store
+            .claim_fleet_join_card(at, true)
+            .unwrap()
+            .expect("a card to send");
+        self.store
+            .record_fleet_join_card(&attempt.card_key, MigrationFilingOutcome::Filed(id), at)
+            .unwrap();
+        Card::read(attempt.card_key, attempt.body)
+    }
+
+    fn card(&self, id: &str, at: i64) -> Card {
+        assert!(self.make(at), "a card is made");
+        self.file(id, at)
+    }
+
+    fn answered(&self, card: &Card, id: &str, state: &str, choice: Option<&str>, at: i64) {
+        let since = self.store.access_answers_cursor().unwrap();
+        let mut record = json!({"elicitation_id": id, "state": state, "kind": "grant",
+            "grant": card.body["grant"]});
+        if let Some(choice) = choice {
+            record["answered_choice_id"] = json!(choice);
+        }
+        self.store
+            .apply_consent_answers_page_with_agent_cards(
+                since,
+                since + 1,
+                true,
+                (&[], &[] as &[MigrationCardAnswer<'_>]),
+                &[record],
+                || at,
+            )
+            .unwrap();
+    }
+
+    /// The person's yes, and the signed records it brings.
+    async fn yes(&self, card: &Card, id: &str, at: i64) {
+        self.answered(card, id, "answered", Some("allow"), at);
+        for (record, payload) in &card.records {
+            let container = fixtures::sign_filed_grant(record, payload, &self.device);
+            assert_eq!(self.deliver(&container, at as u64 + 1).await, applied());
+        }
+    }
+
+    fn bindings(&self, at: i64) -> Vec<(String, String, Vec<String>)> {
+        self.store
+            .bot_grants_snapshot(|| at as u64)
+            .unwrap()
+            .bindings
+            .unwrap()
+            .into_iter()
+            .map(|b| (b.agent, b.identity, b.resources))
+            .collect()
+    }
+
+    /// The agents whose permission for `sample` a release would find.
+    fn key_holders(&self, at: i64) -> Vec<String> {
+        self.store
+            .with_fleet_record_transaction(|tx| {
+                let mut holders: Vec<String> = self
+                    .guard
+                    .fleet_secret_use_candidates(tx, at as u64, |_, _| true)?
+                    .iter()
+                    .map(|key| key.row.holder["agent_id"].as_str().unwrap().to_owned())
+                    .collect();
+                holders.sort();
+                Ok(holders)
+            })
+            .unwrap()
+    }
+
+    fn propose(&self, agent: &str, app: i64, slug: &str, repos: &[&str], at: i64) -> BotGrantList {
+        self.store
+            .propose_bot_grants(
+                &BotGrantListInput {
+                    agent_id: agent.into(),
+                    app_id: app,
+                    app_slug: slug.into(),
+                    repos: repos
+                        .iter()
+                        .map(|repo| ((*repo).to_owned(), InstallationRepository::Usable))
+                        .collect(),
+                },
+                Some(MACHINE),
+                || true,
+                || at,
+            )
+            .unwrap()
+    }
+
+    fn count(&self, sql: &str) -> i64 {
+        self.store
+            .with_fleet_record_transaction(|tx| tx.test_query(sql, [], |r| r.get(0)))
+            .unwrap()
+    }
+
+    fn sql(&self, sql: &str, values: impl rusqlite::Params) -> usize {
+        self.store
+            .with_fleet_record_transaction(|tx| tx.test_execute(sql, values))
+            .unwrap()
+    }
+}
+
+const FLEET_C: &str = "cccccccccccccccccccccccccccccccc";
+
+fn payload_is_secret(payload: &[u8]) -> bool {
+    let payload: Value = serde_json::from_slice(payload).unwrap();
+    payload["rows"][0]["subject"]["kind"] == "secret"
+}
+
+fn bot_input(n: u8, agent: &str, app: &str, repos: &[&str]) -> GrantInput {
+    let mut input = grant_input(n);
+    input.rows = repos.iter().map(|repo| bot_row(agent, app, repo)).collect();
+    input
+}
+
+fn key_input(n: u8, agent: &str) -> GrantInput {
+    let mut input = secret_input(n);
+    input.rows[0].holder = Holder::Agent {
+        agent_id: agent.into(),
+        workers: Some(false),
+    };
+    input
+}
+
+/// A card as Approvals and the person see it.
+struct Card {
+    key: String,
+    body: Value,
+    records: Vec<(Vec<u8>, Vec<u8>)>,
+}
+
+impl Card {
+    fn read(key: String, body: Value) -> Self {
+        let entries = match body["grant"]["records"].as_array() {
+            Some(entries) => entries.clone(),
+            None => vec![body["grant"].clone()],
+        };
+        let bytes = |entry: &Value, field: &str| {
+            BASE64_URL_SAFE_NO_PAD
+                .decode(entry[field].as_str().unwrap())
+                .unwrap()
+        };
+        let records = entries
+            .iter()
+            .map(|entry| {
+                (
+                    bytes(entry, "record_b64url"),
+                    bytes(entry, "payload_b64url"),
+                )
+            })
+            .collect();
+        Self { key, body, records }
+    }
+
+    fn payloads(&self) -> Vec<(records::Grant, GrantPayload)> {
+        self.records
+            .iter()
+            .map(|(record, payload)| {
+                let Record::Grant(grant) = Record::decode(record).unwrap() else {
+                    panic!("a card asks for grants")
+                };
+                let Computers::Listed(computers) = &grant.computers else {
+                    panic!("a card names its computers")
+                };
+                let payload = GrantPayload::decode(
+                    payload,
+                    RecordFacts {
+                        id: &grant.id,
+                        computers,
+                        payload_digest: &grant.payload_digest,
+                        issued_at_ms: grant.issued_at_ms as i64,
+                    },
+                )
+                .unwrap();
+                (grant, payload)
+            })
+            .collect()
+    }
+
+    /// `holder subject resource` of each row in the card's order.
+    fn rows(&self) -> Vec<String> {
+        self.payloads()
+            .iter()
+            .flat_map(|(_, payload)| payload.rows())
+            .map(|row| {
+                let Holder::Agent { agent_id, .. } = row.holder() else {
+                    panic!("only Fonsos in these tests")
+                };
+                let resource = row.resource().map_or("", |resource| resource.key.as_str());
+                format!("{agent_id} {} {resource}", row.subject().id)
+                    .trim_end()
+                    .to_owned()
+            })
+            .collect()
+    }
+}
+
+const BOT_ONE_A: &str = "agent_example_a github_app:101 github:example-org/a";
+const BOT_ONE_B: &str = "agent_example_a github_app:101 github:example-org/b";
+const BOT_TWO: &str = "agent_example_b github_app:102 github:example-org/c";
+const KEY_ONE: &str = "agent_example_a sample";
+const KEY_TWO: &str = "agent_example_b sample";
+
+/// Two bots and two keys, as on the card.
+async fn full_rig() -> Rig {
+    let rig = Rig::new();
+    rig.give_bot(1, AGENT, "101", &["example-org/a", "example-org/b"])
+        .await;
+    rig.give_bot(2, HEAD_B, "102", &["example-org/c"]).await;
+    rig.give_key(3, AGENT).await;
+    rig.give_key(4, HEAD_B).await;
+    rig
+}
+
+fn counts(bots: usize, keys: usize) -> JoinCounts {
+    JoinCounts { bots, keys }
+}
+
+fn card_event(state: &str, counts: JoinCounts) -> JoinEvent {
+    JoinEvent::Card {
+        state: state.into(),
+        counts,
+    }
+}
+
+#[tokio::test]
+async fn one_yes_after_a_join_brings_back_exactly_what_counted_before() {
+    let rig = full_rig().await;
+    let (bindings, holders) = (rig.bindings(JOIN), rig.key_holders(JOIN));
+    assert_eq!(bindings.len(), 2);
+    assert_eq!(holders, [AGENT, HEAD_B]);
+
+    assert_eq!(rig.join(FLEET_B, JOIN), counts(3, 2));
+    assert!(!rig.make(JOIN + 1), "the new fleet's records come first");
+    assert_eq!(
+        rig.store.fleet_join_step(JOIN + 1).unwrap(),
+        JoinStep::AwaitingRecords
+    );
+    assert!(
+        rig.guard
+            .recheck_work(&rig.store, JOIN as u64)
+            .unwrap()
+            .awaiting_catch_up,
+        "the vault asks Connected Devices for them"
+    );
+    rig.records_arrive(FLEET_B);
+    assert!(
+        !rig.guard
+            .recheck_work(&rig.store, JOIN as u64)
+            .unwrap()
+            .awaiting_catch_up
+    );
+    assert_eq!(rig.store.fleet_join_step(JOIN + 1).unwrap(), JoinStep::Due);
+
+    let card = rig.card("card", JOIN + 2);
+    assert_eq!(
+        card.rows(),
+        [BOT_ONE_A, BOT_ONE_B, BOT_TWO, KEY_ONE, KEY_TWO],
+        "the bots come first"
+    );
+    assert_eq!(
+        card.records.len(),
+        3,
+        "one record for the bots, one for each key"
+    );
+    assert_eq!(card.body["dedup_key"], card.key);
+    for (grant, payload) in card.payloads() {
+        assert_eq!(grant.fleet_id, FLEET_B);
+        assert_eq!(grant.computers, Computers::Listed(vec![MACHINE.into()]));
+        assert_eq!(payload.decision(), Decision::KeepExisting);
+        assert_eq!(payload.expires_at_ms(), None);
+    }
+
+    // Nothing of the former fleet counts before the yes, not even after a re-evaluation.
+    recheck(&rig.guard, &rig.store, JOIN as u64 + 3, vec![]).await;
+    assert!(rig.bindings(JOIN + 3).is_empty());
+    assert!(rig.key_holders(JOIN + 3).is_empty());
+
+    rig.yes(&card, "card", JOIN + 4).await;
+    assert_eq!(rig.bindings(JOIN + 6), bindings);
+    assert_eq!(rig.key_holders(JOIN + 6), holders);
+    assert_eq!(
+        rig.store.sweep_fleet_join(JOIN + 6).unwrap(),
+        [card_event("answered", counts(3, 2))]
+    );
+    assert_eq!(
+        rig.store.fleet_join_step(JOIN + 6).unwrap(),
+        JoinStep::Nothing
+    );
+    assert_eq!(rig.count("SELECT count(*) FROM fleet_join_keep"), 0);
+    assert_eq!(rig.count("SELECT count(*) FROM fleet_join"), 0);
+    assert!(!rig.make(JOIN + 7), "the person isn't asked twice");
+}
+
+#[tokio::test]
+async fn a_permission_removed_after_the_join_never_gets_on_a_card() {
+    let rig = full_rig().await;
+    rig.joined();
+    let remove = |n: u8, row_like: &str| {
+        assert_eq!(
+            rig.sql(
+                "INSERT INTO fleet_local_removals (grant_id, row_key)
+                 SELECT grant_id, row_key FROM fleet_grant_rows WHERE grant_id = ?1 AND row_key LIKE ?2",
+                params![id(n), row_like],
+            ),
+            1
+        );
+    };
+    remove(1, "%example-org/a");
+    remove(3, "%");
+    let card = rig.card("card", JOIN + 2);
+    assert_eq!(card.rows(), [BOT_ONE_B, BOT_TWO, KEY_TWO]);
+
+    // A removal while the card is open takes the card back, and the next one asks for the rest.
+    assert!(!rig
+        .guard
+        .end_outdated_join_card(&rig.store, JOIN + 3)
+        .unwrap());
+    remove(4, "%");
+    assert!(rig
+        .guard
+        .end_outdated_join_card(&rig.store, JOIN + 4)
+        .unwrap());
+    let withdrawals = rig.store.fleet_join_withdrawals(JOIN + 4).unwrap();
+    assert_eq!(withdrawals.len(), 1);
+    assert_eq!(withdrawals[0].card_id.as_deref(), Some("card"));
+    assert_eq!(rig.card("second", JOIN + 5).rows(), [BOT_ONE_B, BOT_TWO]);
+    for (record, payload) in &card.records {
+        let container = fixtures::sign_filed_grant(record, payload, &rig.device);
+        assert_eq!(
+            rig.deliver(&container, JOIN as u64 + 6).await,
+            answer("keep_existing_not_covered"),
+            "a late yes to the first card gives nothing"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_gone_fonso_app_or_key_is_not_on_the_card() {
+    let rig = full_rig().await;
+    rig.joined();
+    let only = |agent: &str| vec![heads().into_iter().find(|h| h.agent_id == agent).unwrap()];
+    assert!(rig
+        .guard
+        .make_join_card(&rig.store, JOIN + 2, &only(HEAD_B))
+        .unwrap());
+    assert_eq!(
+        rig.file("card", JOIN + 2).rows(),
+        [BOT_TWO, KEY_TWO],
+        "a merged or retired Fonso"
+    );
+
+    let rig = full_rig().await;
+    rig.joined();
+    rig.sql(
+        "UPDATE credentials SET state = 'needs_reauth' WHERE github_app_id = '101'",
+        [],
+    );
+    rig.sql(
+        "UPDATE credentials SET github_app_agent = ?1 WHERE github_app_id = '102'",
+        ["agent_example_c"],
+    );
+    assert_eq!(
+        rig.card("card", JOIN + 2).rows(),
+        [KEY_ONE, KEY_TWO],
+        "an App that is gone, and one that another Fonso has now"
+    );
+
+    let rig = full_rig().await;
+    rig.joined();
+    rig.sql(
+        "UPDATE agent_secrets SET incarnation = '00000000000000000000000000000002'",
+        [],
+    );
+    assert_eq!(
+        rig.card("card", JOIN + 2).rows(),
+        [BOT_ONE_A, BOT_ONE_B, BOT_TWO],
+        "another key under the same name"
+    );
+}
+
+#[tokio::test]
+async fn what_the_new_fleet_refuses_or_already_allows_is_not_asked_for() {
+    let rig = full_rig().await;
+    rig.joined();
+    rig.sql(
+        "INSERT INTO bot_grant_declined_repos (app_id, repo) VALUES (101, 'example-org/a')",
+        [],
+    );
+    assert_eq!(
+        rig.sql(
+            "UPDATE fleet_join_keep SET refused = 1 WHERE grant_id = ?1",
+            [id(3)]
+        ),
+        1
+    );
+    assert_eq!(
+        rig.card("card", JOIN + 2).rows(),
+        [BOT_ONE_B, BOT_TWO, KEY_TWO]
+    );
+
+    let rig = full_rig().await;
+    rig.joined();
+    let at = JOIN as u64 + 1;
+    rig.give(bot_input(21, AGENT, "101", &["example-org/a"]), FLEET_B, at)
+        .await;
+    // The other computer's owner has given this repository to another Fonso's bot.
+    rig.give(bot_input(22, AGENT, "101", &["example-org/c"]), FLEET_B, at)
+        .await;
+    rig.give(key_input(23, HEAD_B), FLEET_B, at).await;
+    assert_eq!(rig.card("card", JOIN + 2).rows(), [BOT_ONE_B, KEY_ONE]);
+}
+
+#[tokio::test]
+async fn nothing_beyond_what_counted_gets_on_the_card() {
+    let rig = Rig::new();
+    let day = DAY as u64;
+    let mut two_computers = bot_input(1, AGENT, "101", &["example-org/a"]);
+    two_computers.computers = vec![MACHINE.into(), OTHER.into()];
+    rig.give(two_computers, FLEET, GIVEN).await;
+    let mut lasting = bot_input(2, AGENT, "101", &["example-org/b"]);
+    lasting.expires_at_ms = Some(JOIN + 3 * DAY);
+    rig.give(lasting, FLEET, GIVEN).await;
+    let mut ended = bot_input(3, HEAD_B, "102", &["example-org/c"]);
+    ended.expires_at_ms = Some(JOIN - 1);
+    rig.give(ended, FLEET, GIVEN).await;
+
+    // The person took one action back from the first repository.
+    let removed = "github.actions.job_log";
+    let revoke = Record::Revoke(Revoke {
+        id: id(9),
+        fleet_id: FLEET.into(),
+        issuer: "claustrum".into(),
+        computers: Computers::Fleet,
+        issued_at_ms: GIVEN + 5,
+        cancels: vec![Cancel::Grant {
+            grant_id: id(1),
+            row_key: Some(row_key_of(&rig, 1)),
+            action_id: Some(removed.into()),
+        }],
+    });
+    let container = signed(&revoke, None, &device(&rig.device), &rig.device);
+    assert_eq!(rig.deliver(&container, GIVEN + 6).await, applied());
+    let before = effective_actions(&rig, FLEET, JOIN as u64);
+    assert_eq!(rig.joined(), counts(2, 0));
+
+    let card = rig.card("card", JOIN + 2);
+    let rows = card.rows();
+    let (first, second) = rows.split_at(rows.len() - 1);
+    assert!(first.iter().all(|row| row == BOT_ONE_A), "{rows:?}");
+    assert_eq!(second, [BOT_ONE_B]);
+    let payloads = card.payloads();
+    let ends: Vec<_> = payloads.iter().map(|(_, p)| p.expires_at_ms()).collect();
+    assert_eq!(ends[ends.len() - 1], Some(JOIN + 3 * DAY));
+    assert!(
+        ends[..ends.len() - 1].iter().all(Option::is_none),
+        "{ends:?}"
+    );
+    for (grant, _) in &payloads {
+        assert_eq!(grant.computers, Computers::Listed(vec![MACHINE.into()]));
+    }
+    rig.yes(&card, "card", JOIN + 3).await;
+    let after = effective_actions(&rig, FLEET_B, JOIN as u64 + 5);
+    assert_eq!(after, before, "the same actions in the same repositories");
+    assert!(!after
+        .iter()
+        .any(|(repo, action)| repo.ends_with("/a") && action == removed));
+    assert!(after
+        .iter()
+        .any(|(repo, action)| repo.ends_with("/b") && action == removed));
+    assert!(effective_actions(&rig, FLEET_B, JOIN as u64 + 3 * day)
+        .iter()
+        .all(|(repo, _)| repo.ends_with("/a")));
+}
+
+fn row_key_of(rig: &Rig, n: u8) -> String {
+    rig.store
+        .with_fleet_record_transaction(|tx| {
+            tx.test_query(
+                "SELECT row_key FROM fleet_grant_rows WHERE grant_id = ?1",
+                [id(n)],
+                |r| r.get(0),
+            )
+        })
+        .unwrap()
+}
+
+fn effective_actions(rig: &Rig, fleet: &str, now: u64) -> BTreeSet<(String, String)> {
+    rig.store
+        .with_fleet_record_transaction(|tx| {
+            assert_eq!(tx.current_fleet()?, fleet);
+            Ok(fleet_inventory(tx, now)?
+                .into_iter()
+                .flat_map(|pair| {
+                    let repo = pair.row.resource["key"].as_str().unwrap().to_owned();
+                    pair.row
+                        .actions
+                        .into_iter()
+                        .map(move |action| (repo.clone(), action.id))
+                })
+                .collect())
+        })
+        .unwrap()
+}
+
+#[tokio::test]
+async fn a_permission_that_ends_within_a_day_of_the_filing_is_left_off() {
+    for (left, on_card) in [(DAY, false), (DAY + 1, true)] {
+        let rig = Rig::new();
+        let at = JOIN + 10;
+        let mut input = bot_input(1, AGENT, "101", &["example-org/a"]);
+        input.expires_at_ms = Some(at + left);
+        rig.give(input, FLEET, GIVEN).await;
+        assert_eq!(rig.joined(), counts(1, 0));
+        assert_eq!(rig.make(at), on_card, "{left} ms left");
+        assert_eq!(
+            rig.count("SELECT count(*) FROM fleet_join"),
+            i64::from(on_card)
+        );
+    }
+}
+
+#[tokio::test]
+async fn naming_the_first_fleet_is_not_a_join() {
+    let rig = full_rig().await;
+    rig.sql("DELETE FROM settings WHERE name = 'fleet.current'", []);
+    rig.sql("DELETE FROM fleet_epochs", []);
+    assert!(rig.store.fleet_name_current(FLEET).unwrap().named);
+    assert_eq!(rig.count("SELECT count(*) FROM fleet_join_keep"), 0);
+    assert_eq!(rig.store.fleet_join_step(JOIN).unwrap(), JoinStep::Nothing);
+    assert!(!rig.make(JOIN));
+    assert_eq!(rig.bindings(JOIN).len(), 2, "the permissions still count");
+}
+
+#[tokio::test]
+async fn going_back_takes_the_card_back_and_the_former_permissions_count_again() {
+    let rig = full_rig().await;
+    let (bindings, holders) = (rig.bindings(JOIN), rig.key_holders(JOIN));
+    rig.joined();
+    let card = rig.card("card", JOIN + 2);
+    rig.store.sweep_fleet_join(JOIN + 2).unwrap();
+
+    assert_eq!(rig.join(FLEET, JOIN + 3), counts(0, 0));
+    assert_eq!(rig.count("SELECT count(*) FROM fleet_join_keep"), 0);
+    assert_eq!(rig.count("SELECT count(*) FROM fleet_join"), 0);
+    let withdrawals = rig.store.fleet_join_withdrawals(JOIN + 3).unwrap();
+    assert_eq!(withdrawals.len(), 1);
+    assert_eq!(withdrawals[0].card_id.as_deref(), Some("card"));
+    rig.store
+        .confirm_fleet_join_withdrawal(&withdrawals[0].card_key)
+        .unwrap();
+    assert_eq!(
+        rig.store.sweep_fleet_join(JOIN + 3).unwrap(),
+        [card_event("withdrawn", counts(3, 2))]
+    );
+    rig.records_arrive(FLEET);
+    assert_eq!(rig.bindings(JOIN + 4), bindings);
+    assert_eq!(rig.key_holders(JOIN + 4), holders);
+    assert!(!rig.make(JOIN + 4));
+
+    // The same join again starts over. The first card's late yes gives nothing.
+    assert_eq!(rig.join(FLEET_B, JOIN + 5), counts(3, 2));
+    rig.records_arrive(FLEET_B);
+    let (record, payload) = &card.records[0];
+    let container = fixtures::sign_filed_grant(record, payload, &rig.device);
+    assert_eq!(
+        rig.deliver(&container, JOIN as u64 + 6).await,
+        answer("keep_existing_not_covered")
+    );
+    assert!(rig.bindings(JOIN + 7).is_empty());
+}
+
+#[tokio::test]
+async fn a_second_join_before_the_answer_keeps_the_question() {
+    let rig = full_rig().await;
+    rig.joined();
+    rig.card("card", JOIN + 2);
+    rig.give(
+        bot_input(30, HEAD_B, "102", &["example-org/new"]),
+        FLEET_B,
+        JOIN as u64 + 3,
+    )
+    .await;
+    assert_eq!(rig.join(FLEET_C, JOIN + DAY), counts(4, 2));
+    rig.records_arrive(FLEET_C);
+    let card = rig.card("third", JOIN + DAY + 1);
+    assert_eq!(
+        card.rows(),
+        [
+            BOT_ONE_A,
+            BOT_ONE_B,
+            BOT_TWO,
+            "agent_example_b github_app:102 github:example-org/new",
+            KEY_ONE,
+            KEY_TWO
+        ]
+    );
+    assert!(card
+        .payloads()
+        .iter()
+        .all(|(grant, _)| grant.fleet_id == FLEET_C));
+}
+
+#[tokio::test]
+async fn a_restart_between_the_join_and_the_card_loses_nothing() {
+    let mut rig = full_rig().await;
+    rig.join(FLEET_B, JOIN);
+    rig.store = restart(rig.store, &rig.descriptor);
+    rig.records_arrive(FLEET_B);
+    rig.store = restart(rig.store, &rig.descriptor);
+    assert_eq!(rig.store.fleet_join_step(JOIN + 1).unwrap(), JoinStep::Due);
+    assert!(rig.make(JOIN + 2));
+    rig.store = restart(rig.store, &rig.descriptor);
+    let card = rig.file("card", JOIN + 3);
+    assert_eq!(card.rows().len(), 5);
+    rig.store = restart(rig.store, &rig.descriptor);
+    rig.yes(&card, "card", JOIN + 4).await;
+    assert_eq!(rig.bindings(JOIN + 6).len(), 2);
+}
+
+#[tokio::test]
+async fn keep_existing_is_accepted_only_for_the_exact_records_of_the_card() {
+    let rig = full_rig().await;
+    rig.joined();
+    let card = rig.card("card", JOIN + 2);
+    let at = JOIN as u64 + 3;
+    let asked = card.payloads();
+    let bots = &asked[0].0.id;
+    let key = &asked[1].0.id;
+    for (case, grant_id, mut input) in [
+        (
+            "another repository under the card's record id",
+            bots.clone(),
+            bot_input(1, AGENT, "101", &["example-org/a", "example-org/more"]),
+        ),
+        (
+            "a record of its own",
+            id(40),
+            bot_input(1, AGENT, "101", &["example-org/a"]),
+        ),
+        ("a key with workers", key.clone(), {
+            let mut input = key_input(1, AGENT);
+            input.rows[0].holder = Holder::Agent {
+                agent_id: AGENT.into(),
+                workers: Some(true),
+            };
+            input
+        }),
+        ("a key of its own", id(41), key_input(1, AGENT)),
+    ] {
+        input.grant_id = grant_id;
+        input.decision = Decision::KeepExisting;
+        let (record, payload) = fixtures::grant(input, FLEET_B, JOIN as u64 + 2, at + DAY as u64);
+        let container = signed(&record, Some(&payload), &device(&rig.device), &rig.device);
+        assert_eq!(
+            rig.deliver(&container, at).await,
+            answer("keep_existing_not_covered"),
+            "{case}"
+        );
+    }
+    rig.yes(&card, "card", JOIN + 4).await;
+}
+
+#[tokio::test]
+async fn a_join_ends_the_bots_cards_that_name_the_former_fleet() {
+    let rig = full_rig().await;
+    let file = |repo: &str, id: &str, at| {
+        let card = rig
+            .propose(AGENT, 101, "bot-one", &[repo], at)
+            .card
+            .unwrap();
+        rig.store
+            .claim_bot_grant_filing(&card.grant_id, || at)
+            .unwrap()
+            .unwrap();
+        rig.store
+            .record_bot_grant_filing(&card.grant_id, MigrationFilingOutcome::Filed(id), || at)
+            .unwrap();
+        card.grant_id
+    };
+    let before = file("example-org/new", "former", JOIN - 1);
+    rig.join(FLEET_B, JOIN);
+    let withdrawals = rig.store.bot_card_withdrawals(JOIN).unwrap();
+    assert_eq!(withdrawals.len(), 1);
+    assert_eq!(withdrawals[0].card_id.as_deref(), Some("former"));
+    rig.records_arrive(FLEET_B);
+    assert_ne!(file("example-org/new", "joined", JOIN + 1), before);
+}
+
+#[tokio::test]
+async fn one_card_at_a_time_asks_for_a_bot() {
+    let rig = full_rig().await;
+    let repos = ["example-org/a", "example-org/b", "example-org/extra"];
+    rig.join(FLEET_B, JOIN);
+    // Service Connections asks at once. The vault has an answer and sends nothing.
+    let waiting = rig.propose(AGENT, 101, "bot-one", &repos, JOIN + 1);
+    let single = waiting.card.unwrap();
+    assert_eq!(single.card_id, None);
+    assert!(rig
+        .store
+        .claim_bot_grant_filing(&single.grant_id, || JOIN + 1)
+        .unwrap()
+        .is_none());
+    // A bot with nothing on the list doesn't wait.
+    app(&rig.store, "bot-three", "103", Some("agent_example_c"));
+    let free = rig.propose(
+        "agent_example_c",
+        103,
+        "bot-three",
+        &["example-org/z"],
+        JOIN + 1,
+    );
+    assert!(rig
+        .store
+        .claim_bot_grant_filing(&free.card.unwrap().grant_id, || JOIN + 1)
+        .unwrap()
+        .is_some());
+
+    // The records are here, but Approvals can't show the card yet: single cards work.
+    rig.records_arrive(FLEET_B);
+    assert!(rig
+        .store
+        .claim_bot_grant_filing(&single.grant_id, || JOIN + 2)
+        .unwrap()
+        .is_some());
+    rig.store
+        .record_bot_grant_filing(
+            &single.grant_id,
+            MigrationFilingOutcome::Filed("single"),
+            || JOIN + 2,
+        )
+        .unwrap();
+
+    let card = rig.card("card", JOIN + 3);
+    let withdrawals = rig.store.bot_card_withdrawals(JOIN + 3).unwrap();
+    assert_eq!(withdrawals.len(), 1, "the single card makes way");
+    assert_eq!(withdrawals[0].card_id.as_deref(), Some("single"));
+    let list = rig.propose(AGENT, 101, "bot-one", &repos, JOIN + 4);
+    let named = list.card.unwrap();
+    assert_eq!(named.proposal_id, card.key);
+    assert_eq!(named.grant_id, card.payloads()[0].0.id);
+    assert_eq!(named.card_id.as_deref(), Some("card"));
+    assert_eq!(list.repos, [BotGrantRepositoryStatus::Pending; 3]);
+    assert_eq!(
+        rig.count("SELECT count(*) FROM bot_grant_proposals WHERE app_id = 101 AND state IN ('pending', 'filed')"),
+        0
+    );
+    assert!(matches!(
+        rig.propose(
+            "agent_example_c",
+            103,
+            "bot-three",
+            &["example-org/a"],
+            JOIN + 4
+        )
+        .repos[..],
+        [BotGrantRepositoryStatus::PendingOtherAgent]
+    ));
+
+    // Between the yes and its signed record the card still stands for the bot.
+    rig.answered(&card, "card", "answered", Some("allow"), JOIN + 5);
+    rig.store.sweep_fleet_join(JOIN + 5).unwrap();
+    let list = rig.propose(AGENT, 101, "bot-one", &repos, JOIN + 6);
+    assert_eq!(list.card.unwrap().proposal_id, card.key);
+    let (record, payload) = &card.records[0];
+    let container = fixtures::sign_filed_grant(record, payload, &rig.device);
+    assert_eq!(rig.deliver(&container, JOIN as u64 + 7).await, applied());
+    let list = rig.propose(AGENT, 101, "bot-one", &repos, JOIN + 8);
+    assert_eq!(
+        list.repos,
+        [
+            BotGrantRepositoryStatus::AlreadyBound,
+            BotGrantRepositoryStatus::AlreadyBound,
+            BotGrantRepositoryStatus::Pending
+        ]
+    );
+    assert_ne!(list.card.unwrap().proposal_id, card.key);
+}
+
+#[tokio::test]
+async fn a_no_is_remembered_for_a_bots_repositories_and_a_key_may_be_asked_for_again() {
+    let rig = full_rig().await;
+    rig.joined();
+    let card = rig.card("card", JOIN + 2);
+    rig.answered(&card, "card", "answered", Some("decline"), JOIN + 3);
+    assert_eq!(
+        rig.store.sweep_fleet_join(JOIN + 3).unwrap(),
+        [card_event("declined", counts(3, 2))]
+    );
+    assert_eq!(rig.count("SELECT count(*) FROM fleet_join"), 0);
+    let list = rig.propose(AGENT, 101, "bot-one", &["example-org/a"], JOIN + 4);
+    assert!(list.card.is_none());
+    assert_eq!(list.repos, [BotGrantRepositoryStatus::Declined]);
+    assert_eq!(
+        rig.count("SELECT count(*) FROM secret_prepared_records WHERE active = 1"),
+        0
+    );
+    assert_eq!(
+        rig.count("SELECT count(*) FROM secret_decline_cooldowns"),
+        0
+    );
+}
+
+#[tokio::test]
+async fn a_card_without_an_answer_comes_again_after_an_hour_for_fourteen_days() {
+    let rig = full_rig().await;
+    rig.joined();
+    let first = rig.card("card", JOIN);
+    let ended = JOIN + DAY;
+    assert_eq!(rig.store.fleet_join_step(ended - 1).unwrap(), JoinStep::Due);
+    rig.store.sweep_fleet_join(ended - 1).unwrap();
+    assert_eq!(
+        rig.store.fleet_join_step(ended - 1).unwrap(),
+        JoinStep::Nothing,
+        "the person still has a millisecond"
+    );
+    assert_eq!(
+        rig.store.sweep_fleet_join(ended).unwrap(),
+        [card_event("expired", counts(3, 2))]
+    );
+    let again = ended + MIN_JOIN_CARD_PAUSE_MS;
+    assert_eq!(
+        rig.store.fleet_join_step(ended).unwrap(),
+        JoinStep::At(again)
+    );
+    assert!(!rig.make(again - 1));
+    assert!(rig.make(again));
+    let second = rig.file("second", again);
+    assert_eq!(second.rows(), first.rows());
+    assert_ne!(second.key, first.key);
+    rig.answered(&second, "second", "expired", None, again + DAY);
+
+    let over = JOIN + MAX_JOIN_KEEP_AGE_MS;
+    assert!(rig.make(over - 1), "the last moment for a card");
+    rig.file("last", over - 1);
+    assert!(
+        rig.store
+            .sweep_fleet_join(over)
+            .unwrap()
+            .iter()
+            .all(|event| !matches!(event, JoinEvent::ListDeleted { .. })),
+        "the open card may still be answered"
+    );
+    let events = rig.store.sweep_fleet_join(over + DAY).unwrap();
+    assert!(
+        events.contains(&JoinEvent::ListDeleted {
+            counts: counts(3, 2)
+        }),
+        "{events:?}"
+    );
+    assert_eq!(rig.count("SELECT count(*) FROM fleet_join_keep"), 0);
+    assert_eq!(
+        rig.store.fleet_join_step(over + DAY).unwrap(),
+        JoinStep::Nothing
+    );
+
+    let rig = full_rig().await;
+    rig.joined();
+    assert!(!rig.make(over), "fourteen days have passed");
+}
+
+#[tokio::test]
+async fn a_card_takes_64_permissions_and_32_records_and_the_next_one_the_rest() {
+    let rig = Rig::new();
+    let repos: Vec<String> = (0..65).map(|n| format!("example-org/r{n:02}")).collect();
+    let names: Vec<&str> = repos.iter().map(String::as_str).collect();
+    rig.give_bot(1, AGENT, "101", &names[..64]).await;
+    rig.give_bot(2, AGENT, "101", &names[64..]).await;
+    rig.give_key(3, AGENT).await;
+    assert_eq!(rig.joined(), counts(65, 1));
+    let card = rig.card("card", JOIN + 2);
+    assert_eq!(card.rows().len(), MAX_SWITCH_CARD_ROWS);
+    assert_eq!(card.records.len(), 1);
+    assert!(card
+        .rows()
+        .iter()
+        .all(|row| row.starts_with(AGENT) && row.contains("github:")));
+    assert!(!rig.make(JOIN + 3), "one card at a time");
+    rig.yes(&card, "card", JOIN + 4).await;
+    let second = rig.card("second", JOIN + 6);
+    assert_eq!(second.rows().len(), 2, "the last repository and the key");
+
+    let rig = Rig::new();
+    let agents: Vec<String> = (0..33).map(|n| format!("agent_{n:02}")).collect();
+    for (n, agent) in agents.iter().enumerate() {
+        rig.give_key(100 + n as u8, agent).await;
+    }
+    let heads: Vec<_> = agents
+        .iter()
+        .map(|agent| VerifiedHead {
+            agent_id: agent.clone(),
+            display_name: agent.clone(),
+        })
+        .collect();
+    assert_eq!(rig.joined(), counts(0, 33));
+    assert!(rig
+        .guard
+        .make_join_card(&rig.store, JOIN + 2, &heads)
+        .unwrap());
+    let card = rig.file("card", JOIN + 2);
+    assert_eq!(card.records.len(), MAX_SWITCH_CARD_RECORDS);
+    rig.answered(&card, "card", "answered", Some("allow"), JOIN + 3);
+    assert!(rig
+        .guard
+        .make_join_card(&rig.store, JOIN + 4, &heads)
+        .unwrap());
+    assert_eq!(rig.file("second", JOIN + 4).records.len(), 1);
+}
+
+#[tokio::test]
+async fn an_agents_widest_permission_stands_for_its_others_on_the_card() {
+    let rig = Rig::new();
+    rig.give_key(1, AGENT).await;
+    let mut with_workers = key_input(2, AGENT);
+    with_workers.rows[0].holder = Holder::Agent {
+        agent_id: AGENT.into(),
+        workers: Some(true),
+    };
+    rig.give(with_workers, FLEET, GIVEN).await;
+    let mut later = key_input(3, HEAD_B);
+    later.expires_at_ms = Some(JOIN + 2 * DAY);
+    rig.give(later, FLEET, GIVEN).await;
+    assert_eq!(rig.joined(), counts(0, 3));
+    let card = rig.card("card", JOIN + 2);
+    let asked = card.payloads();
+    assert_eq!(card.rows(), [KEY_ONE, KEY_TWO]);
+    assert_eq!(
+        *asked[0].1.rows()[0].holder(),
+        Holder::Agent {
+            agent_id: AGENT.into(),
+            workers: Some(true)
+        }
+    );
+    assert_eq!(asked[1].1.expires_at_ms(), Some(JOIN + 2 * DAY));
+    assert_eq!(
+        asked[1].0.deliver_until_ms,
+        JOIN as u64 + 2 + DAY as u64,
+        "the end doesn't shorten the card"
+    );
+    rig.yes(&card, "card", JOIN + 3).await;
+}
+
+#[tokio::test]
+async fn a_kind_that_is_not_held_in_fleet_records_is_not_written_down() {
+    let rig = full_rig().await;
+    rig.store.set_authorization_mode_for_test("policy").unwrap();
+    assert_eq!(rig.join(FLEET_B, JOIN), counts(0, 2));
+
+    let rig = full_rig().await;
+    rig.sql("UPDATE secret_permission_state SET mode = 'forwarded'", []);
+    assert_eq!(rig.join(FLEET_B, JOIN), counts(3, 0));
+}
+
+#[tokio::test]
+async fn a_join_that_cannot_write_the_list_does_not_happen() {
+    let rig = full_rig().await;
+    rig.sql(
+        "CREATE TRIGGER no_list BEFORE INSERT ON fleet_join_keep BEGIN SELECT RAISE(ABORT, 'full'); END",
+        [],
+    );
+    assert_eq!(
+        rig.store
+            .fleet_adopt_on(FLEET_B, Some(MACHINE), JOIN)
+            .unwrap_err(),
+        crate::fleet::FleetError::StoreError
+    );
+    assert_eq!(rig.store.fleet_current_id().unwrap(), FLEET);
+    assert_eq!(rig.bindings(JOIN).len(), 2);
+}
+
+#[tokio::test]
+async fn an_automation_uninstalled_after_the_join_is_not_asked_for() {
+    let rig = Rig::new();
+    let guard = &rig.guard;
+    let call = secret_preparation_tests::flow_call();
+    let built = guard
+        .prepare_flow_install_grant(
+            &rig.store,
+            GIVEN as i64,
+            SecretPreparation::FlowSecret(&call),
+        )
+        .unwrap()
+        .record;
+    let (_, container) = secret_preparation_tests::signed_preparation(&built, &rig.device);
+    assert_eq!(rig.deliver(&container, GIVEN + 1).await, applied());
+    rig.give_key(4, HEAD_B).await;
+    assert_eq!(rig.joined(), counts(0, 2));
+    let first = {
+        assert!(rig.make(JOIN + 2));
+        let attempt = rig
+            .store
+            .claim_fleet_join_card(JOIN + 2, true)
+            .unwrap()
+            .unwrap();
+        rig.store
+            .record_fleet_join_card(
+                &attempt.card_key,
+                MigrationFilingOutcome::Filed("card"),
+                JOIN + 2,
+            )
+            .unwrap();
+        Card::read(attempt.card_key, attempt.body)
+    };
+    let flow_row = &first.payloads()[1].1.rows()[0].clone();
+    assert!(
+        matches!(flow_row.holder(), Holder::Flow { install_id, .. } if install_id == "install-one")
+    );
+    assert_eq!(flow_row.methods(), Some(["GET".to_owned()].as_slice()));
+
+    // Automations' own request for the same permission gets the record that is already asked for.
+    let again = guard
+        .prepare_flow_install_grant(&rig.store, JOIN + 3, SecretPreparation::FlowSecret(&call))
+        .unwrap();
+    assert_eq!(again.record.record_id, first.payloads()[1].0.id);
+
+    rig.store.revoke_flow_grants("install-one", None).unwrap();
+    assert!(guard.end_outdated_join_card(&rig.store, JOIN + 4).unwrap());
+    assert_eq!(rig.card("second", JOIN + 5).rows(), [KEY_TWO]);
+}

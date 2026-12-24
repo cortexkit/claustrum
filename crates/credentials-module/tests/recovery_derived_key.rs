@@ -130,9 +130,9 @@ impl Vault {
         command
     }
 
-    fn import(&self, words: &Secret<String>, id: &str) {
+    fn import(&self, words: &str, id: &str) {
         let command = self.command(&["recovery-key", "import", "--expect-id", id]);
-        let input = Secret::new(format!("{}\r", words.expose()));
+        let input = Secret::new(format!("{words}\r"));
         let (status, screen) = terminal_cli::run(
             command,
             &[("Recovery words (hidden): ", input.expose().as_bytes(), true)],
@@ -575,7 +575,7 @@ async fn derived_key_is_identical_after_importing_words_into_an_isolated_vault()
             .unwrap(),
     );
     let id = recovery::recovery_key_id(&key);
-    target.import(&words, &id);
+    target.import(words.expose(), &id);
     assert_eq!(target.audit().last().unwrap().op, "recovery_key_imported");
 
     let mut daemon = source.start().await;
@@ -768,7 +768,7 @@ async fn recovery_audit_chain_is_per_database_after_relocation() {
     assert_audit_rows(&a_rows, &a_expected);
 
     let b = Vault::new("recovery-audit-b");
-    b.import(&kept_words, &kept_id);
+    b.import(kept_words.expose(), &kept_id);
     let b_rows = b.audit();
     assert_audit_rows(&b_rows, &[("recovery_key_imported", Some(&kept_id))]);
 

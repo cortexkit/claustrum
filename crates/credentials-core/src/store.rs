@@ -125,6 +125,12 @@ const SIGN_IN_SCHEMA_VERSION: u32 = 84;
 /// The approval key kept for a computer that can't keep one itself.
 const APPROVER_KEY_SCHEMA_VERSION: u32 = 85;
 const DROP_BROKER_ACTION_SCHEMA_VERSION: u32 = 86;
+/// One approval card that asks for new action groups for all bots.
+const BOT_GROUP_CARDS_SCHEMA_VERSION: u32 = 87;
+/// Removals of one action of a permission row, and of a row of several grants at once.
+const FLEET_ACTION_REMOVALS_SCHEMA_VERSION: u32 = 88;
+/// The permissions of a former fleet that one card asks to keep after a join.
+const FLEET_JOIN_SCHEMA_VERSION: u32 = 89;
 #[path = "store_this_computer_only.rs"]
 mod this_computer_only;
 pub use this_computer_only::{
@@ -1181,6 +1187,8 @@ pub enum StoreOpError {
     /// An API key with multiple host rules or a wildcard, or a login with multiple
     /// origins, requires `secret.multi_host` to be on.
     SecretMultiHostDisabled,
+    /// A rule names a port or an IP address, and Approvals on this computer can't show it.
+    SecretPortUnsupported,
     SecretBasicAuthDisabled,
     SecretLocalProgramsDisabled,
     SecretKeyUnusable(crate::agent_secret::UnusableKeyReason),
@@ -1262,6 +1270,13 @@ impl std::fmt::Display for StoreOpError {
             StoreOpError::GrantIdAmbiguous => f.write_str("invalid_params: the grant id names grants on more than one computer"),
             StoreOpError::SecretSetupIncomplete => f.write_str("secret_setup_incomplete"),
             StoreOpError::SecretBasicAuthDisabled => f.write_str("secret_basic_auth_disabled: secret.basic_auth is off or unreadable; enable it with ck auth secret basic-auth on"),
+            StoreOpError::SecretPortUnsupported => {
+                write!(
+                    f,
+                    "secret_port_unsupported: {}",
+                    crate::agent_secret::SECRET_PORT_UNSUPPORTED_MESSAGE
+                )
+            }
             StoreOpError::SecretMultiHostDisabled => f.write_str("secret_multi_host_disabled: secret.multi_host is off or unreadable; enable it with ck auth secret multi-host on"),
             StoreOpError::SecretLocalProgramsDisabled => f.write_str("secret_local_programs_disabled: secret.local_programs is off or unreadable; enable it with ck auth secret local-programs on"),
             StoreOpError::SecretKeyUnusable(reason) => {
@@ -1487,6 +1502,7 @@ impl StoreOpError {
             StoreOpError::ConditionHomeOwned => Some("condition_home_owned"),
             StoreOpError::SecretSetupIncomplete => Some("secret_setup_incomplete"),
             StoreOpError::SecretMultiHostDisabled => Some("secret_multi_host_disabled"),
+            StoreOpError::SecretPortUnsupported => Some("secret_port_unsupported"),
             StoreOpError::SecretBasicAuthDisabled => Some("secret_basic_auth_disabled"),
             StoreOpError::SecretLocalProgramsDisabled => Some("secret_local_programs_disabled"),
             StoreOpError::SecretNameExists => Some("name_exists"),
@@ -1622,6 +1638,8 @@ pub struct EncryptedStore {
     fleet_revoke_queued: AtomicBool,
     /// When this process last finished deleting long closed approval cards.
     closed_cards_cleaned_at_ms: std::sync::atomic::AtomicI64,
+    /// When each open approval card for a saved secret was last asked for.
+    agent_card_asks: store_agent_secrets::fleet_agent_cards::CardAsks,
     grant_revoke_finalization_ready: tokio::sync::Notify,
     safety_settings: Mutex<Option<crate::settings::SafetySettings>>,
     mapping_gates: Mutex<MappingGates>,
@@ -1629,6 +1647,9 @@ pub struct EncryptedStore {
     policy_token_memo: policy_token::ParsedPolicyMemo,
     token_keys: Mutex<token_serving::TokenRuntime>,
     active_sync_sends: std::sync::Arc<AtomicU64>,
+    /// Whether Approvals and Code Tools on this computer read a rule with a port or an IP
+    /// address.
+    port_rules_ready: AtomicBool,
     key: MasterKey,
     key_id: KeyId,
     // The audit-chain HMAC key, held in a zeroizing buffer so it is scrubbed from memory
@@ -2210,9 +2231,11 @@ mod gh_proposals;
 
 #[path = "store_bot_grant_proposals.rs"]
 mod bot_grant_proposals;
+pub(crate) use bot_grant_proposals::bot_grant_row;
 pub use bot_grant_proposals::{
     BotGrantCard, BotGrantList, BotGrantListInput, BotGrantProposal, BotGrantProposalOutcome,
-    BotGrantRepositoryStatus, InstallationRepository, MAX_BOT_GRANT_REPOSITORIES,
+    BotGrantRepositoryStatus, BotGroupCard, BotLackingGroups, InstallationPermissions,
+    InstallationRepository, MAX_BOT_GRANT_REPOSITORIES,
 };
 
 #[path = "store_approver_key.rs"]
@@ -2307,7 +2330,8 @@ pub use store_agent_secrets::{
     secret_phone_gate_status_read_only, CatalogConnections, DesktopApproval, DesktopApprovalBatch,
     DesktopApprovalCheck, DesktopApprovalOp, DesktopBatchCheck, DesktopBatchItem,
     EntryApprovalSelector, FleetAgentUse, FleetPageInputs, KeyDeposit, KeyDepositEnvelope,
-    PhoneDeposit, PhoneOperation, SecretDepositPublicKey, SecretUseOutcome, SignedDesktopApproval,
+    OpenCard, PhoneDeposit, PhoneOperation, SecretDepositPublicKey, SecretUseOutcome,
+    SignedDesktopApproval,
 };
 
 /// Sealed releases to paired computers and the receipts that answer their retries.
@@ -2376,6 +2400,7 @@ impl EncryptedStore {
             closed_cards_cleaned_at_ms: std::sync::atomic::AtomicI64::new(
                 store_agent_secrets::fleet_agent_cards::NEVER_CLEANED,
             ),
+            agent_card_asks: Default::default(),
             grant_revoke_finalization_ready: tokio::sync::Notify::new(),
             safety_settings: Mutex::default(),
             #[cfg(feature = "test-support")]
@@ -2385,6 +2410,7 @@ impl EncryptedStore {
             policy_token_memo: policy_token::ParsedPolicyMemo::default(),
             token_keys: Mutex::default(),
             active_sync_sends: Default::default(),
+            port_rules_ready: AtomicBool::new(false),
             key,
             key_id,
             audit_key,

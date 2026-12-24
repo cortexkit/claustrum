@@ -251,7 +251,7 @@ fn capture_words_sample(samples: &mut Samples) {
     let key = RecoveryKey::new(std::array::from_fn(|i| u8::try_from(i).unwrap()));
     let words = encode_words(&key);
     let id = recovery_key_id(&key);
-    assert_eq!(vector["outputs"]["words"], words.expose().as_str());
+    assert_eq!(vector["outputs"]["words"], words.expose());
     assert_eq!(vector["outputs"]["recovery_key_id"], id);
     assert!(decode_words(words.expose()) == key);
     samples.record(

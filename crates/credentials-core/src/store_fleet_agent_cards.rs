@@ -9,8 +9,8 @@ use super::{phone, use_secret::Record};
 use crate::{
     agent_secret::{
         fleet_approval_statement, fleet_local_approval_statement, request_id, AskingScope,
-        LocalUse, SecretError, SecretUse, UseTarget, MAX_SECRET_PENDING_PER_SCOPE,
-        MAX_SECRET_PENDING_TOTAL, SECRET_PENDING_LIFETIME_LIMIT_MS,
+        LocalUse, SecretError, SecretUse, SecretUseRefusal, UseTarget,
+        MAX_SECRET_PENDING_PER_SCOPE, MAX_SECRET_PENDING_TOTAL, SECRET_PENDING_LIFETIME_LIMIT_MS,
     },
     fleet_record_guard::{
         AgentPermissionDuration, FleetRecordGuard, SecretPermissionInput, VerifiedAgentStamp,
@@ -23,6 +23,9 @@ use serde_json::{json, Value};
 #[path = "store_fleet_agent_answers.rs"]
 mod answers;
 pub(in crate::store) use answers::CardItem;
+#[path = "store_fleet_agent_card_asks.rs"]
+mod asks;
+pub(in crate::store) use asks::CardAsks;
 #[path = "store_secret_card_cleanup.rs"]
 mod cleanup;
 pub(in crate::store) use cleanup::NEVER_CLEANED;
@@ -30,6 +33,29 @@ pub(in crate::store) use cleanup::NEVER_CLEANED;
 #[cfg(test)]
 #[path = "store_fleet_ssh_card_tests.rs"]
 mod ssh_card_tests;
+
+/// The card that a call without a permission waits for. A repeat of the call gets the same
+/// card while it is open, so another `request_id` means that the earlier one is over.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OpenCard {
+    pub request_id: String,
+    /// When the card stops being open: its deadline or, while the person's answer is being
+    /// checked, the end of the time in which that answer can still give the permission.
+    pub expires_at_ms: i64,
+}
+
+impl OpenCard {
+    /// The `approval_required` reply of a fleet vault. It names the card's request and end,
+    /// or neither when no card was saved, and never carries the statement: the vault files
+    /// the card itself.
+    pub fn approval_required(card: Option<&Self>) -> Value {
+        match card {
+            Some(card) => json!({"status":"approval_required", "request_id":card.request_id,
+                "expires_at_ms":card.expires_at_ms}),
+            None => json!({"status":"approval_required"}),
+        }
+    }
+}
 
 /// What a card asks to use: an agent secret at its destination, or an enrolled SSH key.
 pub(super) enum CardSubject<'a> {
@@ -120,11 +146,18 @@ pub(super) fn ssh_local_use(local: &LocalUse, name: &str, fingerprint: &str) -> 
 /// Store the statement and all unsigned alternatives in the transaction that found no live grant.
 /// The forwarded approval path cannot settle fleet requests. Only a head's card, which never
 /// asks for a local program, reads `stamp`.
-/// A pending card for the same request is reused until it expires. At the pending limits, and
-/// for a minute after the person declined, no card is filed and the answer is `pending_limit`,
-/// so `approval_required` never stands for a card nobody can see. Keep a pending card's filed
-/// bytes intact: direct approval can refuse an old issuer with `wrong_computer`, while feed
-/// settlement still checks the answer against the original statement digest.
+///
+/// Returns the card the call waits for, new or already open, or `None` when none was saved:
+/// the group of computers has no name yet, or the caller's stamp is older than one already
+/// seen. A pending card for the same request is reused until it expires, also while its
+/// answer is being checked. At the pending limits, and for a minute after the person declined
+/// (with the reason `declined`, whatever else is open), no card is filed and the answer is
+/// `pending_limit`, so an `approval_required` that names a card never stands for one nobody
+/// can see.
+///
+/// Keep a pending card's filed bytes intact: direct approval can refuse an old issuer with
+/// `wrong_computer`, while feed settlement still checks the answer against the original
+/// statement digest.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn prepare(
     tx: &Transaction<'_>,
@@ -135,14 +168,14 @@ pub(super) fn prepare(
     call: &SecretUse,
     subject: CardSubject<'_>,
     now: i64,
-) -> rusqlite::Result<Result<(), SecretError>> {
+) -> rusqlite::Result<Result<Option<OpenCard>, SecretUseRefusal>> {
     // Admission may have read forwarded mode just before the vault switched to fleet.
     let Some(agent) = call.agent_id.as_deref() else {
-        return Ok(Err(SecretError::NotFound));
+        return Ok(Err(SecretError::NotFound.into()));
     };
     let fleet = records.current_fleet()?;
     if fleet.is_empty() {
-        return Ok(Ok(()));
+        return Ok(Ok(None));
     }
     let incarnation = subject.incarnation();
     let local_program = matches!(call.target, UseTarget::LocalProgram(_));
@@ -164,7 +197,7 @@ pub(super) fn prepare(
         |r| r.get(0),
     )?;
     if latest.is_some_and(|latest| epoch < latest) {
-        return Ok(Ok(()));
+        return Ok(Ok(None));
     }
     answers::close_ended_answers(tx, now)?;
     // A head card whose local answer still awaits its signature check stays current.
@@ -189,25 +222,37 @@ pub(super) fn prepare(
     )?;
     if let UseTarget::LocalProgram(local) = &call.target {
         let reviewed = subject.stored_local_use(&call.name, local);
-        if answers::open_local_card(tx, machine, asking, call, incarnation, &reviewed)? {
-            return Ok(Ok(()));
+        let open = answers::open_local_card(tx, machine, asking, call, incarnation, &reviewed)?;
+        if open.is_some() {
+            return Ok(Ok(open));
         }
     } else {
-        let prior: Option<(String, bool)> = tx.query_row(
-            "SELECT request_id, asking_owner=?5 AND asking_ref=?6 AND asking_kind=?7
+        // The open card of a join already asks to keep a permission that covers this caller.
+        if let Some(stamp) = stamp {
+            for (open, row) in records.asked_secret_rows(&call.name, incarnation, now)? {
+                if stamp.matches(records, &row)? {
+                    return Ok(Ok(Some(open)));
+                }
+            }
+        }
+        let prior: Option<(OpenCard, bool)> = tx.query_row(
+            "SELECT request_id, COALESCE(answer_until_ms,expires_at_ms), asking_owner=?5 AND asking_ref=?6 AND asking_kind=?7
                                 AND asking_epoch=?8 AND coverage=?9
                FROM secret_agent_cards WHERE active=1 AND computer_id=?1 AND secret_name=?2
                 AND incarnation=?3 AND head_agent_id IS ?4
                 AND (?4 IS NOT NULL OR (asking_owner=?5 AND asking_ref=?6 AND asking_kind=?7 AND local_program=0))",
             params![machine, call.name, incarnation, head, asking.owner, asking.scope_ref,
                 asking.kind, epoch, call.coverage],
-            |r| Ok((r.get(0)?, r.get(1)?)),
+            |r| Ok((OpenCard { request_id: r.get(0)?, expires_at_ms: r.get(1)? }, r.get(2)?)),
         ).optional()?;
         match prior {
-            Some((_, true)) => return Ok(Ok(())),
-            Some((id, false)) => close(tx, &id)?,
+            Some((open, true)) => return Ok(Ok(Some(open))),
+            Some((other, false)) => close(tx, &other.request_id)?,
             None => {}
         }
+    }
+    if answers::declined_just_now(tx, machine, agent, &call.name, incarnation, now)? {
+        return Ok(Err(SecretUseRefusal::declined()));
     }
     let (total, scope_count): (usize, usize) = tx.query_row(
         "SELECT COUNT(*), COALESCE(SUM(asking_owner=?1 AND asking_ref=?2 AND asking_kind=?3),0)
@@ -215,26 +260,23 @@ pub(super) fn prepare(
         params![asking.owner, asking.scope_ref, asking.kind],
         |r| Ok((get_sql_uint(r, 0)?, get_sql_uint(r, 1)?)),
     )?;
-    if total >= MAX_SECRET_PENDING_TOTAL
-        || scope_count >= MAX_SECRET_PENDING_PER_SCOPE
-        || answers::declined_just_now(tx, machine, agent, &call.name, incarnation, now)?
-    {
-        return Ok(Err(SecretError::PendingLimit));
+    if total >= MAX_SECRET_PENDING_TOTAL || scope_count >= MAX_SECRET_PENDING_PER_SCOPE {
+        return Ok(Err(SecretError::PendingLimit.into()));
     }
 
     let member = match phone::self_member(tx) {
         Ok(member) => member,
         Err(SecretError::StoreError) => return Err(rusqlite_err("member lookup failed")),
-        Err(error) => return Ok(Err(error)),
+        Err(error) => return Ok(Err(error.into())),
     };
     let id = request_id(now).map_err(|_| rusqlite_err("request id generation failed"))?;
     let Some(mut expiry) = now.checked_add(SECRET_PENDING_LIFETIME_LIMIT_MS) else {
-        return Ok(Err(SecretError::InvalidParams));
+        return Ok(Err(SecretError::InvalidParams.into()));
     };
     let mut alternatives = Vec::new();
     if let Some(head) = head {
         let CardSubject::Secret(secret) = &subject else {
-            return Ok(Err(SecretError::InvalidParams));
+            return Ok(Err(SecretError::InvalidParams.into()));
         };
         let durations = [
             AgentPermissionDuration::Hour,
@@ -258,7 +300,7 @@ pub(super) fn prepare(
                 },
             ) {
                 Ok(built) => built,
-                Err(error) => return Ok(Err(error)),
+                Err(error) => return Ok(Err(error.into())),
             };
             expiry = expiry.min(built.deliver_until_ms);
             alternatives.push(built);
@@ -266,7 +308,7 @@ pub(super) fn prepare(
     }
     let statement = match subject.statement(&id, &member, call, expiry) {
         Ok(statement) => statement,
-        Err(error) => return Ok(Err(error)),
+        Err(error) => return Ok(Err(error.into())),
     };
     let bytes = encode(&statement)?;
     let statement_b64url = BASE64_URL_SAFE_NO_PAD.encode(&bytes);
@@ -319,7 +361,10 @@ pub(super) fn prepare(
         params![id, fleet, machine, head, call.name, incarnation, asking.owner, asking.kind,
             asking.scope_ref, epoch, call.coverage, encode(&body)?, expiry, local_program],
     )?;
-    Ok(Ok(()))
+    Ok(Ok(Some(OpenCard {
+        request_id: id,
+        expires_at_ms: expiry,
+    })))
 }
 
 fn encode(value: &Value) -> rusqlite::Result<Vec<u8>> {
@@ -332,6 +377,41 @@ fn close(tx: &Transaction<'_>, id: &str) -> rusqlite::Result<()> {
         [id],
     )?;
     Ok(())
+}
+
+impl FleetRecordTransaction<'_, '_> {
+    /// Whether the person has answered the head's open card for this secret and the answer
+    /// is still on its way.
+    pub(crate) fn agent_card_answered(
+        &self,
+        computer: &str,
+        agent_id: &str,
+        name: &str,
+        incarnation: &str,
+    ) -> rusqlite::Result<bool> {
+        self.connection().query_row(
+            "SELECT EXISTS(SELECT 1 FROM secret_agent_cards WHERE active=1 AND computer_id=?1
+                AND head_agent_id=?2 AND secret_name=?3 AND incarnation=?4 AND settled_card_id IS NOT NULL)",
+            [computer, agent_id, name, incarnation],
+            |r| r.get(0),
+        )
+    }
+
+    /// The card of a join takes the place of the head's own unanswered card.
+    pub(crate) fn close_agent_card(
+        &self,
+        computer: &str,
+        agent_id: &str,
+        name: &str,
+        incarnation: &str,
+    ) -> rusqlite::Result<()> {
+        self.connection().execute(
+            "UPDATE secret_agent_cards SET active=0 WHERE active=1 AND computer_id=?1
+                AND head_agent_id=?2 AND secret_name=?3 AND incarnation=?4 AND settled_card_id IS NULL",
+            [computer, agent_id, name, incarnation],
+        )?;
+        Ok(())
+    }
 }
 
 pub struct AgentCardAttempt {

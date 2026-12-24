@@ -179,8 +179,8 @@ pub fn help_text() -> &'static str {
      \n\
       \x20 --kind <kind>                api-key, site-login or local-program\n\
       \x20 --name <name>                secret name; put also takes it first\n\
-      \x20 --host <host>                api key: the approved host\n\
-      \x20 --rule <host[/prefix]>       api key: repeat for each approved rule\n\
+      \x20 --host <host[:port]>         api key: the approved host or IP address\n\
+      \x20 --rule <host[:port][/path]>  api key: repeat for each approved rule\n\
       \x20 --path-prefix <path>         api key: prefix without a trailing /\n\
       \x20 --location <where>           api key: where to put it; the default\n\
       \x20                             is authorization_bearer\n\
@@ -236,6 +236,9 @@ pub fn help_text() -> &'static str {
       daemon. Write a path prefix without a trailing /, for example /v1/items.\n\
       Use --rule or --host/--path-prefix, never both. One exact rule or one origin\n\
       keeps the legacy scope; wildcards or multiple entries need multi-host on.\n\
+      A host may have a port, as in nas.home.example:8443, or be an IP address, as\n\
+      in 192.0.2.10 or [2001:db8::1]:8443. Leave out port 443. The service must\n\
+      have a certificate this computer trusts.\n\
       \n\
       Secrets are addressed by name only (1-64 bytes of A-Z a-z 0-9 . _ -) and\n\
       never by a credential id. Names are create-only: a second put of a name is\n\
@@ -502,19 +505,26 @@ fn put(global: &GlobalArgs, args: &[String]) -> Result<(), CliError> {
                 let entries: Vec<serde_json::Value> = rule_values
                     .iter()
                     .map(|value| {
-                        let (host, prefix) = value
+                        let (address, prefix) = value
                             .find('/')
                             .map_or((*value, None), |at| (&value[..at], Some(&value[at..])));
+                        let (host, port) = split_address("--rule", address)?;
                         let mut rule = serde_json::json!({"host": host});
                         if let Some(prefix) = prefix {
                             rule["path_prefix"] = prefix.into();
                         }
-                        rule
+                        if let Some(port) = port {
+                            rule["port"] = port.into();
+                        }
+                        Ok(rule)
                     })
-                    .collect();
+                    .collect::<Result<_, CliError>>()?;
                 // A lone exact rule has the original wire shape. Grammar and public
                 // suffix list decisions belong to the shared scope parser, not this split.
+                // With a port it stays a list of one: a vault that doesn't know ports
+                // refuses that, where it would ignore a port beside `host`.
                 let fields = if entries.len() == 1
+                    && entries[0].get("port").is_none()
                     && !entries[0]["host"]
                         .as_str()
                         .is_some_and(|host| host.contains('*'))
@@ -526,7 +536,7 @@ fn put(global: &GlobalArgs, args: &[String]) -> Result<(), CliError> {
                 agent_secret::SecretScope::from_input("agent_api_key", &fields, Some(BEARER))
                     .map_err(|error| put_field_error(
                         "--rule", error,
-                        "requires lowercase DNS hosts with optional path prefixes, no duplicate rules, and wildcards only as '*.' over a non-public suffix; prefixes must not end with '/'",
+                        &format!("requires lowercase DNS hosts or IP addresses with an optional port and path prefix, no duplicate rules, and wildcards only as '*.' over a non-public suffix; prefixes must not end with '/'; {REFUSED_ADDRESSES}"),
                         "exceeds the rule-count, host-byte or prefix-byte limit",
                     ))?;
                 if let Some(entries) = fields.get("rules") {
@@ -540,10 +550,22 @@ fn put(global: &GlobalArgs, args: &[String]) -> Result<(), CliError> {
                 }
                 validate_api_key_location(&location)?;
             } else {
-                let host = host.as_deref().ok_or_else(|| {
+                let address = host.as_deref().ok_or_else(|| {
                     CliError::Usage("an api key requires --host or --rule".into())
                 })?;
-                validate_api_key_scope(host, path_prefix.as_deref(), &location)?;
+                let (name, port) = split_address("--host", address)?;
+                let name = name.to_owned();
+                validate_api_key_scope(&name, path_prefix.as_deref(), &location)?;
+                if let Some(port) = port {
+                    let mut rule = serde_json::json!({"host": name, "port": port});
+                    if let Some(prefix) = path_prefix.take() {
+                        rule["path_prefix"] = prefix.into();
+                    }
+                    rules = Some(serde_json::json!([rule]));
+                    host = None;
+                } else {
+                    host = Some(name);
+                }
             }
         }
         "site-login" => {
@@ -607,6 +629,7 @@ fn put(global: &GlobalArgs, args: &[String]) -> Result<(), CliError> {
     let reply = commit_admin(
         global,
         AdminOpBody::SecretPut {
+            port: None,
             // Only a marked create needs v3; an unmarked put stays on v2.
             v: if this_computer_only {
                 ADMIN_OP_SCHEMA_V3
@@ -629,7 +652,7 @@ fn put(global: &GlobalArgs, args: &[String]) -> Result<(), CliError> {
             this_computer_only: this_computer_only.then_some(true),
         },
     )
-    .map_err(explain_key_refusal)?;
+    .map_err(explain_put_refusal)?;
     // Only the incarnation is reported: it is a random id, and comparing it with
     // `secret list` tells the operator which record this put created.
     println!(
@@ -639,7 +662,13 @@ fn put(global: &GlobalArgs, args: &[String]) -> Result<(), CliError> {
     Ok(())
 }
 
-fn explain_key_refusal(error: CliError) -> CliError {
+fn explain_put_refusal(error: CliError) -> CliError {
+    let unsupported = StoreOpError::SecretPortUnsupported;
+    if matches!(&error, CliError::Store(StoreOpError::SecretPortUnsupported))
+        || matches!(&error, CliError::RouteRefused(message) if *message == unsupported.to_string())
+    {
+        return CliError::Usage(agent_secret::SECRET_PORT_UNSUPPORTED_MESSAGE.into());
+    }
     use UnusableKeyReason::{PlaceholderText, TooShort, UnsendableCharacter};
     let reason = match &error {
         CliError::Store(StoreOpError::SecretKeyUnusable(reason)) => Some(*reason),
@@ -676,6 +705,47 @@ fn put_field_error(flag: &str, error: ValidationError, rule: &str, limit: &str) 
     CliError::Usage(format!("{flag} {reason}"))
 }
 
+const REFUSED_ADDRESSES: &str = "this computer, link-local and multicast addresses are not allowed, and neither are names made only of numbers";
+
+/// Split an address as a person writes it, `host`, `host:port` or `[IPv6]:port`, into the
+/// host as data carries it and the port. The shared scope parser decides on the host.
+fn split_address<'a>(flag: &str, address: &'a str) -> Result<(&'a str, Option<u16>), CliError> {
+    let refused = |rule: &str| Err(CliError::Usage(format!("{flag} {rule}")));
+    let (host, port) = if let Some(rest) = address.strip_prefix('[') {
+        let Some((host, rest)) = rest.split_once(']') else {
+            return refused("has an IPv6 address without the closing ']'");
+        };
+        if host.parse::<std::net::Ipv6Addr>().is_err() {
+            return refused("may use '[' and ']' only around an IPv6 address");
+        }
+        match rest.strip_prefix(':') {
+            Some(port) => (host, Some(port)),
+            None if rest.is_empty() => (host, None),
+            None => return refused("must have ':' and a port, or nothing, after ']'"),
+        }
+    } else {
+        match address.split_once(':') {
+            // Without brackets nobody can tell a port from the last part of the address.
+            Some((_, rest)) if rest.contains(':') => {
+                return refused("must have brackets around an IPv6 address: [2001:db8::1]")
+            }
+            Some((host, port)) => (host, Some(port)),
+            None => (address, None),
+        }
+    };
+    let Some(port) = port else {
+        return Ok((host, None));
+    };
+    let digits = port.bytes().all(|b| b.is_ascii_digit()) && !port.starts_with('0');
+    match port.parse::<u16>() {
+        Ok(agent_secret::DEFAULT_SECRET_PORT) if digits => {
+            refused("must leave out port 443, which is the usual one")
+        }
+        Ok(port) if digits => Ok((host, Some(port))),
+        _ => refused("must have a port from 1 to 65535"),
+    }
+}
+
 /// Diagnose scope fields before reading material, contacting a daemon or acquiring the
 /// vault's writer lease.
 fn validate_api_key_scope(
@@ -687,7 +757,7 @@ fn validate_api_key_scope(
         put_field_error(
             "--host",
             error,
-            "must be a plain lowercase DNS host name (letters, digits and hyphens in nonempty labels; no leading or trailing hyphens, trailing dot, IP address, scheme, path or port)",
+            &format!("must be a plain lowercase DNS host name (letters, digits and hyphens in nonempty labels; no leading or trailing hyphens, trailing dot, scheme or path) or an IP address in its usual spelling, with an optional port; {REFUSED_ADDRESSES}"),
             &format!("must be at most {} bytes", agent_secret::MAX_SECRET_HOST_BYTES),
         )
     })?;
@@ -916,20 +986,41 @@ fn list(global: &GlobalArgs, _args: &[String]) -> Result<(), CliError> {
         println!("{NO_SECRETS}");
     }
     for secret in &listing.secrets {
-        let scope = match agent_secret::SecretScope::from_columns(
-            &secret.kind,
+        let columns = (
             secret.host.as_deref(),
             secret.path_prefix.as_deref(),
             secret.location.as_deref(),
             secret.origin.as_deref(),
             secret.scope_json.as_deref(),
-        ) {
+        );
+        let (host, prefix, location, origin, scope_json) = columns;
+        let stored = agent_secret::SecretScope::from_columns(
+            &secret.kind,
+            host,
+            prefix,
+            location,
+            origin,
+            scope_json,
+        );
+        let refused = agent_secret::SecretScope::address_refused(
+            &secret.kind,
+            host,
+            prefix,
+            location,
+            origin,
+            scope_json,
+        );
+        let flat = stored
+            .as_ref()
+            .is_ok_and(agent_secret::SecretScope::is_flat);
+        let scope = match stored {
             Ok(agent_secret::SecretScope::ApiKey {
                 host,
                 path_prefix,
                 location,
             }) => format!(
-                "host={host} prefix={} location={}",
+                "host={} prefix={} location={}",
+                agent_secret::shown_address(&host, None, None),
                 path_prefix.as_deref().unwrap_or(""),
                 location
             ),
@@ -938,11 +1029,15 @@ fn list(global: &GlobalArgs, _args: &[String]) -> Result<(), CliError> {
                 let mut tokens: Vec<String> = rules
                     .iter()
                     .map(|rule| {
-                        format!(
-                            "rule={}{}",
-                            rule.host,
-                            rule.path_prefix.as_deref().unwrap_or("")
-                        )
+                        if flat {
+                            format!(
+                                "host={} prefix={}",
+                                agent_secret::shown_address(&rule.host, rule.port, None),
+                                rule.path_prefix.as_deref().unwrap_or("")
+                            )
+                        } else {
+                            format!("rule={}", rule.shown())
+                        }
                     })
                     .collect();
                 tokens.push(format!("location={location}"));
@@ -968,19 +1063,23 @@ fn list(global: &GlobalArgs, _args: &[String]) -> Result<(), CliError> {
                 }));
                 tokens.join(" ")
             }
+            Err(_) if refused => "scope=address-refused".into(),
             Err(_) => "scope=unreadable".into(),
         };
         println!(
             "{} {} {} {scope}{}",
             secret.name,
             secret.kind,
-            secret.state,
+            if refused { "corrupt" } else { &secret.state },
             if local_only.contains(&secret.name) {
                 "  (this computer only)"
             } else {
                 ""
             }
         );
+        if refused {
+            println!("  This key can't be used: its address isn't allowed any more. Delete it and save it again.");
+        }
         if let Some(conflict) = &secret.sync_conflict {
             status_cli::print_sync_conflict("secret", &secret.name, conflict);
         }
@@ -1291,4 +1390,55 @@ fn home_show(global: &GlobalArgs) -> Result<(), CliError> {
         status.role.as_str()
     );
     Ok(())
+}
+
+#[cfg(test)]
+mod address_tests {
+    use super::*;
+
+    #[test]
+    fn an_address_splits_into_the_host_as_data_carries_it_and_the_port() {
+        for (address, host, port) in [
+            ("nas.home.example", "nas.home.example", None),
+            ("nas.home.example:8443", "nas.home.example", Some(8443)),
+            ("192.0.2.10:1", "192.0.2.10", Some(1)),
+            ("[2001:db8::1]", "2001:db8::1", None),
+            ("[2001:db8::1]:65535", "2001:db8::1", Some(65535)),
+        ] {
+            assert_eq!(
+                split_address("--host", address).unwrap(),
+                (host, port),
+                "{address}"
+            );
+        }
+        for (address, reason) in [
+            ("x.test:443", "must leave out port 443"),
+            ("x.test:0", "must have a port from 1 to 65535"),
+            ("x.test:65536", "must have a port from 1 to 65535"),
+            ("x.test:08443", "must have a port from 1 to 65535"),
+            ("x.test:+80", "must have a port from 1 to 65535"),
+            ("x.test:", "must have a port from 1 to 65535"),
+            ("2001:db8::1", "must have brackets around an IPv6 address"),
+            ("[2001:db8::1", "without the closing ']'"),
+            ("[x.test]:80", "only around an IPv6 address"),
+            ("[2001:db8::1]80", "after ']'"),
+        ] {
+            let refused = split_address("--rule", address).unwrap_err().to_string();
+            assert!(
+                refused.contains("--rule") && refused.contains(reason),
+                "{address}: {refused}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_approvals_without_ports_is_explained_in_plain_words_on_both_paths() {
+        let refusal = StoreOpError::SecretPortUnsupported;
+        let online = CliError::RouteRefused(refusal.to_string());
+        for error in [CliError::Store(refusal), online] {
+            assert!(explain_put_refusal(error).to_string().contains(
+                "Approvals on this computer can't show a port yet. Update CortexKit, then try again. Nothing was saved."
+            ));
+        }
+    }
 }

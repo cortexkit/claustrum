@@ -9,6 +9,7 @@
 use std::sync::Arc;
 
 use async_trait::async_trait;
+use cortexkit_tls::Fault;
 
 use crate::refresh_adapters::{
     BoundedHttpResponse, HttpProbeResponse, HttpResponse, HttpTransport, OAuthDiscoveryResponse,
@@ -48,6 +49,23 @@ pub fn tls_client_config(alpn_protocols: &[&str]) -> Result<rustls::ClientConfig
     Ok(config)
 }
 
+/// The proxy that a connection has to go through on this computer, looked up again for
+/// each new one: from the variables first, then from the macOS or Windows settings. This
+/// computer and private addresses are always reached directly, and a proxy that doesn't
+/// answer is an error, never a reason to go around it.
+///
+/// Without this, reqwest would read only the variables.
+fn computer_proxy() -> reqwest::Proxy {
+    reqwest::Proxy::custom(|url| {
+        let proxy = cortexkit_tls::proxy::for_target(
+            url.scheme(),
+            url.host_str()?,
+            url.port_or_known_default()?,
+        )?;
+        Some(proxy.url())
+    })
+}
+
 /// Whether `error` or any error in its source chain is rustls refusing an
 /// unknown certificate issuer (`InvalidCertificate(UnknownIssuer)`), checked by
 /// error type rather than by parsing error text.
@@ -85,7 +103,23 @@ pub(crate) fn transport_error_text(error: &reqwest::Error) -> String {
             return format!("This computer doesn't trust the certificate of {host}.");
         }
     }
-    error.to_string()
+    let host = || {
+        let host = error.url().and_then(|url| url.host_str());
+        host.unwrap_or("the server").to_owned()
+    };
+    match cortexkit_tls::fault(error) {
+        Fault::ProxyUnreachable => {
+            "The proxy in this computer's network settings doesn't answer.".into()
+        }
+        Fault::ProxyRefused => format!(
+            "The proxy in this computer's network settings doesn't connect to {}.",
+            host()
+        ),
+        Fault::ProxyWantsSignIn => {
+            "The proxy in this computer's network settings wants a sign-in.".into()
+        }
+        _ => error.to_string(),
+    }
 }
 
 /// A reqwest-backed [`HttpTransport`]. Holds one shared client (connection pooling).
@@ -124,6 +158,7 @@ impl ReqwestTransport {
             tls_client_config(&["http/1.1"]).map_err(|e| RefreshError::Transport(e.to_string()))?;
         let client = reqwest::Client::builder()
             .use_preconfigured_tls(tls)
+            .proxy(computer_proxy())
             .timeout(REQUEST_TIMEOUT)
             // Token-exchange bodies contain secrets; redirects must be surfaced, never followed.
             .redirect(reqwest::redirect::Policy::none())
@@ -1205,6 +1240,60 @@ mod tls_trust {
         let offer = server.join().unwrap();
         assert_eq!(offer.alpn, vec!["h2".to_owned(), "http/1.1".to_owned()]);
         assert_key_exchange_and_versions(&offer);
+    }
+
+    /// The variables belong to the whole process, so the request is made by a process of its
+    /// own: this test program, asked to run only the test below.
+    #[test]
+    fn requests_go_through_the_proxy_of_the_computer() {
+        // Answer every connection with a refusal, and keep the first line of each.
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let proxy = format!("http://{}", listener.local_addr().unwrap());
+        let asked = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut line = String::new();
+            std::io::BufRead::read_line(
+                &mut std::io::BufReader::new(stream.try_clone().unwrap()),
+                &mut line,
+            )
+            .unwrap();
+            std::io::Write::write_all(&mut stream, b"HTTP/1.1 403 Forbidden\r\n\r\n").unwrap();
+            line
+        });
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "--ignored", "--nocapture"])
+            .arg("http::tls_trust::print_the_failure_of_one_request")
+            .env_remove("NO_PROXY")
+            .env_remove("no_proxy")
+            .env("HTTPS_PROXY", proxy)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        assert!(
+            String::from_utf8(output.stdout).unwrap().contains(
+                "The proxy in this computer's network settings doesn't connect to provider.test."
+            ),
+            "the person has to learn that it was the proxy"
+        );
+        assert_eq!(
+            asked.join().unwrap(),
+            "CONNECT provider.test:443 HTTP/1.1\r\n"
+        );
+    }
+
+    #[tokio::test]
+    #[ignore = "started by requests_go_through_the_proxy_of_the_computer"]
+    async fn print_the_failure_of_one_request() {
+        let result = ReqwestTransport::new()
+            .unwrap()
+            .post(
+                "https://provider.test/token",
+                &[],
+                "application/json",
+                Vec::new(),
+            )
+            .await;
+        println!("{}", result.expect_err("the proxy refuses"));
     }
 
     #[derive(Debug)]

@@ -335,6 +335,7 @@ fn secret_put(name: &str, local_program: bool) -> credentials_core::agent_secret
         SecretMaterial::ApiKey(Secret::new(b"fixture-service-key".to_vec()))
     };
     SecretPut {
+        port: None,
         name: name.into(),
         kind: if local_program {
             "local_program"

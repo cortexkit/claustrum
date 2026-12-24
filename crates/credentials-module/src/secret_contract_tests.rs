@@ -1800,6 +1800,7 @@ secret_error_golden! {
     NameExists => "name_exists", "permanent", "result error";
     SecretSetupIncomplete => "secret_setup_incomplete", "permanent", "result error";
     SecretMultiHostDisabled => "secret_multi_host_disabled", "permanent", "result error";
+    SecretPortUnsupported => "secret_port_unsupported", "permanent", "result error";
     SecretBasicAuthDisabled => "secret_basic_auth_disabled", "permanent", "result error";
     SecretLocalProgramsDisabled => "secret_local_programs_disabled", "permanent", "result error or refused `secret.approve` item";
     ApprovalInvalid => "approval_invalid", "permanent", "result error, or the `code` of a refused `results` item";
@@ -2169,6 +2170,13 @@ async fn secret_caller_gate_and_op_matrix_matches_the_wire_contract() {
                 } else {
                     check_refusal(expected[1], &answer, "secret.use");
                 }
+                // secret.targets: only `reserved:aft` reaches the grammar.
+                let answer = call("secret.targets", json!({})).await;
+                if principal_name == "aft" {
+                    check_refusal(SecretCell::InvalidParams, &answer, "secret.targets grammar");
+                } else {
+                    check_refusal(SecretCell::NotFound, &answer, "secret.targets");
+                }
                 // permissions.list and permissions.revoke.
                 for (method, params, served) in [
                     (
@@ -2484,7 +2492,7 @@ async fn grant_revoke_barrier_interactive_secret_and_ssh_routes_file_one_fresh_c
             }
             "target" => {
                 flow.store.set_secret_basic_auth_audited(true, AuditCtx::admin(AuditOp::SecretBasicAuthSet)).unwrap();
-                flow.store.secret_put_audited(&SecretPut {
+                flow.store.secret_put_audited(&SecretPut { port: None,
                     name: "basic-gate".into(), kind: "agent_api_key".into(), host: Some("x.test".into()),
                     path_prefix: Some("/repos/a".into()), location: Some("authorization_basic:git".into()),
                     origin: None, rules: None, origins: None, program: None, r#use: None, targets: None,
@@ -2775,7 +2783,7 @@ fn sc_sudo_seed(store: &EncryptedStore) {
     ));
     store
         .secret_put_audited(
-            &SecretPut {
+            &SecretPut { port: None,
                 kind: "local_program".into(),
                 name: "sudo".into(),
                 host: None,

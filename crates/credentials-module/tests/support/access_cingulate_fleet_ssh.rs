@@ -4,7 +4,7 @@
 use super::*;
 use credentials_core::record::{AgentSsh, AgentSshTarget, CredentialKind, VaultRecord};
 
-const SSH_KEY: &str = "signing:local-use-vector";
+pub(super) const SSH_KEY: &str = "signing:local-use-vector";
 /// `SHA256:` and the unpadded base64 digest of the key below's SSH public key blob.
 const SSH_FINGERPRINT: &str = "SHA256:ACp7het+5at0PuMIyNhhqe8OXAJ9oehORSHEyzwQYcg";
 
@@ -42,7 +42,7 @@ fn userauth() -> Vec<u8> {
     data
 }
 
-fn seed_ssh_key(f: &Fixture) {
+pub(super) fn seed_ssh_key(f: &Fixture) {
     let store = &f.rig.store;
     store
         .set_secret_local_programs_audited(true, AuditCtx::admin(AuditOp::SecretLocalProgramsSet))
@@ -73,14 +73,14 @@ fn seed_ssh_key(f: &Fixture) {
         .unwrap();
 }
 
-fn ssh_sign_params(stamp: impl serde::Serialize) -> Value {
+pub(super) fn ssh_sign_params(stamp: impl serde::Serialize) -> Value {
     json!({"key":SSH_KEY, "stamp":stamp,
         "target":{"user":"alice","host":"127.0.0.1","port":22},
         "command":"ssh alice@127.0.0.1", "workdir":"/home/alice",
         "data":BASE64_URL_SAFE_NO_PAD.encode(userauth())})
 }
 
-fn ssh_sign(f: &Fixture, params: &Value, now: i64) -> Value {
+pub(super) fn ssh_sign(f: &Fixture, params: &Value, now: i64) -> Value {
     let answer = crate::secret_use::serve_ssh_sign_on_machine(
         &f.rig.store,
         Some(MIGRATION_MACHINE),
@@ -127,10 +127,7 @@ async fn fleet_secret_ssh_sign_refuses_agentless_stamps_without_filing() {
     fleet_agent_card_pass(&f, &mut ack).await;
     assert_eq!(f.requests(FILINGS).len(), filings);
 
-    assert_eq!(
-        ssh_sign(&f, &params, now),
-        json!({"status":"approval_required"})
-    );
+    waits_for_card(&f, &ssh_sign(&f, &params, now));
     fleet_agent_card_pass(&f, &mut ack).await;
     assert_eq!(f.requests(FILINGS).len(), filings + 1);
 }
@@ -169,10 +166,7 @@ async fn fleet_ssh_sign_files_a_local_once_card_only_when_approvals_has_every_ca
     let mut ack = Some(0);
     f.answer(FILINGS, card_reply("ssh-card"));
     let params = ssh_sign_params(fleet_agent_card_head("H", 1));
-    assert_eq!(
-        ssh_sign(&f, &params, now),
-        json!({"status":"approval_required"})
-    );
+    waits_for_card(&f, &ssh_sign(&f, &params, now));
     for missing in FLEET_AGENT_CARD_CAPABILITIES {
         let provides: Vec<_> = FLEET_AGENT_CARD_CAPABILITIES
             .iter()

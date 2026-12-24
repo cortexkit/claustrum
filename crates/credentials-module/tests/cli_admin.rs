@@ -9852,7 +9852,7 @@ fn secret_put_scope_validation_names_invalid_fields_without_storing() {
             "api-key",
             "--host",
             "127.0.0.1",
-            "no leading or trailing hyphens, trailing dot, IP address",
+            "this computer, link-local and multicast addresses are not allowed",
         ),
         ("api-key", "--host", long_host.as_str(), "253 bytes"),
         (

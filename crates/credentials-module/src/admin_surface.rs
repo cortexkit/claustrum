@@ -56,7 +56,7 @@ use crate::operator_admission::{OperatorBind, RouteEpochMap};
 #[path = "github_app_admin.rs"]
 mod github_app_admin;
 #[path = "secret_switch_admin.rs"]
-mod secret_switch_admin;
+pub(crate) mod secret_switch_admin;
 
 /// Challenge TTL. Long enough for a CLI to resolve the keychain key and MAC the op;
 /// short enough that a captured nonce is stale quickly (an attacker also needs the
@@ -726,6 +726,9 @@ impl AdminSurface {
         method: &str,
         params: &serde_json::Value,
     ) -> crate::secret_phone::PhoneAnswer {
+        if method == crate::secret_phone::LIST_OP {
+            crate::secret_ports::refresh(self.engine.store(), self.home.outbound()).await;
+        }
         crate::secret_phone::serve_trusted_desktop_with_page(
             Arc::clone(self.engine.store()),
             method,
@@ -1686,6 +1689,9 @@ impl AdminSurface {
         // this build does not understand must never reach an outbound call.
         if let Err(error) = validate_op(&op) {
             return AdminDispatch::Local(Err(error));
+        }
+        if op.saves_port_or_address() {
+            crate::secret_ports::refresh(self.engine.store(), self.home.outbound()).await;
         }
         if matches!(op, AdminOpBody::AgentPolicyMigrateStatus(_)) {
             if let AdminAdmission::Direct(approval) = admission {

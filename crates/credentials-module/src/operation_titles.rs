@@ -25,12 +25,14 @@ pub(crate) const ALL: &[(&str, &str)] = &[
     ("secret.revoke_grant", "Stop a Fonso from using a secret"),
     ("secret.home", "Show where secrets are kept"),
     ("secret.use", "Use a secret"),
+    ("secret.targets", "Find a secret's service"),
     ("secret.ssh_sign", "Sign with an SSH key"),
     ("manifest.propose_binding", "Propose bot repository changes"),
     (
         manifest_propose::bindings::OP,
         "Ask to approve a bot's repositories",
     ),
+    (manifest_propose::groups::OP, "Ask for new bot permissions"),
     ("manifest.latest", "Show the bot command list"),
     ("manifest.watch", "Watch the bot command list"),
     (
@@ -206,6 +208,10 @@ pub(crate) const ALL: &[(&str, &str)] = &[
     ),
     ("federation.transfer_deliver", "Receive a transferred key"),
     ("federation.secret_use", "Share a secret with a computer"),
+    (
+        "federation.secret_targets",
+        "Find a secret's service for a computer",
+    ),
     (
         "federation.secret_ssh_sign",
         "Sign an SSH login for a computer",

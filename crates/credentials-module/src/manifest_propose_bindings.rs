@@ -1,7 +1,7 @@
 //! `manifest.propose_bindings`: one approval card for each bot, asking for exactly the
 //! repositories that the caller lists and that still need a permission.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use credentials_core::{
     refresh_adapters::github_app::{read_github_repositories, GithubRepositoryListing},
@@ -11,7 +11,7 @@ use credentials_core::{
     },
 };
 
-use super::*;
+use super::{groups::InstallationReads, *};
 use crate::{access_cingulate::take_back_bot_cards, secret_phone::approval_clock};
 
 pub const OP: &str = "manifest.propose_bindings";
@@ -64,7 +64,7 @@ pub async fn serve(
     outbound: Option<&OutboundClient>,
     phone: &Arc<PhoneRequests>,
     machine: Option<&str>,
-    http: Option<Arc<dyn HttpTransport>>,
+    (reads, http): (&InstallationReads, Option<Arc<dyn HttpTransport>>),
     principal: Option<&Principal>,
     params: &Value,
 ) -> ProposeAnswer {
@@ -82,7 +82,17 @@ pub async fn serve(
     let Some(outbound) = outbound else {
         return refusal("identity_unavailable", "transient");
     };
-    match propose(store, outbound, phone, machine, http, params, deadline).await {
+    match propose(
+        store,
+        outbound,
+        phone,
+        machine,
+        (reads, http),
+        params,
+        deadline,
+    )
+    .await
+    {
         Ok(reply) => ProposeAnswer::Reply(reply),
         Err(answer) => answer,
     }
@@ -93,7 +103,7 @@ async fn propose(
     outbound: &OutboundClient,
     phone: &Arc<PhoneRequests>,
     machine: Option<&str>,
-    http: Option<Arc<dyn HttpTransport>>,
+    (reads, http): (&InstallationReads, Option<Arc<dyn HttpTransport>>),
     params: ListParams,
     deadline: Instant,
 ) -> Result<Value, ProposeAnswer> {
@@ -105,12 +115,18 @@ async fn propose(
         deadline,
     )
     .await?;
-    let repos = installation_states(store, http, &params, deadline).await?;
+    let (repos, installation_permissions) =
+        installation_states(store, http, &params, deadline).await?;
+    if !repos.is_empty() {
+        let permissions = Some(installation_permissions.clone());
+        reads.record(params.app_id, approval_clock()(), permissions);
+    }
     let input = BotGrantListInput {
         agent_id: params.agent_id,
         app_id: params.app_id,
         app_slug: params.app_slug,
         repos,
+        installation_permissions,
     };
     let names: Vec<String> = input.repos.iter().map(|(name, _)| name.clone()).collect();
 
@@ -157,6 +173,11 @@ async fn propose(
     })
 }
 
+type InstallationStates = (
+    Vec<(String, InstallationRepository)>,
+    BTreeMap<String, String>,
+);
+
 fn repository_reply(name: &str, status: Status) -> Value {
     let refused =
         |code: &str| json!({"repo":name, "status":"refused", "code":code, "class":"permanent"});
@@ -172,16 +193,16 @@ fn repository_reply(name: &str, status: Status) -> Value {
     }
 }
 
-/// Read the installation once and look up every requested repository in it. An empty list
-/// asks nothing of GitHub, so a card can be taken back for an App that is gone from there.
+/// Read the installation once: its GitHub permissions, and the state of every requested
+/// repository in it. An empty list asks nothing of GitHub, so a card can be taken back for an App that is gone from there.
 async fn installation_states(
     store: &Arc<EncryptedStore>,
     http: Option<Arc<dyn HttpTransport>>,
     params: &ListParams,
     deadline: Instant,
-) -> Result<Vec<(String, InstallationRepository)>, ProposeAnswer> {
+) -> Result<InstallationStates, ProposeAnswer> {
     if params.repos.is_empty() {
-        return Ok(Vec::new());
+        return Ok((Vec::new(), BTreeMap::new()));
     }
     let unavailable = || refusal("github_unavailable", "transient");
     let http = http.ok_or_else(unavailable)?;
@@ -213,7 +234,7 @@ async fn installation_states(
     if validate_installation_permissions(&permissions).is_err() {
         return Err(refusal("installation_permissions_invalid", "permanent"));
     }
-    Ok(params
+    let repos = params
         .repos
         .iter()
         .map(|repo| {
@@ -224,7 +245,8 @@ async fn installation_states(
             };
             (repo.clone(), state)
         })
-        .collect())
+        .collect();
+    Ok((repos, permissions))
 }
 
 #[cfg(test)]

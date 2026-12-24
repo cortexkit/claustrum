@@ -18,11 +18,13 @@ pub(crate) mod flow_bindings;
 mod flow_install_status;
 #[path = "store_fleet_record_grants.rs"]
 mod grants;
+#[path = "store_fleet_join.rs"]
+pub(crate) mod join;
 #[path = "store_fleet_record_keys.rs"]
 mod keys;
 #[path = "store_fleet_local_revokes.rs"]
 mod local_revokes;
-pub(super) use local_revokes::Intent;
+pub(super) use local_revokes::{more_grants, Intent};
 #[path = "store_fleet_off_target.rs"]
 mod off_target;
 #[path = "store_fleet_recovered_grants.rs"]
@@ -40,6 +42,10 @@ pub(crate) mod secrets;
 #[path = "store_fleet_record_suppression.rs"]
 mod suppression;
 pub use grants::{AcceptedGrant, GrantRow, RecordRemoval, StoredAction, StoredGroup};
+pub use join::{
+    JoinCardAttempt, JoinCounts, JoinEvent, JoinStep, JoinWithdrawal, MAX_JOIN_KEEP_AGE_MS,
+    MIN_JOIN_CARD_PAUSE_MS,
+};
 pub(crate) use keys::discard_for_recovery;
 pub use keys::{
     DesktopKeyChange, DeviceObservation, DeviceSnapshot, LocalDeviceObservation, PeerKey,
@@ -512,7 +518,28 @@ impl FleetRecordTransaction<'_, '_> {
         rows.collect()
     }
 
+    /// Single actions taken out of accepted rows here, as grant id, row key and action id.
+    pub(crate) fn local_action_removals(
+        &self,
+        fleet: &str,
+    ) -> rusqlite::Result<Vec<(String, String, String)>> {
+        // A command-line tool may write to a store that the daemon hasn't migrated yet.
+        if super::read_schema_version(self.tx)? < super::FLEET_ACTION_REMOVALS_SCHEMA_VERSION {
+            return Ok(Vec::new());
+        }
+        let mut stmt = self.tx.prepare(
+            "SELECT r.grant_id, r.row_key, r.action_id FROM fleet_local_action_removals r
+             JOIN fleet_accepted_grants g USING (grant_id) WHERE g.fleet_id = ?1",
+        )?;
+        let rows = stmt.query_map([fleet], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?;
+        rows.collect()
+    }
+
     pub(super) fn connection(&self) -> &rusqlite::Connection {
+        self.tx
+    }
+
+    pub(super) fn transaction(&self) -> &Transaction<'_> {
         self.tx
     }
 

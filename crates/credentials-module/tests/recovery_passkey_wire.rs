@@ -8,9 +8,10 @@ use cortexkit_store::{open_sqlite, Isolation, StorageBackend, StorageDescriptor}
 use cortexkit_test_support::{ckdev_binary, dev_command};
 use credentials_core::{
     contract::{MODULE_ID, STORAGE_NAMESPACE},
-    recovery::{status_lines, PasskeyFile, RecoveryChange, RecoveryChangeActor, RecoveryKey},
+    recovery::{
+        status_lines, PasskeyFile, PrfOutput, RecoveryChange, RecoveryChangeActor, RecoveryKey,
+    },
     resolver::{self, KeySource, ResolverConfig},
-    secret::Secret,
     store::EncryptedStore,
     test_support::TestTempDir,
 };
@@ -328,11 +329,11 @@ fn wall_ms() -> u64 {
         .unwrap()
 }
 
-fn stand_in_prf(credential_id: &[u8], input: &[u8; 32]) -> Secret<[u8; 32]> {
+fn stand_in_prf(credential_id: &[u8], input: &[u8; 32]) -> PrfOutput {
     let mut sha = Sha256::new();
     sha.update(credential_id);
     sha.update(input);
-    Secret::new(sha.finalize().into())
+    PrfOutput::new(sha.finalize().into())
 }
 
 struct Prepared {
@@ -680,7 +681,7 @@ async fn passkey_wire_samples_match_the_live_daemon() {
     let fixed_input = decode_hex(&passkey["inputs"]["prf_input_hex"])
         .try_into()
         .unwrap();
-    let fixed_output = Secret::new(
+    let fixed_output = PrfOutput::new(
         decode_hex(&passkey["inputs"]["prf_output_hex"])
             .try_into()
             .unwrap(),

@@ -118,6 +118,7 @@ mod secret_call_route;
 #[path = "../tests/fixtures/secret-fleet-readers-v1.1/check.rs"]
 mod secret_fleet_samples;
 mod secret_phone;
+mod secret_ports;
 mod secret_switch_preflight;
 mod secret_use;
 #[cfg(test)]
@@ -1092,6 +1093,12 @@ where
         outbound.clone(),
         Arc::clone(routes.phone_requests()),
     ));
+    let _join_card_guard = access_cingulate::join::start(
+        &surface,
+        outbound.clone(),
+        Arc::clone(routes.phone_requests()),
+    )
+    .map(|task| AbortOnDrop(tokio::spawn(task)));
     let _catalog_guard = AbortOnDrop(catalog_copy::spawn(
         Arc::clone(surface.store()),
         outbound.clone(),
@@ -2409,7 +2416,9 @@ async fn dispatch_request(
     if method.as_ref().is_some_and(|request| {
         matches!(
             request.method.as_str(),
-            manifest_propose::OP_PROPOSE_BINDING | manifest_propose::bindings::OP
+            manifest_propose::OP_PROPOSE_BINDING
+                | manifest_propose::bindings::OP
+                | manifest_propose::groups::OP
         )
     }) && !matches!(&caller, federation::RouteCaller::Principal(context) if matches!(context.as_ref(), Some(subc_protocol::Principal::Reserved { module_id }) if module_id == "plexus"))
     {
@@ -2462,7 +2471,7 @@ async fn dispatch_request(
     if method.as_ref().is_some_and(|r| {
         matches!(
             r.method.as_str(),
-            "secret.use" | "secret.ssh_sign" | "secret.flow_install_status"
+            "secret.use" | "secret.targets" | "secret.ssh_sign" | "secret.flow_install_status"
         )
     }) && !matches!(caller, federation::RouteCaller::Principal(_))
     {
@@ -3002,6 +3011,7 @@ async fn serve_read_request_inner(
                 Arc::clone(surface.store()),
                 admin.home().outbound(),
                 principal.as_ref(),
+                surface.fleet_record_guard().map(|guard| guard.machine_id()),
                 method,
                 &request.params,
             )
@@ -3071,7 +3081,39 @@ async fn serve_read_request_inner(
                 admin.home().outbound(),
                 routes.phone_requests(),
                 surface.fleet_record_guard().map(|guard| guard.machine_id()),
-                surface.policy_tokens.github_http(),
+                (
+                    &surface.policy_tokens.installations,
+                    surface.policy_tokens.github_http(),
+                ),
+                principal.as_ref(),
+                &request.params,
+            )
+            .await
+            {
+                manifest_propose::ProposeAnswer::Reply(reply) => wrap_result(reply),
+                manifest_propose::ProposeAnswer::InvalidParams => {
+                    return invalid_params(
+                        writer,
+                        ver,
+                        channel,
+                        epoch,
+                        corr,
+                        "invalid manifest proposal parameters",
+                    )
+                    .await
+                }
+            }
+        }
+        manifest_propose::groups::OP => {
+            match manifest_propose::groups::serve(
+                surface.store(),
+                admin.home().outbound(),
+                routes.phone_requests(),
+                surface.fleet_record_guard().map(|guard| guard.machine_id()),
+                (
+                    &surface.policy_tokens.installations,
+                    surface.policy_tokens.github_http(),
+                ),
                 principal.as_ref(),
                 &request.params,
             )
@@ -3120,6 +3162,28 @@ async fn serve_read_request_inner(
                         epoch,
                         corr,
                         "invalid flow install status parameters",
+                    )
+                    .await;
+                }
+            }
+        }
+        "secret.targets" => {
+            match secret_call_route::serve_secret_targets(
+                surface,
+                principal.as_ref(),
+                &request.params,
+            )
+            .await?
+            {
+                secret_use::UseAnswer::Reply(reply) => wrap_result(reply),
+                secret_use::UseAnswer::InvalidParams => {
+                    return invalid_params(
+                        writer,
+                        ver,
+                        channel,
+                        epoch,
+                        corr,
+                        "invalid secret targets parameters",
                     )
                     .await;
                 }
@@ -4146,6 +4210,7 @@ fn manifest(module_id: &str, launch_nonce_source: Option<LaunchNonceSource>) -> 
             "policy-token-action/v1".to_owned(),
             "policy-token-mode/v1".to_owned(),
             "installation-repositories/v1".to_owned(),
+            "bot-group-proposals/v1".to_owned(),
             // Accepts `client_features` on `secret.request_flow_approval`.
             "flow-install-grants/v1".to_owned(),
             "secret-flow-install-status/v1".to_owned(),
@@ -4155,6 +4220,8 @@ fn manifest(module_id: &str, launch_nonce_source: Option<LaunchNonceSource>) -> 
             // Accepts one device signature over a list of digests, in fleet record
             // containers and on `secret.approve`.
             "signature-list/v1".to_owned(),
+            // Secret rules may name a port or an IP address.
+            credentials_core::agent_secret::PORT_RULE_CAPABILITY.to_owned(),
             cortexkit_role_agent_data::PROVIDES.to_owned(),
         ],
         requires: Vec::new(),
@@ -4173,6 +4240,7 @@ fn manifest(module_id: &str, launch_nonce_source: Option<LaunchNonceSource>) -> 
                 federation::ingress::OP_CLEAR_CONDITION,
                 federation::ingress::OP_TRANSFER_DELIVER,
                 federation::ingress::OP_SECRET_USE,
+                federation::ingress::OP_SECRET_TARGETS,
                 federation::ingress::OP_SECRET_SSH_SIGN,
                 federation::ingress::OP_SECRET_REQUEST_FLOW_APPROVAL,
                 federation::ingress::OP_SECRET_REVOKE_FLOW_GRANTS,
@@ -4369,9 +4437,11 @@ fn manifest(module_id: &str, launch_nonce_source: Option<LaunchNonceSource>) -> 
             ManagementOperation { name: "secret.home".into(), description: Some("Show which computer holds this account's Fonso secrets.".into()), kind: ManagementOperationKind::Query },
             // A use can consume a grant with duration `once`, so it must not be relayed as a retryable query.
             ManagementOperation { name: "secret.use".into(), description: Some("Release a saved secret for use by an approved Fonso.".into()), kind: ManagementOperationKind::Mutate },
+            ManagementOperation { name: "secret.targets".into(), description: Some("Name the services on other ports that some saved keys belong to.".into()), kind: ManagementOperationKind::Query },
             ManagementOperation { name: "secret.ssh_sign".into(), description: Some("Sign a Fonso's SSH request with a saved key that never leaves the vault.".into()), kind: ManagementOperationKind::Mutate },
             ManagementOperation { name: "manifest.propose_binding".into(), description: Some("Ask for approval of which repositories Fonsos' bots may use.".into()), kind: ManagementOperationKind::Mutate },
             ManagementOperation { name: "manifest.propose_bindings".into(), description: Some("Keep one approval card for each Fonso's bot, with every repository it needs.".into()), kind: ManagementOperationKind::Mutate },
+            ManagementOperation { name: "manifest.propose_groups".into(), description: Some("Keep one approval card for the new permissions that Fonsos' bots lack.".into()), kind: ManagementOperationKind::Mutate },
             ManagementOperation { name: "manifest.latest".into(), description: Some("Show the newest signed list of GitHub commands bots may run.".into()), kind: ManagementOperationKind::Query },
             ManagementOperation { name: "manifest.watch".into(), description: Some("Follow changes to the signed list of GitHub commands bots may run.".into()), kind: ManagementOperationKind::Query },
             ManagementOperation { name: "manifest.report_active".into(), description: Some("Record which signed command list this computer's GitHub filter uses.".into()), kind: ManagementOperationKind::Mutate },
@@ -4682,6 +4752,11 @@ fn manifest(module_id: &str, launch_nonce_source: Option<LaunchNonceSource>) -> 
                 kind: ManagementOperationKind::Query,
             },
             ManagementOperation {
+                name: federation::ingress::OP_SECRET_TARGETS.to_string(),
+                description: Some("Name the services on other ports for a paired computer.".to_string()),
+                kind: ManagementOperationKind::Query,
+            },
+            ManagementOperation {
                 name: federation::ingress::OP_SECRET_SSH_SIGN.to_string(),
                 description: Some("Use a saved SSH key for an approved login from a paired computer.".to_string()),
                 kind: ManagementOperationKind::Query,
@@ -4843,6 +4918,9 @@ mod tests {
     include!("secret_flow_contract_tests.rs");
     mod secret_use_reason_samples {
         include!("../tests/support/secret_use_reason_samples.rs");
+    }
+    mod secret_rule_port_samples {
+        include!("../tests/support/secret_rule_port_samples.rs");
     }
     include!("secret_home_vectors_tests.rs");
     include!("../tests/fixtures/federation_read_producer.rs");
@@ -5077,12 +5155,14 @@ mod tests {
                 "policy-token-action/v1",
                 "policy-token-mode/v1",
                 "installation-repositories/v1",
+                "bot-group-proposals/v1",
                 "flow-install-grants/v1",
                 "secret-flow-install-status/v1",
                 "fleet-record-sign/v1",
                 "doctor/v1",
                 "backup-enable-token/v1",
                 "signature-list/v1",
+                "secret-rule-port/v1",
                 "agent-data/v1",
             ]
         );
@@ -5137,9 +5217,11 @@ mod tests {
         for name in secret_phone::PHONE_OPS.into_iter().chain([
             "secret.home",
             "secret.use",
+            "secret.targets",
             "secret.ssh_sign",
             manifest_propose::OP_PROPOSE_BINDING,
             manifest_propose::bindings::OP,
+            manifest_propose::groups::OP,
             "manifest.latest",
             "manifest.watch",
             "manifest.report_active",
@@ -5178,6 +5260,7 @@ mod tests {
                     | connect_describe::OP
                     | "secret.list"
                     | "secret.home"
+                    | "secret.targets"
                     | "secret.flow_install_status"
                     | "permissions.list"
                     | "manifest.latest"
@@ -5313,12 +5396,14 @@ mod tests {
             ("secret.revoke_grant", "Stop a Fonso from using a secret"),
             ("secret.home", "Show where secrets are kept"),
             ("secret.use", "Use a secret"),
+            ("secret.targets", "Find a secret's service"),
             ("secret.ssh_sign", "Sign with an SSH key"),
             ("manifest.propose_binding", "Propose bot repository changes"),
             (
                 "manifest.propose_bindings",
                 "Ask to approve a bot's repositories",
             ),
+            ("manifest.propose_groups", "Ask for new bot permissions"),
             ("manifest.latest", "Show the bot command list"),
             ("manifest.watch", "Watch the bot command list"),
             (
@@ -5492,6 +5577,10 @@ mod tests {
             ("federation.transfer_deliver", "Receive a transferred key"),
             ("federation.secret_use", "Share a secret with a computer"),
             (
+                "federation.secret_targets",
+                "Find a secret's service for a computer",
+            ),
+            (
                 "federation.secret_ssh_sign",
                 "Sign an SSH login for a computer",
             ),
@@ -5636,6 +5725,10 @@ mod tests {
             ),
             (
                 federation::ingress::OP_SECRET_USE,
+                ManagementOperationKind::Query,
+            ),
+            (
+                federation::ingress::OP_SECRET_TARGETS,
                 ManagementOperationKind::Query,
             ),
             (
@@ -9144,6 +9237,12 @@ mod tests {
             include!("../tests/fixtures/recovery-passkey-phone-v3/live.rs");
         }
 
+        mod android {
+            use super::*;
+
+            include!("../tests/fixtures/recovery-passkey-phone-android-v1/live.rs");
+        }
+
         use super::*;
         use crate::{
             operator_op_tests::Rig,
@@ -9156,12 +9255,12 @@ mod tests {
             recovery::{
                 overwrite_confirmed_recovery_envelope_for_test,
                 passkey_phone::{
-                    evaluated_prf_input, seal_payload_for_test, statement_sha256, SealParams,
+                    evaluated_prf_input, seal_answer, statement_sha256, EnvelopeChecks, SealParams,
                     Statement,
                 },
-                recovery_key_id, PasskeyFile, RecoveryChange, RecoveryChangeActor, RecoveryKey,
+                recovery_key_id, PasskeyFile, PrfOutput, RecoveryChange, RecoveryChangeActor,
+                RecoveryKey,
             },
-            secret::Secret,
             AuditEntry,
         };
         use federation_fixture_support::{
@@ -9191,6 +9290,12 @@ mod tests {
 
         impl PhoneRig {
             async fn new() -> Self {
+                Self::registered(SigningKey::from_bytes((&[7; 32]).into()).unwrap(), None).await
+            }
+
+            /// A phone that registered `signer`'s key. `roster` is the scripted Connected
+            /// Devices reply; without one the stand-in answers from its own pairing.
+            async fn registered(signer: SigningKey, roster: Option<Value>) -> Self {
                 let rig = Rig::new(vec![]);
                 let root = federation_fixture_support::temp_root("phone-passkey-route");
                 let stand = SharedCallosumStandIn::start(&root).await;
@@ -9209,12 +9314,15 @@ mod tests {
                     .unwrap();
                 let fixture = Self {
                     rig,
-                    signer: SigningKey::from_bytes((&[7; 32]).into()).unwrap(),
+                    signer,
                     stand,
                     _root: root,
                 };
                 fixture.bind(Some(json!("production"))).await;
                 fixture.pair(Some("phone-passkey-pair"));
+                if let Some(roster) = roster {
+                    fixture.answer_roster(roster);
+                }
                 let (ty, _, body) = unpack(fixture.rig.request("secret.phone_keys_register", json!({
                     "deposit_pub": sc_hex(&[7; 32]),
                     "approval_pub": sc_hex(fixture.signer.verifying_key().to_encoded_point(false).as_bytes()),
@@ -9242,6 +9350,14 @@ mod tests {
                 self.stand.set_pairing(&format!("fed-phone:{SC_FP}"), id);
             }
 
+            fn answer_roster(&self, roster: Value) {
+                self.stand.answer(
+                    TARGET_MODULE,
+                    "callosum.paired_devices_read",
+                    Reply::Ok(roster),
+                );
+            }
+
             fn install_key(&self, change: RecoveryChange, entropy: [u8; 32]) -> String {
                 let key = RecoveryKey::new(entropy);
                 self.rig.store.stage_recovery_key(change, &key).unwrap();
@@ -9263,19 +9379,11 @@ mod tests {
                 let bytes = BASE64_URL_SAFE_NO_PAD
                     .decode(&filing.statement_b64url)
                     .unwrap();
-                let statement = Statement::decode(&filing.statement_b64url).unwrap();
+                let statement =
+                    Statement::decode_for_any_computer(&filing.statement_b64url).unwrap();
                 let id = format!("card-{}", statement.request_id);
                 filing.complete(Some(id.clone()), deadline).unwrap();
-                let payload = seal_payload_for_test(
-                    &BASE64_URL_SAFE_NO_PAD
-                        .decode(&statement.kem_public_b64url)
-                        .unwrap(),
-                    &statement_sha256(&bytes),
-                    CREDENTIAL_ID.to_vec(),
-                    &[3; 24],
-                    &Secret::new(PRF_OUTPUT),
-                )
-                .unwrap();
+                let payload = seal_answer(&bytes, CREDENTIAL_ID, &PRF_OUTPUT).unwrap();
                 let params = json!({
                     "envelope_b64url": "AA", "signature_b64url": "AA",
                     "credential_id_b64url": sc_b64(payload.credential_id()),
@@ -9297,7 +9405,7 @@ mod tests {
                 issued: i64,
                 edit: impl FnOnce(&mut Value),
             ) -> Value {
-                let payload_hash = SealParams::parse(&params).unwrap().payload.sha256();
+                let payload_hash = SealParams::parse(&params).unwrap().payload.payload_sha256();
                 let mut envelope = json!({
                     "v": "ck-vault-recovery-passkey-envelope/v1", "decision": "allow",
                     "device_fingerprint": SC_FP, "request_id": card.statement.request_id,
@@ -9546,7 +9654,7 @@ mod tests {
                 &evaluated_prf_input(&card.statement.computer, &raw_input)
             );
             assert_eq!(
-                recovery_key_id(&file.open(&Secret::new(PRF_OUTPUT)).unwrap()),
+                recovery_key_id(&file.open(&PrfOutput::new(PRF_OUTPUT)).unwrap()),
                 key_id
             );
             assert_eq!(phone.send(params, stale).await.1, bytes);
@@ -24522,6 +24630,10 @@ mod tests {
     ///   warn!     Callosum self member mismatch: fixed text only, never either member id
     ///   warn!     fleet refusal: canonical operation, code and class only, with fixed
     ///             text distinguishing an operation refusal from a batch item refusal
+    ///   info!     this computer joined another fleet, and the vault wrote down which
+    ///             permissions counted until then, asks the person on an approval card to
+    ///             keep them, or stopped asking: fixed text, a fixed state word and two
+    ///             counts only; never a fleet, card, record, bot, repository or key name
     ///   info!     hub sharing off on the legacy launch path: fixed text only
     ///   warn/info! hub connection: missing ck-bus grant, or hub unavailable and
     ///             retrying; fixed text only, never credential or connection details
@@ -24551,6 +24663,8 @@ mod tests {
     ///   warn/info! vault sync rounds paced, still asking again, or settled: fixed
     ///             text and fixed reason codes (`RunAgain::code`) with their counts
     ///             only; never item names, keys, values or peer ids
+    ///   debug!    vault sync features entry not written: fixed text and the hub error
+    ///             kind only
     ///   debug!    building a paired computer's GitHub-manifest change notice timed
     ///             out or failed: fixed text and member id only, never the notice or
     ///             its error
@@ -24593,6 +24707,7 @@ mod tests {
         let github_installations = include_str!("github_installations.rs");
         let config_gate = include_str!("config_gate.rs");
         let access_switches = include_str!("access_switches.rs");
+        let join_card = include_str!("access_cingulate_join.rs");
         let sources = [
             include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/main.rs")),
             include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/read_surface.rs")),
@@ -24669,6 +24784,7 @@ mod tests {
             include_str!("recovery_file_route.rs"),
             include_str!("recovery_passkey_route.rs"),
             access_switches,
+            join_card,
         ];
         let count = |shape: &str| -> usize {
             let pattern = format!("{shape}{}", "!(");
@@ -24686,7 +24802,7 @@ mod tests {
         let observed = (println, eprintln, writeln, tracing, other);
         assert_eq!(
             observed,
-            (3, 4, 1, 74, 0),
+            (3, 4, 1, 78, 0),
             "the daemon's output sites changed (println, eprintln, writeln, tracing, other). Before \
              updating this count, confirm the new site logs no secret and bounds any \
              request field -- then add it to the list in \
@@ -24775,6 +24891,24 @@ mod tests {
             );
             assert!(!output_site_arguments(&planted, &shapes).is_empty());
         }
+        let one_line_sites = |source| -> Vec<String> {
+            output_site_arguments(source, &shapes)
+                .into_iter()
+                .map(|(level, args)| {
+                    format!(
+                        "{level} {}",
+                        args.split_whitespace().collect::<Vec<_>>().join(" ")
+                    )
+                })
+                .collect()
+        };
+        assert_eq!(
+            one_line_sites(join_card),
+            [
+                "info target: \"claustrum\", code = %state, bots, keys, \"the card for the permissions from before the join changed\"",
+                "info target: \"claustrum\", bots, keys, \"stopped asking for the permissions from before the join\"",
+            ]
+        );
         let account_sites = output_site_arguments(sources[5], &shapes);
         assert_eq!(output_site_arguments(github_installations, &shapes).into_iter().map(|(level, args)| (level, args.split_whitespace().collect::<Vec<_>>().join(" "))).collect::<Vec<_>>(), vec![
             ("warn".into(), "code = \"invalid_request\", status, \"GitHub relay refused the vault's request\"".into()),
@@ -24791,11 +24925,11 @@ mod tests {
         assert!(policy_token.contains("\"credential.policy_token\""));
         assert!(output_site_arguments(policy_token, &shapes).is_empty());
         assert_eq!(
-            output_site_arguments(sources[14], &shapes),
-            vec![(
-                "warn".into(),
-                "target: \"fleet\", %op, %code, class = %error.class(), \"{message}\"".into(),
-            )]
+            one_line_sites(sources[14]),
+            [
+                "info target: \"claustrum\", bots = kept.bots, keys = kept.keys, \"wrote down which permissions counted before this computer joined another fleet\"",
+                "warn target: \"fleet\", %op, %code, class = %error.class(), \"{message}\"",
+            ]
         );
         assert_eq!(output_site_arguments(sources[15], &shapes), vec![
             ("info".into(), "target: \"federation\", \"vault sharing snapshot reconciliation recovered\"".into()),

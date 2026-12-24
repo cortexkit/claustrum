@@ -33,6 +33,7 @@ pub(super) use approval::revoke_local_permission;
 mod entry_approval;
 #[path = "store_fleet_agent_cards.rs"]
 pub(super) mod fleet_agent_cards;
+pub use fleet_agent_cards::OpenCard;
 #[path = "store_secret_removal.rs"]
 mod removal;
 pub use entry_approval::{
@@ -49,6 +50,8 @@ pub use use_secret::{
 };
 #[path = "store_secret_operator.rs"]
 mod operator;
+#[path = "store_secret_ports.rs"]
+mod ports;
 #[allow(unused_imports)]
 pub use operator::*;
 

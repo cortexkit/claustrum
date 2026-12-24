@@ -15,8 +15,8 @@ use chacha20poly1305::{
 };
 use credentials_core::{
     recovery::{
-        passkey_phone::{statement_sha256, Envelope, SealParams, Statement},
-        recovery_key_id, PasskeyFile, RecoveryKey,
+        passkey_phone::{statement_sha256, Envelope, EnvelopeChecks, SealParams, Statement},
+        recovery_key_id, PasskeyFile, PrfOutput, RecoveryKey,
     },
     secret::Secret,
 };
@@ -50,6 +50,11 @@ pub(crate) fn local_desktop_fixtures() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/recovery-passkey-phone-v3")
 }
 
+pub(crate) fn android_fixtures() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/recovery-passkey-phone-android-v1")
+}
+
 pub(crate) fn desktop_vector() -> Value {
     serde_json::from_str(include_str!(
         "../../credentials-core/tests/vectors/recovery-passkey-v1/vectors.json"
@@ -63,6 +68,10 @@ pub(crate) fn signer() -> SigningKey {
 
 pub(crate) fn local_desktop_signer() -> SigningKey {
     SigningKey::from_slice(&[8; 32]).unwrap()
+}
+
+pub(crate) fn android_signer() -> SigningKey {
+    SigningKey::from_slice(&[9; 32]).unwrap()
 }
 
 pub(crate) fn hex(bytes: &[u8]) -> String {
@@ -188,6 +197,63 @@ fn recorded_local_desktop_exchange_opens_as_one_chain() {
     check_exchange(&transport_samples, &local_samples, &signer, &fingerprint);
 }
 
+#[test]
+fn recorded_android_exchange_opens_as_one_chain() {
+    let transport_samples = checked_samples(&fixtures());
+    let android_samples = checked_samples(&android_fixtures());
+    let signer = android_signer();
+    let audit = value(&android_samples, "seal.audit.json");
+    let fingerprint = audit["actor"]
+        .as_str()
+        .unwrap()
+        .strip_prefix("fed-phone:")
+        .unwrap();
+    for code in ["approval_key_unproven", "phone_not_registered"] {
+        assert_eq!(
+            value(&android_samples, &format!("seal.{code}.json")),
+            json!({"result":{"error":{"code":code,"class":"permanent"}}}),
+        );
+    }
+
+    let public = signer.verifying_key().to_encoded_point(false);
+    let key = hex(&Sha256::digest(public.as_bytes()));
+    let rosters = value(&android_samples, "paired-devices.json");
+    assert_eq!(rosters.as_object().unwrap().len(), 3);
+    let row = |outcome: &str| {
+        let row = rosters[outcome]["devices"][0].clone();
+        assert_eq!(row["attested_by"], "android_key", "{outcome}");
+        assert_eq!(row["fingerprint"], fingerprint, "{outcome}");
+        row
+    };
+    assert_eq!(row("sealed")["approval_key_fingerprint"], key);
+    assert_ne!(
+        row("approval_key_unproven")["approval_key_fingerprint"],
+        key
+    );
+    assert_ne!(
+        row("phone_not_registered")["pairing_id"],
+        row("sealed")["pairing_id"]
+    );
+    check_exchange(&transport_samples, &android_samples, &signer, fingerprint);
+}
+
+/// The recovery-file crate packages copies of these sets, because a published crate can't
+/// read files outside its own folder.
+#[test]
+fn recovery_file_crate_ships_the_same_samples() {
+    let shipped = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../recovery-file/tests/vectors");
+    for dir in [fixtures(), local_desktop_fixtures(), android_fixtures()] {
+        let copy = shipped.join(dir.file_name().unwrap());
+        assert!(checked_samples(&dir) == checked_samples(&copy), "{copy:?}");
+        for name in ["README.md", "SHA256SUMS"] {
+            assert!(
+                fs::read(dir.join(name)).unwrap() == fs::read(copy.join(name)).unwrap(),
+                "{copy:?}/{name}"
+            );
+        }
+    }
+}
+
 fn check_exchange(
     samples: &BTreeMap<String, Vec<u8>>,
     seal_samples: &BTreeMap<String, Vec<u8>>,
@@ -226,7 +292,7 @@ fn check_exchange(
         value(samples, "card.filed.json"),
         json!({"elicitation_id": ELICITATION_ID})
     );
-    let statement = Statement::decode(
+    let statement = Statement::decode_for_any_computer(
         card["vault_recovery_passkey"]["statement_b64url"]
             .as_str()
             .unwrap(),
@@ -303,7 +369,7 @@ fn check_exchange(
             },
         )
         .unwrap();
-    let prf = Secret::new(<[u8; 32]>::try_from(prf).unwrap());
+    let prf = PrfOutput::new(prf.try_into().unwrap());
     assert!(
         prf.expose().as_slice() == unhex(&vector["prf_output_hex"]),
         "recorded ciphertext opened to a different PRF output"

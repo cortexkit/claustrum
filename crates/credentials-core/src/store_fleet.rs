@@ -495,8 +495,24 @@ impl EncryptedStore {
         self.fleet_read(current_fleet)
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub fn fleet_adopt(&self, fleet: &str) -> Result<FleetAdopt, FleetError> {
+        self.fleet_adopt_on(fleet, None, now_ms())
+            .map(|(adopted, _)| adopted)
+    }
+
+    /// Make a held fleet the current one. The permissions in effect on this computer until
+    /// now are signed for the former fleet and stop counting, so the same transaction writes
+    /// them down for the card that asks to keep them. Returns how many it wrote down.
+    pub fn fleet_adopt_on(
+        &self,
+        fleet: &str,
+        machine: Option<&str>,
+        now_ms: i64,
+    ) -> Result<(FleetAdopt, fleet_records::JoinCounts), FleetError> {
         check_fleet_id(fleet)?;
+        let now = u64::try_from(now_ms).map_err(|_| FleetError::StoreError)?;
+        let mut kept = fleet_records::JoinCounts::default();
         let adopted = self.fleet_write(|tx| {
             let current = current_fleet(tx)?;
             if current.is_empty() {
@@ -528,6 +544,7 @@ impl EncryptedStore {
                 return Err(FleetError::MembersMismatch);
             }
 
+            kept = crate::fleet_record_guard::note_join(self, tx, machine, &current, fleet, now)?;
             fleet_records::pause_adopted_fleet(tx, &current, fleet)?;
             federation_store::write_setting_tx(tx, CURRENT_FLEET_SETTING, fleet)?;
             audit_fleet(tx, &self.audit_key, AuditOp::FleetAdopt)?;
@@ -536,10 +553,11 @@ impl EncryptedStore {
         if adopted {
             self.grant_revoke_finalization_ready.notify_one();
         }
-        Ok(FleetAdopt {
+        let adopted = FleetAdopt {
             fleet: fleet.into(),
             adopted,
-        })
+        };
+        Ok((adopted, kept))
     }
 
     pub fn fleet_drop(&self, fleet: &str) -> Result<FleetDrop, FleetError> {

@@ -539,10 +539,12 @@ fn secret_worker_agent_vectors_are_emitted_by_real_statements_and_listing() {
     let multi_host = SecretScope::ApiKeyRules {
         rules: vec![
             agent_secret::SecretRule {
+                port: None,
                 host: "x.test".into(),
                 path_prefix: Some("/repos/a".into()),
             },
             agent_secret::SecretRule {
+                port: None,
                 host: "y.test".into(),
                 path_prefix: None,
             },

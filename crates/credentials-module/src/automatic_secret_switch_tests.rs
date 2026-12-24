@@ -40,10 +40,21 @@ async fn a_start_of_the_daemon_moves_a_ready_vault_and_the_next_start_leaves_it(
 
     let root = temp_root("automatic-secret-switch");
     let stand = SharedCallosumStandIn::start(&root).await;
-    stand.set_catalog_modules(vec![json!({
-        "module_id": "cingulate",
-        "capabilities": {"provides": REQUIRED_APPROVALS_CAPABILITIES},
-    })]);
+    stand.set_catalog_modules(vec![
+        json!({
+            "module_id": "cingulate",
+            "capabilities": {"provides": REQUIRED_APPROVALS_CAPABILITIES},
+        }),
+        json!({
+            "module_id": "aft",
+            "capabilities": {"provides": ["secret-use-fleet/v1"]},
+        }),
+    ]);
+    stand.answer(
+        TARGET_MODULE,
+        "consent.app_features",
+        Reply::Ok(json!({"apps": [{"kind": "desktop", "lacks": []}]})),
+    );
     stand.answer(
         TARGET_MODULE,
         "callosum.paired_devices_read",

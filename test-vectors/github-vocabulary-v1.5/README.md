@@ -48,8 +48,9 @@ with the older GitHub API version, so dispatch allows it for compatibility.
 
 Read, Change and Send keep their members and digests. A bot with only those
 groups cannot use any of the six new actions. The vault carries and resolves
-v1.5, but still offers only the three v1.4 groups for new grants, bot cards and
-the policy migration. A grant authorizes an action only when the grant includes
+v1.5. The policy migration offers only the three v1.4 groups. A bot's permission card
+also offers the two new groups if the App's installation has the permission they need.
+A grant authorizes an action only when the grant includes
 the action or one of its groups. The installation must also have `actions: write`.
 
 `github.repo.read_other` still requires every other action with effect `read`

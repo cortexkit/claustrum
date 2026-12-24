@@ -769,7 +769,7 @@ pub enum AdminOpBody {
     /// admin MAC already covers. A caller that could rewrite those bytes could also
     /// rewrite `op`, so carrying material here adds no new trust boundary.
     ///
-    /// An API key uses `host` (optional `path_prefix`) or `rules`, plus `location`;
+    /// An API key uses `host` (optional `path_prefix` and `port`) or `rules`, plus `location`;
     /// a login uses `origin` or `origins`. The vault validates them with the same
     /// parser a phone deposit uses, so the two paths cannot accept different shapes.
     #[serde(rename = "admin.secret_put")]
@@ -779,6 +779,9 @@ pub enum AdminOpBody {
         name: String,
         host: Option<String>,
         path_prefix: Option<String>,
+        /// The port beside `host`; absent for 443.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        port: Option<u16>,
         location: Option<String>,
         origin: Option<String>,
         #[serde(
@@ -1500,6 +1503,7 @@ impl std::fmt::Debug for AdminOpBody {
                 name,
                 host,
                 path_prefix,
+                port,
                 location,
                 origin,
                 rules,
@@ -1513,6 +1517,7 @@ impl std::fmt::Debug for AdminOpBody {
                 .field("name", name)
                 .field("host", host)
                 .field("path_prefix", path_prefix)
+                .field("port", port)
                 .field("location", location)
                 .field("origin", origin)
                 .field("rules", rules)
@@ -2744,12 +2749,24 @@ impl AdminOpBody {
         }
     }
 
+    /// Whether this saves a secret whose rule names a port or an IP address, which needs
+    /// Approvals to declare that it can show one.
+    pub fn saves_port_or_address(&self) -> bool {
+        matches!(self, Self::SecretPut { .. })
+            && self
+                .clone()
+                .into_secret_put()
+                .and_then(|put| put.scope_and_material().ok())
+                .is_some_and(|(scope, _)| scope.names_port_or_address())
+    }
+
     fn into_secret_put(self) -> Option<SecretPut> {
         let AdminOpBody::SecretPut {
             kind,
             name,
             host,
             path_prefix,
+            port,
             location,
             origin,
             rules,
@@ -2768,6 +2785,7 @@ impl AdminOpBody {
             name,
             host,
             path_prefix,
+            port,
             location,
             origin,
             rules,
@@ -4578,6 +4596,7 @@ mod tests {
     #[test]
     fn debug_never_renders_agent_secret_material() {
         let op = AdminOpBody::SecretPut {
+            port: None,
             v: 2,
             kind: "agent_api_key".into(),
             name: "billing-key".into(),
@@ -5444,6 +5463,7 @@ mod admin_schema_v2_tests {
             (
                 "SecretPut",
                 AdminOpBody::SecretPut {
+                    port: None,
                     v: v2,
                     kind: "agent_api_key".into(),
                     name: "key".into(),

@@ -9,8 +9,8 @@ use std::{
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 use credentials_core::{
     recovery::{
-        recovery_key_id, seal_passkey_file, validate_passkey_credential_id, RecoveryAudit,
-        RecoveryFileKind, RecoveryKey, RecoveryRowError, PASSKEY_RP_ID,
+        recovery_key_id, seal_passkey_file, validate_passkey_credential_id, PrfOutput,
+        RecoveryAudit, RecoveryFileKind, RecoveryKey, RecoveryRowError, PASSKEY_RP_ID,
     },
     secret::Secret,
     store::EncryptedStore,
@@ -302,7 +302,7 @@ pub(crate) async fn seal(
 
 struct SealInputs {
     credential_id: Vec<u8>,
-    prf_output: Secret<[u8; 32]>,
+    prf_output: PrfOutput,
 }
 
 impl SealInputs {
@@ -334,11 +334,12 @@ impl SealInputs {
         {
             return None;
         }
-        Some((
+        let prf_output = PrfOutput::new(*prf);
+        prf_output.is_usable().then_some((
             id,
             Self {
                 credential_id,
-                prf_output: Secret::new(*prf),
+                prf_output,
             },
         ))
     }
@@ -361,7 +362,7 @@ pub(crate) fn seal_and_record(
     id: &str,
     prf_input: &[u8; 32],
     credential_id: &[u8],
-    prf_output: &Secret<[u8; 32]>,
+    prf_output: &PrfOutput,
     key: &RecoveryKey,
 ) -> Result<Value, Refusal> {
     let file = Secret::new(
@@ -980,6 +981,8 @@ mod tests {
             ("credential_id_b64url", json!("/w")),
             ("prf_output_b64url", json!(URL_SAFE_NO_PAD.encode([19; 31]))),
             ("prf_output_b64url", json!(URL_SAFE_NO_PAD.encode([19; 33]))),
+            // What a passkey without the PRF extension can return.
+            ("prf_output_b64url", json!(URL_SAFE_NO_PAD.encode([0; 32]))),
             (
                 "prf_output_b64url",
                 json!(format!("{}=", URL_SAFE_NO_PAD.encode(PRF_OUTPUT))),
@@ -1036,7 +1039,7 @@ mod tests {
                 .unwrap()
         );
         assert_eq!(file.header_id(), id);
-        assert!(file.open(&Secret::new(PRF_OUTPUT)).unwrap().expose() == &[42; 32]);
+        assert!(file.open(&PrfOutput::new(PRF_OUTPUT)).unwrap().expose() == &[42; 32]);
         let rows = rig.passkey_audit();
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].actor, "operator_app:alfonso-desktop");

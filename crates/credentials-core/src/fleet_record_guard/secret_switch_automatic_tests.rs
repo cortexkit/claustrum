@@ -151,6 +151,7 @@ fn one_live_old_permission_of_any_kind_keeps_the_vault_where_it_is() {
             "an agent's temporary permission",
             |store| agent_grant(store, "a", "session", "head", "scope", Some(AGENT), ""),
             AutomaticSwitchHold::PermissionsEnding {
+                count: 1,
                 ends_at_ms: FAR_END,
             },
         ),
@@ -210,10 +211,13 @@ fn an_open_request_holds_the_vault_until_its_end() {
 #[test]
 fn a_temporary_permission_holds_the_vault_until_its_last_millisecond() {
     let (_dir, _, store) = ready_rig();
-    agent_grant(&store, "a", "session", "head", "scope", Some(AGENT), "");
+    for id in ["a", "b"] {
+        agent_grant(&store, id, "session", "head", "scope", Some(AGENT), "");
+    }
     assert_eq!(
         attempt_at(&store, FAR_END as u64 - 1),
         held(AutomaticSwitchHold::PermissionsEnding {
+            count: 2,
             ends_at_ms: FAR_END
         })
     );

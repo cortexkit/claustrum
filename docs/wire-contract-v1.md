@@ -3480,6 +3480,7 @@ answer uniform `not_found`. Only a federation member channel can invoke these op
 | `federation.clear_condition` | Mutate | Clear a login condition at the home after a successful use. |
 | `federation.transfer_deliver` | Mutate | Deliver an Auth-sealed static credential for operator acceptance. |
 | `federation.secret_use` | Query | Forward a member vault's sender `secret.use` to the secret home; the release is Auth-sealed, so callosum must not persist query replies. |
+| `federation.secret_targets` | Query | Forward a member vault's [`secret.targets`](#secrettargets) to the secret home; the reply holds addresses only. |
 | `federation.secret_request_flow_approval` | Mutate | Record a member vault's flow consent request for a secret this vault holds. |
 | `federation.secret_revoke_flow_grants` | Mutate | Revoke a member vault's flow grants for one flow install. |
 | `federation.secret_grant_states` | Query | Report whether this computer serves the grants a member vault keeps copies of; writes nothing and holds no material. |
@@ -4087,6 +4088,46 @@ bytes. The reader keeps the verified value to report it as the peer's
 It grants nothing; only the secrets switch's readiness check reads it,
 to wait for the vault holding the secrets to report `"fleet"`.
 
+A features entry at `<own box>.features` says what this vault can read in the
+others' lists. It uses the same wrapper, its own signing separator and the body
+`{box, machine_id, capabilities}`. It is an entry of its own because older vaults
+refuse an unknown member in a key entry or a list, but never read another entry.
+
+* `capabilities` is a sorted array of distinct strings, at most **32**, each at most
+  **64 bytes**. A reader ignores the ones it doesn't know. A vault declares
+  `secret-rule-port/v1` and `sync-account-id/v1`.
+* Unlike the other two bodies, this one may gain members, and a reader ignores those
+  that it doesn't know.
+* It verifies like a key entry: under the current binding's `fleet_record_ed25519`,
+  with `box` and `machine_id` equal to the box in the hub key and to its bound machine.
+  A missing entry, one that doesn't verify, one in another box's place or one over a
+  limit declares nothing.
+* A vault writes it once per hub connection and only when it differs, under the rule
+  for the key entry. Its own entry never starts a sync round; a peer's changed entry
+  does, so what was held back for that peer goes out then. If the hub refuses the
+  write, everything else keeps syncing.
+
+A vault never puts a secret whose scope names a port or an IP address into the list for
+a peer that doesn't declare `secret-rule-port/v1`, because such a vault refuses the whole
+list. The exception is an item that the peer already holds: leaving it out would delete
+it there. A peer that stops declaring the capability therefore keeps what it has. Until
+it declares it, the peer stands in the secret's
+[`waiting_computers`](#secretlist).
+
+A peer that doesn't declare `sync-account-id/v1` gets an API key's item at the same
+version without its [`account_id`](#synced-values-and-local-fields). The item isn't left
+out: a peer that only got the note that its own item was replaced would delete the key.
+
+In a received list, an API key whose scope this vault can't read, because of an unknown
+member or an address that its rules refuse, is kept with the list and reported as held,
+but not installed. The rest of the list applies. After an update the vault installs it
+from the kept list; the writer sends nothing again. Any other malformed value still
+refuses the whole list.
+
+**Going back to an older vault:** its features entry stays on the hub, so the others keep
+sending it such secrets, and it then refuses their lists. Before going back, delete every
+secret with a port or an IP address, or mark it "this computer only".
+
 A sealed entry's body is `{aad, enc_b64, ciphertext_b64}`. `aad` is itself a
 JSON **string**; the writer encodes it once as compact JSON with these fields
 in order: `writer_box`, `recipient_box`, `writer_machine_id`,
@@ -4175,6 +4216,7 @@ other bytes are ASCII, with no trailing newline.
 | Purpose | Exact bytes |
 |---|---|
 | Key entry signing separator | `ck-vault-hub/sync-key/v1\0` |
+| Features entry signing separator | `ck-vault-hub/sync-features/v1\0` |
 | Sealed list and `ended` signing separator | `ck-vault-hub/sync-list/v1\0` |
 | Hybrid key-id separator | `cortexkit/claustrum/sync-key-id/v1` |
 | Hybrid seal HKDF info separator | `cortexkit/claustrum/sync-seal/v1` |
@@ -4291,7 +4333,8 @@ list still shows it.
 Before applying, the reader validates the **whole** list, including its values
 and eligibility, unique ids and well-formed unique notes, and the scope of
 `for_you`. It rejects an item bound to a different fingerprint. A version
-regression, a different value at the same version, or the return of an id the
+regression, a different value at the same version (an `account_id` that only one of
+the two has is no difference), or the return of an id the
 writer previously omitted is `history_regressed`. Omission is judged on the
 whole list: a name the reader keeps on its own computer only is ignored, not omitted. No rejection moves the floor,
 changes a row, or applies a valid prefix of the list. A valid list commits with
@@ -4345,7 +4388,7 @@ feedback is about the recipient, not a second list of values.
 
 | `kind` | `scope` |
 |---|---|
-| `agent_api_key` | `{host, path_prefix, location}` or `{rules: [{host, path_prefix}], location}`. No path restriction is `path_prefix: ""`. Rules sort by `(host, path_prefix)`. |
+| `agent_api_key` | `{host, path_prefix, port?, location}` or `{rules: [{host, path_prefix, port?}], location}`. No path restriction is `path_prefix: ""`. Rules sort by `(host, path_prefix, port)`, where a missing port counts as 443. See [Ports and IP addresses](#ports-and-ip-addresses-in-api-key-rules). |
 | `site_login` | `{origin}` or `{origins: [...]}`, sorted by origin in the array form. |
 
 `material` is base64 of the framed plaintext in [§ 15, Binary byte layouts](#binary-byte-layouts):
@@ -4371,6 +4414,7 @@ pending requests.
 | `gateway?` | Stored `{base_url, auth: {header, scheme}, headers: [{name, value}]}` when configured, with normalized settings and headers sorted by name. `base_url` is only inside `gateway`. The existing remote-read and transfer rules for gateways are unchanged. |
 | `plan?` | The operator assertion `{plan_tier, since_ms?}` from [`admin.set_plan`](#adminset_plan). `since_ms` is the supplied start date in epoch milliseconds, not an observation time. |
 | `charge_basis?` | The operator override `{basis, allowance?}` from [`admin.set_charge_basis`](#adminset_charge_basis). `basis` is `metered_api` or `subscription_included`. Only `metered_api` can carry the monthly `allowance: {amount, unit}`; only API keys and gateways can carry the override. |
+| `account_id?` | The provider account id that the key needs next to it, only for an API key whose [catalog row asks for one at login](#loginproviders) (today Cloudflare Workers AI) and only when the writer knows it. It has the shape that login checks: 32 lowercase hex characters. |
 
 Absent `plan` or `charge_basis` means that no override is set. Changing or
 clearing either setting is an item edit even when the payload is unchanged.
@@ -4378,6 +4422,20 @@ Receivers apply both settings in the same transaction as the credential; an
 absent setting clears the corresponding stored override. A plan start date
 uses the positive exact JSON-integer range; the receiver does not compare it
 with its own clock. See the [recorded sync value and receiver row](../crates/credentials-module/tests/fixtures/sync-conflict-listing-v1.3/).
+
+`account_id` is stored as the record's identity, so the receiver serves it from
+`credential.list_scoped` and `credential.get_scoped` like the vault that did the login. A
+value of another shape, or one on a key whose row asks for none, makes the item invalid.
+An absent `account_id` means that the writer doesn't know it: it never clears the one a
+receiver has while the payload is the same. A changed `account_id` alone is an item edit
+and gives the receiver's row a new `record_version`. `admin.set_identity` publishes the
+new account id in this way without `items`; it replaces equal copies only, never a
+different key of the same name, and an account id cleared on one computer isn't cleared
+on the others.
+
+When a vault's row has the account id and the item it uses lacks it, the vault publishes
+it by itself: it raises the item if it owns it, and otherwise replaces it, if the owner
+declares `sync-account-id/v1`.
 
 No OAuth, signing or KEM credential is eligible. Writers omit the
 ineligible-kind fields `refresh_adapter`, `oauth`, `audit_each_signature`,
@@ -4391,7 +4449,7 @@ credential replacement is in place and updates the token-end projection in the
 same transaction.
 
 Local-only fields include row incarnation, `record_version`, `source`,
-`created_by`, `identity`, the operator plan's observation time, `detected_plan` and
+`created_by`, `identity` (except `account_id` above), the operator plan's observation time, `detected_plan` and
 `detected_plan_tier_observed_at_ms`. They are not item value members. A row
 created by sync uses source `sync` and creator `sync:<owner machine id>` where
 applicable, with no observations. Replacement keeps the row's source and
@@ -4422,7 +4480,7 @@ item values nor their digests appear. This member is independent of
 For one name, the equality projection is kind, scope and material for a
 secret, or kind and payload for a credential. Equal copies merge without a
 choice; the earliest copy's metadata wins, including its plan, charge basis and
-allowance. This can discard an edit made independently to an equal copy.
+allowance and account id. This can discard an edit made independently to an equal copy.
 
 When more than one group is live, each vault chooses for itself, until a person
 chooses for all:
@@ -4546,7 +4604,8 @@ set themselves. Create-only operations (`admin.secret_put`, phone secret deposit
 `key.deposit`, `apikey.create`, `gateway.create`) still refuse an existing name.
 Gateway configuration is fixed at creation; label is selected at creation and
 stored expiry and resource changes ride on a record replacement. Local metadata
-not projected into sync (such as state, identity and detected plan) is not part of this rule.
+not projected into sync (such as state, identity and detected plan) is not part of this rule,
+and neither is the account id that `admin.set_identity` stores.
 
 Credentials and agent secrets marked [this computer only](#adminset_this_computer_only) are never
 seeded, published or re-published. Incoming items with a marked credential's or
@@ -4672,33 +4731,34 @@ Rows name the route principal and, for `reserved:callosum`, the opener harness. 
 is `federation.member_mapping`; phone setting is `secret.phone_mapping`. Each is On, Off or
 Unreadable (a store read that fails), so every row below covers all nine combinations.
 
-| Caller | Gates | Paired-device ops (see exceptions above) | `secret.use` | `permissions.list`, `permissions.revoke` | credential get | scoped get | `connectors.list`, `connectors.watch` | `manage.*` |
-|---|---|---|---|---|---|---|---|---|
-| callosum, `callosum-self` | any | NF | NF | POR | served | served (callosum's grants) | OCR | NF |
-| callosum, `fed-phone:<32 lowercase hex>` or `fed-app:<32 lowercase hex>` | member On, phone On | served (paired-device preflight) | NF | POR | IP | NF | served, unless federated scope (POR) | served for `fed-phone:` (phone change preflight); NF for `fed-app:` |
-| callosum, `fed-phone:<32 lowercase hex>` or `fed-app:<32 lowercase hex>` | member Off, any phone | NF | NF | POR | served (§14 gate-off residual) | NF | NF | NF |
-| callosum, `fed-phone:<32 lowercase hex>` or `fed-app:<32 lowercase hex>` | member On with phone Off or Unreadable; member Unreadable | NF | NF | POR | NF | NF | PAO only for member On, phone Off; otherwise NF | NF |
-| callosum, malformed `fed-phone:` or `fed-app:` | member Off | NF | NF | POR | served (§14 gate-off residual) | NF | OCR | NF |
-| callosum, malformed `fed-phone:` or `fed-app:` | member On or Unreadable | NF | NF | POR | NF | NF | OCR | NF |
-| callosum, `fed-computer:<32 lowercase hex>` | member On | NF | NF | POR | NF (a member channel answers only its federation ops, §14) | NF | OCR | NF |
-| callosum, `fed-computer:<32 lowercase hex>` | member Off | NF | NF | POR | served (§14 gate-off residual) | NF | OCR | NF |
-| callosum, `fed-computer:<32 lowercase hex>` | member Unreadable | NF | NF | POR | NF | NF | OCR | NF |
-| callosum, any other `fed-` harness | member Off | NF | NF | POR | served (§14 gate-off residual) | NF | OCR | NF |
-| callosum, any other `fed-` harness | member On or Unreadable | NF | NF | POR | NF | NF | OCR | NF |
-| `reserved:aft` | any | NF | served | POR | served | served (its grants) | OCR | NF |
-| `reserved:cerebellum` | any | NF | served | POR | served | served (its grants) | OCR | NF |
-| `reserved:cingulate` | any | NF | NF | served | served | served (its grants) | served | NF |
-| unstamped `direct` with the admin MAC | any | NF | NF | served only through `admin.op` (below); a plain call is POR | served | NF (Direct holds no read grant) | OCR | NF |
-| unstamped `direct` without the admin MAC | any | NF | NF | POR; `admin.op` is refused | served | NF (Direct holds no read grant) | OCR | NF |
-| unstamped `direct` with a Fonso scope | any | NF | NF | POR | served | NF | OCR | NF |
-| unstamped `direct` with a flow scope | any | not reached | not reached | not reached | not reached | not reached | bind refused (`flow_scopes_unsupported`); directly recorded bind gets OCR | not reached |
+| Caller | Gates | Paired-device ops (see exceptions above) | `secret.use` | `secret.targets` | `permissions.list`, `permissions.revoke` | credential get | scoped get | `connectors.list`, `connectors.watch` | `manage.*` |
+|---|---|---|---|---|---|---|---|---|---|
+| callosum, `callosum-self` | any | NF | NF | NF | POR | served | served (callosum's grants) | OCR | NF |
+| callosum, `fed-phone:<32 lowercase hex>` or `fed-app:<32 lowercase hex>` | member On, phone On | served (paired-device preflight) | NF | NF | POR | IP | NF | served, unless federated scope (POR) | served for `fed-phone:` (phone change preflight); NF for `fed-app:` |
+| callosum, `fed-phone:<32 lowercase hex>` or `fed-app:<32 lowercase hex>` | member Off, any phone | NF | NF | NF | POR | served (§14 gate-off residual) | NF | NF | NF |
+| callosum, `fed-phone:<32 lowercase hex>` or `fed-app:<32 lowercase hex>` | member On with phone Off or Unreadable; member Unreadable | NF | NF | NF | POR | NF | NF | PAO only for member On, phone Off; otherwise NF | NF |
+| callosum, malformed `fed-phone:` or `fed-app:` | member Off | NF | NF | NF | POR | served (§14 gate-off residual) | NF | OCR | NF |
+| callosum, malformed `fed-phone:` or `fed-app:` | member On or Unreadable | NF | NF | NF | POR | NF | NF | OCR | NF |
+| callosum, `fed-computer:<32 lowercase hex>` | member On | NF | NF | NF | POR | NF (a member channel answers only its federation ops, §14) | NF | OCR | NF |
+| callosum, `fed-computer:<32 lowercase hex>` | member Off | NF | NF | NF | POR | served (§14 gate-off residual) | NF | OCR | NF |
+| callosum, `fed-computer:<32 lowercase hex>` | member Unreadable | NF | NF | NF | POR | NF | NF | OCR | NF |
+| callosum, any other `fed-` harness | member Off | NF | NF | NF | POR | served (§14 gate-off residual) | NF | OCR | NF |
+| callosum, any other `fed-` harness | member On or Unreadable | NF | NF | NF | POR | NF | NF | OCR | NF |
+| `reserved:aft` | any | NF | served | served | POR | served | served (its grants) | OCR | NF |
+| `reserved:cerebellum` | any | NF | served | NF | POR | served | served (its grants) | OCR | NF |
+| `reserved:cingulate` | any | NF | NF | NF | served | served | served (its grants) | served | NF |
+| unstamped `direct` with the admin MAC | any | NF | NF | NF | served only through `admin.op` (below); a plain call is POR | served | NF (Direct holds no read grant) | OCR | NF |
+| unstamped `direct` without the admin MAC | any | NF | NF | NF | POR; `admin.op` is refused | served | NF (Direct holds no read grant) | OCR | NF |
+| unstamped `direct` with a Fonso scope | any | NF | NF | NF | POR | served | NF | OCR | NF |
+| unstamped `direct` with a flow scope | any | not reached | not reached | not reached | not reached | not reached | not reached | bind refused (`flow_scopes_unsupported`); directly recorded bind gets OCR | not reached |
 
 Gates are read only on `reserved:callosum` routes; every other principal's harness is
 ignored. On a phone channel, bearer params (`handle`, `enrollment_token`) are IP even on
 a method the channel otherwise refuses, except `permissions.list` and
 `permissions.revoke`, which are POR for every caller other than `reserved:cingulate`
 whatever their params. `secret.use` is NF for every caller other than the two senders,
-before its params are read, so a non-sender cannot learn the grammar.
+before its params are read, so a non-sender cannot learn the grammar. `secret.targets`
+is the same for every caller other than `reserved:aft`.
 `secret_caller_gate_and_op_matrix_matches_the_wire_contract` drives the existing secret,
 permission, credential and `manage.*` columns through the real route dispatcher, and a
 `fed-app:` caller with both gates On through the `manage.*` column. The connectors
@@ -4860,7 +4920,7 @@ Fleet rows have no `card_ref`. The provider's `computers` array is not the
 enriched list of per-computer statuses that Cingulate serves to its readers.
 If any contributing grant row names a group, show the labels of named groups
 whose entire member set survives across all contributing grants, in the order
-Read, Change, Send. Then show the labels of surviving actions not covered by
+Read, Change, Send, Cancel and repeat test runs. Then show the labels of surviving actions not covered by
 those groups, ordered by action id and deduplicated. A fully migrated row reads
 `Read, Change, Send`. If one Send member is removed, show the remaining Send
 action labels instead of `Send`, unless another grant still covers that member.
@@ -4869,6 +4929,32 @@ effect either, so its label is missing, too.
 If no contributing row names a group, only action labels appear, even if they
 cover a whole group. If no pair survives, the row is absent. Neither grouping
 nor the choice of labels changes the row id or the primary grant.
+
+##### The row for starting test runs
+
+`Start test runs and releases` never appears in the label above. While any grant gives a bot
+this permission in a repository, the list has a second row for it, so that a person can
+remove it alone:
+
+- `id` is `fleet:<row_key>#github.group.start_runs`. A row key can't contain `#`.
+- `scope_label` is `Start test runs and releases`.
+- `granted_at_ms` and `expires_at_ms` come from the latest accepted grant that gives this
+  permission. The main row takes its own from the latest accepted grant that gives any of the
+  others.
+- There is no `fleet` member, so Approvals offers no removal on all computers for it.
+
+All other fields are those of the main row. `permissions.revoke` with this id takes only this
+permission out of every grant that gives it, on this computer. Each signed removal then cancels
+`{grant_id, row_key, action_id: "github.actions.workflow.dispatch"}`: the evaluator compares
+`action_id` with the actions of the expanded groups, so it names the group's one action and
+not the group. Removing the main row removes both rows.
+
+Removing the row for starting is also a no to being asked: `manifest.propose_groups` doesn't
+offer it again for this bot and repository. To allow it after all, a person removes the bot's
+main row and approves the card for that repository that follows.
+
+Producer samples, for removals by call and by event:
+[`crates/credentials-module/tests/fixtures/permissions-start-row-v1/`](../crates/credentials-module/tests/fixtures/permissions-start-row-v1/).
 
 `applied_and_replacement_permissions_rows_keep_the_same_id` in
 [`inventory_tests.rs`](../crates/credentials-core/src/fleet_record_guard/inventory_tests.rs)
@@ -4932,7 +5018,8 @@ After `operator.confirm`, Cingulate's `this_computer` path sends the provider
 envelope, not the provider call. The vault rechecks the id against the inventory
 inside the write transaction. No matching pair returns `outcome: "not_found"`
 and creates no intent. Otherwise one commit locally removes every inventory
-pair for that row key and stores one revoke intent per pair. The row disappears
+pair for that row key and stores one revoke intent per pair. A bot can have several
+grants for one repository, and all of them end. The row disappears
 from the list and the guard's effective set at once; a sibling row of the same
 grant stays in effect if otherwise eligible. `outcome: "revoked"` means the
 local commit succeeded, not that any signature or carrier acknowledgement has
@@ -5007,7 +5094,7 @@ publisher. This is not a callable vault route.
 | `requested_at_ms` | Approvals' local Unix-millisecond timestamp when it accepted the revoke. |
 | `granted_at_ms` | Optional, informational timestamp from the last listing. It is not used to select the grant to remove. |
 | `check` | Optional `"device"`, meaning the person passed Approvals' device check. A checked request may upgrade an unchecked copy under the same ID; it cannot downgrade. |
-| `fleet` | Optional `{"scope":"all_computers","grant_id":"<32 lowercase hex>","row_key":"<derived row key>"}`. Omit for a this-computer request. Only the exact reviewed pair is targeted. The member carries no fleet identity. |
+| `fleet` | Optional `{"scope":"all_computers","grant_id":"<32 lowercase hex>","row_key":"<derived row key>"}`. Omit for a this-computer request. It targets the reviewed pair and, on a bot's row, also an earlier grant of the same row, issued before the removal was asked for. The member carries no fleet identity. |
 
 Optional members are omitted, not `null`. Unknown scope, mismatched provider
 ID and reviewed row key, unauthorized subject, malformed data, and reuse of a
@@ -5023,7 +5110,9 @@ local row uses the earlier of recorded and local copy time. For a local request
 with a `fleet:` ID, the vault compares each effective pair's local acceptance
 time, not the listed primary's time. It narrows every effective pair at or before
 the cutoff; newer pairs survive. Only newer pairs gives `kept_regranted`, and
-no effective pair gives `not_found`. There is no wildcard suppression for a
+no effective pair gives `not_found`. With the id of the
+[row for starting](#the-row-for-starting-test-runs), the pairs are those that give this
+permission, and only this permission is taken out of them. There is no wildcard suppression for a
 pair the local request could not identify, and no fleet metadata in the reply.
 
 For `all_computers`, an eligible match is an accepted pair in the current fleet
@@ -5037,13 +5126,22 @@ pairs are not treated as absent just because they cannot presently serve.
 | Eligible but accepted strictly after the request | `kept_regranted`; no fleet metadata. |
 | Eligible and accepted at or before the request | Narrow only the reviewed pair. `revoked` if it was effective, `not_found` if it was already narrowed. Include exactly one of `fleet_revoke` or `fleet_error`. |
 
+A bot's row stands for several grants, and the request names only one of them. So these
+outcomes hold for a bot's row only while no other grant of the row was accepted at or before
+the request. If there are such grants, the vault ends them together with the named one:
+`revoked`, whether or not the named grant is still here. One signed removal has one entry in
+`cancels`, `{grant_id, row_key}`, for each grant that it ends, and `fleet_revoke` names it. If
+one of these grants lists several computers, `fleet_error` is `unsupported_targets`. Both
+members are absent only when nothing was signed, because none of the grants lists this
+computer. A grant accepted after the removal was asked for stays.
+
 In the first case, exact matching records already accepted here at or before the
 cutoff are narrowed without queueing anything. If there is no matching accepted
 record (including held-only and not-yet-delivered pairs), a stored suppression
 marker covers the exact pair, bound to the authoritative reviewed fleet if
 known, otherwise to its first verified matching fleet in this store. The marker
 applies at acceptance and does not change the confirmation. The vault never
-cancels a sibling, queues a reviewed revoke for another machine, or widens the
+cancels a sibling row, queues a reviewed revoke for another machine, or widens the
 signed scope. A corrupt persisted record or intent is not absence; the delivery
 is invalid and stays outstanding. A missing machine ID leaves a reviewed
 application or a local `fleet:` application with candidate pairs unapplied.
@@ -5578,7 +5676,9 @@ location, enc_b64url, ciphertext_b64url}`. `location` is mandatory:
 `authorization_bearer`, `authorization_basic:<user>`, `header:<name>`, `query:<name>`
 or `json_pointer:<pointer>`. Basic sign-in creation requires `secret.basic_auth`
 to be on; its grammar and creation gate are specified below.
-`path_prefix` is omitted for "every path".
+`path_prefix` is omitted for "every path". This flat form takes no `port`: a deposit whose
+rule names one uses `rules`, also for a single rule, and a `port` beside `host` is
+`invalid_params`. See [Ports and IP addresses](#ports-and-ip-addresses-in-api-key-rules).
 
 <!-- golden:deposit.request.api_key -->
 ```json
@@ -5873,16 +5973,31 @@ The trusted desktop route may call `secret.list` without pairing or registered p
 keys. It gets the same inventory and home-role refusals as the paired, registered phone.
 An unstamped direct route gets the desktop carrier refusal in § 20.
 
-Request `{}`. Reply `{secrets: [{name, kind, incarnation, state, host?, path_prefix?,
-location?, origin?, this_computer_only?, grants: [{grant_id, scope: {owner, kind, ref}, coverage, duration,
+Request `{}`. Reply `{secrets: [{name, kind, incarnation, state, unusable_reason?, host?,
+path_prefix?, port?, location?, origin?, this_computer_only?, waiting_computers?, grants: [{grant_id, scope: {owner, kind, ref}, coverage, duration,
 agent_id, expires_at_ms?, last_use_ms?, local_use?}], flow_grants: [{grant_id, flow: {flow_id,
 version, install_id}, duration, methods?, last_use_ms?}]}],
-ssh_keys?: [{credential_id, incarnation, fingerprint, grants}]}`. An API key carries `host`,
+ssh_keys?: [{credential_id, incarnation, fingerprint, grants}], rule_ports?: true}`. An API key carries `host`,
 `location` and `path_prefix` (omitted when it covers every path); a login carries `origin`.
+`port` stands beside `host` only when the rule names one ([Ports and IP addresses](#ports-and-ip-addresses-in-api-key-rules)).
+At the top of the reply, `rule_ports: true` says that this vault would take a `secret.deposit`
+with a port or an IP address right now, by the deposit's own checks: Approvals and
+Code Tools on this computer read such rules, a vault with fleet permissions can sign them in a permission
+record, and the vault can take deposits. Otherwise the member is absent,
+never `false`. Every route that serves the list carries it, because a paired phone can't read
+the capabilities of modules.
 `state` is `active` or `corrupt`. A secret [marked this computer only](#adminset_this_computer_only)
 carries `this_computer_only: true`; the member is absent on every other secret, never
 `false` or `null`, so an unmarked row is unchanged. `ssh_keys` and the fleet page's
-`other_computers` never carry it. A Fonso grant always names its `agent_id`, `null` when
+`other_computers` never carry it. `waiting_computers` is a sorted, nonempty array of member
+ids (`fed-computer:<32 hex>`): computers that are paired and share their secrets with this
+one at the moment, but don't have this secret yet, because their vault is too old to read
+its port or IP address. It is absent when there are none. `unusable_reason` stands only
+beside `state: "corrupt"`. Its one value so far is `address_refused`: the row was stored
+under earlier rules, and its address isn't allowed any more. Further values can come; a
+reader shows a row with one that it doesn't know as damaged, like a `corrupt` row without
+the member. Such a row keeps its name, kind and incarnation, and in the flat form its
+`host`, `path_prefix` and `location`, and is deleted like any other. A Fonso grant always names its `agent_id`, `null` when
 the statement named no Fonso, and omits `expires_at_ms` when its duration is `permanent`.
 A flow grant appears in `flow_grants` with `flow` and duration `version` in place of an
 asking scope and coverage, and carries `methods` only for an API key. A grant of either
@@ -6134,12 +6249,16 @@ stamp's `scope_epoch`; anything else, and every flow-read scope, maps to nothing
 (`not_found`, reason `no_fonso`). A Worker is also served by an `agent_and_workers` grant on Head H when its
 stamp's parent has H's owner and ref, `parent_state` `linked` and an equal epoch.
 
-**Target rules.** A stored API-key scope matches only scheme `https` on port 443. The
+**Target rules.** A stored API-key scope matches only scheme `https` on exactly the port of
+its rule, which is 443 unless the rule names another one: a request for 443 never matches a
+rule for 8443, nor the other way round. The
 scheme's grammar is checked first (lowercase letters, digits, `+`, `-`, `.`; anything else
 is `invalid_params`), but another scheme or port is not a grammar error: it can never
 match, so for a named secret it is answered `not_found` with reason
 `other_destination`. The host is lowercase ASCII
-(IDN as A-labels), with no trailing dot and no IP literal, and must equal the record's host.
+(IDN as A-labels) with no trailing dot, or an IP address in its one spelling, IPv6 without
+brackets, and must equal the record's host. An address the rules refuse, such as
+`127.0.0.1`, is `invalid_params`.
 The path starts with `/` and holds only RFC 3986 pchar bytes and `/`. Send the query
 separately as `target.query`, and omit the fragment; a path with `?` or `#` is
 `invalid_params`. Refused, never normalised: a raw `\`, space, control byte or byte ≥ 0x80; a percent-escape (either
@@ -6209,18 +6328,70 @@ whatever its path.
 {"status":"approval_required","request_id":"01HF7YAT000000000000000001","statement_b64url":"eyJhZ2VudF9pZCI6ImFnZW50LUEiLCJjb3ZlcmFnZSI6InNjb3BlIiwiZHVyYXRpb25zIjpbIm9uY2UiLCJob3VyIiwic2Vzc2lvbiIsInBlcm1hbmVudCJdLCJtZW1iZXJfaWQiOiJmZWQtY29tcHV0ZXI6MjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIiLCJyZXF1ZXN0X2V4cGlyZXNfYXRfbXMiOjE3MDAwMDA2MDAwMDAsInJlcXVlc3RfaWQiOiIwMUhGN1lBVDAwMDAwMDAwMDAwMDAwMDAwMSIsInNjb3BlIjp7ImVwb2NoIjo3LCJraW5kIjoiaGVhZCIsIm93bmVyIjoicmVzZXJ2ZWQ6cHJlZnJvbnRhbC1jb3JlIiwicmVmIjoiSCJ9LCJzZWNyZXQiOnsiaW5jYXJuYXRpb24iOiIwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDE0OSIsImtpbmQiOiJhZ2VudF9hcGlfa2V5IiwibmFtZSI6ImtleSJ9LCJ1c2UiOnsiaG9zdCI6IngudGVzdCIsImxvY2F0aW9uIjoiaGVhZGVyOlgtQXBpLUtleSIsInBhdGhfcHJlZml4IjoiL3JlcG9zL2EifSwidiI6ImNrLXNlY3JldC11c2Utc3RhdGVtZW50L3YxIn0","expires_at_ms":1700000600000}
 ```
 
-In fleet mode, an eligible call with no live grant replies exactly
-`{"status":"approval_required"}`, with no `request_id`, `statement_b64url`, or
-`expires_at_ms`. The vault files the card itself through `consent.request` as
-`reserved:claustrum`; callers never receive or file a fleet statement. Repeating a call
-while its card is open files no second card. For an SSH signature or `sudo`, that means the
-same use: the same program, target, command and working directory, and for SSH the same key.
+In fleet mode, an eligible call with no live grant replies
+`{"status":"approval_required","request_id":"<id>","expires_at_ms":<ms>}`. The vault files
+the card itself through `consent.request` as `reserved:claustrum`; callers never receive or
+file a fleet statement, so there is never a `statement_b64url`. The two members name the
+open card: `request_id` is its request, and `expires_at_ms` is when it ends. While the
+person's answer is being checked the card is still open, and `expires_at_ms` can be the
+later time by which that answer must have arrived. Both members are present, or neither.
+Neither means that no card was saved for the call: the person's group of computers has no
+name on this vault yet, the caller's stamp is older than one the vault has already seen, or
+this computer has no machine id. When the card [after a
+join](#keeping-permissions-after-a-join) already asks to keep this key for the same Fonso,
+the two members name that card, and the vault files no other. The same reply answers `secret.ssh_sign` and a local
+program such as `sudo`.
+
+Repeating a call while its card is open files no second card and names the same
+`request_id`. For an SSH signature or `sudo`, that means the same use: the same program,
+target, command and working directory, and for SSH the same key.
+
+**How a caller waits.** It repeats the same call about every 2 seconds. The wait ends with
+`released` (`signed` for `secret.ssh_sign`), with `pending_limit` and `reason: "declined"`,
+or when the request runs out. When `request_id` changes, the earlier card is over and this
+call has filed the next one. At or after the last `expires_at_ms` the caller got for the
+earlier card, that means that the request ran out, and the caller stops. Before that end the
+caller goes on and waits for the new card, which the person sees: for example, two commands
+of one chat waited for the same card, the person said "once", and the other command used that
+permission up. A module that waits this way declares `secret-use-fleet/v1` in
+`capabilities.provides`. A vault moves to fleet mode only when AFT, and Cerebellum where it
+is installed, declare it (see [Secrets switch admin
+operations](#secrets-switch-admin-operations)). The [recorded
+calls](../crates/credentials-module/tests/fixtures/secret-use-fleet-v1/README.md) hold each
+of these ends.
 
 When no card can be filed, the call is refused `pending_limit` instead of answering
 `approval_required`: past the limits in step 6 below, and for 60 seconds after the person
 declined a card for the same Fonso and secret (SSH and `sudo` included). After those 60
 seconds a new call files a new card with a new request id; the declined request stays
-declined. The refusal carries no time to wait.
+declined. The refusal carries no time to wait. Within those 60 seconds it has
+`"reason":"declined"` beside `code` and `class`, for `reserved:aft` and
+`reserved:cerebellum` only, on `secret.use` and `secret.ssh_sign`. Past the limits there is
+no `reason`. A vault in forwarded mode and a home that answers another computer never send
+it.
+
+**When the program stops asking.** A program that waits for the answer repeats its call
+every few seconds. When no call has asked for an open card for 30 seconds, the vault sends
+`consent.detach` with `{"elicitation_id":"<id>"}` for it. Approvals then tells the chat
+that asked when the card is answered or expires. This covers every card of this section: a
+Fonso's, a worker's, `sudo` and SSH.
+
+- The vault sends it only when `cingulate` declares `consent-detach-vault/v1`, on the route
+  that files these cards.
+- It sends it once for each card. A failed call is repeated about every 10 seconds while the
+  card is open. The refusals `elicitation_requester_refused`, `elicitation_not_found`,
+  `elicitation_not_owner` and `elicitation_invalid_request` are not repeated.
+- The times are kept in memory. After a start of the vault every open card counts as just
+  asked for, so Approvals can get the call a second time, which changes nothing there.
+- A later call for the same use still finds the open card. It files no second card and does
+  not take the `consent.detach` back.
+- If the card was already settled, the reply is its record. The vault applies it like the
+  same record from `consent.answers`, and an answer that comes on both ways counts once.
+
+The vault sends no `consent.detach` for its other cards: permissions for bots, access
+requests of plugins and the re-approval card of the secrets switch. Cards for automations
+and connections are filed by other modules. See the [samples from
+Approvals](../crates/credentials-module/tests/fixtures/cingulate/vault-late-answers-v1/README.md).
 
 The vault deletes a closed card and its request 30 days after its deadline. It keeps the
 prepared record behind a permission that is still accepted or that a recovery has yet to
@@ -6275,12 +6446,45 @@ one case per reason for each of the two callers.
 | 4 | target mismatch | `not_found`, reason `other_destination` |
 | 5 | a live grant covers the call | `released` |
 | 6 | this vault's member id is unset | `secret_setup_incomplete` (`permanent`) |
-| 6 | otherwise | `approval_required`, or `pending_limit` (`transient`) past 8 live requests per mapped scope or 64 in total, or in fleet mode within 60 seconds of a decline |
+| 6 | otherwise | `approval_required`, or `pending_limit` (`transient`) past 8 live requests per mapped scope or 64 in total, or in fleet mode within 60 seconds of a decline (reason `declined`) |
 | any | a store failure or failed release-audit commit | `store_error` (`transient`); nothing is released and no `once` grant is consumed |
 
 Steps 1 to 4 create no pending request. Two disclosures to the trusted sender are
 accepted: `approval_required` confirms that the name, kind and target it supplied exist,
 and `other_destination` confirms that the name exists as a kind it receives.
+
+### `secret.targets`
+
+Code Tools decides at the start of a connection whether to look inside, and does so on port
+443 alone; databases and mail on other ports pass through untouched. With the key names in
+a command it asks which other targets it should look into.
+
+Request `{names: [name, …], stamp}`: at most **64** names, each a valid secret name, and the
+stamp of the asking Fonso as in `secret.use`. Reply `{targets: [{host, port}, …]}`: the
+targets of the named API keys whose rule names a port, sorted by host and then port, each
+once. A wildcard rule stands as its `*.` host, and IPv6 has no brackets. An IP address on
+443 isn't listed.
+
+A name counts exactly when `secret.use` would accept it for AFT and this stamp up to the
+permission check. That includes a key for which the Fonso has no permission yet: Code Tools
+looks into a connection only if its target is listed, and only the `secret.use` that
+follows files the approval card, so otherwise the first card could never appear. An unknown
+name, a login or local-program secret, a row that can't be read and a key with rules for 443
+only add nothing and look the same. The reply speaks only of the names in the request. It
+contains no name and no value. The call files no card, writes no audit row or diagnostic and
+counts as no use.
+
+Only `reserved:aft` is served; every other caller gets the uniform `not_found` before its
+params are read. A stamp that `secret.use` refuses with reason `no_fonso` gets that refusal
+here. More than 64 names, an invalid name or an unknown member is `invalid_params`.
+
+On a computer whose secrets live elsewhere the call is forwarded to the home as
+`federation.secret_targets` with the same params, after the checks of
+`federation.secret_use` for the pairing and the member grant. Its reply crosses in the
+clear, like an approval statement. If the home can't be reached, the answer is the
+transient refusal of a forwarded `secret.use`. A home that answers `not_found` is too old to
+store a port or doesn't let this computer use its secrets; the answer is then an empty
+list, so that commands with ordinary keys go on and `secret.use` gives the reason.
 
 ### Flow secrets: install approval, run-time use and revocation
 
@@ -6331,7 +6535,10 @@ installed. Request `{name, flow, target, methods?}`: `name` has the usual gramma
 the identity object above, `target` is an API key `{scheme, host, port?, path}` or a login
 `{origin}`. A query is not allowed on an approval target. `methods` is required with an
 API-shaped target and forbidden with a login target. There is no `coverage`, no `stamp` and
-no Fonso name.
+no Fonso name. An automation reaches services on port 443 only: a target without a port means
+443 and never matches a rule with a port, no statement or signed row for an automation
+contains a `port`, and an IP address stands in it only if the automation asked for exactly
+that address. See [Ports and IP addresses](#ports-and-ip-addresses-in-api-key-rules).
 
 An optional `client_features` lists what the caller can read: at most 16 distinct strings
 of at most 64 bytes each (`null`, a repeat or an oversize list is `invalid_params`).
@@ -6832,9 +7039,9 @@ request_expires_at_ms}`:
   The approval card supplies the human name. Worker v1, forwarded v2, multi-host v3,
   unnamed-worker and grant-listing samples are pinned in
   `crates/credentials-core/tests/vectors/secret-worker-agent-v1.json`.
-* `use` is taken from the record's sealed scope: `{host, path_prefix, location}` for an
-  API key (`path_prefix` is `""` for every path) or `{origin}` for a login. It never
-  carries the requested path.
+* `use` is taken from the record's sealed scope: `{host, path_prefix, port?, location}` for
+  an API key (`path_prefix` is `""` for every path, `port` is absent for 443) or `{origin}`
+  for a login. It never carries the requested path.
 * `durations` is the offered list in the order once, hour, session, permanent; an
   `agent_and_workers` statement offers only `permanent`.
 
@@ -6952,6 +7159,7 @@ the message is fixed text and never echoes the request.
 | `secret_key_unusable` | `permanent` | result error | a new service key cannot be used; includes `reason` and, for `too_short` only, `min_length` |
 | `secret_setup_incomplete` | `permanent` | result error | this vault's member id is unset, or its deposit key is unusable |
 | `secret_multi_host_disabled` | `permanent` | result error | creating an API key with multiple rules or a wildcard, or a login with multiple origins, while `secret.multi_host` is off or unreadable |
+| `secret_port_unsupported` | `permanent` | result error | creating a secret whose rule names a port or an IP address, or a use or automation request that needs a card for one, while Approvals or Code Tools on this computer doesn't declare `secret-rule-port/v1`, or while this vault uses fleet permissions and can't sign such a rule in a permission record; nothing was stored |
 | `secret_basic_auth_disabled` | `permanent` | result error | creating a Basic sign-in secret while `secret.basic_auth` is off or unreadable |
 | `secret_local_programs_disabled` | `permanent` | result error or refused `secret.approve` item | creating or depositing a local-program secret, or approving a local-program item, while `secret.local_programs` is off or unreadable |
 | `pairing_unavailable` | `transient` | result error | callosum did not answer the pairing lookup within the 1,500 ms budget |
@@ -6964,7 +7172,7 @@ the message is fixed text and never echoes the request.
 | `policy_identity_agent_mismatch` | `permanent` | result error | `manifest.approve` only (§17): a GitHub App in the successor policy is attested for a different Fonso |
 | `policy_frozen` | `permanent` | result error | `manifest.approve` is disabled while bot permissions are moving to grants; finish or cancel the move first |
 | `grants_mode` | `permanent` | result error | `manifest.approve` is unavailable after the switch to grants |
-| `pending_limit` | `transient` | result error | too many live approval requests (8 per mapped scope, 64 in total), or in fleet mode the person declined this Fonso and secret less than 60 seconds ago |
+| `pending_limit` | `transient` | result error | too many live approval requests (8 per mapped scope, 64 in total), or in fleet mode the person declined this Fonso and secret less than 60 seconds ago (then with `reason: "declined"` for AFT and Cerebellum) |
 | `grant_revocations_pending` | `transient` | result error | the vault is applying delayed removals after startup, account change or a recovery; nothing was released |
 | `store_error` | `transient` | result error | a store or audit-commit failure; nothing changed and nothing was released |
 | `permissions_operator_required` | none | transport Error | `permissions.list` or `permissions.revoke` from a caller other than `reserved:cingulate` or the MAC-authenticated operator; body per `permissions/v1` |
@@ -7009,11 +7217,13 @@ The kind strings remain `agent_api_key` and `site_login`. Scope fields in phone
 * Legacy API key: `{host, path_prefix?, location}`. A wildcard in `host` is
   `invalid_params`; legacy `--host` never accepts wildcards.
 * Extended API key: `{rules: [{host, path_prefix?}, …], location}` with no top-level
-  `host` or `path_prefix`. A one-entry array is valid only for a wildcard rule.
+  `host` or `path_prefix`. A one-entry array is valid only for a wildcard rule or a rule
+  with a port.
 * Legacy login: `{origin}`. Extended login: `{origins: [origin, …]}` with no `origin`.
   A one-entry `origins` array is always `invalid_params`.
 
-A rule has exactly `host` and optional `path_prefix`, both strings. Unknown keys,
+A rule has exactly `host` and optional `path_prefix`, both strings, and optionally
+`port` ([Ports and IP addresses](#ports-and-ip-addresses-in-api-key-rules)). Unknown keys,
 non-string entries or field values, non-array or empty `rules`/`origins`, mixed legacy
 and extended scope fields, and fields for the other kind are `invalid_params`.
 Phone field presence is by key, even if its value is null, and its key sets are closed.
@@ -7040,8 +7250,8 @@ still `invalid_params`. Stored decode never consults the PSL.
 
 The shared rule crate parses every scope at deposit, put and use, legacy included.
 An exact host is nonempty lowercase ASCII DNS text: nonempty dot-separated labels,
-each containing only `a`–`z`, digits and `-`, with no edge hyphen, trailing dot or IP
-literal. A-labels (`xn--…`) are accepted, U-labels refused. The legacy grammar does not
+each containing only `a`–`z`, digits and `-`, with no edge hyphen or trailing dot, and not
+made only of numbers. An IP address follows its own rules ([Ports and IP addresses](#ports-and-ip-addresses-in-api-key-rules)). A-labels (`xn--…`) are accepted, U-labels refused. The legacy grammar does not
 add a separate label-length cap. Host grammar is checked before its 253-byte cap.
 A wildcard host is `*.` followed by that exact-host grammar and matches **exactly one**
 additional leftmost label: `*.x.y` matches `a.x.y`, not `x.y` or `a.b.x.y`.
@@ -7056,7 +7266,8 @@ must not decode to `.` or `..`. A prefix cannot end in `/`, so `/`, `/repos/a/` 
 `""` are refused. Grammar (including the trailing slash check) precedes the byte cap.
 The `*` in `/v1/*` is literal: it matches `/v1/*` and `/v1/*/x`, not `/v1/items`.
 
-API-key matching requires HTTPS, port 443, a matching host and either no prefix, an
+API-key matching requires HTTPS, the rule's port (443 without one), a matching host and
+either no prefix, an
 exact prefix, or a prefix followed by `/`. There is no percent-decoding during match:
 `/repos/%7E` does not match prefix `/repos/~`; `/repos/ab` does not match `/repos/a`,
 but `/repos/a/` and `/repos/a/x` do. A scope matches if any rule matches. With no prefix,
@@ -7246,8 +7457,9 @@ still lists and the lease-free operator list can identify unreadable rows. The
 extended `secret_store` audit frames kind, incarnation, scope_json, location for
 API keys and deposit_id for deposits; legacy payloads are unchanged.
 
-CLI put accepts repeatable `--rule <host[/prefix]>` for API keys. One exact rule
-maps to legacy host/prefix; one wildcard or multiple rules maps to `rules`.
+CLI put accepts repeatable `--rule <host[:port][/prefix]>` for API keys. One exact rule
+maps to legacy host/prefix; one wildcard, one rule with a port or multiple rules maps to
+`rules`. `--host <host[:port]>` takes a port too, and an IPv6 address stands in brackets.
 `--host`/`--path-prefix` remain and cannot mix with `--rule`. Repeatable `--origin`
 maps one login origin to legacy `origin` and multiple to `origins`. Location
 handling is unchanged. Help and the verb table must describe these forms.
@@ -7292,6 +7504,73 @@ Implementation of extended-scope vault readers and writers waits until an
 Existing published samples
 outside `multi-host/` stay unchanged. New numeric count boundaries require tests
 on both sides and registration in `docs/threshold-controls.txt` when implemented.
+
+### Ports and IP addresses in API-key rules
+
+Everywhere an API-key rule stands (`host` and `path_prefix`, beside `location` or as an entry
+of `rules`), an optional `port` may stand beside `host`: an integer from 1 to 65535. Without
+it the rule means 443. 443 is never written, and a rule that says it is `invalid_params`. No
+statement, record, reply or sync entry gets a new version tag, and a rule without a port
+keeps its bytes everywhere.
+
+`host` may also be an IP address, in one spelling: IPv4 as four decimal numbers without
+leading zeros, IPv6 compressed in lower case and without brackets. It takes no `*.`. Every
+other spelling is refused, never translated, and so is a name made only of numbers, such as
+`127.1`. These addresses are refused: `0.0.0.0/8`, `127.0.0.0/8`, `169.254.0.0/16`,
+`224.0.0.0/4`, `255.255.255.255`, `::`, `::1`, `fe80::/10`, `ff00::/8`, and IPv6 addresses
+that carry an IPv4 address. Private networks are allowed. `aft-secret-rules` owns these
+rules, like the rest of the grammar. A login origin has neither a port nor an address.
+
+A person sees `<host>[:<port>]<path_prefix>`, with an IPv6 address in brackets:
+`nas.home.example:8443/v1`, `192.0.2.10`, `[2001:db8::1]:8443`. The brackets never stand in
+data.
+
+**Order.** Rules sort by `(host, path_prefix, port)`, with a missing port counted as 443.
+Rules that differ only in the port are different rules.
+
+**One exact rule with a port.** The flat columns and the v1 byte forms have no place for a
+port. Such a scope is therefore stored in `scope_json` as an array with one entry, and its
+deposit and sealed body use the v2 byte forms. It is shown flat, with `port` beside `host`:
+in `secret.list`, in `ck-secret-use-statement/v1` (`/v2` when forwarded, `/v4` in fleet
+mode), `ck-secret-flow-statement`, permission records and synced values. It doesn't need
+`secret.multi_host`. `admin.secret_put` takes it as `{host, path_prefix?, port, location}` or
+in `rules`; send `rules`, because an older vault refuses that and could overlook `port`.
+`secret.deposit` takes it only in `rules`.
+
+**Bytes.** In the deposit AAD v2 and the sealed body v2, a rule with a port has one more field
+after its prefix: the port as decimal ASCII without leading zeros. A rule without a port has
+no such field. The sequence stays unambiguous: the entry count comes first, a host made only
+of digits is refused, and a location is never digits only, so a field of digits after a
+prefix can only be that rule's port.
+
+**Capability.** Whoever can show and check such a rule declares `secret-rule-port/v1`; this
+vault does. It saves a new secret whose rule names a port or an IP address, and files a card
+for one, only if Approvals (`cingulate`) and Code Tools (`aft`) on this computer each list the
+capability under `capabilities.provides` in `catalog.list`: the first shows the rule on the
+card, the second gives the key to a command. Without both, or without an answer, the vault
+refuses with `secret_port_unsupported` and stores nothing. The check comes after the
+multi-host setting for a new secret and after the grant lookup for a use, so a use that a
+permission already covers goes on. The offline command line can't ask and refuses as well.
+A vault with fleet permissions refuses in the same way while the `cingulate-grant` version it
+was built with can't sign such a rule: a key that can be saved but never used helps nobody.
+
+**Automations.** An automation names a host and a path and always means port 443. For
+`secret.request_flow_approval` and a flow-run `secret.use`, rules with a port don't exist. If
+only a rule with a port covers the host, the answer is the refusal for a destination that the
+secret doesn't cover. An IP address stands in a statement or a signed row only if the
+automation asked for exactly that address. A vault in forwarded mode doesn't record which
+address an approval showed, so there an automation can use an IP address only if it is the
+key's one host on port 443. What remains is written as any scope: one exact rule flat, more
+in `rules`.
+
+**Stored rows.** A row whose address isn't allowed any more stays in every list, can't be
+used and can be deleted. `secret.list` gives `unusable_reason: "address_refused"`, and
+`permissions.list` gives the `scope_label` `use <name> on an address that isn't allowed any
+more`. Any other damage is handled as before.
+
+`crates/credentials-module/tests/fixtures/secret-rule-port-v1/` holds recorded requests,
+replies and signed bytes. Approvals' cards for the same rules are vendored in
+`crates/credentials-module/tests/fixtures/cingulate/secret-rule-port-v1/`.
 
 ### Basic sign-in and name-less web requests
 
@@ -7342,7 +7621,7 @@ or null names remain `invalid_params`, not selection requests.
 
 Inside the same transaction as the grant check, the home vault counts active
 `agent_api_key` secrets with a location starting `authorization_basic:` whose
-scope covers the target. Only HTTPS on port 443 can match. Bearer, header, query,
+scope covers the target. Only HTTPS on the rule's port can match. Bearer, header, query,
 JSON-pointer, login and local-program secrets are never candidates. Coverage,
 not existing grants, decides ambiguity; overlapping rules on one secret count
 as one candidate.
@@ -7416,7 +7695,9 @@ The signature above is a 64-byte framing placeholder. Tests verify a real signat
 over the exact packet. In forwarded mode, without a grant, the reply has the same
 four members as `use.result.approval_required`, with a `ck-secret-local-use-statement/v1`
 statement carrying the vault-authored key identity and fingerprint, not a secret name.
-Fleet mode uses the status-only reply and agent attribution rule described for `secret.use`.
+Fleet mode uses the reply described for `secret.use`, with `request_id` and `expires_at_ms`
+and without a statement, its `pending_limit` with `reason: "declined"`, its way to wait and
+its agent attribution rule.
 
 Every `ck-secret-local-use-statement/v1` statement carries `agent_id`: a string
 when the scope names a Fonso, or `null` otherwise. Sudo statements carry
@@ -7826,6 +8107,7 @@ over the ManagementSurface; `packages/client/src/index.ts` remains unextended.
 |---|---|---|---|
 | `manifest.propose_binding` | Mutate | `reserved:plexus` | `{agent_id, app_id, app_slug, repo}` |
 | `manifest.propose_bindings` | Mutate | `reserved:plexus` | `{agent_id, app_id, app_slug, repos}` |
+| `manifest.propose_groups` | Mutate | `reserved:plexus` | `{}` |
 | `manifest.approve` | Mutate | paired approver route, through the paired-device pipeline | `{envelope_b64url, signature_b64url}` |
 | `manifest.latest` | Query | `reserved:aft` | `{}` |
 | `manifest.watch` | Query, held subscription (`WATCH` delivery) | `reserved:aft`, `reserved:plexus` | `{}` |
@@ -7842,12 +8124,12 @@ fields, such as `remedy_member`, sit beside `code` and `class`. Successes are
 distinction (§ 1a).
 
 The manifest home is the home for Fonso secrets, not a separate setting. A `Single` or
-`Home` vault serves all seven operations locally. A `Remote` vault serves report_active
-locally and forwards latest and watch. It refuses both propose operations and active_status with `not_found`, and
+`Home` vault serves all eight operations locally. A `Remote` vault serves report_active
+locally and forwards latest and watch. It refuses the three propose operations and active_status with `not_found`, and
 gives approve the phone pipeline's `secret_home_elsewhere` with `remedy_member`
 naming the home, before checking phone registration. `RemoteSetupIncomplete`
 refuses latest, watch and report_active with `remote_setup_incomplete`/`permanent`
-and `remedy_member`, refuses both propose operations and active_status with `not_found`, and gives
+and `remedy_member`, refuses the three propose operations and active_status with `not_found`, and gives
 approve the phone pipeline's `remote_setup_incomplete` (with `remedy_member` when
 the self id is set). An unreadable role gives `store_error`/`transient`.
 
@@ -8000,7 +8282,11 @@ It ignores the declined repositories of the newer operation, so a declined
 repository is asked for again, and it never clears them.
 
 A card is a `grant-payload/v2` grant with one row for each repository, in name
-order. A row names the holder, bot and repository and all three groups. The grant has
+order. A row names the holder, bot and repository, the groups Read, Change and Send, and
+each group that GitHub vocabulary v1.5 adds (Cancel and repeat test runs, Start test runs
+and releases) if the App's installation has the GitHub permissions that the group needs:
+`actions: write`. A repository whose card was approved without an added group is
+`already_bound` all the same. The grant has
 `decision:"use"`, no replacements, and no grant expiry. The card and delivery window
 last 24 hours from creation and the record targets only this computer. The Result is exactly
 `{status:"pending", proposal_id, grant_id, card_id}`, with `card_id:null` until
@@ -8074,6 +8360,9 @@ For the `pending` repositories the vault keeps at most one open card for each `a
 - None: the open card is withdrawn.
 - A card that the person has answered but whose signed record has not arrived is neither
   replaced nor withdrawn. The reply names it, also for an empty list.
+- While a card asks to [keep the permissions from before a join](#keeping-permissions-after-a-join)
+  and this bot is on it, the reply names that card, also for an empty list. `pending` then
+  means that it is asked there or by a later call. The vault files no other card for the bot.
 
 A card the person declines puts its repositories on the bot's declined list. A repository
 leaves that list when a call for this bot comes without it. So taking a repository off the
@@ -8105,6 +8394,66 @@ deadline. If the filing reply of such a card was lost, the vault reads the answe
 sends the same filing again to learn the card's id, and then withdraws it.
 
 See the [recorded replies](../crates/credentials-module/tests/fixtures/manifest-propose-bindings-v1/).
+
+#### One card for new groups
+
+`manifest.propose_groups {}` asks for the groups that the vault has learned since the bots
+got their permissions. In GitHub vocabulary v1.5 these are Cancel and repeat test runs, and
+Start test runs and releases. Service Connections calls it at its regular look, after its
+calls of `manifest.propose_bindings`. A vault that serves it advertises
+`bot-group-proposals/v1`. Admission is as for `manifest.propose_bindings`: only
+`reserved:plexus`, only in `grants` mode, and only on the vault that holds the Fonso secrets.
+The params are an empty object; anything else is `invalid_params`.
+
+The vault takes every live permission of a bot in a repository that lacks one of these
+groups, and drops:
+
+- a group that the person said no to for this bot, this repository and this group digest;
+- a group whose GitHub permissions the App's installation doesn't have. The two groups need
+  `actions: write`.
+
+All that is left goes on one card for all bots. A row names the holder, bot and repository,
+and only the missing groups. Read, Change and Send are never on this card. Otherwise it is a
+card like those for repositories: `grant-payload/v2`, `decision: "use"`, no replacements, no
+grant expiry, only this computer, open for 24 hours. A card has at most 64 rows, in the order
+of their row keys. The rows beyond that go on the next card, after this one is answered.
+
+At most one such card is open:
+
+- The same rows as on the open card: that card, whatever their order. A full card also stays
+  when more rows are waiting.
+- Other rows: a new card, and the old one is withdrawn.
+- No rows: the open card is withdrawn.
+- A card that the person has answered but whose signed record has not arrived is neither
+  replaced nor withdrawn.
+
+A yes adds a second grant beside the bot's first. Nothing is replaced, so a no or a lost
+record takes nothing away. The bot's repository is `already_bound` for
+`manifest.propose_bindings` with or without these groups, and
+[`bot_grants.active`](#reading-and-watching-bot-grants) doesn't change: it lists bots and
+repositories, never groups. The groups show in `permissions.list` and decide
+`credential.policy_token`.
+
+A no is remembered for each row and group of the card and never asked again by itself. So is
+the removal of the [row for starting](#the-row-for-starting-test-runs). To get
+such a group after all, a person removes the bot's row for the repository on the Permissions
+page and approves the card for that repository that follows; that yes also clears the no.
+
+The vault reads each App's installation at most once an hour, and again after five minutes if
+GitHub could not be read. A look by `manifest.propose_bindings` counts, too. While an
+installation can't be read, its rows stay on the open card and none are added; the other bots
+are not affected. So the card can appear up to an hour after a person accepts the new
+permission at GitHub.
+
+The result is exactly `{"status": "none", "rows": 0}` or
+`{"status": "pending", "card_id": "…", "rows": 39}`. `rows` is the number of rows on the open
+card. `card_id` is `null` until the vault knows the card's id. The refusals are listed under
+[domain refusals](#domain-refusals). `grant_revocations_pending` means that permissions may
+have been removed while this vault was off and it doesn't know them yet, or that the fleet is
+[paused](#pause-after-recovery-and-adoption); a yes must not outlive a removal. A refusal
+leaves the open card as it is.
+
+See the [recorded replies](../crates/credentials-module/tests/fixtures/manifest-propose-groups-v1/).
 
 ### Statement and proposer-filed consent card
 
@@ -8327,6 +8676,8 @@ In addition, callers outside each operation's admitted principal receive uniform
 | `manifest.propose_binding` | `transient` | `one_tap_disabled` (`policy` mode only); `fleet_unnamed` (`grants` mode only); `identity_unavailable`; `github_unavailable`; `stale_base`; `store_error` |
 | `manifest.propose_bindings` | `permanent` | `not_found` (not the home, or `policy` mode); `identity_mismatch`; `holder_not_bound`; `not_installed` (the App has no installation); `installation_unusable`; `installation_too_large`; `installation_permissions_invalid` |
 | `manifest.propose_bindings` | `transient` | `fleet_unnamed`; `identity_unavailable`; `github_unavailable`; `store_error` |
+| `manifest.propose_groups` | `permanent` | `not_found` (not the home, or `policy` mode) |
+| `manifest.propose_groups` | `transient` | `grant_revocations_pending`; `github_unavailable` (the 60 s ran out before anything was written); `store_error` |
 | `manifest.approve` — phone preflight | `permanent` | `phone_not_registered`; `secret_home_elsewhere` with `remedy_member`; `remote_setup_incomplete` (with `remedy_member` when known), exactly as `secret.approve` |
 | `manifest.approve` — phone preflight | `transient` | `pairing_unavailable`; `store_error`, exactly as `secret.approve` |
 | `manifest.approve` — after preflight | `permanent` | `manifest_setup_incomplete`; `approval_invalid`; `superseded`; `expired`; `policy_too_large`; `policy_binding_conflict`; `policy_identity_agent_mismatch` |
@@ -9932,10 +10283,22 @@ order; the first one that fails names the refusal:
 | `home_not_switched` | `home_member` | On a vault that does not hold the secrets, the holder's last verified sync key entry does not state `secrets_mode: "fleet"` (absent, `forwarded`, not exactly one bound stream, or a sync status older than five minutes) |
 | `bot_switch_not_run` | | The bot permission switch has not run on this vault |
 | `secrets_sync_disabled` | | The applied `secrets_sync` setting is off |
-| `approvals_capability_missing` | `capability` | Approvals does not declare `flow-install-grants/v1`, `grant-card-alternatives/v1`, `grant-card-batch/v1`, `secret-use-envelope/v1` or `secret-use-statement-fleet/v1` (the first missing one is named) |
+| `approvals_capability_missing` | `capability` | Approvals does not declare `flow-install-grants/v1`, `grant-card-alternatives/v1`, `grant-card-batch/v1`, `secret-use-envelope/v1`, `secret-use-statement-fleet/v1` or `consent-app-features/v1` (the first missing one is named) |
+| `sender_capability_missing` | `module`, `capability` | A module that sends secret calls for a Fonso does not declare `secret-use-fleet/v1`, so it could not wait for a card the vault files itself: `aft` (Code Tools), which must be installed, then `cerebellum` (Browser and Computer Use), if the catalog lists it (the first missing one is named). An installed module that is stopped or disabled counts by what it declared last. While the catalog says that it is not complete, a `cerebellum` it does not list counts as missing. An unreadable catalog names `aft` |
+| `apps_unreadable` | | Approvals did not answer `consent.app_features` (below), or this build cannot read the answer |
+| `apps_not_seen` | | No app that answers this person's cards has looked at them in the last 30 days |
+| `apps_feature_missing` | `kind`, `feature` | An app lacks a feature that the vault's new cards need, so Approvals would hide them from it. `kind` is `desktop`, `phone`, `other_computer` or `unknown`; the first app and its first missing feature are named |
 | `fleet_delivery_not_ready` | `computer` (member id or `null`) | Connected Devices cannot be read (`null`), or has never reported the current fleet's records caught up to this vault (this computer's id), so an answered card could not arrive |
 | `sync_not_live` | `computer` | A paired vault has not applied everything this vault delivered, something waits to be published to it, or it has a sync condition or unresolved conflict |
 | `readers_unconfirmed` | `readers` (ids, in list order) | A listed reader is missing from `confirmed_readers` |
+
+For the `apps_*` codes the vault calls Approvals on the route its cards are filed on:
+`consent.app_features {features: ["grant-card", "grant-card-secrets",
+"grant-card-alternatives", "secret-use-envelope"]}`. The answer is
+`{apps: [{kind, lacks}]}` with one entry for each app that looked at cards in the last
+30 days, and in `lacks` the features it does not have. Members the vault does not know
+are ignored, and an app of an unknown kind counts as an app. Approvals 0.78.0 is the
+first version that answers.
 
 Then both read the live agent heads from Agents and Projects
 (`agent.fleet_identity`) and inventory this vault's legacy grants with the
@@ -9965,10 +10328,13 @@ be read. It reads the inventory in a transaction it never commits, so it
 prepares, records and discards nothing.
 
 `start` answers a refusal with the route's `admin_refused` Error and a
-`<code>/<class>` message. The readiness refusals are `permanent`, with
+`<code>/<class>` message. The readiness refusals are `permanent`, except
+`apps_unreadable` and `apps_not_seen`, which are `transient`, with
 `remedy_member=<id>` for `home_not_switched`, `fleet_delivery_not_ready` and
 `sync_not_live` when a computer is named, `capability=<id>` for
-`approvals_capability_missing` and `readers=<id>,...` for
+`approvals_capability_missing`, `module=<id> capability=<id>` for
+`sender_capability_missing`, `kind=<kind> feature=<name>` for
+`apps_feature_missing` and `readers=<id>,...` for
 `readers_unconfirmed`. A refused start leaves no switch run open and nothing
 prepared. On success one transaction has written mode `fleet`, retired every
 legacy grant row except connection items (`retired` lists the ids per table)
@@ -10020,7 +10386,13 @@ commit is the one `start` makes: afterwards `status` reports `mode: "fleet"` wit
 `fleet.records_caught_up` at once. An old permission that has already ended is retired
 with the commit.
 
-If a condition is not met, nothing changes and nothing is reported as a fault. The vault
+If a condition is not met, nothing changes and nothing is reported as a fault. When a
+readiness check fails, the vault logs its refusal once, and again only when it changes;
+`ck auth secret switch status` says it in words while the vault runs. Both also apply while
+the vault waits for something that ends without help (a temporary permission, an open
+request, an unfinished switch, the group's name or records): the vault then makes the
+readiness checks every five minutes, and `status` names what must end first and what is
+still missing after it. The vault
 looks again after each write to its store, when the last open request or temporary
 permission ends, and every five minutes. A new vault and a vault from an older version
 follow the same rule. A vault with a lasting old permission stays in `forwarded` until
@@ -10109,7 +10481,9 @@ also refuses what an approval card could not be written without:
 vault knows no current fleet. For a Fonso without an App, it uses the
 [current default GitHub rules](#rule-sets-kinds-and-actions) only when no active
 policy exists. The CLI checks that the Fonso is live before using its display
-name or the operator's `--name` override. Prepare's `installed` state indicates
+name or the operator's `--name` override. `default_permissions` always asks for
+`actions: write`, also when the governing rules only read Actions, because a permission
+card can offer to cancel, repeat and start test runs. Prepare's `installed` state indicates
 the App is already visible to consumers, not a fresh check of GitHub.
 
 For a Fonso without an App here, the running vault also reads the Fonso's GitHub
@@ -10510,7 +10884,9 @@ pending mint (`fleet_epoch_pending`). The held fleet must have a current epoch
 that lists Self and none of that fleet's removed members; otherwise, including
 when Self is unset, it refuses `fleet_members_mismatch`. On success
 `adopted: true` makes the target current. The old fleet remains held only if it
-has epoch or removal rows.
+has epoch or removal rows. In the same transaction the vault writes down the permissions
+that were in effect here, for [one card that asks to keep them](#keeping-permissions-after-a-join).
+If it can't write them down, the call refuses `store_error` and nothing changes.
 
 `drop` deletes all epoch and removal rows for the held fleet, but keeps removal
 receipts, and replies `dropped: true`. It refuses the current fleet with
@@ -10538,6 +10914,60 @@ as pending, opening refuses
 `fleet_epoch_unavailable` (transient). For a held epoch, a bad tag, wrong aad or
 different caller's domain refuses `fleet_epoch_open_failed` (permanent).
 Pending epochs are never used to seal, open or export history.
+
+#### Keeping permissions after a join
+
+A lasting permission is signed for the fleet it was given in, so after `fleet.adopt` none
+of this computer's permissions counts. The vault asks once, by itself, to keep them.
+
+**What is on the list.** Exactly what is in effect on this computer when `fleet.adopt`
+commits: for bots, what `bot_grants.active` shows, with the actions that still count; for
+keys, what a release would find. A kind that the vault doesn't hold in fleet records then
+(bots in `policy` mode or on a vault that doesn't hold the secrets, secret permissions in
+`forwarded` mode) isn't written down. `fleet.name_current` is not a join: permissions move
+to the named fleet and nothing is asked. The bots' own open cards are withdrawn at the join,
+because their records name the former fleet.
+
+**When.** After `fleet.records_caught_up` for the new fleet has ended its pause. Until then
+the vault asks Connected Devices with `callosum.fleet_resync {}` every 60 seconds.
+
+**What gets on the card.** The vault looks at each row of the list again. It leaves off, for
+good, what has ended since: a permission removed on this computer or by its automation, a
+Fonso that Agents and Projects doesn't list as live, an App or key that is gone or has been
+replaced, a repository that the new fleet gave to another Fonso, what the new fleet already
+allows, and what a person has said no to: a repository on the bot's declined list, or a key
+that the same Fonso asked for after the join. A permission that ends within 24 hours of the
+filing is left off too and is asked for at its next use, because Approvals refuses a whole
+card as soon as one permission on it has ended.
+
+**The card.** An ordinary grant card with `decision:"keep_existing"`: `grant.records` for
+two or more records, or one record alone. Every record names the new fleet and only this
+computer, also if the old one listed several, and keeps the end the permission had. Bots
+come first, together in one record (one more for each different end). Each key has one
+record for each holder. A card has at most 32 records and 64 rows, the limits of Approvals;
+the rest goes on the next card after the first is answered. It is filed only if Approvals
+provides `grant-payload-v2/v1`, `grant-card-alternatives/v1` and `grant-card-batch/v1`.
+Without them the vault tries again every minute, and single cards work as usual.
+
+**One card for each permission.** While the card is open, and after a yes until the signed
+record has arrived, `manifest.propose_bindings` and `manifest.propose_binding` answer
+`pending` with this card's ids for a bot on it, and `secret.use` answers
+`approval_required` with this card's `request_id` for a Fonso and key on it. Between the join
+and the end of the pause, a bot on the list gets `pending` with `card_id: null`. Cards that
+asked singly in the meantime are withdrawn when this card is made. If something on the open
+card ends, the vault withdraws the card and files a new one for the rest.
+
+**The answer.** A yes counts when the signed records arrive. A no puts the repositories on
+the bots' declined lists; a key is asked for at its next use. Without an answer, or if
+Approvals refuses the card, a new card follows an hour later at the earliest. Fourteen days
+after the join the list is deleted.
+
+**Joining again.** If the computer goes back to the former fleet, its permissions count
+again and the card is withdrawn; a late yes gets `keep_existing_not_covered`. On a join of a
+third fleet before the answer, the unanswered rows stay on the list, together with what is in
+effect in the second one, and the 14 days begin again.
+
+See the [recorded samples](../crates/credentials-module/tests/fixtures/join-keep-permissions-v1/).
 
 Both batch operations require 1 through 256 items. Each item obeys the single
 operation's closed grammar (without `fleet`) and decoded field caps. The sum of
@@ -10947,7 +11377,9 @@ fields with the wrong type return `invalid_params`.
 
 After its secrets switch, by command or by itself, the vault holds approved secret
 permissions back until it has a `fleet.records_caught_up` newer than the switch. It asks for one with
-`callosum.fleet_resync {}` right after the switch, and every 60 seconds until it has one.
+`callosum.fleet_resync {}` right after the switch, and every 60 seconds until it has one. It
+does the same after a join while it has
+[permissions to ask for](#keeping-permissions-after-a-join).
 
 A container is the JSON object `{record, signer, signature, digests?, payload?}` of
 `cortexkit-fleet-records` 0.2.2, at most 107,350 bytes with all its whitespace. Without
@@ -11087,13 +11519,15 @@ by grant id. All eligible rows for the winning holder can take effect. Rows for
 other holders are `bound_to_other_agent` until the winner has no surviving
 rows. Both rules apply to v1 and v2 rows alike.
 
-Two kinds of card use `decision:"keep_existing"`: the bot migration card and the
-re-approval card of the secrets switch. All other cards that the vault files use
+Three kinds of card use `decision:"keep_existing"`: the bot migration card, the
+re-approval card of the secrets switch and the card
+[after a join](#keeping-permissions-after-a-join). All other cards that the vault files use
 `decision:"use"`. Stage one only passes a `keep_existing` grant for bots when its
 record id matches the active batch in phase `frozen`, and one for secrets or saved
 keys only when this vault prepared that record id in one of its own secrets switch
 runs. The ids of a committed run stay stored, so the rule gives the same answer
-after a restart and after the switch is complete. A foreign issuer still fails `issuer_invalid`
+after a restart and after the switch is complete. For the card after a join, the record id
+and digest must be those of a record that the vault made for its list. A foreign issuer still fails `issuer_invalid`
 first. A verified delivery past its deadline ends `window_ended` without
 reserving the id. For a verified, not-late batch the guard checks the following
 conditions in its writer transaction, in order; the first failure sets the
@@ -11415,7 +11849,9 @@ holding both the file and its PRF output can open it.
 
 **Seal.** Send `recovery.passkey_seal` with exactly `request_id`,
 `credential_id_b64url` (1 to 1,023 opaque bytes decoded), and
-`prf_output_b64url` (32 bytes decoded) in `params`. After admission:
+`prf_output_b64url` (32 bytes decoded, not all zero) in `params`. Some authenticators
+return 32 zero bytes when they have no PRF, and a file sealed under those would open for
+everybody. The app tells the person to choose another passkey. After admission:
 
 1. Validate the entire parameter object; missing, extra or non-string fields
    and invalid lengths or encodings refuse without touching the request.
@@ -11739,6 +12175,13 @@ member is required and unknown members are refused:
 | `payload_sha256` | 64 lowercase hex characters: SHA-256 of `u16be(len(credential_id)) \|\| credential_id \|\| kem_ciphertext \|\| sealed_prf`, using the decoded bytes |
 | `issued_at_ms` | Unix wall-clock milliseconds, a JSON integer in 0 through 2^53−1 |
 
+**The computer that asks.** The approver compares the statement's `computer` with the
+`fed-computer:` id of the computer whose card it is. It takes that id from its own
+connection to that computer, never from the card. When they differ it doesn't invoke the
+passkey, and the person can only decline. Otherwise a paired computer could file a card that names
+another one with a one-time key of its own, and would receive the PRF output that
+opens the other computer's recovery file.
+
 **Transport.** The approver derives a computer-bound input before invoking the
 passkey. Pass the derived 32 bytes as WebAuthn PRF `eval.first`, never the raw
 statement input:
@@ -11878,6 +12321,12 @@ Pinned frame bodies and a seed-based ML-KEM transport example:
 [recovery-passkey-phone-v2](../crates/credentials-module/tests/fixtures/recovery-passkey-phone-v2/)
 for the paired route, with the local desktop request, success and refusals in
 [recovery-passkey-phone-v3](../crates/credentials-module/tests/fixtures/recovery-passkey-phone-v3/).
+[recovery-passkey-phone-android-v1](../crates/credentials-module/tests/fixtures/recovery-passkey-phone-android-v1/)
+records a paired phone whose row says `attested_by: "android_key"`: sealed, refused with
+`approval_key_unproven` because the row names another key, and refused with
+`phone_not_registered`. The Rust crate
+[`cortexkit-recovery-file`](../crates/recovery-file/) decodes the statement, makes the
+transport payload and the envelope, and opens the file. It ships a copy of all three sets.
 
 ## 19e. Desktop recovery-key import (`recovery.key_import`)
 
@@ -12702,6 +13151,7 @@ with a 20-second deadline per call and never while a store write is open:
 |---|---|---|
 | `consent.request` | `{"kind":"vault_access","vault_access":{"statement_b64url":"<statement>"}}` | `{"elicitation_id":"<id>"}` |
 | `consent.withdraw` | `{"elicitation_id":"<id>"}` | the card's record, `withdrawn` for a pending card |
+| `consent.detach` | `{"elicitation_id":"<id>"}`, only for a card about a [saved secret](#secretuse-the-sender-contract) | the card's record, with `detached: true` for a pending card |
 | `consent.answers` | `{"since":<cursor>}`, `0` on first use | `{records, cursor, continuation?}` |
 | `consent.ack` | `{"cursor":<cursor>}` | `{"ok":true}` |
 
@@ -12793,8 +13243,8 @@ These rules apply:
   content for the same `dedup_key`, withdraws the open card and files a new card.
 
 The member applies to the migration card, a bot's card for new repositories
-(`manifest.propose_bindings`, and `manifest.propose_binding` in grants mode) and the card
-of the secrets switch.
+(`manifest.propose_bindings`, and `manifest.propose_binding` in grants mode), the card
+of the secrets switch and the card after a join.
 See the [recorded requests](../crates/credentials-module/tests/fixtures/grant-subject-names-v1/).
 
 | Source | Pinned revision | Vendored sample set | SHA-256 of `SHA256SUMS` |
@@ -12802,6 +13252,7 @@ See the [recorded requests](../crates/credentials-module/tests/fixtures/grant-su
 | Cingulate `test-vectors/grant-card-v2.3` | `grant-card-v2.3` (tag object `a82f52c7`, commit `56950bb650e66ddcd9b3634cfecd77850804aa6f`) | [Verbatim served samples](../crates/credentials-module/tests/fixtures/cingulate/grant-card-v2.3/) | `7b29b86b68c436e4c6a830be305535f336c64e710249752406c6ca571b8fcf39` |
 | Cingulate `test-vectors/grant-card-batch-v2` | tag `grant-card-batch-v2` | [Verbatim recorded samples](../crates/credentials-module/tests/fixtures/cingulate/grant-card-batch-v2/) | `3accae6b2dc099a356a1849cac961c966ad13c1770d12db1107a66fc849a1bca` |
 | Cingulate `test-vectors/flow-install-grants-v2` | tag `flow-install-grants-v2` | [Verbatim recorded samples](../crates/credentials-module/tests/fixtures/cingulate/flow-install-grants-v2/) | `00e8985baacc6228eeef1ecdf1151d8c3fba11374117771186aaa523f4700030` |
+| Cingulate `test-vectors/vault-late-answers-v1` | commit `f3d8fa1522768653f19040c158017a36e37c5b30` (no tag yet) | [Verbatim recorded samples](../crates/credentials-module/tests/fixtures/cingulate/vault-late-answers-v1/) | `fdb65375895d945412c3a3a711ab3624bc5d0c9831aeca17e33d18addf004ead` |
 
 ### Recorded samples
 

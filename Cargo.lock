@@ -50,6 +50,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "aft-secret-rules"
+version = "0.74.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "acfe820d343ae4551eb9ba7444811cdb92a0695a8ab76abb9836dd4e77f01fef"
+dependencies = [
+ "idna",
+ "serde",
+ "serde_json",
+ "zeroize",
+]
+
+[[package]]
 name = "aho-corasick"
 version = "1.1.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -525,7 +537,7 @@ version = "0.4.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "fa346e3139d181f2e4a484e4c34fb965a3da7362c80ec577f2a0532c999af77c"
 dependencies = [
- "aft-secret-rules",
+ "aft-secret-rules 0.63.6",
  "hex",
  "serde",
  "serde_jcs",
@@ -588,7 +600,7 @@ checksum = "e0921b3876b3a1df8a1c9f912e7f94342458022c2e84288015893d83c4d62a79"
 name = "claustrum-model"
 version = "0.6.0"
 dependencies = [
- "aft-secret-rules",
+ "aft-secret-rules 0.74.1",
  "base64 0.22.1",
  "chacha20poly1305",
  "chrono",
@@ -609,7 +621,7 @@ dependencies = [
 name = "claustrum-providers"
 version = "0.6.0"
 dependencies = [
- "aft-secret-rules",
+ "aft-secret-rules 0.74.1",
  "async-trait",
  "base64 0.22.1",
  "chrono",
@@ -669,6 +681,16 @@ name = "const-oid"
 version = "0.9.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c2459377285ad874054d797f3ccebf984978aa39129f6eafde5cdc8315b612f8"
+
+[[package]]
+name = "core-foundation"
+version = "0.9.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "91e195e091a93c46f7102ec7818a2aa394e1e1771c3ab4825963fa03e45afb8f"
+dependencies = [
+ "core-foundation-sys",
+ "libc",
+]
 
 [[package]]
 name = "core-foundation"
@@ -853,6 +875,22 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "57e7ea934b88f1cd195c79fdeb56bda1a4595252a444eba543689fda561ea7a4"
 
 [[package]]
+name = "cortexkit-recovery-file"
+version = "0.1.0"
+dependencies = [
+ "aws-lc-rs",
+ "base64 0.22.1",
+ "chacha20poly1305",
+ "getrandom 0.2.17",
+ "hkdf",
+ "ml-kem",
+ "serde",
+ "serde_json",
+ "sha2",
+ "zeroize",
+]
+
+[[package]]
 name = "cortexkit-rich-ui-syntax"
 version = "0.4.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -960,15 +998,19 @@ dependencies = [
 
 [[package]]
 name = "cortexkit-tls"
-version = "0.1.0"
+version = "0.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "cb8ca04837b02394e2692eb281e1c3dab499b1b224d1692bab501483947f9123"
+checksum = "051ade93e0e86daa8024925aca726cf191cfc1b51889e5f94b7d2da3eea05828"
 dependencies = [
+ "base64 0.22.1",
+ "percent-encoding",
  "rustls",
  "rustls-native-certs",
+ "system-configuration",
  "tracing",
  "webpki-root-certs",
  "webpki-roots 1.0.12",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -993,7 +1035,7 @@ dependencies = [
 name = "credentials-core"
 version = "0.6.0"
 dependencies = [
- "aft-secret-rules",
+ "aft-secret-rules 0.74.1",
  "argon2",
  "async-trait",
  "aws-lc-rs",
@@ -1006,6 +1048,7 @@ dependencies = [
  "cortexkit-fleet-records",
  "cortexkit-lease",
  "cortexkit-paths",
+ "cortexkit-recovery-file",
  "cortexkit-role-agent-data",
  "cortexkit-role-llm-runner",
  "cortexkit-store",
@@ -2868,7 +2911,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b7f4bc775c73d9a02cde8bf7b2ec4c9d12743edf609006c7facc23998404cd1d"
 dependencies = [
  "bitflags 2.13.1",
- "core-foundation",
+ "core-foundation 0.10.1",
  "core-foundation-sys",
  "libc",
  "security-framework-sys",
@@ -3302,6 +3345,27 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 2.0.119",
+]
+
+[[package]]
+name = "system-configuration"
+version = "0.7.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a13f3d0daba03132c0aa9767f98351b3488edc2c100cda2d2ec2b04f3d8d3c8b"
+dependencies = [
+ "bitflags 2.13.1",
+ "core-foundation 0.9.4",
+ "system-configuration-sys",
+]
+
+[[package]]
+name = "system-configuration-sys"
+version = "0.6.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8e1d1b10ced5ca923a1fcb8d03e96b8d3268065d724548c0211415ff6ac6bac4"
+dependencies = [
+ "core-foundation-sys",
+ "libc",
 ]
 
 [[package]]

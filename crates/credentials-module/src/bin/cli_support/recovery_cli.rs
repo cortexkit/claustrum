@@ -1227,7 +1227,7 @@ fn open_passkey_input(file: &PasskeyFile) -> Result<RecoveryKey, CliError> {
     {
         return Err(invalid.into());
     }
-    file.open(&Secret::new(*decoded))
+    file.open(&recovery::PrfOutput::new(*decoded))
         .map_err(|_| invalid.into())
 }
 

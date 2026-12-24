@@ -1,0 +1,28 @@
+[package]
+name = "cortexkit-recovery-file"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "The CortexKit vault's recovery key, its 24 words, the file a passkey opens, and the answer an app sends to make one."
+repository = "https://github.com/cortexkit/claustrum"
+readme = "README.md"
+keywords = ["recovery", "passkey", "vault", "cortexkit"]
+categories = ["authentication", "cryptography"]
+
+[dependencies]
+# Default features stay off, as in the vault. `aws-lc-sys` is what makes the crate link
+# on its own, without another crate in the build turning it on.
+aws-lc-rs = { version = "1.19.0", default-features = false, features = ["aws-lc-sys"] }
+base64 = { workspace = true }
+chacha20poly1305 = { workspace = true }
+getrandom = { workspace = true }
+hkdf = "0.12"
+serde = { workspace = true }
+# The first version with `Value::sort_all_objects`.
+serde_json = "1.0.129"
+sha2 = { workspace = true }
+zeroize = { workspace = true }
+
+[dev-dependencies]
+# Rebuilds the recorded key encapsulation from its seed, which AWS-LC does not offer.
+ml-kem = { version = "=0.2.3", features = ["deterministic"] }

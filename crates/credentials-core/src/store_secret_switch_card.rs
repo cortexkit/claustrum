@@ -199,7 +199,7 @@ pub(in crate::store) fn feed_needed(conn: &Connection, now: i64) -> rusqlite::Re
 }
 
 /// The record ids a grant card's feed record carries, ordinary or batch.
-fn card_record_ids(record: &Value) -> Vec<String> {
+pub(in crate::store) fn card_record_ids(record: &Value) -> Vec<String> {
     let grant = &record["grant"];
     let encoded: Vec<&str> = match grant["records"].as_array() {
         Some(entries) => entries

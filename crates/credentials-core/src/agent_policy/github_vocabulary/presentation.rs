@@ -173,7 +173,7 @@ pub(super) const V1_3_ADDED: &[(&str, &str, Effect)] = &[(
 )];
 
 const TEST_RUNS: &str = "github.group.test_runs";
-const START_RUNS: &str = "github.group.start_runs";
+use super::{START_RUNS_ACTION, START_RUNS_GROUP as START_RUNS};
 pub(super) const V1_5_GROUPS: &[super::DisplayEntry] = &[
     (TEST_RUNS, "Cancel and repeat test runs", Send),
     (START_RUNS, "Start test runs and releases", Send),
@@ -218,7 +218,7 @@ pub(super) const V1_5_ACTIONS: &[super::GroupedAction] = &[
         pre_reads: &["github.actions.job.get", "github.actions.run.get"],
     },
     super::GroupedAction {
-        display: ("github.actions.workflow.dispatch", "Start a workflow", Send),
+        display: (START_RUNS_ACTION, "Start a workflow", Send),
         group: START_RUNS,
         pre_reads: &[],
     },

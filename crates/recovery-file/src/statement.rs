@@ -101,15 +101,30 @@ impl Statement {
 
     /// Decode the `statement_b64url` of a card, with every check that needs no clock.
     ///
-    /// It refuses another relying party or KEM, unknown members, and JSON that is not
+    /// `computer` is the `fed-computer:` id of the computer whose card this is, from your
+    /// own connection to it and never from the card. A statement that names another
+    /// computer is refused: answering it would give the PRF output for that other
+    /// computer's recovery file to the one that filed the card.
+    ///
+    /// It also refuses another relying party or KEM, unknown members, and JSON that is not
     /// canonical, so [`Statement::encode`] gives back exactly the card's bytes.
-    pub fn decode(statement_b64url: &str) -> Result<Self, StatementInvalid> {
+    pub fn decode(statement_b64url: &str, computer: &str) -> Result<Self, StatementInvalid> {
+        let statement = Self::decode_for_any_computer(statement_b64url)?;
+        if statement.computer != computer {
+            return Err(StatementInvalid);
+        }
+        Ok(statement)
+    }
+
+    /// Like [`Statement::decode`], without the check of the computer. This is for the vault,
+    /// which reads back its own statements. An app must not answer what this returns.
+    pub fn decode_for_any_computer(statement_b64url: &str) -> Result<Self, StatementInvalid> {
         let bytes =
             decode_bounded(statement_b64url, 1, STATEMENT_MAX_BYTES).ok_or(StatementInvalid)?;
         Self::from_bytes(&bytes)
     }
 
-    /// Like [`Statement::decode`], for the canonical bytes themselves.
+    /// Like [`Statement::decode_for_any_computer`], for the canonical bytes themselves.
     pub fn from_bytes(bytes: &[u8]) -> Result<Self, StatementInvalid> {
         if bytes.len() > STATEMENT_MAX_BYTES {
             return Err(StatementInvalid);
@@ -213,7 +228,7 @@ mod tests {
     }
 
     fn decode_statement_json(value: &Value) -> Result<Statement, StatementInvalid> {
-        Statement::decode(&b64(canonical_bytes(value).unwrap()))
+        Statement::decode_for_any_computer(&b64(canonical_bytes(value).unwrap()))
     }
 
     #[test]
@@ -232,6 +247,26 @@ mod tests {
             "the raw input must never reach a passkey"
         );
         assert_eq!(evaluated, evaluated_prf_input(COMPUTER, &[0; 32]));
+    }
+
+    #[test]
+    fn decode_refuses_a_statement_that_names_another_computer() {
+        let card = b64(statement("r").encode().unwrap());
+        assert_eq!(
+            Statement::decode(&card, COMPUTER).unwrap().computer,
+            COMPUTER
+        );
+        for other in [
+            "fed-computer:fedcba9876543210fedcba9876543210",
+            &COMPUTER["fed-computer:".len()..],
+            "",
+        ] {
+            assert_eq!(
+                Statement::decode(&card, other).err(),
+                Some(StatementInvalid),
+                "{other}"
+            );
+        }
     }
 
     #[test]
@@ -257,7 +292,7 @@ mod tests {
             unhex("3b5a1e41433f823ab02abe071ca2d7af0c05edea9a5bdd62b0822ce103298252"),
         );
         assert_eq!(
-            Statement::decode(&b64(&expected))
+            Statement::decode_for_any_computer(&b64(&expected))
                 .unwrap()
                 .encode()
                 .unwrap(),
@@ -273,12 +308,12 @@ mod tests {
                 .replace(r#","v":"ck-vault-recovery-passkey-statement/v1""#, ""),
         ] {
             assert_eq!(
-                Statement::decode(&b64(noncanonical)).err(),
+                Statement::decode_for_any_computer(&b64(noncanonical)).err(),
                 Some(StatementInvalid)
             );
         }
         assert_eq!(
-            Statement::decode(&format!("{}=", b64(expected))).err(),
+            Statement::decode_for_any_computer(&format!("{}=", b64(expected))).err(),
             Some(StatementInvalid)
         );
     }

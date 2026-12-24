@@ -119,7 +119,7 @@ async fn file_sample_card_for(
         filing,
         json!({"kind":"vault_recovery_passkey", "vault_recovery_passkey":{"statement_b64url":encoded}})
     );
-    let statement = Statement::decode(encoded).unwrap();
+    let statement = Statement::decode_for_any_computer(encoded).unwrap();
     let computer = federation::decode_self_member(&roster);
     assert_eq!(
         computer,

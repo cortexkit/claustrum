@@ -9212,7 +9212,8 @@ mod tests {
                 let bytes = BASE64_URL_SAFE_NO_PAD
                     .decode(&filing.statement_b64url)
                     .unwrap();
-                let statement = Statement::decode(&filing.statement_b64url).unwrap();
+                let statement =
+                    Statement::decode_for_any_computer(&filing.statement_b64url).unwrap();
                 let id = format!("card-{}", statement.request_id);
                 filing.complete(Some(id.clone()), deadline).unwrap();
                 let payload = seal_answer(&bytes, CREDENTIAL_ID, &PRF_OUTPUT).unwrap();

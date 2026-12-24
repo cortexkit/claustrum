@@ -1764,7 +1764,7 @@ fn tombstone(id: &str) -> Value {
 }
 
 fn phone_id(filing: &Filing) -> String {
-    PhoneStatement::decode(&filing.statement_b64url)
+    PhoneStatement::decode_for_any_computer(&filing.statement_b64url)
         .unwrap()
         .request_id
 }
@@ -1814,7 +1814,7 @@ async fn phone_fifth_filing_is_busy_while_four_replies_are_held() {
         let gate = Arc::clone(&gate);
         Box::pin(async move {
             let statement = params["vault_recovery_passkey"]["statement_b64url"].as_str().unwrap();
-            let id = PhoneStatement::decode(statement).unwrap().request_id;
+            let id = PhoneStatement::decode_for_any_computer(statement).unwrap().request_id;
             assert_eq!(params, json!({"kind":"vault_recovery_passkey", "vault_recovery_passkey":{"statement_b64url":statement}}));
             gate.wait().await;
             card_reply(&id)

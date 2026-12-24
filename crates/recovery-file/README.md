@@ -36,9 +36,11 @@ The vault never shows the recovery key to the app that makes the file. It puts a
 person's inbox, and the app answers the card. The card carries a **statement**: which
 computer asks, for which recovery key, a PRF input, and a one-time public key.
 
-1. **Decode the card.** `Statement::decode` checks everything that can be checked without a
-   clock. Refuse the card if the time is past `expires_at_ms`. Show the person which computer
-   asks. Look up its name with `computer`.
+1. **Decode the card.** Give `Statement::decode` the card's statement and the `fed-computer:`
+   id of the computer that showed you the card. Take that id from your own connection, never
+   from the card. A statement that names another computer is refused, as is everything else
+   that can be checked without a clock. Offer only "Decline" then, and also when the time is
+   past `expires_at_ms`. Show the person the name of the computer that asks.
 2. **Ask the passkey.** Create a passkey for `recovery.cortexkit.io` or let the person choose
    one, with the PRF extension. The PRF input is `statement.evaluated_prf_input()`, never the
    statement's `prf_input_b64url`. The evaluated input is bound to the computer that asks.
@@ -67,6 +69,7 @@ struct Assertion {
 
 fn answer_card(
     statement_b64url: &str,
+    computer: &str,
     device_fingerprint: &str,
     now_ms: u64,
     ask_passkey: impl Fn([u8; 32]) -> Assertion,
@@ -74,7 +77,7 @@ fn answer_card(
     send: impl Fn([(&str, String); 5]) -> Vec<u8>,
 ) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
     // 1. Decode the card.
-    let statement = Statement::decode(statement_b64url)?;
+    let statement = Statement::decode(statement_b64url, computer)?;
     if now_ms >= statement.expires_at_ms {
         return Err("the card has expired".into());
     }

@@ -11695,6 +11695,13 @@ member is required and unknown members are refused:
 | `payload_sha256` | 64 lowercase hex characters: SHA-256 of `u16be(len(credential_id)) \|\| credential_id \|\| kem_ciphertext \|\| sealed_prf`, using the decoded bytes |
 | `issued_at_ms` | Unix wall-clock milliseconds, a JSON integer in 0 through 2^53−1 |
 
+**The computer that asks.** The approver compares the statement's `computer` with the
+`fed-computer:` id of the computer whose card it is. It takes that id from its own
+connection to that computer, never from the card. When they differ it doesn't invoke the
+passkey, and the person can only decline. Otherwise a paired computer could file a card that names
+another one with a one-time key of its own, and would receive the PRF output that
+opens the other computer's recovery file.
+
 **Transport.** The approver derives a computer-bound input before invoking the
 passkey. Pass the derived 32 bytes as WebAuthn PRF `eval.first`, never the raw
 statement input:

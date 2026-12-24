@@ -233,7 +233,7 @@ fn check_exchange(answer_set: &str, fingerprint: &str) {
     let transport = json(CARD, "transport-vector.json");
     let bytes = fs::read(directory(CARD).join("statement.json")).unwrap();
     let card = json(CARD, "card.filing.json");
-    let statement = Statement::decode(
+    let statement = Statement::decode_for_any_computer(
         card["vault_recovery_passkey"]["statement_b64url"]
             .as_str()
             .unwrap(),

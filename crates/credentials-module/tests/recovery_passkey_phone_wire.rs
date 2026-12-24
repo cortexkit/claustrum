@@ -292,7 +292,7 @@ fn check_exchange(
         value(samples, "card.filed.json"),
         json!({"elicitation_id": ELICITATION_ID})
     );
-    let statement = Statement::decode(
+    let statement = Statement::decode_for_any_computer(
         card["vault_recovery_passkey"]["statement_b64url"]
             .as_str()
             .unwrap(),

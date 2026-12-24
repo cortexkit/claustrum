@@ -470,9 +470,17 @@ async fn an_empty_vault_on_a_paired_computer_gets_every_key_back() {
     enum Others {
         On,
         Off,
+        /// Off, and the hub has lost the old vault's lists. The new vault can't tell that
+        /// there was one, so only the readers' own rule keeps the keys.
+        OffAndHubForgot,
         OneAfterAnother,
     }
-    for others in [Others::On, Others::Off, Others::OneAfterAnother] {
+    for others in [
+        Others::On,
+        Others::Off,
+        Others::OffAndHubForgot,
+        Others::OneAfterAnother,
+    ] {
         let mut mesh = Mesh::<3>::new("restore-replaced-vault", false).await;
         mesh.start_all().await;
         let [a, b, c] = &mut mesh.vaults;
@@ -495,17 +503,25 @@ async fn an_empty_vault_on_a_paired_computer_gets_every_key_back() {
             b.answer(&[a, c]);
             c.answer(&[a, b]);
         }
+        if others == Others::OffAndHubForgot {
+            mesh.hub.lose_sync_entry(&a.box_id, &b.box_id);
+            mesh.hub.lose_sync_entry(&a.box_id, &c.box_id);
+        }
         a.start(&mesh.hub);
         if others != Others::On {
             // The new vault's first lists are on the hub before anyone else wakes up.
             until(|| a.delivered(b) > 0 && a.delivered(c) > 0).await;
+            if others == Others::OffAndHubForgot {
+                let first = entry(&mesh.hub, a, b).unwrap();
+                assert!(first.get("abandon_id").is_none(), "{first}");
+            }
             b.start(&mesh.hub);
         }
         values(&[a, b], X, Some("made on a")).await;
         values(&[a, b], Y, Some("made on b")).await;
         match others {
             Others::On => {}
-            Others::Off => c.start(&mesh.hub),
+            Others::Off | Others::OffAndHubForgot => c.start(&mesh.hub),
             Others::OneAfterAnother => {
                 b.stop();
                 c.start(&mesh.hub);

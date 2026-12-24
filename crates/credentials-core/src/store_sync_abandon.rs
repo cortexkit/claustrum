@@ -1156,6 +1156,39 @@ mod tests {
     }
 
     #[test]
+    fn a_report_about_an_older_version_does_not_delete_the_newer_value() {
+        for (reported, kept) in [(1, true), (2, false)] {
+            let (_root, store) = rig(&format!("sync-abandon-deleted-{reported}"), 74);
+            enable(&store);
+            let id = add(&store, DELETED);
+            store
+                .overwrite_unconditional_audited(
+                    DELETED,
+                    &record(b"renewed"),
+                    AuditCtx::admin(AuditOp::Put),
+                )
+                .unwrap();
+            assert_eq!(backing(&store, DELETED), (id.clone(), 2));
+            let token = begin(&store, true);
+            let mut list = list(1, 5);
+            list["for_you"]["deleted"] = json!([{"item_id":id, "version":reported}]);
+            let feedback = facts(&store, B, 1, &list);
+            assert!(matches!(
+                store
+                    .check_sync_restore(OWN, Some(&token), &[peer(B, Some(&feedback))], || true)
+                    .unwrap(),
+                SyncRestoreOutcome::Restore(SyncAbandonOutcome::Abandoned { .. })
+            ));
+            if kept {
+                payload_is(&store, DELETED, b"renewed");
+                assert_ne!(backing(&store, DELETED).0, id);
+            } else {
+                assert!(matches!(store.get(DELETED), Err(StoreOpError::NotFound)));
+            }
+        }
+    }
+
+    #[test]
     fn abandon_unreadable_kept_only_value_reports_blockage_without_partial_changes() {
         let (_root, store) = rig("sync-abandon-unreadable", 65);
         let kept = add(&store, KEPT);

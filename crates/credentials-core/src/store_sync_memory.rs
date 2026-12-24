@@ -471,6 +471,22 @@ mod tests {
             "it stays remembered here"
         );
 
+        // The oldest of all is one that A still shows: it hasn't confirmed that deletion.
+        store
+            .remove_audited("opaque:item-1", AuditCtx::vault(AuditOp::Remove))
+            .unwrap();
+        store
+            .fenced_write(|tx| tx.execute("DELETE FROM sync_replace_notes", []))
+            .unwrap();
+        age(&store, 1, 500);
+        let room = MAX_SYNC_PLAINTEXT_BYTES - size(&list(0));
+        let mut shown = list(room + 1);
+        assert_eq!(shown.for_you.deleted.len(), 2901);
+        assert!(fit(&mut shown));
+        assert_eq!(shown.for_you.deleted.len(), 2900);
+        assert_eq!(shown.for_you.deleted[0].item_id, id(1), "A still shows it");
+        assert_eq!(shown.for_you.deleted[1].item_id, id(101), "the next goes");
+
         // Not confirmed: another current computer's latest list is unknown.
         store
             .fenced_write(|tx| {
@@ -482,6 +498,6 @@ mod tests {
             .unwrap();
         let mut unconfirmed = list(room + 1);
         assert!(!fit(&mut unconfirmed));
-        assert_eq!(unconfirmed.for_you.deleted.len(), 2900);
+        assert_eq!(unconfirmed.for_you.deleted.len(), 2901);
     }
 }

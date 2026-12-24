@@ -220,6 +220,12 @@ pub mod hub_test_support {
                 .map(|entry| entry.revision)
         }
 
+        /// Remove a writer's list, as if the hub had lost it.
+        pub fn lose_sync_entry(&self, writer_box: &str, recipient_box: &str) {
+            let key = format!("{writer_box}.{recipient_box}");
+            self.0.delete(SYNC_BUCKET, &key).unwrap();
+        }
+
         /// Install raw bytes on the test hub, optionally using the previous value as a fixture.
         pub async fn rewrite_sync_entry(
             &self,

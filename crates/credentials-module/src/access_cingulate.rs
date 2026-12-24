@@ -31,6 +31,8 @@ use crate::{
 
 #[path = "access_cingulate_agent_cards.rs"]
 mod agent_cards;
+#[path = "access_cingulate_join.rs"]
+pub(crate) mod join;
 // The module tests below drive the store directly with the wall clock.
 #[cfg(test)]
 use crate::secret_phone::wall_now_ms;

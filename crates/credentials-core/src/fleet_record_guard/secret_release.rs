@@ -18,14 +18,25 @@ impl FleetRecordGuard {
         now: u64,
         includes: impl Fn(&AcceptedGrant, &GrantRow) -> bool,
     ) -> rusqlite::Result<Vec<FleetSecretUse>> {
+        self.fleet_secret_use_candidates_in(tx, &tx.current_fleet()?, now, includes)
+    }
+
+    /// The same rows among the records of `fleet`. Only those of the current fleet may be
+    /// used; a former fleet's are read to ask the person whether to keep them.
+    pub(super) fn fleet_secret_use_candidates_in(
+        &self,
+        tx: &FleetRecordTransaction<'_, '_>,
+        fleet: &str,
+        now: u64,
+        includes: impl Fn(&AcceptedGrant, &GrantRow) -> bool,
+    ) -> rusqlite::Result<Vec<FleetSecretUse>> {
         if !tx.permission_mode_is_fleet()? {
             return Ok(Vec::new());
         }
-        let fleet = tx.current_fleet()?;
-        let grants = tx.accepted_grants(&fleet)?;
+        let grants = tx.accepted_grants(fleet)?;
         let replacements = effect::replacements(&grants);
-        let mut actions = effect::surviving_actions(tx, &fleet, &grants, now)?;
-        effect::subtract_local_removals(tx, &fleet, &mut actions)?;
+        let mut actions = effect::surviving_actions(tx, fleet, &grants, now)?;
+        effect::subtract_local_removals(tx, fleet, &mut actions)?;
         let mut candidates = Vec::new();
         for grant in &grants {
             if !serves_on(grant, self.machine_id(), now)
@@ -55,6 +66,7 @@ impl FleetRecordGuard {
                         key: grant.key.clone(),
                         pin: stored.binding.subject,
                         first_released: stored.first_released,
+                        expires_at_ms: grant.expires_at_ms,
                     });
                 }
             }

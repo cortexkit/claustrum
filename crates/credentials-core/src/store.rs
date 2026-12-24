@@ -129,6 +129,8 @@ const DROP_BROKER_ACTION_SCHEMA_VERSION: u32 = 86;
 const BOT_GROUP_CARDS_SCHEMA_VERSION: u32 = 87;
 /// Removals of one action of a permission row, and of a row of several grants at once.
 const FLEET_ACTION_REMOVALS_SCHEMA_VERSION: u32 = 88;
+/// The permissions of a former fleet that one card asks to keep after a join.
+const FLEET_JOIN_SCHEMA_VERSION: u32 = 89;
 #[path = "store_this_computer_only.rs"]
 mod this_computer_only;
 pub use this_computer_only::{
@@ -2224,6 +2226,7 @@ mod gh_proposals;
 
 #[path = "store_bot_grant_proposals.rs"]
 mod bot_grant_proposals;
+pub(crate) use bot_grant_proposals::bot_grant_row;
 pub use bot_grant_proposals::{
     BotGrantCard, BotGrantList, BotGrantListInput, BotGrantProposal, BotGrantProposalOutcome,
     BotGrantRepositoryStatus, BotGroupCard, BotLackingGroups, InstallationPermissions,

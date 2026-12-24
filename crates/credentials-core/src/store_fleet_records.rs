@@ -18,6 +18,8 @@ pub(crate) mod flow_bindings;
 mod flow_install_status;
 #[path = "store_fleet_record_grants.rs"]
 mod grants;
+#[path = "store_fleet_join.rs"]
+pub(crate) mod join;
 #[path = "store_fleet_record_keys.rs"]
 mod keys;
 #[path = "store_fleet_local_revokes.rs"]
@@ -40,6 +42,10 @@ pub(crate) mod secrets;
 #[path = "store_fleet_record_suppression.rs"]
 mod suppression;
 pub use grants::{AcceptedGrant, GrantRow, RecordRemoval, StoredAction, StoredGroup};
+pub use join::{
+    JoinCardAttempt, JoinCounts, JoinEvent, JoinStep, JoinWithdrawal, MAX_JOIN_KEEP_AGE_MS,
+    MIN_JOIN_CARD_PAUSE_MS,
+};
 pub(crate) use keys::discard_for_recovery;
 pub use keys::{
     DesktopKeyChange, DeviceObservation, DeviceSnapshot, LocalDeviceObservation, PeerKey,
@@ -530,6 +536,10 @@ impl FleetRecordTransaction<'_, '_> {
     }
 
     pub(super) fn connection(&self) -> &rusqlite::Connection {
+        self.tx
+    }
+
+    pub(super) fn transaction(&self) -> &Transaction<'_> {
         self.tx
     }
 

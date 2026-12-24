@@ -1078,6 +1078,14 @@ The [bot-grants switch producer samples](../crates/credentials-module/tests/fixt
 show dry-run, status and grant delivery replies from a test vault, without
 requiring a live migration to inspect their shapes.
 
+**After this computer joins another group.** Its bots can't write until you answer one card,
+"Keep these permissions?", which the vault files by itself shortly after the join. One yes
+gives the bots back exactly what they had. If the card doesn't appear, look for
+`the card for the permissions from before the join changed` in the vault's log: a line with
+`code=filed` says that Approvals has it. Without such a line, update Approvals and check that
+Connected Devices is running; the vault tries again every minute. After a no, a bot isn't
+asked about again for the same repository. An unanswered card comes again for 14 days.
+
 ### Fonso secrets: keys a Fonso uses without seeing them
 
 Fonso secrets are a separate record kind that no credential id, handle, credential grant
@@ -1285,6 +1293,13 @@ After the switch, a device whose approval key this vault sees for the first time
 requests that were already waiting. A device that was removed and paired again can't: signing
 such a request gets `pairing_revoked` and ends the request, so ask for the secret again and
 answer the new card.
+
+**After this computer joins another group**, Fonsos and automations can't use saved keys until
+you answer the card "Keep these permissions?", the same one that is about the bots. The
+permissions from before the join stay in the vault but don't count in the new group; if the
+computer goes back to its former group before you answer, the card disappears and they count
+again. After a no, a key is asked for again when a Fonso next needs it. An "allow for an hour"
+isn't on the card.
 
 ### Operator-terminal signing keys
 

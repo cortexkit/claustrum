@@ -57,6 +57,7 @@ pub struct FleetSecretUse {
     pub(crate) key: RecordKey,
     pub(crate) pin: SecretPin,
     pub(crate) first_released: bool,
+    pub(crate) expires_at_ms: Option<u64>,
 }
 
 /// A flow preparation and the request id its reply names. A repeat request for the same

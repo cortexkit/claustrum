@@ -27,6 +27,7 @@ mod effect;
 mod fixed_ids;
 mod flow_bindings;
 mod inventory;
+mod join_keep;
 mod keybook;
 mod off_target;
 mod record_sign;
@@ -54,6 +55,7 @@ pub(crate) use inventory::{
     fleet_inventory_for, fleet_permission_rows, fleet_permission_target,
     withhold_uncovered_fallbacks,
 };
+pub(crate) use join_keep::note_join;
 pub use keybook::{FleetKeyBook, KeyBookSnapshot};
 pub(crate) use off_target::list_inert_secret_copies;
 pub use off_target::{InertSecretCopy, InertSecretCopyRow};
@@ -75,6 +77,7 @@ pub(crate) use secret_removal::{
 };
 pub use secret_switch::{
     SecretSwitchPlan, SecretSwitchPreparation, SwitchCard, MAX_SWITCH_CARD_RECORDS,
+    MAX_SWITCH_CARD_ROWS,
 };
 pub use secret_switch_automatic::AutomaticSwitch;
 
@@ -121,6 +124,8 @@ pub struct RecheckWork {
     pub retry: bool,
     pub next_deadline_ms: Option<u64>,
     /// The secrets switch is committed, but no caught-up notice newer than it has arrived.
+    /// Or permissions of a former fleet wait to be asked for until the joined fleet's
+    /// records are here.
     pub awaiting_catch_up: bool,
 }
 
@@ -130,6 +135,8 @@ struct Evaluation<'a> {
     migration_id: Option<&'a str>,
     /// The record ids of this vault's own secrets switch runs.
     secret_switch_records: BTreeSet<String>,
+    /// Digests by record id of the records that ask to keep a former fleet's permissions.
+    join_records: BTreeMap<String, String>,
     /// Digests by record id of the grants accepted before a recovery and not delivered again.
     recovered_grants: BTreeMap<String, String>,
     now: u64,
@@ -368,6 +375,7 @@ impl FleetRecordGuard {
                     fleet: &tx.current_fleet()?,
                     migration_id: migration_id.as_deref(),
                     secret_switch_records: tx.secret_switch_record_ids()?,
+                    join_records: tx.join_card_records()?,
                     recovered_grants: tx.recovered_grants()?,
                     now,
                     keys: keys.flatten(),
@@ -470,7 +478,8 @@ impl FleetRecordGuard {
             };
             let catch_up = tx.secret_catch_up_status()?;
             let fleet = tx.current_fleet()?;
-            work.awaiting_catch_up = !fleet.is_empty() && catch_up == SecretCatchUpStatus::Pending;
+            work.awaiting_catch_up = !fleet.is_empty()
+                && (catch_up == SecretCatchUpStatus::Pending || tx.join_awaits_records(&fleet)?);
             work.retry |= !fleet.is_empty() && tx.has_off_target_containers(&fleet)?;
             let mut deadline = |time| {
                 if time > now_ms {

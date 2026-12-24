@@ -176,6 +176,7 @@ fn decline(tx: &Transaction<'_>, card: &Card, now: i64) -> rusqlite::Result<()> 
                 now.saturating_add(DECLINE_PAUSE_LIMIT_MS)
             ],
         )?;
+        crate::store::fleet_records::join::refuse_agent_secret(tx, agent, &card.secret_name)?;
     }
     reject(tx, &card.request_id)
 }

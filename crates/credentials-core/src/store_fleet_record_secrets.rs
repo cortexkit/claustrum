@@ -65,6 +65,7 @@ pub(in crate::store) fn cancel_flow_preparations(
     if !secret_permission_schema_present(conn)? {
         return Ok(());
     }
+    super::join::end_flow(conn, install, version)?;
     conn.execute(
         "INSERT OR IGNORE INTO secret_prepared_cancellations (record_id, cancelled_at_ms)
          SELECT record_id, ?3 FROM secret_prepared_records

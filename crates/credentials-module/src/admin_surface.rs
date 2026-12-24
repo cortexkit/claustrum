@@ -56,7 +56,7 @@ use crate::operator_admission::{OperatorBind, RouteEpochMap};
 #[path = "github_app_admin.rs"]
 mod github_app_admin;
 #[path = "secret_switch_admin.rs"]
-mod secret_switch_admin;
+pub(crate) mod secret_switch_admin;
 
 /// Challenge TTL. Long enough for a CLI to resolve the keychain key and MAC the op;
 /// short enough that a captured nonce is stale quickly (an attacker also needs the

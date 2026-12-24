@@ -24,6 +24,8 @@ use crate::{
 
 #[path = "manifest_propose_groups_tests.rs"]
 mod groups;
+#[path = "../tests/support/join_keep_permissions.rs"]
+mod join_permissions;
 #[path = "manifest_propose_bindings_samples.rs"]
 mod samples;
 

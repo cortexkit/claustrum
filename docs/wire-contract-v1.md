@@ -5770,7 +5770,7 @@ computer has no secret for; it is omitted when there are none. Until `catch_up.c
 is true, every `fleet_grants` is empty and `ssh_keys` and `other_computers` are absent.
 
 `<grant>` is `{grant_id, holder, duration, expires_at_ms?, record_digest?, methods?,
-local_use?, last_use_ms?, state}`. `grant_id` is the record id (32 lowercase hex) of a
+local_use?, last_use_ms?, state, removing?}`. `grant_id` is the record id (32 lowercase hex) of a
 record-backed grant, or a local grant's local id. `holder` is `{kind: "agent", agent_id,
 workers}` or `{kind: "flow", flow_id, version, install_id}`; a local grant's `agent_id`
 is `null` when it names no agent, and its `workers` is `false`. `duration` is `once`,
@@ -5791,7 +5791,9 @@ removal has started (here with `secret.revoke_grant`, or by a verified revoke fr
 elsewhere) and that computer has reported `absent` for the record. Everything else is
 `unconfirmed`. So after `secret.revoke_grant` returns, the grant keeps its `live`, `held` or
 `unconfirmed` until its computer reports it gone: that computer keeps serving it until it
-has received the signed revoke. A copy is never `live` on an old or missing report. An `other_computers[].secrets[]` entry carries that computer's
+has received the signed revoke. For that time the copy carries `removing: true` on every
+device, and a reader offers no second removal; the member is absent otherwise. Only another
+computer's grant has it. A copy is never `live` on an old or missing report. An `other_computers[].secrets[]` entry carries that computer's
 last fresh report about the name: its `sync` member when the name is synced there, or
 `local: true` when it is that computer's own unsynced secret. Without a fresh report it
 carries neither, and readers must not take it for the same secret as a local one of that
@@ -6707,7 +6709,12 @@ must equal its stored statement digest; `request_expires_at_ms` − pending life
 86,400,000 ms for flow requests and 600,000 ms for Fonso and delete requests, and the
 120,000 ms allow for a device whose clock is behind the vault's;
 |vault now − `issued_at_ms`| ≤ 120,000 (an [exact resend](#secretapprove) of an accepted
-envelope is answered before these checks); the statement's `member_id` must equal the current
+envelope is answered before these checks). A device whose own clock may be wrong can take
+`issued_at_ms` from the clock of the computer whose vault checks it: Approvals' `servedAtMs`
+(feature `served-time`) plus the time since that reply arrived, measured on the device. It
+does this only when that vault runs on the computer that served the time, and for
+[vault access](#accessapprove) envelopes the same way. Times inside a record that the vault
+prepared stay as they are. The statement's `member_id` must equal the current
 self member id; the duration must be
 offered and `grant_expires_at_ms` exact; a live record must have the statement's
 incarnation, and for approval the statement's `secret.kind` and `use` must equal the

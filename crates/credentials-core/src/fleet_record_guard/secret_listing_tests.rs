@@ -543,11 +543,13 @@ async fn a_removed_copy_lists_removed_only_once_its_target_reports_it_gone() {
         let reports = report.map_or_else(GrantStateReports::new, |report| {
             reports(&[(OTHER, &copy, report)])
         });
-        page(&store, &reports)["other_computers"][0]["secrets"][0]["fleet_grants"][0]["state"]
-            .clone()
+        let row =
+            page(&store, &reports)["other_computers"][0]["secrets"][0]["fleet_grants"][0].clone();
+        (row["state"].clone(), row.get("removing").cloned())
     };
+    let removing = |state: &str| (json!(state), Some(json!(true)));
     let live = || Some(report(ReportedGrantState::Live, PAGE_NOW));
-    assert_eq!(state(live()), "live");
+    assert_eq!(state(live()), (json!("live"), None));
     // The signed revoke is only queued here; it hasn't reached the target or come back.
     assert_eq!(
         store
@@ -559,18 +561,19 @@ async fn a_removed_copy_lists_removed_only_once_its_target_reports_it_gone() {
         .next_local_fleet_revoke(MACHINE, "")
         .unwrap()
         .is_some());
-    // The other computer still serves it, or nothing is known, and the page says so.
-    assert_eq!(state(live()), "live");
+    // The other computer still serves it, or nothing is known. The page says so, and that
+    // the removal is under way.
+    assert_eq!(state(live()), removing("live"));
     assert_eq!(
         state(Some(report(ReportedGrantState::Held, PAGE_NOW))),
-        "held"
+        removing("held")
     );
-    assert_eq!(state(None), "unconfirmed");
+    assert_eq!(state(None), removing("unconfirmed"));
     // Its report that the grant is gone stays true however old the report gets.
     for age in [0, GRANT_STATE_FRESH_MS + 1] {
         assert_eq!(
             state(Some(report(ReportedGrantState::Absent, PAGE_NOW - age))),
-            "removed"
+            (json!("removed"), None)
         );
     }
 }

@@ -190,6 +190,7 @@
                         "workers": false
                       },
                       "record_digest": "929e35301b9ae0c3ca029b41293db105873857a4dee28492f9460565d14bedc1",
+                      "removing": true,
                       "state": "live"
                     }
                   ],
@@ -241,6 +242,7 @@
                         "workers": false
                       },
                       "record_digest": "929e35301b9ae0c3ca029b41293db105873857a4dee28492f9460565d14bedc1",
+                      "removing": true,
                       "state": "live"
                     }
                   ],

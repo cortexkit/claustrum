@@ -194,6 +194,7 @@ fn ssh_keys(tx: &rusqlite::Transaction<'_>) -> rusqlite::Result<Vec<Value>> {
 /// then by secret name. A copy's state is what its target last reported, and without a fresh
 /// report it is `unconfirmed`, never `live`. A removed grant is `removed` only once its
 /// target reports that it no longer holds it. That stays true, so such a report doesn't age.
+/// Until then it carries `removing: true` beside its state: the target may still serve it.
 /// Expired copies and saved-key (credential) rows are left out.
 fn other_computers(
     copies: &[InertSecretCopy],
@@ -247,6 +248,9 @@ fn other_computers(
                 "record_digest": copy.key.digest,
                 "state": state,
             });
+            if row.removed && !gone {
+                value["removing"] = json!(true);
+            }
             if let Some(expires_at_ms) = copy.expires_at_ms {
                 value["expires_at_ms"] = json!(expires_at_ms);
             }

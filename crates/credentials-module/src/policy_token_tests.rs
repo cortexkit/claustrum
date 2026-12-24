@@ -1528,6 +1528,72 @@ async fn policy_token_fallback_read_is_refused_under_a_policy_without_the_kind()
 }
 
 #[tokio::test]
+async fn credential_policy_token_refuses_every_v1_4_denied_kind_without_minting() {
+    // Signed through the real policy sign admin operation: release 2026.12.8 is accepted.
+    let (mut rig, github, _) = setup_with_rules(vec!["org/r".into()], "agent", |rules| {
+        *rules = github_rule_set_for_test("cortexkit-defaults-2026.12.8");
+    });
+    for kind in [
+        "github.denied.access",
+        "github.denied.hooks",
+        "github.denied.runners",
+        "github.denied.secrets",
+        "github.denied.security_findings",
+        "github.denied.traffic",
+    ] {
+        let mut request = params();
+        request["kind"] = json!(kind);
+        assert_eq!(
+            rig.call("aft", OP_POLICY_TOKEN, request).await,
+            refusal("not_found", "permanent"),
+            "{kind} by name"
+        );
+
+        let mut with_action = params_with_published_action(
+            include_bytes!("../../../test-vectors/github-vocabulary-v1.4/github-vocabulary.json"),
+            "github.repo.read_other",
+        );
+        with_action["kind"] = json!(kind);
+        assert_eq!(
+            rig.call("aft", OP_POLICY_TOKEN, with_action).await,
+            policy_refusal("action_digest_unsupported", "permanent"),
+            "{kind} cannot ride an action"
+        );
+    }
+
+    rig.store.set_authorization_mode_for_test("grants").unwrap();
+    for kind in [
+        "github.denied.access",
+        "github.denied.hooks",
+        "github.denied.runners",
+        "github.denied.secrets",
+        "github.denied.security_findings",
+        "github.denied.traffic",
+    ] {
+        let mut request = params();
+        request["kind"] = json!(kind);
+        assert_eq!(
+            rig.call("aft", OP_POLICY_TOKEN, request).await,
+            grants_refusal("action_required", "permanent"),
+            "{kind} in grants mode without an action"
+        );
+
+        let mut with_action = params_with_published_action(
+            include_bytes!("../../../test-vectors/github-vocabulary-v1.4/github-vocabulary.json"),
+            "github.repo.read_other",
+        );
+        with_action["kind"] = json!(kind);
+        assert_eq!(
+            rig.call("aft", OP_POLICY_TOKEN, with_action).await,
+            grants_refusal("action_digest_unsupported", "permanent"),
+            "{kind} in grants mode with the fallback action"
+        );
+    }
+    github.counts(0, 0);
+    assert!(first_uses(&rig).is_empty());
+}
+
+#[tokio::test]
 async fn policy_token_refuses_anonymous_and_denied_kinds_without_github() {
     let (mut rig, github, _) = setup();
     let active = rig.store.active_agent_policy().unwrap().1.unwrap();

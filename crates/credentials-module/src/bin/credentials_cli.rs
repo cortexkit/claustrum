@@ -4921,6 +4921,7 @@ mod deposit_cli_tests {
         const EIGHTH_RELEASE: &str = "cortexkit-defaults-2026.12.5";
         const NEW_RELEASE: &str = "cortexkit-defaults-2026.12.6";
         const FALLBACK_RELEASE: &str = "cortexkit-defaults-2026.12.7";
+        const DENIED_RELEASE: &str = "cortexkit-defaults-2026.12.8";
         let root = root("policy-cli");
         let global = global(&root);
         let json_output = |args: &[&str]| {
@@ -5056,6 +5057,7 @@ mod deposit_cli_tests {
             EIGHTH_RELEASE,
             NEW_RELEASE,
             FALLBACK_RELEASE,
+            DENIED_RELEASE,
         ]
         .join(", ");
         assert!(

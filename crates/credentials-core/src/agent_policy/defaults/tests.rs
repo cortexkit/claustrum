@@ -571,14 +571,270 @@ fn github_revision_ten_only_adds_the_fallback_read() {
 }
 
 #[test]
-fn github_fallback_mark_appears_only_in_revision_ten() {
+fn github_fallback_mark_appears_from_revision_ten() {
     for entry in GITHUB_RELEASES {
         let marks = std::str::from_utf8(entry.bytes)
             .unwrap()
             .matches(r#""fallback""#)
             .count();
-        let expected = usize::from(entry.release == "cortexkit-defaults-2026.12.7");
+        let expected = usize::from(matches!(
+            entry.release,
+            "cortexkit-defaults-2026.12.7" | "cortexkit-defaults-2026.12.8"
+        ));
         assert_eq!(marks, expected, "{}", entry.release);
+    }
+}
+
+const DENIED_KINDS_IN_REVISION_ELEVEN: [&str; 6] = [
+    "github.denied.access",
+    "github.denied.hooks",
+    "github.denied.runners",
+    "github.denied.secrets",
+    "github.denied.security_findings",
+    "github.denied.traffic",
+];
+
+#[test]
+fn github_revision_eleven_keeps_every_revision_ten_kind_byte_for_byte_and_adds_six_denied() {
+    let revision_ten = github_rule_set_for_named_release("cortexkit-defaults-2026.12.7").unwrap();
+    let mut revision_eleven =
+        github_rule_set_for_named_release("cortexkit-defaults-2026.12.8").unwrap();
+    assert_eq!(
+        (revision_eleven.revision, revision_eleven.kinds.len()),
+        (11, 66)
+    );
+    assert!(revision_eleven
+        .kinds
+        .windows(2)
+        .all(|pair| pair[0].kind < pair[1].kind));
+
+    let ten_bytes: std::collections::BTreeMap<_, _> = revision_ten
+        .kinds
+        .iter()
+        .map(|kind| (kind.kind.as_str(), canonical_bytes(kind).unwrap()))
+        .collect();
+    let eleven_bytes: std::collections::BTreeMap<_, _> = revision_eleven
+        .kinds
+        .iter()
+        .map(|kind| (kind.kind.as_str(), canonical_bytes(kind).unwrap()))
+        .collect();
+    for (name, bytes) in &ten_bytes {
+        assert_eq!(eleven_bytes.get(name), Some(bytes), "kind {name} changed");
+    }
+    let added: Vec<_> = eleven_bytes
+        .keys()
+        .filter(|name| !ten_bytes.contains_key(**name))
+        .copied()
+        .collect();
+    assert_eq!(added, DENIED_KINDS_IN_REVISION_ELEVEN);
+
+    revision_eleven
+        .kinds
+        .retain(|kind| kind.class != Class::Denied);
+    revision_eleven.revision = revision_ten.revision;
+    revision_eleven.source = revision_ten.source.clone();
+    assert_eq!(revision_eleven, revision_ten);
+
+    let expected_paths: [(&str, &[&str]); 6] = [
+        (
+            "github.denied.access",
+            &[
+                "/repos/{owner}/{repo}/collaborators",
+                "/repos/{owner}/{repo}/collaborators/{name}",
+                "/repos/{owner}/{repo}/invitations",
+                "/repos/{owner}/{repo}/keys",
+                "/repos/{owner}/{repo}/keys/{path*}",
+                "/repos/{owner}/{repo}/teams",
+            ],
+        ),
+        (
+            "github.denied.hooks",
+            &[
+                "/repos/{owner}/{repo}/hooks",
+                "/repos/{owner}/{repo}/hooks/{path*}",
+            ],
+        ),
+        (
+            "github.denied.runners",
+            &[
+                "/repos/{owner}/{repo}/actions/runners",
+                "/repos/{owner}/{repo}/actions/runners/{path*}",
+            ],
+        ),
+        (
+            "github.denied.secrets",
+            &[
+                "/repos/{owner}/{repo}/actions/secrets",
+                "/repos/{owner}/{repo}/actions/secrets/{path*}",
+                "/repos/{owner}/{repo}/actions/organization-secrets",
+                "/repos/{owner}/{repo}/actions/variables",
+                "/repos/{owner}/{repo}/actions/variables/{path*}",
+                "/repos/{owner}/{repo}/actions/organization-variables",
+                "/repos/{owner}/{repo}/dependabot/secrets",
+                "/repos/{owner}/{repo}/dependabot/secrets/{path*}",
+                "/repos/{owner}/{repo}/codespaces/secrets",
+                "/repos/{owner}/{repo}/codespaces/secrets/{path*}",
+                "/repos/{owner}/{repo}/environments",
+                "/repos/{owner}/{repo}/environments/{path*}",
+            ],
+        ),
+        (
+            "github.denied.security_findings",
+            &[
+                "/repos/{owner}/{repo}/secret-scanning/{path*}",
+                "/repos/{owner}/{repo}/code-scanning/{path*}",
+                "/repos/{owner}/{repo}/dependabot/alerts",
+                "/repos/{owner}/{repo}/dependabot/alerts/{path*}",
+                "/repos/{owner}/{repo}/security-advisories",
+                "/repos/{owner}/{repo}/security-advisories/{path*}",
+                "/repos/{owner}/{repo}/vulnerability-alerts",
+                "/repos/{owner}/{repo}/private-vulnerability-reporting",
+            ],
+        ),
+        (
+            "github.denied.traffic",
+            &["/repos/{owner}/{repo}/traffic/{path*}"],
+        ),
+    ];
+    let revision_ten_again =
+        github_rule_set_for_named_release("cortexkit-defaults-2026.12.7").unwrap();
+    let eleven = github_rule_set_for_named_release("cortexkit-defaults-2026.12.8").unwrap();
+    for (name, paths) in expected_paths {
+        assert!(
+            revision_ten_again.kind(name).is_none(),
+            "{name} is new in revision 11"
+        );
+        let kind = Kind {
+            kind: name.to_owned(),
+            class: Class::Denied,
+            approval: Approval::None,
+            identity: Identity::Agent,
+            credential: None,
+            ownership: None,
+            requests: paths
+                .iter()
+                .map(|path| {
+                    Request::Rest(Box::new(RestRequest {
+                        method: "GET".to_owned(),
+                        host: "api.github.com".to_owned(),
+                        path: (*path).to_owned(),
+                        body: None,
+                        query: None,
+                    }))
+                })
+                .collect(),
+            consent: None,
+            fallback: false,
+        };
+        assert_eq!(eleven.kind(name), Some(&kind), "{name}");
+    }
+}
+
+/// The vault itself never matches a request path to a kind: callers name the
+/// kind. These tests therefore check template fits with `kinds_fitting` (the
+/// signer's overlap rule against a concrete GET probe) and apply the readers'
+/// rule: a fitting denied kind refuses before sending, even when the fallback fits.
+#[test]
+fn github_revision_eleven_denied_paths_are_refused_whatever_the_query() {
+    let rules = github_rule_set_for_named_release("cortexkit-defaults-2026.12.8").unwrap();
+    let undeclared_query = || Constraints {
+        required: Some(vec!["unexpected_param".to_owned()]),
+        ..Constraints::default()
+    };
+    let mut checked_paths = 0;
+    for name in DENIED_KINDS_IN_REVISION_ELEVEN {
+        let kind = rules.kind(name).unwrap();
+        assert_eq!(kind.class, Class::Denied);
+        for request in &kind.requests {
+            let Request::Rest(rest) = request else {
+                panic!("denied kind {name} has a non-REST request");
+            };
+            let suffix = rest
+                .path
+                .strip_prefix("/repos/{owner}/{repo}/")
+                .expect("denied path under the repository");
+            let concrete_tails = if suffix.contains("{path*}") {
+                vec![
+                    suffix.replace("{path*}", "one"),
+                    suffix.replace("{path*}", "one/two"),
+                    suffix.replace("{path*}", "one/two/three/four"),
+                ]
+            } else {
+                vec![suffix.to_owned()]
+            };
+            for tail in concrete_tails {
+                let path = format!("/repos/o/r/{}", tail.replace("{name}", "octocat"));
+                for query in [None, Some(undeclared_query())] {
+                    let fitting = kinds_fitting(&rules, &path, query.clone());
+                    assert!(
+                        fitting.iter().any(|fit| fit == name),
+                        "{path} ({query:?}) must fit denied kind {name}, got {fitting:?}"
+                    );
+                    assert!(
+                        fitting.iter().any(|fit| fit == "github.repo.read_other"),
+                        "{path} ({query:?}) also fits the fallback, got {fitting:?}"
+                    );
+                    assert!(
+                        fitting.iter().any(|fit| {
+                            rules.kind(fit).is_some_and(|k| k.class == Class::Denied)
+                        }),
+                        "reader refuses {path} before sending"
+                    );
+                    checked_paths += 1;
+                }
+            }
+        }
+    }
+    // 57 concrete paths (tails expanded to 1, 2 and 4 segments) with and without a query.
+    assert_eq!(checked_paths, 114);
+}
+
+#[test]
+fn github_revision_eleven_keeps_unlisted_and_collaborator_permission_reads_on_fallback() {
+    let rules = github_rule_set_for_named_release("cortexkit-defaults-2026.12.8").unwrap();
+    let undeclared_query = || Constraints {
+        required: Some(vec!["unexpected_param".to_owned()]),
+        ..Constraints::default()
+    };
+    for path in [
+        "/repos/o/r/actions/artifacts/1/zip",
+        "/repos/o/r/tarball/main",
+        "/repos/o/r/zipball/main",
+        "/repos/o/r/branches/main",
+        "/repos/o/r/branches",
+        "/repos/o/r/rulesets",
+        "/repos/o/r/rulesets/1",
+        "/repos/o/r/installation",
+        "/repos/o/r/environments-x",
+        "/repos/o/r/collaborators/octocat/permission",
+        "/repos/o/r/collaborators-x",
+        "/repos/o/r/secret-scanning",
+        "/repos/o/r/traffic",
+    ] {
+        for query in [None, Some(undeclared_query())] {
+            assert_eq!(
+                kinds_fitting(&rules, path, query.clone()),
+                ["github.repo.read_other".to_owned()],
+                "{path} ({query:?}) goes to the fallback alone"
+            );
+        }
+    }
+    // The two neighboring boundaries of `collaborators` and `collaborators/{name}`.
+    for path in [
+        "/repos/o/r/collaborators",
+        "/repos/o/r/collaborators/octocat",
+        "/repos/o/r/hooks",
+        "/repos/o/r/hooks/1",
+        "/repos/o/r/environments",
+        "/repos/o/r/environments/production",
+    ] {
+        let fitting = kinds_fitting(&rules, path, Some(undeclared_query()));
+        assert!(
+            fitting.iter().any(|fit| rules
+                .kind(fit)
+                .is_some_and(|kind| kind.class == Class::Denied)),
+            "{path} is refused, got {fitting:?}"
+        );
     }
 }
 

@@ -9388,6 +9388,7 @@ the narrowed rules.
 
 | Revision | Release | Artifact | SHA-256 | Kinds |
 |---|---|---|---|---|
+| 11 (selectable, not the default) | `cortexkit-defaults-2026.12.8` | `github-2026.12.8.json` | `8a8681529f846c5ef3a88c03c56d792602d08f2ed6c8620a7b99d750169d5a42` | 66 |
 | 10 (selectable, not the default) | `cortexkit-defaults-2026.12.7` | `github-2026.12.7.json` | `9bb8e59cbcee26734a9b9250f9596fed5d3371543931b03edede0e513912797b` | 60 |
 | 9 (current default) | `cortexkit-defaults-2026.12.6` | `github-2026.12.6.json` | `6b1ba314fcf5b03beba7d5f3bda7f9b90b200b0e1970138335b844658e6df515` | 59 |
 | 8 (still accepted) | `cortexkit-defaults-2026.12.5` | `github-2026.12.5.json` | `19bda539ca42c57ff6cd4a342cfa3ccc7ef7fd39f70e6effb7c94fd406d9e803` | 58 |
@@ -9434,8 +9435,16 @@ that still needed a broad token. Release `cortexkit-defaults-2026.12.7` adds
 needed its own kind and a newly signed policy. It grants `actions`, `checks`,
 `contents`, `issues`, `metadata`, `pull_requests` and `statuses` at `read`. It is
 not the default yet, because policy readers that do not know the `fallback` member
-refuse the whole policy. Policies that cite an earlier release are still checked
-against its unchanged rules.
+refuse the whole policy. Release `cortexkit-defaults-2026.12.8` keeps every kind
+of 2026.12.7 unchanged and adds six `denied` kinds (`github.denied.secrets`,
+`github.denied.security_findings`, `github.denied.access`, `github.denied.hooks`,
+`github.denied.runners` and `github.denied.traffic`) whose REST `GET` paths name
+secret, scanning, access, hook, runner and traffic reads inside the repository,
+with no `query` member so the query does not matter. It adds no action. It is
+selectable but not the default. Like every other kind whose path the fallback
+fits, these six must stay present and unchanged while a policy keeps the
+fallback kind (`NarrowedUnderFallback`), so the fallback cannot serve them.
+Policies that cite an earlier release are still checked against its unchanged rules.
 
 Narrowing may remove kinds or actions, change an approval from
 `none` to `once`, remove permission entries or lower their level (`admin` → `write`
@@ -9460,7 +9469,9 @@ ordinary kind.
 
 - `class` is `read`, `speech`, `operator` or `denied`. `approval` is `none` or
   `once`; `operator` requires `once`. A `denied` kind only names a refusal, so it
-  has an empty `requests` array and null `credential`, `ownership` and `consent`.
+  has null `credential`, `ownership` and `consent`. Its `requests` is either
+  empty or a non-empty list of REST `GET` alternatives without `body` that name
+  refused requests.
 - `identity` is `agent` or `anonymous`. Anonymous non-denied kinds are public reads
   and have no credential. `credential` is null or `{ "github_permissions": {...} }`.
   The map must have 1–64 entries; permission names match `[a-z][a-z0-9_]{0,63}`
@@ -9499,7 +9510,9 @@ if the method, host and path fit an ordinary kind that the policy denies, or one
 whose approval is not `none`, the enforcer refuses the request and must not use the
 fallback, whatever the query is. The signer already refuses policies that would need
 this exception, so it is a second line of defense. The vault itself never matches a
-request to a kind: its callers name the kind.
+request to a kind: its callers name the kind. A request whose method, host and path
+fit a `denied` kind is refused before sending, whatever the query is, also when the
+fallback would fit it.
 
 In `grants` mode the vault applies the same principle to actions. An action whose
 definition contains a fallback kind is in effect on a row only while every other
@@ -9557,7 +9570,7 @@ invoke the kind by name, as it does for the GitHub search kinds.
 
 The four name groups are disjoint and contain no duplicates. The `fixed` values for
 `query` must be strings. Those for `body` are strings, booleans, null or exact
-integers. A read with no `query` permits any query parameters; all other kinds with
+integers. A read or denied kind with no `query` permits any query parameters; all other kinds with
 no `query` permit none. Query names are percent-decoded once and repeated names
 count once for name matching. A kind with no `body` does not inspect the body.
 A `body` constraint requires an uncompressed `application/json` object, at most
@@ -10886,9 +10899,9 @@ grant stays held as `vocabulary_unknown`: none of its rows takes effect and its
 `replaces` list is not applied. If a group in an already accepted record later
 stops resolving, all rows of that record go out of effect, but prior
 replacements stay in force. Only restoring the exact group brings its rows
-back. The migration and new bot grants use the groups of GitHub vocabulary v1.3;
-grants that name the v1.2 groups stay valid. Changing or withdrawing the pinned
-v1.3 would take every migrated row out of effect at once; additions belong to a
+back. The migration and new bot grants use the groups of GitHub vocabulary v1.4;
+grants that name earlier carried groups stay valid. Changing or withdrawing the pinned
+v1.4 would take every migrated row out of effect at once; additions belong to a
 new version.
 
 In grants mode an incoming grant that would bind a repository already held by

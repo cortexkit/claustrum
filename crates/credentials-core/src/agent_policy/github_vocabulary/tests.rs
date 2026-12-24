@@ -15,6 +15,8 @@ const PUBLISHED_V1_2: &[u8] =
     include_bytes!("../../../../../test-vectors/github-vocabulary-v1.2/github-vocabulary.json");
 const PUBLISHED_V1_3: &[u8] =
     include_bytes!("../../../../../test-vectors/github-vocabulary-v1.3/github-vocabulary.json");
+const PUBLISHED_V1_4: &[u8] =
+    include_bytes!("../../../../../test-vectors/github-vocabulary-v1.4/github-vocabulary.json");
 
 // Keep published pins here after withdrawal so a newly carried version cannot
 // change the presentation of a pair shared only with a withdrawn version.
@@ -38,6 +40,11 @@ const HISTORY: &[(&str, &[u8], &str)] = &[
         "github-vocabulary/v1.3",
         PUBLISHED_V1_3,
         "59fdba177984d491abb04f9218ac8c6e9e2f0ee7472b1cc21a189180b467c3c1",
+    ),
+    (
+        "github-vocabulary/v1.4",
+        PUBLISHED_V1_4,
+        "c7d66ee57b8e8a2442488c9ecc4c2025ba543d3e3d8293e6a3f229ca86a2cc32",
     ),
 ];
 
@@ -193,6 +200,11 @@ fn regenerates_github_vocabulary_with_fallback_read_v1_3() {
     assert_regenerates(&V1_3, "github-vocabulary-v1.3");
 }
 
+#[test]
+fn regenerates_github_vocabulary_with_denied_kinds_v1_4() {
+    assert_regenerates(&V1_4, "github-vocabulary-v1.4");
+}
+
 fn assert_regenerates(version: &Version<'_>, directory: &str) {
     let bytes = generate(&release_for(version), version).unwrap();
     let generated_digest = policy_sha256(&bytes);
@@ -201,6 +213,7 @@ fn assert_regenerates(version: &Version<'_>, directory: &str) {
         .join("../../test-vectors")
         .join(directory);
     if env::var("CK_EMIT_GITHUB_VOCABULARY").as_deref() == Ok("1") {
+        fs::create_dir_all(&out).unwrap();
         fs::write(out.join(FILE), bytes).unwrap();
         fs::write(out.join("SHA256SUMS"), sums).unwrap();
         return;
@@ -398,6 +411,145 @@ fn published_github_action_digests_resolve_the_kind_definitions() {
     check_published_digests(PUBLISHED_V1_1);
     check_published_digests(PUBLISHED_V1_2);
     check_published_digests(PUBLISHED_V1_3);
+    check_published_digests(PUBLISHED_V1_4);
+}
+
+const DENIED_KINDS_V1_4: [&str; 6] = [
+    "github.denied.access",
+    "github.denied.hooks",
+    "github.denied.runners",
+    "github.denied.secrets",
+    "github.denied.security_findings",
+    "github.denied.traffic",
+];
+
+#[test]
+fn published_v1_4_adds_only_denied_kinds_and_keeps_every_v1_3_digest() {
+    let mut previous: Value = serde_json::from_slice(PUBLISHED_V1_3).unwrap();
+    let mut current: Value = serde_json::from_slice(PUBLISHED_V1_4).unwrap();
+    for (document, kind, release) in [
+        (&mut previous, "v1.3", "2026.12.7"),
+        (&mut current, "v1.4", "2026.12.8"),
+    ] {
+        let document = document.as_object_mut().unwrap();
+        assert_eq!(
+            document.remove("kind").unwrap(),
+            format!("github-vocabulary/{kind}")
+        );
+        assert_eq!(
+            document.remove("rules_release").unwrap(),
+            format!("cortexkit-defaults-{release}")
+        );
+    }
+
+    // Every action digest and group digest of v1.3 is identical in v1.4.
+    let previous_kinds = previous.as_object_mut().unwrap().remove("kinds").unwrap();
+    let current_kinds = current.as_object_mut().unwrap().remove("kinds").unwrap();
+    assert_eq!(previous, current);
+
+    let previous_kinds: Vec<Value> = serde_json::from_value(previous_kinds).unwrap();
+    let current_kinds: Vec<Value> = serde_json::from_value(current_kinds).unwrap();
+    assert_eq!(previous_kinds.len(), 60);
+    assert_eq!(current_kinds.len(), 66);
+
+    let mut added = Vec::new();
+    for kind in current_kinds {
+        let name = kind["kind"].as_str().unwrap().to_owned();
+        if let Some(old) = previous_kinds
+            .iter()
+            .find(|old| old["kind"].as_str() == Some(name.as_str()))
+        {
+            assert_eq!(
+                encode_jcs(&kind).unwrap(),
+                encode_jcs(old).unwrap(),
+                "kind {name} changed in canonical JSON"
+            );
+        } else {
+            assert_eq!(kind["class"], "denied", "{name}");
+            added.push(kind);
+        }
+    }
+    assert_eq!(
+        added
+            .iter()
+            .map(|kind| kind["kind"].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        DENIED_KINDS_V1_4
+    );
+
+    let document: Value = serde_json::from_slice(PUBLISHED_V1_4).unwrap();
+    for kind in &added {
+        let name = kind["kind"].as_str().unwrap();
+        for action in document["actions"].as_array().unwrap() {
+            assert_ne!(action["id"].as_str().unwrap(), name);
+            assert!(
+                !action["definition"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|id| id.as_str() == Some(name)),
+                "denied kind {name} is in action {}",
+                action["id"]
+            );
+        }
+        for group in document["groups"].as_array().unwrap() {
+            assert!(
+                !group["members"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|id| id.as_str() == Some(name)),
+                "denied kind {name} is in group {}",
+                group["id"]
+            );
+        }
+    }
+
+    let rules = release_for(&V1_4);
+    let generated = vocabulary(&rules, &V1_4).unwrap();
+    for name in DENIED_KINDS_V1_4 {
+        assert!(generated.kinds.iter().any(|kind| kind.kind == name));
+        assert!(generated
+            .actions
+            .iter()
+            .all(|action| action.id != name && !action.definition.contains(name)));
+        assert!(generated
+            .groups
+            .iter()
+            .all(|group| group.members.iter().all(|member| member.id != name)));
+    }
+
+    // A grant row written under v1.3 (its groups and member action pairs) still
+    // resolves in the carried vocabulary, including the fallback action.
+    let carried = &*DEFAULT_GITHUB_VOCABULARY;
+    for group in document["groups"].as_array().unwrap() {
+        let (id, digest) = (
+            group["id"].as_str().unwrap(),
+            group["digest"].as_str().unwrap(),
+        );
+        assert_eq!(
+            carried.check_group_display(
+                id,
+                digest,
+                group["label"].as_str().unwrap(),
+                group["effect"].as_str().unwrap(),
+            ),
+            GithubActionSupport::Matched
+        );
+        assert_eq!(
+            carried.group_actions(id, digest).unwrap().len(),
+            group["members"].as_array().unwrap().len()
+        );
+    }
+    let previous_doc: Value = serde_json::from_slice(PUBLISHED_V1_3).unwrap();
+    let read_pairs: BTreeSet<(&str, &str)> = presentation_pins(&previous_doc)
+        .filter(|(.., effect)| *effect == "read")
+        .map(|(id, digest, ..)| (id, digest))
+        .collect();
+    let (_, fallback_digest, _, _) = presentation_pins(&previous_doc)
+        .find(|(id, ..)| *id == "github.repo.read_other")
+        .unwrap();
+    assert!(carried.fallback_is_covered("github.repo.read_other", fallback_digest, &read_pairs));
 }
 
 #[test]

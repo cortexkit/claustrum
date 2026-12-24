@@ -194,6 +194,79 @@ fn derive_preserves_narrowed_head_rules() {
 }
 
 #[test]
+fn policy_derive_and_sign_accept_revision_eleven_and_refuse_unallowed_edits() {
+    use crate::store::StoreOpError;
+
+    let (_dir, store, public) = ready("derive-revision-eleven");
+    let policy = initial_policy(&public);
+    let identities = create_bound_apps(&store, &policy);
+    let derived = store
+        .derive_agent_policy_admin(28, &identities, Some("cortexkit-defaults-2026.12.8"))
+        .unwrap();
+    let mut parsed = AgentPolicy::parse_canonical(derived.as_bytes()).unwrap();
+    let rules = &parsed.rule_sets["github"];
+    assert_eq!(rules.source.release, "cortexkit-defaults-2026.12.8");
+    assert_eq!((rules.revision, rules.kinds.len()), (11, 66));
+    assert_eq!(
+        rules
+            .kinds
+            .iter()
+            .filter(|kind| kind.class == crate::agent_policy::Class::Denied)
+            .count(),
+        6
+    );
+    assert!(rules.kind("github.repo.read_other").unwrap().fallback);
+
+    store
+        .sign_agent_policy_admin(
+            &derived,
+            28,
+            "operator",
+            "test",
+            crate::admin_approval::ApprovalGuard::EXEMPT,
+        )
+        .unwrap();
+
+    // Dropping a denied kind while keeping the fallback that also fits its paths
+    // is refused by the signer under the same rule as for ordinary reads.
+    let mut without_denied = parsed.clone();
+    without_denied.version = 2;
+    without_denied
+        .rule_sets
+        .get_mut("github")
+        .unwrap()
+        .kinds
+        .retain(|kind| kind.kind != "github.denied.hooks");
+    let bytes = String::from_utf8(without_denied.canonical_bytes().unwrap()).unwrap();
+    let result = store.sign_agent_policy_admin(
+        &bytes,
+        28,
+        "operator",
+        "test",
+        crate::admin_approval::ApprovalGuard::EXEMPT,
+    );
+    assert!(
+        matches!(result, Err(StoreOpError::Encode(ref message)) if message.contains("NarrowedUnderFallback")),
+        "{result:?}"
+    );
+
+    parsed.rule_sets.get_mut("github").unwrap().source.sha256 = "0".repeat(64);
+    parsed.version = 2;
+    let bytes = String::from_utf8(parsed.canonical_bytes().unwrap()).unwrap();
+    let result = store.sign_agent_policy_admin(
+        &bytes,
+        28,
+        "operator",
+        "test",
+        crate::admin_approval::ApprovalGuard::EXEMPT,
+    );
+    assert!(
+        matches!(result, Err(StoreOpError::Encode(ref message)) if message.contains("UnknownDefaultDigest")),
+        "{result:?}"
+    );
+}
+
+#[test]
 fn policy_sign_and_derive_refuse_an_app_binding_across_owners() {
     let manifest = std::str::from_utf8(V28).unwrap().replace(
         "  \"bindings\": {\n",

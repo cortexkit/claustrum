@@ -129,6 +129,17 @@ fn signer_accepts_the_named_release_unchanged() {
     .unwrap();
     assert_eq!((revision_ten.revision, revision_ten.kinds.len()), (10, 60));
     assert_eq!(validate_policy_with_rules(revision_ten), Ok(()));
+
+    let revision_eleven = github_rule_set_for_release(
+        "cortexkit-defaults-2026.12.8",
+        "8a8681529f846c5ef3a88c03c56d792602d08f2ed6c8620a7b99d750169d5a42",
+    )
+    .unwrap();
+    assert_eq!(
+        (revision_eleven.revision, revision_eleven.kinds.len()),
+        (11, 66)
+    );
+    assert_eq!(validate_policy_with_rules(revision_eleven), Ok(()));
 }
 
 #[test]
@@ -474,6 +485,103 @@ fn with_fallback_release(edit: impl FnOnce(&mut RuleSet)) -> Result<(), PolicyEr
     let mut rules = github_rule_set_for_named_release("cortexkit-defaults-2026.12.7").unwrap();
     edit(&mut rules);
     validate_policy_with_rules(rules)
+}
+
+fn with_denied_release(edit: impl FnOnce(&mut RuleSet)) -> Result<(), PolicyError> {
+    let mut rules = github_rule_set_for_named_release("cortexkit-defaults-2026.12.8").unwrap();
+    edit(&mut rules);
+    validate_policy_with_rules(rules)
+}
+
+const DENIED_RELEASE_KINDS: [&str; 6] = [
+    "github.denied.access",
+    "github.denied.hooks",
+    "github.denied.runners",
+    "github.denied.secrets",
+    "github.denied.security_findings",
+    "github.denied.traffic",
+];
+
+#[test]
+fn signer_accepts_and_refuses_revision_eleven_by_the_same_rules() {
+    assert_eq!(with_denied_release(|_| {}), Ok(()));
+    assert_eq!(
+        with_denied_release(|rules| rules.source.sha256 = "0".repeat(64)),
+        Err(PolicyError::UnknownDefaultDigest)
+    );
+    assert_eq!(
+        with_denied_release(|rules| rules.revision = 12),
+        Err(PolicyError::RuleSetNotNarrowed)
+    );
+
+    // A denied kind cannot be dropped, trimmed or edited while the fallback that
+    // also fits its paths stays in the policy.
+    for denied in DENIED_RELEASE_KINDS {
+        assert_eq!(
+            with_denied_release(|rules| remove_kind(rules, denied)),
+            Err(PolicyError::NarrowedUnderFallback),
+            "{denied}"
+        );
+        assert_eq!(
+            with_denied_release(|rules| {
+                remove_kind(rules, denied);
+                remove_kind(rules, FALLBACK);
+            }),
+            Ok(()),
+            "{denied} removed together with the fallback"
+        );
+    }
+    assert_eq!(
+        with_denied_release(|rules| {
+            kind_mut(rules, "github.denied.secrets").requests.pop();
+        }),
+        Err(PolicyError::NarrowedUnderFallback)
+    );
+
+    // Without the fallback, the ordinary narrowing rules still apply: removal is
+    // allowed, but widening a denied kind into a read or changing its paths is not.
+    assert_eq!(
+        with_denied_release(|rules| {
+            remove_kind(rules, FALLBACK);
+            kind_mut(rules, "github.denied.hooks").class = Class::Read;
+        }),
+        Err(PolicyError::RuleSetNotNarrowed)
+    );
+    assert_eq!(
+        with_denied_release(|rules| {
+            remove_kind(rules, FALLBACK);
+            kind_mut(rules, "github.denied.hooks").requests.pop();
+        }),
+        Ok(())
+    );
+    assert_eq!(
+        with_denied_release(|rules| {
+            let mut extra = kind_mut(rules, "github.denied.hooks").clone();
+            extra.kind = "github.denied.extra".into();
+            extra.requests.truncate(1);
+            let super::super::Request::Rest(rest) = &mut extra.requests[0] else {
+                panic!("expected REST request");
+            };
+            rest.path = "/repos/{owner}/{repo}/unlisted-denied-path".into();
+            rules.kinds.push(extra);
+        }),
+        Err(PolicyError::RuleSetNotNarrowed)
+    );
+
+    // Release 2026.12.7 cannot carry a kind added in 2026.12.8.
+    assert_eq!(
+        with_fallback_release(|rules| {
+            let mut denied = rules.kinds[0].clone();
+            denied.kind = "github.denied.hooks".into();
+            denied.class = Class::Denied;
+            denied.credential = None;
+            denied.ownership = None;
+            denied.consent = None;
+            denied.requests.clear();
+            rules.kinds.push(denied);
+        }),
+        Err(PolicyError::RuleSetNotNarrowed)
+    );
 }
 
 fn remove_kind(rules: &mut RuleSet, name: &str) {

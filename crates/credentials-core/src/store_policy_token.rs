@@ -5,7 +5,7 @@ use std::{
     sync::{Arc, Mutex},
 };
 
-use rusqlite::{params, Connection, OptionalExtension, Transaction};
+use rusqlite::{Connection, OptionalExtension, Transaction};
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 
@@ -213,7 +213,7 @@ impl EncryptedStore {
             tx.execute(
                 "INSERT INTO settings (name, value, updated_at_ms) VALUES (?1, ?2, 0) \
                  ON CONFLICT(name) DO UPDATE SET value = excluded.value, updated_at_ms = excluded.updated_at_ms",
-                params![AUTHORIZATION_MODE_SETTING, value],
+                rusqlite::params![AUTHORIZATION_MODE_SETTING, value],
             )?;
             Ok(())
         })?;

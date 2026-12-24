@@ -223,9 +223,7 @@ fn data_step_json(step: &SecretSwitchDataStep) -> Value {
 
 impl AdminSurface {
     fn switch_machine(&self) -> Option<String> {
-        self.fleet_revokes
-            .as_ref()
-            .map(|(machine, _)| machine.clone())
+        self.fleet_machine.clone()
     }
 
     async fn switch_preflight(&self, confirmed: BTreeSet<String>) -> Preflight {

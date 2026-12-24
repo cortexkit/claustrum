@@ -16,8 +16,9 @@ use super::{
     sync_writer::fits_hub_value,
 };
 
+/// The signature covers `body` alone, so a member that this build doesn't know proves
+/// nothing and is ignored.
 #[derive(Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 struct Signed {
     v: u8,
     body: String,
@@ -408,6 +409,25 @@ mod tests {
                 "secrets_mode {refused} verified"
             );
         }
+    }
+
+    #[test]
+    fn key_entry_with_members_of_a_later_version_verifies() {
+        let peer = peer();
+        let mut body = body(&peer, Some("fleet".into()));
+        body["later"] = json!({"any":"thing"});
+        let mut wrapper: Value =
+            serde_json::from_slice(&sign_key_body(&body, &peer.pem)).unwrap();
+        wrapper["later"] = json!(1);
+        let value = serde_json::to_vec(&wrapper).unwrap();
+        let read = VerifiedPeer::verify(&peer.binding, &entry(value)).unwrap();
+        assert_eq!(read.public, peer.public);
+        assert_eq!(read.secrets_mode, Some(SecretsMode::Fleet));
+
+        // What the signature covers is still what counts.
+        body["box"] = json!(FP);
+        let other = sign_key_body(&body, &peer.pem);
+        assert!(VerifiedPeer::verify(&peer.binding, &entry(other)).is_none());
     }
 
     #[test]

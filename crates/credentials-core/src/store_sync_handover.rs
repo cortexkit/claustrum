@@ -63,7 +63,7 @@ impl EncryptedStore {
                     copy_live(tx, &self.key, &retained, prior, &BTreeSet::new())?;
                     // Its notes are settled now. Kept in the list they would go on
                     // suppressing items that nobody else deleted.
-                    apply::drop_retained_notes_tx(tx, &self.key, &target.fingerprint)?;
+                    apply::close_retained_list_tx(tx, &self.key, &target.fingerprint)?;
                     let retained = apply::load_retained(tx, &self.key)?;
                     super::abandon::release_closed_stream_holds_tx(
                         tx, &self.key, &target.fingerprint, None, &retained,
@@ -143,6 +143,7 @@ fn removal_params(target: &SyncRemovalTarget) -> [&str; 3] {
 /// A note without a value of that name in the writer's list is not passed on. The writer
 /// deleted the item, or kept it for itself with the "this computer only" mark, and the
 /// owner may hold the only copy by now: if it still shows the item, the item counts again.
+/// The same goes for a replacing value that this vault can't take over yet.
 fn settle_unseen_notes_tx(
     tx: &Transaction<'_>,
     retained: &[Retained],
@@ -157,7 +158,10 @@ fn settle_unseen_notes_tx(
             .filter_map(|peer| peer.list.as_ref())
             .flat_map(|list| &list.items)
             .find(|item| item.item_id == noted.item_id && item.version <= noted.version);
-        if shown.is_some_and(|shown| list.items.iter().any(|item| item.name == shown.name)) {
+        if shown.is_some_and(|shown| {
+            let mut taken = list.items.iter().filter_map(apply::Item::passable_name);
+            taken.any(|name| Some(name) == shown.name.as_ref())
+        }) {
             tx.execute(
                 "INSERT INTO sync_replace_notes (item_id, version, owner, handover) VALUES (?1, ?2, ?3, ?4)
                  ON CONFLICT(item_id, version) DO NOTHING",
@@ -170,7 +174,8 @@ fn settle_unseen_notes_tx(
     super::memory::record_orphaned_notes_tx(tx, orphaned)
 }
 
-/// Take over a writer's live items. `continued` names the ones it still publishes.
+/// Take over a writer's live items. `continued` names the ones it still publishes. Items
+/// that this vault can't pass on stay with their writer's list: the caller sets them aside.
 pub(super) fn copy_live(
     tx: &Transaction<'_>,
     key: &MasterKey,
@@ -187,6 +192,43 @@ pub(super) fn copy_live(
     };
 
     settle_unseen_notes_tx(tx, retained, prior, list)?;
+    let items = list
+        .items
+        .iter()
+        .filter(|item| !continued.contains(&item.item_id));
+    take_over_tx(tx, key, retained, items, now_ms())
+}
+
+/// Take over the items that an earlier build had to set aside and this one can pass on.
+pub(super) fn take_over_set_aside_tx(
+    tx: &Transaction<'_>,
+    key: &MasterKey,
+    retained: &[Retained],
+    now: i64,
+) -> rusqlite::Result<()> {
+    let items = retained
+        .iter()
+        .filter_map(|peer| peer.list.as_ref())
+        .flat_map(|list| &list.set_aside);
+    take_over_tx(tx, key, retained, items, now)?;
+    for peer in apply::load_retained(tx, key)? {
+        let Some(mut list) = peer.list else { continue };
+        let before = list.set_aside.len();
+        list.set_aside.retain(|item| item.passable_name().is_none());
+        if list.set_aside.len() != before {
+            apply::reseal_retained_tx(tx, key, &peer.fingerprint, &list)?;
+        }
+    }
+    Ok(())
+}
+
+fn take_over_tx<'a>(
+    tx: &Transaction<'_>,
+    key: &MasterKey,
+    retained: &[Retained],
+    items: impl Iterator<Item = &'a apply::Item>,
+    now: i64,
+) -> rusqlite::Result<()> {
     let suppressed = live::live_suppression(tx, retained)?;
     let mut owned = BTreeMap::<ItemName, Vec<_>>::new();
     for own in live::live_owned_items(tx, &suppressed)? {
@@ -194,29 +236,24 @@ pub(super) fn copy_live(
             owned.entry(own.name).or_default().push(value);
         }
     }
-    let now = now_ms();
-    for item in &list.items {
-        if continued.contains(&item.item_id) || suppressed(&item.item_id, item.version) {
+    for item in items {
+        let Some(name) = item
+            .passable_name()
+            .filter(|_| !suppressed(&item.item_id, item.version))
+        else {
             continue;
-        }
-        let value = live::decode_value(&item.name, &item.value)
-            .ok_or_else(|| rusqlite_err("invalid retained hand-over item"))?;
+        };
+        let value = item.decode();
         if !owned
-            .get(&item.name)
+            .get(name)
             .is_some_and(|equal| equal.iter().any(|local| local.equal_group(&value)))
         {
             let bytes = Zeroizing::new(
                 serde_json::to_vec(&item.value)
                     .map_err(|_| rusqlite_err("sync hand-over value encoding failed"))?,
             );
-            let id = insert_owned_item_tx(
-                tx,
-                key,
-                item.name.as_name(),
-                item.created_at_ms,
-                None,
-                &bytes,
-            )?;
+            let id =
+                insert_owned_item_tx(tx, key, name.as_name(), item.created_at_ms, None, &bytes)?;
             tx.execute(
                 "UPDATE sync_owned_items SET from_owner = ?2, from_item_id = ?3, from_version = ?4 WHERE item_id = ?1",
                 params![id, item.owner, item.item_id, sql_i64(item.version)?],
@@ -257,11 +294,10 @@ impl EncryptedStore {
         let mut copies = Vec::new();
         for item in &owned {
             history.entry(&item.id).or_default().held = item.version;
-            if let Some(source) = item
-                .from
-                .as_ref()
-                .filter(|_| item.open(&self.key).is_some())
-            {
+            if let Some(source) = item.from.as_ref().filter(|_| {
+                item.open(&self.key)
+                    .is_some_and(|(_, value)| !value.is_waiting())
+            }) {
                 copies.push(Copy {
                     owner: own_box,
                     id: &item.id,
@@ -271,10 +307,14 @@ impl EncryptedStore {
                 });
             }
         }
-        for item in retained
+        // An item that this build can't read deletes nothing, so it makes no copy stale. A
+        // vault that reads it says so.
+        for (name, item) in retained
             .iter()
             .filter_map(|r| r.list.as_ref())
             .flat_map(|l| &l.items)
+            .filter(|item| !item.decode().is_waiting())
+            .filter_map(|item| Some((item.name.as_ref()?, item)))
         {
             let source = history.entry(&item.item_id).or_default();
             source.held = source.held.max(item.version);
@@ -286,7 +326,7 @@ impl EncryptedStore {
                 copies.push(Copy {
                     owner: &item.owner,
                     id: &item.item_id,
-                    name: &item.name,
+                    name,
                     version: item.version,
                     source,
                 });

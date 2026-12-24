@@ -1025,6 +1025,8 @@ pub enum StoreOpError {
     /// A person-made change without a reviewed set, in the form that predates
     /// reviewed sets, named an existing synced item. Nothing was changed.
     SyncChangeOutdated,
+    /// A newer vault changed this name in a way that this build can't read.
+    SyncUpdateNeeded,
     SyncConflictUnresolved {
         count: usize,
     },
@@ -1319,6 +1321,7 @@ impl std::fmt::Display for StoreOpError {
             StoreOpError::NotFound => f.write_str("credential not found"),
             StoreOpError::SyncChangeStale => f.write_str("the reviewed sync items are no longer current"),
             StoreOpError::SyncChangeOutdated => f.write_str("this change has no reviewed sync set but the name is synced; update the client and review the name again"),
+            StoreOpError::SyncUpdateNeeded => f.write_str(crate::agent_secret::SYNC_UPDATE_NEEDED_MESSAGE),
             StoreOpError::SyncConflictUnresolved { count } => write!(f, "resolve sync conflicts for {count} name(s) first"),
             StoreOpError::ThisComputerOnlySynced => f.write_str("this_computer_only_synced/permanent: this vault may already have published this credential"),
             StoreOpError::ThisComputerOnlyBusy => f.write_str("this_computer_only_busy/transient: a send is in flight, try again shortly"),
@@ -1489,6 +1492,7 @@ impl StoreOpError {
             Self::ApprovalRequiresVault => Some("approval_requires_vault"),
             Self::SyncChangeStale => Some("not_found"),
             Self::SyncChangeOutdated => Some("statement_outdated"),
+            Self::SyncUpdateNeeded => Some(SYNC_UPDATE_NEEDED),
             Self::SyncConflictUnresolved { .. } => Some("sync_conflict_unresolved"),
             Self::ThisComputerOnlySynced => Some("this_computer_only_synced"),
             Self::ThisComputerOnlyBusy => Some("this_computer_only_busy"),
@@ -1577,6 +1581,10 @@ impl StoreOpError {
     }
 }
 
+/// The refusal code of [`StoreOpError::SyncUpdateNeeded`]. A sync projection also aborts the
+/// surrounding write with this message, because it can only return an SQLite error.
+pub(crate) const SYNC_UPDATE_NEEDED: &str = "sync_update_needed";
+
 impl From<StoreError> for StoreOpError {
     fn from(e: StoreError) -> Self {
         match e {
@@ -1594,6 +1602,10 @@ impl From<StoreError> for StoreOpError {
             }
             StoreError::Backend(message) if message.contains("credential_id_is_local") => {
                 StoreOpError::CredentialIdIsLocal
+            }
+            // A local write of any kind can meet this in its sync projection.
+            StoreError::Backend(message) if message.contains(SYNC_UPDATE_NEEDED) => {
+                StoreOpError::SyncUpdateNeeded
             }
             other => StoreOpError::Store(other.to_string()),
         }

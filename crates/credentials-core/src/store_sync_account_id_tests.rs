@@ -297,15 +297,14 @@ fn only_a_key_whose_login_asks_for_an_account_id_carries_it() {
 }
 
 #[test]
-fn an_account_id_that_login_would_refuse_is_refused_and_not_stored() {
-    let (a, b) = pair();
-    let refused = |id: &str, account_id: Value| {
+fn an_account_id_that_login_would_refuse_waits_and_is_not_stored() {
+    let waits = |id: &str, account_id: Value| {
+        let (a, b) = pair();
         let list = incoming(&a, 1, &[(id, 1, api_key("key", Some(account_id)))]);
-        assert_eq!(
-            a.apply_at(&b, &list),
-            SyncApplyOutcome::Rejected(SyncRejection::InvalidList)
-        );
+        assert_eq!(a.apply_at(&b, &list), SyncApplyOutcome::Applied);
         assert!(matches!(b.store.get(id), Err(StoreOpError::NotFound)));
+        let conditions = b.store.active_sync_conditions().unwrap();
+        assert!(conditions.contains(live::UPDATE_NEEDED));
     };
     for bad in [
         json!(""),
@@ -314,13 +313,42 @@ fn an_account_id_that_login_would_refuse_is_refused_and_not_stored() {
         json!(ACCOUNT.to_uppercase()),
         json!(7),
     ] {
-        refused(ID, bad);
+        waits(ID, bad);
     }
-    refused(OTHER, json!(ACCOUNT));
-    refused("apikey:not-in-the-catalog", json!(ACCOUNT));
+    waits(OTHER, json!(ACCOUNT));
+    waits("apikey:not-in-the-catalog", json!(ACCOUNT));
+    let (a, b) = pair();
     let list = incoming(&a, 1, &[(ID, 1, api_key("key", Some(json!(ACCOUNT))))]);
     assert_eq!(a.apply_at(&b, &list), SyncApplyOutcome::Applied);
     assert_eq!(b.account(ID).as_deref(), Some(ACCOUNT));
+}
+
+#[test]
+fn a_name_that_waits_for_an_update_gets_no_account_id_published() {
+    let (a, b) = pair();
+    // This row knows its account id, and its item from an older vault doesn't.
+    b.create(ID, "key", Some(ACCOUNT));
+    b.make_item_old();
+    let before = b.owned();
+    let mut newer = api_key("other key", None);
+    newer["label"] = json!("from a newer vault");
+    live::UNREADABLE_MEMBER.set(Some("label"));
+    let list = incoming(&a, 1, &[(ID, 1, newer)]);
+    assert_eq!(a.apply_at(&b, &list), SyncApplyOutcome::Applied);
+
+    b.send(&a);
+    assert_eq!(b.owned(), before, "it waits with the name");
+    let refused = b.store.set_identity_audited(
+        ID,
+        identity(Some(SECOND)),
+        AuditCtx::admin(AuditOp::SetIdentity),
+    );
+    assert!(matches!(refused, Err(StoreOpError::SyncUpdateNeeded)));
+    assert_eq!(b.account(ID).as_deref(), Some(ACCOUNT));
+
+    live::UNREADABLE_MEMBER.set(None);
+    b.send(&a);
+    assert_ne!(b.owned(), before, "after the update it is published");
 }
 
 #[test]

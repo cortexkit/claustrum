@@ -415,6 +415,55 @@ async fn member_rows_and_aad_fail_closed_while_valid_siblings_apply() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn what_a_newer_home_adds_costs_at_most_the_login_that_has_it() {
+    const NEW: &str = "oauth:new";
+    let mut rig = Rig::new(true);
+    rig.start();
+    rig.opened(1).await;
+    rig.put_seen(&login(1, vec![row(ID, 1), row(OTHER, 1)]))
+        .await;
+    let before = rig.row(ID).unwrap();
+
+    let mut suspended = row(ID, 2);
+    suspended["state"] = json!("suspended_by_provider");
+    suspended["identity"]["org_name"] = json!("changed");
+    let mut unread = row(NEW, 1);
+    unread["state"] = json!("suspended_by_provider");
+    let mut renamed = row(OTHER, 2);
+    renamed["identity"]["org_name"] = json!("changed");
+    let mut list = snapshot(vec![suspended.clone(), unread, renamed]);
+    list["page"] = json!({"of": 1});
+    let mut wrapper: Value =
+        serde_json::from_slice(&sealed(&aad(2), SENDER, RECIPIENT, &list)).unwrap();
+    wrapper["hint"] = json!("ignored");
+    rig.put_seen(&serde_json::to_vec(&wrapper).unwrap()).await;
+    assert_eq!(rig.generation(), Some(2));
+    assert_eq!(rig.row(ID), Some(before), "the copy stays as it was");
+    assert!(rig.row(NEW).is_none(), "and none is made");
+    let other = rig.row(OTHER).unwrap();
+    assert_eq!(other.identity.org_name.as_deref(), Some("changed"));
+
+    // Without a readable id it isn't known which copy to leave alone.
+    let mut nameless = row(ID, 3);
+    nameless["credential_id"] = json!(7);
+    rig.put_seen(&login(3, vec![nameless, row(OTHER, 3)])).await;
+    rig.put_seen(&login(3, vec![suspended.clone(), suspended]))
+        .await;
+    for body in [
+        json!({"kind":"ended", "until_ms": 1}),
+        json!({"kind":"page", "logins": []}),
+    ] {
+        rig.put_seen(&sealed(&aad(3), SENDER, RECIPIENT, &body))
+            .await;
+    }
+    assert_eq!(rig.generation(), Some(2));
+    assert!(rig.row(ID).is_some());
+
+    rig.put_seen(&login(3, vec![row(OTHER, 3)])).await;
+    assert!(rig.row(ID).is_none(), "a list without it still removes it");
+}
+
+#[tokio::test(start_paused = true)]
 async fn greatest_pending_retries_with_no_further_delivery_even_across_sharing_toggle() {
     for toggle in [false, true] {
         let mut rig = Rig::new(true);

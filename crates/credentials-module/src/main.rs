@@ -1230,6 +1230,7 @@ const VAULT_LOG_CRATES: &[&str] = &[
     "claustrum_providers",
     "claustrum_model",
     "cortexkit_claustrum_client",
+    "cortexkit_recovery_file",
     "cortexkit_bus_client",
     "cortexkit_bus_nats",
 ];
@@ -1465,10 +1466,7 @@ async fn build_surface(
         admin_key_id,
     )
     .with_login_data_dir(resolver_config.data_dir)
-    .with_fleet_revokes(
-        surface.fleet_record_guard().map(|guard| guard.machine_id()),
-        &surface.fleet_carrier.revoke_wake,
-    );
+    .with_fleet_machine(surface.fleet_record_guard().map(|guard| guard.machine_id()));
     Ok((surface, admin, login_sharing, (org_learner, plan_reader)))
 }
 
@@ -16805,6 +16803,7 @@ mod tests {
             ("list_rejected", "Saved keys aren't syncing with one of your computers. `ck auth sync status` says why."),
             ("key_unverified", "Saved keys aren't syncing with one of your computers, because its sync key can't be checked. Update CortexKit on both computers."),
             ("list_too_large", "This computer has too many saved keys to sync them to your others. Remove some that you no longer use."),
+            ("update_needed", "Some saved keys were changed by a newer CortexKit on another of your computers. Update CortexKit here."),
             ("own_item_unreadable", "A saved key on this computer can't be opened, so this computer sends no changes to your others. Run `ck auth sync status`."),
         ] {
             activate(reason, 1);

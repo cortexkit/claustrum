@@ -4,6 +4,7 @@ use super::{identity, live, reread, *};
 use crate::federation::is_lower_hex_16_bytes;
 use rusqlite::{params, Connection, Transaction};
 use serde::{Deserialize, Serialize};
+use serde_json::value::RawValue;
 
 /// Identity from the current, listed binding and generation from the verified
 /// envelope. The caller must check the binding, keys and envelope before calling
@@ -65,7 +66,6 @@ impl Domain {
 }
 
 #[derive(Clone, Deserialize, Serialize, Eq, Ord, PartialEq, PartialOrd)]
-#[serde(deny_unknown_fields)]
 pub(super) struct ItemName {
     pub(super) domain: Domain,
     pub(super) id: String,
@@ -77,21 +77,208 @@ impl ItemName {
     }
 }
 
-#[derive(Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
+#[cfg(test)]
+thread_local! {
+    /// Makes this build know one more member of items and notes, as a newer one does.
+    pub(super) static NEWER_MEMBER: std::cell::Cell<Option<&'static str>> = const { std::cell::Cell::new(None) };
+}
+
+/// Whether `raw` is an object with no member besides `members`.
+fn has_only(raw: &RawValue, members: &[&str]) -> bool {
+    let known = |key: &str| {
+        #[cfg(test)]
+        if NEWER_MEMBER.get() == Some(key) {
+            return true;
+        }
+        members.contains(&key)
+    };
+    serde_json::from_str::<BTreeMap<String, serde::de::IgnoredAny>>(raw.get())
+        .is_ok_and(|fields| fields.keys().all(|key| known(key)))
+}
+
+fn parse_value(raw: &RawValue) -> serde_json::Result<serde_json::Value> {
+    serde_json::from_str(raw.get())
+}
+
+/// One synced value with its address. The id, owner, version, time and source must be
+/// valid for a list to be accepted. The name and the value need not be known to this
+/// build: a newer one may have written them.
+#[derive(Clone)]
 pub(super) struct Item {
     pub(super) item_id: String,
     pub(super) owner: String,
-    pub(super) name: ItemName,
     pub(super) version: u64,
     pub(super) created_at_ms: i64,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub(super) from: Option<ItemSource>,
+    /// `None` if this build doesn't know what the item names.
+    pub(super) name: Option<ItemName>,
     pub(super) value: serde_json::Value,
+    /// A received item as it came, member for member. It is kept in this form, so that a
+    /// later build finds what this one doesn't know.
+    raw: Option<Box<RawValue>>,
+    /// Whether the item has only members that this build knows, apart from its value.
+    whole: bool,
 }
 
-#[derive(Deserialize, Serialize, Eq, PartialEq)]
-#[serde(deny_unknown_fields)]
+impl Item {
+    /// An item that this vault publishes itself.
+    pub(super) fn own(
+        item_id: String,
+        owner: String,
+        name: ItemName,
+        (version, created_at_ms): (u64, i64),
+        from: Option<ItemSource>,
+        value: serde_json::Value,
+    ) -> Self {
+        Self {
+            item_id,
+            owner,
+            version,
+            created_at_ms,
+            from,
+            name: Some(name),
+            value,
+            raw: None,
+            whole: true,
+        }
+    }
+
+    fn parse(raw: Box<RawValue>) -> Option<Self> {
+        #[derive(Deserialize)]
+        struct Frame<'a> {
+            item_id: String,
+            owner: String,
+            version: u64,
+            created_at_ms: i64,
+            #[serde(borrow, default)]
+            from: Option<&'a RawValue>,
+            #[serde(borrow, default)]
+            name: Option<&'a RawValue>,
+            #[serde(borrow, default)]
+            value: Option<&'a RawValue>,
+        }
+        let frame: Frame<'_> = serde_json::from_str(raw.get()).ok()?;
+        let from = match frame.from {
+            Some(from) => Some(serde_json::from_str::<ItemSource>(from.get()).ok()?),
+            None => None,
+        };
+        let name = frame
+            .name
+            .and_then(|name| serde_json::from_str::<ItemName>(name.get()).ok());
+        let value = frame.value.and_then(|value| parse_value(value).ok());
+        let whole = name.is_some()
+            && value.is_some()
+            && frame
+                .name
+                .is_some_and(|name| has_only(name, &["domain", "id"]))
+            && frame
+                .from
+                .is_none_or(|from| has_only(from, &["owner", "item_id", "version"]))
+            && has_only(
+                &raw,
+                &[
+                    "item_id",
+                    "owner",
+                    "name",
+                    "version",
+                    "created_at_ms",
+                    "from",
+                    "value",
+                ],
+            );
+        Some(Self {
+            item_id: frame.item_id,
+            owner: frame.owner,
+            version: frame.version,
+            created_at_ms: frame.created_at_ms,
+            from,
+            name,
+            value: value.unwrap_or_default(),
+            raw: Some(raw),
+            whole,
+        })
+    }
+
+    /// The name, if this vault could publish the item's value under an item of its own. It
+    /// can't if it doesn't know what the item names, or if there are members beside the
+    /// value whose meaning, possibly for this very item, it doesn't know.
+    pub(super) fn passable_name(&self) -> Option<&ItemName> {
+        self.name.as_ref().filter(|_| self.whole)
+    }
+
+    pub(super) fn is_named(&self, domain: Domain, id: &str) -> bool {
+        self.name
+            .as_ref()
+            .is_some_and(|name| name.domain == domain && name.id == id)
+    }
+
+    /// The value, or [`live::SyncValue::Waiting`] if this build can't read all of the item.
+    pub(super) fn decode(&self) -> live::SyncValue {
+        match (self.passable_name(), &self.raw) {
+            (Some(name), _) => live::decode_value(name, &self.value),
+            // JSON that only this parser can't represent, such as a huge number, is
+            // still compared by its text.
+            (None, Some(raw)) => {
+                live::SyncValue::Waiting(parse_value(raw).unwrap_or_else(|_| raw.get().into()))
+            }
+            (None, None) => live::SyncValue::Waiting(self.value.clone()),
+        }
+    }
+
+    fn same_text(&self, other: &Self) -> bool {
+        matches!((&self.raw, &other.raw), (Some(a), Some(b)) if a.get() == b.get())
+    }
+
+    /// Whether this item can't follow `old`, which has the same id and `last` as its latest
+    /// known version. An item keeps its name, creation time and kind, and one version has
+    /// one content. A content that this build can't read is compared as it came.
+    fn contradicts(&self, old: &Self, last: u64) -> bool {
+        if self.same_text(old) {
+            return false;
+        }
+        if self.name != old.name || self.created_at_ms != old.created_at_ms {
+            return true;
+        }
+        if self.version == last {
+            return self.from != old.from || !old.decode().same_version_value(&self.decode());
+        }
+        self.version > last
+            && live::kind_changed(&old.value, &self.value)
+            && !old.decode().is_waiting()
+            && !self.decode().is_waiting()
+    }
+}
+
+impl Serialize for Item {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        #[derive(Serialize)]
+        struct Members<'a> {
+            item_id: &'a str,
+            owner: &'a str,
+            name: &'a Option<ItemName>,
+            version: u64,
+            created_at_ms: i64,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            from: &'a Option<ItemSource>,
+            value: &'a serde_json::Value,
+        }
+        match &self.raw {
+            Some(raw) => raw.serialize(serializer),
+            None => Members {
+                item_id: &self.item_id,
+                owner: &self.owner,
+                name: &self.name,
+                version: self.version,
+                created_at_ms: self.created_at_ms,
+                from: &self.from,
+                value: &self.value,
+            }
+            .serialize(serializer),
+        }
+    }
+}
+
+#[derive(Clone, Deserialize, Serialize, Eq, PartialEq)]
 pub(super) struct ItemSource {
     pub(super) owner: String,
     pub(super) item_id: String,
@@ -99,7 +286,6 @@ pub(super) struct ItemSource {
 }
 
 #[derive(Clone, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
-#[serde(deny_unknown_fields)]
 pub(super) struct Note {
     pub(super) owner: String,
     pub(super) item_id: String,
@@ -108,19 +294,37 @@ pub(super) struct Note {
     pub(super) handover: bool,
 }
 
+/// A note with a member that this build doesn't know. A note deletes, so this one is not
+/// carried out and not acknowledged. It is kept until a build that reads it does both.
+pub(super) struct WaitingNote {
+    frame: Note,
+    raw: Box<RawValue>,
+}
+
+impl WaitingNote {
+    /// Its entry among the waiting ids. An item id never contains `@`.
+    pub(super) fn waiting_id(&self) -> String {
+        format!("{}@{}", self.frame.item_id, self.frame.version)
+    }
+}
+
+impl Serialize for WaitingNote {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        self.raw.serialize(serializer)
+    }
+}
+
 fn is_false(value: &bool) -> bool {
     !value
 }
 
 #[derive(Clone, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
 pub(super) struct ItemVersion {
     pub(super) item_id: String,
     pub(super) version: u64,
 }
 
 #[derive(Clone, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
 struct Regression {
     item_id: String,
     version: u64,
@@ -136,9 +340,9 @@ enum RegressionKind {
 
 /// Feedback about one recipient, ready to serialize as `for_you`. It never
 /// carries a value. A peer can still hold an item id that the recipient created
-/// after its backup and no longer knows about after restoring that backup.
+/// after its backup and no longer knows about after restoring that backup. A reader
+/// ignores members it doesn't know, here and in the entries.
 #[derive(Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
 pub struct SyncFeedback {
     pub(super) floor: String,
     held: Vec<ItemVersion>,
@@ -160,15 +364,14 @@ impl SyncFeedback {
     }
 }
 
-#[derive(Deserialize, Serialize)]
-#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+#[derive(Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
 pub(super) enum Plaintext {
     List(Box<List>),
     Ended {},
 }
 
-#[derive(Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Serialize)]
 pub(super) struct List {
     pub(super) generation: String,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -176,6 +379,14 @@ pub(super) struct List {
     pub(super) items: Vec<Item>,
     pub(super) notes: Vec<Note>,
     pub(super) for_you: SyncFeedback,
+    /// Received notes that wait for a later build. Never written to another vault.
+    #[serde(skip)]
+    pub(super) waiting_notes: Vec<WaitingNote>,
+    /// Items of this writer that it no longer publishes because its vault started over or
+    /// left, and that this vault can't pass on: see [`Item::passable_name`]. They are kept
+    /// until a build that can takes them over. Never written to another vault.
+    #[serde(skip)]
+    pub(super) set_aside: Vec<Item>,
 }
 
 impl List {
@@ -191,11 +402,89 @@ impl List {
             .iter()
             .any(|note| !note.handover && note.item_id == item_id)
     }
+
+    /// Every received value kept here, published by the writer or set aside.
+    pub(super) fn kept_items(&self) -> impl Iterator<Item = &Item> {
+        self.items.iter().chain(&self.set_aside)
+    }
+
+    /// Read a list and ignore the members this build doesn't know. A wrong frame, meaning
+    /// anything but the content of an item, is `None`.
+    fn decode(bytes: &[u8]) -> Option<Self> {
+        #[derive(Deserialize)]
+        struct Wire {
+            generation: String,
+            abandon_id: Option<String>,
+            items: Vec<Box<RawValue>>,
+            notes: Vec<Box<RawValue>>,
+            for_you: SyncFeedback,
+        }
+        let wire: Wire = serde_json::from_slice(bytes).ok()?;
+        let mut list = Self {
+            generation: wire.generation,
+            abandon_id: wire.abandon_id,
+            items: parse_items(wire.items)?,
+            notes: Vec::new(),
+            for_you: wire.for_you,
+            waiting_notes: Vec::new(),
+            set_aside: Vec::new(),
+        };
+        list.add_notes(wire.notes)?;
+        Some(list)
+    }
+
+    fn add_notes(&mut self, notes: Vec<Box<RawValue>>) -> Option<()> {
+        for raw in notes {
+            let note: Note = serde_json::from_str(raw.get()).ok()?;
+            if has_only(&raw, &["owner", "item_id", "version", "handover"]) {
+                self.notes.push(note);
+            } else {
+                self.waiting_notes.push(WaitingNote { frame: note, raw });
+            }
+        }
+        Some(())
+    }
+
+    fn decode_retained(bytes: &[u8]) -> Option<Self> {
+        #[derive(Deserialize)]
+        struct Kept {
+            #[serde(default)]
+            waiting_notes: Vec<Box<RawValue>>,
+            #[serde(default)]
+            set_aside: Vec<Box<RawValue>>,
+        }
+        let Some(Plaintext::List(mut list)) = Plaintext::decode(bytes) else {
+            return None;
+        };
+        let kept: Kept = serde_json::from_slice(bytes).ok()?;
+        list.add_notes(kept.waiting_notes)?;
+        list.set_aside = parse_items(kept.set_aside)?;
+        Some(*list)
+    }
+}
+
+fn parse_items(items: Vec<Box<RawValue>>) -> Option<Vec<Item>> {
+    items.into_iter().map(Item::parse).collect()
 }
 
 impl Plaintext {
+    /// An unknown `kind` is `None`, so a later version uses a new one for whatever an
+    /// earlier reader must not ignore.
     fn decode(bytes: &[u8]) -> Option<Self> {
-        serde_json::from_slice(bytes).ok()
+        #[derive(Deserialize)]
+        #[serde(rename_all = "snake_case")]
+        enum Kind {
+            List,
+            Ended,
+        }
+        #[derive(Deserialize)]
+        struct Tag {
+            kind: Kind,
+        }
+        match serde_json::from_slice::<Tag>(bytes).ok()?.kind {
+            Kind::List => List::decode(bytes).map(|list| Self::List(Box::new(list))),
+            Kind::Ended => Some(Self::Ended {}),
+        }
     }
 }
 
@@ -215,9 +504,9 @@ pub(super) fn address(id: &str, version: u64) -> bool {
     is_lower_hex_16_bytes(id) && (1..=MAX_ITEM_VERSION).contains(&version)
 }
 
-fn well_formed_notes(notes: &[Note]) -> bool {
+fn well_formed_notes<'a>(notes: impl IntoIterator<Item = &'a Note>) -> bool {
     let mut keys = BTreeSet::new();
-    notes.iter().all(|note| {
+    notes.into_iter().all(|note| {
         is_lower_hex_16_bytes(&note.owner)
             && address(&note.item_id, note.version)
             && keys.insert((&note.item_id, note.version))
@@ -249,10 +538,7 @@ pub(super) fn load_retained(conn: &Connection, key: &MasterKey) -> rusqlite::Res
                 },
             )
             .ok()
-            .and_then(|bytes| match Plaintext::decode(&bytes) {
-                Some(Plaintext::List(list)) => Some(*list),
-                _ => None,
-            })
+            .and_then(|bytes| List::decode_retained(&bytes))
         };
         Ok(Retained {
             fingerprint,
@@ -274,9 +560,19 @@ fn seal_retained_list(
         kind: &'static str,
         #[serde(flatten)]
         list: &'a List,
+        #[serde(skip_serializing_if = "<[_]>::is_empty")]
+        waiting_notes: &'a [WaitingNote],
+        #[serde(skip_serializing_if = "<[_]>::is_empty")]
+        set_aside: &'a [Item],
     }
     let mut bytes = Zeroizing::new(Vec::new());
-    serde_json::to_writer(&mut *bytes, &RetainedList { kind: "list", list })
+    let retained = RetainedList {
+        kind: "list",
+        list,
+        waiting_notes: &list.waiting_notes,
+        set_aside: &list.set_aside,
+    };
+    serde_json::to_writer(&mut *bytes, &retained)
         .map_err(|_| rusqlite_err("sync retained list encoding failed"))?;
     envelope::seal(
         key,
@@ -289,8 +585,23 @@ fn seal_retained_list(
     .map_err(|_| rusqlite_err("sync retained list seal failed"))
 }
 
-/// Remove the replace notes from one writer's retained list.
-pub(super) fn drop_retained_notes_tx(
+pub(super) fn reseal_retained_tx(
+    tx: &Transaction<'_>,
+    key: &MasterKey,
+    fingerprint: &str,
+    list: &List,
+) -> rusqlite::Result<()> {
+    let blob = seal_retained_list(key, fingerprint, list)?;
+    tx.execute(
+        "UPDATE sync_retained_lists SET envelope = ?2 WHERE fingerprint = ?1",
+        params![fingerprint, blob],
+    )?;
+    Ok(())
+}
+
+/// The writer left for good and its items were taken over. Remove its replace notes from
+/// the retained list, and set the items aside that could not be taken over yet.
+pub(super) fn close_retained_list_tx(
     tx: &Transaction<'_>,
     key: &MasterKey,
     fingerprint: &str,
@@ -300,11 +611,13 @@ pub(super) fn drop_retained_notes_tx(
             continue;
         };
         list.notes.clear();
-        let blob = seal_retained_list(key, fingerprint, &list)?;
-        tx.execute(
-            "UPDATE sync_retained_lists SET envelope = ?2 WHERE fingerprint = ?1",
-            params![fingerprint, blob],
-        )?;
+        list.waiting_notes.clear();
+        let (taken, left): (Vec<_>, Vec<_>) = std::mem::take(&mut list.items)
+            .into_iter()
+            .partition(|item| item.passable_name().is_some());
+        list.items = taken;
+        list.set_aside.extend(left);
+        reseal_retained_tx(tx, key, fingerprint, &list)?;
     }
     Ok(())
 }
@@ -320,14 +633,15 @@ pub(in crate::store) fn discard_peer_name_tx(
     for peer in load_retained(tx, key)? {
         let Some(mut list) = peer.list else { continue };
         let mut discarded = Vec::new();
-        list.items.retain(|item| {
-            if item.name.domain == domain && item.name.id == id {
-                discarded.push(item.item_id.clone());
-                false
-            } else {
-                true
-            }
-        });
+        for items in [&mut list.items, &mut list.set_aside] {
+            items.retain(|item| {
+                let named = item.is_named(domain, id);
+                if named {
+                    discarded.push(item.item_id.clone());
+                }
+                !named
+            });
+        }
         if !discarded.is_empty() {
             for item_id in discarded {
                 // Keep the writer of an item this vault has sent a delete note for:
@@ -338,11 +652,7 @@ pub(in crate::store) fn discard_peer_name_tx(
                     params![item_id, peer.fingerprint],
                 )?;
             }
-            let blob = seal_retained_list(key, &peer.fingerprint, &list)?;
-            tx.execute(
-                "UPDATE sync_retained_lists SET envelope = ?2 WHERE fingerprint = ?1",
-                params![peer.fingerprint, blob],
-            )?;
+            reseal_retained_tx(tx, key, &peer.fingerprint, &list)?;
         }
     }
     for table in ["sync_name_backing", "sync_live_peer_refs", "sync_held_rows"] {
@@ -359,18 +669,21 @@ fn ignore_local_only_items(tx: &Transaction<'_>, list: &mut List) -> rusqlite::R
         std::sync::OnceLock::new();
     let local_only = this_computer_only::local_only(tx)?;
     list.items.retain(|item| {
-        if local_only.contains(item.name.domain, &item.name.id) {
-            let mut logged = LOGGED.get_or_init(Mutex::default).lock().unwrap_or_else(|e| e.into_inner());
-            if logged.insert((item.name.domain, item.name.id.clone())) {
-                match item.name.domain {
-                    Domain::Credential => tracing::info!(credential_id = %item.name.id, "ignored sync item for this-computer-only credential"),
-                    Domain::Secret => tracing::info!(secret_name = %item.name.id, "ignored sync item for this-computer-only secret"),
-                }
+        let Some(name) = item
+            .name
+            .as_ref()
+            .filter(|name| local_only.contains(name.domain, &name.id))
+        else {
+            return true;
+        };
+        let mut logged = LOGGED.get_or_init(Mutex::default).lock().unwrap_or_else(|e| e.into_inner());
+        if logged.insert((name.domain, name.id.clone())) {
+            match name.domain {
+                Domain::Credential => tracing::info!(credential_id = %name.id, "ignored sync item for this-computer-only credential"),
+                Domain::Secret => tracing::info!(secret_name = %name.id, "ignored sync item for this-computer-only secret"),
             }
-            false
-        } else {
-            true
         }
+        false
     });
     Ok(())
 }
@@ -519,7 +832,11 @@ fn validate_list(
             .abandon_id
             .as_deref()
             .is_some_and(|id| !is_lower_hex_16_bytes(id))
-        || !well_formed_notes(&list.notes)
+        || !well_formed_notes(
+            list.notes
+                .iter()
+                .chain(list.waiting_notes.iter().map(|note| &note.frame)),
+        )
         || !validate_feedback(tx, &list.for_you)?
     {
         return invalid;
@@ -553,9 +870,6 @@ fn validate_list(
         {
             return invalid;
         }
-        let Some(value) = live::decode_value(&item.name, &item.value) else {
-            return invalid;
-        };
         if let Some((fingerprint, version, omitted)) = known
             .query_row([&item.item_id], |r| {
                 Ok((
@@ -569,15 +883,9 @@ fn validate_list(
             if !same_writer(&fingerprint, ctx.fingerprint) {
                 return invalid;
             }
-            let changed = prior.get(item.item_id.as_str()).is_some_and(|old| {
-                item.name != old.name
-                    || item.created_at_ms != old.created_at_ms
-                    || (item.version == version
-                        && (item.from != old.from
-                            || !live::decode_value(&old.name, &old.value)
-                                .is_some_and(|old| old.same_version_value(&value))))
-                    || (item.version > version && live::kind_changed(&old.value, &item.value))
-            });
+            let changed = prior
+                .get(item.item_id.as_str())
+                .is_some_and(|old| item.contradicts(old, version));
             let kind = if omitted {
                 Some(RegressionKind::Deleted)
             } else if item.version < version || changed {
@@ -706,6 +1014,28 @@ pub(super) fn remember_deletion(
     Ok(())
 }
 
+/// Remember every note of the retained lists. Notes that waited for this build are new; the
+/// others were remembered when their list was applied.
+pub(super) fn remember_notes_tx(
+    tx: &Transaction<'_>,
+    retained: &[Retained],
+    now: i64,
+) -> rusqlite::Result<()> {
+    for note in retained
+        .iter()
+        .filter_map(|peer| peer.list.as_ref())
+        .flat_map(|list| &list.notes)
+    {
+        remember_note(tx, note, now)?;
+    }
+    Ok(())
+}
+
+fn remember_note(tx: &Transaction<'_>, note: &Note, now: i64) -> rusqlite::Result<()> {
+    let cause = if note.handover { "handover" } else { "note" };
+    remember_deletion(tx, &note.item_id, note.version, cause, now)
+}
+
 fn remember_history(
     tx: &Transaction<'_>,
     ctx: &SyncReadContext<'_>,
@@ -713,6 +1043,11 @@ fn remember_history(
     handed_over: bool,
     now: i64,
 ) -> rusqlite::Result<()> {
+    let set_aside = list
+        .set_aside
+        .iter()
+        .map(|item| &item.item_id)
+        .collect::<BTreeSet<_>>();
     let incoming = list
         .items
         .iter()
@@ -730,7 +1065,12 @@ fn remember_history(
                        WHERE item_id = ?1 AND version >= ?2 AND cause = 'handover')",
     )?;
     for (id, version) in known {
-        if !incoming.contains(&id) {
+        if incoming.contains(&id) {
+            continue;
+        }
+        // Nobody has taken over an item that was set aside. If it counted as deleted, its
+        // owner would read that as an answer and give up the value it still has.
+        if !set_aside.contains(&id) {
             // An item that another vault took over leaves its owner's list too. That is
             // no deletion: the copy made from it stays good.
             let moved = handed_over
@@ -746,11 +1086,11 @@ fn remember_history(
                 if moved { "handover" } else { "omission" },
                 now,
             )?;
-            tx.execute(
-                "UPDATE sync_item_writers SET omitted = 1 WHERE item_id = ?1",
-                [&id],
-            )?;
         }
+        tx.execute(
+            "UPDATE sync_item_writers SET omitted = 1 WHERE item_id = ?1",
+            [&id],
+        )?;
     }
     for item in &list.items {
         tx.execute(
@@ -760,15 +1100,39 @@ fn remember_history(
         )?;
     }
     for note in &list.notes {
-        remember_deletion(
-            tx,
-            &note.item_id,
-            note.version,
-            if note.handover { "handover" } else { "note" },
-            now,
-        )?;
+        remember_note(tx, note, now)?;
     }
     Ok(())
+}
+
+/// What the writer's earlier list leaves behind that this vault must keep itself: items
+/// set aside before, and, once the writer started over, the ones nobody could take over.
+fn left_behind(
+    prior: &Retained,
+    incoming: &List,
+    started_over: bool,
+    suppressed: impl Fn(&str, u64) -> bool,
+) -> Vec<Item> {
+    let Some(list) = &prior.list else {
+        return Vec::new();
+    };
+    let listed: BTreeSet<&str> = incoming
+        .items
+        .iter()
+        .map(|item| item.item_id.as_str())
+        .collect();
+    let left = list
+        .items
+        .iter()
+        .filter(|item| started_over && item.passable_name().is_none());
+    list.set_aside
+        .iter()
+        .chain(left)
+        .filter(|item| {
+            !listed.contains(item.item_id.as_str()) && !suppressed(&item.item_id, item.version)
+        })
+        .cloned()
+        .collect()
 }
 
 /// Runs only after whole-list and history validation, and before replacing the
@@ -953,6 +1317,10 @@ impl EncryptedStore {
                  count = count + 1, last_at_ms = excluded.last_at_ms",
                 params![ctx.fingerprint, ctx.stream_key, now],
             )?;
+        }
+        if let Some(prior) = prior {
+            let suppressed = live::live_suppression(tx, &retained)?;
+            list.set_aside = left_behind(prior, &list, new_abandon || new_stream, suppressed);
         }
         // History covers the whole list. A name this computer keeps to itself is
         // ignored, not omitted by its writer.
@@ -1908,17 +2276,14 @@ mod tests {
             SyncApplyOutcome::Applied
         );
         let mut malformed = credential(Z, A, OTHER, 1, b"ignored");
-        malformed["value"]["payload"] = json!("$");
-        let mut ineligible = credential(Z, A, OTHER, 1, b"ignored");
-        ineligible["value"]["kind"] = json!("oauth");
+        malformed["created_at_ms"] = json!("10");
         let foreign = credential(Z, B, OTHER, 1, b"ignored");
         let prefix = credential(X, A, ID, 3, b"must not apply");
         let mut unrelated_feedback = list(3, std::slice::from_ref(&prefix), &[]);
         unrelated_feedback["for_you"]["held"] = json!([{"item_id":Y,"version":1}]);
         for invalid in [
             list(3, &[prefix.clone(), malformed], &[]),
-            list(3, &[prefix.clone(), foreign], &[]),
-            list(3, &[prefix, ineligible], &[]),
+            list(3, &[prefix, foreign], &[]),
             unrelated_feedback,
         ] {
             assert_eq!(

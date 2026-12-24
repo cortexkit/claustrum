@@ -303,6 +303,9 @@ impl EncryptedStore {
         let items = match self.secret_sync_items_from_snapshot(tx, name)? {
             None => None,
             Some(Ok(items)) => Some(items),
+            Some(Err(StoreOpError::SyncUpdateNeeded)) => {
+                return Ok(Err(SecretError::SyncUpdateNeeded))
+            }
             Some(Err(_)) => return Ok(Err(SecretError::SyncConflictUnresolved)),
         };
         tx.execute("DELETE FROM secret_pending_requests WHERE consumed!=0 OR request_expires_at_ms<=?1 OR member_id!=?2",rusqlite::params![now,member])?;
@@ -861,6 +864,10 @@ impl EncryptedStore {
                 }
                 Err(StoreOpError::SyncChangeOutdated) => {
                     *sync_refusal = Some(SecretError::StatementOutdated);
+                    return Ok(false);
+                }
+                Err(StoreOpError::SyncUpdateNeeded) => {
+                    *sync_refusal = Some(SecretError::SyncUpdateNeeded);
                     return Ok(false);
                 }
                 Err(StoreOpError::SyncConflictUnresolved { .. }) => {

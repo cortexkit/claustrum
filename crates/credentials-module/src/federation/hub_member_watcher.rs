@@ -286,7 +286,7 @@ impl Opened {
         }
         let pem = recipient.key.pem.expose();
         let inventory = match envelope.open(pem, binding.vault_transfer_x25519.as_ref()?)? {
-            LoginBody::Ended {} => Inventory::Ended,
+            LoginBody::Ended(_) => Inventory::Ended,
             LoginBody::Snapshot { logins } => {
                 Inventory::Snapshot(decode_rows(&aad.home, logins, |id, _| {
                     tracing::debug!(target: "federation", home = %aad.home, %id, "hub login row rejected; existing row unchanged");

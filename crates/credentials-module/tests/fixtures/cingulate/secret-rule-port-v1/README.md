@@ -1,9 +1,9 @@
-# Saved keys for another port or an IP address (0.77.0)
+# Saved keys for another port or an IP address (0.78.0)
 
 A saved API key may name a port beside `host` and `path_prefix`, and its host may
 be an IP address. These samples show such cards, recorded from the real consent
 handler. The rules are in
-[grant-payload-v2](../../docs/contracts/grant-payload-v2.md#ports-and-ip-addresses-0770).
+[grant-payload-v2](../../docs/contracts/grant-payload-v2.md#ports-and-ip-addresses-0780).
 `catalog.list` advertises them with `secret-rule-port/v1`.
 
 | File | Contents |

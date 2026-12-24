@@ -2572,8 +2572,8 @@ text that a stranger chose: the vault never shows, logs or stores them.
 health `ok` and only adds “saved keys aren't syncing with a paired computer yet”
 to `detail`. A degrading sync condition raises `ok` to `degraded`. The report
 shows one sync sentence, taking the first active reason in this order:
-`own_item_unreadable`, `list_too_large`, `key_unverified`, then any other degrading
-condition. The sentence goes in `summary` unless sign-in or account advice has
+`own_item_unreadable`, `update_needed`, `list_too_large`, `key_unverified`, then any
+other degrading condition. The sentence goes in `summary` unless sign-in or account advice has
 that place, in which case sync advice goes in `detail` without backticks.
 `ck auth sync status --json` still uses `sync_degraded` in `health` when sync is
 degraded.
@@ -3259,8 +3259,10 @@ decimal JSON string, without sign or leading zero, in `1..=9223372036854775807`.
 Compare it numerically (for example, with JavaScript `BigInt`).
 
 The plaintext is exactly `{"kind":"snapshot","logins":[...]}` or `{"kind":"ended"}`.
-The envelope, AAD and plaintext wrapper reject missing, duplicate or unknown
-fields. The hub-specific seal accepts at most 184320 bytes of plaintext and 1024
+The envelope, AAD and plaintext wrapper reject missing or duplicate fields. For a home with a
+newer vault, a reader ignores unknown fields of the envelope and of a snapshot. It refuses
+unknown fields of the AAD, an unknown `kind`, and an `ended` with any other member, because an
+end removes copies. The hub-specific seal accepts at most 184320 bytes of plaintext and 1024
 bytes of AAD; the public seal limits in §13 are unchanged. A duplicate login id
 or a `corrupt` row rejects the entire snapshot without consuming the generation.
 Each login row contains:
@@ -3294,7 +3296,12 @@ list whose URLs it ignored. Its store upgrade therefore marks every home for one
 application of the list the hub currently holds, at the generation already accepted and
 under the same pairing, key and sharing checks as any other.
 
-Members ignore unknown login-row fields. A member keeps `identity.person_id` only on a
+Members ignore unknown login-row fields. A row that a member can't read, for example with an
+unknown `state`, costs only that row: an existing copy stays unchanged and no new one is made
+until the home sends a list that the member can read, usually with the next token refresh
+after the member's update. The row still needs a `credential_id`; without one the whole list
+is refused. So a later version may add row fields and states, but whatever an earlier reader
+must not ignore needs a new `kind`. A member keeps `identity.person_id` only on a
 ChatGPT (`openai`) row whose value passes the local ChatGPT person-id validation; any
 other `person_id` is dropped without rejecting the row. If `provider_ids` is absent, members keep
 an existing copy's ids and seed an empty set for a new copy.
@@ -3965,9 +3972,10 @@ signature is 64 raw Ed25519 bytes, encoded as `signature_b64`. It covers the
 purpose's signing separator followed immediately by the exact UTF-8 bytes of
 the decoded `body` string; verify the received bytes, not a reserialization.
 The writer serializes `body` as compact JSON. The wrapper, its body and the
-AEAD associated data (AAD) reject duplicate fields, missing required fields,
-and unknown fields. In this section `?` denotes a field omitted when absent,
-not a JSON `null`.
+AEAD associated data (AAD) reject duplicate and missing fields. A reader ignores
+unknown fields of the wrapper, which the signature doesn't cover, and of a key
+entry's body. It refuses unknown fields of a sealed entry's body and of the AAD.
+In this section `?` denotes a field omitted when absent, not a JSON `null`.
 
 A key entry's body is
 `{box, machine_id, key_id, ml_kem_768_public_b64, x25519_public_b64, secrets_mode?}`. The public
@@ -4002,13 +4010,16 @@ to wait for the vault holding the secrets to report `"fleet"`.
 A features entry at `<own box>.features` says what this vault can read in the
 others' lists. It uses the same wrapper, its own signing separator and the body
 `{box, machine_id, capabilities}`. It is an entry of its own because older vaults
-refuse an unknown member in a key entry or a list, but never read another entry.
+refuse an unknown member in a key entry or a list, but never read another entry. It is
+the way for what a writer knows beforehand; [Vaults of different
+versions](#vaults-of-different-versions) is the way for everything else.
 
 * `capabilities` is a sorted array of distinct strings, at most **32**, each at most
   **64 bytes**. A reader ignores the ones it doesn't know. A vault declares
-  `secret-rule-port/v1` and `sync-account-id/v1`.
-* Unlike the other two bodies, this one may gain members, and a reader ignores those
-  that it doesn't know.
+  `secret-rule-port/v1`, `sync-account-id/v1` and `sync-item-hold/v1`. The last one says that
+  this vault keeps a single item that it can't read and applies the rest of the list; nothing
+  reads it yet.
+* This body may gain members, and a reader ignores those that it doesn't know.
 * It verifies like a key entry: under the current binding's `fleet_record_ed25519`,
   with `box` and `machine_id` equal to the box in the hub key and to its bound machine.
   A missing entry, one that doesn't verify, one in another box's place or one over a
@@ -4019,7 +4030,7 @@ refuse an unknown member in a key entry or a list, but never read another entry.
   write, everything else keeps syncing.
 
 A vault never puts a secret whose scope names a port or an IP address into the list for
-a peer that doesn't declare `secret-rule-port/v1`, because such a vault refuses the whole
+a peer that doesn't declare `secret-rule-port/v1`, because such a vault may refuse the whole
 list. The exception is an item that the peer already holds: leaving it out would delete
 it there. A peer that stops declaring the capability therefore keeps what it has. Until
 it declares it, the peer stands in the secret's
@@ -4028,12 +4039,6 @@ it declares it, the peer stands in the secret's
 A peer that doesn't declare `sync-account-id/v1` gets an API key's item at the same
 version without its [`account_id`](#synced-values-and-local-fields). The item isn't left
 out: a peer that only got the note that its own item was replaced would delete the key.
-
-In a received list, an API key whose scope this vault can't read, because of an unknown
-member or an address that its rules refuse, is kept with the list and reported as held,
-but not installed. The rest of the list applies. After an update the vault installs it
-from the kept list; the writer sends nothing again. Any other malformed value still
-refuses the whole list.
 
 **Going back to an older vault:** its features entry stays on the hub, so the others keep
 sending it such secrets, and it then refuses their lists. Before going back, delete every
@@ -4164,6 +4169,54 @@ Its entire decrypted plaintext is `{"kind":"ended"}`:
 }
 ```
 
+#### Vaults of different versions
+
+A vault may be older than the one that writes to it, and doesn't have to be told. It
+reads a list like this:
+
+* **The frame decides about the list**: `kind`, `generation`, `abandon_id`, `for_you`,
+  each note, and each item's `item_id`, `owner`, `version`, `created_at_ms` and `from`.
+  If one of these is wrong, the whole list is `list_rejected`.
+* **Whether an item can be read decides only about that item.** An item waits if the
+  reader doesn't know its `name.domain`, a member beside `value`, in `name` or in `from`,
+  or anything in its `value`, or if the value breaks a rule for local creates. The rest of
+  the list applies.
+* **Unknown members of the list and of `for_you`** and its entries are ignored, as is
+  every unknown member of a key entry.
+* **A note with an unknown member** is neither carried out nor listed in `notes_done`.
+
+A waiting item is kept exactly as it came, sealed with the retained list, and is listed in
+`held`. It creates, changes and deletes no row. While it waits:
+
+* A row of its name keeps its value and settings. Of the readable items, only the one that
+  the row already holds still changes or deletes it. If there is no row, a readable item of
+  the name is installed.
+* A change, removal or resolve of the name on this computer is refused with
+  `sync_update_needed`, whoever asks for it, and so is a new value under the name. A row
+  marked "this computer only" is not concerned.
+* It gives this vault no reason to send a note about another item.
+* `update_needed` is active for the writer in `ck auth sync status`, and also for a waiting
+  note. The row's `sync` carries `update_needed: true`.
+
+A waiting value that this vault has to take over from a computer that left or started over
+is published unchanged under an item of its own, as every value is. An item with an unknown
+domain, or with an unknown member outside `value`, can't be published under another id,
+because that member may be about this very item. The vault keeps it, reports it as neither
+held nor deleted, and takes it over once it can read it.
+
+When a vault that can read a waiting item starts, it installs the item from what it kept.
+Nothing is sent again. It then also carries out and acknowledges a waiting note.
+
+**The promise to later versions.** They may add members and values to an item, members to a
+list, to `for_you`, to a note and to a key entry, and new domains. Whatever an earlier reader
+must not ignore needs a new `kind` of plaintext: an unknown `kind` is `list_rejected`. A known
+`kind` keeps its frame. A new value of `secrets_mode` or of `kind` in `regressed`, a new
+member of the AAD or of a sealed entry's body, and a `null` in place of an absent member are
+refused by earlier readers, so they can't be used.
+
+A secret for an address that is not allowed any more waits like the others, but an update
+doesn't help. It sets neither `update_needed` nor the member, and its row can be deleted.
+
 #### List plaintext
 
 The plaintext is UTF-8 JSON with one of two shapes:
@@ -4171,7 +4224,7 @@ The plaintext is UTF-8 JSON with one of two shapes:
 * `{kind: "list", generation, abandon_id?, items, notes, for_you}`. Its
   `generation` must equal the authenticated AAD generation. `items` and `notes`
   are arrays, present even when empty.
-* Exactly `{"kind":"ended"}`. It uses the same signed and sealed envelope,
+* `{"kind":"ended"}`. It uses the same signed and sealed envelope,
   with the generation carried in the AAD only. It is not an empty list and
   does not replace the retained items or consume the applied-list floor.
 
@@ -4220,7 +4273,7 @@ are required; the last four are arrays, empty when there is nothing to report.
 | Member | Shape and meaning |
 |---|---|
 | `floor` | Highest generation of the recipient's list this writer applied, using the generation encoding above or `"0"` if none. |
-| `held` | `[{item_id, version}]`: versions of the recipient's items this writer holds, leaving out items its deletion memory suppresses (memory at or above the held version). |
+| `held` | `[{item_id, version}]`: versions of the recipient's items this writer holds, whether or not it can read them, leaving out items its deletion memory suppresses (memory at or above the held version). |
 | `deleted` | `[{item_id, version}]`: the recipient's items in this writer's deletion memory. A list that would be too large leaves out the oldest ones that every current computer has confirmed. |
 | `notes_done` | The recipient's replace notes, each in the note shape above, whose target is in this writer's deletion memory at or above the note's version. |
 | `regressed` | `[{item_id, version, kind}]`: items that caused this writer to reject the recipient's latest list as `history_regressed`. `kind: "held"` reports the version this writer holds; `kind: "deleted"` reports the version at which the recipient had omitted the id. |
@@ -4241,12 +4294,13 @@ notes that the target's owner has not answered, if the writer's list has a value
 the same name. Without one, the noted item counts as live again if its owner's latest
 list still shows it.
 
-Before applying, the reader validates the **whole** list, including its values
-and eligibility, unique ids and well-formed unique notes, and the scope of
+Before applying, the reader validates the frame of the **whole** list, with
+unique ids and well-formed unique notes, and the scope of
 `for_you`. It rejects an item bound to a different fingerprint. A version
 regression, a different value at the same version (an `account_id` that only one of
 the two has is no difference), or the return of an id the
-writer previously omitted is `history_regressed`. Omission is judged on the
+writer previously omitted is `history_regressed`. A value that the reader can't
+read is compared as it came. Omission is judged on the
 whole list: a name the reader keeps on its own computer only is ignored, not omitted. No rejection moves the floor,
 changes a row, or applies a valid prefix of the list. A valid list commits with
 its floor, deletion memory, and any hand-over together.
@@ -4336,13 +4390,14 @@ with its own clock. See the [recorded sync value and receiver row](../crates/cre
 
 `account_id` is stored as the record's identity, so the receiver serves it from
 `credential.list_scoped` and `credential.get_scoped` like the vault that did the login. A
-value of another shape, or one on a key whose row asks for none, makes the item invalid.
+value of another shape, or one on a key whose row asks for none, makes the item
+[wait](#vaults-of-different-versions).
 An absent `account_id` means that the writer doesn't know it: it never clears the one a
 receiver has while the payload is the same. A changed `account_id` alone is an item edit
 and gives the receiver's row a new `record_version`. `admin.set_identity` publishes the
 new account id in this way without `items`; it replaces equal copies only, never a
 different key of the same name, and an account id cleared on one computer isn't cleared
-on the others.
+on the others. While the name waits for an update, it is refused with `sync_update_needed`.
 
 When a vault's row has the account id and the item it uses lacks it, the vault publishes
 it by itself: it raises the item if it owns it, and otherwise replaces it, if the owner
@@ -4350,10 +4405,10 @@ declares `sync-account-id/v1`.
 
 No OAuth, signing or KEM credential is eligible. Writers omit the
 ineligible-kind fields `refresh_adapter`, `oauth`, `audit_each_signature`,
-`operator_sign` and `agent_ssh`. A non-default value for any of these fields
-rejects the list (the first two and `agent_ssh` default to absent, the two
-flags to `false`). Received credential values pass the same field validation
-as local creates. A removal or kind change deletes the old row through the
+`operator_sign` and `agent_ssh`. An item with a non-default value for any of these
+fields [waits](#vaults-of-different-versions) (the first two and `agent_ssh` default
+to absent, the two flags to `false`). Received credential values pass the same field
+validation as local creates before they become a key. A removal or kind change deletes the old row through the
 [local removal path](../crates/credentials-core/src/store_credentials.rs#L2207),
 including removal of its handles and token-end projection. A same-kind
 credential replacement is in place and updates the token-end projection in the
@@ -4383,7 +4438,11 @@ the name has a live sync item; before that, listings omit `sync` and changes
 remain local. A synced row on trusted Desktop `secret.list` or `connectors.list`,
 authenticated `admin.status`, or `ck auth list --json` carries
 `sync: {items: [{item_id, version, owner, created_at_ms, in_use}]}`, even when
-it has only one item. The items are sorted by item ID. `owner` is a Computer
+it has only one item. It also carries `update_needed: true` if a newer vault changed the
+name in a way that this one [can't read](#vaults-of-different-versions). The member is
+absent otherwise. `items` then lists only what this vault can read, and may be empty; see
+[the samples](../crates/credentials-module/tests/fixtures/sync-update-needed-v1/).
+The items are sorted by item ID. `owner` is a Computer
 Box ID (32 lowercase hex digits), and `in_use` is always a boolean. Neither
 item values nor their digests appear. This member is independent of
 `sync_conflict`, which keeps its existing shape and ordering.
@@ -4526,7 +4585,8 @@ neither `sync.items` nor a conflict listing. They cannot block a local change wi
 `sync_conflict_unresolved`. The vault logs the ignored name once per process at
 INFO, without the value. The mark never travels in a sync item. The v1 mark
 operation and an `admin.store` v2 replacement that sets it neither review
-`sync.items` nor send a note about a peer's item. The v2 mark operation, the
+`sync.items` nor send a note about a peer's item; they are refused with
+`sync_update_needed` like every other change. The v2 mark operation, the
 secret mark operation and an `admin.store` v3 marked replacement review the set
 and delete the name from the other computers, as described under the mark
 operation. When the marked row is deleted or its mark is cleared, the vault reads the
@@ -4537,14 +4597,17 @@ peers' current lists once more, so their items of that name arrive without a new
 | `invalid_params` / `permanent` | A supplied set has an invalid shape, item address, order or count. |
 | `not_found` / `permanent` | A supplied set no longer matches: an item was added or removed, or a version changed in place. A request without `items` also gets this code when the name has no local row. No row, audit entry, replacement note or retirement is written. Refresh the listing before trying another change. |
 | `statement_outdated` / `permanent` | The request has no `items`, the form that predates reviewed sets, and the name exists and is synced on this vault. Nothing is changed. The client must be updated, and the person reviews the name again. |
+| `sync_update_needed` / `permanent` | A newer vault changed the name in a way that this one can't read. Checked before the set. Nothing is changed. The text is "This key was changed by a newer CortexKit on another of your computers. Update CortexKit here first." |
 | `sync_conflict_unresolved` / `permanent` | The full set matches, but the name has different live values. Resolve the name first. Keeping the name on this computer only is refused only if this vault also looks after another value of the name for a removed computer. |
 
 `admin.reclassify` is not a trusted Desktop operation. On signed admin and the
 CLI it needs no per-name sets, but refuses the entire operation with
 `sync_conflict_unresolved` and a count if a name it would change has different
-live values. The CLI reports how many synced names it would update.
+live values, and with `sync_update_needed` if it would change a name that waits for an
+update. The CLI reports how many synced names it would update.
 
-Module writes do not acquire a reviewed set or refuse a conflict. An admitted
+Module writes do not acquire a reviewed set or refuse a conflict, but no write changes a
+name that waits for an update. An admitted
 cookie re-deposit replaces the configured module's current value as before,
 including normal sync replacement notes and retirements. Local-only observations
 such as `report_auth_failure` do not pick a candidate or change the sync set;
@@ -5447,7 +5510,7 @@ Every refusal is a `Response` whose result is `{"error":{"code","class",...}}`:
 | `invalid_params` | `permanent` | malformed body, missing field, bearer, `items` where refused |
 | `manage_home_elsewhere` | `permanent` | the row is a copy; `error.detail` is `{"home_computer":"fed-computer:<32 hex>"}` |
 | `row_changed` | `permanent` | the row's `incarnation` differs from the request |
-| reviewed-set codes | as Desktop | a stale or conflicting set: `not_found`, `statement_outdated`, `sync_conflict_unresolved` |
+| reviewed-set codes | as Desktop | a stale or conflicting set: `not_found`, `statement_outdated`, `sync_conflict_unresolved`; `sync_update_needed` |
 | `approval_declined` | `permanent` | the person declined; `error.reason`, optional `error.retry_after_ms` |
 | `approval_unavailable` | `transient` | timed out, a non-`confirmed` outcome or no `operator.confirm`; `error.reason` |
 | `store_error` | `transient` | the confirmation path's store failure |
@@ -7057,6 +7120,7 @@ the message is fixed text and never echoes the request.
 | `invalid_params` | none | transport Error | request grammar or key set, stamp shape, coverage not permitted, malformed `card_ref`, bearer params on a phone channel |
 | `not_found` | `permanent` | result error | uniform refusal: not a sender or phone channel, unknown or unusable name, unmapped scope, target mismatch, wrong member id or unopenable deposit; a delete whose v2 set is no longer current. `secret.use` for a Fonso scope may add [`reason`](#secretuse-the-sender-contract) for AFT and Cerebellum |
 | `statement_outdated` | `permanent` | result error | an admitted delete commit carries a v1 statement, which has no reviewed set, for a name that exists and is synced; nothing changed; the message is fixed text |
+| `sync_update_needed` | `permanent` | result error | A delete statement request, or a delete commit, for a synced name that a newer vault changed in a way that this one can't read. Nothing changed; the message is fixed text. |
 | `sync_conflict_unresolved` | `permanent` | result error | A delete statement request for a synced name whose live versions hold different values; or a delete commit whose reviewed set matches but includes different live values. Resolve before deleting. |
 | `ambiguous` | `permanent` | result error | more than one active Basic sign-in secret covers a name-less web-request target |
 | `limit_exceeded` | `context_overflow` | result error | a length or size over its limit |
@@ -12625,6 +12689,7 @@ The final write checks the set again in its transaction.
 | `approval_unavailable` | `transient` | `no_presence`, `timeout`, `module_limit`, `queue_full`, `queue_wait`, `provider_stuck`, `unsupported_platform`, or `provider_error` |
 | `not_found` | `permanent` | The supplied reviewed set for the synced name is no longer current. |
 | `statement_outdated` | `permanent` | The request has no `items`, but the name exists and is synced. Nothing is changed and no prompt is shown. |
+| `sync_update_needed` | `permanent` | A newer vault changed the synced name; this computer must be updated first. |
 | `sync_conflict_unresolved` | `permanent` | Resolve the different live values before applying the change. |
 
 The refusal is under `Response.result.error`. An unavailable client gives
@@ -12658,7 +12723,7 @@ class. No internal diagnostic, `Display` text or `admin_refused` text is sent.
    |---|---|
    | `InvalidAgentSsh`, `InvalidDisplayName` | `invalid_params` |
    | `SecretNameExists` | `name_exists` |
-   | `SyncChangeStale`, `SyncChangeOutdated`, `SyncConflictUnresolved` | `not_found`, `statement_outdated`, `sync_conflict_unresolved`, respectively. |
+   | `SyncChangeStale`, `SyncChangeOutdated`, `SyncUpdateNeeded`, `SyncConflictUnresolved` | `not_found`, `statement_outdated`, `sync_update_needed`, `sync_conflict_unresolved`, respectively. |
    | `DeclaredGrant`, `SettingsGrant` | `declared_grant` |
    | `ConditionHomeOwned`, `SecretSetupIncomplete`, `SecretMultiHostDisabled`, `SecretBasicAuthDisabled`, `SecretLocalProgramsDisabled`, `InvalidCredentialId`, `InvalidCategoryName`, `InvalidServiceName`, `ServiceInProviderCatalog`, `InvalidPlanTier`, `InvalidProviderId`, `InvalidGatewaySettings`, `GatewayFixed`, `KindMismatch`, `InvalidPrincipal`, `EnrollmentNameHasGrants`, `CredentialIdIsRemote`, `CredentialIdIsLocal`, `InvalidMemberId`, `MemberGrantSharingSwitch`, `RemoteRecordHomeWatch`, `TransferKeyReserved`, `FleetKeyReserved`, `BusKeyReserved`, `HubAudienceReserved`, `TransferKeyProtected`, `PolicyRootProtected`, `GitHubAppCompanionProtected`, `PolicyRootExists`, `PolicyRootEstablished`, `PolicyRootAbsent`, `SigningKeyNotFound`, `NotSigningKey` | The variant's snake_case name (including `github_app_companion_protected`). |
 
@@ -12707,6 +12772,7 @@ Codes in the mapper are not necessarily reachable by every allowed body.
 | `not_found` | The requested item was not found. |
 | `exists` | The requested item already exists. |
 | `conflict` | The item changed before the operation could complete. |
+| `sync_update_needed` | This key was changed by a newer CortexKit on another of your computers. Update CortexKit here first. |
 | `sync_conflict_unresolved` | Resolve the different synced values before making this change. |
 | `statement_outdated` | This change predates reviewed sync sets and cannot change a synced name. Nothing changed; update the app and review the name again. |
 | `fenced` | Another process took over the vault. |
@@ -13163,7 +13229,9 @@ See the [recorded requests](../crates/credentials-module/tests/fixtures/grant-su
 | Cingulate `test-vectors/grant-card-v2.3` | `grant-card-v2.3` (tag object `a82f52c7`, commit `56950bb650e66ddcd9b3634cfecd77850804aa6f`) | [Verbatim served samples](../crates/credentials-module/tests/fixtures/cingulate/grant-card-v2.3/) | `7b29b86b68c436e4c6a830be305535f336c64e710249752406c6ca571b8fcf39` |
 | Cingulate `test-vectors/grant-card-batch-v2` | tag `grant-card-batch-v2` | [Verbatim recorded samples](../crates/credentials-module/tests/fixtures/cingulate/grant-card-batch-v2/) | `3accae6b2dc099a356a1849cac961c966ad13c1770d12db1107a66fc849a1bca` |
 | Cingulate `test-vectors/flow-install-grants-v2` | tag `flow-install-grants-v2` | [Verbatim recorded samples](../crates/credentials-module/tests/fixtures/cingulate/flow-install-grants-v2/) | `00e8985baacc6228eeef1ecdf1151d8c3fba11374117771186aaa523f4700030` |
-| Cingulate `test-vectors/vault-late-answers-v1` | commit `f3d8fa1522768653f19040c158017a36e37c5b30` (no tag yet) | [Verbatim recorded samples](../crates/credentials-module/tests/fixtures/cingulate/vault-late-answers-v1/) | `fdb65375895d945412c3a3a711ab3624bc5d0c9831aeca17e33d18addf004ead` |
+| Cingulate `test-vectors/vault-late-answers-v1` | tag `vault-late-answers-v1` | [Verbatim recorded samples](../crates/credentials-module/tests/fixtures/cingulate/vault-late-answers-v1/) | `fdb65375895d945412c3a3a711ab3624bc5d0c9831aeca17e33d18addf004ead` |
+| Cingulate `test-vectors/secret-rule-port-v1` | tag `secret-rule-port-v1` | [Verbatim recorded samples](../crates/credentials-module/tests/fixtures/cingulate/secret-rule-port-v1/) | `4fd447fcbff75e9ac42d8dbf44315298dab7101432f5f159d00a81e028b58d8e` |
+| Cingulate `test-vectors/consent-app-features-v1` | tag `consent-app-features-v1` | [Verbatim recorded samples](../crates/credentials-module/tests/fixtures/cingulate/consent-app-features-v1/) | `c2a5eb64218b98ed156c8f3ebed98a8ea418f748619e44046a3a2664a1d1833b` |
 
 ### Recorded samples
 
@@ -13234,6 +13302,7 @@ permanent result error `statement_outdated` at start, or the terminal event
 commit. A late refusal uses the terminal event `{event:"failed",reason:"not_found"}`
 for a set that is no longer current (and for a browser-mode replacement of a
 synced name, which has no reviewed form),
+`{event:"failed",reason:"sync_update_needed"}` for a name that a newer vault changed,
 or `{event:"failed",reason:"sync_conflict_unresolved"}` for different live values.
 The provider `appstoreconnect` or any `tokenkey:` id instead gives the permanent
 result refusal `use_key_create`, whether `replace` is true, false or absent.
@@ -13934,6 +14003,7 @@ existing pin to the new incarnation. The operation does not mint a token or writ
 | `exists` | Creation would occupy an id already held by any kind of record. |
 | `not_found` | The id is absent, is not a token key when replacing, or the supplied reviewed sync set is no longer current. |
 | `statement_outdated` | A replacement without `items` names a token key that exists and is synced. Nothing is changed. |
+| `sync_update_needed` | A newer vault changed the synced name; this computer must be updated first. |
 | `sync_conflict_unresolved` | A reviewed replacement would remove different live values; resolve them first. |
 
 The current [desktop samples](../crates/credentials-module/tests/fixtures/token-key-v1.1/README.md)

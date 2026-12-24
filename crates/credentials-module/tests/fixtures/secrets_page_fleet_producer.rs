@@ -117,8 +117,7 @@ fn vault(tag: &str) -> Vault {
         Arc::new(crate::test_support::NoHttp),
     ));
     let vault_id = credentials_core::vault_id_for(&root).unwrap();
-    let admin = AdminSurface::new(engine, mac, vault_id, key_id)
-        .with_fleet_revokes(Some(MACHINE), &Arc::new(tokio::sync::Notify::new()));
+    let admin = AdminSurface::new(engine, mac, vault_id, key_id).with_fleet_machine(Some(MACHINE));
     // Register the phone so its `secret.list` is served.
     let (deposit_pub, _) =
         credentials_core::kem::public_half(&credentials_core::kem::pem_from_scalar(&[9; 32]))

@@ -143,7 +143,7 @@ impl Rig {
                 vault_id,
                 key.key_id(),
             )
-            .with_fleet_revokes(machine, &Arc::default()),
+            .with_fleet_machine(machine),
         );
         let surface = Arc::new(
             ReadSurface::new(Arc::clone(&engine), FetchLimiter::new(Caps::default()))

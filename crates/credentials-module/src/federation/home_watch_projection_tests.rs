@@ -525,7 +525,7 @@ fn chatgpt_login(person: Option<&str>) -> VaultRecord {
 /// Decode snapshot `logins` exactly as a receiving vault does, returning the accepted
 /// rows and the ids of rows it refused.
 fn receive(logins: Value) -> (Vec<RemoteWatchRow>, Vec<String>) {
-    let logins: Vec<crate::federation::hub_logins::Login> = serde_json::from_value(logins).unwrap();
+    let logins = serde_json::from_value(logins).unwrap();
     let snapshot = crate::federation::hub_logins::decode_rows(HOME, logins, |_, _| {}).unwrap();
     (snapshot.rows, snapshot.retained_ids)
 }

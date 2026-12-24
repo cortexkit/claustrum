@@ -83,7 +83,8 @@ impl SyncChangeReview<'_> {
         name: SyncName<'_>,
     ) -> rusqlite::Result<Result<(), StoreOpError>> {
         match self {
-            Self::Internal | Self::MarkThisComputerOnly => Ok(Ok(())),
+            Self::Internal => Ok(Ok(())),
+            Self::MarkThisComputerOnly => store.check_mark_here_tx(conn, name),
             Self::Person(expected) => store.check_person_sync_change_tx(conn, name, expected),
             Self::KeepOnlyHere(expected) => {
                 store.check_keep_here_sync_change_tx(conn, name, expected)
@@ -98,7 +99,8 @@ impl SyncChangeReview<'_> {
         name: SyncName<'_>,
     ) -> rusqlite::Result<Result<(), StoreOpError>> {
         match self {
-            Self::Internal | Self::MarkThisComputerOnly => Ok(Ok(())),
+            Self::Internal => Ok(Ok(())),
+            Self::MarkThisComputerOnly => store.check_mark_here_tx(tx, name),
             Self::Person(expected) => store.prepare_person_sync_change_tx(tx, name, expected),
             Self::KeepOnlyHere(expected) => {
                 store.prepare_keep_here_sync_change_tx(tx, name, expected)
@@ -173,6 +175,19 @@ pub(super) fn end_sync_recovery_tx(
         "UPDATE sync_state SET recovery_id = NULL WHERE singleton = 1 AND recovery_id = ?1",
         [id],
     )? == 1)
+}
+
+/// An update of this computer may read what the earlier build had to leave waiting. That
+/// must not depend on another list: its writer may be off, or gone.
+pub(super) fn settle_after_start_tx(
+    store: &EncryptedStore,
+    tx: &rusqlite::Transaction<'_>,
+) -> rusqlite::Result<()> {
+    if let Some(own_box) = own_box(tx)? {
+        let retained = apply::load_retained(tx, &store.key)?;
+        store.settle_readable_tx(tx, &own_box, &retained)?;
+    }
+    Ok(())
 }
 
 pub(super) fn owned_binding_id(item_id: &str, domain: &str, name: &str) -> String {
@@ -269,6 +284,10 @@ fn set_active_once(
     )?;
     Ok(())
 }
+
+#[cfg(test)]
+#[path = "store_sync_waiting_tests.rs"]
+mod waiting_tests;
 
 #[cfg(test)]
 pub(super) mod tests {

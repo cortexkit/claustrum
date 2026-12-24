@@ -2583,7 +2583,8 @@ mod tests {
                 serde_json::from_str(wrapper["body"].as_str().unwrap()).unwrap();
             assert_eq!(
                 body,
-                json!({"box":A,"machine_id":A,"capabilities":["secret-rule-port/v1","sync-account-id/v1"]})
+                json!({"box":A,"machine_id":A,
+                    "capabilities":["secret-rule-port/v1", "sync-account-id/v1", "sync-item-hold/v1"]})
             );
             let rounds = rig.rounds();
             rig.release_live_events();
@@ -3132,6 +3133,8 @@ mod permission_retry_tests {
         hub.set_read_error(None);
         tokio::time::advance(Duration::from_secs(60)).await;
         assert_eq!(attempts.recv().await, Some(Attempt::Read(3)));
+        // A round whose first read succeeds also reads the peer's features entry.
+        assert_eq!(attempts.recv().await, Some(Attempt::Read(4)));
         signals.recv().await.unwrap();
         assert_eq!(capture.count("INFO"), 1);
         assert!(capture.logs.lock().unwrap()[1]
@@ -3143,7 +3146,7 @@ mod permission_retry_tests {
         hub.set_read_error(Some(refused()));
         hub.reconnect();
         assert_eq!(attempts.recv().await, Some(Attempt::Watch(2)));
-        assert_eq!(attempts.recv().await, Some(Attempt::Read(4)));
+        assert_eq!(attempts.recv().await, Some(Attempt::Read(5)));
         signals.recv().await.unwrap();
         assert_eq!(capture.count("WARN"), 2);
         assert!(capture.logs.lock().unwrap()[2]

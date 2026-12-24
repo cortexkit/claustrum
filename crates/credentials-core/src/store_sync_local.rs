@@ -252,7 +252,7 @@ impl EncryptedStore {
             self.fenced_write(|tx| {
                 seed_tx(tx, &self.key)?;
                 sync::begin_sync_recovery_tx(tx)?;
-                Ok(())
+                sync::settle_after_start_tx(self, tx)
             })?;
         }
         Ok(())
@@ -328,6 +328,10 @@ impl EncryptedStore {
             ) => None,
             _ => return Ok(()),
         };
+        if self.sync_update_needed(tx, write.name)? {
+            // Whatever way the write came, it must not replace what this build can't read.
+            return Err(rusqlite_err(SYNC_UPDATE_NEEDED));
+        }
         local_change_tx(tx, &self.key, write.name, &before, next)
     }
 }

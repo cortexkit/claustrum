@@ -132,6 +132,7 @@ enum Refusal {
     Retired,
     NotFound,
     StatementOutdated,
+    SyncUpdateNeeded,
     SyncConflictUnresolved,
     ProviderRequired,
     ScopeNotAllowed(OwnClientProvider),
@@ -248,6 +249,11 @@ impl Refusal {
                     json!({"error":{"code":"sync_conflict_unresolved","class":"permanent"}}),
                 )
             }
+            Self::SyncUpdateNeeded => (
+                "sync_update_needed",
+                "permanent",
+                credentials_core::agent_secret::SYNC_UPDATE_NEEDED_MESSAGE,
+            ),
             Self::StatementOutdated => (
                 "statement_outdated",
                 "permanent",
@@ -1575,6 +1581,7 @@ async fn start(
                         result.map_err(|_| Refusal::StartFailed)?.map_err(|error| match error {
                             StoreOpError::SyncChangeStale => Refusal::NotFound,
                             StoreOpError::SyncChangeOutdated => Refusal::StatementOutdated,
+                            StoreOpError::SyncUpdateNeeded => Refusal::SyncUpdateNeeded,
                             StoreOpError::SyncConflictUnresolved { .. } => Refusal::SyncConflictUnresolved,
                             _ => Refusal::StartFailed,
                         })?;
@@ -2499,6 +2506,9 @@ fn commit_locked(
         Err(DepositError::Store(AdminApplyError::Store(
             StoreOpError::SyncConflictUnresolved { .. },
         ))) => return failure("sync_conflict_unresolved"),
+        Err(DepositError::Store(AdminApplyError::Store(StoreOpError::SyncUpdateNeeded))) => {
+            return failure("sync_update_needed")
+        }
         Err(DepositError::Store(_)) => return failure("store_error"),
         Err(DepositError::SetProviders(_)) => notes.push("provider_ids_failed"),
         Ok(_)

@@ -28,8 +28,9 @@ pub(crate) struct LoginAad {
     pub(crate) recipient_key_id: String,
 }
 
+/// Only `aad` and what it seals are authenticated, so a member that this build doesn't know
+/// proves nothing and is ignored.
 #[derive(Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
 pub(crate) struct LoginEnvelope {
     pub(crate) v: u8,
     pub(crate) enc_b64: String,
@@ -57,12 +58,20 @@ pub(crate) fn seal(
     .map_err(|_| StoreOpError::Encode("hub login envelope".into()))
 }
 
+/// The home may run a newer vault. A snapshot's unknown members are ignored, and a login
+/// that can't be read costs only that login. An unknown `kind` is refused.
 #[derive(Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+#[serde(tag = "kind", rename_all = "snake_case")]
 pub(super) enum LoginBody {
-    Snapshot { logins: Vec<Login> },
-    Ended {},
+    Snapshot { logins: Vec<LoginRow> },
+    Ended(Alone),
 }
+
+/// An end removes every copy of the home. One with another member might mean something
+/// else, so it is refused.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Alone {}
 
 impl LoginEnvelope {
     pub(super) fn open(&self, recipient_pem: &str, sender_public: &[u8; 32]) -> Option<LoginBody> {
@@ -94,6 +103,25 @@ pub(super) struct Login {
     /// not the whole list.
     #[serde(default, deserialize_with = "present_value")]
     resource: Option<Value>,
+}
+
+/// One login of a snapshot, or only its id if a newer vault wrote something in it that this
+/// build can't read, such as an unknown state.
+pub(super) enum LoginRow {
+    Read(Box<Login>),
+    Unread(String),
+}
+
+impl<'de> Deserialize<'de> for LoginRow {
+    fn deserialize<D: serde::Deserializer<'de>>(de: D) -> Result<Self, D::Error> {
+        let row = Value::deserialize(de)?;
+        let id = row["credential_id"]
+            .as_str()
+            .ok_or_else(|| serde::de::Error::missing_field("credential_id"))?
+            .to_owned();
+        Ok(serde_json::from_value(row)
+            .map_or(Self::Unread(id), |login| Self::Read(Box::new(login))))
+    }
 }
 
 /// Keep a member that is present as `null` distinct from one that is absent.
@@ -132,7 +160,7 @@ pub(super) struct Snapshot {
 
 pub(super) fn decode_rows(
     home: &str,
-    logins: Vec<Login>,
+    logins: Vec<LoginRow>,
     mut rejected: impl FnMut(&str, &StoreOpError),
 ) -> Option<Snapshot> {
     let mut ids = BTreeSet::new();
@@ -140,6 +168,17 @@ pub(super) fn decode_rows(
     let mut retained_ids = Vec::new();
     let mut dropped_resources = BTreeSet::new();
     for login in logins {
+        let login = match login {
+            LoginRow::Read(login) => *login,
+            LoginRow::Unread(id) => {
+                if !ids.insert(id.clone()) {
+                    return None;
+                }
+                rejected(&id, &StoreOpError::Encode("unreadable login row".into()));
+                retained_ids.push(id);
+                continue;
+            }
+        };
         if login.state == RemoteHomeState::Corrupt || !ids.insert(login.credential_id.clone()) {
             return None;
         }

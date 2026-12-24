@@ -109,6 +109,9 @@ impl EncryptedStore {
             };
             let retained = apply::load_retained(tx, &self.key)?;
             let live = live::read_live(tx, &self.key, &own_box, &retained)?;
+            if live.needs_update(&name) && self.row_syncs(tx, name.as_name())? {
+                return Ok(Err(StoreOpError::SyncUpdateNeeded));
+            }
             let Some(candidates) = live.by_name.get(&name) else {
                 return Ok(Err(StoreOpError::NotFound));
             };

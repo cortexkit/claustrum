@@ -1,8 +1,8 @@
 use serde_json::Value;
 
 use super::sync_conflict_fixture::{
-    apply_copy, apply_copy_generation, assert_no_material, expected_conflict, KEY_ID, SECRET_NAME,
-    THIRD_ITEM,
+    apply_copy, apply_copy_generation, apply_later_version, assert_no_material, expected_conflict,
+    KEY_ID, SECRET_NAME, THIRD_ITEM,
 };
 use super::{open_leased_store, GrantCliVault};
 
@@ -63,6 +63,40 @@ fn sync_change_sets_cli_warns_and_sends_reviewed_items_without_a_flag() {
     }
     let store = open_leased_store(&vault.data_dir, &vault.key_path);
     assert!(store.meta(KEY_ID).is_err());
+}
+
+#[test]
+fn a_key_that_waits_for_an_update_is_marked_in_the_list_and_cannot_be_removed() {
+    let vault = GrantCliVault::new("sync-update-needed-cli");
+    vault.bootstrap();
+    {
+        let store = open_leased_store(&vault.data_dir, &vault.key_path);
+        apply_copy(&store, 0);
+        assert!(key_row(&vault)["sync"].get("update_needed").is_none());
+        apply_later_version(&store);
+    }
+    let sync = &key_row(&vault)["sync"];
+    assert_eq!(sync, &serde_json::json!({"items":[],"update_needed":true}));
+    assert!(stdout(&vault, &["secret", "list"]).contains(SECRET_NAME));
+    let status = stdout(&vault, &["sync", "status"]);
+    assert!(status
+        .lines()
+        .any(|line| line == "  conditions: update_needed"));
+    for args in [
+        &["remove", "--id", KEY_ID][..],
+        &["secret", "delete", SECRET_NAME][..],
+        &["set-plan", "--id", KEY_ID, "--tier", "plus"][..],
+    ] {
+        let output = vault.run(args);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(!output.status.success(), "{args:?}");
+        assert!(
+            stderr.contains("Update CortexKit here first."),
+            "{args:?}: {stderr}"
+        );
+    }
+    let store = open_leased_store(&vault.data_dir, &vault.key_path);
+    assert!(store.meta(KEY_ID).is_ok());
 }
 
 #[test]

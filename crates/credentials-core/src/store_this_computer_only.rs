@@ -371,6 +371,9 @@ impl EncryptedStore {
                 );
             }
             let ctx = AuditCtx::route_admin(AuditOp::SetThisComputerOnly, actor);
+            if let Err(error) = self.check_mark_here_tx(tx, SyncName::Credential(id))? {
+                return Ok(Err(error));
+            }
             if let Err(error) = self.detach_unpublished_owned_item_tx(tx, id)? {
                 return Ok(Err(error));
             }

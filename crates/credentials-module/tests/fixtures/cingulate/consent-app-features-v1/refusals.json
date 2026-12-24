@@ -1,0 +1,252 @@
+{
+  "case": "refusals",
+  "steps": [
+    {
+      "clockMs": 1799827260000,
+      "reply": {
+        "code": "elicitation_invalid_request",
+        "message": "features must be 1 to 32 different strings of 1 to 64 characters each"
+      },
+      "request": {
+        "method": "consent.app_features",
+        "params": {}
+      },
+      "route": "module",
+      "story": "a wrong parameter"
+    },
+    {
+      "clockMs": 1799827320000,
+      "reply": {
+        "code": "elicitation_invalid_request",
+        "message": "features must be 1 to 32 different strings of 1 to 64 characters each"
+      },
+      "request": {
+        "method": "consent.app_features",
+        "params": {
+          "features": []
+        }
+      },
+      "route": "module",
+      "story": "a wrong parameter"
+    },
+    {
+      "clockMs": 1799827380000,
+      "reply": {
+        "code": "elicitation_invalid_request",
+        "message": "features must be 1 to 32 different strings of 1 to 64 characters each"
+      },
+      "request": {
+        "method": "consent.app_features",
+        "params": {
+          "features": [
+            "feature-1",
+            "feature-2",
+            "feature-3",
+            "feature-4",
+            "feature-5",
+            "feature-6",
+            "feature-7",
+            "feature-8",
+            "feature-9",
+            "feature-10",
+            "feature-11",
+            "feature-12",
+            "feature-13",
+            "feature-14",
+            "feature-15",
+            "feature-16",
+            "feature-17",
+            "feature-18",
+            "feature-19",
+            "feature-20",
+            "feature-21",
+            "feature-22",
+            "feature-23",
+            "feature-24",
+            "feature-25",
+            "feature-26",
+            "feature-27",
+            "feature-28",
+            "feature-29",
+            "feature-30",
+            "feature-31",
+            "feature-32",
+            "feature-33"
+          ]
+        }
+      },
+      "route": "module",
+      "story": "a wrong parameter"
+    },
+    {
+      "clockMs": 1799827440000,
+      "reply": {
+        "code": "elicitation_invalid_request",
+        "message": "features must be 1 to 32 different strings of 1 to 64 characters each"
+      },
+      "request": {
+        "method": "consent.app_features",
+        "params": {
+          "features": [
+            "grant-card",
+            "grant-card"
+          ]
+        }
+      },
+      "route": "module",
+      "story": "a wrong parameter"
+    },
+    {
+      "clockMs": 1799827500000,
+      "reply": {
+        "code": "elicitation_invalid_request",
+        "message": "features must be 1 to 32 different strings of 1 to 64 characters each"
+      },
+      "request": {
+        "method": "consent.app_features",
+        "params": {
+          "features": [
+            ""
+          ]
+        }
+      },
+      "route": "module",
+      "story": "a wrong parameter"
+    },
+    {
+      "clockMs": 1799827560000,
+      "reply": {
+        "code": "elicitation_invalid_request",
+        "message": "features must be 1 to 32 different strings of 1 to 64 characters each"
+      },
+      "request": {
+        "method": "consent.app_features",
+        "params": {
+          "features": [
+            "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+          ]
+        }
+      },
+      "route": "module",
+      "story": "a wrong parameter"
+    },
+    {
+      "clockMs": 1799827620000,
+      "reply": {
+        "code": "elicitation_invalid_request",
+        "message": "features must be 1 to 32 different strings of 1 to 64 characters each"
+      },
+      "request": {
+        "method": "consent.app_features",
+        "params": {
+          "features": "grant-card"
+        }
+      },
+      "route": "module",
+      "story": "a wrong parameter"
+    },
+    {
+      "clockMs": 1799827680000,
+      "reply": {
+        "code": "elicitation_invalid_request",
+        "message": "consent.app_features takes only features"
+      },
+      "request": {
+        "method": "consent.app_features",
+        "params": {
+          "features": [
+            "grant-card"
+          ],
+          "kind": "phone"
+        }
+      },
+      "route": "module",
+      "story": "a wrong parameter"
+    },
+    {
+      "clockMs": 1799827740000,
+      "reply": {
+        "code": "elicitation_requester_refused",
+        "message": "requester direct is refused"
+      },
+      "request": {
+        "method": "consent.app_features",
+        "params": {
+          "features": [
+            "grant-card"
+          ]
+        }
+      },
+      "route": "desktop",
+      "story": "not a module on its own route"
+    },
+    {
+      "clockMs": 1799827800000,
+      "reply": {
+        "code": "elicitation_requester_refused",
+        "message": "requester reserved:callosum is refused"
+      },
+      "request": {
+        "method": "consent.app_features",
+        "params": {
+          "features": [
+            "grant-card"
+          ]
+        }
+      },
+      "route": "phone",
+      "story": "not a module on its own route"
+    },
+    {
+      "clockMs": 1799827860000,
+      "reply": {
+        "code": "elicitation_requester_refused",
+        "message": "requester reserved:aft is refused"
+      },
+      "request": {
+        "method": "consent.app_features",
+        "params": {
+          "features": [
+            "grant-card"
+          ]
+        }
+      },
+      "route": "session_of_a_fonso",
+      "story": "not a module on its own route"
+    },
+    {
+      "clockMs": 1799827920000,
+      "reply": {
+        "code": "elicitation_requester_refused",
+        "message": "requester direct is refused"
+      },
+      "request": {
+        "method": "consent.app_features",
+        "params": {
+          "features": [
+            "grant-card"
+          ]
+        }
+      },
+      "route": "local_program",
+      "story": "not a module on its own route"
+    },
+    {
+      "clockMs": 1799827920000,
+      "reply": {
+        "code": "consent_unavailable",
+        "message": "consent store is not open"
+      },
+      "request": {
+        "method": "consent.app_features",
+        "params": {
+          "features": [
+            "grant-card"
+          ]
+        }
+      },
+      "route": "module",
+      "story": "Approvals can't open its database"
+    }
+  ]
+}

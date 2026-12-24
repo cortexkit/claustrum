@@ -515,6 +515,7 @@ impl Change {
                     let (store, domain, name) =
                         (std::sync::Arc::clone(&store), domain.clone(), name.clone());
                     tokio::task::spawn_blocking(move || {
+                        store.check_sync_update_needed(&domain, &name)?;
                         Ok::<_, StoreOpError>((
                             store.sync_conflict_for(&domain, &name)?,
                             store.sync_box_owners()?,
@@ -605,6 +606,9 @@ impl Change {
                 let target = store.manage_target(&id)?;
                 if target == ManageTarget::Absent {
                     return Ok(Err(not_found()));
+                }
+                if takes_items {
+                    store.check_sync_update_needed("credential", &id)?;
                 }
                 let synced = takes_items && store.credential_is_synced(&id)?;
                 if takes_items && synced != items.is_some() {

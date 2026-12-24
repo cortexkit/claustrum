@@ -613,6 +613,33 @@ async fn nothing_beyond_what_counted_gets_on_the_card() {
         .all(|(repo, _)| repo.ends_with("/a")));
 }
 
+#[tokio::test]
+async fn an_action_that_began_to_count_only_after_the_join_is_not_on_the_card() {
+    // An update after the join can teach the vault an action that the former record named
+    // and this computer didn't count until then.
+    let rig = full_rig().await;
+    let before = effective_actions(&rig, FLEET, JOIN as u64);
+    rig.joined();
+    // Not a read: without one of its reads, a row's fallback read doesn't count either.
+    let unknown = "close";
+    let noted = rig.sql(
+        "UPDATE fleet_join_keep SET actions = (SELECT json_group_array(json(value))
+             FROM json_each(actions) WHERE json_extract(value, '$[0]') <> ?1)
+          WHERE kind = 'bot'",
+        [unknown],
+    );
+    assert!(noted > 0);
+    let card = rig.card("card", JOIN + 2);
+    rig.yes(&card, "card", JOIN + 3).await;
+    let expected: BTreeSet<_> = before
+        .iter()
+        .filter(|(_, action)| action != unknown)
+        .cloned()
+        .collect();
+    assert_ne!(expected, before);
+    assert_eq!(effective_actions(&rig, FLEET_B, JOIN as u64 + 5), expected);
+}
+
 fn row_key_of(rig: &Rig, n: u8) -> String {
     rig.store
         .with_fleet_record_transaction(|tx| {
@@ -645,13 +672,19 @@ fn effective_actions(rig: &Rig, fleet: &str, now: u64) -> BTreeSet<(String, Stri
 
 #[tokio::test]
 async fn a_permission_that_ends_within_a_day_of_the_filing_is_left_off() {
-    for (left, on_card) in [(DAY, false), (DAY + 1, true)] {
+    let bot = || (bot_input(1, AGENT, "101", &["example-org/a"]), counts(1, 0));
+    let key = || (key_input(1, AGENT), counts(0, 1));
+    for ((mut input, listed), left, on_card) in [
+        (bot(), DAY, false),
+        (bot(), DAY + 1, true),
+        (key(), DAY, false),
+        (key(), DAY + 1, true),
+    ] {
         let rig = Rig::new();
         let at = JOIN + 10;
-        let mut input = bot_input(1, AGENT, "101", &["example-org/a"]);
         input.expires_at_ms = Some(at + left);
         rig.give(input, FLEET, GIVEN).await;
-        assert_eq!(rig.joined(), counts(1, 0));
+        assert_eq!(rig.joined(), listed);
         assert_eq!(rig.make(at), on_card, "{left} ms left");
         assert_eq!(
             rig.count("SELECT count(*) FROM fleet_join"),

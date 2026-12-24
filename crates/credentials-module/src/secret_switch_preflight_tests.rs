@@ -373,6 +373,61 @@ fn an_answer_about_the_apps_names_the_first_one_that_lacks_a_feature() {
     );
 }
 
+/// Approvals recorded these with a shorter list of features than the vault asks about; the
+/// form of the replies is the same.
+#[test]
+fn the_vault_reads_the_answers_about_the_apps_that_approvals_recorded() {
+    const SUMS: &str =
+        include_str!("../tests/fixtures/cingulate/consent-app-features-v1/SHA256SUMS");
+    let set = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/cingulate/consent-app-features-v1");
+    let digest = |bytes: &[u8]| {
+        use sha2::{Digest, Sha256};
+        format!("{:x}", Sha256::digest(bytes))
+    };
+    assert_eq!(
+        digest(SUMS.as_bytes()),
+        "c2a5eb64218b98ed156c8f3ebed98a8ea418f748619e44046a3a2664a1d1833b"
+    );
+    let mut read = std::collections::BTreeMap::new();
+    for line in SUMS.lines() {
+        let (expected, name) = line.split_once("  ").unwrap();
+        let bytes = std::fs::read(set.join(name)).unwrap();
+        assert_eq!(digest(&bytes), expected, "{name}");
+        if !name.ends_with(".json") {
+            continue;
+        }
+        let file: Value = serde_json::from_slice(&bytes).unwrap();
+        for step in file["steps"].as_array().unwrap() {
+            if step["request"]["method"] == "consent.app_features" && step["route"] == "module" {
+                let reply = step["reply"].get("result").unwrap_or(&step["reply"]);
+                let story = step["story"].as_str().unwrap().to_owned();
+                read.entry(story)
+                    .or_insert_with(Vec::new)
+                    .push(decode_apps(reply));
+            }
+        }
+    }
+    let phone = Apps::Lacks {
+        kind: "phone",
+        feature: "grant-card-alternatives",
+    };
+    for (story, expected) in [
+        ("nobody yet", Apps::NotSeen),
+        ("Alfonso alone", Apps::Ready),
+        ("the phone lacks a feature", phone),
+        ("after the phone was updated", Apps::Ready),
+        ("three apps", phone),
+        ("after the phone was unpaired", Apps::Ready),
+    ] {
+        assert_eq!(read.remove(story).unwrap(), [Some(expected)], "{story}");
+    }
+    assert!(!read.is_empty());
+    for (story, answers) in read {
+        assert!(answers.iter().all(Option::is_none), "{story} is a refusal");
+    }
+}
+
 #[test]
 fn the_catalog_names_the_first_sender_that_does_not_declare_the_capability() {
     let module =

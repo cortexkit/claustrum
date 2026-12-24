@@ -45,7 +45,7 @@ use subc_protocol::{
 use subc_transport::{authenticate_client, connection_file, read_frame, write_frame};
 use tokio::io::AsyncWriteExt;
 use tokio::net::TcpStream;
-use tokio::sync::{mpsc, oneshot, Mutex as AsyncMutex, Notify};
+use tokio::sync::{mpsc, oneshot, Mutex as AsyncMutex, Notify, Semaphore};
 
 /// A consumer-facing forwarded call (B's remote read, B's forwarded report) must
 /// finish end to end in this long, because the Rust client gives the reply frame 3 s.
@@ -700,6 +700,11 @@ impl Drop for Subscription {
     }
 }
 
+/// THRESHOLD: how many routes this client opens at once; the others wait for their turn.
+/// The daemon refuses a ninth on one connection. Two stay free for opens whose caller gave
+/// up, which the daemon still counts until they settle.
+const MAX_OPENS_AT_ONCE: usize = 6;
+
 #[cfg(test)]
 type SubscribeHook = Box<dyn FnOnce(&Link) + Send>;
 
@@ -716,6 +721,7 @@ struct Inner {
     connector: AsyncMutex<()>,
     bindings: Mutex<HashMap<String, Arc<Binding>>>,
     peer_keys: Mutex<Option<WatchedPeerKeys>>,
+    opens: Semaphore,
     next_corr: std::sync::atomic::AtomicU64,
     /// Runs between a subscription taking its binding and registering its stream,
     /// so a test can close the connection at exactly that point.
@@ -787,6 +793,7 @@ impl OutboundClient {
                 connector: AsyncMutex::new(()),
                 bindings: Mutex::new(HashMap::new()),
                 peer_keys: Mutex::new(None),
+                opens: Semaphore::new(MAX_OPENS_AT_ONCE),
                 next_corr: std::sync::atomic::AtomicU64::new(1),
                 #[cfg(test)]
                 subscribe_hook: Mutex::new(None),
@@ -1126,6 +1133,12 @@ impl OutboundClient {
         let binding = match cached {
             Some(binding) => binding,
             None => {
+                let _turn = tokio::time::timeout_at(budget, self.inner.opens.acquire())
+                    .await
+                    .map_err(|_| {
+                        OutboundError::Unavailable("route.open: no turn before the deadline".into())
+                    })?
+                    .expect("the semaphore is never closed");
                 let corr = self.next_corr();
                 let reply = self
                     .exchange(
@@ -2139,6 +2152,47 @@ mod tests {
         );
         assert_eq!(call.await.unwrap().unwrap(), json!({"ok": true}));
         conn
+    }
+
+    #[tokio::test]
+    async fn only_six_routes_open_at_once_and_the_next_waits_for_its_turn() {
+        let mut daemon = FakeDaemon::start("opens-at-once").await;
+        let client = OutboundClient::new(&daemon.path, None);
+        for index in 0..=MAX_OPENS_AT_ONCE {
+            let client = client.clone();
+            tokio::spawn(async move {
+                let _ = client
+                    .call(&index.to_string(), test_call(), Duration::from_secs(5))
+                    .await;
+            });
+        }
+        let mut opens = Vec::new();
+        for _ in 0..MAX_OPENS_AT_ONCE {
+            opens.push(daemon.next().await);
+        }
+        // Frames are written in the order in which their calls ask for the connection, so a
+        // seventh open would come before this later control request.
+        let fence = client.clone();
+        tokio::spawn(async move {
+            let request = json!({"op": "fence"});
+            let _ = fence
+                .control_request(&request, Duration::from_secs(5))
+                .await;
+        });
+        let (_, after) = daemon.next().await;
+        let after: Value = serde_json::from_slice(&after.body).unwrap();
+        assert_eq!(after["op"], "fence", "the seventh open waits");
+        let (conn, first) = &opens[0];
+        daemon.send(
+            *conn,
+            FrameType::Response,
+            0,
+            first.header.corr,
+            json!({"route_channel": 21, "route_epoch": 1}),
+        );
+        let next = [daemon.next().await.1, daemon.next().await.1];
+        let opened = next.iter().filter(|frame| frame.header.channel == 0);
+        assert_eq!(opened.count(), 1, "the reply gives the seventh its turn");
     }
 
     #[tokio::test]

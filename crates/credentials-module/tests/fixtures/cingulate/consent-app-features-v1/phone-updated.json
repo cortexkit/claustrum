@@ -1,0 +1,125 @@
+{
+  "case": "phone-updated",
+  "steps": [
+    {
+      "clockMs": 1799827260000,
+      "reply": {
+        "result": {
+          "records": [],
+          "revision": "pending-v1:0:44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a:grant-card:a56031b1ec51fa34a6fa3321d10d6c7d61e90fcc253b38a679364f4b06ba053f:grant-card-groups:grant-card-alternatives"
+        }
+      },
+      "request": {
+        "method": "consent.list_pending",
+        "params": {
+          "clientFeatures": [
+            "grant-card",
+            "grant-card-groups",
+            "grant-card-alternatives"
+          ]
+        }
+      },
+      "route": "desktop",
+      "story": "an app reads the open cards"
+    },
+    {
+      "clockMs": 1799827320000,
+      "reply": {
+        "result": {
+          "records": [],
+          "revision": "pending-v1:0:44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a:grant-card:a56031b1ec51fa34a6fa3321d10d6c7d61e90fcc253b38a679364f4b06ba053f:grant-card-groups"
+        }
+      },
+      "request": {
+        "method": "consent.list_pending",
+        "params": {
+          "clientFeatures": [
+            "grant-card",
+            "grant-card-groups"
+          ]
+        }
+      },
+      "route": "phone",
+      "story": "an app reads the open cards"
+    },
+    {
+      "clockMs": 1799827380000,
+      "reply": {
+        "result": {
+          "apps": [
+            {
+              "kind": "phone",
+              "lacks": [
+                "grant-card-alternatives"
+              ]
+            },
+            {
+              "kind": "desktop",
+              "lacks": []
+            }
+          ]
+        }
+      },
+      "request": {
+        "method": "consent.app_features",
+        "params": {
+          "features": [
+            "grant-card",
+            "grant-card-alternatives"
+          ]
+        }
+      },
+      "route": "module",
+      "story": "the phone lacks a feature"
+    },
+    {
+      "clockMs": 1799827440000,
+      "reply": {
+        "result": {
+          "records": [],
+          "revision": "pending-v1:0:44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a:grant-card:a56031b1ec51fa34a6fa3321d10d6c7d61e90fcc253b38a679364f4b06ba053f:grant-card-groups:grant-card-alternatives"
+        }
+      },
+      "request": {
+        "method": "consent.list_pending",
+        "params": {
+          "clientFeatures": [
+            "grant-card",
+            "grant-card-groups",
+            "grant-card-alternatives"
+          ]
+        }
+      },
+      "route": "phone",
+      "story": "an app reads the open cards"
+    },
+    {
+      "clockMs": 1799827500000,
+      "reply": {
+        "result": {
+          "apps": [
+            {
+              "kind": "phone",
+              "lacks": []
+            },
+            {
+              "kind": "desktop",
+              "lacks": []
+            }
+          ]
+        }
+      },
+      "request": {
+        "method": "consent.app_features",
+        "params": {
+          "features": [
+            "grant-card",
+            "grant-card-alternatives"
+          ]
+        }
+      },
+      "route": "module",
+      "story": "after the phone was updated"
+    }
+  ]
+}

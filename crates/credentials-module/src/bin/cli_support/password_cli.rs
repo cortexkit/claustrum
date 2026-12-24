@@ -192,6 +192,7 @@ pub(super) fn cmd_unlock(global: &GlobalArgs, options: &ParsedOptions) -> Result
             .unlock(dir, &password, expected)
             .map_err(CliError::MasterKey)?;
         println!("The vault is open until this computer restarts.");
+        println!("Your Fonsos can work again in two or three minutes.");
         return Ok(());
     }
     // Open means that the key is really there: a damaged file is an error here.

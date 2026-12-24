@@ -1719,8 +1719,9 @@ async fn sync_kind_change_and_ineligibility_retire_without_reusing_ids() {
         assert!(reader.remembered(&original, 1, "omission"));
         assert_eq!(reader.store.get(KEY).unwrap().kind, CredentialKind::Opaque);
     }
-    // At the authenticated-list boundary, a correctly addressed list with an
-    // ineligible value still cannot advance the reader's floor or change its row.
+    // At the authenticated-list boundary, a correctly addressed list that gives an item
+    // another value at the same version cannot advance the reader's floor or change its row,
+    // even if the reader can't read the value.
     let mut invalid = outgoing(&rig.hub, a, b);
     let floor = b.floor(a);
     invalid["generation"] = json!((floor + 42).to_string());
@@ -1736,7 +1737,7 @@ async fn sync_kind_change_and_ineligibility_retire_without_reusing_ids() {
         b.store
             .apply_current_sync_list(&context, &serde_json::to_vec(&invalid).unwrap(), || true)
             .unwrap(),
-        Some(SyncApplyOutcome::Rejected(SyncRejection::InvalidList))
+        Some(SyncApplyOutcome::Rejected(SyncRejection::HistoryRegressed))
     );
     assert_eq!(b.floor(a), floor);
     assert_eq!(b.backing(KEY).as_deref(), Some(fresh.as_str()));

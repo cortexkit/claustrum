@@ -68,7 +68,7 @@ impl RevokeRig {
             Arc::try_unwrap(admin)
                 .ok()
                 .unwrap()
-                .with_fleet_revokes(Some(MACHINE), &surface.fleet_carrier.revoke_wake),
+                .with_fleet_machine(Some(MACHINE)),
         );
         admin.record_bind_at(
             82,

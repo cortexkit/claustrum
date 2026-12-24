@@ -1787,6 +1787,7 @@ secret_error_golden! {
     LimitExceeded => "limit_exceeded", "context_overflow", "result error";
     UnusableKey(_ => credentials_core::agent_secret::UnusableKeyReason::TooShort) => "secret_key_unusable", "permanent", "result error";
     NotFound => "not_found", "permanent", "result error";
+    SyncUpdateNeeded => "sync_update_needed", "permanent", "result error";
     SyncConflictUnresolved => "sync_conflict_unresolved", "permanent", "result error";
     StatementOutdated => "statement_outdated", "permanent", "result error";
     Ambiguous => "ambiguous", "permanent", "result error";

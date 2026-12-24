@@ -43,7 +43,7 @@ pub(super) fn received_identity(
     }
 }
 
-/// Vaults that don't declare the member refuse a whole list that has it. They get the item
+/// Vaults from before the member refuse a whole list that has it. They get the item
 /// without it, as before, and not a list without the item: that would delete a key they
 /// hold, or leave them with only the note that it was replaced.
 pub(super) fn leave_out_for_older_vaults(
@@ -53,7 +53,10 @@ pub(super) fn leave_out_for_older_vaults(
     items: &mut [Item],
 ) -> rusqlite::Result<()> {
     let has_member = |item: &Item| {
-        item.name.domain == Domain::Credential && item.value.get("account_id").is_some()
+        item.name
+            .as_ref()
+            .is_some_and(|name| name.domain == Domain::Credential)
+            && item.value.get("account_id").is_some()
     };
     if !items.iter().any(has_member)
         || features::declares(conn, fingerprint, stream_key, ACCOUNT_ID_CAPABILITY)?
@@ -94,6 +97,10 @@ impl EncryptedStore {
                 domain: Domain::Credential,
                 id,
             };
+            // An item that this build can't read may be the one that replaced this row.
+            if live.waits(&name) {
+                continue;
+            }
             let candidates = live.by_name.get(&name).map(Vec::as_slice);
             changed |= self.publish_row_account_id_tx(
                 tx,
@@ -143,6 +150,9 @@ impl EncryptedStore {
             domain: Domain::Credential,
             id: id.into(),
         };
+        if live.waits(&name) {
+            return Err(rusqlite_err(SYNC_UPDATE_NEEDED));
+        }
         let candidates = live.by_name.get(&name).map(Vec::as_slice);
         let changed = self.publish_row_account_id_tx(
             tx,

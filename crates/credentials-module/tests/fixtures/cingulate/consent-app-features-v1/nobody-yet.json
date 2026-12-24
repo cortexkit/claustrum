@@ -1,0 +1,24 @@
+{
+  "case": "nobody-yet",
+  "steps": [
+    {
+      "clockMs": 1799827260000,
+      "reply": {
+        "result": {
+          "apps": []
+        }
+      },
+      "request": {
+        "method": "consent.app_features",
+        "params": {
+          "features": [
+            "grant-card",
+            "grant-card-alternatives"
+          ]
+        }
+      },
+      "route": "module",
+      "story": "nobody yet"
+    }
+  ]
+}

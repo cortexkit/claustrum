@@ -445,7 +445,8 @@ pub struct AdminSurface {
     /// The sync writer's latest view of each outgoing stream, which the secrets switch's
     /// preflight reads.
     sync_outgoing: Arc<crate::federation::sync_status::OutgoingObservations>,
-    fleet_revokes: Option<(String, Arc<tokio::sync::Notify>)>,
+    /// This computer's id in Connected Devices.
+    fleet_machine: Option<String>,
     /// The other computers' latest grant-state reports for the Secrets page's copies.
     grant_states: Arc<crate::federation::secret_grant_states::GrantStateCache>,
 }
@@ -577,7 +578,7 @@ impl AdminSurface {
             method,
             params,
             actor,
-            self.fleet_revokes.as_ref(),
+            self.fleet_machine.as_deref(),
         )
     }
 
@@ -586,7 +587,7 @@ impl AdminSurface {
         method: &str,
         params: &serde_json::Value,
         actor: &str,
-        fleet_revokes: Option<&(String, Arc<tokio::sync::Notify>)>,
+        machine: Option<&str>,
     ) -> Result<serde_json::Value, credentials_core::agent_secret::SecretError> {
         let object = params
             .as_object()
@@ -612,18 +613,7 @@ impl AdminSurface {
                     .get("id")
                     .and_then(serde_json::Value::as_str)
                     .ok_or(credentials_core::agent_secret::SecretError::InvalidParams)?;
-                let machine = fleet_revokes.map(|(machine, _)| machine.as_str());
-                let result = store.secret_permissions_revoke_on_machine(id, actor, now, machine);
-                if let Some((_, wake)) = fleet_revokes {
-                    if credentials_core::fleet_record_guard::is_fleet_permission_id(id)
-                        && result
-                            .as_ref()
-                            .is_ok_and(|reply| reply["outcome"] == "revoked")
-                    {
-                        wake.notify_one();
-                    }
-                }
-                result
+                store.secret_permissions_revoke_on_machine(id, actor, now, machine)
             }
             _ => return Err(credentials_core::agent_secret::SecretError::InvalidParams),
         };
@@ -636,8 +626,8 @@ impl AdminSurface {
     ) -> crate::secret_use::UseAnswer {
         let store = self.engine.store();
         let clock = || chrono::Utc::now().timestamp_millis();
-        match &self.fleet_revokes {
-            Some((machine, _)) => {
+        match &self.fleet_machine {
+            Some(machine) => {
                 crate::secret_use::serve_on_machine(store, Some(machine), principal, params, clock)
             }
             None => crate::secret_use::serve(store, principal, params, clock),
@@ -648,10 +638,7 @@ impl AdminSurface {
         principal: Option<&Principal>,
         params: &serde_json::Value,
     ) -> crate::secret_use::UseAnswer {
-        let machine = self
-            .fleet_revokes
-            .as_ref()
-            .map(|(machine, _)| machine.as_str());
+        let machine = self.fleet_machine.as_deref();
         crate::secret_use::serve_ssh_sign_on_machine(
             self.engine.store(),
             machine,
@@ -667,10 +654,7 @@ impl AdminSurface {
         params: &serde_json::Value,
         ssh: bool,
     ) -> crate::secret_use::UseAnswer {
-        let machine = self
-            .fleet_revokes
-            .as_ref()
-            .map(|(machine, _)| machine.as_str());
+        let machine = self.fleet_machine.as_deref();
         let clock = || chrono::Utc::now().timestamp_millis();
         let attempt = if ssh {
             crate::secret_use::serve_ssh_sign_attempt
@@ -684,10 +668,7 @@ impl AdminSurface {
         principal: Option<&Principal>,
         params: &serde_json::Value,
     ) -> crate::secret_use::UseAnswer {
-        let machine = self
-            .fleet_revokes
-            .as_ref()
-            .map(|(machine, _)| machine.as_str());
+        let machine = self.fleet_machine.as_deref();
         crate::secret_use::serve_flow_approval_on_machine(
             self.engine.store(),
             machine,
@@ -750,10 +731,7 @@ impl AdminSurface {
             )
             .await;
         crate::secret_phone::SecretPage {
-            machine: self
-                .fleet_revokes
-                .as_ref()
-                .map(|(machine, _)| machine.clone()),
+            machine: self.fleet_machine.clone(),
             reports,
         }
     }
@@ -793,7 +771,7 @@ impl AdminSurface {
             login_data_dir: None,
             fleet_recovery: Arc::default(),
             sync_outgoing: Arc::default(),
-            fleet_revokes: None,
+            fleet_machine: None,
             grant_states: Arc::default(),
             engine,
             mac_key,
@@ -1233,16 +1211,12 @@ impl AdminSurface {
         self
     }
 
-    #[allow(dead_code)] // Only the daemon starts the revoke sender.
-    pub(crate) fn with_fleet_revokes(
-        mut self,
-        machine: Option<&str>,
-        wake: &Arc<tokio::sync::Notify>,
-    ) -> Self {
+    #[allow(dead_code)] // Only the daemon knows its computer's id.
+    pub(crate) fn with_fleet_machine(mut self, machine: Option<&str>) -> Self {
         if let Some(machine) = machine {
             self.home.set_fleet_machine(machine);
         }
-        self.fleet_revokes = machine.map(|machine| (machine.to_owned(), Arc::clone(wake)));
+        self.fleet_machine = machine.map(str::to_owned);
         self
     }
 
@@ -1446,7 +1420,7 @@ impl AdminSurface {
                 object.remove("op");
                 object.remove("v");
                 let store = Arc::clone(self.engine.store());
-                let fleet_revokes = self.fleet_revokes.clone();
+                let machine = self.fleet_machine.clone();
                 let Some(worker) = self.while_direct(channel, epoch, || {
                     tokio::task::spawn_blocking(move || {
                         Self::permissions_on(
@@ -1454,7 +1428,7 @@ impl AdminSurface {
                             &method,
                             &body,
                             ROUTE_ADMIN_ACTOR,
-                            fleet_revokes.as_ref(),
+                            machine.as_deref(),
                         )
                     })
                 }) else {
@@ -1860,11 +1834,11 @@ impl AdminSurface {
         };
         let store = Arc::clone(self.engine.store());
         let binds = Arc::clone(&self.binds);
-        let machine = match (&op, &self.fleet_revokes) {
+        let machine = match (&op, &self.fleet_machine) {
             (
                 AdminOpBody::AgentPolicyMigrateDryRun(_)
                 | AdminOpBody::GitHubAppManifestPrepare { .. },
-                Some((machine, _)),
+                Some(machine),
             ) => Some(machine.clone()),
             _ => None,
         };
@@ -2088,10 +2062,7 @@ impl AdminSurface {
             return unavailable();
         }
         let subject_names = catalog.as_ref().is_ok_and(subject_names_advertised);
-        let machine = self
-            .fleet_revokes
-            .as_ref()
-            .map(|(machine, _)| machine.as_str());
+        let machine = self.fleet_machine.as_deref();
         match Arc::clone(cards)
             .start_policy_migration(self.engine.store(), outbound, machine, subject_names)
             .await
@@ -2715,6 +2686,7 @@ fn store_err(e: StoreOpError) -> AdminOutcome {
             StoreOpError::KindMismatch { .. }
                 | StoreOpError::OwnClientScopeNotGranted(_)
                 | StoreOpError::AccountChanged { .. }
+                | StoreOpError::SyncUpdateNeeded
                 | StoreOpError::SyncConflictUnresolved { .. }
         ) {
             outcome.with_detail(&e.to_string())

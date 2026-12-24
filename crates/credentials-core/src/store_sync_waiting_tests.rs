@@ -174,7 +174,7 @@ fn an_item_that_cannot_be_read_costs_only_itself() {
         }),
         ("an allowance member", |item| {
             item["value"]["charge_basis"] = json!({"basis":"metered_api",
-                "allowance":{"amount":"1","unit":"USD","later":1}})
+                "allowance":{"amount":"1","unit":"usd","later":1}})
         }),
         ("a kind", |item| item["value"]["kind"] = json!("later")),
         ("a payload", |item| item["value"]["payload"] = json!("$")),
@@ -255,7 +255,7 @@ fn an_item_that_cannot_be_read_costs_only_itself() {
 #[test]
 fn a_gateway_with_an_unknown_setting_waits_instead_of_losing_it() {
     let (_root, store) = setup("sync-waiting-gateway");
-    let provider = crate::gateway::gateway_login_vendors()[0].id;
+    let provider = format!("{}-gw-acme", crate::gateway::gateway_login_vendors()[0].id);
     let name = format!("apikey:{provider}");
     let gateway = |version: u64| {
         let mut item = item(X, A, &name, version, b"gateway key");

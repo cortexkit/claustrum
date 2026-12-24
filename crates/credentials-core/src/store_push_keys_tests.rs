@@ -107,6 +107,38 @@ fn push_next_makes_a_rooted_key_with_its_grants_and_never_a_third() {
 }
 
 #[test]
+fn a_push_key_carries_the_time_its_row_was_made() {
+    let (_root, store) = rig("push-created", 22);
+    let next = store.push_sender_key_next().unwrap();
+    let stored = "SELECT CAST(created_at_ms AS TEXT) FROM credentials";
+    assert_eq!(rows(&store, stored), [next.key.created_at_ms.to_string()]);
+
+    let set = |created: Option<i64>| {
+        let sql = "UPDATE credentials SET created_at_ms = ?1, updated_at_ms = 900";
+        store.with_raw_conn(|c| c.execute(sql, [created])).unwrap();
+    };
+    let listed = |store: &EncryptedStore| store.push_sender_keys().unwrap()[0].created_at_ms;
+    set(Some(700));
+    assert_eq!(listed(&store), 700);
+    set(None);
+    assert_eq!(
+        listed(&store),
+        900,
+        "the last change of a row without a time"
+    );
+    set(Some(700));
+    let replacement = new_kem_record(FIRST, "operator").unwrap();
+    store
+        .overwrite_unconditional_audited(FIRST, &replacement, AuditCtx::vault(AuditOp::Overwrite))
+        .unwrap();
+    assert_eq!(
+        listed(&store),
+        700,
+        "a replaced key keeps the time of its row"
+    );
+}
+
+#[test]
 fn a_push_key_made_without_a_root_never_gets_one() {
     let (_root, mut store) = rig("push-rootless", 12);
     let old = rootless(&store, FIRST);

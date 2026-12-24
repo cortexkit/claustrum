@@ -586,6 +586,7 @@ async fn consumer_seal_returns_route_busy_without_replaying() {
                 info: b"info",
                 aad: b"aad",
                 plaintext: b"test-only",
+                phone: None,
             })
             .await
             .unwrap_err();

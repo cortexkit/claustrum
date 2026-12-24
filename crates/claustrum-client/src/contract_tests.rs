@@ -1551,6 +1551,7 @@ fn producer_seal_request_is_what_the_client_sends() {
         info: &info,
         aad: &aad,
         plaintext: &plaintext,
+        phone: None,
     });
     assert_eq!(sent["method"], "credential.seal");
     assert_eq!(
@@ -1683,6 +1684,7 @@ async fn seal_makes_exactly_one_attempt_even_when_retries_are_allowed() {
             info: &info,
             aad: &aad,
             plaintext: &plaintext,
+            phone: None,
         })
         .await
         .unwrap_err();
@@ -1709,6 +1711,7 @@ async fn producer_seal_reply_decodes_through_the_resolver() {
             info: &info,
             aad: &aad,
             plaintext: &plaintext,
+            phone: None,
         })
         .await
         .unwrap();

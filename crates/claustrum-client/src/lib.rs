@@ -58,6 +58,7 @@ mod fleet_epoch;
 mod installation_token;
 mod module_secret;
 mod policy;
+mod push_keys;
 #[cfg(any(feature = "transport", test))]
 mod sensitive_wire;
 #[cfg(feature = "transport")]
@@ -76,6 +77,11 @@ pub use module_secret::{
 pub use policy::{
     decode_policy_active_reply, decode_policy_token_reply, ActivePolicy, PolicyToken,
     PolicyTokenRequest,
+};
+pub use push_keys::{
+    decode_push_sender_key_next_reply, decode_push_sender_key_retire_reply,
+    decode_push_sender_keys_reply, NextPushSenderKey, PushSenderKey, SealPhone,
+    SenderKeyRetirement,
 };
 #[cfg(feature = "transport")]
 pub use watch::{PolicyWatch, ScopedWatch};
@@ -156,10 +162,33 @@ impl CredentialErrorClass {
     }
 }
 
+/// A refusal by the vault that a caller answers in its own way, not by its class.
+/// See [`CredentialResolverError::refusal`].
+#[non_exhaustive]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VaultRefusal {
+    /// `push_secret_unknown`: the vault can't derive the phone's secret that a seal named.
+    /// Forget that `psk_id` and seal this alert without [`SealRequest::phone`].
+    PushSecretUnknown,
+    /// `push_key_in_use`: the newest key for phone alerts can't be retired. Nothing changed.
+    PushKeyInUse,
+}
+
+impl VaultRefusal {
+    fn from_code(code: &str) -> Option<Self> {
+        match code {
+            "push_secret_unknown" => Some(Self::PushSecretUnknown),
+            "push_key_in_use" => Some(Self::PushKeyInUse),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CredentialResolverError {
     pub class: CredentialErrorClass,
     code: String,
+    refusal: Option<VaultRefusal>,
     safe_message: String,
     retry_after_ms: Option<u64>,
     established_route_dead: bool,
@@ -172,6 +201,7 @@ impl CredentialResolverError {
         Self {
             class,
             code: code.to_owned(),
+            refusal: None,
             safe_message: safe_message.into(),
             retry_after_ms: None,
             established_route_dead: false,
@@ -194,6 +224,7 @@ impl CredentialResolverError {
         Self {
             class: CredentialErrorClass::Unclassified,
             code: code.into(),
+            refusal: None,
             safe_message: message.into(),
             retry_after_ms: None,
             established_route_dead: false,
@@ -203,6 +234,14 @@ impl CredentialResolverError {
 
     pub fn code(&self) -> &str {
         &self.code
+    }
+
+    /// Which of the [`VaultRefusal`]s this error is, so that a caller needn't compare text.
+    ///
+    /// Set only when the vault itself answered with that refusal, with class `permanent`.
+    /// An error frame with the same code, or another class, gives `None`.
+    pub fn refusal(&self) -> Option<VaultRefusal> {
+        self.refusal
     }
 
     /// Milliseconds to wait before retrying, when the vault supplied a backoff hint.
@@ -339,7 +378,8 @@ pub struct CredentialPublicKey {
 }
 
 /// One `credential.seal` request: seal `plaintext` to `recipient_public_key` in RFC 9180
-/// Auth mode, with the vault-held KEM key `credential_id` as the sender. The caller's
+/// Auth mode, or AuthPSK mode with `phone`, with the vault-held KEM key `credential_id` as
+/// the sender. The caller's
 /// route principal must hold an exact `seal` grant for that key.
 ///
 /// No `Debug`: the plaintext is the message being protected.
@@ -352,8 +392,14 @@ pub struct SealRequest<'a> {
     pub info: &'a [u8],
     /// Associated data, at most 1 KiB.
     pub aad: &'a [u8],
-    /// At most 64 KiB.
+    /// At most 64 KiB, or 2 KiB with `phone`.
     pub plaintext: &'a [u8],
+    /// Seals a phone alert with the phone's secret as well, in AuthPSK mode. Only a key for
+    /// phone alerts takes it, with the `info` and `aad` that such an alert has. If the vault
+    /// can't derive the secret, the error's [`CredentialResolverError::refusal`] is
+    /// [`VaultRefusal::PushSecretUnknown`]. `None` sends no such member, so a vault without
+    /// `push-psk/v1` gets the request it knows.
+    pub phone: Option<SealPhone<'a>>,
 }
 
 /// A `credential.seal` result. The recipient opens `ciphertext` with `enc`, the same
@@ -674,6 +720,37 @@ pub trait CredentialResolver: Send + Sync {
         Box::pin(async { Err(CredentialResolverError::unavailable()) })
     }
 
+    /// Lists the active keys for phone alerts, newest first (`push.sender_keys_read`).
+    fn push_sender_keys(
+        &self,
+    ) -> CredentialResolverFuture<'_, Result<Vec<PushSenderKey>, CredentialResolverError>> {
+        Box::pin(async { Err(CredentialResolverError::unavailable()) })
+    }
+
+    /// Returns the next key for phone alerts, making it if needed
+    /// (`push.sender_key_next`). While an older key exists, the newest one is the next one.
+    ///
+    /// Makes exactly one attempt. If the answer is lost, call
+    /// [`Self::push_sender_keys`] first, and call this again only if the new key isn't in
+    /// the list. A repeated call is harmless while an older key exists, but if the lost
+    /// answer was about the computer's first key, it makes a second one.
+    fn push_sender_key_next(
+        &self,
+    ) -> CredentialResolverFuture<'_, Result<NextPushSenderKey, CredentialResolverError>> {
+        Box::pin(async { Err(CredentialResolverError::unavailable()) })
+    }
+
+    /// Removes an old key for phone alerts with every grant for it
+    /// (`push.sender_key_retire`). The newest key is refused, with
+    /// [`VaultRefusal::PushKeyInUse`]. Makes exactly one attempt: a repeated call after a
+    /// lost answer is harmless, but then answers [`SenderKeyRetirement::Absent`].
+    fn push_sender_key_retire<'a>(
+        &'a self,
+        _credential_id: &'a str,
+    ) -> CredentialResolverFuture<'a, Result<SenderKeyRetirement, CredentialResolverError>> {
+        Box::pin(async { Err(CredentialResolverError::unavailable()) })
+    }
+
     /// Opens a dedicated scoped watch. The caller owns reconnection and re-reading.
     #[cfg(feature = "transport")]
     fn watch_scoped<'a>(
@@ -838,6 +915,25 @@ pub trait CredentialGetTarget: Send + Sync {
         })
     }
 
+    fn push_sender_keys(
+        &self,
+    ) -> CredentialResolverFuture<'_, Result<Value, CredentialResolverError>> {
+        Box::pin(async { Err(CredentialResolverError::unavailable()) })
+    }
+
+    fn push_sender_key_next(
+        &self,
+    ) -> CredentialResolverFuture<'_, Result<Value, CredentialResolverError>> {
+        Box::pin(async { Err(CredentialResolverError::unavailable()) })
+    }
+
+    fn push_sender_key_retire<'a>(
+        &'a self,
+        _credential_id: &'a str,
+    ) -> CredentialResolverFuture<'a, Result<Value, CredentialResolverError>> {
+        Box::pin(async { Err(CredentialResolverError::unavailable()) })
+    }
+
     #[cfg(feature = "transport")]
     fn credential_watch_scoped<'a>(
         &'a self,
@@ -863,7 +959,8 @@ pub trait CredentialGetTarget: Send + Sync {
 /// scoped reads return the first error because each consumer owns its one-shot
 /// redial bound. Auth and permanent failures always return immediately.
 /// SDK route-credit failures are retryable by the caller, not replayed here.
-/// Login condition reports and clears are never retried.
+/// Login condition reports and clears are never retried, and neither is making or
+/// retiring a key for phone alerts.
 /// Module-secret methods are single-shot and use an additional route on the
 /// caller's SDK consumer without changing the ordinary credential route.
 #[cfg(feature = "transport")]
@@ -1143,6 +1240,46 @@ impl CredentialResolver for ClaustrumCredentialResolver {
                 .credential_seal(request)
                 .await
                 .and_then(decode_seal_reply)
+        })
+    }
+
+    fn push_sender_keys(
+        &self,
+    ) -> CredentialResolverFuture<'_, Result<Vec<PushSenderKey>, CredentialResolverError>> {
+        Box::pin(
+            self.retry_call(CredentialResolverError::retryable, || async {
+                self.target
+                    .push_sender_keys()
+                    .await
+                    .and_then(decode_push_sender_keys_reply)
+            }),
+        )
+    }
+
+    fn push_sender_key_next(
+        &self,
+    ) -> CredentialResolverFuture<'_, Result<NextPushSenderKey, CredentialResolverError>> {
+        // One attempt only: repeating a lost call for a computer's first key would make a
+        // second key, and the client can't tell that case from the others.
+        Box::pin(async move {
+            self.target
+                .push_sender_key_next()
+                .await
+                .and_then(decode_push_sender_key_next_reply)
+        })
+    }
+
+    fn push_sender_key_retire<'a>(
+        &'a self,
+        credential_id: &'a str,
+    ) -> CredentialResolverFuture<'a, Result<SenderKeyRetirement, CredentialResolverError>> {
+        // One attempt only: a repeated call would report a key that the first one retired
+        // as absent.
+        Box::pin(async move {
+            self.target
+                .push_sender_key_retire(credential_id)
+                .await
+                .and_then(decode_push_sender_key_retire_reply)
         })
     }
 
@@ -1430,7 +1567,7 @@ impl LiveCredentialGetTarget {
         .await
     }
 
-    async fn condition_request(
+    async fn named_request(
         &self,
         operation: &str,
         params: Value,
@@ -1550,7 +1687,7 @@ impl CredentialGetTarget for LiveCredentialGetTarget {
             if let Some(action_url) = action_url {
                 params["action_url"] = json!(action_url);
             }
-            self.condition_request(CREDENTIAL_REPORT_CONDITION_OP, params)
+            self.named_request(CREDENTIAL_REPORT_CONDITION_OP, params)
                 .await
         })
     }
@@ -1562,7 +1699,7 @@ impl CredentialGetTarget for LiveCredentialGetTarget {
         enrollment_token: Option<&'a str>,
     ) -> CredentialResolverFuture<'a, Result<Value, CredentialResolverError>> {
         Box::pin(async move {
-            self.condition_request(
+            self.named_request(
                 CREDENTIAL_CLEAR_CONDITION_OP,
                 condition_params(credential_id, record_version, enrollment_token),
             )
@@ -1613,6 +1750,28 @@ impl CredentialGetTarget for LiveCredentialGetTarget {
                 consumer.credential_seal(request)
             }),
         )
+    }
+
+    fn push_sender_keys(
+        &self,
+    ) -> CredentialResolverFuture<'_, Result<Value, CredentialResolverError>> {
+        Box::pin(self.named_request(push_keys::PUSH_SENDER_KEYS_READ_OP, json!({})))
+    }
+
+    fn push_sender_key_next(
+        &self,
+    ) -> CredentialResolverFuture<'_, Result<Value, CredentialResolverError>> {
+        Box::pin(self.named_request(push_keys::PUSH_SENDER_KEY_NEXT_OP, json!({})))
+    }
+
+    fn push_sender_key_retire<'a>(
+        &'a self,
+        credential_id: &'a str,
+    ) -> CredentialResolverFuture<'a, Result<Value, CredentialResolverError>> {
+        Box::pin(self.named_request(
+            push_keys::PUSH_SENDER_KEY_RETIRE_OP,
+            json!({ "credential_id": credential_id }),
+        ))
     }
 
     fn credential_list_scoped(
@@ -2333,9 +2492,10 @@ fn credential_public_key_request(credential_id: &str) -> Value {
 #[cfg(any(feature = "transport", test))]
 fn credential_seal_request(request: SealRequest<'_>) -> Value {
     // Addressed by credential NAME under the route principal's exact seal grant, like
-    // sign. The vault refuses unknown parameters, so no enrollment token is sent.
+    // sign. The vault refuses unknown parameters, so no enrollment token is sent, and
+    // `phone` only when the caller asks for it.
     let encode = |bytes: &[u8]| base64::engine::general_purpose::STANDARD.encode(bytes);
-    json!({
+    let mut sent = json!({
         "method": CREDENTIAL_SEAL_OP,
         "params": {
             "credential_id": request.credential_id,
@@ -2344,7 +2504,14 @@ fn credential_seal_request(request: SealRequest<'_>) -> Value {
             "aad_b64": encode(request.aad),
             "plaintext_b64": encode(request.plaintext),
         },
-    })
+    });
+    if let Some(phone) = request.phone {
+        sent["params"]["phone"] = json!({
+            "fingerprint": hex_bytes(phone.fingerprint),
+            "psk_id": hex_bytes(&phone.psk_id),
+        });
+    }
+    sent
 }
 
 /// Decodes a subc Error frame answering `route.open`.
@@ -2385,6 +2552,7 @@ fn classify_route_open_error(body: ErrorBody) -> CredentialResolverError {
         CredentialResolverError {
             class: CredentialErrorClass::Transport,
             code: body.code,
+            refusal: None,
             safe_message: body.message,
             retry_after_ms: None,
             established_route_dead: false,
@@ -2408,6 +2576,7 @@ fn classify_established_route_verdict(
         return CredentialResolverError {
             class: CredentialErrorClass::Transport,
             code: body.code,
+            refusal: None,
             safe_message: body.message,
             retry_after_ms: None,
             established_route_dead: true,
@@ -2453,7 +2622,11 @@ fn classify_error_value(value: &Value) -> CredentialResolverError {
             Some(code) => format!("credential service rejected the request: {code}"),
             None => "credential service rejected the request".to_string(),
         };
-        return CredentialResolverError::new(class, message);
+        let mut error = CredentialResolverError::new(class, message);
+        if class == CredentialErrorClass::Permanent {
+            error.refusal = code_field.and_then(VaultRefusal::from_code);
+        }
+        return error;
     }
     let code = value
         .get("code")
@@ -2576,6 +2749,17 @@ fn hex_bytes(bytes: &[u8]) -> String {
     encoded
 }
 
+/// The id the vault gives a public key: the first 8 bytes of its SHA-256, as hex. The
+/// caller has checked that `public_key_hex` is lowercase hex of an even length.
+fn key_id_of(public_key_hex: &str) -> String {
+    let public_key_bytes = (0..public_key_hex.len())
+        .step_by(2)
+        .map(|index| u8::from_str_radix(&public_key_hex[index..index + 2], 16))
+        .collect::<Result<Vec<_>, _>>()
+        .expect("validated lowercase hex decodes");
+    hex_bytes(&Sha256::digest(&public_key_bytes)[..8])
+}
+
 /// Decodes a `credential.sign` response, validating the Ed25519 signature shape.
 pub fn decode_signature_reply(
     value: Value,
@@ -2650,13 +2834,7 @@ pub fn decode_public_key_reply(
                 "credential public-key reply has no valid key_id",
             )
         })?;
-    let public_key_bytes = (0..public_key_hex.len())
-        .step_by(2)
-        .map(|index| u8::from_str_radix(&public_key_hex[index..index + 2], 16))
-        .collect::<Result<Vec<_>, _>>()
-        .expect("validated lowercase hex decodes");
-    let expected_key_id = hex_bytes(&Sha256::digest(&public_key_bytes)[..8]);
-    if key_id != expected_key_id {
+    if key_id != key_id_of(public_key_hex) {
         return Err(CredentialResolverError::new(
             CredentialErrorClass::InvalidResponse,
             "credential public-key reply key_id does not identify public_key_hex",
@@ -3174,6 +3352,7 @@ mod tests {
                     info: b"",
                     aad: b"",
                     plaintext: b"fixture",
+                    phone: None,
                 }),
             )
         })

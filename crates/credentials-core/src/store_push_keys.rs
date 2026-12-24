@@ -21,6 +21,8 @@ pub struct PushSenderKey {
     pub credential_id: String,
     pub key_id: String,
     pub public_key: Vec<u8>,
+    /// When the key's row was made. Replacing the key under the same id keeps it.
+    pub created_at_ms: i64,
     number: u64,
     root: Option<SecretBytes>,
 }
@@ -31,7 +33,7 @@ impl PushSenderKey {
         self.root.is_some()
     }
 
-    fn from_record(credential_id: &str, record: &VaultRecord) -> Option<Self> {
+    fn from_record(credential_id: &str, record: &VaultRecord, created_at_ms: i64) -> Option<Self> {
         if record.kind != CredentialKind::KemKey {
             return None;
         }
@@ -48,6 +50,7 @@ impl PushSenderKey {
             credential_id: credential_id.to_owned(),
             key_id,
             public_key,
+            created_at_ms,
             number: sender_number(credential_id)?,
             root,
         })
@@ -130,8 +133,11 @@ impl EncryptedStore {
         &self,
         conn: &rusqlite::Connection,
     ) -> rusqlite::Result<Vec<PushSenderKey>> {
+        // Only a row older than the column can lack its creation time. Its last change is
+        // the closest time known, and it is never earlier than the creation.
         let mut statement = conn.prepare(
-            "SELECT credential_id, record_version, envelope FROM credentials \
+            "SELECT credential_id, record_version, envelope, \
+                    COALESCE(created_at_ms, updated_at_ms) FROM credentials \
              WHERE state = 'active' AND credential_id >= ?1 AND credential_id < ?2",
         )?;
         let rows = statement.query_map([SENDER_KEY_PREFIX, &prefix_end()], |row| {
@@ -139,11 +145,12 @@ impl EncryptedStore {
                 row.get::<_, String>(0)?,
                 get_sql_uint::<u64>(row, 1)?,
                 row.get::<_, Vec<u8>>(2)?,
+                row.get::<_, i64>(3)?,
             ))
         })?;
         let mut keys = Vec::new();
         for row in rows {
-            let (credential_id, record_version, blob) = row?;
+            let (credential_id, record_version, blob, created_at_ms) = row?;
             let binding = RecordBinding {
                 credential_id: &credential_id,
                 record_version,
@@ -151,7 +158,9 @@ impl EncryptedStore {
             let record = envelope::open(&self.key, &blob, &binding)
                 .ok()
                 .and_then(|body| VaultRecord::decode(&body).ok());
-            keys.extend(record.and_then(|r| PushSenderKey::from_record(&credential_id, &r)));
+            keys.extend(
+                record.and_then(|r| PushSenderKey::from_record(&credential_id, &r, created_at_ms)),
+            );
         }
         keys.sort_by_key(|key| std::cmp::Reverse(key.number));
         Ok(keys)
@@ -179,8 +188,9 @@ impl EncryptedStore {
     ///
     /// While an older active key exists, the newest one is the next one: the sender is
     /// still moving its phones to it. So a repeated call after a lost answer makes no
-    /// second key, and a third key needs the retirement of an old one first. The key, its
-    /// root and the sender's two grants are one transaction.
+    /// further key then, and a third key needs the retirement of an old one first. Without
+    /// an older key, a repeated call does make a second one. The key, its root and the
+    /// sender's two grants are one transaction.
     pub fn push_sender_key_next(&self) -> Result<NextPushSenderKey, StoreOpError> {
         self.fenced_write_or_refuse(|tx| {
             let mut keys = self.push_sender_keys_conn(tx)?;
@@ -200,7 +210,8 @@ impl EncryptedStore {
                 Ok(record) => record,
                 Err(error) => return Ok(Err(StoreOpError::Store(error))),
             };
-            let Some(key) = PushSenderKey::from_record(&id, &record) else {
+            let now = now_ms();
+            let Some(key) = PushSenderKey::from_record(&id, &record, now) else {
                 return Ok(Err(StoreOpError::Store(
                     "the new phone alert key is unusable".into(),
                 )));
@@ -211,7 +222,7 @@ impl EncryptedStore {
                 alarm: None,
             };
             if let Err(error) =
-                self.create_audited_in_tx(tx, &id, &record, ctx(AuditOp::Put), now_ms())?
+                self.create_audited_in_tx(tx, &id, &record, ctx(AuditOp::Put), now)?
             {
                 return Ok(Err(error));
             }

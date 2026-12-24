@@ -1220,12 +1220,18 @@ card. It waits until:
   delivered the group's records to this vault once. A single computer has such a group
   too, once CortexKit setup has made it the first computer;
 - Approvals can show the new cards;
+- Code Tools, and Browser and Computer Use if it is installed, can wait for a card that
+  the vault files itself. An older one can't, and then every first use of a saved key
+  would fail. Update CortexKit; the vault finds the update by itself;
+- at least one app answers your cards, and every app that did so in the last 30 days can
+  show the vault's new cards. Update Alfonso on this computer and on your phone, and
+  remove a phone or computer that you no longer use;
 - every paired computer has received what this vault sent it;
 - the computer that holds the secrets has moved, if that is another one
   (`ck auth secret home show`).
 
 The vault looks again after each change in its store and every five minutes. It writes
-one log line when it moves, and an audit row `secret_permission_switch` with
+one log line when what it waits for changes, one when it moves, and an audit row `secret_permission_switch` with
 `secret-permissions|automatic|<run id>`. A switch by command writes
 `secret-permissions|operator|<run id>`.
 

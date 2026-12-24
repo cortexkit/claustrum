@@ -129,6 +129,7 @@ pub(super) fn commit(
         Some(until) => Ok(Some(until)),
         None => {
             tracing::warn!(
+                target: "approvals",
                 request_id = %card.request_id,
                 "the answer to a saved-key card gave no permission: it has no signature or signed grant that fits the card"
             );

@@ -11,13 +11,20 @@
 //! 3. the bot permission switch has run on this vault;
 //! 4. this vault's applied `secrets_sync` is true (never `login_sharing`);
 //! 5. this vault's Approvals declares every capability the fleet cards need;
-//! 6. Connected Devices can be read, and has delivered to this vault in the current
+//! 6. Code Tools, and Browser and Computer Use where it is installed, declare that they
+//!    can wait for a card the vault files itself. In `fleet` mode the vault answers a
+//!    first use with a short `approval_required`; a module that reads only the longer
+//!    answer of `forwarded` mode would fail every first use of a saved key;
+//! 7. at least one app of this person looks at cards, and every one that does shows the
+//!    vault's new cards, as Approvals reports. Approvals hides such a card from an app that
+//!    can't, so the person would never see the card of a first use;
+//! 8. Connected Devices can be read, and has delivered to this vault in the current
 //!    fleet, so the answered card can arrive. Another computer is not checked here: a
 //!    record waits for it, and it runs this same check before its own switch;
-//! 7. each paired vault has applied everything this vault delivered to it, nothing
+//! 9. each paired vault has applied everything this vault delivered to it, nothing
 //!    is waiting to be published to it, and it has no active sync condition or
 //!    unresolved same-name conflict;
-//! 8. the operator has confirmed each installed app reader the vault cannot observe.
+//! 10. the operator has confirmed each installed app reader the vault cannot observe.
 //!
 //! A source that is unavailable, or older than [`MAX_SOURCE_AGE_MS`], fails its check.
 //! Gathering and checking only read: a refused run withdraws nothing, files nothing,
@@ -42,9 +49,9 @@ use credentials_core::{
 use serde_json::{json, Value};
 
 use crate::federation::{
-    self,
+    self, management_surface,
     sync_status::{wall_ms, OutgoingObservations},
-    Lookup, OutboundClient,
+    Lookup, OutboundClient, RouteCall,
 };
 
 /// A readiness source older than this, in milliseconds, fails its check.
@@ -52,12 +59,51 @@ pub(crate) const MAX_SOURCE_AGE_MS: i64 = 5 * 60 * 1000;
 
 /// What this vault's Approvals must declare before any fleet secret card is filed,
 /// in the order a refusal names the first one missing.
-pub(crate) const REQUIRED_APPROVALS_CAPABILITIES: [&str; 5] = [
+pub(crate) const REQUIRED_APPROVALS_CAPABILITIES: [&str; 6] = [
     "flow-install-grants/v1",
     "grant-card-alternatives/v1",
     "grant-card-batch/v1",
     "secret-use-envelope/v1",
     "secret-use-statement-fleet/v1",
+    APP_FEATURES_CAPABILITY,
+];
+
+/// Approvals answers `consent.app_features`.
+const APP_FEATURES_CAPABILITY: &str = "consent-app-features/v1";
+
+/// What an app must read to show and answer a card that the vault files for a first use: a
+/// grant card for a secret, with alternatives and a signed local choice.
+const CARD_FEATURES: [&str; 4] = [
+    "grant-card",
+    "grant-card-secrets",
+    "grant-card-alternatives",
+    "secret-use-envelope",
+];
+
+/// What a module that sends secret calls for a Fonso must declare before the switch: it
+/// reads the `approval_required` of `fleet` mode and waits for the vault's own card.
+pub(crate) const REQUIRED_SENDER_CAPABILITY: &str = "secret-use-fleet/v1";
+
+/// A module that sends secret calls for a Fonso: `aft` is Code Tools, `cerebellum` is
+/// Browser and Computer Use.
+struct Sender {
+    module_id: &'static str,
+    /// Whether the switch waits when the module is not installed. Without Code Tools no
+    /// Fonso can use a saved key, so a catalog without it is one that is not ready yet.
+    /// Many computers have no Browser and Computer Use.
+    always: bool,
+}
+
+/// In the order a refusal names the first one missing.
+const SENDERS: [Sender; 2] = [
+    Sender {
+        module_id: "aft",
+        always: true,
+    },
+    Sender {
+        module_id: "cerebellum",
+        always: false,
+    },
 ];
 
 /// The installed app readers the vault cannot observe. The command lists each one and
@@ -93,6 +139,9 @@ pub const READERS: [(&str, &str); 7] = [
     ),
 ];
 
+/// The binding key of the vault's route to Approvals, which its cards are filed on too.
+pub(crate) const APPROVALS_ROUTE: &str = "cingulate-access";
+
 const PAIRED_DEVICES_READ: &str = "callosum.paired_devices_read";
 
 /// A value read from a source at `observed_at_ms` (wall clock).
@@ -111,6 +160,19 @@ pub(crate) struct PairedComputers {
     pub(crate) computers: BTreeSet<String>,
 }
 
+/// Whether the apps that look at this person's cards show the vault's new ones.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Apps {
+    Ready,
+    /// No app has looked at cards lately.
+    NotSeen,
+    /// The first app that lacks a feature, and the first one of [`CARD_FEATURES`] it lacks.
+    Lacks {
+        kind: &'static str,
+        feature: &'static str,
+    },
+}
+
 /// Everything the checks decide on, read before any check runs.
 pub(crate) struct Readiness<'a> {
     pub(crate) now_ms: i64,
@@ -118,6 +180,12 @@ pub(crate) struct Readiness<'a> {
     pub(crate) local: Option<SecretSwitchLocalState>,
     /// The capabilities this vault's Approvals declares in `catalog.list`.
     pub(crate) approvals_capabilities: Option<Observed<BTreeSet<String>>>,
+    /// The module [`unready_sender`] names in the same reply; `None` when the catalog
+    /// could not be read.
+    pub(crate) unready_sender: Option<Observed<Option<&'static str>>>,
+    /// What Approvals answers about the person's apps; `None` when it was not asked, did
+    /// not answer or gave an answer this build cannot read.
+    pub(crate) apps: Option<Observed<Apps>>,
     pub(crate) devices: Option<Observed<PairedComputers>>,
     pub(crate) sync: Option<Observed<SyncStatus>>,
     /// The sync writer's latest per-stream view of what is left to publish.
@@ -171,6 +239,21 @@ pub(crate) enum Refusal {
     ApprovalsCapabilityMissing {
         capability: &'static str,
     },
+    /// The first module that sends secret calls for a Fonso and does not declare
+    /// [`REQUIRED_SENDER_CAPABILITY`]. When the catalog cannot be read, none is known to,
+    /// so it names the first one.
+    SenderCapabilityMissing {
+        module: &'static str,
+    },
+    /// Approvals did not say whether the person's apps show the vault's new cards.
+    AppsUnreadable,
+    /// No app of this person has looked at cards lately.
+    AppsNotSeen,
+    /// An app of this person lacks a feature the vault's new cards need.
+    AppsFeatureMissing {
+        kind: &'static str,
+        feature: &'static str,
+    },
     /// This computer's member id when no fleet record route has reached this vault yet;
     /// `None` when Connected Devices could not be read.
     FleetDeliveryNotReady {
@@ -195,9 +278,58 @@ impl Refusal {
             Self::BotSwitchNotRun => "bot_switch_not_run",
             Self::SecretsSyncDisabled => "secrets_sync_disabled",
             Self::ApprovalsCapabilityMissing { .. } => "approvals_capability_missing",
+            Self::SenderCapabilityMissing { .. } => "sender_capability_missing",
+            Self::AppsUnreadable => "apps_unreadable",
+            Self::AppsNotSeen => "apps_not_seen",
+            Self::AppsFeatureMissing { .. } => "apps_feature_missing",
             Self::FleetDeliveryNotReady { .. } => "fleet_delivery_not_ready",
             Self::SyncNotLive { .. } => "sync_not_live",
             Self::ReadersUnconfirmed { .. } => "readers_unconfirmed",
+        }
+    }
+
+    /// `transient` for what may pass without anybody updating anything.
+    pub(crate) fn class(&self) -> &'static str {
+        match self {
+            Self::AppsUnreadable | Self::AppsNotSeen => "transient",
+            _ => "permanent",
+        }
+    }
+
+    /// What the refusal names, as `key=value` pairs. A computer is not among them: the
+    /// route names it as the remedy member.
+    pub(crate) fn detail(&self) -> Option<String> {
+        match self {
+            Self::ApprovalsCapabilityMissing { capability } => {
+                Some(format!("capability={capability}"))
+            }
+            Self::SenderCapabilityMissing { module } => Some(format!(
+                "module={module} capability={REQUIRED_SENDER_CAPABILITY}"
+            )),
+            Self::AppsFeatureMissing { kind, feature } => {
+                Some(format!("kind={kind} feature={feature}"))
+            }
+            Self::ReadersUnconfirmed { readers } => Some(format!("readers={}", readers.join(","))),
+            Self::StoreError
+            | Self::RemoteSetupIncomplete
+            | Self::HomeNotSwitched { .. }
+            | Self::BotSwitchNotRun
+            | Self::SecretsSyncDisabled
+            | Self::AppsUnreadable
+            | Self::AppsNotSeen
+            | Self::FleetDeliveryNotReady { .. }
+            | Self::SyncNotLive { .. } => None,
+        }
+    }
+}
+
+/// `code/class` with the detail, without naming a computer.
+impl std::fmt::Display for Refusal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}/{}", self.code(), self.class())?;
+        match self.detail() {
+            Some(detail) => write!(f, ": {detail}"),
+            None => Ok(()),
         }
     }
 }
@@ -303,6 +435,21 @@ impl Readiness<'_> {
             .find(|capability| !declared.is_some_and(|set| set.contains(*capability)))
         {
             return Err(Refusal::ApprovalsCapabilityMissing { capability });
+        }
+        let unready = self
+            .fresh(self.unready_sender.as_ref())
+            .copied()
+            .unwrap_or(Some(SENDERS[0].module_id));
+        if let Some(module) = unready {
+            return Err(Refusal::SenderCapabilityMissing { module });
+        }
+        match self.fresh(self.apps.as_ref()) {
+            Some(Apps::Ready) => {}
+            Some(Apps::NotSeen) => return Err(Refusal::AppsNotSeen),
+            Some(&Apps::Lacks { kind, feature }) => {
+                return Err(Refusal::AppsFeatureMissing { kind, feature })
+            }
+            None => return Err(Refusal::AppsUnreadable),
         }
         let Some(devices) = self.fresh(self.devices.as_ref()) else {
             return Err(Refusal::FleetDeliveryNotReady { computer: None });
@@ -415,6 +562,91 @@ pub(crate) fn approvals_capabilities(catalog: &Value) -> Option<BTreeSet<String>
     )
 }
 
+/// Read a `consent.app_features` reply: `{"apps":[{"kind","lacks":[…]}]}`, one entry for
+/// each app that looked at cards in the last 30 days, with the features asked about that it
+/// lacks. `None` for a reply this build cannot read. An app of a kind it does not know is
+/// still an app the person may answer with, so it counts.
+pub(crate) fn decode_apps(body: &Value) -> Option<Apps> {
+    let mut found = Apps::NotSeen;
+    for app in body.get("apps")?.as_array()? {
+        let lacks = app
+            .get("lacks")?
+            .as_array()?
+            .iter()
+            .map(Value::as_str)
+            .collect::<Option<Vec<_>>>()?;
+        if lacks.is_empty() {
+            if found == Apps::NotSeen {
+                found = Apps::Ready;
+            }
+            continue;
+        }
+        let feature = CARD_FEATURES
+            .into_iter()
+            .find(|feature| lacks.contains(feature))?;
+        if !matches!(found, Apps::Lacks { .. }) {
+            found = Apps::Lacks {
+                kind: match app.get("kind").and_then(Value::as_str) {
+                    Some("desktop") => "desktop",
+                    Some("phone") => "phone",
+                    Some("other_computer") => "other_computer",
+                    _ => "unknown",
+                },
+                feature,
+            };
+        }
+    }
+    Some(found)
+}
+
+/// Ask Approvals about the person's apps, on the route the vault files its cards on.
+async fn read_apps(outbound: &OutboundClient, budget: Duration) -> Option<Apps> {
+    let reply = outbound
+        .call(
+            APPROVALS_ROUTE,
+            RouteCall {
+                target: management_surface("cingulate"),
+                prelude: None,
+                request: json!({
+                    "method": "consent.app_features",
+                    "params": {"features": CARD_FEATURES},
+                }),
+            },
+            budget,
+        )
+        .await
+        .ok()?;
+    decode_apps(&reply)
+}
+
+/// The first module in a `catalog.list` reply that sends secret calls for a Fonso and does
+/// not declare [`REQUIRED_SENDER_CAPABILITY`].
+///
+/// The supervisor lists every installed module, also one that is stopped, disabled or
+/// failed. Such a module counts by what it declared when it last ran, because it sends
+/// again as soon as it is started. One that never declared anything does not have the
+/// capability. While `catalog_complete` is false the list may leave out an installed
+/// module, so a module that is not in it does not count as absent.
+pub(crate) fn unready_sender(catalog: &Value) -> Option<&'static str> {
+    use crate::supervisor_catalog::{module_id, modules, provides};
+    let modules = modules(catalog).unwrap_or_default();
+    let may_leave_out = catalog.get("catalog_complete") == Some(&Value::Bool(false));
+    SENDERS
+        .iter()
+        .find(|sender| {
+            match modules
+                .iter()
+                .find(|entry| module_id(entry) == Some(sender.module_id))
+            {
+                Some(entry) => !provides(entry).is_some_and(|declared| {
+                    declared.iter().any(|one| one == REQUIRED_SENDER_CAPABILITY)
+                }),
+                None => sender.always || may_leave_out,
+            }
+        })
+        .map(|sender| sender.module_id)
+}
+
 /// Read the paired computers from a `callosum.paired_devices_read` reply.
 /// `None` for a reply this build cannot read, which fails the check like no reply.
 pub(crate) fn decode_paired_computers(body: &Value) -> Option<PairedComputers> {
@@ -473,6 +705,21 @@ pub(crate) async fn gather(inputs: Inputs<'_>) -> Readiness<'_> {
             value,
             observed_at_ms: wall_ms(),
         });
+    let unready_sender = catalog.as_ref().map(|catalog| Observed {
+        value: unready_sender(catalog),
+        observed_at_ms: wall_ms(),
+    });
+    // Asked only when it can matter: an older Approvals does not know the method.
+    let apps = match (inputs.outbound, &approvals_capabilities) {
+        (Some(outbound), Some(declared)) if declared.value.contains(APP_FEATURES_CAPABILITY) => {
+            read_apps(outbound, inputs.budget).await
+        }
+        _ => None,
+    }
+    .map(|value| Observed {
+        value,
+        observed_at_ms: wall_ms(),
+    });
     let devices = federation::callosum_lookup(
         inputs.outbound,
         PAIRED_DEVICES_READ,
@@ -490,6 +737,8 @@ pub(crate) async fn gather(inputs: Inputs<'_>) -> Readiness<'_> {
         now_ms: wall_ms(),
         local,
         approvals_capabilities,
+        unready_sender,
+        apps,
         devices,
         sync: sync.map(|value| Observed {
             value,

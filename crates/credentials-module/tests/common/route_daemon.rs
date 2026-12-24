@@ -115,6 +115,21 @@ pub fn spawn_route_server<Fut>(
 where
     Fut: Future<Output = ()>,
 {
+    let mut handler = Some(handler);
+    spawn_route_server_for(root, 1, move |stream| {
+        handler.take().expect("one client")(stream)
+    })
+}
+
+/// Serve up to `clients` authenticated test clients, one after the other.
+pub fn spawn_route_server_for<Fut>(
+    root: &Path,
+    clients: usize,
+    mut handler: impl FnMut(tokio::net::TcpStream) -> Fut + Send + 'static,
+) -> TestDaemon
+where
+    Fut: Future<Output = ()>,
+{
     use subc_transport::{authenticate_server, connection_file, ConnectionInfo, Endpoint};
 
     let listener =
@@ -149,20 +164,22 @@ where
             .expect("runtime");
         runtime.block_on(async move {
             let listener = tokio::net::TcpListener::from_std(listener).expect("tokio listener");
-            let (mut stream, _) = tokio::select! {
-                _ = &mut stopped => return,
-                accepted = listener.accept() => accepted.expect("accept"),
-            };
-            authenticate_server(
-                &mut stream,
-                &key,
-                &daemon_id,
-                "test",
-                std::time::Duration::from_secs(3),
-            )
-            .await
-            .expect("handshake");
-            handler(stream).await;
+            for _ in 0..clients {
+                let (mut stream, _) = tokio::select! {
+                    _ = &mut stopped => return,
+                    accepted = listener.accept() => accepted.expect("accept"),
+                };
+                authenticate_server(
+                    &mut stream,
+                    &key,
+                    &daemon_id,
+                    "test",
+                    std::time::Duration::from_secs(3),
+                )
+                .await
+                .expect("handshake");
+                handler(stream).await;
+            }
         });
     });
     TestDaemon {

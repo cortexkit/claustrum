@@ -69,13 +69,23 @@ fn preflight_refusal_json(refusal: &Refusal) -> Value {
         Refusal::ApprovalsCapabilityMissing { capability } => {
             body["capability"] = json!(capability);
         }
+        Refusal::SenderCapabilityMissing { module } => {
+            body["module"] = json!(module);
+            body["capability"] = json!(preflight::REQUIRED_SENDER_CAPABILITY);
+        }
+        Refusal::AppsFeatureMissing { kind, feature } => {
+            body["kind"] = json!(kind);
+            body["feature"] = json!(feature);
+        }
         Refusal::FleetDeliveryNotReady { computer } => body["computer"] = json!(computer),
         Refusal::SyncNotLive { computer } => body["computer"] = json!(computer),
         Refusal::ReadersUnconfirmed { readers } => body["readers"] = json!(readers),
         Refusal::StoreError
         | Refusal::RemoteSetupIncomplete
         | Refusal::BotSwitchNotRun
-        | Refusal::SecretsSyncDisabled => {}
+        | Refusal::SecretsSyncDisabled
+        | Refusal::AppsUnreadable
+        | Refusal::AppsNotSeen => {}
     }
     body
 }
@@ -83,26 +93,20 @@ fn preflight_refusal_json(refusal: &Refusal) -> Value {
 /// A readiness refusal as the start op answers it, in the route's `code/class` shape.
 /// A refusal another computer's operator must clear names it as the remedy member.
 fn preflight_refusal(refusal: &Refusal) -> AdminOutcome {
-    let code = refusal.code();
-    match refusal {
+    let member = match refusal {
         Refusal::HomeNotSwitched {
             home_member: member,
         }
         | Refusal::FleetDeliveryNotReady {
             computer: Some(member),
         }
-        | Refusal::SyncNotLive { computer: member } => refused(code, "permanent", Some(member)),
-        Refusal::ApprovalsCapabilityMissing { capability } => {
-            refused(code, "permanent", None).with_detail(&format!("capability={capability}"))
-        }
-        Refusal::ReadersUnconfirmed { readers } => {
-            refused(code, "permanent", None).with_detail(&format!("readers={}", readers.join(",")))
-        }
-        Refusal::StoreError
-        | Refusal::RemoteSetupIncomplete
-        | Refusal::BotSwitchNotRun
-        | Refusal::SecretsSyncDisabled
-        | Refusal::FleetDeliveryNotReady { computer: None } => refused(code, "permanent", None),
+        | Refusal::SyncNotLive { computer: member } => Some(member.as_str()),
+        _ => None,
+    };
+    let outcome = refused(refusal.code(), refusal.class(), member);
+    match refusal.detail() {
+        Some(detail) => outcome.with_detail(&detail),
+        None => outcome,
     }
 }
 

@@ -9843,10 +9843,22 @@ order; the first one that fails names the refusal:
 | `home_not_switched` | `home_member` | On a vault that does not hold the secrets, the holder's last verified sync key entry does not state `secrets_mode: "fleet"` (absent, `forwarded`, not exactly one bound stream, or a sync status older than five minutes) |
 | `bot_switch_not_run` | | The bot permission switch has not run on this vault |
 | `secrets_sync_disabled` | | The applied `secrets_sync` setting is off |
-| `approvals_capability_missing` | `capability` | Approvals does not declare `flow-install-grants/v1`, `grant-card-alternatives/v1`, `grant-card-batch/v1`, `secret-use-envelope/v1` or `secret-use-statement-fleet/v1` (the first missing one is named) |
+| `approvals_capability_missing` | `capability` | Approvals does not declare `flow-install-grants/v1`, `grant-card-alternatives/v1`, `grant-card-batch/v1`, `secret-use-envelope/v1`, `secret-use-statement-fleet/v1` or `consent-app-features/v1` (the first missing one is named) |
+| `sender_capability_missing` | `module`, `capability` | A module that sends secret calls for a Fonso does not declare `secret-use-fleet/v1`, so it could not wait for a card the vault files itself: `aft` (Code Tools), which must be installed, then `cerebellum` (Browser and Computer Use), if the catalog lists it (the first missing one is named). An installed module that is stopped or disabled counts by what it declared last. While the catalog says that it is not complete, a `cerebellum` it does not list counts as missing. An unreadable catalog names `aft` |
+| `apps_unreadable` | | Approvals did not answer `consent.app_features` (below), or this build cannot read the answer |
+| `apps_not_seen` | | No app that answers this person's cards has looked at them in the last 30 days |
+| `apps_feature_missing` | `kind`, `feature` | An app lacks a feature that the vault's new cards need, so Approvals would hide them from it. `kind` is `desktop`, `phone`, `other_computer` or `unknown`; the first app and its first missing feature are named |
 | `fleet_delivery_not_ready` | `computer` (member id or `null`) | Connected Devices cannot be read (`null`), or has never reported the current fleet's records caught up to this vault (this computer's id), so an answered card could not arrive |
 | `sync_not_live` | `computer` | A paired vault has not applied everything this vault delivered, something waits to be published to it, or it has a sync condition or unresolved conflict |
 | `readers_unconfirmed` | `readers` (ids, in list order) | A listed reader is missing from `confirmed_readers` |
+
+For the `apps_*` codes the vault calls Approvals on the route its cards are filed on:
+`consent.app_features {features: ["grant-card", "grant-card-secrets",
+"grant-card-alternatives", "secret-use-envelope"]}`. The answer is
+`{apps: [{kind, lacks}]}` with one entry for each app that looked at cards in the last
+30 days, and in `lacks` the features it does not have. Members the vault does not know
+are ignored, and an app of an unknown kind counts as an app. Approvals 0.78.0 is the
+first version that answers.
 
 Then both read the live agent heads from Agents and Projects
 (`agent.fleet_identity`) and inventory this vault's legacy grants with the
@@ -9876,10 +9888,13 @@ be read. It reads the inventory in a transaction it never commits, so it
 prepares, records and discards nothing.
 
 `start` answers a refusal with the route's `admin_refused` Error and a
-`<code>/<class>` message. The readiness refusals are `permanent`, with
+`<code>/<class>` message. The readiness refusals are `permanent`, except
+`apps_unreadable` and `apps_not_seen`, which are `transient`, with
 `remedy_member=<id>` for `home_not_switched`, `fleet_delivery_not_ready` and
 `sync_not_live` when a computer is named, `capability=<id>` for
-`approvals_capability_missing` and `readers=<id>,...` for
+`approvals_capability_missing`, `module=<id> capability=<id>` for
+`sender_capability_missing`, `kind=<kind> feature=<name>` for
+`apps_feature_missing` and `readers=<id>,...` for
 `readers_unconfirmed`. A refused start leaves no switch run open and nothing
 prepared. On success one transaction has written mode `fleet`, retired every
 legacy grant row except connection items (`retired` lists the ids per table)
@@ -9931,7 +9946,9 @@ commit is the one `start` makes: afterwards `status` reports `mode: "fleet"` wit
 `fleet.records_caught_up` at once. An old permission that has already ended is retired
 with the commit.
 
-If a condition is not met, nothing changes and nothing is reported as a fault. The vault
+If a condition is not met, nothing changes and nothing is reported as a fault. When a
+readiness check fails, the vault logs its refusal once, and again only when it changes;
+`ck auth secret switch status` says it in words while the vault runs. The vault
 looks again after each write to its store, when the last open request or temporary
 permission ends, and every five minutes. A new vault and a vault from an older version
 follow the same rule. A vault with a lasting old permission stays in `forwarded` until

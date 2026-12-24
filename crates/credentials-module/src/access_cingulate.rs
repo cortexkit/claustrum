@@ -26,6 +26,7 @@ use crate::{
     federation::{management_surface, OutboundClient, OutboundError, RouteCall},
     recovery_passkey_phone::{self, PhoneRequests, Settlement},
     secret_phone::approval_clock,
+    secret_switch_preflight::APPROVALS_ROUTE,
 };
 
 #[path = "access_cingulate_agent_cards.rs"]
@@ -47,7 +48,7 @@ impl<'a> Cingulate<'a> {
     async fn call_raw(&self, method: &str, params: Value) -> Result<Value, OutboundError> {
         self.0
             .call(
-                "cingulate-access",
+                APPROVALS_ROUTE,
                 RouteCall {
                     target: management_surface("cingulate"),
                     prelude: None,

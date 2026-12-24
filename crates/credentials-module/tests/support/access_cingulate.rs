@@ -187,6 +187,29 @@ fn fleet_agent_catalog(capabilities: &[&str]) -> Vec<Value> {
     vec![json!({"module_id":"cingulate", "capabilities":{"provides":capabilities}})]
 }
 
+/// The entry of a module that can wait for a card the vault files itself.
+fn waiting_sender(module_id: &str) -> Value {
+    json!({"module_id":module_id, "capabilities":{"provides":["secret-use-fleet/v1"]}})
+}
+
+/// [`fleet_agent_catalog`] on a computer with the modules `senders` too.
+fn switch_catalog(approvals: &[&str], senders: &[Value]) -> Vec<Value> {
+    let mut modules = fleet_agent_catalog(approvals);
+    modules.extend_from_slice(senders);
+    modules
+}
+
+const APP_FEATURES: &str = "consent.app_features";
+
+/// Approvals' answer for one app per kind, each with the features it lacks.
+fn apps(seen: &[(&str, &[&str])]) -> Reply {
+    let apps: Vec<_> = seen
+        .iter()
+        .map(|(kind, lacks)| json!({"kind":kind, "lacks":lacks}))
+        .collect();
+    Reply::Ok(json!({"apps":apps}))
+}
+
 const FLEET_AGENT_CARD_CAPABILITIES: &[&str] = &[
     "grant-card-alternatives/v1",
     "secret-use-envelope/v1",

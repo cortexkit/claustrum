@@ -178,7 +178,7 @@ fn soon() -> Instant {
 #[test]
 fn github_app_identity_samples_match_their_checksums() {
     let folder = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/vectors/agent-github-identity-v1.1");
+        .join("tests/vectors/agent-github-identity-v1.2");
     let digest = |name: &str| {
         format!(
             "{:x}",

@@ -1,7 +1,0 @@
-Vendored from Entorhinal (repository https://github.com/cortexkit/entorhinal), the pre-tag copy of agent-github-identity v1.1 for the capability agent-github-identity-cas/v1. Files are byte copies of test-vectors/agent-github-identity-v1/* . Do not edit; re-vendor from a newer Entorhinal tag instead.
-
-sha256:
-3f8000b8e9cd2e60a4602ae636c9f15d38e60ed2d746333ba2332e50b79cc7ba  SHA256SUMS
-5cefb58ba5f156bf858dc75b4355ce0ccc74183e83b92a9a8cdca19150809658  README.md
-a312846270390a87f246f0728efa45c4545cfeb455326856c85f5e396276547a  github-identity.json
-4f26610cba6236c3be854da45032af5862d5bcd6068a8777abfc1eb67cd0ece0  vault-writes.json

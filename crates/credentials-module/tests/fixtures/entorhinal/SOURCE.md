@@ -16,4 +16,6 @@ Source: `test-vectors/agent-identity-reads-v1/`
 b28ebd11a1a03b214c2f64b8f779c634a9a8d5016773e7a8e2d06b27871db6be  fleet-identity.json
 ```
 
-The GitHub identity reads and writes are in `../../vectors/agent-github-identity-v1.1/`.
+The GitHub identity reads and writes are in `../../vectors/agent-github-identity-v1.2/`.
+They are Entorhinal's tag `agent-github-identity-v1.2`, commit
+`ee9843e3f8b738b1ee221c33021cfab25e1db24b`, folder `test-vectors/agent-github-identity-v1/`.

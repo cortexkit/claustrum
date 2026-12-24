@@ -1213,9 +1213,9 @@ fn installation_for(slug: &str) -> Step {
 }
 
 const ENTORHINAL_IDENTITY_READS: &str =
-    include_str!("../tests/vectors/agent-github-identity-v1.1/github-identity.json");
+    include_str!("../tests/vectors/agent-github-identity-v1.2/github-identity.json");
 const ENTORHINAL_VAULT_WRITES: &str =
-    include_str!("../tests/vectors/agent-github-identity-v1.1/vault-writes.json");
+    include_str!("../tests/vectors/agent-github-identity-v1.2/vault-writes.json");
 
 fn entorhinal_records(bytes: &str) -> Vec<Value> {
     serde_json::from_str(bytes).unwrap()

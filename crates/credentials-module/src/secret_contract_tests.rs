@@ -2470,7 +2470,10 @@ async fn grant_revoke_barrier_interactive_secret_and_ssh_routes_file_one_fresh_c
 
     for (forwarded, route) in [(false, "named"), (true, "named"), (false, "target"),
         (true, "target"), (false, "ssh"), (true, "ssh")] {
-        let home = Arc::new(SecretHome::new(207, Some("self")).await);
+        let mut home = SecretHome::new(207, Some("self")).await;
+        // The forwarded half measures what is left of the real limit.
+        home.home = home.home.with_op_deadline(federation::HOME_OP_DEADLINE);
+        let home = Arc::new(home);
         let flow = &home.flow;
         let ssh = route == "ssh";
         let (name, method, call, duration, ok) = match route {

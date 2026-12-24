@@ -1,4 +1,5 @@
-//! A stand-in CortexKit service that runs the programs some plans need, but not the vault.
+//! A stand-in CortexKit service without the vault module. It runs only the module that
+//! installs chat programs, such as Claude Code, which some subscription plans need.
 
 use std::net::TcpListener;
 use std::path::{Path, PathBuf};

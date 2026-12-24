@@ -3052,6 +3052,12 @@ needs one is told to try again shortly. A bot permission you removed on this com
 shortly before the backup can come back if its removal had not been sent yet, so check the
 list and remove it again if you see it. Permissions that had ended stay ended.
 
+If the backup was made while a Fonso with a GitHub App was moving to or from this computer, the
+restored vault has that move open again. At its start it asks Agents and Projects where the
+Fonso lives now, and then puts the App to use here or drops the unfinished copy. If the answer
+isn't certain, it changes nothing, writes a warning with the move's id to its log, and asks
+again, at the latest at its next start.
+
 **Other backup tools reach this data too.** On macOS, Time Machine includes
 `~/.local/share/cortexkit/claustrum` unless excluded, and a Time Machine restore of the data
 directory is the same whole-store restore. Handle files and enrollment tokens that consumers

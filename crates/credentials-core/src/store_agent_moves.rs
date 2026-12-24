@@ -10,7 +10,10 @@ mod checkpoint;
 mod local;
 #[path = "store_agent_moves/receiver.rs"]
 mod receiver;
+#[path = "store_agent_moves/settle.rs"]
+mod settle;
 pub(super) use local::rotate_staging_tx;
+pub use settle::{MoveSide, OpenMove, Settlement};
 #[cfg(test)]
 #[path = "store_agent_moves/tests.rs"]
 mod tests;

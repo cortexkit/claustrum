@@ -57,6 +57,7 @@ macro_rules! sync_worker_modules {
 }
 mod agent_move;
 mod agent_move_door;
+mod agent_move_settle;
 mod agent_move_writes;
 mod federation;
 mod fleet_ops;
@@ -930,6 +931,8 @@ where
         build_surface(&ack, config_path.clone()).await?;
     let surface = Arc::new(surface);
     let admin = Arc::new(admin);
+    // Read before any request is served, so a move that begins from now on isn't in the list.
+    let open_moves = agent_move_settle::open_moves(surface.store()).await;
     if ack.subc_ops.iter().any(|op| op == "operator.confirm") {
         admin.attach_desktop_confirmation(Arc::new(daemon_control.clone()));
     }
@@ -1076,6 +1079,12 @@ where
         admin.fleet_recovery(),
         admin.sync_outgoing(),
     );
+    let _open_move_guard = AbortOnDrop(tokio::spawn(agent_move_settle::run(
+        open_moves,
+        Arc::clone(surface.store()),
+        admin.github_relay().1.agent_app_writes.clone(),
+        outbound.clone(),
+    )));
     let _access_card_guard = AbortOnDrop(access_cingulate::spawn(
         Arc::clone(surface.store()),
         outbound.clone(),
@@ -24365,6 +24374,10 @@ mod tests {
     ///   warn!     settings reference persistence failure: module id and approved
     ///             generation only; never reference values or store error details
     ///   warn!     incomplete declared inventory: fixed text only; no module id, digest, entry values, grants_json or request fields
+    ///   info/warn! a GitHub App's move that was open at the start: the vault's own cut
+    ///             id, the side, and fixed words for the outcome and its reason; or fixed
+    ///             text when the open moves could not be read. Never App or key material,
+    ///             and never the text or code of an answer from Agents and Projects
     ///   warn!     fleet removal persistence failure: fixed retry text only, never
     ///             member ids, removal ids, wraps or error details
     ///   warn!     Callosum self member mismatch: fixed text only, never either member id
@@ -24500,6 +24513,7 @@ mod tests {
             policy_token,
             hub_tasks,
             include_str!("org_learner.rs"),
+            include_str!("agent_move_settle.rs"),
             login_daemon,
             login_shared,
             operator_admission,
@@ -24529,7 +24543,7 @@ mod tests {
         let observed = (println, eprintln, writeln, tracing, other);
         assert_eq!(
             observed,
-            (3, 4, 1, 65, 0),
+            (3, 4, 1, 68, 0),
             "the daemon's output sites changed (println, eprintln, writeln, tracing, other). Before \
              updating this count, confirm the new site logs no secret and bounds any \
              request field -- then add it to the list in \

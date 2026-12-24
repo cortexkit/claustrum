@@ -10253,6 +10253,41 @@ even for a Fonso that had no App. This move does not sync the records outside
 the session door or forward policy-token mints to another computer. See the
 [recorded participant samples](../crates/credentials-module/tests/fixtures/claustrum-agent-move-v1/).
 
+A vault restored from a backup made during a move has that move open again,
+though Agents and Projects may no longer drive it. At each start the vault
+therefore asks `entorhinal` about every move that was already open in its store
+(steps `preparing`, `prepared`, `exported` and `imported`). A move that begins
+later is never asked about. The questions are `agent.move_status {cut_id}`, then,
+if that refuses `unknown_move`, `agent.archive_status {cut_id}` on the source or
+`agent.restore_status {cut_id}` on the receiver, and if that refuses
+`unknown_cut`, `agent.where {agent_id}` for each Fonso of the move. The second
+question is needed because `agent.move_status` also refuses `unknown_move` for an
+archive or a restore that is still running. An App becomes live only where the
+Fonso certainly lives now, because it can have moved on since the backup. So
+`agent.where` is also asked when the move is `aborted` on the source, when it is
+`done` or `taken_over` on the receiver, and when the restore is `done` or the
+archive or restore `failed`.
+
+| Answer | Source | Receiver |
+|---|---|---|
+| The move is `aborted` | abort if the Fonso certainly lives here | abort |
+| The move is `released` or `taken_over` on the source, or the archive is `done` | nothing | |
+| The move is `done` or `taken_over` on the receiver, or the restore is `done` | | activate if the Fonso certainly lives here, abort if it certainly lives elsewhere or is archived |
+| The move, archive or restore is still running | nothing | nothing |
+| Unknown to all three, and the Fonso certainly lives here | abort | activate |
+| Unknown to all three, and the Fonso certainly lives elsewhere or is archived | nothing | abort |
+| The archive or restore `failed` | abort if the Fonso certainly lives here | abort if it certainly lives elsewhere or is archived |
+| Anything else | nothing | nothing |
+
+"Certainly" means `known: true`, `stale: false` and no `moving` member, with the
+same result for every Fonso of the move. Aborting and activating are the
+participant's own `abort` and `activate`, with the same checks, audit rows and
+saved reply, so a later call by `entorhinal` for the same cut gets the usual
+answer to a repeated call. If `entorhinal` finishes the move first, its result
+stands. After no answer, a passing failure or a `stale` reply, the vault asks
+again after 10 seconds and then with doubling pauses of up to 5 minutes. It asks
+about all other moves again only at its next start.
+
 Sign and derive require the newest manifest to have no paired policy. Sign requires
 the next policy version and, if a policy is stored, the same bindings as the head,
 including identities. Derive copies the head policy's rules if one exists;

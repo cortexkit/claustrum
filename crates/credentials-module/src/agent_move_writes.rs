@@ -19,7 +19,8 @@ struct Writes {
     incoming_slug: Option<String>,
 }
 
-#[derive(Default)]
+/// Clones share the same locks.
+#[derive(Clone, Default)]
 pub(crate) struct AgentAppWrites(Arc<Mutex<Writes>>);
 
 pub(crate) struct AppWrite {

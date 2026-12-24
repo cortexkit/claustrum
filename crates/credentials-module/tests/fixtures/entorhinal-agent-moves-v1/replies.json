@@ -1,0 +1,496 @@
+[
+  {
+    "name": "source-published",
+    "source": "agent-move-v1/progress.json",
+    "record": {
+      "case": "status-published",
+      "computer": "A",
+      "outcome": "response",
+      "principal": {
+        "kind": "direct"
+      },
+      "reply_bytes": "{\"result\":{\"abort_requested\":null,\"activated_at_ms\":null,\"agent_id\":\"agent_0000000000000042\",\"attempts\":0,\"created_at_ms\":700,\"cut_accept\":null,\"cut_id\":\"00000000000000000000000000000001\",\"detail\":null,\"hold\":null,\"message\":\"waiting for the target machine to pick up the move\",\"peer\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"peer_name\":\"Computer B\",\"reason\":null,\"record_version\":4,\"request_key\":\"move-accepted\",\"seal_sent\":true,\"side\":\"source\",\"status\":\"waiting_for_target\",\"step\":\"published\",\"updated_at_ms\":240700,\"waiting_ms\":0,\"waiting_since_ms\":240700}}",
+      "request_bytes": "{\"method\":\"agent.move_status\",\"params\":{\"cut_id\":\"00000000000000000000000000000001\"}}"
+    }
+  },
+  {
+    "name": "source-released",
+    "source": "agent-move-v1/progress.json",
+    "record": {
+      "case": "status-released-unenforced",
+      "computer": "A",
+      "outcome": "response",
+      "principal": {
+        "kind": "direct"
+      },
+      "reply_bytes": "{\"result\":{\"abort_requested\":null,\"activated_at_ms\":null,\"agent_id\":\"agent_0000000000000042\",\"attempts\":0,\"created_at_ms\":700,\"cut_accept\":null,\"cut_id\":\"00000000000000000000000000000001\",\"cut_release\":{\"state\":\"pending\"},\"detail\":null,\"hold\":null,\"peer\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"peer_name\":\"Computer B\",\"reason\":null,\"record_version\":10,\"request_key\":\"move-accepted\",\"seal_sent\":true,\"side\":\"source\",\"step\":\"released\",\"updated_at_ms\":660700,\"warnings\":[{\"code\":\"release_not_enforced\",\"message\":\"The old machine cannot block writes for runner; anything typed there becomes a fork\",\"module_id\":\"runner\"}]}}",
+      "request_bytes": "{\"method\":\"agent.move_status\",\"params\":{\"cut_id\":\"00000000000000000000000000000001\"}}"
+    }
+  },
+  {
+    "name": "source-aborted",
+    "source": "agent-move-v1/outcomes.json",
+    "record": {
+      "case": "status-aborted",
+      "computer": "A",
+      "outcome": "response",
+      "principal": {
+        "kind": "direct"
+      },
+      "reply_bytes": "{\"result\":{\"abort_requested\":null,\"activated_at_ms\":null,\"agent_id\":\"agent_0000000000000042\",\"attempts\":0,\"created_at_ms\":700,\"cut_accept\":null,\"cut_id\":\"00000000000000000000000000000003\",\"detail\":null,\"hold\":null,\"peer\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"peer_name\":\"Computer B\",\"reason\":\"operator\",\"record_version\":0,\"request_key\":\"move-for-abort\",\"seal_sent\":false,\"side\":\"source\",\"step\":\"aborted\",\"updated_at_ms\":2040700}}",
+      "request_bytes": "{\"method\":\"agent.move_status\",\"params\":{\"cut_id\":\"00000000000000000000000000000003\"}}"
+    }
+  },
+  {
+    "name": "receiver-activating",
+    "source": "agent-move-v1/outcomes.json",
+    "record": {
+      "case": "status-held-as-fork",
+      "computer": "B",
+      "outcome": "response",
+      "principal": {
+        "kind": "direct"
+      },
+      "reply_bytes": "{\"result\":{\"abort_requested\":null,\"activated_at_ms\":null,\"agent_id\":\"agent_0000000000000042\",\"attempts\":1,\"created_at_ms\":1440700,\"cut_accept\":null,\"cut_id\":\"00000000000000000000000000000002\",\"detail\":{\"code\":\"participant_failed\",\"detail\":null,\"message\":\"Runner could not activate the import\",\"module_id\":\"runner\",\"note\":\"Activation cannot safely finish; operator fork resolution is required\",\"op\":\"agent_data.activate\"},\"diagnostic\":{\"code\":\"participant_failed\",\"detail\":null,\"message\":\"Runner could not activate the import\",\"module_id\":\"runner\",\"note\":\"Activation cannot safely finish; operator fork resolution is required\",\"op\":\"agent_data.activate\"},\"diagnostics\":[{\"code\":\"participant_failed\",\"detail\":null,\"message\":\"Runner could not activate the import\",\"module_id\":\"runner\",\"note\":\"Activation cannot safely finish; operator fork resolution is required\",\"op\":\"agent_data.activate\"}],\"hold\":{\"code\":\"participant_failed\",\"detail\":{\"code\":\"participant_failed\",\"detail\":null,\"message\":\"Runner could not activate the import\",\"module_id\":\"runner\",\"note\":\"Activation cannot safely finish; operator fork resolution is required\",\"op\":\"agent_data.activate\"},\"message\":\"Runner could not activate the import\",\"module_id\":\"runner\",\"move_error\":true,\"note\":\"Activation cannot safely finish; operator fork resolution is required\",\"op\":\"agent_data.activate\"},\"message\":\"held as a fork, awaiting the operator\",\"peer\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"peer_name\":\"Computer A\",\"reason\":null,\"record_version\":8,\"request_key\":null,\"seal_sent\":false,\"side\":\"receiver\",\"status\":\"held_as_fork\",\"step\":\"activating\",\"updated_at_ms\":1740700}}",
+      "request_bytes": "{\"method\":\"agent.move_status\",\"params\":{\"cut_id\":\"00000000000000000000000000000002\"}}"
+    }
+  },
+  {
+    "name": "receiver-done",
+    "source": "agent-move-v1/outcomes.json",
+    "record": {
+      "case": "status-done-with-losses",
+      "computer": "B",
+      "outcome": "response",
+      "principal": {
+        "kind": "direct"
+      },
+      "reply_bytes": "{\"result\":{\"abort_requested\":null,\"activated_at_ms\":1140700,\"agent_id\":\"agent_0000000000000042\",\"attempts\":0,\"created_at_ms\":840700,\"cut_accept\":{\"attempts\":0,\"retry_at_ms\":0,\"state\":\"pending\"},\"cut_id\":\"00000000000000000000000000000001\",\"cut_release\":{\"state\":\"pending\"},\"detail\":null,\"hold\":null,\"losses\":[{\"count\":1,\"participant\":\"optional\",\"reason\":\"optional_participant_absent\",\"session_ref\":\"00000000000000000000000000000011\",\"source\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"source_name\":\"Computer A\"}],\"peer\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"peer_name\":\"Computer A\",\"reason\":null,\"record_version\":9,\"request_key\":null,\"seal_sent\":false,\"side\":\"receiver\",\"skipped_participants\":[\"optional\"],\"step\":\"done\",\"updated_at_ms\":1200700}}",
+      "request_bytes": "{\"method\":\"agent.move_status\",\"params\":{\"cut_id\":\"00000000000000000000000000000001\"}}"
+    }
+  },
+  {
+    "name": "receiver-aborted",
+    "source": "agent-move-v1/diverged-unknown.json",
+    "record": {
+      "case": "receiver-status-diverged",
+      "computer": "B",
+      "outcome": "response",
+      "principal": {
+        "kind": "direct"
+      },
+      "reply_bytes": "{\"result\":{\"abort_requested\":{\"detail\":{\"module_id\":\"basal\",\"ref\":\"agent_0000000000000042\",\"state\":\"unknown\"},\"reason\":\"diverged\"},\"activated_at_ms\":null,\"agent_id\":\"agent_0000000000000042\",\"attempts\":0,\"created_at_ms\":3480700,\"cut_accept\":null,\"cut_id\":\"00000000000000000000000000000001\",\"detail\":{\"module_id\":\"basal\",\"ref\":\"agent_0000000000000042\",\"state\":\"unknown\"},\"hold\":null,\"peer\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"peer_name\":\"Computer A\",\"reason\":\"diverged\",\"record_version\":5,\"request_key\":null,\"seal_sent\":false,\"side\":\"receiver\",\"step\":\"aborted\",\"updated_at_ms\":3660700}}",
+      "request_bytes": "{\"method\":\"agent.move_status\",\"params\":{\"cut_id\":\"00000000000000000000000000000001\"}}"
+    }
+  },
+  {
+    "name": "unknown-move",
+    "source": "agent-archive-v1/admission.json",
+    "record": {
+      "computer": "A",
+      "op": "agent.move_status",
+      "principal": {
+        "kind": "reserved",
+        "module_id": "prefrontal"
+      },
+      "reply": {
+        "code": "unknown_move",
+        "message": "no local move has that cut_id"
+      },
+      "request": {
+        "cut_id": "33333333333333333333333333333333"
+      }
+    }
+  },
+  {
+    "name": "archive-unknown",
+    "source": "agent-archive-v1/admission.json",
+    "record": {
+      "computer": "A",
+      "op": "agent.archive_status",
+      "principal": {
+        "kind": "direct"
+      },
+      "reply": {
+        "code": "unknown_cut",
+        "message": "no local cut of this kind has that cut_id"
+      },
+      "request": {
+        "cut_id": "00000000000000000000000000000000"
+      }
+    }
+  },
+  {
+    "name": "archive-running",
+    "source": "agent-archive-v1/roundtrip.json",
+    "record": {
+      "computer": "A",
+      "op": "agent.archive_status",
+      "principal": {
+        "kind": "direct"
+      },
+      "reply": {
+        "result": {
+          "agent_id": "agent_0000000000000042",
+          "cut_id": "11111111111111111111111111111111",
+          "state": {
+            "kind": "written"
+          }
+        }
+      },
+      "request": {
+        "cut_id": "11111111111111111111111111111111"
+      }
+    }
+  },
+  {
+    "name": "archive-done",
+    "source": "agent-archive-v1/roundtrip.json",
+    "record": {
+      "computer": "A",
+      "op": "agent.archive_status",
+      "principal": {
+        "kind": "direct"
+      },
+      "reply": {
+        "result": {
+          "agent_id": "agent_0000000000000042",
+          "cut_id": "11111111111111111111111111111111",
+          "state": {
+            "kind": "done"
+          }
+        }
+      },
+      "request": {
+        "cut_id": "11111111111111111111111111111111"
+      }
+    }
+  },
+  {
+    "name": "archive-failed",
+    "source": "agent-archive-v1/admission.json",
+    "record": {
+      "computer": "A",
+      "op": "agent.archive_status",
+      "principal": {
+        "kind": "direct"
+      },
+      "reply": {
+        "result": {
+          "agent_id": "agent_0000000000000042",
+          "cut_id": "33333333333333333333333333333333",
+          "state": {
+            "code": "cancelled",
+            "kind": "failed",
+            "step": "waiting_for_turn"
+          }
+        }
+      },
+      "request": {
+        "cut_id": "33333333333333333333333333333333"
+      }
+    }
+  },
+  {
+    "name": "restore-unknown",
+    "source": "agent-archive-v1/admission.json",
+    "record": {
+      "computer": "A",
+      "op": "agent.restore_status",
+      "principal": {
+        "kind": "direct"
+      },
+      "reply": {
+        "code": "unknown_cut",
+        "message": "no local cut of this kind has that cut_id"
+      },
+      "request": {
+        "cut_id": "00000000000000000000000000000000"
+      }
+    }
+  },
+  {
+    "name": "restore-running",
+    "source": "agent-archive-v1/roundtrip.json",
+    "record": {
+      "computer": "B",
+      "op": "agent.restore_status",
+      "principal": {
+        "kind": "direct"
+      },
+      "reply": {
+        "result": {
+          "agent_id": "agent_0000000000000042",
+          "cut_id": "22222222222222222222222222222222",
+          "state": {
+            "kind": "importing",
+            "module": "entorhinal"
+          }
+        }
+      },
+      "request": {
+        "cut_id": "22222222222222222222222222222222"
+      }
+    }
+  },
+  {
+    "name": "restore-done",
+    "source": "agent-archive-v1/roundtrip.json",
+    "record": {
+      "computer": "B",
+      "op": "agent.restore_status",
+      "principal": {
+        "kind": "direct"
+      },
+      "reply": {
+        "result": {
+          "agent_id": "agent_0000000000000042",
+          "cut_id": "22222222222222222222222222222222",
+          "state": {
+            "kind": "done"
+          }
+        }
+      },
+      "request": {
+        "cut_id": "22222222222222222222222222222222"
+      }
+    }
+  },
+  {
+    "name": "restore-failed",
+    "source": "agent-archive-v1/restore-failures.json",
+    "record": {
+      "computer": "B",
+      "op": "agent.restore_status",
+      "principal": {
+        "kind": "direct"
+      },
+      "reply": {
+        "result": {
+          "agent_id": "agent_0000000000000042",
+          "cut_id": "66666666666666666666666666666666",
+          "state": {
+            "code": "archive_ticket_unknown",
+            "kind": "failed",
+            "step": "taking_over"
+          }
+        }
+      },
+      "request": {
+        "cut_id": "66666666666666666666666666666666"
+      }
+    }
+  },
+  {
+    "name": "where-held-here",
+    "source": "agent-sessions-v1/where-held-here-hub.json",
+    "record": {
+      "op": "agent.where",
+      "request": {
+        "agent_id": "agent_0000000000000040"
+      },
+      "reply": {
+        "result": {
+          "cut_id": null,
+          "epoch": 1,
+          "holder": "fedcba9876543210fedcba9876543210",
+          "holder_box": "fedcba9876543210fedcba9876543210",
+          "holder_name": "Studio",
+          "known": true,
+          "read_at_ms": 700,
+          "stale": false,
+          "status": "held_here"
+        }
+      }
+    }
+  },
+  {
+    "name": "where-held-here-during-archive",
+    "source": "agent-archive-v1/roundtrip.json",
+    "record": {
+      "computer": "A",
+      "op": "agent.where",
+      "principal": {
+        "kind": "direct"
+      },
+      "reply": {
+        "result": {
+          "cut_id": null,
+          "epoch": 1,
+          "holder": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "holder_box": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "holder_name": "Computer A",
+          "known": true,
+          "read_at_ms": 700,
+          "stale": false,
+          "status": "held_here"
+        }
+      },
+      "request": {
+        "agent_id": "agent_0000000000000042"
+      }
+    }
+  },
+  {
+    "name": "where-held-elsewhere",
+    "source": "agent-sessions-v1/where-hub.json",
+    "record": {
+      "op": "agent.where",
+      "request": {
+        "agent_id": "agent_0000000000000041"
+      },
+      "reply": {
+        "result": {
+          "cut_id": null,
+          "epoch": 1,
+          "holder": "0123456789abcdef0123456789abcdef",
+          "holder_box": "0123456789abcdef0123456789abcdef",
+          "holder_name": null,
+          "known": true,
+          "read_at_ms": 700,
+          "stale": false,
+          "status": "held_elsewhere"
+        }
+      }
+    }
+  },
+  {
+    "name": "where-archived",
+    "source": "agent-archive-v1/roundtrip.json",
+    "record": {
+      "computer": "B",
+      "op": "agent.where",
+      "principal": {
+        "kind": "direct"
+      },
+      "reply": {
+        "result": {
+          "agent_id": "agent_0000000000000042",
+          "archive_id": "11111111111111111111111111111111",
+          "archived_on": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "archived_on_name": "Computer A",
+          "cut_id": "11111111111111111111111111111111",
+          "epoch": 2,
+          "known": true,
+          "read_at_ms": 700,
+          "stale": false,
+          "status": "archived"
+        }
+      },
+      "request": {
+        "agent_id": "agent_0000000000000042"
+      }
+    }
+  },
+  {
+    "name": "where-moving",
+    "source": "agent-sessions-v1/where-moving-hub-source.json",
+    "record": {
+      "op": "agent.where",
+      "request": {
+        "agent_id": "agent_0000000000000040"
+      },
+      "reply": {
+        "result": {
+          "cut_id": null,
+          "epoch": 1,
+          "holder": "0123456789abcdef0123456789abcdef",
+          "holder_box": "0123456789abcdef0123456789abcdef",
+          "holder_name": null,
+          "known": true,
+          "moving": {
+            "cut_id": "aabb0123456789abcdef0123456789ab",
+            "message": "waiting for the target machine to pick up the move",
+            "peer": "fedcba9876543210fedcba9876543210",
+            "peer_name": "Studio",
+            "side": "source",
+            "status": "waiting_for_target",
+            "step": "published",
+            "waiting_ms": 50,
+            "waiting_since_ms": 650
+          },
+          "read_at_ms": 700,
+          "stale": false,
+          "status": "held_here"
+        }
+      }
+    }
+  },
+  {
+    "name": "where-stale",
+    "source": "agent-sessions-v1/where.json",
+    "record": {
+      "request": {
+        "method": "agent.where",
+        "params": {
+          "agent_id": "agent_0000000000000105"
+        }
+      },
+      "principal": {
+        "kind": "reserved",
+        "moduleId": "phone"
+      },
+      "reply": {
+        "result": {
+          "cut_id": null,
+          "epoch": 0,
+          "holder": null,
+          "holder_name": null,
+          "known": false,
+          "read_at_ms": null,
+          "stale": true,
+          "status": "unclaimed"
+        }
+      }
+    }
+  },
+  {
+    "name": "where-unclaimed",
+    "source": "agent-sessions-v1/where-sharing-off.json",
+    "record": {
+      "request": {
+        "method": "agent.where",
+        "params": {
+          "agent_id": "agent_0000000000000105"
+        }
+      },
+      "principal": {
+        "kind": "reserved",
+        "moduleId": "phone"
+      },
+      "reply": {
+        "result": {
+          "cut_id": null,
+          "epoch": 0,
+          "holder": null,
+          "holder_name": null,
+          "known": true,
+          "read_at_ms": null,
+          "stale": false,
+          "status": "unclaimed"
+        }
+      }
+    }
+  },
+  {
+    "name": "where-unknown-agent",
+    "source": "agent-sessions-v1/where.json",
+    "record": {
+      "request": {
+        "method": "agent.where",
+        "params": {
+          "agent_id": "agent_ffffffffffffffff"
+        }
+      },
+      "principal": {
+        "kind": "reserved",
+        "moduleId": "phone"
+      },
+      "reply": {
+        "code": "unknown_agent",
+        "detail": null,
+        "message": "unknown_agent"
+      }
+    }
+  }
+]

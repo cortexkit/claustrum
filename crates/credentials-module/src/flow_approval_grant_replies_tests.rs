@@ -83,6 +83,7 @@ impl Rig {
         self.store
             .secret_put_audited(
                 &SecretPut {
+                    port: None,
                     kind: if login { "site_login" } else { "agent_api_key" }.into(),
                     name: name.into(),
                     host: api("api.example.test"),

@@ -55,7 +55,7 @@ mod grant_revocations_pending_samples {
 
     fn named_key(store: &EncryptedStore, request: &Value) {
         let material = SecretMaterial::ApiKey(Secret::new(MATERIAL.to_vec()));
-        let put = SecretPut {
+        let put = SecretPut { port: None,
             kind: "agent_api_key".into(),
             name: request["name"].as_str().unwrap().into(),
             host: Some(request["target"]["host"].as_str().unwrap().into()),

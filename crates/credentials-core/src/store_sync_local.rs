@@ -562,6 +562,7 @@ pub(super) mod tests {
             b"fixture-service-key".to_vec(),
         ));
         agent_secret::SecretPut {
+            port: None,
             name: "ops-secret".into(),
             kind: "agent_api_key".into(),
             host: Some("x.test".into()),

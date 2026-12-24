@@ -438,11 +438,14 @@ impl EncryptedStore {
             if matches!(scope, SecretScope::LocalProgram { .. }) && !super::phone::local_programs_enabled(tx) {
                 return Ok(Err(StoreOpError::SecretLocalProgramsDisabled));
             }
-            if matches!(scope, SecretScope::ApiKeyRules { .. } | SecretScope::SiteLoginOrigins { .. }) && !super::phone::multi_host_enabled(tx) {
+            if super::phone::needs_multi_host(&scope) && !super::phone::multi_host_enabled(tx) {
                 return Ok(Err(StoreOpError::SecretMultiHostDisabled));
             }
             if scope.is_basic_auth() && !super::phone::basic_auth_enabled(tx) {
                 return Ok(Err(StoreOpError::SecretBasicAuthDisabled));
+            }
+            if self.port_rule_unsupported(&scope) {
+                return Ok(Err(StoreOpError::SecretPortUnsupported));
             }
             if let Err(error) = agent_secret::validate_new_key(&put.name, &scope, &material) {
                 return Ok(Err(secret_store_error(error)));

@@ -59,6 +59,7 @@ fn material(kind: &str) -> SecretMaterial {
 
 fn put(name: &str, kind: &str, fields: &Value, location: Option<&str>) -> SecretPut {
     SecretPut {
+        port: None,
         name: name.into(),
         kind: kind.into(),
         host: fields["host"].as_str().map(str::to_owned),

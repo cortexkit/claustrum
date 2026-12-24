@@ -336,6 +336,7 @@ impl Vault {
         self.store
             .secret_put_audited(
                 &SecretPut {
+                    port: None,
                     name: AGENT.into(),
                     kind: "agent_api_key".into(),
                     host: Some("x.test".into()),
@@ -370,6 +371,7 @@ impl Vault {
         self.store
             .secret_put_audited(
                 &SecretPut {
+                    port: None,
                     name: AGENT.into(),
                     kind: "local_program".into(),
                     host: None,
@@ -1123,6 +1125,7 @@ fn put_marked_secret(vault: &Vault, material: &str) {
     let reply = admin_ops::apply(
         &vault.store,
         AdminOpBody::SecretPut {
+            port: None,
             v: ADMIN_OP_SCHEMA_V3,
             kind: "agent_api_key".into(),
             name: AGENT.into(),

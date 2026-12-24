@@ -14,6 +14,7 @@ use zeroize::{Zeroize, Zeroizing};
 const KEY_ID_DOMAIN: &[u8] = b"cortexkit/claustrum/sync-key-id/v1";
 const SEAL_INFO: &[u8] = b"cortexkit/claustrum/sync-seal/v1";
 const KEY_ENTRY_DOMAIN: &[u8] = b"ck-vault-hub/sync-key/v1\0";
+const FEATURES_ENTRY_DOMAIN: &[u8] = b"ck-vault-hub/sync-features/v1\0";
 const LIST_DOMAIN: &[u8] = b"ck-vault-hub/sync-list/v1\0";
 
 pub const ML_KEM_PUBLIC_LEN: usize = 1184;
@@ -143,6 +144,52 @@ impl KeyEntry {
         public.encapsulation_key()?;
         Ok(public)
     }
+}
+
+// THRESHOLD: capabilities one vault may declare to the others.
+pub const MAX_SYNC_CAPABILITIES: usize = 32;
+// THRESHOLD: bytes in one declared capability.
+pub const MAX_SYNC_CAPABILITY_BYTES: usize = 64;
+
+/// Body of a features entry: what this vault can read in the others' lists.
+///
+/// It is an entry of its own because vaults from before it refuse unknown members in a key
+/// entry and in a list, but never look at another entry. For the same reason a reader
+/// ignores members and capabilities it doesn't know, so that this entry can grow.
+#[derive(Debug, Deserialize, Serialize)]
+pub struct FeaturesEntry {
+    #[serde(rename = "box")]
+    pub box_id: String,
+    pub machine_id: String,
+    /// Sorted, each once.
+    pub capabilities: Vec<String>,
+}
+
+impl FeaturesEntry {
+    /// What this build declares.
+    pub fn own(box_id: &str) -> Self {
+        Self {
+            box_id: box_id.into(),
+            machine_id: box_id.into(),
+            capabilities: vec![crate::agent_secret::PORT_RULE_CAPABILITY.into()],
+        }
+    }
+
+    /// The declared capabilities, if the entry belongs to `box_id` and keeps the limits.
+    pub fn capabilities_of(self, box_id: &str) -> Option<Vec<String>> {
+        (self.box_id == box_id
+            && self.machine_id == box_id
+            && self.capabilities.len() <= MAX_SYNC_CAPABILITIES
+            && self
+                .capabilities
+                .iter()
+                .all(|name| name.len() <= MAX_SYNC_CAPABILITY_BYTES))
+        .then_some(self.capabilities)
+    }
+}
+
+pub fn features_entry_signing_input(body: &str) -> Vec<u8> {
+    [FEATURES_ENTRY_DOMAIN, body.as_bytes()].concat()
 }
 
 pub fn key_entry_signing_input(body: &str) -> Vec<u8> {

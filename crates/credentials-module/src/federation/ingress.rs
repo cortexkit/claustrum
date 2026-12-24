@@ -72,6 +72,8 @@ pub const OP_TRANSFER_DELIVER: &str = "federation.transfer_deliver";
 /// A peer forwards its local sender's `secret.use` to the secret home (a `query`:
 /// callosum keeps no reply body on disk, and the release in it is sealed).
 pub const OP_SECRET_USE: &str = "federation.secret_use";
+/// A peer forwards its AFT's `secret.targets`; the reply holds addresses only.
+pub const OP_SECRET_TARGETS: &str = "federation.secret_targets";
 /// A peer forwards its AFT's SSH userauth signing call; the reply is sealed.
 pub const OP_SECRET_SSH_SIGN: &str = "federation.secret_ssh_sign";
 /// A peer forwards its basal's `secret.request_flow_approval` to the secret home.
@@ -84,13 +86,14 @@ pub const OP_MANIFEST_LATEST: &str = "federation.manifest_latest";
 pub const OP_MANIFEST_WATCH: &str = "federation.manifest_watch";
 
 /// The closed allowlist of a federation channel. Nothing else is dispatched there.
-pub const FEDERATION_OPS: [&str; 12] = [
+pub const FEDERATION_OPS: [&str; 13] = [
     OP_REMOTE_TOKEN,
     OP_REPORT_AUTH_FAILURE,
     OP_REPORT_CONDITION,
     OP_CLEAR_CONDITION,
     OP_TRANSFER_DELIVER,
     OP_SECRET_USE,
+    OP_SECRET_TARGETS,
     OP_SECRET_SSH_SIGN,
     OP_SECRET_REQUEST_FLOW_APPROVAL,
     OP_SECRET_REVOKE_FLOW_GRANTS,
@@ -1461,6 +1464,7 @@ impl HomeVault {
                         self.secret_use(member, params, budget, grant_deadline, false)
                             .await
                     }
+                    OP_SECRET_TARGETS => self.secret_targets(member, params, budget).await,
                     OP_SECRET_SSH_SIGN => {
                         self.secret_use(member, params, budget, grant_deadline, true)
                             .await
@@ -2091,6 +2095,41 @@ impl HomeVault {
                 Err(Refusal::InvalidParams("invalid secret use call".into()))
             }
             ForwardedUseAnswer::SealFailed(refusal) => Err(refusal),
+        }
+    }
+
+    /// `federation.secret_targets`: a paired computer's Code Tools asks which services on
+    /// other ports some key names belong to. The checks before the params are those of a
+    /// forwarded `secret.use`.
+    async fn secret_targets(
+        &self,
+        member: &str,
+        params: &Value,
+        budget: tokio::time::Instant,
+    ) -> Result<Value, Refusal> {
+        self.forwarded_secret_store(|store| Self::forwarded_secret_home_on(store))
+            .await?;
+        let pairing_id = self
+            .current_pairing(member, OP_SECRET_TARGETS, budget)
+            .await?;
+        let requester = member.to_owned();
+        let params = params.clone();
+        let answer = self
+            .forwarded_secret_store(move |store| {
+                Self::require_secret_use_grant_on(
+                    store,
+                    &requester,
+                    &pairing_id,
+                    OP_SECRET_TARGETS,
+                )?;
+                Ok(crate::secret_use::serve_targets_forwarded(store, &params))
+            })
+            .await?;
+        match answer {
+            UseAnswer::Reply(reply) => Ok(reply),
+            UseAnswer::InvalidParams => {
+                Err(Refusal::InvalidParams("invalid secret targets call".into()))
+            }
         }
     }
 

@@ -590,6 +590,7 @@ fn put_basic(store: &EncryptedStore, name: &str) {
     store
         .secret_put_audited(
             &SecretPut {
+                port: None,
                 name: name.into(),
                 kind: "agent_api_key".into(),
                 host: Some("x.test".into()),
@@ -685,6 +686,7 @@ fn put_login(store: &EncryptedStore, name: &str) {
     store
         .secret_put_audited(
             &SecretPut {
+                port: None,
                 name: name.into(),
                 kind: "site_login".into(),
                 host: None,

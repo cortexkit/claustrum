@@ -1366,6 +1366,7 @@ mod connectors_contract {
                 | "secret.revoke_grant"
                 | "secret.home"
                 | "secret.use"
+                | "secret.targets"
                 | "secret.ssh_sign"
                 | "manifest.propose_binding"
                 | "manifest.propose_bindings"

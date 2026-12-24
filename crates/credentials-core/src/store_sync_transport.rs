@@ -1,6 +1,6 @@
 //! Vault-side snapshots and delivery state for the sync hub transport.
 
-use super::{apply, handover, live, memory, status, *};
+use super::{apply, features, handover, live, memory, status, *};
 use crate::{
     hub_counters::HubGeneration,
     sync_seal::{PublicKey, SecretsMode},
@@ -563,9 +563,16 @@ impl EncryptedStore {
             Kind::Ended => Plaintext::Ended {},
             _ => {
                 let (items, notes) = if kind == Kind::List {
-                    let Some(items) = owned_items(conn, &self.key, own_box)? else {
+                    let Some(mut items) = owned_items(conn, &self.key, own_box)? else {
                         return Ok(Outgoing::Unreadable);
                     };
+                    features::hold_back_unreadable(
+                        conn,
+                        &self.key,
+                        target.fingerprint,
+                        target.stream_key,
+                        &mut items,
+                    )?;
                     (items, notes(conn)?)
                 } else {
                     (Vec::new(), Vec::new())

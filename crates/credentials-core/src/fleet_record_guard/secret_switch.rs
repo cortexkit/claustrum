@@ -130,10 +130,15 @@ impl FleetRecordGuard {
         Ok(items
             .into_iter()
             .map(|mut item| {
-                let built = item
-                    .plan
-                    .as_ref()
-                    .map(|plan| self.build_switch_record(fleet, now, plan));
+                let built = item.plan.as_ref().map(|plan| match plan {
+                    // Approvals would refuse the whole switch card for one such row.
+                    SwitchPlan::Agent { scope, .. } | SwitchPlan::FlowSecret { scope, .. }
+                        if tx.port_rule_unsupported(scope) =>
+                    {
+                        Err(crate::agent_secret::SecretError::SecretPortUnsupported)
+                    }
+                    plan => self.build_switch_record(fleet, now, plan),
+                });
                 match built {
                     Some(Ok(record)) => (item, Some(record)),
                     Some(Err(_)) => {

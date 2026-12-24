@@ -425,6 +425,7 @@ pub(crate) fn store_refusal(error: &StoreOpError) -> Value {
         | E::PolicyRootAbsent
         | E::SecretSetupIncomplete
         | E::SecretMultiHostDisabled
+        | E::SecretPortUnsupported
         | E::SecretBasicAuthDisabled
         | E::SecretLocalProgramsDisabled
         | E::SecretKeyUnusable(_)
@@ -792,6 +793,12 @@ mod tests {
             (
                 E::SecretSetupIncomplete,
                 "secret_setup_incomplete",
+                P,
+                GENERIC,
+            ),
+            (
+                E::SecretPortUnsupported,
+                "secret_port_unsupported",
                 P,
                 GENERIC,
             ),

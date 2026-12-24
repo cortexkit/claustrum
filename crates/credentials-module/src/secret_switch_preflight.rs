@@ -466,6 +466,7 @@ pub(crate) async fn gather(inputs: Inputs<'_>) -> Readiness<'_> {
             .ok(),
         None => None,
     };
+    crate::secret_ports::note_catalog(&inputs.store, catalog.as_ref());
     let approvals_capabilities = catalog
         .as_ref()
         .and_then(approvals_capabilities)

@@ -594,25 +594,6 @@
       },
       "frame": "response",
       "method": "access.approve",
-      "name": "approve_issued_before_request",
-      "params": {
-        "envelope_b64url": "eyJkZWNpc2lvbiI6ImFsbG93IiwiZGV2aWNlX2ZpbmdlcnByaW50IjoiMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTEiLCJpc3N1ZWRfYXRfbXMiOjM5OTk5OTk5OTk5OTksInJlcXVlc3RfaWQiOiIyMGFiZGM1ZTIxYzlhNjIyMjRmMGZiY2M3Yjc3MmIxZDRlODFiNmY3ZDIxMjQyZjk0MWQxZDdiYjZmYmYxMTg0Iiwic3RhdGVtZW50X3NoYTI1NiI6ImQxNjg0NTgzNGZkMzQyYTI1NmJkNTViNTgyYTIwNDFhNWY4NTNhMmYzMmVjMmJlNzU4Y2JjYjI1MDk0OGEwZjgiLCJ2IjoiY2stdmF1bHQtYWNjZXNzLWVudmVsb3BlL3YxIn0",
-        "signature_b64url": "MEUCIF_otnwdoR8__iS3LClJjmlqAa4YuWIxuNlJAu2n2YqSAiEA7Y1BUv3wJSv6KJzd_p6BV4krXQ3DLL-ia9LoxC5f47A"
-      },
-      "route": "fed-phone:11111111111111111111111111111111 (production)"
-    },
-    {
-      "at_ms": 4000000000000,
-      "body": {
-        "result": {
-          "error": {
-            "class": "permanent",
-            "code": "approval_invalid"
-          }
-        }
-      },
-      "frame": "response",
-      "method": "access.approve",
       "name": "approve_wrong_fingerprint",
       "params": {
         "envelope_b64url": "eyJkZWNpc2lvbiI6ImFsbG93IiwiZGV2aWNlX2ZpbmdlcnByaW50IjoiMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIiLCJpc3N1ZWRfYXRfbXMiOjQwMDAwMDAwMDAwMDAsInJlcXVlc3RfaWQiOiIyMGFiZGM1ZTIxYzlhNjIyMjRmMGZiY2M3Yjc3MmIxZDRlODFiNmY3ZDIxMjQyZjk0MWQxZDdiYjZmYmYxMTg0Iiwic3RhdGVtZW50X3NoYTI1NiI6ImQxNjg0NTgzNGZkMzQyYTI1NmJkNTViNTgyYTIwNDFhNWY4NTNhMmYzMmVjMmJlNzU4Y2JjYjI1MDk0OGEwZjgiLCJ2IjoiY2stdmF1bHQtYWNjZXNzLWVudmVsb3BlL3YxIn0",

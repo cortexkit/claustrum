@@ -56,6 +56,9 @@ Two values are replaced after recording, both random and in no signed byte: the
 test-only seam, so statements, envelopes, digests and signatures are the real
 bytes.
 
+An approval dated up to 120,000 ms before its request is accepted, because the approving
+device's clock may be behind the vault's. Until v1.1, a case showed such an approval refused.
+
 Case groups, by name prefix:
 
 - `request_*`: every `operator.request` reply: `approval_required` (grant, zero-

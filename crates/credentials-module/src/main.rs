@@ -24594,6 +24594,8 @@ mod tests {
             ("info".into(), "target: \"claustrum.refresh\", credential_id = %credential_id, duration_ms, attempts = outage.attempts, \"credential refresh recovered\"".into()),
             ("warn".into(), "target: \"claustrum.refresh\", credential_id = %credential_id, error_kind, \"credential refresh started failing\"".into()),
             ("warn".into(), "target: \"claustrum.profile\", credential_id = %credential_id, reason, status, \"Claude profile observation failed\"".into()),
+            // A store fault's text names the fault, never a stored value.
+            ("error".into(), "target: \"claustrum.refresh\", credential_id = %credential_id, %error, \"renewed tokens could not be saved; the login needs a new sign-in\"".into()),
         ];
         let secret_read = format!("{}{}", ".expose", "(");
         let sites = refresh_sites(engine);

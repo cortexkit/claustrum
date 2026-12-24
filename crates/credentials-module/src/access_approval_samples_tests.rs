@@ -878,11 +878,6 @@ async fn approval_cases(s: &mut Samples, v: &Vault, cards: &HashMap<&'static str
             json!(NOW + 120_001),
         ),
         (
-            "approve_issued_before_request",
-            "issued_at_ms",
-            json!(NOW - 1),
-        ),
-        (
             "approve_wrong_fingerprint",
             "device_fingerprint",
             json!("22222222222222222222222222222222"),

@@ -1613,11 +1613,15 @@ fn digitalocean_reads_pasted_bearer_with_terminal_echo_disabled() {
             "--browser",
             "show",
         ]),
-        &[(
-            "paste it here",
-            b"#access_token=paste-echo-canary&expires_in=60&state=wrong\r",
-            true,
-        )],
+        &[
+            (
+                "paste it here",
+                b"#access_token=paste-echo-canary&expires_in=60&state=wrong\r",
+                true,
+            ),
+            // The command explains the refusal and asks again. Ctrl-C ends it.
+            ("paste it here", b"\x03", true),
+        ],
     );
     assert!(!status.success(), "wrong callback state must be refused");
     assert!(
@@ -1625,7 +1629,7 @@ fn digitalocean_reads_pasted_bearer_with_terminal_echo_disabled() {
         "pasted bearer was echoed"
     );
     assert!(
-        screen.contains("DigitalOcean callback state did not match"),
+        screen.contains("Could not read the login callback. Paste the complete callback URL"),
         "{screen}"
     );
 }

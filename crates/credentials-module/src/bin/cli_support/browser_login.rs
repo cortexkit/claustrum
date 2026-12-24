@@ -325,7 +325,19 @@ impl Drop for PastedLines {
     }
 }
 
+/// Whether standard input is a terminal, answered from the first look.
+///
+/// On Windows this question waits for as long as another thread reads from a pipe, and a
+/// reader of [`pasted_lines`] can stay behind there. Code that runs after a sign-in asks
+/// here, so that a script which keeps the pipe open doesn't block it.
+pub(crate) fn stdin_is_terminal() -> bool {
+    static ANSWER: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ANSWER.get_or_init(|| std::io::stdin().is_terminal())
+}
+
 pub(super) fn pasted_lines() -> PastedLines {
+    // Before the reader starts, see there.
+    stdin_is_terminal();
     let (tx, lines) = tokio::sync::mpsc::channel(1);
     let interruptible = stdin_can_be_polled();
     let reader = std::thread::spawn(move || loop {

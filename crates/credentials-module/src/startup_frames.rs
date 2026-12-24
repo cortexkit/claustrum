@@ -344,6 +344,7 @@ fn frame_with(header: EnvelopeHeader, ty: FrameType, body: &Value) -> Result<Fra
     .map_err(|e| ModuleError::Message(e.to_string()))
 }
 
-#[cfg(test)]
+// The password store, which these tests lock and unlock, has no key folder on Windows.
+#[cfg(all(test, unix))]
 #[path = "locked_frames_tests.rs"]
 mod locked_tests;

@@ -719,12 +719,7 @@ fn recover_error(error: PreflightError) -> CliError {
             }
         }
         PreflightError::StoreUnreadable => RecoveryRefusal::RecoveryStoreUnreadable,
-        PreflightError::WrapMissing => {
-            return RecoveryRefusal::RecoveryWrapMissing.with_detail(
-                "this vault has no recovery files; to get a vault back from your Engram \
-                 backup, run ck auth recover --from-backup --account-file <file>",
-            )
-        }
+        PreflightError::WrapMissing => RecoveryRefusal::RecoveryWrapMissing,
         PreflightError::WrapUnreadable => RecoveryRefusal::RecoveryWrapUnreadable,
         PreflightError::InputInvalid => RecoveryRefusal::RecoveryInputInvalid,
         PreflightError::WrapStale => RecoveryRefusal::RecoveryWrapStale,

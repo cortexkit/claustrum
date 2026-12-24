@@ -22,6 +22,7 @@ use std::{
     io::Write,
     path::PathBuf,
     process::{Command, Output, Stdio},
+    time::Duration,
 };
 
 const FIRST: &str = "correct horse battery";
@@ -300,45 +301,54 @@ fn a_vault_with_a_key_file_moves_behind_a_password() {
 
 #[test]
 fn passwords_are_typed_without_echo_and_a_new_one_twice() {
+    // Each password is stretched on purpose, which takes seconds in a debug build on a
+    // busy machine. This only ends a command that hangs.
+    const HANG: Duration = Duration::from_secs(120);
     let vault = Vault::with_password("terminal");
     vault.put();
     let line = |password: &str| format!("{password}\n").into_bytes();
     let (first, second) = (line(FIRST), line(SECOND));
     let change = || vault.command(&["key", "password"]);
-    let (status, screen) = terminal_cli::run(
+    let (status, screen) = terminal_cli::run_for(
         change(),
         &[
             ("Current vault password (hidden): ", &first, true),
             ("New vault password (hidden): ", &second, true),
             ("Again (hidden): ", &first, true),
         ],
+        HANG,
     );
     assert_eq!(status.code(), Some(1));
     assert!(
         screen.contains("the two passwords are different"),
         "{screen}"
     );
-    let (status, screen) = terminal_cli::run(
+    let (status, screen) = terminal_cli::run_for(
         change(),
         &[
             ("Current vault password (hidden): ", &first, true),
             ("New vault password (hidden): ", &second, true),
             ("Again (hidden): ", &second, true),
         ],
+        HANG,
     );
     assert_eq!(status.code(), Some(0), "{screen}");
     assert!(!screen.contains(FIRST) && !screen.contains(SECOND));
 
     vault.restart_computer();
-    let (status, screen) = terminal_cli::run(
+    let (status, screen) = terminal_cli::run_for(
         vault.command(&["unlock"]),
         &[("Vault password (hidden): ", &second, true)],
+        HANG,
     );
     assert_eq!(status.code(), Some(0), "{screen}");
     assert!(vault.is_open());
     // A password on a terminal's standard input would be visible.
-    let (status, _) =
-        terminal_cli::run(vault.command(&["key", "password", "--password-stdin"]), &[]);
+    let (status, _) = terminal_cli::run_for(
+        vault.command(&["key", "password", "--password-stdin"]),
+        &[],
+        HANG,
+    );
     assert_eq!(status.code(), Some(1));
 }
 

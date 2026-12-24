@@ -22,7 +22,7 @@ use serde_json::{json, Value};
 use super::api_key_login::API_KEY_PROVIDERS;
 use super::cli_support::backup_recover::flow::approval_sentence;
 use super::route_client::{self, ManagementCallError, ManagementRoute, RouteStream};
-use super::{has_flag, parse_credential_id, tokio_block_on, AuthMethod, GlobalArgs};
+use super::{browser_login, has_flag, parse_credential_id, tokio_block_on, AuthMethod, GlobalArgs};
 
 const HARNESS_MODULE_ID: &str = "thalamus-harness";
 /// How long a finished sign-in may wait to learn whether a program is missing. It covers
@@ -43,7 +43,7 @@ pub(super) fn offer(global: &GlobalArgs, args: &[String], id: &str) {
     };
     let mut screen = Terminal {
         // The question is drawn on stderr and answered on stdin.
-        can_ask: std::io::stdin().is_terminal()
+        can_ask: browser_login::stdin_is_terminal()
             && std::io::stderr().is_terminal()
             && !has_flag(args, "--json"),
         progress_shown: false,

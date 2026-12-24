@@ -2712,7 +2712,7 @@ impl AccountSwitch {
         if has_flag(args, "--replace-account") {
             Self::Replace
         } else if !has_flag(args, "--json")
-            && std::io::stdin().is_terminal()
+            && browser_login::stdin_is_terminal()
             && std::io::stdout().is_terminal()
         {
             Self::Ask

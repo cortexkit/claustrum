@@ -119,7 +119,7 @@
     },
     "recovery_wrap_missing": {
       "stdout": "",
-      "stderr": "refused: recovery_wrap_missing\nthis vault has no recovery files; to get a vault back from your Engram backup, run ck auth recover --from-backup --account-file <file>\n",
+      "stderr": "refused: recovery_wrap_missing\n",
       "exit_status": 16
     },
     "recovery_wrap_stale": {

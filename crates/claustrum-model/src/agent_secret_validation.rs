@@ -49,6 +49,35 @@ impl From<rules::ScopeRefusal> for ValidationError {
     }
 }
 
+/// The fields as the shared parser reads them. It takes one exact host only in the flat
+/// form, so the single rule of a deposit or a stored row that names a port is handed over
+/// on its own. A single exact rule without a port stays as it is, for the parser to refuse.
+fn parser_fields<'a>(kind: &str, fields: &'a Value) -> &'a Value {
+    if kind != "agent_api_key" || fields.as_object().is_none_or(|object| object.len() != 1) {
+        return fields;
+    }
+    match fields["rules"].as_array().map(Vec::as_slice) {
+        Some([rule])
+            if rule.get("port").is_some()
+                && !rule["host"]
+                    .as_str()
+                    .is_some_and(|host| host.starts_with("*.")) =>
+        {
+            rule
+        }
+        _ => fields,
+    }
+}
+
+/// Port 443 is written by leaving the port out, so one rule has one spelling.
+fn spells_out_default_port(fields: &Value) -> bool {
+    let is_default = |rule: &Value| rule["port"] == super::DEFAULT_SECRET_PORT;
+    is_default(fields)
+        || fields["rules"]
+            .as_array()
+            .is_some_and(|rules| rules.iter().any(is_default))
+}
+
 impl SecretScope {
     /// The shared parser owns scope grammar; location remains vault-only metadata.
     pub(super) fn rule_fields(&self) -> Value {
@@ -108,7 +137,10 @@ impl SecretScope {
             validate_local_scope(&scope)?;
             return Ok(scope);
         }
-        rules::SecretScope::parse_input(kind, fields)?;
+        rules::SecretScope::parse_input(kind, parser_fields(kind, fields))?;
+        if spells_out_default_port(fields) {
+            return Err(InvalidParams);
+        }
         let scope = Self::from_rule_fields(kind, fields, location)?;
         scope.validate_location()?;
         Ok(scope)
@@ -150,6 +182,14 @@ impl SecretScope {
                         }
                     }
                     Ok(Self::ApiKeyRules { rules, location })
+                } else if fields.get("port").is_some() {
+                    let mut rule: SecretRule =
+                        serde_json::from_value(fields.clone()).map_err(|_| InvalidParams)?;
+                    rule.path_prefix = rule.path_prefix.filter(|prefix| !prefix.is_empty());
+                    Ok(Self::ApiKeyRules {
+                        rules: vec![rule],
+                        location,
+                    })
                 } else {
                     Ok(Self::ApiKey {
                         host: text("host")?,
@@ -200,22 +240,32 @@ impl SecretScope {
             }
             return Ok(scope);
         }
-        rules::SecretScope::decode_stored(self.kind(), &self.stored_rule_fields())?;
+        self.stored_rules()?;
         self.validate_location()?;
         let mut scope = self.clone();
         match &mut scope {
-            Self::ApiKeyRules { rules, .. } => rules.sort_by(|a, b| {
-                (&a.host, a.path_prefix.as_deref().unwrap_or(""))
-                    .cmp(&(&b.host, b.path_prefix.as_deref().unwrap_or("")))
-            }),
+            Self::ApiKeyRules { rules, .. } => rules.sort_by(|a, b| a.order().cmp(&b.order())),
             Self::SiteLoginOrigins { origins } => origins.sort(),
             _ => {}
         }
         Ok(scope)
     }
 
-    /// Legacy scope fields include an empty prefix when absent; local targets omit it.
+    /// This scope as the shared rules decode a stored one.
+    pub(super) fn stored_rules(&self) -> Result<rules::SecretScope, ValidationError> {
+        let fields = self.stored_rule_fields();
+        Ok(rules::SecretScope::decode_stored(self.kind(), &fields)?)
+    }
+
+    /// The members of an emitted scope, as lists, statements, permission records and synced
+    /// values carry them. An API key's absent prefix is the empty string, and a port stands
+    /// beside its host only when it isn't 443.
     pub fn use_fields(&self) -> Value {
+        if let (Some(rule), Self::ApiKeyRules { location, .. }) = (self.single_port_rule(), self) {
+            let mut fields = emitted_rule(rule);
+            fields["location"] = json!(location);
+            return fields;
+        }
         match self {
             Self::ApiKey {
                 host,
@@ -226,11 +276,8 @@ impl SecretScope {
             }
             Self::ApiKeyRules { rules, location } => {
                 let mut rules = rules.clone();
-                rules.sort_by(|a, b| {
-                    (&a.host, a.path_prefix.as_deref().unwrap_or(""))
-                        .cmp(&(&b.host, b.path_prefix.as_deref().unwrap_or("")))
-                });
-                let rules: Vec<_> = rules.iter().map(|r| json!({"host": r.host, "path_prefix": r.path_prefix.as_deref().unwrap_or("")})).collect();
+                rules.sort_by(|a, b| a.order().cmp(&b.order()));
+                let rules: Vec<_> = rules.iter().map(emitted_rule).collect();
                 json!({"rules": rules, "location": location})
             }
             Self::SiteLoginOrigins { origins } => {
@@ -258,7 +305,11 @@ impl SecretScope {
         if !self.is_extended() {
             return Ok(None);
         }
-        let canonical = self.canonicalized()?.use_fields();
+        let canonical = self.canonicalized()?;
+        if let Some(rule) = canonical.single_port_rule() {
+            return Ok(Some(json!([emitted_rule(rule)]).to_string()));
+        }
+        let canonical = canonical.use_fields();
         let array = if self.kind() == "local_program" {
             &canonical
         } else if self.kind() == "agent_api_key" {
@@ -289,13 +340,51 @@ impl SecretScope {
         if kind == "local_program" {
             Self::from_input(kind, &fields, location)?;
         } else {
-            rules::SecretScope::decode_stored(kind, &fields)?;
+            rules::SecretScope::decode_stored(kind, parser_fields(kind, &fields))?;
         }
         let scope = Self::from_rule_fields(kind, &fields, location)?.canonicalized()?;
         if scope.scope_json()?.as_deref() != Some(raw) {
             return Err(InvalidParams);
         }
         Ok(scope)
+    }
+
+    /// Decode the members [`Self::use_fields`] emits, as a signed statement or a permission
+    /// record carries them.
+    pub fn from_use(kind: &str, fields: &Value) -> Result<Self, ValidationError> {
+        UseColumns::of(fields)?.read(kind, Self::from_columns)
+    }
+
+    /// Whether the members [`Self::use_fields`] emitted once name an address that isn't
+    /// allowed any more, and are otherwise intact.
+    pub fn use_names_refused_address(kind: &str, fields: &Value) -> bool {
+        UseColumns::of(fields).is_ok_and(|columns| columns.read(kind, Self::address_refused))
+    }
+
+    /// Whether the columns of a stored row don't decode only because its address isn't
+    /// allowed any more: the same row with other hosts would. The hosts are replaced in
+    /// their sorted order, so a list out of order still doesn't decode.
+    pub fn address_refused(
+        kind: &str,
+        host: Option<&str>,
+        path_prefix: Option<&str>,
+        location: Option<&str>,
+        origin: Option<&str>,
+        scope_json: Option<&str>,
+    ) -> bool {
+        let decodes = |host: Option<&str>, scope_json: Option<&str>| {
+            Self::from_columns(kind, host, path_prefix, location, origin, scope_json).is_ok()
+        };
+        if decodes(host, scope_json) {
+            return false;
+        }
+        match (kind, host, scope_json) {
+            ("agent_api_key", Some(_), None) => decodes(Some("host"), None),
+            ("agent_api_key", None, Some(raw)) => {
+                with_other_hosts(raw).is_some_and(|raw| decodes(None, Some(&raw)))
+            }
+            _ => false,
+        }
     }
 
     /// Decode the mutually exclusive legacy columns or the extended scope column.
@@ -331,11 +420,90 @@ impl SecretScope {
     }
 }
 
+/// An emitted scope's members as the columns that would store it.
+struct UseColumns<'a> {
+    host: Option<&'a str>,
+    path_prefix: Option<&'a str>,
+    location: Option<&'a str>,
+    origin: Option<&'a str>,
+    listed: Option<String>,
+}
+
+type ReadColumns<T> =
+    fn(&str, Option<&str>, Option<&str>, Option<&str>, Option<&str>, Option<&str>) -> T;
+
+impl<'a> UseColumns<'a> {
+    fn of(fields: &'a Value) -> Result<Self, ValidationError> {
+        let text = |key: &str| fields.get(key).and_then(Value::as_str);
+        let mut columns = Self {
+            host: text("host"),
+            path_prefix: text("path_prefix").filter(|prefix| !prefix.is_empty()),
+            location: text("location"),
+            origin: text("origin"),
+            listed: ["rules", "origins"]
+                .into_iter()
+                .find_map(|key| fields.get(key).map(Value::to_string)),
+        };
+        if let Some(port) = fields.get("port") {
+            // A flat rule with a port is stored as a list of one.
+            if columns.listed.is_some() {
+                return Err(InvalidParams);
+            }
+            let path_prefix = columns.path_prefix.take().unwrap_or("");
+            let rule =
+                json!({"host": columns.host.take(), "path_prefix": path_prefix, "port": port});
+            columns.listed = Some(json!([rule]).to_string());
+        }
+        Ok(columns)
+    }
+
+    fn read<T>(&self, kind: &str, read: ReadColumns<T>) -> T {
+        read(
+            kind,
+            self.host,
+            self.path_prefix,
+            self.location,
+            self.origin,
+            self.listed.as_deref(),
+        )
+    }
+}
+
+/// The stored rules with every host replaced by a plain name, keeping wildcards and the
+/// order of the hosts.
+fn with_other_hosts(raw: &str) -> Option<String> {
+    let mut rules: Vec<Value> = serde_json::from_str(raw).ok()?;
+    let hosts = rules
+        .iter()
+        .map(|rule| rule["host"].as_str().map(str::to_owned))
+        .collect::<Option<std::collections::BTreeSet<_>>>()?;
+    for rule in &mut rules {
+        let host = rule["host"].as_str()?;
+        let at = hosts.iter().position(|known| known == host)?;
+        let wildcard = if host.starts_with("*.") { "*." } else { "" };
+        rule["host"] = json!(format!("{wildcard}host-{at:06}.example"));
+    }
+    serde_json::to_string(&rules).ok()
+}
+
+fn emitted_rule(rule: &SecretRule) -> Value {
+    let mut fields =
+        json!({"host": rule.host, "path_prefix": rule.path_prefix.as_deref().unwrap_or("")});
+    if let Some(port) = rule.port {
+        fields["port"] = json!(port);
+    }
+    fields
+}
+
 pub fn validate_scope(scope: &SecretScope) -> Result<(), ValidationError> {
     if matches!(scope, SecretScope::LocalProgram { .. }) {
         return validate_local_scope(scope);
     }
-    rules::SecretScope::parse_input(scope.kind(), &scope.rule_fields())?;
+    let fields = scope.rule_fields();
+    rules::SecretScope::parse_input(scope.kind(), parser_fields(scope.kind(), &fields))?;
+    if spells_out_default_port(&fields) {
+        return Err(InvalidParams);
+    }
     scope.validate_location()
 }
 
@@ -567,6 +735,8 @@ pub struct SecretPut {
     pub name: String,
     pub host: Option<String>,
     pub path_prefix: Option<String>,
+    /// The port beside `host`; absent for 443.
+    pub port: Option<u16>,
     pub location: Option<String>,
     pub origin: Option<String>,
     /// Keep the input JSON intact so the shared parser owns shape and refusal order.
@@ -603,6 +773,9 @@ impl SecretPut {
             if let Some(value) = value {
                 fields.insert(key.into(), json!(value));
             }
+        }
+        if let Some(port) = self.port {
+            fields.insert("port".into(), json!(port));
         }
         for (key, value) in [
             ("rules", &self.rules),
@@ -644,6 +817,7 @@ impl std::fmt::Debug for SecretPut {
             .field("name", &self.name)
             .field("host", &self.host)
             .field("path_prefix", &self.path_prefix)
+            .field("port", &self.port)
             .field("location", &self.location)
             .field("origin", &self.origin)
             .field("rules", &self.rules)

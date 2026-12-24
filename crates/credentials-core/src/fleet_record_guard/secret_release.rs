@@ -114,22 +114,10 @@ impl FleetSecretUse {
 }
 
 pub(super) fn signed_scope(destination: &SecretDestination) -> Option<SecretScope> {
-    let fields = &destination.r#use;
-    let (kind, extended) = match destination.kind {
-        SecretKind::AgentApiKey => ("agent_api_key", fields.get("rules")),
-        SecretKind::SiteLogin => ("site_login", fields.get("origins")),
+    let kind = match destination.kind {
+        SecretKind::AgentApiKey => "agent_api_key",
+        SecretKind::SiteLogin => "site_login",
         _ => return None,
     };
-    let encoded = extended.map(serde_json::Value::to_string);
-    SecretScope::from_columns(
-        kind,
-        fields["host"].as_str(),
-        fields["path_prefix"]
-            .as_str()
-            .filter(|prefix| !prefix.is_empty()),
-        fields["location"].as_str(),
-        fields["origin"].as_str(),
-        encoded.as_deref(),
-    )
-    .ok()
+    SecretScope::from_use(kind, &destination.r#use).ok()
 }

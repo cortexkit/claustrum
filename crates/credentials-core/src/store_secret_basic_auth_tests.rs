@@ -236,10 +236,12 @@ fn nameless_multi_host_scope_counts_secrets_not_matching_rules() {
     let scope = SecretScope::ApiKeyRules {
         rules: vec![
             agent_secret::SecretRule {
+                port: None,
                 host: "*.x.test".into(),
                 path_prefix: None,
             },
             agent_secret::SecretRule {
+                port: None,
                 host: "sub.x.test".into(),
                 path_prefix: Some("/repos".into()),
             },

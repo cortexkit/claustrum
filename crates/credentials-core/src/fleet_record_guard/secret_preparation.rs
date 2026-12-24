@@ -326,6 +326,9 @@ impl FleetRecordGuard {
             if !agent_secret::SecretSender::Basal.admits(&scope) || !call.target.matches(&scope) {
                 return Ok(not_found());
             }
+            if tx.port_rule_unsupported(&scope) {
+                return Ok(Err(SecretError::SecretPortUnsupported.into()));
+            }
             (
                 self.build_secret_permission(
                     &fleet,

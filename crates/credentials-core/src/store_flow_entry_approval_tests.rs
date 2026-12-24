@@ -363,6 +363,7 @@ fn put_agent_secret(store: &EncryptedStore, call: &SecretFlowApproval) {
     store
         .secret_put_audited(
             &SecretPut {
+                port: None,
                 kind: "agent_api_key".into(),
                 name: call.name.clone(),
                 host: Some(host.clone()),

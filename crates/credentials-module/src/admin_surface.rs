@@ -1687,6 +1687,9 @@ impl AdminSurface {
         if let Err(error) = validate_op(&op) {
             return AdminDispatch::Local(Err(error));
         }
+        if op.saves_port_or_address() {
+            crate::secret_ports::refresh(self.engine.store(), self.home.outbound()).await;
+        }
         if matches!(op, AdminOpBody::AgentPolicyMigrateStatus(_)) {
             if let AdminAdmission::Direct(approval) = admission {
                 if self

@@ -1134,6 +1134,7 @@ fn seed_secret(
     store
         .secret_put_audited(
             &agent_secret::SecretPut {
+                port: None,
                 name: name.into(),
                 kind: kind.into(),
                 host: text("host"),

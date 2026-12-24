@@ -70,6 +70,10 @@ pub(super) struct CredentialValue {
 pub(super) enum SyncValue {
     Credential(Box<CredentialValue>),
     Secret(SecretScope, SecretMaterial),
+    /// A complete secret whose scope this build's rules can't read: one from a newer vault,
+    /// or an address that isn't allowed any more. It is kept and passed on unchanged, but
+    /// never installed, until a build that reads it takes it in.
+    Waiting(Value),
 }
 
 impl SyncValue {
@@ -81,6 +85,7 @@ impl SyncValue {
             (Self::Secret(a_scope, a_material), Self::Secret(b_scope, b_material)) => {
                 a_scope == b_scope && a_material == b_material
             }
+            (Self::Waiting(a), Self::Waiting(b)) => a == b,
             _ => false,
         }
     }
@@ -94,6 +99,36 @@ fn omit_empty_prefix(fields: &mut serde_json::Map<String, Value>) {
     if fields.get("path_prefix").and_then(Value::as_str) == Some("") {
         fields.remove("path_prefix");
     }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Makes this build read scopes as one from before ports and IP addresses did.
+    pub(super) static WITHOUT_PORT_RULES: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+fn decode_scope(kind: &str, projected: &Value) -> Option<SecretScope> {
+    let mut fields = projected.clone();
+    let object = fields.as_object_mut()?;
+    let location = object.remove("location");
+    // The sync projection spells an unrestricted path as "". Local
+    // creation spells it by omitting the input field.
+    omit_empty_prefix(object);
+    if let Some(rules) = object.get_mut("rules").and_then(Value::as_array_mut) {
+        for rule in rules {
+            omit_empty_prefix(rule.as_object_mut()?);
+        }
+    }
+    let location = location.as_ref().and_then(Value::as_str);
+    let scope = SecretScope::from_input(kind, &fields, location)
+        .ok()?
+        .canonicalized()
+        .ok()?;
+    #[cfg(test)]
+    if WITHOUT_PORT_RULES.get() && scope.names_port_or_address() {
+        return None;
+    }
+    (scope.use_fields() == *projected).then_some(scope)
 }
 
 pub(super) fn decode_value(name: &ItemName, value: &Value) -> Option<SyncValue> {
@@ -179,27 +214,16 @@ pub(super) fn decode_value(name: &ItemName, value: &Value) -> Option<SyncValue> 
             {
                 return None;
             }
-            let mut scope_fields = fields.scope.clone();
-            let object = scope_fields.as_object_mut()?;
-            let location = object.remove("location");
-            // The sync projection spells an unrestricted path as "". Local
-            // creation spells it by omitting the input field.
-            omit_empty_prefix(object);
-            if let Some(rules) = object.get_mut("rules").and_then(Value::as_array_mut) {
-                for rule in rules {
-                    omit_empty_prefix(rule.as_object_mut()?);
-                }
-            }
-            let location = location.as_ref().and_then(Value::as_str);
-            let scope = SecretScope::from_input(fields.kind, &scope_fields, location)
-                .ok()?
-                .canonicalized()
-                .ok()?;
-            if scope.use_fields() != fields.scope {
-                return None;
-            }
             let frame = crate::secret::Secret::new(STANDARD.decode(fields.material).ok()?);
             let material = agent_secret::decode_deposit_plaintext(fields.kind, &frame).ok()?;
+            let Some(scope) = decode_scope(fields.kind, &fields.scope) else {
+                // One secret this build can't read must not make it refuse the whole list.
+                agent_secret::validate_material(&material).ok()?;
+                return fields
+                    .scope
+                    .is_object()
+                    .then(|| SyncValue::Waiting(value.clone()));
+            };
             agent_secret::validate_material_for_scope(&scope, &material).ok()?;
             Some(SyncValue::Secret(scope, material))
         }
@@ -294,6 +318,50 @@ type ByName<'a> = BTreeMap<ItemName, Vec<Candidate<'a>>>;
 pub(super) struct Live<'a> {
     pub(super) by_name: ByName<'a>,
     unavailable: BTreeSet<String>,
+    /// The items among `unavailable` that a later build may be able to read.
+    waiting: BTreeSet<String>,
+}
+
+impl Live<'_> {
+    /// Hand back a value this build can serve; note one that waits for a later build.
+    fn installable(&mut self, item_id: &str, value: SyncValue) -> Option<SyncValue> {
+        if matches!(value, SyncValue::Waiting(_)) {
+            self.waiting.insert(item_id.to_owned());
+            return None;
+        }
+        Some(value)
+    }
+}
+
+/// The ids of received or own secrets that this build could not read when it last
+/// installed the live items.
+const WAITING_SECRETS: &str = "sync.waiting_secrets";
+
+fn recorded_waiting(conn: &Connection) -> rusqlite::Result<BTreeSet<String>> {
+    Ok(federation_store::read_setting(conn, WAITING_SECRETS)?
+        .and_then(|stored| serde_json::from_str(&stored).ok())
+        .unwrap_or_default())
+}
+
+fn record_waiting_tx(tx: &Transaction<'_>, waiting: &BTreeSet<String>) -> rusqlite::Result<()> {
+    if recorded_waiting(tx)? != *waiting {
+        let stored = serde_json::to_string(waiting)
+            .map_err(|_| rusqlite_err("could not encode waiting sync secrets"))?;
+        federation_store::write_setting_tx(tx, WAITING_SECRETS, &stored)?;
+    }
+    Ok(())
+}
+
+/// Whether this build reads a secret that an earlier one had to leave waiting.
+fn waiting_became_readable(
+    conn: &Connection,
+    key: &MasterKey,
+    own_box: &str,
+    retained: &[Retained],
+) -> rusqlite::Result<bool> {
+    let recorded = recorded_waiting(conn)?;
+    Ok(!recorded.is_empty()
+        && !recorded.is_subset(&read_live(conn, key, own_box, retained)?.waiting))
 }
 
 pub(super) fn live_suppression(
@@ -401,7 +469,8 @@ pub(super) fn read_live<'a>(
     let local_only = this_computer_only::local_only(conn)?;
     let suppressed = live_suppression(conn, retained)?;
     for item in live_owned_items(conn, &suppressed)? {
-        if let Some((_, value)) = item.open(key) {
+        let opened = item.open(key).map(|(_, value)| value);
+        if let Some(value) = opened.and_then(|value| live.installable(&item.id, value)) {
             live.by_name.entry(item.name).or_default().push(Candidate {
                 id: item.id,
                 owner: own_box,
@@ -423,7 +492,10 @@ pub(super) fn read_live<'a>(
                 {
                     continue;
                 }
-                if let Some(value) = decode_value(&item.name, &item.value) {
+                let decoded = decode_value(&item.name, &item.value);
+                if let Some(value) =
+                    decoded.and_then(|value| live.installable(&item.item_id, value))
+                {
                     live.by_name
                         .entry(item.name.clone())
                         .or_default()
@@ -755,7 +827,7 @@ impl EncryptedStore {
                         let payload = value.record.payload.expose().to_vec();
                         Some((candidate.id, payload, used))
                     }
-                    SyncValue::Secret(..) => None,
+                    SyncValue::Secret(..) | SyncValue::Waiting(_) => None,
                 })
                 .collect())
         })?)
@@ -826,7 +898,8 @@ impl EncryptedStore {
                 let revived = super::memory::revive_unanswered_tx(tx, &retained, |peer, owner| {
                     is_current_peer(&peer.fingerprint, &peer.stream_key, owner)
                 })?;
-                let updated = if revived {
+                let readable = waiting_became_readable(tx, &self.key, &own_box, &retained)?;
+                let updated = if revived || readable {
                     self.sync_materialize_tx(tx, &retained, &own_box, None, now_ms())?
                 } else {
                     Vec::new()
@@ -1168,6 +1241,7 @@ impl EncryptedStore {
             }
             candidates.retain(|candidate| !dropped.contains(&candidate.id));
         }
+        record_waiting_tx(tx, &live.waiting)?;
         tx.execute("DELETE FROM sync_live_peer_refs", [])?;
         let mut insert = tx.prepare(
             "INSERT INTO sync_live_peer_refs (domain, name, item_id, version, owner) VALUES (?1, ?2, ?3, ?4, ?5)",
@@ -1382,6 +1456,8 @@ impl EncryptedStore {
                     true
                 }
             }
+            // Never a candidate, so it can't be the winner.
+            SyncValue::Waiting(_) => return Ok(false),
         };
         associate_backing_tx(tx, name.as_name(), &winner.id)?;
         if let Some(writer_box) = apply.writer_box.filter(|_| changed) {

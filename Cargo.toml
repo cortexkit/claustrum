@@ -74,7 +74,9 @@ rusqlite = { version = "0.43", features = ["bundled"] }
 
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-aft-secret-rules = "=0.63.6"
+# Ports and IP addresses in secret rules are reviewed but not published on crates.io yet.
+# Replace this with the published version once AFT releases it.
+aft-secret-rules = { git = "https://github.com/cortexkit/aft", rev = "bfe204d80b6d8b414dca59f824db7a5d45f5d083" }
 proptest = "1"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "io-util", "sync", "time", "process"] }
 async-trait = "0.1"

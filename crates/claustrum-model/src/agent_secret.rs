@@ -21,8 +21,15 @@ pub const SYNC_DELETE_STATEMENT_TAG: &str = "ck-secret-delete-statement/v2";
 /// Fixed text for `statement_outdated`, shared by every surface that returns the code.
 pub const STATEMENT_OUTDATED_MESSAGE: &str =
     "This change predates reviewed sync sets and cannot change a synced name. Nothing changed; update the app and review the name again.";
+/// Fixed text for `secret_port_unsupported`, as the command line shows it.
+pub const SECRET_PORT_UNSUPPORTED_MESSAGE: &str =
+    "Approvals on this computer can't show a port yet. Update CortexKit, then try again. Nothing was saved.";
 pub const USE_ENVELOPE_TAG: &[u8] = b"ck-secret-use-envelope/v1";
 pub const MAX_SECRET_NAME_BYTES: usize = 64;
+/// The port of a rule that names none.
+pub const DEFAULT_SECRET_PORT: u16 = 443;
+/// Declared by whoever can read a rule that names a port or an IP address.
+pub const PORT_RULE_CAPABILITY: &str = "secret-rule-port/v1";
 pub const SECRET_RECORD_VERSION: u64 = 1;
 
 #[path = "agent_secret_totp.rs"]
@@ -65,6 +72,8 @@ pub enum SecretError {
     NameExists,
     SecretSetupIncomplete,
     SecretMultiHostDisabled,
+    /// Approvals on this computer can't show a rule that names a port or an IP address.
+    SecretPortUnsupported,
     SecretBasicAuthDisabled,
     SecretLocalProgramsDisabled,
     ApprovalInvalid,
@@ -101,6 +110,7 @@ impl SecretError {
             Self::NameExists => "name_exists",
             Self::SecretSetupIncomplete => "secret_setup_incomplete",
             Self::SecretMultiHostDisabled => "secret_multi_host_disabled",
+            Self::SecretPortUnsupported => "secret_port_unsupported",
             Self::SecretBasicAuthDisabled => "secret_basic_auth_disabled",
             Self::SecretLocalProgramsDisabled => "secret_local_programs_disabled",
             Self::ApprovalInvalid => "approval_invalid",
@@ -288,6 +298,9 @@ pub enum SecretScope {
     SiteLogin {
         origin: String,
     },
+    /// Two or more rules, one wildcard rule, or one exact rule that names a port. The
+    /// last is shown and signed as a flat rule, but stored and sealed like the others,
+    /// because the flat columns and the v1 byte forms have no place for a port.
     ApiKeyRules {
         rules: Vec<SecretRule>,
         location: String,
@@ -342,6 +355,45 @@ pub struct SecretRule {
     pub host: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub path_prefix: Option<String>,
+    /// Absent means 443, which is never written out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub port: Option<u16>,
+}
+
+impl SecretRule {
+    /// Hosts sort first, then prefixes, then ports, as the shared rules sort them.
+    fn order(&self) -> (&str, &str, u16) {
+        (
+            &self.host,
+            self.path_prefix.as_deref().unwrap_or(""),
+            self.port.unwrap_or(DEFAULT_SECRET_PORT),
+        )
+    }
+
+    /// The rule as a person reads it.
+    pub fn shown(&self) -> String {
+        shown_address(&self.host, self.port, self.path_prefix.as_deref())
+    }
+}
+
+/// A rule's address as a person reads it: the port only when it isn't 443, and an IPv6
+/// address in brackets. Data carries the address without brackets.
+pub fn shown_address(host: &str, port: Option<u16>, path_prefix: Option<&str>) -> String {
+    let path_prefix = path_prefix.unwrap_or("");
+    let host = if host.contains(':') {
+        format!("[{host}]")
+    } else {
+        host.to_owned()
+    };
+    match port {
+        Some(port) if port != DEFAULT_SECRET_PORT => format!("{host}:{port}{path_prefix}"),
+        _ => format!("{host}{path_prefix}"),
+    }
+}
+
+/// The permission list's text for a secret whose address isn't allowed any more.
+pub fn refused_address_label(name: &str) -> String {
+    format!("use {name} on an address that isn't allowed any more")
 }
 
 impl SecretScope {
@@ -358,11 +410,46 @@ impl SecretScope {
         }
     }
 
+    /// Whether the scope is stored in `scope_json` and framed in the v2 byte forms. That
+    /// includes one exact rule with a port; [`Self::is_flat`] tells how it is shown.
     pub fn is_extended(&self) -> bool {
         matches!(
             self,
             Self::ApiKeyRules { .. } | Self::SiteLoginOrigins { .. } | Self::LocalProgram { .. }
         )
+    }
+
+    /// The single exact rule with a port, if the scope is one.
+    fn single_port_rule(&self) -> Option<&SecretRule> {
+        match self {
+            Self::ApiKeyRules { rules, .. } => match rules.as_slice() {
+                [rule] if rule.port.is_some() && !rule.host.starts_with("*.") => Some(rule),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    /// Whether the scope is one exact host or one origin. Such a scope is listed, signed
+    /// and synced with its members side by side, under the statement tags for one host,
+    /// and doesn't need the setting for several hosts.
+    pub fn is_flat(&self) -> bool {
+        !self.is_extended() || self.single_port_rule().is_some()
+    }
+
+    /// Whether a rule names a port or an IP address. Only readers that declare
+    /// [`PORT_RULE_CAPABILITY`] can show or check such a rule.
+    pub fn names_port_or_address(&self) -> bool {
+        let address = |host: &str| host.parse::<std::net::IpAddr>().is_ok();
+        match self {
+            Self::ApiKey { host, .. } => address(host),
+            Self::ApiKeyRules { rules, .. } => rules
+                .iter()
+                .any(|rule| rule.port.is_some() || address(&rule.host)),
+            Self::SiteLogin { .. } | Self::SiteLoginOrigins { .. } | Self::LocalProgram { .. } => {
+                false
+            }
+        }
     }
 
     fn encode_fields(&self, out: &mut Vec<u8>) -> Result<(), ValidationError> {
@@ -388,6 +475,13 @@ impl SecretScope {
                 for rule in rules {
                     push_field(out, rule.host.as_bytes());
                     push_field(out, rule.path_prefix.as_deref().unwrap_or("").as_bytes());
+                    // Only a rule with a port has this third field, so rules without one
+                    // keep their bytes. The sequence stays unambiguous: the rule count
+                    // comes first, a host made only of digits is refused, and a location
+                    // is never only digits.
+                    if let Some(port) = rule.port {
+                        push_field(out, port.to_string().as_bytes());
+                    }
                 }
                 push_field(out, location.as_bytes());
             }
@@ -686,3 +780,7 @@ mod tests;
 #[cfg(test)]
 #[path = "agent_secret_extended_tests.rs"]
 mod extended_tests;
+
+#[cfg(test)]
+#[path = "agent_secret_ports_tests.rs"]
+mod ports_tests;

@@ -220,6 +220,11 @@ pub(crate) fn secret_scope(
 }
 
 impl FleetRecordTransaction<'_, '_> {
+    /// Whether a card for this scope would reach an Approvals that can't show it.
+    pub(crate) fn port_rule_unsupported(&self, scope: &SecretScope) -> bool {
+        self.store.port_rule_unsupported(scope)
+    }
+
     /// The preparation behind a delivered record, which must match it byte for byte. A
     /// preparation counts only while it is active and in its delivery window, except for a
     /// record this vault had `accepted_before` a recovery: accepting it the first time used

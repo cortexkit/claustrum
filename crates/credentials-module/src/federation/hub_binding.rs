@@ -37,6 +37,7 @@ pub(crate) enum HubMember<'a> {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct HubBindings {
     present: BTreeSet<String>,
+    paired_computer_count: usize,
     by_fingerprint: BTreeMap<String, HubBinding>,
     by_box: BTreeMap<String, String>,
     claimed_boxes: BTreeSet<String>,
@@ -74,6 +75,7 @@ impl HubBindings {
                 .map(|(fingerprint, _)| fingerprint.clone())
                 .chain(peers.keys().map(|fp| (*fp).to_string()))
                 .collect(),
+            paired_computer_count: paired.computers.len(),
             by_fingerprint: BTreeMap::new(),
             by_box: BTreeMap::new(),
             claimed_boxes: boxes.keys().map(|box_id| (*box_id).to_string()).collect(),
@@ -134,6 +136,10 @@ impl HubBindings {
 
     pub(crate) fn bindings(&self) -> impl Iterator<Item = &HubBinding> {
         self.by_fingerprint.values()
+    }
+
+    pub(super) fn paired_computer_count(&self) -> usize {
+        self.paired_computer_count
     }
 
     pub(super) fn box_is_ambiguous(&self, box_id: &str) -> bool {

@@ -2,6 +2,7 @@ use std::time::Duration;
 
 use cortexkit_store::{open_sqlite, Isolation, StorageBackend, StorageDescriptor};
 use credentials_core::{
+    audit::{AuditCtx, AuditOp},
     contract::{MODULE_ID, STORAGE_NAMESPACE},
     fleet::RECORD_KEY_ID,
     record::{CredentialKind, VaultRecord},
@@ -38,6 +39,8 @@ mod recovery_fleet_fixture;
 const OWN: &str = "11111111111111111111111111111111";
 const PEER_ONE: &str = "22222222222222222222222222222222";
 const PEER_TWO: &str = "33333333333333333333333333333333";
+const FP_ONE: &str = "11111111111111111111111111111112";
+const FP_TWO: &str = "11111111111111111111111111111113";
 const FIRST_ID: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 const OTHER_ID: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
 
@@ -124,6 +127,7 @@ struct ObservedHub {
     client: StandInClient,
     calls: mpsc::UnboundedSender<Call>,
     fail_put: bool,
+    state: Option<watch::Receiver<ConnectionState>>,
 }
 
 #[async_trait::async_trait]
@@ -134,6 +138,10 @@ impl Hub for ObservedHub {
 
     fn connection_changes(&self) -> watch::Receiver<u64> {
         self.client.connection_changes()
+    }
+
+    fn connection_state(&self) -> Option<watch::Receiver<ConnectionState>> {
+        self.state.clone()
     }
 
     async fn watch_bucket(&self, bucket: &str) -> Result<Box<dyn HubWatch>, HubError> {
@@ -175,6 +183,7 @@ fn observe_hub(hub: &StandIn, fail_put: bool) -> (ObservedHub, mpsc::UnboundedRe
             client: hub.client(OWN),
             calls,
             fail_put,
+            state: None,
         },
         received,
     )
@@ -238,12 +247,28 @@ async fn publishes_the_confirmed_fingerprint_at_start_and_reseeds_a_new_hub() {
     )));
 
     let entry = published(&first).await;
-    let text = std::str::from_utf8(&entry.value).unwrap();
-    let envelope: Value = serde_json::from_str(text).unwrap();
+    assert_signed_body(&entry, &format!("\"{expected_id}\""));
+    recovery_fleet_fixture::pin(&[("record.json", &entry.value)]);
+
+    put_if_changed(&client, &entry.value).await.unwrap();
+    assert_eq!(first.entry(RECOVERY_KEY, OWN).unwrap(), Some(entry.clone()));
+    client.connect_to(
+        &next,
+        Some(HubIdentity {
+            id: "next".into(),
+            generation: 2,
+        }),
+    );
+    assert_eq!(published(&next).await.value, entry.value);
+    drop(task);
+}
+
+fn assert_signed_body(entry: &HubEntry, id_json: &str) {
+    let envelope: Value = serde_json::from_slice(&entry.value).unwrap();
     let body = envelope["body"].as_str().unwrap();
     assert_eq!(
         body,
-        format!(r#"{{"v":1,"box_id":"{OWN}","recovery_key_id":"{expected_id}"}}"#)
+        format!(r#"{{"v":1,"box_id":"{OWN}","recovery_key_id":{id_json}}}"#)
     );
     assert_eq!(envelope.as_object().unwrap().len(), 4);
     assert_eq!(envelope["v"], 1);
@@ -265,32 +290,19 @@ async fn publishes_the_confirmed_fingerprint_at_start_and_reseeds_a_new_hub() {
             &sig,
         )
         .unwrap();
-    recovery_fleet_fixture::pin(&[("record.json", &entry.value)]);
-
-    put_if_changed(&client, &entry.value).await.unwrap();
-    assert_eq!(first.entry(RECOVERY_KEY, OWN).unwrap(), Some(entry.clone()));
-    client.connect_to(
-        &next,
-        Some(HubIdentity {
-            id: "next".into(),
-            generation: 2,
-        }),
-    );
-    assert_eq!(published(&next).await.value, entry.value);
-    drop(task);
 }
 
 #[tokio::test]
-async fn a_vault_without_a_confirmed_key_preserves_the_hub_row_until_confirm() {
+async fn publishes_signed_none_until_the_recovery_key_is_confirmed() {
     let (dir, store) = vault("empty", None);
     let hub = StandIn::new();
-    hub.tamper(RECOVERY_KEY, OWN, b"existing row").unwrap();
-    let before = hub.entry(RECOVERY_KEY, OWN).unwrap().unwrap();
     let (client, mut calls) = observe_hub(&hub, false);
     let (_task, mut prepared) = observed_publisher(Arc::clone(&store), client);
     wait_for_signal(prepared.recv()).await.unwrap();
-    assert_no_hub_call(&mut calls);
-    assert_eq!(hub.entry(RECOVERY_KEY, OWN).unwrap(), Some(before.clone()));
+    expect_attempt(&mut calls).await;
+    let before = published(&hub).await;
+    assert_signed_body(&before, "null");
+    recovery_fleet_fixture::pin_v1_1(&[("record-null.json", &before.value)]);
 
     let key = RecoveryKey::new([0x33; 32]);
     store
@@ -307,14 +319,27 @@ async fn a_vault_without_a_confirmed_key_preserves_the_hub_row_until_confirm() {
     wait_for_signal(prepared.recv()).await.unwrap();
     expect_attempt(&mut calls).await;
     let after = published_after(&hub, before.revision).await;
-    let envelope: Envelope = serde_json::from_slice(&after.value).unwrap();
-    let body: Body = serde_json::from_str(&envelope.body).unwrap();
-    assert_eq!(body.recovery_key_id, recovery_key_id(&key));
+    assert_signed_body(&after, &format!("\"{}\"", recovery_key_id(&key)));
 
     write_unrelated(&store, "apikey:unrelated");
     wait_for_signal(prepared.recv()).await.unwrap();
     assert_no_hub_call(&mut calls);
     assert_eq!(hub.entry(RECOVERY_KEY, OWN).unwrap(), Some(after));
+}
+
+#[tokio::test]
+async fn a_vault_without_a_fleet_signing_key_does_not_publish_recovery_status() {
+    let key = RecoveryKey::new([0x33; 32]);
+    let (_dir, store) = vault("unsigned", Some(&key));
+    store
+        .remove_audited(RECORD_KEY_ID, AuditCtx::admin(AuditOp::Remove))
+        .unwrap();
+    let hub = StandIn::new();
+    let (client, mut calls) = observe_hub(&hub, false);
+    let (_task, mut prepared) = observed_publisher(store, client);
+    wait_for_signal(prepared.recv()).await.unwrap();
+    assert_no_hub_call(&mut calls);
+    assert!(hub.entry(RECOVERY_KEY, OWN).unwrap().is_none());
 }
 
 #[tokio::test(start_paused = true)]
@@ -348,12 +373,14 @@ async fn unrelated_writes_do_not_add_hub_attempts_or_reset_backoff() {
     expect_attempt(&mut calls).await;
 }
 
-fn joined(peers: &[(&str, &str, &str)]) -> Option<HubBindings> {
+fn joined(peers: &[(&str, &str, &str)], unbound: &[(&str, &str)]) -> Option<HubBindings> {
     let devices: Vec<_> = peers
         .iter()
-        .map(|(fingerprint, _, _)| {
+        .map(|(fingerprint, _, _)| (*fingerprint, "computer"))
+        .chain(unbound.iter().copied())
+        .map(|(fingerprint, class)| {
             json!({
-                "fingerprint":fingerprint,"class":"computer","pairing_id":"pair:1","shares":[]
+                "fingerprint":fingerprint,"class":class,"pairing_id":"pair:1","shares":[]
             })
         })
         .collect();
@@ -374,33 +401,43 @@ fn joined(peers: &[(&str, &str, &str)]) -> Option<HubBindings> {
     )
 }
 
+fn signed(box_id: &str, id: Option<&str>, key: &str) -> Vec<u8> {
+    seal(box_id, id.map(str::to_owned), key).unwrap()
+}
+
+async fn wait_for_fleet(fleet: &FleetRecovery, id: Option<&str>, conflict: bool, known: bool) {
+    wait_for_signal(fleet.wait_for(id, conflict, known)).await;
+}
+
 #[tokio::test]
 async fn only_verified_peers_count_toward_agreement_and_bucket_reset_clears_them() {
     let hub = StandIn::new();
     let pem_one = signing_pem(20);
     let pem_two = signing_pem(21);
-    let signed = |box_id, id: &str, key| seal(box_id, id.into(), key).unwrap();
     let own_pem = signing_pem(19);
-    hub.tamper(RECOVERY_KEY, OWN, &signed(OWN, OTHER_ID, &own_pem))
+    hub.tamper(RECOVERY_KEY, OWN, &signed(OWN, Some(OTHER_ID), &own_pem))
         .unwrap();
     hub.tamper(
         RECOVERY_KEY,
         PEER_ONE,
-        &signed(PEER_ONE, FIRST_ID, &pem_one),
+        &signed(PEER_ONE, Some(FIRST_ID), &pem_one),
     )
     .unwrap();
     hub.tamper(
         RECOVERY_KEY,
         PEER_TWO,
-        &signed(PEER_TWO, FIRST_ID, &pem_two),
+        &signed(PEER_TWO, Some(FIRST_ID), &pem_two),
     )
     .unwrap();
 
-    let (bindings, bound) = watch::channel(joined(&[
-        ("11111111111111111111111111111111", OWN, &own_pem),
-        ("11111111111111111111111111111112", PEER_ONE, &pem_one),
-        ("11111111111111111111111111111113", PEER_TWO, &pem_two),
-    ]));
+    let (bindings, bound) = watch::channel(joined(
+        &[
+            (OWN, OWN, &own_pem),
+            (FP_ONE, PEER_ONE, &pem_one),
+            (FP_TWO, PEER_TWO, &pem_two),
+        ],
+        &[],
+    ));
     assert!(bindings.borrow().as_ref().unwrap().by_box(OWN).is_some());
     let fleet = Arc::new(FleetRecovery::default());
     let (resets, _reset_rx) = watch::channel(());
@@ -410,12 +447,11 @@ async fn only_verified_peers_count_toward_agreement_and_bucket_reset_clears_them
         Arc::clone(&fleet),
         resets,
     )));
-    let wait = |id, conflict| timeout(Duration::from_secs(5), fleet.wait_for(id, conflict));
-    wait(Some(FIRST_ID), false).await.unwrap();
+    wait_for_fleet(&fleet, Some(FIRST_ID), false, false).await;
 
-    let different = signed(PEER_TWO, OTHER_ID, &pem_two);
+    let different = signed(PEER_TWO, Some(OTHER_ID), &pem_two);
     hub.tamper(RECOVERY_KEY, PEER_TWO, &different).unwrap();
-    wait(None, true).await.unwrap();
+    wait_for_fleet(&fleet, None, true, false).await;
 
     let mut forged: Envelope = serde_json::from_slice(&different).unwrap();
     forged.signature_b64 = STANDARD.encode([0; 64]);
@@ -425,19 +461,121 @@ async fn only_verified_peers_count_toward_agreement_and_bucket_reset_clears_them
         &serde_json::to_vec(&forged).unwrap(),
     )
     .unwrap();
-    wait(Some(FIRST_ID), false).await.unwrap();
+    wait_for_fleet(&fleet, Some(FIRST_ID), false, false).await;
 
     hub.tamper(RECOVERY_KEY, PEER_TWO, &different).unwrap();
-    wait(None, true).await.unwrap();
+    wait_for_fleet(&fleet, None, true, false).await;
     let opens = hub.watch_opens(RECOVERY_KEY);
     hub.reset_bucket(RECOVERY_KEY, &[]);
-    wait(None, false).await.unwrap();
+    wait_for_fleet(&fleet, None, false, false).await;
     assert_eq!(
         hub.watch_opens(RECOVERY_KEY),
         opens,
         "reset is on the existing watch"
     );
     hub.tamper(RECOVERY_KEY, PEER_TWO, &different).unwrap();
-    wait(Some(OTHER_ID), false).await.unwrap();
+    wait_for_fleet(&fleet, Some(OTHER_ID), false, false).await;
     drop(task);
+}
+
+#[tokio::test]
+async fn fleet_recovery_requires_each_paired_computers_verified_row_but_agrees_only_on_ids() {
+    let hub = StandIn::new();
+    let pem_one = signing_pem(20);
+    let pem_two = signing_pem(21);
+    let (_bindings, bound) = watch::channel(joined(
+        &[(FP_ONE, PEER_ONE, &pem_one), (FP_TWO, PEER_TWO, &pem_two)],
+        &[],
+    ));
+    let fleet = Arc::new(FleetRecovery::default());
+    let (resets, _reset_rx) = watch::channel(());
+    let _task = AbortOnDrop(tokio::spawn(collect(
+        Arc::new(hub.client(OWN)),
+        bound,
+        Arc::clone(&fleet),
+        resets,
+    )));
+
+    let one_id = signed(PEER_ONE, Some(FIRST_ID), &pem_one);
+    let one_none = signed(PEER_ONE, None, &pem_one);
+    let two_none = signed(PEER_TWO, None, &pem_two);
+    hub.tamper(RECOVERY_KEY, PEER_ONE, &one_id).unwrap();
+    wait_for_fleet(&fleet, Some(FIRST_ID), false, false).await;
+
+    hub.tamper(RECOVERY_KEY, PEER_TWO, &two_none).unwrap();
+    wait_for_fleet(&fleet, Some(FIRST_ID), false, true).await;
+    hub.tamper(RECOVERY_KEY, PEER_ONE, &one_none).unwrap();
+    wait_for_fleet(&fleet, None, false, true).await;
+
+    // Resetting to an empty snapshot loses the reports, not the pairings.
+    hub.reset_bucket(RECOVERY_KEY, &[]);
+    wait_for_fleet(&fleet, None, false, false).await;
+    hub.tamper(RECOVERY_KEY, PEER_ONE, &one_id).unwrap();
+    wait_for_fleet(&fleet, Some(FIRST_ID), false, false).await;
+    hub.tamper(RECOVERY_KEY, PEER_TWO, &two_none).unwrap();
+    wait_for_fleet(&fleet, Some(FIRST_ID), false, true).await;
+    hub.delete(RECOVERY_KEY, PEER_TWO).unwrap();
+    wait_for_fleet(&fleet, Some(FIRST_ID), false, false).await;
+    hub.tamper(RECOVERY_KEY, PEER_TWO, &two_none).unwrap();
+    wait_for_fleet(&fleet, Some(FIRST_ID), false, true).await;
+
+    // Even correctly signed, an omitted member is not an explicit null.
+    let body = format!(r#"{{"v":1,"box_id":"{PEER_TWO}"}}"#);
+    let sig = sign_ed25519(&pem_two, &signing_input(&body)).unwrap();
+    let missing = serde_json::to_vec(&Envelope {
+        v: 1,
+        body,
+        signature_b64: sig.signature_b64,
+        key_id: sig.key_id,
+    })
+    .unwrap();
+    hub.tamper(RECOVERY_KEY, PEER_TWO, &missing).unwrap();
+    wait_for_fleet(&fleet, Some(FIRST_ID), false, false).await;
+}
+
+#[tokio::test]
+async fn fleet_recovery_becomes_unknown_on_disconnect_or_a_new_unbound_pairing() {
+    let hub = StandIn::new();
+    let pem_one = signing_pem(20);
+    let peers = [(FP_ONE, PEER_ONE, pem_one.as_str())];
+    let non_computers = [
+        ("44444444444444444444444444444444", "phone"),
+        ("55555555555555555555555555555555", "app"),
+    ];
+    let (bindings, bound) = watch::channel(joined(&peers, &non_computers));
+    let (mut client, _calls) = observe_hub(&hub, false);
+    let (state, state_rx) = watch::channel(ConnectionState::Connected);
+    client.state = Some(state_rx);
+    let fleet = Arc::new(FleetRecovery::default());
+    let (resets, mut reset_rx) = watch::channel(());
+    let _task = AbortOnDrop(tokio::spawn(collect(
+        Arc::new(client),
+        bound,
+        Arc::clone(&fleet),
+        resets,
+    )));
+
+    let one_id = signed(PEER_ONE, Some(FIRST_ID), &pem_one);
+    hub.tamper(RECOVERY_KEY, PEER_ONE, &one_id).unwrap();
+    wait_for_fleet(&fleet, Some(FIRST_ID), false, true).await;
+
+    // The stand-in stream itself is still open; the connection notice is enough.
+    let opens = hub.watch_opens(RECOVERY_KEY);
+    state.send_replace(ConnectionState::Reconnecting { since_unix_ms: 0 });
+    wait_for_fleet(&fleet, None, false, false).await;
+    assert_eq!(hub.watch_opens(RECOVERY_KEY), opens);
+    state.send_replace(ConnectionState::Connected);
+    wait_for_signal(reset_rx.changed()).await.unwrap();
+    wait_for_fleet(&fleet, Some(FIRST_ID), false, true).await;
+    assert_eq!(hub.watch_opens(RECOVERY_KEY), opens + 1);
+
+    // No hub write occurs: a pairing snapshot alone invalidates coverage.
+    bindings.send_replace(joined(&peers, &[(FP_TWO, "computer")]));
+    wait_for_fleet(&fleet, Some(FIRST_ID), false, false).await;
+}
+
+#[test]
+fn fleet_recovery_is_unknown_without_any_paired_computer_even_after_catch_up() {
+    let bindings = joined(&[], &[(FP_ONE, "phone"), (FP_TWO, "app")]).unwrap();
+    assert_eq!(Peers::default().status(Some(&bindings)), UNKNOWN);
 }

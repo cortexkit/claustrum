@@ -2140,7 +2140,8 @@ For scripts, `ck auth status --json` prints one object on stdout: `status`, `ser
 `recovery_key_id` (32 lowercase hex characters, or `null`),
 `recovery_change_pending` (a boolean), `recovery_wrap` (`ok`, `missing`,
 or `unreadable` when a recovery key is kept, otherwise `null`),
-`fleet_recovery_key_id`, and `fleet_recovery_key_conflict`, in that order.
+`fleet_recovery_key_id`, `fleet_recovery_key_conflict`, and `fleet_recovery_key_known`,
+in that order.
 When saved keys and secrets sync is off, the JSON also includes `"secrets_sync": false`
 after `safety`. Health detail says `saved keys and secrets sync is off` without
 degrading health for that choice alone. Both report the applied setting, not a file edit.
@@ -2174,13 +2175,19 @@ older Model Catalog, the vault waits for freshly fetched prices. If the last
 thing it saw was a withdrawal, a downgrade does not end it, even after a restart:
 only a Model Catalog that reports its data as verified does.
 
-When the daemon is running, `fleet_recovery_key_id` is the public fingerprint
-reported by the other verified computers, if at least one reported and they all
-agree. It is `null` when no verified peer has reported or the peers disagree.
-`fleet_recovery_key_conflict` is `true` only when verified peers report different
-fingerprints. Offline, the two fields are always `null` and `false`. Neither
-field carries the recovery key itself. The text view warns if the fleet id differs
-from a key kept locally, or if the verified peers disagree.
+When the daemon is running, `fleet_recovery_key_id` is the public fingerprint if
+at least one verified peer reports an id and no verified peer reports a different
+id. Otherwise it is `null`. `fleet_recovery_key_conflict` is `true` only when
+verified peers report different ids. A peer reporting that it keeps no key does
+not affect agreement or conflict. `fleet_recovery_key_known` is `true` only after
+the hub snapshot is complete and every paired computer has a verified report,
+with at least one paired computer. Unbound computers and older vaults that
+have not reported keep it `false`; phones and apps do not count. The value can
+return to `false` after losing the hub connection or when pairings change.
+Offline, these fields are always `null`, `false`, and `false`; older live vaults
+that omit the new member also show `fleet_recovery_key_known: false` in the CLI.
+None carries the recovery key itself. The text view warns if the fleet id
+differs from a key kept locally, or if the verified peers disagree.
 
 `status` reports the same health the supervisor probes:
 
@@ -2918,9 +2925,14 @@ for the resend rules.
 
 **Offline import in a terminal or during setup.** For a terminal import, start the
 provisioned destination vault to read `fleet_recovery_key_id` from `ck auth status --json`.
-If no peers have reported, get the 32-hex id from `ck auth status` on the first vault
-instead. If `fleet_recovery_key_conflict` is `true`, confirm which recovery key you intend
-to use before importing. Stop the destination vault's module, then run:
+If the fleet id is `null` and `fleet_recovery_key_known` is `false`, absence of a
+key is not established; get the 32-hex id from `ck auth status` on the first vault
+instead. If `fleet_recovery_key_conflict` is `true`, confirm which recovery key you
+intend to use before importing. If `fleet_recovery_key_known` is `true`, the fleet
+id is `null`, and there is no conflict, none of the paired peers keeps a key.
+During setup, recheck status immediately before offering to make a key, since the
+known value can go back to `false`. To import, stop the destination vault's module,
+then run:
 
 ```sh
 ck auth recovery-key import --data-dir "$DATA_DIR" --expect-id "$RECOVERY_KEY_ID"

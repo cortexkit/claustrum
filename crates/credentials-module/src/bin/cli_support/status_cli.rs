@@ -489,6 +489,7 @@ struct StatusJson<'a> {
     recovery_wrap: Option<&'a str>,
     fleet_recovery_key_id: Option<&'a str>,
     fleet_recovery_key_conflict: bool,
+    fleet_recovery_key_known: bool,
     #[serde(flatten)]
     catalog_copy: Option<credentials_core::charge_basis::CatalogCopyStatus>,
 }
@@ -550,6 +551,7 @@ pub(super) fn cmd_status(global: &GlobalArgs, args: &[String]) -> Result<(), Cli
             recovery_wrap: recovery.wrap.map(|wrap| wrap.as_str()),
             fleet_recovery_key_id,
             fleet_recovery_key_conflict,
+            fleet_recovery_key_known: result["fleet_recovery_key_known"].as_bool() == Some(true),
             catalog_copy,
         };
         let json = serde_json::to_string(&report)

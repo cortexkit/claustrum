@@ -110,7 +110,13 @@ impl Vault {
         serde_json::from_str(&self.json_status_stdout()).expect("one JSON value on stdout")
     }
 
-    fn online_status(&self, args: &[&str], id: Option<&str>, conflict: bool) -> String {
+    fn online_status(
+        &self,
+        args: &[&str],
+        id: Option<&str>,
+        conflict: bool,
+        known: Option<bool>,
+    ) -> String {
         let key_id = self.store.key_id().to_hex();
         let vault_id: String = vault_id_for(&self.dir)
             .unwrap()
@@ -120,6 +126,9 @@ impl Vault {
         let mut result = credentials_core::admin_ops::status_result(&[], &[], 0, false);
         result["fleet_recovery_key_id"] = json!(id);
         result["fleet_recovery_key_conflict"] = json!(conflict);
+        if let Some(known) = known {
+            result["fleet_recovery_key_known"] = json!(known);
+        }
         let peer = route_daemon::spawn_route_server(&self._root, move |mut stream| async move {
             while let Some(request) = read_frame(&mut stream).await.unwrap() {
                 let body: Value = serde_json::from_slice(&request.body).unwrap();
@@ -410,6 +419,7 @@ fn status_json_reports_the_recovery_key_state_for_setup() {
             "recovery_wrap": null,
             "fleet_recovery_key_id": null,
             "fleet_recovery_key_conflict": false,
+            "fleet_recovery_key_known": false,
         })
     );
     // A parsed JSON object does not preserve the order of its members.
@@ -426,6 +436,7 @@ fn status_json_reports_the_recovery_key_state_for_setup() {
         "recovery_wrap",
         "fleet_recovery_key_id",
         "fleet_recovery_key_conflict",
+        "fleet_recovery_key_known",
     ] {
         (_, remaining) = remaining
             .split_once(&format!("\"{member}\""))
@@ -469,32 +480,41 @@ fn fleet_status_json_samples_are_recorded_online_and_offline() {
     let vault = Vault::with_source("fleet", true);
     const FLEET: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
     let offline = vault.json_status_stdout();
-    let online = vault.online_status(&["--json"], Some(FLEET), false);
+    let online = vault.online_status(&["--json"], Some(FLEET), false, None);
     let online_status: Value = serde_json::from_str(&online).unwrap();
     let mut expected: Value = serde_json::from_str(&offline).unwrap();
     assert!(expected["fleet_recovery_key_id"].is_null());
     assert_eq!(expected["fleet_recovery_key_conflict"], false);
+    assert_eq!(expected["fleet_recovery_key_known"], false);
     expected["fleet_recovery_key_id"] = json!(FLEET);
     assert_eq!(online_status, expected);
     assert!(online.ends_with(&format!(
-        ",\"fleet_recovery_key_id\":\"{FLEET}\",\"fleet_recovery_key_conflict\":false}}\n"
+        ",\"fleet_recovery_key_id\":\"{FLEET}\",\"fleet_recovery_key_conflict\":false,\"fleet_recovery_key_known\":false}}\n"
     )));
+    // Omit just the new member to compare against the published v1 output.
+    let v1_projection = |stdout: &str| {
+        let rest = stdout
+            .strip_suffix(",\"fleet_recovery_key_known\":false}\n")
+            .unwrap();
+        format!("{rest}}}\n")
+    };
     recovery_fleet_fixture::pin(&[
-        ("status-offline.json", offline.as_bytes()),
-        ("status-online.json", online.as_bytes()),
+        ("status-offline.json", v1_projection(&offline).as_bytes()),
+        ("status-online.json", v1_projection(&online).as_bytes()),
     ]);
 
     let conflict: Value =
-        serde_json::from_str(&vault.online_status(&["--json"], None, true)).unwrap();
+        serde_json::from_str(&vault.online_status(&["--json"], None, true, Some(true))).unwrap();
     assert!(conflict["fleet_recovery_key_id"].is_null());
     assert_eq!(conflict["fleet_recovery_key_conflict"], true);
+    assert_eq!(conflict["fleet_recovery_key_known"], true);
 
     vault.keep_recovery_key();
     let local = vault.json_status();
-    let human = vault.online_status(&[], local["recovery_key_id"].as_str(), false);
+    let human = vault.online_status(&[], local["recovery_key_id"].as_str(), false, Some(true));
     assert!(!human.contains("fleet recovery key id"));
     assert!(!human.contains("different recovery keys"));
-    let human = vault.online_status(&[], Some(FLEET), false);
+    let human = vault.online_status(&[], Some(FLEET), false, Some(false));
     assert_eq!(
         human
             .lines()
@@ -504,7 +524,7 @@ fn fleet_status_json_samples_are_recorded_online_and_offline() {
             "fleet recovery key id {FLEET} differs from this vault's"
         )]
     );
-    let human = vault.online_status(&[], None, true);
+    let human = vault.online_status(&[], None, true, None);
     assert_eq!(
         human
             .lines()
@@ -512,6 +532,30 @@ fn fleet_status_json_samples_are_recorded_online_and_offline() {
             .collect::<Vec<_>>(),
         ["computers in this fleet keep different recovery keys"]
     );
+}
+
+#[test]
+fn fleet_status_json_samples_distinguish_known_none_from_not_known_yet() {
+    let vault = Vault::with_source("fleet-known", true);
+    const FLEET: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    let known_none = vault.online_status(&["--json"], None, false, Some(true));
+    let known_one_id = vault.online_status(&["--json"], Some(FLEET), false, Some(true));
+    let not_known_yet = vault.online_status(&["--json"], None, false, Some(false));
+    for (stdout, id, known) in [
+        (&known_none, None, true),
+        (&known_one_id, Some(FLEET), true),
+        (&not_known_yet, None, false),
+    ] {
+        let value: Value = serde_json::from_str(stdout).unwrap();
+        assert_eq!(value["fleet_recovery_key_id"], json!(id));
+        assert_eq!(value["fleet_recovery_key_conflict"], false);
+        assert_eq!(value["fleet_recovery_key_known"], known);
+    }
+    recovery_fleet_fixture::pin_v1_1(&[
+        ("status-known-none.json", known_none.as_bytes()),
+        ("status-known-one-id.json", known_one_id.as_bytes()),
+        ("status-not-known-yet.json", not_known_yet.as_bytes()),
+    ]);
 }
 
 #[test]

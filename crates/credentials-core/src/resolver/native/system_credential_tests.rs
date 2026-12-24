@@ -71,6 +71,11 @@ fn message<T>(result: Result<T, MasterKeyError>) -> String {
     result.err().expect("expected a refusal").to_string()
 }
 
+/// Move a file or folder as a person would.
+fn move_to(from: impl AsRef<Path>, to: impl AsRef<Path>) {
+    fs::rename(from, to).unwrap();
+}
+
 #[test]
 fn system_credential_keeps_both_slots_in_private_files_beside_the_vault() {
     let place = Place::new("slots");
@@ -292,10 +297,10 @@ fn system_credential_refuses_a_folder_or_file_open_to_others() {
     set(&folder, 0o700);
 
     let elsewhere = place.root.join("elsewhere");
-    fs::rename(&file, &elsewhere).unwrap();
+    move_to(&file, &elsewhere);
     symlink(&elsewhere, &file).unwrap();
     assert!(message(load()).contains("not a symlink"));
-    fs::rename(&folder, place.root.join("real")).unwrap();
+    move_to(&folder, place.root.join("real"));
     symlink(place.root.join("real"), &folder).unwrap();
     assert!(message(load()).contains("not a link"));
 }
@@ -374,7 +379,7 @@ fn system_credential_keeps_a_file_that_only_another_computer_can_open() {
     let place = Place::new("moved-home");
     place.put(KeySlot::Next, 1);
     // What this computer can't open looks like the credential of another name.
-    fs::rename(place.file(KeySlot::Next), place.file(KeySlot::Current)).unwrap();
+    move_to(place.file(KeySlot::Next), place.file(KeySlot::Current));
     let foreign = fs::read(place.file(KeySlot::Current)).unwrap();
     assert!(place
         .store

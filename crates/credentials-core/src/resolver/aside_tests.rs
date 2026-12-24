@@ -34,6 +34,11 @@ fn opens(stores: &Stores, vault: &Path) -> bool {
     resolve_for_db_with(&config, id, backend.as_ref()).is_ok()
 }
 
+/// Move a file or folder as a person would.
+fn move_to(from: impl AsRef<Path>, to: impl AsRef<Path>) {
+    fs::rename(from, to).unwrap();
+}
+
 #[test]
 fn a_vault_set_aside_opens_in_its_new_folder_and_leaves_no_key_behind() {
     for (platform, source) in [
@@ -162,13 +167,13 @@ fn a_key_without_its_vault_is_kept_for_the_new_folder() {
     stores.put(&source, &vault, KeySlot::Current, 1);
     // Somebody moved the vault by hand, and its key stayed behind.
     let moved = root.join("moved");
-    fs::rename(&vault, &moved).unwrap();
+    move_to(&vault, &moved);
     let backends = |source: &KeySource| stores.backend(source);
     let aside = set_key_aside_with(&vault, DATE, "linux", &backends).unwrap();
     assert!(!vault.exists());
     assert_eq!(names(&aside), ["key-source"]);
-    // As the message says: with its files in that folder the vault opens.
-    fs::rename(moved.join("store.db"), aside.join("store.db")).unwrap();
+    // Once its files are in that folder, the vault opens there.
+    move_to(moved.join("store.db"), aside.join("store.db"));
     assert!(opens(&stores, &aside));
     assert_eq!(stores.keys.borrow().len(), 1);
 }

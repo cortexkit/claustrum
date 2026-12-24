@@ -118,7 +118,7 @@ pub use system_credential::SystemCredential;
 /// A key file encrypted by systemd. Only a Linux build can use it.
 #[cfg(not(target_os = "linux"))]
 #[derive(Default)]
-pub struct SystemCredential;
+pub struct SystemCredential(());
 
 macro_rules! unsupported_store {
     ($store:ty, $backend:literal) => {
@@ -210,7 +210,10 @@ mod tests {
         // and never the key file: that one is for people who know why they want it.
         for (backend, remedy) in [
             ("secret-service", "`ck auth bootstrap` finds a way"),
-            ("system-credential", "`ck auth recover`"),
+            (
+                "system-credential",
+                "`ck auth recover --data-dir <vault folder>`",
+            ),
         ] {
             let error = unavailable(backend, "access refused");
             assert!(error.is_vault_locked());

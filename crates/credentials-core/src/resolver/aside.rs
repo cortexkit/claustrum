@@ -68,12 +68,13 @@ pub(super) fn set_vault_aside_with(
     // Windows doesn't rename a folder that has an open file, and doesn't rename over
     // another folder.
     #[cfg(windows)]
-    let moved = {
+    let cleared = {
         drop(lease);
-        std::fs::remove_dir(&aside).and_then(|()| std::fs::rename(data_dir, &aside))
+        std::fs::remove_dir(&aside)
     };
     #[cfg(not(windows))]
-    let moved = std::fs::rename(data_dir, &aside);
+    let cleared = Ok(());
+    let moved = cleared.and_then(|()| std::fs::rename(data_dir, &aside));
     if let Err(error) = moved {
         give_up(&aside, &copied, backends);
         return Err(MasterKeyError::Io(error));

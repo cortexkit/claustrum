@@ -327,7 +327,7 @@ impl std::fmt::Display for MasterKeyError {
             MasterKeyError::KeychainUnavailable => f.write_str(
                 "this vault keeps its key in a macOS keychain, and this computer has none (the \
                  `security` command is not present); bring the vault back here with its \
-                 recovery key: `ck auth recover`; if its key is in a file instead, name that \
+                 recovery key: `ck auth recover --data-dir <vault folder>`; if its key is in a file instead, name that \
                  file with --key-path <file> or CK_MASTER_KEY_PATH=<file>",
             ),
             MasterKeyError::NativeStoreUnavailable {
@@ -349,7 +349,7 @@ impl std::fmt::Display for MasterKeyError {
                 "system-credential: the system can't encrypt or open the vault's key: {reason}\n  \
                  such a key opens only on the computer and under the account that made it\n  \
                  if this is another computer or a new installation, bring the vault back with \
-                 its recovery key: `ck auth recover`",
+                 its recovery key: `ck auth recover --data-dir <vault folder>`",
             ),
             MasterKeyError::NativeStoreUnavailable { backend, reason } => write!(
                 f,
@@ -881,13 +881,14 @@ fn bootstrap_with_backend(
     };
     if provisioned {
         // A setup that stopped between the key and the record is finished here. Without
-        // the record the vault would look for its key in the system's first store.
+        // the record a vault on Linux would look for its key in the keyring.
         source_record::record_source(&config.data_dir, &config.source)?;
         return Err(MasterKeyError::KeyAlreadyProvisioned(
             "current key slot is already provisioned".to_string(),
         ));
     }
-    // Whether or not a record is there: a vault that came back from a backup has none.
+    // Also when no `key-source` record is there: a backup never contains that file, so a
+    // sealed vault that came back from one has no record.
     if state != StoreKeyState::NeverKeyed {
         return Err(choice::sealed_elsewhere(&config.data_dir, state));
     }

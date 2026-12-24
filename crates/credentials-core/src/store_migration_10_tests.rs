@@ -1565,10 +1565,7 @@ fn migration_86_drops_broker_action_requests_and_keeps_verifiable_audit_history(
     })
     .unwrap();
     EncryptedStore::migrate_with_key(&sqlite, &key()).unwrap();
-    assert_eq!(
-        schema_version_of(&sqlite),
-        DROP_BROKER_ACTION_SCHEMA_VERSION
-    );
+    assert_eq!(schema_version_of(&sqlite), newest_migration_version());
     // Normal startup updates the sync recovery marker. Compare rows before that write.
     assert_eq!(every_table_row(&sqlite), before);
     let remaining_objects: i64 = sqlite

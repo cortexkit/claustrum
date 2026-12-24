@@ -63,6 +63,7 @@ pub fn permission_at(fingerprint: &str, input: GrantInput, issued_at_ms: u64) ->
         statements: vec![record.canonical_bytes().unwrap()],
         payloads: Some(vec![payload]),
         envelope: None,
+        tap_statement: None,
     }
 }
 
@@ -433,6 +434,7 @@ pub fn secret_envelope(
         statements,
         payloads: None,
         envelope: None,
+        tap_statement: None,
     }
 }
 
@@ -452,6 +454,7 @@ pub fn envelope(fingerprint: &str, tag: &str, id_member: &str, statement: Vec<u8
         statements: vec![statement],
         payloads: None,
         envelope: None,
+        tap_statement: None,
     }
 }
 

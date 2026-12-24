@@ -35,6 +35,7 @@ const MODULE: u16 = 95;
 const CALLOSUM: u16 = 96;
 /// Not a secret: the samples publish signatures by this key.
 const SCALAR: [u8; 32] = [0x21; 32];
+const TAP_SCALAR: [u8; 32] = [0x44; 32];
 
 /// Connected Devices, as far as this key concerns it.
 #[derive(Default)]
@@ -216,6 +217,8 @@ impl Rig {
             )
             .unwrap();
         surface.approver_key.fixed_scalar.set(SCALAR).unwrap();
+        let tap_scalar = &surface.approver_key.fixed_tap_scalar;
+        tap_scalar.set(TAP_SCALAR).unwrap();
         let devices = Arc::new(Mutex::new(Devices::default()));
         let answers = Arc::clone(&devices);
         assert!(surface
@@ -380,6 +383,14 @@ impl Rig {
             .unwrap()
     }
 
+    async fn create_tap_key(&mut self) -> Vec<u8> {
+        let held = self.call(TAP_CREATE, json!({})).await;
+        assert_eq!(held["state"], "held", "{held}");
+        URL_SAFE_NO_PAD
+            .decode(held["public_key_b64url"].as_str().unwrap())
+            .unwrap()
+    }
+
     async fn sign(&mut self, text: &ApproverText) -> Value {
         self.call(SIGN, params(text)).await
     }
@@ -447,6 +458,9 @@ fn params(text: &ApproverText) -> Value {
             "statements_b64url": encode(&card.statements),
         });
     }
+    if let Some(statement) = &text.tap_statement {
+        params["tap_statement_b64url"] = json!(URL_SAFE_NO_PAD.encode(statement));
+    }
     params
 }
 
@@ -479,7 +493,9 @@ async fn approver_calls_answer_only_this_computers_marked_alfonso() {
     let mut rig = Rig::new(101);
     rig.create().await;
     let text = texts::permission(&"ab".repeat(32), texts::one_bot());
-    for method in [STATUS, CREATE, SIGN, DELETE] {
+    for method in [
+        STATUS, CREATE, SIGN, DELETE, TAP_STATUS, TAP_CREATE, TAP_SIGN, TAP_DELETE,
+    ] {
         for channel in [UNMARKED, PAIRED_APP, PHONE, SCOPED, MODULE, CALLOSUM] {
             // Malformed parameters get the same answer: nothing read them.
             for params in [json!({}), json!({"extra":true}), params(&text)] {
@@ -494,6 +510,13 @@ async fn approver_calls_answer_only_this_computers_marked_alfonso() {
     }
     assert!(rig.asked().is_empty());
     assert_eq!(rig.call(STATUS, json!({})).await["state"], "held");
+    // Nobody else made a second key, and nobody else deletes the one that Alfonso makes.
+    assert!(rig.audited("approver_tap_key_create").is_empty());
+    rig.create_tap_key().await;
+    for channel in [UNMARKED, PAIRED_APP, PHONE, SCOPED, MODULE, CALLOSUM] {
+        rig.call_on(channel, TAP_DELETE, json!({})).await;
+    }
+    assert_eq!(rig.call(TAP_STATUS, json!({})).await["state"], "held");
 }
 
 #[tokio::test]
@@ -521,6 +544,28 @@ async fn approver_parameters_are_closed() {
         (STATUS, json!({"extra":true})),
         (CREATE, json!({"extra":true})),
         (DELETE, json!({"extra":true})),
+        (TAP_STATUS, json!({"extra":true})),
+        (TAP_CREATE, json!({"extra":true})),
+        (TAP_DELETE, json!({"extra":true})),
+        (TAP_CREATE, json!([])),
+        (TAP_SIGN, json!({})),
+        (TAP_SIGN, json!(["AA", "AA", "AA"])),
+        (
+            TAP_SIGN,
+            json!({"input_b64url":"AA", "statement_b64url":"AA"}),
+        ),
+        (
+            TAP_SIGN,
+            json!({"input_b64url":"AA", "statement_b64url":"AA", "payload_b64url":"!"}),
+        ),
+        (
+            TAP_SIGN,
+            json!({"input_b64url":"AA", "statement_b64url":"AA", "payload_b64url":"AA",
+                "everyday":true}),
+        ),
+        (SIGN, with("tap_statement_b64url", Value::Null)),
+        (SIGN, with("tap_statement_b64url", json!("not base64!"))),
+        (SIGN, with("tap_statement_b64url", json!(["AA"]))),
         (STATUS, json!([])),
         (SIGN, json!({})),
         (SIGN, json!([])),
@@ -1282,21 +1327,234 @@ async fn approver_key_can_be_made_again_after_a_deletion() {
     assert!(rig.store.approver_key_withdrawals().unwrap().is_empty());
 }
 
-// ---- the key does nothing else -------------------------------------------------------------
+// ---- the second key, for everyday permissions ---------------------------------------------
+
+fn error_of(reply: &Value) -> &Value {
+    &reply["error"]["code"]
+}
+
+/// It counts nowhere before the first key has signed for it, so making it is no event for
+/// the person or for Connected Devices.
+#[tokio::test]
+async fn approver_tap_key_is_made_and_deleted_without_a_question_or_a_registration() {
+    let mut rig = Rig::new(121);
+    let none = json!({"state":"none"});
+    assert_eq!(rig.call(TAP_STATUS, json!({})).await, none);
+    // On a computer whose first key isn't in the vault.
+    let tap = rig.create_tap_key().await;
+    let held = json!({"state":"held", "public_key_b64url":URL_SAFE_NO_PAD.encode(&tap)});
+    assert_eq!(rig.call(TAP_CREATE, json!({})).await, held);
+    assert_eq!(rig.call(TAP_STATUS, json!({})).await, held);
+    assert_eq!(rig.call(STATUS, json!({})).await, none);
+    assert_eq!(rig.call(TAP_DELETE, json!({})).await, none);
+    assert_eq!(rig.call(TAP_DELETE, json!({})).await, none);
+    assert_eq!(rig.call(TAP_STATUS, json!({})).await, none);
+    assert!(rig.asked().is_empty());
+    assert!(rig.devices.lock().unwrap().calls.is_empty());
+    assert!(rig.store.approver_key_withdrawals().unwrap().is_empty());
+    assert_eq!(rig.audited("approver_tap_key_create").len(), 1);
+    assert_eq!(rig.audited("approver_tap_key_delete").len(), 1);
+}
+
+#[tokio::test]
+async fn approver_tap_key_ends_with_the_first_key_on_every_route_that_ends_it() {
+    for (seed, way) in [
+        (122, DELETE),
+        (123, "fleet.desktop_key_remove"),
+        // Alfonso asks for its key while Connected Devices already lists another one.
+        (124, CREATE),
+    ] {
+        let mut rig = Rig::new(seed);
+        rig.create().await;
+        rig.create_tap_key().await;
+        if way == CREATE {
+            rig.devices.lock().unwrap().listed = Some("ef".repeat(32));
+        }
+        rig.call(way, json!({})).await;
+        assert_eq!(
+            rig.call(TAP_STATUS, json!({})).await,
+            json!({"state":"none"}),
+            "{way}"
+        );
+        assert_eq!(rig.audited("approver_tap_key_delete").len(), 1, "{way}");
+    }
+}
+
+#[tokio::test]
+async fn approver_signs_a_card_and_the_second_key_after_one_question() {
+    let mut rig = Rig::new(125);
+    let public_key = rig.create().await;
+    let tap = rig.create_tap_key().await;
+    let fp = fingerprint(&public_key);
+    let statement = credentials_core::store::approver_key::tap_key_statement(&fp, &tap);
+    let mut card = texts::permission(&fp, texts::one_bot());
+    card.tap_statement = Some(statement.clone());
+
+    // No, and no person at this computer: neither signature.
+    for (reply, code) in [
+        (
+            no_answer(error_codes::OPERATOR_DECLINED, "person"),
+            "operator_declined",
+        ),
+        (json!({}), "operator_presence_unavailable"),
+    ] {
+        rig.answer_with(reply);
+        let refused = rig.sign(&card).await;
+        assert_eq!(error_of(&refused), code);
+        assert_eq!(refused.as_object().unwrap().len(), 1);
+        assert_eq!(rig.asked().len(), 1);
+        assert!(rig.signatures().is_empty());
+    }
+
+    rig.answer_with(yes_here());
+    let reply = rig.sign(&card).await;
+    assert_eq!(reply.as_object().unwrap().len(), 2, "{reply}");
+    verified(&reply, &card.input, &public_key);
+    let second = json!({"signature_b64url": reply["tap_signature_b64url"]});
+    verified(&second, &statement, &public_key);
+    let asked = rig.asked();
+    assert_eq!(asked.len(), 1);
+    let question = asked[0]["summary"].as_str().unwrap();
+    assert!(question.starts_with("Allow Cedar (agent …4444) to use the bot "));
+    assert!(question.ends_with(" From then on, everyday permissions need only a press."));
+    let hashes: Vec<_> = rig
+        .signatures()
+        .into_iter()
+        .map(|row| row.payload_hash.unwrap())
+        .collect();
+    assert_eq!(hashes, [fingerprint(&card.input), fingerprint(&statement)]);
+
+    // The store fails at the second audit row, after the first signature was made.
+    let conn = rusqlite::Connection::open(&rig.db).unwrap();
+    conn.execute_batch(&format!(
+        "CREATE TRIGGER cut BEFORE INSERT ON audit_log WHEN NEW.payload_hash = '{}' \
+         BEGIN SELECT RAISE(ABORT, 'cut'); END;",
+        fingerprint(&statement)
+    ))
+    .unwrap();
+    assert_eq!(rig.sign(&card).await, error("store_error", "transient"));
+    assert_eq!(rig.signatures().len(), 2);
+    conn.execute_batch("DROP TRIGGER cut").unwrap();
+    rig.asked();
+
+    // The statement by itself has one question and one signature.
+    let alone = ApproverText {
+        input: statement.clone(),
+        statements: vec![statement.clone()],
+        ..ApproverText::default()
+    };
+    let reply = rig.sign(&alone).await;
+    assert_eq!(reply.as_object().unwrap().len(), 1, "{reply}");
+    verified(&reply, &statement, &public_key);
+    assert_eq!(
+        rig.asked()[0]["summary"],
+        "Say yes to everyday things on your computers with one press, without this check."
+    );
+
+    // A statement for a key that the vault no longer holds is refused before any question.
+    rig.call(TAP_DELETE, json!({})).await;
+    for text in [&alone, &card] {
+        assert_eq!(rig.sign(text).await, not_signable(Value::Null));
+    }
+    assert!(rig.asked().is_empty());
+}
+
+/// The library doesn't say yet what is everyday, so a readable permission is refused, too.
+#[tokio::test]
+async fn approver_tap_sign_finds_nothing_everyday_yet() {
+    let mut rig = Rig::new(127);
+    let now = callosum_fleet::now_ms();
+    let params = |fp: &str, issuer: &str, at: u64| {
+        let mut input = texts::one_bot();
+        input.issuer = issuer.into();
+        let text = texts::permission_at(fp, input, at);
+        json!({
+            "input_b64url": URL_SAFE_NO_PAD.encode(&text.input),
+            "statement_b64url": URL_SAFE_NO_PAD.encode(&text.statements[0]),
+            "payload_b64url": URL_SAFE_NO_PAD.encode(&text.payloads.unwrap()[0]),
+        })
+    };
+    let missing = params(&"cd".repeat(32), "plexus", now);
+    assert_eq!(
+        rig.call(TAP_SIGN, missing).await,
+        error("approver_key_missing", "permanent")
+    );
+    let first = fingerprint(&rig.create().await);
+    let tap = fingerprint(&rig.create_tap_key().await);
+    for issuer in ["plexus", "claustrum"] {
+        assert_eq!(
+            rig.call(TAP_SIGN, params(&tap, issuer, now)).await,
+            error("not_everyday", "permanent"),
+            "{issuer}"
+        );
+    }
+    // An unreadable text and the first key's text are refused for what they are.
+    for params in [
+        params(&first, "plexus", now),
+        params(&tap, "plexus", now + 600_000),
+        json!({"input_b64url":"AA", "statement_b64url":"AA", "payload_b64url":"AA"}),
+    ] {
+        assert_eq!(rig.call(TAP_SIGN, params).await, not_signable(Value::Null));
+    }
+    assert!(rig.asked().is_empty());
+    assert!(rig.audited("approver_tap_signed").is_empty());
+    assert!(!crate::manifest("claustrum", None)
+        .capabilities
+        .unwrap()
+        .provides
+        .iter()
+        .any(|capability| capability.starts_with("approver-tap-key/")));
+}
+
+/// The second key is replaced while the person reads the question about the old one.
+#[tokio::test]
+async fn approver_does_not_sign_for_a_second_key_that_went_during_the_answer() {
+    let mut rig = Rig::new(126);
+    let public_key = rig.create().await;
+    let tap = rig.create_tap_key().await;
+    let fp = fingerprint(&public_key);
+    let mut card = texts::permission(&fp, texts::one_bot());
+    card.tap_statement = Some(credentials_core::store::approver_key::tap_key_statement(
+        &fp, &tap,
+    ));
+    let mut questions = rig.hold();
+    rig.request(DESKTOP, 1, SIGN, &params(&card)).await;
+    let question = questions.recv().await.unwrap();
+    rig.store.delete_approver_tap_key().unwrap();
+    question.answer.send(()).unwrap();
+    let (_, body) = rig.reply().await;
+    assert_eq!(
+        body["result"],
+        error("approver_key_missing", "permanent"),
+        "{body}"
+    );
+    assert!(rig.signatures().is_empty());
+}
+
+// ---- the keys do nothing else -------------------------------------------------------------
 
 #[tokio::test]
 async fn approver_key_is_reached_by_no_other_call() {
     let mut rig = Rig::new(115);
     let public_key = rig.create().await;
     let fp = fingerprint(&public_key);
-    let encoded = URL_SAFE_NO_PAD.encode(&public_key);
-    let private = URL_SAFE_NO_PAD.encode(SCALAR);
+    let tap = rig.create_tap_key().await;
+    let secrets = [
+        public_key.as_slice(),
+        SCALAR.as_slice(),
+        tap.as_slice(),
+        TAP_SCALAR.as_slice(),
+    ]
+    .map(|bytes| URL_SAFE_NO_PAD.encode(bytes));
     let operations = manage_operations();
     let ids = [
         "approver_key".to_owned(),
         "__vault_approver_key__".to_owned(),
         format!("__vault_approver_key__:{MACHINE}"),
         fp.clone(),
+        "__vault_approver_tap_key__".to_owned(),
+        format!("__vault_approver_tap_key__:{MACHINE}"),
+        fingerprint(&tap),
     ];
     // The strongest access anybody can be given to a credential by these names.
     let mut handles = Vec::new();
@@ -1341,7 +1599,7 @@ async fn approver_key_is_reached_by_no_other_call() {
                 ] {
                     let (_, body) = rig.call_on(channel, operation, params).await;
                     let body = body.to_string();
-                    for secret in [&encoded, &private] {
+                    for secret in &secrets {
                         assert!(!body.contains(secret.as_str()), "{operation}");
                     }
                     assert!(!body.contains("signature_b64url"), "{operation}");

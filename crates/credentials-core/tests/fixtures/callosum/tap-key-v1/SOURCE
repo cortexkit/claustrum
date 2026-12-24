@@ -1,0 +1,4 @@
+repository=https://github.com/cortexkit/callosum
+tag=none yet: copied from the set before its release
+path=test-vectors/tap-key-v1
+sha256=bcd02cdd786186fea5489fd3805d7d74c8ec1c40fa5dcd3939854ebf526e3dc5  SHA256SUMS

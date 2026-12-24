@@ -125,6 +125,8 @@ const SIGN_IN_SCHEMA_VERSION: u32 = 84;
 /// The approval key kept for a computer that can't keep one itself.
 const APPROVER_KEY_SCHEMA_VERSION: u32 = 85;
 const DROP_BROKER_ACTION_SCHEMA_VERSION: u32 = 86;
+/// A second approval key, which signs everyday permissions without a check of the person.
+const APPROVER_TAP_KEY_SCHEMA_VERSION: u32 = 87;
 #[path = "store_this_computer_only.rs"]
 mod this_computer_only;
 pub use this_computer_only::{
@@ -2799,7 +2801,7 @@ impl EncryptedStore {
                 module_secrets::rotate_module_secrets_tx(tx, old_key, &new_key, &mut report)?;
                 fleet_store::rotate_fleet_epochs_tx(tx, old_key, &new_key)?;
                 agent_moves::rotate_staging_tx(tx, old_key, &new_key)?;
-                approver_key::rotate_tx(tx, old_key, &new_key)?;
+                approver_key::rotate_tx(tx, old_key, &new_key, &audit_key)?;
                 tx.execute("DELETE FROM stored_tokens", [])?;
                 recovery::reseal_recovery_key_tx(tx, old_key, &new_key)
                     .map_err(|error| rusqlite_err(&error.to_string()))?;

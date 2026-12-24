@@ -2161,6 +2161,7 @@ impl std::fmt::Debug for ReadRequest {
                 | recovery_status_route::DISCARD
                 | federation::sync_resolve::OP
                 | approver_key::SIGN
+                | approver_key::TAP_SIGN
         ) || login_daemon::Method::parse(&self.method).is_some()
         {
             request.finish_non_exhaustive()
@@ -4380,6 +4381,10 @@ fn manifest(module_id: &str, launch_nonce_source: Option<LaunchNonceSource>) -> 
             ManagementOperation { name: "approver.key_create".into(), description: Some("Make an approval key for a computer that has no other safe place for one.".into()), kind: ManagementOperationKind::Mutate },
             ManagementOperation { name: "approver.sign".into(), description: Some("Sign one approval after the person at this computer has confirmed it.".into()), kind: ManagementOperationKind::Mutate },
             ManagementOperation { name: "approver.key_delete".into(), description: Some("Delete the approval key this vault keeps for this computer.".into()), kind: ManagementOperationKind::Mutate },
+            ManagementOperation { name: "approver.tap_key_status".into(), description: Some("Show whether this computer has a key for everyday permissions.".into()), kind: ManagementOperationKind::Query },
+            ManagementOperation { name: "approver.tap_key_create".into(), description: Some("Make this computer's key for everyday permissions, which need only a press.".into()), kind: ManagementOperationKind::Mutate },
+            ManagementOperation { name: "approver.tap_sign".into(), description: Some("Sign one everyday permission after the person's press in Alfonso.".into()), kind: ManagementOperationKind::Mutate },
+            ManagementOperation { name: "approver.tap_key_delete".into(), description: Some("Delete this computer's key for everyday permissions.".into()), kind: ManagementOperationKind::Mutate },
             ManagementOperation {
                 name: OP_DEPOSIT_COOKIE.to_string(),
                 description: Some("Save an approved browser session in this vault.".to_string()),
@@ -5323,6 +5328,19 @@ mod tests {
             ("approver.key_create", "Make this computer's approval key"),
             ("approver.sign", "Sign an approval after Verify it's you"),
             ("approver.key_delete", "Delete this computer's approval key"),
+            (
+                "approver.tap_key_status",
+                "Show this computer's one-press key",
+            ),
+            (
+                "approver.tap_key_create",
+                "Make this computer's one-press key",
+            ),
+            ("approver.tap_sign", "Sign an everyday permission"),
+            (
+                "approver.tap_key_delete",
+                "Delete this computer's one-press key",
+            ),
             ("credential.deposit_cookie", "Save a browser session"),
             ("module_secret.put", "Save a module secret"),
             ("module_secret.get", "Read a module secret"),

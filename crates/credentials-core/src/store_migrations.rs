@@ -1447,6 +1447,10 @@ pub(super) const MIGRATIONS: &[Migration] = &[
         version: super::DROP_BROKER_ACTION_SCHEMA_VERSION,
         statements: "DROP TABLE broker_action_requests;",
     },
+    Migration {
+        version: super::APPROVER_TAP_KEY_SCHEMA_VERSION,
+        statements: include_str!("approver_tap_key.sql"),
+    },
 ];
 
 /// The newest store migration THIS BINARY knows how to apply.

@@ -140,9 +140,7 @@ fn offline_writer_reopens_the_daemon_owned_store() {
                 .into_owned(),
         },
     };
-    let sqlite = open_sqlite(&daemon_descriptor).expect("open the supervisor's vault descriptor");
-    EncryptedStore::migrate(&sqlite).unwrap();
-    drop(sqlite);
+    drop(open_sqlite(&daemon_descriptor).expect("open the supervisor's vault descriptor"));
 
     vault.bootstrap();
     let put = vault.run(&[
@@ -6938,7 +6936,7 @@ fn every_verb_help_uses_a_flags_table_and_notes_layout() {
     // budget for verbs: it equals the number of verbs `ck auth help` lists.
     assert_eq!(
         verbs.len(),
-        54,
+        56,
         "the rendered verb-table scan must include every verb"
     );
     assert!(verbs.contains(&"public-key"));
@@ -7106,6 +7104,10 @@ SOURCES
   antigravity     antigravity-accounts.json, defaults to activeIndex
 
 NOTES
+After you import a login, the other program must stop using it. OpenAI,
+Anthropic and Antigravity replace a login's token at each renewal and end the
+login when two programs renew it. Use `ck auth login` instead: it gives the
+vault its own login. API keys can be shared.
 A detectable account mismatch refuses until you pass identity flags to override
 or clear it.
 When media defaults are set to ask, each new key that would join the
@@ -8808,6 +8810,11 @@ impl ProviderRoutePeer {
                         let body: serde_json::Value = serde_json::from_slice(&request.body).unwrap();
                         let (ty, response) = match (body["op"].as_str(), body["method"].as_str()) {
                             (Some("catalog.list"), _) => (FrameType::Response, serde_json::json!({"modules":[{"module_id":credentials_core::MODULE_ID}]})),
+                            // Only the vault runs here. Another module gets the service's no, except
+                            // Agents and Projects in the runs that ask it for a name.
+                            (Some("route.open"), _) if !drop_create_reply && body["target"]["module_id"] != credentials_core::MODULE_ID => {
+                                (FrameType::Error, serde_json::json!({"message":"no such module"}))
+                            }
                              (Some("route.open"), _) => (FrameType::Response, serde_json::json!({"route_channel":7,"route_epoch":3})),
                              (_, Some(method @ ("agent.fleet_identity" | "agent.resolve"))) if drop_create_reply => {
                                  let reply = entorhinal_name_read_fixture(method, &body["params"]);
@@ -8887,7 +8894,12 @@ impl Drop for ProviderRoutePeer {
         if let Some(stop) = self.stop.take() {
             let _ = stop.send(());
         }
-        self.join.take().unwrap().join().unwrap();
+        let ended = self.join.take().unwrap().join();
+        // A second panic while a failed test unwinds would end the whole run and hide the
+        // other tests.
+        if !std::thread::panicking() {
+            ended.unwrap();
+        }
     }
 }
 

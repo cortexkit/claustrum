@@ -550,7 +550,8 @@ impl std::fmt::Display for CliError {
             CliError::MasterKey(MasterKeyError::NotBootstrapped) => write!(
                 f,
                 "master key: no master key has been provisioned; run `ck auth bootstrap` for a \
-                 new vault, or `ck auth key status` to see where the key of this one should be"
+                 new vault, or `ck auth key status` to see where the key of this one should be. \
+                 If you use a key file, check the path in --key-path"
             ),
             // Whole sentences for a person; "master key" would only add a word to look up.
             CliError::MasterKey(
@@ -996,7 +997,7 @@ fn verb_flags(command: &str, subcommand: &str) -> FlagSpec {
     };
     // Boolean (valueless) flags accepted per command.
     let bool_flags: &[&str] = match command {
-        "unlock" => &[password_cli::STDIN_FLAG],
+        "unlock" => &["--password-stdin"],
         "set-providers" => &["--set", "--add", "--remove"],
         "put" => &["--replace", "--this-computer-only"],
         "this-computer-only" => &["--off"],
@@ -1025,7 +1026,7 @@ fn verb_flags(command: &str, subcommand: &str) -> FlagSpec {
             "--grant-requested",
             "--no-grants",
         ],
-        "bootstrap" => &["--check", "--json", password_cli::STDIN_FLAG],
+        "bootstrap" => &["--check", "--json", "--password-stdin"],
         "recover" => &["--passkey-secret-stdin", "--from-backup", "--set-aside"],
         _ => &[],
     };

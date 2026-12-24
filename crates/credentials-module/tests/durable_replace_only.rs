@@ -40,6 +40,11 @@ const ALLOWED: &[(&str, &str)] = &[
         "crates/credentials-core/src/resolver/aside.rs",
         "let moved = cleared.and_then(|()| std::fs::rename(data_dir, &aside));",
     ),
+    // A test's stand-in for the kernel's key memory, which a restart empties anyway.
+    (
+        "crates/credentials-core/src/resolver/password/key_memory.rs",
+        ".and_then(|()| std::fs::rename(&temp, self.file(name)))",
+    ),
     // Test code (#[cfg(test)] module files): moves fixture files and folders on purpose.
     (
         "crates/credentials-core/src/resolver/aside_tests.rs",

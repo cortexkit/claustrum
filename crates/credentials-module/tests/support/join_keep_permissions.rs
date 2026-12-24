@@ -95,8 +95,8 @@ impl Joining {
                 {"agentId":TWO.agent, "displayName":"Lin"},
             ]}))
         });
-        // The tests bring the device's key themselves. A key book that can't be read changes
-        // nothing about it.
+        // Each test registers the approving device's key itself. While the lists of paired
+        // devices and keys can't be read, the vault doesn't take that key away again.
         for method in ["callosum.paired_devices_read", "callosum.peer_keys_read"] {
             rig.answer(method, |_| Reply::RouteRefusal("busy".into()));
         }

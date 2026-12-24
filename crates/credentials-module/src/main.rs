@@ -24441,6 +24441,10 @@ mod tests {
     ///   warn!     Callosum self member mismatch: fixed text only, never either member id
     ///   warn!     fleet refusal: canonical operation, code and class only, with fixed
     ///             text distinguishing an operation refusal from a batch item refusal
+    ///   info!     this computer joined another fleet, and the vault wrote down which
+    ///             permissions counted until then, asks the person on an approval card to
+    ///             keep them, or stopped asking: fixed text, a fixed state word and two
+    ///             counts only; never a fleet, card, record, bot, repository or key name
     ///   info!     hub sharing off on the legacy launch path: fixed text only
     ///   warn/info! hub connection: missing ck-bus grant, or hub unavailable and
     ///             retrying; fixed text only, never credential or connection details
@@ -24512,6 +24516,7 @@ mod tests {
         let github_installations = include_str!("github_installations.rs");
         let config_gate = include_str!("config_gate.rs");
         let access_switches = include_str!("access_switches.rs");
+        let join_card = include_str!("access_cingulate_join.rs");
         let sources = [
             include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/main.rs")),
             include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/read_surface.rs")),
@@ -24587,6 +24592,7 @@ mod tests {
             include_str!("recovery_file_route.rs"),
             include_str!("recovery_passkey_route.rs"),
             access_switches,
+            join_card,
         ];
         let count = |shape: &str| -> usize {
             let pattern = format!("{shape}{}", "!(");
@@ -24604,7 +24610,7 @@ mod tests {
         let observed = (println, eprintln, writeln, tracing, other);
         assert_eq!(
             observed,
-            (3, 4, 1, 73, 0),
+            (3, 4, 1, 76, 0),
             "the daemon's output sites changed (println, eprintln, writeln, tracing, other). Before \
              updating this count, confirm the new site logs no secret and bounds any \
              request field -- then add it to the list in \
@@ -24693,6 +24699,24 @@ mod tests {
             );
             assert!(!output_site_arguments(&planted, &shapes).is_empty());
         }
+        let one_line_sites = |source| -> Vec<String> {
+            output_site_arguments(source, &shapes)
+                .into_iter()
+                .map(|(level, args)| {
+                    format!(
+                        "{level} {}",
+                        args.split_whitespace().collect::<Vec<_>>().join(" ")
+                    )
+                })
+                .collect()
+        };
+        assert_eq!(
+            one_line_sites(join_card),
+            [
+                "info target: \"claustrum\", code = %state, bots, keys, \"the card for the permissions from before the join changed\"",
+                "info target: \"claustrum\", bots, keys, \"stopped asking for the permissions from before the join\"",
+            ]
+        );
         let account_sites = output_site_arguments(sources[5], &shapes);
         assert_eq!(output_site_arguments(github_installations, &shapes).into_iter().map(|(level, args)| (level, args.split_whitespace().collect::<Vec<_>>().join(" "))).collect::<Vec<_>>(), vec![
             ("warn".into(), "code = \"invalid_request\", status, \"GitHub relay refused the vault's request\"".into()),
@@ -24709,11 +24733,11 @@ mod tests {
         assert!(policy_token.contains("\"credential.policy_token\""));
         assert!(output_site_arguments(policy_token, &shapes).is_empty());
         assert_eq!(
-            output_site_arguments(sources[14], &shapes),
-            vec![(
-                "warn".into(),
-                "target: \"fleet\", %op, %code, class = %error.class(), \"{message}\"".into(),
-            )]
+            one_line_sites(sources[14]),
+            [
+                "info target: \"claustrum\", bots = kept.bots, keys = kept.keys, \"wrote down which permissions counted before this computer joined another fleet\"",
+                "warn target: \"fleet\", %op, %code, class = %error.class(), \"{message}\"",
+            ]
         );
         assert_eq!(output_site_arguments(sources[15], &shapes), vec![
             ("info".into(), "target: \"federation\", \"vault sharing snapshot reconciliation recovered\"".into()),

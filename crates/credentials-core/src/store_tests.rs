@@ -5865,7 +5865,7 @@ fn workspace_login_transaction_checks_newer_scope_grant_and_keeps_refresh_token(
 fn the_newest_migration_version_is_pinned_because_the_manifest_declares_it() {
     assert_eq!(
         newest_migration_version(),
-        86,
+        87,
         "the newest migration changed. This value is DECLARED in the module manifest \
              as store_schema_version, so a supervisor comparing declared-against-actual \
              sees it. Update the literal, and note the manifest consequence."

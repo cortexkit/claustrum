@@ -7737,6 +7737,7 @@ over the ManagementSurface; `packages/client/src/index.ts` remains unextended.
 |---|---|---|---|
 | `manifest.propose_binding` | Mutate | `reserved:plexus` | `{agent_id, app_id, app_slug, repo}` |
 | `manifest.propose_bindings` | Mutate | `reserved:plexus` | `{agent_id, app_id, app_slug, repos}` |
+| `manifest.propose_groups` | Mutate | `reserved:plexus` | `{}` |
 | `manifest.approve` | Mutate | paired approver route, through the paired-device pipeline | `{envelope_b64url, signature_b64url}` |
 | `manifest.latest` | Query | `reserved:aft` | `{}` |
 | `manifest.watch` | Query, held subscription (`WATCH` delivery) | `reserved:aft`, `reserved:plexus` | `{}` |
@@ -7753,12 +7754,12 @@ fields, such as `remedy_member`, sit beside `code` and `class`. Successes are
 distinction (§ 1a).
 
 The manifest home is the home for Fonso secrets, not a separate setting. A `Single` or
-`Home` vault serves all seven operations locally. A `Remote` vault serves report_active
-locally and forwards latest and watch. It refuses both propose operations and active_status with `not_found`, and
+`Home` vault serves all eight operations locally. A `Remote` vault serves report_active
+locally and forwards latest and watch. It refuses the three propose operations and active_status with `not_found`, and
 gives approve the phone pipeline's `secret_home_elsewhere` with `remedy_member`
 naming the home, before checking phone registration. `RemoteSetupIncomplete`
 refuses latest, watch and report_active with `remote_setup_incomplete`/`permanent`
-and `remedy_member`, refuses both propose operations and active_status with `not_found`, and gives
+and `remedy_member`, refuses the three propose operations and active_status with `not_found`, and gives
 approve the phone pipeline's `remote_setup_incomplete` (with `remedy_member` when
 the self id is set). An unreadable role gives `store_error`/`transient`.
 
@@ -8021,6 +8022,65 @@ sends the same filing again to learn the card's id, and then withdraws it.
 
 See the [recorded replies](../crates/credentials-module/tests/fixtures/manifest-propose-bindings-v1/).
 
+#### One card for new groups
+
+`manifest.propose_groups {}` asks for the groups that the vault has learned since the bots
+got their permissions. In GitHub vocabulary v1.5 these are Cancel and repeat test runs, and
+Start test runs and releases. Service Connections calls it at its regular look, after its
+calls of `manifest.propose_bindings`. A vault that serves it advertises
+`bot-group-proposals/v1`. Admission is as for `manifest.propose_bindings`: only
+`reserved:plexus`, only in `grants` mode, and only on the vault that holds the Fonso secrets.
+The params are an empty object; anything else is `invalid_params`.
+
+The vault takes every live permission of a bot in a repository that lacks one of these
+groups, and drops:
+
+- a group that the person said no to for this bot, this repository and this group digest;
+- a group whose GitHub permissions the App's installation doesn't have. The two groups need
+  `actions: write`.
+
+All that is left goes on one card for all bots. A row names the holder, bot and repository,
+and only the missing groups. Read, Change and Send are never on this card. Otherwise it is a
+card like those for repositories: `grant-payload/v2`, `decision: "use"`, no replacements, no
+grant expiry, only this computer, open for 24 hours. A card has at most 64 rows, in the order
+of their row keys. The rows beyond that go on the next card, after this one is answered.
+
+At most one such card is open:
+
+- The same rows as on the open card: that card, whatever their order. A full card also stays
+  when more rows are waiting.
+- Other rows: a new card, and the old one is withdrawn.
+- No rows: the open card is withdrawn.
+- A card that the person has answered but whose signed record has not arrived is neither
+  replaced nor withdrawn.
+
+A yes adds a second grant beside the bot's first. Nothing is replaced, so a no or a lost
+record takes nothing away. The bot's repository is `already_bound` for
+`manifest.propose_bindings` with or without these groups, and
+[`bot_grants.active`](#reading-and-watching-bot-grants) doesn't change: it lists bots and
+repositories, never groups. The groups show in `permissions.list` and decide
+`credential.policy_token`.
+
+A no is remembered for each row and group of the card and never asked again by itself. To get
+such a group after all, a person removes the bot's row for the repository on the Permissions
+page and approves the card for that repository that follows; that yes also clears the no.
+
+The vault reads each App's installation at most once an hour, and again after five minutes if
+GitHub could not be read. A look by `manifest.propose_bindings` counts, too. While an
+installation can't be read, its rows stay on the open card and none are added; the other bots
+are not affected. So the card can appear up to an hour after a person accepts the new
+permission at GitHub.
+
+The result is exactly `{"status": "none", "rows": 0}` or
+`{"status": "pending", "card_id": "…", "rows": 39}`. `rows` is the number of rows on the open
+card. `card_id` is `null` until the vault knows the card's id. The refusals are listed under
+[domain refusals](#domain-refusals). `grant_revocations_pending` means that permissions may
+have been removed while this vault was off and it doesn't know them yet, or that the fleet is
+[paused](#pause-after-recovery-and-adoption); a yes must not outlive a removal. A refusal
+leaves the open card as it is.
+
+See the [recorded replies](../crates/credentials-module/tests/fixtures/manifest-propose-groups-v1/).
+
 ### Statement and proposer-filed consent card
 
 The decoded `statement_b64url` is RFC 8785 JCS (JSON Canonicalization Scheme)
@@ -8242,6 +8302,8 @@ In addition, callers outside each operation's admitted principal receive uniform
 | `manifest.propose_binding` | `transient` | `one_tap_disabled` (`policy` mode only); `fleet_unnamed` (`grants` mode only); `identity_unavailable`; `github_unavailable`; `stale_base`; `store_error` |
 | `manifest.propose_bindings` | `permanent` | `not_found` (not the home, or `policy` mode); `identity_mismatch`; `holder_not_bound`; `not_installed` (the App has no installation); `installation_unusable`; `installation_too_large`; `installation_permissions_invalid` |
 | `manifest.propose_bindings` | `transient` | `fleet_unnamed`; `identity_unavailable`; `github_unavailable`; `store_error` |
+| `manifest.propose_groups` | `permanent` | `not_found` (not the home, or `policy` mode) |
+| `manifest.propose_groups` | `transient` | `grant_revocations_pending`; `github_unavailable` (the 60 s ran out before anything was written); `store_error` |
 | `manifest.approve` — phone preflight | `permanent` | `phone_not_registered`; `secret_home_elsewhere` with `remedy_member`; `remote_setup_incomplete` (with `remedy_member` when known), exactly as `secret.approve` |
 | `manifest.approve` — phone preflight | `transient` | `pairing_unavailable`; `store_error`, exactly as `secret.approve` |
 | `manifest.approve` — after preflight | `permanent` | `manifest_setup_incomplete`; `approval_invalid`; `superseded`; `expired`; `policy_too_large`; `policy_binding_conflict`; `policy_identity_agent_mismatch` |

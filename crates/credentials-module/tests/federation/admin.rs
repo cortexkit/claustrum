@@ -1908,6 +1908,9 @@ fn the_manifest_shows_no_read_surface_op_can_trigger_a_send() {
         "manifest_propose_bindings.rs",
         "manifest_propose_bindings_samples.rs",
         "manifest_propose_bindings_tests.rs",
+        "manifest_propose_groups.rs",
+        "manifest_propose_groups_samples.rs",
+        "manifest_propose_groups_tests.rs",
         "manifest_propose_tests.rs",
         "manifest_tests.rs",
         // Signs only approval texts it has read, and calls Connected Devices, not the

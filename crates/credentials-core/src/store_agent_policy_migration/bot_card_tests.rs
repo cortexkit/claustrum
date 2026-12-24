@@ -250,7 +250,10 @@ async fn the_old_operation_offers_test_runs_only_with_the_installations_permissi
             .unwrap()
             .unwrap();
         let payload: serde_json::Value = serde_json::from_slice(&filing.payload_bytes).unwrap();
-        assert_eq!(payload["rows"][0]["groups"].as_array().unwrap().len(), groups);
+        assert_eq!(
+            payload["rows"][0]["groups"].as_array().unwrap().len(),
+            groups
+        );
     }
 }
 

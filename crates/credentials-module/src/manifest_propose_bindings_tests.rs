@@ -12,7 +12,7 @@ use credentials_core::{
 use rusqlite::Connection;
 use subc_protocol::{Flags, Frame, FrameType, Priority, PROTOCOL_VERSION};
 
-use super::super::tests::{deliver_approved, GRANT_FLEET, GRANT_MACHINE};
+use super::super::tests::{deliver_approved_at, GRANT_FLEET, GRANT_MACHINE};
 use super::*;
 use crate::{
     access_cingulate::{run_pass, Cingulate},
@@ -22,6 +22,8 @@ use crate::{
     },
 };
 
+#[path = "manifest_propose_groups_tests.rs"]
+mod groups;
 #[path = "manifest_propose_bindings_samples.rs"]
 mod samples;
 
@@ -46,12 +48,20 @@ const TWO: TestBot = TestBot {
     slug: "example-two-alfonso",
 };
 
+const THREE: TestBot = TestBot {
+    agent: "agent_example_three",
+    app_id: 20420,
+    slug: "example-three-alfonso",
+};
+const BOTS: [TestBot; 3] = [ONE, TWO, THREE];
+
 /// GitHub as each App sees it.
 #[derive(Default)]
 struct Github {
     installations: Mutex<BTreeMap<i64, Installation>>,
     down: Mutex<bool>,
     listing_reads: Mutex<usize>,
+    installation_reads: Mutex<usize>,
 }
 
 struct Installation {
@@ -84,6 +94,9 @@ impl Github {
 #[async_trait]
 impl HttpTransport for Github {
     async fn get(&self, url: &str, headers: &[(&str, &str)]) -> Result<HttpResponse, RefreshError> {
+        if !url.contains("&page=") {
+            *self.installation_reads.lock().unwrap() += 1;
+        }
         if *self.down.lock().unwrap() {
             return Self::reply(503, json!({"message":"synthetic outage"}));
         }
@@ -294,7 +307,7 @@ impl Rig {
         let (_, store, path, vault_root) = crate::tests::tmp_surface_with_store(SEED);
         let github = Arc::new(Github::default());
         let db = Connection::open(&path).unwrap();
-        for bot in [ONE, TWO] {
+        for bot in BOTS {
             let id = format!("github_app:{}", bot.slug);
             let credential = OAuthCredential {
                 access_token: "previous-token".to_owned().into(),
@@ -362,7 +375,7 @@ impl Rig {
         });
         rig.answer_approvals("consent.ack", |_, _| Reply::Ok(json!({"ok":true})));
         rig.answer("agent.github_identity", |params| {
-            let bot = [ONE, TWO]
+            let bot = BOTS
                 .into_iter()
                 .find(|bot| params["agent_id"] == bot.agent)
                 .unwrap();
@@ -523,7 +536,8 @@ impl Rig {
                 URL_SAFE_NO_PAD.decode(&card.payload).unwrap(),
             )
         };
-        deliver_approved(&self.store, &record, &payload).await;
+        let now = crate::secret_phone::APPROVAL_TEST_CLOCK_MS.get().unwrap();
+        deliver_approved_at(&self.store, &record, &payload, now as u64).await;
     }
 
     fn at(&self, now: i64) {

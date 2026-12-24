@@ -11,7 +11,7 @@ use credentials_core::{
     },
 };
 
-use super::*;
+use super::{groups::InstallationReads, *};
 use crate::{access_cingulate::take_back_bot_cards, secret_phone::approval_clock};
 
 pub const OP: &str = "manifest.propose_bindings";
@@ -64,7 +64,7 @@ pub async fn serve(
     outbound: Option<&OutboundClient>,
     phone: &Arc<PhoneRequests>,
     machine: Option<&str>,
-    http: Option<Arc<dyn HttpTransport>>,
+    (reads, http): (&InstallationReads, Option<Arc<dyn HttpTransport>>),
     principal: Option<&Principal>,
     params: &Value,
 ) -> ProposeAnswer {
@@ -82,7 +82,17 @@ pub async fn serve(
     let Some(outbound) = outbound else {
         return refusal("identity_unavailable", "transient");
     };
-    match propose(store, outbound, phone, machine, http, params, deadline).await {
+    match propose(
+        store,
+        outbound,
+        phone,
+        machine,
+        (reads, http),
+        params,
+        deadline,
+    )
+    .await
+    {
         Ok(reply) => ProposeAnswer::Reply(reply),
         Err(answer) => answer,
     }
@@ -93,7 +103,7 @@ async fn propose(
     outbound: &OutboundClient,
     phone: &Arc<PhoneRequests>,
     machine: Option<&str>,
-    http: Option<Arc<dyn HttpTransport>>,
+    (reads, http): (&InstallationReads, Option<Arc<dyn HttpTransport>>),
     params: ListParams,
     deadline: Instant,
 ) -> Result<Value, ProposeAnswer> {
@@ -107,6 +117,10 @@ async fn propose(
     .await?;
     let (repos, installation_permissions) =
         installation_states(store, http, &params, deadline).await?;
+    if !repos.is_empty() {
+        let permissions = Some(installation_permissions.clone());
+        reads.record(params.app_id, approval_clock()(), permissions);
+    }
     let input = BotGrantListInput {
         agent_id: params.agent_id,
         app_id: params.app_id,

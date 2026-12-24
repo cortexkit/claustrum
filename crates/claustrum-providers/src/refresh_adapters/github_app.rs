@@ -80,6 +80,16 @@ impl Installation {
             slug: self.app_slug.clone()?,
         })
     }
+
+    /// The installation's GitHub permissions, or `None` if GitHub gave a shape or a level
+    /// that this version doesn't know.
+    fn known_permissions(&self) -> Option<BTreeMap<String, String>> {
+        canonical_permissions(self.permissions.as_ref()).filter(|permissions| {
+            permissions
+                .values()
+                .all(|level| matches!(level.as_str(), "read" | "write" | "admin"))
+        })
+    }
 }
 
 enum InstallationDiscovery {
@@ -611,17 +621,11 @@ pub async fn mint_installation_token(
             // Approval must show the complete installation grant. Refresh does not
             // consume this metadata, so malformed metadata must not stop token serving.
             let installation_permissions =
-                canonical_permissions(token.installation.permissions.as_ref())
-                    .filter(|permissions| {
-                        permissions
-                            .values()
-                            .all(|level| matches!(level.as_str(), "read" | "write" | "admin"))
-                    })
-                    .ok_or_else(|| {
-                        GithubInstallationError::Discovery(RefreshError::Decode(
-                            "GitHub installation has invalid permissions".into(),
-                        ))
-                    })?;
+                token.installation.known_permissions().ok_or_else(|| {
+                    GithubInstallationError::Discovery(RefreshError::Decode(
+                        "GitHub installation has invalid permissions".into(),
+                    ))
+                })?;
             Ok(GithubInstallationOutcome::Minted(GithubInstallationToken {
                 access_token: token.access_token,
                 expires_at_ms: token.expires_at_ms,
@@ -632,6 +636,20 @@ pub async fn mint_installation_token(
         InstallationMintOutcome::Check(check) => Ok(GithubInstallationOutcome::Check(check)),
         InstallationMintOutcome::Suspended => Ok(GithubInstallationOutcome::Suspended),
     }
+}
+
+/// Read what GitHub lets the App's installation do, with one request and without a token.
+pub async fn read_installation_permissions(
+    record_id: &str,
+    cred: &OAuthCredential,
+    http: &dyn HttpTransport,
+) -> Result<BTreeMap<String, String>, GithubNarrowedInstallationError> {
+    let authorization = app_authorization(cred)?;
+    let headers = GithubAppAdapter::auth_headers(authorization.expose());
+    discover_narrowed_installation(record_id, cred, &headers, http)
+        .await?
+        .known_permissions()
+        .ok_or(GithubNarrowedInstallationError::GithubUnavailable)
 }
 
 /// Mint only for the caller's policy-selected `owner/repo` names and permissions.

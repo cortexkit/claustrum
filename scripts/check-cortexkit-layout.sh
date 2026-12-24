@@ -2,7 +2,7 @@
 # Fail if git tracks anything under .cortexkit/ outside the shared allowlist.
 #
 # .cortexkit/ holds internal documents and private scripts that git must never carry.
-# Only release notes, skills, rules, the worker guide and top-level project settings
+# Only release notes, rules, the worker guide and top-level project settings
 # files (.cortexkit/<module>.jsonc, which the supervisor reads) are tracked on purpose.
 #
 # Listing tracked files rather than tracked-and-ignored ones is the point: a private
@@ -17,7 +17,7 @@ if ! all="$(git ls-files -- .cortexkit)"; then
   exit 2
 fi
 bad="$(printf '%s\n' "$all" \
-  | grep -vE '^\.cortexkit/(release-notes/|skills/|rules/|WORKER\.md$|[a-z0-9-]+\.jsonc$)' \
+  | grep -vE '^\.cortexkit/(release-notes/|rules/|WORKER\.md$|[a-z0-9-]+\.jsonc$)' \
   | grep -v '^$' || true)"
 if [ -n "$bad" ]; then
   printf 'tracked outside the .cortexkit allowlist:\n%s\n' "$bad" >&2

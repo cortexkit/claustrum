@@ -6,7 +6,10 @@
 use std::path::Path;
 
 use super::*;
-use crate::{access_cingulate::join, tests::federation_fixture_support::wait_until};
+use crate::{
+    access_cingulate::join, manifest_propose::tests::deliver_approved,
+    tests::federation_fixture_support::wait_until,
+};
 use credentials_core::{
     agent_secret::{
         deposit_plaintext, AskingScope, FlowIdentity, SecretFlowApproval, SecretMaterial,
@@ -133,6 +136,7 @@ impl Joining {
                     name: KEY.into(),
                     kind: "agent_api_key".into(),
                     host: Some("api.search.test".into()),
+                    port: None,
                     path_prefix: Some("/v1".into()),
                     location: Some("authorization_bearer".into()),
                     origin: None,

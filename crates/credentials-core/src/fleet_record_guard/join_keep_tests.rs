@@ -218,6 +218,7 @@ impl Rig {
                         .iter()
                         .map(|repo| ((*repo).to_owned(), InstallationRepository::Usable))
                         .collect(),
+                    installation_permissions: std::collections::BTreeMap::new(),
                 },
                 Some(MACHINE),
                 || true,

@@ -103,7 +103,14 @@ impl LockedVault {
     }
 
     async fn recv(&mut self) -> Frame {
-        read_frame(&mut self.wire).await.unwrap().unwrap()
+        // A frame that never comes must fail the test, not hang it. The clock is paused, so
+        // these ten minutes pass at once when nothing else is left to run.
+        let frame = tokio::time::timeout(
+            std::time::Duration::from_secs(600),
+            read_frame(&mut self.wire),
+        );
+        let frame = frame.await.expect("the vault sent no frame");
+        frame.unwrap().unwrap()
     }
 
     async fn send(&mut self, ty: FrameType, channel: u16, epoch: u32, corr: u64, body: &Value) {

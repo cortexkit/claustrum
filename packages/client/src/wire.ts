@@ -680,11 +680,14 @@ export class ClaustrumClient {
   }
 
   /**
-   * Poll a proposal. Returns `pending` until an operator decides, then exactly once
-   * returns the token.
+   * Poll a proposal. Returns `pending` until a person decides, then the token. Persist
+   * the token before doing anything else with it.
    *
-   * THE TOKEN IS RETURNED ONCE. Persist it before doing anything else with it; a lost
-   * token needs a fresh ceremony, not a second poll.
+   * If the call fails before you have the token (the connection broke or timed out), poll
+   * again with the same input. For 10 minutes after the first collection the vault answers
+   * with a new token, and the one from the lost reply stops working, so use only the newest.
+   * Don't poll again once a token is saved: that replaces it. A vault before 0.6.0 answers
+   * `already_consumed` instead.
    */
   async enrollPoll(input: { requestId: string; requestSecret: string }): Promise<EnrollmentPollOutcome> {
     const response = await this.#callOnce('auth.enroll_poll', {

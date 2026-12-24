@@ -7,6 +7,8 @@
   again. Absent when unknown, which includes copies, keys and older vaults.
 - `scopes` also describes MCP sign-ins: what the server granted, not what was requested.
   Absent means unknown, never "nothing".
+- Documentation of `enrollPoll`: after a lost reply, poll again with the same input.
+  Vault 0.6.0 answers with a new token for 10 minutes.
 
 ## 0.27.2
 

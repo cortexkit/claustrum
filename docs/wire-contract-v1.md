@@ -13390,8 +13390,8 @@ delete items, list names in envelope order without duplicates. The prompts are:
 
 | Card | Sentence |
 | --- | --- |
-| Secret (including local program or SSH signing) | `Allow {who} to use the secret {name} {duration}.` The stored Fonso id supplies `{who}` when present; otherwise the stored scope owner with `reserved:` removed. `{duration}` is `once`, `for an hour`, `for a day` or `until you revoke it`. |
-| Batch of secret-use requests | `Approve {n} requests to use secrets: {name}, {name}, …` |
+| Secret (including local program or SSH signing) | `Allow {who} to use the secret {name} {duration}.` The stored Fonso id supplies `{who}` when present; otherwise the stored scope owner with `reserved:` removed. `{duration}` is `once`, `for an hour`, `for a day` or `until you revoke it`. If the permission also covers the Fonso's workers, `{who}` is followed by `and its workers`. |
+| Batch of secret-use requests | `Approve {n} requests from {who} to use {k} secrets {duration}: {name}, {name}, …` For one secret, `one secret`. `{who}` is as above, or `the automation {flow id}`. Requests from several say `from {m} different askers`, followed by `and their workers` if all of them include workers, or `, some with their workers,` if only some do. `{duration}` is `once`, `for an hour`, `for a day` or `until you revoke them`; it is left out for automations. The number of secrets counts each name once, also when the list of names is shortened. |
 | Single flow | `Allow the automation {flow id} to use the secret {name}.` |
 | Connect a key to a flow | `Allow the automation {flow} to use the {provider} key you connect to it.` |
 | Bot binding | `Apply the bot repository changes for {n} bots.` |

@@ -105,6 +105,7 @@ fn desktop_use_item(pending: &Pending, owner: &str) -> DesktopSecretItem {
             .agent_id
             .clone()
             .unwrap_or_else(|| owner.strip_prefix("reserved:").unwrap_or(owner).to_owned()),
+        workers: pending.coverage.as_deref() == Some("agent_and_workers"),
     }
 }
 
@@ -664,6 +665,8 @@ impl EncryptedStore {
                     Some(card) => items.push(DesktopSecretItem::Use {
                         name: card.name().to_owned(),
                         who: card.who(),
+                        // Only a signed permission record covers workers, never this answer.
+                        workers: false,
                     }),
                     None => {
                         first_failure.get_or_insert("approval_invalid");

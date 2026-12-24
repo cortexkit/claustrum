@@ -1552,7 +1552,7 @@ async fn desktop_confirm_summary_uses_stored_requests_for_each_card() {
         &stand,
         "secret.approve",
         use_params(&[a, b, c], COMPUTER_FP, NOW, "hour"),
-        "Approve 3 requests to use secrets: operations-key, secondary-key",
+        "Approve 3 requests from 2 different askers to use 2 secrets for an hour: operations-key, secondary-key",
     )
     .await;
     let flow = flow_item(&rig, NAME, "daily-import", 4);

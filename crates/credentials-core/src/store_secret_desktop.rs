@@ -324,6 +324,8 @@ pub(super) enum DesktopSecretItem {
     Use {
         name: String,
         who: String,
+        /// Whether the permission also covers the workers of `who`.
+        workers: bool,
     },
     Flow {
         name: String,
@@ -339,7 +341,7 @@ pub(super) enum DesktopSecretItem {
 pub(super) fn secret_summary(items: &[DesktopSecretItem], duration: &str) -> String {
     use DesktopSecretItem::{Delete, Flow, Use};
     match items {
-        [Use { name, who }] => {
+        [Use { name, who, workers }] => {
             let duration = match duration {
                 "once" => " once.",
                 "hour" => " for an hour.",
@@ -347,7 +349,12 @@ pub(super) fn secret_summary(items: &[DesktopSecretItem], duration: &str) -> Str
                 "permanent" => " until you revoke it.",
                 _ => unreachable!("checked secret approval duration"),
             };
-            summary(&["Allow ", " to use the secret ", duration], &[who, name])
+            let use_it = if *workers {
+                " and its workers to use the secret "
+            } else {
+                " to use the secret "
+            };
+            summary(&["Allow ", use_it, duration], &[who, name])
         }
         [Flow { name, flow }] => summary(
             &["Allow the automation ", " to use the secret ", "."],
@@ -371,6 +378,9 @@ pub(super) fn secret_summary(items: &[DesktopSecretItem], duration: &str) -> Str
             ],
             &[name],
         ),
+        items if matches!(items.first(), Some(Use { .. } | Flow { .. })) => {
+            uses_summary(items, duration)
+        }
         items => {
             let mut seen = std::collections::HashSet::new();
             let mut grants = 0;
@@ -395,12 +405,70 @@ pub(super) fn secret_summary(items: &[DesktopSecretItem], duration: &str) -> Str
                 )
             }) {
                 format!("Delete {} secrets and their {grants} grants, including synced values on all your computers: ", names.len())
-            } else if matches!(items.first(), Some(Delete { .. })) {
-                format!("Delete {} secrets and their {grants} grants: ", names.len())
             } else {
-                format!("Approve {} requests to use secrets: ", items.len())
+                format!("Delete {} secrets and their {grants} grants: ", names.len())
             };
             summary(&[&prefix, ""], &[&names.join(", ")])
+        }
+    }
+}
+
+/// The sentence for several requests. The person sees no other text that the app can't
+/// choose, so it says who gets the secrets, how many there are and for how long, also when
+/// the names don't fit.
+fn uses_summary(items: &[DesktopSecretItem], duration: &str) -> String {
+    use DesktopSecretItem::{Delete, Flow, Use};
+    let mut askers = Vec::new();
+    let mut names: Vec<&str> = Vec::new();
+    for item in items {
+        let (asker, name) = match item {
+            Use { name, who, workers } => (("", who.as_str(), *workers), name),
+            Flow { name, flow } => (("the automation ", flow.as_str(), false), name),
+            // Refused before a summary is made.
+            Delete { name, .. } => (("", "", false), name),
+        };
+        if !askers.contains(&asker) {
+            askers.push(asker);
+        }
+        if !names.contains(&name.as_str()) {
+            names.push(name);
+        }
+    }
+    let duration = match duration {
+        "once" => " once",
+        "hour" => " for an hour",
+        "session" => " for a day",
+        "permanent" => " until you revoke them",
+        // An automation keeps its keys as long as its version stays.
+        _ => "",
+    };
+    let secrets = match names.len() {
+        1 => "one secret".to_owned(),
+        count => format!("{count} secrets"),
+    };
+    let to_use = format!(" to use {secrets}{duration}: ");
+    let names = names.join(", ");
+    match askers.as_slice() {
+        [(kind, who, workers)] => summary(
+            &[
+                &format!("Approve {} requests from {kind}", items.len()),
+                &format!("{}{to_use}", if *workers { " and its workers" } else { "" }),
+                "",
+            ],
+            &[who, &names],
+        ),
+        askers => {
+            let workers = match askers.iter().filter(|asker| asker.2).count() {
+                0 => "",
+                all if all == askers.len() => " and their workers",
+                _ => ", some with their workers,",
+            };
+            let prefix = format!(
+                "Approve {} requests from {} different askers{workers}{to_use}",
+                items.len(),
+                askers.len()
+            );
+            summary(&[&prefix, ""], &[&names])
         }
     }
 }
@@ -732,10 +800,49 @@ impl EncryptedStore {
 
 #[cfg(test)]
 mod tests {
-    use super::FleetSignature;
+    use super::{secret_summary, DesktopSecretItem, FleetSignature};
     use base64::{prelude::BASE64_URL_SAFE_NO_PAD, Engine as _};
     use serde_json::Value;
     use sha2::{Digest, Sha256};
+
+    #[test]
+    fn requests_that_differ_in_who_how_many_or_how_long_have_different_sentences() {
+        let uses = |name: &str, who: &str, workers| DesktopSecretItem::Use {
+            name: name.into(),
+            who: who.into(),
+            workers,
+        };
+        let flow = |name: &str, flow: &str| DesktopSecretItem::Flow {
+            name: name.into(),
+            flow: flow.into(),
+        };
+        let long = "n".repeat(300);
+        let cases = [
+            (vec![uses("a", "x", false)], "permanent", "Allow x to use the secret a until you revoke it."),
+            (vec![uses("a", "x", true)], "permanent", "Allow x and its workers to use the secret a until you revoke it."),
+            (vec![uses("a", "x", false), uses("b", "x", false)], "once", "Approve 2 requests from x to use 2 secrets once: a, b"),
+            (vec![uses("a", "x", false), uses("b", "x", false)], "permanent", "Approve 2 requests from x to use 2 secrets until you revoke them: a, b"),
+            (vec![uses("a", "x", true), uses("b", "x", true)], "permanent", "Approve 2 requests from x and its workers to use 2 secrets until you revoke them: a, b"),
+            (vec![uses("a", "x", false), uses("a", "x", false)], "session", "Approve 2 requests from x to use one secret for a day: a"),
+            (vec![uses("a", "x", false), uses("b", "y", false)], "hour", "Approve 2 requests from 2 different askers to use 2 secrets for an hour: a, b"),
+            (vec![uses("a", "x", true), uses("b", "y", false)], "permanent", "Approve 2 requests from 2 different askers, some with their workers, to use 2 secrets until you revoke them: a, b"),
+            (vec![uses("a", "x", true), uses("b", "y", true)], "permanent", "Approve 2 requests from 2 different askers and their workers to use 2 secrets until you revoke them: a, b"),
+            (vec![flow("a", "report"), flow("b", "report")], "version", "Approve 2 requests from the automation report to use 2 secrets: a, b"),
+        ];
+        let mut seen = std::collections::HashSet::new();
+        for (items, duration, sentence) in cases {
+            assert_eq!(secret_summary(&items, duration), sentence);
+            assert!(seen.insert(sentence));
+        }
+        // Long names are cut, never what the person decides about.
+        let cut = secret_summary(
+            &[uses(&long, &long, true), uses("b", &long, true)],
+            "permanent",
+        );
+        assert!(cut.chars().count() <= 200, "{cut}");
+        assert!(cut.starts_with("Approve 2 requests from nnn"));
+        assert!(cut.contains("… and its workers to use 2 secrets until you revoke them: nnn"));
+    }
 
     /// The library's cases for the reader of a document that a card approves together with
     /// grants, through the check that `secret.approve` makes for its envelope.

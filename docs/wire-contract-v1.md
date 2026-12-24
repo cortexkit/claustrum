@@ -6110,8 +6110,12 @@ target, command and working directory, and for SSH the same key.
 
 **How a caller waits.** It repeats the same call about every 2 seconds. The wait ends with
 `released` (`signed` for `secret.ssh_sign`), with `pending_limit` and `reason: "declined"`,
-or when `request_id` changes: the earlier card is then over without a yes, and this call has
-filed the next one. A module that waits this way declares `secret-use-fleet/v1` in
+or when the request runs out. When `request_id` changes, the earlier card is over and this
+call has filed the next one. At or after the last `expires_at_ms` the caller got for the
+earlier card, that means that the request ran out, and the caller stops. Before that end the
+caller goes on and waits for the new card, which the person sees: for example, two commands
+of one chat waited for the same card, the person said "once", and the other command used that
+permission up. A module that waits this way declares `secret-use-fleet/v1` in
 `capabilities.provides`. A vault moves to fleet mode only when AFT, and Cerebellum where it
 is installed, declare it (see [Secrets switch admin
 operations](#secrets-switch-admin-operations)). The [recorded

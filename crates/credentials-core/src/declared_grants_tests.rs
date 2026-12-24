@@ -313,8 +313,10 @@ fn declared_grants_vectors() -> serde_json::Value {
 fn declared_grants_v3_1_vectors() -> serde_json::Value {
     let mut emitted = declared_grants_vectors();
     emitted["version"] = json!(3.1);
+    // Version 3.1 predates the relay sign-in's approval row.
     emitted["templates"] = DECLARED_GRANT_APPROVAL_TEMPLATES
         .iter()
+        .take(5)
         .map(|(shape, template)| json!({"shape":shape,"template":template}))
         .collect();
     let cases = emitted["cases"].as_array_mut().unwrap();
@@ -351,6 +353,97 @@ fn declared_grants_v3_1_vectors() -> serde_json::Value {
         cases.push(declared_grant_case(case, module_id, declaration));
     }
     emitted
+}
+
+fn declared_grants_v3_2_vectors() -> serde_json::Value {
+    let mut emitted = declared_grants_v3_1_vectors();
+    emitted["version"] = json!(3.2);
+    emitted["templates"] = DECLARED_GRANT_APPROVAL_TEMPLATES
+        .iter()
+        .map(|(shape, template)| json!({"shape":shape,"template":template}))
+        .collect();
+    let both = json!([
+        {"exact":"relay:github","operation":"read"},
+        {"exact":"relay:github-apps","operation":"read"}
+    ]);
+    let cases = emitted["cases"].as_array_mut().unwrap();
+    for (case, module_id, grants) in [
+        ("relay-sign-ins", "plexus", both.clone()),
+        ("relay-sign-ins-other-principal", "striatum", both),
+        (
+            "relay-sign-in-other-operation",
+            "plexus",
+            json!([{"exact":"relay:github","operation":"list"}]),
+        ),
+        (
+            "relay-sign-in-other-exact-id",
+            "plexus",
+            json!([{"exact":"relay:github-other","operation":"read"}]),
+        ),
+    ] {
+        let declaration = json!({"v":1,"grants":grants});
+        cases.push(declared_grant_case(case, module_id, declaration));
+    }
+    emitted
+}
+
+#[test]
+fn declared_grants_v3_2_vectors_add_the_relay_sign_ins() {
+    use sha2::{Digest, Sha256};
+
+    let bytes = serde_json::to_vec_pretty(&declared_grants_v3_2_vectors()).unwrap();
+    let pinned = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/vectors/declared-grants-v3.2.json");
+    let sums_path = pinned.with_file_name("declared-grants-v3.2.SHA256SUMS");
+    let sums = format!("{:x}  declared-grants-v3.2.json\n", Sha256::digest(&bytes));
+    if std::env::var_os("CK_EMIT_SECRET_VECTORS").is_some() {
+        std::fs::write(&pinned, bytes).unwrap();
+        std::fs::write(&sums_path, &sums).unwrap();
+        println!("emitted declared-grant v3.2 cases including the relay sign-ins");
+    } else {
+        let expected = std::fs::read(&pinned).expect("pinned declared-grant v3.2 vectors");
+        assert_eq!(bytes, expected, "declared-grant v3.2 vectors changed");
+        assert_eq!(std::fs::read_to_string(&sums_path).unwrap(), sums);
+    }
+}
+
+/// Key sync brings the relay's records to computers where nobody gave a hand grant.
+#[test]
+fn a_declared_relay_sign_in_is_listed_and_read_without_a_hand_grant() {
+    let (_root, store) = rig("relay-declaration", 226);
+    let relays = ["relay:github", "relay:github-apps"];
+    for id in relays.into_iter().chain(["relay:github-other"]) {
+        store
+            .create_audited(id, &api_record(), AuditCtx::admin(AuditOp::Put))
+            .unwrap();
+    }
+    let declaration = json!({"v":1,"grants":[
+        {"exact":"relay:github","operation":"read"},
+        {"exact":"relay:github-apps","operation":"read"},
+        {"exact":"relay:github-other","operation":"read"}
+    ]});
+    for (module_id, expected) in [("plexus", &relays[..]), ("striatum", &[])] {
+        let (set, _) = parse_declared_grants(module_id, &declaration);
+        let readable: Vec<_> = relays
+            .into_iter()
+            .chain(["relay:github-other"])
+            .filter(|id| {
+                store
+                    .read_grant_covers("reserved", module_id, id, GrantOperation::Read, &set)
+                    .unwrap()
+            })
+            .collect();
+        assert_eq!(readable, expected, "{module_id}");
+        let (watched, _) = store
+            .watch_scoped_snapshot("reserved", module_id, &set)
+            .unwrap();
+        let listed: Vec<_> = watched
+            .rows
+            .iter()
+            .map(|row| row.id.as_str())
+            .collect();
+        assert_eq!(listed, expected, "{module_id}");
+    }
 }
 
 #[test]

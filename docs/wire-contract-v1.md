@@ -649,6 +649,7 @@ get no declared grants. `origin` is recorded but does not gate admission.
 | `{"category":"<category>","operation":"<operation>"}` | `read`, `list`, `deposit` |
 | `{"audience":"<audience>","operation":"account_token"}` | `account_token` |
 | `{"exact":"opaque:cortexkit-github","operation":"installation_token"}` | `installation_token`, only for `reserved:entorhinal` |
+| `{"exact":"relay:github","operation":"read"}`, `{"exact":"relay:github-apps","operation":"read"}` | `read`, only for `reserved:plexus` |
 
 The operation string is checked against this closed set before other entry validation.
 Other strings are skipped with reason `operation`, even when they are valid hand-grant
@@ -656,6 +657,12 @@ operations: `sign`, `open`, `seal` and `policy_token` are not declarable, and
 `account_token` is declarable only with an audience selector. `installation_token` is
 declarable only in entorhinal's declaration and only with that exact selector; another
 principal, selector kind or exact id is skipped with reason `operation`.
+`read` of an exact id is declarable only in plexus's declaration and only for
+`relay:github` and `relay:github-apps`, the sign-ins for GitHub events; any other is
+skipped with reason `selector`. `ck account relay connect` stores these records on one
+computer and key sync brings them to the others, where nobody ran that command. They then
+appear in `credential.list_scoped` and `auth.watch_scoped` as with a hand grant. A record
+that doesn't exist is absent there. An older vault skips only these entries.
 Every whitelisted entry must also pass the same full-tuple validation as `ck auth grant`
 for the reserved module, selector kind, selector and operation. Category names must satisfy
 the vault's category-name grammar; `deposit` is valid only for `browser-session`.
@@ -807,7 +814,7 @@ reference, and after the reference is removed.
 
 #### Approval wording
 
-The code in `crates/credentials-core/src/store_declared_grants.rs` is the source of the wording, pinned with the live category table in `crates/credentials-core/tests/vectors/declared-grants-v3.1.json` and its companion `declared-grants-v3.1.SHA256SUMS`. The published v1, v2 and v3 samples remain byte-identical. V1's parser cases and legacy approval wording are still checked against live code; v2 and v3 are checked against their published checksums. Regenerate v3.1 with `CK_EMIT_SECRET_VECTORS=1 cargo test --locked -p credentials-core --features test-support --lib declared_grants_v3_1_vectors_add_the_installation_token_case_and_refusals`.
+The code in `crates/credentials-core/src/store_declared_grants.rs` is the source of the wording, pinned with the live category table in `crates/credentials-core/tests/vectors/declared-grants-v3.2.json` and its companion `declared-grants-v3.2.SHA256SUMS`. The published v1, v2, v3 and v3.1 samples remain byte-identical. V1's parser cases and legacy approval wording are still checked against live code; v2 and v3 are checked against their published checksums. Regenerate v3.2 with `CK_EMIT_SECRET_VECTORS=1 cargo test --locked -p credentials-core --features test-support --lib declared_grants_v3_2_vectors_add_the_relay_sign_ins`.
 
 The following is **the vault's approval text** for desktop daemon-approval screens.
 Substitute the category's plain name from the table below and the literal audience;
@@ -820,6 +827,7 @@ fall back to raw JSON for an unrecognized declaration shape.
 | Category `deposit` | Save browser sign-ins into the vault (&lt;category name&gt;) |
 | Audience `account_token` | Get short-lived CortexKit account tokens for &lt;audience&gt; |
 | Exact `installation_token` | Get short-lived GitHub tokens to clone repositories through the CortexKit GitHub App |
+| Exact `read` | Read the sign-in that receives GitHub events through CortexKit's server |
 
 The table covers the current catalog's purpose categories and native families, plus
 its built-in browser-session and GitHub App families (`CredentialCategory`,

@@ -22,6 +22,10 @@ const AUDIENCE_ACCOUNT_TOKEN_APPROVAL_TEMPLATE: &str =
     "Get short-lived CortexKit account tokens for <audience>";
 const EXACT_INSTALLATION_TOKEN_APPROVAL_TEMPLATE: &str =
     "Get short-lived GitHub tokens to clone repositories through the CortexKit GitHub App";
+const EXACT_READ_APPROVAL_TEMPLATE: &str =
+    "Read the sign-in that receives GitHub events through CortexKit's server";
+/// The person's sign-in at the GitHub relay, and the one for the bots' own Apps.
+const GITHUB_RELAY_RECORD_IDS: [&str; 2] = ["relay:github", "relay:github-apps"];
 
 /// Desktop approval templates in the order used by the wire contract.
 pub const DECLARED_GRANT_APPROVAL_TEMPLATES: &[(&str, &str)] = &[
@@ -36,6 +40,7 @@ pub const DECLARED_GRANT_APPROVAL_TEMPLATES: &[(&str, &str)] = &[
         "Exact `installation_token`",
         EXACT_INSTALLATION_TOKEN_APPROVAL_TEMPLATE,
     ),
+    ("Exact `read`", EXACT_READ_APPROVAL_TEMPLATE),
 ];
 
 /// Category plain names in wire-contract order; unlisted categories keep their raw name.
@@ -79,6 +84,9 @@ pub fn declared_grant_approval_sentence(grant: &DeclaredGrant) -> Option<String>
         }
         (SelectorKind::Exact, GrantOperation::InstallationToken) => {
             return Some(EXACT_INSTALLATION_TOKEN_APPROVAL_TEMPLATE.to_owned());
+        }
+        (SelectorKind::Exact, GrantOperation::Read) => {
+            return Some(EXACT_READ_APPROVAL_TEMPLATE.to_owned());
         }
         _ => return None,
     };
@@ -197,18 +205,36 @@ pub struct DeclarationDiagnostics {
     pub skipped_count: usize,
 }
 
+/// The only records a module may declare by id. Everything else by id needs a hand grant.
+fn exact_is_declarable(module_id: &str, grant: &DeclaredGrant) -> bool {
+    match grant.operation {
+        GrantOperation::InstallationToken => {
+            module_id == "entorhinal" && grant.selector == CORTEXKIT_GITHUB_RECORD_ID
+        }
+        // `ck account relay connect` writes these records on one computer and key sync brings
+        // them to the others, where nobody ran the command that adds the hand grant.
+        GrantOperation::Read => {
+            module_id == "plexus" && GITHUB_RELAY_RECORD_IDS.contains(&grant.selector.as_str())
+        }
+        _ => false,
+    }
+}
+
 fn validate_declared_grant(module_id: &str, grant: &DeclaredGrant) -> Result<(), &'static str> {
     // Check the closed string vocabulary before the broader hand-grant validator.
     match (grant.selector_kind, grant.operation.as_str()) {
         (SelectorKind::Category, "read" | "list" | "deposit")
         | (SelectorKind::Audience, "account_token")
-        | (SelectorKind::Exact, "installation_token") => {}
+        | (SelectorKind::Exact, "installation_token" | "read") => {}
         _ => return Err("operation"),
     }
-    if grant.operation == GrantOperation::InstallationToken
-        && (module_id != "entorhinal" || grant.selector != CORTEXKIT_GITHUB_RECORD_ID)
-    {
-        return Err("operation");
+    if grant.selector_kind == SelectorKind::Exact && !exact_is_declarable(module_id, grant) {
+        // `read` by category is declarable, so there the id is what doesn't fit.
+        return Err(if grant.operation == GrantOperation::Read {
+            "selector"
+        } else {
+            "operation"
+        });
     }
     validate_read_grant(
         "reserved",
@@ -240,7 +266,10 @@ fn parse_entry(module_id: &str, value: &serde_json::Value) -> Result<DeclaredGra
     } else if entry.contains_key("audience") {
         (SelectorKind::Audience, "audience")
     } else if entry.contains_key("exact")
-        && entry.get("operation").and_then(|v| v.as_str()) == Some("installation_token")
+        && matches!(
+            entry.get("operation").and_then(|v| v.as_str()),
+            Some("installation_token" | "read")
+        )
     {
         (SelectorKind::Exact, "exact")
     } else {
@@ -257,6 +286,7 @@ fn parse_entry(module_id: &str, value: &serde_json::Value) -> Result<DeclaredGra
         (SelectorKind::Category, "deposit") => GrantOperation::Deposit,
         (SelectorKind::Audience, "account_token") => GrantOperation::AccountToken,
         (SelectorKind::Exact, "installation_token") => GrantOperation::InstallationToken,
+        (SelectorKind::Exact, "read") => GrantOperation::Read,
         _ => return Err("operation"),
     };
     if entry

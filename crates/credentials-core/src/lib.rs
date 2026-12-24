@@ -207,7 +207,7 @@ pub use refresh_adapters::{
 };
 pub use resolver::{
     bootstrap, resolve, CredentialManager, KeySource, KeychainCli, MasterKeyError, MasterKeyStore,
-    OperatorPathStore, ResolverConfig, SecretService,
+    OperatorPathStore, ResolverConfig, SecretService, SystemCredential,
 };
 pub use store::{
     handle_hash, mint_handle, payload_hash, refresh_token_hash, DepositCookieOutcome,

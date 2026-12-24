@@ -141,3 +141,10 @@ hpke = "0.13"
 # 13.6 s and drops to about 1 s with this. Release builds are already optimised.
 [profile.dev.package.sha2]
 opt-level = 3
+
+# Argon2id spends its memory cost in tight loops; unoptimised, each vault-password
+# derivation in a test takes many seconds. Release builds are already optimised.
+[profile.dev.package.argon2]
+opt-level = 3
+[profile.dev.package.blake2]
+opt-level = 3

@@ -6,7 +6,7 @@ use super::{
     RecoveryChangeActor, RecoveryKey, RecoveryRowError, WrapFile, WrapOpenError, WrapRead,
 };
 use crate::{
-    resolver::{KeySlot, MasterKeyStore, RecoveryCustody, RecoveryCustodyError},
+    resolver::{install_recovered, KeySlot, MasterKeyStore, RecoveryCustody, RecoveryCustodyError},
     store::EncryptedStore,
     usable::read_db_key_id_read_only,
     KeyId, MasterKey,
@@ -210,6 +210,9 @@ impl RecoveryCustody {
     /// Install only into the missing Current slot, then verify the installed key by id.
     /// The caller must still hold the lease used for the custody preflight.
     pub fn install_current(&self, key: &MasterKey) -> Result<(), RecoveryCustodyError> {
+        if let Some(new_password) = &self.new_password {
+            return install_recovered(&self.config.data_dir, new_password, key);
+        }
         self.install_with_backend(key, self.config.source.backend().as_ref())
     }
 

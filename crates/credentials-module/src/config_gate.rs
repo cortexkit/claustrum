@@ -95,32 +95,45 @@ impl Gate {
             }
             return Ok(true);
         }
-        if frame.header.ty == FrameType::Request && op.as_deref() == Some(CONFIG_REVIEW_OP) {
-            let (ty, body) = match serde_json::from_slice::<ConfigReviewRequest>(&frame.body) {
-                Ok(request) => (FrameType::Response, serde_json::to_vec(&review(request))),
-                Err(_) => (
-                    FrameType::Error,
-                    serde_json::to_vec(&subc_protocol::ErrorBody::new(
-                        "invalid_request",
-                        "invalid config.review snapshots",
-                    )),
-                ),
-            };
-            let response = Frame::build_with_version(
-                frame.header.ver,
-                ty,
-                crate::control_flags(),
-                0,
-                0,
-                frame.header.corr,
-                body.map_err(ModuleError::Json)?,
-            )
-            .map_err(|e| ModuleError::Message(e.to_string()))?;
+        if let Some(response) = review_answer(frame)? {
             crate::send(&self.writer, response).await?;
             return Ok(true);
         }
         Ok(false)
     }
+}
+
+/// The answer to a channel-0 `config.review`, or `None` for any other frame. It needs
+/// nothing but the request, so a locked vault can still check a settings change.
+pub(crate) fn review_answer(frame: &Frame) -> Result<Option<Frame>, ModuleError> {
+    let is_review = frame.header.channel == 0
+        && frame.header.ty == FrameType::Request
+        && serde_json::from_slice::<serde_json::Value>(&frame.body)
+            .is_ok_and(|body| body["op"] == CONFIG_REVIEW_OP);
+    if !is_review {
+        return Ok(None);
+    }
+    let (ty, body) = match serde_json::from_slice::<ConfigReviewRequest>(&frame.body) {
+        Ok(request) => (FrameType::Response, serde_json::to_vec(&review(request))),
+        Err(_) => (
+            FrameType::Error,
+            serde_json::to_vec(&subc_protocol::ErrorBody::new(
+                "invalid_request",
+                "invalid config.review snapshots",
+            )),
+        ),
+    };
+    Frame::build_with_version(
+        frame.header.ver,
+        ty,
+        crate::control_flags(),
+        0,
+        0,
+        frame.header.corr,
+        body.map_err(ModuleError::Json)?,
+    )
+    .map(Some)
+    .map_err(|e| ModuleError::Message(e.to_string()))
 }
 
 /// Review uses the supplied immutable base, not a newly resolved old configuration.

@@ -1,0 +1,560 @@
+use super::*;
+use crate::resolver::{self, OperatorPathStore};
+use crate::store::EncryptedStore;
+use crate::test_support::TestTempDir;
+use cortexkit_store::{open_sqlite, Isolation, SqliteStore, StorageBackend, StorageDescriptor};
+use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::path::PathBuf;
+
+/// The cheapest settings that a file may have, so a test spends no time on them.
+const CHEAP: Cost = Cost {
+    m_kib: 32 * 1024,
+    t: 1,
+    p: 1,
+};
+const FIRST: &str = "correct horse battery";
+const SECOND: &str = "staple correct horse";
+
+fn password(text: &str) -> VaultPassword {
+    VaultPassword::new(&Secret::new(text.to_owned())).unwrap()
+}
+
+struct Vault {
+    root: TestTempDir,
+    dir: PathBuf,
+}
+
+impl Vault {
+    fn new(tag: &str) -> Self {
+        let root = TestTempDir::new(format!("password-{tag}-{}", std::process::id()));
+        let dir = root.canonicalize().unwrap().join("claustrum");
+        std::fs::create_dir(&dir).unwrap();
+        Self { root, dir }
+    }
+
+    fn bootstrapped(tag: &str) -> (Self, MasterKey) {
+        let vault = Self::new(tag);
+        let key = PasswordStore::system()
+            .bootstrap_with(&vault.dir, &password(FIRST), CHEAP)
+            .unwrap();
+        (vault, key)
+    }
+
+    fn file(&self) -> PathBuf {
+        self.dir.with_file_name("claustrum-key").join(FILE_NAME)
+    }
+
+    fn config(&self) -> ResolverConfig {
+        ResolverConfig {
+            data_dir: self.dir.clone(),
+            source: KeySource::Password,
+        }
+    }
+
+    fn restart_computer(&self) {
+        PasswordStore::system().restart_computer_for_test(&self.dir);
+    }
+
+    fn opens_with(&self, text: &str, key: &MasterKey) -> bool {
+        self.restart_computer();
+        match PasswordStore::system().unlock(&self.dir, &password(text), Some(key.key_id())) {
+            Ok(()) => {
+                let opened = resolver::resolve_for_db_read_only(&self.config(), key.key_id());
+                same_key(&opened.unwrap(), key)
+            }
+            Err(MasterKeyError::WrongPassword) => false,
+            Err(error) => panic!("{error}"),
+        }
+    }
+
+    fn open_store(&self) -> SqliteStore {
+        open_sqlite(&StorageDescriptor {
+            module_id: crate::contract::MODULE_ID.into(),
+            storage_namespace: crate::contract::STORAGE_NAMESPACE.into(),
+            isolation: Isolation::Module,
+            backend: StorageBackend::Sqlite {
+                path: self.dir.join("store.db").to_string_lossy().into_owned(),
+            },
+        })
+        .unwrap()
+    }
+}
+
+#[test]
+fn a_new_password_accepts_12_characters_and_refuses_11() {
+    let new = |text: &str| VaultPassword::new(&Secret::new(text.to_owned()));
+    assert!(new("123456789012").is_ok());
+    assert!(matches!(
+        new("12345678901"),
+        Err(MasterKeyError::PasswordTooShort)
+    ));
+    // Characters count, not bytes, and an accent typed separately is part of its letter.
+    assert!(new(&"\u{e9}".repeat(12)).is_ok());
+    assert!(new(&"\u{e9}".repeat(11)).is_err());
+    assert!(new(&"e\u{301}".repeat(12)).is_ok());
+    assert!(new(&"e\u{301}".repeat(11)).is_err());
+}
+
+#[test]
+fn a_password_and_its_keys_are_never_printed() {
+    let password = password(FIRST);
+    assert!(!format!("{password:?}").contains("horse"));
+    let key = WrappingKey::new([0xab; WRAPPING_KEY_BYTES]);
+    assert_eq!(format!("{key:?}"), "<redacted>");
+}
+
+#[test]
+fn a_vault_with_a_password_is_locked_after_a_restart_until_the_password_is_entered() {
+    let (vault, key) = Vault::bootstrapped("unlock");
+    let store = PasswordStore::system();
+    assert_eq!(
+        resolver::read_key_source(&vault.dir).unwrap(),
+        Some(KeySource::Password)
+    );
+    assert_eq!(
+        std::fs::read_to_string(vault.dir.join("key-source")).unwrap(),
+        "version:1\npassword\n"
+    );
+    assert!(!store.is_locked(&vault.dir).unwrap());
+    vault.restart_computer();
+    assert!(store.is_locked(&vault.dir).unwrap());
+    let error = resolver::resolve(&vault.config(), None).unwrap_err();
+    assert!(matches!(error, MasterKeyError::PasswordNeeded), "{error}");
+    assert!(error.is_vault_locked());
+    assert_eq!(
+        error.to_string(),
+        "Locked. Enter the vault's password with `ck auth unlock`."
+    );
+    let error = resolver::resolve_for_db_read_only(&vault.config(), key.key_id()).unwrap_err();
+    assert!(matches!(error, MasterKeyError::PasswordNeeded), "{error}");
+
+    let before = std::fs::read(vault.file()).unwrap();
+    let wrong = store.unlock(&vault.dir, &password(SECOND), Some(key.key_id()));
+    assert!(matches!(wrong, Err(MasterKeyError::WrongPassword)));
+    assert!(store.is_locked(&vault.dir).unwrap());
+    store
+        .unlock(&vault.dir, &password(FIRST), Some(key.key_id()))
+        .unwrap();
+    assert!(!store.is_locked(&vault.dir).unwrap());
+    assert_eq!(std::fs::read(vault.file()).unwrap(), before);
+    let opened = resolver::resolve(&vault.config(), None).unwrap();
+    assert!(same_key(&opened, &key));
+}
+
+#[test]
+fn a_password_that_opens_another_key_does_not_unlock_the_vault() {
+    let (vault, _) = Vault::bootstrapped("other-key");
+    vault.restart_computer();
+    let expected = MasterKey::from_bytes([9; 32]).key_id();
+    let error = PasswordStore::system()
+        .unlock(&vault.dir, &password(FIRST), Some(expected))
+        .unwrap_err();
+    assert!(matches!(error, MasterKeyError::NoSlotMatchesDb { .. }));
+    assert!(PasswordStore::system().is_locked(&vault.dir).unwrap());
+}
+
+#[cfg(unix)]
+#[test]
+fn the_sealed_file_is_private_and_a_file_that_others_can_read_is_refused() {
+    use std::os::unix::fs::PermissionsExt;
+    let (vault, _) = Vault::bootstrapped("private");
+    let mode = |path: &Path| path.metadata().unwrap().permissions().mode() & 0o7777;
+    assert_eq!(mode(&vault.file()), 0o600);
+    assert_eq!(mode(vault.file().parent().unwrap()), 0o700);
+    std::fs::set_permissions(vault.file(), std::fs::Permissions::from_mode(0o640)).unwrap();
+    assert!(matches!(
+        resolver::resolve(&vault.config(), None),
+        Err(MasterKeyError::KeyPathUnsafe(_))
+    ));
+}
+
+#[test]
+fn a_sealed_key_file_accepts_4096_bytes_and_refuses_4097() {
+    let (vault, key) = Vault::bootstrapped("size");
+    let mut bytes = std::fs::read(vault.file()).unwrap();
+    bytes.resize(4096, b' ');
+    std::fs::write(vault.file(), &bytes).unwrap();
+    assert!(same_key(
+        &resolver::resolve(&vault.config(), None).unwrap(),
+        &key
+    ));
+    bytes.push(b' ');
+    std::fs::write(vault.file(), &bytes).unwrap();
+    assert!(resolver::resolve(&vault.config(), None).is_err());
+}
+
+#[test]
+fn two_vaults_in_one_account_do_not_share_a_file_or_a_key() {
+    let (first, first_key) = Vault::bootstrapped("two");
+    let second = first.dir.with_file_name("second");
+    std::fs::create_dir(&second).unwrap();
+    let store = PasswordStore::system();
+    let second_key = store
+        .bootstrap_with(&second, &password(SECOND), CHEAP)
+        .unwrap();
+    let load = |dir: &Path| store.load_slot(dir, KeySlot::Current);
+    assert!(same_key(&load(&first.dir).unwrap().unwrap(), &first_key));
+    assert!(same_key(&load(&second).unwrap().unwrap(), &second_key));
+
+    // The first vault's file in the second vault's place opens with no password.
+    let second_file = second.with_file_name("second-key").join(FILE_NAME);
+    std::fs::copy(first.file(), &second_file).unwrap();
+    assert!(matches!(load(&second), Err(MasterKeyError::PasswordNeeded)));
+    for text in [FIRST, SECOND] {
+        assert!(matches!(
+            store.unlock(&second, &password(text), None),
+            Err(MasterKeyError::WrongPassword)
+        ));
+    }
+}
+
+#[test]
+fn rotation_uses_both_slots_while_open_and_needs_the_password_while_locked() {
+    let (vault, first) = Vault::bootstrapped("rotation");
+    let config = vault.config();
+    let next = MasterKey::from_bytes([5; 32]);
+    resolver::stage_next(&config, &next).unwrap();
+    for key in [&first, &next] {
+        assert!(vault.opens_with(FIRST, key));
+    }
+    resolver::promote_next(&config).unwrap();
+    let file = read_file(&vault.dir).unwrap().unwrap();
+    assert!(file.has(KeySlot::Current) && !file.has(KeySlot::Next));
+    assert!(vault.opens_with(FIRST, &next));
+    vault.restart_computer();
+    assert!(matches!(
+        resolver::stage_next(&config, &first),
+        Err(MasterKeyError::PasswordNeeded)
+    ));
+}
+
+#[test]
+fn bootstrap_never_replaces_a_key_and_resumes_a_stopped_first_setup() {
+    let store = PasswordStore::system();
+    let again = |vault: &Vault, text| store.bootstrap_with(&vault.dir, &password(text), CHEAP);
+    let (vault, key) = Vault::bootstrapped("bootstrap");
+    for locked in [false, true] {
+        if locked {
+            vault.restart_computer();
+        }
+        assert!(matches!(
+            again(&vault, SECOND),
+            Err(MasterKeyError::KeyAlreadyProvisioned(_))
+        ));
+        // The plain first run also counts a locked key as a key.
+        assert!(matches!(
+            resolver::bootstrap(&vault.config()),
+            Err(MasterKeyError::KeyAlreadyProvisioned(_))
+        ));
+    }
+    assert!(vault.opens_with(FIRST, &key));
+
+    // Stopped after the key was written and before the source was recorded.
+    std::fs::remove_file(vault.dir.join("key-source")).unwrap();
+    vault.restart_computer();
+    assert!(matches!(
+        again(&vault, FIRST),
+        Err(MasterKeyError::KeyAlreadyProvisioned(_))
+    ));
+    assert!(vault.opens_with(FIRST, &key));
+    let replaced = again(&vault, SECOND).unwrap();
+    assert!(vault.opens_with(SECOND, &replaced));
+
+    // A vault whose records are sealed under some key never gets another one.
+    let (vault, key) = Vault::bootstrapped("bootstrap-keyed");
+    let db = vault.open_store();
+    EncryptedStore::migrate(&db).unwrap();
+    EncryptedStore::open(db, key).unwrap();
+    std::fs::remove_file(vault.dir.join("key-source")).unwrap();
+    std::fs::remove_file(vault.file()).unwrap();
+    assert!(matches!(
+        again(&vault, FIRST),
+        Err(MasterKeyError::StoreAlreadySealed(_))
+    ));
+    assert!(!vault.file().exists());
+}
+
+#[test]
+fn bootstrap_refuses_a_vault_whose_key_is_kept_another_way() {
+    let vault = Vault::new("bootstrap-other-way");
+    let config = ResolverConfig {
+        data_dir: vault.dir.clone(),
+        source: KeySource::OperatorPath {
+            path: vault.root.canonicalize().unwrap().join("master.key"),
+        },
+    };
+    resolver::bootstrap(&config).unwrap();
+    assert!(matches!(
+        PasswordStore::system().bootstrap_with(&vault.dir, &password(FIRST), CHEAP),
+        Err(MasterKeyError::KeySourceConflict { .. })
+    ));
+    assert!(!vault.file().exists());
+}
+
+/// Run `change` and stop it at `at` the way a killed process stops: nothing after that
+/// point runs, cleanup included.
+fn stopped_at(at: Step, change: impl FnOnce(&mut dyn FnMut(Step))) {
+    let stopped = catch_unwind(AssertUnwindSafe(|| {
+        change(&mut |step| {
+            if step == at {
+                panic!("stopped at {step:?}");
+            }
+        });
+    }));
+    assert!(stopped.is_err(), "the change never reached {at:?}");
+}
+
+#[test]
+fn a_password_change_stopped_at_any_point_leaves_one_password_that_opens() {
+    for (at, opens, refused) in [
+        (Step::KeyRemembered, FIRST, SECOND),
+        (Step::FileReplaced, SECOND, FIRST),
+    ] {
+        let (vault, key) = Vault::bootstrapped("change-stopped");
+        let next = MasterKey::from_bytes([6; 32]);
+        resolver::stage_next(&vault.config(), &next).unwrap();
+        stopped_at(at, |step| {
+            PasswordStore::system()
+                .change_password_with(&vault.dir, &password(FIRST), &password(SECOND), CHEAP, step)
+                .unwrap();
+        });
+        // The vault that was open stays open without a question, at every point.
+        let opened = resolver::resolve(&vault.config(), None).unwrap();
+        assert!(same_key(&opened, &key), "{at:?}");
+        for key in [&key, &next] {
+            assert!(vault.opens_with(opens, key), "{at:?}");
+            assert!(!vault.opens_with(refused, key), "{at:?}");
+        }
+    }
+}
+
+#[test]
+fn a_finished_password_change_forgets_the_old_key_and_a_wrong_password_changes_nothing() {
+    let (vault, key) = Vault::bootstrapped("change");
+    let store = PasswordStore::system();
+    let service = KeychainCli::service_for(&vault.dir).unwrap();
+    let old_name = read_file(&vault.dir)
+        .unwrap()
+        .unwrap()
+        .kdf
+        .memory_name(&service)
+        .unwrap();
+    let before = std::fs::read(vault.file()).unwrap();
+    let change = |old, new| {
+        store.change_password_with(
+            &vault.dir,
+            &password(old),
+            &password(new),
+            CHEAP,
+            &mut |_| {},
+        )
+    };
+    assert!(matches!(
+        change(SECOND, "another new password"),
+        Err(MasterKeyError::WrongPassword)
+    ));
+    assert_eq!(std::fs::read(vault.file()).unwrap(), before);
+    assert!(key_memory::system().get(&old_name).unwrap().is_some());
+
+    change(FIRST, SECOND).unwrap();
+    assert!(key_memory::system().get(&old_name).unwrap().is_none());
+    assert!(same_key(
+        &resolver::resolve(&vault.config(), None).unwrap(),
+        &key
+    ));
+    assert!(vault.opens_with(SECOND, &key));
+    assert!(!vault.opens_with(FIRST, &key));
+}
+
+#[test]
+fn a_password_change_never_drops_a_damaged_slot() {
+    let (vault, _) = Vault::bootstrapped("change-damaged");
+    resolver::stage_next(&vault.config(), &MasterKey::from_bytes([6; 32])).unwrap();
+    let text = std::fs::read_to_string(vault.file()).unwrap();
+    let mut json: serde_json::Value = serde_json::from_str(&text).unwrap();
+    json["slots"]["next"] = json["slots"]["current"].clone();
+    std::fs::write(vault.file(), json.to_string()).unwrap();
+    let result = PasswordStore::system().change_password_with(
+        &vault.dir,
+        &password(FIRST),
+        &password(SECOND),
+        CHEAP,
+        &mut |_| {},
+    );
+    assert!(matches!(result, Err(MasterKeyError::InvalidKeyMaterial(_))));
+    assert_eq!(
+        std::fs::read_to_string(vault.file()).unwrap(),
+        json.to_string()
+    );
+}
+
+fn operator_vault(tag: &str) -> (Vault, ResolverConfig, MasterKey, MasterKey) {
+    let vault = Vault::new(tag);
+    let path = vault.root.canonicalize().unwrap().join("master.key");
+    let config = ResolverConfig {
+        data_dir: vault.dir.clone(),
+        source: KeySource::OperatorPath { path },
+    };
+    let current = resolver::bootstrap(&config).unwrap();
+    let next = MasterKey::from_bytes([4; 32]);
+    resolver::stage_next(&config, &next).unwrap();
+    (vault, config, current, next)
+}
+
+fn move_with(
+    config: &ResolverConfig,
+    old: &dyn MasterKeyStore,
+    expected: KeyId,
+    step: &mut dyn FnMut(Step),
+) -> Result<MoveOutcome, MasterKeyError> {
+    PasswordStore::system().move_from_with(
+        config,
+        old,
+        Some(expected),
+        &password(FIRST),
+        CHEAP,
+        step,
+    )
+}
+
+#[test]
+fn a_move_from_another_store_stopped_at_any_point_leaves_a_vault_that_opens() {
+    for at in [
+        Step::KeyRemembered,
+        Step::FileReplaced,
+        Step::SourceReplaced,
+    ] {
+        let (vault, config, current, next) = operator_vault("move-stopped");
+        let old = config.source.backend();
+        stopped_at(at, |step| {
+            move_with(&config, old.as_ref(), next.key_id(), step)
+                .map(|_| ())
+                .unwrap();
+        });
+        let source = resolver::read_key_source(&vault.dir).unwrap().unwrap();
+        let moved = at == Step::SourceReplaced;
+        assert_eq!(source == KeySource::Password, moved, "{at:?}");
+        let recorded = ResolverConfig {
+            data_dir: vault.dir.clone(),
+            source,
+        };
+        for key in [&current, &next] {
+            let opened = resolver::resolve_for_db_read_only(&recorded, key.key_id()).unwrap();
+            assert!(same_key(&opened, key), "{at:?}");
+        }
+        // Run it again: it finishes, and both keys open with the password.
+        if !moved {
+            move_with(&config, old.as_ref(), next.key_id(), &mut |_| {}).unwrap();
+        }
+        assert!(vault.opens_with(FIRST, &current) && vault.opens_with(FIRST, &next));
+    }
+}
+
+#[test]
+fn a_finished_move_deletes_the_old_key_from_both_slots() {
+    let (vault, config, current, _) = operator_vault("move");
+    let old = config.source.backend();
+    let outcome = move_with(&config, old.as_ref(), current.key_id(), &mut |_| {}).unwrap();
+    assert!(outcome.old_key_left.is_none());
+    for slot in SLOTS {
+        assert!(old.load_slot(&vault.dir, slot).unwrap().is_none());
+    }
+    assert!(vault.opens_with(FIRST, &current));
+}
+
+/// A store that reads but can't delete, such as a key file on a read-only mount.
+struct ReadOnly(Box<dyn MasterKeyStore>);
+
+impl MasterKeyStore for ReadOnly {
+    fn load_slot(&self, dir: &Path, slot: KeySlot) -> Result<Option<MasterKey>, MasterKeyError> {
+        self.0.load_slot(dir, slot)
+    }
+    fn store_slot(&self, _: &Path, _: KeySlot, _: &MasterKey) -> Result<(), MasterKeyError> {
+        unreachable!("a move writes nothing to the old store")
+    }
+    fn clear_slot(&self, _: &Path, _: KeySlot) -> Result<(), MasterKeyError> {
+        Err(MasterKeyError::KeyStoreUnwritable("read-only".into()))
+    }
+}
+
+#[test]
+fn a_move_reports_an_old_key_it_could_not_delete_and_checks_the_key_first() {
+    let (vault, config, current, _) = operator_vault("move-left");
+    let old = ReadOnly(config.source.backend());
+    let stranger = MasterKey::from_bytes([8; 32]).key_id();
+    assert!(matches!(
+        move_with(&config, &old, stranger, &mut |_| {}),
+        Err(MasterKeyError::NoSlotMatchesDb { .. })
+    ));
+    assert!(!vault.file().exists());
+    let outcome = move_with(&config, &old, current.key_id(), &mut |_| {}).unwrap();
+    assert!(outcome.old_key_left.is_some());
+    assert!(vault.opens_with(FIRST, &current));
+}
+
+#[test]
+fn a_recovery_under_a_new_password_keeps_the_replaced_file_aside() {
+    let (vault, key) = Vault::bootstrapped("recover");
+    let forgotten = std::fs::read(vault.file()).unwrap();
+    vault.restart_computer();
+    let sources = || vec![KeySource::SecretService, KeySource::SystemCredential];
+    // Neither of the system's own stores works, as on an older server.
+    let backends = |source: &KeySource| -> Box<dyn MasterKeyStore> {
+        match source {
+            KeySource::Password => source.backend(),
+            _ => Box::new(Refusing),
+        }
+    };
+    let look =
+        |id| crate::resolver::choice::recovery_source(&vault.dir, Some(id), sources(), &backends);
+    assert_eq!(look(key.key_id()), Err(RecoveryCustodyError::Unavailable));
+
+    let new = NewPassword::with_cost(&password(SECOND), CHEAP).unwrap();
+    let custody = RecoveryCustody::with_derived_password(&vault.dir, new);
+    assert!(!custody.current_matches);
+    // Asking for the password wrote nothing.
+    assert_eq!(std::fs::read(vault.file()).unwrap(), forgotten);
+    custody.install_current(&key).unwrap();
+    custody.replace_source_record().unwrap();
+    let aside = vault.file().with_file_name(REPLACED_FILE_NAME);
+    assert_eq!(std::fs::read(aside).unwrap(), forgotten);
+    assert!(vault.opens_with(SECOND, &key));
+    // Open and with the right key: a second recovery has nothing to ask.
+    assert_eq!(look(key.key_id()), Ok((KeySource::Password, true)));
+    let other = MasterKey::from_bytes([3; 32]).key_id();
+    assert_eq!(look(other), Err(RecoveryCustodyError::Occupied));
+}
+
+/// A store that this computer doesn't have.
+struct Refusing;
+
+impl MasterKeyStore for Refusing {
+    fn load_slot(&self, _: &Path, _: KeySlot) -> Result<Option<MasterKey>, MasterKeyError> {
+        Err(MasterKeyError::VaultLocked)
+    }
+    fn store_slot(&self, _: &Path, _: KeySlot, _: &MasterKey) -> Result<(), MasterKeyError> {
+        Err(MasterKeyError::VaultLocked)
+    }
+    fn clear_slot(&self, _: &Path, _: KeySlot) -> Result<(), MasterKeyError> {
+        Err(MasterKeyError::VaultLocked)
+    }
+}
+
+#[test]
+fn a_missing_or_empty_password_file_is_a_fault_and_not_a_locked_vault() {
+    let vault = Vault::new("missing-file");
+    let store = PasswordStore::system();
+    std::fs::write(vault.dir.join("key-source"), "version:1\npassword\n").unwrap();
+    assert!(!store.is_locked(&vault.dir).unwrap());
+    let id = MasterKey::from_bytes([1; 32]).key_id();
+    let error = resolver::resolve_for_db_read_only(&vault.config(), id).unwrap_err();
+    assert!(matches!(error, MasterKeyError::NoKeyVisible { .. }));
+    // Another store with a missing key stays a fault as well.
+    let other = OperatorPathStore {
+        path: vault.root.join("absent.key"),
+    };
+    assert!(other
+        .load_slot(&vault.dir, KeySlot::Current)
+        .unwrap()
+        .is_none());
+}

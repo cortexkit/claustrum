@@ -222,7 +222,7 @@ mod native {
             assert!(error.is_vault_locked());
             let message = error.to_string();
             assert!(
-                message.contains("locked") && message.contains("unlock the keyring"),
+                message.contains("locked") && message.contains("ck auth bootstrap"),
                 "{message}"
             );
             assert!(

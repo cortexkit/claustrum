@@ -162,9 +162,11 @@ General exit codes (recovery-specific codes are in [section 10](#recovery-exit-s
 |-----:|---------|------------|
 | 0 | success | — |
 | 3 | the daemon holds the lease and this verb needs it, or recovery-key create or export has no connection file | stop the daemon and retry, or supply `--subc` for online create or export |
-| 4 | master key could not be resolved (OS credential store locked, key absent, or wrong) | unlock the OS credential store (Keychain on macOS, Secret Service on Linux, Credential Manager on Windows), or check `--key-path` |
+| 4 | master key could not be resolved (OS credential store locked, password not entered since the last restart, key absent, or wrong) | run `ck auth unlock` if the message says `Locked`; otherwise unlock the OS credential store (Keychain on macOS, Secret Service on Linux, Credential Manager on Windows), or check `--key-path` |
 | 5 | **indeterminate**: the op reached the daemon but the reply was lost | see below |
 | 6 | `revoke-handle` matched no live handle | check the handle or stored `handle_hash`; accept 6 only if an already-revoked handle is expected |
+| 51 | the new password for the vault is shorter than 12 characters | choose a longer one |
+| 52 | the password for the vault is wrong; nothing was changed | try again; if it is lost, use [your recovery key](#a-forgotten-password) |
 | 41 | the old Windows vault is still in the Roaming folder | run `ck auth help windows-roaming` |
 | 1 | usage, IO or other error | read the message |
 
@@ -289,6 +291,50 @@ with `SecKeychainItemCreateFromContent ... Write permissions error`. Run it insi
 user's session instead, for example
 `sudo launchctl asuser "$(id -u <user>)" sudo -u <user> ck auth bootstrap --data-dir "$DATA_DIR"`.
 
+**A password (Linux server without a desktop):** the key is sealed with a password that you
+choose. After each restart of the computer the vault is locked until you enter it once.
+
+```sh
+ck auth bootstrap --password-stdin < password.txt   # a new vault; Setup does this for you
+ck auth unlock                                      # after each restart of the computer
+ck auth key password                                # change the password
+```
+
+- The password needs at least 12 characters. There is no other rule.
+- `ck auth unlock` keeps the vault open until the computer restarts, also when the vault is
+  updated or restarted. The password itself is stored nowhere.
+- **Turn on lingering for the account**, or the password is asked again after your last
+  session ends: `loginctl enable-linger`. A server needs this anyway, so that CortexKit
+  runs while nobody is logged in.
+- The sealed key is in `sealed-key.json`, in a folder beside the vault's folder with `-key`
+  at the end of its name: `~/.local/share/cortexkit/claustrum-key/`. It must belong to the
+  vault's account, with mode `0700`, and the file with mode `0600`. A copy of it is useless
+  without the password. Restoring only the vault's folder on another computer needs your
+  recovery key, as with every other way of keeping the key.
+- While the vault is open, the key that opens the file is in the Linux kernel's key memory
+  for this account. A program that runs as the same account can ask for it there, as it can
+  ask an open keyring.
+- A check of the password uses 256 MiB of memory for a moment. A computer with less than
+  1 GiB of free memory when the password is set uses 64 MiB, for longer.
+
+**A locked vault stays up.** It answers every request with "locked, try again later", and
+`ck health` shows "Locked. Enter the vault's password with `ck auth unlock`." It
+opens no file of the store, so `ck auth unlock` works beside it. Within a second after the
+password, the running vault starts to serve. You don't need to restart it.
+
+**Move an existing vault behind a password.** Stop the vault (`ck module stop claustrum`),
+run `ck auth key password`, and start it again. The key is sealed, read back and compared
+before the old key is deleted. If the command is stopped halfway, the vault still opens;
+run it again. If the old key can't be deleted, a warning names the place: delete it there
+yourself. Remove any `--key-path` or `CK_MASTER_KEY_PATH` that named the old key file.
+
+#### A forgotten password
+
+Nobody can recover the password. Stop the vault and run `ck auth recover` with your
+recovery words or file, in a terminal. If the computer has no other place for the key, it
+asks for a new password. The old sealed file is kept beside the new one as
+`sealed-key.replaced.json`. Delete it once the vault opens.
+
 **Operator key file (headless or server):** the key file **must live outside the data
 directory** (co-locating the key with the ciphertext defeats at-rest encryption); the CLI
 refuses a key path inside `--data-dir`.
@@ -335,7 +381,7 @@ Windows; foreign owners and reparse points are refused. See
 
 Bootstrap also writes `$DATA_DIR/key-source`, a non-secret, versioned custody record. Its
 two lines are `version:1` and one of `keychain`, `credential-manager`, `secret-service`,
-or `file:<absolute path>`. Keep it with the vault metadata, not with the secret key. Both
+`password`, or `file:<absolute path>`. Keep it with the vault metadata, not with the secret key. Both
 the daemon and `ck auth` read this choice, so later commands need no key-path override.
 Unknown versions or backend names are refused, not guessed.
 
@@ -2779,7 +2825,8 @@ one of these recovery paths:
    with the file and your recovery passkey.
 
 `recover` uses the destination computer's native key store by default, ignoring the
-restored `key-source`. For file custody, add `--key-path <file>` outside the vault data
+restored `key-source`. On a Linux server where only a password is left, it asks for a new
+password, so run it in a terminal. For file custody, add `--key-path <file>` outside the vault data
 directory. `recover` records the new source in `key-source`; remove or update any
 conflicting daemon override (see [section 2](#2-bootstrap-the-master-key)). **Never share
 a `--key-path` between data directories.** Each vault's writer lease protects only its

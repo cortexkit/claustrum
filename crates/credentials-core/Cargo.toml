@@ -118,6 +118,9 @@ aws-lc-rs = { version = "1.19.0", default-features = false }
 ml-kem = { version = "=0.2.3", features = ["zeroize"] }
 chacha20poly1305 = { workspace = true }
 argon2 = { workspace = true }
+# Unicode NFC, so the same vault password typed on two keyboards derives one key. Already
+# in the build through `url`; `compiled_data` carries the tables in the binary.
+icu_normalizer = { version = "2.2", default-features = false, features = ["compiled_data"] }
 getrandom = { workspace = true }
 zeroize = { workspace = true }
 sha2 = { workspace = true }
@@ -143,6 +146,9 @@ keyring = { version = "3.6.3", default-features = false, features = ["windows-na
 # Raw Secret Service calls let us reject prompt handles without ever invoking Prompt.
 # zbus uses Rust's Unix sockets; no libdbus headers or native crypto are required.
 zbus = { version = "5.12.0", default-features = false, features = ["async-io", "blocking-api"] }
+# The kernel's key memory, which holds an unlocked password vault's wrapping key until the
+# computer restarts. This crate forbids unsafe code; linux-keyutils wraps the system calls.
+linux-keyutils = "0.2.6"
 
 [dev-dependencies]
 ml-kem = { version = "=0.2.3", features = ["deterministic"] }

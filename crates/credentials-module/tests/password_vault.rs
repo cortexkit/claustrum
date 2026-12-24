@@ -1,0 +1,375 @@
+//! A vault behind a password, through the real `ck-auth`. The kernel's key memory is a
+//! folder of files here (`CK_TEST_KEY_MEMORY`, only in test builds), so a restart of the
+//! computer is the removal of those files, and no real key memory is touched.
+#![cfg(target_os = "linux")]
+
+#[allow(dead_code)]
+#[path = "support/isolated_cli.rs"]
+mod isolated_cli;
+#[allow(dead_code)]
+#[path = "support/terminal_cli.rs"]
+mod terminal_cli;
+
+use cortexkit_store::{acquire_store_lease, Isolation, StorageBackend, StorageDescriptor};
+use cortexkit_test_support::{ckdev_binary, dev_command};
+use credentials_core::{
+    contract::{MODULE_ID, STORAGE_NAMESPACE},
+    resolver::{self, KeySource},
+    test_support::TestTempDir,
+};
+use std::{
+    fs,
+    io::Write,
+    path::PathBuf,
+    process::{Command, Output, Stdio},
+};
+
+const FIRST: &str = "correct horse battery";
+const SECOND: &str = "staple correct horse";
+const LOCKED: &str = "error: Locked. Enter the vault's password with `ck auth unlock`.\n";
+
+struct Vault {
+    root: PathBuf,
+    data: PathBuf,
+    _dir: TestTempDir,
+}
+
+impl Vault {
+    fn new(label: &str) -> Self {
+        let dir = TestTempDir::new(format!("password-vault-{label}-{}", std::process::id()));
+        let root = dir.canonicalize().unwrap();
+        fs::create_dir(root.join("memory")).unwrap();
+        Self {
+            data: root.join("claustrum"),
+            root,
+            _dir: dir,
+        }
+    }
+
+    fn with_password(label: &str) -> Self {
+        let vault = Self::new(label);
+        let output = vault.run(&["bootstrap", "--password-stdin"], &[FIRST]);
+        assert_eq!(text(&output).0, 0, "{output:?}");
+        vault
+    }
+
+    fn command(&self, args: &[&str]) -> Command {
+        let mut command = dev_command(ckdev_binary(env!("CARGO_BIN_EXE_ck-auth")));
+        isolated_cli::isolate_in(&mut command, &self.root.join("home"));
+        command
+            .env("CK_TEST_KEY_MEMORY", self.root.join("memory"))
+            .args(args)
+            .arg("--data-dir")
+            .arg(&self.data);
+        command
+    }
+
+    fn run(&self, args: &[&str], lines: &[&str]) -> Output {
+        let mut child = self
+            .command(args)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut stdin = child.stdin.take().unwrap();
+        for line in lines {
+            // A command that doesn't need its input may have ended already.
+            let _ = writeln!(stdin, "{line}");
+        }
+        drop(stdin);
+        let output = child.wait_with_output().unwrap();
+        for secret in [FIRST, SECOND] {
+            for stream in [&output.stdout, &output.stderr] {
+                assert!(
+                    !String::from_utf8_lossy(stream).contains(secret),
+                    "{args:?}"
+                );
+            }
+        }
+        output
+    }
+
+    fn code(&self, args: &[&str], lines: &[&str]) -> i32 {
+        text(&self.run(args, lines)).0
+    }
+
+    fn restart_computer(&self) {
+        for entry in fs::read_dir(self.root.join("memory")).unwrap() {
+            fs::remove_file(entry.unwrap().path()).unwrap();
+        }
+    }
+
+    fn sealed_file(&self) -> PathBuf {
+        self.root.join("claustrum-key").join("sealed-key.json")
+    }
+
+    fn descriptor(&self) -> StorageDescriptor {
+        StorageDescriptor {
+            module_id: MODULE_ID.into(),
+            storage_namespace: STORAGE_NAMESPACE.into(),
+            isolation: Isolation::Module,
+            backend: StorageBackend::Sqlite {
+                path: self.data.join("store.db").to_str().unwrap().into(),
+            },
+        }
+    }
+
+    /// Whether a command that needs the master key works.
+    fn is_open(&self) -> bool {
+        self.code(&["verify-audit"], &[]) == 0
+    }
+
+    fn put(&self) {
+        let payload = self.root.join("payload");
+        fs::write(&payload, "a test value").unwrap();
+        let output = self.run(
+            &[
+                "put",
+                "--id",
+                "apikey:password-test",
+                "--payload-file",
+                payload.to_str().unwrap(),
+            ],
+            &[],
+        );
+        assert_eq!(text(&output).0, 0, "{output:?}");
+    }
+}
+
+fn text(output: &Output) -> (i32, String, String) {
+    (
+        output.status.code().unwrap(),
+        String::from_utf8(output.stdout.clone()).unwrap(),
+        String::from_utf8(output.stderr.clone()).unwrap(),
+    )
+}
+
+#[test]
+fn a_password_vault_opens_once_after_each_restart() {
+    let vault = Vault::new("lifecycle");
+    // One character too few: nothing is written.
+    let short = vault.run(&["bootstrap", "--password-stdin"], &["12345678901"]);
+    assert_eq!(
+        text(&short),
+        (
+            51,
+            String::new(),
+            "error: the password is too short; use at least 12 characters\n".into()
+        )
+    );
+    assert!(!vault.data.exists() && !vault.sealed_file().exists());
+
+    let (code, first, _) = text(&vault.run(&["bootstrap", "--password-stdin"], &[FIRST]));
+    assert_eq!(code, 0);
+    let key_id = first
+        .split("key_id ")
+        .nth(1)
+        .unwrap()
+        .split(')')
+        .next()
+        .unwrap();
+    // Again, with another password: the key stays, and so does its password.
+    let again = text(&vault.run(&["bootstrap", "--password-stdin"], &[SECOND]));
+    assert_eq!(
+        again.1,
+        format!("already provisioned (key_id {key_id}); nothing to do\n")
+    );
+    assert_eq!(vault.code(&["bootstrap"], &[]), 0);
+    vault.put();
+    assert!(vault.is_open());
+    // Already open: a success that reads no password.
+    assert_eq!(
+        text(&vault.run(&["unlock", "--password-stdin"], &[])),
+        (0, "The vault is already open.\n".into(), String::new())
+    );
+
+    vault.restart_computer();
+    let sealed = fs::read(vault.sealed_file()).unwrap();
+    let (code, _, stderr) = text(&vault.run(&["rotate-master-key"], &[]));
+    assert_eq!((code, stderr.as_str()), (4, LOCKED));
+    assert_eq!(vault.code(&["bootstrap", "--password-stdin"], &[SECOND]), 0);
+    assert_eq!(vault.code(&["bootstrap"], &[]), 0);
+    assert_eq!(
+        text(&vault.run(&["unlock", "--password-stdin"], &[SECOND])),
+        (
+            52,
+            String::new(),
+            "error: the password is wrong; nothing was changed\n".into()
+        )
+    );
+    assert!(!vault.is_open());
+    assert_eq!(fs::read(vault.sealed_file()).unwrap(), sealed);
+    assert_eq!(vault.code(&["unlock", "--password-stdin"], &[FIRST]), 0);
+    assert!(vault.is_open());
+
+    // The next slot is written and read while the vault is open.
+    assert_eq!(vault.code(&["rotate-master-key"], &[]), 0);
+    vault.restart_computer();
+    assert!(!vault.is_open());
+    assert_eq!(vault.code(&["unlock", "--password-stdin"], &[FIRST]), 0);
+    assert!(vault.is_open());
+}
+
+#[test]
+fn unlock_and_a_password_change_work_while_the_vault_runs() {
+    let vault = Vault::with_password("change");
+    vault.put();
+    // A running vault holds this lease.
+    let lease = acquire_store_lease(&vault.descriptor()).unwrap();
+    vault.restart_computer();
+    let before = fs::read(vault.sealed_file()).unwrap();
+    let change = ["key", "password", "--password-stdin"];
+    assert_eq!(vault.code(&change, &[SECOND, SECOND]), 52);
+    assert_eq!(vault.code(&change, &[FIRST, "too short"]), 51);
+    let missing = text(&vault.run(&change, &[FIRST]));
+    assert_eq!((missing.0, missing.1.as_str()), (1, ""));
+    assert_eq!(fs::read(vault.sealed_file()).unwrap(), before);
+    assert_eq!(vault.code(&["unlock", "--password-stdin"], &[FIRST]), 0);
+    assert_eq!(
+        text(&vault.run(&change, &[FIRST, SECOND])),
+        (
+            0,
+            "The vault's password is changed.\n".into(),
+            String::new()
+        )
+    );
+    // Still open, and the old wrapping key is gone.
+    assert!(vault.is_open());
+    assert_eq!(fs::read_dir(vault.root.join("memory")).unwrap().count(), 1);
+    vault.restart_computer();
+    assert_eq!(vault.code(&["unlock", "--password-stdin"], &[FIRST]), 52);
+    assert_eq!(vault.code(&["unlock", "--password-stdin"], &[SECOND]), 0);
+    assert!(vault.is_open());
+    drop(lease);
+}
+
+#[test]
+fn a_vault_with_a_key_file_moves_behind_a_password() {
+    let vault = Vault::new("move");
+    let key_file = vault.root.join("master.key");
+    let output = vault
+        .command(&["bootstrap"])
+        .arg("--key-path")
+        .arg(&key_file)
+        .output()
+        .unwrap();
+    assert_eq!(text(&output).0, 0, "{output:?}");
+    vault.put();
+
+    // The key stays in its file until a person moves it behind a password.
+    let refused = text(&vault.run(&["bootstrap", "--password-stdin"], &[FIRST]));
+    assert_eq!(refused.0, 1);
+    assert!(refused.2.contains("ck auth key password"), "{}", refused.2);
+    assert_eq!(text(&vault.run(&["unlock"], &[])).0, 1);
+
+    let set = ["key", "password", "--password-stdin"];
+    let lease = acquire_store_lease(&vault.descriptor()).unwrap();
+    assert_eq!(vault.code(&set, &[FIRST]), 3);
+    drop(lease);
+    assert_eq!(vault.code(&set, &["too short"]), 51);
+    assert!(key_file.exists() && !vault.sealed_file().exists());
+
+    assert_eq!(vault.code(&set, &[FIRST]), 0);
+    assert!(!key_file.exists());
+    assert_eq!(
+        resolver::read_key_source(&vault.data).unwrap(),
+        Some(KeySource::Password)
+    );
+    assert!(vault.is_open());
+    vault.restart_computer();
+    assert!(!vault.is_open());
+    assert_eq!(vault.code(&["unlock", "--password-stdin"], &[FIRST]), 0);
+    assert!(vault.is_open());
+}
+
+#[test]
+fn passwords_are_typed_without_echo_and_a_new_one_twice() {
+    let vault = Vault::with_password("terminal");
+    vault.put();
+    let line = |password: &str| format!("{password}\n").into_bytes();
+    let (first, second) = (line(FIRST), line(SECOND));
+    let change = || vault.command(&["key", "password"]);
+    let (status, screen) = terminal_cli::run(
+        change(),
+        &[
+            ("Current vault password (hidden): ", &first, true),
+            ("New vault password (hidden): ", &second, true),
+            ("Again (hidden): ", &first, true),
+        ],
+    );
+    assert_eq!(status.code(), Some(1));
+    assert!(
+        screen.contains("the two passwords are different"),
+        "{screen}"
+    );
+    let (status, screen) = terminal_cli::run(
+        change(),
+        &[
+            ("Current vault password (hidden): ", &first, true),
+            ("New vault password (hidden): ", &second, true),
+            ("Again (hidden): ", &second, true),
+        ],
+    );
+    assert_eq!(status.code(), Some(0), "{screen}");
+    assert!(!screen.contains(FIRST) && !screen.contains(SECOND));
+
+    vault.restart_computer();
+    let (status, screen) = terminal_cli::run(
+        vault.command(&["unlock"]),
+        &[("Vault password (hidden): ", &second, true)],
+    );
+    assert_eq!(status.code(), Some(0), "{screen}");
+    assert!(vault.is_open());
+    // A password on a terminal's standard input would be visible.
+    let (status, _) =
+        terminal_cli::run(vault.command(&["key", "password", "--password-stdin"]), &[]);
+    assert_eq!(status.code(), Some(1));
+}
+
+#[test]
+fn a_forgotten_password_is_replaced_with_the_recovery_words() {
+    let vault = Vault::with_password("forgotten");
+    let choice = resolver::choose_key_source(&vault.root.join("another"), None).unwrap();
+    if let Some(source) = choice.source {
+        println!(
+            "skipped: a recovery on this computer uses {}",
+            source.name()
+        );
+        return;
+    }
+    vault.put();
+    let (status, screen) = terminal_cli::run(
+        vault.command(&["recovery-key", "create", "--format", "lines"]),
+        &[],
+    );
+    assert_eq!(status.code(), Some(0));
+    let words = screen
+        .lines()
+        .find(|line| line.split_whitespace().count() == 24)
+        .unwrap();
+    let words = format!("{words}\n").into_bytes();
+    vault.restart_computer();
+    let forgotten = fs::read(vault.sealed_file()).unwrap();
+
+    let second = format!("{SECOND}\n").into_bytes();
+    let (status, screen) = terminal_cli::run(
+        vault.command(&["recover"]),
+        &[
+            ("Recovery words (hidden): ", &words, true),
+            ("New vault password (hidden): ", &second, true),
+            ("Again (hidden): ", &second, true),
+        ],
+    );
+    assert_eq!(status.code(), Some(0), "{screen}");
+    assert!(screen.contains("recovered "), "{screen}");
+    assert!(vault.is_open());
+    let aside = vault
+        .sealed_file()
+        .with_file_name("sealed-key.replaced.json");
+    assert_eq!(fs::read(aside).unwrap(), forgotten);
+    vault.restart_computer();
+    assert_eq!(vault.code(&["unlock", "--password-stdin"], &[FIRST]), 52);
+    assert_eq!(vault.code(&["unlock", "--password-stdin"], &[SECOND]), 0);
+    assert!(vault.is_open());
+}

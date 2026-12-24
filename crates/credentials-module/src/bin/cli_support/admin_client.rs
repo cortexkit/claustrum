@@ -364,6 +364,10 @@ async fn commit_route(
     let (nonce, key_id_hex, module_vault_id_hex) =
         match challenge(&mut stream, route_channel, route_epoch).await {
             Ok(v) => v,
+            // Only a vault without its password refuses a challenge this way.
+            Err(RpcFail::Refused(m)) if m == "vault_locked/transient" => {
+                return RouteCommit::Refused(resolver::LOCKED_SENTENCE.into());
+            }
             Err(RpcFail::Refused(m)) => return RouteCommit::Refused(m),
             Err(RpcFail::Transport(m)) => return RouteCommit::NoLiveModule(m),
         };

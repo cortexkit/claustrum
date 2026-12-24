@@ -33,8 +33,21 @@ use crate::{
     ModuleError,
 };
 
+/// The refusal on an agent-data route while the vault waits for its password. This role has
+/// its own set of codes, and `unavailable` is the one that asks the caller to try later.
+pub(super) fn locked_refusal() -> ErrorBody {
+    ErrorBody::new(
+        RefusalCode::Unavailable,
+        credentials_core::resolver::LOCKED_SENTENCE,
+    )
+}
+
 #[derive(Default)]
 pub(super) struct MoveBinds(Mutex<HashMap<u16, (u32, bool)>>);
+
+pub(super) fn is_agent_data(target: &RouteTarget) -> bool {
+    matches!(target, RouteTarget::InternalService { service_id, .. } if service_id == SERVICE_ID)
+}
 
 impl MoveBinds {
     pub(super) fn bind(
@@ -45,8 +58,7 @@ impl MoveBinds {
         principal: &Principal,
         unscoped: bool,
     ) {
-        if matches!(target, RouteTarget::InternalService { service_id, .. } if service_id == SERVICE_ID)
-        {
+        if is_agent_data(target) {
             let admitted = unscoped
                 && matches!(principal, Principal::Reserved { module_id }
                 if ADMITTED_CALLER.strip_prefix("reserved:") == Some(module_id.as_str()));

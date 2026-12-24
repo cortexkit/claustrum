@@ -62,7 +62,7 @@ cannot be met; retrying unchanged buys another one against the provider's mint b
 | `refresh_unsupported` | permanent | an operation that requires a refresh cannot run for this record |
 | `needs_reauth` | auth_required | the provider refused the stored login for good (for example `invalid_grant`, or a GitHub App that is no longer installed) and it stays refused until a new login, the credential was deliberately retired, or it has an unresolved refresh intent |
 | `refresh_failed` | transient | the provider refused or the exchange failed |
-| `vault_locked` | transient | the master key could not be resolved |
+| `vault_locked` | transient | the master key could not be resolved, or the vault waits for its password (§ 6) |
 | `store_error` | transient | a scoped grant lookup failed or `credential.list_scoped` could not read one complete snapshot |
 | `grant_revocations_pending` | transient | the vault is applying delayed removals after startup, account change or a recovery; nothing was released |
 | `invalid_category_name` | permanent | a category is outside `^[a-z][a-z0-9-]{1,31}$` |
@@ -2495,6 +2495,36 @@ command keeps the backticks. A two-step create-then-remove remedy is always plai
 an ID that is not safe as a single shell argument is shown as `<id>` in commands. To fit
 the summary bound, the vault may shorten or omit the ending-soon advice before shortening
 the sign-in-again advice.
+
+**A locked vault.** On a Linux server the vault's key can be behind a password that a
+person enters once after each restart of the computer. Until then the vault is registered
+and answers, but it has no key. Its health is `degraded`, never `failing`:
+
+```json
+{ "op": "health.check", "status": "degraded",
+  "summary": "Locked. Enter the vault's password with `ck auth unlock`.",
+  "detail": "Locked. Enter the vault's password with `ck auth unlock`.",
+  "metrics": { "locked": "password_needed" } }
+```
+
+`metrics.locked` is absent in every other state, and no other metric is present in this one.
+While it is locked, the vault:
+
+- accepts a route, but refuses every request on it with `vault_locked`, class `transient`,
+  in the shape that operation's refusals already have: `result.error.{code, class}`; one
+  `results[i].error` for each item of `credential.get_many`; also `message` for
+  `operator.op`, `sync.resolve`, `login.*`, `gateway.create`, `apikey.create` and
+  `key.create`; an `Error` frame with `detail.class` for `federation.manifest_watch`. A
+  subscription is refused once and not held;
+- refuses `admin.challenge` and `admin.op` with an `admin_refused` `Error` frame whose
+  message is `vault_locked/transient`;
+- refuses its agent-data service with that role's own code, `unavailable`;
+- checks nothing about the caller, so an unknown handle or operation gets the same answer.
+
+Once the password is entered, the vault closes its open routes with a Goodbye and starts to
+serve in the same process. A consumer sees what it sees when the vault is updated: open the
+route again. Retry `vault_locked` with backoff, as before; it can take until a person comes.
+(`locked_frames_tests.rs` checks each shape.)
 
 `storeReadable: false` **omits** the metric counts rather than reporting zeros — a
 database outage must not be plottable as "0 active credentials", which is

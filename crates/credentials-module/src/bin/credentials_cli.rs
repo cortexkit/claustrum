@@ -22,6 +22,8 @@
 //!
 //! ```text
 //!   bootstrap                                  provision a new master key
+//!   unlock                                     open a vault behind a password
+//!   key password                               set or change that password
 //!   put       --id <id> [--payload-file <path|-> | --generate-hex <n>]
 //!             [--kind api_key|dsn|opaque] [--expires-ms N] [--category <name>]... [--replace]
 //!             cookie:<domain> records are always `CredentialKind::Cookie`, preserve
@@ -152,6 +154,8 @@ mod login_listener;
 mod login_wire;
 #[path = "cli_support/media_choice.rs"]
 mod media_choice;
+#[path = "cli_support/password_cli.rs"]
+mod password_cli;
 #[path = "cli_support/provider_login.rs"]
 mod provider_login;
 #[path = "cli_support/put_prompt.rs"]
@@ -478,6 +482,8 @@ impl CliError {
             // A restarting vault holds the lease like a running one, so the
             // code stays 3 — only the message changes to "try again".
             CliError::VaultRestarting(_) => ExitCode::from(3),
+            CliError::MasterKey(MasterKeyError::PasswordTooShort) => ExitCode::from(51),
+            CliError::MasterKey(MasterKeyError::WrongPassword) => ExitCode::from(52),
             CliError::MasterKey(_) => ExitCode::from(4),
             CliError::VaultInRoaming(_) => ExitCode::from(41),
             // A dispatched-but-unknown outcome gets its own code so a script does not
@@ -540,6 +546,12 @@ impl std::fmt::Display for CliError {
                 "master key: no master key has been provisioned; run `ck auth bootstrap`, or \
                  verify --key-path points to an existing operator key file"
             ),
+            // Whole sentences for a person; "master key" would only add a word to look up.
+            CliError::MasterKey(
+                e @ (MasterKeyError::PasswordNeeded
+                | MasterKeyError::PasswordTooShort
+                | MasterKeyError::WrongPassword),
+            ) => write!(f, "{e}"),
             CliError::MasterKey(e) => write!(f, "master key: {e}"),
             CliError::VaultInRoaming(path) => write!(
                 f,
@@ -757,7 +769,12 @@ fn run_args(args: Vec<String>) -> Result<(), CliError> {
     let global = resolve_globals(&globals)?;
 
     match command.as_str() {
+        "bootstrap" if options.has_flag(password_cli::STDIN_FLAG) => {
+            password_cli::cmd_bootstrap(&global, &options)
+        }
         "bootstrap" => cmd_bootstrap(&global),
+        "unlock" => password_cli::cmd_unlock(&global, &options),
+        "key" => password_cli::cmd_key(&global, &args, &options),
         "put" => cmd_put(&global, &args, options),
         "mint-signing-key" => cmd_mint_signing_key(&global, &args),
         "public-key" => keys_cli::cmd_public_key(&global, &args),
@@ -874,6 +891,7 @@ fn verb_flags(command: &str, subcommand: &str) -> FlagSpec {
             )
         }
         "ssh-key" if subcommand == "allow" => return (&["--target"], &[]),
+        "key" if subcommand == "password" => return (&[], &[password_cli::STDIN_FLAG]),
         _ => (),
     }
     let value_flags: &[&str] = match command {
@@ -965,6 +983,7 @@ fn verb_flags(command: &str, subcommand: &str) -> FlagSpec {
     };
     // Boolean (valueless) flags accepted per command.
     let bool_flags: &[&str] = match command {
+        "bootstrap" | "unlock" => &[password_cli::STDIN_FLAG],
         "set-providers" => &["--set", "--add", "--remove"],
         "put" => &["--replace", "--this-computer-only"],
         "this-computer-only" => &["--off"],
@@ -1368,6 +1387,8 @@ const USAGE_SHORT: &str = "ck auth — CortexKit provider-credential vault\n\
          recover             recover a vault from a local copy or an Engram backup\n\
          recovery-key        manage a recovery key or request a phone passkey file\n\
        bootstrap           initialize a new vault (offline)\n\
+       unlock              open a vault with its password after a restart (Linux)\n\
+       key                 set or change the vault's password (Linux)\n\
      \n\
      See login, put and import help for when new keys ask about voice and media.\n\
      \n\
@@ -2411,13 +2432,9 @@ fn help_verb(verb: &str) -> String {
              Re-seal readable rows under the new key. Rows newly marked corrupt are listed\n\
              separately from rows already marked corrupt before rotation."
         }
-        "bootstrap" => {
-            "ck auth bootstrap\n\
-             \n\
-             NOTES\n\
-             Initialize a new vault: provision the master key and seal the audit key (ALWAYS\n\
-             offline). An existing vault is left unchanged (idempotent)."
-        }
+        "bootstrap" => password_cli::BOOTSTRAP_HELP,
+        "unlock" => password_cli::UNLOCK_HELP,
+        "key" | "key password" => password_cli::key_help(verb),
         "overrides" => return usage_short(),
         _ => return format!("no help for '{verb}'\n\n{}", usage_short()),
     };

@@ -639,7 +639,20 @@ fn preflight_recover_at(
     let preflight = RecoveryPreflight::open(&descriptor_for(data_dir)).map_err(recover_error)?;
     let key = input()?;
     let verified = preflight.authenticate(key).map_err(recover_error)?;
-    let custody = inspect_custody(data_dir, key_path, verified.key_id()).map_err(custody_error)?;
+    let custody = match inspect_custody(data_dir, key_path, verified.key_id()) {
+        // This Linux computer has no store for the key, so only a person's password is left.
+        Err(RecoveryCustodyError::Unavailable)
+            if cfg!(target_os = "linux") && key_path.is_none() =>
+        {
+            if !io::stdin().is_terminal() {
+                return Err(RecoveryRefusal::KeyStoreUnavailable.with_detail(
+                    "this computer needs a password for the vault; run the command in a terminal",
+                ));
+            }
+            super::password_cli::recovery_custody(data_dir)?
+        }
+        result => result.map_err(custody_error)?,
+    };
     Ok((verified, custody))
 }
 
@@ -1196,6 +1209,12 @@ fn prompt_export_password() -> Result<Secret<String>, CliError> {
         return Err(rejected.into());
     }
     Ok(password)
+}
+
+/// Read one line at the terminal without echo.
+pub(super) fn hidden_line(prompt: &str) -> Result<Secret<String>, CliError> {
+    let unreadable = RecoveryRefusal::PasswordRejected;
+    HiddenRecoveryInput::begin(unreadable)?.password(prompt, unreadable)
 }
 
 struct HiddenRecoveryInput {

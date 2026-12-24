@@ -1719,6 +1719,27 @@ async fn a_gateway_row_is_named_by_its_gateway_name() {
         format!("Sign out of acme (team) on {THIS_NAME}.")
     );
 }
+
+/// A phone sends the versions in its row's order, which is by age and not by id.
+#[tokio::test]
+async fn a_choice_counts_in_whatever_order_the_versions_are_sent() {
+    let rig = rig(114);
+    let (mut body, success) = prepare(&rig.store, SYNC_RESOLVE);
+    let twice = json!([
+        body["candidates"][0],
+        body["candidates"][1],
+        body["candidates"][0]
+    ]);
+    let mut repeated = body.clone();
+    repeated["candidates"] = twice;
+    let refused = call(&rig, SYNC_RESOLVE, repeated).await;
+    assert_eq!(code(&refused), "invalid_params");
+
+    body["candidates"].as_array_mut().unwrap().reverse();
+    let reply = call(&rig, SYNC_RESOLVE, body).await;
+    assert_eq!(reply["result"], success.unwrap(), "{reply}");
+}
+
 /// No value, payload or digest of a stored key reaches a reply, refusal or summary.
 #[tokio::test]
 async fn no_secret_bytes_reach_a_reply_a_refusal_or_a_summary() {

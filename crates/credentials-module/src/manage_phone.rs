@@ -353,8 +353,11 @@ impl Change {
                 if !only(&["id", "keep", "candidates"]) {
                     return None;
                 }
-                let candidates: Vec<SyncResolveCandidate> =
+                let mut candidates: Vec<SyncResolveCandidate> =
                     serde_json::from_value(object.get("candidates")?.clone()).ok()?;
+                // A phone may send them in the order its row shows, oldest first. Only the
+                // set matters; the operation below wants it sorted by id.
+                candidates.sort_unstable_by(|a, b| a.item_id.cmp(&b.item_id));
                 let pick = SyncResolve {
                     id: text("id")?,
                     keep: text("keep")?,
@@ -365,6 +368,7 @@ impl Change {
                 }
                 let (domain, name) = pick.id.split_once(':')?;
                 let mut body = object.clone();
+                body.insert("candidates".into(), json!(candidates));
                 body.insert("op".into(), json!("admin.sync_resolve"));
                 body.insert("v".into(), json!(1));
                 ChangeKind::Resolve {

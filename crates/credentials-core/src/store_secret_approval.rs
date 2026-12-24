@@ -14,6 +14,10 @@ use serde_json::{json, Value};
 mod fleet;
 pub(super) use fleet::{key_may_answer, record_counting_keys, record_entry_filing};
 
+/// THRESHOLD: how long a reply that granted something outlives the last request it answered,
+/// so that a device that was offline can still learn that its answer was accepted.
+pub(super) const GRANTED_REPLY_KEPT_LIMIT_MS: i64 = 86_400_000;
+
 /// The reply that refuses every item of an envelope with one code.
 fn refused_all(envelope: &ApprovalEnvelope, code: &str) -> Value {
     let results: Vec<Value> = envelope
@@ -139,6 +143,16 @@ fn approval_reply(
                 .map_err(|_| rusqlite_err("stored approval reply is unreadable"))
         })
         .transpose()
+}
+
+/// The kept reply to exactly these approval bytes on the route of `fingerprint`.
+pub(super) fn kept_reply(
+    conn: &rusqlite::Connection,
+    bytes: &[u8],
+    fingerprint: &str,
+    now: i64,
+) -> rusqlite::Result<Option<Value>> {
+    approval_reply(conn, &phone::hex(&payload_hash(bytes)), fingerprint, false, now)
 }
 
 /// The latest expiry among the stored requests an envelope names, whichever table holds
@@ -362,7 +376,8 @@ impl EncryptedStore {
         let hash = phone::hex(&payload_hash(bytes));
         let single_entry = !delete && has_single_entry_request(tx, &envelope)?;
         let fleet_signature = match authority {
-            super::desktop::ApprovalAuthority::FleetDevice { signature, .. } => Some(signature),
+            super::desktop::ApprovalAuthority::FleetDevice { signature, .. }
+            | super::desktop::ApprovalAuthority::ThisComputer { signature, .. } => Some(signature),
             _ => None,
         };
         let paired_batch = !delete
@@ -544,8 +559,8 @@ impl EncryptedStore {
             json!({"results":results})
         };
         // An approver whose reply was lost may resend only much later, so a reply that granted
-        // something is kept while any request the envelope names would still be live. Each such
-        // envelope used up a request, which bounds the long-lived rows. Any other reply is
+        // something outlives every request the envelope names. Each such envelope used up a
+        // request, which bounds the long-lived rows. Any other reply is
         // kept only for the issue window: its approver could otherwise add rows without end by
         // signing new envelopes that name one live request.
         if in_window && verified {
@@ -561,7 +576,11 @@ impl EncryptedStore {
                 .is_some_and(|results| results.iter().any(|item| item["outcome"] == "granted"));
             let expires_at_ms = latest_request_expiry
                 .filter(|_| granted)
-                .map_or(window_end, |expiry| expiry.max(window_end));
+                .map_or(window_end, |expiry| {
+                    expiry
+                        .saturating_add(GRANTED_REPLY_KEPT_LIMIT_MS)
+                        .max(window_end)
+                });
             tx.execute(
                 "INSERT INTO secret_approval_replies (envelope_sha256,fingerprint,delete_op,reply,expires_at_ms) VALUES (?1,?2,?3,?4,?5)",
                 rusqlite::params![hash, fingerprint, delete, reply.to_string(), expires_at_ms],
@@ -1751,6 +1770,7 @@ mod v2_approval_tests {
                     &crate::store::store_agent_secrets::PhoneOperation::Approve {
                         envelope: bytes,
                         signature,
+                        digests: None,
                         card_ref: Some("local-card".into()),
                     },
                     || true,
@@ -2871,6 +2891,7 @@ console.log('2 Node Ed25519 verification checks passed');
                 &crate::store::store_agent_secrets::PhoneOperation::Approve {
                     envelope: bytes,
                     signature: signature.to_der().as_bytes().to_vec(),
+                    digests: None,
                     card_ref: Some("card-1".into()),
                 },
                 || true,

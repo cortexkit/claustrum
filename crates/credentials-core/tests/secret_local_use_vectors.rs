@@ -415,6 +415,7 @@ impl Rig {
             .phone(&PhoneOperation::Approve {
                 envelope: bytes.clone(),
                 signature: signature.clone(),
+                digests: None,
                 card_ref: Some("local-use-vector".into()),
             })
             .unwrap();

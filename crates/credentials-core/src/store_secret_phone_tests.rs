@@ -163,6 +163,7 @@ fn phone_registration_is_create_only_per_pairing_and_conflict_is_phone_diagnosti
         PhoneOperation::Approve {
             envelope: vec![],
             signature: vec![],
+            digests: None,
             card_ref: None,
         },
         PhoneOperation::Deposit(deposit(&store, &sender, "a", ID, scope(), key())),

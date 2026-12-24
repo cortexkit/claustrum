@@ -4,6 +4,8 @@
 mod flow_entries;
 #[path = "phone_key_proofs.rs"]
 mod phone_key_proofs;
+#[path = "secret_approve_digests_samples.rs"]
+mod secret_approve_digests_samples;
 
 use super::*;
 use crate::{

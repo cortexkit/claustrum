@@ -244,6 +244,7 @@ fn submit_at(
         &PhoneOperation::Approve {
             envelope: bytes,
             signature: signature.to_der().as_bytes().to_vec(),
+            digests: None,
             card_ref: Some("card-1".into()),
         },
         || true,
@@ -534,8 +535,8 @@ fn a_kept_reply_outlives_the_issue_window_unless_the_consent_key_was_removed() {
     let resend = |now| submit_at(&store, bytes.clone(), &consent(), now).unwrap();
     let first = resend(NOW);
     assert_eq!(first, granted(&[&card]));
-    let expiry = NOW + agent_secret::SECRET_PENDING_LIFETIME_LIMIT_MS;
-    for now in [NOW + 121_000, expiry - 1] {
+    let end = NOW + agent_secret::SECRET_PENDING_LIFETIME_LIMIT_MS + 86_400_000;
+    for now in [NOW + 121_000, end - 1] {
         assert_eq!(resend(now), first);
     }
     assert_eq!(grants(&store), 1);
@@ -978,3 +979,6 @@ fn the_trusted_desktop_claims_the_current_generation_unsigned_once() {
 
 #[path = "store_secret_switch_commit_tests.rs"]
 mod switch_commit;
+
+#[path = "store_secret_approval_list_tests.rs"]
+mod list;

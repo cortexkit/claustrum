@@ -66,6 +66,7 @@ fn signed_bytes(bytes: Vec<u8>, delete: bool) -> PhoneOperation {
         PhoneOperation::Approve {
             envelope: bytes,
             signature: signature.to_der().as_bytes().to_vec(),
+            digests: None,
             card_ref: Some("card-1".into()),
         }
     }
@@ -185,6 +186,7 @@ fn secret_approval_resend_of_an_applied_envelope_answers_with_its_first_reply() 
         &PhoneOperation::Approve {
             envelope,
             signature: forged,
+            digests: None,
             card_ref
         },
         NOW + 3_000
@@ -351,6 +353,7 @@ fn secret_approval_signature_must_use_the_registered_p256_key() {
     let op = PhoneOperation::Approve {
         envelope: bytes,
         signature: signature.to_der().as_bytes().to_vec(),
+        digests: None,
         card_ref: None,
     };
     assert_eq!(phone(&store, &op, NOW), Err(SecretError::ApprovalInvalid));
@@ -564,6 +567,7 @@ fn secret_approval_whole_envelope_strictness_and_item_limit() {
     let raw = PhoneOperation::Approve {
         envelope: bytes,
         signature: vec![0; 64],
+        digests: None,
         card_ref: None,
     };
     assert_eq!(phone(&store, &raw, NOW), Err(SecretError::ApprovalInvalid));
@@ -912,6 +916,7 @@ fn secret_ckios_resend_vectors_are_emitted_by_vault_code_and_pinned() {
             &PhoneOperation::Approve {
                 envelope: bytes.clone(),
                 signature: der.clone(),
+                digests: None,
                 card_ref: Some("card-1".into()),
             },
             now,
@@ -928,6 +933,7 @@ fn secret_ckios_resend_vectors_are_emitted_by_vault_code_and_pinned() {
         &PhoneOperation::Approve {
             envelope: bytes.clone(),
             signature: signature.clone(),
+            digests: None,
             card_ref: Some("card-1".into()),
         },
         NOW + 30_000,

@@ -12,7 +12,7 @@ use cingulate_grant::{
     Decision, GrantPayload, Holder, RecordFacts, Resource, ResourceKind, Row, SecretDestination,
     SecretKind, Subject, SubjectKind,
 };
-use cortexkit_fleet_records::{signing_input, Computers, Record, Signer};
+use cortexkit_fleet_records::{list_signing_input, signing_input, Computers, Record, Signer};
 use serde_json::{json, Value};
 use std::collections::HashSet;
 
@@ -232,10 +232,11 @@ fn read_question(known: &Known<'_>, text: &ApprovalText) -> Result<String, TextN
             return permission_card(known, text, |_| {
                 let parts = text.envelope.iter().map(|card| &card.envelope);
                 let digests = statements.iter().chain(parts);
-                list_signing_input(
-                    digests.map(|part| sha256_hex_of_bytes(part)).collect(),
-                    known.fingerprint,
-                )
+                let digests: Vec<_> = digests.map(|part| sha256_hex_of_bytes(part)).collect();
+                let signer = Signer::Device {
+                    fingerprint: known.fingerprint.to_owned(),
+                };
+                list_signing_input(&digests, &signer).ok()
             });
         }
         _ => {}
@@ -258,27 +259,6 @@ fn read_question(known: &Known<'_>, text: &ApprovalText) -> Result<String, TextN
         _ => Err(Unreadable),
     };
     Ok(question?)
-}
-
-/// The text of one signature over several signed things: the canonical JSON of their sorted
-/// digests. `None` unless there are 2 to [`MAX_CARD_DIGESTS`] different ones.
-///
-/// Making this text is the job of the `cortexkit-fleet-records` library, whose 0.3.0 has a
-/// function for it. The pinned release doesn't, so it stands here until the pin moves.
-fn list_signing_input(mut digests: Vec<String>, fingerprint: &str) -> Option<Vec<u8>> {
-    digests.sort_unstable();
-    if !(2..=MAX_CARD_DIGESTS).contains(&digests.len())
-        || digests.windows(2).any(|pair| pair[0] == pair[1])
-    {
-        return None;
-    }
-    let mut text = json!({
-        "digests": digests,
-        "kind": "signature-list/v1",
-        "signer": {"fingerprint": fingerprint, "key": "device"},
-    });
-    text.sort_all_objects();
-    serde_json::to_vec(&text).ok()
 }
 
 /// The other computers refuse a text issued later than their clock. Signing one would store

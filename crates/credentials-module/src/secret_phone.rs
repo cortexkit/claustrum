@@ -8,7 +8,7 @@ use credentials_core::{
     recovery::passkey_phone::SealParams,
     store::{
         fleet_records::GrantStateReports, flow_entries::valid_connect_ref, EncryptedStore,
-        FleetPageInputs, KeyDeposit, KeyDepositEnvelope, PhoneDeposit, PhoneOperation,
+        FleetPageInputs, KeyDeposit, KeyDepositEnvelope, PhoneDeposit, PhoneOperation, SignedDesktopApproval,
     },
     MAX_PROVIDER_ID_LEN,
 };
@@ -167,6 +167,25 @@ pub(crate) fn parse_desktop_confirmation(
     )?;
     let envelope = base64(text(params, "envelope_b64url")?)?;
     Ok((envelope, card_ref(params)?.map(str::to_owned)))
+}
+
+/// The trusted desktop app's own answer to a card with several signed things. Every member
+/// is required, so a list without its signature is a mistyped call and never a question to
+/// the person.
+pub(crate) fn parse_signed_desktop_approval(
+    params: &Value,
+) -> Result<SignedDesktopApproval, SecretError> {
+    keys(
+        params,
+        &["envelope_b64url", "signature_b64url", "digests"],
+        &["card_ref"],
+    )?;
+    Ok(SignedDesktopApproval {
+        envelope: base64(text(params, "envelope_b64url")?)?,
+        signature: base64(text(params, "signature_b64url")?)?,
+        digests: text_list(&params["digests"])?,
+        card_ref: card_ref(params)?.map(str::to_owned),
+    })
 }
 
 // THRESHOLD: maximum number of permissions admitted by one desktop batch.
@@ -624,6 +643,16 @@ fn text<'a>(params: &'a Value, key: &str) -> Result<&'a str, SecretError> {
         .ok_or(SecretError::InvalidParams)
 }
 
+fn text_list(value: &Value) -> Result<Vec<String>, SecretError> {
+    value
+        .as_array()
+        .ok_or(SecretError::InvalidParams)?
+        .iter()
+        .map(|item| item.as_str().map(str::to_owned))
+        .collect::<Option<_>>()
+        .ok_or(SecretError::InvalidParams)
+}
+
 fn card_ref(params: &Value) -> Result<Option<&str>, SecretError> {
     let Some(value) = params.get("card_ref") else {
         return Ok(None);
@@ -975,10 +1004,10 @@ pub(crate) fn parse(
             keys(
                 params,
                 &["envelope_b64url", "signature_b64url"],
-                if method == DELETE_OP {
-                    &[]
-                } else {
-                    &["card_ref"]
+                match method {
+                    "secret.approve" => &["card_ref", "digests"],
+                    OP_APPROVE_ACTION => &["card_ref"],
+                    _ => &[],
                 },
             )?;
             let envelope = base64(text(params, "envelope_b64url")?)?;
@@ -988,6 +1017,7 @@ pub(crate) fn parse(
                 "secret.approve" => PhoneOperation::Approve {
                     envelope,
                     signature,
+                    digests: params.get("digests").map(text_list).transpose()?,
                     card_ref: card_ref.map(str::to_owned),
                 },
                 OP_APPROVE_ACTION => PhoneOperation::BrokerActionApprove {

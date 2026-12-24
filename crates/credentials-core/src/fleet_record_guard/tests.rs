@@ -177,6 +177,8 @@ mod group_tests;
 mod holder_tests;
 #[path = "inventory_tests.rs"]
 mod inventory_tests;
+#[path = "list_tests.rs"]
+mod list_tests;
 #[path = "record_sign_tests.rs"]
 mod record_sign_tests;
 #[path = "secret_delivery_tests.rs"]
@@ -2805,8 +2807,9 @@ fn delivery_decode_accepts_a_container_at_the_byte_cap_and_refuses_one_byte_more
     let mut bytes = signed(&record, Some(&payload), &signer, &secret);
     // JSON allows trailing whitespace, so padding a real container isolates the
     // length check from the envelope parser, which refuses with the same code.
-    assert!(bytes.len() < delivery::MAX_CONTAINER);
-    bytes.resize(delivery::MAX_CONTAINER, b' ');
+    // The number is written out, so that a change of the library's limit shows up here.
+    assert!(bytes.len() < 107_350);
+    bytes.resize(107_350, b' ');
     assert!(delivery::Delivery::decode(&bytes).is_ok());
     bytes.push(b' ');
     assert_eq!(

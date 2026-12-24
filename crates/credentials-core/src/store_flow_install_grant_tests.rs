@@ -533,6 +533,7 @@ fn a_saved_key_statement_filed_before_the_switch_is_refused_as_invalid_params() 
             &PhoneOperation::Approve {
                 envelope: bytes,
                 signature: signature.to_der().as_bytes().to_vec(),
+                digests: None,
                 card_ref: None,
             },
             || true,

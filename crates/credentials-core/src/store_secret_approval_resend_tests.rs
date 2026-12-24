@@ -1,6 +1,6 @@
 //! An approver whose reply was lost sends the same bytes again. The vault answers with the
-//! first reply until the last request the envelope names has expired, which can be long after
-//! the window in which a new envelope may be accepted.
+//! first reply until a day after the last request the envelope names has expired, which can be
+//! long after the window in which a new envelope may be accepted.
 
 use super::*;
 use crate::agent_secret::{
@@ -10,6 +10,10 @@ use crate::agent_secret::{
 use crate::store::{DesktopApprovalCheck, DesktopApprovalOp};
 
 const REQUEST_EXPIRY: i64 = NOW + SECRET_PENDING_LIFETIME_LIMIT_MS;
+/// One day, written out so that a change of the limit shows up here.
+const DAY: i64 = 86_400_000;
+/// The end of a kept reply that granted something.
+const KEPT_UNTIL: i64 = REQUEST_EXPIRY + DAY;
 
 /// The bytes of an approval for `requests`, issued at `issued` for an hour.
 fn approval_bytes(requests: &[&Value], issued: i64) -> Vec<u8> {
@@ -43,13 +47,13 @@ fn delete_request(store: &EncryptedStore, now: i64) -> Value {
 }
 
 #[test]
-fn an_exact_resend_is_answered_until_the_request_expires() {
+fn an_exact_resend_is_answered_until_a_day_after_the_request_expires() {
     let (_root, store, request) = approval_setup("resend-request-life");
     let bytes = approval_bytes(&[&request], NOW);
     let first = send(&store, &bytes, NOW);
     assert_eq!(first, json!({"results":[granted(&request)]}));
 
-    for now in [NOW + 119_000, NOW + 121_000, REQUEST_EXPIRY - 1] {
+    for now in [NOW + 119_000, NOW + 121_000, REQUEST_EXPIRY, KEPT_UNTIL - 1] {
         assert_eq!(
             send(&store, &bytes, now),
             first,
@@ -59,9 +63,9 @@ fn an_exact_resend_is_answered_until_the_request_expires() {
     }
     assert_eq!((grants(&store), grants_created(&store)), (1, 1));
 
-    // Once the request has expired its kept reply is removed, and the refusal is not kept.
+    // At its end the kept reply is removed, and the refusal is not kept.
     assert_eq!(
-        send(&store, &bytes, REQUEST_EXPIRY),
+        send(&store, &bytes, KEPT_UNTIL),
         json!({"results":[refused(&request)]})
     );
     assert_eq!(kept_replies(&store), 0);
@@ -77,11 +81,9 @@ fn a_kept_reply_never_ends_before_the_issue_window() {
     let first = send(&store, &bytes, issued);
     assert_eq!(first, json!({"results":[granted(&request)]}));
     let window_end = issued + SECRET_ISSUE_SKEW_LIMIT_MS;
-    assert_eq!(send(&store, &bytes, window_end - 1), first);
-    assert_eq!(
-        send(&store, &bytes, window_end),
-        json!({"results":[refused(&request)]})
-    );
+    for now in [window_end - 1, window_end] {
+        assert_eq!(send(&store, &bytes, now), first);
+    }
 }
 
 #[test]
@@ -104,7 +106,7 @@ fn a_new_envelope_past_the_issue_window_is_refused_while_its_request_lives() {
 }
 
 #[test]
-fn a_reply_for_several_requests_is_kept_until_the_last_of_them_expires() {
+fn a_reply_for_several_requests_is_kept_for_the_last_of_them_to_expire() {
     let (_root, store, early) = approval_setup("resend-several");
     let later = NOW + 60_000;
     let mut other = call();
@@ -117,11 +119,11 @@ fn a_reply_for_several_requests_is_kept_until_the_last_of_them_expires() {
     assert_eq!(first, json!({"results":[granted(&late), granted(&early)]}));
 
     let last_expiry = later + SECRET_PENDING_LIFETIME_LIMIT_MS;
-    for now in [REQUEST_EXPIRY, last_expiry - 1] {
+    for now in [KEPT_UNTIL, last_expiry + DAY - 1] {
         assert_eq!(send(&store, &bytes, now), first);
     }
     assert_eq!(
-        send(&store, &bytes, last_expiry),
+        send(&store, &bytes, last_expiry + DAY),
         json!({"results":[refused(&late), refused(&early)]})
     );
     assert_eq!(grants_created(&store), 2);
@@ -152,8 +154,15 @@ fn a_resend_after_use_and_after_revocation_reports_the_first_results_and_grants_
         use_reply(&store, &call(), NOW + 124_000)["status"],
         "approval_required"
     );
-    assert_eq!(send(&store, &bytes, REQUEST_EXPIRY - 1), first);
-    assert_eq!((grants(&store), grants_created(&store)), (0, 1));
+    for now in [REQUEST_EXPIRY, KEPT_UNTIL - 1, KEPT_UNTIL] {
+        let expected = if now < KEPT_UNTIL {
+            first.clone()
+        } else {
+            json!({"results":[refused(&request)]})
+        };
+        assert_eq!(send(&store, &bytes, now), expected);
+        assert_eq!((grants(&store), grants_created(&store)), (0, 1));
+    }
 }
 
 #[test]
@@ -224,7 +233,7 @@ fn a_kept_reply_needs_the_current_pairing_and_its_registered_key() {
 }
 
 #[test]
-fn a_resent_delete_commit_reports_the_delete_until_its_request_expires() {
+fn a_resent_delete_commit_reports_the_delete_as_long_as_other_replies() {
     let (_root, store, _) = approval_setup("resend-delete");
     let request = delete_request(&store, NOW);
     let commit = signed(&envelope(vec![item(&request)], "none", NOW), true);
@@ -243,11 +252,11 @@ fn a_resent_delete_commit_reports_the_delete_until_its_request_expires() {
         &scope(),
         &SecretMaterial::ApiKey(Secret::new(b"added-again".to_vec())),
     );
-    for now in [NOW + 119_000, NOW + 121_000, REQUEST_EXPIRY - 1] {
+    for now in [NOW + 119_000, NOW + 121_000, REQUEST_EXPIRY, KEPT_UNTIL - 1] {
         assert_eq!(phone(&store, &commit, now).unwrap(), first);
     }
     assert_eq!(
-        phone(&store, &commit, REQUEST_EXPIRY).unwrap(),
+        phone(&store, &commit, KEPT_UNTIL).unwrap(),
         json!({"results":[refused(&request)]})
     );
     assert_eq!(count(&store, "SELECT COUNT(*) FROM agent_secrets"), 1);
@@ -280,7 +289,7 @@ fn a_reply_that_granted_nothing_is_kept_only_for_the_issue_window() {
     assert_eq!(kept_replies(&store), 1);
     assert_eq!(
         count(&store, "SELECT expires_at_ms FROM secret_approval_replies"),
-        REQUEST_EXPIRY
+        KEPT_UNTIL
     );
 }
 
@@ -302,10 +311,10 @@ fn a_flow_reply_is_kept_for_the_flow_request_and_across_a_restart() {
     })
     .unwrap();
     let store = EncryptedStore::open(sqlite, crate::key::MasterKey::from_bytes([65; 32])).unwrap();
-    let expiry = NOW + FLOW_SECRET_PENDING_LIFETIME_LIMIT_MS;
-    assert_eq!(send(&store, &bytes, expiry - 1), first);
+    let end = NOW + FLOW_SECRET_PENDING_LIFETIME_LIMIT_MS + DAY;
+    assert_eq!(send(&store, &bytes, end - 1), first);
     assert_eq!(
-        send(&store, &bytes, expiry),
+        send(&store, &bytes, end),
         json!({"results":[refused(&request)]})
     );
     assert_eq!(count(&store, "SELECT COUNT(*) FROM secret_flow_grants"), 1);
@@ -331,8 +340,9 @@ fn a_confirmed_desktop_resend_after_the_window_is_answered_without_a_prompt() {
     let first = store.commit_desktop_approval(plan, || NOW).unwrap();
     assert_eq!(first, json!({"results":[granted(&request)]}));
     for (now, expected) in [
-        (NOW + 121_000, first),
-        (REQUEST_EXPIRY, json!({"results":[refused(&request)]})),
+        (NOW + 121_000, first.clone()),
+        (KEPT_UNTIL - 1, first),
+        (KEPT_UNTIL, json!({"results":[refused(&request)]})),
     ] {
         let DesktopApprovalCheck::Reply(reply) = check(now) else {
             panic!("an answered envelope never asks the person again");

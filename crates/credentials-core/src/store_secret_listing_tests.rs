@@ -67,6 +67,7 @@ fn signed(envelope: &Value, delete: bool) -> PhoneOperation {
         PhoneOperation::Approve {
             envelope: bytes,
             signature,
+            digests: None,
             card_ref: None,
         }
     }

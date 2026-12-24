@@ -4139,6 +4139,9 @@ fn manifest(module_id: &str, launch_nonce_source: Option<LaunchNonceSource>) -> 
             callosum_fleet::CAPABILITY.to_owned(),
             "doctor/v1".to_owned(),
             "backup-enable-token/v1".to_owned(),
+            // Accepts one device signature over a list of digests, in fleet record
+            // containers and on `secret.approve`.
+            "signature-list/v1".to_owned(),
             cortexkit_role_agent_data::PROVIDES.to_owned(),
         ],
         requires: Vec::new(),
@@ -5060,6 +5063,7 @@ mod tests {
                 "fleet-record-sign/v1",
                 "doctor/v1",
                 "backup-enable-token/v1",
+                "signature-list/v1",
                 "agent-data/v1",
             ]
         );

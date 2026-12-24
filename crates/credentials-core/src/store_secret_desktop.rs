@@ -1,6 +1,6 @@
 //! Desktop admission and the unsigned forms of the shared approval envelopes.
 use super::*;
-use crate::agent_secret::{ApprovalEnvelope, SecretError};
+use crate::agent_secret::{verify_approval_signature, ApprovalEnvelope, SecretError};
 use crate::broker_action::{valid_ulid, BrokerActionEnvelope, BROKER_ACTION_ENVELOPE_VERSION};
 use crate::gh_manifest::ManifestBindingEnvelope;
 use serde_json::{json, Value};
@@ -29,8 +29,48 @@ pub(in crate::store) enum ApprovalAuthority<'a> {
     /// authority parses the envelope without verifying it.
     FleetDevice {
         class: crate::federation::ApproverClass,
-        signature: &'a [u8],
+        signature: FleetSignature<'a>,
     },
+    /// The trusted desktop app on this computer, which already asked the person about the
+    /// whole card and signed it. Checked like [`Self::FleetDevice`], but only the approval
+    /// key of this computer counts.
+    ThisComputer {
+        computer: &'a str,
+        signature: FleetSignature<'a>,
+    },
+}
+
+/// What a device in `"fleet"` mode signed: the envelope alone, or a list of digests that
+/// holds the envelope's digest, for a card with several signed things.
+#[derive(Clone, Copy)]
+pub(in crate::store) struct FleetSignature<'a> {
+    pub signature: &'a [u8],
+    pub digests: Option<&'a [String]>,
+    /// Whether the signer must be this computer's own approval key.
+    pub this_computer: bool,
+}
+
+impl FleetSignature<'_> {
+    /// Whether the key that `fingerprint` names made this signature for the envelope in
+    /// `bytes`. A list signature counts only with its list, and the other way round.
+    pub(super) fn verifies(&self, bytes: &[u8], fingerprint: &str, public_key: &[u8]) -> bool {
+        match self.digests {
+            None => verify_approval_signature(bytes, self.signature, public_key).is_ok(),
+            Some(digests) => {
+                let signer = cortexkit_fleet_records::Signer::Device {
+                    fingerprint: fingerprint.to_owned(),
+                };
+                cortexkit_fleet_records::verify_list(
+                    digests,
+                    &sha256_hex_of_bytes(bytes),
+                    &signer,
+                    self.signature,
+                    public_key,
+                )
+                .is_ok()
+            }
+        }
+    }
 }
 
 impl ApprovalAuthority<'_> {
@@ -46,14 +86,7 @@ impl ApprovalAuthority<'_> {
                 ..
             } => ApprovalEnvelope::verify(bytes, signature, public_key, fingerprint),
             Self::DesktopConfirmed { .. } => ApprovalEnvelope::parse_canonical(bytes, fingerprint),
-            Self::FleetDevice { .. } => {
-                let value: Value =
-                    serde_json::from_slice(bytes).map_err(|_| SecretError::ApprovalInvalid)?;
-                let signer = value["device_fingerprint"]
-                    .as_str()
-                    .ok_or(SecretError::ApprovalInvalid)?;
-                ApprovalEnvelope::parse_canonical(bytes, signer)
-            }
+            Self::FleetDevice { .. } | Self::ThisComputer { .. } => parse_as_named(bytes),
         }
     }
 
@@ -73,7 +106,9 @@ impl ApprovalAuthority<'_> {
                 ManifestBindingEnvelope::parse_canonical(bytes, fingerprint)
             }
             // Only secret-use envelopes are answered with the fleet consent key.
-            Self::FleetDevice { .. } => Err(SecretError::ApprovalInvalid),
+            Self::FleetDevice { .. } | Self::ThisComputer { .. } => {
+                Err(SecretError::ApprovalInvalid)
+            }
         }
     }
 
@@ -96,9 +131,9 @@ impl ApprovalAuthority<'_> {
                 BROKER_ACTION_ENVELOPE_VERSION,
                 valid_ulid,
             ),
-            Self::DesktopConfirmed { .. } | Self::FleetDevice { .. } => {
-                Err(SecretError::ApprovalInvalid)
-            }
+            Self::DesktopConfirmed { .. }
+            | Self::FleetDevice { .. }
+            | Self::ThisComputer { .. } => Err(SecretError::ApprovalInvalid),
         }
     }
 
@@ -113,8 +148,19 @@ impl ApprovalAuthority<'_> {
                 }
             }
             Self::DesktopConfirmed { computer } => format!("desktop_confirmed:{computer}"),
+            Self::ThisComputer { computer, .. } => format!("desktop_signed:{computer}"),
         }
     }
+}
+
+/// Parse an envelope for whichever device it names. The caller still has to check that
+/// device's signature.
+fn parse_as_named(bytes: &[u8]) -> Result<ApprovalEnvelope, SecretError> {
+    let value: Value = serde_json::from_slice(bytes).map_err(|_| SecretError::ApprovalInvalid)?;
+    let signer = value["device_fingerprint"]
+        .as_str()
+        .ok_or(SecretError::ApprovalInvalid)?;
+    ApprovalEnvelope::parse_canonical(bytes, signer)
 }
 
 #[derive(Clone, Copy)]
@@ -140,6 +186,15 @@ impl DesktopApprovalOp {
 pub enum DesktopApprovalCheck {
     Reply(Value),
     Confirm(DesktopApproval),
+}
+
+/// A `secret.approve` that the trusted desktop app on this computer signed itself, as part
+/// of a list.
+pub struct SignedDesktopApproval {
+    pub envelope: Vec<u8>,
+    pub signature: Vec<u8>,
+    pub digests: Vec<String>,
+    pub card_ref: Option<String>,
 }
 
 /// A checked request, tied to the computer and the summary that was shown.
@@ -206,7 +261,9 @@ fn desktop_approval_hint(conn: &rusqlite::Connection) -> Result<Value, SecretErr
 fn desktop_computer(
     conn: &rusqlite::Connection,
     op: DesktopApprovalOp,
-    envelope: &[u8],
+    bytes: &[u8],
+    signed: bool,
+    now: i64,
 ) -> Result<String, Result<Value, SecretError>> {
     if !secret_desktop_confirm_enabled(conn) {
         return Err(Err(SecretError::NotFound));
@@ -227,14 +284,24 @@ fn desktop_computer(
         && matches!(role, operator::SecretHomeRole::Remote { .. })
     {
         let computer = phone::self_member(conn).map_err(Err)?;
-        if let Some(envelope) = desktop_fingerprint(&computer)
-            .ok()
-            .and_then(|fingerprint| ApprovalEnvelope::parse_canonical(envelope, fingerprint).ok())
-        {
-            if super::entry_approval::has_single_entry_request(conn, &envelope)
-                .map_err(|_| Err(SecretError::StoreError))?
-            {
-                return Ok(computer);
+        if let Ok(route) = desktop_fingerprint(&computer) {
+            let envelope = if signed {
+                parse_as_named(bytes)
+            } else {
+                ApprovalEnvelope::parse_canonical(bytes, route)
+            };
+            // An answered request's row goes when the next request is filed. Its kept reply
+            // still shows that this computer took the answer.
+            let answered_here = |envelope: &ApprovalEnvelope| -> rusqlite::Result<bool> {
+                Ok(
+                    super::entry_approval::has_single_entry_request(conn, envelope)?
+                        || super::approval::kept_reply(conn, bytes, route, now)?.is_some(),
+                )
+            };
+            if let Ok(envelope) = envelope {
+                if answered_here(&envelope).map_err(|_| Err(SecretError::StoreError))? {
+                    return Ok(computer);
+                }
             }
         }
     }
@@ -452,7 +519,7 @@ impl EncryptedStore {
         self.store
             .with_conn(|conn| {
                 let read = conn.unchecked_transaction()?;
-                let computer = match desktop_computer(&read, op, &bytes) {
+                let computer = match desktop_computer(&read, op, &bytes, false, now) {
                     Ok(computer) => computer,
                     Err(reply) => return Ok(reply.map(DesktopApprovalCheck::Reply)),
                 };
@@ -485,14 +552,14 @@ impl EncryptedStore {
     ) -> Result<Value, SecretError> {
         let result = self
             .fenced_write_or_rollback(|tx| {
-                let computer = match desktop_computer(tx, plan.op, &plan.bytes) {
+                let now = clock();
+                let computer = match desktop_computer(tx, plan.op, &plan.bytes, false, now) {
                     Ok(computer) => computer,
                     Err(reply) => return Ok(Err(reply)),
                 };
                 if computer != plan.computer {
                     return Ok(Err(Err(SecretError::ApprovalInvalid)));
                 }
-                let now = clock();
                 match self.desktop_preview(tx, plan.op, &computer, &plan.bytes, now)? {
                     Ok(
                         DesktopPreview::Summary(summary)
@@ -519,6 +586,44 @@ impl EncryptedStore {
             Ok(reply) => Ok(reply),
             Err(reply) => reply,
         }
+    }
+
+    /// Commit an answer that the desktop app signed after asking the person itself, so the
+    /// vault asks nothing. Called only on a daemon-stamped desktop route. `None` while
+    /// desktop approvals are turned off, as for an unsigned answer.
+    pub fn commit_signed_desktop_approval(
+        &self,
+        approval: &SignedDesktopApproval,
+        clock: impl FnOnce() -> i64,
+    ) -> Result<Option<Value>, SecretError> {
+        self.fenced_write(|tx| {
+            if !secret_desktop_confirm_enabled(tx) {
+                return Ok(Ok(None));
+            }
+            let bytes = &approval.envelope;
+            let now = clock();
+            let op = DesktopApprovalOp::Secret;
+            let computer = match desktop_computer(tx, op, bytes, true, now) {
+                Ok(computer) => computer,
+                Err(reply) => return Ok(reply.map(Some)),
+            };
+            let route = match desktop_fingerprint(&computer) {
+                Ok(route) => route,
+                Err(error) => return Ok(Err(error)),
+            };
+            let authority = ApprovalAuthority::ThisComputer {
+                computer: &computer,
+                signature: FleetSignature {
+                    signature: &approval.signature,
+                    digests: Some(&approval.digests),
+                    this_computer: true,
+                },
+            };
+            let card_ref = approval.card_ref.as_deref();
+            let reply = self.secret_approval_tx(tx, route, authority, bytes, card_ref, false, now)?;
+            Ok(reply.map(Some))
+        })
+        .map_err(|_| SecretError::StoreError)?
     }
 
     fn desktop_apply(
@@ -626,7 +731,63 @@ impl EncryptedStore {
 
 #[cfg(test)]
 mod tests {
+    use super::FleetSignature;
+    use base64::{prelude::BASE64_URL_SAFE_NO_PAD, Engine as _};
+    use serde_json::Value;
     use sha2::{Digest, Sha256};
+
+    /// The library's cases for the reader of a document that a card approves together with
+    /// grants, through the check that `secret.approve` makes for its envelope.
+    #[test]
+    fn published_list_vectors_replay_through_the_envelope_signature_check() {
+        let vectors: Value = serde_json::from_str(include_str!(
+            "../tests/fixtures/fleet-records-v1/list-vectors.json"
+        ))
+        .unwrap();
+        let text = |value: &Value| value.as_str().unwrap().to_owned();
+        let documents: Vec<String> = vectors["lists"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .flat_map(|list| list["documents"].as_array().unwrap())
+            .map(|document| text(&document["canonical_document"]))
+            .collect();
+        let mut seen = (0, 0);
+        for case in vectors["verify_list"].as_array().unwrap() {
+            let name = text(&case["name"]);
+            // An envelope always names a device, never a computer.
+            let Some(fingerprint) = case["signer"]["fingerprint"].as_str() else {
+                assert_eq!(name, "list_beside_computer_signer");
+                continue;
+            };
+            let digest = text(&case["digest"]);
+            let document = documents
+                .iter()
+                .find(|document| format!("{:x}", Sha256::digest(document)) == digest)
+                .unwrap();
+            let digests: Vec<String> = serde_json::from_value(case["digests"].clone()).unwrap();
+            let decoded =
+                |member: &str| BASE64_URL_SAFE_NO_PAD.decode(text(&case[member])).unwrap();
+            let (signature, public_key) = (decoded("signature"), decoded("public_key"));
+            let verifies = |digests| {
+                FleetSignature {
+                    signature: &signature,
+                    digests,
+                    this_computer: false,
+                }
+                .verifies(document.as_bytes(), fingerprint, &public_key)
+            };
+            assert_eq!(
+                verifies(Some(&digests)),
+                case["expected"] == "verified",
+                "{name}"
+            );
+            assert!(!verifies(None), "{name} without its list");
+            seen.0 += 1;
+            seen.1 += usize::from(case["expected"] == "verified");
+        }
+        assert_eq!(seen, (28, 2));
+    }
 
     /// The Alfonso app tests against these two published sets, which show desktop approvals
     /// sent without a device key. The vault no longer serves that route, so nothing can

@@ -106,7 +106,7 @@ cortexkit-store = { workspace = true }
 cortexkit-lease = { workspace = true }
 cortexkit-store-types = { workspace = true }
 cortexkit-paths = { workspace = true }
-cortexkit-fleet-records = "=0.2.0"
+cortexkit-fleet-records = "=0.2.2"
 fusiform-protocol = { workspace = true }
 cingulate-grant = "=0.4.0"
 rusqlite = { workspace = true }
@@ -147,7 +147,7 @@ zbus = { version = "5.12.0", default-features = false, features = ["async-io", "
 [dev-dependencies]
 ml-kem = { version = "=0.2.3", features = ["deterministic"] }
 claustrum-providers = { path = "../claustrum-providers", features = ["test-support"] }
-cortexkit-fleet-records = { version = "=0.2.0", features = ["test-vectors"] }
+cortexkit-fleet-records = { version = "=0.2.2", features = ["test-vectors"] }
 subc-os = { workspace = true, features = ["test-support"] }
 cortexkit-test-support = { workspace = true }
 tokio = { workspace = true }

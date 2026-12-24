@@ -73,6 +73,7 @@ fn approve(store: &EncryptedStore, request: Value, duration: &str) {
             &PhoneOperation::Approve {
                 envelope,
                 signature: signature.to_der().as_bytes().to_vec(),
+                digests: None,
                 card_ref: None,
             },
         ),

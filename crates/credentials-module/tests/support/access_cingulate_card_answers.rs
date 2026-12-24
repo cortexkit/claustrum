@@ -9,7 +9,7 @@ use credentials_core::{
         ResultState,
     },
     store::fleet_records::{DeviceObservation, DeviceSnapshot},
-    test_support::fleet_records::sign_filed_grant,
+    test_support::fleet_records::{sign_as_list, sign_filed_grant},
 };
 use p256::ecdsa::{signature::Signer as _, Signature, SigningKey};
 
@@ -382,6 +382,39 @@ async fn fleet_card_answer_applies_only_the_chosen_alternative_from_its_exact_co
         )),
         1
     );
+}
+
+/// The chosen record was signed together with something else on the same card. The answer
+/// carries the largest container that a reader takes, and the vault gives the guard exactly
+/// those bytes. One byte more is no answer.
+#[tokio::test]
+async fn fleet_card_answer_takes_the_largest_list_container_and_refuses_one_byte_more() {
+    for (length, applies) in [(107_350, true), (107_351, false)] {
+        let mut t = Answers::new().await;
+        let head = fleet_agent_card_head("H", 1);
+        let body = t.file(&head, "scope", t.now).await;
+        let (id, _, _) = alternative(&body, 0);
+        let single = container(&body, 0, &t.device);
+        let mut listed =
+            sign_as_list(&[&single], &[sha256_hex(b"an envelope")], &t.device).remove(0);
+        listed.resize(length, b' ');
+        t.feed(vec![grant_answer(&card_id(&body), &id, &listed)])
+            .await;
+        if applies {
+            assert_eq!(
+                t.f.rig.store.fleet_card_answer_containers(t.now).unwrap(),
+                [listed.clone()]
+            );
+            assert_eq!(t.deliver(&listed).await, (ResultState::Applied, None));
+        } else {
+            assert_eq!(t.count("SELECT count(*) FROM secret_pending_answers"), 0);
+            assert!(!t.card_active(&card_id(&body)));
+        }
+        assert_eq!(
+            t.count("SELECT count(*) FROM fleet_secret_grant_use"),
+            i64::from(applies)
+        );
+    }
 }
 
 #[tokio::test]

@@ -5,7 +5,7 @@ use crate::agent_secret::{self, DEPOSIT_KEY_ID};
 pub(super) mod desktop;
 pub use desktop::{
     DesktopApproval, DesktopApprovalBatch, DesktopApprovalCheck, DesktopApprovalOp,
-    DesktopBatchCheck, DesktopBatchItem,
+    DesktopBatchCheck, DesktopBatchItem, SignedDesktopApproval,
 };
 
 #[path = "store_key_deposit.rs"]

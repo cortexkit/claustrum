@@ -217,6 +217,9 @@ pub(crate) async fn serve(
     params: &Value,
 ) -> Option<PhoneAnswer> {
     let operation = operation(method, params)?;
+    if matches!(operation, DesktopApprovalOp::Secret) && params.get("digests").is_some() {
+        return serve_signed(store, params).await;
+    }
     let clock = secret_phone::broker_action_clock();
     let params = params.clone();
     let method_name = method.to_owned();
@@ -248,6 +251,25 @@ pub(crate) async fn serve(
         .await
         .unwrap_or(Err(SecretError::StoreError));
     Some(secret_phone::answer(result))
+}
+
+/// Answer a `secret.approve` that carries `digests`: the app asked the person about the whole
+/// card and signed it. The signature decides alone. Whatever is wrong with the call, it is
+/// refused, and the vault never asks the person in its place.
+async fn serve_signed(store: Arc<EncryptedStore>, params: &Value) -> Option<PhoneAnswer> {
+    let clock = secret_phone::broker_action_clock();
+    let params = params.clone();
+    tokio::task::spawn_blocking(move || {
+        if !store.secret_desktop_confirm_enabled()? {
+            return Ok(None);
+        }
+        let approval = secret_phone::parse_signed_desktop_approval(&params)?;
+        store.commit_signed_desktop_approval(&approval, clock)
+    })
+    .await
+    .unwrap_or(Err(SecretError::StoreError))
+    .transpose()
+    .map(secret_phone::answer)
 }
 
 pub(crate) async fn serve_batch(

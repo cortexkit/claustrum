@@ -138,6 +138,9 @@ mod api_key_login;
 mod browser_login;
 #[allow(dead_code)]
 mod cli_support;
+#[cfg(not(unix))]
+#[path = "cli_support/console_input.rs"]
+mod console_input;
 #[path = "../engram_catalog.rs"]
 mod engram_catalog;
 #[path = "cli_support/github_app_cli.rs"]
@@ -2731,10 +2734,7 @@ impl AccountSwitch {
             .split_once(" Nothing was saved.")
             .map_or(refusal, |(accounts, _)| accounts);
         println!("{accounts}");
-        let replace = dialoguer::Confirm::new()
-            .with_prompt("Replace it?")
-            .default(false)
-            .interact()
+        let replace = browser_login::confirm("Replace it?")
             .map_err(|e| CliError::Io(format!("reading the answer: {e}")))?;
         if replace {
             Ok(true)

@@ -928,10 +928,11 @@ async fn reviewed_fold_rejects_wider_queue_scope_and_keeps_real_sibling() {
     let (record, payload) = grant(input, 10, 100);
     let key = record_key(&record);
     assert_eq!(f.deliver(&record, Some(&payload), 20).await, applied());
-    let sibling = f.accept(grant_input(2), 20).await;
+    // Accepted after the removal was asked for.
+    let sibling = f.accept(grant_input(2), 21).await;
     assert_eq!(
         f.store
-            .with_fleet_record_read(|tx| effective_revoke_pairs(tx, FLEET, ROW_KEY, 21))
+            .with_fleet_record_read(|tx| effective_revoke_pairs(tx, FLEET, ROW_KEY, None, 21))
             .unwrap()
             .len(),
         2
@@ -987,7 +988,7 @@ async fn reviewed_fold_rejects_wider_queue_scope_and_keeps_real_sibling() {
     assert_eq!(total_intents, 0);
     f.store.prepare_local_fleet_revokes(OTHER).unwrap();
     f.store.prepare_local_fleet_revokes(MACHINE).unwrap();
-    assert_eq!(f.list(None, 21), [applied_row(&sibling, 20, None)]);
+    assert_eq!(f.list(None, 21), [applied_row(&sibling, 21, None)]);
 }
 
 #[tokio::test]
@@ -999,7 +1000,8 @@ async fn reviewed_fold_treats_verified_cancellation_as_absent_even_if_locally_na
     let f = Fixture::new();
     let key = f.accept(grant_input(1), 20).await;
     let direct = f.pending_revoke(21);
-    let sibling = f.accept(grant_input(2), 20).await;
+    // Accepted after the removal was asked for.
+    let sibling = f.accept(grant_input(2), 21).await;
     let cancellation = revoke(
         3,
         21,
@@ -1052,7 +1054,7 @@ async fn reviewed_fold_treats_verified_cancellation_as_absent_even_if_locally_na
         rusqlite::params![FLEET, key.id, ROW_KEY], |r| r.get(0),
     ).unwrap();
     assert_eq!(retained, 2);
-    assert_eq!(f.list(None, 22), [applied_row(&sibling, 20, None)]);
+    assert_eq!(f.list(None, 22), [applied_row(&sibling, 21, None)]);
 }
 
 #[tokio::test]
@@ -1626,7 +1628,7 @@ async fn machine_change_cleanup_keeps_durable_narrowing_but_releases_direct_only
             let pairs = f
                 .store
                 .with_fleet_record_read(|tx| {
-                    crate::fleet_record_guard::effective_revoke_pairs(tx, FLEET, ROW_KEY, 23)
+                    crate::fleet_record_guard::effective_revoke_pairs(tx, FLEET, ROW_KEY, None, 23)
                 })
                 .unwrap();
             assert!(
@@ -1714,6 +1716,126 @@ async fn delivered_own_revoke_replaces_local_removal_atomically_and_signed_is_te
     }
     f.store.prepare_local_fleet_revokes(OTHER).unwrap();
     assert_eq!(f.intent_state(&intent.record_id), "signed");
+}
+
+const START_ID: &str = "fleet:agent:agent_example_a|bot:github_app:20418|repository:github:example-org/demo#github.group.start_runs";
+
+/// A bot in one repository with Read from an older card and both newer groups from a second.
+async fn with_two_grants() -> (Fixture, StorageDescriptor, [RecordKey; 2]) {
+    let (f, storage) = Fixture::with_storage();
+    let mut first = grant_input(1);
+    first.rows[0].groups = vec![group_tests::group("github.group.read")];
+    first.rows[0].actions.clear();
+    let mut second = first.clone();
+    second.grant_id = grant_input(2).grant_id;
+    second.rows[0].groups = DEFAULT_GITHUB_VOCABULARY
+        .added_groups()
+        .map(|group| group.grant_group())
+        .collect();
+    let first = f.accept(first, 20).await;
+    let second = f.accept(second, 30).await;
+    (f, storage, [first, second])
+}
+
+fn labels(f: &Fixture, now: i64) -> Vec<(String, String)> {
+    let text = |value: &Value| value.as_str().unwrap().to_owned();
+    f.list(None, now)
+        .iter()
+        .map(|row| (text(&row["id"]), text(&row["scope_label"])))
+        .collect()
+}
+
+/// The list must be the same after the removal here, after a restart, and after the signed
+/// removal has arrived.
+#[tokio::test]
+async fn permissions_start_row_is_removed_alone_before_and_after_its_signed_removal() {
+    let (mut f, storage, [first, second]) = with_two_grants().await;
+    let main = (
+        ROW_ID.to_owned(),
+        "Read, Cancel and repeat test runs".to_owned(),
+    );
+    let start = (
+        START_ID.to_owned(),
+        "Start test runs and releases".to_owned(),
+    );
+    assert_eq!(labels(&f, 31), [main.clone(), start]);
+    let rows = f.list(None, 31);
+    assert_eq!(rows[0]["fleet"]["grant_id"], json!(second.id));
+    assert!(rows[1].get("fleet").is_none());
+
+    assert_eq!(
+        f.revoke_here(START_ID, Some(MACHINE), 32),
+        json!({"outcome":"revoked"})
+    );
+    assert_eq!(f.list(None, 32), rows[..1]);
+    assert_eq!(
+        f.revoke_here(START_ID, Some(MACHINE), 32),
+        json!({"outcome":"not_found"})
+    );
+    let intent = f
+        .store
+        .next_local_fleet_revoke(MACHINE, "")
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        intent.record_json["cancels"],
+        json!([{"grant_id":second.id, "row_key":ROW_KEY, "action_id":"github.actions.workflow.dispatch"}])
+    );
+
+    drop(f.store);
+    f.store = reopen(&storage);
+    assert_eq!(f.list(None, 33), rows[..1]);
+    let record = Record::decode(&intent.record).unwrap();
+    let bytes = f.sign_local_revoke(&record, 33);
+    assert_eq!(f.deliver_local_revoke(&bytes, 34).await.unwrap(), applied());
+    assert_eq!(f.intent_state(&intent.record_id), "signed");
+    let left: i64 = f
+        .intent_db()
+        .query_row(
+            "SELECT count(*) FROM fleet_local_action_removals",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(left, 0, "the signed removal has taken over");
+    assert_eq!(f.list(None, 34), rows[..1]);
+
+    // The main row still ends everything, in both grants.
+    assert_eq!(
+        f.revoke_here(ROW_ID, Some(MACHINE), 35),
+        json!({"outcome":"revoked"})
+    );
+    assert_eq!(f.list(None, 35), Vec::<Value>::new());
+    assert!(f.effective(35).await.0.is_empty());
+    let mut cancelled = Vec::new();
+    let mut after = String::new();
+    while let Some(next) = f.store.next_local_fleet_revoke(MACHINE, &after).unwrap() {
+        after = next.record_id;
+        cancelled.push(next.record_json["cancels"].clone());
+    }
+    cancelled.sort_by_key(|cancels| cancels[0]["grant_id"].to_string());
+    assert_eq!(
+        cancelled,
+        [first, second].map(|key| json!([{"grant_id":key.id, "row_key":ROW_KEY}]))
+    );
+}
+
+/// The main row alone ends starting as well, whether or not the person removed that before.
+#[tokio::test]
+async fn removing_the_permissions_main_row_ends_repeating_and_starting_too() {
+    let (f, _, _) = with_two_grants().await;
+    assert_eq!(
+        f.revoke_here(ROW_ID, None, 32),
+        json!({"outcome":"revoked"})
+    );
+    assert_eq!(f.list(None, 32), Vec::<Value>::new());
+    assert_eq!(
+        f.revoke_here(START_ID, None, 32),
+        json!({"outcome":"not_found"})
+    );
+    // A machine id that is learned later still gets both whole-row removals.
+    f.store.prepare_local_fleet_revokes(MACHINE).unwrap();
+    assert!(f.effective(33).await.0.is_empty());
 }
 
 #[tokio::test]

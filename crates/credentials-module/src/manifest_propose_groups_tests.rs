@@ -3,6 +3,8 @@ use crate::manifest_propose::groups::OP as GROUPS;
 
 #[path = "manifest_propose_groups_samples.rs"]
 mod samples;
+#[path = "permissions_start_row_tests.rs"]
+mod start_row;
 
 const RUNS: &str = "Cancel and repeat test runs";
 const START: &str = "Start test runs and releases";

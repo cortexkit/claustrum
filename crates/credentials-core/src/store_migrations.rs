@@ -1451,6 +1451,10 @@ pub(super) const MIGRATIONS: &[Migration] = &[
         version: super::BOT_GROUP_CARDS_SCHEMA_VERSION,
         statements: include_str!("bot_group_cards.sql"),
     },
+    Migration {
+        version: super::FLEET_ACTION_REMOVALS_SCHEMA_VERSION,
+        statements: include_str!("fleet_action_removals.sql"),
+    },
 ];
 
 /// The newest store migration THIS BINARY knows how to apply.

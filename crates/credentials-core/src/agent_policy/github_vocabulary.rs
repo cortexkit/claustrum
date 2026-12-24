@@ -16,6 +16,11 @@ use super::{
 
 mod presentation;
 
+/// Starting test runs and releases has a row of its own on the Permissions page, so that a
+/// person can remove it there alone. The group has only this action.
+pub(crate) const START_RUNS_GROUP: &str = "github.group.start_runs";
+pub(crate) const START_RUNS_ACTION: &str = "github.actions.workflow.dispatch";
+
 const V1_RULES_RELEASE: &str = "cortexkit-defaults-2026.12.6";
 const V1_3_RULES_RELEASE: &str = "cortexkit-defaults-2026.12.7";
 const V1_4_RULES_RELEASE: &str = "cortexkit-defaults-2026.12.8";

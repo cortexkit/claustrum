@@ -22,7 +22,7 @@ mod grants;
 mod keys;
 #[path = "store_fleet_local_revokes.rs"]
 mod local_revokes;
-pub(super) use local_revokes::Intent;
+pub(super) use local_revokes::{more_grants, Intent};
 #[path = "store_fleet_off_target.rs"]
 mod off_target;
 #[path = "store_fleet_recovered_grants.rs"]
@@ -509,6 +509,23 @@ impl FleetRecordTransaction<'_, '_> {
              JOIN fleet_accepted_grants g USING (grant_id) WHERE g.fleet_id = ?1",
         )?;
         let rows = stmt.query_map([fleet], |row| Ok((row.get(0)?, row.get(1)?)))?;
+        rows.collect()
+    }
+
+    /// Single actions taken out of accepted rows here, as grant id, row key and action id.
+    pub(crate) fn local_action_removals(
+        &self,
+        fleet: &str,
+    ) -> rusqlite::Result<Vec<(String, String, String)>> {
+        // A command-line tool may write to a store that the daemon hasn't migrated yet.
+        if super::read_schema_version(self.tx)? < super::FLEET_ACTION_REMOVALS_SCHEMA_VERSION {
+            return Ok(Vec::new());
+        }
+        let mut stmt = self.tx.prepare(
+            "SELECT r.grant_id, r.row_key, r.action_id FROM fleet_local_action_removals r
+             JOIN fleet_accepted_grants g USING (grant_id) WHERE g.fleet_id = ?1",
+        )?;
+        let rows = stmt.query_map([fleet], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?;
         rows.collect()
     }
 

@@ -51,7 +51,8 @@ pub use inventory::{
     fleet_inventory, fleet_permission_id, is_fleet_permission_id, FleetInventoryPair,
 };
 pub(crate) use inventory::{
-    fleet_inventory_for, fleet_permission_rows, withhold_uncovered_fallbacks,
+    fleet_inventory_for, fleet_permission_rows, fleet_permission_target,
+    withhold_uncovered_fallbacks,
 };
 pub use keybook::{FleetKeyBook, KeyBookSnapshot};
 pub(crate) use off_target::list_inert_secret_copies;

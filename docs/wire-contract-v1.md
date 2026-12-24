@@ -4771,7 +4771,7 @@ Fleet rows have no `card_ref`. The provider's `computers` array is not the
 enriched list of per-computer statuses that Cingulate serves to its readers.
 If any contributing grant row names a group, show the labels of named groups
 whose entire member set survives across all contributing grants, in the order
-Read, Change, Send. Then show the labels of surviving actions not covered by
+Read, Change, Send, Cancel and repeat test runs. Then show the labels of surviving actions not covered by
 those groups, ordered by action id and deduplicated. A fully migrated row reads
 `Read, Change, Send`. If one Send member is removed, show the remaining Send
 action labels instead of `Send`, unless another grant still covers that member.
@@ -4780,6 +4780,32 @@ effect either, so its label is missing, too.
 If no contributing row names a group, only action labels appear, even if they
 cover a whole group. If no pair survives, the row is absent. Neither grouping
 nor the choice of labels changes the row id or the primary grant.
+
+##### The row for starting test runs
+
+`Start test runs and releases` never appears in the label above. While any grant gives a bot
+this permission in a repository, the list has a second row for it, so that a person can
+remove it alone:
+
+- `id` is `fleet:<row_key>#github.group.start_runs`. A row key can't contain `#`.
+- `scope_label` is `Start test runs and releases`.
+- `granted_at_ms` and `expires_at_ms` come from the latest accepted grant that gives this
+  permission. The main row takes its own from the latest accepted grant that gives any of the
+  others.
+- There is no `fleet` member, so Approvals offers no removal on all computers for it.
+
+All other fields are those of the main row. `permissions.revoke` with this id takes only this
+permission out of every grant that gives it, on this computer. Each signed removal then cancels
+`{grant_id, row_key, action_id: "github.actions.workflow.dispatch"}`: the evaluator compares
+`action_id` with the actions of the expanded groups, so it names the group's one action and
+not the group. Removing the main row removes both rows.
+
+Removing the row for starting is also a no to being asked: `manifest.propose_groups` doesn't
+offer it again for this bot and repository. To allow it after all, a person removes the bot's
+main row and approves the card for that repository that follows.
+
+Producer samples, for removals by call and by event:
+[`crates/credentials-module/tests/fixtures/permissions-start-row-v1/`](../crates/credentials-module/tests/fixtures/permissions-start-row-v1/).
 
 `applied_and_replacement_permissions_rows_keep_the_same_id` in
 [`inventory_tests.rs`](../crates/credentials-core/src/fleet_record_guard/inventory_tests.rs)
@@ -4843,7 +4869,8 @@ After `operator.confirm`, Cingulate's `this_computer` path sends the provider
 envelope, not the provider call. The vault rechecks the id against the inventory
 inside the write transaction. No matching pair returns `outcome: "not_found"`
 and creates no intent. Otherwise one commit locally removes every inventory
-pair for that row key and stores one revoke intent per pair. The row disappears
+pair for that row key and stores one revoke intent per pair. A bot can have several
+grants for one repository, and all of them end. The row disappears
 from the list and the guard's effective set at once; a sibling row of the same
 grant stays in effect if otherwise eligible. `outcome: "revoked"` means the
 local commit succeeded, not that any signature or carrier acknowledgement has
@@ -4918,7 +4945,7 @@ publisher. This is not a callable vault route.
 | `requested_at_ms` | Approvals' local Unix-millisecond timestamp when it accepted the revoke. |
 | `granted_at_ms` | Optional, informational timestamp from the last listing. It is not used to select the grant to remove. |
 | `check` | Optional `"device"`, meaning the person passed Approvals' device check. A checked request may upgrade an unchecked copy under the same ID; it cannot downgrade. |
-| `fleet` | Optional `{"scope":"all_computers","grant_id":"<32 lowercase hex>","row_key":"<derived row key>"}`. Omit for a this-computer request. Only the exact reviewed pair is targeted. The member carries no fleet identity. |
+| `fleet` | Optional `{"scope":"all_computers","grant_id":"<32 lowercase hex>","row_key":"<derived row key>"}`. Omit for a this-computer request. It targets the reviewed pair and, on a bot's row, also an earlier grant of the same row, issued before the removal was asked for. The member carries no fleet identity. |
 
 Optional members are omitted, not `null`. Unknown scope, mismatched provider
 ID and reviewed row key, unauthorized subject, malformed data, and reuse of a
@@ -4934,7 +4961,9 @@ local row uses the earlier of recorded and local copy time. For a local request
 with a `fleet:` ID, the vault compares each effective pair's local acceptance
 time, not the listed primary's time. It narrows every effective pair at or before
 the cutoff; newer pairs survive. Only newer pairs gives `kept_regranted`, and
-no effective pair gives `not_found`. There is no wildcard suppression for a
+no effective pair gives `not_found`. With the id of the
+[row for starting](#the-row-for-starting-test-runs), the pairs are those that give this
+permission, and only this permission is taken out of them. There is no wildcard suppression for a
 pair the local request could not identify, and no fleet metadata in the reply.
 
 For `all_computers`, an eligible match is an accepted pair in the current fleet
@@ -4948,13 +4977,22 @@ pairs are not treated as absent just because they cannot presently serve.
 | Eligible but accepted strictly after the request | `kept_regranted`; no fleet metadata. |
 | Eligible and accepted at or before the request | Narrow only the reviewed pair. `revoked` if it was effective, `not_found` if it was already narrowed. Include exactly one of `fleet_revoke` or `fleet_error`. |
 
+A bot's row stands for several grants, and the request names only one of them. So these
+outcomes hold for a bot's row only while no other grant of the row was accepted at or before
+the request. If there are such grants, the vault ends them together with the named one:
+`revoked`, whether or not the named grant is still here. One signed removal has one entry in
+`cancels`, `{grant_id, row_key}`, for each grant that it ends, and `fleet_revoke` names it. If
+one of these grants lists several computers, `fleet_error` is `unsupported_targets`. Both
+members are absent only when nothing was signed, because none of the grants lists this
+computer. A grant accepted after the removal was asked for stays.
+
 In the first case, exact matching records already accepted here at or before the
 cutoff are narrowed without queueing anything. If there is no matching accepted
 record (including held-only and not-yet-delivered pairs), a stored suppression
 marker covers the exact pair, bound to the authoritative reviewed fleet if
 known, otherwise to its first verified matching fleet in this store. The marker
 applies at acceptance and does not change the confirmation. The vault never
-cancels a sibling, queues a reviewed revoke for another machine, or widens the
+cancels a sibling row, queues a reviewed revoke for another machine, or widens the
 signed scope. A corrupt persisted record or intent is not absence; the delivery
 is invalid and stays outstanding. A missing machine ID leaves a reviewed
 application or a local `fleet:` application with candidate pairs unapplied.
@@ -8061,7 +8099,8 @@ record takes nothing away. The bot's repository is `already_bound` for
 repositories, never groups. The groups show in `permissions.list` and decide
 `credential.policy_token`.
 
-A no is remembered for each row and group of the card and never asked again by itself. To get
+A no is remembered for each row and group of the card and never asked again by itself. So is
+the removal of the [row for starting](#the-row-for-starting-test-runs). To get
 such a group after all, a person removes the bot's row for the repository on the Permissions
 page and approves the card for that repository that follows; that yes also clears the no.
 

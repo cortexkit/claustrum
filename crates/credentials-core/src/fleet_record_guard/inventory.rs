@@ -5,6 +5,7 @@ use cortexkit_fleet_records::Computers;
 use serde_json::{json, Value};
 
 use super::{effect, Vocabulary, DEFAULT_GITHUB_VOCABULARY};
+use crate::agent_policy::github_vocabulary::{START_RUNS_ACTION, START_RUNS_GROUP};
 use crate::store::fleet_records::{FleetRecordTransaction, GrantRow, RecordKey};
 
 #[derive(Debug)]
@@ -53,6 +54,7 @@ pub(super) fn inventory_with_vocabulary(
     let survivors = effect::surviving_actions(tx, fleet, &grants, now)?;
     let replacements = effect::replacements(&grants);
     let removed: BTreeSet<_> = tx.local_removals(fleet)?.into_iter().collect();
+    let removed_actions: BTreeSet<_> = tx.local_action_removals(fleet)?.into_iter().collect();
     let mut pairs = Vec::new();
     for grant in &grants {
         if replacements.contains_key(grant.key.id.as_str())
@@ -66,10 +68,13 @@ pub(super) fn inventory_with_vocabulary(
         // Signed removals cancel by action id. Keep the exact pairs that pass
         // the vocabulary check, rather than recovering them from surviving ids.
         effect::visit_effective_pairs(tx, vocabulary, now, grant, &survivors, |row, action| {
-            actions_by_row
-                .entry(row.row_key.clone())
-                .or_default()
-                .push(action.clone());
+            let pair = (grant.key.id.clone(), row.row_key.clone(), action.id.clone());
+            if !removed_actions.contains(&pair) {
+                actions_by_row
+                    .entry(row.row_key.clone())
+                    .or_default()
+                    .push(action.clone());
+            }
         })?;
         for row in &grant.rows {
             if let Some(actions) = actions_by_row.remove(&row.row_key) {
@@ -141,6 +146,23 @@ pub fn is_fleet_permission_id(id: &str) -> bool {
     id.starts_with(FLEET_PERMISSION_PREFIX)
 }
 
+/// The id of the row for starting test runs and releases beside a bot's main row. A row key
+/// can't contain `#`.
+fn start_permission_id(row_key: &str) -> String {
+    format!("{}#{START_RUNS_GROUP}", fleet_permission_id(row_key))
+}
+
+/// Which row key a listed `fleet:` id is about and, for the row for starting, the one action
+/// that a removal of it ends. The signed removal names the action and not the group, because
+/// the evaluator compares it with the ids of the row's expanded actions.
+pub(crate) fn fleet_permission_target(id: &str) -> Option<(&str, Option<&'static str>)> {
+    let row = id.strip_prefix(FLEET_PERMISSION_PREFIX)?;
+    Some(match row.rsplit_once('#') {
+        Some((row_key, START_RUNS_GROUP)) => (row_key, Some(START_RUNS_ACTION)),
+        _ => (row, None),
+    })
+}
+
 pub(crate) fn fleet_permission_rows(
     tx: &FleetRecordTransaction<'_, '_>,
     agent_id: Option<&str>,
@@ -148,11 +170,16 @@ pub(crate) fn fleet_permission_rows(
 ) -> rusqlite::Result<Vec<Value>> {
     let pairs = fleet_inventory(tx, now)?;
     let mut rows = BTreeMap::<_, PermissionRow<'_>>::new();
-    for pair in &pairs {
+    for (pair, action) in pairs
+        .iter()
+        .flat_map(|pair| pair.row.actions.iter().map(move |action| (pair, action)))
+    {
+        let starts = action.id == START_RUNS_ACTION;
         let row = rows
-            .entry(pair.row.row_key.as_str())
+            .entry((pair.row.row_key.as_str(), starts))
             .or_insert_with(|| PermissionRow {
                 primary: pair,
+                starts,
                 actions: BTreeSet::new(),
                 groups: BTreeSet::new(),
             });
@@ -160,13 +187,11 @@ pub(crate) fn fleet_permission_rows(
         if (pair.accepted_at_ms, &pair.key.id) > (primary.accepted_at_ms, &primary.key.id) {
             row.primary = pair;
         }
-        for action in &pair.row.actions {
-            row.actions.insert((
-                action.id.as_str(),
-                action.label.as_str(),
-                action.definition_digest.as_str(),
-            ));
-        }
+        row.actions.insert((
+            action.id.as_str(),
+            action.label.as_str(),
+            action.definition_digest.as_str(),
+        ));
         for group in &pair.row.groups {
             row.groups
                 .insert((group.id.as_str(), group.digest.as_str()));
@@ -178,7 +203,10 @@ pub(crate) fn fleet_permission_rows(
 }
 
 struct PermissionRow<'a> {
+    /// The latest accepted of the grants that give the row an action.
     primary: &'a FleetInventoryPair,
+    /// This is the row for starting test runs and releases, not the bot's main row.
+    starts: bool,
     actions: BTreeSet<(&'a str, &'a str, &'a str)>,
     groups: BTreeSet<(&'a str, &'a str)>,
 }
@@ -252,20 +280,27 @@ impl PermissionRow<'_> {
         computers.sort_unstable();
         let mut row = json!({
             "module": "claustrum",
-            "id": fleet_permission_id(&primary.row.row_key),
+            "id": if self.starts {
+                start_permission_id(&primary.row.row_key)
+            } else {
+                fleet_permission_id(&primary.row.row_key)
+            },
             "holder": {"kind": "agent", "agent_id": agent_id},
             "agent_id": agent_id,
             "subject_label": subject_label,
             "scope_label": self.scope_label(),
             "scope": "fleet-grant",
             "granted_at_ms": primary.accepted_at_ms,
-            "fleet": {
+        });
+        // Without this member Approvals offers "Remove" and not "On all computers".
+        if !self.starts {
+            row["fleet"] = json!({
                 "grant_id": primary.key.id,
                 "record_digest": primary.key.digest,
                 "row_key": primary.row.row_key,
                 "computers": computers,
-            },
-        });
+            });
+        }
         if let Some(expires_at_ms) = primary.expires_at_ms {
             row["expires_at_ms"] = json!(expires_at_ms);
         }

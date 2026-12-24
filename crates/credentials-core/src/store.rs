@@ -127,6 +127,8 @@ const APPROVER_KEY_SCHEMA_VERSION: u32 = 85;
 const DROP_BROKER_ACTION_SCHEMA_VERSION: u32 = 86;
 /// One approval card that asks for new action groups for all bots.
 const BOT_GROUP_CARDS_SCHEMA_VERSION: u32 = 87;
+/// Removals of one action of a permission row, and of a row of several grants at once.
+const FLEET_ACTION_REMOVALS_SCHEMA_VERSION: u32 = 88;
 #[path = "store_this_computer_only.rs"]
 mod this_computer_only;
 pub use this_computer_only::{

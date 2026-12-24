@@ -985,6 +985,12 @@ bot permission. A proposal in grants mode does need a current fleet: if it repor
 `fleet_unnamed`, Agents and Projects has not named the fleet yet. Service Connections
 tries again by itself.
 
+Bots that got their permissions before GitHub vocabulary v1.5 can't cancel, repeat or start
+test runs. Give each GitHub App "Actions: Read and write" at GitHub and accept it for the
+installation. Within about an hour one card asks for all these bots. If you said no to it, or
+removed "Start test runs and releases" on the Permissions page, and want it after all, remove
+the bot's row for the repository there and approve the card for that repository that follows.
+
 1. **Snapshot.** Take and verify a restorable vault backup using
    [Backups and restore](#10-backups-and-restore) before starting. Confirm that
    you also have the Service Connections recovery procedure in case you must

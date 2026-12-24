@@ -11,14 +11,14 @@ use super::{
     agent_policy_migration::{
         MigrationFilingOutcome, MigrationWithdrawal, MIGRATION_DELIVERY_WINDOW_MS,
     },
-    fleet_records::{FleetRecordTransaction, RecordKey},
+    fleet_records::{FleetRecordTransaction, GrantRow, RecordKey},
     gh_proposals::policy_mode_refusal,
     policy_token::{authorization_mode, bot_grant_row_key, AuthorizationMode},
     store_agent_secrets::secret_home_role_conn,
     EncryptedStore, GhManifestProposalError as Error, GhManifestProposalInput, SecretHomeRole,
 };
 use crate::{
-    agent_policy::github_vocabulary::DEFAULT_GITHUB_VOCABULARY,
+    agent_policy::github_vocabulary::{DEFAULT_GITHUB_VOCABULARY, START_RUNS_GROUP},
     fleet_record_guard::{fleet_inventory_for, FleetInventoryPair},
 };
 
@@ -926,6 +926,34 @@ pub(super) fn bot_grant_card_answer(
         }
     }
     Ok(answered.len())
+}
+
+/// Removing the row for starting is a no to asking for that group again for this bot and
+/// repository, like a declined card.
+pub(super) fn remember_removed_start(tx: &Transaction<'_>, row: &GrantRow) -> rusqlite::Result<()> {
+    let (Some(app_id), Some(repo)) = (
+        row.subject["id"]
+            .as_str()
+            .and_then(|id| id.strip_prefix("github_app:"))
+            .and_then(|id| id.parse::<i64>().ok()),
+        row.resource["key"]
+            .as_str()
+            .and_then(|key| key.strip_prefix("github:")),
+    ) else {
+        return Err(invalid());
+    };
+    for group in row
+        .groups
+        .iter()
+        .filter(|group| group.id == START_RUNS_GROUP)
+    {
+        tx.execute(
+            "INSERT OR IGNORE INTO bot_grant_declined_groups (app_id, repo, group_digest)
+             VALUES (?1, lower(?2), ?3)",
+            params![app_id, repo, group.digest],
+        )?;
+    }
+    Ok(())
 }
 
 pub(super) fn proposal_record_superseded(

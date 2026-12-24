@@ -21,6 +21,15 @@ fn reviewed_request<'a>(revoke_id: &'a str, grant: &'a str) -> GrantRevokeReques
     }
 }
 
+/// A removal of a grant that was accepted after the grant of [`reviewed_request`], so that
+/// each of the two requests ends only its own.
+fn later_reviewed_request(revoke_id: &str) -> GrantRevokeRequest<'_> {
+    GrantRevokeRequest {
+        requested_at_ms: REQUESTED + 1,
+        ..reviewed_request(revoke_id, SIBLING)
+    }
+}
+
 fn run(
     store: &EncryptedStore,
     request: &GrantRevokeRequest<'_>,
@@ -52,9 +61,9 @@ fn fleet_worker_skips_corrupt_candidates_and_finalizes_independent_applications(
     let (root, store) = rig("grant-revoke-fleet-worker-isolation", 71);
     name_fleet(&store);
     seed_fleet_pair(&store, GRANT, MACHINE, REQUESTED, ROW_KEY);
-    seed_fleet_pair(&store, SIBLING, MACHINE, REQUESTED, ROW_KEY);
+    seed_fleet_pair(&store, SIBLING, MACHINE, REQUESTED + 1, ROW_KEY);
     let first = reviewed_request("first", GRANT);
-    let second = reviewed_request("second", SIBLING);
+    let second = later_reviewed_request("second");
     for request in [&first, &second] {
         assert_eq!(
             run(&store, request, Some(MACHINE), NOW),
@@ -163,9 +172,9 @@ fn fleet_worker_finalization_is_idle_until_proof_or_first_terminal_cause() {
     let (_root, store) = rig("grant-revoke-fleet-worker-finalize", 71);
     name_fleet(&store);
     seed_fleet_pair(&store, GRANT, MACHINE, REQUESTED, ROW_KEY);
-    seed_fleet_pair(&store, SIBLING, MACHINE, REQUESTED, ROW_KEY);
+    seed_fleet_pair(&store, SIBLING, MACHINE, REQUESTED + 1, ROW_KEY);
     let signed = reviewed_request("signed-before-reply", GRANT);
-    let switched = reviewed_request("switched", SIBLING);
+    let switched = later_reviewed_request("switched");
     for request in [&signed, &switched] {
         assert_eq!(
             run(&store, request, Some(MACHINE), NOW),
@@ -238,9 +247,9 @@ fn fleet_worker_checks_local_history_before_submitting_a_reviewed_intent() {
     let (root, store) = rig("grant-revoke-fleet-worker-local-history", 71);
     name_fleet(&store);
     seed_fleet_pair(&store, GRANT, MACHINE, REQUESTED, ROW_KEY);
-    seed_fleet_pair(&store, SIBLING, MACHINE, REQUESTED, ROW_KEY);
+    seed_fleet_pair(&store, SIBLING, MACHINE, REQUESTED + 1, ROW_KEY);
     let blocked = reviewed_request("blocked", GRANT);
-    let independent = reviewed_request("independent", SIBLING);
+    let independent = later_reviewed_request("independent");
     for request in [&blocked, &independent] {
         assert_eq!(
             run(&store, request, Some(MACHINE), NOW),
@@ -303,7 +312,8 @@ fn pending_replay_keeps_exact_reference_scope_time_and_sibling() {
     let (root, store) = rig("grant-revoke-reviewed-pending", 71);
     name_fleet(&store);
     seed_fleet_pair(&store, GRANT, MACHINE, REQUESTED, ROW_KEY);
-    seed_fleet_pair(&store, SIBLING, MACHINE, REQUESTED, ROW_KEY);
+    // Accepted after the removal was asked for, so it stays.
+    seed_fleet_pair(&store, SIBLING, MACHINE, NOW + 600_001, ROW_KEY);
     let request = GrantRevokeRequest {
         requested_at_ms: NOW + 600_000,
         ..reviewed_request("pending", GRANT)
@@ -372,7 +382,7 @@ fn pending_replay_keeps_exact_reference_scope_time_and_sibling() {
     assert_eq!(narrowed, (FLEET.into(), GRANT.into(), ROW_KEY.into()));
     let remaining = store
         .with_fleet_record_read(|tx| {
-            crate::fleet_record_guard::effective_revoke_pairs(tx, FLEET, ROW_KEY, NOW as u64)
+            crate::fleet_record_guard::effective_revoke_pairs(tx, FLEET, ROW_KEY, None, NOW as u64)
         })
         .unwrap();
     assert_eq!(
@@ -497,7 +507,7 @@ fn reviewed_local_history_is_valid_and_reuse_prefers_recorded_proof() {
 fn absent_pair_marks_only_the_exact_identity_and_replays_unchanged() {
     let (_root, store) = rig("grant-revoke-reviewed-marker", 73);
     name_fleet(&store);
-    seed_fleet_pair(&store, SIBLING, MACHINE, REQUESTED, ROW_KEY);
+    seed_fleet_pair(&store, SIBLING, MACHINE, REQUESTED + 1, ROW_KEY);
     let wrong = GrantRevokeRequest {
         grant_id: "fleet:wrong",
         ..reviewed_request("mismatch", GRANT)
@@ -582,7 +592,7 @@ fn conclusively_absent_pair_is_narrowed_only_if_not_newer() {
                 }
                 "expired" => sql(&store, "UPDATE fleet_accepted_grants SET expires_at_ms=1"),
                 "superseded" => {
-                    seed_fleet_pair(&store, SIBLING, MACHINE, REQUESTED, ROW_KEY);
+                    seed_fleet_pair(&store, SIBLING, MACHINE, REQUESTED + 1, ROW_KEY);
                     store.with_raw_conn(|db| db.execute("UPDATE fleet_accepted_grants SET replaces=json_array(?1) WHERE grant_id=?2", params![GRANT, SIBLING])).unwrap();
                     expected = "kept_regranted";
                 }
@@ -619,6 +629,112 @@ fn conclusively_absent_pair_is_narrowed_only_if_not_newer() {
             );
         }
     }
+}
+
+fn effective_grants(store: &EncryptedStore) -> Vec<String> {
+    store
+        .with_fleet_record_read(|tx| {
+            crate::fleet_record_guard::effective_revoke_pairs(tx, FLEET, ROW_KEY, None, NOW as u64)
+        })
+        .unwrap()
+        .into_iter()
+        .map(|grant| grant.key.id)
+        .collect()
+}
+
+/// The page shows one row for all grants of a bot in a repository and names the newest. One
+/// signed removal ends that grant and each earlier one, whether or not the named grant is
+/// still here, and leaves the grant that was accepted after the person asked.
+#[test]
+fn removing_a_row_ends_every_earlier_grant_of_it_with_one_signed_removal() {
+    const NEWER: &str = "00000000000000000000000000000003";
+    const UNKNOWN: &str = "00000000000000000000000000000009";
+    for (named, ended) in [
+        (SIBLING, vec![SIBLING, GRANT]),
+        (GRANT, vec![GRANT, SIBLING]),
+        (UNKNOWN, vec![SIBLING, GRANT]),
+    ] {
+        let (root, store) = rig("grant-revoke-reviewed-row", 77);
+        name_fleet(&store);
+        seed_fleet_pair(&store, GRANT, MACHINE, REQUESTED - 1, ROW_KEY);
+        seed_fleet_pair(&store, SIBLING, MACHINE, REQUESTED, ROW_KEY);
+        seed_fleet_pair(&store, NEWER, MACHINE, REQUESTED + 1, ROW_KEY);
+        let request = reviewed_request("row", named);
+        assert_eq!(
+            run(&store, &request, Some(MACHINE), NOW),
+            GrantRevokeApplication::AwaitingProof
+        );
+        assert_eq!(effective_grants(&store), [NEWER]);
+        let (id, digest, bytes) = read_intent(&store, "reviewed");
+        let Record::Revoke(revoke) = Record::decode(&bytes).unwrap() else {
+            panic!("expected revoke")
+        };
+        assert_eq!(revoke.computers, Computers::Listed(vec![MACHINE.into()]));
+        assert_eq!(
+            revoke.cancels,
+            ended
+                .iter()
+                .map(|&grant_id| Cancel::Grant {
+                    grant_id: grant_id.into(),
+                    row_key: Some(ROW_KEY.into()),
+                    action_id: None,
+                })
+                .collect::<Vec<_>>(),
+            "{named}"
+        );
+        drop(store);
+
+        let store = reopen(&root, 77);
+        assert_eq!(effective_grants(&store), [NEWER]);
+        assert_eq!(
+            store
+                .next_local_fleet_revoke(MACHINE, "")
+                .unwrap()
+                .unwrap()
+                .record_id,
+            id
+        );
+        store
+            .finish_local_fleet_revoke(&id, LocalRevokeSubmission::Accepted)
+            .unwrap();
+        store.finalize_pending_grant_revokes().unwrap();
+        let confirmation = confirmed(run(&store, &request, Some(MACHINE), NOW + 5));
+        let body: serde_json::Value = serde_json::from_slice(&confirmation.bytes).unwrap();
+        assert_eq!(body["outcome"], "revoked");
+        assert_eq!(body["fleet_revoke"], json!({"id":id, "digest":digest}));
+        assert!(body.get("fleet_error").is_none());
+
+        // The signed removal comes back and takes over from the narrowing of all its grants.
+        store
+            .with_fleet_record_transaction(|tx| tx.complete_local_revoke(&id, &bytes))
+            .unwrap();
+        assert_eq!(
+            count(&store, "SELECT count(*) FROM fleet_local_removals"),
+            0,
+            "{named}"
+        );
+    }
+}
+
+/// Without a grant that this computer may sign for, nothing is signed and the answer says so
+/// by leaving both fleet members out.
+#[test]
+fn a_row_of_grants_for_another_computer_id_is_ended_without_a_signed_removal() {
+    let (_root, store) = rig("grant-revoke-reviewed-row-unsigned", 78);
+    name_fleet(&store);
+    seed_fleet_pair(&store, GRANT, OTHER_MACHINE, REQUESTED, ROW_KEY);
+    let request = reviewed_request("unsigned", SIBLING);
+    let confirmation = confirmed(run(&store, &request, Some(MACHINE), NOW));
+    let body: serde_json::Value = serde_json::from_slice(&confirmation.bytes).unwrap();
+    assert_eq!(
+        body,
+        json!({"revoke_id":"unsigned", "grant_id":ROW_ID, "outcome":"revoked", "applied_at_ms":NOW})
+    );
+    assert_eq!(effective_grants(&store), Vec::<String>::new());
+    assert_eq!(
+        count(&store, "SELECT count(*) FROM fleet_local_revoke_intents"),
+        0
+    );
 }
 
 #[test]
@@ -774,9 +890,9 @@ fn pending_linkage_cannot_use_another_valid_intent_from_the_same_instant() {
     let (root, store) = rig("grant-revoke-reviewed-linkage", 77);
     name_fleet(&store);
     seed_fleet_pair(&store, GRANT, MACHINE, REQUESTED, ROW_KEY);
-    seed_fleet_pair(&store, SIBLING, MACHINE, REQUESTED, ROW_KEY);
+    seed_fleet_pair(&store, SIBLING, MACHINE, REQUESTED + 1, ROW_KEY);
     let first = reviewed_request("first", GRANT);
-    let second = reviewed_request("second", SIBLING);
+    let second = later_reviewed_request("second");
     assert_eq!(
         run(&store, &first, Some(MACHINE), NOW),
         GrantRevokeApplication::AwaitingProof
@@ -881,7 +997,7 @@ fn cleanup_cannot_restore_an_accepted_pair_in_another_fleet() {
     store.prepare_local_fleet_revokes(OTHER_MACHINE).unwrap();
     let effective = store
         .with_fleet_record_read(|tx| {
-            crate::fleet_record_guard::effective_revoke_pairs(tx, FLEET, ROW_KEY, NOW as u64)
+            crate::fleet_record_guard::effective_revoke_pairs(tx, FLEET, ROW_KEY, None, NOW as u64)
         })
         .unwrap();
     assert!(effective.is_empty());

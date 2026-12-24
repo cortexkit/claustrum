@@ -1797,6 +1797,7 @@ fn remove_fleet_record_and_charge_basis_additions(tables: &mut TableRows) {
         "fleet_record_containers",
         "fleet_record_removals",
         "fleet_local_revoke_intents",
+        "fleet_local_action_removals",
         "fleet_local_removals",
         "fleet_paused_fleets",
         "fleet_own_key_history",

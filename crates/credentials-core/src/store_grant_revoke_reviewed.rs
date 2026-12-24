@@ -38,6 +38,7 @@ pub(super) fn apply(
             && matches!(&grant.computers, Computers::Listed(ids) if ids.iter().any(|id| id == machine))
             && reviewable.iter().any(|candidate| candidate.key.id == grant.key.id)
     });
+    let current = fleet.clone();
     let mut mutation = LocalMutation {
         outcome: RevokeOutcome::NotFound,
         bound_fleet: Some(fleet),
@@ -46,17 +47,51 @@ pub(super) fn apply(
     let not_newer = |grant: &AcceptedGrant| {
         u64::try_from(request.requested_at_ms).is_ok_and(|at| grant.accepted_at_ms <= at)
     };
+    // The page shows one row for all grants of a bot in a repository and names only one of
+    // them. Its removal also ends each earlier grant of the same row.
+    let mut siblings = Vec::new();
+    for sibling in reviewable.iter().filter(|grant| {
+        grant.key.id != target.grant_id
+            && not_newer(grant)
+            && !grant
+                .rows
+                .iter()
+                .any(|row| row.row_key == target.row_key && is_secret_row(row))
+    }) {
+        if !locally_narrowed(tx, &sibling.key.id, target.row_key)? {
+            siblings.push(sibling);
+        }
+    }
+    if !siblings.is_empty() {
+        let named = eligible.filter(|grant| not_newer(grant));
+        if named.is_none() {
+            note_absence(&records, tx, request, target, &matching, not_newer)?;
+        }
+        siblings.sort_by_key(|grant| std::cmp::Reverse((grant.accepted_at_ms, &grant.key.id)));
+        for grant in named.into_iter().chain(siblings.iter().copied()) {
+            narrow(&records, tx, request, target.row_key, grant)?;
+        }
+        audit(store, tx, request)?;
+        mutation.outcome = RevokeOutcome::Revoked;
+        // A removal that names this grant may already be on its way.
+        let already_sent = intents.iter().any(|intent| {
+            intent.reviewed && intent.is_open() && intent.reference.fleet_id == current
+        });
+        let signed: Vec<&AcceptedGrant> = named
+            .filter(|_| !already_sent)
+            .into_iter()
+            .chain(siblings)
+            .filter(|grant| {
+                matches!(&grant.computers, Computers::Listed(ids) if ids.iter().any(|id| id == machine))
+            })
+            .collect();
+        mutation.reviewed = queue_row(tx, &current, target.row_key, &signed, now)?;
+        return Ok(Some(mutation));
+    }
     let Some(grant) = eligible else {
         // A conclusive absence wins over both the acceptance time and old intent history.
-        let mut newly_narrowed = false;
-        for grant in matching.iter().filter(|grant| not_newer(grant)) {
-            newly_narrowed |= narrow(&records, tx, request, target, grant)?;
-        }
-        if newly_narrowed {
+        if note_absence(&records, tx, request, target, &matching, not_newer)? {
             audit(store, tx, request)?;
-        }
-        if matching.is_empty() {
-            mark_unseen(tx, request, target)?;
         }
         for sibling in reviewable
             .iter()
@@ -74,7 +109,7 @@ pub(super) fn apply(
         return Ok(Some(mutation));
     }
 
-    if narrow(&records, tx, request, target, grant)? {
+    if narrow(&records, tx, request, target.row_key, grant)? {
         audit(store, tx, request)?;
         mutation.outcome = RevokeOutcome::Revoked;
     }
@@ -106,6 +141,57 @@ pub(super) fn apply(
     Ok(Some(mutation))
 }
 
+/// Queue one signed removal for the row of all these grants. `None` when there are none.
+fn queue_row(
+    tx: &Transaction<'_>,
+    fleet: &str,
+    row_key: &str,
+    grants: &[&AcceptedGrant],
+    now: u64,
+) -> rusqlite::Result<Option<ReviewedMutation>> {
+    let Some(first) = grants.first() else {
+        return Ok(None);
+    };
+    let one_computer = |grant: &&&AcceptedGrant| matches!(&grant.computers, Computers::Listed(ids) if ids.len() == 1);
+    let (computers, reference, evidence) =
+        if let Some(grant) = grants.iter().find(|grant| !one_computer(grant)) {
+            let failure = FleetRevokeFailure {
+                code: "unsupported_targets",
+            };
+            (&grant.computers, None, Evidence::Failure(failure))
+        } else {
+            let ids: Vec<String> = grants.iter().map(|grant| grant.key.id.clone()).collect();
+            let (reference, evidence) =
+                intents::queue_new(tx, fleet, &ids, Some(row_key), &first.computers, now)?;
+            (&first.computers, Some(reference), evidence)
+        };
+    Ok(Some(ReviewedMutation {
+        computers: computers.clone(),
+        reference,
+        evidence,
+    }))
+}
+
+/// Keep the named grant out when it isn't in effect here now but could come back. Returns
+/// whether a grant was narrowed that wasn't before.
+fn note_absence(
+    records: &FleetRecordTransaction<'_, '_>,
+    tx: &Transaction<'_>,
+    request: &GrantRevokeRequest<'_>,
+    target: &ReviewedGrantRevoke<'_>,
+    matching: &[AcceptedGrant],
+    not_newer: impl Fn(&AcceptedGrant) -> bool,
+) -> rusqlite::Result<bool> {
+    let mut newly_narrowed = false;
+    for grant in matching.iter().filter(|grant| not_newer(grant)) {
+        newly_narrowed |= narrow(records, tx, request, target.row_key, grant)?;
+    }
+    if matching.is_empty() {
+        mark_unseen(tx, request, target)?;
+    }
+    Ok(newly_narrowed)
+}
+
 /// Verify linkage separately from each intent's own bytes. Another revoke ID can
 /// reuse this intent, so its issue time need not be the application's apply time.
 pub(super) fn validate_pending(
@@ -128,22 +214,31 @@ pub(super) fn validate_pending(
         },
     )?;
     let scope: Computers = serde_json::from_str(&scope).map_err(|_| invalid_stored_value())?;
-    let matching = matching_records(tx, target)?;
+    let intent = StoredIntent::by_record(tx, &id)?;
+    // A removal can end several grants of the row, and not always the one that the page
+    // named. This request must have narrowed at least one of them.
+    let mut narrowed = false;
+    for grant_id in &intent.grants {
+        // Reading them refuses the request when any stored removal of the grant is corrupt.
+        StoredIntent::for_pair(tx, grant_id, target.row_key)?;
+        narrowed |= tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM grant_revoke_narrowed_pairs
+             WHERE account = ?1 AND revoke_id = ?2 AND fleet_id = ?3 AND grant_id = ?4 AND row_key = ?5)",
+            params![request.account, request.revoke_id, bound, grant_id, target.row_key],
+            |row| row.get::<_, bool>(0),
+        )?;
+    }
+    let first = ReviewedGrantRevoke {
+        grant_id: intent.grants.first().ok_or_else(invalid_stored_value)?,
+        row_key: target.row_key,
+        fleet_id: target.fleet_id,
+    };
+    let matching = matching_records(tx, &first)?;
     let grant = matching
         .iter()
         .find(|grant| grant.fleet_id == fleet)
         .ok_or_else(invalid_stored_value)?;
     let cancel_row = cancel_row(grant, target.row_key)?;
-    let intent = StoredIntent::for_pair(tx, target.grant_id, target.row_key)?
-        .into_iter()
-        .find(|intent| intent.reference.record_id == id)
-        .ok_or_else(invalid_stored_value)?;
-    let narrowed = tx.query_row(
-        "SELECT EXISTS(SELECT 1 FROM grant_revoke_narrowed_pairs
-         WHERE account = ?1 AND revoke_id = ?2 AND fleet_id = ?3 AND grant_id = ?4 AND row_key = ?5)",
-        params![request.account, request.revoke_id, bound, target.grant_id, target.row_key],
-        |row| row.get::<_, bool>(0),
-    )?;
     if !narrowed
         || bound != fleet
         || scope != grant.computers
@@ -206,10 +301,10 @@ fn narrow(
     records: &FleetRecordTransaction<'_, '_>,
     tx: &Transaction<'_>,
     request: &GrantRevokeRequest<'_>,
-    target: &ReviewedGrantRevoke<'_>,
+    row_key: &str,
     grant: &AcceptedGrant,
 ) -> rusqlite::Result<bool> {
-    let newly_narrowed = records.narrow_durable_local_pair(target.grant_id, target.row_key)?;
+    let newly_narrowed = records.narrow_durable_local_pair(&grant.key.id, row_key)?;
     tx.execute(
         "INSERT INTO grant_revoke_narrowed_pairs (account, revoke_id, fleet_id, grant_id, row_key)
          VALUES (?1, ?2, ?3, ?4, ?5)",
@@ -217,8 +312,8 @@ fn narrow(
             request.account,
             request.revoke_id,
             grant.fleet_id,
-            target.grant_id,
-            target.row_key
+            grant.key.id,
+            row_key
         ],
     )?;
     Ok(newly_narrowed)

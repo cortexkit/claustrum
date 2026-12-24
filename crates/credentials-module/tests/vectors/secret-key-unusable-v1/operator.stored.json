@@ -1,0 +1,24 @@
+{
+  "case": "operator.stored",
+  "reply": {
+    "result": {
+      "incarnation": "a35640d7b180ff91d3cd38c6df4e573d",
+      "status": "stored"
+    }
+  },
+  "reply_b64url": "eyJyZXN1bHQiOnsiaW5jYXJuYXRpb24iOiJhMzU2NDBkN2IxODBmZjkxZDNjZDM4YzZkZjRlNTczZCIsInN0YXR1cyI6InN0b3JlZCJ9fQ",
+  "reply_frame_type": "response",
+  "reply_sha256": "2bbaf4123f5105b7303afe5f8e712a53c5672d8b70644039ca0f5edf07561be4",
+  "request": {
+    "method": "operator.op",
+    "params": {
+      "host": "x.test",
+      "kind": "agent_api_key",
+      "location": "authorization_bearer",
+      "material_b64url": "HgAAAAAAAABjay1zZWNyZXQtZGVwb3NpdC1wbGFpbnRleHQvdjEQAAAAAAAAAGFiY2RlZmdoaWprbG1ub3A",
+      "name": "service-sample",
+      "op": "admin.secret_put",
+      "v": 2
+    }
+  }
+}

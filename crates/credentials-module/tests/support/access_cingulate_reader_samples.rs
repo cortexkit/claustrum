@@ -20,7 +20,7 @@ use subc_protocol::{
 /// phone route authenticates this device; the envelope names its consent key.
 const ROUTE_FP: &str = "00000000000000000000000000000009";
 /// The secret material `seed_review_key` stores. No sample may carry it.
-const MATERIAL: &[u8] = b"fixture-key";
+const MATERIAL: &[u8] = b"fixture-service-key";
 
 fn worker_of(head: &str, scope: &str) -> ScopeStamp {
     let owner = Principal::Reserved {

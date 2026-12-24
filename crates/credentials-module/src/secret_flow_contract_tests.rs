@@ -152,7 +152,7 @@ async fn phone_attestation_leaves_unmarked_reads_deposit_and_revocation_availabl
     let request = flow.deposit_request(
         "deposit.request.api_key",
         &credentials_core::agent_secret::SecretMaterial::ApiKey(
-            credentials_core::secret::Secret::new(b"test-only-key".to_vec()),
+            credentials_core::secret::Secret::new(b"test-only-service-key".to_vec()),
         ),
     );
     assert_eq!(

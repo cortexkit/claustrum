@@ -535,8 +535,9 @@ mod secret_home_vectors {
             .join(folder);
         let pinned = dir.join(format!("{name}.json"));
         let emit = std::env::var_os("CK_EMIT_SECRET_VECTORS").is_some();
-        let with_sums = matches!(folder, "desktop-secrets-v1" | "secret-home-desktop-v1");
-        if folder == "desktop-secrets-v1" && name.starts_with("put.") && name.ends_with(".stored") {
+        let with_sums = matches!(folder, "desktop-secrets-v1" | "secret-home-desktop-v1" | "secret-key-unusable-v1");
+        if (folder == "desktop-secrets-v1" && name.starts_with("put.") || folder == "secret-key-unusable-v1")
+            && name.ends_with(".stored") {
             // Each put mints a fresh incarnation. Keep the recorded one so the
             // pinned bytes (and their sums) are stable across regenerations;
             // a changed reply shape still lands on disk. A first-ever record
@@ -734,10 +735,14 @@ mod secret_home_vectors {
     const DESKTOP_SAMPLE_TIME_MS: i64 = 1_700_000_000_000;
 
     fn put_params() -> serde_json::Value {
+        key_put_params(DESKTOP_SECRET_NAME, "authorization_bearer", b"fixture-only")
+    }
+
+    fn key_put_params(name: &str, location: &str, key: &[u8]) -> serde_json::Value {
         use credentials_core::{agent_secret::{deposit_plaintext, SecretMaterial}, secret::Secret};
-        let material = deposit_plaintext(&SecretMaterial::ApiKey(Secret::new(b"fixture-only".to_vec())));
-        json!({"op":"admin.secret_put","v":2,"name":DESKTOP_SECRET_NAME,"kind":"agent_api_key",
-            "host":"x.test","location":"authorization_bearer","material_b64url":URL_SAFE_NO_PAD.encode(material.expose())})
+        let material = deposit_plaintext(&SecretMaterial::ApiKey(Secret::new(key.to_vec())));
+        json!({"op":"admin.secret_put","v":2,"name":name,"kind":"agent_api_key",
+            "host":"x.test","location":location,"material_b64url":URL_SAFE_NO_PAD.encode(material.expose())})
     }
 
     /// Let the trusted desktop approve, with a person who answers "Verify it's you".
@@ -768,13 +773,132 @@ mod secret_home_vectors {
         assert_eq!(reply.body, serde_json::to_vec(&uniform_not_found()).unwrap());
     }
 
+    const KEY_SAMPLES: &str = "secret-key-unusable-v1";
+    const KEY_SAMPLE_NAME: &str = "service-sample";
+    const SHORT_KEY: &[u8] = b"abcdefghijklmno";
+    const GOOD_KEY: &[u8] = b"abcdefghijklmnop";
+    const NON_ASCII_KEY: &[u8] = "sample-key-accent-é".as_bytes();
+
+    fn key_refusal_cases() -> [(&'static str, &'static [u8], serde_json::Value); 3] {
+        [
+            ("too_short", SHORT_KEY, json!({"min_length":16})),
+            ("placeholder_text", b"test-{{ck-secret:foreign}}", json!({})),
+            ("unsendable_character", NON_ASCII_KEY, json!({})),
+        ].map(|(reason, key, mut error)| {
+            error["code"] = json!("secret_key_unusable");
+            error["class"] = json!("permanent");
+            error["reason"] = json!(reason);
+            (reason, key, json!({"error":error}))
+        })
+    }
+
+    fn key_store_counts(rig: &Rig) -> (i64, i64, i64) {
+        rig.db().query_row(
+            "SELECT (SELECT count(*) FROM agent_secrets),
+                    (SELECT count(*) FROM secret_deposit_tombstones),
+                    (SELECT count(*) FROM audit_log)",
+            [], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        ).unwrap()
+    }
+
+    #[tokio::test]
+    async fn secret_key_unusable_desktop_samples_are_pinned_to_operator_op() {
+        let rig = Rig::new(239).await;
+        rig.bind_direct(Some(DESKTOP_APP)).await;
+        let before = key_store_counts(&rig);
+        for (reason, key, expected) in key_refusal_cases() {
+            let params = key_put_params(KEY_SAMPLE_NAME, "authorization_bearer", key);
+            let reply = rig.route(DESKTOP_CHANNEL, OP_OPERATOR_OP, params.clone()).await;
+            assert_eq!(result(&reply), expected);
+            assert_eq!(key_store_counts(&rig), before);
+            pin_desktop_sample(KEY_SAMPLES, &format!("operator.{reason}"), OP_OPERATOR_OP, params, &reply);
+        }
+        let params = key_put_params(KEY_SAMPLE_NAME, "authorization_bearer", GOOD_KEY);
+        let reply = rig.route(DESKTOP_CHANNEL, OP_OPERATOR_OP, params.clone()).await;
+        assert_eq!(result(&reply)["status"], "stored");
+        pin_desktop_sample(KEY_SAMPLES, "operator.stored", OP_OPERATOR_OP, params, &reply);
+        let params = key_put_params(KEY_SAMPLE_NAME, "authorization_bearer", SHORT_KEY);
+        let reply = rig.route(DESKTOP_CHANNEL, OP_OPERATOR_OP, params).await;
+        assert_eq!(result(&reply), key_refusal_cases()[0].2);
+
+        let params = key_put_params("query-sample", "query:token", NON_ASCII_KEY);
+        let reply = rig.route(DESKTOP_CHANNEL, OP_OPERATOR_OP, params).await;
+        assert_eq!(result(&reply)["status"], "stored");
+    }
+
+    fn sample_phone_deposit(
+        sender: &str, vault_pub: &[u8], serial: u8, id: &str, name: &str,
+        location: &str, key: &[u8],
+    ) -> serde_json::Value {
+        use credentials_core::{agent_secret as secrets, kem, secret::Secret};
+        let scope = secrets::SecretScope::ApiKey {
+            host: "x.test".into(), path_prefix: None, location: location.into(),
+        };
+        let aad = secrets::deposit_aad(id, SELF_MEMBER, name, &scope).unwrap();
+        let plaintext = secrets::deposit_plaintext(&secrets::SecretMaterial::ApiKey(Secret::new(key.to_vec())));
+        let (enc, ciphertext) = kem::seal_auth_with_ephemeral_ikm(
+            sender, vault_pub, plaintext.expose(), secrets::DEPOSIT_INFO, &aad, [serial; 32],
+        ).unwrap();
+        json!({"deposit_id":id,"member_id":SELF_MEMBER,"name":name,"kind":"agent_api_key",
+            "host":"x.test","location":location,"enc_b64url":URL_SAFE_NO_PAD.encode(enc),
+            "ciphertext_b64url":URL_SAFE_NO_PAD.encode(ciphertext)})
+    }
+
+    #[tokio::test]
+    async fn secret_key_unusable_phone_samples_are_pinned_to_secret_deposit() {
+        use credentials_core::{agent_secret::DEPOSIT_KEY_ID, kem};
+        let rig = Rig::new(240).await;
+        rig.set_self(SELF_MEMBER);
+        let vault_pem = kem::pem_from_scalar(&[18; 32]);
+        let (vault_pub, _) = kem::public_half(&vault_pem).unwrap();
+        rig.store.create(DEPOSIT_KEY_ID, &VaultRecord::new_static(
+            CredentialKind::KemKey, "fixture", vault_pem.into_bytes(), None,
+        )).unwrap();
+        let sender = kem::pem_from_scalar(&[19; 32]);
+        let (sender_pub, _) = kem::public_half(&sender).unwrap();
+        let signer = p256::ecdsa::SigningKey::from_slice(&[21; 32]).unwrap();
+        let register = json!({"deposit_pub":sc_hex(&sender_pub),
+            "approval_pub":sc_hex(signer.verifying_key().to_encoded_point(false).as_bytes())});
+        let answer = rig.phone_with_params("secret.phone_keys_register", &register).await;
+        assert!(matches!(answer, secret_phone::PhoneAnswer::Reply(reply) if reply == json!({"status":"stored"})));
+
+        let method = "secret.deposit";
+        let id = "01ARZ3NDEKTSV4RRFFQ69G5FA1";
+        let before = key_store_counts(&rig);
+        for (index, (reason, key, expected)) in key_refusal_cases().into_iter().enumerate() {
+            let params = sample_phone_deposit(&sender, &vault_pub, 40 + index as u8, id,
+                KEY_SAMPLE_NAME, "header:X-Api-Key", key);
+            let reply = rig.phone_frame(method, &params).await;
+            assert_eq!(result(&reply), expected);
+            assert_eq!(key_store_counts(&rig), before);
+            pin_desktop_sample(KEY_SAMPLES, &format!("deposit.{reason}"), method, params, &reply);
+        }
+        let params = sample_phone_deposit(&sender, &vault_pub, 43, id,
+            KEY_SAMPLE_NAME, "header:X-Api-Key", GOOD_KEY);
+        let reply = rig.phone_frame(method, &params).await;
+        assert_eq!(result(&reply)["status"], "stored");
+        pin_desktop_sample(KEY_SAMPLES, "deposit.stored", method, params, &reply);
+
+        let params = sample_phone_deposit(&sender, &vault_pub, 44, "01ARZ3NDEKTSV4RRFFQ69G5FA2",
+            KEY_SAMPLE_NAME, "header:X-Api-Key", SHORT_KEY);
+        assert_eq!(result(&rig.phone_frame(method, &params).await), key_refusal_cases()[0].2);
+        let params = sample_phone_deposit(&sender, &vault_pub, 45, "01ARZ3NDEKTSV4RRFFQ69G5FA3",
+            "query-sample", "query:token", NON_ASCII_KEY);
+        assert_eq!(result(&rig.phone_frame(method, &params).await)["status"], "stored");
+    }
+
     impl Rig {
         fn db(&self) -> rusqlite::Connection {
             rusqlite::Connection::open(&self.db_path).unwrap()
         }
 
         async fn put_desktop_key(&self) -> Frame {
-            let reply = self.route(DESKTOP_CHANNEL, OP_OPERATOR_OP, put_params()).await;
+            // The published request predates the key-length rule. Keep pinning its
+            // request and reply, substituting only the material for live dispatch.
+            let mut params = put_params();
+            params["material_b64url"] = key_put_params(DESKTOP_SECRET_NAME,
+                "authorization_bearer", b"fixture-only-key")["material_b64url"].clone();
+            let reply = self.route(DESKTOP_CHANNEL, OP_OPERATOR_OP, params).await;
             assert_eq!(result(&reply)["status"], "stored");
             reply
         }
@@ -792,6 +916,14 @@ mod secret_home_vectors {
             secret_phone::serve_with_lookup(Arc::clone(&self.store), PHONE_FP, Some("production"), method, params,
                 tokio::time::Instant::now() + secret_phone::PHONE_OP_DEADLINE, async { Some(paired_devices()) },
             ).await
+        }
+
+        async fn phone_frame(&self, method: &str, params: &serde_json::Value) -> Frame {
+            let request = Frame::build_with_version(PROTOCOL_VERSION, FrameType::Request,
+                Flags::new(false, Priority::Interactive, false), PHONE_CHANNEL, 1, 1, vec![]).unwrap();
+            let (writer, mut replies) = mpsc::channel(1);
+            send_phone_answer(&writer, request.header, self.phone_with_params(method, params).await).await.unwrap();
+            replies.try_recv().unwrap()
         }
 
         async fn register_sample_phone(&self) {

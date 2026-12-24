@@ -168,6 +168,100 @@ fn store_file(root: &crate::test_support::TestTempDir) -> std::path::PathBuf {
 }
 
 #[test]
+fn operator_put_unusable_key_checks_follow_shape_home_mode_and_switches() {
+    use crate::agent_secret::{self, UnusableKeyReason};
+    let (_root, store) = setup("operator-unusable-order");
+    let mut put = api_key_put("ops-key", None);
+    let short = b"abcdefghijklmno";
+    let material = agent_secret::SecretMaterial::ApiKey(short.to_vec().into());
+    put.material_b64url =
+        URL_SAFE_NO_PAD.encode(agent_secret::deposit_plaintext(&material).expose());
+    let mut malformed = put.clone();
+    malformed.location = Some("header:Host".into());
+    assert!(matches!(
+        store.secret_put_audited(&malformed, "test"),
+        Err(StoreOpError::InvalidCredentialId)
+    ));
+    let mut invalid_mode = put.clone();
+    invalid_mode.kind = "local_program".into();
+    invalid_mode.host = None;
+    invalid_mode.path_prefix = None;
+    invalid_mode.location = None;
+    invalid_mode.program = Some("sudo".into());
+    invalid_mode.r#use = Some("sudo_password".into());
+    invalid_mode.targets = Some(json!([{"user":"root"}]));
+    assert!(matches!(
+        store.secret_put_approved(
+            &invalid_mode,
+            "test",
+            crate::admin_approval::ApprovalGuard::EXEMPT,
+            true
+        ),
+        Err(StoreOpError::ThisComputerOnlyNotApplicable)
+    ));
+
+    let mut extended = put.clone();
+    extended.host = None;
+    extended.path_prefix = None;
+    extended.rules = Some(json!([{"host":"x.test"},{"host":"y.test"}]));
+    store
+        .set_secret_multi_host_audited(false, AuditCtx::admin(AuditOp::SecretMultiHostSet))
+        .unwrap();
+    store
+        .set_secret_home_audited(
+            Some("fed-computer:33333333333333333333333333333333"),
+            AuditCtx::admin(AuditOp::SecretHomeSet),
+        )
+        .unwrap();
+    assert!(matches!(
+        store.secret_put_audited(&extended, "test"),
+        Err(StoreOpError::SecretHomeElsewhere { .. })
+    ));
+    store
+        .set_secret_home_audited(None, AuditCtx::admin(AuditOp::SecretHomeSet))
+        .unwrap();
+    assert!(matches!(
+        store.secret_put_audited(&extended, "test"),
+        Err(StoreOpError::SecretMultiHostDisabled)
+    ));
+    store
+        .set_secret_multi_host_audited(true, AuditCtx::admin(AuditOp::SecretMultiHostSet))
+        .unwrap();
+    assert!(matches!(
+        store.secret_put_audited(&extended, "test"),
+        Err(StoreOpError::SecretKeyUnusable(UnusableKeyReason::TooShort))
+    ));
+
+    let mut basic = put.clone();
+    basic.location = Some("authorization_basic:user".into());
+    store
+        .set_secret_basic_auth_audited(false, AuditCtx::admin(AuditOp::SecretBasicAuthSet))
+        .unwrap();
+    assert!(matches!(
+        store.secret_put_audited(&basic, "test"),
+        Err(StoreOpError::SecretBasicAuthDisabled)
+    ));
+    store
+        .set_secret_basic_auth_audited(true, AuditCtx::admin(AuditOp::SecretBasicAuthSet))
+        .unwrap();
+    assert_eq!(
+        store.secret_put_audited(&basic, "test").unwrap()["status"],
+        "stored"
+    );
+
+    let before = counts(&store);
+    let refusal = store.secret_put_audited(&put, "test").unwrap_err();
+    assert_eq!(format!("{refusal:?}"), "SecretKeyUnusable(TooShort)");
+    assert_eq!(
+        refusal.to_string(),
+        "secret_key_unusable/permanent: reason=too_short min_length=16"
+    );
+    assert!(!format!("{put:?}").contains(&put.material_b64url));
+    assert!(!format!("{put:?}").contains(std::str::from_utf8(short).unwrap()));
+    assert_eq!(counts(&store), before);
+}
+
+#[test]
 fn operator_put_defaults_to_bearer_and_the_record_releases() {
     let (_root, store) = setup("op-put-release");
     // The CLI is what defaults `--location`; here the operator names it explicitly, which

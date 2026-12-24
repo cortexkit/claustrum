@@ -1160,7 +1160,9 @@ fn seed_agent_secret(
             otpauth: None,
         }
     } else {
-        agent_secret::SecretMaterial::ApiKey(crate::secret::Secret::new(b"material".to_vec()))
+        agent_secret::SecretMaterial::ApiKey(crate::secret::Secret::new(
+            b"fixture-service-key".to_vec(),
+        ))
     };
     store
         .secret_put_audited(

@@ -45,6 +45,7 @@ CK_EMIT_SECRET_VECTORS=1 cargo test --locked -p credentials-module --features te
 - Each successful put returns a fresh `incarnation`, the identifier for that
   version of the stored secret. The generator reuses the identifier in the
   corresponding recorded reply so its bytes stay stable across runs.
+- `put.stored.json` predates the service-key length rule; replace only its material with a longer synthetic key when replaying it on a current vault.
 
 ## Building a put request
 

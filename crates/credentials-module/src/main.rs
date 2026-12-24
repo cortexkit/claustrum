@@ -9707,7 +9707,7 @@ mod tests {
         let flow = SecretFlow::new(201).await;
         let deposit = flow.deposit_request(
             "deposit.request.api_key",
-            &SecretMaterial::ApiKey(Secret::new(b"sk-example".to_vec())),
+            &SecretMaterial::ApiKey(Secret::new(b"sk-example-fixture".to_vec())),
         );
         flow.store
             .set_secret_home_audited(
@@ -10250,7 +10250,8 @@ mod tests {
             "{released}"
         );
         assert_eq!(released["status"], "sealed");
-        let key_b64url = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(b"sk-example");
+        let key_b64url =
+            base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(b"sk-example-fixture");
         assert!(!released.to_string().contains(&key_b64url));
         let opened = h.open(&released, &aad).unwrap();
         assert_eq!(
@@ -10782,7 +10783,7 @@ mod tests {
         assert_eq!(approved["results"][0]["outcome"], "granted", "{approved}");
         let released = asker.call(92, "secret.use", &api).await;
         assert_secret_reply_matches("use.result.released.api_key", &released);
-        assert_eq!(released["key_b64url"], sc_b64(b"sk-example"));
+        assert_eq!(released["key_b64url"], sc_b64(b"sk-example-fixture"));
         assert_eq!(asker.call(92, "secret.use", &api).await, released);
 
         let asked = asker.call(93, "secret.use", &login).await;
@@ -10841,7 +10842,7 @@ mod tests {
         assert_eq!(nonces.len(), 5, "every sender call has its own nonce");
 
         // Material crosses only sealed, and this vault keeps none of it.
-        let canaries = [sc_b64(b"sk-example"), "correct horse".to_string()];
+        let canaries = [sc_b64(b"sk-example-fixture"), "correct horse".to_string()];
         let wire = format!("{:?} {:?}", line.sent, line.replies);
         let rows = format!("{:?}", asker.store.recent_auth_events(1_000).unwrap());
         for canary in &canaries {
@@ -10891,7 +10892,7 @@ mod tests {
         assert_eq!(approved["results"][0]["outcome"], "granted", "{approved}");
         let released = asker.call(94, "secret.use", &sf_run(false)).await;
         assert_eq!(released["status"], "released", "{released}");
-        assert_eq!(released["key_b64url"], sc_b64(b"sk-example"));
+        assert_eq!(released["key_b64url"], sc_b64(b"sk-example-fixture"));
         assert_eq!(
             asker
                 .call(
@@ -10978,7 +10979,7 @@ mod tests {
             line.drop_replies = 1;
         }
         let released = asker.call(92, "secret.use", &api).await;
-        assert_eq!(released["key_b64url"], sc_b64(b"sk-example"));
+        assert_eq!(released["key_b64url"], sc_b64(b"sk-example-fixture"));
         let next = asker.call(92, "secret.use", &api).await;
         assert_eq!(next, released);
 

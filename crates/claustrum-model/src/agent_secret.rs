@@ -49,6 +49,7 @@ pub use credential_flow::*;
 pub enum SecretError {
     InvalidParams,
     LimitExceeded,
+    UnusableKey(UnusableKeyReason),
     NotFound,
     SyncConflictUnresolved,
     /// A delete statement in the form that predates reviewed sync sets named a
@@ -86,6 +87,7 @@ impl SecretError {
         match self {
             Self::InvalidParams => "invalid_params",
             Self::LimitExceeded => "limit_exceeded",
+            Self::UnusableKey(_) => "secret_key_unusable",
             Self::NotFound => "not_found",
             Self::SyncConflictUnresolved => "sync_conflict_unresolved",
             Self::StatementOutdated => "statement_outdated",
@@ -129,6 +131,14 @@ impl SecretError {
     }
 
     pub fn body(self) -> serde_json::Value {
+        if let Self::UnusableKey(reason) = self {
+            let mut error = serde_json::json!({"code":self.code(),"class":self.class(),
+                "reason":reason.as_str()});
+            if let Some(min_length) = reason.min_length() {
+                error["min_length"] = serde_json::json!(min_length);
+            }
+            return serde_json::json!({"error":error});
+        }
         if self == Self::PolicyFrozen {
             return serde_json::json!({"error":{"code":self.code(),"class":self.class(),
                 "message":"bot permissions are moving to grants; finish or cancel the move first"}});
@@ -138,6 +148,31 @@ impl SecretError {
                 "message":STATEMENT_OUTDATED_MESSAGE}});
         }
         serde_json::json!({"error":{"code":self.code(),"class":self.class()}})
+    }
+}
+
+/// A new service key cannot be used. The reason carries no material or supplied length.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UnusableKeyReason {
+    TooShort,
+    PlaceholderText,
+    UnsendableCharacter,
+}
+
+impl UnusableKeyReason {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::TooShort => "too_short",
+            Self::PlaceholderText => "placeholder_text",
+            Self::UnsendableCharacter => "unsendable_character",
+        }
+    }
+
+    pub const fn min_length(self) -> Option<usize> {
+        match self {
+            Self::TooShort => Some(secret_rules::material::MIN_KEY_LEN),
+            Self::PlaceholderText | Self::UnsendableCharacter => None,
+        }
     }
 }
 

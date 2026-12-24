@@ -1,0 +1,28 @@
+{
+  "case": "deposit.unsendable_character",
+  "reply": {
+    "result": {
+      "error": {
+        "class": "permanent",
+        "code": "secret_key_unusable",
+        "reason": "unsendable_character"
+      }
+    }
+  },
+  "reply_b64url": "eyJyZXN1bHQiOnsiZXJyb3IiOnsiY2xhc3MiOiJwZXJtYW5lbnQiLCJjb2RlIjoic2VjcmV0X2tleV91bnVzYWJsZSIsInJlYXNvbiI6InVuc2VuZGFibGVfY2hhcmFjdGVyIn19fQ",
+  "reply_frame_type": "response",
+  "reply_sha256": "9fa134437a3df3160b252c14e36a1fe94d379e199e65d3e6b9d555174d824338",
+  "request": {
+    "method": "secret.deposit",
+    "params": {
+      "ciphertext_b64url": "W9cpA47fm1zKAewcvEx4SH778SY8ZspBSTFZAna61Nq1sJVaW7OmbyyXakdQbkvo-Dqle7EvVQPhi30rpkgztmLXc-346C-2MApVFAmmuEwUIQ",
+      "deposit_id": "01ARZ3NDEKTSV4RRFFQ69G5FA1",
+      "enc_b64url": "d3MphMWuTHHn_YLzGlf3ChY-Pf3sIC_lP8vtSfE_dSA",
+      "host": "x.test",
+      "kind": "agent_api_key",
+      "location": "header:X-Api-Key",
+      "member_id": "fed-computer:00000000000000000000000000000011",
+      "name": "service-sample"
+    }
+  }
+}

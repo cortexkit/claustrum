@@ -565,7 +565,7 @@ mod tests {
         let names = ["local-one", "local-two"];
         for name in names {
             let material = crate::agent_secret::SecretMaterial::ApiKey(crate::secret::Secret::new(
-                b"fixture".to_vec(),
+                b"fixture-service-key".to_vec(),
             ));
             let put = crate::agent_secret::SecretPut {
                 name: name.into(),

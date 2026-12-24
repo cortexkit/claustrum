@@ -10531,6 +10531,129 @@ fn every_secret_verb_refuses_a_flag_that_belongs_to_another_verb_and_has_a_help_
 }
 
 #[test]
+fn secret_put_unusable_key_messages_and_no_write_online_and_offline() {
+    if std::env::var_os(CLI_BIN_ENV).is_some() {
+        return;
+    }
+    const SHORT: &str = "abcdefghijklmno";
+    const GOOD: &str = "abcdefghijklmnop";
+    const LINE_BREAK: &str = "synthetic-key\nline-two";
+    const TOO_SHORT: &str = "This key is too short. A Fonso can only use service keys with at least 16 characters. Nothing was saved. Did you paste the whole key?";
+    for online in [false, true] {
+        let vault = GrantCliVault::new("secret-put-unusable");
+        vault.bootstrap();
+        drop(open_leased_store(&vault.data_dir, &vault.key_path));
+        let file = material_file(&vault.root, 0o600, "");
+        let peer = online.then(|| ProviderRoutePeer::start(&vault));
+        let run = |name, location, key| {
+            std::fs::write(&file, key).unwrap();
+            let mut command = cli();
+            command
+                .args([
+                    "secret",
+                    "put",
+                    name,
+                    "--kind",
+                    "api-key",
+                    "--host",
+                    "x.test",
+                    "--location",
+                    location,
+                    "--material-file",
+                ])
+                .arg(&file)
+                .arg("--data-dir")
+                .arg(&vault.data_dir)
+                .arg("--key-path")
+                .arg(&vault.key_path);
+            if let Some(peer) = &peer {
+                command
+                    .arg("--subc")
+                    .arg(&peer.connection)
+                    .env("CORTEXKIT_TEST_BYPASS_VALIDATION", "1");
+            }
+            command.output().unwrap()
+        };
+        let count_stores = || {
+            rusqlite::Connection::open(vault.data_dir.join("store.db"))
+                .unwrap()
+                .query_row(
+                    "SELECT count(*) FROM audit_log WHERE op='secret_store'",
+                    [],
+                    |row| row.get::<_, i64>(0),
+                )
+                .unwrap()
+        };
+        let before = count_stores();
+        let assert_usage = |out: std::process::Output, message| {
+            assert_eq!(out.status.code(), Some(1));
+            assert!(out.stdout.is_empty());
+            assert_eq!(
+                String::from_utf8_lossy(&out.stderr),
+                format!("error: {message}\n")
+            );
+        };
+        for (key, message) in [
+            (SHORT, TOO_SHORT),
+            ("synthetic-{{ck-secret:foreign}}", "This is a placeholder, not a key. Nothing was saved."),
+            (LINE_BREAK, "This key has a character that can't be sent in a web request, for example a line break or an accent. Nothing was saved."),
+        ] {
+            assert_usage(run("service-key", "authorization_bearer", key), message);
+            assert!(agent_secret_listing(&vault.data_dir).secrets.is_empty());
+            assert_eq!(count_stores(), before);
+        }
+        assert!(run("service-key", "authorization_bearer", GOOD)
+            .status
+            .success());
+        assert_usage(run("service-key", "authorization_bearer", SHORT), TOO_SHORT);
+        assert!(run("query-key", "query:token", LINE_BREAK).status.success());
+        assert_eq!(agent_secret_listing(&vault.data_dir).secrets.len(), 2);
+        assert_eq!(count_stores(), before + 2);
+    }
+}
+
+#[test]
+fn secret_put_unusable_key_from_stdin_is_not_echoed_or_stored() {
+    use std::io::Write;
+    use std::process::Stdio;
+    let vault = GrantCliVault::new("secret-put-stdin-unusable");
+    vault.bootstrap();
+    let mut child = cli()
+        .args([
+            "secret",
+            "put",
+            "stdin-key",
+            "--kind",
+            "api-key",
+            "--host",
+            "x.test",
+        ])
+        .arg("--data-dir")
+        .arg(&vault.data_dir)
+        .arg("--key-path")
+        .arg(&vault.key_path)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(b"{{ck-secret:foreign}}\n")
+        .unwrap();
+    let out = child.wait_with_output().unwrap();
+    assert_eq!(out.status.code(), Some(1));
+    assert!(out.stdout.is_empty());
+    assert_eq!(
+        out.stderr,
+        b"API key: error: This is a placeholder, not a key. Nothing was saved.\n"
+    );
+    assert!(agent_secret_listing(&vault.data_dir).secrets.is_empty());
+}
+
+#[test]
 fn secret_put_online_uses_the_admin_mac_and_the_same_record_invariants() {
     if std::env::var_os(CLI_BIN_ENV).is_some() {
         return;

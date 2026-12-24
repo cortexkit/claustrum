@@ -699,7 +699,9 @@ async fn phone_synced_change_samples_are_pinned() {
     let desk = synced_vault().await;
     {
         use credentials_core::agent_secret::{deposit_plaintext, SecretMaterial, SecretPut};
-        let material = deposit_plaintext(&SecretMaterial::ApiKey(b"local-canary".to_vec().into()));
+        let material = deposit_plaintext(&SecretMaterial::ApiKey(
+            b"local-canary-fixture".to_vec().into(),
+        ));
         desk.store()
             .secret_put_audited(
                 &SecretPut {

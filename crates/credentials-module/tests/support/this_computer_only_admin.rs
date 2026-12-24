@@ -332,7 +332,7 @@ fn secret_put(name: &str, local_program: bool) -> credentials_core::agent_secret
     let material = if local_program {
         SecretMaterial::LocalProgram(Secret::new("fixture password".into()))
     } else {
-        SecretMaterial::ApiKey(Secret::new(b"fixture".to_vec()))
+        SecretMaterial::ApiKey(Secret::new(b"fixture-service-key".to_vec()))
     };
     SecretPut {
         name: name.into(),

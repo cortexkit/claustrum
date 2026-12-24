@@ -125,7 +125,7 @@ const MARKED_SECRET: &str = "marked-fixture";
 fn put_secret(store: &EncryptedStore, name: &str, this_computer_only: bool) {
     use base64::Engine as _;
     let material = crate::agent_secret::SecretMaterial::ApiKey(crate::secret::Secret::new(
-        b"fixture".to_vec(),
+        b"fixture-service-key".to_vec(),
     ));
     let put = crate::agent_secret::SecretPut {
         name: name.into(),

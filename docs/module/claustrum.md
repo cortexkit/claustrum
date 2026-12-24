@@ -32,6 +32,8 @@ ck auth login --provider anthropic --id oauth:anthropic:work
 
 **Store an API key or other secret.** Run `ck auth put`, pick the kind, name it, and paste the value at the hidden prompt, which keeps it out of shell history.
 
+A service key you save for a Fonso with `ck auth secret put` must have at least 16 characters.
+
 **Connect a plugin.** A plugin running outside CortexKit, such as a sign-in plugin for OpenCode or Pi, asks for access. The request shows up in the Alfonso app, where you approve it. In the terminal, list the waiting requests, and approve one with its id:
 
 ```sh

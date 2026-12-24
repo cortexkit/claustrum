@@ -418,7 +418,7 @@ impl SecretFlow {
         use credentials_core::{agent_secret::SecretMaterial, secret::Secret};
         let api = self.deposit_request(
             "deposit.request.api_key",
-            &SecretMaterial::ApiKey(Secret::new(b"sk-example".to_vec())),
+            &SecretMaterial::ApiKey(Secret::new(b"sk-example-fixture".to_vec())),
         );
         let login = self.deposit_request(
             "deposit.request.site_login",
@@ -629,7 +629,7 @@ async fn secret_deposit_request_and_result_key_sets_match_the_contract() {
     use credentials_core::{agent_secret::SecretMaterial, secret::Secret};
     let first = flow.deposit_request(
         "deposit.request.api_key",
-        &SecretMaterial::ApiKey(Secret::new(b"sk-example".to_vec())),
+        &SecretMaterial::ApiKey(Secret::new(b"sk-example-fixture".to_vec())),
     );
     // A fresh seal under the stored deposit id has a different digest: conflict.
     let conflict = flow.phone("secret.deposit", first).await;
@@ -645,7 +645,7 @@ async fn secret_deposit_retry_answers_the_already_stored_key_set() {
     use credentials_core::{agent_secret::SecretMaterial, secret::Secret};
     let request = flow.deposit_request(
         "deposit.request.api_key",
-        &SecretMaterial::ApiKey(Secret::new(b"sk-example".to_vec())),
+        &SecretMaterial::ApiKey(Secret::new(b"sk-example-fixture".to_vec())),
     );
     assert_eq!(
         flow.phone("secret.deposit", request.clone()).await["status"],
@@ -1770,13 +1770,13 @@ fn every_secret_golden_example_in_the_wire_contract_is_checked() {
 /// once and expanded into an exhaustive `match`, so a new variant does not compile
 /// until it has a row here.
 macro_rules! secret_error_golden {
-    ($($variant:ident => $code:literal, $class:literal, $form:literal;)*) => {
+    ($($variant:ident $(($pattern:pat => $sample:expr))? => $code:literal, $class:literal, $form:literal;)*) => {
         const SECRET_ERROR_GOLDEN: &[(credentials_core::agent_secret::SecretError, &str, &str, &str)] =
-            &[$((credentials_core::agent_secret::SecretError::$variant, $code, $class, $form)),*];
+            &[$((credentials_core::agent_secret::SecretError::$variant $(($sample))?, $code, $class, $form)),*];
         #[allow(dead_code)]
         fn every_secret_error_has_a_golden_row(error: credentials_core::agent_secret::SecretError) {
             match error {
-                $(credentials_core::agent_secret::SecretError::$variant => {})*
+                $(credentials_core::agent_secret::SecretError::$variant $(($pattern))? => {})*
             }
         }
     };
@@ -1785,6 +1785,7 @@ macro_rules! secret_error_golden {
 secret_error_golden! {
     InvalidParams => "invalid_params", "none", "transport Error";
     LimitExceeded => "limit_exceeded", "context_overflow", "result error";
+    UnusableKey(_ => credentials_core::agent_secret::UnusableKeyReason::TooShort) => "secret_key_unusable", "permanent", "result error";
     NotFound => "not_found", "permanent", "result error";
     SyncConflictUnresolved => "sync_conflict_unresolved", "permanent", "result error";
     StatementOutdated => "statement_outdated", "permanent", "result error";
@@ -1868,6 +1869,8 @@ async fn secret_error_codes_are_golden_and_match_the_doc_table() {
         } else if error == credentials_core::agent_secret::SecretError::StatementOutdated {
             json!({"error":{"code":code,"class":class,
                 "message":"This change predates reviewed sync sets and cannot change a synced name. Nothing changed; update the app and review the name again."}})
+        } else if matches!(error, credentials_core::agent_secret::SecretError::UnusableKey(_)) {
+            json!({"error":{"code":code,"class":class,"reason":"too_short","min_length":16}})
         } else {
             json!({"error":{"code":code,"class":class}})
         };

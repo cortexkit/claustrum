@@ -1205,7 +1205,7 @@ async fn secret_this_computer_only_on_a_received_copy_keeps_it_and_the_owner_del
     let mut rig = Rig::<2>::new("sync-secret-keep-receiver").await;
     rig.mesh(2).await;
     let [a, b] = &rig.vaults;
-    a.scoped_secret("/v1", "owner secret");
+    a.scoped_secret("/v1", "owner fixture secret");
     wait_until(|| b.secret_incarnation().is_some()).await;
     assert!(b.owned(AGENT).is_empty());
     let before = secret_row(b);
@@ -1229,8 +1229,8 @@ async fn secret_this_computer_only_on_a_received_copy_keeps_it_and_the_owner_del
 async fn secret_this_computer_only_keeps_the_own_value_while_the_others_keep_theirs() {
     let mut rig = Rig::<2>::new("sync-secret-keep-conflict").await;
     let [a, b] = &rig.vaults;
-    a.scoped_secret("/v1", "value from a");
-    b.scoped_secret("/v1", "value from b");
+    a.scoped_secret("/v1", "service key from a");
+    b.scoped_secret("/v1", "service key from b");
     let (a_row, b_row) = (secret_row(a), secret_row(b));
     rig.mesh(2).await;
     let [a, b] = &rig.vaults;
@@ -1264,7 +1264,7 @@ async fn secret_created_this_computer_only_is_never_published_until_the_mark_is_
     let mut rig = Rig::<2>::new("sync-secret-created-marked").await;
     rig.mesh(2).await;
     let [a, b] = &rig.vaults;
-    put_marked_secret(a, "local only");
+    put_marked_secret(a, "local-only-service-key");
     assert!(secret_mark(a));
     assert!(a.owned(AGENT).is_empty());
     assert!(a.backing(AGENT).is_none());
@@ -1718,7 +1718,7 @@ async fn sync_kind_change_and_ineligibility_retire_without_reusing_ids() {
     assert!(a.store.get(KEY).unwrap().refresh_adapter.is_some());
     assert!(a.owned(KEY).is_empty());
 
-    a.scoped_secret("/first", "agent-material");
+    a.scoped_secret("/first", "agent-fixture-material");
     wait_until(|| b.secret_incarnation().is_some() && c.secret_incarnation().is_some()).await;
     let old = a.backing(AGENT).unwrap();
     a.delete_secret();
@@ -2038,7 +2038,7 @@ async fn sync_secret_equal_backing_keeps_dependents_and_changed_incarnations_kee
     let mut rig = Rig::<3>::new("sync-secret-row-effects").await;
     rig.mesh(3).await;
     let [a, b, c] = &mut rig.vaults;
-    c.scoped_secret("/first", "same-material");
+    c.scoped_secret("/first", "same-fixture-material");
     wait_until(|| a.secret_incarnation().is_some() && b.secret_incarnation().is_some()).await;
     let source = c.backing(AGENT).unwrap();
     let originals = [
@@ -2063,7 +2063,10 @@ async fn sync_secret_equal_backing_keeps_dependents_and_changed_incarnations_kee
         assert_eq!(vault.secret_dependents(incarnation), (1, 1, 1));
     }
     wait_until(|| a.owned(AGENT).len() + b.owned(AGENT).len() == 1).await;
-    for (prefix, material) in [("/changed", "same-material"), ("/changed", "new-material")] {
+    for (prefix, material) in [
+        ("/changed", "same-fixture-material"),
+        ("/changed", "new-fixture-material"),
+    ] {
         let prior = b.secret_incarnation().unwrap();
         a.sharing(false);
         wait_until(|| outgoing(&rig.hub, a, b)["kind"] == "ended").await;
@@ -2669,7 +2672,7 @@ async fn a_mark_that_crosses_an_edit_does_not_destroy_the_newer_value() {
         let [a, b] = &mut rig.vaults;
         let name = if secret { AGENT } else { KEY };
         if secret {
-            a.scoped_secret("/v1", "v1");
+            a.scoped_secret("/v1", "v1-fixture-material");
             wait_until(|| b.secret_incarnation().is_some()).await;
         } else {
             a.create(KEY, "v1");
@@ -2678,7 +2681,7 @@ async fn a_mark_that_crosses_an_edit_does_not_destroy_the_newer_value() {
         let original = a.owned(name)[0].0.clone();
         b.disconnect();
         let renewed = if secret {
-            a.scoped_secret_replace("/v1", "v2");
+            a.scoped_secret_replace("/v1", "v2-fixture-material");
             secret_row(a)
         } else {
             a.edit(KEY, "v2");

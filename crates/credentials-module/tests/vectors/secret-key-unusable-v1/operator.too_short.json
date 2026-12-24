@@ -1,0 +1,28 @@
+{
+  "case": "operator.too_short",
+  "reply": {
+    "result": {
+      "error": {
+        "class": "permanent",
+        "code": "secret_key_unusable",
+        "min_length": 16,
+        "reason": "too_short"
+      }
+    }
+  },
+  "reply_b64url": "eyJyZXN1bHQiOnsiZXJyb3IiOnsiY2xhc3MiOiJwZXJtYW5lbnQiLCJjb2RlIjoic2VjcmV0X2tleV91bnVzYWJsZSIsIm1pbl9sZW5ndGgiOjE2LCJyZWFzb24iOiJ0b29fc2hvcnQifX19",
+  "reply_frame_type": "response",
+  "reply_sha256": "1b0cd8b182097d5a6e630444d3b91675b791359e288ad61f8253611674c33732",
+  "request": {
+    "method": "operator.op",
+    "params": {
+      "host": "x.test",
+      "kind": "agent_api_key",
+      "location": "authorization_bearer",
+      "material_b64url": "HgAAAAAAAABjay1zZWNyZXQtZGVwb3NpdC1wbGFpbnRleHQvdjEPAAAAAAAAAGFiY2RlZmdoaWprbG1ubw",
+      "name": "service-sample",
+      "op": "admin.secret_put",
+      "v": 2
+    }
+  }
+}

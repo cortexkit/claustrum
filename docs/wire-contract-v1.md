@@ -5446,13 +5446,24 @@ Ciphertext is at most 16,384 bytes. HPKE Auth uses the registered phone deposit 
 info `cortexkit/claustrum/secret-deposit/v1`; `enc` is 32 bytes.
 
 Deposit transaction order: validate local key/self member; consult permanent deposit-id
-tombstone; require current member and open rebuilt AAD; validate plaintext; refuse any
-existing name, corrupt included; store encrypted record and tombstone atomically. A
+tombstone; check the multi-host and Basic sign-in settings; require current member and
+open rebuilt AAD; validate plaintext and service-key usability; refuse any existing name,
+corrupt included; store encrypted record and tombstone atomically. A
 matching digest/current member/live incarnation answers `already_stored`, otherwise a
-used deposit id gives `deposit_conflict`. A new id for an existing name gives `name_exists`.
+used deposit id gives `deposit_conflict`. A usable deposit with a new id for an existing
+name gives `name_exists`.
 Invalid plaintext writes no tombstone, so a corrected ciphertext may reuse the id. A
 `member_id` that is not the current one, or associated data that does not open, answers
 `not_found`.
+
+A new `agent_api_key` that the shared service-key rule refuses returns a permanent
+`secret_key_unusable` result error. Its `reason` is `too_short` (with `min_length: 16`,
+in bytes), `placeholder_text`, or `unsendable_character` (a byte a bearer or other
+header cannot carry). Only `too_short` includes `min_length`. The reply never includes
+the key or its actual length. An empty key still returns the `invalid_params`
+transport error. Nothing is stored or audited as stored for a refused key, the name
+is not taken, and the same deposit id can be used again with a corrected key. The
+service-key rule does not apply to passwords or to existing or synced records.
 
 #### `key.deposit`
 
@@ -6764,6 +6775,7 @@ the message is fixed text and never echoes the request.
 | `approval_key_unproven` | `permanent` | result error | a registration, signed approval or delete statement request from an app, or from a phone whose row says `attested_by: "android_key"`, has no matching Callosum proof for the current pairing's approval key |
 | `deposit_conflict` | `permanent` | result error | a used deposit id with different bytes, a different member or operation, or an incarnation that no longer exists |
 | `name_exists` | `permanent` | result error | a new deposit for a name that already has a record, corrupt included |
+| `secret_key_unusable` | `permanent` | result error | a new service key cannot be used; includes `reason` and, for `too_short` only, `min_length` |
 | `secret_setup_incomplete` | `permanent` | result error | this vault's member id is unset, or its deposit key is unusable |
 | `secret_multi_host_disabled` | `permanent` | result error | creating an API key with multiple rules or a wildcard, or a login with multiple origins, while `secret.multi_host` is off or unreadable |
 | `secret_basic_auth_disabled` | `permanent` | result error | creating a Basic sign-in secret while `secret.basic_auth` is off or unreadable |
@@ -12138,6 +12150,12 @@ and `origin`. A sudo password uses `kind: "local_program"`, `program: "sudo"`,
 the tag are username, password and the `otpauth` URI (zero length if absent).
 For sudo, the only field after the tag is the UTF-8 password. The request
 material is never included in diagnostics or replies.
+A new service key is checked after request shape, scope, home, mode and feature
+settings, but before `name_exists`. `operator.op` returns the same
+`secret_key_unusable` object as [`secret.deposit`](#secretdeposit); an empty key
+still returns `invalid_credential_id`. The authenticated `admin.op` carrier keeps
+its `admin_refused` Error frame, with `secret_key_unusable/permanent: reason=<reason>`
+in `message` and a ` min_length=16` suffix only for `too_short`.
 `admin.secret_revoke_grant` uses the same apply as
 `ck auth secret revoke-grant` and leaves the secret in place.
 
@@ -12202,7 +12220,9 @@ For decoded, allowed bodies, the following store-error rules apply in order.
 The operator `Errors` table below defines the message independently of the
 class. No internal diagnostic, `Display` text or `admin_refused` text is sent.
 
-1. Use `StoreOpError::wire_code()` and `wire_class()` if both are defined. These
+1. `SecretKeyUnusable` returns `secret_key_unusable`/`permanent` with `reason`
+   and, for `too_short` only, `min_length` instead of `message`. Otherwise,
+   use `StoreOpError::wire_code()` and `wire_class()` if both are defined. These
    codes are `permanent`, except that `ModuleSecret` carries the class defined
    in § 19. The other typed mappings are:
 
@@ -12244,13 +12264,15 @@ class. No internal diagnostic, `Display` text or `admin_refused` text is sent.
 #### Errors
 
 After admission, `operator.op` refusals are `Response` frames with
-`result.error.{code, class, message}`. The message is fixed plain text. The
+`result.error.{code, class, message}`, except for `secret_key_unusable`, which
+has `reason` and an optional `min_length` instead of `message`. The message is fixed plain text. The
 class for a store code comes from the mapping above, not from its message.
 Codes in the mapper are not necessarily reachable by every allowed body.
 
 | Code | Fixed message |
 |---|---|
 | `operator_op_not_allowed` (`permanent`) | This operation is not available from the desktop app. |
+| `secret_key_unusable` (`permanent`) | No `message`; see the `reason` and `min_length` fields above. |
 | `op_version_unsupported` (`permanent`) | This vault does not support that operation version. |
 | `invalid_params` (`permanent` for decoding) | The operation parameters are invalid. |
 | `invalid_params` (`permanent`, charge allowance) | The allowance is invalid or not permitted for this charge basis and operation version. |

@@ -558,8 +558,9 @@ pub(super) mod tests {
 
     fn operator_put() -> agent_secret::SecretPut {
         use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-        let material =
-            agent_secret::SecretMaterial::ApiKey(crate::secret::Secret::new(b"fixture".to_vec()));
+        let material = agent_secret::SecretMaterial::ApiKey(crate::secret::Secret::new(
+            b"fixture-service-key".to_vec(),
+        ));
         agent_secret::SecretPut {
             name: "ops-secret".into(),
             kind: "agent_api_key".into(),
@@ -575,6 +576,75 @@ pub(super) mod tests {
             material_b64url: URL_SAFE_NO_PAD
                 .encode(agent_secret::deposit_plaintext(&material).expose()),
         }
+    }
+
+    #[test]
+    fn a_legacy_short_key_is_listed_seeded_received_and_removable() {
+        use crate::store::{list_agent_secrets_read_only, SyncChangeReview, SyncReadContext};
+        use serde_json::json;
+
+        let (root, sqlite) = sqlite("sync-legacy-secret", 31);
+        migrate_through_for_test(&sqlite, 73).unwrap();
+        let store = EncryptedStore::open(sqlite, MasterKey::from_bytes([31; 32])).unwrap();
+        let name = "legacy-key";
+        let incarnation = "00000000000000000000000000000149";
+        let location = "authorization_bearer";
+        let scope = agent_secret::SecretScope::ApiKey {
+            host: "x.test".into(),
+            path_prefix: None,
+            location: location.into(),
+        };
+        let material = agent_secret::SecretMaterial::ApiKey(b"legacy".to_vec().into());
+        let sealed = agent_secret::seal(&store.key, incarnation, name, &scope, &material).unwrap();
+        store.fenced_write(|tx| tx.execute(
+            "INSERT INTO agent_secrets (name,kind,incarnation,state,host,location,record_version,key_id,envelope,created_at_ms)
+             VALUES (?1,'agent_api_key',?2,'active','x.test',?3,1,?4,?5,10)",
+            params![name, incarnation, location, store.key.key_id().to_hex(), sealed],
+        )).unwrap();
+        drop(store);
+
+        let path = root.join("store.db");
+        let sqlite = reopen_raw(&path);
+        EncryptedStore::migrate(&sqlite).unwrap();
+        let store = EncryptedStore::open(sqlite, MasterKey::from_bytes([31; 32])).unwrap();
+        let listing = list_agent_secrets_read_only(&path).unwrap().unwrap();
+        assert_eq!(listing.secrets[0].name, name);
+        assert_eq!(listing.secrets[0].state, "active");
+        let (item_id, version) = item_meta(&store, SyncName::Secret(name)).unwrap();
+        let writer_box = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+        let wire = json!({"kind":"list","generation":"1","items":[{"item_id":item_id,
+            "owner":writer_box,"name":{"domain":"secret","id":name},"version":version,
+            "created_at_ms":10,"value":item_value(&store, SyncName::Secret(name))}],"notes":[],
+            "for_you":{"floor":"0","held":[],"deleted":[],"regressed":[],"notes_done":[]}});
+
+        let (peer_root, peer) = rig("sync-legacy-secret-peer", 32);
+        peer.apply_verified_sync_list(
+            &SyncReadContext {
+                writer_box,
+                fingerprint: writer_box,
+                stream_key: "pair",
+                generation: 1,
+                own_box: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            },
+            &serde_json::to_vec(&wire).unwrap(),
+        )
+        .unwrap();
+        let path = peer_root.join("store.db");
+        let listing = list_agent_secrets_read_only(&path).unwrap().unwrap();
+        assert_eq!(listing.secrets[0].name, name);
+        assert_eq!(listing.secrets[0].state, "active");
+        let items = peer.sync_items_for("secret", name).unwrap().unwrap();
+        peer.secret_operator_delete_reviewed(
+            name,
+            "operator:test",
+            SyncChangeReview::Person(Some(&items)),
+        )
+        .unwrap();
+        assert!(list_agent_secrets_read_only(&path)
+            .unwrap()
+            .unwrap()
+            .secrets
+            .is_empty());
     }
 
     fn import(store: &EncryptedStore, record: &VaultRecord) -> Result<(), StoreOpError> {

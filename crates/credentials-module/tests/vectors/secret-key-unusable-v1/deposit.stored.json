@@ -1,0 +1,25 @@
+{
+  "case": "deposit.stored",
+  "reply": {
+    "result": {
+      "incarnation": "dd3e4173a30b8277b2e69a69f0fd8c86",
+      "status": "stored"
+    }
+  },
+  "reply_b64url": "eyJyZXN1bHQiOnsiaW5jYXJuYXRpb24iOiJkZDNlNDE3M2EzMGI4Mjc3YjJlNjlhNjlmMGZkOGM4NiIsInN0YXR1cyI6InN0b3JlZCJ9fQ",
+  "reply_frame_type": "response",
+  "reply_sha256": "8adbcae55ca532c8ba3541c9544fabfc5b02fe8959af7db6e2509d3af60c9288",
+  "request": {
+    "method": "secret.deposit",
+    "params": {
+      "ciphertext_b64url": "AmSecHJospWGlAJRwjal7Pb4KslnDORc5QEOhAtXURtLHMccoeWr9nuG29hwcw3xxQOtgHbnk9Uy3YzNKSCuUsEaoV0O_tveTA0D3x-l",
+      "deposit_id": "01ARZ3NDEKTSV4RRFFQ69G5FA1",
+      "enc_b64url": "2jCbacv_CZMWURFDf47vd_M6eZm_UOe48g9ytoV5wx0",
+      "host": "x.test",
+      "kind": "agent_api_key",
+      "location": "header:X-Api-Key",
+      "member_id": "fed-computer:00000000000000000000000000000011",
+      "name": "service-sample"
+    }
+  }
+}

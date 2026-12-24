@@ -1230,7 +1230,7 @@ async fn desktop_approval_batch_entry_and_extended_flow_are_not_duplicates() {
         location: Some("authorization_bearer".into()), origin: None,
         rules: Some(json!([{"host":host},{"host":api_host()}])), origins: None, program: None,
         r#use: None, targets: None,
-        material_b64url: sc_b64(agent_secret::deposit_plaintext(&SecretMaterial::ApiKey(credentials_core::secret::Secret::new(b"fixture".to_vec()))).expose()),
+        material_b64url: sc_b64(agent_secret::deposit_plaintext(&SecretMaterial::ApiKey(credentials_core::secret::Secret::new(b"fixture-service-key".to_vec()))).expose()),
     }, "fixture").unwrap();
     let mut call = batch_flow_call(NAME, "one watcher", "install-one", UseTarget::ApiKey {
         scheme:"https".into(), host:host.into(), port:443, path:"/apps".into(),

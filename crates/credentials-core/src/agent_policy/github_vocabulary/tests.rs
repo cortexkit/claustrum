@@ -17,6 +17,8 @@ const PUBLISHED_V1_3: &[u8] =
     include_bytes!("../../../../../test-vectors/github-vocabulary-v1.3/github-vocabulary.json");
 const PUBLISHED_V1_4: &[u8] =
     include_bytes!("../../../../../test-vectors/github-vocabulary-v1.4/github-vocabulary.json");
+const PUBLISHED_V1_5: &[u8] =
+    include_bytes!("../../../../../test-vectors/github-vocabulary-v1.5/github-vocabulary.json");
 
 // Keep published pins here after withdrawal so a newly carried version cannot
 // change the presentation of a pair shared only with a withdrawn version.
@@ -45,6 +47,11 @@ const HISTORY: &[(&str, &[u8], &str)] = &[
         "github-vocabulary/v1.4",
         PUBLISHED_V1_4,
         "c7d66ee57b8e8a2442488c9ecc4c2025ba543d3e3d8293e6a3f229ca86a2cc32",
+    ),
+    (
+        "github-vocabulary/v1.5",
+        PUBLISHED_V1_5,
+        "0c28061ded9c6217d032a0fcb8356bfa7b3852ae1807258ca4fa82c3cda5eab9",
     ),
 ];
 
@@ -203,6 +210,11 @@ fn regenerates_github_vocabulary_with_fallback_read_v1_3() {
 #[test]
 fn regenerates_github_vocabulary_with_denied_kinds_v1_4() {
     assert_regenerates(&V1_4, "github-vocabulary-v1.4");
+}
+
+#[test]
+fn regenerates_github_vocabulary_with_workflow_writes_v1_5() {
+    assert_regenerates(&V1_5, "github-vocabulary-v1.5");
 }
 
 fn assert_regenerates(version: &Version<'_>, directory: &str) {
@@ -412,6 +424,7 @@ fn published_github_action_digests_resolve_the_kind_definitions() {
     check_published_digests(PUBLISHED_V1_2);
     check_published_digests(PUBLISHED_V1_3);
     check_published_digests(PUBLISHED_V1_4);
+    check_published_digests(PUBLISHED_V1_5);
 }
 
 const DENIED_KINDS_V1_4: [&str; 6] = [
@@ -550,6 +563,77 @@ fn published_v1_4_adds_only_denied_kinds_and_keeps_every_v1_3_digest() {
         .find(|(id, ..)| *id == "github.repo.read_other")
         .unwrap();
     assert!(carried.fallback_is_covered("github.repo.read_other", fallback_digest, &read_pairs));
+}
+
+#[test]
+fn github_vocabulary_v1_5_preserves_every_v1_4_kind_action_and_group() {
+    let previous: Value = serde_json::from_slice(PUBLISHED_V1_4).unwrap();
+    let generated = generate(&release_for(&V1_5), &V1_5).unwrap();
+    let current: Value = serde_json::from_slice(&generated).unwrap();
+    for (field, key, added) in [
+        ("kinds", "kind", 6),
+        ("actions", "id", 6),
+        ("groups", "id", 2),
+    ] {
+        let old = previous[field].as_array().unwrap();
+        let new = current[field].as_array().unwrap();
+        assert_eq!(new.len(), old.len() + added, "{field}");
+        for entry in old {
+            let id = &entry[key];
+            assert_eq!(
+                new.iter().find(|candidate| candidate[key] == *id),
+                Some(entry),
+                "v1.4 entry {id} changed in {field}"
+            );
+        }
+    }
+}
+
+#[test]
+fn github_vocabulary_v1_5_repeats_include_the_look_before_the_write() {
+    let rules = release_for(&V1_5);
+    let compiled = vocabulary(&rules, &V1_5).unwrap();
+    for (id, label, reads) in [
+        ("github.actions.run.cancel", "Cancel a test run", &[][..]),
+        (
+            "github.actions.run.force_cancel",
+            "Force a test run to stop",
+            &[][..],
+        ),
+        (
+            "github.actions.run.rerun",
+            "Repeat a test run",
+            &["github.actions.run.get"][..],
+        ),
+        (
+            "github.actions.run.rerun_failed",
+            "Repeat the failed jobs of a test run",
+            &["github.actions.run.get"][..],
+        ),
+        (
+            "github.actions.job.rerun",
+            "Repeat one job of a test run",
+            &["github.actions.job.get", "github.actions.run.get"][..],
+        ),
+        (
+            "github.actions.workflow.dispatch",
+            "Start a workflow",
+            &[][..],
+        ),
+    ] {
+        let action = compiled
+            .actions
+            .iter()
+            .find(|action| action.id == id)
+            .unwrap();
+        assert_eq!(action.label, label, "{id}");
+        assert_eq!(action.effect, Effect::Send, "{id}");
+        let expected = reads.iter().copied().chain([id]).collect::<BTreeSet<_>>();
+        assert_eq!(action.definition, expected, "{id}");
+        for kind in expected {
+            assert!(DEFAULT_GITHUB_VOCABULARY.supports_kind(id, &action.definition_digest, kind));
+        }
+    }
 }
 
 #[test]

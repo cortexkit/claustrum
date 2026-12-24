@@ -579,7 +579,9 @@ fn github_fallback_mark_appears_from_revision_ten() {
             .count();
         let expected = usize::from(matches!(
             entry.release,
-            "cortexkit-defaults-2026.12.7" | "cortexkit-defaults-2026.12.8"
+            "cortexkit-defaults-2026.12.7"
+                | "cortexkit-defaults-2026.12.8"
+                | "cortexkit-defaults-2026.12.9"
         ));
         assert_eq!(marks, expected, "{}", entry.release);
     }
@@ -593,6 +595,80 @@ const DENIED_KINDS_IN_REVISION_ELEVEN: [&str; 6] = [
     "github.denied.security_findings",
     "github.denied.traffic",
 ];
+
+#[test]
+fn github_revision_twelve_only_adds_the_six_workflow_writes() {
+    let previous = github_rule_set_for_named_release("cortexkit-defaults-2026.12.8").unwrap();
+    let mut current = github_rule_set_for_named_release("cortexkit-defaults-2026.12.9").unwrap();
+    assert_eq!((current.revision, current.kinds.len()), (12, 72));
+    assert!(current
+        .kinds
+        .windows(2)
+        .all(|pair| pair[0].kind < pair[1].kind));
+    assert_eq!(
+        github_default_rule_set().unwrap().source.release,
+        "cortexkit-defaults-2026.12.6"
+    );
+
+    let rerun = Constraints {
+        optional: Some(vec!["enable_debug_logging".into()]),
+        ..Constraints::default()
+    };
+    let dispatch = Constraints {
+        required: Some(vec!["ref".into()]),
+        optional: Some(vec!["inputs".into(), "return_run_details".into()]),
+        ..Constraints::default()
+    };
+    for (suffix, path, body) in [
+        ("run.cancel", "runs/{id}/cancel", Constraints::default()),
+        (
+            "run.force_cancel",
+            "runs/{id}/force-cancel",
+            Constraints::default(),
+        ),
+        ("run.rerun", "runs/{id}/rerun", rerun.clone()),
+        (
+            "run.rerun_failed",
+            "runs/{id}/rerun-failed-jobs",
+            rerun.clone(),
+        ),
+        ("job.rerun", "jobs/{id}/rerun", rerun),
+        ("workflow.dispatch", "workflows/{name}/dispatches", dispatch),
+    ] {
+        let name = format!("github.actions.{suffix}");
+        let position = current
+            .kinds
+            .iter()
+            .position(|kind| kind.kind == name)
+            .unwrap();
+        assert_eq!(
+            current.kinds.remove(position),
+            Kind {
+                kind: name.clone(),
+                class: Class::Speech,
+                approval: Approval::None,
+                identity: Identity::Agent,
+                credential: Some(Credential {
+                    github_permissions: [("actions".into(), "write".into())].into(),
+                }),
+                ownership: None,
+                requests: vec![Request::Rest(Box::new(RestRequest {
+                    method: "POST".into(),
+                    host: "api.github.com".into(),
+                    path: format!("/repos/{{owner}}/{{repo}}/actions/{path}"),
+                    body: Some(body),
+                    query: None,
+                }))],
+                consent: None,
+                fallback: false,
+            },
+            "{name}"
+        );
+    }
+    current.revision = previous.revision;
+    current.source = previous.source.clone();
+    assert_eq!(current, previous);
+}
 
 #[test]
 fn github_revision_eleven_keeps_every_revision_ten_kind_byte_for_byte_and_adds_six_denied() {

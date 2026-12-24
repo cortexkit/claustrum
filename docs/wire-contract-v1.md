@@ -9388,6 +9388,7 @@ the narrowed rules.
 
 | Revision | Release | Artifact | SHA-256 | Kinds |
 |---|---|---|---|---|
+| 12 (selectable, not the default) | `cortexkit-defaults-2026.12.9` | `github-2026.12.9.json` | `62114b1435fa24708e223bb64a667f42c04462ae7f66eb2435ca0aead90addd3` | 72 |
 | 11 (selectable, not the default) | `cortexkit-defaults-2026.12.8` | `github-2026.12.8.json` | `8a8681529f846c5ef3a88c03c56d792602d08f2ed6c8620a7b99d750169d5a42` | 66 |
 | 10 (selectable, not the default) | `cortexkit-defaults-2026.12.7` | `github-2026.12.7.json` | `9bb8e59cbcee26734a9b9250f9596fed5d3371543931b03edede0e513912797b` | 60 |
 | 9 (current default) | `cortexkit-defaults-2026.12.6` | `github-2026.12.6.json` | `6b1ba314fcf5b03beba7d5f3bda7f9b90b200b0e1970138335b844658e6df515` | 59 |
@@ -9444,6 +9445,11 @@ with no `query` member so the query does not matter. It adds no action. It is
 selectable but not the default. Like every other kind whose path the fallback
 fits, these six must stay present and unchanged while a policy keeps the
 fallback kind (`NarrowedUnderFallback`), so the fallback cannot serve them.
+Release `cortexkit-defaults-2026.12.9` keeps every kind of 2026.12.8 unchanged
+and adds six REST `POST` kinds with only `actions: write`: cancel and force-cancel
+a run, repeat a run, repeat its failed jobs, repeat one job, and dispatch a
+workflow. [GitHub vocabulary v1.5](../test-vectors/github-vocabulary-v1.5/README.md)
+defines the new actions and their groups without changing Read, Change or Send.
 Policies that cite an earlier release are still checked against its unchanged rules.
 
 Narrowing may remove kinds or actions, change an approval from

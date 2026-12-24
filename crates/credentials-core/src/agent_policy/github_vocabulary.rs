@@ -19,11 +19,17 @@ mod presentation;
 const V1_RULES_RELEASE: &str = "cortexkit-defaults-2026.12.6";
 const V1_3_RULES_RELEASE: &str = "cortexkit-defaults-2026.12.7";
 const V1_4_RULES_RELEASE: &str = "cortexkit-defaults-2026.12.8";
+const V1_5_RULES_RELEASE: &str = "cortexkit-defaults-2026.12.9";
 static RELEASE_RULES: LazyLock<Vec<RuleSet>> = LazyLock::new(|| {
-    [V1_RULES_RELEASE, V1_3_RULES_RELEASE, V1_4_RULES_RELEASE]
-        .into_iter()
-        .filter_map(|release| github_rule_set_for_named_release(release).ok())
-        .collect()
+    [
+        V1_RULES_RELEASE,
+        V1_3_RULES_RELEASE,
+        V1_4_RULES_RELEASE,
+        V1_5_RULES_RELEASE,
+    ]
+    .into_iter()
+    .filter_map(|release| github_rule_set_for_named_release(release).ok())
+    .collect()
 });
 
 fn release_rules(release: &str) -> Option<&'static RuleSet> {
@@ -35,11 +41,17 @@ fn release_rules(release: &str) -> Option<&'static RuleSet> {
 /// A kind from the newest release behind a vocabulary version. That release keeps
 /// every kind of the older one unchanged, so it answers for all versions.
 pub(crate) fn release_kind(kind: &str) -> Option<&'static Kind> {
-    release_rules(V1_4_RULES_RELEASE)?.kind(kind)
+    release_rules(V1_5_RULES_RELEASE)?.kind(kind)
 }
 
 type DisplayEntry = (&'static str, &'static str, Effect);
 type PreReads = &'static [(&'static str, &'static [&'static str])];
+
+struct GroupedAction {
+    display: DisplayEntry,
+    group: &'static str,
+    pre_reads: &'static [&'static str],
+}
 
 #[derive(Clone, Copy)]
 pub(crate) struct Version<'a> {
@@ -49,7 +61,10 @@ pub(crate) struct Version<'a> {
     presentation: &'a [DisplayEntry],
     /// Display entries for actions that the first version doesn't have.
     added: &'static [DisplayEntry],
+    /// The original groups, selected by action effect when there is no explicit group.
     groups: &'static [DisplayEntry],
+    extra_groups: &'static [DisplayEntry],
+    grouped_actions: &'static [GroupedAction],
 }
 
 pub(crate) const V1: Version<'static> = Version {
@@ -59,6 +74,8 @@ pub(crate) const V1: Version<'static> = Version {
     presentation: presentation::V1,
     added: &[],
     groups: &[],
+    extra_groups: &[],
+    grouped_actions: &[],
 };
 pub(crate) const V1_1: Version<'static> = Version {
     kind: "github-vocabulary/v1.1",
@@ -84,10 +101,18 @@ pub(crate) const V1_4: Version<'static> = Version {
     ..V1_3
 };
 
+pub(crate) const V1_5: Version<'static> = Version {
+    kind: "github-vocabulary/v1.5",
+    rules_release: V1_5_RULES_RELEASE,
+    extra_groups: presentation::V1_5_GROUPS,
+    grouped_actions: presentation::V1_5_ACTIONS,
+    ..V1_4
+};
+
 #[cfg(test)]
 pub(crate) const LATER_READ: &str = "github.later.get";
 
-pub(crate) const CARRIED_VERSIONS: &[Version<'static>] = &[V1, V1_1, V1_2, V1_3, V1_4];
+pub(crate) const CARRIED_VERSIONS: &[Version<'static>] = &[V1, V1_1, V1_2, V1_3, V1_4, V1_5];
 /// The version whose groups the vault writes into new grants. It only decides what is
 /// offered: grants of every carried version stay valid.
 const GRANTED_VERSION: Version<'static> = V1_4;
@@ -427,17 +452,28 @@ fn vocabulary<'a>(
     }
 
     let mut display = BTreeMap::new();
-    for &(id, label, effect) in version.presentation.iter().chain(version.added) {
+    for (id, label, effect) in version
+        .presentation
+        .iter()
+        .chain(version.added)
+        .copied()
+        .chain(version.grouped_actions.iter().map(|action| action.display))
+    {
         if display.insert(id, (label, effect)).is_some() {
             return Err(format!("duplicate vocabulary display entry for {id}").into());
         }
     }
     require_read_effect_for_equivalent_kinds(rules, &definitions, &display)?;
-    for (id, pre_reads) in version.pre_reads {
+    for (id, pre_reads) in version.pre_reads.iter().copied().chain(
+        version
+            .grouped_actions
+            .iter()
+            .map(|action| (action.display.0, action.pre_reads)),
+    ) {
         let definition = definitions
             .get_mut(id)
             .ok_or_else(|| format!("unknown action {id} in vocabulary pre-read table"))?;
-        for &pre_read in *pre_reads {
+        for &pre_read in pre_reads {
             let kind = kinds
                 .get(pre_read)
                 .ok_or_else(|| format!("unknown pre-read kind {pre_read} for {id}"))?;
@@ -515,30 +551,39 @@ fn compile_groups<'a>(
     actions: &[VocabularyAction<'a>],
     version: &Version<'_>,
 ) -> Result<Vec<GithubActionGroup<'a>>, Box<dyn Error>> {
-    let display = version.groups;
+    let display = || version.groups.iter().chain(version.extra_groups);
+    let mut group_members: BTreeMap<_, Vec<_>> = BTreeMap::new();
     for action in actions {
-        if !display.iter().any(|entry| entry.2 == action.effect) {
-            return Err(format!(
+        let group = match version
+            .grouped_actions
+            .iter()
+            .find(|entry| entry.display.0 == action.id)
+        {
+            Some(entry) => {
+                display().find(|group| group.0 == entry.group && group.2 == action.effect)
+            }
+            None => version.groups.iter().find(|group| group.2 == action.effect),
+        }
+        .ok_or_else(|| {
+            format!(
                 "unsupported group effect {} for {}",
                 action.effect.as_str(),
                 action.id
             )
-            .into());
-        }
-    }
-    let mut groups = Vec::new();
-    for &(id, label, effect) in display {
-        let mut members: Vec<_> = actions
-            .iter()
-            .filter(|action| action.effect == effect)
-            .map(|action| GithubGroupMember {
+        })?;
+        group_members
+            .entry(group.0)
+            .or_default()
+            .push(GithubGroupMember {
                 id: action.id,
                 definition_digest: action.definition_digest.clone(),
-            })
-            .collect();
-        if members.is_empty() {
-            return Err(format!("group {id} has no members").into());
-        }
+            });
+    }
+    let mut groups = Vec::new();
+    for &(id, label, effect) in display() {
+        let mut members = group_members
+            .remove(id)
+            .ok_or_else(|| format!("group {id} has no members"))?;
         members.sort_unstable_by_key(|member| member.id);
         let digest = group_digest(id, &members)?;
         groups.push(GithubActionGroup {

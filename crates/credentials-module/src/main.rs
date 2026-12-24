@@ -4129,6 +4129,7 @@ fn manifest(module_id: &str, launch_nonce_source: Option<LaunchNonceSource>) -> 
         provides: vec![
             "permissions/v1".to_owned(),
             "grant-revoke/v1".to_owned(),
+            "grant-revoke-fleet/v1".to_owned(),
             subc_protocol::peer::OPERATOR_APP_CAPABILITY.to_owned(),
             subc_protocol::peer::PEER_BUILD_CAPABILITY.to_owned(),
             subc_protocol::scope::FLOW_IDENTITY_SCOPES_CAPABILITY.to_owned(),
@@ -5054,6 +5055,7 @@ mod tests {
             vec![
                 "permissions/v1",
                 "grant-revoke/v1",
+                "grant-revoke-fleet/v1",
                 "operator-app/v1",
                 "peer-build/v1",
                 "flow-identity-scopes/v1",

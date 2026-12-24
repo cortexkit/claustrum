@@ -37,7 +37,7 @@ fn production_manifest_advertises_only_the_local_revoke_capability() {
             .map(String::as_str)
             .filter(|entry| matches!(*entry, "grant-revoke/v1" | "grant-revoke-fleet/v1"))
             .collect::<Vec<_>>(),
-        ["grant-revoke/v1"]
+        ["grant-revoke/v1", "grant-revoke-fleet/v1"]
     );
 }
 

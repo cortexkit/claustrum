@@ -4830,10 +4830,9 @@ Producer samples: [`crates/credentials-module/tests/fixtures/fleet-revoke-v1/`](
 #### Durable grant revocation (`grant-revoke/v1`)
 
 This is the vault side of Cingulate's `docs/contracts/grant-revoke-v1.md`.
-The vault advertises `grant-revoke/v1`. It understands both scopes but does not
-advertise `grant-revoke-fleet/v1`. The latter requires a separate approval after
-Approvals can handle the terminal fleet errors below and the apps can display
-them. Direct provider `permissions.revoke {id}` is unchanged: it removes the
+The vault advertises `grant-revoke/v1` and `grant-revoke-fleet/v1`, so it takes
+both scopes. A vault without the second takes only `this_computer`; Approvals then
+answers a removal on all computers with `scope_unsupported`. Direct provider `permissions.revoke {id}` is unchanged: it removes the
 current row by ID, without a request timestamp or these event fields.
 When Approvals has accepted a durable revoke but its direct call cannot settle
 it, Approvals can answer `pending` and show `revoke_pending:{requested_at_ms}`

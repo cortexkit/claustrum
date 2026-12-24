@@ -2015,9 +2015,9 @@ empty durable is not evidence that these prerequisites are met.
   request remains outstanding even when later independent requests can finish.
 - **Unattended readers.** Verify that Automations and other unattended consumers
   handle the transient reply defined in the [wire contract](wire-contract-v1.md#durable-grant-revocation-grant-revokev1).
-  The vault does not retry the caller's operation for it. Keep all-computers
-  activation separate: this build does not advertise `grant-revoke-fleet/v1`.
-  Activating it also requires Approvals and the apps to handle the terminal
+  The vault does not retry the caller's operation for it.
+- **Removals on all computers.** A build that also advertises
+  `grant-revoke-fleet/v1` needs an Approvals and apps that handle the terminal
   fleet errors, including `recovery_reset`.
 
 On each start, the vault holds back gated grants until its local durable has no

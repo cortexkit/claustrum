@@ -250,6 +250,8 @@ pub(super) enum RunAgain {
     /// The restore check abandoned this vault's streams; the next round sends the
     /// first empty lists.
     RestoreAbandoned,
+    /// The store came from another computer and started over as a new participant.
+    NewComputer,
     /// A stream to a removed peer was ended.
     RemovalEnded,
     /// Before sending, the peer's key entry no longer verified to the round's key.
@@ -281,6 +283,7 @@ impl RunAgain {
             Self::RestoreStoreRetry => "restore_store_retry",
             Self::RestoreSuperseded => "restore_superseded",
             Self::RestoreAbandoned => "restore_abandoned",
+            Self::NewComputer => "new_computer",
             Self::RemovalEnded => "removal_ended",
             Self::PublishPeerKeyMoved => "publish_peer_key_moved",
             Self::PublishOutgoingMoved => "publish_outgoing_moved",
@@ -818,6 +821,12 @@ impl Worker {
         })
         .await
         .map_err(|_| SyncError::Other)?;
+        if enabled
+            && sync_restore::settle_identity(&self.store, self.hub.box_id(), &self.views).await?
+        {
+            self.progress.reconnected();
+            return Ok(Some(RunAgain::NewComputer));
+        }
         let mut ready = false;
         if enabled && self.views.binding_view().is_some() && self.views.pairing_view().is_some() {
             match sync_restore::check(

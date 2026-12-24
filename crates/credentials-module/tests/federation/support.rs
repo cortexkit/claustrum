@@ -2027,6 +2027,20 @@ impl TwoVaults {
     }
 }
 
+/// The static public key of a stand-in computer, and the fingerprint Callosum derives
+/// from it, both as lowercase hex.
+pub fn computer_identity(index: usize) -> (String, String) {
+    let key = format!("{:064x}", index + 1);
+    let body = serde_json::json!({"self": {"static_public_key_hex": key}, "devices": []});
+    let claustrum_module_probe::federation::Lookup::Found(member) =
+        claustrum_module_probe::federation::decode_self_member(&body)
+    else {
+        panic!("a stand-in static key has a member id");
+    };
+    let fingerprint = member.strip_prefix("fed-computer:").unwrap().to_owned();
+    (key, fingerprint)
+}
+
 static TEMP_ROOTS: AtomicU64 = AtomicU64::new(0);
 
 /// A fresh directory for one test, unique across processes. Same shape as

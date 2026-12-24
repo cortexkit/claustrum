@@ -38,7 +38,9 @@ use credentials_core::{
 };
 use rusqlite::{params, Connection, OptionalExtension};
 use serde_json::{json, Value};
-use support::{temp_root, Reply, SharedCallosumStandIn, VaultFixture, TARGET_MODULE};
+use support::{
+    computer_identity, temp_root, Reply, SharedCallosumStandIn, VaultFixture, TARGET_MODULE,
+};
 
 const NAME: &str = "opaque:sync-conflict";
 const OTHER: &str = "opaque:sync-other";
@@ -64,6 +66,7 @@ struct Vault {
     callosum: SharedCallosumStandIn,
     store: StoreSlot,
     sql: Connection,
+    own_key: String,
     fingerprint: String,
     box_id: String,
     stream: String,
@@ -81,7 +84,7 @@ impl Deref for StoreSlot {
 
 impl Vault {
     async fn new(root: &Path, index: usize, legacy: bool) -> Self {
-        let fingerprint = format!("{:032x}", index + 16);
+        let (own_key, fingerprint) = computer_identity(index);
         let box_id = format!("{:032x}", index + 1);
         let root = root.join(format!("vault-{index}"));
         std::fs::create_dir(&root).unwrap();
@@ -122,6 +125,7 @@ impl Vault {
             callosum,
             store: StoreSlot(Some(store)),
             sql,
+            own_key,
             fingerprint,
             box_id,
             stream,
@@ -142,7 +146,8 @@ impl Vault {
             "class":"computer", "fingerprint":p.fingerprint, "pairing_id":"pair:1",
             "machine_id":p.box_id, "key_record":{"keys":{"fleet_record_ed25519":{"pub":p.stream}}}
         })).collect();
-        let roster = json!({"self":{"static_public_key_hex":"00".repeat(32)}, "devices":devices, "peers":keys});
+        let roster =
+            json!({"self":{"static_public_key_hex":self.own_key}, "devices":devices, "peers":keys});
         self.callosum.answer(
             TARGET_MODULE,
             "callosum.paired_devices_read",

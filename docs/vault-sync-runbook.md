@@ -182,6 +182,15 @@ so are keys kept on the lost computer only.
 Update all computers. A computer with an earlier version can still read the empty vault's
 first list as a deletion if the hub has lost the old vault's entries.
 
+## Recover a vault on another computer
+
+Follow [Restore the vault](operator-runbook.md#restore-the-vault) on the new computer and
+pair it in Connected Devices. At its first exchange the vault notices the new computer: it
+shares its keys as a new participant and receives the others' keys. Remove the lost
+computer in Connected Devices, before or after. Until you do, a key that was changed on the
+lost computer after the backup can be missing on the new one, although another computer has
+it.
+
 ## Restore a vault (abandonment)
 
 1. Prefer a recent backup. One from before the first exchange works too, but every

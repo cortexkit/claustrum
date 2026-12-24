@@ -160,6 +160,7 @@ pub(crate) fn discard_for_recovery(
          DELETE FROM fleet_peer_key_versions;
          DELETE FROM fleet_desktop_key;",
     )?;
+    super::super::sync::forget_computer_for_recovery_tx(tx)?;
     let current: Option<String> = tx
         .query_row(
             "SELECT value FROM settings WHERE name = ?1",

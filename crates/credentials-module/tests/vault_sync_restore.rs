@@ -25,7 +25,9 @@ use credentials_core::{
 };
 use rusqlite::{Connection, OptionalExtension, Params};
 use serde_json::{json, Value};
-use support::{temp_root, Reply, SharedCallosumStandIn, VaultFixture, TARGET_MODULE};
+use support::{
+    computer_identity, temp_root, Reply, SharedCallosumStandIn, VaultFixture, TARGET_MODULE,
+};
 
 const X: &str = "opaque:restore-x";
 const Y: &str = "opaque:restore-y";
@@ -85,6 +87,7 @@ struct Vault {
     store: Arc<EncryptedStore>,
     sql: Connection,
     root: PathBuf,
+    own_key: String,
     fp: String,
     box_id: String,
     signer: String,
@@ -92,7 +95,7 @@ struct Vault {
 
 impl Vault {
     async fn new(root: &Path, index: usize, presync: bool) -> Self {
-        let fp = format!("{:032x}", index + 16);
+        let (own_key, fp) = computer_identity(index);
         let root = root.join(format!("vault-{index}"));
         std::fs::create_dir(&root).unwrap();
         let callosum = SharedCallosumStandIn::start(&root).await;
@@ -114,6 +117,7 @@ impl Vault {
             store,
             sql: Connection::open(path).unwrap(),
             root,
+            own_key,
             fp,
             box_id: format!("{:032x}", index + 1),
             signer,
@@ -132,7 +136,8 @@ impl Vault {
             json!({"class":"computer", "fingerprint":p.fp, "pairing_id":"pair:1", "machine_id":p.box_id,
                 "key_record":{"keys":{"fleet_record_ed25519":{"pub":p.signer}}}})
         }).collect();
-        let body = json!({"self":{"static_public_key_hex":"00".repeat(32)}, "devices":devices, "peers":keys});
+        let body =
+            json!({"self":{"static_public_key_hex":self.own_key}, "devices":devices, "peers":keys});
         self.callosum.answer(
             TARGET_MODULE,
             "callosum.paired_devices_read",
@@ -528,6 +533,62 @@ async fn an_empty_vault_on_a_paired_computer_gets_every_key_back() {
         // One of the others deletes the key: it is gone everywhere, not revived.
         b.delete(X);
         values(&vaults, X, None).await;
+    }
+}
+
+/// The backup of a lost laptop is recovered on a new one, which the others know as a new
+/// computer. Keys travel in both directions, whether or not the lost laptop was removed.
+#[tokio::test]
+async fn a_vault_recovered_on_another_computer_exchanges_in_both_directions() {
+    for removed_first in [false, true] {
+        let mut mesh = Mesh::<3>::new("restore-other-computer", false).await;
+        let [a, b, n] = &mut mesh.vaults;
+        a.answer(&[b]);
+        b.answer(&[a]);
+        a.start(&mesh.hub);
+        b.start(&mesh.hub);
+        a.create(X, "from a");
+        b.create(Y, "y1");
+        for round in 2..6 {
+            values(&[a, b], Y, Some(&format!("y{}", round - 1))).await;
+            b.edit(Y, &format!("y{round}"));
+        }
+        values(&[a, b], Y, Some("y5")).await;
+        values(&[a, b], X, Some("from a")).await;
+        let old_item = a.own(X).id;
+        until(|| a.floor(b) > 3).await;
+        a.stop();
+        let backup = a.snapshot("backup");
+        if removed_first {
+            b.view(&[]).await;
+            until(|| !b.owned(X).is_empty()).await;
+        }
+
+        n.restore(&backup);
+        n.signer = signer(&n.store);
+        n.answer(&[b]);
+        let mut roster = vec![&*n];
+        if !removed_first {
+            roster.push(&*a);
+        }
+        b.view(&roster).await;
+        n.start(&mesh.hub);
+        n.create(Z, "made on the new computer");
+        b.edit(Y, "edited on b");
+        values(&[b, n], Z, Some("made on the new computer")).await;
+        values(&[b, n], Y, Some("edited on b")).await;
+        values(&[b, n], X, Some("from a")).await;
+        assert!(n.owned(X).iter().all(|item| item.id != old_item));
+        assert_eq!(
+            n.scalar::<String>("SELECT fingerprint FROM sync_state", []),
+            n.fp
+        );
+        n.create("opaque:later", "both ways");
+        values(&[b, n], "opaque:later", Some("both ways")).await;
+        assert!(!b.scalar::<bool>(
+            "SELECT EXISTS(SELECT 1 FROM sync_conditions WHERE active=1 AND reason='list_rejected')",
+            [],
+        ));
     }
 }
 

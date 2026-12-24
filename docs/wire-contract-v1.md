@@ -3903,6 +3903,10 @@ its per-recipient state by the recipient's identity from its binding.
   a new stream is **not** deleted: the reader first takes over the old stream's
   live items, as it does for a removed computer, and then applies the new list.
   Items the new list still contains stay the writer's.
+* A vault whose own fingerprint differs from the one it last exchanged items under
+  runs on another computer, for example after recovery there. It joins as a new
+  participant: every own item gets a new id with `from` naming the old one, all
+  counters start again, and the peers' last lists are kept as values only.
 * A later occupant of the same box has a different fingerprint and shares no
   state with the earlier occupant.
 * Moving the same identity to a new box does not reset its stream. New entries

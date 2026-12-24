@@ -38,7 +38,10 @@ use credentials_core::{
 };
 use rusqlite::{params, Connection, OptionalExtension};
 use serde_json::{json, Value};
-use support::{temp_root, HomeStore, Reply, SharedCallosumStandIn, VaultFixture, TARGET_MODULE};
+use support::{
+    computer_identity, temp_root, HomeStore, Reply, SharedCallosumStandIn, VaultFixture,
+    TARGET_MODULE,
+};
 
 const KEY: &str = "apikey:openrouter";
 const AGENT: &str = "sync-fixture-secret";
@@ -54,6 +57,7 @@ struct Vault {
     callosum: SharedCallosumStandIn,
     store: Arc<EncryptedStore>,
     sql: Connection,
+    own_key: String,
     fp: String,
     box_id: String,
     fleet_public: String,
@@ -71,7 +75,7 @@ struct Peer {
 
 impl Vault {
     async fn new(root: &Path, index: usize) -> Self {
-        let fp = format!("{:032x}", index + 16);
+        let (own_key, fp) = computer_identity(index);
         let box_id = format!("{:032x}", index + 1);
         let root = root.join(format!("vault-{index}"));
         std::fs::create_dir(&root).unwrap();
@@ -106,6 +110,7 @@ impl Vault {
             callosum,
             store,
             sql,
+            own_key,
             fp,
             box_id,
             fleet_public,
@@ -144,7 +149,8 @@ impl Vault {
                 })
             })
             .collect();
-        let body = json!({"self":{"static_public_key_hex":"00".repeat(32)}, "devices":devices, "peers":keys});
+        let body =
+            json!({"self":{"static_public_key_hex":self.own_key}, "devices":devices, "peers":keys});
         self.callosum
             .answer(TARGET_MODULE, READ, Reply::Ok(body.clone()));
         self.callosum

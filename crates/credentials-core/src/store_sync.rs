@@ -34,6 +34,7 @@ pub use apply::{
     SyncApplyOutcome, SyncFeedback, SyncReadContext, SyncRejection, SyncRestoreFeedback,
 };
 pub use handover::SyncRemovalTarget;
+pub(super) use identity::forget_computer_for_recovery_tx;
 pub(super) use live::{
     forget_switched_off_tx, inventory_from_snapshot, own_box, rebuild_live_peer_refs,
 };

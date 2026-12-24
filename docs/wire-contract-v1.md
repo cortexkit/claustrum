@@ -2537,8 +2537,12 @@ the sign-in-again advice.
 in the background: within a minute after its start or after a sign-in, then about every 60
 minutes, and every 5 minutes while a request is open. `metrics.accountRequestsOpen` is the
 number of open requests. It is absent while nothing has been read since the start or since
-the last change of the sign-in. An open request raises `ok` to `degraded`, and the summary
-holds only the first of these sentences that applies:
+the last change of the sign-in. A request ends only by the service's word, never by the
+clock, because it can be held beyond its time. When the service answers `account_deleted`,
+`machine_revoked` or `machine_not_found`, the vault drops everything it has read, the metric
+is absent again, and the reading stops until the sign-in changes or 24 hours pass. An open
+request raises `ok` to `degraded`, and the summary holds only the first of these sentences
+that applies:
 
 | Open request | Sentence |
 |---|---|
@@ -2549,12 +2553,12 @@ holds only the first of these sentences that applies:
 
 With several, the sentence ends in "and 1 more request is open." or "and N more requests are
 open." Then follows "If that wasn't you, stop it in Alfonso or with
-`ck account devices list`.", or `ck account delete --cancel` for a deletion. While this text stands in the
-summary, the vault's other advice is at the start of `detail`, without backticks. A vault
-that is `failing` or locked keeps its own report; `failing` still has the metric. Failing to
-read the notices changes no health. Names in a notice, such as the device's, are text that a
-stranger chose: the vault never shows, logs or stores them. `account_warnings_tests.rs`
-checks this section.
+`ck account devices list`.", or `ck account delete --cancel` for a deletion. While this text
+stands in the summary, the vault's other advice is at the start of `detail`, without backticks. A vault
+that is `failing` or locked keeps its own report; `failing` still has the metric. Any other
+failure to read the notices changes no health. Names in a notice, such as the device's, are
+text that a stranger chose: the vault never shows, logs or stores them.
+`account_warnings_tests.rs` checks this section.
 
 **A locked vault.** On a Linux server the vault's key can be behind a password that a
 person enters once after each restart of the computer. Until then the vault is registered

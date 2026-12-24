@@ -85,8 +85,10 @@ struct Service {
     inboxes: Mutex<BTreeMap<String, Vec<Value>>>,
     /// Answers to the next inbox calls: status and `Retry-After`. Status 0 is no answer.
     faults: Mutex<VecDeque<(u16, Option<u64>)>>,
-    /// The answer to every token exchange while it is set.
-    exchange_fault: Mutex<Option<u16>>,
+    /// The answer to every token exchange while it is set: status and error code.
+    exchange_fault: Mutex<Option<(u16, &'static str)>>,
+    /// The error code in the body of every refused inbox call.
+    page_code: Mutex<Option<&'static str>>,
     receipt_faults: Mutex<VecDeque<u16>>,
     /// How long each inbox call of a key takes.
     delays: Mutex<BTreeMap<String, Duration>>,
@@ -180,9 +182,9 @@ impl HttpTransport for Service {
                 body: serde_json::to_vec(&body).unwrap(),
             })
         };
-        if let Some(status) = *self.exchange_fault.lock().unwrap() {
+        if let Some((status, code)) = *self.exchange_fault.lock().unwrap() {
             self.record(key, What::Token);
-            return reply(status, json!({}));
+            return reply(status, json!({"error": code}));
         }
         if url.ends_with("/challenge") {
             let sealed = json!({"purpose": "worker_token", "account": account(key), "key_id": key, "aud": body["aud"]});
@@ -224,15 +226,13 @@ impl HttpTransport for Service {
             if status == 0 {
                 return Err(RefreshError::Transport(HOSTILE_NAME.into()));
             }
+            let body = match *self.page_code.lock().unwrap() {
+                Some(code) => serde_json::to_vec(&json!({"error": code})).unwrap(),
+                None => HOSTILE_NAME.into(),
+            };
             return Ok(BoundedHttpResponse {
                 retry_after_ms,
-                ..BoundedHttpResponse::from_response(
-                    HttpResponse {
-                        status,
-                        body: HOSTILE_NAME.into(),
-                    },
-                    max,
-                )
+                ..BoundedHttpResponse::from_response(HttpResponse { status, body }, max)
             });
         }
         let after: usize = cursor.as_ref().map_or(0, |c| c[1..].parse().unwrap());
@@ -931,7 +931,7 @@ async fn a_refusal_stops_the_reading_until_the_sign_in_changes_or_a_day_passes()
 async fn a_refused_token_exchange_stops_the_reading_too() {
     for status in [401, 403] {
         let rig = Rig::signed_in();
-        *rig.service.exchange_fault.lock().unwrap() = Some(status);
+        *rig.service.exchange_fault.lock().unwrap() = Some((status, "account_not_active"));
         let _task = rig.start();
         pass(23 * HOUR).await;
         assert_eq!(rig.service.tokens(), 1);
@@ -939,6 +939,103 @@ async fn a_refused_token_exchange_stops_the_reading_too() {
         rig.sign_in(2);
         pass(MINUTE).await;
         assert_eq!(rig.service.readings().len(), 1);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_refusal_because_the_account_or_key_is_gone_clears_the_text() {
+    for from_page in [false, true] {
+        for (status, code, clears) in [
+            (403, "account_deleted", true),
+            (401, "machine_revoked", true),
+            (401, "machine_not_found", true),
+            // This one says nothing about the account, so the request may still be open.
+            (401, "auth_failed", false),
+        ] {
+            let rig = Rig::signed_in();
+            let before = rig.health();
+            rig.service
+                .push(1, [notice(1, Kind::Deletion, 1, 1, "pending")]);
+            let _task = rig.start();
+            pass(MINUTE + SECOND).await;
+            let shown = rig.health();
+            assert_eq!(shown["metrics"]["accountRequestsOpen"], 1);
+
+            if from_page {
+                *rig.service.page_code.lock().unwrap() = Some(code);
+                rig.service.faults.lock().unwrap().push_back((status, None));
+            } else {
+                // Without its cached token the next reading needs an exchange.
+                let cache = &rig.surface.account_tokens.cache;
+                cache.lock().await.entries.clear();
+                *rig.service.exchange_fault.lock().unwrap() = Some((status, code));
+            }
+            pass(5 * MINUTE).await;
+            let health = rig.health();
+            // The refused exchange is recorded in the audit chain, which health also shows.
+            let mut expected = if clears { before } else { shown };
+            for member in ["auditSeq", "auditTipMac"] {
+                expected["metrics"][member] = health["metrics"][member].clone();
+            }
+            assert_eq!(health, expected, "{code}, from a page: {from_page}");
+            let lines = rig.logs.lines();
+            assert_eq!(lines.len(), 1, "{lines:?}");
+            let reason = if from_page && !clears {
+                "http_status"
+            } else {
+                code
+            };
+            assert!(lines[0].contains(reason), "{lines:?}");
+
+            let calls = rig.service.calls().len();
+            pass(23 * HOUR).await;
+            assert_eq!(rig.service.calls().len(), calls, "{code} stops the reading");
+            *rig.service.exchange_fault.lock().unwrap() = None;
+            rig.sign_in(2);
+            pass(MINUTE).await;
+            assert_eq!(of_key(&rig.service.calls(), 2).len(), 2);
+            assert_eq!(rig.health()["metrics"]["accountRequestsOpen"], 0);
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_revoked_key_with_a_cached_token_clears_the_text() {
+    let rig = Rig::signed_in();
+    rig.service
+        .push(1, [notice(1, Kind::Link, 1, 1, "pending")]);
+    let _task = rig.start();
+    pass(MINUTE + SECOND).await;
+    assert_eq!(rig.health()["metrics"]["accountRequestsOpen"], 1);
+    // The real service refuses the page of a revoked key without saying why.
+    *rig.service.page_code.lock().unwrap() = Some("auth_failed");
+    rig.service.faults.lock().unwrap().push_back((401, None));
+    *rig.service.exchange_fault.lock().unwrap() = Some((401, "machine_revoked"));
+    pass(5 * MINUTE).await;
+    assert!(rig.summary().is_null());
+    assert!(rig.health()["metrics"].get("accountRequestsOpen").is_none());
+    assert_eq!(rig.service.readings().len(), 2);
+    assert_eq!(rig.service.tokens(), 2);
+    pass(23 * HOUR).await;
+    assert_eq!(rig.service.tokens(), 2, "the reading stops");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_request_long_past_its_time_stays_open_until_the_service_ends_it() {
+    for (kind, end) in [(Kind::Deletion, "cancelled"), (Kind::Link, "merged")] {
+        let rig = Rig::signed_in();
+        let mut pending = notice(1, kind, 1, 1, "pending");
+        let view = Kind::of(kind.wire()).unwrap().1;
+        // Past by every clock. A hold can keep a request waiting beyond this time.
+        pending[view]["execute_after_ms"] = json!("1");
+        rig.service.push(1, [pending]);
+        let _task = rig.start();
+        pass(3 * HOUR).await;
+        assert_eq!(rig.health()["metrics"]["accountRequestsOpen"], 1);
+        assert_eq!(rig.health()["status"], "degraded");
+        rig.service.push(1, [notice(2, kind, 1, 2, end)]);
+        pass(5 * MINUTE + SECOND).await;
+        assert_eq!(rig.health()["metrics"]["accountRequestsOpen"], 0);
     }
 }
 

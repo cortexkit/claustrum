@@ -161,6 +161,8 @@ impl Notice {
             operation: Operation {
                 kind,
                 state_version: decimal(&value["state_version"])?,
+                // Only the service's word ends a request. The time in the view doesn't: a
+                // held request waits beyond it, and no notice tells of that.
                 open: value[view]["state"].as_str()? == "pending",
                 notice_id: id("notice_id")?,
                 server_seq: decimal(&value["server_seq"])?,
@@ -230,6 +232,16 @@ impl Failure {
 }
 
 const NOT_SIGNED_IN: &str = "account_login_required";
+
+/// Refusals that say this computer's account or key no longer exists there. The service
+/// writes no final notice for these, so what was read before has to go with them.
+const GONE: [&str; 3] = ["account_deleted", "machine_revoked", "machine_not_found"];
+
+/// The code in [`GONE`] that the body of a refusal names, if any.
+fn gone(body: Option<&[u8]>) -> Option<&'static str> {
+    let body: Value = serde_json::from_slice(body?).ok()?;
+    GONE.into_iter().find(|code| body["error"] == **code)
+}
 
 /// `machine.json` and the vault's key agree on this sign-in.
 struct SignIn {
@@ -422,12 +434,16 @@ impl Reader {
         if !std::mem::replace(&mut self.failing, true) {
             tracing::warn!(target: "claustrum.account", status = failure.status, reason = failure.reason, "the account's warnings can't be read; trying again later");
         }
-        // Pages that arrived before the failure count: a request in them may be real, and
-        // the next reading corrects one that has ended since.
-        if self.inbox.seen {
+        let gone = GONE.contains(&failure.reason);
+        if gone {
+            self.inbox = Inbox::default();
+            self.show(None);
+        } else if self.inbox.seen {
+            // Pages that arrived before the failure count: a request in them may be real,
+            // and the next reading corrects one that has ended since.
             self.show(Some(self.inbox.open()));
         }
-        self.refused = matches!(failure.status, 401 | 403);
+        self.refused = gone || matches!(failure.status, 401 | 403);
         self.due = now
             + if self.refused {
                 REFUSED_WAIT
@@ -439,21 +455,26 @@ impl Reader {
             };
     }
 
-    /// Follow the cursor to an empty page. Returns what the receipts need.
-    async fn read(&mut self) -> Result<(Arc<dyn HttpTransport>, AccountTokenResult), Failure> {
-        // After a refusal a cached token may be the reason for it.
-        let minimum_ms = if self.refused { u64::MAX } else { 60_000 };
+    /// A token from the cache, or with `fresh` always from a new exchange.
+    async fn token(&self, fresh: bool) -> Result<AccountTokenResult, Failure> {
+        let minimum_ms = if fresh { u64::MAX } else { 60_000 };
         let exchange = self.surface.shared_exchange(AUDIENCE, minimum_ms, |_| {
             Ok((DAEMON_PRINCIPAL, String::new()))
         });
-        let token = timeout(TOKEN_DEADLINE, exchange)
+        timeout(TOKEN_DEADLINE, exchange)
             .await
             .map_err(|_| Failure::new(0, "account_exchange_unavailable"))?
             .map_err(|error| Failure {
                 status: error.status,
                 reason: error.code,
                 retry_after_ms: error.retry_after_ms,
-            })?;
+            })
+    }
+
+    /// Follow the cursor to an empty page. Returns what the receipts need.
+    async fn read(&mut self) -> Result<(Arc<dyn HttpTransport>, AccountTokenResult), Failure> {
+        // After a refusal a cached token may be the reason for it.
+        let token = self.token(self.refused).await?;
         let http = match &self.surface.account_tokens.transport {
             Some(http) => Arc::clone(http),
             None => {
@@ -477,6 +498,18 @@ impl Reader {
         }
         if unfit + unknown > 0 {
             tracing::info!(target: "claustrum.account", unfit, unknown, "account notices skipped");
+        }
+        if matches!(&outcome, Err(failure) if failure.status == 401)
+            && self.inbox.open().total() > 0
+        {
+            // The inbox answers a revoked key like any bad token. Only the exchange says
+            // that the key is gone, and a cached token has skipped it. Without asking, the
+            // text would stay until the next reading, a day later.
+            if let Err(failure) = self.token(true).await {
+                if GONE.contains(&failure.reason) {
+                    outcome = Err(failure);
+                }
+            }
         }
         outcome.map(|()| (http, token))
     }
@@ -515,7 +548,7 @@ impl Reader {
         if status != 200 {
             return Err(Failure {
                 retry_after_ms,
-                ..Failure::new(status, "http_status")
+                ..Failure::new(status, gone(body.as_deref()).unwrap_or("http_status"))
             });
         }
         let page: Value = body

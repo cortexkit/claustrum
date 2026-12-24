@@ -2187,8 +2187,10 @@ another account or delete the account this computer is signed in to. If it wasn'
 it in Alfonso or with the command in the line: `ck account devices list`, or
 `ck account delete --cancel` for a deletion. The vault itself neither approves nor stops
 anything. It looks about once an hour, and every 5 minutes while a request is open, so the
-line goes away a few minutes after the answer. If the vault can't read the notices, its
-health stays as it was, and one log line under `claustrum.account` gives the reason.
+warning goes away a few minutes after somebody answers the request. It also goes away when
+the account is deleted or this computer's key is no longer valid there. If the vault can't read the notices for any
+other reason, its health stays as it was. One log line under `claustrum.account` gives the
+reason.
 
 **A degraded vault still serves every healthy credential.** Retired credentials are listed
 separately and do not degrade health.

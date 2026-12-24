@@ -112,7 +112,7 @@ async fn sync_conflict_listing_desktop_routes_emit_v1_1_samples() {
 async fn a_name_that_waits_for_an_update_is_marked_and_every_change_is_refused() {
     let rig = empty_rig("update-needed");
     rig.bind_desktop().await;
-    // Without its own member id the vault answers no delete request.
+    // A vault that has no federation member id yet refuses every secret.delete as unset up.
     rig.store
         .set_federation_self_member_audited(
             "fed-computer:cccccccccccccccccccccccccccccccc",

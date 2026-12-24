@@ -1,0 +1,147 @@
+{
+  "listed": [
+    {
+      "request": {
+        "method": "secret.list",
+        "params": {}
+      },
+      "response": {
+        "result": {
+          "secrets": [
+            {
+              "flow_grants": [],
+              "grants": [],
+              "host": "x.test",
+              "incarnation": "00112233445566778899aabbccddeeff",
+              "kind": "agent_api_key",
+              "location": "authorization_bearer",
+              "name": "sync-listing-secret",
+              "path_prefix": "/demo",
+              "state": "active",
+              "sync": {
+                "items": [
+                  {
+                    "created_at_ms": 1700000001000,
+                    "in_use": false,
+                    "item_id": "44444444444444444444444444444444",
+                    "owner": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+                    "version": 1
+                  }
+                ],
+                "update_needed": true
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "connectors.list",
+        "params": {}
+      },
+      "response": {
+        "result": {
+          "computer": "fed-computer:cccccccccccccccccccccccccccccccc",
+          "rows": [
+            {
+              "added_at_ms": 1700000000000,
+              "groups": [],
+              "id": "apikey:sync-listing",
+              "incarnation": "ffeeddccbbaa99887766554433221100",
+              "kind": "api_key",
+              "name": "apikey:sync-listing",
+              "permissions": [],
+              "setup": [
+                {
+                  "state": "done",
+                  "step": "key",
+                  "where": "computer"
+                }
+              ],
+              "status": {
+                "state": "ok"
+              },
+              "sync": {
+                "items": [
+                  {
+                    "created_at_ms": 1700000001000,
+                    "in_use": false,
+                    "item_id": "22222222222222222222222222222222",
+                    "owner": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+                    "version": 1
+                  }
+                ],
+                "update_needed": true
+              }
+            }
+          ],
+          "version": "bc3510917be1fc27483ca81ff3744d090fd4e35ef9db50f366509e3ca9c2bfe4",
+          "watch": true
+        }
+      }
+    }
+  ],
+  "refused": [
+    {
+      "request": {
+        "method": "operator.op",
+        "params": {
+          "id": "apikey:sync-listing",
+          "items": [
+            {
+              "item_id": "22222222222222222222222222222222",
+              "version": 1
+            }
+          ],
+          "op": "admin.remove",
+          "v": 1
+        }
+      },
+      "response": {
+        "result": {
+          "error": {
+            "class": "permanent",
+            "code": "sync_update_needed",
+            "message": "This key was changed by a newer CortexKit on another of your computers. Update CortexKit here first."
+          }
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "sync.resolve",
+        "params": {
+          "id": "credential:apikey:sync-listing",
+          "keep": "22222222222222222222222222222222"
+        }
+      },
+      "response": {
+        "result": {
+          "error": {
+            "class": "permanent",
+            "code": "sync_update_needed",
+            "message": "This key was changed by a newer CortexKit on another of your computers. Update CortexKit here first."
+          }
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "secret.delete",
+        "params": {
+          "name": "sync-listing-secret"
+        }
+      },
+      "response": {
+        "result": {
+          "error": {
+            "class": "permanent",
+            "code": "sync_update_needed",
+            "message": "This key was changed by a newer CortexKit on another of your computers. Update CortexKit here first."
+          }
+        }
+      }
+    }
+  ]
+}

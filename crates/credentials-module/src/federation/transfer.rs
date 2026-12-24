@@ -1729,6 +1729,9 @@ impl Transfers {
                 {
                     TransferRefusal::new("transfer_replace_refused", "permanent")
                 }
+                StoreOpError::SyncUpdateNeeded => {
+                    TransferRefusal::new("sync_update_needed", "permanent")
+                }
                 StoreOpError::NotFound | StoreOpError::SyncChangeStale => {
                     TransferRefusal::not_found()
                 }

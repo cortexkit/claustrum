@@ -70,13 +70,17 @@ pub(super) struct CredentialValue {
 pub(super) enum SyncValue {
     Credential(Box<CredentialValue>),
     Secret(SecretScope, SecretMaterial),
-    /// A complete secret whose scope this build's rules can't read: one from a newer vault,
-    /// or an address that isn't allowed any more. It is kept and passed on unchanged, but
-    /// never installed, until a build that reads it takes it in.
+    /// What this build can't read: something a newer vault wrote, or a secret for an address
+    /// that isn't allowed any more. It is kept and passed on unchanged, but never installed,
+    /// until a build that reads it takes it in.
     Waiting(Value),
 }
 
 impl SyncValue {
+    pub(super) fn is_waiting(&self) -> bool {
+        matches!(self, Self::Waiting(_))
+    }
+
     pub(super) fn equal_group(&self, other: &Self) -> bool {
         match (self, other) {
             (Self::Credential(a), Self::Credential(b)) => {
@@ -105,6 +109,8 @@ fn omit_empty_prefix(fields: &mut serde_json::Map<String, Value>) {
 thread_local! {
     /// Makes this build read scopes as one from before ports and IP addresses did.
     pub(super) static WITHOUT_PORT_RULES: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Makes this build read values as one from before this (known) member did.
+    pub(super) static UNREADABLE_MEMBER: std::cell::Cell<Option<&'static str>> = const { std::cell::Cell::new(None) };
 }
 
 fn decode_scope(kind: &str, projected: &Value) -> Option<SecretScope> {
@@ -131,7 +137,20 @@ fn decode_scope(kind: &str, projected: &Value) -> Option<SecretScope> {
     (scope.use_fields() == *projected).then_some(scope)
 }
 
-pub(super) fn decode_value(name: &ItemName, value: &Value) -> Option<SyncValue> {
+/// Read an item's value. Every rule a value must keep before it becomes a key applies
+/// here; whatever doesn't keep them waits.
+pub(super) fn decode_value(name: &ItemName, value: &Value) -> SyncValue {
+    read_value(name, value).unwrap_or_else(|| SyncValue::Waiting(value.clone()))
+}
+
+fn read_value(name: &ItemName, value: &Value) -> Option<SyncValue> {
+    #[cfg(test)]
+    if UNREADABLE_MEMBER
+        .get()
+        .is_some_and(|member| value.get(member).is_some())
+    {
+        return None;
+    }
     let id = name.id.as_str();
     match name.domain {
         Domain::Credential => {
@@ -182,6 +201,11 @@ pub(super) fn decode_value(name: &ItemName, value: &Value) -> Option<SyncValue> 
                 return None;
             }
             if let Some(gateway) = &fields.gateway {
+                // The settings' own decoder skips members it doesn't know. Installed without
+                // them, the key would lose them everywhere with its next change here.
+                if serde_json::to_value(gateway).ok().as_ref() != value.get("gateway") {
+                    return None;
+                }
                 if record.kind != CredentialKind::ApiKey
                     || fields
                         .categories
@@ -216,14 +240,7 @@ pub(super) fn decode_value(name: &ItemName, value: &Value) -> Option<SyncValue> 
             }
             let frame = crate::secret::Secret::new(STANDARD.decode(fields.material).ok()?);
             let material = agent_secret::decode_deposit_plaintext(fields.kind, &frame).ok()?;
-            let Some(scope) = decode_scope(fields.kind, &fields.scope) else {
-                // One secret this build can't read must not make it refuse the whole list.
-                agent_secret::validate_material(&material).ok()?;
-                return fields
-                    .scope
-                    .is_object()
-                    .then(|| SyncValue::Waiting(value.clone()));
-            };
+            let scope = decode_scope(fields.kind, &fields.scope)?;
             agent_secret::validate_material_for_scope(&scope, &material).ok()?;
             Some(SyncValue::Secret(scope, material))
         }
@@ -245,7 +262,7 @@ pub(super) fn open_owned_value(
     };
     let plaintext = envelope::open(key, blob, &binding).ok()?;
     let value = serde_json::from_slice(&plaintext).ok()?;
-    let decoded = decode_value(name, &value)?;
+    let decoded = decode_value(name, &value);
     Some((plaintext, decoded))
 }
 
@@ -281,9 +298,18 @@ pub struct SyncItem {
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
 pub struct SyncInventory {
     pub items: Vec<SyncItem>,
+    /// A newer vault changed this name in a way that this build can't read. Until it is
+    /// updated, the row keeps its earlier value and can't be changed here.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub update_needed: bool,
 }
 
 impl SyncInventory {
+    /// The set that a change of this name must name, if it has any item that can be read.
+    fn reviewed_set(&self) -> Option<Vec<SyncResolveCandidate>> {
+        (!self.items.is_empty()).then(|| self.reviewed_items())
+    }
+
     pub fn reviewed_items(&self) -> Vec<SyncResolveCandidate> {
         self.items
             .iter()
@@ -299,6 +325,18 @@ pub struct SyncRowInventory {
     pub live: SyncInventory,
     pub conflict: Option<SyncConflict>,
     pub(in crate::store) blocks_person_change: bool,
+}
+
+impl SyncRowInventory {
+    /// Why a person can't change this name now, whatever set was reviewed.
+    pub(in crate::store) fn person_change_refusal(&self) -> Option<StoreOpError> {
+        if self.live.update_needed {
+            Some(StoreOpError::SyncUpdateNeeded)
+        } else {
+            self.blocks_person_change
+                .then_some(StoreOpError::SyncConflictUnresolved { count: 1 })
+        }
+    }
 }
 
 pub(super) struct Candidate<'a> {
@@ -317,42 +355,104 @@ type ByName<'a> = BTreeMap<ItemName, Vec<Candidate<'a>>>;
 #[derive(Default)]
 pub(super) struct Live<'a> {
     pub(super) by_name: ByName<'a>,
+    /// Items that can't be opened here at all.
     unavailable: BTreeSet<String>,
-    /// The items among `unavailable` that a later build may be able to read.
+    /// The items that a later build may be able to read, and the notes, by
+    /// [`apply::WaitingNote::waiting_id`].
     waiting: BTreeSet<String>,
+    /// The names of the waiting items. Their rows stay as they are: an item that can't be
+    /// read may be the one that replaced what the row holds.
+    waiting_names: BTreeSet<ItemName>,
+    /// The names among them that an update of this computer makes readable, as far as can
+    /// be known here. An address that isn't allowed any more stays refused.
+    update_needed: BTreeSet<ItemName>,
+    /// Fingerprint and stream key of the writers whose items or notes need that update.
+    /// Both are empty for an item of this vault.
+    update_needed_from: BTreeSet<(String, String)>,
 }
 
-impl Live<'_> {
-    /// Hand back a value this build can serve; note one that waits for a later build.
-    fn installable(&mut self, item_id: &str, value: SyncValue) -> Option<SyncValue> {
-        if matches!(value, SyncValue::Waiting(_)) {
-            self.waiting.insert(item_id.to_owned());
-            return None;
+impl<'a> Live<'a> {
+    /// Sort a value into the ones this build can serve and the ones that wait.
+    fn add(&mut self, name: Option<&ItemName>, candidate: Candidate<'a>) {
+        let SyncValue::Waiting(value) = &candidate.value else {
+            if let Some(name) = name {
+                self.by_name
+                    .entry(name.clone())
+                    .or_default()
+                    .push(candidate);
+            }
+            return;
+        };
+        let refused_address = name.is_some_and(|name| name.domain == Domain::Secret)
+            && value["kind"]
+                .as_str()
+                .is_some_and(|kind| SecretScope::use_names_refused_address(kind, &value["scope"]));
+        if !refused_address {
+            self.update_needed.extend(name.cloned());
+            self.needs_update_from(candidate.stream);
         }
-        Some(value)
+        self.waiting_names.extend(name.cloned());
+        self.waiting.insert(candidate.id);
+    }
+
+    fn needs_update_from(&mut self, writer: Option<&Retained>) {
+        self.update_needed_from
+            .insert(writer.map_or_else(Default::default, |peer| {
+                (peer.fingerprint.clone(), peer.stream_key.clone())
+            }));
+    }
+
+    pub(super) fn needs_update(&self, name: &ItemName) -> bool {
+        self.update_needed.contains(name)
     }
 }
 
-/// The ids of received or own secrets that this build could not read when it last
-/// installed the live items.
-const WAITING_SECRETS: &str = "sync.waiting_secrets";
+/// What this build could not read when it last installed the live items: `Live::waiting`.
+const WAITING_ITEMS: &str = "sync.waiting_items";
+
+pub(super) const UPDATE_NEEDED: &str = "update_needed";
 
 fn recorded_waiting(conn: &Connection) -> rusqlite::Result<BTreeSet<String>> {
-    Ok(federation_store::read_setting(conn, WAITING_SECRETS)?
+    Ok(federation_store::read_setting(conn, WAITING_ITEMS)?
         .and_then(|stored| serde_json::from_str(&stored).ok())
         .unwrap_or_default())
 }
 
-fn record_waiting_tx(tx: &Transaction<'_>, waiting: &BTreeSet<String>) -> rusqlite::Result<()> {
-    if recorded_waiting(tx)? != *waiting {
-        let stored = serde_json::to_string(waiting)
-            .map_err(|_| rusqlite_err("could not encode waiting sync secrets"))?;
-        federation_store::write_setting_tx(tx, WAITING_SECRETS, &stored)?;
+fn record_waiting_tx(tx: &Transaction<'_>, live: &Live<'_>) -> rusqlite::Result<()> {
+    if recorded_waiting(tx)? != live.waiting {
+        let stored = serde_json::to_string(&live.waiting)
+            .map_err(|_| rusqlite_err("could not encode waiting sync items"))?;
+        federation_store::write_setting_tx(tx, WAITING_ITEMS, &stored)?;
+    }
+    keep_conditions_tx(tx, UPDATE_NEEDED, &live.update_needed_from)
+}
+
+/// Make `reason` active for exactly these `(fingerprint, stream key)` pairs.
+fn keep_conditions_tx(
+    tx: &Transaction<'_>,
+    reason: &str,
+    streams: &BTreeSet<(String, String)>,
+) -> rusqlite::Result<()> {
+    let mut stmt = tx.prepare(
+        "SELECT fingerprint, stream_key FROM sync_conditions WHERE active = 1 AND reason = ?1",
+    )?;
+    let active = stmt
+        .query_map([reason], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<rusqlite::Result<BTreeSet<(String, String)>>>()?;
+    for (fingerprint, stream_key) in active.difference(streams) {
+        tx.execute(
+            "UPDATE sync_conditions SET active = 0
+             WHERE fingerprint = ?1 AND stream_key = ?2 AND reason = ?3",
+            params![fingerprint, stream_key, reason],
+        )?;
+    }
+    for (fingerprint, stream_key) in streams {
+        set_active_once(tx, fingerprint, stream_key, reason)?;
     }
     Ok(())
 }
 
-/// Whether this build reads a secret that an earlier one had to leave waiting.
+/// Whether this build reads something that an earlier one had to leave waiting.
 fn waiting_became_readable(
     conn: &Connection,
     key: &MasterKey,
@@ -360,8 +460,14 @@ fn waiting_became_readable(
     retained: &[Retained],
 ) -> rusqlite::Result<bool> {
     let recorded = recorded_waiting(conn)?;
-    Ok(!recorded.is_empty()
-        && !recorded.is_subset(&read_live(conn, key, own_box, retained)?.waiting))
+    // An item set aside has no other owner, so it is taken over as soon as that is possible.
+    Ok(retained
+        .iter()
+        .filter_map(|peer| peer.list.as_ref())
+        .flat_map(|list| &list.set_aside)
+        .any(|item| item.passable_name().is_some())
+        || !recorded.is_empty()
+            && !recorded.is_subset(&read_live(conn, key, own_box, retained)?.waiting))
 }
 
 pub(super) fn live_suppression(
@@ -469,9 +575,8 @@ pub(super) fn read_live<'a>(
     let local_only = this_computer_only::local_only(conn)?;
     let suppressed = live_suppression(conn, retained)?;
     for item in live_owned_items(conn, &suppressed)? {
-        let opened = item.open(key).map(|(_, value)| value);
-        if let Some(value) = opened.and_then(|value| live.installable(&item.id, value)) {
-            live.by_name.entry(item.name).or_default().push(Candidate {
+        if let Some((_, value)) = item.open(key) {
+            let candidate = Candidate {
                 id: item.id,
                 owner: own_box,
                 version: item.version,
@@ -479,38 +584,35 @@ pub(super) fn read_live<'a>(
                 stream: None,
                 from: item.from.map(|from| from.item_id),
                 value,
-            });
+            };
+            live.add(Some(&item.name), candidate);
         } else {
             live.unavailable.insert(item.id);
         }
     }
     for peer in retained {
         if let Some(list) = &peer.list {
-            for item in &list.items {
-                if local_only.contains(item.name.domain, &item.name.id)
+            for item in list.kept_items() {
+                let name = item.name.as_ref();
+                if name.is_some_and(|name| local_only.contains(name.domain, &name.id))
                     || suppressed(&item.item_id, item.version)
                 {
                     continue;
                 }
-                let decoded = decode_value(&item.name, &item.value);
-                if let Some(value) =
-                    decoded.and_then(|value| live.installable(&item.item_id, value))
-                {
-                    live.by_name
-                        .entry(item.name.clone())
-                        .or_default()
-                        .push(Candidate {
-                            id: item.item_id.clone(),
-                            owner: &item.owner,
-                            version: item.version,
-                            created_at_ms: item.created_at_ms,
-                            stream: Some(peer),
-                            from: item.from.as_ref().map(|from| from.item_id.clone()),
-                            value,
-                        });
-                } else {
-                    live.unavailable.insert(item.item_id.clone());
-                }
+                let candidate = Candidate {
+                    id: item.item_id.clone(),
+                    owner: &item.owner,
+                    version: item.version,
+                    created_at_ms: item.created_at_ms,
+                    stream: Some(peer),
+                    from: item.from.as_ref().map(|from| from.item_id.clone()),
+                    value: item.decode(),
+                };
+                live.add(name, candidate);
+            }
+            for note in &list.waiting_notes {
+                live.waiting.insert(note.waiting_id());
+                live.needs_update_from(Some(peer));
             }
         } else {
             let mut stmt = conn.prepare(
@@ -611,7 +713,7 @@ fn eligible_value(name: &ItemName, row: &sync_local::RowValue) -> Option<SyncVal
     match row {
         sync_local::RowValue::Eligible { bytes, .. } => serde_json::from_slice(bytes)
             .ok()
-            .and_then(|value| decode_value(name, &value)),
+            .and_then(|value| read_value(name, &value)),
         _ => None,
     }
 }
@@ -691,7 +793,11 @@ pub(in crate::store) fn inventory_from_snapshot(
         return Ok(inventory);
     }
     let retained = apply::load_retained(conn, key)?;
-    let live = read_live(conn, key, &own_box, &retained)?;
+    let mut live = read_live(conn, key, &own_box, &retained)?;
+    for name in &live.update_needed {
+        // The row is listed although none of its items can be read.
+        live.by_name.entry(name.clone()).or_default();
+    }
     for (name, candidates) in live.by_name {
         if name.domain != domain {
             continue;
@@ -725,10 +831,14 @@ pub(in crate::store) fn inventory_from_snapshot(
             })
             .collect();
         items.sort_unstable_by(|a, b| a.item_id.cmp(&b.item_id));
+        let update_needed = live.update_needed.contains(&name);
         inventory.insert(
             name.id,
             SyncRowInventory {
-                live: SyncInventory { items },
+                live: SyncInventory {
+                    items,
+                    update_needed,
+                },
                 conflict,
                 blocks_person_change,
             },
@@ -783,7 +893,7 @@ impl EncryptedStore {
             inventory_from_snapshot(&tx, key, Domain::from_db(domain).map_err(map_err)?)
                 .map_err(map_err)?
                 .remove(id)
-                .map(|row| row.live.reviewed_items()),
+                .and_then(|row| row.live.reviewed_set()),
         )
     }
 
@@ -796,9 +906,18 @@ impl EncryptedStore {
             Ok(
                 inventory_from_snapshot(conn, &self.key, Domain::from_db(domain)?)?
                     .remove(id)
-                    .map(|row| row.live.reviewed_items()),
+                    .and_then(|row| row.live.reviewed_set()),
             )
         })?)
+    }
+
+    #[cfg(test)]
+    pub(super) fn sync_items_status_for_test(&self, id: &str) -> Option<SyncInventory> {
+        self.store
+            .with_read(|conn| inventory_from_snapshot(conn, &self.key, Domain::Credential))
+            .unwrap()
+            .remove(id)
+            .map(|row| row.live)
     }
 
     /// Item id and payload of a credential's live sync items, own and received, and
@@ -898,11 +1017,19 @@ impl EncryptedStore {
                 let revived = super::memory::revive_unanswered_tx(tx, &retained, |peer, owner| {
                     is_current_peer(&peer.fingerprint, &peer.stream_key, owner)
                 })?;
-                let readable = waiting_became_readable(tx, &self.key, &own_box, &retained)?;
-                let updated = if revived || readable {
-                    self.sync_materialize_tx(tx, &retained, &own_box, None, now_ms())?
+                let settled = self.settle_readable_tx(tx, &own_box, &retained)?;
+                let settled_lists = if settled.is_some() {
+                    Some(apply::load_retained(tx, &self.key)?)
                 } else {
-                    Vec::new()
+                    None
+                };
+                let retained = settled_lists.unwrap_or(retained);
+                let updated = match settled {
+                    Some(updated) => updated,
+                    None if revived => {
+                        self.sync_materialize_tx(tx, &retained, &own_box, None, now_ms())?
+                    }
+                    None => Vec::new(),
                 };
                 let changed =
                     self.prepare_lists_tx(tx, &own_box, &retained, recipients, &is_current_peer)?;
@@ -1108,10 +1235,11 @@ impl EncryptedStore {
         };
         let retained = apply::load_retained(conn, &self.key)?;
         let live = read_live(conn, &self.key, &own_box, &retained)?;
-        if live
-            .by_name
-            .get(&item_name)
-            .is_none_or(|candidates| candidates.is_empty())
+        if !live.needs_update(&item_name)
+            && live
+                .by_name
+                .get(&item_name)
+                .is_none_or(|candidates| candidates.is_empty())
         {
             return Ok(false);
         }
@@ -1160,6 +1288,9 @@ impl EncryptedStore {
         };
         let retained = apply::load_retained(tx, &self.key)?;
         let live = read_live(tx, &self.key, &own_box, &retained)?;
+        if live.needs_update(&item_name) && self.row_syncs(tx, name)? {
+            return Ok(Err(StoreOpError::SyncUpdateNeeded));
+        }
         let Some(candidates) = live.by_name.get(&item_name) else {
             if expected.is_none() {
                 prepare(&[], false)?;
@@ -1198,10 +1329,75 @@ impl EncryptedStore {
         Ok(Ok(()))
     }
 
+    /// Whether a row of this name takes part in sync, or would if there were one.
+    pub(super) fn row_syncs(
+        &self,
+        conn: &Connection,
+        name: SyncName<'_>,
+    ) -> rusqlite::Result<bool> {
+        Ok(!matches!(
+            sync_local::row_value(conn, &self.key, name)?,
+            sync_local::RowValue::Ineligible
+        ))
+    }
+
+    /// Whether this computer must be updated before it can change this name.
+    pub(in crate::store) fn sync_update_needed(
+        &self,
+        conn: &Connection,
+        name: SyncName<'_>,
+    ) -> rusqlite::Result<bool> {
+        if !sync_schema_present(conn)? || recorded_waiting(conn)?.is_empty() {
+            return Ok(false);
+        }
+        let (domain, id) = name.parts();
+        let item_name = ItemName {
+            domain: Domain::from_db(domain)?,
+            id: id.into(),
+        };
+        let retained = apply::load_retained(conn, &self.key)?;
+        Ok(read_live(conn, &self.key, "", &retained)?.needs_update(&item_name))
+    }
+
+    /// Refuse a change of this name here while a newer vault's value of it waits for an
+    /// update of this computer.
+    pub fn check_sync_update_needed(&self, domain: &str, id: &str) -> Result<(), StoreOpError> {
+        self.store.with_read(|conn| {
+            let name = Domain::from_db(domain)?.name(id);
+            Ok(
+                if self.sync_update_needed(conn, name)? && self.row_syncs(conn, name)? {
+                    Err(StoreOpError::SyncUpdateNeeded)
+                } else {
+                    Ok(())
+                },
+            )
+        })?
+    }
+
+    /// Marking a synced row for this computer only drops the items of its name, so it waits
+    /// for an update like any other change. A name without a row here can still get a new
+    /// key that is marked from the start.
+    pub(in crate::store) fn check_mark_here_tx(
+        &self,
+        conn: &Connection,
+        name: SyncName<'_>,
+    ) -> rusqlite::Result<Result<(), StoreOpError>> {
+        let refused = self.sync_update_needed(conn, name)?
+            && !matches!(
+                sync_local::row_value(conn, &self.key, name)?,
+                sync_local::RowValue::Missing | sync_local::RowValue::Ineligible
+            );
+        Ok(if refused {
+            Err(StoreOpError::SyncUpdateNeeded)
+        } else {
+            Ok(())
+        })
+    }
+
     /// The live versions a delete statement for this synced secret must name.
-    /// `Ok(None)` means the name is not synced. `Ok(Some(Err(..)))` means its live
-    /// versions hold different values: the signed answer would be refused, so no
-    /// statement is issued until the person chooses a version.
+    /// `Ok(None)` means the name is not synced. `Ok(Some(Err(..)))` means that the signed
+    /// answer would be refused, because its live versions hold different values or this
+    /// computer needs an update first, so no statement is issued.
     pub(in crate::store) fn secret_sync_items_from_snapshot(
         &self,
         conn: &Connection,
@@ -1209,13 +1405,30 @@ impl EncryptedStore {
     ) -> rusqlite::Result<Option<Result<Vec<SyncResolveCandidate>, StoreOpError>>> {
         Ok(inventory_from_snapshot(conn, &self.key, Domain::Secret)?
             .remove(name)
-            .map(|row| {
-                if row.blocks_person_change {
-                    Err(StoreOpError::SyncConflictUnresolved { count: 1 })
-                } else {
-                    Ok(row.live.reviewed_items())
-                }
+            .map(|row| match row.person_change_refusal() {
+                Some(refusal) => Err(refusal),
+                None => Ok(row.live.reviewed_items()),
             }))
+    }
+
+    /// Take in what an earlier build had to leave waiting and this one reads. Returns
+    /// `None` if there is nothing new, and otherwise the credentials it changed. The
+    /// retained lists may have changed then.
+    pub(super) fn settle_readable_tx(
+        &self,
+        tx: &Transaction<'_>,
+        own_box: &str,
+        retained: &[Retained],
+    ) -> rusqlite::Result<Option<Vec<String>>> {
+        if !waiting_became_readable(tx, &self.key, own_box, retained)? {
+            return Ok(None);
+        }
+        let now = now_ms();
+        apply::remember_notes_tx(tx, retained, now)?;
+        super::handover::take_over_set_aside_tx(tx, &self.key, retained, now)?;
+        let retained = apply::load_retained(tx, &self.key)?;
+        self.sync_materialize_tx(tx, &retained, own_box, None, now)
+            .map(Some)
     }
 
     pub(super) fn sync_materialize_tx(
@@ -1241,7 +1454,7 @@ impl EncryptedStore {
             }
             candidates.retain(|candidate| !dropped.contains(&candidate.id));
         }
-        record_waiting_tx(tx, &live.waiting)?;
+        record_waiting_tx(tx, &live)?;
         tx.execute("DELETE FROM sync_live_peer_refs", [])?;
         let mut insert = tx.prepare(
             "INSERT INTO sync_live_peer_refs (domain, name, item_id, version, owner) VALUES (?1, ?2, ?3, ?4, ?5)",
@@ -1279,7 +1492,7 @@ impl EncryptedStore {
             let current = sync_local::row_value(tx, &self.key, name.as_name())?;
             if matches!(current, sync_local::RowValue::Ineligible) {
                 for peer in candidates.iter().filter_map(|candidate| candidate.stream) {
-                    collisions.insert((peer.fingerprint.as_str(), peer.stream_key.as_str()));
+                    collisions.insert((peer.fingerprint.clone(), peer.stream_key.clone()));
                 }
                 continue;
             }
@@ -1289,7 +1502,25 @@ impl EncryptedStore {
                 |r| r.get::<_, bool>(0),
             )?;
             let can_remove = backing.is_some_and(|id| !live.unavailable.contains(id));
-            let served = served(candidates, backing, || eligible_value(name, &current));
+            let served = if live.waiting_names.contains(name) {
+                // An item that can't be read neither deletes nor switches a row, and may be
+                // what replaced the row's value. So only the item that the row holds still
+                // changes it, or another one while there is no row at all.
+                let own = candidates
+                    .iter()
+                    .find(|candidate| Some(&candidate.id) == backing);
+                let served = own.or_else(|| {
+                    let empty =
+                        backing.is_none() && matches!(current, sync_local::RowValue::Missing);
+                    candidates.first().filter(|_| empty)
+                });
+                if served.is_none() {
+                    continue;
+                }
+                served
+            } else {
+                served(candidates, backing, || eligible_value(name, &current))
+            };
             if !held
                 && self.sync_materialize_name_tx(
                     tx,
@@ -1322,19 +1553,7 @@ impl EncryptedStore {
                 )?;
             }
         }
-        let mut stmt = tx.prepare("SELECT fingerprint, stream_key FROM sync_conditions WHERE active = 1 AND reason = 'ineligible_collision'")?;
-        let active = stmt
-            .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?
-            .collect::<rusqlite::Result<Vec<_>>>()?;
-        for (fingerprint, stream_key) in active {
-            if !collisions.contains(&(fingerprint.as_str(), stream_key.as_str())) {
-                tx.execute("UPDATE sync_conditions SET active = 0 WHERE fingerprint = ?1 AND stream_key = ?2 AND reason = 'ineligible_collision'",
-                    params![fingerprint, stream_key])?;
-            }
-        }
-        for (fingerprint, stream_key) in collisions {
-            set_active_once(tx, fingerprint, stream_key, "ineligible_collision")?;
-        }
+        keep_conditions_tx(tx, "ineligible_collision", &collisions)?;
         Ok(updated_credentials)
     }
 
@@ -1456,7 +1675,7 @@ impl EncryptedStore {
                     true
                 }
             }
-            // Never a candidate, so it can't be the winner.
+            // Never a candidate, so it can't be the one served.
             SyncValue::Waiting(_) => return Ok(false),
         };
         associate_backing_tx(tx, name.as_name(), &winner.id)?;

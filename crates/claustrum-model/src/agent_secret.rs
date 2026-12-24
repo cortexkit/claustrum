@@ -51,6 +51,9 @@ pub use approval_key::*;
 mod credential_flow;
 pub use credential_flow::*;
 
+/// What a person reads when they change a synced name that a newer vault changed.
+pub const SYNC_UPDATE_NEEDED_MESSAGE: &str = "This key was changed by a newer CortexKit on another of your computers. Update CortexKit here first.";
+
 /// Stable refusal vocabulary shared by the phone transport and its store transaction.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SecretError {
@@ -58,6 +61,9 @@ pub enum SecretError {
     LimitExceeded,
     UnusableKey(UnusableKeyReason),
     NotFound,
+    /// A newer vault on another computer changed the secret in a way that this one can't
+    /// read. Nothing changed; this computer must be updated first.
+    SyncUpdateNeeded,
     SyncConflictUnresolved,
     /// A delete statement in the form that predates reviewed sync sets named a
     /// synced secret. Nothing changed; the app must be updated to review the set.
@@ -98,6 +104,7 @@ impl SecretError {
             Self::LimitExceeded => "limit_exceeded",
             Self::UnusableKey(_) => "secret_key_unusable",
             Self::NotFound => "not_found",
+            Self::SyncUpdateNeeded => "sync_update_needed",
             Self::SyncConflictUnresolved => "sync_conflict_unresolved",
             Self::StatementOutdated => "statement_outdated",
             Self::Ambiguous => "ambiguous",
@@ -156,6 +163,10 @@ impl SecretError {
         if self == Self::StatementOutdated {
             return serde_json::json!({"error":{"code":self.code(),"class":self.class(),
                 "message":STATEMENT_OUTDATED_MESSAGE}});
+        }
+        if self == Self::SyncUpdateNeeded {
+            return serde_json::json!({"error":{"code":self.code(),"class":self.class(),
+                "message":SYNC_UPDATE_NEEDED_MESSAGE}});
         }
         serde_json::json!({"error":{"code":self.code(),"class":self.class()}})
     }

@@ -24,6 +24,8 @@ pub(crate) fn health_notice(store: &EncryptedStore) -> Option<HealthNotice> {
     }
     let advice = if active.contains("own_item_unreadable") {
         "A saved key on this computer can't be opened, so this computer sends no changes to your others. Run `ck auth sync status`."
+    } else if active.contains("update_needed") {
+        "Some saved keys were changed by a newer CortexKit on another of your computers. Update CortexKit here."
     } else if active.contains("list_too_large") {
         "This computer has too many saved keys to sync them to your others. Remove some that you no longer use."
     } else if active.contains("key_unverified") {

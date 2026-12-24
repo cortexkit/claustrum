@@ -2712,6 +2712,7 @@ fn store_err(e: StoreOpError) -> AdminOutcome {
             StoreOpError::KindMismatch { .. }
                 | StoreOpError::OwnClientScopeNotGranted(_)
                 | StoreOpError::AccountChanged { .. }
+                | StoreOpError::SyncUpdateNeeded
                 | StoreOpError::SyncConflictUnresolved { .. }
         ) {
             outcome.with_detail(&e.to_string())

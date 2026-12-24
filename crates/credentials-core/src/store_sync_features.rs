@@ -68,8 +68,11 @@ pub(super) fn hold_back_unreadable(
     stream_key: &str,
     items: &mut Vec<Item>,
 ) -> rusqlite::Result<()> {
-    let held_back =
-        |item: &Item| item.name.domain == apply::Domain::Secret && needs_port_rules(&item.value);
+    let held_back = |item: &Item| {
+        let name = item.name.as_ref();
+        name.is_some_and(|name| name.domain == apply::Domain::Secret)
+            && needs_port_rules(&item.value)
+    };
     if !items.iter().any(held_back) {
         return Ok(());
     }
@@ -138,9 +141,10 @@ pub(in crate::store) fn waiting_computers(
                 .and_then(|peer| peer.list.as_ref());
             let has_it = list.is_some_and(|list| {
                 items.iter().any(|id| list.for_you.shows(id))
-                    || list.items.iter().any(|item| {
-                        item.name.domain == apply::Domain::Secret && item.name.id == name
-                    })
+                    || list
+                        .items
+                        .iter()
+                        .any(|item| item.is_named(apply::Domain::Secret, &name))
             });
             if !has_it {
                 computers.push(format!(

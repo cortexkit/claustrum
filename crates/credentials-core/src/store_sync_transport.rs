@@ -484,8 +484,9 @@ impl EncryptedStore {
                 Plaintext::List(list) => list
                     .items
                     .iter()
-                    .filter(|item| item.name.domain == domain)
-                    .map(|item| (item.name.id.clone(), item.item_id.clone()))
+                    .filter_map(|item| Some((item.name.as_ref()?, &item.item_id)))
+                    .filter(|(name, _)| name.domain == domain)
+                    .map(|(name, item_id)| (name.id.clone(), item_id.clone()))
                     .collect(),
                 Plaintext::Ended {} => Vec::new(),
             };
@@ -582,6 +583,8 @@ impl EncryptedStore {
                     abandon_id,
                     items,
                     notes,
+                    waiting_notes: Vec::new(),
+                    set_aside: Vec::new(),
                     for_you: self.sync_feedback_from_conn(
                         conn,
                         target.fingerprint,
@@ -771,15 +774,8 @@ fn owned_items(
                 })
             })
             .transpose()?;
-        items.push(Item {
-            item_id: id,
-            owner: own_box.into(),
-            name,
-            version,
-            created_at_ms: row.get(4)?,
-            from,
-            value,
-        });
+        let version = (version, row.get(4)?);
+        items.push(Item::own(id, own_box.into(), name, version, from, value));
     }
     Ok(Some(items))
 }

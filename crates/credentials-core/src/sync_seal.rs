@@ -76,9 +76,9 @@ impl SecretsMode {
     }
 }
 
-/// Body of a key entry, before it is signed with the fleet record key.
+/// Body of a key entry, before it is signed with the fleet record key. A reader ignores
+/// members it doesn't know, so that later versions can add some.
 #[derive(Debug, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
 pub struct KeyEntry {
     #[serde(rename = "box")]
     pub box_id: String,
@@ -151,6 +151,11 @@ pub const MAX_SYNC_CAPABILITIES: usize = 32;
 // THRESHOLD: bytes in one declared capability.
 pub const MAX_SYNC_CAPABILITY_BYTES: usize = 64;
 
+/// Declared by a vault that keeps a single item it can't read and applies the rest of the
+/// list. Nothing reads it yet: a later version can tell from it which vaults refuse a whole
+/// list for one item.
+pub const SYNC_ITEM_HOLD_CAPABILITY: &str = "sync-item-hold/v1";
+
 /// Body of a features entry: what this vault can read in the others' lists.
 ///
 /// It is an entry of its own because vaults from before it refuse unknown members in a key
@@ -171,7 +176,10 @@ impl FeaturesEntry {
         Self {
             box_id: box_id.into(),
             machine_id: box_id.into(),
-            capabilities: vec![crate::agent_secret::PORT_RULE_CAPABILITY.into()],
+            capabilities: vec![
+                crate::agent_secret::PORT_RULE_CAPABILITY.into(),
+                SYNC_ITEM_HOLD_CAPABILITY.into(),
+            ],
         }
     }
 
@@ -695,9 +703,11 @@ mod tests {
         ] {
             assert!(decode(Some(refused.clone())).is_err(), "{refused} decoded");
         }
-        // Every other member stays closed.
+        // A member that this build doesn't know changes nothing.
         let mut unknown = body.clone();
         unknown["secrets"] = "fleet".into();
-        assert!(serde_json::from_value::<KeyEntry>(unknown).is_err());
+        let read: KeyEntry = serde_json::from_value(unknown).unwrap();
+        assert_eq!(read.public_key().unwrap(), public);
+        assert_eq!(read.secrets_mode, None);
     }
 }

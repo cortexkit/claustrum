@@ -1908,6 +1908,9 @@ impl EncryptedStore {
             if count > 0 {
                 return Ok(Err(StoreOpError::SyncConflictUnresolved { count }));
             }
+            if plan.iter().any(|change| inventory.get(&change.id).is_some_and(|row| row.live.update_needed)) {
+                return Ok(Err(StoreOpError::SyncUpdateNeeded));
+            }
             // A CATEGORY AN ACTIVE GRANT SELECTS ON IS NOT THE REGISTRY'S TO REMOVE.
             //
             // `--force` deletes each credential's set and reinserts the registry's, so any

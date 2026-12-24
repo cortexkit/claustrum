@@ -6,8 +6,8 @@ use credentials_core::store::{SyncApplyOutcome, SyncReadContext};
 use sha2::{Digest, Sha256};
 
 use super::sync_conflict_fixture::{
-    apply_copy, apply_copy_generation, assert_no_material, expected_conflict, FIRST_MS, KEY_ID,
-    SECRET_NAME, THIRD_ITEM, THIRD_MS, THIRD_OWNER,
+    apply_copy, apply_copy_generation, apply_later_version, assert_no_material, expected_conflict,
+    FIRST_MS, KEY_ID, SECRET_NAME, THIRD_ITEM, THIRD_MS, THIRD_OWNER,
 };
 use super::*;
 
@@ -106,6 +106,65 @@ async fn sync_conflict_listing_desktop_routes_emit_v1_1_samples() {
         "sync-conflict-listing-v1.1",
         &versioned_samples("v1.1").await,
     );
+}
+
+#[tokio::test]
+async fn a_name_that_waits_for_an_update_is_marked_and_every_change_is_refused() {
+    let rig = empty_rig("update-needed");
+    rig.bind_desktop().await;
+    apply_copy(&rig.store, 0);
+    pin_key_row_metadata(&rig);
+    apply_later_version(&rig.store);
+    // Another computer's readable version is listed, but can't be chosen.
+    apply_copy(&rig.store, 1);
+    let (mut secrets, connectors) = live_listings(&rig).await;
+    for row in [
+        &secrets["result"]["secrets"][0],
+        &connectors["result"]["rows"][0],
+        &signed_status(&rig).await,
+    ] {
+        assert_eq!(row["sync"]["update_needed"], true);
+        assert_eq!(row["sync"]["items"].as_array().unwrap().len(), 1);
+        assert_eq!(row["sync"]["items"][0]["in_use"], false);
+    }
+    secrets["result"]["secrets"][0]["incarnation"] = json!("00112233445566778899aabbccddeeff");
+
+    let before = change_snapshot(&rig);
+    let items = reviewed(&connectors["result"]["rows"][0]);
+    let mut refusals = Vec::new();
+    for (method, params) in [
+        (
+            "operator.op",
+            json!({"op":"admin.remove","v":1,"id":KEY_ID,"items":items}),
+        ),
+        (
+            "sync.resolve",
+            json!({"id":format!("credential:{KEY_ID}"),"keep":items[0]["item_id"]}),
+        ),
+        ("secret.delete", json!({"name":SECRET_NAME})),
+    ] {
+        let reply = request(&rig, method, params.clone()).await;
+        let error = &reply["result"]["error"];
+        assert_eq!(error["code"], "sync_update_needed", "{method}: {reply}");
+        assert_eq!(error["class"], "permanent", "{method}");
+        assert_eq!(
+            error["message"],
+            "This key was changed by a newer CortexKit on another of your computers. Update CortexKit here first.",
+            "{method}"
+        );
+        refusals.push(exchange(method, params, reply));
+    }
+    assert_eq!(change_snapshot(&rig), before);
+    let cases = json!({
+        "listed":[
+            exchange("secret.list", json!({}), secrets),
+            exchange("connectors.list", json!({}), connectors)
+        ],
+        "refused":refusals
+    });
+    assert_no_material(&cases.to_string());
+    assert!(!cases.to_string().contains("later_"));
+    pin_samples("sync-update-needed-v1", &cases);
 }
 
 async fn versioned_samples(version: &str) -> Value {

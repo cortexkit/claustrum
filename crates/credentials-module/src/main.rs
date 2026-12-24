@@ -2457,10 +2457,7 @@ async fn dispatch_request(
     if method.as_ref().is_some_and(|r| {
         matches!(
             r.method.as_str(),
-            "secret.use"
-                | "secret.targets"
-                | "secret.ssh_sign"
-                | "secret.flow_install_status"
+            "secret.use" | "secret.targets" | "secret.ssh_sign" | "secret.flow_install_status"
         )
     }) && !matches!(caller, federation::RouteCaller::Principal(_))
     {
@@ -16743,6 +16740,7 @@ mod tests {
             ("list_rejected", "Saved keys aren't syncing with one of your computers. `ck auth sync status` says why."),
             ("key_unverified", "Saved keys aren't syncing with one of your computers, because its sync key can't be checked. Update CortexKit on both computers."),
             ("list_too_large", "This computer has too many saved keys to sync them to your others. Remove some that you no longer use."),
+            ("update_needed", "Some saved keys were changed by a newer CortexKit on another of your computers. Update CortexKit here."),
             ("own_item_unreadable", "A saved key on this computer can't be opened, so this computer sends no changes to your others. Run `ck auth sync status`."),
         ] {
             activate(reason, 1);

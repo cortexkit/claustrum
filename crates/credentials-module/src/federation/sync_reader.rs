@@ -16,8 +16,9 @@ use super::{
     sync_writer::fits_hub_value,
 };
 
+/// The signature covers `body` alone, so a member that this build doesn't know proves
+/// nothing and is ignored.
 #[derive(Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 struct Signed {
     v: u8,
     body: String,

@@ -346,6 +346,7 @@ pub(crate) fn store_refusal(error: &StoreOpError) -> Value {
         E::GrantRevocationsPending => ("grant_revocations_pending", "transient"),
         E::SyncChangeStale
         | E::SyncChangeOutdated
+        | E::SyncUpdateNeeded
         | E::SyncConflictUnresolved { .. }
         | E::ThisComputerOnlySynced
         | E::ThisComputerOnlyBusy
@@ -445,6 +446,7 @@ pub(crate) fn refusal(code: &str, class: &str) -> Value {
         "exists" => "The requested item already exists.",
         "connect_ref_bound" => "This connection already has a key.",
         "conflict" => "The item changed before the operation could complete.",
+        "sync_update_needed" => credentials_core::agent_secret::SYNC_UPDATE_NEEDED_MESSAGE,
         "sync_conflict_unresolved" => {
             "Resolve the different synced values before making this change."
         }

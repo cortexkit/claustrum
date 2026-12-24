@@ -785,7 +785,7 @@ impl EncryptedStore {
             Ok(match result {
                 // Refusing a new key leaves even the pairing observation unchanged.
                 Err(error @ SecretError::UnusableKey(_)) => Err(error),
-                Err(error @ (SecretError::NotFound | SecretError::SyncConflictUnresolved | SecretError::StatementOutdated))
+                Err(error @ (SecretError::NotFound | SecretError::SyncUpdateNeeded | SecretError::SyncConflictUnresolved | SecretError::StatementOutdated))
                     if matches!(op, PhoneOperation::DeleteCommit { .. }) => Err(error),
                 result => Ok(result),
             })

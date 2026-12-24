@@ -31,7 +31,7 @@ impl<'a> Named<'a> {
                 named.unreadable.insert(&peer.fingerprint);
                 continue;
             };
-            for item in &list.items {
+            for item in list.kept_items() {
                 named
                     .held
                     .entry(&item.item_id)
@@ -444,6 +444,8 @@ mod tests {
                 abandon_id: Some("x".repeat(padding)),
                 items: Vec::new(),
                 notes: Vec::new(),
+                waiting_notes: Vec::new(),
+                set_aside: Vec::new(),
                 for_you: store.sync_feedback_for(A, "pair").unwrap(),
             }
         };

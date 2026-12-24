@@ -86,6 +86,37 @@ pub(super) fn apply_copy_generation(
     );
 }
 
+/// The owner of the first copy, updated to a later version, changes both values in a way
+/// that this build can't read. Call it after `apply_copy(store, 0)`.
+pub(super) fn apply_later_version(store: &EncryptedStore) {
+    let item = |id: &str, domain: &str, name: &str, value: Value| {
+        json!({"item_id":id,"owner":FIRST_OWNER,"name":{"domain":domain,"id":name},"version":2,
+            "created_at_ms":FIRST_MS,"value":value})
+    };
+    let list = json!({
+        "kind":"list","generation":"2","notes":[],
+        "items":[
+            item(KEY_ITEMS[0], "credential", KEY_ID, json!({"kind":"api_key",
+                "payload":STANDARD.encode(KEY_VALUES[2]),"provider_ids":[],"later_setting":"on"})),
+            item(SECRET_ITEMS[0], "secret", SECRET_NAME, json!({"later_shape":STANDARD.encode(SECRET_VALUES[1])})),
+        ],
+        "for_you":{"floor":"0","held":[],"deleted":[],"regressed":[],"notes_done":[]}
+    });
+    let ctx = SyncReadContext {
+        fingerprint: FIRST_OWNER,
+        stream_key: "fixture",
+        writer_box: FIRST_OWNER,
+        own_box: "cccccccccccccccccccccccccccccccc",
+        generation: 2,
+    };
+    assert_eq!(
+        store
+            .apply_verified_sync_list(&ctx, &serde_json::to_vec(&list).unwrap())
+            .unwrap(),
+        SyncApplyOutcome::Applied
+    );
+}
+
 pub(super) fn expected_conflict(secret: bool) -> Value {
     let ids = if secret {
         &SECRET_ITEMS[..]

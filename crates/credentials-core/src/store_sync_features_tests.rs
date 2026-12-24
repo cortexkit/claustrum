@@ -290,28 +290,36 @@ fn an_unreadable_secret_waits_and_is_taken_in_after_an_update() {
 }
 
 #[test]
-fn an_unknown_scope_member_waits_but_other_damage_still_refuses_the_list() {
+fn a_secret_that_cannot_be_read_waits_whatever_is_wrong_with_its_value() {
     let (_root, store, _key) = setup("sync-waiting-limits");
     let scope = json!({"host":"x.test","path_prefix":"","tls":"private","location":BEARER});
-    let good = item(&"a".repeat(32), "later", scope.clone());
+    let later = item(&"a".repeat(32), "later", scope.clone());
     assert_eq!(
-        receive(&store, incoming(json!([good]), json!([])), 1),
+        receive(&store, incoming(json!([later]), json!([])), 1),
         SyncApplyOutcome::Applied
     );
     assert!(rows(&store).is_empty());
-    for (member, value) in [
+    let plain = json!({"host":"x.test","path_prefix":"","location":BEARER});
+    for (generation, (member, value)) in (2..).zip([
         ("material", json!("AA==")),
         ("kind", json!("local_program")),
         ("scope", json!("x.test")),
-    ] {
-        let mut bad = item(&"b".repeat(32), "bad", scope.clone());
+    ]) {
+        let mut bad = item(&format!("{generation:032x}"), "bad", plain.clone());
+        let good_id = format!("{:032x}", 0xb0 + generation);
         bad["value"][member] = value;
-        assert!(
-            matches!(
-                receive(&store, incoming(json!([bad]), json!([])), 2),
-                SyncApplyOutcome::Rejected(_)
-            ),
+        let name = format!("good-{generation}");
+        let good = item(&good_id, &name, plain.clone());
+        assert_eq!(
+            receive(&store, incoming(json!([bad, good]), json!([])), generation),
+            SyncApplyOutcome::Applied,
             "{member}"
+        );
+        let listed: Vec<_> = rows(&store).iter().map(|row| row["name"].clone()).collect();
+        assert_eq!(
+            listed,
+            [json!(name)],
+            "{member}: only the readable one is installed"
         );
     }
 }

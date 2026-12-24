@@ -128,6 +128,10 @@ pub(super) fn commit(
     match until {
         Some(until) => Ok(Some(until)),
         None => {
+            tracing::warn!(
+                request_id = %card.request_id,
+                "the answer to a saved-key card gave no permission: it has no signature or signed grant that fits the card"
+            );
             reject(tx, &card.request_id)?;
             Ok(Some(card.expires_at_ms))
         }

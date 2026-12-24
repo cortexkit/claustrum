@@ -1737,7 +1737,7 @@ async fn a_choice_counts_in_whatever_order_the_versions_are_sent() {
 
     body["candidates"].as_array_mut().unwrap().reverse();
     let reply = call(&rig, SYNC_RESOLVE, body).await;
-    assert_eq!(reply["result"], success.unwrap(), "{reply}");
+    assert_eq!(reply, success.unwrap());
 }
 
 /// The same for a change of a key of which two computers hold a version.

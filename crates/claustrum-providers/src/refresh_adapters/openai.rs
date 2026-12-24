@@ -7,7 +7,8 @@
 //!
 //! Two provider-specific shapes the wire-format research pinned down (verified
 //! against the official `openai/codex` CLI source, not invented):
-//! - A 401 means the refresh grant is unusable. A 400 is terminal only when its
+//! - A 401 means the refresh grant is unusable, except with an HTML page as its body:
+//!   a proxy sends that, not the token endpoint. A 400 is terminal only when its
 //!   flat or nested error code is `invalid_grant`, `refresh_token_expired`,
 //!   `refresh_token_reused`, or `refresh_token_invalidated`.
 //! - The official refresh path does not consume `expires_in` (the CLI reads the
@@ -142,7 +143,9 @@ impl RefreshAdapter for OpenAiAdapter {
             .post(Self::endpoint(cred), &[], "application/json", body)
             .await?;
 
-        if resp.status == 401 || (resp.status == 400 && Self::is_dead_refresh_error(&resp.body)) {
+        if (resp.status == 401 && !resp.is_html_page())
+            || (resp.status == 400 && Self::is_dead_refresh_error(&resp.body))
+        {
             return Err(RefreshError::InvalidGrant(
                 "OpenAI refresh token was rejected".into(),
             ));

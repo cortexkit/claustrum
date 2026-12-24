@@ -314,7 +314,7 @@ impl RefreshAdapter for CursorAdapter {
             }
             // A 403 can also be a rate limit or a blocked network, and then the stored
             // token still works.
-            401 => Err(RefreshError::InvalidGrant(
+            401 if !response.is_html_page() => Err(RefreshError::InvalidGrant(
                 "Cursor refresh token was rejected".to_string(),
             )),
             status => Err(RefreshError::Status(

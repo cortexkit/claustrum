@@ -58,7 +58,7 @@ fn save_both_secrets(store: &EncryptedStore) {
             AuditCtx::admin(AuditOp::FederationSelfSet),
         )
         .unwrap();
-    let put = |name: &str, kind: &str, material: SecretMaterial| SecretPut {
+    let put = |name: &str, kind: &str, material: SecretMaterial| SecretPut { port: None,
         name: name.into(),
         kind: kind.into(),
         host: None,
@@ -72,7 +72,7 @@ fn save_both_secrets(store: &EncryptedStore) {
         targets: None,
         material_b64url: sc_b64(deposit_plaintext(&material).expose()),
     };
-    let key = SecretPut {
+    let key = SecretPut { port: None,
         host: Some("x.test".into()),
         path_prefix: Some("/repos/a".into()),
         location: Some("header:X-Api-Key".into()),

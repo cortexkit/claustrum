@@ -315,6 +315,7 @@ async fn serve_with_passkey_and_page(
 ) -> PhoneAnswer {
     let deadline = tokio::time::Instant::now() + PHONE_OP_DEADLINE;
     let device = caller.device();
+    let ports_store = Arc::clone(&store);
     serve_with_pairing(
         store,
         device,
@@ -325,12 +326,24 @@ async fn serve_with_passkey_and_page(
         async {
             let reply =
                 federation::callosum_lookup(client, "callosum.paired_devices_read", deadline).await;
-            federation::ingress::lookup_approver_pairing(&reply, device)
+            let pairing = federation::ingress::lookup_approver_pairing(&reply, device);
+            if matches!(pairing, Lookup::Found(_)) && deposits_port_or_address(method, params) {
+                crate::secret_ports::refresh(&ports_store, client).await;
+            }
+            pairing
         },
         passkey_seal,
         page,
     )
     .await
+}
+
+/// Whether the phone deposits a secret that this computer's Approvals must be able to show
+/// with its port or IP address.
+fn deposits_port_or_address(method: &str, params: &Value) -> bool {
+    method == "secret.deposit"
+        && matches!(parse(method, params, false),
+            Ok(PhoneOperation::Deposit(deposit)) if deposit.scope.names_port_or_address())
 }
 
 /// The trusted desktop bind replaces pairing and phone registration for these

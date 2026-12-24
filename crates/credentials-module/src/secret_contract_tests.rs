@@ -2487,7 +2487,7 @@ async fn grant_revoke_barrier_interactive_secret_and_ssh_routes_file_one_fresh_c
             }
             "target" => {
                 flow.store.set_secret_basic_auth_audited(true, AuditCtx::admin(AuditOp::SecretBasicAuthSet)).unwrap();
-                flow.store.secret_put_audited(&SecretPut {
+                flow.store.secret_put_audited(&SecretPut { port: None,
                     name: "basic-gate".into(), kind: "agent_api_key".into(), host: Some("x.test".into()),
                     path_prefix: Some("/repos/a".into()), location: Some("authorization_basic:git".into()),
                     origin: None, rules: None, origins: None, program: None, r#use: None, targets: None,
@@ -2778,7 +2778,7 @@ fn sc_sudo_seed(store: &EncryptedStore) {
     ));
     store
         .secret_put_audited(
-            &SecretPut {
+            &SecretPut { port: None,
                 kind: "local_program".into(),
                 name: "sudo".into(),
                 host: None,

@@ -575,6 +575,7 @@ async fn removal_vault(f: &Fixture, home: Option<&str>) {
             .store
             .secret_put_audited(
                 &SecretPut {
+                    port: None,
                     name: name.into(),
                     kind: "agent_api_key".into(),
                     host: Some("x.test".into()),

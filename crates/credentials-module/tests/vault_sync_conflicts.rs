@@ -332,6 +332,7 @@ impl Vault {
         self.store
             .secret_put_audited(
                 &SecretPut {
+                    port: None,
                     name: "sudo-fixture".into(),
                     kind: "local_program".into(),
                     host: None,

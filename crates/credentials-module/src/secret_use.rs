@@ -456,6 +456,68 @@ pub(crate) fn serve_ssh_sign_forwarded_attempt<E>(
     ))
 }
 
+/// The most names one `secret.targets` may ask about.
+pub const MAX_SECRET_TARGET_NAMES: usize = 64;
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TargetsParams {
+    names: Vec<String>,
+    stamp: Value,
+}
+
+impl TargetsParams {
+    fn parse(params: &Value) -> Option<Self> {
+        let params: Self = serde_json::from_value(params.clone()).ok()?;
+        (params.names.len() <= MAX_SECRET_TARGET_NAMES
+            && params.names.iter().all(|name| validate_name(name).is_ok()))
+        .then_some(params)
+    }
+}
+
+pub(crate) fn well_formed_targets(params: &Value) -> bool {
+    TargetsParams::parse(params).is_some()
+}
+
+/// `secret.targets` from Code Tools on this computer. It admits the caller and the stamp
+/// as `secret.use` does, but records nothing: it releases nothing and files no card.
+pub fn serve_targets(
+    store: &EncryptedStore,
+    principal: Option<&Principal>,
+    params: &Value,
+) -> UseAnswer {
+    if !aft(principal) {
+        return UseAnswer::Reply(SecretError::NotFound.body());
+    }
+    answer_targets(store, params).unwrap_or_else(Refused::explained)
+}
+
+/// [`serve_targets`] for a paired computer that forwarded its Code Tools' call. The caller
+/// has already authenticated that computer and checked its `secret_use` member grant.
+pub fn serve_targets_forwarded(store: &EncryptedStore, params: &Value) -> UseAnswer {
+    answer_targets(store, params).unwrap_or_else(|refused| refused.answer)
+}
+
+fn answer_targets(store: &EncryptedStore, params: &Value) -> Result<UseAnswer, Refused> {
+    let params = TargetsParams::parse(params).ok_or(UseAnswer::InvalidParams)?;
+    admit_agent_stamp(store, &serde_json::json!({"stamp": params.stamp}))?;
+    let stamp = decode_stamp(params.stamp).map_err(|error| match error {
+        StampError::Unmapped => Refused::not_found(NotFoundReason::NoFonso),
+        StampError::Invalid => UseAnswer::InvalidParams.into(),
+    })?;
+    if asking(&stamp).is_none() {
+        return Err(Refused::not_found(NotFoundReason::NoFonso));
+    }
+    let targets = store
+        .secret_port_targets(&params.names)
+        .map_err(|error| UseAnswer::Reply(error.body()))?;
+    let targets: Vec<_> = targets
+        .into_iter()
+        .map(|(host, port)| serde_json::json!({"host": host, "port": port}))
+        .collect();
+    Ok(UseAnswer::Reply(serde_json::json!({"targets": targets})))
+}
+
 pub(crate) fn preflight_forward(
     store: &EncryptedStore,
     sender: SecretSender,
@@ -791,6 +853,7 @@ pub fn sender_call<'a>(
     }
     match (method, module_id.as_str()) {
         ("secret.ssh_sign", "aft") => Some(SecretCall::SshSign(params)),
+        ("secret.targets", "aft") => Some(SecretCall::Targets(params)),
         ("secret.use", "aft") => Some(SecretCall::Use {
             sender: SecretSender::Aft,
             call: params,

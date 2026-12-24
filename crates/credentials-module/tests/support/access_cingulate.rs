@@ -199,6 +199,7 @@ fn seed_review_key(f: &Fixture) {
         .store
         .secret_put_audited(
             &SecretPut {
+                port: None,
                 name: "review-key".into(),
                 kind: "agent_api_key".into(),
                 host: Some("x.test".into()),
@@ -611,6 +612,7 @@ fn seed_sudo(f: &Fixture) {
         .store
         .secret_put_audited(
             &SecretPut {
+                port: None,
                 name: "sudo".into(),
                 kind: "local_program".into(),
                 host: None,

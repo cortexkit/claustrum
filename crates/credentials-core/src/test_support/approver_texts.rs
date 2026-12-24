@@ -582,6 +582,7 @@ pub fn every_kind(fingerprint: &str) -> Vec<(&'static str, ApproverText)> {
     let rules = SecretScope::ApiKeyRules {
         rules: ["api.hetzner.cloud", "dns.hetzner.com"]
             .map(|host| agent_secret::SecretRule {
+                port: None,
                 host: host.into(),
                 path_prefix: None,
             })

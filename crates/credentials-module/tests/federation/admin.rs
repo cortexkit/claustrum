@@ -629,6 +629,7 @@ fn home_set(home: SecretHomeTarget) -> AdminOpBody {
 fn secret_put_op(name: &str) -> AdminOpBody {
     let put = api_key_put(name);
     AdminOpBody::SecretPut {
+        port: None,
         v: ADMIN_OP_SCHEMA_V2,
         kind: put.kind,
         name: put.name,
@@ -649,6 +650,7 @@ fn secret_put_op(name: &str) -> AdminOpBody {
 fn api_key_put(name: &str) -> SecretPut {
     use base64::Engine;
     SecretPut {
+        port: None,
         kind: "agent_api_key".into(),
         name: name.into(),
         host: Some("x.test".into()),
@@ -1961,6 +1963,7 @@ fn the_manifest_shows_no_read_surface_op_can_trigger_a_send() {
         "secret_use.rs",
         "secret_use_tests.rs",
         "secret_phone_tests.rs",
+        "secret_ports.rs",
         "secret_contract_tests.rs",
         "credential_permissions_tests.rs",
         "connectors.rs",

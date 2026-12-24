@@ -104,6 +104,7 @@ impl FleetRecordGuard {
     ) -> Result<BuiltSecretPermission, SecretError> {
         let record_id = super::fixed_ids::record_id().map_err(|_| SecretError::StoreError)?;
         let machine = self.machine_id();
+        let names_port = input.names_port_or_address();
         let (row, destination, expires_at_ms) = input.into_row(machine, issued_at_ms)?;
         let window_end = issued_at_ms
             .checked_add(SECRET_GRANT_DELIVER_WINDOW_MS)
@@ -122,7 +123,15 @@ impl FleetRecordGuard {
             },
             issued_at_ms,
         )
-        .map_err(|_| SecretError::InvalidParams)?;
+        .map_err(|_| {
+            // `cingulate-grant` 0.4 signs no destination with a port or an IP address. Its
+            // next release does, and needs no other change here.
+            if names_port {
+                SecretError::SecretPortUnsupported
+            } else {
+                SecretError::InvalidParams
+            }
+        })?;
         let payload_digest = payload.payload_digest();
         let record_bytes = Record::Grant(Grant {
             id: record_id.clone(),
@@ -153,6 +162,16 @@ impl FleetRecordGuard {
 }
 
 impl SecretPermissionInput<'_> {
+    fn names_port_or_address(&self) -> bool {
+        match self {
+            Self::Agent { destination, .. } | Self::FlowSecret { destination, .. } => {
+                destination.names_port_or_address()
+            }
+            // A saved key goes only to its provider's own hosts, on port 443.
+            Self::FlowCredential { .. } => false,
+        }
+    }
+
     fn into_row(
         self,
         machine: &str,

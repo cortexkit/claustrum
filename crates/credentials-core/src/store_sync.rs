@@ -6,6 +6,8 @@ use super::*;
 mod abandon;
 #[path = "store_sync_apply.rs"]
 mod apply;
+#[path = "store_sync_features.rs"]
+mod features;
 #[path = "store_sync_handover.rs"]
 mod handover;
 #[path = "store_sync_identity.rs"]
@@ -33,6 +35,7 @@ pub(super) use apply::Domain as ConflictDomain;
 pub use apply::{
     SyncApplyOutcome, SyncFeedback, SyncReadContext, SyncRejection, SyncRestoreFeedback,
 };
+pub(super) use features::waiting_computers;
 pub use handover::SyncRemovalTarget;
 pub(super) use identity::forget_computer_for_recovery_tx;
 pub(super) use live::{

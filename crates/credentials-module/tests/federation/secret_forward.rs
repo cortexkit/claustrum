@@ -162,6 +162,7 @@ fn put_secret(store: &EncryptedStore, put: SecretPut) {
 
 fn api_key_put() -> SecretPut {
     SecretPut {
+        port: None,
         kind: "agent_api_key".into(),
         name: "key".into(),
         host: Some("x.test".into()),
@@ -181,6 +182,7 @@ fn api_key_put() -> SecretPut {
 
 fn site_login_put() -> SecretPut {
     SecretPut {
+        port: None,
         kind: "site_login".into(),
         name: "login".into(),
         host: None,

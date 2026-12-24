@@ -285,7 +285,7 @@ impl EncryptedStore {
     ) -> rusqlite::Result<Result<SecretUse, SecretError>> {
         if call.sender != SecretSender::Aft
             || !matches!(call.scope.kind.as_str(), "head" | "worker")
-            || !matches!(&call.target, agent_secret::UseTarget::ApiKey { scheme, port: 443, .. } if scheme == "https")
+            || !matches!(&call.target, agent_secret::UseTarget::ApiKey { scheme, .. } if scheme == "https")
         {
             return Ok(Err(SecretError::NotFound));
         }

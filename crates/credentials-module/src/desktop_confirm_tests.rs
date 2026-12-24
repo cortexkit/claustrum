@@ -1225,7 +1225,7 @@ async fn desktop_approval_batch_entry_and_extended_flow_are_not_duplicates() {
     let row = PROVIDER_CATALOG.api_key_provider("openai").unwrap();
     let host = row.hosts[0];
     rig.store.create(row.default_id, &VaultRecord::new_static(CredentialKind::ApiKey, "fixture", b"fixture entry".to_vec(), None)).unwrap();
-    rig.store.secret_put_audited(&agent_secret::SecretPut {
+    rig.store.secret_put_audited(&agent_secret::SecretPut { port: None,
         name: NAME.into(), kind: "agent_api_key".into(), host: None, path_prefix: None,
         location: Some("authorization_bearer".into()), origin: None,
         rules: Some(json!([{"host":host},{"host":api_host()}])), origins: None, program: None,

@@ -742,7 +742,7 @@ pub fn approval_statement_for_asker<'a>(
 ) -> serde_json::Value {
     use serde_json::json;
     let subject = subject.into();
-    let tag = if scope.is_extended() {
+    let tag = if !scope.is_flat() {
         USE_STATEMENT_V3
     } else if asking_member.is_empty() {
         "ck-secret-use-statement/v1"
@@ -904,7 +904,7 @@ pub fn flow_approval_statement(
     // identity exactly as it is stored; a value it cannot carry verbatim is refused rather
     // than signed in some other form.
     flow_identity_encodes_unchanged(flow)?;
-    if scope.is_extended() && flow_id_is_v3_statement_tag(&flow.flow_id) {
+    if !scope.is_flat() && flow_id_is_v3_statement_tag(&flow.flow_id) {
         return Err(super::ValidationError::InvalidParams);
     }
     let mut use_scope = scope.use_fields();
@@ -915,7 +915,7 @@ pub fn flow_approval_statement(
         ("site_login", None) => {}
         _ => return Err(super::ValidationError::InvalidParams),
     }
-    let tag = if scope.is_extended() {
+    let tag = if !scope.is_flat() {
         FLOW_STATEMENT_V3
     } else {
         "ck-secret-flow-statement/v1"
@@ -975,7 +975,7 @@ pub fn flow_approval_statement_for_asker(
     let mut statement =
         flow_approval_statement(id, member, incarnation, name, flow, scope, methods, expiry)?;
     statement["asking_member_id"] = serde_json::json!(asking_member);
-    if !scope.is_extended() {
+    if scope.is_flat() {
         statement["v"] = serde_json::json!(FLOW_STATEMENT_V2);
     }
     Ok(statement)

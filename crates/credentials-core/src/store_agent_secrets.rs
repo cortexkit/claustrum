@@ -49,6 +49,8 @@ pub use use_secret::{
 };
 #[path = "store_secret_operator.rs"]
 mod operator;
+#[path = "store_secret_ports.rs"]
+mod ports;
 #[allow(unused_imports)]
 pub use operator::*;
 

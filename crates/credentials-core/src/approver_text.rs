@@ -1034,17 +1034,7 @@ fn rebuild_secret_statement(known: &Known<'_>, statement: &Value) -> Option<(Vec
 
 /// The scope a statement's `use` object describes, checked as a stored scope is.
 fn scope_from_use(kind: &str, fields: &Value) -> Option<SecretScope> {
-    let text = |key: &str| fields.get(key).and_then(Value::as_str);
-    let list = |key: &str| fields.get(key).map(Value::to_string);
-    SecretScope::from_columns(
-        kind,
-        text("host"),
-        text("path_prefix").filter(|prefix| !prefix.is_empty()),
-        text("location"),
-        text("origin"),
-        list("rules").or_else(|| list("origins")).as_deref(),
-    )
-    .ok()
+    SecretScope::from_use(kind, fields).ok()
 }
 
 fn split_methods(fields: &Value) -> Option<(Option<Vec<String>>, Value)> {
@@ -1055,14 +1045,13 @@ fn split_methods(fields: &Value) -> Option<(Option<Vec<String>>, Value)> {
 }
 
 fn targets(scope: &SecretScope) -> String {
-    let at = |host: &str, prefix: Option<&str>| format!("{host}{}", prefix.unwrap_or(""));
     match scope {
         SecretScope::ApiKey {
             host, path_prefix, ..
-        } => at(host, path_prefix.as_deref()),
+        } => agent_secret::shown_address(host, None, path_prefix.as_deref()),
         SecretScope::ApiKeyRules { rules, .. } => rules
             .iter()
-            .map(|rule| at(&rule.host, rule.path_prefix.as_deref()))
+            .map(agent_secret::SecretRule::shown)
             .collect::<Vec<_>>()
             .join(", "),
         SecretScope::SiteLogin { origin } => origin.clone(),

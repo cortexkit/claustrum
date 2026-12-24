@@ -226,7 +226,7 @@ mod native {
                 "{message}"
             );
             assert!(
-                message.contains("--key-path") && message.contains("CK_MASTER_KEY_PATH"),
+                message.contains("sign in at this computer's desktop"),
                 "{message}"
             );
         }

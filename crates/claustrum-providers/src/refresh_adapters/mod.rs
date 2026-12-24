@@ -684,7 +684,7 @@ mod token_response_rules {
         let mut asked = std::collections::BTreeSet::new();
         let mut wrong = Vec::new();
         for adapter in registered_refresh_adapters(std::path::PathBuf::from("unused")) {
-            for status in [400u16, 401, 403] {
+            for status in [400u16, 401, 402, 403] {
                 let page = || {
                     Ok(HttpResponse {
                         status,

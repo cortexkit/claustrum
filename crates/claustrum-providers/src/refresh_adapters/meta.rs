@@ -205,7 +205,7 @@ async fn mint_key(
             "Meta key mint is temporarily unavailable".into(),
         ));
     }
-    if response.status == 402 {
+    if response.status == 402 && !response.is_html_page() {
         return Err(RefreshError::SubscriptionRequired);
     }
     let parsed = serde_json::from_slice::<KeyResponse>(&response.body);

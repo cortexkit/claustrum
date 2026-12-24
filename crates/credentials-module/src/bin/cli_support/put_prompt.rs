@@ -179,7 +179,11 @@ pub(super) fn prepare(global: &GlobalArgs, options: &mut ParsedOptions) -> Resul
     Ok(true)
 }
 
-pub(super) fn payload(is_cookie: bool) -> Result<Vec<u8>, CliError> {
+pub(super) fn payload(is_cookie: bool, note: Option<&str>) -> Result<Vec<u8>, CliError> {
+    // Callers reach here only for a hidden prompt at a terminal; never for a file or pipe.
+    if let Some(note) = note.filter(|note| !note.is_empty()) {
+        eprintln!("{note}");
+    }
     loop {
         let value = Password::with_theme(&ColorfulTheme::default())
             .with_prompt("Value (hidden)")

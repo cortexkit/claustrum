@@ -77,8 +77,20 @@ impl Fixture {
     }
 
     fn put_stdin(&self, args: &[&str], stdin_bytes: &[u8]) -> std::process::Output {
-        let mut child = self
-            .command(args)
+        self.piped(args, stdin_bytes, &[])
+    }
+
+    fn piped(
+        &self,
+        args: &[&str],
+        stdin_bytes: &[u8],
+        envs: &[(&str, &str)],
+    ) -> std::process::Output {
+        let mut command = self.command(args);
+        for (key, value) in envs {
+            command.env(key, value);
+        }
+        let mut child = command
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -92,6 +104,76 @@ impl Fixture {
             .expect("write stdin payload");
         child.wait_with_output().expect("wait for ck-auth")
     }
+}
+
+#[test]
+fn google_note_never_prints_when_the_key_comes_from_a_pipe() {
+    const GOOGLE_NOTE: &str = "Without billing, Google may use what you send to improve its products, except in the EEA, Switzerland and the UK.";
+    let fixture = Fixture::new();
+    let bypass = [("CORTEXKIT_TEST_BYPASS_VALIDATION", "1")];
+
+    for args in [
+        &["put", "--id", "apikey:google", "--payload-file", "-"][..],
+        &[
+            "login",
+            "--provider",
+            "google",
+            "--id",
+            "apikey:google:pipe",
+            "--payload-file",
+            "-",
+        ][..],
+        // No --payload-file: stdin is a pipe, not a terminal.
+        &[
+            "login",
+            "--provider",
+            "google",
+            "--id",
+            "apikey:google:rawpipe",
+        ][..],
+    ] {
+        let output = fixture.piped(args, b"google-pipe-canary-7f3a\n", &bypass);
+        assert!(
+            !String::from_utf8_lossy(&output.stdout).contains(GOOGLE_NOTE),
+            "note on stdout for {args:?}: {}",
+            String::from_utf8_lossy(&output.stdout)
+        );
+        assert!(
+            !String::from_utf8_lossy(&output.stderr).contains(GOOGLE_NOTE),
+            "note on stderr for {args:?}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        if args[0] == "put" || args.contains(&"--payload-file") {
+            assert!(
+                output.status.success(),
+                "{args:?} failed: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+        }
+    }
+    assert_eq!(
+        fixture
+            .store()
+            .get("apikey:google")
+            .unwrap()
+            .payload
+            .expose(),
+        b"google-pipe-canary-7f3a"
+    );
+    assert_eq!(
+        fixture
+            .store()
+            .get("apikey:google:pipe")
+            .unwrap()
+            .payload
+            .expose(),
+        b"google-pipe-canary-7f3a"
+    );
+
+    let output = fixture.piped(&["put", "--id", "apikey:google:putpipe"], b"key\n", &bypass);
+    assert!(!output.status.success());
+    assert!(!String::from_utf8_lossy(&output.stdout).contains(GOOGLE_NOTE));
+    assert!(!String::from_utf8_lossy(&output.stderr).contains(GOOGLE_NOTE));
 }
 
 #[test]

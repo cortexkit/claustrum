@@ -1366,7 +1366,41 @@ pub fn api_key_provider_for_credential(id: &str) -> Option<&'static ApiKeyProvid
 /// tell such a page from a forged one before typing a password there.
 const KEY_PAGES_ON_UNRECOGNISABLE_HOSTS: &[&str] = &["agentrouter", "ainetcafe"];
 
+/// Longest `note` in characters allowed above a provider's key field.
+pub const MAX_KEY_NOTE_CHARS: usize = 200;
+
+/// Sentences shown above the key field of an API-key row, keyed by `default_id`.
+/// Only Google AI Studio's key carries one today: without billing, Google may use
+/// what is sent to improve its products outside the EEA, Switzerland and the UK.
+const API_KEY_NOTES: &[(&str, &str)] = &[(
+    "apikey:google",
+    "Without billing, Google may use what you send to improve its products, except in the EEA, Switzerland and the UK.",
+)];
+
+/// Whether `note` is safe to print on its own line above a key field: non-empty, at
+/// most `MAX_KEY_NOTE_CHARS` characters, one line, no control characters, no
+/// backticks and no links.
+pub fn valid_key_note(note: &str) -> bool {
+    !note.is_empty()
+        && note.chars().count() <= MAX_KEY_NOTE_CHARS
+        && !note.chars().any(char::is_control)
+        && !note.contains('`')
+        && !note.contains('\u{2028}')
+        && !note.contains('\u{2029}')
+        && !note.to_ascii_lowercase().contains("http")
+}
+
 impl ApiKeyProvider {
+    /// One sentence shown above the key field as it is, or `None` when the row has
+    /// no note or its note fails `valid_key_note`.
+    pub fn note(&self) -> Option<&'static str> {
+        API_KEY_NOTES
+            .iter()
+            .find(|(id, _)| *id == self.default_id)
+            .map(|(_, note)| *note)
+            .filter(|note| valid_key_note(note))
+    }
+
     /// The page where a person makes a key, for a "Get a key" button. `None` when
     /// `dashboard_url` is only documentation or its host can't be recognised.
     pub fn key_page(&self) -> Option<&'static str> {
@@ -2026,6 +2060,75 @@ mod tests {
             assert_eq!(api_key_provider(key).unwrap().key_page(), page, "{key}");
         }
         assert!(api_key_provider("github").unwrap().key_page().is_some());
+    }
+
+    #[test]
+    fn google_api_key_row_has_the_exact_note_and_every_other_row_has_none() {
+        const GOOGLE_NOTE: &str = "Without billing, Google may use what you send to improve its products, except in the EEA, Switzerland and the UK.";
+        let google = api_key_provider("google").unwrap();
+        assert_eq!(google.default_id, "apikey:google");
+        assert_eq!(
+            google.key_page(),
+            Some("https://aistudio.google.com/apikey")
+        );
+        assert_eq!(google.note(), Some(GOOGLE_NOTE));
+        assert!(valid_key_note(GOOGLE_NOTE));
+        assert_eq!(
+            api_key_provider_for_credential("apikey:google").and_then(ApiKeyProvider::note),
+            Some(GOOGLE_NOTE)
+        );
+        assert_eq!(
+            api_key_provider_for_credential("apikey:google:work").and_then(ApiKeyProvider::note),
+            Some(GOOGLE_NOTE)
+        );
+
+        for row in API_KEY_PROVIDERS {
+            if row.key != "google" {
+                assert_eq!(row.note(), None, "{}", row.default_id);
+            }
+        }
+        assert_eq!(API_KEY_NOTES.len(), 1);
+        for (id, note) in API_KEY_NOTES {
+            assert!(api_key_provider_for_credential(id).is_some(), "{id}");
+            assert!(valid_key_note(note), "{id}");
+        }
+    }
+
+    #[test]
+    fn key_note_accepts_200_characters_and_refuses_201() {
+        assert!(valid_key_note(&"a".repeat(199)));
+        assert!(valid_key_note(&"a".repeat(MAX_KEY_NOTE_CHARS)));
+        assert!(!valid_key_note(&"a".repeat(MAX_KEY_NOTE_CHARS + 1)));
+        // The limit counts characters, not UTF-8 bytes.
+        let multibyte = "é".repeat(MAX_KEY_NOTE_CHARS);
+        assert_eq!(multibyte.len(), 2 * MAX_KEY_NOTE_CHARS);
+        assert!(valid_key_note(&multibyte));
+        assert!(!valid_key_note(&"é".repeat(MAX_KEY_NOTE_CHARS + 1)));
+    }
+
+    #[test]
+    fn key_note_refuses_control_characters_backticks_links_and_empty() {
+        for bad in [
+            "",
+            "two\nlines",
+            "carriage\rreturn",
+            "tab\there",
+            "nul\0byte",
+            "escape\u{1b}char",
+            "delete\u{7f}char",
+            "separator\u{2028}char",
+            "paragraph\u{2029}char",
+            "a `code` span",
+            "`",
+            "http",
+            "https",
+            "HTTP://",
+            "go to http there",
+        ] {
+            assert!(!valid_key_note(bad), "accepted {bad:?}");
+        }
+        // Near-miss prose without links or control characters still passes.
+        assert!(valid_key_note("No links, no code spans, plain words."));
     }
 
     #[test]

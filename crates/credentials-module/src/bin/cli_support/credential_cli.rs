@@ -204,14 +204,28 @@ fn read_capped_payload_bytes(path: &str) -> Result<Vec<u8>, CliError> {
     Ok(std::mem::take(&mut *buf))
 }
 
-fn read_put_payload(options: &ParsedOptions, is_cookie: bool) -> Result<Vec<u8>, CliError> {
+fn read_put_payload(
+    options: &ParsedOptions,
+    id: &str,
+    is_cookie: bool,
+) -> Result<Vec<u8>, CliError> {
     // Keep secret bytes out of argv: read a file or stdin, or use the hidden prompt.
     // Ordinary key files lose surrounding whitespace, but a cookie header is sent
     // verbatim upstream, so its bytes cannot be trimmed or normalized.
     match options.optional("--payload-file") {
         Some(path) if is_cookie => read_capped_payload_bytes(&path),
         Some(path) => Ok(read_key_file(&path)?.into_bytes()),
-        None if put_prompt::is_terminal() => put_prompt::payload(is_cookie),
+        None if put_prompt::is_terminal() => {
+            let note = if !is_cookie
+                && options.optional("--kind").is_none_or(|kind| kind == "api_key")
+            {
+                credentials_core::catalog::api_key_provider_for_credential(id)
+                    .and_then(|row| row.note())
+            } else {
+                None
+            };
+            put_prompt::payload(is_cookie, note)
+        }
         None => Err(CliError::Usage(
             "--payload-file <path> is required without a terminal for the hidden interactive prompt".to_string(),
         )),
@@ -358,7 +372,7 @@ pub(super) fn cmd_put(
         MediaChoice::default()
     };
     let payload = if generate_hex.is_none() {
-        read_put_payload(&options, is_cookie)?
+        read_put_payload(&options, &id, is_cookie)?
     } else {
         Vec::new()
     };

@@ -1168,6 +1168,14 @@ pub(super) fn cmd_login(global: &GlobalArgs, args: &[String]) -> Result<Option<S
             super::credential_cli::read_key_file(&path)?
         } else {
             use dialoguer::Password;
+            let note = if put_prompt::is_terminal() && !has_flag(args, "--json") {
+                p.note()
+            } else {
+                None
+            };
+            if let Some(note) = note {
+                eprintln!("{note}");
+            }
             let prompt = format!(
                 "Enter API key for {} ({}; dashboard: {})",
                 p.display_name, p.placeholder, p.dashboard_url

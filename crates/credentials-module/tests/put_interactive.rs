@@ -75,7 +75,11 @@ impl Fixture {
     }
 
     fn terminal(&self, args: &[&str], steps: &[(&str, &[u8], bool)]) -> String {
-        let (status, screen) = terminal_cli::run(self.command(args), steps);
+        self.terminal_from(self.command(args), steps)
+    }
+
+    fn terminal_from(&self, command: Command, steps: &[(&str, &[u8], bool)]) -> String {
+        let (status, screen) = terminal_cli::run(command, steps);
         assert!(
             !screen.contains(VALUE),
             "the hidden value appeared in terminal output"
@@ -2162,6 +2166,145 @@ fn login_other_picker_lists_every_existing_row_before_other() {
         assert!(screen.contains(name), "missing picker row {name}: {screen}");
     }
     assert!(fixture.store().list_meta().unwrap().is_empty());
+}
+
+#[test]
+fn google_key_note_is_on_its_own_line_above_login_key_prompt() {
+    let fixture = Fixture::new();
+    let mut command = fixture.command(&["login", "--provider", "google", "--id", "apikey:google"]);
+    command.env("CORTEXKIT_TEST_BYPASS_VALIDATION", "1");
+    let screen = fixture.terminal_from(
+        command,
+        &[("Enter API key for", b"google-key-note-canary\r", true)],
+    );
+    assert_note_above_prompt(&screen, "Enter API key for");
+    assert_eq!(
+        fixture
+            .store()
+            .get("apikey:google")
+            .unwrap()
+            .payload
+            .expose(),
+        b"google-key-note-canary"
+    );
+}
+
+#[test]
+fn google_key_note_is_above_key_prompt_from_the_login_picker() {
+    let fixture = Fixture::new();
+    let mut command = fixture.command(&["login"]);
+    command.env("CORTEXKIT_TEST_BYPASS_VALIDATION", "1");
+    let screen = fixture.terminal_from(
+        command,
+        &[
+            (LOGIN_PICKER, b"Google AI Studio\r", false),
+            ("Enter API key for", b"google-picker-note-canary\r", true),
+        ],
+    );
+    assert_note_above_prompt(&screen, "Enter API key for");
+    assert_eq!(
+        fixture
+            .store()
+            .get("apikey:google")
+            .unwrap()
+            .payload
+            .expose(),
+        b"google-picker-note-canary"
+    );
+}
+
+#[test]
+fn google_key_note_is_above_value_prompt_for_put_with_and_without_id() {
+    let fixture = Fixture::new();
+    let screen = fixture.terminal(
+        &["put", "--id", "apikey:google"],
+        &[("Value (hidden)", format!("{VALUE}\r").as_bytes(), true)],
+    );
+    assert_note_above_prompt(&screen, "Value (hidden)");
+
+    let interactive = Fixture::new();
+    let screen = interactive.terminal(
+        &["put"],
+        &[
+            ("Credential kind", b"\r", false),
+            ("Provider name", b"google\r", false),
+            ("Continue storing it unchecked?", b"y\r", false),
+            ("Value (hidden)", format!("{VALUE}\r").as_bytes(), true),
+        ],
+    );
+    assert_note_above_prompt(&screen, "Value (hidden)");
+}
+
+#[test]
+fn google_key_note_is_not_printed_for_key_files_at_a_terminal() {
+    let fixture = Fixture::new();
+    let path = fixture.0.join("google-note-file.key");
+    std::fs::write(&path, VALUE).unwrap();
+    let path = path.to_str().unwrap();
+
+    let screen = fixture.terminal(
+        &["put", "--id", "apikey:google", "--payload-file", path],
+        &[],
+    );
+    assert!(!screen.contains(GOOGLE_KEY_NOTE), "{screen}");
+
+    let mut command = fixture.command(&[
+        "login",
+        "--provider",
+        "google",
+        "--id",
+        "apikey:google:file",
+        "--payload-file",
+        path,
+    ]);
+    command.env("CORTEXKIT_TEST_BYPASS_VALIDATION", "1");
+    let (status, screen) = terminal_cli::run(command, &[]);
+    assert!(status.success(), "login from file failed: {screen}");
+    assert!(!screen.contains(GOOGLE_KEY_NOTE), "{screen}");
+}
+
+const GOOGLE_KEY_NOTE: &str = "Without billing, Google may use what you send to improve its products, except in the EEA, Switzerland and the UK.";
+
+fn assert_note_above_prompt(screen: &str, prompt: &str) {
+    // Dialoguer wraps the line in cursor-show escapes and carriage returns.
+    let clean = strip_ansi(screen).replace('\r', "\n");
+    let lines: Vec<&str> = clean
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .collect();
+    let notes: Vec<usize> = lines
+        .iter()
+        .enumerate()
+        .filter(|(_, line)| **line == GOOGLE_KEY_NOTE)
+        .map(|(index, _)| index)
+        .collect();
+    assert_eq!(notes.len(), 1, "expected one note line: {screen}");
+    let index = notes[0];
+    assert!(
+        lines
+            .get(index + 1)
+            .is_some_and(|line| line.contains(prompt)),
+        "note is not right above {prompt}: {screen}"
+    );
+}
+
+fn strip_ansi(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '\u{1b}' && chars.peek() == Some(&'[') {
+            chars.next();
+            for code in chars.by_ref() {
+                if ('@'..='~').contains(&code) {
+                    break;
+                }
+            }
+        } else {
+            out.push(c);
+        }
+    }
+    out
 }
 
 #[test]

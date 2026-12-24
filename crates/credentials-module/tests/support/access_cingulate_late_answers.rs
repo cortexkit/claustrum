@@ -318,6 +318,20 @@ async fn an_answer_returned_by_detach_counts_once_beside_the_feed() {
     assert_eq!(detach_calls(&t.f), [card_id(&body)]);
 }
 
+/// An answered card stays open here until its signed permission arrives.
+#[tokio::test(start_paused = true)]
+async fn an_answered_card_whose_permission_is_on_its_way_is_not_detached() {
+    let mut t = Answers::with_detach().await;
+    let body = t.file(&fleet_agent_card_head("H", 1), "scope", t.now).await;
+    let card = card_id(&body);
+    let (record_id, _, _) = alternative(&body, 0);
+    let signed = container(&body, 0, &t.device);
+    t.feed(vec![grant_answer(&card, &record_id, &signed)]).await;
+    assert!(t.card_active(&card));
+    t.pass_after(60 * SECOND).await;
+    assert_eq!(detach_calls(&t.f), [""; 0]);
+}
+
 #[tokio::test(start_paused = true)]
 async fn nothing_is_detached_before_approvals_declares_it() {
     let mut t = Answers::with_detach().await;

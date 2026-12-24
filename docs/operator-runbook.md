@@ -2555,6 +2555,9 @@ remain visible in history and can still be verified; no new rows use this value.
 | `approver_key_create` | The trusted local desktop had the vault make this computer's approval key; no target, payload hash is the public key's SHA-256 fingerprint. |
 | `approver_key_sign` | The vault signed one approval text after the person answered "Verify it's you" at this computer; no target, payload hash is the SHA-256 of the signed bytes. |
 | `approver_key_delete` | The trusted local desktop had the vault destroy its approval key; no target, payload hash is the public key's SHA-256 fingerprint. |
+| `approver_tap_key_create` | The trusted local desktop had the vault make this computer's key for everyday permissions; no target, payload hash is the public key's SHA-256 fingerprint. |
+| `approver_tap_key_delete` | The key for everyday permissions was destroyed, by the trusted local desktop or because this computer's approval key was removed or replaced; no target, payload hash is the public key's SHA-256 fingerprint. |
+| `approver_tap_signed` | The vault signed one everyday permission after a press, without "Verify it's you"; no target, payload hash is the SHA-256 of the signed bytes. |
 | `secret_deposit_key_create` | Vault bootstrap creates the dedicated deposit key; target `kem:secret-deposit:1`, payload fields: key id. |
 | `secret_phone_gate_set` | Operator changes the phone mapping gate; no target, payload fields: enabled. |
 | `secret_dev_desktop_approvals_set` | Not written any more. An older vault recorded here that its operator allowed or refused desktop approvals without a device key; no target, payload fields: enabled (`true`/`false`). |

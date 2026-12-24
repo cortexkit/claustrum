@@ -7,12 +7,14 @@
 //! refused instead of being signed unseen. The only words from elsewhere are the names of a
 //! Fonso and a bot, which stand beside or for an id that the text itself holds.
 
+use base64::prelude::{Engine as _, BASE64_URL_SAFE_NO_PAD};
 use cingulate_grant::{
     Decision, GrantPayload, Holder, RecordFacts, Resource, ResourceKind, Row, SecretDestination,
     SecretKind, Subject, SubjectKind,
 };
 use cortexkit_fleet_records::{list_signing_input, signing_input, Computers, Record, Signer};
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 use std::collections::HashSet;
 
 use crate::{
@@ -89,6 +91,9 @@ pub struct ApprovalText {
     pub payloads: Option<Vec<Vec<u8>>>,
     /// Signed together with the records of the same card.
     pub envelope: Option<CardEnvelope>,
+    /// The statement by which this key approves the vault's second key. It is signed by
+    /// itself after the same answer, beside permission records only.
+    pub tap_statement: Option<Vec<u8>>,
 }
 
 /// The `ck-secret-use-envelope/v1` of a card that also has permission records.
@@ -102,9 +107,42 @@ pub struct CardEnvelope {
 /// one, and signing consumes it.
 pub struct SignableText {
     input: Vec<u8>,
+    tap_statement: Option<Vec<u8>>,
     question: String,
+    /// What the question was written for, as [`question_digest`] gives it.
+    question_digest: [u8; 32],
     key_fingerprint: String,
+    tap_key: Option<Vec<u8>>,
 }
+
+/// Names everything that one answer lets the vault sign: SHA-256 of the input or, with a
+/// statement about the second key, SHA-256 over the digests of the input and the statement.
+fn question_digest(input: &[u8], tap_statement: Option<&[u8]>) -> [u8; 32] {
+    let input = Sha256::digest(input);
+    let Some(statement) = tap_statement else {
+        return input.into();
+    };
+    let mut both = Sha256::new();
+    both.update(input);
+    both.update(Sha256::digest(statement));
+    both.finalize().into()
+}
+
+/// The text by which the first key approves the second one, as Connected Devices takes it.
+/// Neither value has a character that JSON would escape.
+pub fn tap_key_statement(fingerprint: &str, tap_public_key: &[u8]) -> Vec<u8> {
+    let key = BASE64_URL_SAFE_NO_PAD.encode(tap_public_key);
+    format!(
+        r#"{{"approval_key_fingerprint":"{fingerprint}","tap_public_key_b64url":"{key}","v":"{TAP_KEY_STATEMENT}"}}"#
+    )
+    .into_bytes()
+}
+
+const TAP_KEY_STATEMENT: &str = "ck-tap-key/v1";
+const TAP_KEY_QUESTION: &str =
+    "Say yes to everyday things on your computers with one press, without this check.";
+/// Ends the question about a card when the second key is approved with it.
+const TAP_KEY_ENDING: &str = " From then on, everyday permissions need only a press.";
 
 impl std::fmt::Debug for SignableText {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -117,8 +155,16 @@ impl SignableText {
         &self.question
     }
 
-    pub(super) fn input(&self) -> &[u8] {
-        &self.input
+    /// The input and the statement about the second key, if they are what the question was
+    /// written for.
+    pub(super) fn confirmed(&self) -> Option<(&[u8], Option<&[u8]>)> {
+        let texts = (self.input.as_slice(), self.tap_statement.as_deref());
+        (question_digest(texts.0, texts.1) == self.question_digest).then_some(texts)
+    }
+
+    /// The second key that the text approves. The vault must still hold it when it signs.
+    pub(super) fn tap_key(&self) -> Option<&[u8]> {
+        self.tap_key.as_deref()
     }
 
     pub(super) fn key_fingerprint(&self) -> &str {
@@ -142,6 +188,9 @@ pub struct Reader<'a> {
 struct Known<'a> {
     reader: &'a Reader<'a>,
     member: Option<String>,
+    /// The only statement about a second key that may be signed: about the one the vault
+    /// holds, for the key that is to sign.
+    tap_statement: Option<Vec<u8>>,
     bot_name: &'a dyn Fn(&str) -> Option<String>,
 }
 
@@ -170,19 +219,32 @@ impl EncryptedStore {
         reader: &Reader<'_>,
         text: &ApprovalText,
     ) -> Result<Result<SignableText, TextNotSignable>, StoreOpError> {
-        let member = self
+        let (member, tap_key) = self
             .store
-            .with_conn(|conn| federation_store::read_setting(conn, SELF_MEMBER_SETTING))
+            .with_conn(|conn| {
+                Ok((
+                    federation_store::read_setting(conn, SELF_MEMBER_SETTING)?,
+                    self.usable_tap_key(conn, reader.machine)?,
+                ))
+            })
             .map_err(StoreOpError::from)?;
         let known = Known {
             reader,
             member,
+            tap_statement: tap_key
+                .as_ref()
+                .map(|key| tap_key_statement(reader.fingerprint, key)),
             bot_name: &|app_id| self.bot_name(app_id).ok().flatten(),
         };
+        let approves_tap_key =
+            text.tap_statement.is_some() || known.tap_statement.as_ref() == Some(&text.input);
         Ok(read_question(&known, text).map(|question| SignableText {
             input: text.input.clone(),
+            tap_statement: text.tap_statement.clone(),
             question,
+            question_digest: question_digest(&text.input, text.tap_statement.as_deref()),
             key_fingerprint: reader.fingerprint.to_owned(),
+            tap_key: tap_key.filter(|_| approves_tap_key),
         }))
     }
 }
@@ -190,6 +252,7 @@ impl EncryptedStore {
 fn read_question(known: &Known<'_>, text: &ApprovalText) -> Result<String, TextNotSignable> {
     let (input, statements) = (text.input.as_slice(), text.statements.as_slice());
     let head: Value = serde_json::from_slice(input).map_err(|_| Unreadable)?;
+    need(text.tap_statement.is_none() || text.tap_statement == known.tap_statement)?;
     match head.get("kind").and_then(Value::as_str) {
         Some("fleet-signature/v1") => {
             need(statements.len() == 1 && text.envelope.is_none())?;
@@ -213,7 +276,7 @@ fn read_question(known: &Known<'_>, text: &ApprovalText) -> Result<String, TextN
         }
         _ => {}
     }
-    need(text.payloads.is_none() && text.envelope.is_none())?;
+    need(text.payloads.is_none() && text.envelope.is_none() && text.tap_statement.is_none())?;
     let one = || match statements {
         [statement] => Ok(statement.as_slice()),
         _ => Err(Unreadable),
@@ -227,6 +290,10 @@ fn read_question(known: &Known<'_>, text: &ApprovalText) -> Result<String, TextN
         Some("ck-manifest-binding-envelope/v1") => manifest_envelope(known, input, one()?),
         Some("ck-vault-access-envelope/v1") => access_envelope(known, input, one()?),
         Some("ck-vault-recovery-passkey-envelope/v1") => passkey_envelope(known, input, one()?),
+        Some(TAP_KEY_STATEMENT) => {
+            let expected = known.tap_statement.as_deref();
+            need(one()? == input && expected == Some(input)).map(|()| TAP_KEY_QUESTION.to_owned())
+        }
         _ => Err(Unreadable),
     };
     Ok(question?)
@@ -234,13 +301,8 @@ fn read_question(known: &Known<'_>, text: &ApprovalText) -> Result<String, TextN
 
 /// The other computers refuse a text issued later than their clock. Signing one would store
 /// up an approval for later, while the question speaks of now.
-fn not_from_the_future(known: &Known<'_>, issued_at_ms: u64) -> Read<()> {
-    need(
-        issued_at_ms
-            <= known
-                .now_ms
-                .saturating_add(SECRET_ISSUE_SKEW_LIMIT_MS as u64),
-    )
+fn not_from_the_future(now_ms: u64, issued_at_ms: u64) -> Read<()> {
+    need(issued_at_ms <= now_ms.saturating_add(SECRET_ISSUE_SKEW_LIMIT_MS as u64))
 }
 
 // ---- the question --------------------------------------------------------------------
@@ -376,11 +438,36 @@ fn named(mut parts: Vec<Part>, shown: usize, count: usize, noun: &str) -> Vec<Pa
     parts
 }
 
-fn fits_whole(parts: &[Part]) -> bool {
+/// The question about a card. With the second key it ends with the sentence about that key,
+/// which stays whole. What isn't needed to name the first permission gives way to it: the
+/// list of actions, and the second mention of how many permissions there are.
+fn card_question(
+    first: impl Fn() -> Read<Vec<Part>>,
+    count: usize,
+    mut full: Vec<Part>,
+    with_tap_key: bool,
+) -> Read<String> {
+    if !with_tap_key {
+        return compose(full);
+    }
+    full.push(words(TAP_KEY_ENDING));
+    compose(full).or_else(|_| {
+        let mut short = first()?;
+        if count > 1 {
+            short.push(words(format!(", and {} more", count - 1)));
+        }
+        short.push(words("."));
+        short.push(words(TAP_KEY_ENDING));
+        compose(short)
+    })
+}
+
+/// Whether nothing has to be cut when `ending` follows.
+fn fits_whole(parts: &[Part], ending: &str) -> bool {
     let length = |part: &Part| match part {
         Words(text) | Name(text) | Destination(text) | Detail(text) => text.chars().count(),
     };
-    parts.iter().map(length).sum::<usize>() <= MAX_OPERATOR_SUMMARY_SCALARS
+    parts.iter().map(length).sum::<usize>() + ending.chars().count() <= MAX_OPERATOR_SUMMARY_SCALARS
 }
 
 fn duration_words(duration: &str) -> Read<&'static str> {
@@ -439,7 +526,7 @@ fn permission_card(
     let mut records = Vec::new();
     for (index, (record, payload)) in text.statements.iter().zip(payloads).enumerate() {
         let read = need(seen.insert(record))
-            .and_then(|()| permission_record(known, record, payload))
+            .and_then(|()| permission_record(known.now_ms, record, payload))
             .map_err(|fault| fault.at(FaultyPart::Record(index)))?;
         records.push(read);
     }
@@ -462,6 +549,7 @@ fn permission_card(
         .collect();
     let (first_record, first_row) = *rows.first().ok_or(Unreadable)?;
     let first = || permission(known, first_record, first_row);
+    let with_tap_key = text.tap_statement.is_some();
     if text.statements.len() == 1 && envelope.is_none() {
         let mut parts = with_number(first()?, rows.len(), "permissions");
         if rows.len() == 1 && first_row.subject().kind != SubjectKind::Secret {
@@ -479,7 +567,7 @@ fn permission_card(
             parts.push(words(" Allowed: "));
             parts.push(Detail(labels.join(", ")));
         }
-        return Ok(compose(parts)?);
+        return Ok(card_question(first, rows.len(), parts, with_tap_key)?);
     }
 
     let count = rows.len() + envelope.as_ref().map_or(0, |envelope| envelope.count);
@@ -492,11 +580,13 @@ fn permission_card(
     both.push(words(if count == 2 { ", and " } else { ", " }));
     both.extend(continued(second));
     let both = named(both, 2, count, "permissions");
-    Ok(compose(if fits_whole(&both) {
+    let ending = if with_tap_key { TAP_KEY_ENDING } else { "" };
+    let full = if fits_whole(&both, ending) {
         both
     } else {
         with_number(first()?, count, "permissions")
-    })?)
+    };
+    Ok(card_question(first, count, full, with_tap_key)?)
 }
 
 /// The same request inside a sentence that has already begun.
@@ -509,7 +599,7 @@ fn continued(mut parts: Vec<Part>) -> Vec<Part> {
     parts
 }
 
-fn permission_record(known: &Known<'_>, record: &[u8], payload: &[u8]) -> Read<PermissionRecord> {
+fn permission_record(now_ms: u64, record: &[u8], payload: &[u8]) -> Read<PermissionRecord> {
     let record = Record::decode(record).map_err(|_| Unreadable)?;
     let Record::Grant(grant) = &record else {
         return Err(Unreadable);
@@ -517,7 +607,7 @@ fn permission_record(known: &Known<'_>, record: &[u8], payload: &[u8]) -> Read<P
     let Computers::Listed(computers) = &grant.computers else {
         return Err(Unreadable);
     };
-    not_from_the_future(known, grant.issued_at_ms)?;
+    not_from_the_future(now_ms, grant.issued_at_ms)?;
     let payload = GrantPayload::decode(
         payload,
         RecordFacts {
@@ -684,6 +774,60 @@ fn resource_parts(resource: &Resource) -> Vec<Part> {
     }
 }
 
+// ---- the second key -------------------------------------------------------------------
+
+/// One permission record that a person answered with a press, without "Verify it's you".
+#[derive(Clone)]
+pub struct TapText {
+    pub input: Vec<u8>,
+    /// The record that `input` names by its digest.
+    pub statement: Vec<u8>,
+    /// The grant payload that the record names.
+    pub payload: Vec<u8>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TapRefusal {
+    KeyMissing,
+    NotSignable,
+    /// A readable permission that needs the first key and so a check of the person.
+    NotEveryday,
+}
+
+/// Whether a press is enough for this permission.
+///
+/// This is to be the answer of `everyday(&GrantPayload)` in `cingulate-grant`, which every
+/// guard asks as well. No published version has that function yet, so nothing is everyday.
+/// The vault never decides this by a list of its own: two lists would come to differ.
+pub(super) fn is_everyday(_payload: &GrantPayload) -> bool {
+    false
+}
+
+/// Read `text` completely for the second key with `fingerprint`. Nobody reads a question
+/// here, so anything but one plain permission is refused.
+pub(super) fn check_tap_text(
+    fingerprint: &str,
+    now_ms: u64,
+    text: &TapText,
+    everyday: impl Fn(&GrantPayload) -> bool,
+) -> Result<(), TapRefusal> {
+    let read = permission_record(now_ms, &text.statement, &text.payload)
+        .map_err(|_| TapRefusal::NotSignable)?;
+    let signer = Signer::Device {
+        fingerprint: fingerprint.to_owned(),
+    };
+    if signing_input(&read.record, &signer) != text.input
+        || read.payload.decision() != Decision::Use
+    {
+        return Err(TapRefusal::NotSignable);
+    }
+    // For what the vault itself guards, nothing is everyday, whatever the library says.
+    if read.payload.issuer() == crate::contract::MODULE_ID || !everyday(&read.payload) {
+        return Err(TapRefusal::NotEveryday);
+    }
+    Ok(())
+}
+
 // ---- saved secrets, local programs, automations and deletes ----------------------------
 
 /// A statement of a `ck-secret-use-envelope/v1` item.
@@ -708,7 +852,7 @@ struct SecretCard {
 fn secret_envelope(known: &Known<'_>, input: &[u8], statements: &[Vec<u8>]) -> Read<SecretCard> {
     let envelope =
         ApprovalEnvelope::parse_canonical(input, known.fingerprint).map_err(|_| Unreadable)?;
-    not_from_the_future(known, envelope.issued_at_ms)?;
+    not_from_the_future(known.now_ms, envelope.issued_at_ms)?;
     need(statements.len() == envelope.items.len())?;
     let delete = envelope.decision == "delete";
     let mut first = None;
@@ -1129,7 +1273,7 @@ fn asker_parts(known: &Known<'_>, call: &SecretUse) -> Option<Vec<Part>> {
 fn manifest_envelope(known: &Known<'_>, input: &[u8], statement: &[u8]) -> Read<String> {
     let envelope = ManifestBindingEnvelope::parse_canonical(input, known.fingerprint)
         .map_err(|_| Unreadable)?;
-    not_from_the_future(known, envelope.issued_at_ms)?;
+    not_from_the_future(known.now_ms, envelope.issued_at_ms)?;
     need(sha256_hex_of_bytes(statement) == envelope.statement_sha256)?;
     let read: ManifestBindingStatement =
         serde_json::from_slice(statement).map_err(|_| Unreadable)?;
@@ -1159,7 +1303,7 @@ fn manifest_envelope(known: &Known<'_>, input: &[u8], statement: &[u8]) -> Read<
 fn access_envelope(known: &Known<'_>, input: &[u8], statement: &[u8]) -> Read<String> {
     let envelope =
         parse_desktop_access_envelope(input, known.fingerprint).map_err(|_| Unreadable)?;
-    not_from_the_future(known, envelope.issued_at_ms)?;
+    not_from_the_future(known.now_ms, envelope.issued_at_ms)?;
     need(sha256_hex_of_bytes(statement) == envelope.statement_sha256)?;
     let read = AccessStatement::decode(statement).ok_or(Unreadable)?;
     need(read.request_id == envelope.request_id)?;
@@ -1194,7 +1338,7 @@ fn access_envelope(known: &Known<'_>, input: &[u8], statement: &[u8]) -> Read<St
 fn passkey_envelope(known: &Known<'_>, input: &[u8], statement: &[u8]) -> Read<String> {
     let envelope =
         passkey_phone::Envelope::from_bytes(input, known.fingerprint).map_err(|_| Unreadable)?;
-    not_from_the_future(known, envelope.issued_at_ms)?;
+    not_from_the_future(known.now_ms, envelope.issued_at_ms)?;
     need(sha256_hex_of_bytes(statement) == envelope.statement_sha256)?;
     let read = passkey_phone::Statement::from_bytes(statement).map_err(|_| Unreadable)?;
     need(read.request_id == envelope.request_id)?;
@@ -1228,6 +1372,45 @@ mod tests {
         }
         assert!(ask(64, 300).starts_with(&format!("{} for h", "n".repeat(64))));
         assert!(ask(300, 17).contains(&format!(" for {} once", "h".repeat(17))));
+    }
+
+    #[test]
+    fn approver_question_digest_covers_the_input_and_the_second_keys_statement() {
+        let hex = |digest: [u8; 32]| -> String {
+            digest.iter().map(|byte| format!("{byte:02x}")).collect()
+        };
+        // Computed with another program: SHA-256 over the two digests, the input's first.
+        assert_eq!(
+            hex(question_digest(b"input", Some(b"statement"))),
+            "79cb00e9f1ee03f4687a22c4add7246ccd329c595f8eeb8e5365c9ea29d74631"
+        );
+        assert_eq!(
+            hex(question_digest(b"input", None)),
+            "c96c6d5be8d08a12e7b5cdc1b207fa6b2430974c86803d8891675e76fd992c20"
+        );
+
+        let asked = |input: &[u8], statement: Option<&[u8]>| SignableText {
+            input: input.to_vec(),
+            tap_statement: statement.map(<[u8]>::to_vec),
+            question: String::new(),
+            question_digest: question_digest(b"input", Some(b"statement")),
+            key_fingerprint: String::new(),
+            tap_key: None,
+        };
+        let same = asked(b"input", Some(b"statement"));
+        assert_eq!(
+            same.confirmed(),
+            Some((b"input".as_slice(), Some(b"statement".as_slice())))
+        );
+        // The question was about both, so a change of either one leaves nothing to sign.
+        for changed in [
+            asked(b"other", Some(b"statement")),
+            asked(b"input", Some(b"other")),
+            asked(b"input", None),
+            asked(b"statement", Some(b"input")),
+        ] {
+            assert_eq!(changed.confirmed(), None);
+        }
     }
 
     /// Two long names around `words`, so that each gets half of what the words leave.

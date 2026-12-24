@@ -1,8 +1,10 @@
-//! `approver.*`: the approval key the vault keeps for a computer that can't keep one itself.
+//! `approver.*`: the approval keys the vault keeps for this computer.
 //!
-//! Only this computer's Alfonso may call these, and nothing is signed before a person has
-//! answered "Verify it's you" at this computer. See the wire contract, "This computer's
-//! approval key in the vault".
+//! The first key is for a computer that can't keep one itself. Nothing is signed with it
+//! before a person has answered "Verify it's you" at this computer. The second one, the tap
+//! key, is for everyday permissions, which need only a press. Only this computer's Alfonso
+//! may call these operations. See the wire contract, "This computer's approval key in the
+//! vault" and "The key for everyday permissions".
 
 use std::{
     cell::RefCell,
@@ -18,7 +20,7 @@ use credentials_core::{
     store::{
         approver_key::{
             ApprovalText, CardEnvelope, FaultyPart, HeldApproverKey, NewApproverKey, Reader,
-            SignableText, MAX_CARD_DIGESTS,
+            SignableText, TapRefusal, TapText, MAX_CARD_DIGESTS,
         },
         fleet_records::DesktopKeyChange,
     },
@@ -50,6 +52,12 @@ pub(crate) const STATUS: &str = "approver.key_status";
 pub(crate) const CREATE: &str = "approver.key_create";
 pub(crate) const SIGN: &str = "approver.sign";
 pub(crate) const DELETE: &str = "approver.key_delete";
+pub(crate) const TAP_STATUS: &str = "approver.tap_key_status";
+pub(crate) const TAP_CREATE: &str = "approver.tap_key_create";
+pub(crate) const TAP_SIGN: &str = "approver.tap_sign";
+pub(crate) const TAP_DELETE: &str = "approver.tap_key_delete";
+// The manifest names no capability for the tap key while the vault finds no permission
+// everyday and so signs nothing with it.
 
 const REGISTER: &str = "callosum.vault_approval_key_register";
 const REMOVE: &str = "callosum.vault_approval_key_remove";
@@ -60,6 +68,10 @@ pub(crate) enum Op {
     Create,
     Sign,
     Delete,
+    TapStatus,
+    TapCreate,
+    TapSign,
+    TapDelete,
 }
 
 impl Op {
@@ -69,6 +81,10 @@ impl Op {
             CREATE => Some(Self::Create),
             SIGN => Some(Self::Sign),
             DELETE => Some(Self::Delete),
+            TAP_STATUS => Some(Self::TapStatus),
+            TAP_CREATE => Some(Self::TapCreate),
+            TAP_SIGN => Some(Self::TapSign),
+            TAP_DELETE => Some(Self::TapDelete),
             _ => None,
         }
     }
@@ -83,6 +99,8 @@ pub(crate) struct Keeper {
     wake: Notify,
     #[cfg(test)]
     fixed_scalar: std::sync::OnceLock<[u8; 32]>,
+    #[cfg(test)]
+    fixed_tap_scalar: std::sync::OnceLock<[u8; 32]>,
     #[cfg(test)]
     pass_completed: Notify,
 }
@@ -100,6 +118,14 @@ impl Keeper {
         }
         NewApproverKey::generate()
     }
+
+    fn new_tap_key(&self) -> Result<NewApproverKey, StoreOpError> {
+        #[cfg(test)]
+        if let Some(scalar) = self.fixed_tap_scalar.get() {
+            return Ok(NewApproverKey::from_scalar_for_test(scalar));
+        }
+        NewApproverKey::generate()
+    }
 }
 
 #[derive(Deserialize)]
@@ -112,6 +138,8 @@ struct SignWire<'a> {
     payloads_b64url: Option<Vec<&'a str>>,
     #[serde(default, borrow, deserialize_with = "present")]
     envelope: Option<EnvelopeWire<'a>>,
+    #[serde(default, borrow, deserialize_with = "present")]
+    tap_statement_b64url: Option<&'a str>,
 }
 
 #[derive(Deserialize)]
@@ -120,6 +148,27 @@ struct EnvelopeWire<'a> {
     envelope_b64url: &'a str,
     #[serde(borrow)]
     statements_b64url: Vec<&'a str>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TapSignWire<'a> {
+    input_b64url: &'a str,
+    statement_b64url: &'a str,
+    payload_b64url: &'a str,
+}
+
+fn tap_sign_params(params: &Value) -> Option<TapText> {
+    if !params.is_object() {
+        return None;
+    }
+    let wire = TapSignWire::deserialize(params).ok()?;
+    let decode = |text: &str| URL_SAFE_NO_PAD.decode(text).ok();
+    Some(TapText {
+        input: decode(wire.input_b64url)?,
+        statement: decode(wire.statement_b64url)?,
+        payload: decode(wire.payload_b64url)?,
+    })
 }
 
 /// An explicit null is not an absent member.
@@ -159,6 +208,10 @@ fn sign_params(params: &Value) -> Option<ApprovalText> {
             }
             None => None,
         },
+        tap_statement: match wire.tap_statement_b64url {
+            Some(statement) => Some(decode(statement)?),
+            None => None,
+        },
     })
 }
 
@@ -166,6 +219,7 @@ fn sign_params(params: &Value) -> Option<ApprovalText> {
 enum Refusal {
     KeyMissing,
     NotSignable(Option<FaultyPart>),
+    NotEveryday,
     Declined,
     PasswordMissing,
     PresenceUnavailable,
@@ -186,6 +240,7 @@ impl Refusal {
         let (code, class) = match self {
             Self::KeyMissing => ("approver_key_missing", "permanent"),
             Self::NotSignable(_) => ("text_not_signable", "permanent"),
+            Self::NotEveryday => ("not_everyday", "permanent"),
             Self::Declined => ("operator_declined", "permanent"),
             Self::PasswordMissing => ("account_password_missing", "permanent"),
             Self::PresenceUnavailable => ("operator_presence_unavailable", "transient"),
@@ -225,6 +280,13 @@ pub(crate) async fn serve(
         Op::Status if empty => status(surface).await?,
         Op::Create if empty => create(surface, client).await?,
         Op::Delete if empty => delete(surface, client).await?,
+        Op::TapStatus if empty => tap_status(surface).await?,
+        Op::TapCreate if empty => tap_create(surface).await?,
+        Op::TapDelete if empty => tap_delete(surface).await?,
+        Op::TapSign => match tap_sign_params(&params) {
+            Some(text) => tap_sign(surface, text).await?,
+            None => return bad_params(writer, header).await,
+        },
         Op::Sign => {
             let Some(text) = sign_params(&params) else {
                 return bad_params(writer, header).await;
@@ -388,6 +450,69 @@ async fn delete(
     Ok(Ok(Some(json!({"state": "none"}))))
 }
 
+async fn tap_status(surface: &Arc<ReadSurface>) -> Result<Answer, ModuleError> {
+    let Some(machine) = machine(surface) else {
+        return Ok(Ok(Some(json!({"state": "none"}))));
+    };
+    let store = Arc::clone(surface.store());
+    let key = blocking_task(move || store.approver_tap_key(&machine)).await?;
+    Ok(key
+        .map(|key| {
+            Some(match key {
+                Some(key) => held(&key),
+                None => json!({"state": "none"}),
+            })
+        })
+        .map_err(Refusal::from))
+}
+
+/// Asks nobody and registers nothing: the key counts nowhere until the first approval key
+/// has signed for it, and that signature takes the person's answer.
+async fn tap_create(surface: &Arc<ReadSurface>) -> Result<Answer, ModuleError> {
+    // The key is bound to this computer, so one without an identity can't have it.
+    let Some(machine) = machine(surface) else {
+        return Ok(Err(Refusal::RegistrationUnavailable));
+    };
+    let kept = Arc::clone(surface);
+    let key = blocking_task(move || {
+        let new = kept.approver_key.new_tap_key()?;
+        kept.store().keep_approver_tap_key(&machine, new)
+    })
+    .await?;
+    Ok(key.map(|key| Some(held(&key))).map_err(Refusal::from))
+}
+
+/// Asks nobody: the person's press in Alfonso is the answer, and only for a permission that
+/// needs no more than that.
+async fn tap_sign(surface: &Arc<ReadSurface>, text: TapText) -> Result<Answer, ModuleError> {
+    let Some(machine) = machine(surface) else {
+        return Ok(Err(Refusal::KeyMissing));
+    };
+    let store = Arc::clone(surface.store());
+    let now_ms = callosum_fleet::now_ms();
+    let signed =
+        blocking_task(move || store.sign_approver_tap_text(&machine, now_ms, &text)).await?;
+    Ok(match signed {
+        Ok(Ok(signature)) => Ok(Some(
+            json!({"signature_b64url": URL_SAFE_NO_PAD.encode(signature)}),
+        )),
+        Ok(Err(refusal)) => Err(match refusal {
+            TapRefusal::KeyMissing => Refusal::KeyMissing,
+            TapRefusal::NotSignable => Refusal::NotSignable(None),
+            TapRefusal::NotEveryday => Refusal::NotEveryday,
+        }),
+        Err(error) => Err(error.into()),
+    })
+}
+
+async fn tap_delete(surface: &Arc<ReadSurface>) -> Result<Answer, ModuleError> {
+    let store = Arc::clone(surface.store());
+    let deleted = blocking_task(move || store.delete_approver_tap_key()).await?;
+    Ok(deleted
+        .map(|()| Some(json!({"state": "none"})))
+        .map_err(Refusal::from))
+}
+
 async fn sign(
     surface: &Arc<ReadSurface>,
     admin: &AdminSurface,
@@ -437,11 +562,15 @@ async fn sign(
         return Ok(Ok(None));
     }
     let store = Arc::clone(surface.store());
-    let signature = blocking_task(move || store.sign_approver_text(&machine, text)).await?;
-    Ok(match signature {
-        Ok(Some(signature)) => Ok(Some(
-            json!({"signature_b64url": URL_SAFE_NO_PAD.encode(signature)}),
-        )),
+    let signed = blocking_task(move || store.sign_approver_text(&machine, text)).await?;
+    Ok(match signed {
+        Ok(Some(signed)) => {
+            let mut reply = json!({"signature_b64url": URL_SAFE_NO_PAD.encode(signed.input)});
+            if let Some(signature) = signed.tap_statement {
+                reply["tap_signature_b64url"] = json!(URL_SAFE_NO_PAD.encode(signature));
+            }
+            Ok(Some(reply))
+        }
         Ok(None) => Err(Refusal::KeyMissing),
         Err(error) => Err(error.into()),
     })

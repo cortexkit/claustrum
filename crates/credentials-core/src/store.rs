@@ -131,6 +131,8 @@ const BOT_GROUP_CARDS_SCHEMA_VERSION: u32 = 87;
 const FLEET_ACTION_REMOVALS_SCHEMA_VERSION: u32 = 88;
 /// The permissions of a former fleet that one card asks to keep after a join.
 const FLEET_JOIN_SCHEMA_VERSION: u32 = 89;
+/// A second approval key, which signs everyday permissions without a check of the person.
+const APPROVER_TAP_KEY_SCHEMA_VERSION: u32 = 90;
 #[path = "store_this_computer_only.rs"]
 mod this_computer_only;
 pub use this_computer_only::{
@@ -2844,7 +2846,7 @@ impl EncryptedStore {
                 module_secrets::rotate_module_secrets_tx(tx, old_key, &new_key, &mut report)?;
                 fleet_store::rotate_fleet_epochs_tx(tx, old_key, &new_key)?;
                 agent_moves::rotate_staging_tx(tx, old_key, &new_key)?;
-                approver_key::rotate_tx(tx, old_key, &new_key)?;
+                approver_key::rotate_tx(tx, old_key, &new_key, &audit_key)?;
                 tx.execute("DELETE FROM stored_tokens", [])?;
                 recovery::reseal_recovery_key_tx(tx, old_key, &new_key)
                     .map_err(|error| rusqlite_err(&error.to_string()))?;

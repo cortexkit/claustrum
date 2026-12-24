@@ -23,6 +23,8 @@ use credentials_core::{
 use p256::ecdsa::{signature::Signer as _, Signature, SigningKey};
 use ring::signature::{Ed25519KeyPair, KeyPair};
 
+#[path = "../../tests/fixtures/fleet_deny_sign_producer.rs"]
+mod deny_producer;
 #[path = "../../tests/fixtures/fleet_revoke_producer.rs"]
 mod producer;
 #[path = "../../tests/fixtures/permissions_secret_fleet_producer.rs"]

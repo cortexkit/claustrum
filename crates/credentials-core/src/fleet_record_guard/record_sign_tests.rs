@@ -1,5 +1,6 @@
 use super::*;
 use crate::{fleet::RECORD_KEY_ID, signing::ed25519_public_bytes};
+use cortexkit_fleet_records::{Deny, DenyLift, Kind, LiftedDeny, Setting, SettingSubject};
 use ring::signature::{UnparsedPublicKey, ED25519};
 use rusqlite::params;
 
@@ -19,12 +20,25 @@ fn other_issuer_revoke() -> Revoke {
     }
 }
 
+fn deny() -> Deny {
+    Deny {
+        id: id(3),
+        fleet_id: FLEET.into(),
+        issuer: "plexus".into(),
+        computers: Computers::Fleet,
+        payload_digest: records::fingerprint(DENY_PAYLOAD),
+        issued_at_ms: NOW,
+    }
+}
+
+const DENY_PAYLOAD: &[u8] = br#"{"forbids":"test-only"}"#;
+
 fn public_key(store: &EncryptedStore) -> [u8; 32] {
     let key = store.get(RECORD_KEY_ID).unwrap();
     ed25519_public_bytes(std::str::from_utf8(key.payload.expose()).unwrap()).unwrap()
 }
 
-fn verify_revoke_signature(
+fn verify_computer_signature(
     store: &EncryptedStore,
     record: &Record,
     machine: &str,
@@ -127,6 +141,194 @@ fn revoke_sign_accepts_five_minutes_ahead_and_refuses_one_ms_more() {
 }
 
 #[test]
+fn deny_sign_checks_machine_address_fleet_time_and_issuer_in_order() {
+    let (_dir, _, store) = rig();
+    let guard = FleetRecordGuard::new(MACHINE.into());
+    let check = |guard, deny: &Deny, code, class| {
+        assert_eq!(
+            sign_record(
+                &store,
+                guard,
+                &record_sign_input(&Record::Deny(deny.clone())),
+                NOW
+            )
+            .unwrap_err(),
+            RecordSignRefusal { code, class },
+        );
+    };
+
+    let mut deny = Deny {
+        issuer: "claustrum".into(),
+        computers: Computers::Listed(vec![OTHER.into()]),
+        issued_at_ms: NOW + 300_001,
+        ..deny()
+    };
+    check(None, &deny, "machine_id_unavailable", "transient");
+    check(Some(&guard), &deny, "deny_not_addressed", "permanent");
+    deny.computers = Computers::Listed(vec![MACHINE.into(), OTHER.into()]);
+    check(Some(&guard), &deny, "deny_not_addressed", "permanent");
+    deny.computers = Computers::Listed(vec![MACHINE.into()]);
+    check(Some(&guard), &deny, "no_current_fleet", "permanent");
+    fleet(&store, FLEET_B);
+    check(Some(&guard), &deny, "fleet_mismatch", "permanent");
+    fleet(&store, FLEET);
+    check(Some(&guard), &deny, "issued_in_future", "permanent");
+    deny.issued_at_ms = NOW;
+    check(Some(&guard), &deny, "deny_not_requested", "permanent");
+}
+
+#[test]
+fn deny_sign_accepts_five_minutes_ahead_and_refuses_one_ms_more() {
+    let (_dir, _, store) = rig();
+    let guard = FleetRecordGuard::new(MACHINE.into());
+    fleet(&store, FLEET);
+    store.ensure_fleet_keys(1).unwrap();
+    let sign = |issued_at_ms| {
+        let deny = Deny {
+            issued_at_ms,
+            ..deny()
+        };
+        let input = record_sign_input(&Record::Deny(deny));
+        sign_record(&store, Some(&guard), &input, NOW)
+    };
+    assert!(sign(NOW + 300_000).is_ok());
+    assert_eq!(sign(NOW + 300_001).unwrap_err().code, "issued_in_future");
+}
+
+/// The published verifier, with this vault's record key as the only trusted key.
+struct ThisComputer([u8; 32]);
+
+impl records::KeyBook for ThisComputer {
+    fn device(&self, _: &str) -> Option<DeviceKey> {
+        None
+    }
+
+    fn computer(&self, box_id: &str) -> Vec<[u8; 32]> {
+        (box_id == MACHINE).then_some(self.0).into_iter().collect()
+    }
+}
+
+#[test]
+fn a_signed_deny_verifies_on_every_computer_it_names() {
+    let (_dir, _, store) = rig();
+    let guard = FleetRecordGuard::new(MACHINE.into());
+    fleet(&store, FLEET);
+    store.ensure_fleet_keys(1).unwrap();
+    let keys = ThisComputer(public_key(&store));
+
+    for (computers, elsewhere) in [
+        (Computers::Fleet, true),
+        (Computers::Listed(vec![MACHINE.into()]), false),
+    ] {
+        let record = Record::Deny(Deny {
+            computers,
+            ..deny()
+        });
+        let signed = sign_record(&store, Some(&guard), &record_sign_input(&record), NOW).unwrap();
+        let signature = URL_SAFE_NO_PAD.decode(&signed.signature_b64url).unwrap();
+        let container =
+            records::encode_container(&record, &signed.signer, &signature, Some(DENY_PAYLOAD))
+                .unwrap();
+        let verified = |machine_id| {
+            records::verify(
+                &container,
+                &records::Context {
+                    expected_kinds: &[Kind::Deny],
+                    fleet_id: FLEET,
+                    machine_id,
+                    now_ms: NOW,
+                    keys: &keys,
+                    first_apply: true,
+                },
+            )
+            .is_ok_and(|verified| verified.record == record)
+        };
+        assert!(verified(MACHINE));
+        assert_eq!(verified(OTHER), elsewhere);
+    }
+}
+
+#[test]
+fn a_computer_never_signs_a_lift_or_another_kind_that_gives_access() {
+    let (_dir, _, store) = rig();
+    let guard = FleetRecordGuard::new(MACHINE.into());
+    fleet(&store, FLEET);
+    store.ensure_fleet_keys(1).unwrap();
+    let lifted = Record::Deny(deny());
+    let lift = Record::DenyLift(DenyLift {
+        id: id(4),
+        fleet_id: FLEET.into(),
+        issuer: "plexus".into(),
+        computers: Computers::Fleet,
+        lifts: vec![LiftedDeny {
+            deny_id: id(3),
+            deny_digest: lifted.canonical_digest().unwrap(),
+        }],
+        issued_at_ms: NOW,
+    });
+    let setting = Record::Setting(Setting {
+        id: id(5),
+        fleet_id: FLEET.into(),
+        issuer: "plexus".into(),
+        subject: SettingSubject {
+            guard: "plexus".into(),
+            key: "/example".into(),
+        },
+        value_digest: "11".repeat(32),
+        supersedes: None,
+        generation: 1,
+        issued_at_ms: NOW,
+    });
+    let (grant, _) = grant(grant_input(1), NOW, NOW + 100);
+    for record in [lift, setting, grant] {
+        assert_eq!(
+            sign_record(&store, Some(&guard), &record_sign_input(&record), NOW).unwrap_err(),
+            RecordSignRefusal {
+                code: "record_kind_not_signable",
+                class: "permanent",
+            },
+            "{:?}",
+            record.kind(),
+        );
+    }
+}
+
+/// Before the library knew these kinds, a delivery of one was refused as an unknown kind.
+#[tokio::test]
+async fn a_delivered_deny_or_lift_is_no_kind_of_this_guard_and_changes_nothing() {
+    let (_dir, _, store) = rig();
+    let guard = FleetRecordGuard::new(MACHINE.into());
+    let reports = Reports::default();
+    fleet(&store, FLEET);
+    let secret = key(3);
+    let deny = Record::Deny(Deny {
+        issuer: "claustrum".into(),
+        ..deny()
+    });
+    let lift = Record::DenyLift(DenyLift {
+        id: id(4),
+        fleet_id: FLEET.into(),
+        issuer: "claustrum".into(),
+        computers: Computers::Fleet,
+        lifts: vec![LiftedDeny {
+            deny_id: id(3),
+            deny_digest: deny.canonical_digest().unwrap(),
+        }],
+        issued_at_ms: NOW,
+    });
+    for (record, payload) in [(deny, Some(DENY_PAYLOAD)), (lift, None)] {
+        let bytes = signed(&record, payload, &device(&secret), &secret);
+        let reply = guard
+            .deliver(&store, &bytes, || NOW, unexpected_keybook(), &reports)
+            .await
+            .unwrap();
+        assert_eq!(reply.reason.as_deref(), Some("kind_invalid"));
+    }
+    assert!(reports.sent().is_empty());
+    assert!(guard.records_held(&store, NOW).unwrap().is_empty());
+}
+
+#[test]
 fn revoke_sign_matches_intent_bytes_and_only_signs_eligible_states() {
     let (_dir, _, store) = rig();
     let guard = FleetRecordGuard::new(MACHINE.into());
@@ -163,7 +365,7 @@ fn revoke_sign_matches_intent_bytes_and_only_signs_eligible_states() {
         ..revoke.clone()
     });
     assert_eq!(sign(&different_bytes).unwrap_err(), not_requested);
-    verify_revoke_signature(&store, &record, MACHINE, &sign(&record).unwrap());
+    verify_computer_signature(&store, &record, MACHINE, &sign(&record).unwrap());
 
     for state in ["accepted", "refused", "signed"] {
         store
@@ -177,7 +379,7 @@ fn revoke_sign_matches_intent_bytes_and_only_signs_eligible_states() {
         if state == "signed" {
             assert_eq!(sign(&record).unwrap_err(), not_requested);
         } else {
-            verify_revoke_signature(&store, &record, MACHINE, &sign(&record).unwrap());
+            verify_computer_signature(&store, &record, MACHINE, &sign(&record).unwrap());
         }
     }
 }
@@ -188,6 +390,7 @@ fn record_sign_commits_history_before_signing_and_never_signs_if_it_fails() {
 
     let records = [
         Record::Revoke(other_issuer_revoke()),
+        Record::Deny(deny()),
         Record::Result(ResultRecord {
             guard: "subc".into(),
             ..unreported_result()
@@ -334,7 +537,7 @@ fn revoke_sign_replays_connected_devices_fleet_revoke_sign_v1() {
                 case["reply"],
                 serde_json::json!({"queued":true,"record_id":key.id})
             );
-            verify_revoke_signature(&store, &record, machine, &signed);
+            verify_computer_signature(&store, &record, machine, &signed);
             if name == "fleet_accepted" {
                 first_signature = Some(signed.signature_b64url);
                 first_key = Some(key);
@@ -344,4 +547,100 @@ fn revoke_sign_replays_connected_devices_fleet_revoke_sign_v1() {
             }
         }
     }
+}
+
+#[test]
+fn deny_sign_replays_connected_devices_fleet_deny_v1() {
+    let samples: Value = serde_json::from_str(include_str!(
+        "../../tests/fixtures/callosum/fleet-deny-v1/cases.json"
+    ))
+    .unwrap();
+    assert_eq!(samples["version"], "fleet-deny-v1");
+    let machine = "0000000000000000000000000000000a";
+    let (_dir, _, store) = rig();
+    let guard = FleetRecordGuard::new(machine.into());
+    fleet(&store, "fixture-fleet");
+    store.ensure_fleet_keys(1).unwrap();
+    let sign = |record: &Value| {
+        let bytes = serde_json::to_vec(record).unwrap();
+        sign_record(&store, Some(&guard), &URL_SAFE_NO_PAD.encode(bytes), NOW)
+    };
+    let find = |list: &str, name: &str| {
+        let cases = samples[list].as_array().unwrap();
+        cases.iter().find(|case| case["name"] == name).unwrap()
+    };
+
+    assert_eq!(samples["sign"].as_array().unwrap().len(), 14);
+    for case in samples["sign"].as_array().unwrap() {
+        let name = case["name"].as_str().unwrap();
+        let record = &case["request"]["params"]["record"];
+        let refusal = match name {
+            "fleet_accepted" | "self_accepted" | "replay_same" => None,
+            "wrong_scope" => Some("deny_not_addressed"),
+            "future_time" => Some("issued_in_future"),
+            "lift_refused" => Some("record_kind_not_signable"),
+            // Connected Devices refuses these itself, before it asks the vault: the caller,
+            // the issuer, the payload and an id in use are nothing the vault can see.
+            "other_record_same_id"
+            | "wrong_issuer"
+            | "payload_other_digest"
+            | "payload_not_canonical"
+            | "unknown_caller"
+            | "replay_never_signed" => {
+                assert!(case.get("error").is_some(), "{name}");
+                continue;
+            }
+            "status_queued" | "status_never_signed" => {
+                assert_eq!(case["request"]["method"], "callosum.fleet_record_status");
+                continue;
+            }
+            _ => panic!("unexpected case: {name}"),
+        };
+        assert_eq!(case["request"]["method"], "callosum.fleet_deny_sign");
+        let result = sign(record);
+        if let Some(code) = refusal {
+            let expected = RecordSignRefusal {
+                code,
+                class: "permanent",
+            };
+            assert_eq!(result.unwrap_err(), expected, "{name}");
+            continue;
+        }
+        let record = Record::decode(&serde_json::to_vec(record).unwrap()).unwrap();
+        verify_computer_signature(&store, &record, machine, &result.unwrap());
+        assert_eq!(case["reply"]["record_id"], record_key(&record).id);
+    }
+    // The code that Connected Devices passes on when the vault never signs a record.
+    let mut own = find("sign", "fleet_accepted")["request"]["params"]["record"].clone();
+    own["issuer"] = "claustrum".into();
+    let never = &find("sign", "status_never_signed")["reply"]["records"][0]["targets"][0];
+    assert_eq!(never["reason"], sign(&own).unwrap_err().code);
+
+    // The container that Connected Devices delivers is made from the vault's reply.
+    let asked = &find("lift_first", "sign_deny")["request"]["params"];
+    let signed = sign(&asked["record"]).unwrap();
+    let record = Record::decode(&serde_json::to_vec(&asked["record"]).unwrap()).unwrap();
+    verify_computer_signature(&store, &record, machine, &signed);
+    let container = records::encode_container(
+        &record,
+        &signed.signer,
+        &URL_SAFE_NO_PAD.decode(&signed.signature_b64url).unwrap(),
+        Some(
+            &URL_SAFE_NO_PAD
+                .decode(asked["payload_b64url"].as_str().unwrap())
+                .unwrap(),
+        ),
+    )
+    .unwrap();
+    let mut container: Value = serde_json::from_slice(&container).unwrap();
+    let delivered = &find("lift_first", "deliver_own_deny")["request"]["params"];
+    let delivered = URL_SAFE_NO_PAD
+        .decode(delivered["container_b64url"].as_str().unwrap())
+        .unwrap();
+    let mut delivered: Value = serde_json::from_slice(&delivered).unwrap();
+    // The samples' signature was made with another test key, so only the rest can match.
+    for container in [&mut container, &mut delivered] {
+        assert!(container["signature"].take().is_string());
+    }
+    assert_eq!(container, delivered);
 }

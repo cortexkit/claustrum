@@ -11189,9 +11189,10 @@ encoded as unpadded base64url.
 Refusals are `{"error":{"code":code,"class":class}}`. While fleet adoption is
 in progress, signing refuses with transient `store_error` before decoding the
 record. Otherwise the vault decodes and validates the canonical record first
-(`record_invalid`, permanent, on failure). Only `fleet-record-result/v1` and
-`fleet-revoke/v1` are signable; any other decoded kind returns permanent
-`record_kind_not_signable`.
+(`record_invalid`, permanent, on failure). Only `fleet-record-result/v1`,
+`fleet-revoke/v1` and `fleet-deny/v1` are signable; any other decoded kind returns permanent
+`record_kind_not_signable`. That includes `fleet-deny-lift/v1`: only one of the person's
+devices lifts a deny. A vault that signs denies advertises `fleet-deny-sign/v1`.
 
 For a revoke, the first failed check in this table decides the refusal:
 
@@ -11208,11 +11209,24 @@ removal of another computer's secret grant to `"fleet"`, because Connected Devic
 revoke only for the fleet or for the computer it runs on; the cancelled grant lists only its
 own computer, so nothing else is touched.
 
+A deny ("Don't allow") goes through the same checks in the same order, with two codes of its own:
+
+| Check | Code | Class | Failure |
+|---|---|---|---|
+| 1 | `machine_id_unavailable` | `transient` | As for a revoke. |
+| 2 | `deny_not_addressed` | `permanent` | `computers` is neither `"fleet"` nor exactly `[this machine id]`. |
+| 3 | `no_current_fleet` / `fleet_mismatch` | `permanent` | As for a revoke. |
+| 4 | `issued_in_future` | `permanent` | `issued_at_ms` is more than five minutes ahead of the vault's clock. |
+| 5 | `deny_not_requested` | `permanent` | The issuer is `claustrum`. The vault itself never denies anything, so it never asked for this record. |
+
+The request carries no payload: the record names it by its digest, and a guard that applies the
+deny checks it. The vault doesn't ask the person, because a deny only takes away.
+
 For another issuer, there is no intent or person check: Connected Devices
 admits live guard modules acting as their own issuer, and these records can
 only remove access. In particular, such a revoke may be fleet-wide if it
-passes the other checks. The vault signs a revoke over the pinned crate's
-`signing_input(record, signer)`.
+passes the other checks. The same holds for a deny. The vault signs both over the pinned
+crate's `signing_input(record, signer)`.
 
 For a result, the existing checks after decoding still run in this order:
 
@@ -11243,14 +11257,15 @@ Ed25519 signature uses unpadded base64url. This path calls the current
 the Agents and Projects prefix described above.
 
 An unavailable signing key is `not_found`, unusable key material is `corrupt`,
-and a stale master key is `vault_locked` (transient). Before signing either a
-result or a revoke, the vault records the current public key under the current
+and a stale master key is `vault_locked` (transient). Before signing any of the
+three kinds, the vault records the current public key under the current
 machine id in its append-only own-key history. If per-signature audit is
 required, it then appends the `sign` audit row with actor `reserved:callosum`
 and the SHA-256 of the exact signed bytes. A failed write returns transient
 `store_error` and produces no signature.
 
-`revoke_sign_checks_machine_address_fleet_time_and_intent_in_order` and
+`revoke_sign_checks_machine_address_fleet_time_and_intent_in_order`,
+`deny_sign_checks_machine_address_fleet_time_and_issuer_in_order` and
 `record_sign_commits_history_before_signing_and_never_signs_if_it_fails` in
 [`record_sign_tests.rs`](../crates/credentials-core/src/fleet_record_guard/record_sign_tests.rs)
 pin the checks and signature ordering. The same file's
@@ -11258,6 +11273,8 @@ pin the checks and signature ordering. The same file's
 Devices' producer [revoke queue cases](../crates/credentials-core/tests/fixtures/callosum/fleet-revoke-sign-v1/cases.json).
 
 Producer samples: [`crates/credentials-module/tests/fixtures/fleet-revoke-v1/`](../crates/credentials-module/tests/fixtures/fleet-revoke-v1/), regenerate with `CK_EMIT_FLEET_REVOKE_VECTORS=1 cargo test --locked -p credentials-module --bin ck-claustrum --features credentials-core/test-support fleet_revoke_producer_samples_are_pinned`.
+
+Producer samples for denies: [`crates/credentials-module/tests/fixtures/fleet-deny-sign-v1/`](../crates/credentials-module/tests/fixtures/fleet-deny-sign-v1/), regenerate with `CK_EMIT_FLEET_DENY_VECTORS=1 cargo test --locked -p credentials-module --bin ck-claustrum --features credentials-core/test-support fleet_deny_sign_producer_samples_are_pinned`.
 
 ### This computer's desktop fleet key
 
@@ -11313,7 +11330,7 @@ desktop fleet key above: a direct, unscoped route stamped
 |---|---|---|
 | `approver.key_status` | `{}` | `{state:"none"}` or `{state:"held", public_key_b64url}` |
 | `approver.key_create` | `{}` | `{state:"held", public_key_b64url}` |
-| `approver.sign` | `{input_b64url, statements_b64url, payloads_b64url?, envelope?}` | `{signature_b64url}` |
+| `approver.sign` | `{input_b64url, statements_b64url, payloads_b64url?, envelope?, tap_statement_b64url?}` | `{signature_b64url}`, with `tap_statement_b64url` also `tap_signature_b64url` |
 | `approver.key_delete` | `{}` | `{state:"none"}` |
 
 `envelope` is `{envelope_b64url, statements_b64url}`. Missing, mistyped or unknown
@@ -11343,6 +11360,7 @@ once after the answer. It accepts:
 | `signature-list/v1`: a card with 2 to 32 signed things | the card's records, in its order | one payload for each record, in the same order | the card's `ck-secret-use-envelope/v1`, if it has one |
 | `ck-secret-use-envelope/v1` | one statement for each item, in the order of the items | absent | absent |
 | `ck-manifest-binding-envelope/v1`, `ck-vault-access-envelope/v1`, `ck-vault-recovery-passkey-envelope/v1` | the one statement | absent | absent |
+| `ck-tap-key/v1`: the statement about [the key for everyday permissions](#the-key-for-everyday-permissions) | the same bytes as `input` | absent | absent |
 
 **One card, one check.** For a card with several signed things the person answers
 once and the vault signs once, over the [list text](#one-signature-for-a-whole-card)
@@ -11388,7 +11406,8 @@ name never changes what is signed, and a failed lookup never stops a signature.
 and only if the service announced `operator-confirm-answer-at/v1`. The vault signs
 only on a reply with `outcome:"confirmed"`, `answered_at:"this_computer"` and
 `interactive:true`. Cancelling the call or closing its route withdraws the
-question, and nothing is signed. Each answer allows one signature.
+question, and nothing is signed. Each answer allows one signature, or two when
+the card came with a `tap_statement_b64url`.
 
 **Deleting.** `approver.key_delete` destroys the key at once, without a question,
 and withdraws it from Connected Devices (`callosum.vault_approval_key_remove`).
@@ -11396,13 +11415,13 @@ While Connected Devices can't take the withdrawal, the vault repeats it by itsel
 
 | Code | Class | When |
 |---|---|---|
-| `approver_key_missing` | permanent | Signing without a registered key |
+| `approver_key_missing` | permanent | Signing without a registered key, or a key that the question was about went before the answer |
 | `text_not_signable` | permanent | See above |
 | `operator_declined` | permanent | The person said no, or said no a moment ago |
 | `account_password_missing` | permanent | The person's account on this computer has no password, so "Verify it's you" can't check anything |
 | `operator_presence_unavailable` | transient | No answer by a person at this computer |
 | `approver_registration_refused` | permanent | Connected Devices refused the key; `detail.fingerprint` names the key it lists instead, if that is why |
-| `approver_registration_unavailable` | transient | Connected Devices can't be reached or isn't ready |
+| `approver_registration_unavailable` | transient | Connected Devices can't be reached or isn't ready, or this computer has no id yet |
 | `store_error` | transient | The vault's store failed; nothing was signed |
 
 The key lives in a table of its own, sealed under the master key. It isn't a
@@ -11413,6 +11432,90 @@ row; a signature's row holds the SHA-256 of `input`.
 
 Producer samples:
 [`approver-key-v1`](../crates/credentials-module/tests/fixtures/approver-key-v1/).
+
+### The key for everyday permissions
+
+Every computer can have a second approval key, the tap key, that signs without "Verify
+it's you". It is for everyday permissions only, which need just a press. The vault makes
+and keeps it on macOS, Windows and Linux, also where the desktop app keeps the first key
+itself. The admission is the same as for the first key: everybody but this computer's
+marked Alfonso gets the uniform `not_found` before parameter decoding.
+
+| Method | Parameters | Successful reply |
+|---|---|---|
+| `approver.tap_key_status` | `{}` | `{state:"none"}` or `{state:"held", public_key_b64url}` |
+| `approver.tap_key_create` | `{}` | `{state:"held", public_key_b64url}`; the held key if there is one |
+| `approver.tap_sign` | `{input_b64url, statement_b64url, payload_b64url}` | `{signature_b64url}` |
+| `approver.tap_key_delete` | `{}` | `{state:"none"}` |
+
+**Not ready to use yet.** Which permissions are everyday is decided by one function of the
+library `cingulate-grant` that every guard calls. No published version has it, so this vault
+finds nothing everyday, and `approver.tap_sign` refuses every permission with
+`not_everyday`. The capability `approver-tap-key/v1` comes with the first version that signs.
+A caller doesn't offer any of this before the manifest lists it.
+
+**Making it** asks nobody and registers nothing. The key is worth nothing until the first
+key has signed for it, and the desktop app brings that signature to Connected Devices. So
+nobody can slip in a second key through the vault. The public key is the 65-byte
+uncompressed SEC1 point. A computer without an id yet gets
+`approver_registration_unavailable`.
+
+**The statement** that the first key signs is Connected Devices' text, as RFC 8785
+canonical JSON with exactly these three members:
+
+```text
+{"approval_key_fingerprint":"<64 hex>","tap_public_key_b64url":"<unpadded base64url of 65 bytes>","v":"ck-tap-key/v1"}
+```
+
+If the first key is in the vault, too, `approver.sign` signs the statement. It must name
+exactly the two keys that the vault holds now. Everything else is `text_not_signable`
+before anybody is asked. There are two ways:
+
+- **Alone,** as `input_b64url` and as the only entry of `statements_b64url`. The question is
+  "Say yes to everyday things on your computers with one press, without this check."
+- **Together with a card,** as `tap_statement_b64url`. `input` must then be a
+  `fleet-signature/v1` or a `signature-list/v1`; with any other kind the call is
+  `text_not_signable`. The person answers one question for both. It ends with "From then on,
+  everyday permissions need only a press.", and that sentence is never cut. When the line is
+  too long, names are shortened as usual. If that isn't enough, the question leaves out the
+  list of actions and the sentence "39 permissions, listed in Alfonso.", but still says how
+  many more there are. A question that is too long even then is `text_not_signable`, and the
+  two can be signed one after the other.
+
+The answer counts for exactly these bytes: the vault keeps the SHA-256 of `input` with the
+question or, for both, the SHA-256 over the two 32-byte SHA-256 digests of `input` and the
+statement, in this order. It compares that when it signs. The reply has both signatures or
+is a refusal. Each signature has an audit row of its own.
+
+**Signing.** `approver.tap_sign` signs exactly one permission record and asks nobody:
+`input` is the `fleet-signature/v1` input of one `fleet-grant/v1` record with signer
+`device` and the tap key's fingerprint, `statement_b64url` the record's canonical bytes, and
+`payload_b64url` its grant payload with `decision: "use"`. The signature is DER-encoded
+ECDSA over SHA-256 of `input`. Missing, mistyped or unknown fields give an `invalid_params`
+frame. The first failed check in this table decides the refusal; all are `permanent`:
+
+| Code | When |
+|---|---|
+| `approver_key_missing` | This vault holds no tap key |
+| `text_not_signable` | The record or payload can't be read completely or don't belong together, another key's fingerprint, an issue time more than two minutes ahead, another decision, or another text: a list of several, a lift, a "Don't allow", a setting, an envelope or a removal |
+| `not_everyday` | The permission needs the first key and "Verify it's you". Always so for the issuer `claustrum` |
+
+A failed store refuses `store_error` (`transient`) and nothing is signed. Whether a press is
+enough on this computer at all is a setting that Approvals and each guard look at; the vault
+doesn't.
+
+**Its end.** The key is destroyed in the same transaction in which the first key goes or
+another one takes its place: by `approver.key_delete`, by `fleet.desktop_key_remove`, by
+registering another key with `fleet.desktop_key_register`, when Connected Devices lists
+another key for this computer or none, and when the vault can't open its own first key and
+drops it. Deleting a first key that another registered key has already replaced leaves the
+new key's tap key alone. Connected Devices ends its own registration by itself, so the vault
+withdraws nothing there.
+
+It is kept like the first key: sealed in the same table, in no list, grant, handle, sync or
+transfer, and always dropped by a restore from a backup. Creation, each signature and
+deletion write one audit row; a signature's row (`approver_tap_signed`) holds the SHA-256
+of `input`.
 
 ### Fleet record guard (`fleet-guard/v1`)
 
@@ -11444,7 +11547,7 @@ does the same after a join while it has
 [permissions to ask for](#keeping-permissions-after-a-join).
 
 A container is the JSON object `{record, signer, signature, digests?, payload?}` of
-`cortexkit-fleet-records` 0.2.2, at most 107,350 bytes with all its whitespace. Without
+`cortexkit-fleet-records` 0.2.3, at most 107,350 bytes with all its whitespace. Without
 `digests`, the signature covers this one record (`fleet-signature/v1`). With `digests`, the
 device signed a [list](#one-signature-for-a-whole-card) for a whole card, and this grant is one
 entry of it; only a grant signed by a device can have a list. The vault then requires the

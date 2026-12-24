@@ -88,6 +88,8 @@ impl<'a> Delivery<'a> {
             {
                 (&r.record_id, &r.fleet_id, None)
             }
+            // The vault denies nothing, so neither kind is ever meant for it.
+            Record::Deny(_) | Record::DenyLift(_) => return Err("kind_invalid"),
             _ => return Err(BAD),
         };
         if !matches!(record, Record::Result(_)) {

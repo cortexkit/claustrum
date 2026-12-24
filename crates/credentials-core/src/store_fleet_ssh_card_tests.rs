@@ -714,7 +714,8 @@ fn the_approver_key_kept_in_the_vault_settles_a_saved_secret_card() {
     let signature = store
         .sign_approver_text(SSH_MACHINE, text)
         .unwrap()
-        .unwrap();
+        .unwrap()
+        .input;
     feed(&store, signed_record("card-1", &answer, &signature));
     store.settle_fleet_card_answers(&keys, NOW).unwrap();
     assert_eq!(once_grants(&store), 1);

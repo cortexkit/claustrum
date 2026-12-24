@@ -1,6 +1,11 @@
-//! The approval key the vault keeps for a computer that can't keep one itself.
+//! The approval keys the vault keeps for this computer.
 //!
-//! A signature by this key counts as a person's approval on every computer of that person,
+//! The first one signs after "Verify it's you", for a computer that can't keep such a key
+//! itself. The second one is for everyday permissions, which need only a press. Every
+//! computer can have it, also one whose first key is kept by the desktop app. It is worth
+//! nothing until the first key has signed for it, and it ends with the first key.
+//!
+//! A signature by the first key counts as a person's approval on every computer of that person,
 //! so the store signs only a [`SignableText`]: an input it has read completely, together
 //! with the question it wrote from it. Signing consumes the value, so one answer from the
 //! person can't produce two signatures.
@@ -15,12 +20,14 @@ use crate::{
     envelope::{self, RecordBinding},
     KeyId, MasterKey,
 };
+use cingulate_grant::GrantPayload;
 use cortexkit_fleet_records::fingerprint;
 
 #[path = "approver_text.rs"]
 mod text;
 pub use text::{
-    ApprovalText, CardEnvelope, FaultyPart, Reader, SignableText, TextNotSignable, MAX_CARD_DIGESTS,
+    tap_key_statement, ApprovalText, CardEnvelope, FaultyPart, Reader, SignableText, TapRefusal,
+    TapText, TextNotSignable, MAX_CARD_DIGESTS,
 };
 
 const ACTOR: &str = "operator_app:alfonso-desktop";
@@ -59,14 +66,43 @@ pub struct HeldApproverKey {
     pub registered: bool,
 }
 
+/// The signatures made after one answer by the person.
+#[derive(Debug, PartialEq, Eq)]
+pub struct ApproverSignatures {
+    pub input: Vec<u8>,
+    /// For the statement about the second key, if one was signed beside the input.
+    pub tap_statement: Option<Vec<u8>>,
+}
+
+/// What a key is for. Each purpose has at most one key.
+#[derive(Clone, Copy)]
+enum Purpose {
+    Check,
+    Tap,
+}
+
+impl Purpose {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Check => "check",
+            Self::Tap => "tap",
+        }
+    }
+
+    /// Bound into the envelope, so that neither key can be put in the other one's row.
+    fn sealed_name(self, machine: &str) -> String {
+        match self {
+            Self::Check => format!("__vault_approver_key__:{machine}"),
+            Self::Tap => format!("__vault_approver_tap_key__:{machine}"),
+        }
+    }
+}
+
 struct Row {
+    purpose: Purpose,
     machine_id: String,
     public_key: Vec<u8>,
     envelope: Vec<u8>,
-}
-
-fn sealed_name(machine: &str) -> String {
-    format!("__vault_approver_key__:{machine}")
 }
 
 fn public_half(key: &SigningKey) -> Vec<u8> {
@@ -76,12 +112,13 @@ fn public_half(key: &SigningKey) -> Vec<u8> {
         .to_vec()
 }
 
-fn read_row(conn: &Connection) -> rusqlite::Result<Option<Row>> {
+fn read_row(conn: &Connection, purpose: Purpose) -> rusqlite::Result<Option<Row>> {
     conn.query_row(
-        "SELECT machine_id, public_key, envelope FROM approver_key WHERE singleton = 1",
-        [],
+        "SELECT machine_id, public_key, envelope FROM approver_key WHERE purpose = ?1",
+        [purpose.as_str()],
         |row| {
             Ok(Row {
+                purpose,
                 machine_id: row.get(0)?,
                 public_key: row.get(1)?,
                 envelope: row.get(2)?,
@@ -97,7 +134,7 @@ impl Row {
         if self.machine_id != machine {
             return None;
         }
-        let name = sealed_name(machine);
+        let name = self.purpose.sealed_name(machine);
         let scalar = envelope::open(master_key, &self.envelope, &binding(&name)).ok()?;
         let key = SigningKey::from_slice(&scalar).ok()?;
         (public_half(&key) == self.public_key).then_some(key)
@@ -121,6 +158,7 @@ fn binding(name: &str) -> RecordBinding<'_> {
 
 fn seal(
     master_key: &MasterKey,
+    purpose: Purpose,
     machine: &str,
     key: &SigningKey,
 ) -> rusqlite::Result<(String, Vec<u8>)> {
@@ -128,16 +166,42 @@ fn seal(
     let sealed = envelope::seal(
         master_key,
         scalar.as_slice(),
-        &binding(&sealed_name(machine)),
+        &binding(&purpose.sealed_name(machine)),
     )
     .map_err(|_| super::rusqlite_err("cannot seal the approval key"))?;
     Ok((KeyId::to_hex(&master_key.key_id()), sealed))
 }
 
-/// Destroy the key and remember only its fingerprint, until Connected Devices has taken the
-/// withdrawal. Connected Devices ignores a fingerprint that it doesn't list.
+/// Seal and store a key whose purpose has none now, and return its public half.
+fn insert_key_tx(
+    tx: &Transaction<'_>,
+    master_key: &MasterKey,
+    purpose: Purpose,
+    machine: &str,
+    new: &NewApproverKey,
+) -> rusqlite::Result<Vec<u8>> {
+    let public_key = public_half(&new.0);
+    let (key_id, sealed) = seal(master_key, purpose, machine, &new.0)?;
+    tx.execute(
+        "INSERT INTO approver_key (purpose, machine_id, public_key, key_id, envelope)
+         VALUES (?1, ?2, ?3, ?4, ?5)",
+        params![purpose.as_str(), machine, public_key, key_id, sealed],
+    )?;
+    Ok(public_key)
+}
+
+fn remove_row_tx(tx: &Transaction<'_>, purpose: Purpose) -> rusqlite::Result<()> {
+    tx.execute(
+        "DELETE FROM approver_key WHERE purpose = ?1",
+        [purpose.as_str()],
+    )?;
+    Ok(())
+}
+
+/// Destroy the first key and remember only its fingerprint, until Connected Devices has
+/// taken the withdrawal. Connected Devices ignores a fingerprint that it doesn't list.
 fn drop_key_tx(tx: &Transaction<'_>, public_key: &[u8]) -> rusqlite::Result<()> {
-    tx.execute("DELETE FROM approver_key", [])?;
+    remove_row_tx(tx, Purpose::Check)?;
     tx.execute(
         "INSERT INTO approver_key_withdrawals (fingerprint) VALUES (?1) ON CONFLICT DO NOTHING",
         [fingerprint(public_key)],
@@ -145,10 +209,35 @@ fn drop_key_tx(tx: &Transaction<'_>, public_key: &[u8]) -> rusqlite::Result<()> 
     Ok(())
 }
 
-/// A restored store may be on another computer, where this key would approve in the name of
-/// the first one. The recovery command can't tell, so the key never survives a restore.
+/// Destroy the second key because the first one is gone or another key took its place.
+/// Nothing is withdrawn: Connected Devices ends the second key by itself with the first one.
+pub(super) fn end_tap_key_tx(tx: &Transaction<'_>, audit_key: &[u8; 32]) -> rusqlite::Result<()> {
+    let Some(row) = read_row(tx, Purpose::Tap)? else {
+        return Ok(());
+    };
+    remove_row_tx(tx, Purpose::Tap)?;
+    append_audit_tx(
+        tx,
+        audit_key,
+        &audit_record(AuditOp::ApproverTapKeyDelete, fingerprint(&row.public_key)),
+    )?;
+    Ok(())
+}
+
+/// Whether this computer's registered approval key is another one than `public_key`.
+fn another_is_listed(conn: &Connection, public_key: &[u8]) -> rusqlite::Result<bool> {
+    conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM fleet_desktop_key WHERE public_key != ?1)",
+        [public_key],
+        |row| row.get(0),
+    )
+}
+
+/// A restored store may be on another computer, where these keys would approve in the name
+/// of the first one. The recovery command can't tell, so neither key survives a restore.
 pub(crate) fn discard_for_recovery(tx: &Transaction<'_>) -> rusqlite::Result<()> {
-    match read_row(tx)? {
+    remove_row_tx(tx, Purpose::Tap)?;
+    match read_row(tx, Purpose::Check)? {
         Some(row) => drop_key_tx(tx, &row.public_key),
         None => Ok(()),
     }
@@ -158,19 +247,29 @@ pub(super) fn rotate_tx(
     tx: &Transaction<'_>,
     old_key: &MasterKey,
     new_key: &MasterKey,
+    audit_key: &[u8; 32],
 ) -> rusqlite::Result<()> {
-    let Some(row) = read_row(tx)? else {
-        return Ok(());
-    };
-    let Some(key) = row.open(old_key, &row.machine_id) else {
+    for purpose in [Purpose::Check, Purpose::Tap] {
+        let Some(row) = read_row(tx, purpose)? else {
+            continue;
+        };
+        if let Some(key) = row.open(old_key, &row.machine_id) {
+            let (key_id, sealed) = seal(new_key, purpose, &row.machine_id, &key)?;
+            tx.execute(
+                "UPDATE approver_key SET key_id = ?1, envelope = ?2 WHERE purpose = ?3",
+                params![key_id, sealed, purpose.as_str()],
+            )?;
+            continue;
+        }
         // An unreadable key can't sign and must not stop the rotation of everything else.
-        return drop_key_tx(tx, &row.public_key);
-    };
-    let (key_id, sealed) = seal(new_key, &row.machine_id, &key)?;
-    tx.execute(
-        "UPDATE approver_key SET key_id = ?1, envelope = ?2 WHERE singleton = 1",
-        params![key_id, sealed],
-    )?;
+        if matches!(purpose, Purpose::Check) {
+            drop_key_tx(tx, &row.public_key)?;
+            if another_is_listed(tx, &row.public_key)? {
+                continue;
+            }
+        }
+        end_tap_key_tx(tx, audit_key)?;
+    }
     Ok(())
 }
 
@@ -198,7 +297,7 @@ impl EncryptedStore {
         self.store
             .with_conn(|conn| {
                 let read = conn.unchecked_transaction()?;
-                let Some(row) = read_row(&read)? else {
+                let Some(row) = read_row(&read, Purpose::Check)? else {
                     return Ok(None);
                 };
                 if row.open(&self.key, machine).is_none() {
@@ -217,19 +316,13 @@ impl EncryptedStore {
         new: NewApproverKey,
     ) -> Result<HeldApproverKey, StoreOpError> {
         self.fenced_write(|tx| {
-            if let Some(row) = read_row(tx)? {
+            if let Some(row) = read_row(tx, Purpose::Check)? {
                 if row.open(&self.key, machine).is_some() {
                     return row.held(tx);
                 }
-                drop_key_tx(tx, &row.public_key)?;
+                self.drop_first_key_tx(tx, &row.public_key)?;
             }
-            let public_key = public_half(&new.0);
-            let (key_id, sealed) = seal(&self.key, machine, &new.0)?;
-            tx.execute(
-                "INSERT INTO approver_key (singleton, machine_id, public_key, key_id, envelope)
-                 VALUES (1, ?1, ?2, ?3, ?4)",
-                params![machine, public_key, key_id, sealed],
-            )?;
+            let public_key = insert_key_tx(tx, &self.key, Purpose::Check, machine, &new)?;
             let held = HeldApproverKey {
                 fingerprint: fingerprint(&public_key),
                 public_key,
@@ -245,11 +338,106 @@ impl EncryptedStore {
         .map_err(Into::into)
     }
 
+    /// Destroy the first key, and the second one with it. The second one stays only when
+    /// another key is registered already: then it belongs to that key.
+    fn drop_first_key_tx(&self, tx: &Transaction<'_>, public_key: &[u8]) -> rusqlite::Result<()> {
+        if !another_is_listed(tx, public_key)? {
+            end_tap_key_tx(tx, &self.audit_key)?;
+        }
+        drop_key_tx(tx, public_key)
+    }
+
+    /// The public half of the key this computer can sign everyday permissions with.
+    pub fn approver_tap_key(&self, machine: &str) -> Result<Option<Vec<u8>>, StoreOpError> {
+        self.store
+            .with_conn(|conn| self.usable_tap_key(conn, machine))
+            .map_err(Into::into)
+    }
+
+    fn usable_tap_key(
+        &self,
+        conn: &Connection,
+        machine: &str,
+    ) -> rusqlite::Result<Option<Vec<u8>>> {
+        Ok(read_row(conn, Purpose::Tap)?
+            .filter(|row| row.open(&self.key, machine).is_some())
+            .map(|row| row.public_key))
+    }
+
+    /// Keep `new` as the second key unless this computer already has a usable one, and
+    /// return the public half of the one it has now.
+    pub fn keep_approver_tap_key(
+        &self,
+        machine: &str,
+        new: NewApproverKey,
+    ) -> Result<Vec<u8>, StoreOpError> {
+        self.fenced_write(|tx| {
+            if let Some(held) = self.usable_tap_key(tx, machine)? {
+                return Ok(held);
+            }
+            end_tap_key_tx(tx, &self.audit_key)?;
+            let public_key = insert_key_tx(tx, &self.key, Purpose::Tap, machine, &new)?;
+            append_audit_tx(
+                tx,
+                &self.audit_key,
+                &audit_record(AuditOp::ApproverTapKeyCreate, fingerprint(&public_key)),
+            )?;
+            Ok(public_key)
+        })
+        .map_err(Into::into)
+    }
+
+    /// Sign one everyday permission with the second key. The audit row commits before the
+    /// signature is returned.
+    pub fn sign_approver_tap_text(
+        &self,
+        machine: &str,
+        now_ms: u64,
+        tapped: &TapText,
+    ) -> Result<Result<Vec<u8>, TapRefusal>, StoreOpError> {
+        self.sign_if_everyday(machine, now_ms, tapped, text::is_everyday)
+    }
+
+    /// `everyday` is a parameter so that tests can sign before the library has an answer.
+    fn sign_if_everyday(
+        &self,
+        machine: &str,
+        now_ms: u64,
+        tapped: &TapText,
+        everyday: fn(&GrantPayload) -> bool,
+    ) -> Result<Result<Vec<u8>, TapRefusal>, StoreOpError> {
+        self.fenced_write(|tx| {
+            let Some(row) = read_row(tx, Purpose::Tap)? else {
+                return Ok(Err(TapRefusal::KeyMissing));
+            };
+            let Some(key) = row.open(&self.key, machine) else {
+                return Ok(Err(TapRefusal::KeyMissing));
+            };
+            let own = fingerprint(&row.public_key);
+            if let Err(refusal) = text::check_tap_text(&own, now_ms, tapped, everyday) {
+                return Ok(Err(refusal));
+            }
+            let signature: Signature = key.sign(&tapped.input);
+            append_audit_tx(
+                tx,
+                &self.audit_key,
+                &audit_record(AuditOp::ApproverTapSigned, fingerprint(&tapped.input)),
+            )?;
+            Ok(Ok(signature.to_der().as_bytes().to_vec()))
+        })
+        .map_err(Into::into)
+    }
+
+    pub fn delete_approver_tap_key(&self) -> Result<(), StoreOpError> {
+        self.fenced_write(|tx| end_tap_key_tx(tx, &self.audit_key))
+            .map_err(Into::into)
+    }
+
     /// Destroy the key at once, take it off the vault's own list, and queue its withdrawal
     /// from Connected Devices. A key that something else registered later stays listed.
     pub fn delete_approver_key(&self, now_ms: u64) -> Result<(), StoreOpError> {
         self.fenced_write(|tx| {
-            let Some(row) = read_row(tx)? else {
+            let Some(row) = read_row(tx, Purpose::Check)? else {
                 return Ok(());
             };
             if listed(tx, &row.public_key)? {
@@ -260,7 +448,7 @@ impl EncryptedStore {
                     &audit_record(AuditOp::FleetDesktopKeyRemove, fingerprint(&row.public_key)),
                 )?;
             }
-            drop_key_tx(tx, &row.public_key)?;
+            self.drop_first_key_tx(tx, &row.public_key)?;
             append_audit_tx(
                 tx,
                 &self.audit_key,
@@ -292,15 +480,16 @@ impl EncryptedStore {
         .map_err(Into::into)
     }
 
-    /// Sign the text the person has just confirmed. `None` when the key it was read for is
-    /// gone or no longer registered. The audit row commits before the signature is returned.
+    /// Sign the text the person has just confirmed, and the statement about the second key if
+    /// one came with it: both or neither. `None` when a key it was read for is gone or no
+    /// longer registered. The audit rows commit before a signature is returned.
     pub fn sign_approver_text(
         &self,
         machine: &str,
         text: SignableText,
-    ) -> Result<Option<Vec<u8>>, StoreOpError> {
+    ) -> Result<Option<ApproverSignatures>, StoreOpError> {
         self.fenced_write(|tx| {
-            let Some(row) = read_row(tx)? else {
+            let Some(row) = read_row(tx, Purpose::Check)? else {
                 return Ok(None);
             };
             let Some(key) = row
@@ -312,13 +501,27 @@ impl EncryptedStore {
             if !listed(tx, &row.public_key)? {
                 return Ok(None);
             }
-            let signature: Signature = key.sign(text.input());
-            append_audit_tx(
-                tx,
-                &self.audit_key,
-                &audit_record(AuditOp::ApproverKeySign, fingerprint(text.input())),
-            )?;
-            Ok(Some(signature.to_der().as_bytes().to_vec()))
+            if let Some(named) = text.tap_key() {
+                if self.usable_tap_key(tx, machine)?.as_deref() != Some(named) {
+                    return Ok(None);
+                }
+            }
+            let Some((input, tap_statement)) = text.confirmed() else {
+                return Ok(None);
+            };
+            let sign = |text: &[u8]| -> rusqlite::Result<Vec<u8>> {
+                let signature: Signature = key.sign(text);
+                append_audit_tx(
+                    tx,
+                    &self.audit_key,
+                    &audit_record(AuditOp::ApproverKeySign, fingerprint(text)),
+                )?;
+                Ok(signature.to_der().as_bytes().to_vec())
+            };
+            Ok(Some(ApproverSignatures {
+                input: sign(input)?,
+                tap_statement: tap_statement.map(sign).transpose()?,
+            }))
         })
         .map_err(Into::into)
     }

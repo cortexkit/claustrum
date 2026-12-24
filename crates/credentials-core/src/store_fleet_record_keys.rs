@@ -8,7 +8,7 @@ use crate::{
     agent_secret::SecretError,
     audit::{AuditOp, AuditRecord},
     store::{
-        append_audit_tx, grant_revoke::finalize_before_recovery,
+        append_audit_tx, approver_key::end_tap_key_tx, grant_revoke::finalize_before_recovery,
         store_agent_secrets::secret_home_role_conn,
     },
 };
@@ -347,6 +347,16 @@ impl FleetRecordTransaction<'_, '_> {
         snapshot: &DeviceSnapshot,
         observed_at_ms: u64,
     ) -> rusqlite::Result<BTreeMap<String, DeviceKey>> {
+        let first = desktop_key(self.tx)?.map(|key| fingerprint(&key));
+        let listed = snapshot
+            .self_app
+            .as_ref()
+            .map(|local| &local.approval_key_fingerprint);
+        if first.is_some() && first.as_ref() != listed {
+            // Connected Devices has removed this computer's approval key or lists another
+            // one. The key for everyday permissions belonged to it.
+            end_tap_key_tx(self.tx, self.audit_key)?;
+        }
         let mut candidates = BTreeMap::new();
         for device in snapshot
             .devices
@@ -521,6 +531,7 @@ impl FleetRecordTransaction<'_, '_> {
             }) {
                 retire(self.tx, &counted, now_ms)?;
             }
+            end_tap_key_tx(self.tx, self.audit_key)?;
         }
         match key {
             Some(key) => register_desktop(self.tx, key),

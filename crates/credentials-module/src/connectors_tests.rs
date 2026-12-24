@@ -1405,6 +1405,10 @@ mod connectors_contract {
                 | "approver.key_create"
                 | "approver.sign"
                 | "approver.key_delete"
+                | "approver.tap_key_status"
+                | "approver.tap_key_create"
+                | "approver.tap_sign"
+                | "approver.tap_key_delete"
                 // Read on the same routes as `connectors.list`: names and states only, no grant.
                 | "enrollment.list"
                 | "login.providers"

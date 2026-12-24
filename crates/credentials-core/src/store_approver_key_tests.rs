@@ -17,6 +17,9 @@ use crate::{
     },
 };
 
+#[path = "store_approver_tap_key_tests.rs"]
+mod tap_key;
+
 const SCALAR: [u8; 32] = [0x21; 32];
 const OTHER_MACHINE: &str = "0000000000000000000000000000000b";
 
@@ -46,6 +49,10 @@ fn master() -> MasterKey {
 impl Rig {
     /// A vault that has made its key and has it registered.
     fn new(name: &str) -> Self {
+        Self::with_scalar(name, &SCALAR)
+    }
+
+    fn with_scalar(name: &str, scalar: &[u8; 32]) -> Self {
         let root = TestTempDir::new(name);
         let path = root.canonicalize().unwrap().join("store.db");
         let sqlite = open_sqlite(&descriptor(&path)).unwrap();
@@ -58,7 +65,7 @@ impl Rig {
             )
             .unwrap();
         let held = store
-            .keep_approver_key(MACHINE, NewApproverKey::from_scalar_for_test(&SCALAR))
+            .keep_approver_key(MACHINE, NewApproverKey::from_scalar_for_test(scalar))
             .unwrap();
         assert!(!held.registered);
         list(&store, &held.public_key);
@@ -487,7 +494,11 @@ fn approver_text_names_the_fonso_and_keeps_the_end_of_its_id() {
                 Some("Cedar".into())
             })
             .unwrap();
-        assert_eq!(named.input(), text.input, "{kind}");
+        assert_eq!(
+            named.confirmed(),
+            Some((text.input.as_slice(), None)),
+            "{kind}"
+        );
         assert_eq!(
             named.question(),
             plain.replace(&format!("Fonso {AGENT}"), "Cedar (agent …4444)"),
@@ -800,7 +811,7 @@ fn approver_text_refuses_records_other_than_readable_permissions() {
                 input: signing_input(&record, &signer),
                 statements: vec![record.canonical_bytes().unwrap()],
                 payloads: Some(vec![b"{}".to_vec()]),
-                envelope: None,
+                ..ApproverText::default()
             },
             "not a permission",
         );
@@ -1099,7 +1110,8 @@ fn approver_signature_passes_the_vaults_own_verifier_for_every_envelope() {
             .store
             .sign_approver_text(MACHINE, rig.read(&text).unwrap())
             .unwrap()
-            .unwrap();
+            .unwrap()
+            .input;
         assert_eq!(
             rig.audit().last().unwrap(),
             &("approver_key_sign".into(), Some(digest)),

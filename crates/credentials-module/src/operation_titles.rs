@@ -99,6 +99,19 @@ pub(crate) const ALL: &[(&str, &str)] = &[
     (approver_key::CREATE, "Make this computer's approval key"),
     (approver_key::SIGN, "Sign an approval after Verify it's you"),
     (approver_key::DELETE, "Delete this computer's approval key"),
+    (
+        approver_key::TAP_STATUS,
+        "Show this computer's one-press key",
+    ),
+    (
+        approver_key::TAP_CREATE,
+        "Make this computer's one-press key",
+    ),
+    (approver_key::TAP_SIGN, "Sign an everyday permission"),
+    (
+        approver_key::TAP_DELETE,
+        "Delete this computer's one-press key",
+    ),
     ("credential.deposit_cookie", "Save a browser session"),
     ("module_secret.put", "Save a module secret"),
     ("module_secret.get", "Read a module secret"),

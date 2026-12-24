@@ -17,6 +17,7 @@ const STATUS_BINDINGS: &str = "sync.status_bindings";
 /// bound peers.
 const STATUS_SECRETS_MODES: &str = "sync.status_secrets_modes";
 pub const SYNC_HANDOVER_UNAVAILABLE: &str = "handover_unavailable";
+pub(super) const KEY_MISSING: &str = "key_missing";
 
 #[derive(Debug, Serialize)]
 pub struct SyncStatus {
@@ -114,10 +115,20 @@ impl EncryptedStore {
     pub fn sync_degraded(&self) -> Result<bool, StoreOpError> {
         Ok(self.store.with_conn(|conn| {
             conn.query_row(
-                "SELECT EXISTS(SELECT 1 FROM sync_conditions WHERE active = 1)",
-                [],
+                "SELECT EXISTS(SELECT 1 FROM sync_conditions WHERE active = 1 AND reason <> ?1)",
+                [KEY_MISSING],
                 |r| r.get(0),
             )
+        })?)
+    }
+
+    /// Read the current condition names without opening any saved values.
+    pub fn active_sync_conditions(&self) -> Result<BTreeSet<String>, StoreOpError> {
+        Ok(self.store.with_conn(|conn| {
+            let mut stmt =
+                conn.prepare("SELECT DISTINCT reason FROM sync_conditions WHERE active = 1")?;
+            let rows = stmt.query_map([], |row| row.get(0))?;
+            rows.collect()
         })?)
     }
 
@@ -233,7 +244,7 @@ pub(super) fn record_verified_secrets_mode_tx(
     })
 }
 
-/// Forget the mode of a stream whose current key entry did not verify.
+/// Forget the mode of a stream that has no current, verified key entry.
 pub(super) fn forget_secrets_mode_tx(
     tx: &rusqlite::Transaction<'_>,
     fingerprint: &str,
@@ -311,7 +322,9 @@ fn read_status(conn: &Connection, key: &MasterKey) -> rusqlite::Result<SyncStatu
         if row.get(4)? {
             p.conditions.push(reason.clone());
         }
-        p.refusal_counts.insert(reason, get_sql_uint(row, 3)?);
+        if reason != KEY_MISSING {
+            p.refusal_counts.insert(reason, get_sql_uint(row, 3)?);
+        }
     }
     for writer in &retained {
         let p = peer(&mut peers, &writer.fingerprint, &writer.stream_key);
@@ -379,7 +392,10 @@ fn read_status(conn: &Connection, key: &MasterKey) -> rusqlite::Result<SyncStatu
             p
         })
         .collect();
-    let health = if peers.iter().any(|p| !p.conditions.is_empty()) {
+    let health = if peers
+        .iter()
+        .any(|p| p.conditions.iter().any(|reason| reason != KEY_MISSING))
+    {
         "sync_degraded"
     } else {
         "ok"

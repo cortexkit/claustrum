@@ -9,8 +9,29 @@ use std::{
 
 use credentials_core::store::EncryptedStore;
 
-pub(crate) fn degraded_detail(store: &EncryptedStore) -> Option<&'static str> {
-    store.sync_degraded().ok()?.then_some("sync_degraded")
+pub(crate) enum HealthNotice {
+    Degraded(&'static str),
+    WaitingForKey,
+}
+
+pub(crate) fn health_notice(store: &EncryptedStore) -> Option<HealthNotice> {
+    let active = store.active_sync_conditions().ok()?;
+    if active.is_empty() {
+        return None;
+    }
+    if active.len() == 1 && active.contains("key_missing") {
+        return Some(HealthNotice::WaitingForKey);
+    }
+    let advice = if active.contains("own_item_unreadable") {
+        "A saved key on this computer can't be opened, so this computer sends no changes to your others. Run `ck auth sync status`."
+    } else if active.contains("list_too_large") {
+        "This computer has too many saved keys to sync them to your others. Remove some that you no longer use."
+    } else if active.contains("key_unverified") {
+        "Saved keys aren't syncing with one of your computers, because its sync key can't be checked. Update CortexKit on both computers."
+    } else {
+        "Saved keys aren't syncing with one of your computers. `ck auth sync status` says why."
+    };
+    Some(HealthNotice::Degraded(advice))
 }
 
 pub(crate) fn setting_detail(store: &EncryptedStore) -> Option<&'static str> {

@@ -325,6 +325,10 @@ fn sync_not_live_names_the_computer_for_each_unfinished_stream() {
         peers(&|peer| peer.conditions.push("list_rejected".into())),
         sync_not_live(PEER)
     );
+    assert_eq!(
+        peers(&|peer| peer.conditions.push("key_missing".into())),
+        sync_not_live(PEER)
+    );
     assert_eq!(peers(&|peer| peer.duplicates = 1), sync_not_live(PEER));
     assert_eq!(peers(&|peer| peer.bound = Some(false)), sync_not_live(PEER));
     // A floor above what was delivered is fine.

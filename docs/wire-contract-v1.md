@@ -2568,6 +2568,16 @@ failure to read the notices changes no health. Names in a notice, such as the de
 text that a stranger chose: the vault never shows, logs or stores them.
 `account_warnings_tests.rs` checks this section.
 
+**Saved keys sync.** A missing paired computer's sync key entry by itself leaves
+health `ok` and only adds “saved keys aren't syncing with a paired computer yet”
+to `detail`. A degrading sync condition raises `ok` to `degraded`. The report
+shows one sync sentence, taking the first active reason in this order:
+`own_item_unreadable`, `list_too_large`, `key_unverified`, then any other degrading
+condition. The sentence goes in `summary` unless sign-in or account advice has
+that place, in which case sync advice goes in `detail` without backticks.
+`ck auth sync status --json` still uses `sync_degraded` in `health` when sync is
+degraded.
+
 **A locked vault.** On a Linux server the vault's key can be behind a password that a
 person enters once after each restart of the computer. Until then the vault is registered
 and answers, but it has no key. Its health is `degraded`, never `failing`:
@@ -3968,9 +3978,12 @@ lowercase hex digits. Hash the raw bytes in that order, not the base64 strings.
 The key entry must identify its box in the hub key and its bound machine, match
 the recomputed hybrid id, and verify under the current binding's
 `fleet_record_ed25519`, not a signing key supplied by the entry. A vault does
-not publish lists to or read lists from a peer whose sync key has not verified
-(`key_unverified`). It verifies again when the entry or binding changes and
-seals anew on a verified recipient key change.
+not publish lists to or read lists from a peer whose sync key has not verified.
+An absent entry is `key_missing`, which appears in sync status but does not
+degrade health or count as a refusal. A present entry that fails verification
+is `key_unverified` and degrades health. These conditions replace one another,
+and a verified key clears both. The vault verifies again when the entry or
+binding changes and seals anew on a verified recipient key change.
 
 `secrets_mode` is optional and states how the writer decides its secret
 permissions: the string `"forwarded"` or `"fleet"`. Every vault now emits its
@@ -3981,7 +3994,8 @@ including `null`, is a malformed member, so the entry does not verify and the
 peer is `key_unverified`. Like every body member it is inside the signed
 bytes. The reader keeps the verified value to report it as the peer's
 `secrets_mode` in `ck auth sync status --json` (`"forwarded"`, `"fleet"` or
-`null`). It grants nothing; only the secrets switch's readiness check reads it,
+`null`). If the key is missing or fails verification, the mode is unknown.
+It grants nothing; only the secrets switch's readiness check reads it,
 to wait for the vault holding the secrets to report `"fleet"`.
 
 A sealed entry's body is `{aad, enc_b64, ciphertext_b64}`. `aad` is itself a

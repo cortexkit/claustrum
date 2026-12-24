@@ -18,6 +18,7 @@ use harness_service::{sample, Service};
 use portable_pty::{native_pty_system, Child, CommandBuilder, MasterPty, PtySize};
 use serde_json::{json, Value};
 use subc_os::windows_acl;
+use subc_os::windows_console_test::restore_ctrl_c;
 
 #[path = "support/harness_service.rs"]
 mod harness_service;
@@ -193,12 +194,40 @@ fn authorize_url(shown: &str) -> String {
         .to_owned()
 }
 
+/// What a person can read of a console's output. The console draws with escape codes: those
+/// that move or erase stand between two pieces of text, so they become a space.
+fn readable(shown: &[u8]) -> String {
+    let shown = String::from_utf8_lossy(shown);
+    let mut text = String::new();
+    let mut rest = shown.chars();
+    while let Some(next) = rest.next() {
+        if next != '\x1b' {
+            text.push(next);
+            continue;
+        }
+        match rest.next() {
+            Some('[') => {
+                let last = rest.find(|c| matches!(c, '@'..='~'));
+                if !matches!(last, Some('m' | 'h' | 'l') | None) {
+                    text.push(' ');
+                }
+            }
+            // The window title.
+            Some(']') => {
+                rest.find(|c| *c == '\x07');
+            }
+            _ => {}
+        }
+    }
+    text
+}
+
 /// The next piece of output, or `None` at its end.
-fn next<T>(output: &Receiver<T>, deadline: Instant) -> Option<T> {
+fn next<T>(output: &Receiver<T>, deadline: Instant) -> Result<Option<T>, &'static str> {
     match output.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
-        Ok(piece) => Some(piece),
-        Err(RecvTimeoutError::Disconnected) => None,
-        Err(RecvTimeoutError::Timeout) => panic!("the sign-in shows nothing more"),
+        Ok(piece) => Ok(Some(piece)),
+        Err(RecvTimeoutError::Disconnected) => Ok(None),
+        Err(RecvTimeoutError::Timeout) => Err("the sign-in shows nothing more"),
     }
 }
 
@@ -216,6 +245,8 @@ struct Console {
 
 impl Console {
     fn start(command: &Command) -> Self {
+        // A build machine can start programs so that they ignore Ctrl-C.
+        restore_ctrl_c().unwrap();
         // Wide enough that no line wraps, the sign-in link included.
         let pty = native_pty_system()
             .openpty(PtySize {
@@ -258,8 +289,7 @@ impl Console {
     }
 
     fn text(&self) -> String {
-        let text = String::from_utf8_lossy(&self.shown[self.done..]).into_owned();
-        console::strip_ansi_codes(&text).into_owned()
+        readable(&self.shown[self.done..])
     }
 
     /// Wait for `needle` in what was shown since the last call.
@@ -272,8 +302,8 @@ impl Console {
                 return text;
             }
             match next(&self.output, deadline) {
-                Some(piece) => self.shown.extend(piece),
-                None => panic!("the console closed before {needle:?}: {text}"),
+                Ok(Some(piece)) => self.shown.extend(piece),
+                end => panic!("{end:?} instead of {needle:?}: {text}"),
             }
         }
     }
@@ -297,7 +327,7 @@ impl Console {
             thread::sleep(Duration::from_millis(10));
         };
         drop(self.master.take());
-        while let Some(piece) = next(&self.output, deadline) {
+        while let Some(piece) = next(&self.output, deadline).unwrap() {
             self.shown.extend(piece);
         }
         self.done = 0;
@@ -337,7 +367,9 @@ impl Piped {
     fn authorize_url(&self) -> String {
         let deadline = Instant::now() + HANG_GUARD;
         loop {
-            let line = next(&self.output, deadline).expect("the sign-in shows its link");
+            let line = next(&self.output, deadline)
+                .unwrap()
+                .expect("the sign-in shows its link");
             if line.contains("/authorize?") {
                 return authorize_url(&line);
             }
@@ -347,7 +379,7 @@ impl Piped {
     fn finish(mut self) {
         let deadline = Instant::now() + HANG_GUARD;
         let mut shown = Vec::new();
-        while let Some(line) = next(&self.output, deadline) {
+        while let Some(line) = next(&self.output, deadline).unwrap() {
             shown.push(line);
         }
         let status = self.child.wait().unwrap();
@@ -435,7 +467,6 @@ fn a_half_typed_code_does_not_answer_the_question_after_it() {
     let url = authorize_url(&console.until(PASTE_PROMPT));
     console.press("not a callback\r");
     console.until("Could not parse the login callback");
-    console.until(PASTE_PROMPT);
     console.press("nnn");
     // A callback that doesn't fit is explained, which takes longer than reading three keys.
     browser(&url, "from-browser", "another-state");

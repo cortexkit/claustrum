@@ -55,6 +55,8 @@ pub fn validate_passkey_credential_id(len: usize) -> Result<(), RecoveryFileInva
 pub enum PasskeySealError {
     /// The credential id is empty or longer than [`PASSKEY_CREDENTIAL_ID_MAX_BYTES`].
     InvalidCredentialId,
+    /// All bytes of the PRF output are zero ([`PrfOutput::is_usable`]).
+    InvalidPrfOutput,
     /// The operating system's random source failed.
     Randomness,
 }
@@ -63,6 +65,7 @@ impl fmt::Display for PasskeySealError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::InvalidCredentialId => f.write_str("invalid passkey credential id length"),
+            Self::InvalidPrfOutput => f.write_str("the passkey returned no usable PRF output"),
             Self::Randomness => f.write_str("passkey file nonce randomness unavailable"),
         }
     }
@@ -82,6 +85,9 @@ pub fn seal_passkey_file(
 ) -> Result<Vec<u8>, PasskeySealError> {
     validate_passkey_credential_id(credential_id.len())
         .map_err(|_| PasskeySealError::InvalidCredentialId)?;
+    if !prf_output.is_usable() {
+        return Err(PasskeySealError::InvalidPrfOutput);
+    }
     let mut nonce = [0; NONCE_BYTES];
     getrandom::getrandom(&mut nonce).map_err(|_| PasskeySealError::Randomness)?;
     Ok(seal_passkey_file_with_nonce(
@@ -251,6 +257,16 @@ mod tests {
         assert_eq!(file.open(&prf_output), Ok(key));
         bytes.push(0);
         assert_eq!(from_bytes(&bytes).err(), Some(RecoveryFileInvalid));
+    }
+
+    #[test]
+    fn passkey_seal_refuses_an_all_zero_prf_output() {
+        let key = RecoveryKey::new([1; 32]);
+        let seal = |prf| seal_passkey_file(&key, &[3], &[4; 32], &PrfOutput::new(prf));
+        assert_eq!(seal([0; 32]), Err(PasskeySealError::InvalidPrfOutput));
+        let mut last_bit = [0; 32];
+        last_bit[31] = 1;
+        assert!(seal(last_bit).is_ok());
     }
 
     #[test]

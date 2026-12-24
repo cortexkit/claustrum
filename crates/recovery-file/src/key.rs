@@ -68,6 +68,15 @@ secret_32! {
     PrfOutput
 }
 
+impl PrfOutput {
+    /// Whether any bit is set. Some authenticators return 32 zero bytes when they don't
+    /// support the PRF extension. A file sealed under those would open for everybody.
+    pub fn is_usable(&self) -> bool {
+        // Look at every byte before deciding, so the time taken says nothing about the output.
+        self.expose().iter().fold(0, |seen, byte| seen | byte) != 0
+    }
+}
+
 /// The recovery key written as 24 words. Wiped on drop, and `Debug` prints `<redacted>`.
 pub struct RecoveryWords(pub(crate) Zeroizing<String>);
 

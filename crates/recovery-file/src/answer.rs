@@ -119,11 +119,11 @@ pub fn seal_answer(
         Statement::from_bytes(statement_bytes).map_err(|_| SealAnswerError::InvalidStatement)?;
     validate_passkey_credential_id(credential_id.len())
         .map_err(|_| SealAnswerError::InvalidCredentialId)?;
-    let prf_output: &[u8; SECRET_BYTES] = prf_output
+    let prf_output: [u8; SECRET_BYTES] = prf_output
         .try_into()
         .map_err(|_| SealAnswerError::InvalidPrfOutput)?;
-    // Look at every byte before deciding, so the time taken says nothing about the output.
-    if prf_output.iter().fold(0, |seen, byte| seen | byte) == 0 {
+    let prf_output = PrfOutput::new(prf_output);
+    if !prf_output.is_usable() {
         return Err(SealAnswerError::InvalidPrfOutput);
     }
 
@@ -141,7 +141,7 @@ pub fn seal_answer(
         &key,
         &nonce,
         &transport_aad(&hash, credential_id),
-        prf_output,
+        prf_output.expose(),
     );
     let mut sealed_prf = [0; SEALED_PRF_BYTES];
     sealed_prf[..NONCE_BYTES].copy_from_slice(&nonce);

@@ -334,11 +334,12 @@ impl SealInputs {
         {
             return None;
         }
-        Some((
+        let prf_output = PrfOutput::new(*prf);
+        prf_output.is_usable().then_some((
             id,
             Self {
                 credential_id,
-                prf_output: PrfOutput::new(*prf),
+                prf_output,
             },
         ))
     }
@@ -980,6 +981,8 @@ mod tests {
             ("credential_id_b64url", json!("/w")),
             ("prf_output_b64url", json!(URL_SAFE_NO_PAD.encode([19; 31]))),
             ("prf_output_b64url", json!(URL_SAFE_NO_PAD.encode([19; 33]))),
+            // What a passkey without the PRF extension can return.
+            ("prf_output_b64url", json!(URL_SAFE_NO_PAD.encode([0; 32]))),
             (
                 "prf_output_b64url",
                 json!(format!("{}=", URL_SAFE_NO_PAD.encode(PRF_OUTPUT))),

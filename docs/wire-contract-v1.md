@@ -11369,7 +11369,9 @@ holding both the file and its PRF output can open it.
 
 **Seal.** Send `recovery.passkey_seal` with exactly `request_id`,
 `credential_id_b64url` (1 to 1,023 opaque bytes decoded), and
-`prf_output_b64url` (32 bytes decoded) in `params`. After admission:
+`prf_output_b64url` (32 bytes decoded, not all zero) in `params`. Some authenticators
+return 32 zero bytes when they have no PRF, and a file sealed under those would open for
+everybody. The app tells the person to choose another passkey. After admission:
 
 1. Validate the entire parameter object; missing, extra or non-string fields
    and invalid lengths or encodings refuse without touching the request.

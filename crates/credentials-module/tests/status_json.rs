@@ -348,6 +348,40 @@ fn status_names_a_login_that_could_not_be_renewed_for_more_than_a_day() {
 }
 
 #[test]
+fn status_says_in_one_line_why_secret_permissions_have_not_moved_and_what_to_run() {
+    let vault = Vault::new("secret-permissions");
+    let db = rusqlite::Connection::open(vault.dir.join("store.db")).unwrap();
+    db.execute(
+        "INSERT INTO secret_grants (grant_id, secret_name, incarnation, scope_owner, scope_kind,
+             scope_ref, coverage, duration, expires_at_ms, granted_at_ms, envelope_sha256)
+         VALUES ('old', 'sample', 'i', 'reserved:prefrontal', 'head', 'H', 'scope', 'permanent',
+                 0, 1, 'hash')",
+        [],
+    )
+    .unwrap();
+    let line = || {
+        String::from_utf8(vault.status(&[]).stdout)
+            .unwrap()
+            .lines()
+            .find(|line| line.starts_with("secret permissions hold on this computer only:"))
+            .map(str::to_owned)
+    };
+    let held = line().expect("a vault that did not move says so");
+    assert!(held.contains("1 old permission would stop"), "{held}");
+    assert!(held.contains("ck auth secret switch start"), "{held}");
+
+    db.execute("DELETE FROM secret_grants", []).unwrap();
+    vault
+        .store
+        .set_authorization_mode_for_test("grants")
+        .unwrap();
+    assert!(line().unwrap().contains("Agents and Projects"));
+    db.execute("UPDATE secret_permission_state SET mode = 'fleet'", [])
+        .unwrap();
+    assert_eq!(line(), None);
+}
+
+#[test]
 fn status_json_reports_secrets_sync_only_when_applied_off() {
     let vault = Vault::new("secrets-sync");
     assert!(vault.json_status().get("secrets_sync").is_none());

@@ -1882,6 +1882,7 @@ fn the_manifest_shows_no_read_surface_op_can_trigger_a_send() {
         "config_gate.rs",
         "config_gate_tests.rs",
         "automatic_secret_switch.rs",
+        "automatic_secret_switch_tests.rs",
         "new_vault_mode.rs",
         "new_vault_mode_tests.rs",
         "startup_frames.rs",

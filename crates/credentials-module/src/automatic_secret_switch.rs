@@ -211,3 +211,7 @@ async fn on_store<T: Send + 'static>(
         .await
         .unwrap_or_else(|_| Err(StoreOpError::Store("store task failed".into())))
 }
+
+#[cfg(test)]
+#[path = "automatic_secret_switch_tests.rs"]
+mod tests;

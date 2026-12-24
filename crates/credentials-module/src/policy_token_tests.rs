@@ -1249,6 +1249,92 @@ async fn policy_token_grants_requests_only_the_kind_scope_and_reports_missing_ap
 }
 
 #[tokio::test]
+async fn policy_token_grants_workflow_writes_need_their_group_and_rerun_mints_only_actions_write() {
+    const V1_5: &[u8] =
+        include_bytes!("../../../test-vectors/github-vocabulary-v1.5/github-vocabulary.json");
+    const RERUN: &str = "github.actions.run.rerun";
+    const DISPATCH: &str = "github.actions.workflow.dispatch";
+    let request = |kind| {
+        let mut request = params_with_published_action(V1_5, kind);
+        request["kind"] = json!(kind);
+        request.as_object_mut().unwrap().remove("policy_version");
+        request
+    };
+
+    let mut rig = Rig::new();
+    rig.store.set_authorization_mode_for_test("grants").unwrap();
+    rig.store.create(APP, &app_record(None)).unwrap();
+    grant(&rig, "aft", APP, GrantOperation::PolicyToken);
+    let fleet = FleetGrantFixture::new(&rig);
+    let github = Arc::new(Github::default());
+    *rig.surface.policy_tokens.http.lock().unwrap() = Some(github.clone());
+    *rig.surface.policy_tokens.clock.lock().unwrap() = Some(Arc::new(|| 20));
+
+    let mut input = fixtures::grant_input("01".repeat(16), GRANT_MACHINE);
+    input.rows = vec![fixtures::bot_row("agent_example_a", "20418", "org/r")];
+    let (_, signed) = fixtures::device_grant(input.clone(), GRANT_FLEET, 10, 100, &fleet.key);
+    fleet.deliver(&rig, &signed).await;
+    rig.store.fleet_records_caught_up(GRANT_FLEET, 20).unwrap();
+
+    let not_granted = grants_refusal("grant_not_in_effect", "permanent");
+    for kind in [
+        "github.actions.run.cancel",
+        "github.actions.run.force_cancel",
+        RERUN,
+        "github.actions.run.rerun_failed",
+        "github.actions.job.rerun",
+        DISPATCH,
+    ] {
+        assert_eq!(
+            rig.call("aft", OP_POLICY_TOKEN, request(kind)).await,
+            not_granted,
+            "{kind} is not granted by Read, Change or Send"
+        );
+    }
+    github.counts(0, 0);
+
+    let fallback = rig
+        .call("aft", OP_POLICY_TOKEN, request("github.repo.read_other"))
+        .await;
+    assert_eq!(fallback["permissions"]["actions"], "read");
+
+    let vocabulary: Value = serde_json::from_slice(V1_5).unwrap();
+    let test_runs = vocabulary["groups"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|group| group["id"] == "github.group.test_runs")
+        .unwrap();
+    let mut group = input.rows[0]
+        .groups
+        .iter()
+        .find(|group| test_runs["effect"].as_str() == Some(group.effect.as_str()))
+        .unwrap()
+        .clone();
+    group.id = test_runs["id"].as_str().unwrap().into();
+    group.digest = test_runs["digest"].as_str().unwrap().into();
+    group.label = test_runs["label"].as_str().unwrap().into();
+    input.grant_id = "02".repeat(16);
+    input.rows[0].groups.push(group);
+    let (_, signed) = fixtures::device_grant(input, GRANT_FLEET, 10, 100, &fleet.key);
+    fleet.deliver(&rig, &signed).await;
+
+    let rerun = rig.call("aft", OP_POLICY_TOKEN, request(RERUN)).await;
+    assert_eq!(rerun["mode"], "grants");
+    assert_eq!(rerun["repositories"], json!(["org/r"]));
+    assert_eq!(rerun["permissions"], json!({"actions":"write"}));
+    assert_eq!(
+        github.posts.lock().unwrap()[1],
+        json!({"repositories":["r"],"permissions":{"actions":"write"}})
+    );
+    assert_eq!(
+        rig.call("aft", OP_POLICY_TOKEN, request(DISPATCH)).await,
+        not_granted
+    );
+    assert_eq!(github.posts.lock().unwrap().len(), 2);
+}
+
+#[tokio::test]
 async fn policy_token_grants_preserves_common_check_order() {
     let (mut rig, github, _) = setup();
     rig.store.set_authorization_mode_for_test("grants").unwrap();

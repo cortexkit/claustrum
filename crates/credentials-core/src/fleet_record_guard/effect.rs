@@ -1,7 +1,4 @@
-use std::{
-    collections::{BTreeMap, BTreeSet},
-    sync::LazyLock,
-};
+use std::collections::{BTreeMap, BTreeSet};
 
 use cortexkit_fleet_records::{
     effective, Cancel, Computers, EffectiveSet, GrantFacts, Kind, RemovalFacts, RowFacts,
@@ -11,7 +8,7 @@ use super::{
     answer, applied, delivery::app_id, secret_delivery::is_secret_row, vocabulary_support,
     Evaluation, Vocabulary,
 };
-use crate::agent_policy::github_vocabulary::{GithubActionSupport, V1, V1_1, V1_2, V1_3};
+use crate::agent_policy::github_vocabulary::{GithubActionSupport, DEFAULT_GITHUB_VOCABULARY};
 use crate::store::fleet_records::{
     AcceptedGrant, FleetRecordTransaction, GrantRow, RecordAnswer, RecordPhase, StoredAction,
 };
@@ -264,7 +261,7 @@ pub(super) fn has_holder_conflict(
 ) -> rusqlite::Result<bool> {
     let grants = tx.accepted_grants(fleet)?;
     let replaced = replacements(&grants);
-    let mut reserved = surviving_actions_with(tx, fleet, &grants, now, reservation_action_ids)?;
+    let mut reserved = surviving_actions_with(tx, fleet, &grants, now, potential_action_ids)?;
     subtract_local_removals(tx, fleet, &mut reserved)?;
     for grant in &grants {
         if grant.expires_at_ms.is_some_and(|end| now >= end)
@@ -295,18 +292,12 @@ fn action_ids(row: &GrantRow) -> BTreeSet<String> {
     row.actions.iter().map(|action| action.id.clone()).collect()
 }
 
-fn reservation_action_ids(row: &GrantRow) -> BTreeSet<String> {
-    // Keep retired group definitions here so a signed action cancellation can
-    // still release a reservation once it removes the group's last member.
-    static HISTORICAL_GROUPS: LazyLock<Vocabulary> =
-        LazyLock::new(|| Vocabulary::new(&[V1_2, V1_3]));
-    potential_action_ids(row, &HISTORICAL_GROUPS)
-}
-
-fn potential_action_ids(row: &GrantRow, groups: &Vocabulary) -> BTreeSet<String> {
+fn potential_action_ids(row: &GrantRow) -> BTreeSet<String> {
     let mut actions = action_ids(row);
     for group in &row.groups {
-        if let Some(group) = groups.find_group(&group.id, &group.digest) {
+        // Reservations and reviewed removals use all GitHub vocabulary versions the
+        // vault recognizes so a signed cancellation can remove any group's last action.
+        if let Some(group) = DEFAULT_GITHUB_VOCABULARY.find_group(&group.id, &group.digest) {
             actions.extend(group.members.iter().map(|member| member.id.to_owned()));
         } else {
             // A whole-row or whole-grant removal can still clear an unknown group.
@@ -349,12 +340,8 @@ fn revoke_pairs(
     if fleet.is_empty() {
         return Ok(Vec::new());
     }
-    static HISTORICAL_GROUPS: LazyLock<Vocabulary> =
-        LazyLock::new(|| Vocabulary::new(&[V1, V1_1, V1_2, V1_3]));
     let grants = tx.accepted_grants(fleet)?;
-    let mut survivors = surviving_actions_with(tx, fleet, &grants, now, |row| {
-        potential_action_ids(row, &HISTORICAL_GROUPS)
-    })?;
+    let mut survivors = surviving_actions_with(tx, fleet, &grants, now, potential_action_ids)?;
     if !include_narrowed {
         subtract_local_removals(tx, fleet, &mut survivors)?;
     }

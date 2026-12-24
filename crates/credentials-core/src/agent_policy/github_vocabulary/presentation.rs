@@ -171,3 +171,55 @@ pub(super) const V1_3_ADDED: &[(&str, &str, Effect)] = &[(
     "Read other information in the repository",
     Read,
 )];
+
+const TEST_RUNS: &str = "github.group.test_runs";
+const START_RUNS: &str = "github.group.start_runs";
+pub(super) const V1_5_GROUPS: &[super::DisplayEntry] = &[
+    (TEST_RUNS, "Cancel and repeat test runs", Send),
+    (START_RUNS, "Start test runs and releases", Send),
+];
+
+pub(super) const V1_5_ACTIONS: &[super::GroupedAction] = &[
+    super::GroupedAction {
+        display: ("github.actions.run.cancel", "Cancel a test run", Send),
+        group: TEST_RUNS,
+        pre_reads: &[],
+    },
+    super::GroupedAction {
+        display: (
+            "github.actions.run.force_cancel",
+            "Force a test run to stop",
+            Send,
+        ),
+        group: TEST_RUNS,
+        pre_reads: &[],
+    },
+    super::GroupedAction {
+        display: ("github.actions.run.rerun", "Repeat a test run", Send),
+        group: TEST_RUNS,
+        pre_reads: &["github.actions.run.get"],
+    },
+    super::GroupedAction {
+        display: (
+            "github.actions.run.rerun_failed",
+            "Repeat the failed jobs of a test run",
+            Send,
+        ),
+        group: TEST_RUNS,
+        pre_reads: &["github.actions.run.get"],
+    },
+    super::GroupedAction {
+        display: (
+            "github.actions.job.rerun",
+            "Repeat one job of a test run",
+            Send,
+        ),
+        group: TEST_RUNS,
+        pre_reads: &["github.actions.job.get", "github.actions.run.get"],
+    },
+    super::GroupedAction {
+        display: ("github.actions.workflow.dispatch", "Start a workflow", Send),
+        group: START_RUNS,
+        pre_reads: &[],
+    },
+];

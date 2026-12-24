@@ -32,7 +32,12 @@ fn group_digest(group: &Value, digests: &BTreeMap<&str, &str>) -> String {
 
 #[test]
 fn published_group_digests_resolve_member_action_pairs() {
-    for published in [PUBLISHED_V1_2, PUBLISHED_V1_3, PUBLISHED_V1_4] {
+    for published in [
+        PUBLISHED_V1_2,
+        PUBLISHED_V1_3,
+        PUBLISHED_V1_4,
+        PUBLISHED_V1_5,
+    ] {
         let document: Value = serde_json::from_slice(published).unwrap();
         let digests = action_digests(&document);
         for group in document["groups"].as_array().unwrap() {
@@ -217,8 +222,8 @@ fn v1_2_carry_pin_keeps_the_published_version() {
 }
 
 #[test]
-fn new_grants_use_the_v1_4_groups_and_v1_3_stays_carried() {
-    for version in ["github-vocabulary/v1.3", "github-vocabulary/v1.4"] {
+fn new_grants_still_offer_only_v1_4_groups_when_v1_5_is_carried() {
+    for version in [V1_3.kind, V1_4.kind, V1_5.kind] {
         assert!(
             CARRIED_VERSIONS
                 .iter()
@@ -248,6 +253,40 @@ fn new_grants_use_the_v1_4_groups_and_v1_3_stays_carried() {
         .map(|group| (group.id.to_owned(), group.digest.clone()))
         .collect();
     assert_eq!(offered, published);
+}
+
+#[test]
+fn github_vocabulary_v1_5_workflow_groups_resolve_separately() {
+    let carry = &*DEFAULT_GITHUB_VOCABULARY;
+    let rules = release_for(&V1_5);
+    let compiled = vocabulary(&rules, &V1_5).unwrap();
+    for (id, label, expected) in [
+        (
+            "github.group.test_runs",
+            "Cancel and repeat test runs",
+            &[
+                "github.actions.job.rerun",
+                "github.actions.run.cancel",
+                "github.actions.run.force_cancel",
+                "github.actions.run.rerun",
+                "github.actions.run.rerun_failed",
+            ][..],
+        ),
+        (
+            "github.group.start_runs",
+            "Start test runs and releases",
+            &["github.actions.workflow.dispatch"][..],
+        ),
+    ] {
+        let group = compiled.groups.iter().find(|group| group.id == id).unwrap();
+        assert_eq!(
+            carry.check_group_display(id, &group.digest, label, "send"),
+            GithubActionSupport::Matched
+        );
+        let actions = carry.group_actions(id, &group.digest).unwrap();
+        let ids: Vec<_> = actions.iter().map(|action| action.id.as_str()).collect();
+        assert_eq!(ids, expected, "members of {id}");
+    }
 }
 
 #[test]

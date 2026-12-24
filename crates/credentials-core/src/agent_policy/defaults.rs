@@ -33,6 +33,8 @@ use super::{canonical_bytes, parse_canonical, PolicyError, RuleSet};
 // Release 2026.12.8 adds six denied kinds that name secret, scanning, access,
 // hook, runner and traffic reads so a reader refuses them before the fallback.
 // It is selectable but not the default.
+// Release 2026.12.9 adds six writes to stop, repeat or start workflow runs.
+// It is also selectable, not the default.
 const GITHUB_DEFAULT_RELEASE: &str = "cortexkit-defaults-2026.12.6";
 const GITHUB_DEFAULT_SHA256: &str =
     "6b1ba314fcf5b03beba7d5f3bda7f9b90b200b0e1970138335b844658e6df515";
@@ -100,6 +102,11 @@ const GITHUB_RELEASES: &[Release] = &[
         release: "cortexkit-defaults-2026.12.8",
         sha256: "8a8681529f846c5ef3a88c03c56d792602d08f2ed6c8620a7b99d750169d5a42",
         bytes: include_bytes!("../../policy-defaults/github-2026.12.8.json"),
+    },
+    Release {
+        release: "cortexkit-defaults-2026.12.9",
+        sha256: "62114b1435fa24708e223bb64a667f42c04462ae7f66eb2435ca0aead90addd3",
+        bytes: include_bytes!("../../policy-defaults/github-2026.12.9.json"),
     },
 ];
 

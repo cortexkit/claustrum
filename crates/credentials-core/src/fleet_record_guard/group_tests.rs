@@ -408,3 +408,92 @@ async fn inventory_pairs_union_and_filter_by_exact_digest_and_row() {
         BTreeSet::from([separate.id])
     );
 }
+
+#[tokio::test]
+async fn github_test_runs_grant_cancels_each_action_and_releases_the_repository() {
+    const GROUP: &str = "github.group.test_runs";
+    const ACTIONS: [&str; 5] = [
+        "github.actions.job.rerun",
+        "github.actions.run.cancel",
+        "github.actions.run.force_cancel",
+        "github.actions.run.rerun",
+        "github.actions.run.rerun_failed",
+    ];
+    let document = serde_json::from_slice(include_bytes!(
+        "../../../../test-vectors/github-vocabulary-v1.5/github-vocabulary.json"
+    ))
+    .unwrap();
+    let mut input = grant_input(10);
+    input.rows[0].actions.clear();
+    input.rows[0].groups = vec![grant_group(GROUP, group_in(&document, GROUP))];
+
+    let (_dir, _, store) = rig();
+    fleet(&store, FLEET);
+    app(&store, "demo", "20418", Some(AGENT));
+    let guard = FleetRecordGuard::new(MACHINE.into());
+    let secret = key(3);
+    let book = Book {
+        keys: vec![public(&secret, None)],
+        calls: &Cell::new(0),
+    };
+    let reports = Reports::default();
+    let (target, bytes) = fixtures::device_grant(input, FLEET, 10, 100, &secret);
+    assert_eq!(
+        deliver(&guard, &store, &bytes, 10, &book, &reports).await,
+        applied()
+    );
+    let before = inventory_pairs(&store, guard.vocabulary, &target, 10);
+    assert_eq!(before.len(), 1);
+    let (row, pairs) = before.first_key_value().unwrap();
+    let mut expected = BTreeSet::from(ACTIONS.map(str::to_owned));
+    let ids = |pairs: &Pairs| {
+        pairs
+            .iter()
+            .map(|(id, _)| id.clone())
+            .collect::<BTreeSet<_>>()
+    };
+    assert_eq!(ids(pairs), expected);
+
+    for (n, id) in (11u8..).zip(ACTIONS) {
+        let now = u64::from(n);
+        let removal = revoke(
+            n,
+            now,
+            vec![Cancel::Grant {
+                grant_id: target.id.clone(),
+                row_key: Some(row.clone()),
+                action_id: Some(id.into()),
+            }],
+        );
+        let bytes = signed(&removal, None, &device(&secret), &secret);
+        assert_eq!(
+            deliver(&guard, &store, &bytes, now, &book, &reports).await,
+            applied()
+        );
+        assert!(expected.remove(id));
+        let inventory = inventory_pairs(&store, guard.vocabulary, &target, now);
+        if expected.is_empty() {
+            assert!(inventory.is_empty());
+        } else {
+            assert_eq!(ids(&inventory[row]), expected);
+        }
+        store
+            .with_fleet_record_transaction(|tx| {
+                let incoming = BTreeMap::from([("github:example-org/demo", "another-agent")]);
+                let reserved = effect::has_holder_conflict(tx, FLEET, now, &incoming)?;
+                let eligible = effect::reviewable_revoke_pairs(tx, FLEET, row, now)?;
+                assert_eq!(
+                    reserved,
+                    !expected.is_empty(),
+                    "reservation after cancelling {id}"
+                );
+                assert_eq!(
+                    eligible.len(),
+                    usize::from(!expected.is_empty()),
+                    "revoke candidates after cancelling {id}"
+                );
+                Ok(())
+            })
+            .unwrap();
+    }
+}

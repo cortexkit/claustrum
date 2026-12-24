@@ -1942,6 +1942,8 @@ fn the_manifest_shows_no_read_surface_op_can_trigger_a_send() {
         "account_token_confirmed_tests.rs",
         "account_token_mint.rs",
         "account_token_tests.rs",
+        "account_warnings.rs",
+        "account_warnings_tests.rs",
         "error_class.rs",
         "github_app_admin.rs",
         "github_app_admin_tests.rs",

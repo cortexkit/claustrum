@@ -404,7 +404,7 @@ impl Rig {
             use std::os::unix::fs::PermissionsExt;
             std::fs::set_permissions(&new, std::fs::Permissions::from_mode(0o600)).unwrap();
         }
-        std::fs::rename(new, path).unwrap();
+        cortexkit_lease::durable_replace(&new, &path).unwrap();
     }
 
     fn start(&self) -> Task {

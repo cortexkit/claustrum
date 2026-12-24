@@ -53,6 +53,7 @@ pub use secret_grant_states::{
     MAX_GRANT_STATE_RECORDS,
 };
 pub use secret_switch::{
+    automatic::{AutomaticSwitchHold, AutomaticSwitchState},
     card::{SecretSwitchCardAttempt, SecretSwitchCardStatus},
     commit::SecretSwitchDataStep,
     LegacyTable, SecretSwitchRefusal, SecretSwitchRetireSet, SwitchInventoryEntry, SwitchOutcome,

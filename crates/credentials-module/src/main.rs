@@ -733,6 +733,7 @@ async fn connect_to_subc(
     Ok(stream)
 }
 
+mod automatic_secret_switch;
 mod config_gate;
 mod frame_loop;
 mod new_vault_mode;
@@ -1054,6 +1055,9 @@ where
         Some(outbound.clone()),
         callosum_fleet::RETRY_INTERVAL,
     )));
+    let _automatic_secret_switch = automatic_secret_switch::start(&surface, &admin)
+        .await
+        .map(|task| AbortOnDrop(tokio::spawn(task)));
     let config_uses_channel = claims.is_some();
     let hub_health = Arc::new(hub_nats::HubHealth::default());
     let hub = start_hub(Arc::clone(&hub_health));

@@ -87,6 +87,8 @@ pub enum AuditOp {
     SecretLocalRelease,
     SecretSshSign,
     SecretQuarantine,
+    /// The vault's secret permissions moved from `forwarded` to `fleet`.
+    SecretPermissionSwitch,
 
     GhManifestPropose,
     GhManifestProposalState,
@@ -357,6 +359,7 @@ impl AuditOp {
             AuditOp::SecretLocalRelease => "secret_local_release",
             AuditOp::SecretSshSign => "secret_ssh_sign",
             AuditOp::SecretQuarantine => "secret_quarantine",
+            AuditOp::SecretPermissionSwitch => "secret_permission_switch",
 
             AuditOp::GhManifestPropose => "gh_manifest_propose",
             AuditOp::GhManifestProposalState => "gh_manifest_proposal_state",
@@ -868,6 +871,32 @@ impl AgentPolicyAudit<'_> {
     }
 }
 
+/// Who moved this vault's secret permissions to `fleet`. The audit row names it, because
+/// the move cannot be undone and nobody was asked about an automatic one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SecretSwitchStart {
+    /// An operator ran `ck auth secret switch start`.
+    Operator,
+    /// The vault had no permission to lose and moved by itself.
+    Automatic,
+}
+
+impl SecretSwitchStart {
+    pub(crate) fn record(self, run_id: &str) -> AuditRecord {
+        let (started, actor, alarm) = match self {
+            Self::Operator => ("operator", "route-admin", Some(AlarmReason::AdminWrite)),
+            Self::Automatic => ("automatic", "vault", None),
+        };
+        AuditRecord {
+            op: AuditOp::SecretPermissionSwitch,
+            credential_id: Some(format!("secret-permissions|{started}|{run_id}")),
+            payload_hash: Some(hash_framed_fields(&["fleet", started, run_id])),
+            actor: actor.to_owned(),
+            alarm,
+        }
+    }
+}
+
 /// A fully chained audit entry as stored/read back.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AuditEntry {
@@ -1198,6 +1227,7 @@ mod vocabulary_documentation_tests {
                 AuditOp::SecretLocalRelease => AuditOp::SecretLocalRelease.as_str(),
                 AuditOp::SecretSshSign => AuditOp::SecretSshSign.as_str(),
                 AuditOp::SecretQuarantine => AuditOp::SecretQuarantine.as_str(),
+                AuditOp::SecretPermissionSwitch => AuditOp::SecretPermissionSwitch.as_str(),
 
                 AuditOp::GhManifestPropose => AuditOp::GhManifestPropose.as_str(),
                 AuditOp::GhManifestProposalState => AuditOp::GhManifestProposalState.as_str(),
@@ -1398,7 +1428,11 @@ mod vocabulary_documentation_tests {
         assert!(WIRE_CONTRACT.contains(value(AuditOp::LoginSharingSet)));
         assert_documented(section, "audit_log.op", value(AuditOp::BrokerActionApprove));
         assert_documented(section, "audit_log.op", value(AuditOp::BrokerActionIssue));
-        for op in [AuditOp::AgentPolicySwitch, AuditOp::BrokerActionWithdraw] {
+        for op in [
+            AuditOp::AgentPolicySwitch,
+            AuditOp::BrokerActionWithdraw,
+            AuditOp::SecretPermissionSwitch,
+        ] {
             assert!(WIRE_CONTRACT.contains(&format!("| `{}` |", value(op))));
         }
         for op in [

@@ -291,3 +291,6 @@ fn a_refused_commit_changes_nothing_and_discards_the_run_for_a_fresh_rerun() {
     assert_eq!(step.retired.secret_grants, ["a-added"]);
     assert_eq!(step.consumed_requests, ["r-worker"]);
 }
+
+#[path = "secret_switch_automatic_tests.rs"]
+mod automatic_tests;

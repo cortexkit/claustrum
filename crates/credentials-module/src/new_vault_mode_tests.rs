@@ -115,24 +115,38 @@ impl Home {
     }
 
     async fn start(&self, ops: &[&str], gated: bool) -> Start {
+        let nobody = self.root.join("no-outbound-daemon");
+        self.start_on(ops, gated, None, nobody).await
+    }
+
+    /// A start on a computer with this machine id, asking other modules through the service
+    /// that `connection_file` names.
+    pub(crate) async fn start_on(
+        &self,
+        ops: &[&str],
+        gated: bool,
+        machine: Option<&str>,
+        connection_file: PathBuf,
+    ) -> Start {
         drop(self.unlocked().await);
         let gate: &[&str] = if gated {
             &[subc_protocol::config::CONFIG_GATE_CAPABILITY]
         } else {
             &[]
         };
-        let ack: ModuleHelloAckBody = serde_json::from_value(json!({
+        let mut ack: ModuleHelloAckBody = serde_json::from_value(json!({
             "negotiated_ver": PROTOCOL_VERSION, "subc_ops": ops, "subc_capabilities": gate,
             "storage": self.descriptor(),
         }))
         .unwrap();
+        ack.machine_id = machine.map(str::to_owned);
         let (module, wire) = tokio::io::duplex(65536);
         let (reader, write) = tokio::io::split(module);
         let (control, control_rx) = mpsc::channel(crate::CONTROL_EGRESS_BUFFER);
         let (route, route_rx) = mpsc::channel(crate::EGRESS_BUFFER);
         let writer = tokio::spawn(crate::drain_writer(write, control_rx, route_rx));
         let config = ModuleConfig {
-            connection_file_path: self.root.join("no-outbound-daemon"),
+            connection_file_path: connection_file,
             module_id: credentials_core::MODULE_ID.into(),
             registration: crate::Registration::Legacy,
             launch_nonce: Some("test-nonce".into()),
@@ -168,7 +182,7 @@ impl Home {
     }
 }
 
-struct Start {
+pub(crate) struct Start {
     wire: DuplexStream,
     task: JoinHandle<Result<(), ModuleError>>,
     writer: JoinHandle<Result<(), ModuleError>>,
@@ -232,12 +246,12 @@ impl Start {
     }
 
     /// The next frame after the bind is its answer, so the start asked nothing (more).
-    async fn serves_routes(&mut self) {
+    pub(crate) async fn serves_routes(&mut self) {
         self.bind().await;
         self.bound().await;
     }
 
-    async fn stop(mut self) {
+    pub(crate) async fn stop(mut self) {
         self.send(FrameType::Goodbye, 0, Value::Null).await;
         transport_support::wait_for_signal(self.task)
             .await

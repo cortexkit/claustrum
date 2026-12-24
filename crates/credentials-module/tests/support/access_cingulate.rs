@@ -21,6 +21,8 @@ use credentials_core::{
 };
 use tokio::sync::Barrier;
 
+#[path = "access_cingulate_automatic_switch.rs"]
+mod automatic_switch;
 #[path = "access_cingulate_card_answers.rs"]
 mod card_answers;
 #[path = "access_cingulate_fleet_ssh.rs"]

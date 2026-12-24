@@ -575,6 +575,12 @@ pub(super) fn cmd_status(global: &GlobalArgs, args: &[String]) -> Result<(), Cli
         media.as_str(),
         widening.as_str(),
     );
+    if let Some(line) = db
+        .as_ref()
+        .and_then(crate::cli_support::secret_switch_cli::automatic_move_line)
+    {
+        println!("{line}");
+    }
     if result["fenced_out"].as_bool() == Some(true) {
         println!("FENCED OUT: this writer lost the single-writer lease to a newer instance");
     }

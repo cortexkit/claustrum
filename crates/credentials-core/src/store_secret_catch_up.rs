@@ -140,6 +140,15 @@ impl EncryptedStore {
     }
 }
 
+/// Whether Connected Devices has reported the records of `fleet` caught up to this vault.
+pub(super) fn caught_up_in(conn: &rusqlite::Connection, fleet: &str) -> rusqlite::Result<bool> {
+    conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM fleet_records_caught_up_receipts WHERE fleet_id = ?1)",
+        [fleet],
+        |row| row.get(0),
+    )
+}
+
 impl FleetRecordTransaction<'_, '_> {
     /// Call inside the switch commit, after setting the mode to `fleet`. This marks
     /// the specified run committed and captures the receipt watermark in the same
@@ -167,11 +176,7 @@ impl FleetRecordTransaction<'_, '_> {
         if fleet.is_empty() {
             return Ok(true);
         }
-        self.tx.query_row(
-            "SELECT EXISTS (SELECT 1 FROM fleet_records_caught_up_receipts WHERE fleet_id = ?1)",
-            [fleet],
-            |row| row.get(0),
-        )
+        caught_up_in(self.tx, &fleet)
     }
 
     pub(crate) fn secret_catch_up_status(&self) -> rusqlite::Result<SecretCatchUpStatus> {

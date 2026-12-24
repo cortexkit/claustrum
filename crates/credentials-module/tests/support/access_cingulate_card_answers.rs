@@ -28,7 +28,7 @@ impl ReportSink for IgnoreReports {
     fn enqueue(&self, _: FleetReport) {}
 }
 
-fn sha256_hex(bytes: &[u8]) -> String {
+pub(super) fn sha256_hex(bytes: &[u8]) -> String {
     ring::digest::digest(&ring::digest::SHA256, bytes)
         .as_ref()
         .iter()
@@ -36,11 +36,11 @@ fn sha256_hex(bytes: &[u8]) -> String {
         .collect()
 }
 
-fn device_key(seed: u8) -> SigningKey {
+pub(super) fn device_key(seed: u8) -> SigningKey {
     SigningKey::from_bytes((&[seed; 32]).into()).unwrap()
 }
 
-fn public_key(key: &SigningKey) -> Vec<u8> {
+pub(super) fn public_key(key: &SigningKey) -> Vec<u8> {
     key.verifying_key()
         .to_encoded_point(false)
         .as_bytes()
@@ -54,7 +54,7 @@ fn decoded(value: &Value) -> Vec<u8> {
 }
 
 /// The record id, record bytes and payload bytes of one filed alternative.
-fn alternative(body: &Value, index: usize) -> (String, Vec<u8>, Vec<u8>) {
+pub(super) fn alternative(body: &Value, index: usize) -> (String, Vec<u8>, Vec<u8>) {
     let entry = &body["grant"]["alternatives"][index];
     let record = decoded(&entry["record_b64url"]);
     let id = serde_json::from_slice::<Value>(&record).unwrap()["id"]
@@ -64,7 +64,7 @@ fn alternative(body: &Value, index: usize) -> (String, Vec<u8>, Vec<u8>) {
     (id, record, decoded(&entry["payload_b64url"]))
 }
 
-fn container(body: &Value, index: usize, key: &SigningKey) -> Vec<u8> {
+pub(super) fn container(body: &Value, index: usize, key: &SigningKey) -> Vec<u8> {
     let (_, record, payload) = alternative(body, index);
     sign_filed_grant(&record, &payload, key)
 }
@@ -83,11 +83,11 @@ fn with_wrong_signature(genuine: &[u8], other: &[u8]) -> Vec<u8> {
         .into_bytes()
 }
 
-fn card_id(body: &Value) -> String {
+pub(super) fn card_id(body: &Value) -> String {
     body["dedup_key"].as_str().unwrap().to_owned()
 }
 
-fn grant_answer(card: &str, record_id: &str, container: &[u8]) -> Value {
+pub(super) fn grant_answer(card: &str, record_id: &str, container: &[u8]) -> Value {
     json!({"kind":"grant", "state":"answered", "elicitation_id":card,
         "answered_choice_id":format!("grant:{record_id}"),
         "grant_container_b64url":BASE64_URL_SAFE_NO_PAD.encode(container)})

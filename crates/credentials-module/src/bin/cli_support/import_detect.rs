@@ -151,6 +151,17 @@ impl ImportSource {
             Self::Antigravity => "antigravity",
         }
     }
+
+    /// The program that keeps using the login found in this source.
+    pub const fn program(self) -> &'static str {
+        match self {
+            Self::Opencode => "OpenCode",
+            Self::Pi => "Pi",
+            Self::GeminiCli => "Gemini CLI",
+            // An OpenCode plugin writes the Antigravity accounts file.
+            Self::Antigravity => "OpenCode's Antigravity plugin",
+        }
+    }
 }
 
 /// Classification of an individual source entry.

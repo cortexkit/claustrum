@@ -734,6 +734,7 @@ async fn connect_to_subc(
 }
 
 mod config_gate;
+mod frame_loop;
 mod new_vault_mode;
 mod startup_frames;
 
@@ -1154,38 +1155,7 @@ where
     // their worker. They never occupy this reader while awaiting a reply, so probes
     // remain responsive and the supervisor still detects a silent half-open link.
     let _plan_reader_guard = AbortOnDrop(plan_reader.spawn(started_at));
-    loop {
-        let frame = if let Some(frame) = deferred.pop_front() {
-            Some(frame)
-        } else {
-            ingress.recv().await
-        }
-        .transpose()?;
-        let Some(frame) = frame else {
-            return Ok(()); // clean EOF: subc closed the connection.
-        };
-        if daemon_control.dispatch(&frame) {
-            continue;
-        }
-        if let Some(gate) = &gate {
-            if gate.dispatch(&frame).await? {
-                continue;
-            }
-        }
-        if !handle_ingress_frame(
-            frame,
-            &egress,
-            &surface,
-            &admin,
-            &routes,
-            &mut ingress,
-            &mut deferred,
-        )
-        .await?
-        {
-            return Ok(());
-        }
-    }
+    frame_loop::serve_until_closed(startup).await
 }
 
 /// Route this process's log lines into the fleet's dated segments (fleet-logging r2):

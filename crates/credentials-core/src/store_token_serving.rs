@@ -107,12 +107,6 @@ impl Drop for Key {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Latch {
-    AwaitingMint,
-    MintCommitted,
-}
-
 #[derive(Clone)]
 enum PublishedMint {
     Complete(Result<Token, TokenKeyReadError>),
@@ -142,7 +136,6 @@ pub(super) struct TokenRuntime {
     narrowed: VecDeque<(Key, Token)>,
     flights: HashMap<Key, watch::Receiver<Option<PublishedMint>>>,
     rate: HashMap<String, Vec<i64>>,
-    latches: HashMap<String, (String, Latch)>,
     #[cfg(any(test, feature = "test-support"))]
     before_commit: Option<Box<dyn FnOnce() + Send>>,
 }
@@ -248,13 +241,6 @@ impl EncryptedStore {
             Err(_) => return,
         };
         runtime.drop_tokens(id, retain);
-        if runtime
-            .latches
-            .get(id)
-            .is_some_and(|(incarnation, _)| Some(incarnation.as_str()) != retain)
-        {
-            runtime.latches.remove(id);
-        }
     }
 
     /// Read the admitted kind, even when inactive. The id prefix is only a fast
@@ -455,11 +441,6 @@ impl EncryptedStore {
                             .entry(read.id.to_owned())
                             .or_default()
                             .push(clock());
-                        if let Some((incarnation, latch)) = runtime.latches.get_mut(read.id) {
-                            if incarnation == read.incarnation {
-                                *latch = Latch::MintCommitted;
-                            }
-                        }
                         if key.scope.is_some() {
                             runtime.keep(key.clone(), token.clone());
                         }
@@ -588,64 +569,45 @@ impl EncryptedStore {
     }
 
     /// Return whether the token-key report path handled this credential.
+    ///
+    /// A refusal drops the kept tokens, so the next read makes a new one, and never
+    /// changes the key's state. The provider answers 401 for a wrong clock as well as
+    /// for a revoked key, and every token of one key carries the same
+    /// `record_version`, so a late report about an old token looks like one about the
+    /// current token. A key that really is dead keeps failing, and every report leaves
+    /// a diagnostic row.
     pub fn report_token_key_auth_failure(
         &self,
         id: &str,
         incarnation: &str,
         version: u64,
-        provider_status: u16,
-        actor: &str,
-        clock: impl FnOnce() -> i64,
+        observation: AuthObservation<'_>,
     ) -> Result<bool, TokenKeyReadError> {
         if self.token_key_record(id, incarnation)?.is_none() {
             return Ok(false);
         }
         let mut runtime = self.token_runtime();
-        let (state, current_version) = self.token_state(id, incarnation)?;
-        if provider_status != 401 || version != current_version || state != RecordState::Active {
-            return Ok(true);
-        }
-        let latch = runtime
-            .latches
-            .get(id)
-            .filter(|(pinned, _)| pinned == incarnation)
-            .map(|(_, latch)| *latch);
-        if latch == Some(Latch::AwaitingMint) {
-            return Ok(true);
-        }
-        let applied = self.fenced_write_or_refuse(|tx| {
+        let kept_narrowed = runtime.narrowed.iter().any(|(key, _)| key.id == id);
+        let refused = self.fenced_write_or_refuse(|tx| {
             let current = match token_row_state(tx, id, incarnation)? {
                 Ok(row) => row,
                 Err(error) => return Ok(Err(error)),
             };
-            if current != (RecordState::Active, version) {
-                return Ok(Ok(false));
-            }
-            tx.execute("DELETE FROM stored_tokens WHERE credential_id = ?1", [id])?;
-            if latch == Some(Latch::MintCommitted) {
-                tx.execute(
-                    "UPDATE credentials SET state = 'needs_reauth', updated_at_ms = ?2 WHERE credential_id = ?1",
-                    rusqlite::params![id, clock()],
-                )?;
-                append_audit_tx(tx, &self.audit_key, &AuditRecord {
-                    op: AuditOp::ReportAuthFailure,
-                    credential_id: Some(id.to_owned()),
-                    payload_hash: None,
-                    actor: actor.to_owned(),
-                    alarm: None,
-                })?;
-            }
-            Ok(Ok(true))
+            let refused = observation.provider_status == Some(401)
+                && current == (RecordState::Active, version);
+            let dropped = refused
+                && tx.execute("DELETE FROM stored_tokens WHERE credential_id = ?1", [id])? > 0;
+            append_auth_event_tx(
+                tx,
+                id,
+                &observation,
+                Some(version),
+                dropped || (refused && kept_narrowed),
+            )?;
+            Ok(Ok(refused))
         })?;
-        if applied {
+        if refused {
             runtime.drop_tokens(id, None);
-            if latch.is_none() {
-                runtime
-                    .latches
-                    .insert(id.to_owned(), (incarnation.to_owned(), Latch::AwaitingMint));
-            } else {
-                runtime.latches.remove(id);
-            }
         }
         Ok(true)
     }

@@ -40,6 +40,8 @@ mod workspace_samples;
 #[path = "slack_signin_samples.rs"]
 mod slack_signin_samples;
 
+#[path = "account_change_samples.rs"]
+mod account_change_samples;
 #[path = "google_login_samples.rs"]
 mod google_login_samples;
 
@@ -1610,6 +1612,7 @@ async fn login_providers_lists_startable_entries_and_the_token_key() {
             id: Some(id.into()),
             resource: (provider == "mcp").then(|| "https://example.test/mcp".into()),
             replace: Some(false),
+            replace_account: None,
             items: None,
             connect_ref: None,
             media: None,
@@ -2079,6 +2082,7 @@ fn resolve_start(provider: &str, id: &str) -> Result<(Target, Selection), Refusa
         id: Some(id.to_owned()),
         resource: None,
         replace: Some(false),
+        replace_account: None,
         items: None,
         connect_ref: None,
         media: None,

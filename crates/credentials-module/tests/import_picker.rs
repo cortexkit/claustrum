@@ -158,6 +158,55 @@ fn injected_prompts_outrank_missing_tty_and_batch_commit_uses_final_ids() {
     assert!(!listing.contains("apikey:openrouter "), "{listing}");
 }
 
+/// Both programs would renew the same token, and the service would end the login for both.
+#[test]
+fn a_login_shared_with_another_program_is_explained_before_the_confirmation() {
+    let fixture = Fixture::new("shared-login");
+    std::fs::write(
+        fixture.path("config/opencode/antigravity-accounts.json"),
+        br#"{"version":4,"activeIndex":0,"accounts":[{"email":"a@example.com","refreshToken":"antigravity-refresh-fixture"}]}"#,
+    )
+    .unwrap();
+    std::fs::write(
+        fixture.path("home/.gemini/oauth_creds.json"),
+        br#"{"access_token":"gemini-access-fixture","refresh_token":"gemini-refresh-fixture","expiry_date":4102444800000}"#,
+    )
+    .unwrap();
+    fixture.bootstrap();
+    // Declining leaves only what the picker says before the person answers.
+    let declined = |name: &str, id: &str| {
+        let script = fixture.write_script(
+            name,
+            &format!(r#"[{{"pick":["{id}"]}},{{"id":"{id}"}},{{"confirm":false}}]"#),
+        );
+        let output = fixture.picker(&script);
+        assert!(output.status.success(), "{}", combined(&output));
+        combined(&output)
+    };
+
+    for (id, program) in [
+        ("oauth:anthropic", "OpenCode"),
+        ("antigravity:google", "OpenCode's Antigravity plugin"),
+    ] {
+        let text = declined("rotating.json", id);
+        assert!(text.contains(&format!("{id} (in {program})")), "{text}");
+        assert!(text.contains("other program must stop using"), "{text}");
+        let login = text.find("Better: answer no, and run `ck auth login`");
+        assert!(login.is_some(), "{text}");
+        assert!(login < text.find("If you import it anyway"), "{text}");
+    }
+
+    let text = declined("lasting.json", "oauth:google");
+    assert!(text.contains("oauth:google (in Gemini CLI)"), "{text}");
+    assert!(text.contains("other program must stop using"), "{text}");
+    assert!(text.contains("We recommend `ck auth login`"), "{text}");
+    assert!(!text.contains("Better: answer no"), "{text}");
+
+    let text = declined("key.json", "apikey:openrouter");
+    assert!(!text.contains("ck auth login"), "{text}");
+    assert!(!text.contains("other program"), "{text}");
+}
+
 #[test]
 fn pseudo_rows_and_submit_time_drops_have_distinct_exit_semantics() {
     let fixture = Fixture::new("pseudo");

@@ -40,7 +40,7 @@ ck auth login --provider anthropic --id oauth:anthropic:work
 ck auth login --provider anthropic --id oauth:anthropic --replace
 ```
 
-**Stop using a credential.** `ck auth logout --id <id>` stops serving it and keeps its history; signing in again brings it back. `ck auth remove --id <id>` deletes it for good.
+**Stop using a credential.** `ck auth logout --id <id>` stops serving it and keeps its history; `ck auth reactivate --id <id>` or signing in again brings it back. `ck auth remove --id <id>` deletes it for good.
 
 **Turn off access for your devices.** Your phone, the Alfonso app and your paired computers can use the vault from the start. Turn off what you don't want:
 

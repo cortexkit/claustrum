@@ -13,24 +13,26 @@ use crate::operator_op_tests::desktop_samples::sample;
 const CODE: &str = "fixture-google-authorization-code";
 const ACCESS: &str = "fixture-google-access-token";
 const REFRESH: &str = "fixture-google-refresh-token";
-const EMAIL: &str = "fixture-person@example.com";
-const WORK_EMAIL: &str = "fixture-work@example.com";
+pub(super) const EMAIL: &str = "fixture-person@example.com";
+pub(super) const WORK_EMAIL: &str = "fixture-work@example.com";
 const WORK_ID: &str = "antigravity:google:work";
 const INCARNATION: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 const ADDED_AT_MS: i64 = 1_755_000_000_000;
+/// Private inputs that no sample may contain.
+pub(super) const FORBIDDEN: [&str; 3] = [CODE, ACCESS, REFRESH];
 const README: &[u8] = include_bytes!("../fixtures/login-google-v1/README.md");
 const USER_PROJECT: &str = "fixture-user-project";
 const MANAGED_PROJECT: &str = "fixture-managed-project";
 const PINNED_STATE: &str = "00000000000000000000000000000000";
 
-fn reply(status: u16, body: Value) -> Result<HttpResponse, RefreshError> {
+pub(super) fn reply(status: u16, body: Value) -> Result<HttpResponse, RefreshError> {
     Ok(HttpResponse {
         status,
         body: body.to_string().into_bytes(),
     })
 }
 
-fn tokens() -> Result<HttpResponse, RefreshError> {
+pub(super) fn tokens() -> Result<HttpResponse, RefreshError> {
     reply(
         200,
         json!({"access_token":ACCESS, "refresh_token":REFRESH, "expires_in":3599,
@@ -38,14 +40,14 @@ fn tokens() -> Result<HttpResponse, RefreshError> {
     )
 }
 
-fn userinfo() -> Result<HttpResponse, RefreshError> {
+pub(super) fn userinfo() -> Result<HttpResponse, RefreshError> {
     reply(
         200,
         json!({"id":"100000000000000000001", "email":EMAIL, "verified_email":true}),
     )
 }
 
-fn work_userinfo() -> Result<HttpResponse, RefreshError> {
+pub(super) fn work_userinfo() -> Result<HttpResponse, RefreshError> {
     reply(
         200,
         json!({"id":"100000000000000000002", "email":WORK_EMAIL, "verified_email":true}),
@@ -68,7 +70,7 @@ fn params(provider: &str, replace: bool) -> Value {
 /// start, watch and complete frames, with the random `state` pinned. The callback
 /// reaches the vault through the loopback listener when `via_listener`, otherwise
 /// pasted into `login.complete`.
-async fn sign_in(
+pub(super) async fn sign_in(
     rig: &Rig,
     params: Value,
     provider: GoogleLoginProvider,
@@ -157,7 +159,7 @@ async fn sign_in(
     (wire, event)
 }
 
-fn code_query(state: &str) -> String {
+pub(super) fn code_query(state: &str) -> String {
     format!("code={CODE}&state={state}&scope=email")
 }
 
@@ -216,7 +218,7 @@ fn assert_record(rig: &Rig, id: &str, provider: GoogleLoginProvider, refresh: &s
     assert_eq!(stored.identity.email.as_deref(), Some(email));
 }
 
-fn google_rig(http: Arc<FixtureTransport>, hooks: TestHooks) -> Rig {
+pub(super) fn google_rig(http: Arc<FixtureTransport>, hooks: TestHooks) -> Rig {
     let (clock, _) = Clock::new();
     let entropy = AtomicUsize::new(0);
     rig(TestHooks {

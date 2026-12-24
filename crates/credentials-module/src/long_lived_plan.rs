@@ -616,7 +616,7 @@ mod tests {
         login.oauth.as_mut().unwrap().access_token = "replacement-at".to_owned().into();
         login.payload = b"replacement-at".to_vec().into();
         store
-            .overwrite_unconditional_audited(ID, &login, AuditCtx::admin(AuditOp::Login))
+            .overwrite_unconditional_audited(ID, &login, AuditCtx::admin(AuditOp::Import))
             .unwrap();
         let writes = store.subscribe_writes();
         let audit = store.read_audit(None).unwrap();

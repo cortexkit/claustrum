@@ -22,30 +22,30 @@ use super::login_shared::browser_page;
 use super::login_shared::{classify_callback, read_request_target, CallbackInput, InvalidCallback};
 pub use super::login_shared::{loopback_bind_addr, redirect_path as callback_path};
 use credentials_core::oauth_login::Callback;
-use std::io::{Read, Write};
-use std::net::{TcpListener, TcpStream};
-use std::time::{Duration, Instant};
+use credentials_core::oauth_login::LoginTokens;
+use credentials_core::refresh_adapters::digitalocean;
+use std::net::TcpListener;
+use std::time::Duration;
 
 /// How long to keep the browser callback socket open. Pasting need not wait for it.
 pub const LISTEN_TIMEOUT: Duration = Duration::from_secs(300);
 
-/// Try to capture the OAuth callback by listening on the redirect's loopback
-/// address. Returns the captured callback string (a `code=..&state=..` querystring,
-/// which `parse_callback` accepts) on success, or `None` to signal the caller to
-/// fall back to paste (bind failed, timed out, or the request carried no query).
+/// Bind the redirect's loopback address. `None` tells the caller to fall back to paste.
 ///
 /// `bind_addr` comes from [`loopback_bind_addr`]. This binds BEFORE the browser is
 /// opened (the caller sequences it that way), so the redirect can never race a
 /// not-yet-listening socket.
 pub fn capture_callback(bind_addr: &str) -> Option<CallbackListener> {
-    capture_with_mode(bind_addr, CaptureMode::Code)
+    TcpListener::bind(bind_addr).ok().map(CallbackListener)
 }
 
-/// Bind a one-shot listener that serves a fragment bootstrap page and accepts the
-/// token POSTed back by that page. This mode is explicit so normal code callbacks
-/// never interpret a browser fragment as a credential.
-pub fn capture_fragment_callback(bind_addr: &str) -> Option<CallbackListener> {
-    capture_with_mode(bind_addr, CaptureMode::Fragment)
+/// Why an answer from the browser or a paste doesn't complete the sign-in.
+#[derive(Debug, PartialEq, Eq)]
+pub enum CallbackRefusal {
+    /// The answer to this sign-in was no, so waiting on can't help.
+    Declined,
+    /// Not an answer to this sign-in. The text says what to paste instead.
+    Unusable(&'static str),
 }
 
 pub fn port_in_use_message(redirect_uri: &str) -> String {
@@ -58,67 +58,24 @@ pub fn port_in_use_message(redirect_uri: &str) -> String {
 /// callback port. The caller reads [`CallbackListener::local_addr`] before opening
 /// the browser.
 pub fn capture_dynamic_callback() -> Option<CallbackListener> {
-    capture_with_mode("127.0.0.1:0", CaptureMode::Code)
+    capture_callback("127.0.0.1:0")
 }
 
-fn capture_with_mode(bind_addr: &str, mode: CaptureMode) -> Option<CallbackListener> {
-    let listener = TcpListener::bind(bind_addr).ok()?;
-    listener.set_nonblocking(false).ok()?;
-    Some(CallbackListener { listener, mode })
-}
-
-/// A bound one-shot listener, handed back so the caller can open the browser and
-/// THEN block for the redirect (bind-before-open removes the race).
-#[derive(Clone, Copy)]
-enum CaptureMode {
-    Code,
-    Fragment,
-}
-
-pub struct CallbackListener {
-    listener: TcpListener,
-    mode: CaptureMode,
-}
+/// A bound listener, handed back so the caller can open the browser and THEN wait for
+/// the redirect (bind-before-open removes the race).
+pub struct CallbackListener(TcpListener);
 
 impl CallbackListener {
-    /// Convert the code listener for cancellation-safe concurrent callback input.
+    /// Convert the listener for cancellation-safe concurrent callback input.
     /// Dropping the async listener closes the socket without waiting for a browser.
     pub fn into_async(self) -> std::io::Result<tokio::net::TcpListener> {
-        self.listener.set_nonblocking(true)?;
-        tokio::net::TcpListener::from_std(self.listener)
+        self.0.set_nonblocking(true)?;
+        tokio::net::TcpListener::from_std(self.0)
     }
 
     /// Return the actual bound address, including an ephemeral port when requested.
     pub fn local_addr(&self) -> std::io::Result<std::net::SocketAddr> {
-        self.listener.local_addr()
-    }
-
-    /// Block for the browser callback, up to [`LISTEN_TIMEOUT`]. Code mode returns a
-    /// `code=..&state=..` querystring; fragment mode returns the form posted by the
-    /// bootstrap page.
-    pub fn wait(self, redirect_uri: &str, expected_state: &str) -> Option<String> {
-        let deadline = Instant::now() + LISTEN_TIMEOUT;
-        let path = callback_path(redirect_uri);
-        match self.mode {
-            CaptureMode::Code => {
-                while let Some(mut stream) = accept_until(&self.listener, deadline) {
-                    let Some((method, target, _)) = read_http_request(&mut stream, deadline) else {
-                        continue;
-                    };
-                    let query = callback_query(&method, &target, path, expected_state)
-                        .and_then(Result::ok)
-                        .map(|(query, _)| query.to_owned());
-                    write_browser_response(&mut stream, query.is_some());
-                    if query.is_some() {
-                        return query;
-                    }
-                }
-                None
-            }
-            CaptureMode::Fragment => {
-                wait_for_fragment(&self.listener, deadline, path, expected_state)
-            }
-        }
+        self.0.local_addr()
     }
 }
 
@@ -127,15 +84,15 @@ pub async fn receive_code(
     listener: &tokio::net::TcpListener,
     path: &str,
     expected_state: &str,
-) -> Result<Option<Callback>, &'static str> {
+) -> Result<Option<Callback>, CallbackRefusal> {
     let Ok((mut stream, _)) = listener.accept().await else {
         return Ok(None);
     };
     let query = read_request_target(&mut stream)
         .await
         .and_then(|(method, target)| {
-            callback_query(&method, &target, path, expected_state)
-                .map(|result| result.map(|(_, callback)| callback))
+            callback_query(&method, &target, path)
+                .map(|query| validated_callback(query, expected_state))
         })
         .transpose();
     write_response_async(
@@ -272,147 +229,137 @@ fn manifest_http_response(status: &str, body: &str) -> String {
     )
 }
 
-/// Fragment mode needs two browser connections: the first GET receives a page that
-/// can read `location.hash`, and the second POST carries the fragment fields.
-fn wait_for_fragment(
-    listener: &TcpListener,
-    deadline: Instant,
+/// Receive one connection of a sign-in whose answer is in the URL fragment, which a
+/// browser never sends. The first GET gets a page that reads `location.hash`, and that
+/// page posts the fields back. Plain code callbacks never go through here, so a
+/// fragment is never taken for a credential by accident.
+pub async fn receive_fragment(
+    listener: &tokio::net::TcpListener,
     path: &str,
     expected_state: &str,
-) -> Option<String> {
-    while let Some(mut stream) = accept_until(listener, deadline) {
-        let Some((method, target, body)) = read_http_request(&mut stream, deadline) else {
-            continue;
-        };
-        if method == "GET" && target.split(['?', '#']).next() == Some(path) {
-            write_fragment_bootstrap(&mut stream);
-            continue;
+    now_ms: i64,
+) -> Result<Option<LoginTokens>, CallbackRefusal> {
+    let Ok((mut stream, _)) = listener.accept().await else {
+        return Ok(None);
+    };
+    let Some((method, target, body)) = read_request(&mut stream).await else {
+        return Ok(None);
+    };
+    if method == "GET" && target.split(['?', '#']).next() == Some(path) {
+        let declined = callback_query(&method, &target, path).is_some_and(|query| {
+            validated_callback(query, expected_state) == Err(CallbackRefusal::Declined)
+        });
+        if declined {
+            write_response_async(&mut stream, &browser_response(false)).await;
+            return Err(CallbackRefusal::Declined);
         }
-        if method == "POST" && target == "/auth/token" {
-            if let Ok(form) = String::from_utf8(body) {
-                if credentials_core::refresh_adapters::digitalocean::parse_fragment_capture(
-                    &form,
-                    expected_state,
-                    0,
-                )
-                .is_ok()
-                {
-                    write_browser_response(&mut stream, true);
-                    return Some(form);
-                }
-            }
-        }
-        write_browser_response(&mut stream, false);
+        write_response_async(&mut stream, &browser_page::fragment_bootstrap_response()).await;
+        return Ok(None);
     }
-    None
+    let answer = (method == "POST" && target == "/auth/token")
+        .then(|| String::from_utf8(body).ok())
+        .flatten()
+        .map(|form| validated_fragment(&form, expected_state, now_ms));
+    write_response_async(
+        &mut stream,
+        &browser_response(matches!(&answer, Some(Ok(_)))),
+    )
+    .await;
+    match answer {
+        Some(Ok(tokens)) => Ok(Some(tokens)),
+        Some(Err(CallbackRefusal::Declined)) => Err(CallbackRefusal::Declined),
+        // Another page on this computer can post here, so this is no message for
+        // the person.
+        Some(Err(CallbackRefusal::Unusable(_))) | None => Ok(None),
+    }
 }
 
-fn write_fragment_bootstrap(stream: &mut TcpStream) {
-    let _ = stream.write_all(browser_page::fragment_bootstrap_response().as_bytes());
-    let _ = stream.flush();
-}
-
-/// Read a bounded HTTP request, including a form body when Content-Length is present.
-fn read_http_request(
-    stream: &mut TcpStream,
-    deadline: Instant,
-) -> Option<(String, String, Vec<u8>)> {
-    let read = |stream: &mut TcpStream, chunk: &mut [u8]| {
-        let remaining = deadline.checked_duration_since(Instant::now())?;
-        stream
-            .set_read_timeout(Some(remaining.min(Duration::from_secs(5))))
-            .ok()?;
-        stream.read(chunk).ok()
-    };
-    let mut buf = Vec::with_capacity(4096);
-    let mut chunk = [0u8; 4096];
-    let header_end = loop {
-        let n = read(stream, &mut chunk)?;
-        if n == 0 {
-            return None;
-        }
-        buf.extend_from_slice(&chunk[..n]);
-        if let Some(end) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
-            break end + 4;
-        }
-        if buf.len() > 16 * 1024 {
-            return None;
-        }
-    };
-    let header_text = std::str::from_utf8(&buf[..header_end]).ok()?;
-    let request_line = header_text.lines().next()?;
-    let mut parts = request_line.split_whitespace();
-    let method = parts.next()?.to_string();
-    let target = parts.next()?.to_string();
-    let content_length = header_text
-        .lines()
-        .find_map(|line| {
-            line.strip_prefix("Content-Length:")
-                .or_else(|| line.strip_prefix("content-length:"))
-        })
-        .and_then(|n| n.trim().parse::<usize>().ok())
-        .unwrap_or(0);
-    if content_length > 16 * 1024 {
-        return None;
+/// Check a fragment callback from the browser page or from a paste of the whole URL.
+pub fn validated_fragment(
+    raw: &str,
+    expected_state: &str,
+    now_ms: i64,
+) -> Result<LoginTokens, CallbackRefusal> {
+    if let Ok(tokens) = digitalocean::parse_fragment_capture(raw, expected_state, now_ms) {
+        return Ok(tokens);
     }
-    while buf.len() - header_end < content_length {
-        let n = read(stream, &mut chunk)?;
-        if n == 0 {
-            return None;
+    let raw = raw.trim();
+    let fragment = raw.split_once('#').map_or(raw, |(_, fragment)| fragment);
+    for part in [fragment, raw] {
+        if validated_callback(part, expected_state) == Err(CallbackRefusal::Declined) {
+            return Err(CallbackRefusal::Declined);
         }
-        buf.extend_from_slice(&chunk[..n]);
     }
-    Some((
-        method,
-        target,
-        buf[header_end..header_end + content_length].to_vec(),
+    Err(CallbackRefusal::Unusable(
+        "Could not read the login callback. Paste the complete callback URL, with the part after #.",
     ))
 }
 
-/// Accept one connection, honoring a wall-clock timeout by polling the listener's
-/// accept in short nonblocking windows (std has no accept-with-deadline).
-fn accept_until(listener: &TcpListener, deadline: Instant) -> Option<TcpStream> {
-    listener.set_nonblocking(true).ok()?;
-    while let Some(remaining) = deadline.checked_duration_since(Instant::now()) {
-        match listener.accept() {
-            Ok((stream, _)) => {
-                stream.set_nonblocking(false).ok()?;
-                stream
-                    .set_write_timeout(Some(remaining.min(Duration::from_secs(1))))
-                    .ok()?;
-                return Some(stream);
+const MAX_REQUEST_PART_BYTES: usize = 16 * 1024;
+
+/// Read a bounded HTTP request, including a form body when Content-Length is present.
+async fn read_request(stream: &mut tokio::net::TcpStream) -> Option<(String, String, Vec<u8>)> {
+    use tokio::io::AsyncReadExt;
+    tokio::time::timeout(Duration::from_secs(5), async {
+        let mut request = Vec::with_capacity(4096);
+        let mut chunk = [0u8; 4096];
+        let mut body: Option<(String, String, usize, usize)> = None;
+        loop {
+            if let Some((method, target, start, length)) = &body {
+                if request.len() - start >= *length {
+                    return Some((
+                        method.clone(),
+                        target.clone(),
+                        request[*start..start + length].to_vec(),
+                    ));
+                }
             }
-            Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => {
-                std::thread::sleep(remaining.min(Duration::from_millis(50)));
+            let n = stream.read(&mut chunk).await.ok()?;
+            if n == 0 {
+                return None;
             }
-            Err(_) => return None,
+            request.extend_from_slice(&chunk[..n]);
+            if body.is_some() {
+                continue;
+            }
+            let Some(end) = request.windows(4).position(|w| w == b"\r\n\r\n") else {
+                if request.len() > MAX_REQUEST_PART_BYTES {
+                    return None;
+                }
+                continue;
+            };
+            let headers = std::str::from_utf8(&request[..end]).ok()?;
+            let mut first = headers.lines().next()?.split_whitespace();
+            let (method, target) = (first.next()?.to_owned(), first.next()?.to_owned());
+            let length = headers
+                .lines()
+                .filter_map(|line| line.split_once(':'))
+                .find(|(name, _)| name.eq_ignore_ascii_case("content-length"))
+                .and_then(|(_, value)| value.trim().parse::<usize>().ok())
+                .unwrap_or(0);
+            if length > MAX_REQUEST_PART_BYTES {
+                return None;
+            }
+            body = Some((method, target, end + 4, length));
         }
-    }
-    None
+    })
+    .await
+    .ok()
+    .flatten()
 }
 
-fn callback_query<'a>(
-    method: &str,
-    target: &'a str,
-    path: &str,
-    expected_state: &str,
-) -> Option<Result<(&'a str, Callback), &'static str>> {
+fn callback_query<'a>(method: &str, target: &'a str, path: &str) -> Option<&'a str> {
     let (request_path, query) = target.split_once('?').unwrap_or((target, ""));
-    (method == "GET" && request_path == path)
-        .then(|| validated_callback(query, expected_state).map(|callback| (query, callback)))
+    (method == "GET" && request_path == path).then_some(query)
 }
 
-pub fn validated_callback(raw: &str, expected_state: &str) -> Result<Callback, &'static str> {
+pub fn validated_callback(raw: &str, expected_state: &str) -> Result<Callback, CallbackRefusal> {
     match classify_callback(raw, expected_state) {
         CallbackInput::Code(callback) => Ok(callback),
-        CallbackInput::Invalid(InvalidCallback::StateMismatch) => Err("The callback state does not match this login. Paste the callback from the URL above."),
-        _ => Err("Could not parse the login callback. Paste the complete callback URL or code and state."),
+        CallbackInput::Denied => Err(CallbackRefusal::Declined),
+        CallbackInput::Invalid(InvalidCallback::StateMismatch) => Err(CallbackRefusal::Unusable("The callback state does not match this login. Paste the callback from the URL above.")),
+        CallbackInput::Invalid(InvalidCallback::Unparseable) => Err(CallbackRefusal::Unusable("Could not parse the login callback. Paste the complete callback URL or code and state.")),
     }
-}
-
-fn write_browser_response(stream: &mut TcpStream, ok: bool) {
-    let _ = stream.write_all(browser_response(ok).as_bytes());
-    let _ = stream.flush();
 }
 
 fn browser_response(ok: bool) -> String {
@@ -488,53 +435,46 @@ mod tests {
         assert_eq!(loopback_bind_addr("http://localhost/callback"), None);
     }
 
-    /// End-to-end on loopback: bind, connect as a fake browser issuing the redirect
-    /// GET, and confirm the listener returns the exact query and answers the browser.
-    #[test]
-    fn captures_a_loopback_redirect_query() {
-        let listener = capture_callback("127.0.0.1:0").expect("bind ephemeral");
-        let addr = listener.listener.local_addr().unwrap();
+    async fn request(addr: std::net::SocketAddr, request: &str) -> String {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let mut browser = tokio::net::TcpStream::connect(addr).await.unwrap();
+        browser.write_all(request.as_bytes()).await.unwrap();
+        let mut response = String::new();
+        browser.read_to_string(&mut response).await.unwrap();
+        response
+    }
 
-        let client = std::thread::spawn(move || {
-            let mut s = TcpStream::connect(addr).expect("connect");
-            s.write_all(
-                b"GET /auth/callback?code=abc123&state=xyz789 HTTP/1.1\r\nHost: localhost\r\n\r\n",
-            )
+    #[tokio::test]
+    async fn captures_a_loopback_redirect_after_an_unrelated_connection() {
+        let listener = capture_callback("127.0.0.1:0")
+            .unwrap()
+            .into_async()
             .unwrap();
-            let mut resp = String::new();
-            let _ = s.read_to_string(&mut resp);
-            resp
-        });
-
-        let query = listener
-            .wait("http://localhost/auth/callback", "xyz789")
-            .expect("captured query");
-        assert_eq!(query, "code=abc123&state=xyz789");
-        let resp = client.join().unwrap();
-        let body = html_body(&resp, "200 OK");
+        let addr = listener.local_addr().unwrap();
+        let (callback, response) = tokio::join!(
+            async {
+                loop {
+                    let received = receive_code(&listener, "/auth/callback", "xyz789").await;
+                    if let Some(callback) = received.unwrap() {
+                        return callback;
+                    }
+                }
+            },
+            async {
+                request(addr, "GET /favicon.ico HTTP/1.1\r\nHost: localhost\r\n\r\n").await;
+                request(
+                    addr,
+                    "GET /auth/callback?code=abc123&state=xyz789 HTTP/1.1\r\nHost: localhost\r\n\r\n",
+                )
+                .await
+            }
+        );
+        assert_eq!(callback.code, "abc123");
+        let body = html_body(&response, "200 OK");
         assert!(body.contains("<h1>You can close this tab</h1>"));
         assert!(body.contains("CortexKit is finishing your sign-in."));
         assert!(!body.contains("abc123"));
         assert!(!body.contains("xyz789"));
-    }
-
-    #[test]
-    fn unrelated_connection_does_not_end_callback_capture() {
-        let listener = capture_callback("127.0.0.1:0").expect("bind ephemeral");
-        let addr = listener.listener.local_addr().unwrap();
-        let mut unrelated = TcpStream::connect(addr).unwrap();
-        unrelated
-            .write_all(b"GET /favicon.ico HTTP/1.1\r\nHost: localhost\r\n\r\n")
-            .unwrap();
-        let mut callback = TcpStream::connect(addr).unwrap();
-        callback
-            .write_all(
-                b"GET /auth/callback?code=fixture&state=valid HTTP/1.1\r\nHost: localhost\r\n\r\n",
-            )
-            .unwrap();
-        assert!(listener
-            .wait("http://localhost/auth/callback", "valid")
-            .is_some());
     }
 
     #[tokio::test]
@@ -546,7 +486,7 @@ mod tests {
             .unwrap();
         for (query, accepted) in [
             ("code=inert-code&state=stale-state", false),
-            ("error=inert-provider-error&state=current-state", false),
+            ("error=inert-provider-error&state=stale-state", false),
             ("code=inert-code&state=current-state", true),
         ] {
             let mut browser = tokio::net::TcpStream::connect(listener.local_addr().unwrap())
@@ -587,18 +527,27 @@ mod tests {
         }
     }
 
-    #[test]
-    fn fragment_mode_serves_javascript_and_accepts_token_post() {
-        let listener = capture_fragment_callback("127.0.0.1:0").expect("bind ephemeral");
-        let addr = listener.listener.local_addr().unwrap();
-        let client = std::thread::spawn(move || {
-            let mut get = TcpStream::connect(addr).expect("connect GET");
-            get.write_all(
-                b"GET /auth/callback#access_token=secret HTTP/1.1\r\nHost: localhost\r\n\r\n",
-            )
+    #[tokio::test]
+    async fn fragment_mode_serves_javascript_and_accepts_token_post() {
+        let listener = capture_callback("127.0.0.1:0")
+            .unwrap()
+            .into_async()
             .unwrap();
-            let mut response = String::new();
-            get.read_to_string(&mut response).unwrap();
+        let addr = listener.local_addr().unwrap();
+        let post = |body: &str| {
+            format!(
+                "POST /auth/token HTTP/1.1\r\nHost: localhost\r\nContent-Length: {}\r\nContent-Type: application/x-www-form-urlencoded\r\n\r\n{body}",
+                body.len(),
+            )
+        };
+        let accepted = post("access_token=secret&expires_in=3600&state=state");
+        let foreign = post("access_token=secret&expires_in=3600&state=other");
+        let browser = async {
+            let response = request(
+                addr,
+                "GET /auth/callback#access_token=secret HTTP/1.1\r\nHost: localhost\r\n\r\n",
+            )
+            .await;
             let page = html_body(&response, "200 OK");
             assert!(page.contains("location.hash"));
             assert!(page.contains("/auth/token"));
@@ -609,30 +558,95 @@ mod tests {
             assert!(page.contains("Go back to CortexKit and start the sign-in again."));
             assert!(!page.contains("secret"));
 
-            let mut favicon = TcpStream::connect(addr).unwrap();
-            favicon
-                .write_all(b"GET /favicon.ico HTTP/1.1\r\nHost: localhost\r\n\r\n")
-                .unwrap();
-            let body = "access_token=secret&expires_in=3600&state=state";
-            let mut post = TcpStream::connect(addr).expect("connect POST");
-            write!(
-                post,
-                "POST /auth/token HTTP/1.1\r\nHost: localhost\r\nContent-Length: {}\r\nContent-Type: application/x-www-form-urlencoded\r\n\r\n{}",
-                body.len(),
-                body
-            )
-            .unwrap();
-            let mut response = String::new();
-            post.read_to_string(&mut response).unwrap();
+            for refused in [
+                "GET /favicon.ico HTTP/1.1\r\nHost: localhost\r\n\r\n",
+                &foreign,
+            ] {
+                html_body(&request(addr, refused).await, "400 Bad Request");
+            }
+            let response = request(addr, &accepted).await;
             let page = html_body(&response, "200 OK");
             assert!(page.contains("<h1>You can close this tab</h1>"));
             assert!(!page.contains("secret"));
-        });
-        let posted = listener
-            .wait("http://localhost/auth/callback", "state")
-            .expect("fragment POST captured");
-        assert_eq!(posted, "access_token=secret&expires_in=3600&state=state");
-        client.join().unwrap();
+        };
+        let received = async {
+            loop {
+                let received = receive_fragment(&listener, "/auth/callback", "state", 0).await;
+                if let Some(tokens) = received.unwrap() {
+                    return tokens;
+                }
+            }
+        };
+        let (tokens, ()) = tokio::join!(received, browser);
+        assert!(tokens.access_token == "secret");
+        assert_eq!(tokens.expires_at_ms, Some(3_600_000));
+
+        // The service puts a refusal in the fragment or in the query.
+        for declined in [
+            post("error=access_denied&state=state"),
+            "GET /auth/callback?error=access_denied&state=state HTTP/1.1\r\nHost: localhost\r\n\r\n"
+                .to_owned(),
+        ] {
+            let (received, response) = tokio::join!(
+                receive_fragment(&listener, "/auth/callback", "state", 0),
+                request(addr, &declined)
+            );
+            assert!(matches!(received, Err(CallbackRefusal::Declined)));
+            html_body(&response, "400 Bad Request");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_posted_fragment_may_have_16384_bytes_and_not_16385() {
+        let listener = capture_callback("127.0.0.1:0")
+            .unwrap()
+            .into_async()
+            .unwrap();
+        let addr = listener.local_addr().unwrap();
+        for (length, accepted) in [(16_384, true), (16_385, false)] {
+            let post = format!(
+                "POST /auth/token HTTP/1.1\r\ncontent-length: {length}\r\n\r\n{}",
+                "a".repeat(length)
+            );
+            let read = async {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                read_request(&mut stream).await
+            };
+            let send = async {
+                use tokio::io::AsyncWriteExt;
+                let mut browser = tokio::net::TcpStream::connect(addr).await.unwrap();
+                // The reader may close the connection before it has all the bytes.
+                let _ = browser.write_all(post.as_bytes()).await;
+            };
+            let (request, ()) = tokio::join!(read, send);
+            assert_eq!(request.is_some_and(|r| r.2.len() == length), accepted);
+        }
+    }
+
+    #[test]
+    fn a_pasted_fragment_is_accepted_declined_or_asked_for_again() {
+        let paste = |raw: &str| validated_fragment(raw, "state", 0);
+        let url = "http://localhost:1/auth/callback";
+        assert!(paste(&format!("{url}#access_token=a&expires_in=1&state=state")).is_ok());
+        for declined in [
+            "#error=access_denied&state=state",
+            "?error=access_denied&state=state",
+        ] {
+            assert!(matches!(
+                paste(&format!("{url}{declined}")),
+                Err(CallbackRefusal::Declined)
+            ));
+        }
+        for unusable in [
+            "#error=access_denied&state=other",
+            "",
+            "#access_token=a&state=state",
+        ] {
+            assert!(matches!(
+                paste(&format!("{url}{unusable}")),
+                Err(CallbackRefusal::Unusable(_))
+            ));
+        }
     }
 
     #[tokio::test]
@@ -695,21 +709,27 @@ mod streaming_tests {
         );
     }
 
-    #[test]
-    fn callback_capture_reads_fragmented_headers_to_completion() {
-        let listener = capture_callback("127.0.0.1:0").unwrap();
-        let addr = listener.local_addr().unwrap();
-        let client = std::thread::spawn(move || {
-            let mut stream = TcpStream::connect(addr).unwrap();
-            stream.write_all(b"GET /cb?code=").unwrap();
-            std::thread::sleep(Duration::from_millis(100));
+    #[tokio::test]
+    async fn callback_capture_reads_fragmented_headers_to_completion() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = capture_callback("127.0.0.1:0")
+            .unwrap()
+            .into_async()
+            .unwrap();
+        let mut browser = tokio::net::TcpStream::connect(listener.local_addr().unwrap())
+            .await
+            .unwrap();
+        browser.write_all(b"GET /cb?code=").await.unwrap();
+        let (callback, ()) = tokio::join!(receive_code(&listener, "/cb", "xyz"), async {
             // Split the request across TCP writes to require a complete-header read.
-            let _ = stream.write_all(b"abc&state=xyz HTTP/1.1\r\nHost: localhost\r\n\r\n");
+            tokio::task::yield_now().await;
+            browser
+                .write_all(b"abc&state=xyz HTTP/1.1\r\nHost: localhost\r\n\r\n")
+                .await
+                .unwrap();
             let mut response = String::new();
-            let _ = stream.read_to_string(&mut response);
+            let _ = browser.read_to_string(&mut response).await;
         });
-        let captured = listener.wait("http://localhost/cb", "xyz");
-        client.join().unwrap();
-        assert_eq!(captured.as_deref(), Some("code=abc&state=xyz"));
+        assert_eq!(callback.unwrap().unwrap().code, "abc");
     }
 }

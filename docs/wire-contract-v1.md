@@ -96,6 +96,9 @@ An unresolved refresh intent prevents reads with
 `needs_reauth`/`auth_required`: a storage failure after rotation must not cause the old
 refresh token to be sent again, even if its access token is still fresh. Reconciliation
 or an operator replacement must resolve that intent before the credential is served.
+The vault first tries to save the new tokens for up to 10 seconds; reads of that
+credential wait. `credential.status` then agrees with reads: it answers `ready: false`
+with `needs_reauth`. While a renewal is still running, its intent doesn't change status.
 
 **Codes from the admin write path, not the read surface:** `invalid_category_name`,
 `invalid_service_name`, `service_in_provider_catalog`,
@@ -863,7 +866,8 @@ Company AI gateway credentials below). The three top-level fields are served tog
   what a deliberately bogus key returned. `status` is the HTTP status;
   `error_code_field` is an RFC 6901 JSON Pointer to the observed string `error_code`.
   Those two code fields are null together when no string code was observed. The
-  vault never evaluates this evidence. `invalid_key: null` means the descriptor is
+  vault never evaluates this evidence on a read; it uses it to check a key at sign-in.
+  `invalid_key: null` means the descriptor is
   known but no invalid-key observation is recorded.
 
 xAI API-key records (`apikey:xai` and labeled variants) allow `api.grok.com` and
@@ -2199,13 +2203,17 @@ the point of failure.
 
 `credential.report_auth_failure { handle, provider_status, record_version, reporter_source? }`
 
-**Token keys.** A 403 and a stale `record_version` are accepted without changes.
-The first current-version 401 discards kept tokens but leaves the record active.
-A repeat 401 with no committed mint since then changes nothing; an in-flight or
-failed mint does not count. A current-version 401 after a committed mint moves
-the key to `needs_reauth`. Replace the key to create a new incarnation; operator
-reactivation of a token key refuses `kind_mismatch`. The 401 latch clears on a
-restart or replacement.
+**Token keys.** A report never changes a token key's state. A current-version 401
+drops every kept token, so the next read makes a new one. A 403 and a stale
+`record_version` change nothing. Each report leaves a `consumer_report_stale` row in
+`ck auth events`. All tokens of one key share a `record_version`, and a wrong clock
+also gives a 401, so a report can't show that the key itself is dead. If fresh tokens
+keep failing, check the computer's clock first, then replace the key.
+
+`ck auth reactivate` and `manage.reactivate` put a token key back into service from
+`needs_reauth`, `retired` or `corrupt`, as long as its stored fields still open.
+`record_version` stays the same. If the fields don't open, `state_changed` is `false`
+and the key must be replaced.
 
 **Report only when you believe the credential itself is invalid** — not because an
 endpoint refused a request for resource permissions, rate limits, or a missing repo
@@ -2913,7 +2921,7 @@ Refusals use the ordinary `result.error` object with `code`, `class`, and option
 | Code | Class / remedy |
 | --- | --- |
 | `not_found` | `permanent`; no information about other grants or audiences |
-| `store_error` | `transient`; the scoped grant lookup or the required backup-enable audit failed |
+| `store_error` | `transient`; the vault could not read its store, or the required backup-enable audit failed |
 | `account_login_required` | `auth_required`; run `ck account login` |
 | `machine_revoked`, `machine_not_found`, `account_not_active` | `auth_required`; re-login |
 | `account_deleted` | `auth_required` |
@@ -12536,7 +12544,7 @@ the OAuth code verifier (PKCE). The store and audit operations are those of
 
 ### `login.start`
 
-Params: `{provider?, id?, replace, items?, device?, account_id?, connect_ref?, media?, resource?, client_id?, client_secret?, scopes?}`. `provider` and `id`
+Params: `{provider?, id?, replace, items?, device?, account_id?, connect_ref?, media?, resource?, client_id?, client_secret?, scopes?, replace_account?}`. `provider` and `id`
 are strings; `replace` is a required boolean and `device` an optional boolean.
 The provider names are those of `ck auth login --provider` and the `provider`
 values of `login.providers` (§ 16a). With no `id`, the
@@ -12557,6 +12565,21 @@ or `{event:"failed",reason:"sync_conflict_unresolved"}` for different live value
 The provider `appstoreconnect` or any `tokenkey:` id instead gives the permanent
 result refusal `use_key_create`, whether `replace` is true, false or absent.
 This refusal does not look up the record.
+
+**Another account.** A browser or device sign-in with `replace: true` can end with
+another account than the saved one. If both account ids are known and differ, the session
+ends with `{event:"failed",reason:"account_changed"}` and nothing is saved. For Claude only
+the person counts: another organization of the same account is not another account. If one
+of the two ids is unknown, the sign-in is saved. Ask the person, and start the sign-in again
+with `replace_account: true` to let the new account take the place of the saved one. It
+counts for that session only. Handles and permissions stay; the plan, the organization and
+the person of the old account go. `false` is the same as leaving it out. `true` without
+`replace: true`, `true` in `key` mode, and `null` are `invalid_params`. The rule also holds
+for Google Workspace and Slack. `ck auth login --replace-account` does the same: its
+`admin.store_with_identity_policy` carries the optional `replace_account: true`, and without
+it the vault refuses a sign-in to another account with `account_changed` (`permanent`). The
+[samples](../crates/credentials-module/tests/fixtures/login-account-change-v1/README.md)
+show every case.
 
 **Labelled ids.** In every mode, `id` is the row's default id or that id with
 one `:label`, which adds another account for the same provider: `apikey:openai:work`
@@ -12669,7 +12692,7 @@ they do not store a credential or change the prior one on replacement:
 | `identity_missing` | permanent | Google's OIDC userinfo did not return a usable `sub`. |
 | `scope_not_granted` | permanent | Google did not grant the full requested set. The event also includes the sorted `missing_scopes` array. For comparison, Google's `userinfo.email` and `userinfo.profile` scope URIs are equivalent to `email` and `profile`, respectively. Listings keep the granted spelling. |
 | `client_mismatch` | permanent | The OAuth client differs from the one already bound to this id. |
-| `account_changed` | permanent | The Google `sub` differs from the one already bound to this id; use another id for the other account. |
+| `account_changed` | permanent | The Google `sub` differs from the one already bound to this id. Use another id for the other account, or start again with `replace_account: true`. The refresh token of the old account is never kept for the new one. |
 
 The [Google Workspace sign-in samples](../crates/credentials-module/tests/fixtures/google-workspace-signin-v1/README.md)
 show start, progress, refusals, inventory and CLI output. The [own-client start
@@ -12702,7 +12725,8 @@ store a token or alter a previous credential.
 The stored `account_id` is `<team.id>:<user_id>`, prefixed by `<enterprise.id>:`
 when Slack supplies an enterprise. Missing usable identity yields
 `identity_missing`; `org_name` is the Slack team name when supplied. A different
-team, user, or enterprise for the same credential id yields `account_changed`;
+team, user, or enterprise for the same credential id yields `account_changed` unless
+the start had `replace_account: true`;
 a different app client yields `client_mismatch`. Without token rotation, the
 access token has no expiry and the vault does not attempt to refresh it. With
 rotation, revoked, expired, or invalid refresh tokens latch `needs_reauth`.
@@ -12970,8 +12994,9 @@ carry no diagnostic text or class:
 | `cancelled` | The session was cancelled. |
 | `expired` | The session deadline or a device `expired_token`. |
 | `provider_denied` | An accepted OAuth denial or a device `access_denied`. |
+| `account_changed` | The person signed in with another account than the saved one, and the start had no `replace_account: true`. Nothing was saved. |
 | `callback_invalid` | The token endpoint rejected the accepted code, or an MCP callback came from another server than the one the sign-in was started with. In the second case the code was not sent. |
-| `key_rejected` | The API-key validator rejected the key. |
+| `key_rejected` | The provider gave the answer that it gives for a wrong key. A 401 or 403 with another meaning, such as a key with limited permissions, saves the key with the note `key_check_incomplete`. |
 | `connect_ref_bound` | A live key took the connection reference before this session could save. |
 | `exists` | A credential appeared before a create-only deposit. |
 | `kind_mismatch` | A replacement would change the credential kind. |

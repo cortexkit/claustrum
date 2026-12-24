@@ -1916,6 +1916,7 @@ fn import_refuses_an_id_held_by_a_remote_record() {
             audit_op: AdminAuditOp::Import,
             clear_identity: false,
             keep_granted_scopes: None,
+            replace_account: None,
         },
         ACTOR,
         crate::admin_approval::ApprovalContext::Exempt,

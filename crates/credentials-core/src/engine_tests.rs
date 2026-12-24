@@ -3406,7 +3406,11 @@ async fn held_anthropic_profile_cannot_follow_an_account_replacement() {
     first.identity.account_id = Some("other".into());
     engine
         .store()
-        .overwrite_unconditional_audited("oauth:anthropic", &first, AuditCtx::admin(AuditOp::Login))
+        .overwrite_unconditional_audited(
+            "oauth:anthropic",
+            &first,
+            AuditCtx::admin(AuditOp::Import),
+        )
         .unwrap();
     let next = engine.get("oauth:anthropic", None, true).await.unwrap();
     engine.wait_for_plan_observation_for_test().await;
@@ -3591,4 +3595,111 @@ async fn incarnation_stale_static_read_does_not_latch_a_recreated_id() {
         store.meta("apikey:stub").unwrap().state,
         crate::store::RecordState::Active
     );
+}
+
+/// Refuse to save new tokens until [`allow_saves`], as a store fault would.
+fn refuse_saves(store: &EncryptedStore) {
+    store
+        .with_raw_conn(|conn| {
+            conn.execute_batch(
+                "CREATE TRIGGER refuse_saves BEFORE UPDATE OF envelope ON credentials \
+                 BEGIN SELECT RAISE(ABORT, 'fixture store fault'); END;",
+            )
+        })
+        .unwrap();
+}
+
+fn allow_saves(store: &EncryptedStore) {
+    store
+        .with_raw_conn(|conn| conn.execute_batch("DROP TRIGGER refuse_saves"))
+        .unwrap();
+}
+
+/// The provider has already replaced the token, so dropping the new one after one
+/// failed save would end the login. The tries stop short of ten seconds.
+#[tokio::test(start_paused = true)]
+async fn new_tokens_refused_by_the_store_are_saved_again_for_up_to_ten_seconds() {
+    // Tries start every 250 ms, so the last one starts after 9,750 ms.
+    for (fault_ms, saved) in [(100, true), (9_700, true), (9_800, false)] {
+        let (_root, descriptor) = tmp_descriptor();
+        let (engine, calls) = engine(open_store(&descriptor, 60), StubAdapter::new("stub"));
+        let store = engine.store().clone();
+        store.create("oauth:x", &stale_oauth_record()).unwrap();
+        refuse_saves(&store);
+        let repair = tokio::spawn({
+            let store = store.clone();
+            async move {
+                tokio::time::sleep(std::time::Duration::from_millis(fault_ms)).await;
+                allow_saves(&store);
+            }
+        });
+        let started = tokio::time::Instant::now();
+        let read = engine.get("oauth:x", None, false).await;
+        assert_eq!(calls.load(Ordering::SeqCst), 1, "{fault_ms}");
+        if saved {
+            assert!(read.unwrap().oauth.unwrap().refresh_token.expose() == "rotated-refresh");
+            assert!(!engine.renewal_lost("oauth:x").unwrap(), "{fault_ms}");
+        } else {
+            assert!(
+                matches!(read, Err(EngineError::Store(StoreOpError::Store(_)))),
+                "{fault_ms}"
+            );
+            assert!(started.elapsed() <= crate::engine::SAVE_RETRY_LIMIT);
+            repair.await.unwrap();
+            assert!(engine.renewal_lost("oauth:x").unwrap());
+            assert!(matches!(
+                engine.get("oauth:x", None, false).await,
+                Err(EngineError::Store(StoreOpError::NeedsReauth))
+            ));
+            continue;
+        }
+        repair.await.unwrap();
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn finishing_renewals_waits_for_the_limit_and_refuses_new_ones() {
+    for (answer_ms, left) in [(999, 0), (1_001, 1)] {
+        let (_root, descriptor) = tmp_descriptor();
+        let gate = ProviderGate::default();
+        let mut adapter = StubAdapter::new("stub");
+        adapter.paused = Some(gate.clone());
+        let (engine, calls) = engine(open_store(&descriptor, 61), adapter);
+        engine
+            .store()
+            .create("oauth:x", &stale_oauth_record())
+            .unwrap();
+        engine
+            .store()
+            .create("oauth:y", &stale_oauth_record())
+            .unwrap();
+        let reader = tokio::spawn({
+            let engine = engine.clone();
+            async move { engine.get("oauth:x", None, false).await }
+        });
+        gate.entered.notified().await;
+        assert!(
+            !engine.renewal_lost("oauth:x").unwrap(),
+            "a running renewal owns its intent"
+        );
+        let service = tokio::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_millis(answer_ms)).await;
+            gate.release.notify_one();
+        });
+        assert_eq!(
+            engine
+                .finish_renewals(std::time::Duration::from_secs(1))
+                .await,
+            left,
+            "{answer_ms}"
+        );
+        assert!(matches!(
+            engine.get("oauth:y", None, false).await,
+            Err(EngineError::RefreshFailed(RefreshError::Transport(_)))
+        ));
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        assert!(!engine.renewal_lost("oauth:y").unwrap());
+        service.await.unwrap();
+        reader.await.unwrap().unwrap();
+    }
 }

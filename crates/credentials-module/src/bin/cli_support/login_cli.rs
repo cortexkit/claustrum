@@ -6,14 +6,13 @@ use super::put_prompt::ProviderPrompt;
 #[cfg(all(test, unix))]
 use super::spawn_browser;
 use super::{
-    api_key_login, browser_login, check_deposit_provider_flags, commit_admin,
-    commit_admin_with_key, commit_login_admin, google_login, has_flag, login_listener,
-    login_provider, login_shared, optional, parse_credential_id, parse_gateway_header,
-    parse_inventory, preflight_login, preflight_login_with_resource,
-    print_unknown_charge_basis_note, provider_id_flags, provider_login, put_prompt,
-    request_admin_status, store_op, tokio_block_on, AdminAuditOp, AdminOpBody, CliError,
-    CredentialKind, DeviceKind, GlobalArgs, LoginProvider, RecordIdentity, StoreMode, VaultRecord,
-    ADMIN_OP_SCHEMA_V1, ADMIN_OP_SCHEMA_V2,
+    api_key_login, browser_login, check_deposit_provider_flags, commit_admin, commit_admin_over,
+    commit_login_admin, google_login, has_flag, login_listener, login_provider, login_shared,
+    optional, parse_credential_id, parse_gateway_header, parse_inventory, preflight_login,
+    preflight_login_with_resource, print_unknown_charge_basis_note, provider_id_flags,
+    provider_login, put_prompt, request_admin_status, store_op, tokio_block_on, AdminAuditOp,
+    AdminOpBody, CliError, CredentialKind, DeviceKind, GlobalArgs, LoginProvider, RecordIdentity,
+    StoreMode, VaultRecord, ADMIN_OP_SCHEMA_V1, ADMIN_OP_SCHEMA_V2,
 };
 #[cfg(test)]
 use super::{help_verb, parse_plan_since, usage_short, windows_browser_command};
@@ -942,7 +941,7 @@ fn cmd_gateway_login(global: &GlobalArgs, args: &[String]) -> Result<Option<Stri
         None,
     );
     print_unchecked_api_key_note("company gateways have no shared free key-check endpoint");
-    commit_admin_with_key(
+    commit_admin_over(
         global,
         AdminOpBody::GatewayCreate {
             this_computer_only: None,
@@ -957,6 +956,7 @@ fn cmd_gateway_login(global: &GlobalArgs, args: &[String]) -> Result<Option<Stri
             provider_ids,
         },
         Some(preflighted_key),
+        super::admin_client::commit_sign_in,
     )?;
     println!("logged in and stored {id}");
     print_unknown_charge_basis_note(global, &id);

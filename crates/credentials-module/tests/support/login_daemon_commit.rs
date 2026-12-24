@@ -1470,7 +1470,7 @@ async fn key_check_failures_and_warnings_are_closed_and_never_echo_diagnostics()
             .next_outbound("key probe rejects an invalid key")
             .await,
         401,
-        json!({"error": KEY}),
+        json!({"error": {"code": "invalid_api_key", "message": KEY}}),
     );
     watch_event(&mut watch, 50, failure("key_rejected")).await;
     watch_end(&mut watch, 50).await;
@@ -1479,6 +1479,27 @@ async fn key_check_failures_and_warnings_are_closed_and_never_echo_diagnostics()
         device.rig.store.meta("apikey:openai"),
         Err(StoreOpError::NotFound)
     ));
+
+    // OpenAI answers this for a good key that may not list models.
+    let limited = json!({"provider":"openai", "id":"apikey:openai:limited", "replace":false});
+    let start = call(&device.rig, "login.start", limited).await;
+    let mut watch = watch_waiting(&device.rig, id(&start), 52).await;
+    assert_eq!(complete_key(&device.rig, &start).await, json!({}));
+    respond(
+        device.next_outbound("key probe lacks a permission").await,
+        403,
+        json!({"error": {"code": null, "message": "Missing scopes: api.model.read"}}),
+    );
+    watch_event(
+        &mut watch,
+        52,
+        json!({
+            "event": "done", "id": "apikey:openai:limited", "identity": {},
+            "notes": ["key_check_incomplete"],
+        }),
+    )
+    .await;
+    watch_end(&mut watch, 52).await;
 
     let diagnostic = "inert-login-warning-sentinel";
     let rig = rig(TestHooks {

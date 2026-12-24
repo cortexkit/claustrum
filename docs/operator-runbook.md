@@ -154,7 +154,8 @@ operate on the store as a whole:
 Every other write verb commits through the running daemon, and falls back to the offline
 lease path automatically when no daemon is reachable. If the vault is restarting or
 starting, the CLI refuses with a try-again message instead of taking the offline path,
-which the draining vault still holds.
+which the draining vault still holds. `ck auth login` waits instead, for up to a minute, so a
+finished sign-in isn't lost.
 
 General exit codes (recovery-specific codes are in [section 10](#recovery-exit-statuses)):
 
@@ -459,6 +460,12 @@ credential on an existing id and **keeps its handles**; it is the usual repair f
 `needs_reauth` credential. Without it, `login` is create-only. A native login records a
 `login` audit entry, distinct from `import`.
 
+If you signed in with another account than the saved one, `ck auth login` names both and asks
+**Replace it?**, default **No**. Without a terminal, or with `--json`, it refuses with
+`account_changed` and saves nothing; add `--replace-account` to let the new account take the
+place of the saved one. Handles and permissions stay; the plan and the organization of the old
+account go. Another organization of the same Claude account is not another account.
+
 #### Programs that a plan needs
 
 Chats on some plans run through the provider's own program: Claude Code for a Claude
@@ -563,7 +570,8 @@ Google MCP hosts. `oauth:google` remains the Gemini CLI sign-in.
 When a plugin needs another scope, sign in again to the **same** id with the added
 `--scope`. The vault requests consent for the whole union and keeps the original sign-in
 if any scope is unticked. Pick a different `--id oauth:google-workspace:<label>` for a
-different Google account. The same account must use the same Desktop client:
+different Google account, or `--replace-account` to let it take the place of the saved one.
+The same account must use the same Desktop client:
 
 - **CLI, vault daemon running:** give both client flags again and use the normal online
   admin route. The CLI reads the previous scopes from non-secret local metadata.
@@ -602,6 +610,15 @@ Use `--id oauth:slack:<label>` for a different workspace, user, or app. Slack
 token rotation is optional. If Slack revokes a rotating token, sign in again.
 
 ### Import an existing login
+
+**For a login, use `ck auth login` rather than `import` when you can.** It gives the vault
+its own login, next to the one in the other program. An imported login is the same login in
+two places. OpenAI, Anthropic and Antigravity replace a login's token at each renewal and end
+the whole login when two programs renew it, so both programs would ask you to sign in again.
+If you import a login anyway, the other program must stop using it: sign in again there right
+after the import, or remove the login there. The picker names each program and login before it
+asks **Import this batch?**, default **No**. API keys can be shared, so none of this applies
+to them.
 
 `import` bootstraps from another tool's files. Run it with no flags to pick from detected
 accounts, or name the source:
@@ -2154,14 +2171,18 @@ ck auth reactivate --id <id>     # clears needs_reauth, does NOT touch the secre
 
 This is self-correcting: the vault re-verifies on next use, so a credential that really is
 dead returns to `needs_reauth` on its own and the wrong guess costs one failed request. It is
-refused for `corrupt` records, where the vault checked its own bytes. If `reactivate` is
+refused for `corrupt` records, where the vault checked its own bytes. A token key, such as an
+App Store Connect key, is the exception: it comes back from any state if its stored fields
+still open. If `reactivate` is
 followed within minutes by another report at the new version, the credential is genuinely
 dead and `login --replace` is the repair.
 
 A 401 report at the **current** `record_version` against a **refreshable** credential does
 not latch anything: it marks the token stale and the next `get` refreshes it. Only the
 provider's `invalid_grant` latches `needs_reauth`. Static credentials have no recovery path,
-so a report latches them immediately.
+so a report latches them immediately. Token keys are different: a 401 only drops the tokens
+made so far, and the next read makes a new one. The key stays in service. If an App Store
+Connect key keeps failing, check the computer's clock before you replace the key.
 
 ---
 

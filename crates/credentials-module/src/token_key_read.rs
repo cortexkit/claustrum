@@ -254,7 +254,7 @@ impl ReadSurface {
         incarnation: &str,
         params: &ReportAuthFailureParams,
         settings_only: bool,
-        actor: &str,
+        observation: credentials_core::store::AuthObservation<'_>,
     ) -> Result<bool, ReadError> {
         if settings_only && self.token_key_denies_settings(id, incarnation) {
             return Err(ReadError::NotFound);
@@ -265,9 +265,11 @@ impl ReadSurface {
                 id,
                 incarnation,
                 params.record_version,
-                params.provider_status,
-                actor,
-                || self.engine.clock_ms(),
+                credentials_core::store::AuthObservation {
+                    // The next read makes a new token, as it does for a refreshable login.
+                    kind: credentials_core::audit::AuthEventKind::ConsumerReportStale.as_str(),
+                    ..observation
+                },
             )
             .map_err(read_error)
     }

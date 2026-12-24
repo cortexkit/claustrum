@@ -1885,6 +1885,8 @@ fn the_manifest_shows_no_read_surface_op_can_trigger_a_send() {
         "new_vault_mode_tests.rs",
         "startup_frames.rs",
         "locked_frames_tests.rs",
+        "frame_loop.rs",
+        "frame_loop_tests.rs",
         "lib.rs",
         "process_name.rs",
         "read_surface.rs",

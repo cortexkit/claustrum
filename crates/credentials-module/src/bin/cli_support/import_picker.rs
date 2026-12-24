@@ -5,6 +5,7 @@ use std::io::IsTerminal;
 
 use credentials_core::catalog::{sign_in_warning_for_id, PLAN_RULES_SHOWN};
 use credentials_core::record::VaultRecord;
+use credentials_core::refresh_adapters::{anthropic, antigravity, openai};
 #[cfg(all(debug_assertions, feature = "import-prompt-seam"))]
 use serde::Deserialize;
 use serde_json::Value;
@@ -13,7 +14,8 @@ use super::cli_support::import_detect::slice2_contract::{
     self, CommitAction, CommitSeam, PromptRequest, PromptResponse, PromptSeam, PromptSource,
 };
 use super::cli_support::import_detect::{
-    self, classify_inventory_row, DetectedRow, EntrySelection, ImportAction, InventoryTuple,
+    self, classify_inventory_row, DetectedRow, EntryKind, EntrySelection, ImportAction,
+    InventoryTuple,
 };
 use super::media_choice::{MediaChoice, Question};
 use super::{
@@ -211,6 +213,7 @@ impl CommitSeam for RealCommit<'_> {
                 audit_op: AdminAuditOp::Import,
                 clear_identity: false,
                 keep_granted_scopes: None,
+                replace_account: None,
             },
         };
         commit_admin(self.global, op)
@@ -438,6 +441,56 @@ fn edit_ids(
     }
 }
 
+/// Whether the service replaces the refresh token on every renewal and withdraws the
+/// whole login when an old one comes back, so two programs can't share it.
+fn renewal_replaces_token(adapter: Option<&str>) -> bool {
+    matches!(
+        adapter,
+        Some(openai::ADAPTER_NAME | anthropic::ADAPTER_NAME | antigravity::ADAPTER_NAME)
+    )
+}
+
+/// What to say before a login is imported that another program still uses. `None` for
+/// a batch of API keys, which any number of programs can share.
+fn shared_login_note(selected: &[&PickerRow]) -> Option<String> {
+    let list = |rotating: bool| {
+        selected
+            .iter()
+            .filter(|row| row.detected.metadata.entry_kind == Some(EntryKind::Oauth))
+            .filter(|row| {
+                renewal_replaces_token(row.detected.metadata.refresh_adapter.as_deref()) == rotating
+            })
+            .map(|row| {
+                format!(
+                    "  {} (in {})\n",
+                    row.final_id.as_deref().expect("final id"),
+                    row.detected.metadata.source.program()
+                )
+            })
+            .collect::<String>()
+    };
+    let (rotating, other) = (list(true), list(false));
+    let mut note = String::new();
+    if !rotating.is_empty() {
+        note.push_str(&format!(
+            "\nBetter: answer no, and run `ck auth login` to give the vault its own login for\n\
+             {rotating}\
+             The service replaces such a login's token at each renewal. If the other program\n\
+             and the vault both renew it, the service ends the login for both.\n\
+             If you import it anyway, the other program must stop using this login. Sign in\n\
+             again there right after the import, or remove the login there.\n"
+        ));
+    }
+    if !other.is_empty() {
+        note.push_str(&format!(
+            "\nAfter the import, the other program must stop using this login:\n\
+             {other}\
+             We recommend `ck auth login` instead: it gives the vault its own login.\n"
+        ));
+    }
+    (!note.is_empty()).then_some(note)
+}
+
 fn print_dropped(rows: &[PickerRow], dropped: &[usize]) {
     for &index in dropped {
         println!("{}: not importable", rows[index].label);
@@ -509,6 +562,10 @@ where
                 warned.push(warning);
             }
         }
+    }
+    let chosen: Vec<_> = selected.iter().map(|&index| &rows[index]).collect();
+    if let Some(note) = shared_login_note(&chosen) {
+        println!("{note}");
     }
     match prompts.prompt(PromptRequest::ConfirmSummary)? {
         PromptResponse::Confirm(true) => {}

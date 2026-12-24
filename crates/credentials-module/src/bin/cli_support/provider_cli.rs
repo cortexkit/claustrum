@@ -713,6 +713,7 @@ mod provider_cli_tests {
             MasterKey::from_bytes([11; 32]),
             id,
             &["aa".into()],
+            crate::AccountSwitch::Refuse,
         )
         .unwrap();
         let status = request_admin_status(&global).unwrap();
@@ -722,6 +723,46 @@ mod provider_cli_tests {
         );
         assert_eq!(status["credentials"][0]["record_version"], 1);
         assert!(!root.join("absent-master.key").exists());
+    }
+
+    /// The code of this sign-in is used up, so losing it means starting over.
+    #[test]
+    fn a_sign_in_is_saved_after_the_vault_restarted_once() {
+        use admin_client::tests::{restarting_catalog, serve_catalogs, DRAINING};
+        for ids in [vec![], vec!["aa".to_owned()]] {
+            let root = credentials_core::test_support::TestTempDir::new("sign-in-restart");
+            let data_dir = root.join("vault");
+            std::fs::create_dir_all(&data_dir).unwrap();
+            // The vault restarts once and is then gone, so the sign-in is saved offline.
+            let (conn, peer) = serve_catalogs(
+                &root,
+                vec![restarting_catalog(DRAINING), DRAINING.as_bytes().to_vec()],
+            );
+            let global = GlobalArgs {
+                data_dir,
+                key_source: KeySource::OperatorPath {
+                    path: root.join("absent-master.key"),
+                },
+                subc_conn: Some(conn),
+            };
+            let id = "oauth:cursor";
+            let record =
+                VaultRecord::new_static(CredentialKind::ApiKey, "login", b"secret".to_vec(), None);
+            commit_login_deposit(
+                &global,
+                store_op(id, record, AdminAuditOp::Login, StoreMode::Create),
+                MasterKey::from_bytes([12; 32]),
+                id,
+                &ids,
+                crate::AccountSwitch::Refuse,
+            )
+            .unwrap();
+            peer.join().unwrap();
+            let rows =
+                credentials_core::store::list_meta_read_only(&crate::store_path(&global)).unwrap();
+            assert_eq!(rows[0].0, id);
+            assert_eq!(rows[0].1.provider_ids, ids);
+        }
     }
 
     #[test]

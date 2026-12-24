@@ -439,6 +439,14 @@ pub enum AdminOpBody {
             deserialize_with = "present_bool"
         )]
         keep_granted_scopes: Option<bool>,
+        /// Sent as `true` when a person said that this sign-in's account may replace a
+        /// different saved one. Without it, a sign-in to another account is refused.
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "present_bool"
+        )]
+        replace_account: Option<bool>,
         #[serde(
             default,
             skip_serializing_if = "Option::is_none",
@@ -1174,6 +1182,7 @@ impl std::fmt::Debug for AdminOpBody {
                 audit_op,
                 clear_identity,
                 keep_granted_scopes,
+                replace_account,
                 ..
             } => f
                 .debug_struct("StoreWithIdentityPolicy")
@@ -1183,6 +1192,7 @@ impl std::fmt::Debug for AdminOpBody {
                 .field("audit_op", audit_op)
                 .field("clear_identity", clear_identity)
                 .field("keep_granted_scopes", keep_granted_scopes)
+                .field("replace_account", replace_account)
                 .finish(),
             AdminOpBody::GatewayCreate {
                 v,
@@ -2824,7 +2834,7 @@ fn apply_store(
                 approval,
                 review,
                 &[],
-                false,
+                crate::store::LoginReplacement::default(),
             )?;
             *deposit_identity = Some(identity);
             pins.report(&mut reply);
@@ -3281,6 +3291,7 @@ fn apply_inner(
             clear_identity,
             items,
             keep_granted_scopes,
+            replace_account,
             ..
         } => {
             crate::store::refuse_token_key_deposit(&id, record.kind)?;
@@ -3293,7 +3304,10 @@ fn apply_inner(
                 approval,
                 crate::store::SyncChangeReview::Person(items.as_deref()),
                 &[],
-                keep_granted_scopes == Some(true),
+                crate::store::LoginReplacement {
+                    keep_granted_scopes: keep_granted_scopes == Some(true),
+                    replace_account: replace_account == Some(true),
+                },
             )?;
             *deposit_identity = Some(identity);
             let mut reply = serde_json::json!({"stored": true});
@@ -5111,6 +5125,7 @@ mod admin_schema_v2_tests {
                     audit_op: AdminAuditOp::Put,
                     clear_identity: false,
                     keep_granted_scopes: None,
+                    replace_account: None,
                 },
                 v1,
                 Some("id"),

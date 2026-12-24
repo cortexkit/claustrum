@@ -199,6 +199,7 @@ fn generic_admin_writes_refuse_incoming_enrollment_for_every_mode_and_identity_p
             audit_op: AdminAuditOp::Overwrite,
             clear_identity: true,
             keep_granted_scopes: None,
+            replace_account: None,
         },
         "operator",
         crate::admin_approval::ApprovalContext::Exempt,
@@ -241,6 +242,7 @@ fn signing_overwrites_clear_ssh_state_even_when_the_old_envelope_is_corrupt() {
                 audit_op: AdminAuditOp::Overwrite,
                 clear_identity: true,
                 keep_granted_scopes: None,
+                replace_account: None,
             }
         } else {
             AdminOpBody::Store {

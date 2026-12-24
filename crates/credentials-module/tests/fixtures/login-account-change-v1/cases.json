@@ -1,0 +1,622 @@
+{
+  "new_account_unknown": {
+    "connectors_after": [
+      {
+        "added_at_ms": 1755000000000,
+        "category": "ai_models",
+        "fusiform_provider_id": "google",
+        "groups": [
+          "google-native",
+          "llm-provider"
+        ],
+        "id": "oauth:google",
+        "identity": "fixture-person@example.com",
+        "incarnation": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "kind": "account",
+        "name": "Gemini",
+        "permissions": [],
+        "plan": {
+          "source": "operator",
+          "tier": "pro"
+        },
+        "setup": [
+          {
+            "state": "done",
+            "step": "sign_in",
+            "where": "computer"
+          }
+        ],
+        "signed_in_at_ms": 1755000000000,
+        "status": {
+          "state": "ok"
+        }
+      }
+    ],
+    "connectors_before": [
+      {
+        "added_at_ms": 1755000000000,
+        "category": "ai_models",
+        "fusiform_provider_id": "google",
+        "groups": [
+          "google-native",
+          "llm-provider"
+        ],
+        "id": "oauth:google",
+        "identity": "fixture-person@example.com",
+        "incarnation": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "kind": "account",
+        "name": "Gemini",
+        "permissions": [],
+        "plan": {
+          "source": "operator",
+          "tier": "pro"
+        },
+        "setup": [
+          {
+            "state": "done",
+            "step": "sign_in",
+            "where": "computer"
+          }
+        ],
+        "signed_in_at_ms": 1755000000000,
+        "status": {
+          "state": "ok"
+        }
+      }
+    ],
+    "params": {
+      "id": "oauth:google",
+      "provider": "google",
+      "replace": true
+    },
+    "wire": {
+      "complete": {
+        "body": {
+          "result": {}
+        },
+        "frame": "Response"
+      },
+      "start": {
+        "body": {
+          "result": {
+            "mode": "loopback",
+            "session": "01010101010101010101010101010101",
+            "url": "https://accounts.google.com/o/oauth2/v2/auth?access_type=offline&prompt=consent&client_id=681255809395-oo8ft2oprdrnp9e3aqf6av3hmdib135j.apps.googleusercontent.com&response_type=code&redirect_uri=http%3A%2F%2F127.0.0.1%3A8085%2Foauth2callback&scope=https%3A%2F%2Fwww.googleapis.com%2Fauth%2Fcloud-platform+https%3A%2F%2Fwww.googleapis.com%2Fauth%2Fuserinfo.email+https%3A%2F%2Fwww.googleapis.com%2Fauth%2Fuserinfo.profile&state=00000000000000000000000000000000"
+          }
+        },
+        "frame": "Response"
+      },
+      "watch": [
+        {
+          "body": {
+            "event": "waiting"
+          },
+          "frame": "StreamData"
+        },
+        {
+          "body": {
+            "event": "done",
+            "id": "oauth:google",
+            "identity": {
+              "account_id": "fixture-person@example.com",
+              "email": "fixture-person@example.com"
+            },
+            "notes": [
+              "no_provider_ids"
+            ]
+          },
+          "frame": "StreamData"
+        },
+        {
+          "body": null,
+          "frame": "StreamEnd"
+        }
+      ]
+    }
+  },
+  "other_account": {
+    "connectors_after": [
+      {
+        "added_at_ms": 1755000000000,
+        "category": "ai_models",
+        "fusiform_provider_id": "google",
+        "groups": [
+          "google-native",
+          "llm-provider"
+        ],
+        "id": "oauth:google",
+        "identity": "fixture-person@example.com",
+        "incarnation": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "kind": "account",
+        "name": "Gemini",
+        "permissions": [],
+        "plan": {
+          "source": "operator",
+          "tier": "pro"
+        },
+        "setup": [
+          {
+            "state": "done",
+            "step": "sign_in",
+            "where": "computer"
+          }
+        ],
+        "signed_in_at_ms": 1755000000000,
+        "status": {
+          "state": "ok"
+        }
+      }
+    ],
+    "connectors_before": [
+      {
+        "added_at_ms": 1755000000000,
+        "category": "ai_models",
+        "fusiform_provider_id": "google",
+        "groups": [
+          "google-native",
+          "llm-provider"
+        ],
+        "id": "oauth:google",
+        "identity": "fixture-person@example.com",
+        "incarnation": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "kind": "account",
+        "name": "Gemini",
+        "permissions": [],
+        "plan": {
+          "source": "operator",
+          "tier": "pro"
+        },
+        "setup": [
+          {
+            "state": "done",
+            "step": "sign_in",
+            "where": "computer"
+          }
+        ],
+        "signed_in_at_ms": 1755000000000,
+        "status": {
+          "state": "ok"
+        }
+      }
+    ],
+    "params": {
+      "id": "oauth:google",
+      "provider": "google",
+      "replace": true
+    },
+    "wire": {
+      "complete": {
+        "body": {
+          "result": {}
+        },
+        "frame": "Response"
+      },
+      "start": {
+        "body": {
+          "result": {
+            "mode": "loopback",
+            "session": "01010101010101010101010101010101",
+            "url": "https://accounts.google.com/o/oauth2/v2/auth?access_type=offline&prompt=consent&client_id=681255809395-oo8ft2oprdrnp9e3aqf6av3hmdib135j.apps.googleusercontent.com&response_type=code&redirect_uri=http%3A%2F%2F127.0.0.1%3A8085%2Foauth2callback&scope=https%3A%2F%2Fwww.googleapis.com%2Fauth%2Fcloud-platform+https%3A%2F%2Fwww.googleapis.com%2Fauth%2Fuserinfo.email+https%3A%2F%2Fwww.googleapis.com%2Fauth%2Fuserinfo.profile&state=00000000000000000000000000000000"
+          }
+        },
+        "frame": "Response"
+      },
+      "watch": [
+        {
+          "body": {
+            "event": "waiting"
+          },
+          "frame": "StreamData"
+        },
+        {
+          "body": {
+            "event": "failed",
+            "reason": "account_changed"
+          },
+          "frame": "StreamData"
+        },
+        {
+          "body": null,
+          "frame": "StreamEnd"
+        }
+      ]
+    }
+  },
+  "other_account_allowed": {
+    "connectors_after": [
+      {
+        "added_at_ms": 1755000000000,
+        "category": "ai_models",
+        "fusiform_provider_id": "google",
+        "groups": [
+          "google-native",
+          "llm-provider"
+        ],
+        "id": "oauth:google",
+        "identity": "fixture-work@example.com",
+        "incarnation": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "kind": "account",
+        "name": "Gemini",
+        "permissions": [],
+        "setup": [
+          {
+            "state": "done",
+            "step": "sign_in",
+            "where": "computer"
+          }
+        ],
+        "signed_in_at_ms": 1755000000000,
+        "status": {
+          "state": "ok"
+        }
+      }
+    ],
+    "connectors_before": [
+      {
+        "added_at_ms": 1755000000000,
+        "category": "ai_models",
+        "fusiform_provider_id": "google",
+        "groups": [
+          "google-native",
+          "llm-provider"
+        ],
+        "id": "oauth:google",
+        "identity": "fixture-person@example.com",
+        "incarnation": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "kind": "account",
+        "name": "Gemini",
+        "permissions": [],
+        "plan": {
+          "source": "operator",
+          "tier": "pro"
+        },
+        "setup": [
+          {
+            "state": "done",
+            "step": "sign_in",
+            "where": "computer"
+          }
+        ],
+        "signed_in_at_ms": 1755000000000,
+        "status": {
+          "state": "ok"
+        }
+      }
+    ],
+    "params": {
+      "id": "oauth:google",
+      "provider": "google",
+      "replace": true,
+      "replace_account": true
+    },
+    "wire": {
+      "complete": {
+        "body": {
+          "result": {}
+        },
+        "frame": "Response"
+      },
+      "start": {
+        "body": {
+          "result": {
+            "mode": "loopback",
+            "session": "01010101010101010101010101010101",
+            "url": "https://accounts.google.com/o/oauth2/v2/auth?access_type=offline&prompt=consent&client_id=681255809395-oo8ft2oprdrnp9e3aqf6av3hmdib135j.apps.googleusercontent.com&response_type=code&redirect_uri=http%3A%2F%2F127.0.0.1%3A8085%2Foauth2callback&scope=https%3A%2F%2Fwww.googleapis.com%2Fauth%2Fcloud-platform+https%3A%2F%2Fwww.googleapis.com%2Fauth%2Fuserinfo.email+https%3A%2F%2Fwww.googleapis.com%2Fauth%2Fuserinfo.profile&state=00000000000000000000000000000000"
+          }
+        },
+        "frame": "Response"
+      },
+      "watch": [
+        {
+          "body": {
+            "event": "waiting"
+          },
+          "frame": "StreamData"
+        },
+        {
+          "body": {
+            "event": "done",
+            "id": "oauth:google",
+            "identity": {
+              "account_id": "fixture-work@example.com",
+              "email": "fixture-work@example.com"
+            },
+            "notes": [
+              "no_provider_ids"
+            ]
+          },
+          "frame": "StreamData"
+        },
+        {
+          "body": null,
+          "frame": "StreamEnd"
+        }
+      ]
+    }
+  },
+  "refusals": {
+    "key": {
+      "params": {
+        "id": "apikey:openai",
+        "provider": "openai",
+        "replace": true,
+        "replace_account": true
+      },
+      "reply": {
+        "body": {
+          "result": {
+            "error": {
+              "class": "permanent",
+              "code": "invalid_params",
+              "message": "The login parameters are invalid."
+            }
+          }
+        },
+        "frame": "Response"
+      }
+    },
+    "null": {
+      "params": {
+        "provider": "google",
+        "replace": true,
+        "replace_account": null
+      },
+      "reply": {
+        "body": {
+          "result": {
+            "error": {
+              "class": "permanent",
+              "code": "invalid_params",
+              "message": "The login parameters are invalid."
+            }
+          }
+        },
+        "frame": "Response"
+      }
+    },
+    "without_replace": {
+      "params": {
+        "provider": "google",
+        "replace": false,
+        "replace_account": true
+      },
+      "reply": {
+        "body": {
+          "result": {
+            "error": {
+              "class": "permanent",
+              "code": "invalid_params",
+              "message": "The login parameters are invalid."
+            }
+          }
+        },
+        "frame": "Response"
+      }
+    }
+  },
+  "same_account": {
+    "connectors_after": [
+      {
+        "added_at_ms": 1755000000000,
+        "category": "ai_models",
+        "fusiform_provider_id": "google",
+        "groups": [
+          "google-native",
+          "llm-provider"
+        ],
+        "id": "oauth:google",
+        "identity": "fixture-person@example.com",
+        "incarnation": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "kind": "account",
+        "name": "Gemini",
+        "permissions": [],
+        "plan": {
+          "source": "operator",
+          "tier": "pro"
+        },
+        "setup": [
+          {
+            "state": "done",
+            "step": "sign_in",
+            "where": "computer"
+          }
+        ],
+        "signed_in_at_ms": 1755000000000,
+        "status": {
+          "state": "ok"
+        }
+      }
+    ],
+    "connectors_before": [
+      {
+        "added_at_ms": 1755000000000,
+        "category": "ai_models",
+        "fusiform_provider_id": "google",
+        "groups": [
+          "google-native",
+          "llm-provider"
+        ],
+        "id": "oauth:google",
+        "identity": "fixture-person@example.com",
+        "incarnation": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "kind": "account",
+        "name": "Gemini",
+        "permissions": [],
+        "plan": {
+          "source": "operator",
+          "tier": "pro"
+        },
+        "setup": [
+          {
+            "state": "done",
+            "step": "sign_in",
+            "where": "computer"
+          }
+        ],
+        "signed_in_at_ms": 1755000000000,
+        "status": {
+          "state": "ok"
+        }
+      }
+    ],
+    "params": {
+      "id": "oauth:google",
+      "provider": "google",
+      "replace": true
+    },
+    "wire": {
+      "complete": {
+        "body": {
+          "result": {}
+        },
+        "frame": "Response"
+      },
+      "start": {
+        "body": {
+          "result": {
+            "mode": "loopback",
+            "session": "01010101010101010101010101010101",
+            "url": "https://accounts.google.com/o/oauth2/v2/auth?access_type=offline&prompt=consent&client_id=681255809395-oo8ft2oprdrnp9e3aqf6av3hmdib135j.apps.googleusercontent.com&response_type=code&redirect_uri=http%3A%2F%2F127.0.0.1%3A8085%2Foauth2callback&scope=https%3A%2F%2Fwww.googleapis.com%2Fauth%2Fcloud-platform+https%3A%2F%2Fwww.googleapis.com%2Fauth%2Fuserinfo.email+https%3A%2F%2Fwww.googleapis.com%2Fauth%2Fuserinfo.profile&state=00000000000000000000000000000000"
+          }
+        },
+        "frame": "Response"
+      },
+      "watch": [
+        {
+          "body": {
+            "event": "waiting"
+          },
+          "frame": "StreamData"
+        },
+        {
+          "body": {
+            "event": "done",
+            "id": "oauth:google",
+            "identity": {
+              "account_id": "fixture-person@example.com",
+              "email": "fixture-person@example.com"
+            },
+            "notes": [
+              "no_provider_ids"
+            ]
+          },
+          "frame": "StreamData"
+        },
+        {
+          "body": null,
+          "frame": "StreamEnd"
+        }
+      ]
+    }
+  },
+  "saved_account_unknown": {
+    "connectors_after": [
+      {
+        "added_at_ms": 1755000000000,
+        "category": "ai_models",
+        "fusiform_provider_id": "google",
+        "groups": [
+          "google-native",
+          "llm-provider"
+        ],
+        "id": "oauth:google",
+        "identity": "fixture-work@example.com",
+        "incarnation": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "kind": "account",
+        "name": "Gemini",
+        "permissions": [],
+        "setup": [
+          {
+            "state": "done",
+            "step": "sign_in",
+            "where": "computer"
+          }
+        ],
+        "signed_in_at_ms": 1755000000000,
+        "status": {
+          "state": "ok"
+        }
+      }
+    ],
+    "connectors_before": [
+      {
+        "added_at_ms": 1755000000000,
+        "category": "ai_models",
+        "fusiform_provider_id": "google",
+        "groups": [
+          "google-native",
+          "llm-provider"
+        ],
+        "id": "oauth:google",
+        "incarnation": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "kind": "account",
+        "name": "Gemini",
+        "permissions": [],
+        "plan": {
+          "source": "operator",
+          "tier": "pro"
+        },
+        "setup": [
+          {
+            "state": "done",
+            "step": "sign_in",
+            "where": "computer"
+          }
+        ],
+        "signed_in_at_ms": 1755000000000,
+        "status": {
+          "state": "ok"
+        }
+      }
+    ],
+    "params": {
+      "id": "oauth:google",
+      "provider": "google",
+      "replace": true
+    },
+    "wire": {
+      "complete": {
+        "body": {
+          "result": {}
+        },
+        "frame": "Response"
+      },
+      "start": {
+        "body": {
+          "result": {
+            "mode": "loopback",
+            "session": "01010101010101010101010101010101",
+            "url": "https://accounts.google.com/o/oauth2/v2/auth?access_type=offline&prompt=consent&client_id=681255809395-oo8ft2oprdrnp9e3aqf6av3hmdib135j.apps.googleusercontent.com&response_type=code&redirect_uri=http%3A%2F%2F127.0.0.1%3A8085%2Foauth2callback&scope=https%3A%2F%2Fwww.googleapis.com%2Fauth%2Fcloud-platform+https%3A%2F%2Fwww.googleapis.com%2Fauth%2Fuserinfo.email+https%3A%2F%2Fwww.googleapis.com%2Fauth%2Fuserinfo.profile&state=00000000000000000000000000000000"
+          }
+        },
+        "frame": "Response"
+      },
+      "watch": [
+        {
+          "body": {
+            "event": "waiting"
+          },
+          "frame": "StreamData"
+        },
+        {
+          "body": {
+            "event": "done",
+            "id": "oauth:google",
+            "identity": {
+              "account_id": "fixture-work@example.com",
+              "email": "fixture-work@example.com"
+            },
+            "notes": [
+              "no_provider_ids"
+            ]
+          },
+          "frame": "StreamData"
+        },
+        {
+          "body": null,
+          "frame": "StreamEnd"
+        }
+      ]
+    }
+  }
+}

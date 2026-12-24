@@ -3091,6 +3091,10 @@ impl<'a> From<PublicKeyAuthorization<'a>> for KeyAddress<'a> {
 }
 
 impl ReadSurface {
+    pub(crate) fn engine(&self) -> &RefreshEngine {
+        &self.engine
+    }
+
     pub(crate) fn store(&self) -> &Arc<credentials_core::store::EncryptedStore> {
         self.engine.store()
     }
@@ -5165,15 +5169,6 @@ impl ReadSurface {
                 Some((_, name)) => name.clone(),
                 None => format!("conn-{}", connection_id as u16),
             };
-            if self.report_token_key(
-                &credential_id,
-                &incarnation,
-                params,
-                settings_read.is_some(),
-                &actor,
-            )? {
-                return Ok(());
-            }
             let parsed = parse_credential_id(&credential_id);
             let refreshable = default_refresh_adapter(parsed.method, &parsed.provider).is_some();
             let audit = AuditCtx {
@@ -5210,6 +5205,15 @@ impl ReadSurface {
                     None => Self::observed_principal(principal),
                 },
             };
+            if self.report_token_key(
+                &credential_id,
+                &incarnation,
+                params,
+                settings_read.is_some(),
+                observation,
+            )? {
+                return Ok(());
+            }
             if settings_read
                 .as_ref()
                 .is_some_and(|pin| pin.record_version != params.record_version)
@@ -5391,12 +5395,16 @@ impl ReadSurface {
         self.run_incarnation_hook("status-admitted");
         match self.engine.store().meta(&credential_id).and_then(|meta| {
             if !meta.waiting_for_install && meta.incarnation.as_deref() == Some(&incarnation) {
-                Ok(meta)
+                // A read refuses a credential whose renewal lost its new token, although
+                // the record still says `active` until the next start.
+                let lost = meta.state == credentials_core::store::RecordState::Active
+                    && self.engine.renewal_lost(&credential_id)?;
+                Ok((meta, lost))
             } else {
                 Err(StoreOpError::NotFound)
             }
         }) {
-            Ok(meta) => {
+            Ok((meta, renewal_lost)) => {
                 if settings_read.is_some_and(|pin| {
                     !pin.matches(&incarnation, meta.record_version)
                         || self.token_key_denies_settings(&credential_id, &incarnation)
@@ -5417,7 +5425,8 @@ impl ReadSurface {
                 // Non-Active => the next get performs no upstream exchange => FALSE.
                 // Absent stays reserved for "this path could not see the record" and is
                 // unchanged on the resolve and meta-fail arms below.
-                let is_active = matches!(meta.state, credentials_core::store::RecordState::Active);
+                let is_active = matches!(meta.state, credentials_core::store::RecordState::Active)
+                    && !renewal_lost;
                 StatusResult {
                     // A fenced-out daemon is not ready even for an Active credential.
                     ready: !fenced_out && is_active,
@@ -5431,7 +5440,9 @@ impl ReadSurface {
                             Some(ReadError::NeedsReauth)
                         }
                         credentials_core::store::RecordState::Corrupt => Some(ReadError::Corrupt),
-                        credentials_core::store::RecordState::Active => None,
+                        credentials_core::store::RecordState::Active => {
+                            renewal_lost.then_some(ReadError::NeedsReauth)
+                        }
                     },
                     lease_held,
                     credential_id: Some(credential_id.clone()),

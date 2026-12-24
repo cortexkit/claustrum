@@ -119,6 +119,23 @@ impl Fixture {
     }
 
     fn exchange(&self, success: bool) -> thread::JoinHandle<Value> {
+        self.exchange_with(success.then(|| "fake-access".to_owned()))
+    }
+
+    /// Answer one token exchange as the given xAI user.
+    fn exchange_as(&self, user: &str) -> thread::JoinHandle<Value> {
+        use base64::Engine as _;
+        let part = |value: Value| {
+            base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(value.to_string())
+        };
+        self.exchange_with(Some(format!(
+            "{}.{}.signature",
+            part(json!({"alg": "none"})),
+            part(json!({"sub": user}))
+        )))
+    }
+
+    fn exchange_with(&self, access_token: Option<String>) -> thread::JoinHandle<Value> {
         let listener = self.token_server.try_clone().unwrap();
         listener.set_nonblocking(true).unwrap();
         thread::spawn(move || {
@@ -170,10 +187,10 @@ impl Fixture {
                 }
                 Value::Object(value)
             };
-            let (status, response) = if success {
+            let (status, response) = if let Some(access_token) = access_token {
                 (
                     "200 OK",
-                    json!({"access_token":"fake-access", "refresh_token":"fake-refresh", "expires_in":3600}),
+                    json!({"access_token":access_token, "refresh_token":"fake-refresh", "expires_in":3600}),
                 )
             } else {
                 ("400 Bad Request", json!({"error":"fake_exchange_reached"}))
@@ -373,7 +390,7 @@ impl Login {
         self.until("/authorize?");
         self.output
             .lines()
-            .find(|line| line.starts_with("  http://"))
+            .find(|line| line.starts_with("  http"))
             .unwrap()
             .trim()
             .to_string()
@@ -598,46 +615,40 @@ fn a_browser_sign_in_lets_go_of_the_terminal() {
     assert_eq!(&line[..read], b"the next question's answer\n");
 }
 
+/// The person said no in the browser, so waiting for another answer can't help.
 #[test]
-fn provider_denial_keeps_cli_listener_and_paste_live() {
-    const PARSE_MESSAGE: &str =
-        "Could not parse the login callback. Paste the complete callback URL or code and state.";
-    let fixture = Fixture::new();
-    let server = fixture.exchange(true);
-    let command = fixture.command("xai", &["--approve-on", "this", "--browser", "show"]);
-    let mut login = Login::start(command);
-    let url = login.authorize_url();
-    let state = param(&url, "state");
-
-    login.paste(&format!("error=access_denied&state={state}"));
-    login.until(PARSE_MESSAGE);
-
-    let mut browser = TcpStream::connect(callback_address(&url)).unwrap();
-    write!(
-        browser,
-        "GET /callback?error=access_denied&state={state} HTTP/1.1\r\nHost: localhost\r\n\r\n"
-    )
-    .unwrap();
-    browser.set_read_timeout(Some(HANG_GUARD)).unwrap();
-    let mut page = String::new();
-    browser.read_to_string(&mut page).unwrap();
-    assert!(page.contains("400 Bad Request"));
-    assert!(page.contains("<h1>This sign-in didn't come through</h1>"));
-    assert!(page.contains("Go back to CortexKit and start the sign-in again."));
-
-    let mut browser = TcpStream::connect(callback_address(&url)).unwrap();
-    write!(
-        browser,
-        "GET /callback?code=after-denial&state={state} HTTP/1.1\r\nHost: localhost\r\n\r\n"
-    )
-    .unwrap();
-    browser.set_read_timeout(Some(HANG_GUARD)).unwrap();
-    let mut page = String::new();
-    browser.read_to_string(&mut page).unwrap();
-    assert!(page.contains("<h1>You can close this tab</h1>"));
-    let output = login.finish(true);
-    assert_eq!(output.matches(PARSE_MESSAGE).count(), 2);
-    assert_eq!(server.join().unwrap()["code"], "after-denial");
+fn provider_denial_ends_the_sign_in_from_the_browser_or_a_paste() {
+    const DECLINED: &str = "You declined the sign-in. Nothing was saved.";
+    let options = ["--approve-on", "this", "--browser", "show"];
+    // Snowflake has its own driver. Its account goes in the authorize URL.
+    let snowflake = [&["--account", "org-account"], &options[..]].concat();
+    for (provider, options) in [("xai", &options[..]), ("snowflake", &snowflake)] {
+        for paste in [false, true] {
+            let fixture = Fixture::new();
+            let mut login = Login::start(fixture.command(provider, options));
+            let url = login.authorize_url();
+            let state = param(&url, "state");
+            if paste {
+                login.paste(&format!("error=access_denied&state={state}"));
+            } else {
+                let redirect = param(&url, "redirect_uri");
+                let path = redirect.splitn(4, '/').nth(3).unwrap();
+                let mut browser = TcpStream::connect(callback_address(&url)).unwrap();
+                write!(
+                    browser,
+                    "GET /{path}?error=access_denied&state={state} HTTP/1.1\r\nHost: localhost\r\n\r\n"
+                )
+                .unwrap();
+                browser.set_read_timeout(Some(HANG_GUARD)).unwrap();
+                let mut page = String::new();
+                browser.read_to_string(&mut page).unwrap();
+                assert!(page.contains("400 Bad Request"));
+                assert!(page.contains("<h1>This sign-in didn't come through</h1>"));
+            }
+            let output = login.finish(false);
+            assert!(output.contains(DECLINED), "{provider} {paste}: {output}");
+        }
+    }
 }
 
 #[test]
@@ -712,6 +723,101 @@ fn new_openai_api_keys_and_chatgpt_sign_in_list_distinct_provider_ids() {
         String::from_utf8(report.stdout).unwrap(),
         "ID\tSTORED\tTABLE\napikey:openai:legacy\t[\"openai\"]\t[\"openai-platform\"]\n"
     );
+}
+
+fn stored_version(fixture: &Fixture, id: &str) -> Value {
+    let out = fixture
+        .vault_command()
+        .args(["list", "--json"])
+        .output()
+        .unwrap();
+    let listed: Value = serde_json::from_slice(&out.stdout).unwrap();
+    let rows = listed["credentials"].as_array().unwrap();
+    rows.iter().find(|row| row["id"] == id).unwrap()["record_version"].clone()
+}
+
+/// The browser was signed in to another account than the saved one.
+#[test]
+fn another_account_needs_the_flag_without_a_terminal() {
+    let fixture = Fixture::new();
+    let base = ["--approve-on", "other", "--browser", "show"];
+    let sign_in = |user: &str, flags: &[&str], success: bool| {
+        let server = fixture.exchange_as(user);
+        let mut login = Login::start(fixture.command("xai", &[&base[..], flags].concat()));
+        let url = login.authorize_url();
+        login.paste(&format!("code#{}", param(&url, "state")));
+        let output = login.finish(success);
+        server.join().unwrap();
+        output
+    };
+    sign_in("user-anna", &[], true);
+    let refused = sign_in("user-ben", &["--replace"], false);
+    for part in [
+        "user-anna",
+        "user-ben",
+        "--replace-account",
+        "Nothing was saved.",
+    ] {
+        assert!(refused.contains(part), "{refused}");
+    }
+    assert!(!refused.contains("Replace it?"), "{refused}");
+    assert_eq!(stored_version(&fixture, "oauth:xai"), 1);
+
+    sign_in("user-anna", &["--replace"], true);
+    assert_eq!(stored_version(&fixture, "oauth:xai"), 2);
+    sign_in("user-ben", &["--replace", "--replace-account"], true);
+    assert_eq!(stored_version(&fixture, "oauth:xai"), 3);
+}
+
+#[test]
+fn a_terminal_asks_before_another_account_replaces_the_saved_one() {
+    for (answer, replaced) in [(&b"y"[..], true), (b"n", false), (b"\r", false)] {
+        let fixture = Fixture::new();
+        let server = fixture.exchange_as("user-anna");
+        let mut login =
+            Login::start(fixture.command("xai", &["--approve-on", "other", "--browser", "show"]));
+        let url = login.authorize_url();
+        login.paste(&format!("code#{}", param(&url, "state")));
+        login.finish(true);
+        server.join().unwrap();
+
+        let server = fixture.exchange_as("user-ben");
+        let mut command = fixture.command(
+            "xai",
+            &["--approve-on", "this", "--browser", "copy", "--replace"],
+        );
+        command.env("TERM", "xterm-256color");
+        fixture.helper_tools(&mut command, false);
+        // The copied link reaches the browser, which answers on the callback port.
+        let clipboard = fixture.root.join("clipboard");
+        let browser = thread::spawn(move || {
+            let deadline = Instant::now() + HANG_GUARD;
+            let url = loop {
+                let url = std::fs::read_to_string(&clipboard).unwrap_or_default();
+                if url.contains("state=") && url.contains("redirect_uri=") {
+                    break url;
+                }
+                assert!(Instant::now() < deadline, "no link was copied");
+                thread::sleep(Duration::from_millis(10));
+            };
+            let mut browser = TcpStream::connect(callback_address(&url)).unwrap();
+            write!(
+                browser,
+                "GET /callback?code=from-browser&state={} HTTP/1.1\r\nHost: localhost\r\n\r\n",
+                param(&url, "state")
+            )
+            .unwrap();
+        });
+        let (status, output) =
+            terminal_cli::run_for(command, &[("Replace it?", answer, false)], HANG_GUARD);
+        browser.join().unwrap();
+        server.join().unwrap();
+        let (accounts, _) = output.split_once("Replace it?").expect("the question");
+        assert!(accounts.contains("user-anna") && accounts.contains("user-ben"));
+        assert_eq!(status.success(), replaced, "{output}");
+        let version = if replaced { 2 } else { 1 };
+        assert_eq!(stored_version(&fixture, "oauth:xai"), version, "{output}");
+    }
 }
 
 #[test]
@@ -1096,6 +1202,8 @@ fn digitalocean_busy_callback_port_refuses_without_authorization_url() {
     ));
     login.until("paste it here:");
     login.paste("invalid-fragment");
+    login.until("Could not read the login callback.");
+    login.stdin = None;
     let output = login.finish(false);
     assert!(output.contains("response_type=token"), "{output}");
 }
@@ -1147,7 +1255,10 @@ fn proprietary_browser_flow_uses_the_action_choice_instead_of_auto_opening() {
     command.stdin(Stdio::piped());
     let mut login = Login::start(command);
     login.until("paste it here:");
+    // A paste that doesn't fit is asked for again, as for every other sign-in.
     login.paste("invalid-fragment");
+    login.until("Could not read the login callback.");
+    login.stdin = None;
     login.finish(false);
     assert!(!helpers.exists());
 }

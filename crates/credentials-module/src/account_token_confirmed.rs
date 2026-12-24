@@ -223,7 +223,7 @@ async fn confirm_and_mint(
     })
     .await
     .map_err(|_| wire(AccountTokenError::network()))?
-    .map_err(|_| wire(AccountTokenError::login()))?;
+    .map_err(|error| wire(error.into()))?;
 
     let production;
     let http = match config.transport.as_deref() {

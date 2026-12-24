@@ -155,6 +155,37 @@ pub fn commit(
     ))
 }
 
+/// How often a finished sign-in asks a restarting vault again. A vault may take half a
+/// minute to stop, and then opens its store.
+const RESTART_MAX_RETRIES: u32 = 60;
+const RESTART_PAUSE: Duration = Duration::from_secs(if cfg!(test) { 0 } else { 1 });
+
+/// As [`commit`], for a finished sign-in. Its code or key can't be used or typed again,
+/// so this waits for a restarting vault. That answer means that nothing was sent.
+pub fn commit_sign_in(
+    data_dir: &std::path::Path,
+    config: &ResolverConfig,
+    conn_path: &std::path::Path,
+    op: &AdminOpBody,
+    preflighted_key: Option<&MasterKey>,
+) -> RouteCommit {
+    after_restart(|| commit(data_dir, config, conn_path, op, preflighted_key))
+}
+
+fn after_restart(mut attempt: impl FnMut() -> RouteCommit) -> RouteCommit {
+    for retry in 0..RESTART_MAX_RETRIES {
+        let outcome = attempt();
+        if !matches!(outcome, RouteCommit::VaultRestarting(_)) {
+            return outcome;
+        }
+        if retry == 0 {
+            eprintln!("The vault is restarting. Your sign-in is saved as soon as it is back.");
+        }
+        std::thread::sleep(RESTART_PAUSE);
+    }
+    attempt()
+}
+
 /// Commit on the caller's runtime. Keep the resolved key for the next operation,
 /// re-resolving only if the daemon challenges with a different fingerprint.
 pub(super) async fn commit_async(
@@ -615,7 +646,7 @@ fn decode_hex(s: &str) -> Option<Vec<u8>> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::cell::Cell;
 
     use super::*;
@@ -790,59 +821,42 @@ mod tests {
         assert_eq!(selected.as_master_key().key_id(), preflighted.key_id());
     }
 
-    /// A restarting vault refuses before `route.open`: the offline fallback must
-    /// never see this outcome, so the test serves the vendored drain replies
-    /// (with the vault's own module id) and then proves the peer sees the
-    /// client go away instead of opening a route.
-    #[tokio::test]
-    async fn restarting_catalog_refuses_without_opening_a_route() {
-        use credentials_core::test_support::TestTempDir;
+    /// A daemon that answers each connection with the next catalog and then expects the
+    /// client to go away without opening a route.
+    pub(crate) fn serve_catalogs(
+        root: &std::path::Path,
+        catalogs: Vec<Vec<u8>>,
+    ) -> (std::path::PathBuf, std::thread::JoinHandle<()>) {
         use subc_protocol::{Flags, Frame, FrameType, Priority};
         use subc_transport::{
             authenticate_server, connection_file, read_frame, write_frame, ConnectionInfo, Endpoint,
         };
 
-        for sample in [
-            include_str!(
-                "../../../tests/fixtures/catalog-state-v1/catalog-list.accepting.reply.json"
-            ),
-            include_str!(
-                "../../../tests/fixtures/catalog-state-v1/catalog-list.warming.reply.json"
-            ),
-        ] {
-            let scratch = TestTempDir::new("admin-restarting-catalog");
-            let vault_id = vault_id_for(scratch.path()).expect("vault id for a scratch dir");
-            // The vendored drain names an invented module; point its entry at the
-            // vault so the decision under test sees the states the daemon records.
-            let mut catalog: Value = serde_json::from_str(sample).unwrap();
-            catalog["modules"][0]["module_id"] = json!(credentials_core::MODULE_ID);
-            let catalog = serde_json::to_vec(&catalog).unwrap();
-
-            let listener = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).unwrap();
-            listener.set_nonblocking(true).unwrap();
-            let port = listener.local_addr().unwrap().port();
-            let transport_key = vec![9; 32];
-            let daemon_id = [4; 16];
-            let conn = scratch.path().join("subc-connection.json");
-            connection_file::write_atomic(
-                &conn,
-                &ConnectionInfo {
-                    schema: connection_file::SCHEMA_VERSION,
-                    wire_version: None,
-                    endpoints: vec![Endpoint {
-                        host: "127.0.0.1".into(),
-                        port,
-                    }],
-                    key: transport_key.clone(),
-                    daemon_id,
-                    pid: std::process::id(),
-                    daemon_ver: "test".into(),
-                },
-            )
-            .unwrap();
-
-            let peer = tokio::spawn(async move {
-                let listener = tokio::net::TcpListener::from_std(listener).unwrap();
+        let listener = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let transport_key = vec![9; 32];
+        let daemon_id = [4; 16];
+        let conn = root.join("subc-connection.json");
+        connection_file::write_atomic(
+            &conn,
+            &ConnectionInfo {
+                schema: connection_file::SCHEMA_VERSION,
+                wire_version: None,
+                endpoints: vec![Endpoint {
+                    host: "127.0.0.1".into(),
+                    port,
+                }],
+                key: transport_key.clone(),
+                daemon_id,
+                pid: std::process::id(),
+                daemon_ver: "test".into(),
+            },
+        )
+        .unwrap();
+        let serve = async move {
+            let listener = tokio::net::TcpListener::from_std(listener).unwrap();
+            for catalog in catalogs {
                 let (mut stream, _) = listener.accept().await.unwrap();
                 authenticate_server(
                     &mut stream,
@@ -872,7 +886,47 @@ mod tests {
                 // The refusal must come before route.open: the next read sees
                 // the client going away, not an admin route open.
                 assert!(read_frame(&mut stream).await.unwrap().is_none());
-            });
+            }
+        };
+        let peer = std::thread::spawn(|| {
+            tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap()
+                .block_on(serve)
+        });
+        (conn, peer)
+    }
+
+    /// The catalog of a daemon whose vault is on its way back.
+    pub(crate) fn restarting_catalog(sample: &str) -> Vec<u8> {
+        // The vendored drain names an invented module; point its entry at the
+        // vault so the decision under test sees the states the daemon records.
+        let mut catalog: Value = serde_json::from_str(sample).unwrap();
+        catalog["modules"][0]["module_id"] = json!(credentials_core::MODULE_ID);
+        serde_json::to_vec(&catalog).unwrap()
+    }
+
+    pub(crate) const DRAINING: &str =
+        include_str!("../../../tests/fixtures/catalog-state-v1/catalog-list.accepting.reply.json");
+
+    /// A restarting vault refuses before `route.open`: the offline fallback must
+    /// never see this outcome, so the test serves the vendored drain replies
+    /// (with the vault's own module id) and then proves the peer sees the
+    /// client go away instead of opening a route.
+    #[tokio::test]
+    async fn restarting_catalog_refuses_without_opening_a_route() {
+        use credentials_core::test_support::TestTempDir;
+
+        for sample in [
+            DRAINING,
+            include_str!(
+                "../../../tests/fixtures/catalog-state-v1/catalog-list.warming.reply.json"
+            ),
+        ] {
+            let scratch = TestTempDir::new("admin-restarting-catalog");
+            let vault_id = vault_id_for(scratch.path()).expect("vault id for a scratch dir");
+            let (conn, peer) = serve_catalogs(scratch.path(), vec![restarting_catalog(sample)]);
 
             let outcome = commit_route(
                 &conn,
@@ -890,10 +944,24 @@ mod tests {
                 matches!(outcome, RouteCommit::VaultRestarting(_)),
                 "a restarting vault must not read as no-live-module"
             );
-            tokio::time::timeout(std::time::Duration::from_secs(10), peer)
-                .await
-                .expect("the peer answered catalog.list")
-                .unwrap();
+            peer.join().unwrap();
+        }
+    }
+
+    /// The last retry still counts, and one restart more gives up without sending.
+    #[test]
+    fn a_sign_in_asks_a_restarting_vault_sixty_times_again() {
+        for (restarts, saved) in [(60, true), (61, false)] {
+            let mut left = restarts;
+            let outcome = after_restart(|| {
+                if left == 0 {
+                    return RouteCommit::Committed(json!({"stored": true}));
+                }
+                left -= 1;
+                RouteCommit::VaultRestarting("restarting".into())
+            });
+            assert_eq!(matches!(outcome, RouteCommit::Committed(_)), saved);
+            assert_eq!(left, 0);
         }
     }
 }

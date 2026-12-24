@@ -51,6 +51,7 @@ fn every_deposit_arm_refuses_reserved_or_separator_ids_without_writing() {
                 audit_op: AdminAuditOp::Put,
                 clear_identity: false,
                 keep_granted_scopes: None,
+                replace_account: None,
             },
         ];
         for operation in operations {
@@ -278,6 +279,7 @@ fn absent_replace_modes_remain_fail_closed_and_only_create_reaches_defaults() {
             audit_op: AdminAuditOp::Put,
             clear_identity: false,
             keep_granted_scopes: None,
+            replace_account: None,
         },
     ] {
         assert!(matches!(

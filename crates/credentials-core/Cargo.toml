@@ -156,7 +156,7 @@ claustrum-providers = { path = "../claustrum-providers", features = ["test-suppo
 cortexkit-fleet-records = { version = "=0.2.0", features = ["test-vectors"] }
 subc-os = { workspace = true, features = ["test-support"] }
 cortexkit-test-support = { workspace = true }
-tokio = { workspace = true }
+tokio = { workspace = true, features = ["test-util"] }
 proptest = { workspace = true }
 # Direct sqlite access for the §13 corrupt-envelope conformance test (tamper with a
 # row's ciphertext on disk, then prove the read path quarantines fail-closed).

@@ -187,6 +187,7 @@ pub use audit_store::{
     verify_audit_chain_read_only, verify_store_snapshot, StoreAuditCheckError, StoreDatabaseCheck,
     StoreVerification,
 };
+pub(crate) use credentials::LoginReplacement;
 use credentials::{
     derived_account_id, normalize_record_identity, refuse_incoming_agent_ssh,
     refuse_short_term_bedrock_key, retain_detected_plan, validate_record_identity,
@@ -1040,7 +1041,13 @@ pub enum StoreOpError {
     McpIdInUse,
     OwnClientIdInUse,
     OwnClientClientMismatch,
-    OwnClientAccountChanged,
+    /// A sign-in ended with another account than the one saved under the id, and nobody
+    /// said that it may replace it. Nothing was changed.
+    AccountChanged {
+        credential_id: String,
+        saved: String,
+        signed_in: String,
+    },
     OwnClientScopeNotGranted(Vec<String>),
     /// A sign-in that asked an MCP server for more access lost these granted scopes.
     /// The message leaves them out, because error texts reach logs; callers that show
@@ -1310,7 +1317,7 @@ impl std::fmt::Display for StoreOpError {
             StoreOpError::TokenKeyWriteReserved => f.write_str("kind_mismatch: token-key records and ids require a dedicated key operation"),
             StoreOpError::McpIdInUse | StoreOpError::OwnClientIdInUse => f.write_str("id_in_use: this id belongs to a different credential; give a different id"),
             StoreOpError::OwnClientClientMismatch => f.write_str("client_mismatch: use the same OAuth client"),
-            StoreOpError::OwnClientAccountChanged => f.write_str("account_changed: use a different credential id for another account"),
+            StoreOpError::AccountChanged { credential_id, saved, signed_in } => write!(f, "'{credential_id}' holds the account {saved}, but you signed in as {signed_in}. Nothing was saved. Use --replace-account to replace it, or another --id to keep both."),
             StoreOpError::OwnClientScopeNotGranted(scopes) => write!(f, "scope_not_granted: {}", scopes.join(", ")),
             StoreOpError::McpScopeNotGranted(_) => write!(f, "scope_not_granted: the new sign-in lacks permissions that the current one has; the current one is unchanged"),
             StoreOpError::OwnClientRefreshTokenMissing => f.write_str("refresh_token_missing: Google did not return a refresh token"),
@@ -1475,7 +1482,7 @@ impl StoreOpError {
             StoreOpError::SecretNameExists => Some("name_exists"),
             StoreOpError::McpIdInUse | StoreOpError::OwnClientIdInUse => Some("id_in_use"),
             StoreOpError::OwnClientClientMismatch => Some("client_mismatch"),
-            StoreOpError::OwnClientAccountChanged => Some("account_changed"),
+            StoreOpError::AccountChanged { .. } => Some("account_changed"),
             StoreOpError::OwnClientScopeNotGranted(_) | StoreOpError::McpScopeNotGranted(_) => {
                 Some("scope_not_granted")
             }

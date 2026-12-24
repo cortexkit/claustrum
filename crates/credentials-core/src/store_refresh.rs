@@ -673,6 +673,18 @@ impl EncryptedStore {
             .map_err(StoreOpError::from)
     }
 
+    pub(crate) fn has_refresh_intent(&self, credential_id: &str) -> Result<bool, StoreOpError> {
+        self.store
+            .with_read(|c| {
+                c.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM refresh_intent WHERE credential_id = ?1)",
+                    [credential_id],
+                    |row| row.get(0),
+                )
+            })
+            .map_err(StoreOpError::from)
+    }
+
     /// Clear a dangling intent (reconciliation resolved it). Fenced.
     pub fn clear_intent(&self, credential_id: &str) -> Result<(), StoreOpError> {
         self.fenced_write(|tx| clear_intent_tx(tx, credential_id).map(|_| ()))

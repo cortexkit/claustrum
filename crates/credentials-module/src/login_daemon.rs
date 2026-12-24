@@ -263,6 +263,9 @@ struct StartParams {
     resource: Option<String>,
     #[serde(default, deserialize_with = "token_key_create::present")]
     replace: Option<bool>,
+    /// A person said that another account may take the place of the saved one.
+    #[serde(default, deserialize_with = "token_key_create::present")]
+    replace_account: Option<bool>,
     #[serde(default, deserialize_with = "token_key_create::present")]
     items: Option<Vec<credentials_core::store::SyncResolveCandidate>>,
     #[serde(default, deserialize_with = "token_key_create::present")]
@@ -328,6 +331,7 @@ struct Target {
     media: Option<bool>,
     /// Save only a sign-in that still has every scope the stored one was granted.
     keep_granted_scopes: bool,
+    replace_account: bool,
     actor: &'static str,
 }
 
@@ -471,6 +475,13 @@ impl StartParams {
         }) {
             return Err(Refusal::InvalidParams);
         }
+        // Keys are pasted, not signed in to, so there is no account to compare.
+        let replace_account = self.replace_account == Some(true);
+        if replace_account
+            && (self.replace != Some(true) || matches!(selection, Selection::Key(..)))
+        {
+            return Err(Refusal::InvalidParams);
+        }
         Ok((
             Target {
                 id,
@@ -479,6 +490,7 @@ impl StartParams {
                 connect_ref: self.connect_ref,
                 media: self.media,
                 keep_granted_scopes,
+                replace_account,
                 actor,
             },
             selection,
@@ -1330,6 +1342,7 @@ fn providers_with_media_choice(setting: MediaKeysForNewKeys) -> Value {
             id: Some(id.to_owned()),
             resource: None,
             replace: Some(false),
+            replace_account: None,
             items: None,
             connect_ref: None,
             media: None,
@@ -2299,6 +2312,7 @@ fn commit_locked(
         connect_ref,
         media,
         keep_granted_scopes,
+        replace_account,
         actor,
     } = target;
     let PreparedRecord {
@@ -2372,11 +2386,14 @@ fn commit_locked(
                 },
                 _ => login_shared::store_op(&id, record, audit, mode),
             };
-            let op = if keep_granted_scopes {
+            let mut op = if keep_granted_scopes {
                 login_shared::keep_granted_scopes(op)
             } else {
                 op
             };
+            if replace_account {
+                login_shared::replace_account(&mut op);
+            }
             let (result, sealed_identity) = apply_unlocked_with_deposit_identity(
                 store,
                 op,
@@ -2436,10 +2453,10 @@ fn commit_locked(
         }
         Err(DepositError::Store(AdminApplyError::Store(
             error @ (StoreOpError::OwnClientClientMismatch
-            | StoreOpError::OwnClientAccountChanged
+            | StoreOpError::AccountChanged { .. }
             | StoreOpError::OwnClientRefreshTokenMissing
             | StoreOpError::OwnClientIdentityMissing),
-        ))) => return failure(error.wire_code().expect("own-client refusals have codes")),
+        ))) => return failure(error.wire_code().expect("sign-in refusals have codes")),
         Err(DepositError::Store(AdminApplyError::Store(StoreOpError::AlreadyExists))) => {
             return failure("exists")
         }

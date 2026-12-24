@@ -617,14 +617,23 @@ fn resign_in_carries_plans_only_for_the_same_subscription_account() {
         let mut incoming = oauth_record(adapter, new_id);
         incoming.detected_plan = None;
         incoming.identity.org_name = Some("Incoming organization".into());
-        store
-            .overwrite_unconditional_with_identity_policy_audited(
-                &id,
-                &incoming,
-                true,
-                AuditCtx::admin(AuditOp::Login),
-            )
-            .unwrap();
+        // A person let the other account take the place of the saved one.
+        crate::admin_ops::apply(
+            &store,
+            crate::admin_ops::AdminOpBody::StoreWithIdentityPolicy {
+                v: crate::admin_ops::ADMIN_OP_SCHEMA_V1,
+                id: id.clone(),
+                record: Box::new(incoming.clone()),
+                audit_op: crate::admin_ops::AdminAuditOp::Login,
+                clear_identity: false,
+                keep_granted_scopes: None,
+                replace_account: Some(true),
+                items: None,
+            },
+            "operator",
+            crate::admin_approval::ApprovalContext::Exempt,
+        )
+        .unwrap();
         let current = store.get(&id).unwrap();
         assert_eq!(current.identity, incoming.identity, "{case}: identity");
         assert_eq!(
@@ -696,6 +705,7 @@ fn plan_replacement_paths_clear_only_when_the_effective_account_changes() {
                     },
                     clear_identity: true,
                     keep_granted_scopes: None,
+                    replace_account: None,
                 }
             } else {
                 AdminOpBody::Store {

@@ -208,6 +208,7 @@ fn replace(
             audit_op: AdminAuditOp::Login,
             clear_identity: false,
             keep_granted_scopes: keep,
+            replace_account: None,
             items: None,
         },
         "operator",
@@ -389,4 +390,157 @@ fn sign_in_columns_stay_empty_for_rows_from_before_the_migration() {
     assert_eq!(store.get(ID).unwrap(), sealed);
     assert_eq!(grant(&store, ID), None);
     assert_eq!(signed_in_at(&store, ID), None);
+}
+
+fn login_as(adapter: &str, account: Option<&str>) -> VaultRecord {
+    let identity = account.map_or_else(RecordIdentity::default, |account| {
+        let mut parts = account.split(':');
+        RecordIdentity {
+            account_id: Some(account.into()),
+            person_id: parts.next().map(str::to_owned),
+            org_id: parts.next().map(str::to_owned),
+            org_name: Some(format!("team of {account}")),
+            email: None,
+        }
+    });
+    let mut record = mcp_record(adapter, None).with_identity(identity);
+    record.detected_plan = Some(crate::plan_detection::DetectedPlan {
+        tier: account.map(|_| "pro".to_owned()),
+        raw: Some("pro".into()),
+        observed_at_ms: EARLIER,
+    });
+    record
+}
+
+fn sign_in_again(
+    store: &EncryptedStore,
+    id: &str,
+    record: &VaultRecord,
+    audit_op: AdminAuditOp,
+    replace_account: Option<bool>,
+) -> Result<serde_json::Value, StoreOpError> {
+    crate::admin_ops::apply(
+        store,
+        AdminOpBody::StoreWithIdentityPolicy {
+            v: ADMIN_OP_SCHEMA_V1,
+            id: id.into(),
+            record: Box::new(record.clone()),
+            audit_op,
+            clear_identity: false,
+            keep_granted_scopes: None,
+            replace_account,
+            items: None,
+        },
+        "operator",
+        crate::admin_approval::ApprovalContext::Exempt,
+    )
+}
+
+/// The person has several accounts, and the browser may be signed in to any of them.
+#[test]
+fn a_sign_in_to_another_account_is_saved_only_after_a_yes() {
+    const ANNA: &str = "11111111-1111-4111-8111-111111111111";
+    const BEN: &str = "22222222-2222-4222-8222-222222222222";
+    const ORG: &str = "33333333-3333-4333-8333-333333333333";
+    const OTHER_ORG: &str = "44444444-4444-4444-8444-444444444444";
+    let anna = format!("{ANNA}:{ORG}");
+    let anna_elsewhere = format!("{ANNA}:{OTHER_ORG}");
+    let ben = format!("{BEN}:{ORG}");
+    for (adapter, saved, signed_in, other) in [
+        ("xai", Some("anna"), Some("ben"), true),
+        ("xai", Some("anna"), Some("anna"), false),
+        ("xai", None, Some("ben"), false),
+        ("xai", Some("anna"), None, false),
+        ("anthropic", Some(anna.as_str()), Some(ben.as_str()), true),
+        ("anthropic", Some(ANNA), Some(ben.as_str()), true),
+        // Another organization of the same person is no other account.
+        (
+            "anthropic",
+            Some(anna.as_str()),
+            Some(anna_elsewhere.as_str()),
+            false,
+        ),
+        ("anthropic", Some(ANNA), Some(anna.as_str()), false),
+    ] {
+        let case = format!("{adapter} {saved:?} {signed_in:?}");
+        let (_root, store) = rig("account-change", 88);
+        let id = "oauth:example";
+        store
+            .create_audited(id, &login_as(adapter, saved), login())
+            .unwrap();
+        store
+            .set_plan_since_audited(
+                id,
+                Some("max"),
+                Some(EARLIER as u64),
+                AuditCtx::admin(AuditOp::SetPlan),
+            )
+            .unwrap();
+        let handle = mint_handle().unwrap();
+        store
+            .put_handle_hash(&handle.hash, id, AuditCtx::admin(AuditOp::MintHandle))
+            .unwrap();
+        let next = login_as(adapter, signed_in);
+        let before = (store.get(id).unwrap(), store.read_audit(None).unwrap());
+
+        let first = sign_in_again(&store, id, &next, AdminAuditOp::Login, None);
+        if other {
+            let error = first.unwrap_err();
+            assert_eq!(error.wire_code(), Some("account_changed"), "{case}");
+            assert_eq!(error.wire_class(), Some("permanent"));
+            let text = error.to_string();
+            assert!(text.contains(saved.unwrap()), "{text}");
+            assert!(text.contains(signed_in.unwrap()), "{text}");
+            assert!(text.contains("--replace-account"), "{text}");
+            let after = (store.get(id).unwrap(), store.read_audit(None).unwrap());
+            assert_eq!(after, before, "{case}");
+
+            sign_in_again(&store, id, &next, AdminAuditOp::Login, Some(true)).unwrap();
+            // Nothing of the old account stays.
+            let replaced = store.get(id).unwrap();
+            assert_eq!(replaced.identity, next.identity, "{case}");
+            let meta = store.meta(id).unwrap();
+            assert_eq!((meta.plan_tier, meta.plan_tier_since_ms), (None, None));
+        } else {
+            first.unwrap_or_else(|error| panic!("{case}: {error}"));
+            let kept = store.get(id).unwrap().identity.account_id;
+            assert_eq!(kept.as_deref(), signed_in.or(saved), "{case}");
+        }
+        assert_eq!(store.get(id).unwrap().record_version, 2, "{case}");
+        assert_eq!(store.resolve_handle(&handle.raw).unwrap(), id);
+    }
+
+    // Only a sign-in asks: an import has its own check, and names the account itself.
+    let (_root, store) = rig("account-import", 89);
+    store
+        .create_audited("oauth:example", &login_as("xai", Some("anna")), login())
+        .unwrap();
+    let ben = login_as("xai", Some("ben"));
+    sign_in_again(&store, "oauth:example", &ben, AdminAuditOp::Import, None).unwrap();
+}
+
+/// Google may answer without a refresh token. The one of the old account must not be
+/// kept for the new one.
+#[test]
+fn another_workspace_account_never_gets_the_old_refresh_token() {
+    let id = "oauth:google-workspace";
+    let (_root, store) = rig("workspace-account", 90);
+    store
+        .create_audited(id, &workspace_record(), login())
+        .unwrap();
+    let mut other = workspace_record();
+    other.identity.account_id = Some("other-subject".into());
+    let refused = sign_in_again(&store, id, &other, AdminAuditOp::Login, None).unwrap_err();
+    assert_eq!(refused.wire_code(), Some("account_changed"));
+
+    let mut incomplete = other.clone();
+    incomplete.oauth.as_mut().unwrap().refresh_token = String::new().into();
+    let refused =
+        sign_in_again(&store, id, &incomplete, AdminAuditOp::Login, Some(true)).unwrap_err();
+    assert_eq!(refused.wire_code(), Some("refresh_token_missing"));
+    assert_eq!(store.get(id).unwrap().record_version, 1);
+
+    sign_in_again(&store, id, &other, AdminAuditOp::Login, Some(true)).unwrap();
+    let saved = store.get(id).unwrap();
+    assert_eq!(saved.identity.account_id.as_deref(), Some("other-subject"));
 }

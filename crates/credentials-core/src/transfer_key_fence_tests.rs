@@ -444,6 +444,7 @@ fn the_identity_policy_replace_is_refused_on_the_active_transfer_key() {
             audit_op: AdminAuditOp::Put,
             clear_identity: true,
             keep_granted_scopes: None,
+            replace_account: None,
         },
     );
 }

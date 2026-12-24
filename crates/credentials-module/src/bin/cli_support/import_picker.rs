@@ -213,6 +213,7 @@ impl CommitSeam for RealCommit<'_> {
                 audit_op: AdminAuditOp::Import,
                 clear_identity: false,
                 keep_granted_scopes: None,
+                replace_account: None,
             },
         };
         commit_admin(self.global, op)
@@ -457,8 +458,7 @@ fn shared_login_note(selected: &[&PickerRow]) -> Option<String> {
             .iter()
             .filter(|row| row.detected.metadata.entry_kind == Some(EntryKind::Oauth))
             .filter(|row| {
-                renewal_replaces_token(row.detected.metadata.refresh_adapter.as_deref())
-                    == rotating
+                renewal_replaces_token(row.detected.metadata.refresh_adapter.as_deref()) == rotating
             })
             .map(|row| {
                 format!(

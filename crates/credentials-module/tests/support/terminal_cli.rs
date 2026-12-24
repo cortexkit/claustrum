@@ -15,6 +15,17 @@ pub fn run(command: Command, steps: &[(&str, &[u8], bool)]) -> (ExitStatus, Stri
     (status, terminal)
 }
 
+/// As [`run`], for a command that waits for more than its prompts.
+#[allow(dead_code)] // Only tests with another party in the conversation need it.
+pub fn run_for(
+    command: Command,
+    steps: &[(&str, &[u8], bool)],
+    deadline: Duration,
+) -> (ExitStatus, String) {
+    let (status, terminal, _) = run_terminal(command, steps, false, deadline, |_| {});
+    (status, terminal)
+}
+
 /// Keep stdin and stderr on the terminal, but capture stdout separately.
 /// Only use this for bounded receipts, which fit in the pipe without a reader.
 #[allow(dead_code)] // Not all tests that include this helper need a separate stdout.

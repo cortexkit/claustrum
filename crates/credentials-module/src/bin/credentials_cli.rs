@@ -980,6 +980,7 @@ fn verb_flags(command: &str, subcommand: &str) -> FlagSpec {
             "--no-browser",
             "--device",
             "--json",
+            "--replace-account",
         ],
         "transfer" => &["--replace"],
         "list" | "status" => &["--json"],
@@ -1620,7 +1621,7 @@ fn help_verb(verb: &str) -> String {
              \x20             [--account-id <id>] [--approve-on this|other]\n\
              \x20             [--browser open|copy|show] [--resource <server-url>]\n\
              \x20             [--client-id <id>] [--client-secret-file <path|->]\n\
-             \x20             [--scope <scope>]... [--json]\n\
+             \x20             [--scope <scope>]... [--json] [--replace-account]\n\
              \n\
              \x20 --provider <name>      pick a provider; omit for an interactive picker of\n\
              \x20                        every provider\n\
@@ -1636,6 +1637,8 @@ fn help_verb(verb: &str) -> String {
              \x20                        sign-in; it stays as it was if one gets lost\n\
              \x20 --json                 Google Workspace or Slack: JSON outcome on stdout\n\
              \x20 --replace              swap an existing credential (keeps its handle)\n\
+             \x20 --replace-account      with --replace: let another account take the place of\n\
+             \x20                        the saved one. Without it, a terminal asks first\n\
              \x20 --resource <server-url>  required for --provider mcp, refused otherwise\n\
              \x20 --approve-on this|other  choose where to approve a browser OAuth login;\n\
              \x20                        default: this, or other on Linux with no display\n\
@@ -2538,7 +2541,14 @@ fn commit_login_admin(
     // already carries provider ids keeps
     // them, and the default lands only on a credential that holds none.
     let ids = deposit_provider_ids(global, &id, explicit)?;
-    let result = commit_login_deposit(global, op, preflighted_key, &id, &ids)?;
+    let result = commit_login_deposit(
+        global,
+        op,
+        preflighted_key,
+        &id,
+        &ids,
+        AccountSwitch::from_args(args),
+    )?;
     if !has_flag(args, "--json") {
         print_flow_pin_replacement(&result);
     }
@@ -2611,15 +2621,65 @@ fn stored_login_provider_ids(global: &GlobalArgs, id: &str) -> Vec<String> {
     }
 }
 
+/// What to do when the person signed in with another account than the saved one.
+#[derive(Clone, Copy)]
+enum AccountSwitch {
+    Replace,
+    Ask,
+    Refuse,
+}
+
+impl AccountSwitch {
+    fn from_args(args: &[String]) -> Self {
+        use std::io::IsTerminal as _;
+        if has_flag(args, "--replace-account") {
+            Self::Replace
+        } else if !has_flag(args, "--json")
+            && std::io::stdin().is_terminal()
+            && std::io::stdout().is_terminal()
+        {
+            Self::Ask
+        } else {
+            Self::Refuse
+        }
+    }
+
+    /// Whether to send a refused sign-in once more, now allowed to replace the account.
+    /// `refusal` names both accounts. The refused try changed nothing.
+    fn replaces_after(self, refusal: &str) -> Result<bool, CliError> {
+        if !matches!(self, Self::Ask) {
+            return Ok(false);
+        }
+        let accounts = refusal
+            .split_once(" Nothing was saved.")
+            .map_or(refusal, |(accounts, _)| accounts);
+        println!("{accounts}");
+        let replace = dialoguer::Confirm::new()
+            .with_prompt("Replace it?")
+            .default(false)
+            .interact()
+            .map_err(|e| CliError::Io(format!("reading the answer: {e}")))?;
+        if replace {
+            Ok(true)
+        } else {
+            Err(CliError::Usage("Nothing was saved.".into()))
+        }
+    }
+}
+
 /// Keep the preflighted key and offline lease for both writes: a successful login
 /// must not ask for the master key again merely to attach non-secret metadata.
 fn commit_login_deposit(
     global: &GlobalArgs,
-    op: AdminOpBody,
+    mut op: AdminOpBody,
     key: MasterKey,
     id: &str,
     ids: &[String],
+    accounts: AccountSwitch,
 ) -> Result<serde_json::Value, CliError> {
+    if matches!(accounts, AccountSwitch::Replace) {
+        login_shared::replace_account(&mut op);
+    }
     let mut warned = false;
     if let Some(conn) = &global.subc_conn {
         use admin_client::RouteCommit;
@@ -2642,13 +2702,28 @@ fn commit_login_deposit(
                 }
             })
             .map_err(RouteDepositFailure::Other)?;
-            match admin_client::commit_sign_in(
-                &global.data_dir,
-                &resolver_config(global),
-                conn,
-                &op,
-                Some(&key),
-            ) {
+            let send = |op: &AdminOpBody| {
+                admin_client::commit_sign_in(
+                    &global.data_dir,
+                    &resolver_config(global),
+                    conn,
+                    op,
+                    Some(&key),
+                )
+            };
+            let mut outcome = send(&op);
+            if let RouteCommit::Refused(refusal) = &outcome {
+                if let Some(refusal) = refusal.strip_prefix("account_changed/permanent: ") {
+                    if accounts
+                        .replaces_after(refusal)
+                        .map_err(RouteDepositFailure::Other)?
+                    {
+                        login_shared::replace_account(&mut op);
+                        outcome = send(&op);
+                    }
+                }
+            }
+            match outcome {
                 RouteCommit::NoLiveModule(message) => {
                     Err(RouteDepositFailure::NoLiveModule(message, Box::new(op)))
                 }
@@ -2666,7 +2741,7 @@ fn commit_login_deposit(
                     return Err(CliError::LocalFailure(m));
                 }
                 eprintln!("(no live module: {m}; using the offline lease path)");
-                commit_offline_login_deposit(global, key, *op, id, ids, warned)
+                commit_offline_login_deposit(global, key, *op, id, ids, warned, accounts)
             }
             Err(DepositError::Store(RouteDepositFailure::Other(error))) => Err(error),
             Err(DepositError::SetProviders(error)) => {
@@ -2680,7 +2755,7 @@ fn commit_login_deposit(
             }
         };
     }
-    commit_offline_login_deposit(global, key, op, id, ids, warned)
+    commit_offline_login_deposit(global, key, op, id, ids, warned, accounts)
 }
 
 fn commit_offline_login_deposit(
@@ -2690,19 +2765,31 @@ fn commit_offline_login_deposit(
     id: &str,
     ids: &[String],
     mut warned: bool,
+    accounts: AccountSwitch,
 ) -> Result<serde_json::Value, CliError> {
     let store = open_for_admin_with_key(global, true, Some(key))?;
     login_shared::commit_deposit(op, id, ids, |mut op| {
         attach_cli_sync_review(&mut op, &mut warned, |domain, id| {
             store.sync_items_for(domain, id).map_err(CliError::Store)
         })?;
-        credentials_core::admin_ops::apply(
-            &store,
-            op,
-            "offline-cli",
-            credentials_core::admin_approval::ApprovalContext::Offline,
-        )
-        .map_err(CliError::offline_admin_error)
+        let send = |op: AdminOpBody| {
+            credentials_core::admin_ops::apply(
+                &store,
+                op,
+                "offline-cli",
+                credentials_core::admin_approval::ApprovalContext::Offline,
+            )
+        };
+        let result = match send(op.clone()) {
+            Err(refusal @ StoreOpError::AccountChanged { .. })
+                if accounts.replaces_after(&refusal.to_string())? =>
+            {
+                login_shared::replace_account(&mut op);
+                send(op)
+            }
+            result => result,
+        };
+        result.map_err(CliError::offline_admin_error)
     })
     .map_err(|error| match error {
         DepositError::Store(error) => error,

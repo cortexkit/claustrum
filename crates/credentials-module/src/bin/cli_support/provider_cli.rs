@@ -713,6 +713,7 @@ mod provider_cli_tests {
             MasterKey::from_bytes([11; 32]),
             id,
             &["aa".into()],
+            crate::AccountSwitch::Refuse,
         )
         .unwrap();
         let status = request_admin_status(&global).unwrap();
@@ -753,6 +754,7 @@ mod provider_cli_tests {
                 MasterKey::from_bytes([12; 32]),
                 id,
                 &ids,
+                crate::AccountSwitch::Refuse,
             )
             .unwrap();
             peer.join().unwrap();

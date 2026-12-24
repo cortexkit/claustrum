@@ -1348,6 +1348,7 @@ pub(crate) fn store_op(
             audit_op,
             clear_identity: false,
             keep_granted_scopes: None,
+            replace_account: None,
         },
         mode => AdminOpBody::Store {
             this_computer_only: None,
@@ -1372,6 +1373,16 @@ pub(crate) fn keep_granted_scopes(mut op: AdminOpBody) -> AdminOpBody {
         *keep_granted_scopes = Some(true);
     }
     op
+}
+
+/// Let a sign-in take the place of another account: a person said so.
+pub(crate) fn replace_account(op: &mut AdminOpBody) {
+    if let AdminOpBody::StoreWithIdentityPolicy {
+        replace_account, ..
+    } = op
+    {
+        *replace_account = Some(true);
+    }
 }
 
 pub(crate) enum DepositError<E> {

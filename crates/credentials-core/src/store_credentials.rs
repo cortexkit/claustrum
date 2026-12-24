@@ -7,6 +7,15 @@ use crate::granted_scopes;
 use crate::own_client::{self, Provider as OwnClientProvider};
 use crate::settings::MediaKeysForNewKeys;
 
+/// What a sign-in may change about the one that it replaces.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct LoginReplacement {
+    /// Refuse the sign-in if it lost a scope that the stored one was granted.
+    pub(crate) keep_granted_scopes: bool,
+    /// A person said that another account may take the place of the saved one.
+    pub(crate) replace_account: bool,
+}
+
 enum CreateCategories<'a> {
     Defaults(Option<bool>),
     Explicit(&'a [String]),
@@ -179,9 +188,44 @@ pub(super) fn write_signed_in_at(
     Ok(())
 }
 
+/// Whether two sign-ins are known to belong to different accounts. A Claude account can
+/// be in several organizations, so only the person counts there.
+fn is_other_account(old: &VaultRecord, new: &VaultRecord) -> bool {
+    let (Some(old_id), Some(new_id)) = (
+        old.identity.account_id.as_deref(),
+        new.identity.account_id.as_deref(),
+    ) else {
+        return false;
+    };
+    if old.is_claude_login() && new.is_claude_login() {
+        let person = |id: &str| id.split(':').next().map(str::to_owned);
+        return person(old_id) != person(new_id);
+    }
+    old_id != new_id
+}
+
+/// Name an account so that a person recognizes it and can tell two apart.
+fn account_label(identity: &RecordIdentity) -> String {
+    match (identity.email.as_deref(), identity.account_id.as_deref()) {
+        (Some(email), Some(id)) if email != id => format!("{email} ({id})"),
+        (_, Some(id)) => id.to_owned(),
+        (_, None) => "an unknown account".into(),
+    }
+}
+
+fn account_changed(credential_id: &str, old: &VaultRecord, new: &VaultRecord) -> StoreOpError {
+    StoreOpError::AccountChanged {
+        credential_id: credential_id.to_owned(),
+        saved: account_label(&old.identity),
+        signed_in: account_label(&new.identity),
+    }
+}
+
 fn merge_own_client_login(
+    credential_id: &str,
     incoming: &mut VaultRecord,
     previous: Option<&VaultRecord>,
+    replace_account: bool,
 ) -> Result<(), StoreOpError> {
     let Some(provider) = OwnClientProvider::for_record(incoming) else {
         return Ok(());
@@ -189,9 +233,12 @@ fn merge_own_client_login(
     let subject = incoming
         .identity
         .account_id
-        .as_deref()
+        .clone()
         .filter(|s| !s.trim().is_empty())
         .ok_or(StoreOpError::OwnClientIdentityMissing)?;
+    let changed = previous
+        .filter(|previous| previous.identity.account_id.as_ref() != Some(&subject))
+        .map(|previous| account_changed(credential_id, previous, incoming));
     let oauth = incoming
         .oauth
         .as_mut()
@@ -216,11 +263,14 @@ fn merge_own_client_login(
         if old.client_id != oauth.client_id || old.client_secret != oauth.client_secret {
             return Err(StoreOpError::OwnClientClientMismatch);
         }
-        if previous.identity.account_id.as_deref() != Some(subject) {
-            return Err(StoreOpError::OwnClientAccountChanged);
+        let other_account = changed.is_some();
+        if let Some(changed) = changed.filter(|_| !replace_account) {
+            return Err(changed);
         }
         required.extend(old.scopes.iter().cloned());
+        // Another account can't be renewed with the refresh token of the old one.
         if provider == OwnClientProvider::Workspace
+            && !other_account
             && oauth.refresh_token.expose().trim().is_empty()
         {
             oauth.refresh_token = old.refresh_token.clone();
@@ -802,7 +852,7 @@ impl EncryptedStore {
             record.identity.person_id = person_id;
         }
         validate_record_identity(&record)?;
-        merge_own_client_login(&mut record, None)?;
+        merge_own_client_login(credential_id, &mut record, None, false)?;
         retain_detected_plan(&mut record, None);
         Ok(record)
     }
@@ -1340,7 +1390,7 @@ impl EncryptedStore {
             super::admin_approval::ApprovalGuard::EXEMPT,
             SyncChangeReview::Internal,
             &[],
-            false,
+            LoginReplacement::default(),
         )
         .map(|_| ())
     }
@@ -1355,7 +1405,7 @@ impl EncryptedStore {
         approval: super::admin_approval::ApprovalGuard<'_>,
         review: SyncChangeReview<'_>,
         default_provider_ids: &[String],
-        keep_granted_scopes: bool,
+        login: LoginReplacement,
     ) -> Result<(RecordIdentity, FlowPinReplacement), StoreOpError> {
         check_overwrite_input(credential_id, record)?;
         self.check_vault_transfer_key_writable(credential_id)?;
@@ -1429,11 +1479,18 @@ impl EncryptedStore {
                 let Some(previous) = existing_record.as_ref() else {
                     return Ok(Err(StoreOpError::OwnClientIdInUse));
                 };
-                if let Err(error) = merge_own_client_login(&mut sealed, Some(previous)) {
+                if let Err(error) = merge_own_client_login(
+                    credential_id, &mut sealed, Some(previous), login.replace_account,
+                ) {
                     return Ok(Err(error));
                 }
             }
-            if keep_granted_scopes {
+            if ctx.op == AuditOp::Login && sealed.kind == CredentialKind::Oauth && !login.replace_account {
+                if let Some(previous) = existing_record.as_ref().filter(|old| is_other_account(old, &sealed)) {
+                    return Ok(Err(account_changed(credential_id, previous, &sealed)));
+                }
+            }
+            if login.keep_granted_scopes {
                 if let Some(previous) = existing_record.as_ref() {
                     if let Err(error) = refuse_lost_scopes(previous, &sealed) {
                         return Ok(Err(error));
@@ -1569,7 +1626,7 @@ impl EncryptedStore {
             crate::admin_approval::ApprovalGuard::EXEMPT.with_confirmed_flow_pins(flow_pins),
             SyncChangeReview::Person(items),
             default_provider_ids,
-            false,
+            LoginReplacement::default(),
         )
     }
 

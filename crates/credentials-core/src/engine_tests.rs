@@ -3224,7 +3224,11 @@ async fn held_anthropic_profile_cannot_follow_an_account_replacement() {
     first.identity.account_id = Some("other".into());
     engine
         .store()
-        .overwrite_unconditional_audited("oauth:anthropic", &first, AuditCtx::admin(AuditOp::Login))
+        .overwrite_unconditional_audited(
+            "oauth:anthropic",
+            &first,
+            AuditCtx::admin(AuditOp::Import),
+        )
         .unwrap();
     let next = engine.get("oauth:anthropic", None, true).await.unwrap();
     engine.wait_for_plan_observation_for_test().await;

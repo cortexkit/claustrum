@@ -414,6 +414,12 @@ credential on an existing id and **keeps its handles**; it is the usual repair f
 `needs_reauth` credential. Without it, `login` is create-only. A native login records a
 `login` audit entry, distinct from `import`.
 
+If you signed in with another account than the saved one, `ck auth login` names both and asks
+**Replace it?**, default **No**. Without a terminal, or with `--json`, it refuses with
+`account_changed` and saves nothing; add `--replace-account` to let the new account take the
+place of the saved one. Handles and permissions stay; the plan and the organization of the old
+account go. Another organization of the same Claude account is not another account.
+
 #### Programs that a plan needs
 
 Chats on some plans run through the provider's own program: Claude Code for a Claude
@@ -511,7 +517,8 @@ Google MCP hosts. `oauth:google` remains the Gemini CLI sign-in.
 When a plugin needs another scope, sign in again to the **same** id with the added
 `--scope`. The vault requests consent for the whole union and keeps the original sign-in
 if any scope is unticked. Pick a different `--id oauth:google-workspace:<label>` for a
-different Google account. The same account must use the same Desktop client:
+different Google account, or `--replace-account` to let it take the place of the saved one.
+The same account must use the same Desktop client:
 
 - **CLI, vault daemon running:** give both client flags again and use the normal online
   admin route. The CLI reads the previous scopes from non-secret local metadata.

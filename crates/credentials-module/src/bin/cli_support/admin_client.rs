@@ -169,8 +169,12 @@ pub fn commit_sign_in(
     op: &AdminOpBody,
     preflighted_key: Option<&MasterKey>,
 ) -> RouteCommit {
+    after_restart(|| commit(data_dir, config, conn_path, op, preflighted_key))
+}
+
+fn after_restart(mut attempt: impl FnMut() -> RouteCommit) -> RouteCommit {
     for retry in 0..RESTART_MAX_RETRIES {
-        let outcome = commit(data_dir, config, conn_path, op, preflighted_key);
+        let outcome = attempt();
         if !matches!(outcome, RouteCommit::VaultRestarting(_)) {
             return outcome;
         }
@@ -179,7 +183,7 @@ pub fn commit_sign_in(
         }
         std::thread::sleep(RESTART_PAUSE);
     }
-    commit(data_dir, config, conn_path, op, preflighted_key)
+    attempt()
 }
 
 /// Commit on the caller's runtime. Keep the resolved key for the next operation,
@@ -943,32 +947,17 @@ pub(crate) mod tests {
     /// The last retry still counts, and one restart more gives up without sending.
     #[test]
     fn a_sign_in_asks_a_restarting_vault_sixty_times_again() {
-        use credentials_core::test_support::TestTempDir;
-
-        for (restarts, comes_back) in [(60, true), (61, false)] {
-            let root = TestTempDir::new("sign-in-restart-limit");
-            let mut catalogs = vec![restarting_catalog(DRAINING); restarts];
-            if comes_back {
-                catalogs.push(DRAINING.as_bytes().to_vec());
-            }
-            let (conn, peer) = serve_catalogs(root.path(), catalogs);
-            let config = ResolverConfig {
-                source: credentials_core::resolver::KeySource::OperatorPath {
-                    path: root.join("absent"),
-                },
-                data_dir: root.path().to_path_buf(),
-            };
-            let op = AdminOpBody::Reactivate {
-                v: credentials_core::admin_ops::ADMIN_OP_SCHEMA_V1,
-                id: "oauth:example".into(),
-            };
-            let outcome = commit_sign_in(root.path(), &config, &conn, &op, None);
-            if comes_back {
-                assert!(matches!(outcome, RouteCommit::NoLiveModule(_)));
-            } else {
-                assert!(matches!(outcome, RouteCommit::VaultRestarting(_)));
-            }
-            peer.join().unwrap();
+        for (restarts, saved) in [(60, true), (61, false)] {
+            let mut left = restarts;
+            let outcome = after_restart(|| {
+                if left == 0 {
+                    return RouteCommit::Committed(json!({"stored": true}));
+                }
+                left -= 1;
+                RouteCommit::VaultRestarting("restarting".into())
+            });
+            assert_eq!(matches!(outcome, RouteCommit::Committed(_)), saved);
+            assert_eq!(left, 0);
         }
     }
 }

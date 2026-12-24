@@ -798,6 +798,7 @@ pub(super) fn cmd_import(global: &GlobalArgs, args: &[String]) -> Result<(), Cli
                 audit_op: AdminAuditOp::Import,
                 clear_identity,
                 keep_granted_scopes: None,
+                replace_account: None,
             },
         )?;
         println!("replaced {id}");

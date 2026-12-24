@@ -353,7 +353,7 @@ pub(crate) fn store_refusal(error: &StoreOpError) -> Value {
         E::ConnectRefBound => ("connect_ref_bound", "permanent"),
         E::McpIdInUse | E::OwnClientIdInUse => ("id_in_use", "permanent"),
         E::OwnClientClientMismatch => ("client_mismatch", "permanent"),
-        E::OwnClientAccountChanged => ("account_changed", "permanent"),
+        E::AccountChanged { .. } => ("account_changed", "permanent"),
         E::OwnClientScopeNotGranted(_) | E::McpScopeNotGranted(_) => {
             ("scope_not_granted", "permanent")
         }

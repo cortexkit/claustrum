@@ -122,7 +122,7 @@ fn github_app_creation_respects_head_rules_before_activation() {
         .prepare_github_app_manifest(FIRST_AGENT, None)
         .unwrap();
     let baseline =
-        json!({"actions":"read", "contents":"read", "issues":"read", "pull_requests":"read"});
+        json!({"actions":"write", "contents":"read", "issues":"read", "pull_requests":"read"});
     assert_ne!(defaults["default_permissions"], baseline);
     sign_policy(&store, &initial_policy(&public), 28);
     assert_eq!(

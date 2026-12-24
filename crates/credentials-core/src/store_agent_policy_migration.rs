@@ -11,10 +11,10 @@ use serde_json::{json, Value};
 use super::agent_policy::{agent_policy_fleet_conn, AgentPolicySummary};
 use super::fleet_records::FleetRecordTransaction;
 use super::gh_admin::sql;
-use super::policy_token::{bot_grant_row_key, kind_permissions};
+use super::policy_token::bot_grant_row_key;
 use super::{now_ms, EncryptedStore, StoreOpError};
 use crate::agent_policy::github_vocabulary::{release_kind, DEFAULT_GITHUB_VOCABULARY};
-use crate::agent_policy::{AgentPolicy, Approval, RuleSet};
+use crate::agent_policy::{AgentPolicy, Approval, Kind, RuleSet};
 use crate::fleet_record_guard::fleet_inventory_for;
 
 #[path = "store_agent_policy_migration/lifecycle.rs"]
@@ -328,11 +328,11 @@ fn coverage(rules: Option<&RuleSet>, failures: &mut Vec<Reason>) -> Result<Cover
         .collect();
     let mut allowed_kinds = BTreeSet::new();
     for kind in kinds.filter(|kind| kind.approval != Approval::Once) {
-        let Some(policy) = kind_permissions(kind) else {
+        let Some(policy) = kind.agent_permissions() else {
             continue;
         };
         allowed_kinds.insert(kind.kind.as_str());
-        let release = release_kind(&kind.kind).and_then(kind_permissions);
+        let release = release_kind(&kind.kind).and_then(Kind::agent_permissions);
         if Some(policy) != release {
             failures.push(Reason::PermissionMap {
                 policy_kind: kind.kind.clone(),

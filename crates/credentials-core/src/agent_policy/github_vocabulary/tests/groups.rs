@@ -221,8 +221,23 @@ fn v1_2_carry_pin_keeps_the_published_version() {
     );
 }
 
+fn published_pairs(bytes: &[u8]) -> Vec<(String, String)> {
+    let document: Value = serde_json::from_slice(bytes).unwrap();
+    document["groups"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|group| {
+            (
+                group["id"].as_str().unwrap().to_owned(),
+                group["digest"].as_str().unwrap().to_owned(),
+            )
+        })
+        .collect()
+}
+
 #[test]
-fn new_grants_still_offer_only_v1_4_groups_when_v1_5_is_carried() {
+fn github_policy_migration_offers_only_read_change_and_send() {
     for version in [V1_3.kind, V1_4.kind, V1_5.kind] {
         assert!(
             CARRIED_VERSIONS
@@ -231,28 +246,33 @@ fn new_grants_still_offer_only_v1_4_groups_when_v1_5_is_carried() {
             "dropping {version} would stop every migrated grant row from resolving"
         );
     }
-    let pairs = |bytes: &[u8]| {
-        let document: Value = serde_json::from_slice(bytes).unwrap();
-        document["groups"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|group| {
-                (
-                    group["id"].as_str().unwrap().to_owned(),
-                    group["digest"].as_str().unwrap().to_owned(),
-                )
-            })
-            .collect::<Vec<_>>()
-    };
-    let published = pairs(PUBLISHED_V1_4);
+    let published = published_pairs(PUBLISHED_V1_4);
     // v1.4 adds no action, so its group digests equal v1.3's: v1.3 grants stay in effect.
-    assert_eq!(pairs(PUBLISHED_V1_3), published);
+    assert_eq!(published_pairs(PUBLISHED_V1_3), published);
     let offered: Vec<_> = DEFAULT_GITHUB_VOCABULARY
         .migration_groups()
         .map(|group| (group.id.to_owned(), group.digest.clone()))
         .collect();
     assert_eq!(offered, published);
+}
+
+#[test]
+fn github_first_card_offers_only_groups_that_the_installation_can_use() {
+    let offered = |permissions: Value| -> BTreeSet<(String, String)> {
+        DEFAULT_GITHUB_VOCABULARY
+            .first_card_groups(&serde_json::from_value(permissions).unwrap())
+            .into_iter()
+            .map(|group| (group.id, group.digest))
+            .collect()
+    };
+    let three: BTreeSet<_> = published_pairs(PUBLISHED_V1_4).into_iter().collect();
+    let five: BTreeSet<_> = published_pairs(PUBLISHED_V1_5).into_iter().collect();
+    assert_eq!((three.len(), five.len()), (3, 5));
+    // Read, Change and Send are always offered. The others need `actions: write`.
+    assert_eq!(offered(json!({})), three);
+    assert_eq!(offered(json!({"actions":"read", "issues":"write"})), three);
+    assert_eq!(offered(json!({"actions":"write"})), five);
+    assert_eq!(offered(json!({"actions":"admin"})), five);
 }
 
 #[test]

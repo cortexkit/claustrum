@@ -50,6 +50,9 @@ pub struct BotGrantListInput {
     pub app_slug: String,
     /// Names without two that differ only in case, at most [`MAX_BOT_GRANT_REPOSITORIES`].
     pub repos: Vec<(String, InstallationRepository)>,
+    /// The GitHub permissions of the App's installation. Empty when `repos` is empty,
+    /// because the installation isn't read then.
+    pub installation_permissions: BTreeMap<String, String>,
 }
 
 /// What GitHub says about a requested repository.
@@ -181,7 +184,7 @@ impl EncryptedStore {
         if let Some(open) = open {
             ended.push(end_card(tx, open.grant_id, EndedState::Withdrawn)?);
         }
-        let mut proposal = insert_card(tx, &bot, &repos, fleet, machine, now)?;
+        let mut proposal = insert_card(tx, &bot, &repos, &input.installation_permissions, fleet, machine, now)?;
         proposal.ended_grant_ids = ended;
         Ok(Ok(BotGrantProposalOutcome::Pending(proposal)))
     }
@@ -298,7 +301,7 @@ impl EncryptedStore {
         let Some(machine) = machine else {
             return Ok(Err(Error::StoreError));
         };
-        let card = insert_card(tx, &bot, &pending, fleet, machine, now)?;
+        let card = insert_card(tx, &bot, &pending, &input.installation_permissions, fleet, machine, now)?;
         list(Some(card), ended)
     }
 
@@ -667,6 +670,7 @@ fn insert_card(
     tx: &Transaction<'_>,
     bot: &Bot<'_>,
     repos: &BTreeSet<String>,
+    installation_permissions: &BTreeMap<String, String>,
     fleet: String,
     machine: &str,
     now: i64,
@@ -677,6 +681,7 @@ fn insert_card(
     let mut random = [0; 16];
     getrandom::getrandom(&mut random).map_err(|_| invalid())?;
     let grant_id = format!("{:032x}", u128::from_be_bytes(random));
+    let groups = DEFAULT_GITHUB_VOCABULARY.first_card_groups(installation_permissions);
     let row = |repo: &String| RowInput {
         holder: Holder::Agent {
             agent_id: bot.agent_id.into(),
@@ -694,10 +699,7 @@ fn insert_card(
         }),
         actions: Vec::new(),
         methods: None,
-        groups: DEFAULT_GITHUB_VOCABULARY
-            .migration_groups()
-            .map(|group| group.grant_group())
-            .collect(),
+        groups: groups.clone(),
     };
     let payload = GrantPayload::encode(
         GrantInput {

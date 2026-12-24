@@ -7911,7 +7911,11 @@ It ignores the declined repositories of the newer operation, so a declined
 repository is asked for again, and it never clears them.
 
 A card is a `grant-payload/v2` grant with one row for each repository, in name
-order. A row names the holder, bot and repository and all three groups. The grant has
+order. A row names the holder, bot and repository, the groups Read, Change and Send, and
+each group that GitHub vocabulary v1.5 adds (Cancel and repeat test runs, Start test runs
+and releases) if the App's installation has the GitHub permissions that the group needs:
+`actions: write`. A repository whose card was approved without an added group is
+`already_bound` all the same. The grant has
 `decision:"use"`, no replacements, and no grant expiry. The card and delivery window
 last 24 hours from creation and the record targets only this computer. The Result is exactly
 `{status:"pending", proposal_id, grant_id, card_id}`, with `card_id:null` until
@@ -10020,7 +10024,9 @@ also refuses what an approval card could not be written without:
 vault knows no current fleet. For a Fonso without an App, it uses the
 [current default GitHub rules](#rule-sets-kinds-and-actions) only when no active
 policy exists. The CLI checks that the Fonso is live before using its display
-name or the operator's `--name` override. Prepare's `installed` state indicates
+name or the operator's `--name` override. `default_permissions` always asks for
+`actions: write`, also when the governing rules only read Actions, because a permission
+card can offer to cancel, repeat and start test runs. Prepare's `installed` state indicates
 the App is already visible to consumers, not a fresh check of GitHub.
 
 For a Fonso without an App here, the running vault also reads the Fonso's GitHub

@@ -649,6 +649,15 @@ impl Kind {
         Ok(())
     }
 
+    /// The GitHub permissions of the App token that a request of this kind needs, or `None`
+    /// when no App token may be made for it.
+    pub(crate) fn agent_permissions(&self) -> Option<&BTreeMap<String, String>> {
+        if self.class == Class::Denied || self.identity != Identity::Agent {
+            return None;
+        }
+        Some(&self.credential.as_ref()?.github_permissions)
+    }
+
     /// Signing skips the overlap check for a fallback kind, so it may only be
     /// an unprompted read inside one repository.
     fn validate_fallback(&self) -> Result<(), PolicyError> {
@@ -698,6 +707,16 @@ impl Kind {
             && ["issues", "metadata", "pull_requests"].iter().all(|name| {
                 credential.github_permissions.get(*name).map(String::as_str) == Some("read")
             })
+    }
+}
+
+/// Orders the permission levels that rules and installations are validated to use.
+pub(crate) fn permission_rank(level: &str) -> u8 {
+    match level {
+        "read" => 0,
+        "write" => 1,
+        "admin" => 2,
+        _ => unreachable!("permission levels are validated before they are compared"),
     }
 }
 

@@ -19,6 +19,7 @@ fn list(
             .iter()
             .map(|&repo| (repo.into(), InstallationRepository::Usable))
             .collect(),
+        installation_permissions: BTreeMap::new(),
     };
     store.propose_bot_grants(&input, Some(MACHINE), || true, || NOW_MS)
 }
@@ -229,6 +230,28 @@ async fn the_old_operation_joins_the_open_card_and_never_drops_a_repository() {
     assert_eq!(repos(&store, &joined.grant_id).len(), 64);
     let refused = propose_repo(&store, bot, "example-org/one-more");
     assert_eq!(refused.grant_id, joined.grant_id);
+}
+
+#[tokio::test]
+async fn the_old_operation_offers_test_runs_only_with_the_installations_permission() {
+    let (_dir, store) = taxonomy_tests::rig("bot-card-old-groups", 97);
+    let (policy, _) = switched(&store).await;
+    for (binding, actions, groups) in [
+        (&policy.bindings[0], "read", 3),
+        (&policy.bindings[1], "write", 5),
+    ] {
+        let app_id = if groups == 3 { 100 } else { 101 };
+        let mut request = input(binding, app_id);
+        request.repo = format!("example-org/{actions}");
+        request.installation_permissions = BTreeMap::from([("actions".into(), actions.into())]);
+        let card = pending(&store, &request, NOW_MS);
+        let filing = store
+            .claim_bot_grant_filing(&card.grant_id, || NOW_MS)
+            .unwrap()
+            .unwrap();
+        let payload: serde_json::Value = serde_json::from_slice(&filing.payload_bytes).unwrap();
+        assert_eq!(payload["rows"][0]["groups"].as_array().unwrap().len(), groups);
+    }
 }
 
 #[tokio::test]

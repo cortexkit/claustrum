@@ -202,7 +202,7 @@ impl RefreshAdapter for SnowflakeAdapter {
                     scope: Default::default(),
                 })
             }
-            400 | 401 => Err(RefreshError::InvalidGrant(
+            400 | 401 if !response.is_html_page() => Err(RefreshError::InvalidGrant(
                 "Snowflake refresh token was rejected".into(),
             )),
             status => Err(RefreshError::Status(

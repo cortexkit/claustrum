@@ -168,8 +168,9 @@ impl RefreshAdapter for XaiAdapter {
                 })
             }
             // A dead/revoked refresh token is signalled by status (no reliable body
-            // to match), so 400/401 ⇒ the token needs re-auth.
-            400 | 401 => Err(RefreshError::InvalidGrant(format!(
+            // to match), so 400/401 ⇒ the token needs re-auth. An HTML page is not an
+            // answer of the token endpoint, so it proves nothing about the token.
+            400 | 401 if !resp.is_html_page() => Err(RefreshError::InvalidGrant(format!(
                 "xai refresh rejected with status {}",
                 resp.status
             ))),

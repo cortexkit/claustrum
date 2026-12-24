@@ -46,11 +46,11 @@ const ID_PREFIX: &str = "recovery key id ";
 const NO_KEY: &str = "no recovery key kept: run ck auth recovery-key create";
 
 fn words_a() -> RecoveryKey {
-    Secret::new([0x41; 32])
+    RecoveryKey::new([0x41; 32])
 }
 
 fn words_b() -> RecoveryKey {
-    Secret::new([0x42; 32])
+    RecoveryKey::new([0x42; 32])
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -503,7 +503,7 @@ fn assert_change_cut(
         assert!(pending.key.expose() == new.expose());
         // Staging --replace leaves the previous confirmed row alongside the pending row.
         let confirmed = recovery::read_recovery_key(&conn, &master).unwrap();
-        assert!(confirmed.as_ref().map(Secret::expose) == old.map(Secret::expose));
+        assert!(confirmed.as_ref().map(RecoveryKey::expose) == old.map(RecoveryKey::expose));
     }
     if at < ChangeCut::Wrap {
         assert!(

@@ -834,6 +834,22 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "57e7ea934b88f1cd195c79fdeb56bda1a4595252a444eba543689fda561ea7a4"
 
 [[package]]
+name = "cortexkit-recovery-file"
+version = "0.1.0"
+dependencies = [
+ "aws-lc-rs",
+ "base64 0.22.1",
+ "chacha20poly1305",
+ "getrandom 0.2.17",
+ "hkdf",
+ "ml-kem",
+ "serde",
+ "serde_json",
+ "sha2",
+ "zeroize",
+]
+
+[[package]]
 name = "cortexkit-rich-ui-syntax"
 version = "0.4.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -974,6 +990,7 @@ dependencies = [
  "cortexkit-fleet-records",
  "cortexkit-lease",
  "cortexkit-paths",
+ "cortexkit-recovery-file",
  "cortexkit-role-agent-data",
  "cortexkit-role-llm-runner",
  "cortexkit-store",

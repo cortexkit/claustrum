@@ -17,6 +17,7 @@ key and recorded in a tamper-evident audit chain.
 | [`crates/credentials-core`](crates/credentials-core) | Custody logic: records, encryption envelope, master-key resolution, encrypted store, refresh adapters, audit chain, signing. |
 | [`crates/credentials-module`](crates/credentials-module) | The daemon `ck-claustrum` and the operator CLI `ck-auth` (`ck auth <verb>`). |
 | [`crates/claustrum-client`](crates/claustrum-client) | `cortexkit-claustrum-client`, the Rust client for supervised modules. |
+| [`crates/recovery-file`](crates/recovery-file) | `cortexkit-recovery-file`, the recovery key, its words and the file a passkey opens. The vault and the apps both build on it. |
 | [`packages/client`](packages/client) | `@cortexkit/claustrum-client`, the TypeScript client. |
 
 How the parts fit together, and the rules they keep, is in

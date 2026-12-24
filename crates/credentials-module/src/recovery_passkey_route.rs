@@ -9,8 +9,8 @@ use std::{
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 use credentials_core::{
     recovery::{
-        recovery_key_id, seal_passkey_file, validate_passkey_credential_id, RecoveryAudit,
-        RecoveryFileKind, RecoveryKey, RecoveryRowError, PASSKEY_RP_ID,
+        recovery_key_id, seal_passkey_file, validate_passkey_credential_id, PrfOutput,
+        RecoveryAudit, RecoveryFileKind, RecoveryKey, RecoveryRowError, PASSKEY_RP_ID,
     },
     secret::Secret,
     store::EncryptedStore,
@@ -302,7 +302,7 @@ pub(crate) async fn seal(
 
 struct SealInputs {
     credential_id: Vec<u8>,
-    prf_output: Secret<[u8; 32]>,
+    prf_output: PrfOutput,
 }
 
 impl SealInputs {
@@ -338,7 +338,7 @@ impl SealInputs {
             id,
             Self {
                 credential_id,
-                prf_output: Secret::new(*prf),
+                prf_output: PrfOutput::new(*prf),
             },
         ))
     }
@@ -361,7 +361,7 @@ pub(crate) fn seal_and_record(
     id: &str,
     prf_input: &[u8; 32],
     credential_id: &[u8],
-    prf_output: &Secret<[u8; 32]>,
+    prf_output: &PrfOutput,
     key: &RecoveryKey,
 ) -> Result<Value, Refusal> {
     let file = Secret::new(
@@ -1036,7 +1036,7 @@ mod tests {
                 .unwrap()
         );
         assert_eq!(file.header_id(), id);
-        assert!(file.open(&Secret::new(PRF_OUTPUT)).unwrap().expose() == &[42; 32]);
+        assert!(file.open(&PrfOutput::new(PRF_OUTPUT)).unwrap().expose() == &[42; 32]);
         let rows = rig.passkey_audit();
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].actor, "operator_app:alfonso-desktop");

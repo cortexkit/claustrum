@@ -534,7 +534,8 @@ fn recovery_import_uses_hidden_multiline_words_from_another_vault() {
         .any(|line| line == format!("recovery key id {id}")));
 
     let target = Vault::initialized("target");
-    let mut wrapped_words = recovery::encode_words(&key).into_inner();
+    let mut wrapped_words =
+        Secret::new(recovery::encode_words(&key).expose().to_owned()).into_inner();
     wrapped_words.make_ascii_uppercase();
     let split = wrapped_words.find(' ').unwrap();
     let first = Secret::new(format!("\t{}\r", &wrapped_words[..split]));

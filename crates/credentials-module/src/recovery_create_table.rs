@@ -418,10 +418,7 @@ mod tests {
             entry_debug,
             format!("{:?}", requests.take("id", CreateSurface::Desktop).unwrap()),
         ] {
-            assert!(
-                !debug.contains(words.expose().as_str()),
-                "Debug shows words"
-            );
+            assert!(!debug.contains(words.expose()), "Debug shows words");
             assert!(
                 !debug.contains(&decimal) && !debug.contains(&hex),
                 "Debug shows key bytes"

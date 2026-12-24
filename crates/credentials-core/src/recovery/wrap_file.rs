@@ -58,7 +58,7 @@ pub(super) fn seal_wrap_file_with_nonce(
     bytes[TAG.len()..NONCE_START].copy_from_slice(master_key.key_id().as_bytes());
     bytes[NONCE_START..SEALED_START].copy_from_slice(nonce);
     let sealed = seal_secret(
-        &derive_wrap_key(recovery_key),
+        derive_wrap_key(recovery_key).expose(),
         nonce,
         &bytes[..NONCE_START],
         master_key.as_bytes(),
@@ -155,7 +155,7 @@ impl WrapFile {
             .expect("fixed nonce length");
         let sealed = self.bytes.last_chunk().expect("fixed sealed key length");
         let plaintext = open_secret(
-            &derive_wrap_key(recovery_key),
+            derive_wrap_key(recovery_key).expose(),
             nonce,
             &self.bytes[..NONCE_START],
             sealed,
@@ -504,7 +504,7 @@ mod tests {
 
         // Even a matching, authenticated name and header must name the actual key.
         let sealed = seal_secret(
-            &derive_wrap_key(&recovery_key),
+            derive_wrap_key(&recovery_key).expose(),
             &nonce,
             &bytes[..NONCE_START],
             master_key.as_bytes(),

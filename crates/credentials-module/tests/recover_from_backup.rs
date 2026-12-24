@@ -739,7 +739,7 @@ mod success {
         let input_file = root.join("recovery-input");
         let words = recovery::encode_words(&key);
         let password = Secret::new("throwaway recovery file password".to_owned());
-        let passkey_secret = Secret::new([31; 32]);
+        let passkey_secret = recovery::PrfOutput::new([31; 32]);
         let passkey_stdin = Secret::new(URL_SAFE_NO_PAD.encode(passkey_secret.expose()));
         let removal = match input {
             #[cfg(unix)]
@@ -1065,7 +1065,7 @@ mod success {
             let base_snapshot = snapshot(&root, &master, &key);
             let jwt_path = root.join("account.jwt");
             let jwt = account_file(&jwt_path);
-            let passkey_secret = Secret::new([31; 32]);
+            let passkey_secret = recovery::PrfOutput::new([31; 32]);
             let passkey_stdin = Secret::new(URL_SAFE_NO_PAD.encode(passkey_secret.expose()));
             let passkey_file = root.join("passkey-file");
             write_private(

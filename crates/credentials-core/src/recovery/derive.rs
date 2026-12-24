@@ -1,5 +1,3 @@
-use std::fmt::Write;
-
 use hkdf::Hkdf;
 use sha2::Sha256;
 use zeroize::Zeroizing;
@@ -8,28 +6,8 @@ use crate::secret::Secret;
 
 use super::RecoveryKey;
 
-const RECOVERY_KEY_ID_INFO: &[u8] = b"claustrum/recovery-key-id/v1";
 const MASTER_KEY_WRAP_INFO: &[u8] = b"claustrum/master-key-wrap/v1";
 const ENGRAM_RECOVERY_COPY_INFO: &[u8] = b"engram/recovery-copy/v1";
-
-/// Return the non-secret recovery key id as 32 lowercase hex characters.
-pub fn recovery_key_id(key: &RecoveryKey) -> String {
-    recovery_key_id_hex(&recovery_key_id_bytes(key))
-}
-
-pub(crate) fn recovery_key_id_bytes(key: &RecoveryKey) -> [u8; 16] {
-    let mut id = [0; 16];
-    expand(key, RECOVERY_KEY_ID_INFO, &mut id);
-    id
-}
-
-pub(super) fn recovery_key_id_hex(id: &[u8; 16]) -> String {
-    let mut hex = String::with_capacity(id.len() * 2);
-    for byte in id {
-        let _ = write!(hex, "{byte:02x}");
-    }
-    hex
-}
 
 /// Derive the key used to wrap the vault's master key.
 pub fn derive_wrap_key(key: &RecoveryKey) -> Secret<[u8; 32]> {
@@ -43,29 +21,15 @@ pub fn derive_engram_key(key: &RecoveryKey) -> Secret<[u8; 32]> {
 
 fn derive_key(key: &RecoveryKey, info: &[u8]) -> Secret<[u8; 32]> {
     let mut output = Zeroizing::new([0; 32]);
-    expand(key, info, output.as_mut_slice());
-    Secret::new(*output)
-}
-
-fn expand(key: &RecoveryKey, info: &[u8], output: &mut [u8]) {
     Hkdf::<Sha256>::new(None, key.expose())
-        .expand(info, output)
+        .expand(info, output.as_mut_slice())
         .expect("fixed recovery output lengths are within HKDF's limit");
+    Secret::new(*output)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use sha2::Digest;
-
-    #[test]
-    fn recovery_id_is_lower_hex_hkdf_not_a_bare_digest() {
-        let key = RecoveryKey::new([0x42; 32]);
-        let id = recovery_key_id(&key);
-        assert_eq!(id, "ec6a224f51624fcb0da9f4f8cb2fd9dd");
-        let digest = format!("{:x}", Sha256::digest(key.expose()));
-        assert_ne!(id, digest[..32], "do not use truncated bare SHA-256");
-    }
 
     #[test]
     fn recovery_derivations_use_distinct_labels_and_stay_redacted() {

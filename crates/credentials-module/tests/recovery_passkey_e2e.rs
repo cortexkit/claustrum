@@ -22,7 +22,7 @@ use cortexkit_test_support::{ckdev_binary, dev_command};
 use credentials_core::{
     audit::AuditEntry,
     contract::{MODULE_ID, STORAGE_NAMESPACE},
-    recovery::{self, PasskeyFile, RecoveryKey},
+    recovery::{self, PasskeyFile, PrfOutput, RecoveryKey},
     resolver::{self, KeySlot, KeySource, ResolverConfig},
     secret::Secret,
     store::{read_audit_read_only, EncryptedStore},
@@ -250,7 +250,7 @@ impl Vault {
         command
     }
 
-    fn recover(&self, file: &Path, prf: &Secret<[u8; 32]>) -> Output {
+    fn recover(&self, file: &Path, prf: &PrfOutput) -> Output {
         with_passkey_stdin(self.passkey_command(RECOVER, file), prf)
     }
 
@@ -290,7 +290,7 @@ fn copy_tree(from: &Path, to: &Path) {
     }
 }
 
-fn with_passkey_stdin(mut command: Command, prf: &Secret<[u8; 32]>) -> Output {
+fn with_passkey_stdin(mut command: Command, prf: &PrfOutput) -> Output {
     let encoded = Secret::new(URL_SAFE_NO_PAD.encode(prf.expose()));
     let mut child = command
         .stdin(Stdio::piped())
@@ -610,14 +610,14 @@ impl Prepared {
     }
 }
 
-fn stand_in_prf(credential: &[u8], input: &[u8; 32]) -> Secret<[u8; 32]> {
+fn stand_in_prf(credential: &[u8], input: &[u8; 32]) -> PrfOutput {
     // This deterministic test double is not WebAuthn. Its fixed-length input
     // suffix means the output depends unambiguously on both fields of the file.
     let mut hash = Sha256::new();
     hash.update(b"passkey e2e test double\0");
     hash.update(credential);
     hash.update(input);
-    Secret::new(hash.finalize().into())
+    PrfOutput::new(hash.finalize().into())
 }
 
 fn checked_file(
@@ -627,7 +627,7 @@ fn checked_file(
     status_id: &str,
     key: &RecoveryKey,
     path: &Path,
-) -> Secret<[u8; 32]> {
+) -> PrfOutput {
     assert_eq!(reply["recovery_key_id"], status_id);
     assert_eq!(request.key_id, status_id);
     let bytes = URL_SAFE_NO_PAD
@@ -707,7 +707,7 @@ async fn passkey_files_recover_and_import_across_vault_copies() {
     let mut wrong_prf = Secret::new(*prf.expose()).into_inner();
     wrong_prf[0] ^= 1;
     assert_cli_refusal(
-        wrong_backup.recover(&old_file, &Secret::new(*wrong_prf)),
+        wrong_backup.recover(&old_file, &PrfOutput::new(*wrong_prf)),
         13,
         "recovery_input_invalid",
     );

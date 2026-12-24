@@ -473,8 +473,37 @@ refuses!(
 );
 
 #[test]
-fn denied_kind_has_no_requests_credential_ownership_or_consent() {
+fn denied_kind_has_only_get_requests_and_no_credential_ownership_or_consent() {
+    let mut doc = sample();
+    let denied = json!({
+        "kind":"blocked", "class":"denied", "approval":"none", "identity":"agent",
+        "requests":[{"rest":{"method":"GET","host":"api.github.com",
+            "path":"/repos/{owner}/{repo}/hooks"}}],
+        "credential":null, "ownership":null, "consent":null
+    });
+    doc["rule_sets"]["github"]["kinds"]
+        .as_array_mut()
+        .unwrap()
+        .push(denied.clone());
+    assert!(parse(&doc).is_ok());
+    let policy = parse(&doc).unwrap();
+    assert_eq!(
+        policy.canonical_bytes().unwrap(),
+        canonical_bytes(&doc).unwrap(),
+        "denied GET requests round-trip in canonical JSON"
+    );
+
     for (field, value) in [
+        (
+            "requests",
+            json!([{"rest":{"method":"POST","host":"api.github.com",
+                "path":"/repos/{owner}/{repo}/hooks"}}]),
+        ),
+        (
+            "requests",
+            json!([{"rest":{"method":"GET","host":"api.github.com",
+                "path":"/repos/{owner}/{repo}/hooks","body":{}}}]),
+        ),
         (
             "requests",
             json!([{"graphql":{"operation":"query","fields":["viewer"]}}]),
@@ -489,16 +518,9 @@ fn denied_kind_has_no_requests_credential_ownership_or_consent() {
         ),
         ("consent", json!({"fields":[]})),
     ] {
-        let mut doc = sample();
-        let mut denied = json!({
-            "kind":"blocked", "class":"denied", "approval":"none", "identity":"agent",
-            "requests":[], "credential":null, "ownership":null, "consent":null
-        });
-        let kinds = doc["rule_sets"]["github"]["kinds"].as_array_mut().unwrap();
-        kinds.push(denied.clone());
-        assert!(parse(&doc).is_ok());
-        denied[field] = value;
-        doc["rule_sets"]["github"]["kinds"][3] = denied;
+        let mut candidate = denied.clone();
+        candidate[field] = value;
+        doc["rule_sets"]["github"]["kinds"][3] = candidate;
         assert_eq!(parse(&doc), Err(PolicyError::DeniedKindContent), "{field}");
     }
 }

@@ -18,8 +18,9 @@ mod presentation;
 
 const V1_RULES_RELEASE: &str = "cortexkit-defaults-2026.12.6";
 const V1_3_RULES_RELEASE: &str = "cortexkit-defaults-2026.12.7";
+const V1_4_RULES_RELEASE: &str = "cortexkit-defaults-2026.12.8";
 static RELEASE_RULES: LazyLock<Vec<RuleSet>> = LazyLock::new(|| {
-    [V1_RULES_RELEASE, V1_3_RULES_RELEASE]
+    [V1_RULES_RELEASE, V1_3_RULES_RELEASE, V1_4_RULES_RELEASE]
         .into_iter()
         .filter_map(|release| github_rule_set_for_named_release(release).ok())
         .collect()
@@ -34,7 +35,7 @@ fn release_rules(release: &str) -> Option<&'static RuleSet> {
 /// A kind from the newest release behind a vocabulary version. That release keeps
 /// every kind of the older one unchanged, so it answers for all versions.
 pub(crate) fn release_kind(kind: &str) -> Option<&'static Kind> {
-    release_rules(V1_3_RULES_RELEASE)?.kind(kind)
+    release_rules(V1_4_RULES_RELEASE)?.kind(kind)
 }
 
 type DisplayEntry = (&'static str, &'static str, Effect);
@@ -75,14 +76,21 @@ pub(crate) const V1_3: Version<'static> = Version {
     added: presentation::V1_3_ADDED,
     ..V1_2
 };
+/// Adds only denied kinds to the rules, so it has no new action or display entry:
+/// `added` stays `V1_3_ADDED` and denied kinds never become actions.
+pub(crate) const V1_4: Version<'static> = Version {
+    kind: "github-vocabulary/v1.4",
+    rules_release: V1_4_RULES_RELEASE,
+    ..V1_3
+};
 
 #[cfg(test)]
 pub(crate) const LATER_READ: &str = "github.later.get";
 
-pub(crate) const CARRIED_VERSIONS: &[Version<'static>] = &[V1, V1_1, V1_2, V1_3];
+pub(crate) const CARRIED_VERSIONS: &[Version<'static>] = &[V1, V1_1, V1_2, V1_3, V1_4];
 /// The version whose groups the vault writes into new grants. It only decides what is
 /// offered: grants of every carried version stay valid.
-const GRANTED_VERSION: Version<'static> = V1_3;
+const GRANTED_VERSION: Version<'static> = V1_4;
 
 /// Compiled actions and groups for a release's carried GitHub vocabulary versions.
 /// Withdraw a version by removing it from `CARRIED_VERSIONS`, not by deleting its
@@ -408,8 +416,12 @@ fn vocabulary<'a>(
         grouped.extend(members.iter().copied());
         definitions.insert(&action.action, members);
     }
-    for id in kinds.keys().copied().filter(|id| !grouped.contains(id)) {
-        if definitions.insert(id, BTreeSet::from([id])).is_some() {
+    for (&id, kind) in &kinds {
+        // A denied kind names a refusal only: it belongs to `kinds` and to no action.
+        if kind.class != Class::Denied
+            && !grouped.contains(id)
+            && definitions.insert(id, BTreeSet::from([id])).is_some()
+        {
             return Err(format!("singleton kind {id} collides with an action ID").into());
         }
     }

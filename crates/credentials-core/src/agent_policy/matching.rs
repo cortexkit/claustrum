@@ -399,7 +399,12 @@ pub(super) fn validate_requests(rules: &RuleSet) -> Result<(), PolicyError> {
                     if body.fixed.values().any(|v| v.is_array() || v.is_object()) {
                         return Err(InvalidBodyFixedValue);
                     }
-                    let query = Domain::new(r.query.as_ref(), kind.class == Class::Read)?;
+                    // Without a `query` member a denied kind ignores the query too,
+                    // so a refused path stays refused whatever the query is.
+                    let query = Domain::new(
+                        r.query.as_ref(),
+                        matches!(kind.class, Class::Read | Class::Denied),
+                    )?;
                     if query.fixed.values().any(|v| !v.is_string()) {
                         return Err(InvalidQueryFixedValue);
                     }

@@ -610,10 +610,17 @@ impl Kind {
             self.validate_fallback()?;
         }
         if self.class == Class::Denied {
-            if !self.requests.is_empty()
-                || self.credential.is_some()
+            // A denied kind may name refused GET paths to keep them from a fallback
+            // kind, but never carries a credential, ownership, consent or body.
+            if self.credential.is_some()
                 || self.ownership.is_some()
                 || self.consent.is_some()
+                || self.requests.iter().any(|request| {
+                    !matches!(
+                        request,
+                        Request::Rest(rest) if rest.method == "GET" && rest.body.is_none()
+                    )
+                })
             {
                 return Err(DeniedKindContent);
             }

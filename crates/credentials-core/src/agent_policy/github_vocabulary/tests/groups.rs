@@ -32,7 +32,7 @@ fn group_digest(group: &Value, digests: &BTreeMap<&str, &str>) -> String {
 
 #[test]
 fn published_group_digests_resolve_member_action_pairs() {
-    for published in [PUBLISHED_V1_2, PUBLISHED_V1_3] {
+    for published in [PUBLISHED_V1_2, PUBLISHED_V1_3, PUBLISHED_V1_4] {
         let document: Value = serde_json::from_slice(published).unwrap();
         let digests = action_digests(&document);
         for group in document["groups"].as_array().unwrap() {
@@ -76,7 +76,7 @@ fn group_resolution_recomputes_the_digest_even_when_the_advertised_digest_is_unc
 
 #[test]
 fn published_groups_partition_actions_by_effect() {
-    for published in [PUBLISHED_V1_2, PUBLISHED_V1_3] {
+    for published in [PUBLISHED_V1_2, PUBLISHED_V1_3, PUBLISHED_V1_4] {
         let document: Value = serde_json::from_slice(published).unwrap();
         let groups = document["groups"].as_array().unwrap();
         let expected = [
@@ -217,28 +217,35 @@ fn v1_2_carry_pin_keeps_the_published_version() {
 }
 
 #[test]
-fn new_grants_use_the_v1_3_groups_and_the_version_stays_carried() {
-    assert!(
-        CARRIED_VERSIONS
+fn new_grants_use_the_v1_4_groups_and_v1_3_stays_carried() {
+    for version in ["github-vocabulary/v1.3", "github-vocabulary/v1.4"] {
+        assert!(
+            CARRIED_VERSIONS
+                .iter()
+                .any(|carried| carried.kind == version),
+            "dropping {version} would stop every migrated grant row from resolving"
+        );
+    }
+    let pairs = |bytes: &[u8]| {
+        let document: Value = serde_json::from_slice(bytes).unwrap();
+        document["groups"]
+            .as_array()
+            .unwrap()
             .iter()
-            .any(|version| version.kind == "github-vocabulary/v1.3"),
-        "dropping v1.3 would stop every migrated grant row from resolving"
-    );
-    let document: Value = serde_json::from_slice(PUBLISHED_V1_3).unwrap();
-    let published: Vec<_> = document["groups"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|group| {
-            (
-                group["id"].as_str().unwrap(),
-                group["digest"].as_str().unwrap(),
-            )
-        })
-        .collect();
+            .map(|group| {
+                (
+                    group["id"].as_str().unwrap().to_owned(),
+                    group["digest"].as_str().unwrap().to_owned(),
+                )
+            })
+            .collect::<Vec<_>>()
+    };
+    let published = pairs(PUBLISHED_V1_4);
+    // v1.4 adds no action, so its group digests equal v1.3's: v1.3 grants stay in effect.
+    assert_eq!(pairs(PUBLISHED_V1_3), published);
     let offered: Vec<_> = DEFAULT_GITHUB_VOCABULARY
         .migration_groups()
-        .map(|group| (group.id, group.digest.as_str()))
+        .map(|group| (group.id.to_owned(), group.digest.clone()))
         .collect();
     assert_eq!(offered, published);
 }

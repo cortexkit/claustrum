@@ -856,7 +856,24 @@ installing. The App is hidden from other modules until this step finishes;
 is interrupted, re-run the same command for the same Fonso. It won't create a
 second App. It also records (or retries recording) the installed App as the
 Fonso's GitHub identity in Agents and Projects. A failure there does not undo the
-installation, and a conflicting identity is not overwritten.
+installation.
+
+A new App can take the place of the Fonso's earlier one, for example after you removed
+its key or deleted it at GitHub. Before the browser opens, the command says whose place
+the new bot takes. It refuses, with nothing created at GitHub, if:
+
+- the vault still has the earlier App: remove it first with
+  `ck auth remove --id github_app:<slug>`;
+- the Fonso lives on another computer, is moving, or its place isn't known yet;
+- a person set a `user_token` identity for the Fonso, which the vault never replaces;
+- Agents and Projects is too old for a conditional replacement: run `ck upgrade`.
+
+The vault checks this again when it records the new identity, and replaces only the App
+it just read there.
+
+Removing a bot's key leaves the Fonso without a bot: the running vault also clears the
+App's identity in Agents and Projects if the Fonso lives on this computer. A removal while
+the vault is stopped does not clear it; the next `create` replaces it.
 
 With `--no-relay` (or when the account cannot use the relay), the App is created
 without webhook delivery to this vault.

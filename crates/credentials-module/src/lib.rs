@@ -54,6 +54,8 @@ pub mod secret_use;
 pub mod admin_surface;
 #[cfg(not(test))]
 mod agent_move_writes;
+#[cfg(not(test))]
+mod agent_residence;
 // The secrets switch's readiness checks, for the admin surface above and for the CLI's
 // list of installed readers. Its unit tests run in the daemon binary's test build.
 #[cfg(not(test))]

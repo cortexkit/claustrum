@@ -18,8 +18,8 @@ use credentials_core::{
     },
     secret::{SecretBytes, SecretString},
     store::{
-        GitHubAppCreation, GitHubAppInstallMaterial, GitHubAppRelay, GitHubAppRelayError,
-        StoreOpError, WebhookRotation,
+        EncryptedStore, GitHubAppCreation, GitHubAppInstallMaterial, GitHubAppRelay,
+        GitHubAppRelayError, StoreOpError, WebhookRotation,
     },
 };
 use ring::rand::{SecureRandom, SystemRandom};
@@ -31,12 +31,12 @@ use super::{store_err, AdminOutcome, ROUTE_ADMIN_ACTOR};
 use crate::account_token_mint::{
     canonical_id, mint_relay_token, AccountTokenResult, RelayTokenError,
 };
-use crate::{
-    federation::{management_surface, OutboundClient, OutboundError, RouteCall},
-    manifest_identity::{
-        decode_identity_reply, GithubIdentity, IdentityRefusal, IdentityReply, IdentitySnapshot,
-    },
-};
+use crate::{federation::OutboundClient, manifest_identity::GithubIdentity};
+
+#[path = "github_app_identity.rs"]
+mod identity;
+pub(super) use identity::{clear_after_removal, RemovedApp};
+use identity::{record_entorhinal_identity, replaceable_app};
 
 const RELAY_OPEN_URL: &str = "https://hooks.cortexkit.io/v1/relay/github-apps/slots";
 const RELAY_WEBHOOK_BASE: &str = "https://hooks.cortexkit.io/v1/github/apps";
@@ -192,6 +192,25 @@ impl GitHubAppAdmin {
             return Err(RelayFailure::Unavailable);
         }
         Ok(SecretString::new(format!("Bearer {}", token.jwt.expose())))
+    }
+
+    /// Before anything is made at GitHub: can this Fonso get a new App? Returns the slug of
+    /// the App whose place the new one takes, if Agents and Projects still names one.
+    pub(super) async fn check_new_app(
+        &self,
+        store: &Arc<EncryptedStore>,
+        outbound: Option<&OutboundClient>,
+        agent: &str,
+    ) -> Result<Option<String>, AdminOutcome> {
+        let deadline = Instant::now() + self.budget;
+        let check = async {
+            let outbound = outbound.ok_or("identity_unavailable")?;
+            replaceable_app(outbound, store, agent, deadline).await
+        };
+        timeout_at(deadline, check)
+            .await
+            .unwrap_or(Err("identity_unavailable"))
+            .map_err(identity::creation_refusal)
     }
 
     pub(super) async fn create_complete(
@@ -381,7 +400,15 @@ impl GitHubAppAdmin {
         let identity_error = match installation_id {
             Some(id) => match timeout_at(
                 deadline,
-                record_app_identity(http.as_ref(), outbound, &app, agent, id, deadline),
+                record_app_identity(
+                    http.as_ref(),
+                    outbound,
+                    engine.store(),
+                    &app,
+                    agent,
+                    id,
+                    deadline,
+                ),
             )
             .await
             {
@@ -730,6 +757,7 @@ type AppLock = tokio::sync::OwnedMutexGuard<()>;
 async fn record_app_identity(
     http: &dyn HttpTransport,
     outbound: Option<&OutboundClient>,
+    store: &Arc<EncryptedStore>,
     app: &GitHubAppInstallMaterial,
     agent: &str,
     installation_id: u64,
@@ -767,124 +795,7 @@ async fn record_app_identity(
             app.slug, app.slug
         ),
     };
-    record_entorhinal_identity(outbound, agent, app_id, &identity, deadline).await
-}
-
-/// Skip an unchanged identity and never replace another GitHub identity.
-/// Entorhinal also checks for conflicts if the identity changes after our read.
-async fn record_entorhinal_identity(
-    outbound: &OutboundClient,
-    agent: &str,
-    app_id: i64,
-    identity: &GithubIdentity,
-    deadline: Instant,
-) -> Result<(), &'static str> {
-    let current = call_entorhinal_identity(
-        outbound,
-        "agent.github_identity",
-        json!({"agent_id": agent}),
-        deadline,
-    )
-    .await
-    .map_err(identity_route_error)?;
-    match decode_identity_reply(current).map_err(|_| "identity_unavailable")? {
-        IdentityReply::Success(IdentitySnapshot {
-            github_identity: Some(current),
-            ..
-        }) => {
-            if &current == identity {
-                return Ok(());
-            }
-            if !matches!(current, GithubIdentity::App { app_id: current_id, .. } if current_id == app_id)
-            {
-                return Err("github_identity_conflict");
-            }
-        }
-        IdentityReply::Success(_) => {}
-        IdentityReply::Refused(
-            IdentityRefusal::Gone { .. } | IdentityRefusal::UnknownAgent { .. },
-        ) => return Err("gone"),
-        IdentityReply::Refused(_) => return Err("identity_unavailable"),
-    }
-    let request_key =
-        credentials_core::oauth_login::generate_state().map_err(|_| "identity_unavailable")?;
-    let reply = call_entorhinal_identity(
-        outbound,
-        "agent.set_github_identity",
-        json!({
-            "agent_id": agent, "github_identity": identity, "request_key": request_key,
-        }),
-        deadline,
-    )
-    .await;
-    confirm_entorhinal_identity_write(reply, Some(identity))
-}
-
-async fn call_entorhinal_identity(
-    outbound: &OutboundClient,
-    method: &str,
-    params: Value,
-    deadline: Instant,
-) -> Result<Value, OutboundError> {
-    outbound
-        .call(
-            "entorhinal-github-identity",
-            RouteCall {
-                target: management_surface("entorhinal"),
-                prelude: None,
-                request: json!({"method": method, "params": params}),
-            },
-            deadline.saturating_duration_since(Instant::now()),
-        )
-        .await
-}
-
-// Entorhinal may add reply members later; a write it confirmed stays confirmed.
-#[derive(Deserialize)]
-struct IdentityWriteReply {
-    #[serde(rename = "changed")]
-    _changed: bool,
-    #[serde(rename = "generation")]
-    _generation: i64,
-    github_identity: GithubIdentity,
-    #[serde(rename = "incarnation")]
-    _incarnation: String,
-}
-
-fn confirm_entorhinal_identity_write(
-    reply: Result<Value, OutboundError>,
-    expected: Option<&GithubIdentity>,
-) -> Result<(), &'static str> {
-    // OutboundClient unwraps a Response's result. Only an Error on Entorhinal's
-    // route is a ModuleRefused; an Error on the control channel does not say
-    // whether Entorhinal processed the write.
-    let result = reply.map_err(|error| match error {
-        OutboundError::ModuleRefused { code, .. } => identity_refusal_code(&code),
-        _ => "identity_unavailable",
-    })?;
-    let result: IdentityWriteReply =
-        serde_json::from_value(result).map_err(|_| "identity_unavailable")?;
-    (Some(&result.github_identity) == expected)
-        .then_some(())
-        .ok_or("identity_unavailable")
-}
-
-fn identity_route_error(error: OutboundError) -> &'static str {
-    match error {
-        OutboundError::Refused { code, .. } | OutboundError::ModuleRefused { code, .. } => {
-            identity_refusal_code(&code)
-        }
-        OutboundError::Unavailable(_) => "identity_unavailable",
-    }
-}
-
-fn identity_refusal_code(code: &str) -> &'static str {
-    match code {
-        "gone" | "unknown_agent" => "gone",
-        "github_identity_conflict" => "github_identity_conflict",
-        "caller_forbidden" => "caller_forbidden",
-        _ => "identity_unavailable",
-    }
+    record_entorhinal_identity(outbound, store, agent, app_id, &identity, deadline).await
 }
 
 async fn app_store_task<T: Send + 'static>(

@@ -58,6 +58,7 @@ mod agent_move;
 mod agent_move_door;
 mod agent_move_settle;
 mod agent_move_writes;
+mod agent_residence;
 mod federation;
 mod fleet_ops;
 mod fonso_names;
@@ -24350,6 +24351,9 @@ mod tests {
     ///             id, the side, and fixed words for the outcome and its reason; or fixed
     ///             text when the open moves could not be read. Never App or key material,
     ///             and never the text or code of an answer from Agents and Projects
+    ///   warn!     a removed bot's GitHub identity could not be cleared in Agents and
+    ///             Projects: fixed text and one of this vault's own fixed reason codes;
+    ///             never the Fonso, the App or the text of an answer
     ///   warn!     fleet removal persistence failure: fixed retry text only, never
     ///             member ids, removal ids, wraps or error details
     ///   warn!     Callosum self member mismatch: fixed text only, never either member id
@@ -24489,6 +24493,7 @@ mod tests {
             include_str!("org_learner.rs"),
             include_str!("account_warnings.rs"),
             include_str!("agent_move_settle.rs"),
+            include_str!("github_app_identity.rs"),
             login_daemon,
             login_shared,
             operator_admission,
@@ -24518,7 +24523,7 @@ mod tests {
         let observed = (println, eprintln, writeln, tracing, other);
         assert_eq!(
             observed,
-            (3, 4, 1, 73, 0),
+            (3, 4, 1, 74, 0),
             "the daemon's output sites changed (println, eprintln, writeln, tracing, other). Before \
              updating this count, confirm the new site logs no secret and bounds any \
              request field -- then add it to the list in \

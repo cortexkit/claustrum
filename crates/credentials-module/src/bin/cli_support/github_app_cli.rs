@@ -319,6 +319,9 @@ enum Prepared {
     Absent {
         default_permissions: BTreeMap<String, String>,
         default_events: Vec<String>,
+        /// The slug of the App whose place the new one takes.
+        #[serde(default)]
+        replaces: Option<String>,
     },
     Pending {
         slug: String,
@@ -351,11 +354,12 @@ fn run_create(
     };
     let prepared: Prepared =
         serde_json::from_value(result(commit(prepare()))?).map_err(|_| bad_reply())?;
-    let (default_permissions, default_events) = match prepared {
+    let (default_permissions, default_events, replaces) = match prepared {
         Prepared::Absent {
             default_permissions,
             default_events,
-        } => (default_permissions, default_events),
+            replaces,
+        } => (default_permissions, default_events, replaces),
         Prepared::Pending { ref slug } | Prepared::Installed { ref slug } => {
             if !valid_app_slug(slug) {
                 return Err(bad_reply());
@@ -380,6 +384,15 @@ fn run_create(
         Some(name) => name.clone(),
         None => default_app_name(&display)?,
     };
+    if let Some(old) = replaces {
+        // Agents and Projects keeps this name as text, so print only a valid slug.
+        let old = if valid_app_slug(&old) {
+            &old
+        } else {
+            "its earlier bot"
+        };
+        emit(&format!("The new bot takes the place of {old}."));
+    }
     let relay = if args.no_relay {
         None
     } else {
@@ -656,6 +669,11 @@ fn identity_failure(code: &str, rerun: &str) -> CliError {
     let reason = match code {
         "gone" => "Agents and Projects says the Fonso is gone (retired or merged). Check the Fonso's status before retrying.",
         "github_identity_conflict" => "The Fonso already has a different GitHub identity. Nothing was overwritten. Resolve the conflict in Agents and Projects.",
+        "github_app_agent_exists" => "This vault still has the key of the Fonso's earlier bot, so the earlier bot was not replaced. Remove its key with `ck auth remove` before retrying.",
+        "agent_held_elsewhere" => "The Fonso no longer lives on this computer, so its earlier bot was not replaced.",
+        "invalid_state" => "The Fonso is moving to another computer, so its earlier bot was not replaced. Wait for the move to finish.",
+        "agent_residence_unknown" => "It isn't known yet where the Fonso lives, so its earlier bot was not replaced. Wait a few minutes.",
+        "identity_replace_unsupported" => "Agents and Projects on this computer can't replace a bot yet. Run `ck upgrade` before retrying.",
         "caller_forbidden" => "Agents and Projects did not allow the vault to write the identity. Check the vault's route configuration.",
         "multiple_installations" => "GitHub reports more than one installation. Remove the extra installations before retrying.",
         "bot_user_unavailable" => "GitHub did not confirm the App's bot user. Check the App on GitHub before retrying.",
@@ -688,11 +706,18 @@ fn result(reply: RouteCommit) -> Result<Value, CliError> {
                 return Err(error);
             }
             Err(CliError::RouteRefused(match code(&message) {
-            known @ ("agent_invalid" | "github_app_agent_exists" | "policy_unavailable"
+            known @ ("agent_invalid" | "policy_unavailable"
                 | "invalid_params" | "not_found" | "github_app_inactive" | "github_app_no_relay"
                 | "relay_slot_limit" | "relay_unavailable" | "relay_unavailable_for_account"
                 | "relay_request_refused" | "relay_reply_invalid" | "relay_slot_expired"
                 | "relay_app_mismatch" | "audit_write_failed" | "github_app_install_mismatch") => known.into(),
+             "github_app_agent_exists" => "github_app_agent_exists: This vault still has the key of the Fonso's present bot. Nothing was created at GitHub. To replace the bot, remove its key first: find it with `ck auth list`, then run `ck auth remove --id github_app:<name>`.".into(),
+             "github_identity_conflict" => "github_identity_conflict: A person set another GitHub identity for this Fonso, and the vault never replaces that. Nothing was created at GitHub. Clear it in Agents and Projects first.".into(),
+             "gone" => "gone: Agents and Projects has no live Fonso with this ID (unknown, retired or merged). Nothing was created at GitHub. Check the ID and re-run the command.".into(),
+             "agent_residence_unknown" => "agent_residence_unknown: It isn't known yet where this Fonso lives. Nothing was created at GitHub. Wait a few minutes, then try again.".into(),
+             "identity_replace_unsupported" => "identity_replace_unsupported: Agents and Projects on this computer can't replace a bot yet. Nothing was created at GitHub. Run `ck upgrade`, then try again.".into(),
+             "identity_unavailable" => "identity_unavailable: Could not read the Fonso's GitHub identity in Agents and Projects. Nothing was created at GitHub. Check that the module is running and re-run the command.".into(),
+             "caller_forbidden" => "caller_forbidden: Agents and Projects did not allow the vault to read the Fonso's GitHub identity. Nothing was created at GitHub. Check the vault's route configuration.".into(),
              "agent_held_elsewhere" => "agent_held_elsewhere: this Fonso now lives on another computer; create or bind its GitHub App there".into(),
              "fleet_unnamed" => "This computer has no shared list of Fonsos and projects yet, and bot approvals need it. Nothing was created at GitHub. Run `ck projects log enable`, then try again.".into(),
              "machine_id_missing" => "This computer has no ID from CortexKit yet, and bot approvals need it. Nothing was created at GitHub. Run `ck module restart claustrum`, then try again.".into(),
@@ -728,7 +753,9 @@ pub(super) fn help(verb: &str) -> &'static str {
             Install the App on GitHub. It stays hidden from consumers until GitHub\n\
             confirms the install; the vault then records the Fonso's GitHub identity.\n\
             Re-run for the same Fonso to finish installation or retry the identity\n\
-            write. No second App is created."
+            write. No second App is created.\n\
+            If the key of the Fonso's earlier bot is no longer in the vault, the new bot\n\
+            takes its place. The Fonso must live on this computer."
         }
         "github-app relay-retry" => {
             "ck auth github-app relay-retry --slug <slug>\n\n\
@@ -1028,8 +1055,59 @@ mod tests {
     }
 
     #[test]
-    fn github_app_create_stops_before_a_slot_or_a_browser_when_a_card_is_impossible() {
+    fn github_app_create_says_which_bot_the_new_one_replaces() {
+        for (old, line) in [
+            (
+                json!("fern-bot"),
+                "The new bot takes the place of fern-bot.\n",
+            ),
+            (
+                json!("not a\u{1b}[31m slug"),
+                "The new bot takes the place of its earlier bot.\n",
+            ),
+        ] {
+            let RouteCommit::Committed(mut reply) = prepared() else {
+                unreachable!()
+            };
+            reply["replaces"] = old;
+            let (_, output, result) = exercise_create(
+                false,
+                false,
+                vec![RouteCommit::Committed(reply), completion("created", "")],
+            );
+            result.unwrap();
+            assert!(output.starts_with(line), "{output}");
+        }
+        let (_, output, _) =
+            exercise_create(false, false, vec![prepared(), completion("created", "")]);
+        assert!(!output.contains("takes the place"));
+    }
+
+    #[test]
+    fn github_app_create_stops_before_a_slot_or_a_browser_when_the_vault_refuses() {
         for (code, remedy) in [
+            (
+                "github_app_agent_exists",
+                "then run `ck auth remove --id github_app:<name>`.",
+            ),
+            (
+                "github_identity_conflict",
+                "Clear it in Agents and Projects first.",
+            ),
+            ("gone", "Check the ID and re-run the command."),
+            (
+                "agent_residence_unknown",
+                "Wait a few minutes, then try again.",
+            ),
+            (
+                "identity_replace_unsupported",
+                "Run `ck upgrade`, then try again.",
+            ),
+            (
+                "identity_unavailable",
+                "Check that the module is running and re-run the command.",
+            ),
+            ("caller_forbidden", "Check the vault's route configuration."),
             (
                 "fleet_unnamed",
                 "Run `ck projects log enable`, then try again.",
@@ -1208,6 +1286,11 @@ mod tests {
         for (code, guidance) in [
             ("gone", "retired or merged"),
             ("github_identity_conflict", "Nothing was overwritten"),
+            ("github_app_agent_exists", "`ck auth remove`"),
+            ("agent_held_elsewhere", "no longer lives on this computer"),
+            ("invalid_state", "Wait for the move"),
+            ("agent_residence_unknown", "Wait a few minutes"),
+            ("identity_replace_unsupported", "`ck upgrade`"),
             ("caller_forbidden", "route configuration"),
             ("identity_unavailable", "module is reachable"),
         ] {

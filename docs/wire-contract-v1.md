@@ -9942,7 +9942,7 @@ use `v: 1` and create a Fonso's GitHub App, record its owner or manage its webho
 
 | Operation | Parameters besides `v` | Result |
 |---|---|---|
-| `admin.github_app_manifest_prepare` | `agent` | `{status: "absent", default_permissions, default_events}` or `{status: "pending" \| "installed", slug}` |
+| `admin.github_app_manifest_prepare` | `agent` | `{status: "absent", default_permissions, default_events}`, with `replaces` if the new App takes the place of another (below), or `{status: "pending" \| "installed", slug}` |
 | `admin.github_app_relay_slot_open` | None | `{slot, webhook_url, expires_at}` |
 | `admin.github_app_create_complete` | `code`, `agent`, optional `slot` | `{outcome: "created", slug, app_id, install_url, policy_token_granted: true}` or a result with a failure outcome (below) |
 | `admin.github_app_install_check` | `agent` | `{status: "pending" \| "retry"}` or `{status: "installed", identity_error}` |
@@ -9960,6 +9960,27 @@ vault knows no current fleet. For a Fonso without an App, it uses the
 policy exists. The CLI checks that the Fonso is live before using its display
 name or the operator's `--name` override. Prepare's `installed` state indicates
 the App is already visible to consumers, not a fresh check of GitHub.
+
+For a Fonso without an App here, the running vault also reads the Fonso's GitHub
+identity in Agents and Projects, so that a refusal comes before anything is made at
+GitHub. If there is none, the reply is as above. If it names another App, the reply adds
+`replaces`, the slug of that App as Agents and Projects states it, but only if the Fonso
+lives on this computer, this vault holds no record of that App, and Agents and Projects
+advertises `agent-github-identity-cas/v1`. A Fonso lives here if `agent.where` answers a
+fresh and known `held_here` without a move, or `unclaimed` at epoch 0, which is the answer
+of a computer that does not share its Fonsos. Otherwise prepare refuses:
+
+| Code | Class | Condition |
+|---|---|---|
+| `github_app_agent_exists` | permanent | A record of the named App is still in this vault, in any state, or in a remote record |
+| `github_identity_conflict` | permanent | The identity is a `user_token`; a person set it and the vault never replaces it |
+| `agent_held_elsewhere` | permanent | The Fonso lives on another computer or in an archive |
+| `invalid_state` | permanent | The Fonso is moving |
+| `agent_residence_unknown` | transient | Where the Fonso lives is not known or not confirmed yet |
+| `identity_replace_unsupported` | permanent | Agents and Projects lacks the capability |
+| `gone` | permanent | Agents and Projects knows no live Fonso with this id |
+| `caller_forbidden` | permanent | Agents and Projects did not allow the read |
+| `identity_unavailable` | transient | Agents and Projects or the daemon did not answer in time |
 
 Record Fonsos fills in the owner of each GitHub App that was saved by hand. For
 every `github` binding of the active policy it writes the binding's `agent` as the
@@ -10073,10 +10094,21 @@ minting an installation token. `pending` means no installation was found;
 as a new record under their existing grants.
 
 Once installed, the daemon records the identity in Agents and Projects, unless
-the exact identity is already there. `identity_error` is null on success or one
+the exact identity is already there. If another App's identity is there, the daemon
+checks the conditions of prepare again and sends the write with `replace_app_id`, the
+id of the App it just read, so a change in between refuses `github_identity_conflict`.
+`identity_error` is null on success or one
 of `gone`, `github_identity_conflict`, `caller_forbidden`, `identity_unavailable`,
+`github_app_agent_exists`, `agent_held_elsewhere`, `invalid_state`,
+`agent_residence_unknown`, `identity_replace_unsupported`,
 `bot_user_unavailable`, or `multiple_installations`. An identity failure does not
 undo publication. Install check is safe to repeat and never creates another App.
+
+After `admin.remove` of an App with a recorded Fonso has committed, the running vault
+clears the Fonso's identity in Agents and Projects: `github_identity: null` with
+`expected_app_id`, the id of the removed App. It does so only if the Fonso lives on this
+computer and the capability is advertised. The removal's reply does not wait for this and
+does not report it. A release by a move deletes the App without clearing its identity.
 
 The webhook secret is held only by the vault, in `opaque:github-app-webhook:<slug>`.
 Scoped reads, signing, handle use and attempts to grant access to that id resolve

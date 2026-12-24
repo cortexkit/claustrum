@@ -1242,8 +1242,32 @@ mod tls_trust {
         assert_key_exchange_and_versions(&offer);
     }
 
-    /// The variables belong to the whole process, so the request is made by a process of its
-    /// own: this test program, asked to run only the test below.
+    /// What one request fails with if the computer has this proxy. The variables belong to
+    /// the whole process, so the request is made by a process of its own: this test program,
+    /// asked to run only `print_the_failure_of_one_request`.
+    fn failure_through(proxy: &str) -> String {
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "--ignored", "--nocapture"])
+            .arg("http::tls_trust::print_the_failure_of_one_request")
+            .env_remove("NO_PROXY")
+            .env_remove("no_proxy")
+            .env("HTTPS_PROXY", proxy)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        String::from_utf8(output.stdout).unwrap()
+    }
+
+    /// reqwest leaves out a proxy whose address it can't read, and connects directly.
+    #[test]
+    fn a_mistyped_proxy_address_is_an_error_and_not_a_way_around_the_proxy() {
+        let failure = failure_through("http://203.0.113.999:8080");
+        assert!(
+            failure.contains("The proxy in this computer's network settings doesn't answer."),
+            "{failure}"
+        );
+    }
+
     #[test]
     fn requests_go_through_the_proxy_of_the_computer() {
         // Answer every connection with a refusal, and keep the first line of each.
@@ -1260,17 +1284,8 @@ mod tls_trust {
             std::io::Write::write_all(&mut stream, b"HTTP/1.1 403 Forbidden\r\n\r\n").unwrap();
             line
         });
-        let output = std::process::Command::new(std::env::current_exe().unwrap())
-            .args(["--exact", "--ignored", "--nocapture"])
-            .arg("http::tls_trust::print_the_failure_of_one_request")
-            .env_remove("NO_PROXY")
-            .env_remove("no_proxy")
-            .env("HTTPS_PROXY", proxy)
-            .output()
-            .unwrap();
-        assert!(output.status.success(), "{output:?}");
         assert!(
-            String::from_utf8(output.stdout).unwrap().contains(
+            failure_through(&proxy).contains(
                 "The proxy in this computer's network settings doesn't connect to provider.test."
             ),
             "the person has to learn that it was the proxy"
@@ -1282,7 +1297,7 @@ mod tls_trust {
     }
 
     #[tokio::test]
-    #[ignore = "started by requests_go_through_the_proxy_of_the_computer"]
+    #[ignore = "started by failure_through"]
     async fn print_the_failure_of_one_request() {
         let result = ReqwestTransport::new()
             .unwrap()

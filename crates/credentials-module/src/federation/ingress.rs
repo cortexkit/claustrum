@@ -1383,6 +1383,14 @@ impl HomeVault {
         self
     }
 
+    /// Allow each op `deadline` instead of [`HOME_OP_DEADLINE`]. For tests about anything
+    /// but the deadline: on a busy machine their store work alone can take longer than that.
+    #[cfg(test)]
+    pub fn with_op_deadline(mut self, deadline: Duration) -> Self {
+        self.op_deadline = deadline;
+        self
+    }
+
     /// Attach the outbound client callosum lookups go through. Only the first call
     /// takes effect; returns whether this one did.
     pub fn attach_outbound(&self, client: OutboundClient) -> bool {

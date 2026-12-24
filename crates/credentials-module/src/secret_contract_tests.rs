@@ -491,11 +491,12 @@ impl SecretFlow {
         duration: &str,
         with_unknown: bool,
     ) -> serde_json::Value {
+        let statement = statement_reply["statement_b64url"]
+            .as_str()
+            .unwrap_or_else(|| panic!("no statement to approve: {statement_reply}"));
         let mut items = vec![json!({
             "request_id": statement_reply["request_id"],
-            "statement_sha256": sc_sha256_hex(&sc_unb64(
-                statement_reply["statement_b64url"].as_str().expect("statement")
-            )),
+            "statement_sha256": sc_sha256_hex(&sc_unb64(statement)),
         })];
         if with_unknown {
             items.push(json!({"request_id":SC_UNKNOWN_REQUEST,"statement_sha256":"0".repeat(64)}));

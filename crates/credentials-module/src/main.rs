@@ -10032,6 +10032,7 @@ mod tests {
             ));
             let home = federation::HomeVault::new(engine)
                 .with_secret_clock(Arc::new(sc_now_ms))
+                .with_op_deadline(std::time::Duration::from_secs(120))
                 .with_callosum_stub(Arc::new(move |method: &str| {
                     answers.lock().unwrap().get(method).cloned()
                 }));
@@ -10157,10 +10158,13 @@ mod tests {
         let before = sc_local_counts(&home.flow);
         let entered = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let mark = Arc::clone(&entered);
-        home.home = home.home.with_fresh_card_gate(Arc::new(move || {
-            mark.store(true, std::sync::atomic::Ordering::SeqCst);
-            Box::pin(std::future::pending())
-        }));
+        home.home = home
+            .home
+            .with_op_deadline(federation::HOME_OP_DEADLINE)
+            .with_fresh_card_gate(Arc::new(move || {
+                mark.store(true, std::sync::atomic::Ordering::SeqCst);
+                Box::pin(std::future::pending())
+            }));
         let barrier = home.flow.store.grant_revoke_barrier();
         barrier.arm();
         barrier.bind("box_home_card").unwrap();
@@ -10179,7 +10183,7 @@ mod tests {
     async fn grant_revoke_barrier_forwarded_flow_returns_pending_before_the_home_timeout() {
         use tokio::time::{Duration, Instant};
 
-        let home = SecretHome::new(235, Some("self")).await;
+        let mut home = SecretHome::new(235, Some("self")).await;
         home.flow.deposit_both().await;
         let asked = home
             .serve(
@@ -10193,6 +10197,7 @@ mod tests {
         barrier.arm();
         let binding = barrier.bind("box_home").unwrap();
         let run = sf_run(false);
+        home.home = home.home.with_op_deadline(federation::HOME_OP_DEADLINE);
 
         tokio::time::pause();
         let started = Instant::now();

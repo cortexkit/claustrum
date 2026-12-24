@@ -1,11 +1,10 @@
 # Phone vault management samples (v1)
 
 These samples record every `manage.*` operation from the real phone-route
-handler. CKIOS (the phone) reads the requests, replies, refusals and the
-confirmation the phone is asked. CALLO (Connected Devices' phone-only list)
-reads the manifest entries and titles. CKDESK (the desktop app) reads the
-Desktop route's answer.
-The tag for this set is `manage-phone-v1`.
+handler. The phone app reads the requests, replies, refusals and the confirmation
+the phone is asked. Connected Devices, for its phone-only list, reads the manifest
+entries and titles. The desktop app reads the Desktop route's answer.
+The tag for this set is `manage-phone-v1.1`. Only this file differs from `manage-phone-v1`.
 
 The vault answers each `manage.*` request with a `Response` frame. `cases.json`
 holds:

@@ -1,8 +1,8 @@
 # secret-fleet-readers-v1
 
 Readers-first samples for fleet secret permissions. Every reply was recorded from the
-daemon's real handlers; nothing here was written by hand. Readers: Approvals (CINGU), the
-phone (CKIOS), Desktop (CKDESK) and Automations (BASAL). None of these samples carries a
+daemon's real handlers; nothing here was written by hand. Readers: Approvals, the
+phone app, the desktop app and Automations. None of these samples carries a
 secret value: each recording test refuses one that does.
 
 Record again with `CK_EMIT_SECRET_VECTORS=1` and the test named under each file, then

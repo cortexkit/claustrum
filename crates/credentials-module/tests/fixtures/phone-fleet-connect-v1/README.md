@@ -1,6 +1,6 @@
 # Phone samples: a connection item on a fleet vault, v1
 
-`cases.json` records the phone (CKIOS) answering a connection item of a grants-form install
+`cases.json` records the phone answering a connection item of a grants-form install
 card on a vault whose secret permissions are in `fleet` mode, and, for contrast, on a vault
 that has not switched. Every reply comes from the daemon's real handlers:
 `secret.request_flow_approval` as Automations calls it, and `secret.approve` and

@@ -1,4 +1,4 @@
-# Vault safety settings samples for CKDESK
+# Vault safety settings samples for the desktop app
 
 `vault-safety-settings.json` records the desktop handlers' requests and replies:
 

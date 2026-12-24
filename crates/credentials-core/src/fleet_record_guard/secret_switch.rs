@@ -22,6 +22,11 @@ use crate::{audit::SecretSwitchStart, EncryptedStore, StoreOpError};
 
 /// The most records one batch grant card carries.
 pub const MAX_SWITCH_CARD_RECORDS: usize = 32;
+/// The most permissions, the rows of all its records together, that Approvals takes on one
+/// batch grant card.
+pub const MAX_SWITCH_CARD_ROWS: usize = 64;
+/// The most bytes the payloads of a batch grant card may have together.
+pub(super) const MAX_SWITCH_CARD_PAYLOAD_BYTES: usize = 256 * 1024;
 
 /// What a switch run prepared, for the command to show before the operator confirms.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -96,23 +101,28 @@ fn switch_card<'a>(built: impl Iterator<Item = &'a BuiltSecretPermission>) -> Sw
     }
 }
 
-/// The consent request for the run's records: none, an ordinary grant card or a batch grant
+/// The consent request for these records and payloads: none, an ordinary grant card or a batch grant
 /// card. There is no `expires_in_ms`: Approvals expires the card at the earliest record
 /// `deliver_until_ms`, and a lifetime computed on this clock could land past that deadline on
 /// Approvals' clock, which Approvals refuses.
-fn card_request(run_id: &str, records: &[BuiltSecretPermission]) -> Option<Value> {
-    let entry = |record: &BuiltSecretPermission| {
-        json!({
-            "record_b64url": BASE64_URL_SAFE_NO_PAD.encode(&record.record_bytes),
-            "payload_b64url": BASE64_URL_SAFE_NO_PAD.encode(&record.payload_bytes),
+pub(super) fn card_request<'a>(
+    dedup_key: &str,
+    records: impl Iterator<Item = (&'a [u8], &'a [u8])>,
+) -> Option<Value> {
+    let mut entries: Vec<Value> = records
+        .map(|(record, payload)| {
+            json!({
+                "record_b64url": BASE64_URL_SAFE_NO_PAD.encode(record),
+                "payload_b64url": BASE64_URL_SAFE_NO_PAD.encode(payload),
+            })
         })
+        .collect();
+    let grant = match entries.len() {
+        0 => return None,
+        1 => entries.remove(0),
+        _ => json!({"records": entries}),
     };
-    let grant = match records {
-        [] => return None,
-        [record] => entry(record),
-        records => json!({"records": records.iter().map(entry).collect::<Vec<_>>()}),
-    };
-    Some(json!({"kind": "grant", "dedup_key": run_id, "grant": grant}))
+    Some(json!({"kind": "grant", "dedup_key": dedup_key, "grant": grant}))
 }
 
 impl FleetRecordGuard {
@@ -133,7 +143,7 @@ impl FleetRecordGuard {
                 let built = item
                     .plan
                     .as_ref()
-                    .map(|plan| self.build_switch_record(fleet, now, plan));
+                    .map(|plan| self.build_switch_record(fleet, now, plan, None));
                 match built {
                     Some(Ok(record)) => (item, Some(record)),
                     Some(Err(_)) => {
@@ -146,11 +156,12 @@ impl FleetRecordGuard {
             .collect())
     }
 
-    fn build_switch_record(
+    pub(super) fn build_switch_record(
         &self,
         fleet: &str,
         now: i64,
         plan: &SwitchPlan,
+        ends_at_ms: Option<i64>,
     ) -> Result<BuiltSecretPermission, crate::agent_secret::SecretError> {
         let input = match plan {
             SwitchPlan::Agent {
@@ -196,7 +207,7 @@ impl FleetRecordGuard {
                 methods,
             },
         };
-        self.build_kept_secret_permission(fleet, now, input)
+        self.build_kept_secret_permission(fleet, now, ends_at_ms, input)
     }
 
     /// Read the mode, role, current fleet and inventory, and map and build every record a
@@ -341,7 +352,16 @@ impl FleetRecordGuard {
         tx.insert_secret_switch_run(
             &run_id,
             &baseline,
-            card_request(&run_id, &built_records).as_ref(),
+            card_request(
+                &run_id,
+                built_records.iter().map(|record| {
+                    (
+                        record.record_bytes.as_slice(),
+                        record.payload_bytes.as_slice(),
+                    )
+                }),
+            )
+            .as_ref(),
         )?;
         Ok(Ok(SecretSwitchPreparation {
             run_id,
@@ -351,7 +371,7 @@ impl FleetRecordGuard {
         }))
     }
 
-    fn save_switch_preparation(
+    pub(super) fn save_switch_preparation(
         &self,
         tx: &FleetRecordTransaction<'_, '_>,
         plan: &SwitchPlan,

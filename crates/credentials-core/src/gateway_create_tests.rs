@@ -694,7 +694,7 @@ fn store_at_descriptor_schema_upgrades_to_gateway_settings_and_conserves_every_r
         store.with_raw_conn(read_schema_version).unwrap(),
         newest_migration_version()
     );
-    assert_eq!(newest_migration_version(), 86);
+    assert_eq!(newest_migration_version(), 87);
     let mut added: Vec<_> = table_names(&store)
         .into_iter()
         .filter(|name| !tables_before.contains(name))
@@ -755,6 +755,10 @@ fn store_at_descriptor_schema_upgrades_to_gateway_settings_and_conserves_every_r
             "fleet_epochs",
             "fleet_grant_rows",
             "fleet_held_records",
+            "fleet_join",
+            "fleet_join_card_records",
+            "fleet_join_cards",
+            "fleet_join_keep",
             "fleet_local_removals",
             "fleet_local_revoke_intents",
             "fleet_own_key_history",

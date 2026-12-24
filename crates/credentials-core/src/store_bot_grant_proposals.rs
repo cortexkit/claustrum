@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use cingulate_grant::{
-    Decision, GrantInput, GrantPayload, Holder, Resource, ResourceKind, RowInput, Subject,
+    Action, Decision, GrantInput, GrantPayload, Group, Holder, Resource, ResourceKind, RowInput, Subject,
     SubjectKind,
 };
 use cortexkit_fleet_records::{self as records, Computers, Grant, Record};
@@ -11,7 +11,7 @@ use super::{
     agent_policy_migration::{
         MigrationFilingOutcome, MigrationWithdrawal, MIGRATION_DELIVERY_WINDOW_MS,
     },
-    fleet_records::{FleetRecordTransaction, RecordKey},
+    fleet_records::{join, FleetRecordTransaction, RecordKey},
     gh_proposals::policy_mode_refusal,
     policy_token::{authorization_mode, bot_grant_row_key, AuthorizationMode},
     store_agent_secrets::secret_home_role_conn,
@@ -156,7 +156,10 @@ impl EncryptedStore {
         }
 
         expire_bot_grant_proposals(tx, now)?;
-        if bot.asked_for_another(tx, &repo)? {
+        if let Some(card) = join::asked_bot(tx, bot.app_id, bot.agent_id, now)? {
+            return Ok(Ok(BotGrantProposalOutcome::Pending(join_proposal(card))));
+        }
+        if bot.asked_for_another(tx, &repo, now)? {
             return Ok(Err(Error::RepositoryPendingOtherAgent));
         }
         let mut repos = BTreeSet::from([repo.clone()]);
@@ -267,7 +270,7 @@ impl EncryptedStore {
                 Status::Unsupported
             } else if binding == Binding::OtherAgent {
                 Status::BoundToOtherAgent
-            } else if bot.asked_for_another(tx, &repo)? {
+            } else if bot.asked_for_another(tx, &repo, now)? {
                 Status::PendingOtherAgent
             } else {
                 pending.insert(repo);
@@ -284,6 +287,12 @@ impl EncryptedStore {
                 repos: std::mem::take(&mut statuses),
             }))
         };
+        // The card that asks to keep the permissions from before a join is the bot's card
+        // until it is answered. It asks for other bots and keys too, so it doesn't follow
+        // this list; what it doesn't ask for comes at a later look.
+        if let Some(card) = join::asked_bot(tx, bot.app_id, bot.agent_id, now)? {
+            return list(Some(join_proposal(card)), ended);
+        }
         if let Some(open) = open_card(tx, &bot)? {
             // The signed record of an answered card is on its way. Another card now would
             // ask the person about the same repositories again.
@@ -331,6 +340,11 @@ impl EncryptedStore {
         self.fenced_write(|tx| {
             let now = clock();
             expire_bot_grant_proposals(tx, now)?;
+            // The card of the join will ask for this bot in a moment. If it can't be made,
+            // the next call after the wait files this one.
+            if join::bot_awaits_join_card(tx, grant_id)? {
+                return Ok(None);
+            }
             tx.query_row(
                 "UPDATE bot_grant_proposals SET last_attempt_ms = ?2
                  WHERE grant_id = ?1 AND state = 'pending' AND card_state = 'none'
@@ -498,8 +512,11 @@ impl Bot<'_> {
         })
     }
 
-    /// Whether an open card of another Fonso's bot asks for this repository.
-    fn asked_for_another(&self, conn: &Connection, repo: &str) -> rusqlite::Result<bool> {
+    /// Whether an open card asks for this repository for another Fonso's bot.
+    fn asked_for_another(&self, conn: &Connection, repo: &str, now: i64) -> rusqlite::Result<bool> {
+        if join::asked_for_another_bot(conn, self.app_id, self.agent_id, repo, now)? {
+            return Ok(true);
+        }
         conn.query_row(
             "SELECT EXISTS(SELECT 1 FROM bot_grant_proposals JOIN bot_grant_proposal_repos USING (grant_id)
              WHERE repo = ?1 AND state IN ('pending', 'filed') AND app_id <> ?2 AND agent_id <> ?3)",
@@ -661,6 +678,106 @@ fn row_label(repo: &str) -> String {
     format!("{}…{}", &repo[..head], &repo[repo.len() - TAIL..])
 }
 
+/// What a card asks for a bot in one repository.
+pub(crate) fn bot_grant_row(
+    agent_id: &str,
+    app_id: &str,
+    resource: &str,
+    label: &str,
+    actions: Vec<Action>,
+    groups: Vec<Group>,
+) -> RowInput {
+    RowInput {
+        holder: Holder::Agent {
+            agent_id: agent_id.into(),
+            workers: None,
+        },
+        subject: Subject {
+            kind: SubjectKind::Bot,
+            id: format!("github_app:{app_id}"),
+            destination: None,
+        },
+        resource: Some(Resource {
+            kind: ResourceKind::Repository,
+            key: resource.into(),
+            label: label.into(),
+        }),
+        actions,
+        methods: None,
+        groups,
+    }
+}
+
+/// The card of a join as a proposal. The vault files it by itself, and `card_id` stays
+/// `None` until then.
+fn join_proposal(card: join::AskedBot) -> BotGrantProposal {
+    BotGrantProposal {
+        proposal_id: card.card_key,
+        grant_id: card.record_id,
+        card_id: card.card_id,
+        attempted: false,
+        ended_grant_ids: Vec::new(),
+    }
+}
+
+impl FleetRecordTransaction<'_, '_> {
+    /// Whether this vault holds the bots' permissions, and as signed records.
+    pub(crate) fn bot_grants_held(&self) -> rusqlite::Result<bool> {
+        Ok(bot_grant_list_admitted(self.connection())?.is_ok())
+    }
+
+    pub(crate) fn bot_repository_declined(
+        &self,
+        app_id: &str,
+        repo: &str,
+    ) -> rusqlite::Result<bool> {
+        self.connection().query_row(
+            "SELECT EXISTS(SELECT 1 FROM bot_grant_declined_repos
+                WHERE app_id = CAST(?1 AS INTEGER) AND repo = lower(?2))",
+            [app_id, repo],
+            |row| row.get(0),
+        )
+    }
+
+    /// Whether a card of the bot itself that the person has already answered, or an open card
+    /// of another Fonso's bot, asks for this repository.
+    pub(crate) fn bot_repository_asked_elsewhere(
+        &self,
+        app_id: &str,
+        agent_id: &str,
+        repo: &str,
+    ) -> rusqlite::Result<bool> {
+        self.connection().query_row(
+            "SELECT EXISTS(SELECT 1 FROM bot_grant_proposals JOIN bot_grant_proposal_repos USING (grant_id)
+              WHERE repo = lower(?3) AND state IN ('pending', 'filed')
+                AND CASE WHEN app_id = CAST(?1 AS INTEGER) AND agent_id = ?2
+                         THEN card_state = 'answered' ELSE agent_id <> ?2 END)",
+            [app_id, agent_id, repo],
+            |row| row.get(0),
+        )
+    }
+
+    /// The card of a join takes the place of the bot's own unanswered card.
+    pub(crate) fn end_bot_card_for_join(
+        &self,
+        app_id: &str,
+        agent_id: &str,
+    ) -> rusqlite::Result<()> {
+        let open: Vec<String> = self
+            .transaction()
+            .prepare(
+                "SELECT grant_id FROM bot_grant_proposals WHERE app_id = CAST(?1 AS INTEGER)
+                    AND agent_id = ?2 AND state IN ('pending', 'filed') AND card_state <> 'answered'",
+            )?
+            .query_map([app_id, agent_id], |row| row.get(0))?
+            .collect::<rusqlite::Result<_>>()?;
+        for grant_id in open {
+            end_card(self.transaction(), grant_id, EndedState::Withdrawn)?;
+        }
+        Ok(())
+    }
+}
+
 /// Store a new open card. The payload sorts its rows by row key, and here only the
 /// repository name differs between them.
 fn insert_card(
@@ -677,27 +794,18 @@ fn insert_card(
     let mut random = [0; 16];
     getrandom::getrandom(&mut random).map_err(|_| invalid())?;
     let grant_id = format!("{:032x}", u128::from_be_bytes(random));
-    let row = |repo: &String| RowInput {
-        holder: Holder::Agent {
-            agent_id: bot.agent_id.into(),
-            workers: None,
-        },
-        subject: Subject {
-            kind: SubjectKind::Bot,
-            id: format!("github_app:{}", bot.app_id),
-            destination: None,
-        },
-        resource: Some(Resource {
-            kind: ResourceKind::Repository,
-            key: format!("github:{repo}"),
-            label: row_label(repo),
-        }),
-        actions: Vec::new(),
-        methods: None,
-        groups: DEFAULT_GITHUB_VOCABULARY
-            .migration_groups()
-            .map(|group| group.grant_group())
-            .collect(),
+    let row = |repo: &String| {
+        bot_grant_row(
+            bot.agent_id,
+            &bot.app_id.to_string(),
+            &format!("github:{repo}"),
+            &row_label(repo),
+            Vec::new(),
+            DEFAULT_GITHUB_VOCABULARY
+                .migration_groups()
+                .map(|group| group.grant_group())
+                .collect(),
+        )
     };
     let payload = GrantPayload::encode(
         GrantInput {

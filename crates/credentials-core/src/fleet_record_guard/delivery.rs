@@ -175,9 +175,11 @@ impl<'a> Delivery<'a> {
             return Err("resource_invalid");
         }
         // Keeping existing permissions is only for what this vault itself asked to keep: its
-        // frozen bot migration, or the records of its own secrets switch. A record accepted
+        // frozen bot migration, the records of its own secrets switch, or exactly the
+        // records it made for the permissions in effect before a join. A record accepted
         // before a recovery was covered then.
-        let covered = if is_secret {
+        let covered = env.join_records.get(&grant.id) == Some(&self.header.key.digest)
+            || if is_secret {
             env.secret_switch_records.contains(&grant.id)
         } else {
             env.migration_id == Some(grant.id.as_str())

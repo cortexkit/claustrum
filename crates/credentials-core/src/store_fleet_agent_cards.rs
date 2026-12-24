@@ -193,6 +193,14 @@ pub(super) fn prepare(
             return Ok(Ok(()));
         }
     } else {
+        // The open card of a join already asks to keep a permission that covers this caller.
+        if let Some(stamp) = stamp {
+            for row in records.asked_secret_rows(&call.name, incarnation, now)? {
+                if stamp.matches(records, &row)? {
+                    return Ok(Ok(()));
+                }
+            }
+        }
         let prior: Option<(String, bool)> = tx.query_row(
             "SELECT request_id, asking_owner=?5 AND asking_ref=?6 AND asking_kind=?7
                                 AND asking_epoch=?8 AND coverage=?9
@@ -332,6 +340,41 @@ fn close(tx: &Transaction<'_>, id: &str) -> rusqlite::Result<()> {
         [id],
     )?;
     Ok(())
+}
+
+impl FleetRecordTransaction<'_, '_> {
+    /// Whether the person has answered the head's open card for this secret and the answer
+    /// is still on its way.
+    pub(crate) fn agent_card_answered(
+        &self,
+        computer: &str,
+        agent_id: &str,
+        name: &str,
+        incarnation: &str,
+    ) -> rusqlite::Result<bool> {
+        self.connection().query_row(
+            "SELECT EXISTS(SELECT 1 FROM secret_agent_cards WHERE active=1 AND computer_id=?1
+                AND head_agent_id=?2 AND secret_name=?3 AND incarnation=?4 AND settled_card_id IS NOT NULL)",
+            [computer, agent_id, name, incarnation],
+            |r| r.get(0),
+        )
+    }
+
+    /// The card of a join takes the place of the head's own unanswered card.
+    pub(crate) fn close_agent_card(
+        &self,
+        computer: &str,
+        agent_id: &str,
+        name: &str,
+        incarnation: &str,
+    ) -> rusqlite::Result<()> {
+        self.connection().execute(
+            "UPDATE secret_agent_cards SET active=0 WHERE active=1 AND computer_id=?1
+                AND head_agent_id=?2 AND secret_name=?3 AND incarnation=?4 AND settled_card_id IS NULL",
+            [computer, agent_id, name, incarnation],
+        )?;
+        Ok(())
+    }
 }
 
 pub struct AgentCardAttempt {

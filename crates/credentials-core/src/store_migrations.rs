@@ -1447,6 +1447,10 @@ pub(super) const MIGRATIONS: &[Migration] = &[
         version: super::DROP_BROKER_ACTION_SCHEMA_VERSION,
         statements: "DROP TABLE broker_action_requests;",
     },
+    Migration {
+        version: super::FLEET_JOIN_SCHEMA_VERSION,
+        statements: include_str!("fleet_join.sql"),
+    },
 ];
 
 /// The newest store migration THIS BINARY knows how to apply.

@@ -1564,7 +1564,7 @@ fn migration_86_drops_broker_action_requests_and_keeps_verifiable_audit_history(
         },
     })
     .unwrap();
-    EncryptedStore::migrate_with_key(&sqlite, &key()).unwrap();
+    migrate_through_for_test(&sqlite, DROP_BROKER_ACTION_SCHEMA_VERSION).unwrap();
     assert_eq!(
         schema_version_of(&sqlite),
         DROP_BROKER_ACTION_SCHEMA_VERSION
@@ -1790,6 +1790,10 @@ fn remove_fleet_record_and_charge_basis_additions(tables: &mut TableRows) {
         "fleet_desktop_key",
         "fleet_grant_rows",
         "fleet_held_records",
+        "fleet_join",
+        "fleet_join_card_records",
+        "fleet_join_cards",
+        "fleet_join_keep",
         "fleet_peer_key_versions",
         "fleet_record_containers",
         "fleet_record_removals",

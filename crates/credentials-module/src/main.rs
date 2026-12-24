@@ -1090,6 +1090,12 @@ where
         outbound.clone(),
         Arc::clone(routes.phone_requests()),
     ));
+    let _join_card_guard = access_cingulate::join::start(
+        &surface,
+        outbound.clone(),
+        Arc::clone(routes.phone_requests()),
+    )
+    .map(|task| AbortOnDrop(tokio::spawn(task)));
     let _catalog_guard = AbortOnDrop(catalog_copy::spawn(
         Arc::clone(surface.store()),
         outbound.clone(),
@@ -2959,6 +2965,7 @@ async fn serve_read_request_inner(
                 Arc::clone(surface.store()),
                 admin.home().outbound(),
                 principal.as_ref(),
+                surface.fleet_record_guard().map(|guard| guard.machine_id()),
                 method,
                 &request.params,
             )

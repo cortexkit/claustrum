@@ -5,7 +5,7 @@
 //! the start prepares and commits the switch in one op. `admin.secret_switch_status`
 //! reads only the store, so it runs through the shared `apply` path instead.
 
-use std::{collections::BTreeSet, sync::Arc};
+use std::{collections::BTreeSet, sync::Arc, time::Duration};
 
 use credentials_core::{
     fleet_record_guard::{FleetRecordGuard, SwitchCard},
@@ -19,7 +19,7 @@ use serde_json::{json, Value};
 
 use super::{refused, store_err, AdminOutcome, AdminSurface};
 use crate::{
-    federation::{management_surface, RouteCall},
+    federation::{management_surface, OutboundClient, RouteCall},
     secret_switch_preflight::{self as preflight, PeerMode, Preflight, Refusal, READERS},
 };
 
@@ -38,9 +38,29 @@ fn confirmed_readers(readers: Vec<String>) -> Result<BTreeSet<String>, AdminOutc
     Ok(readers.into_iter().collect())
 }
 
+/// The Fonsos Agents and Projects lists as live; `None` when it cannot be read.
+pub(crate) async fn live_heads(
+    outbound: &OutboundClient,
+    budget: Duration,
+) -> Option<Vec<VerifiedHead>> {
+    let reply = outbound
+        .call(
+            FLEET_IDENTITY_ROUTE,
+            RouteCall {
+                target: management_surface("entorhinal"),
+                prelude: None,
+                request: json!({"method": "agent.fleet_identity", "params": {}}),
+            },
+            budget,
+        )
+        .await
+        .ok()?;
+    decode_heads(&reply)
+}
+
 /// The live heads in an `agent.fleet_identity` reply. A reply with a row this build
 /// cannot read is treated as no reply, so no permission maps against a partial list.
-pub(crate) fn decode_heads(reply: &Value) -> Option<Vec<VerifiedHead>> {
+fn decode_heads(reply: &Value) -> Option<Vec<VerifiedHead>> {
     reply
         .get("agents")?
         .as_array()?
@@ -216,23 +236,8 @@ impl AdminSurface {
         preflight::check(&readiness)
     }
 
-    /// The live heads Agents and Projects lists; `None` when it cannot be read.
     async fn switch_heads(&self) -> Option<Vec<VerifiedHead>> {
-        let reply = self
-            .home
-            .outbound()?
-            .call(
-                FLEET_IDENTITY_ROUTE,
-                RouteCall {
-                    target: management_surface("entorhinal"),
-                    prelude: None,
-                    request: json!({"method": "agent.fleet_identity", "params": {}}),
-                },
-                self.federation_budget,
-            )
-            .await
-            .ok()?;
-        decode_heads(&reply)
+        live_heads(self.home.outbound()?, self.federation_budget).await
     }
 
     /// Report what a start would do, writing nothing: the readiness checks' outcome,

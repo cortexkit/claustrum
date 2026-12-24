@@ -125,6 +125,8 @@ const SIGN_IN_SCHEMA_VERSION: u32 = 84;
 /// The approval key kept for a computer that can't keep one itself.
 const APPROVER_KEY_SCHEMA_VERSION: u32 = 85;
 const DROP_BROKER_ACTION_SCHEMA_VERSION: u32 = 86;
+/// The permissions of a former fleet that one card asks to keep after a join.
+const FLEET_JOIN_SCHEMA_VERSION: u32 = 87;
 #[path = "store_this_computer_only.rs"]
 mod this_computer_only;
 pub use this_computer_only::{
@@ -2205,6 +2207,7 @@ mod gh_proposals;
 
 #[path = "store_bot_grant_proposals.rs"]
 mod bot_grant_proposals;
+pub(crate) use bot_grant_proposals::bot_grant_row;
 pub use bot_grant_proposals::{
     BotGrantCard, BotGrantList, BotGrantListInput, BotGrantProposal, BotGrantProposalOutcome,
     BotGrantRepositoryStatus, InstallationRepository, MAX_BOT_GRANT_REPOSITORIES,

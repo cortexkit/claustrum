@@ -33,7 +33,12 @@ pub(crate) async fn fonso_names(
         .as_array()
         .into_iter()
         .flatten()
-        .filter_map(|row| Some((row["agentId"].as_str()?, row["displayName"].as_str()?)))
+        .filter_map(|row| {
+            Some((
+                row["agentId"].as_str()?,
+                row["displayName"].as_str()?.trim(),
+            ))
+        })
         .collect();
     let end = |id: &str| id.chars().rev().take(4).collect::<String>();
     ids.iter()

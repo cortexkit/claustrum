@@ -437,11 +437,7 @@ fn a_declared_relay_sign_in_is_listed_and_read_without_a_hand_grant() {
         let (watched, _) = store
             .watch_scoped_snapshot("reserved", module_id, &set)
             .unwrap();
-        let listed: Vec<_> = watched
-            .rows
-            .iter()
-            .map(|row| row.id.as_str())
-            .collect();
+        let listed: Vec<_> = watched.rows.iter().map(|row| row.id.as_str()).collect();
         assert_eq!(listed, expected, "{module_id}");
     }
 }

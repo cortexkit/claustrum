@@ -352,12 +352,26 @@ async fn a_pinned_root_or_no_clean_answer_keeps_the_mode_and_the_next_start_asks
     silent.stop().await;
     assert_eq!(home.mode(), None);
 
-    let mut old_service = home.start(&["operator.confirm"], false).await;
-    old_service.serves_routes().await;
-    old_service.stop().await;
+    let mut names_nothing = home.start(&[], false).await;
+    names_nothing.serves_routes().await;
+    names_nothing.stop().await;
     assert_eq!(home.mode(), None);
 
     home.start_once_without_a_root().await;
+    assert_eq!(
+        (home.mode().as_deref(), home.switches()),
+        (Some("grants"), 1)
+    );
+}
+
+/// Otherwise a new computer with such a service would keep waiting for a signed policy that
+/// nobody can make any more, and its bots would never get a permission.
+#[tokio::test(start_paused = true)]
+async fn a_service_without_policy_roots_gives_a_new_vault_approval_cards_without_a_question() {
+    let home = Home::new();
+    let mut start = home.start(&["operator.confirm"], false).await;
+    start.serves_routes().await;
+    start.stop().await;
     assert_eq!(
         (home.mode().as_deref(), home.switches()),
         (Some("grants"), 1)

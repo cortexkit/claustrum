@@ -28,8 +28,12 @@ pub(crate) async fn settle(
         .any(|op| op == subc_protocol::policy_root::GET_OP)
     {
         control.policy_root().await
-    } else {
+    } else if ops.is_empty() {
         ServicePolicyRoot::Unknown
+    } else {
+        // Every service this version supports either offers the operation or no longer
+        // knows policy roots at all, so there is none that could be pinned.
+        ServicePolicyRoot::Absent
     };
     if root == ServicePolicyRoot::Unknown {
         tracing::warn!(

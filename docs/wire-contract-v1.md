@@ -8980,9 +8980,10 @@ it. No operation, CLI verb or environment variable sets the mode by itself:
   of these are true: no mode is stored (a damaged value counts as stored); no
   manifest, policy, binding proposal or migration batch was ever stored, in any
   state; the vault holds no policy root, active or not; the CortexKit service
-  answers `policy_root.get` with no pin; and every stored GitHub App has a recorded
-  Fonso. If the service does not offer that operation, refuses it or gives no valid
-  answer in time, nothing is written and the next start asks again. An empty pin is
+  answers `policy_root.get` with no pin, or names its operations in the handshake
+  without that one (it no longer knows policy roots); and every stored GitHub App has
+  a recorded Fonso. If the service names no operations at all, refuses the request or
+  gives no valid answer in time, nothing is written and the next start asks again. An empty pin is
   not proof that no root was ever pinned: the service gives the same answer when it
   cannot use the pin it holds.
 

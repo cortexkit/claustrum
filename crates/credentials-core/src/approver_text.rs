@@ -189,6 +189,11 @@ impl SignableText {
         (digest == self.question_digest).then_some(texts)
     }
 
+    #[cfg(test)]
+    pub(super) fn denies_for_test(&mut self) -> &mut Vec<LiftedDocuments> {
+        &mut self.denies
+    }
+
     /// The second key that the text approves. The vault must still hold it when it signs.
     pub(super) fn tap_key(&self) -> Option<&[u8]> {
         self.tap_key.as_deref()

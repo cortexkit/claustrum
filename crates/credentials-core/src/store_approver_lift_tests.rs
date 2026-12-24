@@ -4,8 +4,8 @@
 use super::*;
 use crate::store::approver_key::LiftedDocuments;
 use cingulate_grant::{
-    render_deny, DenyComputers, DenyHolder, DenyInput, DenyPayload, DenyRowInput, Names,
-    ResourceKind, SubjectKind,
+    render_deny, DenyComputers, DenyHolder, DenyInput, DenyPayload, Names, ResourceKind,
+    SubjectKind,
 };
 use cortexkit_fleet_records::{denies_in_force, encode_container, signing_input, Record, Signer};
 
@@ -596,6 +596,26 @@ fn approver_tap_key_never_signs_a_lift() {
 }
 
 // ---- the signature -----------------------------------------------------------------------
+
+/// The question was about these denies. If one is another one by the time of the answer, the
+/// vault signs nothing, although the lift itself is still the same.
+#[test]
+fn approver_lift_is_not_signed_when_a_deny_changed_after_the_question() {
+    let rig = Rig::new("approver-lift-changed");
+    let text = rig.lift(texts::three_denies());
+    let sign = |change: &dyn Fn(&mut Vec<LiftedDocuments>)| {
+        let mut read = rig.read(&text).unwrap();
+        change(read.denies_for_test());
+        rig.store.sign_approver_text(MACHINE, read).unwrap()
+    };
+    let before = rig.audit().len();
+    assert!(sign(&|denies| denies[1].record = denies[0].record.clone()).is_none());
+    assert!(sign(&|denies| denies[2].payload = denies[0].payload.clone()).is_none());
+    assert!(sign(&|denies| denies.swap(0, 1)).is_none());
+    assert!(sign(&|denies| drop(denies.pop())).is_none());
+    assert_eq!(rig.audit().len(), before);
+    assert!(sign(&|_| ()).is_some());
+}
 
 /// One signature and one audit row, and every other computer takes the lift.
 #[test]

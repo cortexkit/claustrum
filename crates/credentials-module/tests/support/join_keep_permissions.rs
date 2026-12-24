@@ -498,8 +498,13 @@ async fn a_key_on_the_open_card_is_not_asked_for_a_second_time() {
     assert_eq!(j.withdrawn(), ["agent-card"]);
 
     let open = "SELECT count(*) FROM secret_agent_cards WHERE active = 1";
-    assert_eq!(j.use_key(ONE.agent)["status"], "approval_required");
-    assert_eq!(j.use_key(TWO.agent)["status"], "approval_required");
+    let card = j.filed().last().unwrap().clone();
+    for agent in [ONE.agent, TWO.agent] {
+        let reply = j.use_key(agent);
+        assert_eq!(reply["status"], "approval_required");
+        assert_eq!(reply["request_id"], card["dedup_key"], "it names the card");
+        assert!(reply["expires_at_ms"].as_i64().unwrap() > NOW);
+    }
     assert_eq!(j.count(open), 0, "the card already asks for both");
     assert_eq!(
         j.use_key("agent_example_new")["status"],
@@ -621,7 +626,9 @@ async fn join_keep_permissions_samples_are_pinned() {
                 &j.active().await,
             ),
         );
-        assert_eq!(j.use_key(ONE.agent), json!({"status":"approval_required"}));
+        let reply = j.use_key(ONE.agent);
+        assert_eq!(reply["status"], "approval_required");
+        assert_eq!(reply["request_id"], card["dedup_key"]);
 
         let answer = j.answer(CARD, choice, card);
         case("answer", json!({"feed_record":answer}));

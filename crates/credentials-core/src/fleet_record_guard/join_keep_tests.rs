@@ -801,6 +801,32 @@ async fn keep_existing_is_accepted_only_for_the_exact_records_of_the_card() {
 }
 
 #[tokio::test]
+async fn a_join_ends_the_bots_cards_that_name_the_former_fleet() {
+    let rig = full_rig().await;
+    let file = |repo: &str, id: &str, at| {
+        let card = rig
+            .propose(AGENT, 101, "bot-one", &[repo], at)
+            .card
+            .unwrap();
+        rig.store
+            .claim_bot_grant_filing(&card.grant_id, || at)
+            .unwrap()
+            .unwrap();
+        rig.store
+            .record_bot_grant_filing(&card.grant_id, MigrationFilingOutcome::Filed(id), || at)
+            .unwrap();
+        card.grant_id
+    };
+    let before = file("example-org/new", "former", JOIN - 1);
+    rig.join(FLEET_B, JOIN);
+    let withdrawals = rig.store.bot_card_withdrawals(JOIN).unwrap();
+    assert_eq!(withdrawals.len(), 1);
+    assert_eq!(withdrawals[0].card_id.as_deref(), Some("former"));
+    rig.records_arrive(FLEET_B);
+    assert_ne!(file("example-org/new", "joined", JOIN + 1), before);
+}
+
+#[tokio::test]
 async fn one_card_at_a_time_asks_for_a_bot() {
     let rig = full_rig().await;
     let repos = ["example-org/a", "example-org/b", "example-org/extra"];

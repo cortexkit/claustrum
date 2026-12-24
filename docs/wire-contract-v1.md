@@ -6247,9 +6247,10 @@ open card: `request_id` is its request, and `expires_at_ms` is when it ends. Whi
 person's answer is being checked the card is still open, and `expires_at_ms` can be the
 later time by which that answer must have arrived. Both members are present, or neither.
 Neither means that no card was saved for the call: the person's group of computers has no
-name on this vault yet, the caller's stamp is older than one the vault has already seen,
-this computer has no machine id, or the card [after a join](#keeping-permissions-after-a-join)
-already asks to keep this key for the same Fonso. The same reply answers `secret.ssh_sign` and a local
+name on this vault yet, the caller's stamp is older than one the vault has already seen, or
+this computer has no machine id. When the card [after a
+join](#keeping-permissions-after-a-join) already asks to keep this key for the same Fonso,
+the two members name that card, and the vault files no other. The same reply answers `secret.ssh_sign` and a local
 program such as `sudo`.
 
 Repeating a call while its card is open files no second card and names the same
@@ -10835,7 +10836,8 @@ commits: for bots, what `bot_grants.active` shows, with the actions that still c
 keys, what a release would find. A kind that the vault doesn't hold in fleet records then
 (bots in `policy` mode or on a vault that doesn't hold the secrets, secret permissions in
 `forwarded` mode) isn't written down. `fleet.name_current` is not a join: permissions move
-to the named fleet and nothing is asked.
+to the named fleet and nothing is asked. The bots' own open cards are withdrawn at the join,
+because their records name the former fleet.
 
 **When.** After `fleet.records_caught_up` for the new fleet has ended its pause. Until then
 the vault asks Connected Devices with `callosum.fleet_resync {}` every 60 seconds.
@@ -10861,7 +10863,7 @@ Without them the vault tries again every minute, and single cards work as usual.
 **One card for each permission.** While the card is open, and after a yes until the signed
 record has arrived, `manifest.propose_bindings` and `manifest.propose_binding` answer
 `pending` with this card's ids for a bot on it, and `secret.use` answers
-`approval_required` for a Fonso and key on it without a card of its own. Between the join
+`approval_required` with this card's `request_id` for a Fonso and key on it. Between the join
 and the end of the pause, a bot on the list gets `pending` with `card_id: null`. Cards that
 asked singly in the meantime are withdrawn when this card is made. If something on the open
 card ends, the vault withdraws the card and files a new one for the rest.

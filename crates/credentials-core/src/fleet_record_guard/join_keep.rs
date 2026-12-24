@@ -76,7 +76,8 @@ fn pairs(actions: &[StoredAction]) -> BTreeSet<(String, String)> {
 }
 
 /// Write down, in the transaction that moves the vault from `former` to `new_fleet`, which
-/// permissions are in effect. Call it before the change.
+/// permissions are in effect, and end the bots' cards that ask for the former fleet. Call it
+/// before the change.
 pub(crate) fn note_join(
     store: &EncryptedStore,
     tx: &Transaction<'_>,
@@ -113,6 +114,7 @@ pub(crate) fn note_join(
             refused: false,
         }));
     }
+    tx.end_bot_cards_of_former_fleet()?;
     tx.restart_join(new_fleet, &rows, signed(now)?)
 }
 

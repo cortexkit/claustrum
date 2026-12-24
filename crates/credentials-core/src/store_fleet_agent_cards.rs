@@ -229,9 +229,9 @@ pub(super) fn prepare(
     } else {
         // The open card of a join already asks to keep a permission that covers this caller.
         if let Some(stamp) = stamp {
-            for row in records.asked_secret_rows(&call.name, incarnation, now)? {
+            for (open, row) in records.asked_secret_rows(&call.name, incarnation, now)? {
                 if stamp.matches(records, &row)? {
-                    return Ok(Ok(None));
+                    return Ok(Ok(Some(open)));
                 }
             }
         }

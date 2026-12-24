@@ -55,7 +55,8 @@ answer are the same in both runs and are recorded once. Each step has `caller`, 
 | `after-permissions-allow`, `after-permissions-decline` | `permissions.list` afterwards. |
 
 After a no, a key is asked for again at its next use. While the card is open, a Fonso on it
-that uses the key gets `approval_required` as usual, and no second card.
+that uses the key gets `approval_required` with this card's `dedup_key` as `request_id`, and no
+second card.
 
 ## Verify or regenerate
 

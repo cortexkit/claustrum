@@ -14,7 +14,9 @@ use super::{
     decode, encode, get_sql_uint, secret_switch::card::card_record_ids, EncryptedStore,
     FleetRecordTransaction, StoreOpError,
 };
-use crate::store::{read_schema_version, MigrationFilingOutcome, FLEET_JOIN_SCHEMA_VERSION};
+use crate::store::{
+    read_schema_version, MigrationFilingOutcome, OpenCard, FLEET_JOIN_SCHEMA_VERSION,
+};
 
 /// How long after the join the vault still asks. Then the list is deleted.
 pub const MAX_JOIN_KEEP_AGE_MS: i64 = 14 * 24 * 60 * 60 * 1_000;
@@ -421,19 +423,21 @@ impl FleetRecordTransaction<'_, '_> {
             )?)
     }
 
-    /// The former records' rows for the secret `name` that a card asks for now.
+    /// The former records' rows for the secret `name` that a card asks for now, each with
+    /// that card.
     pub(crate) fn asked_secret_rows(
         &self,
         name: &str,
         incarnation: &str,
         now: i64,
-    ) -> rusqlite::Result<Vec<super::GrantRow>> {
+    ) -> rusqlite::Result<Vec<(OpenCard, super::GrantRow)>> {
         if !schema_present(self.tx)? {
             return Ok(Vec::new());
         }
         self.tx
             .prepare(concat!(
-                "SELECT r.row_key, r.holder, r.subject, r.resource, r.actions, r.groups FROM ",
+                "SELECT r.row_key, r.holder, r.subject, r.resource, r.actions, r.groups,
+                        c.card_key, c.deliver_until_ms FROM ",
                 asked_rows!(),
                 " AND k.kind = 'secret' AND json_extract(r.subject, '$.kind') = 'secret'
                   AND json_extract(r.subject, '$.id') = ?2
@@ -441,14 +445,20 @@ impl FleetRecordTransaction<'_, '_> {
                                 AND u.row_key = k.row_key AND u.incarnation = ?3)"
             ))?
             .query_map(params![now, name, incarnation], |r| {
-                Ok(super::GrantRow {
-                    row_key: r.get(0)?,
-                    holder: decode(r, 1)?,
-                    subject: decode(r, 2)?,
-                    resource: decode(r, 3)?,
-                    actions: decode(r, 4)?,
-                    groups: decode(r, 5)?,
-                })
+                Ok((
+                    OpenCard {
+                        request_id: r.get(6)?,
+                        expires_at_ms: r.get(7)?,
+                    },
+                    super::GrantRow {
+                        row_key: r.get(0)?,
+                        holder: decode(r, 1)?,
+                        subject: decode(r, 2)?,
+                        resource: decode(r, 3)?,
+                        actions: decode(r, 4)?,
+                        groups: decode(r, 5)?,
+                    },
+                ))
             })?
             .collect()
     }

@@ -786,6 +786,22 @@ impl FleetRecordTransaction<'_, '_> {
         )
     }
 
+    /// End every bot card at a join. Its record names the fleet that the computer leaves, so
+    /// a yes to it would no longer give a permission here.
+    pub(crate) fn end_bot_cards_of_former_fleet(&self) -> rusqlite::Result<()> {
+        let open: Vec<String> = self
+            .transaction()
+            .prepare(
+                "SELECT grant_id FROM bot_grant_proposals WHERE state IN ('pending', 'filed')",
+            )?
+            .query_map([], |row| row.get(0))?
+            .collect::<rusqlite::Result<_>>()?;
+        for grant_id in open {
+            end_card(self.transaction(), grant_id, EndedState::Withdrawn)?;
+        }
+        Ok(())
+    }
+
     /// The card of a join takes the place of the bot's own unanswered card.
     pub(crate) fn end_bot_card_for_join(
         &self,

@@ -1,7 +1,7 @@
 use super::*;
 use crate::agent_secret::{
-    self, AskingScope, NotFoundReason, SecretError, SecretFlowUse, SecretMaterial, SecretScope,
-    SecretSender, SecretUseByTarget, SecretUseRefusal, UseTarget,
+    self, AskingScope, SecretError, SecretFlowUse, SecretMaterial, SecretScope, SecretSender,
+    SecretUseByTarget, SecretUseRefusal, UseRefusalReason, UseTarget,
 };
 use crate::catalog::{AuthDescriptor, AuthScheme, ProviderCatalog, PROVIDER_CATALOG};
 use crate::secret::SecretBytes;
@@ -121,7 +121,7 @@ async fn fleet_agent_release_is_local_and_destination_hold_never_resumes() {
     };
     let assert_miss = |answer| {
         assert!(
-            matches!(answer, FleetAgentUse::ApprovalRequired { name, incarnation } if name == "sample" && incarnation == SECRET_INC)
+            matches!(answer, FleetAgentUse::ApprovalRequired { name, incarnation, card: None } if name == "sample" && incarnation == SECRET_INC)
         )
     };
 
@@ -135,7 +135,7 @@ async fn fleet_agent_release_is_local_and_destination_hold_never_resumes() {
         ),
         Err(SecretUseRefusal {
             error: SecretError::NotFound,
-            reason: Some(NotFoundReason::UnknownName)
+            reason: Some(UseRefusalReason::UnknownName)
         })
     ));
     assert_eq!(row_state(&store, &old), (false, None));
@@ -168,7 +168,7 @@ async fn fleet_agent_release_is_local_and_destination_hold_never_resumes() {
         store.fleet_agent_use(Some(MACHINE), stamp, &invalid, || 5),
         Err(SecretUseRefusal {
             error: SecretError::NotFound,
-            reason: Some(NotFoundReason::OtherDestination)
+            reason: Some(UseRefusalReason::OtherDestination)
         })
     ));
     assert_eq!(row_state(&store, &old), (false, Some(3)));

@@ -23,6 +23,8 @@ mod late_answers;
 mod phone_samples;
 #[path = "access_cingulate_reader_samples.rs"]
 mod reader_samples;
+#[path = "secret_use_fleet_samples.rs"]
+mod use_fleet_samples;
 
 struct IgnoreReports;
 
@@ -246,9 +248,9 @@ impl Answers {
 
     /// File the card for one `secret.use` and return the body sent to Approvals.
     async fn file(&mut self, stamp: impl serde::Serialize, coverage: &str, at: i64) -> Value {
-        assert_eq!(
-            self.use_reply(&review_key_params(stamp, coverage), at),
-            json!({"status":"approval_required"})
+        waits_for_card(
+            &self.f,
+            &self.use_reply(&review_key_params(stamp, coverage), at),
         );
         self.pass().await;
         self.f.requests(FILINGS).last().cloned().unwrap()
@@ -517,7 +519,7 @@ async fn fleet_card_decline_pauses_60_seconds_and_refuses_late_alternatives() {
     for at in [t.now + 1, until - 1] {
         assert_eq!(
             t.use_reply(&review_key_params(&head, "scope"), at),
-            json!({"error":{"code":"pending_limit", "class":"transient"}})
+            json!({"error":{"code":"pending_limit", "class":"transient", "reason":"declined"}})
         );
         t.pass().await;
         assert_eq!(t.filings(), 1);

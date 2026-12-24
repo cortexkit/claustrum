@@ -5,7 +5,7 @@
 //! This is kept in memory only. After a start every open card counts as just asked for, so
 //! Approvals may hear about the same card a second time, which changes nothing there.
 
-use super::{observe_feed_record, store_error, EncryptedStore};
+use super::{observe_feed_record, store_error, EncryptedStore, OpenCard};
 use crate::agent_secret::SecretError;
 use serde_json::Value;
 use std::{
@@ -60,12 +60,12 @@ pub struct UnaskedAgentCard {
 }
 
 impl EncryptedStore {
-    /// Note that a call found or filed the card of `request_id`.
-    pub(in crate::store) fn note_agent_card_ask(&self, request_id: Option<&str>) {
-        if let Some(id) = request_id {
+    /// Note that a call found or filed this card.
+    pub(in crate::store) fn note_agent_card_ask(&self, card: Option<&OpenCard>) {
+        if let Some(card) = card {
             self.agent_card_asks
                 .lock()
-                .entry(id.to_owned())
+                .entry(card.request_id.clone())
                 .or_insert_with(Ask::now)
                 .last = Instant::now();
         }

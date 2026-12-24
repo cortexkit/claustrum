@@ -2304,7 +2304,8 @@ pub use store_agent_secrets::{
     secret_phone_gate_status_read_only, CatalogConnections, DesktopApproval, DesktopApprovalBatch,
     DesktopApprovalCheck, DesktopApprovalOp, DesktopBatchCheck, DesktopBatchItem,
     EntryApprovalSelector, FleetAgentUse, FleetPageInputs, KeyDeposit, KeyDepositEnvelope,
-    PhoneDeposit, PhoneOperation, SecretDepositPublicKey, SecretUseOutcome, SignedDesktopApproval,
+    OpenCard, PhoneDeposit, PhoneOperation, SecretDepositPublicKey, SecretUseOutcome,
+    SignedDesktopApproval,
 };
 
 /// Sealed releases to paired computers and the receipts that answer their retries.

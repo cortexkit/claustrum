@@ -103,14 +103,14 @@ async fn a_card_counts_as_waited_for_until_30_seconds_after_its_last_call() {
     t.pass_after(30 * SECOND - Duration::from_millis(1)).await;
     assert_eq!(detach_calls(&t.f), [""; 0]);
     t.pass_after(Duration::from_millis(1)).await;
-    assert_eq!(detach_calls(&t.f), [card.clone()]);
+    assert_eq!(detach_calls(&t.f), std::slice::from_ref(&card));
 
     // Once is enough, also when the program asks again and then stops again.
     t.pass_after(60 * SECOND).await;
     t.ask(&head);
     t.pass().await;
     t.pass_after(60 * SECOND).await;
-    assert_eq!(detach_calls(&t.f), [card.clone()]);
+    assert_eq!(detach_calls(&t.f), std::slice::from_ref(&card));
     assert_eq!(t.filings(), 1);
     assert!(t.card_active(&card));
 }
@@ -123,14 +123,11 @@ async fn head_worker_sudo_and_ssh_cards_are_each_detached_when_their_own_calls_s
     let head = fleet_agent_card_head("H", 1);
     let sudo = sudo_params(&head, "printf first");
     let ssh = ssh_sign_params(&head);
-    let ask = |t: &Answers, kind: usize| {
-        let required = json!({"status":"approval_required"});
-        match kind {
-            0 => t.ask(&head),
-            1 => t.ask(worker_stamp()),
-            2 => assert_eq!(t.use_reply(&sudo, t.now), required),
-            _ => assert_eq!(ssh_sign(&t.f, &ssh, t.now), required),
-        }
+    let ask = |t: &Answers, kind: usize| match kind {
+        0 => t.ask(&head),
+        1 => t.ask(worker_stamp()),
+        2 => waits_for_card(&t.f, &t.use_reply(&sudo, t.now)),
+        _ => waits_for_card(&t.f, &ssh_sign(&t.f, &ssh, t.now)),
     };
     let mut cards = Vec::new();
     for kind in 0..4 {
@@ -256,15 +253,17 @@ async fn cards_of_bots_automations_and_plugins_are_never_detached() {
             module_id: "basal".into(),
         }),
         &json!({"name":"review-key", "methods":["GET"],
+            "client_features":["flow-install-grants"],
             "flow":{"flow_id":"daily-fetch", "version":7, "code_hash":"a".repeat(64),
                 "install_id":"install-A"},
             "target":{"scheme":"https", "host":"x.test", "port":443, "path":"/repos/a"}}),
         || t.now,
     );
-    assert!(matches!(
-        asked,
-        crate::secret_use::UseAnswer::Reply(reply) if reply["status"] == "approval_required"
-    ));
+    let crate::secret_use::UseAnswer::Reply(asked) = asked else {
+        panic!("expected a reply to the automation");
+    };
+    // Its card is filed by the module that asked, from the permission in this reply.
+    assert!(asked["grant"]["record_b64url"].is_string(), "{asked}");
 
     let head = fleet_agent_card_head("H", 1);
     let card = card_id(&t.file(&head, "scope", t.now).await);

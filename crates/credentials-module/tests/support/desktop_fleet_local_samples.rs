@@ -107,7 +107,10 @@ async fn file_card(t: &mut Answers, stamp: &ScopeStamp, serial: u8, kind: &str) 
     let params = review_key_params(stamp, "scope");
     let filings = t.filings();
     let reply = with_fixed_ids(u128::from(serial) << 16, || t.use_reply(&params, NOW));
-    assert_eq!(reply, json!({"status":"approval_required"}));
+    waits_for_card(&t.f, &reply);
+    // This published set is for Desktop, which reads only the status of a use. The members
+    // that name the card are recorded in the `secret-use-fleet` samples.
+    let reply = json!({"status":reply["status"]});
     pin_request_id(&t.f.rig, &stamp.scope_ref, serial);
     t.pass().await;
     assert_eq!(t.filings(), filings + 1);

@@ -19,6 +19,8 @@ use rusqlite::{params, Connection, OptionalExtension, Transaction};
 use serde::Deserialize;
 use serde_json::{value::RawValue, Value};
 
+use super::OpenCard;
+
 #[path = "store_fleet_agent_claims.rs"]
 mod claims;
 pub(in crate::store) use claims::CardItem;
@@ -128,11 +130,6 @@ pub(super) fn commit(
     match until {
         Some(until) => Ok(Some(until)),
         None => {
-            tracing::warn!(
-                target: "approvals",
-                request_id = %card.request_id,
-                "the answer to a saved-key card gave no permission: it has no signature or signed grant that fits the card"
-            );
             reject(tx, &card.request_id)?;
             Ok(Some(card.expires_at_ms))
         }
@@ -178,9 +175,9 @@ fn decline(tx: &Transaction<'_>, card: &Card, now: i64) -> rusqlite::Result<()> 
     reject(tx, &card.request_id)
 }
 
-/// The request id of the open card that already asks for exactly this local-program use,
-/// `reviewed`, for the same agent and asking scope. Several different uses can wait side by side, so the stored
-/// statement of each open card is compared.
+/// The open card that already asks for exactly this local-program use, `reviewed`, for the
+/// same agent and asking scope, if there is one. Several different uses can wait side by
+/// side, so the stored statement of each open card is compared.
 pub(super) fn open_local_card(
     tx: &Transaction<'_>,
     computer: &str,
@@ -188,14 +185,14 @@ pub(super) fn open_local_card(
     call: &SecretUse,
     incarnation: &str,
     reviewed: &str,
-) -> rusqlite::Result<Option<String>> {
+) -> rusqlite::Result<Option<OpenCard>> {
     let mut open = tx.prepare(
-        "SELECT request_id FROM secret_agent_cards
+        "SELECT request_id, COALESCE(answer_until_ms, expires_at_ms) FROM secret_agent_cards
           WHERE active = 1 AND local_program = 1 AND computer_id = ?1 AND secret_name = ?2
             AND incarnation = ?3 AND asking_owner = ?4 AND asking_ref = ?5 AND asking_kind = ?6
             AND asking_epoch = ?7 AND coverage = ?8",
     )?;
-    let ids = open
+    let cards = open
         .query_map(
             params![
                 computer,
@@ -207,11 +204,16 @@ pub(super) fn open_local_card(
                 sql_i64(asking.epoch)?,
                 call.coverage
             ],
-            |r| r.get::<_, String>(0),
+            |r| {
+                Ok(OpenCard {
+                    request_id: r.get(0)?,
+                    expires_at_ms: r.get(1)?,
+                })
+            },
         )?
         .collect::<rusqlite::Result<Vec<_>>>()?;
-    for id in ids {
-        let Some(card) = load(tx, &id)? else {
+    for open in cards {
+        let Some(card) = load(tx, &open.request_id)? else {
             continue;
         };
         let Ok(statement) = serde_json::from_slice::<Value>(&card.statement) else {
@@ -220,7 +222,7 @@ pub(super) fn open_local_card(
         if statement["agent_id"].as_str() == call.agent_id.as_deref()
             && local_use(&card, &statement).flatten().as_deref() == Some(reviewed)
         {
-            return Ok(Some(id));
+            return Ok(Some(open));
         }
     }
     Ok(None)

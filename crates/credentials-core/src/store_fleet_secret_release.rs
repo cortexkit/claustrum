@@ -1,6 +1,6 @@
 //! Local secret use against the guard's Applied records, under the vault writer fence.
 
-use super::super::fleet_agent_cards::{ssh_destination, ssh_local_use, CardSubject};
+use super::super::fleet_agent_cards::{ssh_destination, ssh_local_use, CardSubject, OpenCard};
 use super::*;
 use crate::fleet_record_guard::{
     fleet_flow_holder_matches, FleetRecordGuard, FleetSecretUse, VerifiedAgentStamp,
@@ -16,7 +16,18 @@ pub enum FleetAgentUse {
     ApprovalRequired {
         name: String,
         incarnation: String,
+        /// The card the call waits for, or `None` when no card was saved.
+        card: Option<OpenCard>,
     },
+}
+
+/// What a fleet vault holds for one SSH signature.
+pub(super) enum FleetSsh {
+    /// The vault is in forwarded mode, where fleet grants and cards play no part.
+    ForwardedMode,
+    Granted(Grant),
+    /// No grant: the card the call waits for, or `None` when no card was saved.
+    Asked(Option<OpenCard>),
 }
 
 impl EncryptedStore {
@@ -202,6 +213,7 @@ impl EncryptedStore {
                         return Ok(Err(SecretError::NotFound.into()));
                     }
                 };
+                let mut card = None;
                 if let Some(machine) = machine {
                     let guard = FleetRecordGuard::new(machine.into());
                     let candidates = if fresh_card {
@@ -282,15 +294,18 @@ impl EncryptedStore {
                             CardSubject::Secret(&record),
                             now,
                         )? {
-                            Ok(open) => self.note_agent_card_ask(open.as_deref()),
+                            Ok(open) => {
+                                self.note_agent_card_ask(open.as_ref());
+                                card = open;
+                            }
                             // The card producer finds nothing only when the call names no
                             // agent to ask for.
-                            Err(SecretError::NotFound) => {
+                            Err(refusal) if refusal.error == SecretError::NotFound => {
                                 return Ok(Err(SecretUseRefusal::not_found(
-                                    NotFoundReason::NoFonso,
+                                    UseRefusalReason::NoFonso,
                                 )))
                             }
-                            Err(error) => return Ok(Err(error.into())),
+                            Err(refusal) => return Ok(Err(refusal)),
                         }
                     } else {
                         if gated {
@@ -304,6 +319,7 @@ impl EncryptedStore {
                 Ok(Ok(FleetAgentUse::ApprovalRequired {
                     name: call.name.clone(),
                     incarnation: record.incarnation,
+                    card,
                 }))
             })
             .map_err(|_| SecretError::StoreError)?;
@@ -315,8 +331,8 @@ impl EncryptedStore {
 
     /// In a fleet vault, the local `once` grant a settled SSH card left for this exact
     /// request, key and asking scope. Without one, file a local-only card through the
-    /// fleet card producer and return no grant. Outside fleet mode this returns no grant
-    /// and files nothing, so the forwarded path answers as before.
+    /// fleet card producer and return it. Outside fleet mode this files nothing, so the
+    /// forwarded path answers as before.
     pub(super) fn fleet_ssh_grant(
         &self,
         tx: &Transaction<'_>,
@@ -325,12 +341,12 @@ impl EncryptedStore {
         key: &SshRecord,
         now: i64,
         fresh_card: bool,
-    ) -> rusqlite::Result<Result<Option<Grant>, SecretError>> {
+    ) -> rusqlite::Result<Result<FleetSsh, SecretUseRefusal>> {
         let UseTarget::LocalProgram(local) = &call.target else {
-            return Ok(Err(SecretError::InvalidParams));
+            return Ok(Err(SecretError::InvalidParams.into()));
         };
         if !permission_mode_is_fleet(tx)? {
-            return Ok(Ok(None));
+            return Ok(Ok(FleetSsh::ForwardedMode));
         }
         let grant = if fresh_card {
             None
@@ -362,8 +378,8 @@ impl EncryptedStore {
             )
             .optional()?
         };
-        if grant.is_some() {
-            return Ok(Ok(grant));
+        if let Some(grant) = grant {
+            return Ok(Ok(FleetSsh::Granted(grant)));
         }
         let records = FleetRecordTransaction::for_read(tx, self);
         let guard = FleetRecordGuard::new(machine.into());
@@ -381,8 +397,8 @@ impl EncryptedStore {
             now,
         )?;
         Ok(filed.map(|open| {
-            self.note_agent_card_ask(open.as_deref());
-            None
+            self.note_agent_card_ask(open.as_ref());
+            FleetSsh::Asked(open)
         }))
     }
 

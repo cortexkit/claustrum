@@ -1386,8 +1386,10 @@ lowering still needs approval.
 Change these settings through setup or the Safety level picker, or use the
 [daemon's config approval workflow](#keep-this-computers-vault-separate) for local
 changes. The vault records the values the daemon delivers; it never reads these two
-settings directly from `claustrum.jsonc`. A hand edit not
-approved by the daemon does not change them. A refused, invalid or missing delivery
+settings directly from `claustrum.jsonc`. While approval of settings changes is on, a
+hand edit doesn't change them until you approve it. While it is off, the daemon takes
+the file as it is at its next start, so any program that runs as you can relax both
+settings on this computer. A refused, invalid or missing delivery
 does not lower a recorded setting. On an older daemon without the gate, setup and the
 picker cannot change either setting; the last recorded values (or the defaults on a
 fresh install) remain in force. If the vault is stopped, offline `ck auth` keeps using

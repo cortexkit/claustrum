@@ -287,9 +287,7 @@ fn broker_action_phone_body_uses_secret_approve_grammar() {
 
 #[test]
 fn only_secret_approve_takes_digests_and_only_as_a_list_of_strings() {
-    let with = |digests: Value| {
-        json!({"envelope_b64url":"AA", "signature_b64url":"AQ", "digests":digests})
-    };
+    let with = |digests: Value| json!({"envelope_b64url":"AA", "signature_b64url":"AQ", "digests":digests});
     // The list rules belong to the signature check, so any list of strings passes here.
     for list in [json!([]), json!(["one"]), json!(["b", "a", "a"])] {
         let expected: Vec<String> = serde_json::from_value(list.clone()).unwrap();
@@ -305,8 +303,17 @@ fn only_secret_approve_takes_digests_and_only_as_a_list_of_strings() {
         ),
         Ok(PhoneOperation::Approve { digests: None, .. })
     ));
-    for wrong in [json!(null), json!("a"), json!({}), json!([1]), json!(["a", null])] {
-        assert!(parse("secret.approve", &with(wrong.clone())).is_err(), "{wrong}");
+    for wrong in [
+        json!(null),
+        json!("a"),
+        json!({}),
+        json!([1]),
+        json!(["a", null]),
+    ] {
+        assert!(
+            parse("secret.approve", &with(wrong.clone())).is_err(),
+            "{wrong}"
+        );
         let mut params = with(wrong);
         params["card_ref"] = json!("card");
         assert!(parse_signed_desktop_approval(&params).is_err());

@@ -8,7 +8,8 @@ use credentials_core::{
     recovery::passkey_phone::SealParams,
     store::{
         fleet_records::GrantStateReports, flow_entries::valid_connect_ref, EncryptedStore,
-        FleetPageInputs, KeyDeposit, KeyDepositEnvelope, PhoneDeposit, PhoneOperation, SignedDesktopApproval,
+        FleetPageInputs, KeyDeposit, KeyDepositEnvelope, PhoneDeposit, PhoneOperation,
+        SignedDesktopApproval,
     },
     MAX_PROVIDER_ID_LEN,
 };

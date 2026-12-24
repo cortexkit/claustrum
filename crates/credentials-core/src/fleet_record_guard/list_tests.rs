@@ -101,7 +101,10 @@ async fn list_containers_are_stored_and_sent_on_byte_for_byte() {
         applied()
     );
     assert_eq!(effective_ids(&guard, &store).await, [id(2)].into());
-    assert_eq!(effective_ids(&other_guard, &other).await, [id(1), id(2)].into());
+    assert_eq!(
+        effective_ids(&other_guard, &other).await,
+        [id(1), id(2)].into()
+    );
 }
 
 #[tokio::test]
@@ -130,18 +133,15 @@ async fn a_list_container_that_waits_for_the_keys_applies_after_a_restart() {
         calls: &calls,
     };
     guard
-        .recheck(
-            &store,
-            || 21,
-            Recheck::Startup,
-            ready(Some(book)),
-            &reports,
-        )
+        .recheck(&store, || 21, Recheck::Startup, ready(Some(book)), &reports)
         .await
         .unwrap();
     for (key, _) in &grants {
         let held = store.fleet_held_record(key).unwrap().unwrap();
-        assert_eq!((held.phase, held.answer), (RecordPhase::Accepted, applied()));
+        assert_eq!(
+            (held.phase, held.answer),
+            (RecordPhase::Accepted, applied())
+        );
     }
 }
 
@@ -176,8 +176,7 @@ async fn a_valid_list_without_this_records_digest_is_refused() {
         calls: &calls,
     };
     let [(_, first), (_, second)] = card(&secret, &[MACHINE]);
-    let (stranger_key, stranger) =
-        fixtures::device_grant(grant_input(3), FLEET, 10, 100, &secret);
+    let (stranger_key, stranger) = fixtures::device_grant(grant_input(3), FLEET, 10, 100, &secret);
     // The third grant's record and payload beside the list and signature of the other two.
     let text = String::from_utf8(first.clone()).unwrap();
     let (first, second): (Value, Value) = (
@@ -187,8 +186,14 @@ async fn a_valid_list_without_this_records_digest_is_refused() {
     let stranger: Value = serde_json::from_slice(&stranger).unwrap();
     assert_eq!(first["signature"], second["signature"]);
     let forged = text
-        .replace(&first["record"].to_string(), &stranger["record"].to_string())
-        .replace(&first["payload"].to_string(), &stranger["payload"].to_string())
+        .replace(
+            &first["record"].to_string(),
+            &stranger["record"].to_string(),
+        )
+        .replace(
+            &first["payload"].to_string(),
+            &stranger["payload"].to_string(),
+        )
         .into_bytes();
     assert!(!digests(&forged)
         .as_array()
@@ -287,10 +292,9 @@ fn published_list_vectors_replay_through_the_delivery_reader() {
                 first_apply: true,
             },
         )
-        .map(|verified| {
+        .inspect(|verified| {
             assert_eq!(verified.record, decoded.record, "{name}");
             assert_eq!(verified.payload, decoded.payload, "{name}");
-            verified
         })
         .map_err(|refusal| refusal.code())
     };

@@ -152,7 +152,11 @@ pub fn sign_as_list(containers: &[&[u8]], documents: &[String], key: &SigningKey
         })
         .collect();
     let mut digests = documents.to_vec();
-    digests.extend(grants.iter().map(|(record, _)| record.canonical_digest().unwrap()));
+    digests.extend(
+        grants
+            .iter()
+            .map(|(record, _)| record.canonical_digest().unwrap()),
+    );
     digests.sort();
     let signature: Signature = key.sign(&records::list_signing_input(&digests, &signer).unwrap());
     grants

@@ -152,7 +152,13 @@ pub(super) fn kept_reply(
     fingerprint: &str,
     now: i64,
 ) -> rusqlite::Result<Option<Value>> {
-    approval_reply(conn, &phone::hex(&payload_hash(bytes)), fingerprint, false, now)
+    approval_reply(
+        conn,
+        &phone::hex(&payload_hash(bytes)),
+        fingerprint,
+        false,
+        now,
+    )
 }
 
 /// The latest expiry among the stored requests an envelope names, whichever table holds
@@ -574,13 +580,14 @@ impl EncryptedStore {
             let granted = reply["results"]
                 .as_array()
                 .is_some_and(|results| results.iter().any(|item| item["outcome"] == "granted"));
-            let expires_at_ms = latest_request_expiry
-                .filter(|_| granted)
-                .map_or(window_end, |expiry| {
-                    expiry
-                        .saturating_add(GRANTED_REPLY_KEPT_LIMIT_MS)
-                        .max(window_end)
-                });
+            let expires_at_ms =
+                latest_request_expiry
+                    .filter(|_| granted)
+                    .map_or(window_end, |expiry| {
+                        expiry
+                            .saturating_add(GRANTED_REPLY_KEPT_LIMIT_MS)
+                            .max(window_end)
+                    });
             tx.execute(
                 "INSERT INTO secret_approval_replies (envelope_sha256,fingerprint,delete_op,reply,expires_at_ms) VALUES (?1,?2,?3,?4,?5)",
                 rusqlite::params![hash, fingerprint, delete, reply.to_string(), expires_at_ms],

@@ -609,8 +609,8 @@ async fn an_off_target_copy_signed_in_a_list_keeps_its_bytes_until_it_verifies()
     let (_dir, descriptor, store) = secret_rig();
     let signer = key(52);
     let calls = Cell::new(0);
-    let made = [8, 9]
-        .map(|n| fixtures::device_grant(remote_input(n, OTHER), FLEET, 1, UNTIL, &signer));
+    let made =
+        [8, 9].map(|n| fixtures::device_grant(remote_input(n, OTHER), FLEET, 1, UNTIL, &signer));
     let copies = fixtures::sign_as_list(&[&made[0].1, &made[1].1], &[], &signer);
     let unknown = Book {
         keys: vec![],

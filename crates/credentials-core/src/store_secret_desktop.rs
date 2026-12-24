@@ -620,7 +620,8 @@ impl EncryptedStore {
                 },
             };
             let card_ref = approval.card_ref.as_deref();
-            let reply = self.secret_approval_tx(tx, route, authority, bytes, card_ref, false, now)?;
+            let reply =
+                self.secret_approval_tx(tx, route, authority, bytes, card_ref, false, now)?;
             Ok(reply.map(Some))
         })
         .map_err(|_| SecretError::StoreError)?

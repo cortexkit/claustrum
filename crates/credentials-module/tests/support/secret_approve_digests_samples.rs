@@ -450,15 +450,37 @@ async fn secret_approve_digests_samples_are_recorded_from_the_real_routes() {
         let name = |case: &str| format!("{}.{case}", route.name());
 
         let two = card_for(&r.vault, r.vault.key(route));
-        let call = answered(&two, r.vault.key(route), &two.with(r.vault.key(route), &digests[..1]));
-        r.record(&name("list_of_2"), route, &two, call.clone(), AT, granted(&two))
-            .await;
+        let call = answered(
+            &two,
+            r.vault.key(route),
+            &two.with(r.vault.key(route), &digests[..1]),
+        );
+        r.record(
+            &name("list_of_2"),
+            route,
+            &two,
+            call.clone(),
+            AT,
+            granted(&two),
+        )
+        .await;
         // The first reply was lost. The request has expired and nobody signs again.
-        r.record(&name("list_of_2_sent_again"), route, &two, call, LAST_KEPT, granted(&two))
-            .await;
+        r.record(
+            &name("list_of_2_sent_again"),
+            route,
+            &two,
+            call,
+            LAST_KEPT,
+            granted(&two),
+        )
+        .await;
 
         let full = card_for(&r.vault, r.vault.key(route));
-        let call = answered(&full, r.vault.key(route), &full.with(r.vault.key(route), &digests));
+        let call = answered(
+            &full,
+            r.vault.key(route),
+            &full.with(r.vault.key(route), &digests),
+        );
         assert_eq!(call.0["digests"].as_array().unwrap().len(), 32);
         r.record(&name("list_of_32"), route, &full, call, AT, granted(&full))
             .await;
@@ -489,8 +511,15 @@ async fn secret_approve_digests_samples_are_recorded_from_the_real_routes() {
         let single = key.sign(&card.envelope);
         let text = String::from_utf8(card.envelope.clone()).unwrap();
         let call = (params(&card, list.digests.as_deref(), &single), Some(text));
-        r.record(&name("single_signature_with_digests"), route, &card, call, AT, invalid.clone())
-            .await;
+        r.record(
+            &name("single_signature_with_digests"),
+            route,
+            &card,
+            call,
+            AT,
+            invalid.clone(),
+        )
+        .await;
         // A signature over the list, sent without it. The trusted desktop app's unsigned
         // form has no signature at all, so there the member itself is refused.
         let key = r.vault.key(route);
@@ -504,18 +533,39 @@ async fn secret_approve_digests_samples_are_recorded_from_the_real_routes() {
         } else {
             invalid.clone()
         };
-        r.record(&name("list_signature_without_digests"), route, &card, call, AT, expected)
-            .await;
+        r.record(
+            &name("list_signature_without_digests"),
+            route,
+            &card,
+            call,
+            AT,
+            expected,
+        )
+        .await;
         let key = r.vault.key(route);
         let mut call = answered(&card, key, &list);
         call.0.as_object_mut().unwrap().remove("signature_b64url");
-        r.record(&name("digests_without_signature"), route, &card, call, AT, invalid_params.clone())
-            .await;
+        r.record(
+            &name("digests_without_signature"),
+            route,
+            &card,
+            call,
+            AT,
+            invalid_params.clone(),
+        )
+        .await;
         let key = r.vault.key(route);
         let mut call = answered(&card, key, &list);
         call.0["digests"] = Value::Null;
-        r.record(&name("digests_null"), route, &card, call, AT, invalid_params.clone())
-            .await;
+        r.record(
+            &name("digests_null"),
+            route,
+            &card,
+            call,
+            AT,
+            invalid_params.clone(),
+        )
+        .await;
     }
 
     // Only the approval key of this computer answers on its own desktop route.
@@ -524,14 +574,28 @@ async fn secret_approve_digests_samples_are_recorded_from_the_real_routes() {
     let card = card_for(&r.vault, &r.vault.paired_desktop);
     let key = &r.vault.paired_desktop;
     let call = answered(&card, key, &card.with(key, &digests[..1]));
-    r.record("this_computer.key_of_another_device", route, &card, call, AT, invalid.clone())
-        .await;
+    r.record(
+        "this_computer.key_of_another_device",
+        route,
+        &card,
+        call,
+        AT,
+        invalid.clone(),
+    )
+    .await;
     r.vault.remove_this_computers_key();
     let card = card_for(&r.vault, &r.vault.this_computer);
     let key = &r.vault.this_computer;
     let call = answered(&card, key, &card.with(key, &digests[..1]));
-    r.record("this_computer.removed_key", route, &card, call, AT, refused(&card, "pairing_revoked"))
-        .await;
+    r.record(
+        "this_computer.removed_key",
+        route,
+        &card,
+        call,
+        AT,
+        refused(&card, "pairing_revoked"),
+    )
+    .await;
     assert_eq!(r.vault.grants(), 6);
 
     let keys = json!({

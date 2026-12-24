@@ -204,7 +204,11 @@ fn a_list_without_the_envelope_or_of_a_wrong_shape_is_approval_invalid() {
 
         let (digests, signature) = device.sign_list(&bytes, &records(1));
         refuse("list signature without its list", None, &signature);
-        refuse("single signature with a list", Some(&digests), &device.sign(&bytes));
+        refuse(
+            "single signature with a list",
+            Some(&digests),
+            &device.sign(&bytes),
+        );
         let (more, _) = device.sign_list(&bytes, &records(2));
         refuse("signature over another list", Some(&more), &signature);
 
@@ -419,7 +423,10 @@ fn the_local_desktop_route_takes_no_list_while_desktop_approvals_are_off() {
 /// each route, without a new check of the signature, and nothing is granted twice.
 #[test]
 fn a_resent_list_gets_its_first_reply_on_each_route_until_a_day_after_the_request() {
-    for (route, tag) in [("paired", "list-resend-paired"), ("local", "list-resend-local")] {
+    for (route, tag) in [
+        ("paired", "list-resend-paired"),
+        ("local", "list-resend-local"),
+    ] {
         let (_root, store) = desktop_setup(tag);
         let device = Device::P256(consent());
         count_key(&store, &device, route == "local");

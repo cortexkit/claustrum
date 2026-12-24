@@ -208,6 +208,22 @@ fn an_open_request_holds_the_vault_until_its_end() {
 }
 
 #[test]
+fn a_temporary_permission_holds_the_vault_until_its_last_millisecond() {
+    let (_dir, _, store) = ready_rig();
+    agent_grant(&store, "a", "session", "head", "scope", Some(AGENT), "");
+    assert_eq!(
+        attempt_at(&store, FAR_END as u64 - 1),
+        held(AutomaticSwitchHold::PermissionsEnding {
+            ends_at_ms: FAR_END
+        })
+    );
+    assert!(matches!(
+        attempt_at(&store, FAR_END as u64),
+        AutomaticSwitch::Switched { .. }
+    ));
+}
+
+#[test]
 fn each_missing_condition_of_this_vault_holds_it_and_writes_nothing() {
     let cases: [(Change, AutomaticSwitchHold); 7] = [
         (

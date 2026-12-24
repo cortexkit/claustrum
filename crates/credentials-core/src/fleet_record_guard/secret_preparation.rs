@@ -332,7 +332,7 @@ impl FleetRecordGuard {
             else {
                 return Ok(not_found());
             };
-            if tx.port_rule_unsupported(&scope) {
+            if tx.port_rule_unsupported(&scope)? {
                 return Ok(Err(SecretError::SecretPortUnsupported.into()));
             }
             (

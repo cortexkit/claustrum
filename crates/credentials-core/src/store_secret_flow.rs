@@ -75,7 +75,7 @@ impl EncryptedStore {
                     Ok(record) => record,
                     Err(refusal) => return Ok(Err(refusal)),
                 };
-                if self.port_rule_unsupported(&record.scope) {
+                if self.port_rule_unsupported(tx, &record.scope)? {
                     return Ok(Ok(Err(SecretError::SecretPortUnsupported)));
                 }
                 let now = clock();

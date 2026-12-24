@@ -104,7 +104,6 @@ impl FleetRecordGuard {
     ) -> Result<BuiltSecretPermission, SecretError> {
         let record_id = super::fixed_ids::record_id().map_err(|_| SecretError::StoreError)?;
         let machine = self.machine_id();
-        let names_port = input.names_port_or_address();
         let (row, destination, expires_at_ms) = input.into_row(machine, issued_at_ms)?;
         let window_end = issued_at_ms
             .checked_add(SECRET_GRANT_DELIVER_WINDOW_MS)
@@ -123,15 +122,7 @@ impl FleetRecordGuard {
             },
             issued_at_ms,
         )
-        .map_err(|_| {
-            // `cingulate-grant` 0.4 signs no destination with a port or an IP address. Its
-            // next release does, and needs no other change here.
-            if names_port {
-                SecretError::SecretPortUnsupported
-            } else {
-                SecretError::InvalidParams
-            }
-        })?;
+        .map_err(|_| SecretError::InvalidParams)?;
         let payload_digest = payload.payload_digest();
         let record_bytes = Record::Grant(Grant {
             id: record_id.clone(),
@@ -162,16 +153,6 @@ impl FleetRecordGuard {
 }
 
 impl SecretPermissionInput<'_> {
-    fn names_port_or_address(&self) -> bool {
-        match self {
-            Self::Agent { destination, .. } | Self::FlowSecret { destination, .. } => {
-                destination.names_port_or_address()
-            }
-            // A saved key goes only to its provider's own hosts, on port 443.
-            Self::FlowCredential { .. } => false,
-        }
-    }
-
     fn into_row(
         self,
         machine: &str,
@@ -265,6 +246,48 @@ impl SecretPermissionInput<'_> {
     }
 }
 
+/// Whether a permission record can sign a destination with a port or an IP address. Older
+/// versions of `cingulate-grant` refuse both, so ask the crate itself instead of its version.
+pub(crate) fn records_sign_ports() -> bool {
+    static SIGNED: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| {
+        [
+            json!({"host":"host.example","port":8443}),
+            json!({"host":"192.0.2.10"}),
+            json!({"rules":[{"host":"192.0.2.10"},{"host":"host.example","port":8443}]}),
+        ]
+        .iter()
+        .all(record_signs)
+    });
+    *SIGNED
+}
+
+/// Whether the crate encodes a permission for an API key with these rules.
+fn record_signs(rules: &serde_json::Value) -> bool {
+    let location = Some("authorization_bearer");
+    let Ok(scope) = SecretScope::from_input("agent_api_key", rules, location) else {
+        return false;
+    };
+    let machine = "0".repeat(32);
+    let input = SecretPermissionInput::Agent {
+        name: "example",
+        agent_id: "agent-example",
+        duration: AgentPermissionDuration::Permanent { workers: false },
+        destination: &scope,
+    };
+    input.into_row(&machine, 1).is_ok_and(|(row, _, _)| {
+        let grant = GrantInput {
+            grant_id: "0".repeat(32),
+            issuer: "claustrum".into(),
+            decision: Decision::Use,
+            rows: vec![row],
+            computers: vec![machine.clone()],
+            expires_at_ms: None,
+            replaces: Vec::new(),
+        };
+        GrantPayload::encode(grant, 1).is_ok()
+    })
+}
+
 pub(crate) fn secret_destination(scope: &SecretScope) -> Result<SecretDestination, SecretError> {
     let kind = match scope {
         SecretScope::ApiKey { .. } | SecretScope::ApiKeyRules { .. } => SecretKind::AgentApiKey,
@@ -310,4 +333,19 @@ pub(super) fn valid_holders(payload: &GrantPayload, machine: &str) -> bool {
                 _ => false,
             }
     })
+}
+
+#[cfg(test)]
+mod port_tests {
+    use super::*;
+
+    #[test]
+    fn the_port_check_fails_only_for_the_port_or_address() {
+        // Without a port or an address the same record is signed, so a refusal in the check
+        // is about them and not about the rest of its example.
+        assert!(record_signs(&json!({"host":"host.example"})));
+        assert!(record_signs(
+            &json!({"rules":[{"host":"a.example"},{"host":"b.example"}]})
+        ));
+    }
 }

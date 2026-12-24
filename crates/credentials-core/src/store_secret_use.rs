@@ -416,7 +416,7 @@ impl EncryptedStore {
                 last_use: None,
             })));
         }
-        if self.port_rule_unsupported(&record.scope) {
+        if self.port_rule_unsupported(tx, &record.scope)? {
             return Ok(Ok(Err(SecretError::SecretPortUnsupported)));
         }
         pending(
@@ -1263,7 +1263,7 @@ impl EncryptedStore {
         }
         phone::sweep(tx, &self.audit_key, now)?;
         let GrantChoice::Available(grant) = grant else {
-            if self.port_rule_unsupported(&record.scope) {
+            if self.port_rule_unsupported(tx, &record.scope)? {
                 return Ok(Forwarded::Answer(Err(SecretError::SecretPortUnsupported)));
             }
             return Ok(Forwarded::Answer(

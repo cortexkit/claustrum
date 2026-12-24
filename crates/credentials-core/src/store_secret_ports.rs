@@ -14,13 +14,25 @@ impl EncryptedStore {
         self.approvals_show_ports.store(shown, Ordering::SeqCst);
     }
 
-    /// Whether a rule in this scope would reach an approval card that can't show it.
-    pub(crate) fn port_rule_unsupported(&self, scope: &SecretScope) -> bool {
-        scope.names_port_or_address() && !self.approvals_shows_ports()
+    /// Whether this scope names a port or an IP address that this vault can't use yet.
+    pub(crate) fn port_rule_unsupported(
+        &self,
+        conn: &rusqlite::Connection,
+        scope: &SecretScope,
+    ) -> rusqlite::Result<bool> {
+        Ok(scope.names_port_or_address() && !self.takes_port_rules(conn)?)
     }
 
-    pub(super) fn approvals_shows_ports(&self) -> bool {
-        self.approvals_show_ports.load(Ordering::SeqCst)
+    /// Whether a secret with a port or an IP address could be used after it is saved:
+    /// Approvals must show such a rule, and with fleet permissions the signed permission
+    /// record must be able to hold it.
+    pub(crate) fn takes_port_rules(&self, conn: &rusqlite::Connection) -> rusqlite::Result<bool> {
+        use crate::{
+            fleet_record_guard::secret_permission::records_sign_ports,
+            store::fleet_records::secrets::permission_mode_is_fleet,
+        };
+        Ok(self.approvals_show_ports.load(Ordering::SeqCst)
+            && (!permission_mode_is_fleet(conn)? || records_sign_ports()))
     }
 
     /// The `(host, port)` targets, other than port 443, of the named API keys. A name

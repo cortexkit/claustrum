@@ -244,9 +244,14 @@ pub(crate) fn secret_scope(
 }
 
 impl FleetRecordTransaction<'_, '_> {
-    /// Whether a card for this scope would reach an Approvals that can't show it.
-    pub(crate) fn port_rule_unsupported(&self, scope: &SecretScope) -> bool {
-        self.store.port_rule_unsupported(scope)
+    /// [`EncryptedStore::port_rule_unsupported`] in this transaction.
+    pub(crate) fn port_rule_unsupported(&self, scope: &SecretScope) -> rusqlite::Result<bool> {
+        self.store.port_rule_unsupported(self.tx, scope)
+    }
+
+    /// [`EncryptedStore::takes_port_rules`] in this transaction.
+    pub(crate) fn takes_port_rules(&self) -> rusqlite::Result<bool> {
+        self.store.takes_port_rules(self.tx)
     }
 
     /// The preparation behind a delivered record, which must match it byte for byte. A

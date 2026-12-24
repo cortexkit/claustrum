@@ -248,6 +248,56 @@ fn a_vault_that_takes_no_deposit_offers_no_ports_in_its_list() {
 }
 
 #[test]
+fn with_fleet_permissions_ports_are_taken_only_if_the_record_can_sign_them() {
+    use crate::fleet_record_guard::{
+        AgentPermissionDuration, FleetRecordGuard, SecretPermissionInput,
+    };
+    let (_root, store) = setup("ports-fleet-records");
+    store.set_approvals_show_ports(true);
+    let offered = || {
+        let list = store.secret_desktop_list(|| 1_000).unwrap();
+        list.get("rule_ports").cloned()
+    };
+    assert_eq!(offered(), Some(json!(true)));
+    store
+        .with_raw_conn(|conn| conn.execute("UPDATE secret_permission_state SET mode='fleet'", []))
+        .unwrap();
+    for fields in [
+        json!({"host":"nas.home.example","port":8443}),
+        json!({"host":"192.0.2.10"}),
+        json!({"rules":[{"host":"2001:db8::1","port":8443},{"host":"x.test"}]}),
+    ] {
+        // The record a use of this key would need, built the way the vault builds it.
+        let scope = SecretScope::from_input("agent_api_key", &fields, Some(BEARER)).unwrap();
+        let input = SecretPermissionInput::Agent {
+            name: "nas",
+            agent_id: "agent-A",
+            duration: AgentPermissionDuration::Hour,
+            destination: &scope,
+        };
+        let signed = FleetRecordGuard::new(FP.into())
+            .build_secret_permission(&"a".repeat(32), 1_700_000_000_000, vec![], input)
+            .is_ok();
+        assert_eq!(offered(), signed.then_some(json!(true)), "{fields}");
+        match save(&store, "nas", fields.clone()) {
+            Ok(_) => {
+                assert!(signed, "{fields} was saved but can't be used");
+                store
+                    .secret_operator_delete_audited("nas", "fixture")
+                    .unwrap();
+            }
+            Err(refused) => {
+                assert!(!signed, "{fields} could be used but was refused");
+                assert_eq!(refused.wire_code(), Some("secret_port_unsupported"));
+                assert_eq!(list(&store), Vec::<Value>::new());
+            }
+        }
+    }
+    // Names on port 443 go on as before.
+    save(&store, "plain", json!({"host":"x.test"})).unwrap();
+}
+
+#[test]
 fn secret_use_takes_only_the_exact_port() {
     let (_root, store) = setup("ports-use");
     store.set_approvals_show_ports(true);

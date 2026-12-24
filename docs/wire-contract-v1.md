@@ -6120,18 +6120,41 @@ whatever its path.
 {"status":"approval_required","request_id":"01HF7YAT000000000000000001","statement_b64url":"eyJhZ2VudF9pZCI6ImFnZW50LUEiLCJjb3ZlcmFnZSI6InNjb3BlIiwiZHVyYXRpb25zIjpbIm9uY2UiLCJob3VyIiwic2Vzc2lvbiIsInBlcm1hbmVudCJdLCJtZW1iZXJfaWQiOiJmZWQtY29tcHV0ZXI6MjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIiLCJyZXF1ZXN0X2V4cGlyZXNfYXRfbXMiOjE3MDAwMDA2MDAwMDAsInJlcXVlc3RfaWQiOiIwMUhGN1lBVDAwMDAwMDAwMDAwMDAwMDAwMSIsInNjb3BlIjp7ImVwb2NoIjo3LCJraW5kIjoiaGVhZCIsIm93bmVyIjoicmVzZXJ2ZWQ6cHJlZnJvbnRhbC1jb3JlIiwicmVmIjoiSCJ9LCJzZWNyZXQiOnsiaW5jYXJuYXRpb24iOiIwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDE0OSIsImtpbmQiOiJhZ2VudF9hcGlfa2V5IiwibmFtZSI6ImtleSJ9LCJ1c2UiOnsiaG9zdCI6IngudGVzdCIsImxvY2F0aW9uIjoiaGVhZGVyOlgtQXBpLUtleSIsInBhdGhfcHJlZml4IjoiL3JlcG9zL2EifSwidiI6ImNrLXNlY3JldC11c2Utc3RhdGVtZW50L3YxIn0","expires_at_ms":1700000600000}
 ```
 
-In fleet mode, an eligible call with no live grant replies exactly
-`{"status":"approval_required"}`, with no `request_id`, `statement_b64url`, or
-`expires_at_ms`. The vault files the card itself through `consent.request` as
-`reserved:claustrum`; callers never receive or file a fleet statement. Repeating a call
-while its card is open files no second card. For an SSH signature or `sudo`, that means the
-same use: the same program, target, command and working directory, and for SSH the same key.
+In fleet mode, an eligible call with no live grant replies
+`{"status":"approval_required","request_id":"<id>","expires_at_ms":<ms>}`. The vault files
+the card itself through `consent.request` as `reserved:claustrum`; callers never receive or
+file a fleet statement, so there is never a `statement_b64url`. The two members name the
+open card: `request_id` is its request, and `expires_at_ms` is when it ends. While the
+person's answer is being checked the card is still open, and `expires_at_ms` can be the
+later time by which that answer must have arrived. Both members are present, or neither.
+Neither means that no card was saved for the call: the person's group of computers has no
+name on this vault yet, the caller's stamp is older than one the vault has already seen, or
+this computer has no machine id. The same reply answers `secret.ssh_sign` and a local
+program such as `sudo`.
+
+Repeating a call while its card is open files no second card and names the same
+`request_id`. For an SSH signature or `sudo`, that means the same use: the same program,
+target, command and working directory, and for SSH the same key.
+
+**How a caller waits.** It repeats the same call about every 2 seconds. The wait ends with
+`released` (`signed` for `secret.ssh_sign`), with `pending_limit` and `reason: "declined"`,
+or when `request_id` changes: the earlier card is then over without a yes, and this call has
+filed the next one. A module that waits this way declares `secret-use-fleet/v1` in
+`capabilities.provides`. A vault moves to fleet mode only when AFT, and Cerebellum where it
+is installed, declare it (see [Secrets switch admin
+operations](#secrets-switch-admin-operations)). The [recorded
+calls](../crates/credentials-module/tests/fixtures/secret-use-fleet-v1/README.md) hold each
+of these ends.
 
 When no card can be filed, the call is refused `pending_limit` instead of answering
 `approval_required`: past the limits in step 6 below, and for 60 seconds after the person
 declined a card for the same Fonso and secret (SSH and `sudo` included). After those 60
 seconds a new call files a new card with a new request id; the declined request stays
-declined. The refusal carries no time to wait.
+declined. The refusal carries no time to wait. Within those 60 seconds it has
+`"reason":"declined"` beside `code` and `class`, for `reserved:aft` and
+`reserved:cerebellum` only, on `secret.use` and `secret.ssh_sign`. Past the limits there is
+no `reason`. A vault in forwarded mode and a home that answers another computer never send
+it.
 
 The vault deletes a closed card and its request 30 days after its deadline. It keeps the
 prepared record behind a permission that is still accepted or that a recovery has yet to
@@ -6186,7 +6209,7 @@ one case per reason for each of the two callers.
 | 4 | target mismatch | `not_found`, reason `other_destination` |
 | 5 | a live grant covers the call | `released` |
 | 6 | this vault's member id is unset | `secret_setup_incomplete` (`permanent`) |
-| 6 | otherwise | `approval_required`, or `pending_limit` (`transient`) past 8 live requests per mapped scope or 64 in total, or in fleet mode within 60 seconds of a decline |
+| 6 | otherwise | `approval_required`, or `pending_limit` (`transient`) past 8 live requests per mapped scope or 64 in total, or in fleet mode within 60 seconds of a decline (reason `declined`) |
 | any | a store failure or failed release-audit commit | `store_error` (`transient`); nothing is released and no `once` grant is consumed |
 
 Steps 1 to 4 create no pending request. Two disclosures to the trusted sender are
@@ -6875,7 +6898,7 @@ the message is fixed text and never echoes the request.
 | `policy_identity_agent_mismatch` | `permanent` | result error | `manifest.approve` only (§17): a GitHub App in the successor policy is attested for a different Fonso |
 | `policy_frozen` | `permanent` | result error | `manifest.approve` is disabled while bot permissions are moving to grants; finish or cancel the move first |
 | `grants_mode` | `permanent` | result error | `manifest.approve` is unavailable after the switch to grants |
-| `pending_limit` | `transient` | result error | too many live approval requests (8 per mapped scope, 64 in total), or in fleet mode the person declined this Fonso and secret less than 60 seconds ago |
+| `pending_limit` | `transient` | result error | too many live approval requests (8 per mapped scope, 64 in total), or in fleet mode the person declined this Fonso and secret less than 60 seconds ago (then with `reason: "declined"` for AFT and Cerebellum) |
 | `grant_revocations_pending` | `transient` | result error | the vault is applying delayed removals after startup, account change or a recovery; nothing was released |
 | `store_error` | `transient` | result error | a store or audit-commit failure; nothing changed and nothing was released |
 | `permissions_operator_required` | none | transport Error | `permissions.list` or `permissions.revoke` from a caller other than `reserved:cingulate` or the MAC-authenticated operator; body per `permissions/v1` |
@@ -7327,7 +7350,9 @@ The signature above is a 64-byte framing placeholder. Tests verify a real signat
 over the exact packet. In forwarded mode, without a grant, the reply has the same
 four members as `use.result.approval_required`, with a `ck-secret-local-use-statement/v1`
 statement carrying the vault-authored key identity and fingerprint, not a secret name.
-Fleet mode uses the status-only reply and agent attribution rule described for `secret.use`.
+Fleet mode uses the reply described for `secret.use`, with `request_id` and `expires_at_ms`
+and without a statement, its `pending_limit` with `reason: "declined"`, its way to wait and
+its agent attribution rule.
 
 Every `ck-secret-local-use-statement/v1` statement carries `agent_id`: a string
 when the scope names a Fonso, or `null` otherwise. Sudo statements carry

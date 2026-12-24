@@ -1,7 +1,7 @@
 use super::*;
 use crate::agent_secret::{
-    AskingScope, NotFoundReason, SecretError, SecretMaterial, SecretScope, SecretSender, SecretUse,
-    SecretUseRefusal, MAX_SECRET_PENDING_PER_SCOPE, MAX_SECRET_PENDING_TOTAL,
+    AskingScope, SecretError, SecretMaterial, SecretScope, SecretSender, SecretUse,
+    SecretUseRefusal, UseRefusalReason, MAX_SECRET_PENDING_PER_SCOPE, MAX_SECRET_PENDING_TOTAL,
     SECRET_PENDING_LIFETIME_LIMIT_MS,
 };
 use crate::store::fleet_records::secrets::permission_mode_is_fleet;
@@ -10,6 +10,8 @@ use serde_json::{json, Value};
 
 #[path = "store_fleet_secret_release.rs"]
 mod fleet_release;
+use super::fleet_agent_cards::OpenCard;
+use fleet_release::FleetSsh;
 #[path = "store_secret_flow.rs"]
 mod flow;
 pub use fleet_release::FleetAgentUse;
@@ -48,14 +50,14 @@ pub(super) struct Refusal {
 
 impl Refusal {
     /// The reason an agent sender may be told, or none for a detail it cannot act on.
-    fn reason(&self) -> Option<NotFoundReason> {
+    fn reason(&self) -> Option<UseRefusalReason> {
         match self.detail {
             // A damaged record is checked before its kind, so giving it its own answer
             // would reveal a secret of a kind the sender never receives.
             "unknown_name" | "corrupt" | "sealed_scope" | "kind" => {
-                Some(NotFoundReason::UnknownName)
+                Some(UseRefusalReason::UnknownName)
             }
-            "target" => Some(NotFoundReason::OtherDestination),
+            "target" => Some(UseRefusalReason::OtherDestination),
             _ => None,
         }
     }
@@ -65,7 +67,7 @@ impl Refusal {
 /// covers is an unknown secret rather than a known one with another destination.
 fn selection_refused(error: SecretError) -> SecretUseRefusal {
     if error == SecretError::NotFound {
-        SecretUseRefusal::not_found(NotFoundReason::UnknownName)
+        SecretUseRefusal::not_found(UseRefusalReason::UnknownName)
     } else {
         error.into()
     }
@@ -548,18 +550,20 @@ impl EncryptedStore {
         clock: impl Fn() -> i64,
     ) -> Result<SecretUseOutcome, SecretError> {
         self.ssh_sign_reply(call, asking_member, None, false, clock)
+            .map_err(|refusal| refusal.error)
     }
 
     /// A local `secret.ssh_sign` on computer `machine`, asked from the caller's own scope
     /// `asking`. A fleet vault with no local grant for it files a local-only fleet card and
-    /// answers `approval_required`; a vault in forwarded mode answers as `secret_ssh_sign`.
+    /// answers `approval_required` with that card; a vault in forwarded mode answers as
+    /// `secret_ssh_sign`.
     pub fn secret_ssh_sign_on_machine(
         &self,
         call: &agent_secret::SecretSshSign,
         machine: &str,
         asking: &AskingScope,
         clock: impl Fn() -> i64,
-    ) -> Result<SecretUseOutcome, SecretError> {
+    ) -> Result<SecretUseOutcome, SecretUseRefusal> {
         self.ssh_sign_reply(
             call,
             LOCAL_ASKING_MEMBER,
@@ -574,7 +578,7 @@ impl EncryptedStore {
         call: &agent_secret::SecretSshSign,
         fleet: Option<(&str, &AskingScope)>,
         clock: impl Fn() -> i64,
-    ) -> Result<SecretUseOutcome, SecretError> {
+    ) -> Result<SecretUseOutcome, SecretUseRefusal> {
         self.ssh_sign_reply(call, LOCAL_ASKING_MEMBER, fleet, true, clock)
     }
 
@@ -585,7 +589,7 @@ impl EncryptedStore {
         fleet: Option<(&str, &AskingScope)>,
         fresh_card: bool,
         clock: impl Fn() -> i64,
-    ) -> Result<SecretUseOutcome, SecretError> {
+    ) -> Result<SecretUseOutcome, SecretUseRefusal> {
         let answer = self.ssh_sign_run(
             call,
             asking_member,
@@ -604,7 +608,7 @@ impl EncryptedStore {
                 reply,
                 last_use: None,
             }),
-            Ok(ForwardedUse::Sealed(_)) => Err(SecretError::StoreError),
+            Ok(ForwardedUse::Sealed(_)) => Err(SecretError::StoreError.into()),
             Err(never) => match never {},
         }
     }
@@ -638,8 +642,10 @@ impl EncryptedStore {
             seal,
             clock,
         )
+        .map_err(|refusal| refusal.error)
     }
 
+    /// Only a refusal in a fleet vault's own local path carries a reason.
     fn ssh_sign_run<E>(
         &self,
         ssh: &agent_secret::SecretSshSign,
@@ -648,7 +654,7 @@ impl EncryptedStore {
         fresh_card: bool,
         seal: impl FnOnce(&Value) -> Result<SealedRelease, E>,
         clock: impl Fn() -> i64,
-    ) -> Result<Result<ForwardedUse, E>, SecretError> {
+    ) -> Result<Result<ForwardedUse, E>, SecretUseRefusal> {
         let (request, fleet, fresh_card_until) = match transport {
             SshRelease::Local(fleet) => (None, fleet, None),
             SshRelease::Forwarded(request, fresh_card_until) => {
@@ -657,16 +663,17 @@ impl EncryptedStore {
         };
         let call = ssh.as_secret_use();
         if call.sender != SecretSender::Aft {
-            return Err(SecretError::NotFound);
+            return Err(SecretError::NotFound.into());
         }
         agent_secret::validate_ssh_card_key_id(&ssh.key)?;
         crate::signing::validate_signing_input(&ssh.key, ssh.data.as_bytes())
             .map_err(|_| SecretError::InvalidParams)?;
         self.validate_local_use(&call, &ssh.local_use, clock())?;
         if !ssh.local_use.is_ssh() || ssh.data.user() != ssh.local_use.user() {
-            return Err(SecretError::InvalidParams);
+            return Err(SecretError::InvalidParams.into());
         }
         let mut seal_failure = None;
+        let mut refused = None;
         let answer = self.fenced_forwarded_release(fresh_card_until, |tx| {
             if let Some(request) = request {
                 if !request.member_grant_is_live(tx)? { return Ok(Forwarded::Answer(Err(SecretError::NotFound))); }
@@ -678,10 +685,16 @@ impl EncryptedStore {
             if let Some(request) = request.filter(|_| !fresh_card) {
                 if let Some(answer) = replay(tx, self, request, aad_hash.as_deref().expect("receipt hash"), &record.incarnation, &[ReceiptGrant::Agent, ReceiptGrant::Once], now)? { return Ok(answer); }
             }
+            let mut card = None;
             let fleet_grant = match fleet {
                 Some(fleet) => match self.fleet_ssh_grant(tx, &call, fleet, &record, now, fresh_card)? {
-                    Ok(grant) => grant,
-                    Err(error) => return Ok(Forwarded::Answer(Err(error))),
+                    Ok(FleetSsh::Granted(grant)) => Some(grant),
+                    Ok(FleetSsh::Asked(open)) => { card = open; None }
+                    Ok(FleetSsh::ForwardedMode) => None,
+                    Err(refusal) => {
+                        refused = Some(refusal);
+                        return Ok(Forwarded::Answer(Err(refusal.error)));
+                    }
                 },
                 None => None,
             };
@@ -695,6 +708,9 @@ impl EncryptedStore {
             }
             phone::sweep(tx, &self.audit_key, now)?;
             let GrantChoice::Available(grant) = grant else {
+                if card.is_some() {
+                    return Ok(Forwarded::Answer(Ok(ForwardedUse::Reply(OpenCard::approval_required(card.as_ref())))));
+                }
                 return Ok(Forwarded::Answer(pending(tx, &call, asking_member, &record.incarnation, None, Some(&record.fingerprint), now)?.map(|o| ForwardedUse::Reply(o.reply))));
             };
             let pem = std::str::from_utf8(record.record.payload.expose()).map_err(|_| rusqlite_err("invalid signing key"))?;
@@ -719,11 +735,14 @@ impl EncryptedStore {
         if let Some(error) = seal_failure {
             return Ok(Err(error));
         }
+        if let Some(refusal) = refused {
+            return Err(refusal);
+        }
         match answer? {
-            Forwarded::Answer(answer) => answer.map(Ok),
-            Forwarded::Refused(refusal) => {
-                Err(self.refuse_secret_target(&call.name, call.sender, &call.target, refusal))
-            }
+            Forwarded::Answer(answer) => Ok(Ok(answer?)),
+            Forwarded::Refused(refusal) => Err(self
+                .refuse_secret_target(&call.name, call.sender, &call.target, refusal)
+                .into()),
         }
     }
 
@@ -1677,7 +1696,7 @@ fn pending(
     // here had no computer to file for, so it gets no card.
     if permission_mode_is_fleet(tx)? {
         return Ok(Ok(SecretUseOutcome {
-            reply: json!({"status":"approval_required"}),
+            reply: OpenCard::approval_required(None),
             last_use: None,
         }));
     }

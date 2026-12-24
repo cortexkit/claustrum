@@ -2387,7 +2387,7 @@ console.log('2 Node Ed25519 verification checks passed');
                 store.secret_use(&local, || V2_NOW),
                 Err(agent_secret::SecretUseRefusal {
                     error: SecretError::NotFound,
-                    reason: Some(agent_secret::NotFoundReason::OtherDestination)
+                    reason: Some(agent_secret::UseRefusalReason::OtherDestination)
                 })
             ));
             let mut https = v2_call();
@@ -2396,7 +2396,7 @@ console.log('2 Node Ed25519 verification checks passed');
                 store.secret_use(&https, || V2_NOW),
                 Err(agent_secret::SecretUseRefusal {
                     error: SecretError::NotFound,
-                    reason: Some(agent_secret::NotFoundReason::OtherDestination)
+                    reason: Some(agent_secret::UseRefusalReason::OtherDestination)
                 })
             ));
             assert!(agent_secret::validate_flow_methods(&sudo("apt").target, None).is_err());

@@ -357,7 +357,8 @@ impl Vault {
             let crate::secret_use::UseAnswer::Reply(reply) = answer else {
                 panic!("expected a local use reply");
             };
-            assert_eq!(reply, json!({"status":"approval_required"}));
+            assert_eq!(reply["status"], "approval_required");
+            assert!(reply["request_id"].is_string());
         }
 
         // File each card with Approvals as the filing pass does, then answer it from the

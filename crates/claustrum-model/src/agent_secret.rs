@@ -176,11 +176,11 @@ impl UnusableKeyReason {
     }
 }
 
-/// Why an agent's `secret.use` was `not_found`, in words its sender may repeat to a
-/// person. Only the two agent senders are told, because they already know the name and
-/// target they asked for; every other caller keeps the bare `not_found`.
+/// Why an agent's use was refused, in words its sender may repeat to a person. Only the two
+/// agent senders are told, because they already know the name and target they asked for;
+/// every other caller keeps the bare refusal. All but the last explain a `not_found`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum NotFoundReason {
+pub enum UseRefusalReason {
     /// The sender can use no saved secret with that name. A secret of a kind the sender
     /// never receives and an unreadable record answer the same, so the sender does not
     /// learn that either exists.
@@ -190,14 +190,18 @@ pub enum NotFoundReason {
     OtherDestination,
     /// The stamp maps to no asking scope, or names no agent where the vault needs one.
     NoFonso,
+    /// `pending_limit` because the person has just declined this agent and secret, not
+    /// because too many requests are open.
+    Declined,
 }
 
-impl NotFoundReason {
+impl UseRefusalReason {
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::UnknownName => "unknown_name",
             Self::OtherDestination => "other_destination",
             Self::NoFonso => "no_fonso",
+            Self::Declined => "declined",
         }
     }
 }
@@ -207,15 +211,24 @@ impl NotFoundReason {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SecretUseRefusal {
     pub error: SecretError,
-    /// Present only when `error` is [`SecretError::NotFound`].
-    pub reason: Option<NotFoundReason>,
+    /// Present only when `error` is [`SecretError::NotFound`], or [`SecretError::PendingLimit`]
+    /// after a decline.
+    pub reason: Option<UseRefusalReason>,
 }
 
 impl SecretUseRefusal {
-    pub const fn not_found(reason: NotFoundReason) -> Self {
+    pub const fn not_found(reason: UseRefusalReason) -> Self {
         Self {
             error: SecretError::NotFound,
             reason: Some(reason),
+        }
+    }
+
+    /// No new card is filed so soon after the person declined one.
+    pub const fn declined() -> Self {
+        Self {
+            error: SecretError::PendingLimit,
+            reason: Some(UseRefusalReason::Declined),
         }
     }
 }

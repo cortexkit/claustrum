@@ -237,7 +237,10 @@ fn every_command_path_handles_json_or_names_it_in_the_refusal() {
                 let output = home.run(AUTH, &args);
                 assert!(output.status.success(), "{output:?}");
                 let json = serde_json::from_slice::<serde_json::Value>(&output.stdout).unwrap();
-                assert_eq!(json, serde_json::json!({"key_source": null, "open": false}));
+                assert_eq!(
+                    json,
+                    serde_json::json!({"key_source": null, "open": false, "never_used": false})
+                );
             }
             "list" | "status" | "sync status" => {
                 let vault = Home::new();

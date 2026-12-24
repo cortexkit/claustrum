@@ -66,8 +66,8 @@ mod password;
 mod source_record;
 pub use aside::{aside_folder, finish_setting_aside, set_key_aside, set_vault_aside};
 pub use choice::{
-    choose_key_source, key_status, look_at_recovery_custody, preflight_recovery_custody, KeyChoice,
-    RefusedSource,
+    choose_key_source, key_status, look_at_recovery_custody, preflight_recovery_custody,
+    try_key_file, KeyChoice, RefusedSource,
 };
 pub use native::{CredentialManager, SecretService, SystemCredential};
 pub(crate) use password::install_recovered;

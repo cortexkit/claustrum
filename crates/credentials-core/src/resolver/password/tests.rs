@@ -1,10 +1,19 @@
 use super::*;
-use crate::resolver::{self, OperatorPathStore};
+use crate::resolver::{
+    self,
+    aside::{finish_setting_aside_with, set_vault_aside_with},
+    memory_stores::{descriptor, names, Stores},
+    OperatorPathStore,
+};
 use crate::store::EncryptedStore;
 use crate::test_support::TestTempDir;
-use cortexkit_store::{open_sqlite, Isolation, SqliteStore, StorageBackend, StorageDescriptor};
+use cortexkit_store::{
+    acquire_store_lease, open_sqlite, Isolation, SqliteStore, StorageBackend, StorageDescriptor,
+};
+use std::collections::HashMap;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
 
 /// The cheapest settings that a file may have, so a test spends no time on them.
 const CHEAP: Cost = Cost {
@@ -556,4 +565,156 @@ fn a_missing_or_empty_password_file_is_a_fault_and_not_a_locked_vault() {
         .load_slot(&vault.dir, KeySlot::Current)
         .unwrap()
         .is_none());
+}
+
+fn set_aside(vault: &Vault) -> Result<PathBuf, MasterKeyError> {
+    let stores = Stores::new(&[]);
+    let lease = acquire_store_lease(&descriptor(&vault.dir)).unwrap();
+    set_vault_aside_with(&vault.dir, "2026-12-24", lease, true, "linux", &|source| {
+        stores.backend(source)
+    })
+}
+
+#[test]
+fn a_locked_vault_set_aside_takes_its_sealed_file_along_and_opens_under_its_old_name() {
+    let (vault, key) = Vault::bootstrapped("aside");
+    drop(vault.open_store());
+    let sealed = std::fs::read(vault.file()).unwrap();
+    vault.restart_computer();
+    let aside = set_aside(&vault).unwrap();
+    assert!(!vault.dir.exists());
+    assert_eq!(
+        names(&vault.root),
+        [
+            "claustrum.aside-2026-12-24",
+            "claustrum.aside-2026-12-24-key"
+        ]
+    );
+    let aside_key = vault.root.join("claustrum.aside-2026-12-24-key");
+    assert_eq!(std::fs::read(aside_key.join(FILE_NAME)).unwrap(), sealed);
+
+    std::fs::rename(aside, &vault.dir).unwrap();
+    std::fs::rename(aside_key, vault.file().parent().unwrap()).unwrap();
+    let store = PasswordStore::system();
+    store
+        .unlock(&vault.dir, &password(FIRST), Some(key.key_id()))
+        .unwrap();
+    assert!(vault.opens_with(FIRST, &key));
+}
+
+#[test]
+fn a_sealed_file_that_a_stopped_move_left_behind_is_removed_later_and_no_other_file_is() {
+    let (vault, _) = Vault::bootstrapped("aside-stopped");
+    drop(vault.open_store());
+    let sealed = std::fs::read(vault.file()).unwrap();
+    let aside = set_aside(&vault).unwrap();
+    // As if the program had been stopped before it removed the old file.
+    let folder = KeyFolder::for_vault(&aside).unwrap();
+    std::fs::create_dir(&vault.dir).unwrap();
+    KeyFolder::for_vault(&vault.dir)
+        .unwrap()
+        .replace(FILE_NAME, &sealed)
+        .unwrap();
+    std::fs::remove_dir(&vault.dir).unwrap();
+    let finish = || {
+        let stores = Stores::new(&[]);
+        finish_setting_aside_with(&vault.dir, "linux", &|source| stores.backend(source)).unwrap();
+    };
+    finish();
+    assert!(!vault.file().parent().unwrap().exists());
+    assert!(!vault.dir.exists() && aside.exists());
+    assert_eq!(
+        folder.read(FILE_NAME, MAX_FILE_BYTES).unwrap(),
+        Some(sealed)
+    );
+
+    // Another vault's file in the same place stays.
+    std::fs::create_dir(&vault.dir).unwrap();
+    PasswordStore::system()
+        .bootstrap_with(&vault.dir, &password(SECOND), CHEAP)
+        .unwrap();
+    let other = std::fs::read(vault.file()).unwrap();
+    finish();
+    assert_eq!(std::fs::read(vault.file()).unwrap(), other);
+}
+
+#[test]
+fn a_vault_stays_when_its_sealed_file_cannot_be_copied() {
+    use std::os::unix::fs::PermissionsExt;
+    let (vault, key) = Vault::bootstrapped("aside-unsafe");
+    drop(vault.open_store());
+    let mode = |mode| {
+        std::fs::set_permissions(vault.file(), std::fs::Permissions::from_mode(mode)).unwrap();
+    };
+    mode(0o644);
+    assert!(matches!(
+        set_aside(&vault),
+        Err(MasterKeyError::KeyPathUnsafe(_))
+    ));
+    assert_eq!(names(&vault.root), ["claustrum", "claustrum-key"]);
+    mode(0o600);
+    assert!(vault.opens_with(FIRST, &key));
+}
+
+/// A key memory whose names a test can look at. Without `reads` it takes a key and has
+/// none when asked, as a kernel that drops keys at once.
+struct Kept {
+    keys: Arc<Mutex<HashMap<String, WrappingKey>>>,
+    reads: bool,
+}
+
+impl KeyMemory for Kept {
+    fn get(&self, name: &str) -> Result<Option<WrappingKey>, MasterKeyError> {
+        let kept = self.keys.lock().unwrap().get(name).cloned();
+        Ok(kept.filter(|_| self.reads))
+    }
+    fn put(&self, name: &str, key: &WrappingKey) -> Result<(), MasterKeyError> {
+        self.keys.lock().unwrap().insert(name.into(), key.clone());
+        Ok(())
+    }
+    fn forget(&self, name: &str) -> Result<(), MasterKeyError> {
+        self.keys.lock().unwrap().remove(name);
+        Ok(())
+    }
+}
+
+#[test]
+fn a_new_password_is_tried_out_without_leaving_anything_behind() {
+    let (vault, key) = Vault::bootstrapped("trial");
+    let before = std::fs::read(vault.file()).unwrap();
+    for reads in [true, false] {
+        let keys = Arc::<Mutex<HashMap<_, _>>>::default();
+        let store = PasswordStore {
+            memory: Box::new(Kept {
+                keys: keys.clone(),
+                reads,
+            }),
+        };
+        let tried = store.try_new_password_with(&vault.dir, &password(SECOND), CHEAP);
+        assert_eq!(tried.is_ok(), reads);
+        assert!(keys.lock().unwrap().is_empty());
+        assert_eq!(names(&vault.root), ["claustrum", "claustrum-key"]);
+    }
+    assert_eq!(std::fs::read(vault.file()).unwrap(), before);
+    assert!(vault.opens_with(FIRST, &key));
+}
+
+#[test]
+fn a_tried_password_sets_up_a_new_vault_and_never_replaces_a_key() {
+    let vault = Vault::new("tried");
+    let store = PasswordStore::system();
+    let new = store
+        .try_new_password_with(&vault.dir, &password(FIRST), CHEAP)
+        .unwrap();
+    let key = store.bootstrap_tried(&vault.dir, &new).unwrap();
+    assert!(vault.opens_with(FIRST, &key));
+    // Also not one that a stopped first setup left without a record.
+    for _ in 0..2 {
+        assert!(matches!(
+            store.bootstrap_tried(&vault.dir, &new),
+            Err(MasterKeyError::KeyAlreadyProvisioned(_))
+        ));
+        let _ = std::fs::remove_file(vault.dir.join("key-source"));
+    }
+    assert!(vault.opens_with(FIRST, &key));
 }

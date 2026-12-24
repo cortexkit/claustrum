@@ -1,8 +1,12 @@
 //! Where the vault keeps its master key: what `bootstrap --check` found, and `key status`.
 
-use super::{resolve_data_dir, resolver, CliError, FlagSpec, KeySource, ParsedOptions};
+use super::{
+    resolve_data_dir, resolver, store_path_in, CliError, FlagSpec, KeySource, ParsedOptions,
+};
+use credentials_core::store::vault_never_held_anything;
 use resolver::KeyChoice;
 use serde_json::json;
+use std::path::Path;
 
 /// The way that is left when nothing on this computer keeps the key safe by itself.
 const PASSWORD: &str = "password";
@@ -39,10 +43,12 @@ pub(super) fn help_text(verb: &str) -> &'static str {
     match verb {
         "key status" => {
             "ck auth key status [--json]\n\n\
-            \x20 --json  print key_source and open as JSON\n\n\
+            \x20 --json  print key_source, open and never_used as JSON\n\n\
             NOTES\n\
             Shows where the vault keeps its master key, and whether it can be read now.\n\
-            Changes nothing and works while the vault runs.\n\n\
+            Changes nothing and works while the vault runs.\n\
+            never_used is true only for a vault that never held anything of yours. Such\n\
+            a vault can start again with ck auth bootstrap --replace-empty.\n\n\
             keychain            macOS: your login keychain\n\
             credential-manager  Windows: Credential Manager\n\
             secret-service      Linux: the keyring of your desktop\n\
@@ -109,6 +115,13 @@ fn choice_text(choice: &KeyChoice) -> String {
     text
 }
 
+/// Whether a vault is there and never held anything. This only reads and takes no lease, so
+/// a running vault may store something right after it. That does no harm:
+/// `bootstrap --replace-empty` looks again under the lease before it moves the vault.
+fn never_used(data_dir: &Path) -> bool {
+    store_path_in(data_dir).is_file() && vault_never_held_anything(data_dir)
+}
+
 fn cmd_status(globals: &ParsedOptions, json: bool) -> Result<(), CliError> {
     let (data_dir, _) = resolve_data_dir(globals)?;
     let key_path = globals.optional("--key-path").map(std::path::PathBuf::from);
@@ -118,6 +131,7 @@ fn cmd_status(globals: &ParsedOptions, json: bool) -> Result<(), CliError> {
         let answer = json!({
             "key_source": status.as_ref().map(|(source, _)| source.name()),
             "open": status.as_ref().is_some_and(|(_, open)| open.is_ok()),
+            "never_used": never_used(&data_dir),
         });
         println!("{answer}");
         return Ok(());

@@ -280,7 +280,9 @@ pub(super) fn help_text(verb: &str) -> &'static str {
             vault into --data-dir or the default vault directory. A vault there that\n\
             never held anything moves aside by itself. One that holds something stays,\n\
             unless you give --set-aside: then it moves with its key to a folder named\n\
-            <vault folder>.aside-<date> beside it, and still opens there.\n\
+            <vault folder>.aside-<date> beside it, and still opens there. A vault with\n\
+            a password doesn't open there: first give its folder and its key's folder\n\
+            (the same name with -key at the end) their old names back.\n\
             Use ck account human-token --output <file> to create the account file.\n\
             Use --computer with a 32-character lowercase hex id to select a backup\n\
             computer when more than one has a recoverable vault.\n\n\

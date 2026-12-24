@@ -98,7 +98,10 @@ fn a_newer_linux_without_a_keyring_encrypts_the_key_by_itself() {
     assert_eq!(computer.json(CHECK), found);
     assert!(!computer.data_home().exists(), "a check leaves nothing");
     let status = computer.json(&["key", "status", "--json"]);
-    assert_eq!(status, json!({"key_source": null, "open": false}));
+    assert_eq!(
+        status,
+        json!({"key_source": null, "open": false, "never_used": false})
+    );
     assert!(!computer.data_home().exists());
 
     let output = computer.ck(&["bootstrap"]);
@@ -121,7 +124,7 @@ fn a_newer_linux_without_a_keyring_encrypts_the_key_by_itself() {
     );
     assert_eq!(
         computer.json(&["key", "status", "--json"]),
-        json!({"key_source": "system-credential", "open": true})
+        json!({"key_source": "system-credential", "open": true, "never_used": true})
     );
 
     // A second run keeps the key and its way, also when the system doesn't answer.
@@ -131,7 +134,7 @@ fn a_newer_linux_without_a_keyring_encrypts_the_key_by_itself() {
     assert_eq!(computer.json(CHECK)["existing"], true);
     assert_eq!(
         computer.json(&["key", "status", "--json"]),
-        json!({"key_source": "system-credential", "open": false})
+        json!({"key_source": "system-credential", "open": false, "never_used": true})
     );
     let status = computer.ck(&["key", "status"]);
     assert!(status.status.success());

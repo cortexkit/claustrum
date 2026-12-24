@@ -283,6 +283,8 @@ pub(super) struct Candidate<'a> {
     created_at_ms: i64,
     pub(super) version: u64,
     pub(super) stream: Option<&'a Retained>,
+    /// The item this one was copied from, in a hand-over or after a restore.
+    from: Option<String>,
     value: SyncValue,
 }
 
@@ -406,6 +408,7 @@ pub(super) fn read_live<'a>(
                 version: item.version,
                 created_at_ms: item.created_at_ms,
                 stream: None,
+                from: item.from.map(|from| from.item_id),
                 value,
             });
         } else {
@@ -430,6 +433,7 @@ pub(super) fn read_live<'a>(
                             version: item.version,
                             created_at_ms: item.created_at_ms,
                             stream: Some(peer),
+                            from: item.from.as_ref().map(|from| from.item_id.clone()),
                             value,
                         });
                 } else {
@@ -473,6 +477,71 @@ fn has_different_values(candidates: &[Candidate<'_>]) -> bool {
         rest.iter()
             .any(|other| !first.value.equal_group(&other.value))
     })
+}
+
+/// The candidate this computer serves. A key in use stays in use: only its own change,
+/// or a person's choice, moves the row to another value. The earliest counts only
+/// where nothing is served yet, or the value in use is gone.
+fn served<'c, 'a>(
+    candidates: &'c [Candidate<'a>],
+    backing: Option<&String>,
+    current: impl FnOnce() -> Option<SyncValue>,
+) -> Option<&'c Candidate<'a>> {
+    if !has_different_values(candidates) {
+        return candidates.first();
+    }
+    let in_use = backing
+        .and_then(|backing| {
+            let find = |matches: &dyn Fn(&Candidate<'a>) -> bool| {
+                candidates.iter().find(|candidate| matches(candidate))
+            };
+            // The item itself, a copy that took its place, or the item of the computer
+            // that replaced it.
+            find(&|c| &c.id == backing)
+                .or_else(|| find(&|c| c.from.as_ref() == Some(backing)))
+                .or_else(|| {
+                    find(&|c| {
+                        c.stream
+                            .and_then(|peer| peer.list.as_ref())
+                            .is_some_and(|list| list.replaces(backing))
+                    })
+                })
+        })
+        .or_else(|| {
+            let current = current()?;
+            candidates
+                .iter()
+                .find(|candidate| candidate.value.equal_group(&current))
+        });
+    // Of several equal copies every computer names the same one.
+    in_use.map_or(candidates.first(), |in_use| {
+        candidates
+            .iter()
+            .find(|candidate| candidate.value.equal_group(&in_use.value))
+    })
+}
+
+/// Whether any of these items holds another value than the row.
+fn differs<'c, 'a: 'c>(
+    name: &ItemName,
+    mut candidates: impl Iterator<Item = &'c Candidate<'a>>,
+    row: &sync_local::RowValue,
+) -> bool {
+    let value = eligible_value(name, row);
+    candidates.any(|candidate| {
+        value
+            .as_ref()
+            .is_none_or(|value| !candidate.value.equal_group(value))
+    })
+}
+
+fn eligible_value(name: &ItemName, row: &sync_local::RowValue) -> Option<SyncValue> {
+    match row {
+        sync_local::RowValue::Eligible { bytes, .. } => serde_json::from_slice(bytes)
+            .ok()
+            .and_then(|value| decode_value(name, &value)),
+        _ => None,
+    }
 }
 
 fn refuse_person_change_on_conflict(candidates: &[Candidate<'_>]) -> bool {
@@ -660,6 +729,38 @@ impl EncryptedStore {
         })?)
     }
 
+    /// Item id and payload of a credential's live sync items, own and received, and
+    /// whether each is the one in use.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn live_sync_payloads_for_test(
+        &self,
+        id: &str,
+    ) -> Result<Vec<(String, Vec<u8>, bool)>, StoreOpError> {
+        Ok(self.store.with_read(|conn| {
+            let retained = apply::load_retained(conn, &self.key)?;
+            let mut live = read_live(conn, &self.key, "", &retained)?;
+            let name = ItemName {
+                domain: Domain::Credential,
+                id: id.into(),
+            };
+            let in_use = backings(conn)?.remove(&name);
+            Ok(live
+                .by_name
+                .remove(&name)
+                .unwrap_or_default()
+                .into_iter()
+                .filter_map(|candidate| match candidate.value {
+                    SyncValue::Credential(value) => {
+                        let used = in_use.as_ref() == Some(&candidate.id);
+                        let payload = value.record.payload.expose().to_vec();
+                        Some((candidate.id, payload, used))
+                    }
+                    SyncValue::Secret(..) => None,
+                })
+                .collect())
+        })?)
+    }
+
     /// Before building an ordinary outgoing list for this recipient, require
     /// `Ok(true)`. `Ok(false)` records `own_item_unreadable`; an error also
     /// blocks publication. Do not gate key entries, `ended`, or empty abandon
@@ -713,71 +814,117 @@ impl EncryptedStore {
         is_current_peer: impl Fn(&str, &str, &str) -> bool,
         still_current: impl FnOnce() -> bool,
     ) -> Result<bool, StoreOpError> {
-        Ok(self.fenced_write(|tx| {
-            if !still_current() {
-                return Ok(false);
-            }
-            let Some(own_box) = own_box(tx)? else {
-                return Ok(false);
-            };
-            let retained = apply::load_retained(tx, &self.key)?;
-            let live = read_live(tx, &self.key, &own_box, &retained)?;
-            let mut changed = false;
-            let mut stmt = tx.prepare(
-                "SELECT o.item_id, o.domain, o.name, o.version FROM sync_owned_items o
-                 WHERE EXISTS (SELECT 1 FROM sync_deletion_memory d WHERE d.item_id = o.item_id
-                               AND d.version = o.version AND d.cause IN ('note', 'handover'))",
-            )?;
-            let rows = stmt.query_map([], |r| {
-                Ok((
-                    r.get::<_, String>(0)?,
-                    Domain::from_db(&r.get::<_, String>(1)?)?,
-                    r.get::<_, String>(2)?,
-                    get_sql_uint::<u64>(r, 3)?,
-                ))
-            })?;
-            for (id, domain, name, version) in rows.collect::<rusqlite::Result<Vec<_>>>()? {
-                let mut author = None;
-                for peer in &retained {
-                    if peer.list.as_ref().is_some_and(|list| {
-                        list.notes_versions()
-                            .any(|(target, v)| target == id && v == version)
-                    }) {
-                        author = tx.query_row(
+        let (changed, _) = self.fenced_write_after_commit(
+            |tx| {
+                if !still_current() {
+                    return Ok((false, Vec::new()));
+                }
+                let Some(own_box) = own_box(tx)? else {
+                    return Ok((false, Vec::new()));
+                };
+                let retained = apply::load_retained(tx, &self.key)?;
+                let revived = super::memory::revive_unanswered_tx(tx, &retained, |peer, owner| {
+                    is_current_peer(&peer.fingerprint, &peer.stream_key, owner)
+                })?;
+                let updated = if revived {
+                    self.sync_materialize_tx(tx, &retained, &own_box, None, now_ms())?
+                } else {
+                    Vec::new()
+                };
+                let changed =
+                    self.prepare_lists_tx(tx, &own_box, &retained, recipients, &is_current_peer)?;
+                Ok((revived || changed, updated))
+            },
+            |(_, credentials)| {
+                for id in credentials {
+                    self.prune_token_key_runtime(id);
+                }
+            },
+        )?;
+        Ok(changed)
+    }
+
+    fn prepare_lists_tx(
+        &self,
+        tx: &Transaction<'_>,
+        own_box: &str,
+        retained: &[Retained],
+        recipients: &[(&str, &str, &str)],
+        is_current_peer: &impl Fn(&str, &str, &str) -> bool,
+    ) -> rusqlite::Result<bool> {
+        let live = read_live(tx, &self.key, own_box, retained)?;
+        let mut changed = false;
+        // A note above the version here names one this vault had before a restore.
+        // Showing the older one again would only be refused as a broken history.
+        let mut stmt = tx.prepare(
+            "SELECT o.item_id, o.domain, o.name, o.version FROM sync_owned_items o
+             WHERE EXISTS (SELECT 1 FROM sync_deletion_memory d WHERE d.item_id = o.item_id
+                           AND d.version >= o.version AND d.cause IN ('note', 'handover'))",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                Domain::from_db(&r.get::<_, String>(1)?)?,
+                r.get::<_, String>(2)?,
+                get_sql_uint::<u64>(r, 3)?,
+            ))
+        })?;
+        for (id, domain, name, version) in rows.collect::<rusqlite::Result<Vec<_>>>()? {
+            let mut author = None;
+            for peer in retained {
+                if peer.list.as_ref().is_some_and(|list| {
+                    list.notes_versions()
+                        .any(|(target, v)| target == id && v >= version)
+                }) {
+                    author = tx
+                        .query_row(
                             "SELECT box FROM sync_peers WHERE fingerprint = ?1 AND stream_key = ?2",
-                            params![peer.fingerprint, peer.stream_key], |r| r.get::<_, String>(0),
-                        ).optional()?;
-                        break;
-                    }
-                }
-                retire_owned_item_tx(tx, &id)?;
-                self.sync_row_audit(
-                    tx,
-                    domain.name(&name),
-                    author.as_deref().unwrap_or(&own_box),
-                    AuditOp::SyncReplaced,
-                )?;
-                changed = true;
-            }
-            for candidates in live.by_name.values() {
-                for (candidate, winner) in groups(candidates) {
-                    if candidate.stream.is_none()
-                        && candidate.id != winner.id
-                        && winner.stream.is_none_or(|peer| {
-                            is_current_peer(&peer.fingerprint, &peer.stream_key, winner.owner)
-                                && peer.list.as_ref().is_some_and(|list| {
-                                    list.for_you.holds(&candidate.id, candidate.version)
-                                })
-                        })
-                    {
-                        retire_owned_item_tx(tx, &candidate.id)?;
-                        changed = true;
-                    }
+                            params![peer.fingerprint, peer.stream_key],
+                            |r| r.get::<_, String>(0),
+                        )
+                        .optional()?;
+                    break;
                 }
             }
-            changed |= apply::prune_replace_notes(tx, &retained, recipients, &is_current_peer)?;
-            Ok(changed)
-        })?)
+            retire_owned_item_tx(tx, &id)?;
+            // If the item was only taken over, tell the others so. Seeing it leave
+            // this vault's list, they would otherwise take the value for deleted
+            // and refuse the copy that carries it on.
+            tx.execute(
+                "INSERT INTO sync_replace_notes (item_id, version, owner, handover)
+                 SELECT ?1, ?2, ?3, 1 WHERE NOT EXISTS (
+                     SELECT 1 FROM sync_deletion_memory
+                     WHERE item_id = ?1 AND version >= ?2 AND cause = 'note')
+                 ON CONFLICT(item_id, version) DO NOTHING",
+                params![id, sql_i64(version)?, own_box],
+            )?;
+            self.sync_row_audit(
+                tx,
+                domain.name(&name),
+                author.as_deref().unwrap_or(own_box),
+                AuditOp::SyncReplaced,
+            )?;
+            changed = true;
+        }
+        for candidates in live.by_name.values() {
+            for (candidate, winner) in groups(candidates) {
+                if candidate.stream.is_none()
+                    && candidate.id != winner.id
+                    && winner.stream.is_none_or(|peer| {
+                        is_current_peer(&peer.fingerprint, &peer.stream_key, winner.owner)
+                            && peer.list.as_ref().is_some_and(|list| {
+                                list.for_you.holds(&candidate.id, candidate.version)
+                            })
+                    })
+                {
+                    retire_owned_item_tx(tx, &candidate.id)?;
+                    changed = true;
+                }
+            }
+        }
+        changed |= apply::prune_replace_notes(tx, retained, recipients, is_current_peer)?;
+        changed |= super::memory::forget_old_deletions_tx(tx, retained, now_ms())?;
+        Ok(changed)
     }
 
     /// Project candidate metadata for a name that the caller may already list.
@@ -803,7 +950,68 @@ impl EncryptedStore {
         name: SyncName<'_>,
         expected: Option<&[SyncResolveCandidate]>,
     ) -> rusqlite::Result<Result<(), StoreOpError>> {
-        self.review_person_sync_change(conn, name, expected, |_| Ok(()))
+        self.review_person_sync_change(conn, name, expected, false, |_, _| Ok(()))
+    }
+
+    /// Check a change that keeps the name on this computer only. Unlike other changes
+    /// it is allowed while the live values differ, because it chooses none of them.
+    pub fn check_keep_here_sync_change(
+        &self,
+        domain: &str,
+        id: &str,
+        items: Option<&[SyncResolveCandidate]>,
+    ) -> Result<(), StoreOpError> {
+        self.store.with_read(|conn| {
+            let name = Domain::from_db(domain)?.name(id);
+            self.check_keep_here_sync_change_tx(conn, name, items)
+        })?
+    }
+
+    pub(in crate::store) fn check_keep_here_sync_change_tx(
+        &self,
+        conn: &Connection,
+        name: SyncName<'_>,
+        expected: Option<&[SyncResolveCandidate]>,
+    ) -> rusqlite::Result<Result<(), StoreOpError>> {
+        self.review_person_sync_change(conn, name, expected, true, |_, _| Ok(()))
+    }
+
+    /// Whether a live item of this name holds another value than the row here.
+    pub(in crate::store) fn sync_values_differ(
+        &self,
+        conn: &Connection,
+        name: SyncName<'_>,
+    ) -> rusqlite::Result<bool> {
+        let (domain, id) = name.parts();
+        let item_name = ItemName {
+            domain: Domain::from_db(domain)?,
+            id: id.into(),
+        };
+        let retained = apply::load_retained(conn, &self.key)?;
+        let live = read_live(conn, &self.key, "", &retained)?;
+        let current = sync_local::row_value(conn, &self.key, name)?;
+        Ok(live
+            .by_name
+            .get(&item_name)
+            .is_some_and(|candidates| differs(&item_name, candidates.iter(), &current)))
+    }
+
+    /// Prepare the notes for a change that keeps the name on this computer only. The
+    /// other computers delete their copies of the value kept here. While the values
+    /// differ nobody chose one, so no note is written against theirs.
+    pub(in crate::store) fn prepare_keep_here_sync_change_tx(
+        &self,
+        tx: &Transaction<'_>,
+        name: SyncName<'_>,
+        expected: Option<&[SyncResolveCandidate]>,
+    ) -> rusqlite::Result<Result<(), StoreOpError>> {
+        self.review_person_sync_change(tx, name, expected, true, |candidates, differ| {
+            if differ {
+                rebuild_live_peer_refs(tx, name, [])
+            } else {
+                rebuild_live_peer_refs(tx, name, live_peers(candidates))
+            }
+        })
     }
 
     /// Whether a person's change to this name reaches other computers: the name has
@@ -846,7 +1054,7 @@ impl EncryptedStore {
         name: SyncName<'_>,
         expected: Option<&[SyncResolveCandidate]>,
     ) -> rusqlite::Result<Result<(), StoreOpError>> {
-        self.review_person_sync_change(tx, name, expected, |candidates| {
+        self.review_person_sync_change(tx, name, expected, false, |candidates, _| {
             rebuild_live_peer_refs(tx, name, live_peers(candidates))
         })
     }
@@ -856,7 +1064,8 @@ impl EncryptedStore {
         tx: &Connection,
         name: SyncName<'_>,
         expected: Option<&[SyncResolveCandidate]>,
-        prepare: impl FnOnce(&[Candidate<'_>]) -> rusqlite::Result<()>,
+        keeps_here: bool,
+        prepare: impl FnOnce(&[Candidate<'_>], bool) -> rusqlite::Result<()>,
     ) -> rusqlite::Result<Result<(), StoreOpError>> {
         let unsynced = || {
             if expected.is_some() {
@@ -880,7 +1089,7 @@ impl EncryptedStore {
         let live = read_live(tx, &self.key, &own_box, &retained)?;
         let Some(candidates) = live.by_name.get(&item_name) else {
             if expected.is_none() {
-                prepare(&[])?;
+                prepare(&[], false)?;
             }
             return Ok(unsynced());
         };
@@ -901,10 +1110,18 @@ impl EncryptedStore {
         if !(valid_sync_items(expected) && resolve::matches_live_items(candidates, expected)) {
             return Ok(Err(StoreOpError::SyncChangeStale));
         }
-        if refuse_person_change_on_conflict(candidates) {
+        let differ = if keeps_here {
+            differs(&item_name, candidates.iter(), &current)
+        } else {
+            refuse_person_change_on_conflict(candidates)
+        };
+        // This vault can also be the one that looks after a removed computer's value.
+        // Leaving sync would delete that value everywhere, so it needs a choice.
+        let own = candidates.iter().filter(|c| c.stream.is_none());
+        if differ && !(keeps_here && !differs(&item_name, own, &current)) {
             return Ok(Err(StoreOpError::SyncConflictUnresolved { count: 1 }));
         }
-        prepare(candidates)?;
+        prepare(candidates, differ)?;
         Ok(Ok(()))
     }
 
@@ -998,18 +1215,19 @@ impl EncryptedStore {
                 |r| r.get::<_, bool>(0),
             )?;
             let can_remove = backing.is_some_and(|id| !live.unavailable.contains(id));
+            let served = served(candidates, backing, || eligible_value(name, &current));
             if !held
                 && self.sync_materialize_name_tx(
                     tx,
                     name,
-                    candidates.first(),
+                    served,
                     &current,
                     ApplyRow {
                         can_remove,
                         writer_box: Some(
                             source
                                 .map(|ctx| ctx.writer_box)
-                                .or_else(|| candidates.first().map(|candidate| candidate.owner))
+                                .or_else(|| served.map(|candidate| candidate.owner))
                                 .unwrap_or(own_box),
                         ),
                         now,
@@ -1124,7 +1342,12 @@ impl EncryptedStore {
                 return Ok(false);
             }
             let changed = match name.domain {
-                Domain::Credential => credentials::remove_credential_rows_tx(tx, id)?.is_some(),
+                Domain::Credential => {
+                    if is_switched_off(tx, id)? {
+                        edit_switched_off_tx(tx, |ids| ids.insert(id.to_owned()))?;
+                    }
+                    credentials::remove_credential_rows_tx(tx, id)?.is_some()
+                }
                 Domain::Secret => delete_secret_tx(tx, id)?,
             };
             let sync_name = name.as_name();
@@ -1138,12 +1361,7 @@ impl EncryptedStore {
             }
             return Ok(changed);
         };
-        let current_value = match current {
-            RowValue::Eligible { bytes, .. } => serde_json::from_slice(bytes)
-                .ok()
-                .and_then(|value| decode_value(name, &value)),
-            _ => None,
-        };
+        let current_value = eligible_value(name, current);
         let changed = match &winner.value {
             SyncValue::Credential(value) => {
                 let old_value = match &current_value {
@@ -1292,15 +1510,21 @@ impl EncryptedStore {
             if !equal_payload {
                 super::fleet_records::secrets::invalidate_credential_pin(tx, id)?;
             }
+            // The state is this computer's own. Only a person here switches a key back
+            // on, and only a new value ends `needs_reauth`.
             tx.execute(
-                "UPDATE credentials SET record_version = ?2, key_id = ?3, state = 'active', stale_pending = 0, envelope = ?4, updated_at_ms = ?5
+                "UPDATE credentials SET record_version = ?2, key_id = ?3, envelope = ?4, updated_at_ms = ?5,
+                     state = CASE WHEN ?6 OR state = 'retired' THEN state ELSE 'active' END,
+                     stale_pending = CASE WHEN ?6 THEN stale_pending ELSE 0 END
                  WHERE credential_id = ?1",
-                params![id, sql_i64(record.record_version)?, self.key_id.to_hex(), blob, now],
+                params![id, sql_i64(record.record_version)?, self.key_id.to_hex(), blob, now, equal_payload],
             )?;
             write_token_end_tx(tx, id, &record)?;
             credentials::write_mcp_resource(tx, id, &record)?;
-            clear_intent_tx(tx, id)?;
-            delete_local_condition_tx(tx, id)?;
+            if !equal_payload {
+                clear_intent_tx(tx, id)?;
+                delete_local_condition_tx(tx, id)?;
+            }
             if existing.and_then(|old| old.categories.as_ref()) != Some(categories) {
                 tx.execute(
                     "DELETE FROM credential_categories WHERE credential_id = ?1",
@@ -1315,6 +1539,8 @@ impl EncryptedStore {
                 bump_grants_generation_tx(tx)?;
             }
         } else {
+            let switched_off =
+                is_switched_off(tx, id)? | edit_switched_off_tx(tx, |ids| ids.remove(id))?;
             credentials::remove_credential_rows_tx(tx, id)?;
             self.insert_prepared_record_in_tx(tx, id, &record, now, Some(categories))?
                 .map_err(|_| rusqlite_err("sync credential insert failed"))?;
@@ -1322,6 +1548,12 @@ impl EncryptedStore {
                 "UPDATE credentials SET created_by = ?2 WHERE credential_id = ?1",
                 params![id, format!("sync:{owner}")],
             )?;
+            if switched_off {
+                tx.execute(
+                    "UPDATE credentials SET state = 'retired' WHERE credential_id = ?1",
+                    [id],
+                )?;
+            }
         }
         tx.execute(
             "DELETE FROM sync_credential_labels WHERE credential_id = ?1",
@@ -1382,6 +1614,45 @@ impl EncryptedStore {
         }
         Ok(true)
     }
+}
+
+/// Credentials a person switched off here whose rows sync then removed. Another
+/// computer's edit can arrive as a removal first and a new item later, so the
+/// choice has to outlive the row. A local write of the name ends it.
+const SWITCHED_OFF: &str = "sync.switched_off";
+
+fn is_switched_off(conn: &Connection, id: &str) -> rusqlite::Result<bool> {
+    conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM credentials WHERE credential_id = ?1 AND state = 'retired')",
+        [id],
+        |r| r.get(0),
+    )
+}
+
+fn edit_switched_off_tx(
+    tx: &Transaction<'_>,
+    edit: impl FnOnce(&mut BTreeSet<String>) -> bool,
+) -> rusqlite::Result<bool> {
+    let mut ids: BTreeSet<String> = federation_store::read_setting(tx, SWITCHED_OFF)?
+        .and_then(|stored| serde_json::from_str(&stored).ok())
+        .unwrap_or_default();
+    let changed = edit(&mut ids);
+    if changed {
+        let stored = serde_json::to_string(&ids)
+            .map_err(|_| rusqlite_err("could not encode switched-off credentials"))?;
+        federation_store::write_setting_tx(tx, SWITCHED_OFF, &stored)?;
+    }
+    Ok(changed)
+}
+
+/// A person or module on this computer wrote the credential, so its new row stands.
+pub(in crate::store) fn forget_switched_off_tx(
+    tx: &Transaction<'_>,
+    id: &str,
+) -> rusqlite::Result<()> {
+    // The person's write must not fail over this leftover.
+    let _ = edit_switched_off_tx(tx, |ids| ids.remove(id));
+    Ok(())
 }
 
 fn delete_secret_tx(tx: &Transaction<'_>, name: &str) -> rusqlite::Result<bool> {

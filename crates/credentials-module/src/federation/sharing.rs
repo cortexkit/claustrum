@@ -76,6 +76,8 @@ pub struct SharingTombstone {
 /// A validated full snapshot, never a partial list salvaged from malformed data.
 #[derive(Debug)]
 pub struct VaultSharingSnapshot {
+    /// This computer's own fingerprint.
+    pub own_fingerprint: String,
     pub members: Vec<VaultSharingMember>,
     pub enabled: bool,
     pub devices: Vec<(String, String)>,
@@ -99,6 +101,13 @@ fn check_snapshot(body: &Value) -> Result<VaultSharingSnapshot, &'static str> {
     if !is_lower_hex_sha256(&snapshot.identity.static_public_key_hex) {
         return Err("identity_key");
     }
+    let Lookup::Found(own_member) = decode_self_member(body) else {
+        return Err("identity_key");
+    };
+    let own_fingerprint = own_member
+        .strip_prefix("fed-computer:")
+        .ok_or("identity_key")?
+        .to_owned();
     let mut fingerprints = BTreeSet::new();
     let mut members = Vec::new();
     let mut enabled = false;
@@ -162,6 +171,7 @@ fn check_snapshot(body: &Value) -> Result<VaultSharingSnapshot, &'static str> {
     }
     tombstones.sort_by(|a, b| a.member_id.cmp(&b.member_id));
     Ok(VaultSharingSnapshot {
+        own_fingerprint,
         members,
         enabled,
         devices,

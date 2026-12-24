@@ -247,7 +247,8 @@ mod tests {
             Some((1, false))
         );
         assert_eq!(condition(&store, A, "retained_repaired"), Some((1, false)));
-        payload_is(&store, SHARED, b"repaired shared");
+        // B's value came into use while A's list could not be read, and stays in use.
+        payload_is(&store, SHARED, b"second writer updated");
         payload_is(&store, ALONE, b"repaired alone");
     }
 

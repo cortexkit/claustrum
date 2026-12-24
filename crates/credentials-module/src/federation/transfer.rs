@@ -149,6 +149,9 @@ pub enum Ineligible {
     RemoteRecord,
     /// A gateway key whose settings and secret must remain in its home vault.
     Gateway,
+    /// A key the person keeps on this computer only. The receiving vault would share
+    /// it with every other computer.
+    ThisComputerOnly,
 }
 
 impl Ineligible {
@@ -162,6 +165,7 @@ impl Ineligible {
             Self::TransferKey => "transfer_key",
             Self::RemoteRecord => "remote_record",
             Self::Gateway => "gateway",
+            Self::ThisComputerOnly => "this_computer_only",
         }
     }
 }
@@ -489,6 +493,17 @@ impl TransferRefusal {
         Self {
             reason: Some(why.reason()),
             ..Self::new("transfer_ineligible", "permanent")
+        }
+    }
+
+    fn this_computer_only() -> Self {
+        Self {
+            admin_detail: Some(
+                "this key is kept on this computer only; clear that mark before sending it \
+                 to another computer"
+                    .into(),
+            ),
+            ..Self::ineligible(Ineligible::ThisComputerOnly)
         }
     }
 
@@ -1359,6 +1374,14 @@ impl Transfers {
         if row.state == OutgoingTransferState::Abandoned {
             return Err(TransferRefusal::new("transfer_abandoned", "permanent"));
         }
+        // The key can have been marked after the first attempt to send it.
+        if self
+            .store
+            .is_this_computer_only(&row.credential_id)
+            .map_err(|_| TransferRefusal::store_error())?
+        {
+            return Err(TransferRefusal::this_computer_only());
+        }
         Ok(self.deliver_row(&row, budget).await)
     }
 
@@ -1382,6 +1405,13 @@ impl Transfers {
             .is_some()
         {
             return Err(TransferRefusal::ineligible(Ineligible::Gateway));
+        }
+        if self
+            .store
+            .is_this_computer_only(credential_id)
+            .map_err(|_| TransferRefusal::store_error())?
+        {
+            return Err(TransferRefusal::this_computer_only());
         }
         let record = match self.store.get(credential_id) {
             Ok(record) => record,

@@ -135,10 +135,30 @@ fn keep_only_here(
     draft: &mut Draft,
     id: &str,
 ) -> rusqlite::Result<()> {
-    if store.has_live_sync_items(conn, super::super::SyncName::Credential(id))? {
+    keep_name_only_here(
+        store,
+        conn,
+        draft,
+        super::super::SyncName::Credential(id),
+        id.into(),
+    )
+}
+
+fn keep_name_only_here(
+    store: &EncryptedStore,
+    conn: &Connection,
+    draft: &mut Draft,
+    name: super::super::SyncName<'_>,
+    shown: String,
+) -> rusqlite::Result<()> {
+    if store.has_live_sync_items(conn, name)? {
         draft
             .effects
-            .insert(WideningEffect::KeepOnlyHere(id.into()));
+            .insert(if store.sync_values_differ(conn, name)? {
+                WideningEffect::KeepOwnValueHere(shown)
+            } else {
+                WideningEffect::KeepOnlyHere(shown)
+            });
     }
     Ok(())
 }
@@ -151,12 +171,13 @@ fn keep_secret_only_here(
     draft: &mut Draft,
     name: &str,
 ) -> rusqlite::Result<()> {
-    if store.has_live_sync_items(conn, super::super::SyncName::Secret(name))? {
-        draft
-            .effects
-            .insert(WideningEffect::KeepOnlyHere(format!("secret {name}")));
-    }
-    Ok(())
+    keep_name_only_here(
+        store,
+        conn,
+        draft,
+        super::super::SyncName::Secret(name),
+        format!("secret {name}"),
+    )
 }
 
 pub(super) fn display_names(conn: &Connection, draft: &Draft) -> BTreeMap<Principal, String> {

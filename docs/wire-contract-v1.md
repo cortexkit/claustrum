@@ -1907,9 +1907,19 @@ When the name has live sync items, the request carries `items`, the reviewed set
 from the row's `sync.items`, checked as for `admin.remove`. The refusals are
 those of the [reviewed sync set table](#changing-a-synced-name):
 a set that no longer matches is `not_found/permanent`, a request without `items`
-is `statement_outdated/permanent`, and different live values are
-`sync_conflict_unresolved/permanent`. Nothing changes on a refusal. A name with
-no live sync items needs no `items`. Setting the mark on a name with live sync
+is `statement_outdated/permanent`. Nothing changes on a refusal. A name with
+no live sync items needs no `items`.
+
+Different live values do not refuse the mark. This computer keeps the value it
+serves and retires only its own item; it sends no note about the others' items, so
+the other computers keep their values and no longer have a conflict because of this
+one. The confirmation then says
+`Stop syncing <credential-id>; all other computers keep their own values`.
+One case still refuses with `sync_conflict_unresolved/permanent`: this vault also
+owns another value of the name, taken over from a removed computer. Leaving sync
+would delete that value everywhere, so the person chooses first.
+
+Setting the mark on a name with live sync
 items deletes copies on other computers, so at Careful and Locked it requires
 `operator.confirm` with the summary
 `Stop syncing <credential-id> and delete it from all other computers`.
@@ -1968,7 +1978,7 @@ computer that holds only a received copy, the copy stays here and the owner
 deletes its original. A name with live sync items needs the reviewed `items`,
 with the same refusals: a set that no longer matches is `not_found/permanent`,
 a missing set is `statement_outdated/permanent`, and different live values are
-`sync_conflict_unresolved/permanent`. At Careful and Locked a name with live
+handled as for a key. At Careful and Locked a name with live
 items requires `operator.confirm` with the summary
 `Stop syncing secret <name> and delete it from all other computers`.
 A secret that never synced is only marked, with no notes and no prompt.
@@ -3129,7 +3139,10 @@ migration cannot read a store that holds a `seal` grant's operation name.
 A rotating OAuth login stays on one **home** vault A. Vault B keeps a remote record and
 fetches only an access token; it never stores the token in its database or receives an
 OAuth struct or refresh token. Static credentials instead use an explicitly accepted sealed
-transfer. There is no automatic static-credential synchronization or remote-record chaining.
+transfer, or travel through [vault item sync](#vault-item-sync-v1) between a person's own
+paired computers. A transferred key that is not marked "this computer only" on the receiving
+vault takes part in that sync there like any other key. A remote record's home always holds the login
+itself, never another remote record.
 
 ### Callosum vault-sharing switches and member grants
 
@@ -3831,7 +3844,7 @@ Error, as described in § 2.
 | `callosum_unavailable` | transient | Required admin/transfer pairing or key lookup failed. |
 | `federation_requires_daemon` | permanent | Outbound admin op attempted through the synchronous offline path; no write. |
 | `transfer_body_invalid` | permanent | Ineligible or invalid transfer body. |
-| `transfer_ineligible` | permanent | Send refused an ineligible kind/OAuth payload/adapter or a gateway credential; optional `reason` describes the eligibility failure (`gateway` for a gateway). |
+| `transfer_ineligible` | permanent | Send refused an ineligible kind/OAuth payload/adapter, a gateway credential, or a key marked "this computer only"; optional `reason` describes the eligibility failure (`gateway` for a gateway, `this_computer_only` for a marked key, also on resume). |
 | `transfer_gone` | permanent | Resume names an outgoing row no longer stored. |
 | `transfer_abandoned` | permanent | Resume names an envelope abandoned when its sender key was replaced; send afresh. |
 | `credential_exists` | permanent | Accept would replace an existing local id without `--replace`. |
@@ -3974,7 +3987,15 @@ its per-recipient state by the recipient's identity from its binding.
   entry from before re-pairing at or below the floor is a replay, not an applied
   list or a restore signal. The generation and floor do not restart.
 * Changing the fleet-record key starts a new stream with a fresh floor. A value
-  signed with the old key no longer verifies against the current binding.
+  signed with the old key no longer verifies against the current binding. The
+  computer may have a new, empty vault, so an item missing from the first list of
+  a new stream is **not** deleted: the reader first takes over the old stream's
+  live items, as it does for a removed computer, and then applies the new list.
+  Items the new list still contains stay the writer's.
+* A vault whose own fingerprint differs from the one it last exchanged items under
+  runs on another computer, for example after recovery there. It joins as a new
+  participant: every own item gets a new id with `from` naming the old one, all
+  counters start again, and the peers' last lists are kept as values only.
 * A later occupant of the same box has a different fingerprint and shares no
   state with the earlier occupant.
 * Moving the same identity to a new box does not reset its stream. New entries
@@ -4062,11 +4083,19 @@ The plaintext is UTF-8 JSON with one of two shapes:
   does not replace the retained items or consume the applied-list floor.
 
 `abandon_id` is a random 128-bit id encoded as 32 lowercase hex digits. It is
-absent before the writer has abandoned. After abandonment, the writer includes
+absent before the writer has abandoned. A vault that never published also starts
+with one if the hub holds an earlier vault's entry at its address, or if it joins
+as a new participant. After abandonment, the writer includes
 it on every list, starting with a list with no items or notes. A reader acts on
 each new id once per writer stream, using only its own retained list of that
 writer for hand-over before applying the new list. Missing the empty list does
-not skip the hand-over: the next normal list still carries the id.
+not skip the hand-over: the next normal list still carries the id. If the retained
+list cannot be read, the reader keeps the rows it serves from it as own items.
+
+A restored vault ends an own item for a peer's `held` report only if that report
+names a higher version, and for a `deleted` report only if it names at least the
+version held here. Otherwise it keeps the value under a new id. This also applies
+to a backup from before the first exchange.
 
 | Item member | Meaning |
 |---|---|
@@ -4091,14 +4120,15 @@ with different values, and they stay candidates until an edit or a resolve.
 A note or local deletion memory can suppress a retained item
 without changing the original owner's list.
 
-`for_you` contains **only feedback about the recipient**. All five members
+`for_you` contains **only feedback about the recipient's present stream**. It never
+names an item of an earlier stream of the same computer. All five members
 are required; the last four are arrays, empty when there is nothing to report.
 
 | Member | Shape and meaning |
 |---|---|
 | `floor` | Highest generation of the recipient's list this writer applied, using the generation encoding above or `"0"` if none. |
 | `held` | `[{item_id, version}]`: versions of the recipient's items this writer holds, leaving out items its deletion memory suppresses (memory at or above the held version). |
-| `deleted` | `[{item_id, version}]`: the recipient's items in this writer's deletion memory. |
+| `deleted` | `[{item_id, version}]`: the recipient's items in this writer's deletion memory. A list that would be too large leaves out the oldest ones that every current computer has confirmed. |
 | `notes_done` | The recipient's replace notes, each in the note shape above, whose target is in this writer's deletion memory at or above the note's version. |
 | `regressed` | `[{item_id, version, kind}]`: items that caused this writer to reject the recipient's latest list as `history_regressed`. `kind: "held"` reports the version this writer holds; `kind: "deleted"` reports the version at which the recipient had omitted the id. |
 
@@ -4111,13 +4141,19 @@ later write and does not trigger a write.
 A writer drops a note only after every recipient's latest list acknowledges
 it and the latest applied list from the target's owner omits the item or
 shows it above the named version. Notes targeting a removed owner's items
-are never dropped.
+are never dropped. An owner that retires an item because another vault took it over
+sends a hand-over note for its own item, so that nobody reads the omission as a
+deletion. When a vault takes over a writer's items, it also passes on that writer's
+notes that the target's owner has not answered, if the writer's list has a value of
+the same name. Without one, the noted item counts as live again if its owner's latest
+list still shows it.
 
 Before applying, the reader validates the **whole** list, including its values
 and eligibility, unique ids and well-formed unique notes, and the scope of
 `for_you`. It rejects an item bound to a different fingerprint. A version
 regression, a different value at the same version, or the return of an id the
-writer previously omitted is `history_regressed`. No rejection moves the floor,
+writer previously omitted is `history_regressed`. Omission is judged on the
+whole list: a name the reader keeps on its own computer only is ignored, not omitted. No rejection moves the floor,
 changes a row, or applies a valid prefix of the list. A valid list commits with
 its floor, deletion memory, and any hand-over together.
 If the previous retained list cannot be opened, the vault still checks the
@@ -4220,6 +4256,9 @@ Local-only fields include row incarnation, `record_version`, `source`,
 created by sync uses source `sync` and creator `sync:<owner machine id>` where
 applicable, with no observations. Replacement keeps the row's source and
 creator. It keeps observed fields only if the credential payload is unchanged.
+The state is local too: a credential switched off here (`retired`) stays off through
+every incoming change, also a new value or a new item of the same name, and
+`needs_reauth` ends only with a new payload.
 Thus a sync-created cookie cannot be replaced by a local deposit
 (`DepositCookieNotPermitted`), but an existing locally deposited cookie remains
 replaceable by its original creator after a sync update. A local observation
@@ -4243,9 +4282,21 @@ item values nor their digests appear. This member is independent of
 For one name, the equality projection is kind, scope and material for a
 secret, or kind and payload for a credential. Equal copies merge without a
 choice; the earliest copy's metadata wins, including its plan, charge basis and
-allowance. This can discard an edit made independently to an equal copy. When
-more than one group is live, the vault serves the earliest item (least
-`created_at_ms`, then least `item_id`). An existing authorized
+allowance. This can discard an edit made independently to an equal copy.
+
+When more than one group is live, each vault chooses for itself, until a person
+chooses for all:
+
+* A key in use never changes to another value by itself, whether the vault had
+  the value itself or received it. A third computer, or a pause, changes nothing.
+* When the owner replaces or deletes the value in use, the vault follows that
+  change.
+* Only where nothing is served yet, or the value in use was deleted, does the
+  earliest item count (least `created_at_ms`, then least `item_id`).
+
+So two computers can serve different values of one name until a person chooses;
+`in_use` says which one this vault serves. Earlier versions serve the earliest
+item on every computer. An existing authorized
 inventory row for the name may add `sync_conflict: {candidates: [...]}`; the
 member is omitted when there is no duplicate. Readers also accept listings
 from vaults that do not send this member. There is no new inventory or visibility
@@ -4357,14 +4408,15 @@ operation and an `admin.store` v2 replacement that sets it neither review
 `sync.items` nor send a note about a peer's item. The v2 mark operation, the
 secret mark operation and an `admin.store` v3 marked replacement review the set
 and delete the name from the other computers, as described under the mark
-operation.
+operation. When the marked row is deleted or its mark is cleared, the vault reads the
+peers' current lists once more, so their items of that name arrive without a new edit.
 
 | Refusal | When |
 |---|---|
 | `invalid_params` / `permanent` | A supplied set has an invalid shape, item address, order or count. |
 | `not_found` / `permanent` | A supplied set no longer matches: an item was added or removed, or a version changed in place. A request without `items` also gets this code when the name has no local row. No row, audit entry, replacement note or retirement is written. Refresh the listing before trying another change. |
 | `statement_outdated` / `permanent` | The request has no `items`, the form that predates reviewed sets, and the name exists and is synced on this vault. Nothing is changed. The client must be updated, and the person reviews the name again. |
-| `sync_conflict_unresolved` / `permanent` | The full set matches, but the name has different live values. Resolve the name first. |
+| `sync_conflict_unresolved` / `permanent` | The full set matches, but the name has different live values. Resolve the name first. Keeping the name on this computer only is refused only if this vault also looks after another value of the name for a removed computer. |
 
 `admin.reclassify` is not a trusted Desktop operation. On signed admin and the
 CLI it needs no per-name sets, but refuses the entire operation with

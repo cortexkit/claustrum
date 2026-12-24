@@ -78,6 +78,8 @@ pub enum WideningEffect {
     },
     /// Keep a key on this computer only and delete it from the other computers.
     KeepOnlyHere(String),
+    /// As `KeepOnlyHere`, for a name whose values differ: the others keep theirs.
+    KeepOwnValueHere(String),
     Incomplete {
         op: &'static str,
         ids: BTreeSet<String>,

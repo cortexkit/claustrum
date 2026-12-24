@@ -222,6 +222,11 @@ impl EncryptedStore {
         Ok(Ok(()))
     }
 
+    /// Whether the credential carries the mark. False when there is no such row.
+    pub fn is_this_computer_only(&self, id: &str) -> Result<bool, StoreOpError> {
+        Ok(self.store.with_conn(|conn| marked(conn, id))?)
+    }
+
     /// Check the setter's target before asking the person. Returns whether the row
     /// already carries the mark, in which case setting it again changes nothing.
     pub fn check_this_computer_only_target(
@@ -414,8 +419,9 @@ impl EncryptedStore {
 
     /// Set the mark and delete the name from the person's other computers, keeping
     /// this computer's row, value and handles. A name with live sync items needs the
-    /// reviewed set, checked as for a person's delete. Setting an existing mark
-    /// does nothing.
+    /// reviewed set, checked as for a person's delete. If the live values differ, the
+    /// other computers keep theirs and only this vault's item is retired. Setting an
+    /// existing mark does nothing.
     pub(crate) fn keep_on_this_computer_only_approved(
         &self,
         id: &str,
@@ -447,7 +453,7 @@ impl EncryptedStore {
                 Ok(true) => return Ok(Ok(())),
                 Err(error) => return Ok(Err(error)),
             }
-            if let Err(error) = SyncChangeReview::Person(items).prepare(self, tx, name)? {
+            if let Err(error) = SyncChangeReview::KeepOnlyHere(items).prepare(self, tx, name)? {
                 return Ok(Err(error));
             }
             if let Err(error) = approval.check(self, tx)? {
@@ -457,7 +463,8 @@ impl EncryptedStore {
             let sync = self.sync_local_before_tx(tx, name)?;
             self.write_this_computer_only_tx(tx, name, true, ctx)?;
             // The finish sees the row leave sync: it retires this vault's items for
-            // the name and writes delete notes for the live peer items.
+            // the name and writes delete notes for the live peer items, unless the
+            // review left them out because the values differ.
             self.sync_local_finish_tx(tx, sync)?;
             sync::discard_peer_name_tx(tx, &self.key, name)?;
             Ok(Ok(()))

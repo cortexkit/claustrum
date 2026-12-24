@@ -1,6 +1,6 @@
 //! Vault-side snapshots and delivery state for the sync hub transport.
 
-use super::{apply, handover, live, status, *};
+use super::{apply, handover, live, memory, status, *};
 use crate::{
     hub_counters::HubGeneration,
     sync_seal::{PublicKey, SecretsMode},
@@ -170,7 +170,7 @@ pub(super) fn ready_for_items(conn: &Connection, own_box: &str) -> rusqlite::Res
         && conn.query_row(
             "SELECT recovery_id IS NULL AND (current_box IS NULL OR current_box = ?1)
                 AND NOT EXISTS (SELECT 1 FROM sync_conditions WHERE active = 1
-                                AND reason IN ('presync_restore', 'abandon_blocked_unreadable'))
+                                AND reason = 'abandon_blocked_unreadable')
          FROM sync_state WHERE singleton = 1",
             [own_box],
             |r| r.get(0),
@@ -279,11 +279,22 @@ impl EncryptedStore {
             )?;
             // A key change invalidates the old stream's target even though its
             // history remains in the store.
-            tx.execute(
+            let replaced = tx.execute(
                 "UPDATE sync_peers SET removed = 1, removal_ended = 1
                  WHERE fingerprint = ?1 AND stream_key <> ?2 AND removal_ended = 0",
                 params![target.fingerprint, target.stream_key],
             )?;
+            if replaced != 0 {
+                // The vault that promised to hand these rows back may be gone.
+                let retained = apply::load_retained(tx, &self.key)?;
+                super::abandon::release_closed_stream_holds_tx(
+                    tx,
+                    &self.key,
+                    target.fingerprint,
+                    Some(target.stream_key),
+                    &retained,
+                )?;
+            }
             status::record_verified_secrets_mode_tx(
                 tx,
                 target.fingerprint,
@@ -341,8 +352,8 @@ impl EncryptedStore {
                     tx,
                     ctx,
                     plaintext,
-                    Some(&mut |tx, retained, prior| {
-                        handover::copy_live(tx, &self.key, retained, prior)
+                    Some(&mut |tx, retained, prior, continued| {
+                        handover::copy_live(tx, &self.key, retained, prior, continued)
                     }),
                 )?;
                 Ok((Some(outcome), credentials))
@@ -394,7 +405,7 @@ impl EncryptedStore {
             if kind == Kind::List && !ordinary_preflight {
                 return Ok(None);
             }
-            let (mut plain, floor, digest) =
+            let (mut plain, floor, digest, left_out) =
                 match self.outgoing_content(tx, target, own_box, own_key_id, kind, abandon_id)? {
                     Outgoing::Unreadable => {
                         set_active_once(
@@ -409,7 +420,8 @@ impl EncryptedStore {
                         plain,
                         floor,
                         digest,
-                    } => (plain, floor, digest),
+                        left_out,
+                    } => (plain, floor, digest, left_out),
                 };
             if kind != Kind::EmptyAbandon && !force && stream.digest.as_deref() == Some(&digest) {
                 return Ok(None);
@@ -430,6 +442,9 @@ impl EncryptedStore {
                 )?;
                 return Ok(None);
             };
+            if left_out {
+                memory::record_left_out_tx(tx, target.fingerprint, target.stream_key)?;
+            }
             if let Plaintext::List(list) = &mut plain {
                 list.generation = generation.get().to_string();
                 list.for_you.floor = floor;
@@ -538,6 +553,12 @@ impl EncryptedStore {
             }
         };
         let floor = without_floor(&mut plain);
+        let left_out = match &mut plain {
+            Plaintext::List(list) => {
+                memory::fit_deletions(conn, &self.key, target.fingerprint, list)?
+            }
+            Plaintext::Ended {} => false,
+        };
         let content = Zeroizing::new(
             serde_json::to_vec(&(
                 own_box,
@@ -553,6 +574,7 @@ impl EncryptedStore {
             plain,
             floor,
             digest,
+            left_out,
         })
     }
 
@@ -657,6 +679,8 @@ enum Outgoing {
         plain: Plaintext,
         floor: String,
         digest: [u8; 32],
+        /// Remembered deletions were left out so that the list fits.
+        left_out: bool,
     },
 }
 
@@ -811,7 +835,7 @@ mod tests {
         startup_complete(&store);
         assert!(snapshot(&store, &key, true).is_some());
         store
-            .fenced_write(|tx| set_active_once(tx, PEER, STREAM, "presync_restore"))
+            .fenced_write(|tx| set_active_once(tx, PEER, STREAM, "abandon_blocked_unreadable"))
             .unwrap();
         assert!(snapshot(&store, &key, true).is_none());
     }

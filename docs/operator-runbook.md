@@ -2233,6 +2233,9 @@ expected reading.
 | delete permanently | `ck auth remove --id <id>` | the record, its refresh intent and its handles are gone; audited, not undoable |
 | take out of service (lower-level) | `ck auth invalidate --id <id>` | `needs_reauth` and every handle revoked |
 
+A saved key switched off with `logout` stays off on this computer when another of your
+computers changes it, even to a new value.
+
 A retired credential does not degrade health. `login --replace` or `reactivate` brings it
 back; consumers need freshly minted handles because `logout` revoked theirs.
 
@@ -2986,6 +2989,13 @@ After `recover` on a vault that uses signed secret permissions, no device can an
 request until Connected Devices confirms its approval key, and a device this vault sees for the
 first time can answer only requests made after the recovery.
 
+`recover` also forgets this vault's member id. The vault learns it again from Connected
+Devices, so a vault recovered on a new computer works under the new computer's id without
+`ck auth federation self`. If you restored the folder and its key without running
+`recover`, set the id yourself with `ck auth federation self <member>`. For what happens
+to saved keys, see
+[Recover a vault on another computer](vault-sync-runbook.md#recover-a-vault-on-another-computer).
+
 ### Backup timing and recovery-key replacement
 
 **Take a fresh backup after completing a master-key rotation, recovery-key replacement
@@ -3478,7 +3488,8 @@ approval at Careful and Locked. Safety presets do not change `secrets_sync`. Use
 
 To keep one already-synced key on a single computer, run
 `ck auth this-computer-only --id <id>` on that computer: it keeps the value there
-and deletes the key from your other computers (confirm at Careful and Locked).
+and deletes the key from your other computers (confirm at Careful and Locked). If the
+computers have different values for it, each of the others keeps its own instead.
 For an agent secret, run `ck auth secret this-computer-only --name <name>`; it
 keeps the secret there and deletes it, with its grants and pending requests,
 from your other computers. `--off` lets either sync again.

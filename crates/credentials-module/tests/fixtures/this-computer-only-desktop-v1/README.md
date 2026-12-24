@@ -17,8 +17,9 @@ body) and, when the vault asked the person, the `confirmation` it sent as
 - `key.statement_outdated`: a synced key without `items`; no prompt.
 - `key.stale_items`: a synced key with a set that is no longer current
   (`not_found`); no prompt.
-- `key.sync_conflict`: a key whose synced copies hold different values
-  (`sync_conflict_unresolved`); no prompt. Recorded on a second vault.
+- `key.sync_conflict`: a key whose synced copies hold different values. Careful
+  asks with a different summary, the person confirms; this computer keeps its
+  value and the others keep theirs. Recorded on a second vault.
 - `key.set_synced_declined`: Careful asks, the person declines
   (`approval_declined`); nothing changes.
 - `key.set_synced`: Careful asks, the person confirms; the key stays here and

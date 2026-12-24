@@ -22,6 +22,8 @@ pub(super) enum RowValue {
 pub(super) struct LocalSyncWrite<'a> {
     name: SyncName<'a>,
     before: Option<RowValue>,
+    /// The row was marked for this computer only before the write.
+    marked: bool,
 }
 
 pub(super) fn credential_kind_syncs(id: &str, kind: CredentialKind) -> bool {
@@ -262,7 +264,12 @@ impl EncryptedStore {
         } else {
             None
         };
-        Ok(LocalSyncWrite { name, before })
+        let marked = before.is_some() && name_marked(tx, name)?;
+        Ok(LocalSyncWrite {
+            name,
+            before,
+            marked,
+        })
     }
 
     /// Create-only callers already know there was no row. Call after writing all of
@@ -277,6 +284,7 @@ impl EncryptedStore {
             LocalSyncWrite {
                 name,
                 before: sync_seeded_tx(tx)?.then_some(RowValue::Missing),
+                marked: false,
             },
         )
     }
@@ -290,6 +298,16 @@ impl EncryptedStore {
             return Ok(());
         };
         let after = row_value(tx, &self.key, write.name)?;
+        if let SyncName::Credential(id) = write.name {
+            if !matches!(after, RowValue::Missing) {
+                sync::forget_switched_off_tx(tx, id)?;
+            }
+        }
+        if write.marked && !name_marked(tx, write.name)? {
+            // The other computers' items of this name were ignored while the mark
+            // stood, and nothing of them was kept here.
+            sync::request_reread_tx(tx)?;
+        }
         if matches!(before, RowValue::Ineligible) && matches!(after, RowValue::Missing) {
             return self.sync_uncover_collision_tx(tx, write.name);
         }
@@ -307,6 +325,13 @@ impl EncryptedStore {
             _ => return Ok(()),
         };
         local_change_tx(tx, &self.key, write.name, &before, next)
+    }
+}
+
+fn name_marked(conn: &Connection, name: SyncName<'_>) -> rusqlite::Result<bool> {
+    match name {
+        SyncName::Credential(id) => this_computer_only::marked(conn, id),
+        SyncName::Secret(name) => this_computer_only::secret_marked(conn, name),
     }
 }
 

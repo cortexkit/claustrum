@@ -55,7 +55,7 @@ ck auth grant --principal enrolled:<name> --selector-kind category --selector ll
 ck auth login --provider anthropic --id oauth:anthropic --replace
 ```
 
-**Stop using a credential.** `ck auth logout --id <id>` stops serving it and keeps its history; `ck auth reactivate --id <id>` or signing in again brings it back. `ck auth remove --id <id>` deletes it for good.
+**Stop using a credential.** `ck auth logout --id <id>` stops serving it and keeps its history; `ck auth reactivate --id <id>` or signing in again brings it back, but a change made on another computer doesn't. `ck auth remove --id <id>` deletes it for good.
 
 **Turn off access for your devices.** Your phone, the Alfonso app and your paired computers can use the vault from the start. Turn off what you don't want:
 
@@ -97,8 +97,10 @@ What you turn off stays off, also after an update. Run the same command with `on
 
 - For everything on this computer: set [`login_sharing`](#login_sharing) to `false`.
 - For saved keys and secrets only: set [`secrets_sync`](#secrets_sync) to `false`. Copies that already exist stay.
-- For one key or secret: mark it "this computer only", with `ck auth this-computer-only --id <id>`, or `ck auth secret this-computer-only --name <name>` for a Fonso secret. This deletes it from your other computers.
+- For one key or secret: mark it "this computer only", with `ck auth this-computer-only --id <id>`, or `ck auth secret this-computer-only --name <name>` for a Fonso secret. This deletes it from your other computers, unless they have a different value: then they keep theirs.
 - For one computer: turn off sharing the vault with it in Connected Devices.
+
+If two computers have different values for the same key or secret, each goes on with its own until you choose one; `ck auth list` and the desktop app show them all and which one this computer uses. Your choice then applies everywhere. If a computer loses its vault, the others keep the keys it had shared and send them back to the new one.
 
 **Known limits:**
 

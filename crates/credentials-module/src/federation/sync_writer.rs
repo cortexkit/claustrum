@@ -250,6 +250,8 @@ pub(super) enum RunAgain {
     /// The restore check abandoned this vault's streams; the next round sends the
     /// first empty lists.
     RestoreAbandoned,
+    /// The store came from another computer and started over as a new participant.
+    NewComputer,
     /// A stream to a removed peer was ended.
     RemovalEnded,
     /// Before sending, the peer's key entry no longer verified to the round's key.
@@ -281,6 +283,7 @@ impl RunAgain {
             Self::RestoreStoreRetry => "restore_store_retry",
             Self::RestoreSuperseded => "restore_superseded",
             Self::RestoreAbandoned => "restore_abandoned",
+            Self::NewComputer => "new_computer",
             Self::RemovalEnded => "removal_ended",
             Self::PublishPeerKeyMoved => "publish_peer_key_moved",
             Self::PublishOutgoingMoved => "publish_outgoing_moved",
@@ -706,13 +709,14 @@ impl Worker {
         };
         let store = Arc::clone(&self.store);
         let views = self.views.clone();
-        let (enabled, recovery) = store_work(move || {
+        let (enabled, recovery, rereads) = store_work(move || {
             if let Some(binding_view) = binding_view {
                 record_status_bindings(&store, &views, binding_view)?;
             }
             Ok((
                 store.sync_transport_enabled()?,
                 store.sync_recovery_token(false)?,
+                store.sync_rereads()?,
             ))
         })
         .await
@@ -817,6 +821,12 @@ impl Worker {
         })
         .await
         .map_err(|_| SyncError::Other)?;
+        if enabled
+            && sync_restore::settle_identity(&self.store, self.hub.box_id(), &self.views).await?
+        {
+            self.progress.reconnected();
+            return Ok(Some(RunAgain::NewComputer));
+        }
         let mut ready = false;
         if enabled && self.views.binding_view().is_some() && self.views.pairing_view().is_some() {
             match sync_restore::check(
@@ -874,6 +884,10 @@ impl Worker {
         self.progress
             .trusted
             .retain(|id| self.progress.seen.contains_key(id));
+        // Their entries are unchanged, but this vault ignored part of them.
+        self.progress
+            .seen
+            .retain(|StreamId(fp, stream), _| !rereads.contains(&(fp.clone(), stream.clone())));
         if ready {
             let trusted: BTreeMap<_, _> = peers
                 .iter()
@@ -1166,6 +1180,7 @@ impl Worker {
                     SyncTransportCondition::ListRejected,
                     || hold.check(),
                 )?;
+                store.drop_sync_reread(&peer.fingerprint, &peer.stream_key)?;
                 return Ok(hold.current().then_some(false));
             };
             let feedback = incoming.restore_feedback(&store)?.is_some();
@@ -1214,6 +1229,10 @@ pub(super) async fn write_entry(
     };
     Ok(())
 }
+
+#[cfg(test)]
+#[path = "sync_mesh_tests.rs"]
+mod mesh_tests;
 
 #[cfg(test)]
 mod tests {
@@ -1570,7 +1589,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn startup_publishes_key_but_keeps_presync_outgoing_restore_evidence() {
+    async fn startup_cleans_up_a_presync_restore_before_it_replaces_the_evidence() {
         let dir = TestTempDir::new("hub-sync-presync");
         let mut fixture = Lifecycle::new(&dir).await;
         fixture.worker.store.sync_recovery_token(true).unwrap();
@@ -1581,7 +1600,10 @@ mod tests {
             .await
             .unwrap();
         let original = fixture.outgoing().await.unwrap().revision;
-        fixture.worker.reconcile().await.unwrap();
+        assert_eq!(
+            fixture.worker.reconcile().await.unwrap(),
+            Some(RunAgain::RestoreAbandoned)
+        );
         assert!(fixture
             .remote
             .entry(SYNC_BUCKET, &format!("{A}.key"))
@@ -1589,8 +1611,13 @@ mod tests {
             .unwrap()
             .is_some());
         assert_eq!(fixture.outgoing().await.unwrap().revision, original);
-        assert!(fixture
-            .state::<bool>("SELECT active FROM sync_conditions WHERE reason = 'presync_restore'"));
+        assert_eq!(
+            fixture.worker.reconcile().await.unwrap(),
+            Some(RunAgain::EmptyAbandonSent)
+        );
+        let first = fixture.decode_to_b(&fixture.outgoing().await.unwrap());
+        assert_eq!(first["generation"], "11");
+        assert!(first["abandon_id"].is_string());
     }
 
     #[tokio::test]
@@ -1712,7 +1739,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn removal_waits_for_sharing_and_an_unclaimed_former_box() {
+    async fn removal_waits_for_sharing_but_only_its_end_marker_for_an_unclaimed_former_box() {
         let dir = TestTempDir::new("hub-sync-confirmed-removal");
         let mut fixture = Lifecycle::new(&dir).await;
         let item_id = "44444444444444444444444444444444";
@@ -1757,17 +1784,22 @@ mod tests {
             )
             .unwrap();
         fixture.worker.reconcile().await.unwrap();
+        // The keys are taken over although a new computer uses the address. Only the
+        // end marker is not sent to it.
         assert_eq!(
-            fixture.state::<i64>("SELECT count(*) FROM sync_owned_items"),
-            0
+            fixture.state::<String>("SELECT from_item_id FROM sync_owned_items"),
+            item_id
         );
         assert_eq!(fixture.outgoing().await.unwrap().revision, before.revision);
+        assert!(fixture.state::<bool>(
+            "SELECT active FROM sync_conditions WHERE reason = 'removal_target_unavailable'"
+        ));
 
         fixture.bindings.send_replace(Some(no_peers));
         fixture.worker.reconcile().await.unwrap();
         assert_eq!(
-            fixture.state::<String>("SELECT from_item_id FROM sync_owned_items"),
-            item_id
+            fixture.state::<i64>("SELECT count(*) FROM sync_owned_items"),
+            1
         );
         assert_eq!(
             fixture.state::<String>("SELECT item_id FROM sync_replace_notes WHERE handover = 1"),

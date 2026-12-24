@@ -11,7 +11,7 @@ use credentials_core::{
 use tokio::sync::watch;
 
 use super::{
-    hub::Hub,
+    hub::{Hub, HubOperation},
     hub_manifest_reporter::{pem, store_work, SigningKey},
     ingress::decode_public_key_hex,
     sync_reader::{outgoing_generation, VerifiedPeer},
@@ -32,6 +32,25 @@ pub(super) fn own_fleet_key(signer: &SigningKey) -> Result<[u8; 32], StoreOpErro
         .ok()
         .and_then(|key| decode_public_key_hex(&key.public_key_hex))
         .ok_or_else(|| StoreOpError::Encode("sync fleet signing key".into()))
+}
+
+/// Notice a store that was copied or recovered from another computer before any of
+/// its lists or counters are used. Returns whether it started over as a new one.
+pub(super) async fn settle_identity(
+    store: &Arc<EncryptedStore>,
+    own_box: &str,
+    views: &Views,
+) -> Result<bool, SyncError> {
+    let Some(own) = views.pairing_view() else {
+        return Ok(false);
+    };
+    let (store, views, own_box) = (Arc::clone(store), views.clone(), own_box.to_owned());
+    store_work(move || {
+        let mut hold = views.hold();
+        store.settle_sync_identity(&own_box, &own.own_fingerprint, || hold.check())
+    })
+    .await
+    .map_err(|_| SyncError::Other)
 }
 
 pub(super) async fn check(
@@ -109,6 +128,11 @@ pub(super) async fn check(
                     stream_key: &peer.stream_key,
                     writer_box: &peer.box_id,
                     observed_own_generation: observed.map(|g| g.get() as u64),
+                    earlier_own_entry: observed.is_none()
+                        && round
+                            .outgoing
+                            .as_ref()
+                            .is_some_and(|entry| entry.operation == HubOperation::Put),
                     feedback: facts.as_ref(),
                 }
             })
@@ -142,9 +166,7 @@ pub(super) async fn check(
         (SyncRestoreOutcome::Restore(SyncAbandonOutcome::Abandoned { .. }), _) => Check::Abandoned,
         (
             SyncRestoreOutcome::Paused
-            | SyncRestoreOutcome::Restore(
-                SyncAbandonOutcome::PresyncRestore | SyncAbandonOutcome::BlockedUnreadable,
-            ),
+            | SyncRestoreOutcome::Restore(SyncAbandonOutcome::BlockedUnreadable),
             _,
         ) => Check::Blocked,
     })

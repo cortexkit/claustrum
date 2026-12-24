@@ -301,7 +301,8 @@ fn observe(store: &EncryptedStore, devices: &[(&SigningKey, u64)], at: u64) {
         .unwrap();
 }
 
-/// The writes `ck auth recover` commits to a restored vault, with the recovery dated `at`.
+/// The writes `ck auth recover` commits to a restored vault, with the recovery dated `at`,
+/// after the vault has learned its own member id again from Connected Devices.
 fn recover(store: &EncryptedStore, at: i64) {
     store
         .with_recovery_transaction(|tx| {
@@ -313,6 +314,9 @@ fn recover(store: &EncryptedStore, at: i64) {
         store,
         &format!("UPDATE audit_log SET ts_ms={at} WHERE op='recovery_used'"),
     );
+    store
+        .learn_federation_self_member_if_unset(&format!("fed-computer:{MACHINE}"))
+        .unwrap();
 }
 
 fn refused(requests: &[&Value], code: &str) -> Value {

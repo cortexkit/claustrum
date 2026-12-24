@@ -43,7 +43,13 @@ and replaces the exact peer version it saw; deleting a peer's item names the
 exact version too. A concurrent edit can therefore survive a delete. If a local
 row stops being eligible, the vault removes it from sync but keeps the local
 row. An ineligible local row can also block an incoming item of the same name;
-the item appears once the local row is gone.
+the item appears once the local row is gone. The same holds for a key or secret marked
+"this computer only": once it is deleted here, or its mark is cleared, the other
+computers' value arrives.
+
+**A key you switched off stays off.** `ck auth logout --id <id>` applies to this
+computer. A change made on another computer, even a new value, does not switch the key
+on again here. Use `ck auth reactivate --id <id>`, or save the key here again.
 
 **To pause:** turning off mapping or login sharing stops sending item values and
 applying lists; it does not delete synced item rows. The last good lists stay
@@ -66,14 +72,13 @@ secret values. `sync_degraded` means at least one current condition holds.
 | Condition | What to check |
 | --- | --- |
 | `key_unverified` | Check the peer's binding and that it is publishing its sync key. No list is sent or applied before verification. |
-| `list_too_large` | The entire encoded hub value, including signature and sealing overhead, must fit in 262,144 bytes. No partial list is sent. Check which local items can safely be retired; a delete can propagate. |
+| `list_too_large` | The entire encoded hub value, including signature and sealing overhead, must fit in 262,144 bytes. The vault first leaves out the oldest remembered deletions that every current computer has confirmed (`old_deletions_left_out` counts that and needs no action). If the list is still too large, it isn't sent. Check which local items can safely be retired; a delete can propagate. |
 | `own_item_unreadable` | The writer can't open an owned item. It does not publish a list that silently omits the item; peers keep their last good list. Check vault health and the local backup before changing rows. |
 | `list_rejected`, `history_regressed` | The bad list didn't change any rows or advance the applied generation. Check both vaults' status for a key or restore problem. A valid applied list clears the condition. |
 | `ineligible_collision` | The name matches an ineligible local row. Decide whether to retain that row; sync doesn't overwrite it. |
 | `retained_unreadable`, `handover_unavailable` | See [Remove a computer](#remove-a-computer-hand-over) for what happens if a retained list can't be read. |
-| `removal_target_unavailable` | The former box is claimed or ambiguous, or its last verified key is unavailable. The vault does not send an end marker to that address. |
+| `removal_target_unavailable` | The former box is claimed or ambiguous, or its last verified key is unavailable. The vault takes over the removed computer's keys, but does not send an end marker to that address. |
 | `generation_exhausted` | The sender cannot advance that recipient's generation. Escalate rather than editing counters or hub entries. |
-| `presync_restore` | The restored copy predates sync and cannot publish. Follow the [restore instructions](#restore-a-vault-abandonment). |
 
 | Audit operation | When it is written |
 | --- | --- |
@@ -93,9 +98,13 @@ If two computers create or edit the same name before they see each other's
 changes, different values can remain live. After a removed computer's values
 are handed over or a backup is restored, one computer can also own several
 different values of the same name; the vault keeps them all until you choose.
-Until you choose, the vault serves
-the earliest candidate by creation time, breaking ties by item id. Look under
-the name in Desktop's **Secrets** or **Sign-ins & keys**, or run
+Until you choose, each computer goes on with the value it already uses. A key in use
+doesn't change because another computer joins or sharing pauses. If the computer that
+owns the value changes or deletes it, the others that use it follow. A computer that
+uses none of the values yet takes the earliest, by creation time and then by item id.
+Two computers can therefore use different values until you choose.
+
+Look under the name in Desktop's **Secrets** or **Sign-ins & keys**, or run
 `ck auth secret list` for secrets and `ck auth list` for credentials. The
 listings show each item id, version, owning computer and creation time, and mark
 the item in use. `ck auth list --json` exposes `sync.items` even for just one
@@ -116,6 +125,11 @@ resolve writes nothing; refresh the listing before choosing again. Resolution
 is a new edit and propagates when peers are connected. If two computers pick
 different values while apart, the duplicate can reappear. Coordinate one
 choice after both computers catch up.
+
+If you want different values on purpose, mark the name "this computer only" on one
+computer. It keeps its own value, and the others keep theirs and no longer show a
+duplicate because of it. The vault asks you to choose first only if it also keeps
+another value of that name for a computer you removed.
 
 ## Edit or remove a synced value
 
@@ -151,6 +165,8 @@ cannot replace a name already managed by sync.
    their new owners. If another value is already live under the same name,
    [resolve the duplicate](#choose-between-duplicates) once the hand-over settles.
 
+The vaults take over the values even if another computer uses the former box by now.
+
 A removed computer stops receiving updates. The vault can send an `ended`
 notice to its last verified key only if the former box is still unclaimed.
 Neither removal nor `ended` erases its local copies. If the computer was lost
@@ -165,9 +181,29 @@ still apply normally. Check whether another remaining vault holds a readable
 copy, or arrange to re-create the missing values from a trusted source. Don't
 clear `handover_unavailable` until you've accounted for the affected rows.
 
+## A paired computer with a new, empty vault
+
+If a computer loses its vault folder and starts with an empty vault, leave it paired. The
+others keep the keys it had shared, take them over, and send them back to it. This also
+works if they were off at the time. Keys that no other computer had received are gone, and
+so are keys kept on the lost computer only.
+
+Update all computers. A computer with an earlier version can still read the empty vault's
+first list as a deletion if the hub has lost the old vault's entries.
+
+## Recover a vault on another computer
+
+Follow [Restore the vault](operator-runbook.md#restore-the-vault) on the new computer and
+pair it in Connected Devices. At its first exchange the vault notices the new computer: it
+shares its keys as a new participant and receives the others' keys. Remove the lost
+computer in Connected Devices, before or after. Until you do, a key that was changed on the
+lost computer after the backup can be missing on the new one, although another computer has
+it.
+
 ## Restore a vault (abandonment)
 
-1. Use a backup that includes sync state, not the pre-sync snapshot. Follow
+1. Prefer a recent backup. One from before the first exchange works too, but every
+   key changed since then becomes a duplicate. Follow
    [Restore the vault](operator-runbook.md#restore-the-vault) with the vault
    stopped and with the matching master key or recovery path. Never run the
    restored copy beside the original. Do not copy the restored store onto
@@ -180,9 +216,8 @@ clear `handover_unavailable` until you've accounted for the affected rows.
 3. Check `ck auth sync status` for the abandonment id and any rows waiting
    for particular peers to hand them over. On a detected restore, the vault
    retires its old owned items. Peers hand over the live values they kept from
-   that writer; a value no answering peer reports holding or deleting can be
-   kept by the restored vault under a new id. Values reported only deleted
-   are removed. A temporarily held row can still be in use while its hand-over
+   that writer. The restored vault keeps a value under a new id unless a peer
+   reports a newer version, or reports this version deleted. A temporarily held row can still be in use while its hand-over
    is pending. Status and the listings should settle as peers catch up; check
    for [duplicates](#choose-between-duplicates) before choosing what to keep.
 
@@ -190,18 +225,17 @@ clear `handover_unavailable` until you've accounted for the affected rows.
 
 - **An edit never received can't be recovered by sync.** A value written on
   the restored vault after the backup and never received by a peer is lost.
-- **A forgotten deletion can come back.** After 400 days, each vault can
-  forget a deletion unless a retained list still holds the item at or below
+- **A forgotten deletion can come back.** After 400 days, each vault
+  forgets a deletion unless a retained list still holds the item at or below
   that version. If no answering peer remembers the deletion, the restored
   vault can keep the old value as a new item. Check for retired credentials
   and delete any that have returned.
 - **A late signal can't undo an omission already applied.** If the restored
   vault sent a list omitting some items before detecting the restore, those
   items stay deleted on the peers that applied the omission.
-- **A pre-sync snapshot is not a sync restore source.** If the vault detects
-  a pre-sync restore before publishing, it reports `presync_restore` and
-  publishes no item list. Restore a later backup, or remove the computer and
-  join again. If the signal comes only after it has published (for example,
-  after a hub reset removed the earlier entries), it abandons instead. The
-  restored rows and handed-over rows then merge where equal and can become
-  duplicates where they differ.
+- **A backup forgets "this computer only" marks made after it.** Marking a key told
+  the other computers to delete it. A backup from before the mark is then told that the
+  key was deleted, and removes it. Note the value before you restore such a backup.
+- **A backup from before the first exchange** has no record of what was shared. The
+  restored rows and handed-over rows merge where equal and become duplicates where they
+  differ.

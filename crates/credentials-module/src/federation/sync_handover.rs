@@ -55,6 +55,11 @@ pub(super) async fn finish_removals(
         {
             continue;
         }
+        // The values belong to this vault as soon as the computer is gone, whoever uses
+        // its address now. Only the end marker needs that address.
+        if !take_over(store, hub.box_id(), views, &target).await? {
+            continue;
+        }
         if bindings.box_is_claimed(&target.box_id)
             || former_boxes[&target.box_id] != 1
             || target.box_id == hub.box_id()
@@ -79,6 +84,22 @@ pub(super) async fn finish_removals(
     Ok(again)
 }
 
+async fn take_over(
+    store: &Arc<EncryptedStore>,
+    own_box: &str,
+    views: &Views,
+    target: &SyncRemovalTarget,
+) -> Result<bool, SyncError> {
+    let (store, views, own_box) = (Arc::clone(store), views.clone(), own_box.to_owned());
+    let target = target.clone();
+    store_work(move || {
+        let mut hold = views.hold();
+        store.confirm_sync_removal(&own_box, &target, || hold.check())
+    })
+    .await
+    .map_err(|_| SyncError::Other)
+}
+
 async fn finish_one(
     store: &Arc<EncryptedStore>,
     hub: &dyn Hub,
@@ -87,23 +108,6 @@ async fn finish_one(
     target: Arc<SyncRemovalTarget>,
 ) -> Result<Option<RunAgain>, SyncError> {
     let own_box = hub.box_id();
-    {
-        let (store, target, views, own_box) = (
-            Arc::clone(store),
-            Arc::clone(&target),
-            views.clone(),
-            own_box.to_owned(),
-        );
-        let confirmed = store_work(move || {
-            let mut hold = views.hold();
-            store.confirm_sync_removal(&own_box, &target, || hold.check())
-        })
-        .await
-        .map_err(|_| SyncError::Other)?;
-        if !confirmed {
-            return Ok(None);
-        }
-    }
     let Some(public) = target.public.as_ref() else {
         let store = Arc::clone(store);
         store_work(move || store.finish_sync_removal_end(&target, None))

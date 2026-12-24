@@ -1,6 +1,6 @@
 //! Authenticate at the transport boundary; validate and apply the entire plaintext here.
 
-use super::{live, *};
+use super::{identity, live, reread, *};
 use crate::federation::is_lower_hex_16_bytes;
 use rusqlite::{params, Connection, Transaction};
 use serde::{Deserialize, Serialize};
@@ -114,9 +114,9 @@ fn is_false(value: &bool) -> bool {
 
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-struct ItemVersion {
-    item_id: String,
-    version: u64,
+pub(super) struct ItemVersion {
+    pub(super) item_id: String,
+    pub(super) version: u64,
 }
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -142,12 +142,17 @@ enum RegressionKind {
 pub struct SyncFeedback {
     pub(super) floor: String,
     held: Vec<ItemVersion>,
-    deleted: Vec<ItemVersion>,
+    pub(super) deleted: Vec<ItemVersion>,
     notes_done: Vec<Note>,
     regressed: Vec<Regression>,
 }
 
 impl SyncFeedback {
+    /// Whether the peer still has the item, at any version.
+    pub(super) fn shows(&self, id: &str) -> bool {
+        self.held.iter().any(|entry| entry.item_id == id)
+    }
+
     pub(super) fn holds(&self, id: &str, version: u64) -> bool {
         self.held
             .iter()
@@ -178,6 +183,13 @@ impl List {
         self.notes
             .iter()
             .map(|note| (note.item_id.as_str(), note.version))
+    }
+
+    /// Whether the writer edited or deleted this item, rather than taking it over.
+    pub(super) fn replaces(&self, item_id: &str) -> bool {
+        self.notes
+            .iter()
+            .any(|note| !note.handover && note.item_id == item_id)
     }
 }
 
@@ -277,6 +289,26 @@ fn seal_retained_list(
     .map_err(|_| rusqlite_err("sync retained list seal failed"))
 }
 
+/// Remove the replace notes from one writer's retained list.
+pub(super) fn drop_retained_notes_tx(
+    tx: &Transaction<'_>,
+    key: &MasterKey,
+    fingerprint: &str,
+) -> rusqlite::Result<()> {
+    for peer in load_retained(tx, key)? {
+        let Some(mut list) = peer.list.filter(|_| peer.fingerprint == fingerprint) else {
+            continue;
+        };
+        list.notes.clear();
+        let blob = seal_retained_list(key, fingerprint, &list)?;
+        tx.execute(
+            "UPDATE sync_retained_lists SET envelope = ?2 WHERE fingerprint = ?1",
+            params![fingerprint, blob],
+        )?;
+    }
+    Ok(())
+}
+
 // Lose the local association without telling peers to retire their items.
 pub(in crate::store) fn discard_peer_name_tx(
     tx: &Transaction<'_>,
@@ -352,7 +384,10 @@ pub(super) fn prune_replace_notes(
     let mut candidates = tx.prepare(
         "SELECT n.owner, n.item_id, n.version, n.handover, w.fingerprint
          FROM sync_replace_notes n JOIN sync_item_writers w USING (item_id)
-         WHERE EXISTS (SELECT 1 FROM sync_peers p WHERE p.fingerprint = w.fingerprint AND p.removed = 0)",
+         WHERE EXISTS (SELECT 1 FROM sync_peers p WHERE p.fingerprint = w.fingerprint AND p.removed = 0)
+         UNION ALL
+         SELECT n.owner, n.item_id, n.version, n.handover, NULL
+         FROM sync_replace_notes n JOIN sync_retired_items r USING (item_id)",
     )?;
     let candidates = candidates
         .query_map([], |r| {
@@ -363,7 +398,7 @@ pub(super) fn prune_replace_notes(
                     version: get_sql_uint(r, 2)?,
                     handover: r.get(3)?,
                 },
-                r.get::<_, String>(4)?,
+                r.get::<_, Option<String>>(4)?,
             ))
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -398,8 +433,9 @@ pub(super) fn prune_replace_notes(
         tx.prepare("DELETE FROM sync_replace_notes WHERE item_id = ?1 AND version = ?2")?;
     for (note, owner) in candidates {
         // The item id binds to the owner's fingerprint even if the owner moved boxes.
-        if acks.iter().all(|ack| ack.contains(&note))
-            && by_writer
+        // This vault never shows its own retired item again.
+        let owner_done = owner.is_none_or(|owner| {
+            by_writer
                 .get(owner.as_str())
                 .and_then(|p| p.list.as_ref())
                 .is_some_and(|list| {
@@ -408,11 +444,26 @@ pub(super) fn prune_replace_notes(
                         .iter()
                         .any(|item| item.item_id == note.item_id && item.version <= note.version)
                 })
-        {
+        });
+        if acks.iter().all(|ack| ack.contains(&note)) && owner_done {
             changed |= drop.execute(params![note.item_id, sql_i64(note.version)?])? != 0;
         }
     }
     Ok(changed)
+}
+
+/// The name under which a writer's item ids stay recorded once that writer has
+/// begun a new stream. The writer still owns them, but they are not part of its
+/// present stream, so no feedback may name them to its present vault.
+fn closed_stream_writer(fingerprint: &str, stream_key: &str) -> String {
+    format!("{fingerprint}/{stream_key}")
+}
+
+/// Whether a recorded writer is this fingerprint, in its present or an earlier stream.
+fn same_writer(recorded: &str, fingerprint: &str) -> bool {
+    recorded
+        .strip_prefix(fingerprint)
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
 }
 
 fn is_peer_id(conn: &Connection, item_id: &str) -> rusqlite::Result<bool> {
@@ -515,7 +566,7 @@ fn validate_list(
             })
             .optional()?
         {
-            if fingerprint != ctx.fingerprint {
+            if !same_writer(&fingerprint, ctx.fingerprint) {
                 return invalid;
             }
             let changed = prior.get(item.item_id.as_str()).is_some_and(|old| {
@@ -658,7 +709,7 @@ fn remember_history(
     tx: &Transaction<'_>,
     ctx: &SyncReadContext<'_>,
     list: &List,
-    new_abandon: bool,
+    handed_over: bool,
     now: i64,
 ) -> rusqlite::Result<()> {
     let incoming = list
@@ -673,13 +724,25 @@ fn remember_history(
         Ok((r.get::<_, String>(0)?, get_sql_uint::<u64>(r, 1)?))
     })?;
     let known = known.collect::<rusqlite::Result<Vec<_>>>()?;
+    let mut taken_over = tx.prepare(
+        "SELECT EXISTS(SELECT 1 FROM sync_deletion_memory
+                       WHERE item_id = ?1 AND version >= ?2 AND cause = 'handover')",
+    )?;
     for (id, version) in known {
         if !incoming.contains(&id) {
+            // An item that another vault took over leaves its owner's list too. That is
+            // no deletion: the copy made from it stays good.
+            let moved = handed_over
+                || list
+                    .notes
+                    .iter()
+                    .any(|note| note.handover && note.item_id == id && note.version >= version)
+                || taken_over.query_row(params![id, sql_i64(version)?], |r| r.get(0))?;
             remember_deletion(
                 tx,
                 &id,
                 version,
-                if new_abandon { "handover" } else { "omission" },
+                if moved { "handover" } else { "omission" },
                 now,
             )?;
             tx.execute(
@@ -711,9 +774,15 @@ fn remember_history(
 /// writer's retained list. The hook must perform hand-over using the old list
 /// in this transaction; an error rolls back both hand-over and receipt. No
 /// retained row means first contact; a retained row with no decoded list means
-/// the old list is unreadable.
-pub(super) type HandOverHook<'a> =
-    dyn FnMut(&Transaction<'_>, &[Retained], Option<&Retained>) -> rusqlite::Result<()> + 'a;
+/// the old list is unreadable. The set names items the writer still publishes
+/// itself, which need no hand-over.
+pub(super) type HandOverHook<'a> = dyn FnMut(
+        &Transaction<'_>,
+        &[Retained],
+        Option<&Retained>,
+        &BTreeSet<String>,
+    ) -> rusqlite::Result<()>
+    + 'a;
 
 impl EncryptedStore {
     /// Validate the latest entry for a current peer before using its restore facts.
@@ -800,10 +869,13 @@ impl EncryptedStore {
             .iter()
             .position(|peer| peer.fingerprint == ctx.fingerprint);
         let prior = prior_index.map(|index| &retained[index]);
-        if prior
-            .is_some_and(|peer| peer.stream_key == ctx.stream_key && ctx.generation <= peer.floor)
-        {
-            return Ok((SyncApplyOutcome::Replay, Vec::new()));
+        if let Some(peer) = prior.filter(|peer| peer.stream_key == ctx.stream_key) {
+            if ctx.generation < peer.floor
+                || !reread::take_reread_tx(tx, ctx.fingerprint, ctx.stream_key)?
+                    && ctx.generation == peer.floor
+            {
+                return Ok((SyncApplyOutcome::Replay, Vec::new()));
+            }
         }
         let mut list = match Plaintext::decode(plaintext) {
             Some(Plaintext::Ended {}) => {
@@ -829,26 +901,50 @@ impl EncryptedStore {
             }
             Ok(_) => {}
         }
+        // A known computer with another fleet-record key is a new participant: its
+        // vault may have been replaced by an empty one. What its new list lacks was
+        // not deleted by anyone, so the old stream's values are handed over first.
+        let new_stream = prior.is_some_and(|peer| peer.stream_key != ctx.stream_key);
         let mut new_abandon = false;
         if let Some(id) = &list.abandon_id {
             new_abandon = !tx.query_row(
                 "SELECT EXISTS(SELECT 1 FROM sync_peer_abandons WHERE fingerprint = ?1 AND stream_key = ?2 AND abandon_id = ?3)",
                 params![ctx.fingerprint, ctx.stream_key, id], |r| r.get::<_, bool>(0),
             )?;
-            if new_abandon {
-                let Some(hand_over) = hand_over else {
-                    return Ok((SyncApplyOutcome::HandOverPending, Vec::new()));
-                };
-                hand_over(tx, &retained, prior)?;
-                tx.execute(
-                    "INSERT INTO sync_peer_abandons VALUES (?1, ?2, ?3)",
-                    params![ctx.fingerprint, ctx.stream_key, id],
-                )?;
+        }
+        let now = now_ms();
+        // After an abandonment every earlier id is dead. A writer that only changed
+        // its key keeps publishing its items, and those stay its own.
+        let continued: BTreeSet<String> = if new_abandon {
+            BTreeSet::new()
+        } else {
+            list.items.iter().map(|item| item.item_id.clone()).collect()
+        };
+        let leaves_items = prior.is_some_and(|peer| {
+            peer.list.as_ref().is_none_or(|old| {
+                old.notes.iter().any(|note| !list.notes.contains(note))
+                    || old
+                        .items
+                        .iter()
+                        .any(|item| !continued.contains(&item.item_id))
+            })
+        });
+        if new_abandon || (new_stream && leaves_items) {
+            let Some(hand_over) = hand_over else {
+                return Ok((SyncApplyOutcome::HandOverPending, Vec::new()));
+            };
+            if let Some(prior) = prior.filter(|peer| peer.list.is_none()) {
+                identity::adopt_unreadable_rows_tx(tx, &self.key, prior, &continued, now)?;
             }
+            hand_over(tx, &retained, prior, &continued)?;
+        }
+        if let Some(id) = list.abandon_id.as_ref().filter(|_| new_abandon) {
+            tx.execute(
+                "INSERT INTO sync_peer_abandons VALUES (?1, ?2, ?3)",
+                params![ctx.fingerprint, ctx.stream_key, id],
+            )?;
         }
 
-        ignore_local_only_items(tx, &mut list)?;
-        let now = now_ms();
         if prior.is_some_and(|peer| peer.list.is_none()) {
             tx.execute(
                 "INSERT INTO sync_conditions (fingerprint, stream_key, reason, count, active, last_at_ms)
@@ -857,7 +953,19 @@ impl EncryptedStore {
                 params![ctx.fingerprint, ctx.stream_key, now],
             )?;
         }
-        remember_history(tx, ctx, &list, new_abandon, now)?;
+        // History covers the whole list. A name this computer keeps to itself is
+        // ignored, not omitted by its writer.
+        remember_history(tx, ctx, &list, new_abandon || new_stream, now)?;
+        if let Some(prior) = prior.filter(|_| new_stream) {
+            tx.execute(
+                "UPDATE sync_item_writers SET fingerprint = ?2 WHERE fingerprint = ?1 AND omitted = 1",
+                params![
+                    ctx.fingerprint,
+                    closed_stream_writer(ctx.fingerprint, &prior.stream_key)
+                ],
+            )?;
+        }
+        ignore_local_only_items(tx, &mut list)?;
         record_peer(tx, ctx)?;
         tx.execute(
             "UPDATE sync_peers SET regressions = NULL WHERE fingerprint = ?1 AND stream_key = ?2",
@@ -883,7 +991,6 @@ impl EncryptedStore {
              VALUES (?1, ?2, ?3, ?4)",
             params![ctx.fingerprint, ctx.stream_key, list.generation, blob],
         )?;
-        super::abandon::release_sync_holds_tx(tx, ctx, &list.for_you.floor)?;
         if let Some(index) = prior_index {
             retained.remove(index);
         }
@@ -893,12 +1000,16 @@ impl EncryptedStore {
             floor: ctx.generation,
             list: Some(list),
         });
+        if let Some(list) = retained.last().and_then(|peer| peer.list.as_ref()) {
+            super::abandon::release_sync_holds_tx(tx, &self.key, ctx, &list.for_you, &retained)?;
+        }
         let updated = self.sync_materialize_tx(tx, &retained, ctx.own_box, Some(ctx), now)?;
         Ok((SyncApplyOutcome::Applied, updated))
     }
 
-    /// Assemble local facts for the verified recipient's stream. The floor is
-    /// per stream; item bindings survive a key change.
+    /// Assemble local facts for the verified recipient's present stream. Ids from
+    /// an earlier stream of the same computer are left out: a vault that replaced
+    /// the earlier one never created them.
     pub fn sync_feedback_for(
         &self,
         fingerprint: &str,
@@ -916,10 +1027,15 @@ impl EncryptedStore {
         stream_key: &str,
     ) -> rusqlite::Result<SyncFeedback> {
         let retained = load_retained(conn, &self.key)?;
-        let peer = retained.iter().find(|peer| peer.fingerprint == fingerprint);
-        let floor = peer
-            .filter(|peer| peer.stream_key == stream_key)
-            .map_or(0, |peer| peer.floor);
+        let retained = retained.iter().find(|peer| peer.fingerprint == fingerprint);
+        let peer = retained.filter(|peer| peer.stream_key == stream_key);
+        let floor = peer.map_or(0, |peer| peer.floor);
+        // Until the new stream's first list applies, the open ids are the old stream's.
+        let open = if retained.is_none() || peer.is_some() {
+            fingerprint
+        } else {
+            ""
+        };
         let mut held = Vec::new();
         let mut notes_done = Vec::new();
         if let Some(list) = peer.and_then(|peer| peer.list.as_ref()) {
@@ -948,10 +1064,11 @@ impl EncryptedStore {
         }
         let mut stmt = conn.prepare(
                 "SELECT d.item_id, max(d.version) FROM sync_deletion_memory d JOIN sync_item_writers w USING(item_id)
-                 WHERE w.fingerprint = ?1 GROUP BY d.item_id ORDER BY d.item_id",
+                 WHERE w.fingerprint IN (?1, ?2) GROUP BY d.item_id ORDER BY d.item_id",
             )?;
+        let closed = closed_stream_writer(fingerprint, stream_key);
         let deleted = stmt
-            .query_map([fingerprint], |r| {
+            .query_map([open, &closed], |r| {
                 Ok(ItemVersion {
                     item_id: r.get(0)?,
                     version: get_sql_uint::<u64>(r, 1)?,

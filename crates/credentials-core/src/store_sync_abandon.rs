@@ -1,9 +1,12 @@
 //! Retire the restored vault's old item ids without interrupting serving rows awaiting hand-over.
 
-use super::{apply, live, *};
+use super::{apply, identity, live, *};
 use crate::federation::is_lower_hex_16_bytes;
 use rusqlite::{params, Transaction};
 
+/// Earlier versions stopped the exchange for good with this condition when a backup from
+/// before the first exchange was restored. Such a backup is now cleaned up like any
+/// other, so the condition is never set, only cleared.
 const PRESYNC_RESTORE: &str = "presync_restore";
 const UNREADABLE: &str = "abandon_blocked_unreadable";
 
@@ -14,13 +17,15 @@ pub struct SyncAbandonPeer<'a> {
     pub stream_key: &'a str,
     pub writer_box: &'a str,
     pub observed_own_generation: Option<u64>,
+    /// The hub still holds a list from this vault's address that this vault's own
+    /// signing key did not sign.
+    pub earlier_own_entry: bool,
     pub feedback: Option<&'a SyncRestoreFeedback>,
 }
 
 #[derive(Debug, Eq, PartialEq)]
 pub enum SyncAbandonOutcome {
     Abandoned { abandon_id: String },
-    PresyncRestore,
     BlockedUnreadable,
     SupersededRecovery,
 }
@@ -36,8 +41,21 @@ pub enum SyncRestoreOutcome {
 #[derive(Default)]
 struct Report<'a> {
     version: u64,
-    held_by: Vec<(&'a str, &'a str)>,
-    deleted: bool,
+    /// Fingerprint, stream key and version of each vault that still has the item.
+    held_by: Vec<(&'a str, &'a str, u64)>,
+    /// The highest version a vault reports as deleted.
+    deleted: Option<u64>,
+}
+
+impl Report<'_> {
+    /// Whether a peer holds a version of its own that replaces the one here.
+    fn held_above(&self, version: u64) -> bool {
+        self.held_by.iter().any(|(_, _, held)| *held > version)
+    }
+
+    fn deleted_at(&self, version: u64) -> bool {
+        self.deleted.is_some_and(|deleted| deleted >= version)
+    }
 }
 
 struct Observations<'a> {
@@ -87,6 +105,10 @@ impl EncryptedStore {
                 if recovery_id_tx(tx)?.as_deref() != recovery_id {
                     return Ok((SyncRestoreOutcome::Retry, Vec::new()));
                 }
+                tx.execute(
+                    "UPDATE sync_conditions SET active = 0 WHERE active = 1 AND reason = ?1",
+                    [PRESYNC_RESTORE],
+                )?;
                 let retained = apply::load_retained(tx, &self.key)?;
                 let Some(restored) = restore_signal(tx, peers, &retained)? else {
                     return Ok((SyncRestoreOutcome::Retry, Vec::new()));
@@ -95,6 +117,16 @@ impl EncryptedStore {
                     let (result, credentials) =
                         self.abandon_sync_tx(tx, own_box, recovery_id, peers)?;
                     return Ok((SyncRestoreOutcome::Restore(result), credentials));
+                }
+                if peers.iter().any(|peer| peer.earlier_own_entry) {
+                    // Another vault published from this address before this one existed.
+                    // An abandonment id makes a peer hand its items over, even a peer
+                    // that would otherwise read this vault's first list as deletions.
+                    tx.execute(
+                        "UPDATE sync_state SET abandon_id = ?1
+                         WHERE singleton = 1 AND ever_published = 0 AND abandon_id IS NULL",
+                        [mint_sync_id()?],
+                    )?;
                 }
                 if let Some(token) = recovery_id {
                     if !end_sync_recovery_tx(tx, token)? {
@@ -142,13 +174,13 @@ impl EncryptedStore {
         Ok(outcome)
     }
 
-    /// A blocked or pre-sync restore is durable; the publisher must not write
-    /// lists after either outcome, including after a worker restarts.
+    /// A blocked restore is durable; the publisher must not write lists after it,
+    /// including after a worker restarts.
     pub fn sync_abandonment_blocks_lists(&self) -> Result<bool, StoreOpError> {
         Ok(self.store.with_conn(|conn| {
             conn.query_row(
-                "SELECT EXISTS(SELECT 1 FROM sync_conditions WHERE active = 1 AND reason IN (?1, ?2))",
-                params![PRESYNC_RESTORE, UNREADABLE],
+                "SELECT EXISTS(SELECT 1 FROM sync_conditions WHERE active = 1 AND reason = ?1)",
+                [UNREADABLE],
                 |r| r.get(0),
             )
         })?)
@@ -161,12 +193,7 @@ impl EncryptedStore {
         recovery_id: Option<&str>,
         peers: &[SyncAbandonPeer<'_>],
     ) -> rusqlite::Result<(SyncAbandonOutcome, Vec<String>)> {
-        let (active_recovery, ever_published) = tx.query_row(
-            "SELECT recovery_id, ever_published FROM sync_state WHERE singleton = 1",
-            [],
-            |r| Ok((r.get::<_, Option<String>>(0)?, r.get::<_, bool>(1)?)),
-        )?;
-        if active_recovery.as_deref() != recovery_id {
+        if recovery_id_tx(tx)?.as_deref() != recovery_id {
             return Ok((SyncAbandonOutcome::SupersededRecovery, Vec::new()));
         }
 
@@ -187,13 +214,6 @@ impl EncryptedStore {
         {
             return Err(rusqlite_err("invalid sync abandonment streams"));
         }
-        if !ever_published {
-            for peer in peers {
-                set_active_once(tx, peer.fingerprint, peer.stream_key, PRESYNC_RESTORE)?;
-            }
-            return Ok((SyncAbandonOutcome::PresyncRestore, Vec::new()));
-        }
-
         let retained = apply::load_retained(tx, &self.key)?;
         let Observations {
             generations,
@@ -206,31 +226,39 @@ impl EncryptedStore {
                 continue;
             }
             let report = reports.get(item.id.as_str());
-            let kept_value = if report.is_some_and(|r| r.deleted || !r.held_by.is_empty()) {
+            // A report covers only the version it names. A newer value here, and one
+            // the peers have at this very version, is kept under a new id; equal
+            // copies merge again.
+            let covered =
+                report.is_some_and(|r| r.held_above(item.version) || r.deleted_at(item.version));
+            let kept_value = if covered {
+                None
+            } else if let Some((bytes, _)) = item.open(&self.key) {
+                Some(bytes)
+            } else if report.is_some_and(|r| !r.held_by.is_empty()) {
+                // Unreadable here, but a peer has it and hands it over.
                 None
             } else {
-                let Some((bytes, _)) = item.open(&self.key) else {
+                {
                     // Preflight all kept-only copies before changing any items or generations.
                     for peer in peers {
                         set_active_once(tx, peer.fingerprint, peer.stream_key, UNREADABLE)?;
                     }
                     return Ok((SyncAbandonOutcome::BlockedUnreadable, Vec::new()));
-                };
-                Some(bytes)
+                }
             };
             abandoned.push((item, report, kept_value));
         }
 
         let now = now_ms();
         let mut updated_credentials = Vec::new();
-        for (item, report, _) in &abandoned {
-            if let Some(report) = report {
-                if !report.held_by.is_empty() {
-                    for (fingerprint, stream_key) in &report.held_by {
+        for (item, report, kept_value) in &abandoned {
+            if let Some(report) = report.filter(|_| kept_value.is_none()) {
+                if report.held_above(item.version) || !report.deleted_at(item.version) {
+                    for (fingerprint, stream_key, _) in &report.held_by {
                         hold_backed_row_tx(tx, item, fingerprint, stream_key)?;
                     }
-                } else if report.deleted
-                    && self.sync_remove_abandoned_backing_tx(tx, item, own_box, now)?
+                } else if self.sync_remove_abandoned_backing_tx(tx, item, own_box, now)?
                     && item.name.domain == apply::Domain::Credential
                 {
                     updated_credentials.push(item.name.id.clone());
@@ -257,7 +285,12 @@ impl EncryptedStore {
         }
 
         let abandon_id = mint_sync_id()?;
-        tx.execute("DELETE FROM sync_replace_notes", [])?;
+        let ended = {
+            let mut stmt = tx.prepare("DELETE FROM sync_replace_notes RETURNING item_id")?;
+            let rows = stmt.query_map([], |r| r.get::<_, String>(0))?;
+            rows.collect::<rusqlite::Result<_>>()?
+        };
+        super::memory::record_orphaned_notes_tx(tx, ended)?;
         reserve_abandon_generation_tx(tx, peers, &generations)?;
         tx.execute(
             "UPDATE sync_state SET abandon_id = ?1, recovery_id = NULL,
@@ -377,12 +410,14 @@ fn abandon_observations<'a>(
             greatest_seen = greatest_seen.max(facts.floor());
             for (id, version) in facts.held() {
                 let report = reports.entry(id).or_default();
-                report.held_by.push((peer.fingerprint, peer.stream_key));
+                report
+                    .held_by
+                    .push((peer.fingerprint, peer.stream_key, version));
                 report.version = report.version.max(version);
             }
             for (id, version) in facts.deleted() {
                 let report = reports.entry(id).or_default();
-                report.deleted = true;
+                report.deleted = report.deleted.max(Some(version));
                 report.version = report.version.max(version);
             }
             for (id, version) in facts.regressed() {
@@ -491,12 +526,30 @@ fn reserve_abandon_generation_tx(
 }
 
 /// A row remains held until every reporting stream acknowledges delivery of
-/// its first empty list. Call only during application of a fully verified list.
+/// its first empty list, or its list no longer shows the item: a peer writes no
+/// list only to acknowledge one. Call only during application of a fully
+/// verified list, with that list already in `retained`.
 pub(super) fn release_sync_holds_tx(
     tx: &Transaction<'_>,
+    key: &MasterKey,
     ctx: &SyncReadContext<'_>,
-    floor: &str,
+    feedback: &SyncFeedback,
+    retained: &[apply::Retained],
 ) -> rusqlite::Result<()> {
+    let held = {
+        let mut stmt = tx.prepare(
+            "SELECT h.domain, h.name, b.item_id FROM sync_held_rows h
+             LEFT JOIN sync_name_backing b USING (domain, name)
+             WHERE h.fingerprint = ?1 AND h.stream_key = ?2",
+        )?;
+        let rows = stmt.query_map(params![ctx.fingerprint, ctx.stream_key], |r| {
+            Ok((held_name(r)?, r.get::<_, Option<String>>(2)?))
+        })?;
+        rows.collect::<rusqlite::Result<Vec<_>>>()?
+    };
+    if held.is_empty() {
+        return Ok(());
+    }
     let first = tx
         .query_row(
             "SELECT first_abandon_generation, delivered_generation FROM sync_peers
@@ -505,16 +558,52 @@ pub(super) fn release_sync_holds_tx(
             |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
         )
         .optional()?;
-    if let Some((first, delivered)) = first {
-        let first = generation(&first)?;
-        if generation(&delivered)? >= first && generation(floor)? >= first {
-            tx.execute(
-                "DELETE FROM sync_held_rows WHERE fingerprint = ?1 AND stream_key = ?2",
-                params![ctx.fingerprint, ctx.stream_key],
-            )?;
+    let acknowledged = match first {
+        Some((first, delivered)) => {
+            let first = generation(&first)?;
+            generation(&delivered)? >= first && generation(&feedback.floor)? >= first
+        }
+        None => false,
+    };
+    let mut release = tx.prepare(
+        "DELETE FROM sync_held_rows WHERE domain = ?1 AND name = ?2 AND fingerprint = ?3 AND stream_key = ?4",
+    )?;
+    let mut released = BTreeSet::new();
+    for (name, item_id) in held {
+        if acknowledged || item_id.is_some_and(|id| !feedback.shows(&id)) {
+            let sync_name = name.as_name();
+            let (domain, id) = sync_name.parts();
+            release.execute(params![domain, id, ctx.fingerprint, ctx.stream_key])?;
+            released.insert(name);
         }
     }
-    Ok(())
+    identity::settle_released_rows_tx(tx, key, released, retained)
+}
+
+fn held_name(row: &rusqlite::Row<'_>) -> rusqlite::Result<apply::ItemName> {
+    Ok(apply::ItemName {
+        domain: apply::Domain::from_db(&row.get::<_, String>(0)?)?,
+        id: row.get(1)?,
+    })
+}
+
+/// A computer that promised to hand values back was removed, or its vault replaced:
+/// its earlier streams (all but `present`) will never answer.
+pub(super) fn release_closed_stream_holds_tx(
+    tx: &Transaction<'_>,
+    key: &MasterKey,
+    fingerprint: &str,
+    present: Option<&str>,
+    retained: &[apply::Retained],
+) -> rusqlite::Result<()> {
+    let mut release = tx.prepare(
+        "DELETE FROM sync_held_rows WHERE fingerprint = ?1 AND stream_key IS NOT ?2
+         RETURNING domain, name",
+    )?;
+    let released = release
+        .query_map(params![fingerprint, present], held_name)?
+        .collect::<rusqlite::Result<_>>()?;
+    identity::settle_released_rows_tx(tx, key, released, retained)
 }
 
 #[cfg(test)]
@@ -551,6 +640,7 @@ mod tests {
             stream_key: "pair",
             writer_box: box_id,
             observed_own_generation: None,
+            earlier_own_entry: false,
             feedback,
         }
     }
@@ -947,8 +1037,19 @@ mod tests {
     fn abandon_holds_release_atomically_with_each_verified_floor() {
         let (_root, store) = rig("sync-abandon-holds", 62);
         wait_for_b_and_c(&store);
+        // A hand-over names the item it took the value from.
+        let held: String = store
+            .with_raw_conn(|conn| {
+                conn.query_row("SELECT item_id FROM sync_retired_items", [], |r| r.get(0))
+            })
+            .unwrap();
+        let still_held = |generation, floor| {
+            let mut list = list(generation, floor);
+            list["for_you"]["held"] = json!([{"item_id":held,"version":2}]);
+            list
+        };
         assert_eq!(
-            receive(&store, B, 1, &list(1, 11)).unwrap(),
+            receive(&store, B, 1, &still_held(1, 11)).unwrap(),
             SyncApplyOutcome::Applied
         );
         assert_eq!(
@@ -958,7 +1059,7 @@ mod tests {
         );
         deliver_reserved_lists(&store);
         assert_eq!(
-            receive(&store, B, 2, &list(2, 10)).unwrap(),
+            receive(&store, B, 2, &still_held(2, 10)).unwrap(),
             SyncApplyOutcome::Applied
         );
         assert_eq!(
@@ -969,6 +1070,7 @@ mod tests {
 
         let mut b = list(3, 11);
         b["items"] = json!([{"item_id":UNKNOWN,"owner":B,"name":{"domain":"credential","id":HELD},
+                             "from":{"owner":OWN,"item_id":held,"version":2},
                              "version":1,"created_at_ms":10,"value":{"kind":"api_key","payload":STANDARD.encode(b"hand-over"),"provider_ids":[]}}]);
         assert_eq!(
             receive(&store, B, 3, &b).unwrap(),
@@ -1028,31 +1130,29 @@ mod tests {
     }
 
     #[test]
-    fn abandon_presync_restore_blocks_publication_without_changing_seeded_items() {
+    fn a_restore_from_before_the_first_exchange_gets_new_ids_and_ends_the_old_blockage() {
         let (_root, store) = rig("sync-abandon-presync", 64);
+        enable(&store);
         let id = add(&store, KEPT);
         let recovery = begin(&store, false);
+        // An earlier version stopped here and left this condition behind.
+        store
+            .fenced_write(|tx| set_active_once(tx, B, "pair", PRESYNC_RESTORE))
+            .unwrap();
         let mut b = peer(B, None);
         b.observed_own_generation = Some(99);
-        assert_eq!(
-            store.abandon_sync(OWN, Some(&recovery), &[b]).unwrap(),
-            SyncAbandonOutcome::PresyncRestore
-        );
-        assert!(store.sync_abandonment_blocks_lists().unwrap());
-        assert!(condition_is_active(&store, B, PRESYNC_RESTORE));
-        assert_eq!(backing(&store, KEPT), (id, 1));
-        assert_eq!(count(&store, "sync_retired_items"), 0);
-        assert_eq!(count(&store, "sync_peers"), 0);
-        store
-            .with_raw_conn(|conn| {
-                assert!(conn.query_row(
-                    "SELECT abandon_id IS NULL AND recovery_id = ?1 FROM sync_state",
-                    [&recovery],
-                    |r| r.get::<_, bool>(0)
-                )?);
-                Ok(())
-            })
-            .unwrap();
+        assert!(matches!(
+            store
+                .check_sync_restore(OWN, Some(&recovery), &[b], || true)
+                .unwrap(),
+            SyncRestoreOutcome::Restore(SyncAbandonOutcome::Abandoned { .. })
+        ));
+        assert!(!condition_is_active(&store, B, PRESYNC_RESTORE));
+        assert!(store.sync_transport_ready(OWN).unwrap());
+        assert_eq!(retired(&store, &id), Some(1));
+        assert_ne!(backing(&store, KEPT).0, id);
+        assert_eq!(stream(&store, B).0, "100");
+        payload_is(&store, KEPT, b"before");
     }
 
     #[test]

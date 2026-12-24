@@ -1179,6 +1179,41 @@ fn sync_cli_reports_metadata_and_refuses_a_missing_pick() {
 }
 
 #[test]
+fn sync_cli_shows_a_missing_key_as_a_condition_not_a_refusal() {
+    use credentials_core::store::SyncTransportCondition;
+
+    let vault = GrantCliVault::new("sync-cli-missing-key");
+    vault.bootstrap();
+    let store = open_leased_store(&vault.data_dir, &vault.key_path);
+    store
+        .record_sync_transport_condition(
+            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "pair",
+            SyncTransportCondition::KeyMissing,
+            || true,
+        )
+        .unwrap();
+    drop(store);
+
+    let json = vault.run(&["sync", "status", "--json"]);
+    assert!(json.status.success());
+    let report: serde_json::Value = serde_json::from_slice(&json.stdout).unwrap();
+    assert_eq!(report["health"], "ok");
+    assert_eq!(
+        report["peers"][0]["conditions"],
+        serde_json::json!(["key_missing"])
+    );
+    assert_eq!(report["peers"][0]["refusal_counts"], serde_json::json!({}));
+
+    let plain = vault.run(&["sync", "status"]);
+    assert!(plain.status.success());
+    let text = String::from_utf8(plain.stdout).unwrap();
+    assert!(text.starts_with("sync: ok\n"));
+    assert!(text.lines().any(|line| line == "  conditions: key_missing"));
+    assert!(!text.contains("key_missing:"));
+}
+
+#[test]
 fn usable_reports_an_unsupported_refresh_adapter_separately() {
     let vault = GrantCliVault::new("usable-unsupported-adapter");
     vault.bootstrap();

@@ -2060,28 +2060,15 @@ async fn handle_control_request(
             // needing re-auth is `degraded` detail, never `failing`, so a healthy
             // vault is never restart-flapped.
             let store = Arc::clone(surface.store());
-            let (sync_degraded, sync_setting) = blocking_task(move || {
+            let (sync_notice, sync_setting) = blocking_task(move || {
                 (
-                    federation::sync_status::degraded_detail(&store),
+                    federation::sync_status::health_notice(&store),
                     federation::sync_status::setting_detail(&store),
                 )
             })
             .await?;
             let mut report = health_report_with_usage(surface);
-            if let ModuleControlResponse::HealthCheck { status, detail, .. } = &mut report {
-                if sync_degraded.is_some() && *status == HealthStatus::Ok {
-                    *status = HealthStatus::Degraded;
-                }
-                for suffix in [sync_degraded, sync_setting].into_iter().flatten() {
-                    match detail {
-                        Some(detail) => {
-                            detail.push_str("; ");
-                            detail.push_str(suffix);
-                        }
-                        None => *detail = Some(suffix.to_string()),
-                    }
-                }
-            }
+            health_check::add_sync_health(&mut report, sync_notice, sync_setting);
             report
         }
     };
@@ -16626,6 +16613,98 @@ mod tests {
         assert_eq!(obj["storeReadable"], true);
         // The report NAMES the credential needing action (the seeded dead id).
         assert_eq!(obj["needsReauthIds"], serde_json::json!(["apikey:dead"]));
+    }
+
+    #[tokio::test]
+    async fn sync_health_check_reports_one_action_without_displacing_sign_in_advice() {
+        use subc_protocol::session::HEALTH_SUMMARY_MAX_CHARS;
+
+        let (surface, store, db, _root) = tmp_surface_with_store(7);
+        let (admin, _admin_store, _admin_root) = tmp_admin(7);
+        let routes = Arc::new(RouteEpochs::default());
+        let probe = || async {
+            let (tx, mut rx) = mpsc::channel::<Frame>(1);
+            let frame = Frame::build_with_version(
+                PROTOCOL_VERSION,
+                FrameType::Request,
+                control_flags(),
+                0,
+                0,
+                42,
+                serde_json::to_vec(&ModuleControlRequest::HealthCheck {}).unwrap(),
+            )
+            .unwrap();
+            surface.pin_fresh_refresher_for_test();
+            handle_control_request(frame, &tx, &surface, &admin, &routes)
+                .await
+                .unwrap();
+            let response = rx.try_recv().expect("health response");
+            let ModuleControlResponse::HealthCheck {
+                status,
+                summary,
+                detail,
+                ..
+            } = serde_json::from_slice(&response.body).unwrap()
+            else {
+                panic!("expected a HealthCheck response");
+            };
+            for text in [summary.as_deref(), detail.as_deref()]
+                .into_iter()
+                .flatten()
+            {
+                assert!(!text.contains("sync_degraded"), "{text}");
+            }
+            (status, summary, detail)
+        };
+        let sql = rusqlite::Connection::open(db).unwrap();
+        let activate = |reason, count| {
+            sql.execute(
+                "INSERT INTO sync_conditions (fingerprint, stream_key, reason, count, active)
+                 VALUES ('', '', ?1, ?2, 1)",
+                rusqlite::params![reason, count],
+            )
+            .unwrap();
+        };
+
+        let (_, sign_in, _) = probe().await;
+        assert!(sign_in.is_some());
+        activate("list_rejected", 1);
+        let (status, summary, detail) = probe().await;
+        assert_eq!(status, HealthStatus::Degraded);
+        assert_eq!(summary, sign_in);
+        assert_eq!(
+            detail.as_deref(),
+            Some("Saved keys aren't syncing with one of your computers. ck auth sync status says why.")
+        );
+
+        sql.execute("DELETE FROM sync_conditions", []).unwrap();
+        store
+            .remove_audited("apikey:dead", AuditCtx::admin(AuditOp::Remove))
+            .unwrap();
+        surface.refresh_health();
+        activate("key_missing", 0);
+        let (status, summary, detail) = probe().await;
+        assert_eq!(status, HealthStatus::Ok);
+        assert_eq!(summary, None);
+        assert_eq!(
+            detail.as_deref(),
+            Some("saved keys aren't syncing with a paired computer yet")
+        );
+
+        // Conditions accumulate here so each higher-priority sentence replaces the last.
+        for (reason, advice) in [
+            ("list_rejected", "Saved keys aren't syncing with one of your computers. `ck auth sync status` says why."),
+            ("key_unverified", "Saved keys aren't syncing with one of your computers, because its sync key can't be checked. Update CortexKit on both computers."),
+            ("list_too_large", "This computer has too many saved keys to sync them to your others. Remove some that you no longer use."),
+            ("own_item_unreadable", "A saved key on this computer can't be opened, so this computer sends no changes to your others. Run `ck auth sync status`."),
+        ] {
+            activate(reason, 1);
+            let (status, summary, detail) = probe().await;
+            assert_eq!(status, HealthStatus::Degraded);
+            assert_eq!(summary.as_deref(), Some(advice));
+            assert!(advice.chars().count() <= HEALTH_SUMMARY_MAX_CHARS);
+            assert!(detail.is_none());
+        }
     }
 
     /// The first cached snapshot must expose exactly the same tip pair as the store.

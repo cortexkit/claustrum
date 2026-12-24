@@ -67,11 +67,13 @@ Compare written and delivered generations on the sender with read and applied
 generations on the receiver. Also check item, note and duplicate counts, refusal
 counters, and the current conditions. Idle vaults need not send another list
 just to acknowledge an applied generation. Status shows ids and counts, not
-secret values. `sync_degraded` means at least one current condition holds.
+secret values. `sync_degraded` means at least one current condition other than
+`key_missing` holds.
 
 | Condition | What to check |
 | --- | --- |
-| `key_unverified` | Check the peer's binding and that it is publishing its sync key. No list is sent or applied before verification. |
+| `key_missing` | Usual after pairing, until one hub is chosen for both computers, or while the other computer hasn't started its vault yet. Nothing to repair here. |
+| `key_unverified` | A published key could not be verified. Update CortexKit on both computers. No list is sent or applied before verification. |
 | `list_too_large` | The entire encoded hub value, including signature and sealing overhead, must fit in 262,144 bytes. The vault first leaves out the oldest remembered deletions that every current computer has confirmed (`old_deletions_left_out` counts that and needs no action). If the list is still too large, it isn't sent. Check which local items can safely be retired; a delete can propagate. |
 | `own_item_unreadable` | The writer can't open an owned item. It does not publish a list that silently omits the item; peers keep their last good list. Check vault health and the local backup before changing rows. |
 | `list_rejected`, `history_regressed` | The bad list didn't change any rows or advance the applied generation. Check both vaults' status for a key or restore problem. A valid applied list clears the condition. |

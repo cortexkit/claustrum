@@ -21,6 +21,7 @@ pub struct SyncWriteTarget<'a> {
 
 #[derive(Clone, Copy)]
 pub enum SyncTransportCondition {
+    KeyMissing,
     KeyUnverified,
     ListTooLarge,
     ListRejected,
@@ -30,6 +31,7 @@ pub enum SyncTransportCondition {
 impl SyncTransportCondition {
     fn reason(self) -> &'static str {
         match self {
+            Self::KeyMissing => status::KEY_MISSING,
             Self::KeyUnverified => "key_unverified",
             Self::ListTooLarge => "list_too_large",
             Self::ListRejected => "list_rejected",
@@ -301,6 +303,15 @@ impl EncryptedStore {
                 target.stream_key,
                 secrets_mode,
             )?;
+            tx.execute(
+                "UPDATE sync_conditions SET active = 0 WHERE active = 1
+                 AND fingerprint = ?1 AND reason IN (?2, ?3)",
+                params![
+                    target.fingerprint,
+                    status::KEY_MISSING,
+                    SyncTransportCondition::KeyUnverified.reason()
+                ],
+            )?;
             Ok(())
         })?)
     }
@@ -322,11 +333,31 @@ impl EncryptedStore {
                 SyncTransportCondition::ListRejected => {
                     apply::set_condition(tx, fingerprint, stream_key, condition.reason())
                 }
-                SyncTransportCondition::KeyUnverified => {
-                    // A key entry that no longer verifies says nothing about
-                    // the peer's secrets mode, so status reports it unknown.
+                SyncTransportCondition::KeyMissing | SyncTransportCondition::KeyUnverified => {
+                    // Neither observation tells us the peer's current secrets mode.
                     status::forget_secrets_mode_tx(tx, fingerprint, stream_key)?;
-                    set_active_once(tx, fingerprint, stream_key, condition.reason())
+                    let missing = matches!(condition, SyncTransportCondition::KeyMissing);
+                    let other = if missing {
+                        SyncTransportCondition::KeyUnverified
+                    } else {
+                        SyncTransportCondition::KeyMissing
+                    };
+                    tx.execute(
+                        "UPDATE sync_conditions SET active = 0 WHERE active = 1
+                         AND fingerprint = ?1 AND stream_key = ?2 AND reason = ?3",
+                        params![fingerprint, stream_key, other.reason()],
+                    )?;
+                    if missing {
+                        tx.execute(
+                            "INSERT INTO sync_conditions (fingerprint, stream_key, reason, count, active)
+                             VALUES (?1, ?2, ?3, 0, 1)
+                             ON CONFLICT DO UPDATE SET active = 1 WHERE active = 0",
+                            params![fingerprint, stream_key, condition.reason()],
+                        )?;
+                        Ok(())
+                    } else {
+                        set_active_once(tx, fingerprint, stream_key, condition.reason())
+                    }
                 }
                 _ => set_active_once(tx, fingerprint, stream_key, condition.reason()),
             }
@@ -662,7 +693,7 @@ impl EncryptedStore {
             }
             tx.execute(
                 "UPDATE sync_conditions SET active = 0 WHERE active = 1
-                   AND ((fingerprint = ?1 AND reason IN ('key_unverified', 'generation_exhausted', 'removal_target_unavailable'))
+                   AND ((fingerprint = ?1 AND reason IN ('generation_exhausted', 'removal_target_unavailable'))
                         OR (fingerprint = ?1 AND reason = 'list_too_large' AND ?2)
                         OR (fingerprint IN (?1, '') AND reason = 'own_item_unreadable' AND ?2))",
                 params![target.fingerprint, write.kind == Kind::List],
@@ -1134,16 +1165,19 @@ mod tests {
         record(&target(&public), None, true);
         assert_eq!(mode(STREAM), Some(Value::Null));
 
-        record(&target(&public), Some(SecretsMode::Fleet), true);
-        store
-            .record_sync_transport_condition(
-                PEER,
-                STREAM,
-                SyncTransportCondition::KeyUnverified,
-                || true,
-            )
-            .unwrap();
-        assert_eq!(mode(STREAM), Some(Value::Null));
+        for (condition, degrades) in [
+            (SyncTransportCondition::KeyUnverified, true),
+            (SyncTransportCondition::KeyMissing, false),
+        ] {
+            record(&target(&public), Some(SecretsMode::Fleet), true);
+            store
+                .record_sync_transport_condition(PEER, STREAM, condition, || true)
+                .unwrap();
+            assert_eq!(mode(STREAM), Some(Value::Null));
+            assert_eq!(store.sync_degraded().unwrap(), degrades);
+            record(&target(&public), Some(SecretsMode::Fleet), true);
+            assert!(store.active_sync_conditions().unwrap().is_empty());
+        }
 
         record(&target(&public), Some(SecretsMode::Fleet), true);
         store

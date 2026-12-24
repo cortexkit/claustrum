@@ -7,6 +7,7 @@ use std::sync::Arc;
 use serde_json::json;
 use subc_protocol::session::{HealthStatus, ModuleControlResponse};
 
+use crate::federation::sync_status::HealthNotice;
 use crate::hub_nats;
 use crate::read_surface::ReadSurface;
 
@@ -212,6 +213,50 @@ pub(crate) fn health_report_with_usage(surface: &ReadSurface) -> ModuleControlRe
         }
     }
     report
+}
+
+/// Sync advice comes after sign-in and account advice, so the summary still has just
+/// one next step. As with account warnings, moved advice loses its command backticks.
+pub(crate) fn add_sync_health(
+    report: &mut ModuleControlResponse,
+    notice: Option<HealthNotice>,
+    setting: Option<&str>,
+) {
+    let ModuleControlResponse::HealthCheck {
+        status,
+        detail,
+        summary,
+        ..
+    } = report
+    else {
+        return;
+    };
+    let sync_detail = match notice {
+        Some(HealthNotice::Degraded(advice)) => {
+            if *status == HealthStatus::Ok {
+                *status = HealthStatus::Degraded;
+            }
+            if summary.is_none() && *status != HealthStatus::Failing {
+                *summary = Some(advice.to_string());
+                None
+            } else {
+                Some(advice.replace('`', ""))
+            }
+        }
+        Some(HealthNotice::WaitingForKey) => {
+            Some("saved keys aren't syncing with a paired computer yet".to_string())
+        }
+        None => None,
+    };
+    for suffix in [sync_detail.as_deref(), setting].into_iter().flatten() {
+        match detail {
+            Some(detail) => {
+                detail.push_str("; ");
+                detail.push_str(suffix);
+            }
+            None => *detail = Some(suffix.to_string()),
+        }
+    }
 }
 
 /// Spawn the background task that keeps the cached health snapshot current. It

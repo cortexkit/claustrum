@@ -1026,13 +1026,14 @@ async fn replacing_the_sync_key_restarts_lists_with_old_entries_still_in_the_hub
 }
 
 #[tokio::test]
-async fn binding_without_a_verified_key_cannot_receive_the_list() {
+async fn sync_peer_with_an_absent_key_cannot_receive_the_list() {
     let mut mesh = Mesh::<2>::new("sync-binding-without-key").await;
     let [a, b] = &mut mesh.vaults;
     a.create(NAME, "only the verified recipient");
     a.start(&mesh.hub);
     // Both watcher snapshots already list B, but B has not published a key yet.
-    observe(&[a], || a.condition(&b.fingerprint, "key_unverified")).await;
+    observe(&[a], || a.condition(&b.fingerprint, "key_missing")).await;
+    assert!(!a.store.sync_degraded().unwrap());
     assert_eq!(mesh.hub.sync_revision(&a.box_id, &b.box_id), None);
     b.start(&mesh.hub);
     observe(&[b], || b.serves(NAME, "only the verified recipient")).await;

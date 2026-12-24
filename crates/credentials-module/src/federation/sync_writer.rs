@@ -758,16 +758,20 @@ impl Worker {
                     binding.box_id.clone(),
                 ));
             }
-            let key = self
+            let Some(key) = self
                 .hub
                 .entry(SYNC_BUCKET, &format!("{}.key", binding.box_id))
                 .await
-                .map_err(SyncError::from)?;
-            let Some(peer) = key
-                .as_ref()
-                .and_then(|entry| VerifiedPeer::verify(&binding, entry))
+                .map_err(SyncError::from)?
             else {
-                self.key_unverified(&binding).await?;
+                self.record_key_condition(&binding, SyncTransportCondition::KeyMissing)
+                    .await?;
+                continue;
+            };
+            let Some(peer) = VerifiedPeer::verify(&binding, &key)
+            else {
+                self.record_key_condition(&binding, SyncTransportCondition::KeyUnverified)
+                    .await?;
                 continue;
             };
             let active = enabled && listed;
@@ -950,7 +954,11 @@ impl Worker {
         Ok(again)
     }
 
-    async fn key_unverified(&self, binding: &HubBinding) -> Result<(), SyncError> {
+    async fn record_key_condition(
+        &self,
+        binding: &HubBinding,
+        condition: SyncTransportCondition,
+    ) -> Result<(), SyncError> {
         let Some(fingerprint) = binding
             .member_id
             .strip_prefix("fed-computer:")
@@ -966,7 +974,7 @@ impl Worker {
             store.record_sync_transport_condition(
                 &fingerprint,
                 &stream_key,
-                SyncTransportCondition::KeyUnverified,
+                condition,
                 || hold.check(),
             )
         })
@@ -1810,6 +1818,71 @@ mod tests {
         assert_eq!(fixture.decode_to_b(&ended), json!({"kind":"ended"}));
         fixture.worker.reconcile().await.unwrap();
         assert_eq!(fixture.outgoing().await.unwrap().revision, ended.revision);
+    }
+
+    #[tokio::test]
+    async fn sync_missing_and_refused_keys_replace_each_other_without_exchanging_lists() {
+        use credentials_core::store::SyncStatus;
+
+        let dir = TestTempDir::new("hub-sync-key-conditions");
+        let mut fixture = Lifecycle::new(&dir).await;
+        fixture.create("opaque:queued");
+        let key = format!("{B}.key");
+        let incoming = format!("{B}.{A}");
+        let report = || {
+            let status =
+                SyncStatus::read(&dir.join("a/store.db"), &MasterKey::from_bytes([31; 32]))
+                    .unwrap();
+            let peer = status.peers.into_iter().find(|peer| peer.fingerprint == FP).unwrap();
+            (status.health, peer)
+        };
+
+        fixture.stand_in.reset_bucket(SYNC_BUCKET, &[]);
+        fixture.worker.reconcile().await.unwrap();
+        let (health, peer) = report();
+        assert_eq!(health, "ok");
+        assert_eq!(peer.conditions, ["key_missing"]);
+        assert!(peer.refusal_counts.is_empty());
+        assert!(peer.last_written.is_none() && peer.last_read.is_none());
+        assert!(!fixture.worker.store.sync_degraded().unwrap());
+        assert!(fixture.outgoing().await.is_none());
+        assert_eq!(fixture.stand_in.point_reads(SYNC_BUCKET, &incoming), 0);
+
+        put(&fixture.remote, &key, b"unreadable key entry").await.unwrap();
+        fixture.worker.reconcile().await.unwrap();
+        let (health, peer) = report();
+        assert_eq!(health, "sync_degraded");
+        assert_eq!(peer.conditions, ["key_unverified"]);
+        assert_eq!(peer.refusal_counts, BTreeMap::from([("key_unverified".into(), 1)]));
+        assert!(fixture.worker.store.sync_degraded().unwrap());
+        assert!(fixture.outgoing().await.is_none());
+        assert_eq!(fixture.stand_in.point_reads(SYNC_BUCKET, &incoming), 0);
+
+        // The persisted active unverified row is also what an older vault left for a missing key.
+        fixture.stand_in.reset_bucket(SYNC_BUCKET, &[]);
+        fixture.worker.reconcile().await.unwrap();
+        let (health, peer) = report();
+        assert_eq!(health, "ok");
+        assert_eq!(peer.conditions, ["key_missing"]);
+        assert_eq!(peer.refusal_counts, BTreeMap::from([("key_unverified".into(), 1)]));
+        assert!(!fixture.worker.store.sync_degraded().unwrap());
+        assert!(fixture.outgoing().await.is_none());
+        // A bucket reset clears the entries, not the recorded point reads.
+        assert_eq!(fixture.stand_in.point_reads(SYNC_BUCKET, &incoming), 0);
+
+        put(
+            &fixture.remote,
+            &key,
+            &sign_key(B, &fixture.b_peer.public, SecretsMode::Forwarded, &fixture.b_pem).unwrap(),
+        )
+        .await
+        .unwrap();
+        fixture.worker.reconcile().await.unwrap();
+        let (health, peer) = report();
+        assert_eq!(health, "ok");
+        assert!(peer.conditions.is_empty());
+        assert_eq!(peer.secrets_mode, Some(SecretsMode::Forwarded));
+        assert!(fixture.outgoing().await.is_some());
     }
 
     #[tokio::test]

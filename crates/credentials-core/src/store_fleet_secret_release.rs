@@ -299,7 +299,10 @@ impl EncryptedStore {
                             CardSubject::Secret(&record),
                             now,
                         )? {
-                            Ok(open) => card = open,
+                            Ok(open) => {
+                                self.note_agent_card_ask(open.as_ref());
+                                card = open;
+                            }
                             // The card producer finds nothing only when the call names no
                             // agent to ask for.
                             Err(refusal) if refusal.error == SecretError::NotFound => {
@@ -398,7 +401,10 @@ impl EncryptedStore {
             },
             now,
         )?;
-        Ok(filed.map(FleetSsh::Asked))
+        Ok(filed.map(|open| {
+            self.note_agent_card_ask(open.as_ref());
+            FleetSsh::Asked(open)
+        }))
     }
 
     pub fn secret_release_mode_is_fleet(&self) -> Result<bool, SecretError> {

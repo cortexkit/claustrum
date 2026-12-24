@@ -23,6 +23,9 @@ use serde_json::{json, Value};
 #[path = "store_fleet_agent_answers.rs"]
 mod answers;
 pub(in crate::store) use answers::CardItem;
+#[path = "store_fleet_agent_card_asks.rs"]
+mod asks;
+pub(in crate::store) use asks::CardAsks;
 #[path = "store_secret_card_cleanup.rs"]
 mod cleanup;
 pub(in crate::store) use cleanup::NEVER_CLEANED;

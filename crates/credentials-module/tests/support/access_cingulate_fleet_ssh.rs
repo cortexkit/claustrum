@@ -80,7 +80,7 @@ pub(super) fn ssh_sign_params(stamp: impl serde::Serialize) -> Value {
         "data":BASE64_URL_SAFE_NO_PAD.encode(userauth())})
 }
 
-fn ssh_sign(f: &Fixture, params: &Value, now: i64) -> Value {
+pub(super) fn ssh_sign(f: &Fixture, params: &Value, now: i64) -> Value {
     let answer = crate::secret_use::serve_ssh_sign_on_machine(
         &f.rig.store,
         Some(MIGRATION_MACHINE),

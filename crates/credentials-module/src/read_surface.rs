@@ -55,6 +55,7 @@ use credentials_core::enrollment::{
     EnrollmentError, EnrollmentPoll, EnrollmentProposal, EnrollmentRotation,
 };
 use credentials_core::health::VaultHealth;
+use credentials_core::push_key;
 use credentials_core::refresh_adapters::RefreshError;
 use credentials_core::store::{
     AuthEventPrincipal, GrantOperation, RegisteredProvider, ScopedCoverage, ScopedInventoryCaller,
@@ -567,6 +568,84 @@ pub struct SealParams {
     pub plaintext_b64: String,
     #[serde(default)]
     pub enrollment_token: Option<String>,
+    /// Names the phone whose alert secret goes into the seal, only for a sender key for
+    /// phone alerts and only with the `info` that is reserved for it.
+    #[serde(
+        default,
+        deserialize_with = "present_phone",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub phone: Option<SealPhone>,
+}
+
+#[cfg_attr(test, derive(Serialize))]
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SealPhone {
+    /// The paired phone's fingerprint, 32 lowercase hex characters.
+    pub fingerprint: String,
+    /// Which secret the phone holds for this key, 16 lowercase hex characters.
+    pub psk_id: String,
+}
+
+const ALERT_AAD_RULE: &str = "with phone, aad is 0x03 and the key's id";
+
+/// `null` is a malformed `phone`, not an absent one.
+fn present_phone<'de, D: serde::Deserializer<'de>>(
+    decoder: D,
+) -> Result<Option<SealPhone>, D::Error> {
+    SealPhone::deserialize(decoder).map(Some)
+}
+
+/// The decoded `phone` of a seal request.
+struct NamedPhone {
+    fingerprint: [u8; push_key::FINGERPRINT_LEN],
+    psk_id: [u8; 8],
+}
+
+impl SealParams {
+    /// Check everything about `phone` that needs no key. A request that has neither
+    /// `phone` nor its `info` passes unseen, so its later checks keep their order.
+    fn named_phone(&self) -> Result<Option<NamedPhone>, SealRefusal> {
+        let encode = |bytes| base64::engine::general_purpose::STANDARD.encode(bytes);
+        // The byte fields are strict base64, so one text is the only spelling of a value.
+        let reserved_info = self.info_b64 == encode(push_key::AUTH_PSK_INFO);
+        let phone = match (&self.phone, reserved_info) {
+            (None, false) => return Ok(None),
+            (Some(phone), true) => phone,
+            (None, true) => return Err(SealRefusal::InvalidParams("this info needs phone")),
+            (Some(_), false) => return Err(SealRefusal::InvalidParams("phone needs its own info")),
+        };
+        if push_key::sender_number(&self.credential_id).is_none() {
+            return Err(SealRefusal::InvalidParams(
+                "phone is only for a phone alert key",
+            ));
+        }
+        let malformed = SealRefusal::InvalidParams("malformed phone");
+        let (Some(fingerprint), Some(psk_id)) = (
+            push_key::lower_hex(&phone.fingerprint),
+            push_key::lower_hex(&phone.psk_id),
+        ) else {
+            return Err(malformed);
+        };
+        Ok(Some(NamedPhone {
+            fingerprint,
+            psk_id,
+        }))
+    }
+}
+
+/// Why a seal was refused. Wrong parameters are a transport error without a class.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SealRefusal {
+    InvalidParams(&'static str),
+    Credential(ReadError),
+}
+
+impl From<ReadError> for SealRefusal {
+    fn from(code: ReadError) -> Self {
+        Self::Credential(code)
+    }
 }
 
 /// A `credential.seal` result. `key_id` names the vault key that sealed, in the same
@@ -2127,6 +2206,9 @@ pub enum ReadError {
     /// This connection reached the scoped refusal threshold that `credential.open` and
     /// `credential.seal` share. Transient: the window recovers after 60 seconds.
     SealRateLimited,
+    /// `credential.seal` named a phone's secret that this vault can't derive: the key has
+    /// no root, or the root gives another secret. The sender seals without a secret then.
+    PushSecretUnknown,
 }
 
 pub use crate::error_class::ErrorClass;
@@ -2170,6 +2252,7 @@ impl ReadError {
             | ReadError::OpenFailed
             | ReadError::MalformedEncoding
             | ReadError::InvalidRecipientKey
+            | ReadError::PushSecretUnknown
             | ReadError::ScopeUnsupported
             | ReadError::ReportStatusNotCredentialDeath
             | ReadError::ConditionNotAdmitted
@@ -3550,12 +3633,18 @@ impl ReadSurface {
     /// record changed between the read and the audit, the ciphertext is dropped and the
     /// call answers `store_error`. Removal, including recreation under the same id,
     /// instead refuses as an unknown key.
+    ///
+    /// With `phone`, the seal also takes in the secret that this vault shares with that
+    /// phone (HPKE mode AuthPSK). What needs no key is checked before everything else, and
+    /// the secret after the key and its kind. An authorized caller that names a secret the
+    /// vault can't derive gets `push_secret_unknown`.
     pub async fn seal(
         &self,
         connection_id: u64,
         caller: &crate::federation::ingress::ScopedCaller,
         params: &SealParams,
-    ) -> Result<SealResult, ReadError> {
+    ) -> Result<SealResult, SealRefusal> {
+        let phone = params.named_phone()?;
         let principal = caller.as_ref();
         use credentials_core::kem::{
             MAX_SEAL_AAD, MAX_SEAL_INFO, MAX_SEAL_PLAINTEXT, X25519_PUBLIC_KEY_LEN,
@@ -3570,10 +3659,10 @@ impl ReadSurface {
             || params.info_b64.len() > encoded(MAX_SEAL_INFO)
             || params.aad_b64.len() > encoded(MAX_SEAL_AAD)
         {
-            return Err(ReadError::SealInputTooLarge);
+            return Err(ReadError::SealInputTooLarge.into());
         }
         if params.recipient_public_key_b64.len() > encoded(X25519_PUBLIC_KEY_LEN) {
-            return Err(ReadError::InvalidRecipientKey);
+            return Err(ReadError::InvalidRecipientKey.into());
         }
         let decode = |field: &String| {
             base64::engine::general_purpose::STANDARD
@@ -3586,13 +3675,21 @@ impl ReadSurface {
         let plaintext = credentials_core::secret::Secret::new(decode(&params.plaintext_b64)?);
         credentials_core::kem::check_seal_inputs(&recipient, plaintext.expose(), &info, &aad)
             .map_err(map_seal_error)?;
+        if phone.is_some() {
+            if plaintext.expose().len() > push_key::MAX_ALERT_TEXT {
+                return Err(ReadError::SealInputTooLarge.into());
+            }
+            if aad.len() != 9 || aad[0] != push_key::AUTH_PSK_VERSION {
+                return Err(SealRefusal::InvalidParams(ALERT_AAD_RULE));
+            }
+        }
 
         // The same per-connection counter `open` uses, held through resolution so
         // pipelined probes cannot all pass the gate before any refusal is counted.
         let entry = self.open_refusal_entry(connection_id);
         let mut counter = entry.lock().await;
         if open_refusal_limited(&mut counter) {
-            return Err(ReadError::SealRateLimited);
+            return Err(ReadError::SealRateLimited.into());
         }
         let refuse = |counter: &mut Option<(Instant, usize)>| {
             self.count_open_refusal(counter, connection_id);
@@ -3610,11 +3707,11 @@ impl ReadSurface {
         ) {
             Ok(resolved) => resolved,
             Err(ReadError::GrantRevocationsPending) => {
-                return Err(ReadError::GrantRevocationsPending)
+                return Err(ReadError::GrantRevocationsPending.into())
             }
             Err(code) => {
                 self.count_open_refusal(&mut counter, connection_id);
-                return Err(code);
+                return Err(code.into());
             }
         };
         let credential_id = params.credential_id.as_str();
@@ -3630,18 +3727,18 @@ impl ReadSurface {
                     _ => ScopedReadRefusal::StoreError,
                 };
                 self.record_scoped_refusal(principal, credential_id, refusal);
-                return Err(refuse(&mut counter));
+                return Err(refuse(&mut counter).into());
             }
         };
         let record = snapshot.record;
         if record.kind == credentials_core::record::CredentialKind::TokenKey {
-            return Err(ReadError::KindNotSignable);
+            return Err(ReadError::KindNotSignable.into());
         }
         // Only a vault-held KEM key can seal. A seal grant on any other kind answers
         // exactly like no grant at all.
         if record.kind != credentials_core::record::CredentialKind::KemKey {
             self.record_scoped_refusal(principal, credential_id, ScopedReadRefusal::WrongKind);
-            return Err(refuse(&mut counter));
+            return Err(refuse(&mut counter).into());
         }
         drop(counter);
 
@@ -3650,26 +3747,30 @@ impl ReadSurface {
         let pem = std::str::from_utf8(record.payload.expose()).map_err(|_| ReadError::Corrupt)?;
         let (_, key_id) =
             credentials_core::kem::public_half(pem).map_err(|_| ReadError::Corrupt)?;
-        #[cfg(not(test))]
-        let sealed =
-            credentials_core::kem::seal_auth(pem, &recipient, plaintext.expose(), &info, &aad);
-        #[cfg(test)]
-        let sealed = match *self
-            .seal_ephemeral_ikm_for_test
-            .lock()
-            .expect("seal ephemeral lock")
-        {
-            Some(ikm) => credentials_core::kem::seal_auth_with_ephemeral_ikm(
-                pem,
-                &recipient,
-                plaintext.expose(),
-                &info,
-                &aad,
-                ikm,
-            ),
-            None => {
-                credentials_core::kem::seal_auth(pem, &recipient, plaintext.expose(), &info, &aad)
+        let secret = match (&phone, &record.push_root) {
+            (None, _) => None,
+            (Some(phone), root) => {
+                if push_key::alert_aad(&key_id)
+                    .as_ref()
+                    .map(|own| own.as_slice())
+                    != Some(&aad)
+                {
+                    return Err(SealRefusal::InvalidParams(ALERT_AAD_RULE));
+                }
+                let secret = root
+                    .as_ref()
+                    .and_then(|root| push_key::derive_phone_secret(root, &phone.fingerprint))
+                    .filter(|secret| secret.psk_id == phone.psk_id);
+                if secret.is_none() {
+                    crate::push_keys::log_unknown_secret(phone.fingerprint);
+                    return Err(ReadError::PushSecretUnknown.into());
+                }
+                secret
             }
+        };
+        let sealed = match &secret {
+            Some(secret) => push_key::seal_for_phone(pem, &recipient, secret, plaintext.expose()),
+            None => self.seal_auth(pem, &recipient, plaintext.expose(), &info, &aad),
         };
         let (enc, ciphertext) = sealed.map_err(map_seal_error)?;
 
@@ -3711,6 +3812,27 @@ impl ReadSurface {
             ciphertext_b64: encode(&ciphertext),
             key_id,
         })
+    }
+
+    fn seal_auth(
+        &self,
+        pem: &str,
+        recipient: &[u8],
+        plaintext: &[u8],
+        info: &[u8],
+        aad: &[u8],
+    ) -> Result<(Vec<u8>, Vec<u8>), credentials_core::kem::SealError> {
+        #[cfg(test)]
+        if let Some(ikm) = *self
+            .seal_ephemeral_ikm_for_test
+            .lock()
+            .expect("seal ephemeral lock")
+        {
+            return credentials_core::kem::seal_auth_with_ephemeral_ikm(
+                pem, recipient, plaintext, info, aad, ikm,
+            );
+        }
+        credentials_core::kem::seal_auth(pem, recipient, plaintext, info, aad)
     }
 
     #[cfg(test)]
@@ -6307,6 +6429,7 @@ mod error_class_tests {
         SealInputTooLarge => "seal_input_too_large", "context_overflow";
         InvalidRecipientKey => "invalid_recipient_key", "permanent";
         SealRateLimited => "seal_rate_limited", "transient";
+        PushSecretUnknown => "push_secret_unknown", "permanent";
     }
 
     /// `(code, class)` for every row of the "Codes you will see" table in the wire

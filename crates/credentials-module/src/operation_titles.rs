@@ -104,6 +104,16 @@ pub(crate) const ALL: &[(&str, &str)] = &[
     ("module_secret.get", "Read a module secret"),
     ("module_secret.delete", "Delete a module secret"),
     ("module_secret.list", "List module secrets"),
+    ("push.secrets_read", "Read the phone's alert secrets"),
+    ("push.sender_keys_read", "List the keys for phone alerts"),
+    (
+        "push.sender_key_next",
+        "Prepare the next key for phone alerts",
+    ),
+    (
+        "push.sender_key_retire",
+        "Remove an old key for phone alerts",
+    ),
     ("recovery.derived_key", "Get Engram's recovery-copy key"),
     (
         recovery_passkey_route::PREPARE,

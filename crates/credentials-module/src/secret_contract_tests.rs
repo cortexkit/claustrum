@@ -266,6 +266,7 @@ fn sc_answer(answer: crate::secret_phone::PhoneAnswer) -> serde_json::Value {
         crate::secret_phone::PhoneAnswer::ConnectDescription { providers, resources, connected } => {
             connect_describe::reply(&providers, resources.as_deref(), &connected)
         }
+        crate::secret_phone::PhoneAnswer::PushSecrets(_) => panic!("alert secrets have their own samples"),
         crate::secret_phone::PhoneAnswer::InvalidParams(_) => {
             json!({"transport":"invalid_params"})
         }

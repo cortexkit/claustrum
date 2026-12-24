@@ -463,6 +463,12 @@ pub struct VaultRecord {
     /// grant it. Old records and older decoders leave the key unenrolled.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent_ssh: Option<AgentSsh>,
+    /// The 32 random bytes from which each paired phone's alert secret is derived.
+    /// Only a sender key for phone alerts (`kem:mac-push:<n>`) has one, made together
+    /// with the key. A record sealed before this field existed stays without one. Older
+    /// decoders ignore the field, and drop it when they reseal the record's body.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub push_root: Option<SecretBytes>,
 }
 
 /// The complete target set authorized for agent SSH authentication.
@@ -594,6 +600,7 @@ impl std::fmt::Debug for VaultRecord {
             .field("audit_each_signature", &self.audit_each_signature)
             .field("operator_sign", &self.operator_sign)
             .field("agent_ssh", &self.agent_ssh)
+            // `push_root` is left out: not even its presence is shown.
             .finish()
     }
 }
@@ -633,6 +640,7 @@ impl VaultRecord {
             audit_each_signature: false,
             operator_sign: false,
             agent_ssh: None,
+            push_root: None,
         }
     }
 
@@ -695,6 +703,7 @@ impl VaultRecord {
             audit_each_signature: false,
             operator_sign: false,
             agent_ssh: None,
+            push_root: None,
         }
     }
 
@@ -819,6 +828,43 @@ mod tests {
             format!("{shorter:?}"),
             "payload length must not affect Debug"
         );
+    }
+
+    /// The phone-alert root is neither printed nor hinted at, survives a round trip, and
+    /// doesn't change the bytes of a record without one.
+    #[test]
+    fn a_push_root_is_not_in_debug_and_an_absent_one_is_not_encoded() {
+        let plain = VaultRecord::new_static(CredentialKind::KemKey, "t", b"key".to_vec(), None);
+        let mut rooted = plain.clone();
+        rooted.push_root = Some(SecretBytes::new(vec![0xa7; 32]));
+        assert_eq!(format!("{rooted:?}"), format!("{plain:?}"));
+
+        let body = String::from_utf8(plain.encode().unwrap()).unwrap();
+        assert!(!body.contains("push_root"), "{body}");
+        assert_eq!(
+            VaultRecord::decode(body.as_bytes()).unwrap().push_root,
+            None
+        );
+        assert_eq!(
+            VaultRecord::decode(&rooted.encode().unwrap()).unwrap(),
+            rooted
+        );
+    }
+
+    /// An older vault reads a record with a root as the ordinary KEM key it knows.
+    #[test]
+    fn a_decoder_without_the_push_root_field_still_reads_the_key() {
+        #[derive(Deserialize)]
+        struct OlderRecord {
+            kind: CredentialKind,
+            payload: SecretBytes,
+        }
+        let mut record =
+            VaultRecord::new_static(CredentialKind::KemKey, "t", b"key".to_vec(), None);
+        record.push_root = Some(SecretBytes::new(vec![7; 32]));
+        let older: OlderRecord = serde_json::from_slice(&record.encode().unwrap()).unwrap();
+        assert_eq!(older.kind, CredentialKind::KemKey);
+        assert_eq!(older.payload, record.payload);
     }
 
     /// The identity shape that looks captured and serves as though it was not.

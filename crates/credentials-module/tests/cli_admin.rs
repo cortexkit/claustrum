@@ -1714,6 +1714,51 @@ fn kem_replace_reports_replacement_not_creation() {
     assert!(String::from_utf8_lossy(&out.stdout).contains("replaced kem:operator"));
 }
 
+/// Setup makes a computer's first alert key with this command, so its root has to come from
+/// here too, and with it a new one at every `--replace`.
+#[test]
+fn mint_kem_key_makes_a_push_root_for_an_alert_key_only_and_never_prints_it() {
+    let rig = GrantCliVault::new("kem-push-root");
+    write_operator_master_key(&rig.key_path, &"11".repeat(32));
+    rig.bootstrap();
+    let mint = |args: &[&str]| {
+        let out = rig.run(&[&["mint-kem-key", "--id"], args].concat());
+        assert!(out.status.success(), "{out:?}");
+        format!("{out:?}")
+    };
+    let phone = [7; 16];
+    let first = mint(&["kem:mac-push:1"]);
+    mint(&["kem:operator"]);
+    let read = || {
+        let store = open_operator_sign_cli_store(&rig);
+        assert!(store.get("kem:operator").unwrap().push_root.is_none());
+        let keys = store.push_sender_keys().unwrap();
+        assert_eq!(keys.len(), 1);
+        assert!(keys[0].has_secret());
+        (
+            store.get("kem:mac-push:1").unwrap(),
+            store.push_phone_secrets(&phone).unwrap(),
+        )
+    };
+    let (record, secrets) = read();
+    let root = record.push_root.as_ref().unwrap().expose().clone();
+    let hex: String = root.iter().map(|byte| format!("{byte:02x}")).collect();
+    let replaced = mint(&["kem:mac-push:1", "--replace"]);
+    for text in [&first, &replaced, &format!("{:?}", rig.run(&["list"]))] {
+        assert!(
+            !text.contains(&hex) && !text.contains("push_root"),
+            "{text}"
+        );
+    }
+    let (after, new_secrets) = read();
+    assert_ne!(after.payload, record.payload);
+    assert_ne!(
+        after.push_root, record.push_root,
+        "a new key has its own root"
+    );
+    assert_ne!(new_secrets[0].psk, secrets[0].psk);
+}
+
 // BOTH ARMS, because the fix and the defect it replaced are each correct for one of them.
 // The restatement exists so a refusal buried under a verb's help page still reads as a
 // refusal in a tailed transcript. It was firing unconditionally, so a one-line refusal

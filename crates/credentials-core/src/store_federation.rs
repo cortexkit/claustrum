@@ -3116,7 +3116,7 @@ fn create_member_grant_tx(
     Ok(true)
 }
 
-fn revoke_member_grant_tx(
+pub(super) fn revoke_member_grant_tx(
     tx: &rusqlite::Transaction,
     audit_key: &[u8; 32],
     grant: &MemberGrant,

@@ -5,6 +5,7 @@ use super::github_app_store::managed_github_app_companion;
 use super::*;
 use crate::granted_scopes;
 use crate::own_client::{self, Provider as OwnClientProvider};
+use crate::push_key;
 use crate::settings::MediaKeysForNewKeys;
 
 /// What a sign-in may change about the one that it replaces.
@@ -1230,6 +1231,7 @@ impl EncryptedStore {
         let next_version = current.record_version.saturating_add(1);
         let mut record = validate_overwrite_identity(credential_id, record)?;
         retain_detected_plan(&mut record, Some(&current));
+        push_key::keep_root_of_same_key(&mut record, &current);
         record.record_version = next_version;
         let blob = self.seal_record(credential_id, &record)?;
         let key_id_hex = self.key_id.to_hex();
@@ -1523,6 +1525,9 @@ impl EncryptedStore {
                     .map_err(|error| rusqlite::Error::ToSqlConversionFailure(Box::new(error)))?;
             }
             retain_detected_plan(&mut sealed, existing_record.as_ref());
+            if let Some(stored) = existing_record.as_ref() {
+                push_key::keep_root_of_same_key(&mut sealed, stored);
+            }
             if matches!(review, SyncChangeReview::MarkThisComputerOnly) {
                 if let Err(error) = self.mark_credential_write_tx(tx, credential_id, &sealed, ctx)? {
                     return Ok(Err(error));

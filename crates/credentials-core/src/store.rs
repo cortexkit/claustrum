@@ -1722,6 +1722,8 @@ pub struct EncryptedStore {
     own_report_records: AtomicU64,
     #[cfg(any(test, feature = "test-support"))]
     deposit_cookie_audit_fault: AtomicBool,
+    #[cfg(any(test, feature = "test-support"))]
+    next_push_record: Mutex<Option<VaultRecord>>,
 }
 
 // None means the settings query was unreadable. An unreadable phone value on
@@ -2155,6 +2157,9 @@ pub mod flow_entries;
 #[path = "store_module_secrets.rs"]
 pub mod module_secrets;
 
+#[path = "store_push_keys.rs"]
+pub mod push_keys;
+
 #[path = "store_bot_grants_view.rs"]
 mod bot_grants_view;
 #[path = "store_fleet_records.rs"]
@@ -2429,6 +2434,8 @@ impl EncryptedStore {
             own_report_records: AtomicU64::new(0),
             #[cfg(any(test, feature = "test-support"))]
             deposit_cookie_audit_fault: AtomicBool::new(false),
+            #[cfg(any(test, feature = "test-support"))]
+            next_push_record: Mutex::default(),
         }
     }
 
@@ -2893,6 +2900,11 @@ impl EncryptedStore {
             {
                 return Err(StoreOpError::InvalidAgentSsh);
             }
+        }
+        if !crate::push_key::root_fits(credential_id, record) {
+            return Err(StoreOpError::Encode(
+                "only a sender key for phone alerts can hold a phone alert root".into(),
+            ));
         }
         // An OAuth record may intentionally contain no access token while retaining a
         // refresh token; first use then refreshes it. Every non-OAuth credential is the

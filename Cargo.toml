@@ -38,7 +38,8 @@ store_format = 89
 #                        No files, network, clock, or workspace dependencies.
 #
 # All published CortexKit crates come from crates.io, pinned by Cargo.lock.
-# Move forward deliberately with `cargo update -p <crate>`.
+# Move forward deliberately with `cargo update -p <crate>`. `cortexkit-push-seal` isn't
+# published; it comes from its Git repository at a fixed commit.
 # CI checks out ../subconscious only to build the ck-subc daemon for real-daemon
 # e2e tests and read the push-envelope spec for scripts/check-inbound-contracts.sh.
 [workspace.dependencies]
@@ -147,6 +148,10 @@ ring = "0.17.14"
 # ChaCha20-Poly1305 AEAD together; ring cannot import a static X25519 recipient
 # through its ephemeral agreement API.
 hpke = "0.13"
+# Seals and opens phone alerts. The apps' and the vault's bytes must agree, so all of them
+# use one source. The pinned commit must be on commons' main branch (`master`), never only
+# on a working branch, which can be deleted.
+cortexkit-push-seal = { git = "https://github.com/cortexkit/commons.git", rev = "2477f199c24fa22b00a5da9d30b11598ab6014db" }
 
 # Optimise SHA-256 in debug and test builds. cortexkit-test-support hashes the
 # whole test binary twice on every launch it stages, and unoptimised SHA-256 made

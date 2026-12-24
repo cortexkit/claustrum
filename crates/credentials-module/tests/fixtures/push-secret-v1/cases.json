@@ -1,0 +1,632 @@
+{
+  "cases": [
+    {
+      "caller": {
+        "harness": "fed-phone:11111111111111111111111111111111",
+        "principal": "reserved:callosum"
+      },
+      "case": "secrets_no_key",
+      "frame": "response",
+      "reply": {
+        "result": {
+          "secrets": []
+        }
+      },
+      "request": {
+        "method": "push.secrets_read",
+        "params": {}
+      }
+    },
+    {
+      "caller": {
+        "harness": "",
+        "principal": "reserved:prefrontal"
+      },
+      "case": "sender_keys_none",
+      "frame": "response",
+      "reply": {
+        "result": {
+          "keys": []
+        }
+      },
+      "request": {
+        "method": "push.sender_keys_read",
+        "params": {}
+      }
+    },
+    {
+      "caller": {
+        "harness": "fed-phone:11111111111111111111111111111111",
+        "principal": "reserved:callosum"
+      },
+      "case": "secrets_key_without_root",
+      "frame": "response",
+      "reply": {
+        "result": {
+          "secrets": []
+        }
+      },
+      "request": {
+        "method": "push.secrets_read",
+        "params": {}
+      }
+    },
+    {
+      "caller": {
+        "harness": "",
+        "principal": "reserved:prefrontal"
+      },
+      "case": "next_makes_a_key",
+      "frame": "response",
+      "reply": {
+        "result": {
+          "created": true,
+          "credential_id": "kem:mac-push:2",
+          "key_id": "65cf5c9b1de5d41f",
+          "public_key": "0faa684ed28867b97f4a6a2dee5df8ce974e76b7018e3f22a1c4cf2678570f20"
+        }
+      },
+      "request": {
+        "method": "push.sender_key_next",
+        "params": {}
+      }
+    },
+    {
+      "caller": {
+        "harness": "",
+        "principal": "reserved:prefrontal"
+      },
+      "case": "next_again_returns_the_same_key",
+      "frame": "response",
+      "reply": {
+        "result": {
+          "created": false,
+          "credential_id": "kem:mac-push:2",
+          "key_id": "65cf5c9b1de5d41f",
+          "public_key": "0faa684ed28867b97f4a6a2dee5df8ce974e76b7018e3f22a1c4cf2678570f20"
+        }
+      },
+      "request": {
+        "method": "push.sender_key_next",
+        "params": {}
+      }
+    },
+    {
+      "caller": {
+        "harness": "",
+        "principal": "reserved:prefrontal"
+      },
+      "case": "sender_keys_old_one_without_root",
+      "frame": "response",
+      "reply": {
+        "result": {
+          "keys": [
+            {
+              "credential_id": "kem:mac-push:2",
+              "has_secret": true,
+              "key_id": "65cf5c9b1de5d41f",
+              "public_key": "0faa684ed28867b97f4a6a2dee5df8ce974e76b7018e3f22a1c4cf2678570f20"
+            },
+            {
+              "credential_id": "kem:mac-push:1",
+              "has_secret": false,
+              "key_id": "f05fcd1fe8d7be51",
+              "public_key": "7d34a4815fa6b982535e60af3bd9b49556816080f1641ff81d2b7c8ae8268a44"
+            }
+          ]
+        }
+      },
+      "request": {
+        "method": "push.sender_keys_read",
+        "params": {}
+      }
+    },
+    {
+      "caller": {
+        "harness": "fed-phone:11111111111111111111111111111111",
+        "principal": "reserved:callosum"
+      },
+      "case": "secrets_old_key_without_root",
+      "frame": "response",
+      "reply": {
+        "result": {
+          "secrets": [
+            {
+              "key_id": "65cf5c9b1de5d41f",
+              "psk": "Wl4JPK8Jh6kw-w3vqA4-Wl5wms2sMR4rLM8Ra3wpdEA"
+            }
+          ]
+        }
+      },
+      "request": {
+        "method": "push.secrets_read",
+        "params": {}
+      }
+    },
+    {
+      "caller": {
+        "harness": "fed-phone:11111111111111111111111111111111",
+        "principal": "reserved:callosum"
+      },
+      "case": "secrets_one_key",
+      "frame": "response",
+      "reply": {
+        "result": {
+          "secrets": [
+            {
+              "key_id": "67bae02a79edbd95",
+              "psk": "oyO7-gQHxoERTUCe770iibeQM3qa5RdYfuuLtykn-fM"
+            }
+          ]
+        }
+      },
+      "request": {
+        "method": "push.secrets_read",
+        "params": {}
+      }
+    },
+    {
+      "caller": {
+        "harness": "fed-phone:11111111111111111111111111111111",
+        "principal": "reserved:callosum"
+      },
+      "case": "secrets_two_keys_newest_first",
+      "frame": "response",
+      "reply": {
+        "result": {
+          "secrets": [
+            {
+              "key_id": "4969893a6e6d46f7",
+              "psk": "OA9r3YwjZ_xctBSrXHtne41Kh0RwOXf0EipIOqTE1Tg"
+            },
+            {
+              "key_id": "67bae02a79edbd95",
+              "psk": "oyO7-gQHxoERTUCe770iibeQM3qa5RdYfuuLtykn-fM"
+            }
+          ]
+        }
+      },
+      "request": {
+        "method": "push.secrets_read",
+        "params": {}
+      }
+    },
+    {
+      "caller": {
+        "harness": "fed-phone:00112233445566778899aabbccddeeff",
+        "principal": "reserved:callosum"
+      },
+      "case": "secrets_another_phone",
+      "frame": "response",
+      "reply": {
+        "result": {
+          "secrets": [
+            {
+              "key_id": "4969893a6e6d46f7",
+              "psk": "XjZk2q4Qkj012LGNWNy0BlCK6FNr3aUj_FC1nhz_t-A"
+            },
+            {
+              "key_id": "67bae02a79edbd95",
+              "psk": "w4pGPqbuMj3Xs7oJgNofjQHzUz60t6TVmUa8Vvjy8ws"
+            }
+          ]
+        }
+      },
+      "request": {
+        "method": "push.secrets_read",
+        "params": {}
+      }
+    },
+    {
+      "caller": {
+        "harness": "fed-app:11111111111111111111111111111111",
+        "principal": "reserved:callosum"
+      },
+      "case": "secrets_refused_paired_app",
+      "frame": "response",
+      "reply": {
+        "result": {
+          "error": {
+            "class": "permanent",
+            "code": "not_found"
+          }
+        }
+      },
+      "request": {
+        "method": "push.secrets_read",
+        "params": {}
+      }
+    },
+    {
+      "caller": {
+        "harness": "fed-sim:11111111111111111111111111111111",
+        "principal": "reserved:callosum"
+      },
+      "case": "secrets_refused_simulator",
+      "frame": "response",
+      "reply": {
+        "result": {
+          "error": {
+            "class": "permanent",
+            "code": "not_found"
+          }
+        }
+      },
+      "request": {
+        "method": "push.secrets_read",
+        "params": {}
+      }
+    },
+    {
+      "caller": {
+        "harness": "",
+        "principal": "reserved:aft"
+      },
+      "case": "secrets_refused_module",
+      "frame": "response",
+      "reply": {
+        "result": {
+          "error": {
+            "class": "permanent",
+            "code": "not_found"
+          }
+        }
+      },
+      "request": {
+        "method": "push.secrets_read",
+        "params": {}
+      }
+    },
+    {
+      "caller": {
+        "harness": "fed-phone:33333333333333333333333333333333",
+        "principal": "reserved:callosum"
+      },
+      "case": "secrets_refused_unpaired_phone",
+      "frame": "response",
+      "reply": {
+        "result": {
+          "error": {
+            "class": "permanent",
+            "code": "phone_not_registered"
+          }
+        }
+      },
+      "request": {
+        "method": "push.secrets_read",
+        "params": {}
+      }
+    },
+    {
+      "caller": {
+        "harness": "fed-phone:11111111111111111111111111111111",
+        "principal": "reserved:callosum"
+      },
+      "case": "secrets_refused_named_phone",
+      "frame": "error",
+      "reply": {
+        "code": "invalid_params",
+        "message": "params not decodable: invalid secret params"
+      },
+      "request": {
+        "method": "push.secrets_read",
+        "params": {
+          "fingerprint": "00112233445566778899aabbccddeeff"
+        }
+      }
+    },
+    {
+      "caller": {
+        "harness": "",
+        "principal": "reserved:prefrontal"
+      },
+      "case": "seal_unknown_secret",
+      "frame": "response",
+      "reply": {
+        "result": {
+          "error": {
+            "class": "permanent",
+            "code": "push_secret_unknown"
+          }
+        }
+      },
+      "request": {
+        "method": "credential.seal",
+        "params": {
+          "aad_b64": "A0lpiTpubUb3",
+          "credential_id": "kem:mac-push:2",
+          "info_b64": "Y29ydGV4a2l0LXB1c2gtc2VhbC92My9hdXRoLXBzaw==",
+          "phone": {
+            "fingerprint": "11111111111111111111111111111111",
+            "psk_id": "bebd896f242fe768"
+          },
+          "plaintext_b64": "dGV4dA==",
+          "recipient_public_key_b64": "OKtmS9hvd9fma92a4HkpE6lP2LM6EmACfktGwfSITGc="
+        }
+      }
+    },
+    {
+      "caller": {
+        "harness": "",
+        "principal": "reserved:prefrontal"
+      },
+      "case": "seal_v3_info_without_phone",
+      "frame": "error",
+      "reply": {
+        "code": "invalid_params",
+        "message": "params not decodable: this info needs phone"
+      },
+      "request": {
+        "method": "credential.seal",
+        "params": {
+          "aad_b64": "A0lpiTpubUb3",
+          "credential_id": "kem:mac-push:2",
+          "info_b64": "Y29ydGV4a2l0LXB1c2gtc2VhbC92My9hdXRoLXBzaw==",
+          "plaintext_b64": "dGV4dA==",
+          "recipient_public_key_b64": "OKtmS9hvd9fma92a4HkpE6lP2LM6EmACfktGwfSITGc="
+        }
+      }
+    },
+    {
+      "caller": {
+        "harness": "",
+        "principal": "reserved:prefrontal"
+      },
+      "case": "seal_phone_with_v2_info",
+      "frame": "error",
+      "reply": {
+        "code": "invalid_params",
+        "message": "params not decodable: phone needs its own info"
+      },
+      "request": {
+        "method": "credential.seal",
+        "params": {
+          "aad_b64": "A0lpiTpubUb3",
+          "credential_id": "kem:mac-push:2",
+          "info_b64": "Y29ydGV4a2l0LXB1c2gtc2VhbC92Mi9hdXRo",
+          "phone": {
+            "fingerprint": "11111111111111111111111111111111",
+            "psk_id": "c92f807d69fa26fe"
+          },
+          "plaintext_b64": "dGV4dA==",
+          "recipient_public_key_b64": "OKtmS9hvd9fma92a4HkpE6lP2LM6EmACfktGwfSITGc="
+        }
+      }
+    },
+    {
+      "caller": {
+        "harness": "",
+        "principal": "reserved:aft"
+      },
+      "case": "sender_keys_refused_module",
+      "frame": "response",
+      "reply": {
+        "result": {
+          "error": {
+            "class": "permanent",
+            "code": "not_found"
+          }
+        }
+      },
+      "request": {
+        "method": "push.sender_keys_read",
+        "params": {}
+      }
+    },
+    {
+      "caller": {
+        "harness": "",
+        "principal": "reserved:aft"
+      },
+      "case": "next_refused_module",
+      "frame": "response",
+      "reply": {
+        "result": {
+          "error": {
+            "class": "permanent",
+            "code": "not_found"
+          }
+        }
+      },
+      "request": {
+        "method": "push.sender_key_next",
+        "params": {}
+      }
+    },
+    {
+      "caller": {
+        "harness": "",
+        "principal": "reserved:prefrontal"
+      },
+      "case": "retire_newest_in_use",
+      "frame": "response",
+      "reply": {
+        "result": {
+          "error": {
+            "class": "permanent",
+            "code": "push_key_in_use"
+          }
+        }
+      },
+      "request": {
+        "method": "push.sender_key_retire",
+        "params": {
+          "credential_id": "kem:mac-push:2"
+        }
+      }
+    },
+    {
+      "caller": {
+        "harness": "",
+        "principal": "reserved:aft"
+      },
+      "case": "retire_refused_module",
+      "frame": "response",
+      "reply": {
+        "result": {
+          "error": {
+            "class": "permanent",
+            "code": "not_found"
+          }
+        }
+      },
+      "request": {
+        "method": "push.sender_key_retire",
+        "params": {
+          "credential_id": "kem:mac-push:1"
+        }
+      }
+    },
+    {
+      "caller": {
+        "harness": "",
+        "principal": "reserved:prefrontal"
+      },
+      "case": "retire_older",
+      "frame": "response",
+      "reply": {
+        "result": {
+          "outcome": "retired"
+        }
+      },
+      "request": {
+        "method": "push.sender_key_retire",
+        "params": {
+          "credential_id": "kem:mac-push:1"
+        }
+      }
+    },
+    {
+      "caller": {
+        "harness": "",
+        "principal": "reserved:prefrontal"
+      },
+      "case": "retire_again_absent",
+      "frame": "response",
+      "reply": {
+        "result": {
+          "outcome": "absent"
+        }
+      },
+      "request": {
+        "method": "push.sender_key_retire",
+        "params": {
+          "credential_id": "kem:mac-push:1"
+        }
+      }
+    },
+    {
+      "caller": {
+        "harness": "",
+        "principal": "reserved:prefrontal"
+      },
+      "case": "retire_unknown_absent",
+      "frame": "response",
+      "reply": {
+        "result": {
+          "outcome": "absent"
+        }
+      },
+      "request": {
+        "method": "push.sender_key_retire",
+        "params": {
+          "credential_id": "kem:mac-push:7"
+        }
+      }
+    },
+    {
+      "caller": {
+        "harness": "",
+        "principal": "reserved:prefrontal"
+      },
+      "case": "retire_not_a_sender_key",
+      "frame": "error",
+      "reply": {
+        "code": "invalid_params",
+        "message": "params not decodable: invalid alert key parameters"
+      },
+      "request": {
+        "method": "push.sender_key_retire",
+        "params": {
+          "credential_id": "kem:recipient:1"
+        }
+      }
+    },
+    {
+      "caller": {
+        "harness": "",
+        "principal": "reserved:prefrontal"
+      },
+      "case": "sender_keys_after_retirement",
+      "frame": "response",
+      "reply": {
+        "result": {
+          "keys": [
+            {
+              "credential_id": "kem:mac-push:2",
+              "has_secret": true,
+              "key_id": "4969893a6e6d46f7",
+              "public_key": "59d9225473451efffe6b36dbcaefdbf7b1895de62084509a7f5b58bf01d06418"
+            }
+          ]
+        }
+      },
+      "request": {
+        "method": "push.sender_keys_read",
+        "params": {}
+      }
+    }
+  ],
+  "derivation": [
+    {
+      "fingerprint": "11111111111111111111111111111111",
+      "key_id": "67bae02a79edbd95",
+      "psk_b64url": "oyO7-gQHxoERTUCe770iibeQM3qa5RdYfuuLtykn-fM",
+      "psk_hex": "a323bbfa0407c681114d409eefbd2289b790337a9ae517587eeb8bb72927f9f3",
+      "psk_id": "bebd896f242fe768",
+      "root_hex": "c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1",
+      "sender_private_key_hex": "3131313131313131313131313131313131313131313131313131313131313131",
+      "sender_public_key": "04f5f29162c31a8defa18e6e742224ee806fc1718a278be859ba5620402b8f3a"
+    },
+    {
+      "fingerprint": "11111111111111111111111111111111",
+      "key_id": "4969893a6e6d46f7",
+      "psk_b64url": "OA9r3YwjZ_xctBSrXHtne41Kh0RwOXf0EipIOqTE1Tg",
+      "psk_hex": "380f6bdd8c2367fc5cb414ab5c7b677b8d4a8744703977f4122a483aa4c4d538",
+      "psk_id": "c92f807d69fa26fe",
+      "root_hex": "c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2",
+      "sender_private_key_hex": "3232323232323232323232323232323232323232323232323232323232323232",
+      "sender_public_key": "59d9225473451efffe6b36dbcaefdbf7b1895de62084509a7f5b58bf01d06418"
+    },
+    {
+      "fingerprint": "00112233445566778899aabbccddeeff",
+      "key_id": "67bae02a79edbd95",
+      "psk_b64url": "w4pGPqbuMj3Xs7oJgNofjQHzUz60t6TVmUa8Vvjy8ws",
+      "psk_hex": "c38a463ea6ee323dd7b3ba0980da1f8d01f3533eb4b7a4d59946bc56f8f2f30b",
+      "psk_id": "39532285461eb592",
+      "root_hex": "c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1",
+      "sender_private_key_hex": "3131313131313131313131313131313131313131313131313131313131313131",
+      "sender_public_key": "04f5f29162c31a8defa18e6e742224ee806fc1718a278be859ba5620402b8f3a"
+    },
+    {
+      "fingerprint": "00112233445566778899aabbccddeeff",
+      "key_id": "4969893a6e6d46f7",
+      "psk_b64url": "XjZk2q4Qkj012LGNWNy0BlCK6FNr3aUj_FC1nhz_t-A",
+      "psk_hex": "5e3664daae10923d35d8b18d58dcb406508ae8536bdda523fc50b59e1cffb7e0",
+      "psk_id": "e0958b909393caca",
+      "root_hex": "c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2",
+      "sender_private_key_hex": "3232323232323232323232323232323232323232323232323232323232323232",
+      "sender_public_key": "59d9225473451efffe6b36dbcaefdbf7b1895de62084509a7f5b58bf01d06418"
+    },
+    {
+      "fingerprint": "11111111111111111111111111111111",
+      "key_id": "65cf5c9b1de5d41f",
+      "psk_b64url": "Wl4JPK8Jh6kw-w3vqA4-Wl5wms2sMR4rLM8Ra3wpdEA",
+      "psk_hex": "5a5e093caf0987a930fb0defa80e3e5a5e709acdac311e2b2ccf116b7c297440",
+      "psk_id": "fa8fdd754d264be7",
+      "root_hex": "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2",
+      "sender_private_key_hex": "2222222222222222222222222222222222222222222222222222222222222222",
+      "sender_public_key": "0faa684ed28867b97f4a6a2dee5df8ce974e76b7018e3f22a1c4cf2678570f20"
+    }
+  ]
+}

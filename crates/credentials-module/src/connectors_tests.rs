@@ -1437,6 +1437,9 @@ mod connectors_contract {
                 // Owner-only: a module reaches its own space by its attested identity,
                 // and no grant selector can reach another module's.
                 name if crate::module_secret::is_op(name) => None,
+                // Admitted by the phone's route, or by the attested module that sends alerts.
+                crate::push_keys::SECRETS_READ => None,
+                name if crate::push_keys::is_sender_op(name) => None,
                 crate::recovery_route::DERIVED_KEY => None,
                 // Service Connections checks local App presence by its attested identity.
                 crate::github_app_present::OP => None,

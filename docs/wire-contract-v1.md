@@ -57,6 +57,7 @@ cannot be met; retrying unchanged buys another one against the provider's mint b
 | `open_rate_limited` | transient | this connection has reached the scoped-open refusal threshold |
 | `malformed_encoding` | permanent | a `credential.sign` payload or a `credential.open` or `credential.seal` byte field failed strict standard base64 decoding |
 | `invalid_recipient_key` | permanent | a `credential.seal` recipient key is not 32 bytes, or is a low-order X25519 point |
+| `push_secret_unknown` | permanent | a `credential.seal` with `phone` names a secret that the vault can't derive: the key has no root, or the psk id is another one. Seal without `phone` instead (§ 13) |
 | `seal_rate_limited` | transient | this connection has reached the scoped refusal threshold `credential.open` and `credential.seal` share |
 | `corrupt` | permanent | the record failed to decrypt or parse and has been quarantined |
 | `refresh_unsupported` | permanent | an operation that requires a refresh cannot run for this record |
@@ -3156,6 +3157,28 @@ body. A store fault while checking the grant instead returns `store_error` / tra
 regardless of the requested key or its coverage. Both refusals count toward the refusal
 threshold. A `seal` grant authorizes no other operation, and no other grant authorizes `seal`.
 
+**A phone alert with the phone's secret.** `phone` is an optional member for a sender key
+for phone alerts (§ 13a) only:
+
+```json
+{"phone":{"fingerprint":"<32 lowercase hex>","psk_id":"<16 lowercase hex>"}}
+```
+
+With it the vault derives the phone's secret and seals in RFC 9180 mode **AuthPSK** (mode 3)
+with the same suite: `psk` is the secret and `psk_id` its 8 raw bytes. The reply has the
+same three members. `info` must be `cortexkit-push-seal/v3/auth-psk`, and `aad` the byte
+`0x03` followed by the 8 bytes of the key's id, as they start the alert's envelope
+`0x03 || key_id || enc || ciphertext`. The text may have at most 2048 bytes; a longer one
+is `seal_input_too_large`.
+
+`phone` with another `info`, this `info` without `phone` (on any key), `phone` for another
+key, a malformed `phone` (`null` too) and another `aad` are an `Error` frame with
+`invalid_params` and no class. All of it but the key id in `aad` is checked before
+anything is authorized or read. After step 7, a key without a root or another psk id is
+`push_secret_unknown`/`permanent`. That isn't a new phone but a fault, since roots are
+made with their keys, and the vault logs it once for each phone and start. Requests
+without `phone` and without this `info` are checked and answered as described above.
+
 `kem:vault-transfer:1` is reserved for federation, including hub login lists. No
 grant can authorize `credential.seal` with this key: the store refuses such grants,
 and the read surface returns the same `not_found` even if a legacy grant exists.
@@ -3179,6 +3202,70 @@ ck auth revoke-grant --principal reserved:prefrontal --selector-kind exact --sel
 
 The grant operation arrives with store migration 18. A binary older than that
 migration cannot read a store that holds a `seal` grant's operation name.
+
+## 13a. Keys and secrets for phone alerts (`push.*`)
+
+A vault that announces `push-psk/v1` serves these four operations, and takes `phone` in
+`credential.seal` (§ 13).
+
+Agent Coordination seals phone alerts with the KEM key `kem:mac-push:<n>`, where `<n>` is
+a plain positive number. A key made by `ck auth mint-kem-key` (with `--replace` too) or by
+`push.sender_key_next` is stored together with a **root**, 32 random bytes in the same
+sealed record. It goes wherever the record goes: into a backup, through a change of the
+master key, and away with the key. A key made without a root never gets one, and no other
+KEM key has one. No reply, listing, log line or audit row holds a root, and
+`credential.public_key`, the listings and `credential.status` don't mention it.
+
+Each paired phone has its own secret for each key with a root:
+
+```text
+psk    = HKDF-SHA256(salt = empty, ikm = root, info = "ck-push-psk-v1" || fingerprint, 32 bytes)
+psk_id = the first 8 bytes of SHA-256("ck-push-psk-id-v1" || psk)
+```
+
+The labels are ASCII without a terminator, and `fingerprint` is the phone's 16 raw bytes.
+
+| operation | caller | reply |
+|---|---|---|
+| `push.secrets_read {}` (Query) | a paired phone, on its own `fed-phone:<fingerprint>` route | `{secrets:[{key_id,psk}]}` |
+| `push.sender_keys_read {}` (Query) | `reserved:prefrontal` | `{keys:[{credential_id,key_id,public_key,has_secret}]}` |
+| `push.sender_key_next {}` (Mutate) | `reserved:prefrontal` | `{credential_id,key_id,public_key,created}` |
+| `push.sender_key_retire {credential_id}` (Mutate) | `reserved:prefrontal` | `{outcome:"retired"}` or `{outcome:"absent"}` |
+
+`key_id` is 16 lowercase hex characters, as `credential.public_key` returns it,
+`public_key` is 64, and `psk` is base64url without padding. Every other caller gets the
+uniform `not_found`/`permanent`: for the phone's operation that includes a paired app, a
+simulator, a paired computer and every module. Unknown or missing parameters are an
+`Error` frame with `invalid_params` and no class. A store fault is
+`store_error`/`transient`.
+
+**`push.secrets_read`** takes the phone from its route, never from the request. The list
+has one entry for each active key with a root, newest first, and may be empty. It doesn't
+need the phone to be registered for Fonso secrets, and it answers on every computer, whatever
+`secret.home` says. An unpaired phone gets `phone_not_registered`/`permanent`, and
+`pairing_unavailable`/`transient` means that Connected Devices didn't answer. The vault
+can't see how the link to the phone is protected, so Connected Devices has to refuse this
+call on a link that isn't quantum-safe. A read isn't audited; the phone's first one leaves
+one row in the authentication events.
+
+**`push.sender_key_next`** counts the newest active key as the next one while an older
+active key exists, and returns it with `created: false`. Otherwise it makes
+`kem:mac-push:<n>` with the number after the highest one this vault has ever used, its
+root, and the exact grants `read` and `seal` for `reserved:prefrontal`, in one transaction
+with their audit rows. So a repeated call after a lost answer makes no second key, and a
+third key needs the retirement of an old one.
+
+**`push.sender_key_retire`** removes a key, its root, its handles and every grant that
+names it, in one transaction with audit rows. It refuses the newest active key with
+`push_key_in_use`/`permanent`. A key that doesn't exist answers `absent`. An id that isn't
+`kem:mac-push:<n>` is `invalid_params`, and no other key is ever removed.
+
+An older vault program that opens this store ignores the root. It drops the root if it
+rewrites that record's body, for example when an operator edits the key's identity. The
+key then counts as one without a root.
+
+Samples from the daemon's handlers are in
+`crates/credentials-module/tests/fixtures/push-secret-v1/`.
 
 
 ## 14. Federation between computer vaults

@@ -7,7 +7,6 @@
 //! refused instead of being signed unseen. The only words from elsewhere are the names of a
 //! Fonso and a bot, which stand beside or for an id that the text itself holds.
 
-use base64::prelude::{Engine as _, BASE64_URL_SAFE_NO_PAD};
 use cingulate_grant::{
     Decision, GrantPayload, Holder, RecordFacts, Resource, ResourceKind, Row, SecretDestination,
     SecretKind, Subject, SubjectKind,

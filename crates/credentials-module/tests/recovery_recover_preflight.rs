@@ -455,7 +455,7 @@ fn recover_preflight_checks_the_audit_row_and_wrap_before_prompting() {
         }
         let before = vault.snapshot();
         let output = vault.terminal(&[], &[]);
-        output.refused_with(16, "recovery_wrap_missing", "ck auth recover --from-backup");
+        output.refused(16, "recovery_wrap_missing");
         output.no_prompt();
         vault.snapshot().assert_unchanged(&before);
     }

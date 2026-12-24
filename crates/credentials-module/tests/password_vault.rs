@@ -27,6 +27,9 @@ use std::{
 
 const FIRST: &str = "correct horse battery";
 const SECOND: &str = "staple correct horse";
+/// Each password is stretched on purpose, which takes seconds in a debug build on a busy
+/// machine. This only ends a command that hangs.
+const HANG: Duration = Duration::from_secs(120);
 const LOCKED: &str = "error: Locked. Enter the vault's password with `ck auth unlock`.\n";
 
 struct Vault {
@@ -301,9 +304,6 @@ fn a_vault_with_a_key_file_moves_behind_a_password() {
 
 #[test]
 fn passwords_are_typed_without_echo_and_a_new_one_twice() {
-    // Each password is stretched on purpose, which takes seconds in a debug build on a
-    // busy machine. This only ends a command that hangs.
-    const HANG: Duration = Duration::from_secs(120);
     let vault = Vault::with_password("terminal");
     vault.put();
     let line = |password: &str| format!("{password}\n").into_bytes();
@@ -364,9 +364,10 @@ fn a_forgotten_password_is_replaced_with_the_recovery_words() {
         return;
     }
     vault.put();
-    let (status, screen) = terminal_cli::run(
+    let (status, screen) = terminal_cli::run_for(
         vault.command(&["recovery-key", "create", "--format", "lines"]),
         &[],
+        HANG,
     );
     assert_eq!(status.code(), Some(0));
     let words = screen
@@ -378,13 +379,14 @@ fn a_forgotten_password_is_replaced_with_the_recovery_words() {
     let forgotten = fs::read(vault.sealed_file()).unwrap();
 
     let second = format!("{SECOND}\n").into_bytes();
-    let (status, screen) = terminal_cli::run(
+    let (status, screen) = terminal_cli::run_for(
         vault.command(&["recover"]),
         &[
             ("Recovery words (hidden): ", &words, true),
             ("New vault password (hidden): ", &second, true),
             ("Again (hidden): ", &second, true),
         ],
+        HANG,
     );
     assert_eq!(status.code(), Some(0), "{screen}");
     assert!(screen.contains("recovered "), "{screen}");

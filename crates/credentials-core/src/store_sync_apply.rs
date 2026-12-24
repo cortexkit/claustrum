@@ -1014,8 +1014,8 @@ pub(super) fn remember_deletion(
     Ok(())
 }
 
-/// Remember every note of the retained lists. Only one that was waiting for this build is
-/// new; the others were remembered when their list was applied.
+/// Remember every note of the retained lists. Notes that waited for this build are new; the
+/// others were remembered when their list was applied.
 pub(super) fn remember_notes_tx(
     tx: &Transaction<'_>,
     retained: &[Retained],

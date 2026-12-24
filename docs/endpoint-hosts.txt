@@ -1457,7 +1457,6 @@ crates/credentials-core/src/store_sign_in_tests.rs INLINE_001 issuer.example.tes
 crates/credentials-core/src/store_sign_in_tests.rs INLINE_002 mcp.notion.com
 crates/credentials-core/src/store_sign_in_tests.rs INLINE_003 server.example.test
 crates/credentials-core/src/store_sync_waiting_tests.rs INLINE_001 gateway.example
-crates/credentials-core/src/store_sync_waiting_tests.rs INLINE_002 gateway.example
 crates/credentials-core/src/store_tests.rs INLINE_001 t.test
 crates/credentials-core/src/store_tests.rs INLINE_002 api.openai.com
 crates/credentials-core/src/store_tests.rs INLINE_003 t.test

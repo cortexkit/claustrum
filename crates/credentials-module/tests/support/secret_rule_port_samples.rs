@@ -167,7 +167,7 @@ impl Rig {
     }
 
     async fn phone(&self, method: &str, params: &Value) -> Value {
-        crate::secret_phone::BROKER_ACTION_TEST_CLOCK_MS.set(Some(NOW));
+        crate::secret_phone::APPROVAL_TEST_CLOCK_MS.set(Some(NOW));
         let answer = crate::secret_phone::serve_with_lookup(
             Arc::clone(&self.store),
             PHONE,
@@ -182,7 +182,7 @@ impl Rig {
             },
         )
         .await;
-        crate::secret_phone::BROKER_ACTION_TEST_CLOCK_MS.set(None);
+        crate::secret_phone::APPROVAL_TEST_CLOCK_MS.set(None);
         match answer {
             crate::secret_phone::PhoneAnswer::Reply(reply) => reply,
             crate::secret_phone::PhoneAnswer::InvalidParams(_) => json!({"error":"invalid_params"}),

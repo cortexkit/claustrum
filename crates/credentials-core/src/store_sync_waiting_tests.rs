@@ -270,7 +270,9 @@ fn a_gateway_with_an_unknown_setting_waits_instead_of_losing_it() {
     let edits: &[Edit] = &[
         ("setting", |gateway| gateway["later"] = json!(1)),
         ("auth", |gateway| gateway["auth"]["later"] = json!(1)),
-        ("header", |gateway| gateway["headers"][0]["later"] = json!(1)),
+        ("header", |gateway| {
+            gateway["headers"][0]["later"] = json!(1)
+        }),
     ];
     for (version, (case, edit)) in (2..).zip(edits) {
         let mut later = gateway(version);

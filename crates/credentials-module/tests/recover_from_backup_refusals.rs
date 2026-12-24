@@ -1243,7 +1243,18 @@ fn a_backup_with_a_damaged_vault_is_refused_in_plain_words_and_changes_nothing()
         request: Request::Real,
         reply: Some((
             FrameType::Error,
-            json!({"code": "restored_database_damaged"}),
+            // The reply of `restore-private-damaged-database` in Backup and Restore's tag
+            // engram-backup-app-v9, for the vault's entry.
+            json!({
+                "code": "restored_database_damaged",
+                "detail": {"damaged": [{
+                    "detail": "row 1 missing from index by_a",
+                    "entryId": "claustrum/store",
+                    "path": "claustrum/store",
+                    "sentence": "The database of the Credential Vault was already damaged when it was backed up. It was not restored.",
+                }]},
+                "message": "The database of the Credential Vault was already damaged when it was backed up. It was not restored.",
+            }),
         )),
         before_reply: BeforeReply::None,
     });

@@ -477,11 +477,13 @@ jobs:
 
       # On Windows aws-lc shortens its own folder to the old 8.3 form (`CARGO~1`), which
       # neither the compiler flag below nor the check would recognize. This name is the
-      # same in both forms.
+      # same in both forms. It must differ from the new name `/cargo` as well: strings lie
+      # side by side in a program, and one that ends in `c:` before `/cargo` looked like
+      # `C:/cargo` to the check.
       - name: Give Cargo's folder a short name on Windows
         if: runner.os == 'Windows'
         shell: bash
-        run: echo 'CARGO_HOME=C:\cargo' >> "$GITHUB_ENV"
+        run: echo 'CARGO_HOME=C:\ckhome' >> "$GITHUB_ENV"
 
       # CK_BUILD_REV IS THE POINT OF THIS STEP, and it is here because hand-building the
       # first alpha assets without it produced two binaries that answered `--version` with

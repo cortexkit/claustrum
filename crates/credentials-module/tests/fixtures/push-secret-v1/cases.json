@@ -102,12 +102,14 @@
         "result": {
           "keys": [
             {
+              "created_at_ms": 1786536000000,
               "credential_id": "kem:mac-push:2",
               "has_secret": true,
               "key_id": "65cf5c9b1de5d41f",
               "public_key": "0faa684ed28867b97f4a6a2dee5df8ce974e76b7018e3f22a1c4cf2678570f20"
             },
             {
+              "created_at_ms": 1755000000000,
               "credential_id": "kem:mac-push:1",
               "has_secret": false,
               "key_id": "f05fcd1fe8d7be51",
@@ -563,6 +565,7 @@
         "result": {
           "keys": [
             {
+              "created_at_ms": 1786536000000,
               "credential_id": "kem:mac-push:2",
               "has_secret": true,
               "key_id": "4969893a6e6d46f7",

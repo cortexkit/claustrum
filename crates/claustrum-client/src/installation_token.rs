@@ -67,6 +67,7 @@ fn installation_token_result(bytes: &[u8]) -> Result<&RawValue, CredentialResolv
         return Err(CredentialResolverError {
             class,
             code: error.code.to_owned(),
+            refusal: None,
             safe_message: "vault refused the installation token operation".to_owned(),
             retry_after_ms,
             established_route_dead: false,

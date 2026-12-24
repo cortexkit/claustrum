@@ -47,15 +47,19 @@ fingerprint, `psk` and `psk_id`, and the sender key they belong to. The phone ge
 Every other caller gets `not_found`.
 
 - `push.sender_keys_read {}` lists the active keys, newest first:
-  `{"keys": [{"credential_id", "key_id", "public_key", "has_secret"}]}`. `public_key` is
-  the X25519 key as 64 lowercase hex characters. `has_secret` says whether the key has a
-  root. A key made without one never gets one.
+  `{"keys": [{"credential_id", "key_id", "public_key", "has_secret", "created_at_ms"}]}`.
+  `public_key` is the X25519 key as 64 lowercase hex characters. `has_secret` says whether
+  the key has a root. A key made without one never gets one. `created_at_ms` is the time
+  when the key's row was made, as an integer in Unix milliseconds. Replacing the key under
+  the same id doesn't change it. Only this operation returns it.
 - `push.sender_key_next {}` makes the next key with its root, and gives
   `reserved:prefrontal` the permissions `read` and `seal` for exactly this key, all in one
   transaction. It answers `{"credential_id", "key_id", "public_key", "created"}`. While an
   older key still exists, the newest one is the next one: the call returns it with
-  `created: false` and makes nothing. So the call can be repeated after a lost answer, and
-  there are never more than two keys. A number is never used twice.
+  `created: false` and makes nothing. So there are never more than two keys, and the call
+  can be repeated after a lost answer as long as an older key exists. If the answer about a
+  computer's very first key is lost, a repeated call makes a second key: list the keys
+  first, and call again only if the new key isn't there. A number is never used twice.
 - `push.sender_key_retire {"credential_id"}` removes a key with its root and every
   permission for it: `{"outcome": "retired"}`. If the vault has no such key, it answers
   `{"outcome": "absent"}`. The newest key is refused with

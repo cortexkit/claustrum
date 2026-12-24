@@ -232,6 +232,7 @@ mod retry {
                     info: b"",
                     aad: b"",
                     plaintext: b"A",
+                    phone: None,
                 })
                 .await
                 .map(|_| ()),

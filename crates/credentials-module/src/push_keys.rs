@@ -122,6 +122,7 @@ pub(crate) fn serve_sender(store: &EncryptedStore, method: &str, params: &Value)
             let row = |key: &PushSenderKey| {
                 let mut row = public_fields(key);
                 row["has_secret"] = json!(key.has_secret());
+                row["created_at_ms"] = json!(key.created_at_ms);
                 row
             };
             json!({"keys": keys.iter().map(row).collect::<Vec<_>>()})

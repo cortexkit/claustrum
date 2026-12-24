@@ -11,6 +11,9 @@ use serde_json::Value;
 
 const FIRST: &str = "kem:mac-push:1";
 const SECOND: &str = "kem:mac-push:2";
+/// The recorded samples' keys were made a year apart.
+const FIRST_MADE_MS: i64 = 1_755_000_000_000;
+const SECOND_MADE_MS: i64 = 1_786_536_000_000;
 const PHONE_FP: &str = "11111111111111111111111111111111";
 const OTHER_FP: &str = "00112233445566778899aabbccddeeff";
 const UNPAIRED_FP: &str = "33333333333333333333333333333333";
@@ -51,12 +54,14 @@ struct Rig {
     admin: Arc<admin_surface::AdminSurface>,
     store: Arc<EncryptedStore>,
     stand: SharedCallosumStandIn,
+    db: std::path::PathBuf,
     _root: TestTempDir,
 }
 
 impl Rig {
     async fn new(seed: u8) -> Self {
-        let (surface, admin, store) = scoped_rig(seed);
+        let (surface, admin, store, db, vault_root) = scoped_rig_with_db(seed);
+        store.retain_fixture_root(vault_root);
         let root = temp_root(&format!("push-keys-{seed}"));
         let stand = SharedCallosumStandIn::start(&root).await;
         let client = federation::OutboundClient::for_daemon(
@@ -87,6 +92,7 @@ impl Rig {
             admin,
             store,
             stand,
+            db,
             _root: root,
         }
     }
@@ -107,6 +113,20 @@ impl Rig {
                 AuditCtx::admin(AuditOp::GrantCreate),
             )
             .unwrap();
+    }
+
+    /// Give the keys their fixed creation times.
+    fn fix_creation_times(&self) {
+        let conn = rusqlite::Connection::open(&self.db).unwrap();
+        for (id, made) in [(FIRST, FIRST_MADE_MS), (SECOND, SECOND_MADE_MS)] {
+            let rows = conn
+                .execute(
+                    "UPDATE credentials SET created_at_ms = ?1 WHERE credential_id = ?2",
+                    rusqlite::params![made, id],
+                )
+                .unwrap();
+            assert_eq!(rows, 1, "{id}");
+        }
     }
 
     async fn result(&self, channel: u16, method: &str, params: Value) -> Value {
@@ -194,6 +214,7 @@ async fn push_secret_samples_are_the_vaults_own_replies() {
     old.store.fix_next_push_record_for_test(fixed_key(0x22, Some(0xb2)));
     cases.push(old.sample("next_makes_a_key", SENDER, SENDER_KEY_NEXT, json!({})).await);
     cases.push(old.sample("next_again_returns_the_same_key", SENDER, SENDER_KEY_NEXT, json!({})).await);
+    old.fix_creation_times();
     cases.push(old.sample("sender_keys_old_one_without_root", SENDER, SENDER_KEYS_READ, json!({})).await);
     cases.push(old.sample("secrets_old_key_without_root", PHONE, SECRETS_READ, json!({})).await);
 
@@ -202,6 +223,7 @@ async fn push_secret_samples_are_the_vaults_own_replies() {
     new.store.create(FIRST, &fixed_key(0x31, Some(0xc1))).unwrap();
     cases.push(new.sample("secrets_one_key", PHONE, SECRETS_READ, json!({})).await);
     new.store.create(SECOND, &fixed_key(0x32, Some(0xc2))).unwrap();
+    new.fix_creation_times();
     cases.push(new.sample("secrets_two_keys_newest_first", PHONE, SECRETS_READ, json!({})).await);
     cases.push(new.sample("secrets_another_phone", OTHER_PHONE, SECRETS_READ, json!({})).await);
     for (name, channel, params) in [

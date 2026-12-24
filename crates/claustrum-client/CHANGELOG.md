@@ -1,5 +1,25 @@
 # Changelog
 
+## 0.25.0
+
+For Agent Coordination, which seals phone alerts. The new operations need a vault that
+announces `push-psk/v1`.
+
+- `SealRequest` has a new member `phone: Option<SealPhone>`: the phone's fingerprint and
+  the id of its secret. With it the vault seals the alert with that secret as well. `None`
+  sends exactly the request of 0.24. Code that builds a `SealRequest` must now set the
+  member, hence a minor release.
+- `CredentialResolver::push_sender_keys`, `push_sender_key_next` and
+  `push_sender_key_retire` list the keys for phone alerts, ask for the next one and retire
+  an old one. The matching `decode_push_sender_key*_reply` functions need no transport.
+  Listing retries as `public_key` does. The other two make one attempt: after a lost
+  answer, list the keys before asking for the next one again. The trait methods have
+  default bodies that answer unavailable.
+- `CredentialResolverError::refusal()` names a refusal that a caller answers in its own
+  way, as the new enum `VaultRefusal`: `PushSecretUnknown` (seal without `phone` instead)
+  and `PushKeyInUse` (the newest key can't be retired). It is `None` for every other
+  error. The class, `code()` and text of errors are unchanged.
+
 ## 0.24.0
 
 - `ListedCredential` carries `signed_in_at_ms`: when a person's sign-in was last saved.

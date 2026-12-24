@@ -3228,7 +3228,7 @@ The labels are ASCII without a terminator, and `fingerprint` is the phone's 16 r
 | operation | caller | reply |
 |---|---|---|
 | `push.secrets_read {}` (Query) | a paired phone, on its own `fed-phone:<fingerprint>` route | `{secrets:[{key_id,psk}]}` |
-| `push.sender_keys_read {}` (Query) | `reserved:prefrontal` | `{keys:[{credential_id,key_id,public_key,has_secret}]}` |
+| `push.sender_keys_read {}` (Query) | `reserved:prefrontal` | `{keys:[{credential_id,key_id,public_key,has_secret,created_at_ms}]}` |
 | `push.sender_key_next {}` (Mutate) | `reserved:prefrontal` | `{credential_id,key_id,public_key,created}` |
 | `push.sender_key_retire {credential_id}` (Mutate) | `reserved:prefrontal` | `{outcome:"retired"}` or `{outcome:"absent"}` |
 
@@ -3248,12 +3248,22 @@ can't see how the link to the phone is protected, so Connected Devices has to re
 call on a link that isn't quantum-safe. A read isn't audited; the phone's first one leaves
 one row in the authentication events.
 
+**`push.sender_keys_read`** lists the active keys, newest first. `has_secret` says whether
+the key has a root. `created_at_ms` is an integer, the Unix time in milliseconds when the
+key's row was made. An operator who replaces a key under the same id
+(`ck auth mint-kem-key --replace`) doesn't change it. No other operation in this section
+returns it.
+
 **`push.sender_key_next`** counts the newest active key as the next one while an older
 active key exists, and returns it with `created: false`. Otherwise it makes
 `kem:mac-push:<n>` with the number after the highest one this vault has ever used, its
 root, and the exact grants `read` and `seal` for `reserved:prefrontal`, in one transaction
-with their audit rows. So a repeated call after a lost answer makes no second key, and a
-third key needs the retirement of an old one.
+with their audit rows. So while an older key exists, a repeated call after a lost answer
+makes no further key, and a third key needs the retirement of an old one. That doesn't
+cover a computer's first key: if the first call made `kem:mac-push:1` and its answer was
+lost, a repeated call makes `kem:mac-push:2`. After a lost answer, call
+`push.sender_keys_read` first, and call `push.sender_key_next` again only if the new key
+isn't in the list.
 
 **`push.sender_key_retire`** removes a key, its root, its handles and every grant that
 names it, in one transaction with audit rows. It refuses the newest active key with

@@ -19,12 +19,12 @@ fall back to `plan_tier_observed_at_ms`.
 
 ```toml
 [dependencies]
-cortexkit-claustrum-client = "0.24.0"
+cortexkit-claustrum-client = "0.25.0"
 ```
 
 The default `transport` and `consumer` features provide the resolver, live watch,
 and SDK consumer adapter. For decoders only, use `cortexkit-claustrum-client = { version =
-"0.24.0", default-features = false }` for the public `decode_*_reply` functions,
+"0.25.0", default-features = false }` for the public `decode_*_reply` functions,
 the route-open and established-route error decoders, record/error types,
 `WatchNotice`, and `WatchTracker` without
 `subc-client-rs`, `subc-transport`, `subc-os`, or Tokio. `subc-protocol` remains a dependency;
@@ -111,14 +111,15 @@ the public half of a vault-held key: an Ed25519 signing key or an X25519 KEM key
 check it before use, because a KEM key cannot verify a signature. The decoder refuses
 any other algorithm, and a `key_id` that is not the first 8 bytes of SHA-256 over
 the public key.
-`seal(SealRequest { credential_id, recipient_public_key, info, aad, plaintext })`
+`seal(SealRequest { credential_id, recipient_public_key, info, aad, plaintext, phone })`
 seals one message in HPKE Auth mode (RFC 9180 mode 2) under a vault-held KEM key,
 for a recipient that opens it with that key's public half. It needs an exact `seal`
 grant. Seal makes exactly one attempt and hands a retryable error back: every seal is
 a fresh ciphertext with its own audit row, so the caller decides whether to retry.
+`phone` is `None` except for a [phone alert](#keys-for-phone-alerts).
 `list_scoped` lists the credentials the caller's grants cover. Handle reads retry
-transport failures, not classified vault refusals. Signing and public-key reads
-also retry transient vault refusals. Retries are bounded, with a 100 ms backoff
+transport failures, not classified vault refusals. Signing, public-key reads and the
+list of keys for phone alerts also retry transient vault refusals. Retries are bounded, with a 100 ms backoff
 between attempts. Scoped reads return the first error. Each unary attempt has one
 deadline for waiting in the queue, opening the route, and receiving the reply.
 Listing failures are row-local: callers should check `undecodable_credentials` and
@@ -299,6 +300,45 @@ They take a Response frame's JSON body, including its `result` envelope. Keep
 open reply bytes in zeroizing storage too. Decode Error frame bodies (such as
 `invalid_params`) with `decode_wire_error`.
 
+## Keys for phone alerts
+
+These operations answer `reserved:prefrontal` only, on a vault that announces
+`push-psk/v1`. `push_sender_keys()` lists the active keys, newest first, each with
+`has_secret` and `created_at_ms`. `push_sender_key_next()` returns the key that phones
+should move to, and makes it if needed. `push_sender_key_retire(credential_id)` removes an
+old key and answers `Retired` or `Absent`.
+
+Making and retiring a key send once and never retry. After a lost answer of
+`push_sender_key_next()`, list the keys first and call it again only if the new key isn't
+there: a repeated call for a computer's first key would make a second one.
+
+To seal an alert with a phone's secret, set `phone` in `SealRequest`. Two refusals have a
+typed form, so that no text needs comparing:
+
+```rust,no_run
+use cortexkit_claustrum_client::{
+    ClaustrumCredentialResolver, CredentialResolver, CredentialResolverError, CredentialSeal,
+    SealRequest, VaultRefusal,
+};
+
+async fn seal_alert(
+    resolver: &ClaustrumCredentialResolver,
+    with_secret: SealRequest<'_>,
+    without_secret: SealRequest<'_>,
+) -> Result<CredentialSeal, CredentialResolverError> {
+    match resolver.seal(with_secret).await {
+        // The vault can't derive this secret. Forget its id and seal without it.
+        Err(error) if error.refusal() == Some(VaultRefusal::PushSecretUnknown) => {
+            resolver.seal(without_secret).await
+        }
+        sealed => sealed,
+    }
+}
+```
+
+The two requests differ in `info` and `aad` as well, because each version of an alert has
+its own. Retiring the newest key is refused with `VaultRefusal::PushKeyInUse`.
+
 ## Contract tests
 
 The reply decoders are tested against real bytes the vault serialises: the
@@ -326,6 +366,7 @@ Login condition tests read the producer's `login-conditions-v1/` samples for
 scoped listings and report and clear replies. Fleet epoch tests also read the
 tagged Magic Context and Prefrontal samples in
 `../credentials-module/tests/fixtures/fleet-epoch-*-v1/` at run time.
+The tests for keys for phone alerts read `push-secret-v1/` in the same directory.
 Installation-token tests replay the producer-generated
 `../credentials-module/tests/vectors/installation-token-v1.json` and verify its checksum.
 Regenerate that sample and its `SHA256SUMS` row with
@@ -333,6 +374,8 @@ Regenerate that sample and its `SHA256SUMS` row with
 
 ## Changes
 
+- 0.25.0 (breaking): `SealRequest` has the member `phone`; operations for the keys for
+  phone alerts. See the [changelog](CHANGELOG.md).
 - 0.17.3: SDK-backed calls report proven route-credit refusals as `Transient`.
   See the [changelog](CHANGELOG.md).
 - 0.17.2: SDK-backed calls and watches use the `subc-client-rs` 0.43 route-death

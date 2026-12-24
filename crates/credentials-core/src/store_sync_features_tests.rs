@@ -324,6 +324,25 @@ fn a_secret_that_cannot_be_read_waits_whatever_is_wrong_with_its_value() {
     }
 }
 
+/// An older vault still sends an address that the present rules refuse. It isn't installed,
+/// and no update would change that, so the person isn't asked for one.
+#[test]
+fn a_received_address_that_is_refused_now_asks_for_no_update() {
+    let (_root, store, _key) = setup("sync-refused-received");
+    let refused = json!({"host":"127.1","path_prefix":"","location":BEARER});
+    let list = |id: &str, scope| incoming(json!([item(&id.repeat(32), "old", scope)]), json!([]));
+    assert_eq!(
+        receive(&store, list("a", refused), 1),
+        SyncApplyOutcome::Applied
+    );
+    assert!(rows(&store).is_empty());
+    assert!(store.active_sync_conditions().unwrap().is_empty());
+
+    let later = json!({"host":"x.test","path_prefix":"","tls":"private","location":BEARER});
+    receive(&store, list("b", later), 2);
+    assert!(!store.active_sync_conditions().unwrap().is_empty());
+}
+
 #[test]
 fn an_own_address_that_is_refused_now_neither_stops_the_list_nor_deletes_copies() {
     let (_root, store, key) = setup("sync-refused-own");

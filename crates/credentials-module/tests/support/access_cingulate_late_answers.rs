@@ -117,6 +117,12 @@ async fn a_card_counts_as_waited_for_until_30_seconds_after_its_last_call() {
 
 #[tokio::test(start_paused = true)]
 async fn head_worker_sudo_and_ssh_cards_are_each_detached_when_their_own_calls_stop() {
+    // In both orders, so that the calls of each kind outlast those of another one.
+    each_card_is_detached_when_its_calls_stop([0, 1, 2, 3]).await;
+    each_card_is_detached_when_its_calls_stop([3, 2, 1, 0]).await;
+}
+
+async fn each_card_is_detached_when_its_calls_stop(kinds: [usize; 4]) {
     let mut t = Answers::with_detach().await;
     seed_sudo(&t.f);
     seed_ssh_key(&t.f);
@@ -130,7 +136,7 @@ async fn head_worker_sudo_and_ssh_cards_are_each_detached_when_their_own_calls_s
         _ => waits_for_card(&t.f, &ssh_sign(&t.f, &ssh, t.now)),
     };
     let mut cards = Vec::new();
-    for kind in 0..4 {
+    for kind in kinds {
         ask(&t, kind);
         t.pass().await;
         cards.push(card_id(t.f.requests(FILINGS).last().unwrap()));
@@ -141,8 +147,8 @@ async fn head_worker_sudo_and_ssh_cards_are_each_detached_when_their_own_calls_s
         // The calls for one more card stop, and the others go on.
         for _ in 0..6 {
             t.pass_after(5 * SECOND).await;
-            for kind in 0..still_asked {
-                ask(&t, kind);
+            for kind in &kinds[..still_asked] {
+                ask(&t, *kind);
             }
         }
         let expected: Vec<_> = cards[still_asked..].iter().rev().cloned().collect();
@@ -316,6 +322,33 @@ async fn an_answer_returned_by_detach_counts_once_beside_the_feed() {
         t.feed(vec![answer.clone()]).await;
     }
     assert_eq!(detach_calls(&t.f), [card_id(&body)]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_expired_card_is_not_detached() {
+    let mut t = Answers::with_detach().await;
+    t.file(&fleet_agent_card_head("H", 1), "scope", t.now).await;
+    let expired = "UPDATE secret_agent_cards SET expires_at_ms = 1 WHERE active = 1";
+    assert_eq!(t.f.rig.db().execute(expired, []).unwrap(), 1);
+    t.pass_after(60 * SECOND).await;
+    assert_eq!(detach_calls(&t.f), [""; 0]);
+}
+
+/// Approvals would refuse this card, so the caller must not wait for it.
+#[tokio::test(start_paused = true)]
+async fn a_key_with_a_port_files_no_card_while_approvals_cannot_show_it() {
+    let mut t = Answers::with_detach().await;
+    let store = &t.f.rig.store;
+    store.set_port_rules_ready(true);
+    seed_service_key(&t.f, "nas", Some(8443));
+    store.set_port_rules_ready(false);
+    let mut params = review_key_params(fleet_agent_card_head("H", 1), "scope");
+    params["name"] = json!("nas");
+    params["target"]["port"] = json!(8443);
+    let reply = t.use_reply(&params, t.now);
+    assert_eq!(reply["error"]["code"], "secret_port_unsupported");
+    t.pass().await;
+    assert_eq!(t.filings(), 0);
 }
 
 /// An answered card stays open here until its signed permission arrives.

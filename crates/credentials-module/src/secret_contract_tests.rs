@@ -1872,6 +1872,9 @@ async fn secret_error_codes_are_golden_and_match_the_doc_table() {
         } else if error == credentials_core::agent_secret::SecretError::StatementOutdated {
             json!({"error":{"code":code,"class":class,
                 "message":"This change predates reviewed sync sets and cannot change a synced name. Nothing changed; update the app and review the name again."}})
+        } else if error == credentials_core::agent_secret::SecretError::SyncUpdateNeeded {
+            json!({"error":{"code":code,"class":class,
+                "message":"This key was changed by a newer CortexKit on another of your computers. Update CortexKit here first."}})
         } else if matches!(error, credentials_core::agent_secret::SecretError::UnusableKey(_)) {
             json!({"error":{"code":code,"class":class,"reason":"too_short","min_length":16}})
         } else {

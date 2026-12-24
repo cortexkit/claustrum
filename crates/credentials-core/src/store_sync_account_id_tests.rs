@@ -366,6 +366,25 @@ fn a_changed_account_id_alone_makes_a_new_row_version() {
 }
 
 #[test]
+fn another_account_id_leaves_nothing_of_the_former_account() {
+    let (a, b) = pair();
+    a.create(ID, "key", Some(ACCOUNT));
+    settle(&a, &b);
+    let former = RecordIdentity {
+        org_name: Some("Former company".into()),
+        ..identity(Some(ACCOUNT))
+    };
+    b.store
+        .set_identity_audited(ID, former.clone(), AuditCtx::admin(AuditOp::SetIdentity))
+        .unwrap();
+    settle(&a, &b);
+    assert_eq!(b.store.get(ID).unwrap().identity, former);
+    a.set_account(SECOND);
+    settle(&a, &b);
+    assert_eq!(b.store.get(ID).unwrap().identity, identity(Some(SECOND)));
+}
+
+#[test]
 fn an_item_without_the_account_id_clears_it_only_with_another_key() {
     let (a, b) = pair();
     let receive = |generation: u64, value: Value| {

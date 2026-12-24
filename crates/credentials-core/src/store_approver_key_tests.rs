@@ -1,6 +1,6 @@
 use std::collections::BTreeSet;
 
-use cingulate_grant::{Decision, Holder};
+use cingulate_grant::{Decision, Holder, Resource, ResourceKind, Subject, SubjectKind};
 use cortexkit_store::{open_sqlite, Isolation, StorageBackend, StorageDescriptor};
 use serde_json::{json, Value};
 
@@ -482,6 +482,49 @@ fn approver_text_questions_follow_the_holder_place_decision_and_duration() {
 
 /// Every question that names a Fonso shows the looked-up name beside the end of its id, and
 /// the signed bytes stay what they were.
+#[test]
+fn approver_text_names_an_email_address_and_a_website_in_the_librarys_words() {
+    let rig = Rig::new("approver-question-places");
+    for (kind, key, words) in [
+        (
+            ResourceKind::Email,
+            "exact:press@example.com",
+            " for email with press@example.com",
+        ),
+        (
+            ResourceKind::Email,
+            "domain:example.com",
+            " for email with anyone at example.com",
+        ),
+        (
+            ResourceKind::Website,
+            "site:https://www.example.com",
+            " on www.example.com only",
+        ),
+        (ResourceKind::Website, "public", " on all public websites"),
+    ] {
+        let holder = Holder::Agent {
+            agent_id: AGENT.into(),
+            workers: None,
+        };
+        let mut row = texts::secret_row(holder, "x.test");
+        row.subject = Subject {
+            kind: SubjectKind::Ability,
+            id: "browser".into(),
+            destination: None,
+        };
+        row.resource = Some(Resource {
+            kind,
+            key: key.into(),
+            label: cingulate_grant::resource_label(kind, key).unwrap(),
+        });
+        let mut input = texts::grant_of(vec![row]);
+        input.issuer = "cerebellum".into();
+        let question = rig.question(&texts::permission(&rig.fingerprint, input));
+        assert!(question.contains(words), "{question}");
+    }
+}
+
 #[test]
 fn approver_text_names_the_fonso_and_keeps_the_end_of_its_id() {
     let rig = Rig::new("approver-fonso-names");

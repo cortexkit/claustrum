@@ -206,7 +206,13 @@ fn media_settings_read_failure_refuses_default_create_but_not_explicit_groups_or
     store.record_safety_raises(SafetySettings::STRICT).unwrap();
     store
         .with_raw_conn(|conn| {
-            conn.execute_batch("ALTER TABLE settings RENAME TO inaccessible_settings")
+            // Only this setting: a replacement also has to read what sync waits for.
+            let updated = conn.execute(
+                "UPDATE settings SET value = x'ff' WHERE name = ?1",
+                [MEDIA_KEYS_FOR_NEW_KEYS],
+            )?;
+            assert_eq!(updated, 1);
+            Ok(())
         })
         .unwrap();
     let audit = store.audit_tip().unwrap();

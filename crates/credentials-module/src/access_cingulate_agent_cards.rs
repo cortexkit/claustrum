@@ -222,3 +222,18 @@ pub(super) async fn run_pass(
     }
     detach_unasked_cards(cingulate, store).await;
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_detach_reply_about_another_card_says_nothing() {
+        for state in ["pending", "answered", "withdrawn"] {
+            let reply = json!({"elicitation_id":"el_1", "state":state, "detached":true});
+            let read = |card| DetachOutcome::from_reply(Ok(reply.clone()), card);
+            assert!(!matches!(read("el_1"), DetachOutcome::Unknown), "{state}");
+            assert!(matches!(read("el_2"), DetachOutcome::Unknown), "{state}");
+        }
+    }
+}

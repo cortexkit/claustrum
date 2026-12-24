@@ -217,13 +217,17 @@ const FLEET_AGENT_CARD_CAPABILITIES: &[&str] = &[
 ];
 
 fn seed_review_key(f: &Fixture) {
+    seed_service_key(f, "review-key", None);
+}
+
+fn seed_service_key(f: &Fixture, name: &str, port: Option<u16>) {
     use credentials_core::agent_secret::{deposit_plaintext, SecretMaterial, SecretPut};
     f.rig
         .store
         .secret_put_audited(
             &SecretPut {
-                port: None,
-                name: "review-key".into(),
+                port,
+                name: name.into(),
                 kind: "agent_api_key".into(),
                 host: Some("x.test".into()),
                 path_prefix: Some("/repos".into()),

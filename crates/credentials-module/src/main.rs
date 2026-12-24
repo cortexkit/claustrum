@@ -14987,15 +14987,6 @@ mod tests {
             .expect("token")
             .to_string();
 
-        let consumed = enrollment_route_frame(
-            &surface,
-            &admin,
-            OP_ENROLL_POLL,
-            json!({"request_id":request_id.clone(),"request_secret":secret.clone()}),
-        )
-        .await;
-        assert_enrollment_refusal(&consumed, "already_consumed", "permanent");
-
         let stale = enrollment_route_frame(
             &surface,
             &admin,
@@ -15012,6 +15003,16 @@ mod tests {
         )
         .await;
         assert_eq!(rotated.header.ty, FrameType::Response);
+        // The consumer proved that it received its token by rotating it, so the original
+        // request no longer hands one out.
+        let consumed = enrollment_route_frame(
+            &surface,
+            &admin,
+            OP_ENROLL_POLL,
+            json!({"request_id":request_id.clone(),"request_secret":secret.clone()}),
+        )
+        .await;
+        assert_enrollment_refusal(&consumed, "already_consumed", "permanent");
         let old_token = enrollment_route_frame(
             &surface,
             &admin,
@@ -15369,6 +15370,79 @@ mod tests {
             read_surface::ReadError::NotFound,
             "and must be indistinguishable from an unknown token, so a caller cannot \
              enumerate which consumer names ever existed"
+        );
+    }
+
+    /// A plugin whose first token reply was lost polls again with the same secret. The
+    /// second reply has the same form and carries a different token: only that one opens a
+    /// scoped read, and the token from the lost reply is refused like an unknown one.
+    #[tokio::test]
+    async fn enrollment_poll_after_a_lost_reply_returns_the_only_working_token() {
+        const ID: &str = "apikey:enrolled-read";
+        let (surface, admin, store) = scoped_rig(198);
+        store
+            .create(
+                ID,
+                &VaultRecord::new_static(CredentialKind::ApiKey, "test", b"secret".to_vec(), None),
+            )
+            .unwrap();
+        let secret = "33".repeat(32);
+        let hash = credentials_core::enrollment::enrollment_secret_hash(&secret).unwrap();
+        let request = store.propose_enrollment("plugin", &hash).unwrap();
+        store
+            .approve_enrollment(&request.request_id, "plugin", "operator")
+            .unwrap();
+        store
+            .create_read_grant_audited(
+                "enrolled",
+                "plugin",
+                credentials_core::store::SelectorKind::Exact,
+                ID,
+                GrantOperation::Read,
+                AuditCtx::admin(AuditOp::GrantCreate),
+            )
+            .unwrap();
+
+        let mut replies = Vec::new();
+        for _ in 0..2 {
+            let frame = enrollment_route_frame(
+                &surface,
+                &admin,
+                OP_ENROLL_POLL,
+                json!({"request_id":request.request_id,"request_secret":secret}),
+            )
+            .await;
+            assert_eq!(frame.header.ty, FrameType::Response);
+            let mut body: serde_json::Value = serde_json::from_slice(&frame.body).unwrap();
+            let token = body["result"]["token"].take();
+            let token = token.as_str().expect("token").to_owned();
+            replies.push((body, token));
+        }
+        let [(lost_body, lost_token), (body, token)] = &replies[..] else {
+            unreachable!("two polls")
+        };
+        assert_eq!(body, lost_body, "only the token differs");
+        assert_eq!(body["result"]["token_generation"], 1);
+        assert_ne!(token, lost_token);
+
+        let read = |token: &String| read_surface::GetScopedParams {
+            scope: None,
+            credential_id: ID.to_owned(),
+            enrollment_token: Some(token.clone()),
+            min_ttl_ms: None,
+        };
+        let caller = crate::federation::ingress::ScopedCaller::hand_only(None);
+        let served = surface.get_scoped(&caller, &read(token)).await;
+        assert!(
+            matches!(&served, read_surface::GetOutcome::Ok(served)
+                if served.credential_id.as_deref() == Some(ID)),
+            "{served:?}"
+        );
+        let refused = surface.get_scoped(&caller, &read(lost_token)).await;
+        assert!(
+            matches!(&refused, read_surface::GetOutcome::Err { error }
+                if error.code == read_surface::ReadError::NotFound),
+            "{refused:?}"
         );
     }
 

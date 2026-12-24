@@ -1776,6 +1776,14 @@ approval for which no token was issued, the entry disappears from `enroll list` 
 the name can be approved again. Grants on the name stay in place and still require
 explicit consent before the next consumer can inherit them.
 
+If the connection breaks while the vault sends the token, the plugin can poll again
+for 10 minutes after it first collected. It gets a new token, and the one from the lost
+reply stops working. `ck auth events` shows this as an `auth.enroll_poll` entry with the
+detail `collected_again` (repeats in a row share one entry with a count); the first
+collection has the detail `approved`. After the 10 minutes, or once the token was rotated
+or reissued, the plugin hears `already_consumed`. If it has no working token then, run
+`ck auth enroll reissue` and give the plugin the new one.
+
 A plugin can request up to four `read`/`list` grants with its proposal. `enroll list`
 and `enroll approve` show the stored list and how many credentials each grant reaches
 now (including exact ids and the reclassification hint for uncategorized accounts).

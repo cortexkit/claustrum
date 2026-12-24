@@ -3,6 +3,9 @@
 use super::*;
 
 const RETIRED_UNCOLLECTED_DETAIL: &str = "retired_uncollected";
+/// History detail of a poll that replaced an already collected token. The first
+/// collection records `approved`, so a person can tell the two apart.
+const COLLECTED_AGAIN_DETAIL: &str = "collected_again";
 
 /// THRESHOLD: a consumer's last-use time is rewritten at most once a minute, so a
 /// plugin making many scoped calls costs one small write per minute, not one per call.
@@ -13,6 +16,8 @@ struct PollRow {
     state: String,
     final_name: Option<String>,
     enrollment_id: Option<String>,
+    /// Until the token is collected, when the request lapses. The first collection moves
+    /// it to the moment after which a lost token can no longer be collected again.
     expires_at_ms: i64,
 }
 
@@ -58,6 +63,34 @@ pub(super) fn find_live_enrollment_by_hash(
         |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
     )
     .optional()
+}
+
+/// Replace a collected first token whose reply may have been lost, and return the new
+/// one with the enrollment's name. The token handed out before stops working in the same
+/// transaction.
+///
+/// Returns `None` and changes nothing unless the enrollment is live, still has the name
+/// the request was approved for, and still holds generation 1. A later generation means
+/// that the plugin rotated its token or a person reissued it, so someone already received
+/// a newer token than the one this request handed out.
+fn replace_first_token_tx(
+    tx: &rusqlite::Transaction,
+    enrollment_id: Option<String>,
+    final_name: Option<String>,
+) -> rusqlite::Result<Option<(String, String)>> {
+    let (Some(enrollment_id), Some(name)) = (enrollment_id, final_name) else {
+        return Ok(None);
+    };
+    let token = mint_hex_32_sqlite()?;
+    let token_hash =
+        enrollment_secret_hash(&token).expect("a freshly minted 32-byte hex token is valid");
+    let changed = tx.execute(
+        "UPDATE enrolled_consumers SET token_hash = ?1 \
+         WHERE enrollment_id = ?2 AND name = ?3 AND token_hash IS NOT NULL \
+           AND token_generation = 1 AND revoked_at_ms IS NULL",
+        rusqlite::params![token_hash, enrollment_id, name],
+    )?;
+    Ok((changed == 1).then_some((name, token)))
 }
 
 fn append_enrollment_event_tx(
@@ -636,6 +669,10 @@ impl EncryptedStore {
     /// wrong well-formed secrets deliberately take the same constant-time comparison
     /// and return the same refusal.
     ///
+    /// The vault keeps only a token's hash, so it can't send a lost reply again. For
+    /// [`ENROLLMENT_RECOLLECT_LIMIT_MS`] after the first collection the same request
+    /// collects a new token instead, which replaces the one handed out before.
+    ///
     /// `principal` is recorded on every event the poll writes, for the same reason as on
     /// [`Self::propose_enrollment_by`]: a wrong-secret refusal is worth far more when it
     /// says which bus identity presented it.
@@ -770,14 +807,30 @@ impl EncryptedStore {
                         Ok(Ok(EnrollmentPoll::Denied))
                     }
                     "consumed" => {
+                        let replaced = if now < expires_at_ms {
+                            replace_first_token_tx(tx, enrollment_id, final_name)?
+                        } else {
+                            None
+                        };
+                        let (detail, outcome) = match replaced {
+                            Some((name, token)) => (
+                                COLLECTED_AGAIN_DETAIL,
+                                Ok(EnrollmentPoll::Approved {
+                                    name,
+                                    token,
+                                    token_generation: 1,
+                                }),
+                            ),
+                            None => ("already_consumed", Err(EnrollmentRefusal::AlreadyConsumed)),
+                        };
                         append_enrollment_event_tx(
                             tx,
                             ENROLL_POLL_SUBJECT,
-                            "already_consumed",
+                            detail,
                             now,
                             principal,
                         )?;
-                        Ok(Err(EnrollmentRefusal::AlreadyConsumed))
+                        Ok(outcome)
                     }
                     "expired" => {
                         append_enrollment_event_tx(
@@ -868,9 +921,13 @@ impl EncryptedStore {
                             return Ok(Err(EnrollmentRefusal::Superseded));
                         }
                         tx.execute(
-                        "UPDATE pending_enrollments SET state = 'consumed' WHERE request_id = ?1",
-                        [request_id],
-                    )?;
+                            "UPDATE pending_enrollments SET state = 'consumed', expires_at_ms = ?2 \
+                             WHERE request_id = ?1",
+                            rusqlite::params![
+                                request_id,
+                                now.saturating_add(ENROLLMENT_RECOLLECT_LIMIT_MS)
+                            ],
+                        )?;
                         append_enrollment_event_tx(
                             tx,
                             ENROLL_POLL_SUBJECT,
@@ -956,8 +1013,8 @@ impl EncryptedStore {
     }
 
     /// Approve a pending request without minting its token. Callers that passed the admin
-    /// plane's MAC check over the exact operation bytes provide the actor; the first
-    /// successful poll remains the only consumer token-delivery path.
+    /// plane's MAC check over the exact operation bytes provide the actor; the
+    /// consumer's own poll remains the only way it receives its first token.
     pub fn approve_enrollment(
         &self,
         request_id: &str,
@@ -1418,8 +1475,9 @@ impl EncryptedStore {
         .ok_or(StoreOpError::NotFound)
     }
 
-    /// Repair for a lost poll response, for callers that passed the admin plane's MAC
-    /// check over the exact operation bytes. It has no expected-generation argument.
+    /// Repair for a lost token once the consumer can no longer collect it again itself,
+    /// for callers that passed the admin plane's MAC check over the exact operation bytes.
+    /// It has no expected-generation argument.
     pub fn reissue_enrollment(
         &self,
         name: &str,
@@ -1491,6 +1549,10 @@ impl EncryptedStore {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "store_enrollment_recollect_tests.rs"]
+mod recollect_tests;
 
 #[cfg(test)]
 mod plugins_list_tests {

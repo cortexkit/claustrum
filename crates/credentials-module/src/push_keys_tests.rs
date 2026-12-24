@@ -492,6 +492,8 @@ async fn a_seal_with_a_phones_secret_is_refused_unless_everything_fits() {
         params[member] = value;
         params
     };
+    let mut without_phone = alert("kem:recipient:1", &secret, V2_INFO, None, b"text");
+    without_phone["phone"] = Value::Null;
     let mut wrong_key_id = [3u8; 9];
     wrong_key_id[1] ^= 1;
     for (why, params) in [
@@ -502,6 +504,7 @@ async fn a_seal_with_a_phones_secret_is_refused_unless_everything_fits() {
         ("phone with an empty info", with("info_b64", json!(""))),
         ("phone for another key", alert("kem:recipient:1", &secret, V3_INFO, right.clone(), b"text")),
         ("null", with("phone", Value::Null)),
+        ("null beside an ordinary seal", without_phone),
         ("no psk_id", with("phone", json!({"fingerprint": PHONE_FP}))),
         ("unknown member", with("phone", json!({"fingerprint": PHONE_FP, "psk_id": secret["psk_id"], "psk": "x"}))),
         ("uppercase", with("phone", json!({"fingerprint": OTHER_FP.to_uppercase(), "psk_id": secret["psk_id"]}))),
@@ -577,6 +580,9 @@ impl tracing::Subscriber for Capture {
 #[tokio::test]
 async fn a_push_root_or_secret_is_in_no_other_reply_log_or_row() {
     let capture = Capture::default();
+    // With only one subscriber alive, a log line that another test's thread reaches first
+    // is switched off for all threads.
+    let _second = tracing::Dispatch::new(Capture::default());
     let _capture = tracing::subscriber::set_default(capture.clone());
     let rig = Rig::new(226).await;
     rig.store.create(FIRST, &fixed_key(0x31, Some(0xc1))).unwrap();

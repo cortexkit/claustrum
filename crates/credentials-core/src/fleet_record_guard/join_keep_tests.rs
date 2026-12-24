@@ -740,7 +740,12 @@ async fn going_back_takes_the_card_back_and_the_former_permissions_count_again()
         rig.deliver(&container, JOIN as u64 + 6).await,
         answer("keep_existing_not_covered")
     );
+    for (record, payload) in &card.records {
+        let container = fixtures::sign_filed_grant(record, payload, &rig.device);
+        assert_ne!(rig.deliver(&container, JOIN as u64 + 6).await, applied());
+    }
     assert!(rig.bindings(JOIN + 7).is_empty());
+    assert!(rig.key_holders(JOIN + 7).is_empty());
 }
 
 #[tokio::test]

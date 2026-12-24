@@ -1768,6 +1768,11 @@ async fn permissions_start_row_is_removed_alone_before_and_after_its_signed_remo
         json!({"outcome":"revoked"})
     );
     assert_eq!(f.list(None, 32), rows[..1]);
+    // Not only the list: the bot can't start a run any more, and can still repeat one.
+    let in_effect = f.effective(32).await.0;
+    let actions = &in_effect[ROW_KEY];
+    assert!(!actions.contains_key("github.actions.workflow.dispatch"));
+    assert!(actions.contains_key("github.actions.run.rerun"));
     assert_eq!(
         f.revoke_here(START_ID, Some(MACHINE), 32),
         json!({"outcome":"not_found"})

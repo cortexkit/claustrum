@@ -27,7 +27,6 @@ use crate::{
         check_statement, valid_ulid, BrokerActionEnvelope, FieldValue,
         BROKER_ACTION_ENVELOPE_VERSION,
     },
-    display_name::validate_display_name,
     federation::{valid_member_id, MEMBER_ID_PREFIX, SELF_MEMBER_SETTING},
     gh_manifest::{
         ManifestBindingEnvelope, ManifestBindingStatement, MANIFEST_BINDING_STATEMENT_V1,
@@ -37,7 +36,10 @@ use crate::{
         access_approval::parse_desktop_access_envelope,
         access_request::AccessStatement,
         federation_store, sha256_hex_of_bytes,
-        store_agent_secrets::desktop::{clean_label, MAX_OPERATOR_SUMMARY_SCALARS},
+        store_agent_secrets::{
+            desktop::{clean_label, MAX_OPERATOR_SUMMARY_SCALARS},
+            fonso_label::named_fonso,
+        },
         valid_sync_items, EncryptedStore, StoreOpError, SyncResolveCandidate,
     },
 };
@@ -156,40 +158,14 @@ impl<'a> std::ops::Deref for Known<'a> {
 }
 
 impl Known<'_> {
-    /// A Fonso's name with the end of its id, because anybody can give a Fonso any name.
-    /// Without a usable name, the whole id.
+    /// A Fonso's name with the end of its id. Without a usable name, the whole id.
     fn fonso(&self, id: &str) -> Vec<Part> {
-        let end = id
-            .strip_prefix("agent_")
-            .filter(|rest| rest.len() >= 8 && rest.bytes().all(|b| b.is_ascii_alphanumeric()))
-            .map(|rest| &rest[rest.len() - 4..]);
-        let shown = (self.fonso_name)(id).and_then(|name| fonso_label(&name));
-        match (shown, end) {
-            (Some(shown), Some(end)) => vec![name(shown), words(format!(" (agent …{end})"))],
-            _ => vec![words("Fonso "), name(id)],
+        match (self.fonso_name)(id).and_then(|name| named_fonso(id, &name)) {
+            Some(fonso) => vec![name(fonso.name), words(fonso.id_end)],
+            None => vec![words("Fonso "), name(id)],
         }
     }
 }
-
-/// `None` for a name that could be read as something else than a name. Only letters, digits
-/// and a few joining characters are left, so it can't end the sentence or close the
-/// brackets after it, and none of the words that say what is allowed.
-fn fonso_label(raw: &str) -> Option<String> {
-    let label = validate_display_name(raw).ok()?;
-    let plain = label
-        .chars()
-        .all(|c| (c.is_alphanumeric() && !BLANK_LETTERS.contains(&c)) || " -_".contains(c));
-    let sentence = label.to_lowercase().split([' ', '-', '_']).any(|word| {
-        matches!(
-            word,
-            "to" | "allow" | "allowed" | "once" | "until" | "agent" | "permissions" | "requests"
-        )
-    });
-    (plain && !sentence && clean_label(&label) == label).then_some(label)
-}
-
-/// Letters by their Unicode class that show as empty space.
-const BLANK_LETTERS: [char; 4] = ['\u{115f}', '\u{1160}', '\u{3164}', '\u{ffa0}'];
 
 impl EncryptedStore {
     /// Read `text` completely for the key that is to sign it.
@@ -1319,42 +1295,6 @@ mod tests {
         }
         assert!(ask(64, 300).starts_with(&format!("{} for h", "n".repeat(64))));
         assert!(ask(300, 17).contains(&format!(" for {} once", "h".repeat(17))));
-    }
-
-    #[test]
-    fn approver_fonso_label_accepts_40_plain_characters_and_refuses_41() {
-        for good in [
-            "Cedar",
-            " Cedar ",
-            "Ada 2",
-            "Jean-Luc_1",
-            "Fonso Ağaoğlu",
-            "雪",
-        ] {
-            assert_eq!(fonso_label(good).as_deref(), Some(good.trim()));
-        }
-        assert!(fonso_label(&"n".repeat(40)).is_some());
-        assert!(fonso_label(&"n".repeat(41)).is_none());
-        for bad in [
-            "",
-            "Cedar\nOak",
-            "Cedar\u{2028}Oak",
-            "Cedar\u{202e}Oak",
-            "Cedar\u{3164}",
-            "\u{ad}Cedar",
-            "Cedar (agent …4444)",
-            "\"Cedar\"",
-            "Cedar’s",
-            "Cedar. Oak",
-            "Cedar, Oak",
-            "Cedar: Oak",
-            "Cedar…",
-            "Cedar to read nothing",
-            "Cedar ONCE",
-            "agent_4444444444444444",
-        ] {
-            assert_eq!(fonso_label(bad), None, "{bad:?}");
-        }
     }
 
     /// Two long names around `words`, so that each gets half of what the words leave.

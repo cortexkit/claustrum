@@ -61,6 +61,7 @@ mod agent_move_settle;
 mod agent_move_writes;
 mod federation;
 mod fleet_ops;
+mod fonso_names;
 mod github_app_present;
 mod github_installations;
 mod grant_revoke_consumer;
@@ -2554,6 +2555,10 @@ async fn dispatch_request(
                     header,
                     &request.method,
                     &request.params,
+                    |fonsos| async move {
+                        let client = admin.home().outbound();
+                        fonso_names::fonso_names(surface, client, &fonsos).await
+                    },
                 )
                 .await
                 {

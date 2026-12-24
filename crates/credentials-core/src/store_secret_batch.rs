@@ -168,7 +168,7 @@ impl EncryptedStore {
                     let (text, name) = match self
                         .desktop_preview(&read, item.op, &computer, item.bytes, now)?
                     {
-                        Ok(DesktopPreview::Summary(text)) => {
+                        Ok(DesktopPreview::Summary { text, .. }) => {
                             let Some(key) = item.flow.as_ref().and_then(|flow| flow.key.as_ref())
                             else {
                                 return Ok(Err(SecretError::ApprovalInvalid));
@@ -209,6 +209,8 @@ impl EncryptedStore {
                         card_ref: item.card_ref.map(str::to_owned),
                         computer,
                         summary: text,
+                        // Only automations and plugins ask in a batch, never a Fonso.
+                        card: None,
                     });
                 }
                 Ok(Ok(DesktopBatchCheck::Confirm(DesktopApprovalBatch {
@@ -242,7 +244,7 @@ impl EncryptedStore {
                         now,
                     )? {
                         Ok(
-                            DesktopPreview::Summary(text)
+                            DesktopPreview::Summary { text, .. }
                             | DesktopPreview::AccessSummary { text, .. },
                         ) => text,
                         _ => return Ok(Err(())),

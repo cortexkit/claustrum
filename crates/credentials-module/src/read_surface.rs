@@ -2372,6 +2372,9 @@ pub struct ReadSurface {
     fleet_record_guard: Option<credentials_core::fleet_record_guard::FleetRecordGuard>,
     pub(crate) fleet_carrier: crate::callosum_fleet::Carrier,
     pub(crate) approver_key: crate::approver_key::Keeper,
+    /// Stands in for Agents and Projects when a question needs a Fonso's name.
+    #[cfg(test)]
+    pub(crate) fonsos: OnceLock<crate::callosum_fleet::Stub>,
     account_tokens: account_token::AccountTokens,
     pub(crate) policy_tokens: Arc<crate::policy_token::PolicyTokens>,
     pub(crate) watches: crate::watch_scoped::WatchHub,
@@ -3144,6 +3147,8 @@ impl ReadSurface {
             fleet_record_guard: None,
             fleet_carrier: crate::callosum_fleet::Carrier::default(),
             approver_key: crate::approver_key::Keeper::default(),
+            #[cfg(test)]
+            fonsos: OnceLock::new(),
             account_tokens: account_token::AccountTokens::new(),
             policy_tokens: Arc::default(),
             watches: crate::watch_scoped::WatchHub::default(),

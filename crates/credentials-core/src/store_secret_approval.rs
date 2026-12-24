@@ -1,4 +1,4 @@
-use super::desktop::{DesktopPreview, DesktopSecretItem};
+use super::desktop::{Asker, DesktopPreview, DesktopSecretItem, SecretCard};
 use super::entry_approval::{has_entry_request, has_single_entry_request};
 use super::*;
 use crate::agent_secret::{
@@ -101,10 +101,7 @@ fn delete_statement(
 fn desktop_use_item(pending: &Pending, owner: &str) -> DesktopSecretItem {
     DesktopSecretItem::Use {
         name: pending.name.clone(),
-        who: pending
-            .agent_id
-            .clone()
-            .unwrap_or_else(|| owner.strip_prefix("reserved:").unwrap_or(owner).to_owned()),
+        who: Asker::new(pending.agent_id.as_deref(), owner),
         workers: pending.coverage.as_deref() == Some("agent_and_workers"),
     }
 }
@@ -641,7 +638,7 @@ impl EncryptedStore {
                         PROVIDER_CATALOG,
                         now,
                     )? {
-                        Ok(checked) => DesktopPreview::Summary(checked.summary()),
+                        Ok(checked) => DesktopPreview::summary(checked.summary()),
                         Err(error) => DesktopPreview::Reply(match error.approval_item_code() {
                             Some(code) => refused_all(&envelope, code),
                             None => error.body(),
@@ -715,10 +712,14 @@ impl EncryptedStore {
             };
             return Ok(Ok(DesktopPreview::Reply(reply)));
         }
-        Ok(Ok(DesktopPreview::Summary(desktop::secret_summary(
-            &items,
-            &envelope.duration,
-        ))))
+        let card = SecretCard {
+            items,
+            duration: envelope.duration,
+        };
+        Ok(Ok(DesktopPreview::Summary {
+            text: card.sentence(&|_| None),
+            card: Some(card),
+        }))
     }
 
     #[allow(clippy::too_many_arguments)]

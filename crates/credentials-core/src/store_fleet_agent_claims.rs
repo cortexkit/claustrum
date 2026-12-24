@@ -7,7 +7,7 @@
 
 use super::{duration_ms, load, local_use, subject_present, Card};
 use crate::agent_secret::{ApprovalEnvelope, ApprovalItem, SECRET_ISSUE_SKEW_LIMIT_MS};
-use crate::store::{sha256_hex_of_bytes, EncryptedStore};
+use crate::store::{sha256_hex_of_bytes, store_agent_secrets::desktop::Asker, EncryptedStore};
 use rusqlite::{Connection, Transaction};
 use serde_json::Value;
 
@@ -63,14 +63,8 @@ impl CardItem {
     }
 
     /// The agent the Desktop's confirmation names, as for a forwarded request.
-    pub(in crate::store) fn who(&self) -> String {
-        self.statement["agent_id"]
-            .as_str()
-            .map(str::to_owned)
-            .unwrap_or_else(|| {
-                let owner = &self.card.asking_owner;
-                owner.strip_prefix("reserved:").unwrap_or(owner).to_owned()
-            })
+    pub(in crate::store) fn who(&self) -> Asker {
+        Asker::new(self.statement["agent_id"].as_str(), &self.card.asking_owner)
     }
 
     pub(in crate::store) fn local_program(&self) -> bool {

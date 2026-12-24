@@ -237,7 +237,6 @@ impl Rig {
         }));
         let names = Arc::clone(&fonsos);
         assert!(surface
-            .approver_key
             .fonsos
             .set(Arc::new(move |call| {
                 let expected = json!({"method":"agent.fleet_identity", "params":{}});

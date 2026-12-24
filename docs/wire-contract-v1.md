@@ -13517,13 +13517,14 @@ phone, and for `access.approve` within the 120 s issue-time window.
 
 The prompt is a single line of 1–200 Unicode scalars, without leading or trailing
 whitespace, control, zero-width or bidi characters. It is built from the stored
-requests, never from a caller's label. Long names are shortened with `…` while
+requests, never from a caller's label. The only words from elsewhere are a Fonso's name:
+[below](#a-fonsos-name-in-the-prompt). Long names are shortened with `…` while
 preserving the fixed wording. For a single envelope with several secret-use or
 delete items, list names in envelope order without duplicates. The prompts are:
 
 | Card | Sentence |
 | --- | --- |
-| Secret (including local program or SSH signing) | `Allow {who} to use the secret {name} {duration}.` The stored Fonso id supplies `{who}` when present; otherwise the stored scope owner with `reserved:` removed. `{duration}` is `once`, `for an hour`, `for a day` or `until you revoke it`. If the permission also covers the Fonso's workers, `{who}` is followed by `and its workers`. |
+| Secret (including local program or SSH signing) | `Allow {who} to use the secret {name} {duration}.` The stored Fonso id supplies `{who}` when present, with the Fonso's name if the vault finds it: `Balcony (agent …d01e)`; otherwise the stored scope owner with `reserved:` removed. `{duration}` is `once`, `for an hour`, `for a day` or `until you revoke it`. If the permission also covers the Fonso's workers, `{who}` is followed by `and its workers`. |
 | Batch of secret-use requests | `Approve {n} requests from {who} to use {k} secrets {duration}: {name}, {name}, …` For one secret, `one secret`. `{who}` is as above, or `the automation {flow id}`. Requests from several say `from {m} different askers`, followed by `and their workers` if all of them include workers, or `, some with their workers,` if only some do. `{duration}` is `once`, `for an hour`, `for a day` or `until you revoke them`; it is left out for automations. The number of secrets counts each name once, also when the list of names is shortened. |
 | Single flow | `Allow the automation {flow id} to use the secret {name}.` |
 | Connect a key to a flow | `Allow the automation {flow} to use the {provider} key you connect to it.` |
@@ -13532,6 +13533,17 @@ delete items, list names in envelope order without duplicates. The prompts are:
 | Added access | `Give {principal's plain name} {operation} access to {selector}.` |
 | Single delete | `Delete the secret {name} and its {n} grants.` Count live grants. |
 | Batch delete | `Delete {n} secrets and their {g} grants: {name}, {name}, …` Count live grants across all targets. A delete envelope that includes a use item is refused before prompting. |
+
+<a id="a-fonsos-name-in-the-prompt"></a>**A Fonso's name in the prompt.** After the checks and
+before the prompt, with no transaction open, the vault asks Agents and Projects
+(`agent.fleet_identity`) for the name of the Fonso with the stored id. The rules are the ones
+of the [approval key's question](#this-computers-approval-key-in-the-vault): the name and the
+last four characters of the id, `Balcony (agent …d01e)`, or the whole id
+(`agent_…`) when there is no answer within two seconds, when the id isn't listed, when another
+Fonso has the same name and ending, or when the name isn't fit for the sentence. A failed
+lookup never refuses or changes an approval. The last four characters are never shortened. The
+request can't supply a name, and what the vault stores, signs and writes to the audit log stays
+the full id.
 
 | Daemon refusal | Vault reply |
 | --- | --- |

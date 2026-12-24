@@ -4817,6 +4817,9 @@ mod tests {
     mod secret_use_reason_samples {
         include!("../tests/support/secret_use_reason_samples.rs");
     }
+    mod secret_rule_port_samples {
+        include!("../tests/support/secret_rule_port_samples.rs");
+    }
     include!("secret_home_vectors_tests.rs");
     include!("../tests/fixtures/federation_read_producer.rs");
     include!("../tests/support/shared_login_copies.rs");
@@ -5056,6 +5059,7 @@ mod tests {
                 "doctor/v1",
                 "backup-enable-token/v1",
                 "signature-list/v1",
+                "secret-rule-port/v1",
                 "agent-data/v1",
             ]
         );
@@ -24511,6 +24515,8 @@ mod tests {
     ///   warn/info! vault sync rounds paced, still asking again, or settled: fixed
     ///             text and fixed reason codes (`RunAgain::code`) with their counts
     ///             only; never item names, keys, values or peer ids
+    ///   debug!    vault sync features entry not written: fixed text and the hub error
+    ///             kind only
     ///   debug!    building a paired computer's GitHub-manifest change notice timed
     ///             out or failed: fixed text and member id only, never the notice or
     ///             its error
@@ -24646,7 +24652,7 @@ mod tests {
         let observed = (println, eprintln, writeln, tracing, other);
         assert_eq!(
             observed,
-            (3, 4, 1, 74, 0),
+            (3, 4, 1, 75, 0),
             "the daemon's output sites changed (println, eprintln, writeln, tracing, other). Before \
              updating this count, confirm the new site logs no secret and bounds any \
              request field -- then add it to the list in \

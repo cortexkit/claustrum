@@ -726,6 +726,9 @@ impl AdminSurface {
         method: &str,
         params: &serde_json::Value,
     ) -> crate::secret_phone::PhoneAnswer {
+        if method == crate::secret_phone::LIST_OP {
+            crate::secret_ports::refresh(self.engine.store(), self.home.outbound()).await;
+        }
         crate::secret_phone::serve_trusted_desktop_with_page(
             Arc::clone(self.engine.store()),
             method,

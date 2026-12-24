@@ -49,10 +49,6 @@ pub(crate) async fn refresh(
 }
 
 /// Whether a reply says that Approvals can't show the secret's address.
-#[allow(
-    dead_code,
-    reason = "only the daemon retries after reading the catalog"
-)]
 pub(crate) fn unsupported_body(reply: &Value) -> bool {
     reply["error"]["code"] == "secret_port_unsupported"
 }

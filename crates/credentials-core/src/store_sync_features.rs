@@ -25,8 +25,8 @@ fn reads_ports(capabilities: &[String]) -> bool {
     capabilities.iter().any(|name| name == PORT_RULE_CAPABILITY)
 }
 
-/// Whether a synced secret value is one that vaults without the capability can't read. They
-/// refuse a whole list that holds one. This looks at the raw members, because the value may
+/// Whether a synced secret value is one that vaults without the capability can't read. Some
+/// of them refuse a whole list that holds one. This looks at the raw members, because the value may
 /// also be one that this build can't read.
 fn needs_port_rules(value: &Value) -> bool {
     let scope = &value["scope"];

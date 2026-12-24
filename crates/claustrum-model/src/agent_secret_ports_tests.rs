@@ -245,6 +245,47 @@ fn people_see_the_port_only_when_it_is_not_443_and_brackets_around_ipv6() {
 }
 
 #[test]
+fn an_automation_gets_only_port_443_and_the_address_it_asked_for() {
+    let key = |fields: Value| api(fields).unwrap();
+    let mixed = key(json!({"rules":[
+        {"host":"192.0.2.10"},
+        {"host":"2001:db8::1","path_prefix":"/v1","port":8443},
+        {"host":"api.example","path_prefix":"/v1"},
+        {"host":"api.example","port":8443},
+    ]}));
+    let named = key(json!({"host":"api.example","path_prefix":"/v1"}));
+    assert_eq!(mixed.for_automation(None), Some(named.clone()));
+    assert_eq!(
+        mixed.for_automation(Some("2001:db8::1")),
+        Some(named.clone())
+    );
+    let both = json!({"rules":[{"host":"192.0.2.10"},{"host":"api.example","path_prefix":"/v1"}]});
+    assert_eq!(mixed.for_automation(Some("192.0.2.10")), Some(key(both)));
+    assert_eq!(mixed.for_unrecorded_automation(), Some(named));
+
+    let only_port = key(json!({"host":"api.example","port":8443}));
+    assert_eq!(only_port.for_automation(None), None);
+    // The key's only host on 443 was on every card, whatever other ports it has.
+    let address = key(json!({"rules":[
+        {"host":"192.0.2.10"},{"host":"192.0.2.10","path_prefix":"/a"},
+        {"host":"api.example","port":8443},
+    ]}));
+    let shown = address.for_unrecorded_automation().unwrap();
+    assert_eq!(shown.address(), Some("192.0.2.10"));
+    assert_eq!(address.for_automation(None), None);
+
+    // Without a port or an address nothing changes, in either form.
+    for plain in [
+        key(json!({"host":"x.test"})),
+        key(json!({"rules":[{"host":"*.x.test"}]})),
+        key(json!({"rules":[{"host":"x.test"},{"host":"y.test"}]})),
+    ] {
+        assert_eq!(plain.for_automation(None), Some(plain.clone()));
+        assert_eq!(plain.for_unrecorded_automation(), Some(plain));
+    }
+}
+
+#[test]
 fn a_refused_address_is_told_apart_from_a_damaged_scope() {
     let refused = |host: Option<&str>, scope_json: Option<&str>| {
         SecretScope::address_refused("agent_api_key", host, None, Some(BEARER), None, scope_json)
@@ -264,6 +305,8 @@ fn a_refused_address_is_told_apart_from_a_damaged_scope() {
         r#"[{"host":"x.test","path_prefix":""}]"#,
         r#"[{"host":"x.test","path_prefix":"","port":8443}]"#,
         r#"[{"host":"x.test","path_prefix":""},{"host":"127.1","path_prefix":""}]"#,
+        r#"[ {"host":"127.1","path_prefix":"","port":8443} ]"#,
+        r#"[{"host":"127.1","path_prefix":""},{"host":"127.1","path_prefix":""}]"#,
         r#"[{"host":"x.test","path_prefix":"","tls":1},{"host":"y.test","path_prefix":""}]"#,
     ] {
         assert!(!refused(None, Some(other)), "{other}");

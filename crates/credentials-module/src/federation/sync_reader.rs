@@ -412,6 +412,25 @@ mod tests {
     }
 
     #[test]
+    fn key_entry_with_members_of_a_later_version_verifies() {
+        let peer = peer();
+        let mut body = body(&peer, Some("fleet".into()));
+        body["later"] = json!({"any":"thing"});
+        let mut wrapper: Value =
+            serde_json::from_slice(&sign_key_body(&body, &peer.pem)).unwrap();
+        wrapper["later"] = json!(1);
+        let value = serde_json::to_vec(&wrapper).unwrap();
+        let read = VerifiedPeer::verify(&peer.binding, &entry(value)).unwrap();
+        assert_eq!(read.public, peer.public);
+        assert_eq!(read.secrets_mode, Some(SecretsMode::Fleet));
+
+        // What the signature covers is still what counts.
+        body["box"] = json!(FP);
+        let other = sign_key_body(&body, &peer.pem);
+        assert!(VerifiedPeer::verify(&peer.binding, &entry(other)).is_none());
+    }
+
+    #[test]
     fn key_entry_signature_without_secrets_mode_does_not_cover_one_added_later() {
         let peer = peer();
         let signed = sign_key_body(&body(&peer, None), &peer.pem);

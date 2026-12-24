@@ -144,6 +144,8 @@ fn record(payload: &[u8]) -> VaultRecord {
     VaultRecord::new_static(CredentialKind::ApiKey, "fixture", payload.to_vec(), None)
 }
 
+type Edit = (&'static str, fn(&mut Value));
+
 /// Remove every member named `later`. Returns whether there was one.
 fn without_later(value: &mut Value) -> bool {
     match value {
@@ -162,17 +164,8 @@ fn without_later(value: &mut Value) -> bool {
 
 #[test]
 fn an_item_that_cannot_be_read_costs_only_itself() {
-    let edits: &[(&str, fn(&mut Value))] = &[
+    let edits: &[Edit] = &[
         ("a value member", |item| item["value"]["later"] = json!(1)),
-        ("a gateway member", |item| {
-            item["value"]["gateway"] = json!({"base_url":"https://gateway.example/v1",
-                "auth":{"header":"authorization","scheme":"bearer"},"headers":[],"later":1})
-        }),
-        ("a gateway header member", |item| {
-            item["value"]["gateway"] = json!({"base_url":"https://gateway.example/v1",
-                "auth":{"header":"authorization","scheme":"bearer"},
-                "headers":[{"name":"x-team","value":"a","later":1}]})
-        }),
         ("a plan member", |item| {
             item["value"]["plan"] = json!({"plan_tier":"plus","later":1})
         }),
@@ -260,6 +253,35 @@ fn an_item_that_cannot_be_read_costs_only_itself() {
 }
 
 #[test]
+fn a_gateway_with_an_unknown_setting_waits_instead_of_losing_it() {
+    let (_root, store) = setup("sync-waiting-gateway");
+    let provider = crate::gateway::gateway_login_vendors()[0].id;
+    let name = format!("apikey:{provider}");
+    let gateway = |version: u64| {
+        let mut item = item(X, A, &name, version, b"gateway key");
+        item["value"]["provider_ids"] = json!([provider]);
+        item["value"]["gateway"] = json!({"base_url":"https://gateway.example/v1",
+            "auth":{"header":"authorization","scheme":"bearer"},
+            "headers":[{"name":"x-team","value":"a"}]});
+        item
+    };
+    receive(&store, A, 1, &[gateway(1)], &[]);
+    let before = store.get(&name).unwrap().record_version;
+    let edits: &[Edit] = &[
+        ("setting", |gateway| gateway["later"] = json!(1)),
+        ("auth", |gateway| gateway["auth"]["later"] = json!(1)),
+        ("header", |gateway| gateway["headers"][0]["later"] = json!(1)),
+    ];
+    for (version, (case, edit)) in (2..).zip(edits) {
+        let mut later = gateway(version);
+        edit(&mut later["value"]["gateway"]);
+        receive(&store, A, version, &[later], &[]);
+        assert!(update_needed(&store, &name), "{case}");
+        assert_eq!(store.get(&name).unwrap().record_version, before, "{case}");
+    }
+}
+
+#[test]
 fn a_wrong_frame_or_kind_refuses_the_list_and_extra_members_do_not() {
     let (_root, store) = setup("sync-waiting-frame");
     let good = || {
@@ -267,7 +289,7 @@ fn a_wrong_frame_or_kind_refuses_the_list_and_extra_members_do_not() {
         list["for_you"]["held"] = json!([{"item_id":Z,"version":1}]);
         list
     };
-    let wrong: &[(&str, fn(&mut Value))] = &[
+    let wrong: &[Edit] = &[
         ("generation", |list| list["generation"] = json!("8")),
         ("generation type", |list| list["generation"] = json!(7)),
         ("kind", |list| list["kind"] = json!("list_v2")),
@@ -553,8 +575,8 @@ fn a_name_with_a_waiting_item_cannot_be_changed_here() {
 }
 
 #[test]
-fn a_waiting_secret_gets_no_delete_statement() {
-    use crate::agent_secret::{deposit_plaintext, SecretError, SecretMaterial};
+fn a_secret_that_waits_keeps_its_row_and_cannot_be_deleted() {
+    use crate::agent_secret::{deposit_plaintext, SecretMaterial};
     let (_root, store) = setup("sync-waiting-secret");
     let material = SecretMaterial::ApiKey(b"fixture-service-key".to_vec().into());
     let secret = |version: u64, extra: bool| {
@@ -572,10 +594,10 @@ fn a_waiting_secret_gets_no_delete_statement() {
     let row = &store.secret_desktop_list(|| 1_000).unwrap()["secrets"][0];
     assert_eq!(row["name"], "demo");
     assert_eq!(row["sync"], json!({"items":[],"update_needed":true}));
-    assert_eq!(
-        store.secret_desktop_delete_request("demo", || 1_000),
-        Err(SecretError::SyncUpdateNeeded)
-    );
+    assert!(matches!(
+        store.check_secret_sync_change("demo", None),
+        Err(StoreOpError::SyncUpdateNeeded)
+    ));
     assert!(matches!(
         store.secret_operator_delete_reviewed("demo", "t", SyncChangeReview::Internal),
         Err(StoreOpError::SyncUpdateNeeded)

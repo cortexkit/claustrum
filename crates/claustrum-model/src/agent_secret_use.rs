@@ -195,6 +195,16 @@ impl UseTarget {
         }
     }
 
+    /// The host, if it is an IP address.
+    pub fn address(&self) -> Option<&str> {
+        match self {
+            Self::ApiKey { host, .. } => {
+                Some(host.as_str()).filter(|host| host.parse::<std::net::IpAddr>().is_ok())
+            }
+            Self::SiteLogin { .. } | Self::LocalProgram(_) => None,
+        }
+    }
+
     pub fn matches(&self, scope: &SecretScope) -> bool {
         use secret_rules::scope::UseTarget as RuleTarget;
         let normalized_origin;

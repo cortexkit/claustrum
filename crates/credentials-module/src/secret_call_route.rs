@@ -36,10 +36,8 @@ pub(crate) async fn serve_secret_targets(
     let store = Arc::clone(surface.store());
     let principal = principal.cloned();
     let params = params.clone();
-    blocking_task(move || {
-        crate::secret_use::serve_targets(&store, principal.as_ref(), &params)
-    })
-    .await
+    blocking_task(move || crate::secret_use::serve_targets(&store, principal.as_ref(), &params))
+        .await
 }
 
 /// Entry approvals and releases run locally. Agent-secret calls go to the

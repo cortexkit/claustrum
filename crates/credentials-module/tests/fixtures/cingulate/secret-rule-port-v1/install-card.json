@@ -1,0 +1,1407 @@
+{
+  "local-desktop": {
+    "approve": {
+      "answer": {
+        "method": "consent.answer",
+        "params": {
+          "choiceId": "install",
+          "clientFeatures": [
+            "secret-use-approval"
+          ],
+          "elicitationId": "el_1"
+        },
+        "reply": {
+          "result": {
+            "alreadyAnswered": false,
+            "elicitation": {
+              "answeredAtMs": 1700000000000,
+              "answeredChoiceId": "install",
+              "answeredSurface": "operator_app",
+              "createdAtMs": 1700000000000,
+              "default": "decline",
+              "elicitationId": "el_1",
+              "expiresAtMs": 1700000600000,
+              "facts": [],
+              "flowInstall": {
+                "flow": "daily-fetch",
+                "flow_identity": {
+                  "code_hash": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+                  "flow_id": "daily-fetch",
+                  "install_id": "install-A",
+                  "version": 7
+                },
+                "manifest": {
+                  "opaque": true
+                },
+                "secrets": [
+                  {
+                    "request_id": "01HF7YAT000000000000000001",
+                    "statement_b64url": "eyJkdXJhdGlvbnMiOlsidmVyc2lvbiJdLCJmbG93Ijp7ImNvZGVfaGFzaCI6IjAxMjM0NTY3ODlhYmNkZWYwMTIzNDU2Nzg5YWJjZGVmMDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWYiLCJmbG93X2lkIjoiZGFpbHktZmV0Y2giLCJpbnN0YWxsX2lkIjoiaW5zdGFsbC1BIiwidmVyc2lvbiI6N30sIm1lbWJlcl9pZCI6ImZlZC1jb21wdXRlcjoyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMiIsInJlcXVlc3RfZXhwaXJlc19hdF9tcyI6MTcwMDAwMDYwMDAwMCwicmVxdWVzdF9pZCI6IjAxSEY3WUFUMDAwMDAwMDAwMDAwMDAwMDAxIiwic2VjcmV0Ijp7ImluY2FybmF0aW9uIjoiMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAxNDkiLCJraW5kIjoiYWdlbnRfYXBpX2tleSIsIm5hbWUiOiJleGFtcGxlLWtleSJ9LCJ1c2UiOnsiaG9zdCI6ImFwaS5leGFtcGxlLmNvbSIsImxvY2F0aW9uIjoiaGVhZGVyOngtYXBpLWtleSIsIm1ldGhvZHMiOlsiR0VUIl0sInBhdGhfcHJlZml4IjoiL3YxIn0sInYiOiJjay1zZWNyZXQtZmxvdy1zdGF0ZW1lbnQvdjEifQ"
+                  },
+                  {
+                    "request_id": "01HF7YAT000000000000000002",
+                    "statement_b64url": "eyJkdXJhdGlvbnMiOlsidmVyc2lvbiJdLCJmbG93Ijp7ImNvZGVfaGFzaCI6IjAxMjM0NTY3ODlhYmNkZWYwMTIzNDU2Nzg5YWJjZGVmMDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWYiLCJmbG93X2lkIjoiZGFpbHktZmV0Y2giLCJpbnN0YWxsX2lkIjoiaW5zdGFsbC1BIiwidmVyc2lvbiI6N30sIm1lbWJlcl9pZCI6ImZlZC1jb21wdXRlcjoyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMiIsInJlcXVlc3RfZXhwaXJlc19hdF9tcyI6MTcwMDAwMDYwMDAwMCwicmVxdWVzdF9pZCI6IjAxSEY3WUFUMDAwMDAwMDAwMDAwMDAwMDAyIiwic2VjcmV0Ijp7ImluY2FybmF0aW9uIjoiMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAxNTAiLCJraW5kIjoiYWdlbnRfYXBpX2tleSIsIm5hbWUiOiJob21lLXNlcnZlci1rZXkifSwidXNlIjp7Imhvc3QiOiJuYXMuaG9tZS5leGFtcGxlIiwibG9jYXRpb24iOiJoZWFkZXI6eC1hcGkta2V5IiwibWV0aG9kcyI6WyJHRVQiXSwicGF0aF9wcmVmaXgiOiIiLCJwb3J0Ijo4NDQzfSwidiI6ImNrLXNlY3JldC1mbG93LXN0YXRlbWVudC92MSJ9"
+                  }
+                ]
+              },
+              "kind": "flow_install",
+              "lateExecution": "notify_only",
+              "materialDamage": false,
+              "onExpiry": "deny",
+              "options": [
+                {
+                  "effect": "grant",
+                  "id": "install",
+                  "label": "Install"
+                },
+                {
+                  "effect": "decline",
+                  "id": "decline",
+                  "label": "Decline"
+                }
+              ],
+              "prompt": "Review the flow and its vault access.",
+              "requesterLabel": "reserved:basal",
+              "requesterName": "Automations",
+              "scope": {},
+              "state": "answered",
+              "subject": {
+                "label": "reserved:basal"
+              },
+              "target": {
+                "kind": "flow",
+                "label": "daily-fetch"
+              },
+              "title": "Install daily-fetch",
+              "urgency": "normal"
+            },
+            "ok": true
+          }
+        }
+      },
+      "requester_get": {
+        "method": "consent.get",
+        "params": {
+          "elicitation_id": "el_1"
+        },
+        "reply": {
+          "result": {
+            "answered_at_ms": 1700000000000,
+            "answered_choice_id": "install",
+            "answered_surface": "operator_app",
+            "answered_uptime_ms": 0,
+            "created_at_ms": 1700000000000,
+            "default": "decline",
+            "elicitation_id": "el_1",
+            "expires_at_ms": 1700000600000,
+            "facts": [],
+            "flow_install": {
+              "flow": "daily-fetch",
+              "flow_identity": {
+                "code_hash": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+                "flow_id": "daily-fetch",
+                "install_id": "install-A",
+                "version": 7
+              },
+              "manifest": {
+                "opaque": true
+              },
+              "secrets": [
+                {
+                  "request_id": "01HF7YAT000000000000000001",
+                  "statement_b64url": "eyJkdXJhdGlvbnMiOlsidmVyc2lvbiJdLCJmbG93Ijp7ImNvZGVfaGFzaCI6IjAxMjM0NTY3ODlhYmNkZWYwMTIzNDU2Nzg5YWJjZGVmMDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWYiLCJmbG93X2lkIjoiZGFpbHktZmV0Y2giLCJpbnN0YWxsX2lkIjoiaW5zdGFsbC1BIiwidmVyc2lvbiI6N30sIm1lbWJlcl9pZCI6ImZlZC1jb21wdXRlcjoyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMiIsInJlcXVlc3RfZXhwaXJlc19hdF9tcyI6MTcwMDAwMDYwMDAwMCwicmVxdWVzdF9pZCI6IjAxSEY3WUFUMDAwMDAwMDAwMDAwMDAwMDAxIiwic2VjcmV0Ijp7ImluY2FybmF0aW9uIjoiMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAxNDkiLCJraW5kIjoiYWdlbnRfYXBpX2tleSIsIm5hbWUiOiJleGFtcGxlLWtleSJ9LCJ1c2UiOnsiaG9zdCI6ImFwaS5leGFtcGxlLmNvbSIsImxvY2F0aW9uIjoiaGVhZGVyOngtYXBpLWtleSIsIm1ldGhvZHMiOlsiR0VUIl0sInBhdGhfcHJlZml4IjoiL3YxIn0sInYiOiJjay1zZWNyZXQtZmxvdy1zdGF0ZW1lbnQvdjEifQ"
+                },
+                {
+                  "request_id": "01HF7YAT000000000000000002",
+                  "statement_b64url": "eyJkdXJhdGlvbnMiOlsidmVyc2lvbiJdLCJmbG93Ijp7ImNvZGVfaGFzaCI6IjAxMjM0NTY3ODlhYmNkZWYwMTIzNDU2Nzg5YWJjZGVmMDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWYiLCJmbG93X2lkIjoiZGFpbHktZmV0Y2giLCJpbnN0YWxsX2lkIjoiaW5zdGFsbC1BIiwidmVyc2lvbiI6N30sIm1lbWJlcl9pZCI6ImZlZC1jb21wdXRlcjoyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMiIsInJlcXVlc3RfZXhwaXJlc19hdF9tcyI6MTcwMDAwMDYwMDAwMCwicmVxdWVzdF9pZCI6IjAxSEY3WUFUMDAwMDAwMDAwMDAwMDAwMDAyIiwic2VjcmV0Ijp7ImluY2FybmF0aW9uIjoiMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAxNTAiLCJraW5kIjoiYWdlbnRfYXBpX2tleSIsIm5hbWUiOiJob21lLXNlcnZlci1rZXkifSwidXNlIjp7Imhvc3QiOiJuYXMuaG9tZS5leGFtcGxlIiwibG9jYXRpb24iOiJoZWFkZXI6eC1hcGkta2V5IiwibWV0aG9kcyI6WyJHRVQiXSwicGF0aF9wcmVmaXgiOiIiLCJwb3J0Ijo4NDQzfSwidiI6ImNrLXNlY3JldC1mbG93LXN0YXRlbWVudC92MSJ9"
+                }
+              ]
+            },
+            "kind": "flow_install",
+            "late_execution": "notify_only",
+            "material_damage": false,
+            "on_expiry": "deny",
+            "options": [
+              {
+                "effect": "grant",
+                "id": "install",
+                "label": "Install"
+              },
+              {
+                "effect": "decline",
+                "id": "decline",
+                "label": "Decline"
+              }
+            ],
+            "prompt": "Review the flow and its vault access.",
+            "requester_label": "reserved:basal",
+            "scope": {},
+            "state": "answered",
+            "subject": {
+              "label": "reserved:basal"
+            },
+            "target": {
+              "kind": "flow",
+              "label": "daily-fetch"
+            },
+            "title": "Install daily-fetch",
+            "urgency": "normal"
+          }
+        }
+      }
+    },
+    "decline": {
+      "answer": {
+        "method": "consent.answer",
+        "params": {
+          "choiceId": "decline",
+          "clientFeatures": [
+            "secret-use-approval"
+          ],
+          "elicitationId": "el_1"
+        },
+        "reply": {
+          "result": {
+            "alreadyAnswered": false,
+            "elicitation": {
+              "answeredAtMs": 1700000000000,
+              "answeredChoiceId": "decline",
+              "answeredSurface": "operator_app",
+              "createdAtMs": 1700000000000,
+              "default": "decline",
+              "elicitationId": "el_1",
+              "expiresAtMs": 1700000600000,
+              "facts": [],
+              "flowInstall": {
+                "flow": "daily-fetch",
+                "flow_identity": {
+                  "code_hash": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+                  "flow_id": "daily-fetch",
+                  "install_id": "install-A",
+                  "version": 7
+                },
+                "manifest": {
+                  "opaque": true
+                },
+                "secrets": [
+                  {
+                    "request_id": "01HF7YAT000000000000000001",
+                    "statement_b64url": "eyJkdXJhdGlvbnMiOlsidmVyc2lvbiJdLCJmbG93Ijp7ImNvZGVfaGFzaCI6IjAxMjM0NTY3ODlhYmNkZWYwMTIzNDU2Nzg5YWJjZGVmMDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWYiLCJmbG93X2lkIjoiZGFpbHktZmV0Y2giLCJpbnN0YWxsX2lkIjoiaW5zdGFsbC1BIiwidmVyc2lvbiI6N30sIm1lbWJlcl9pZCI6ImZlZC1jb21wdXRlcjoyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMiIsInJlcXVlc3RfZXhwaXJlc19hdF9tcyI6MTcwMDAwMDYwMDAwMCwicmVxdWVzdF9pZCI6IjAxSEY3WUFUMDAwMDAwMDAwMDAwMDAwMDAxIiwic2VjcmV0Ijp7ImluY2FybmF0aW9uIjoiMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAxNDkiLCJraW5kIjoiYWdlbnRfYXBpX2tleSIsIm5hbWUiOiJleGFtcGxlLWtleSJ9LCJ1c2UiOnsiaG9zdCI6ImFwaS5leGFtcGxlLmNvbSIsImxvY2F0aW9uIjoiaGVhZGVyOngtYXBpLWtleSIsIm1ldGhvZHMiOlsiR0VUIl0sInBhdGhfcHJlZml4IjoiL3YxIn0sInYiOiJjay1zZWNyZXQtZmxvdy1zdGF0ZW1lbnQvdjEifQ"
+                  },
+                  {
+                    "request_id": "01HF7YAT000000000000000002",
+                    "statement_b64url": "eyJkdXJhdGlvbnMiOlsidmVyc2lvbiJdLCJmbG93Ijp7ImNvZGVfaGFzaCI6IjAxMjM0NTY3ODlhYmNkZWYwMTIzNDU2Nzg5YWJjZGVmMDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWYiLCJmbG93X2lkIjoiZGFpbHktZmV0Y2giLCJpbnN0YWxsX2lkIjoiaW5zdGFsbC1BIiwidmVyc2lvbiI6N30sIm1lbWJlcl9pZCI6ImZlZC1jb21wdXRlcjoyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMiIsInJlcXVlc3RfZXhwaXJlc19hdF9tcyI6MTcwMDAwMDYwMDAwMCwicmVxdWVzdF9pZCI6IjAxSEY3WUFUMDAwMDAwMDAwMDAwMDAwMDAyIiwic2VjcmV0Ijp7ImluY2FybmF0aW9uIjoiMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAxNTAiLCJraW5kIjoiYWdlbnRfYXBpX2tleSIsIm5hbWUiOiJob21lLXNlcnZlci1rZXkifSwidXNlIjp7Imhvc3QiOiJuYXMuaG9tZS5leGFtcGxlIiwibG9jYXRpb24iOiJoZWFkZXI6eC1hcGkta2V5IiwibWV0aG9kcyI6WyJHRVQiXSwicGF0aF9wcmVmaXgiOiIiLCJwb3J0Ijo4NDQzfSwidiI6ImNrLXNlY3JldC1mbG93LXN0YXRlbWVudC92MSJ9"
+                  }
+                ]
+              },
+              "kind": "flow_install",
+              "lateExecution": "notify_only",
+              "materialDamage": false,
+              "onExpiry": "deny",
+              "options": [
+                {
+                  "effect": "grant",
+                  "id": "install",
+                  "label": "Install"
+                },
+                {
+                  "effect": "decline",
+                  "id": "decline",
+                  "label": "Decline"
+                }
+              ],
+              "prompt": "Review the flow and its vault access.",
+              "requesterLabel": "reserved:basal",
+              "requesterName": "Automations",
+              "scope": {},
+              "state": "answered",
+              "subject": {
+                "label": "reserved:basal"
+              },
+              "target": {
+                "kind": "flow",
+                "label": "daily-fetch"
+              },
+              "title": "Install daily-fetch",
+              "urgency": "normal"
+            },
+            "ok": true
+          }
+        }
+      },
+      "requester_get": {
+        "method": "consent.get",
+        "params": {
+          "elicitation_id": "el_1"
+        },
+        "reply": {
+          "result": {
+            "answered_at_ms": 1700000000000,
+            "answered_choice_id": "decline",
+            "answered_surface": "operator_app",
+            "answered_uptime_ms": 0,
+            "created_at_ms": 1700000000000,
+            "default": "decline",
+            "elicitation_id": "el_1",
+            "expires_at_ms": 1700000600000,
+            "facts": [],
+            "flow_install": {
+              "flow": "daily-fetch",
+              "flow_identity": {
+                "code_hash": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+                "flow_id": "daily-fetch",
+                "install_id": "install-A",
+                "version": 7
+              },
+              "manifest": {
+                "opaque": true
+              },
+              "secrets": [
+                {
+                  "request_id": "01HF7YAT000000000000000001",
+                  "statement_b64url": "eyJkdXJhdGlvbnMiOlsidmVyc2lvbiJdLCJmbG93Ijp7ImNvZGVfaGFzaCI6IjAxMjM0NTY3ODlhYmNkZWYwMTIzNDU2Nzg5YWJjZGVmMDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWYiLCJmbG93X2lkIjoiZGFpbHktZmV0Y2giLCJpbnN0YWxsX2lkIjoiaW5zdGFsbC1BIiwidmVyc2lvbiI6N30sIm1lbWJlcl9pZCI6ImZlZC1jb21wdXRlcjoyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMiIsInJlcXVlc3RfZXhwaXJlc19hdF9tcyI6MTcwMDAwMDYwMDAwMCwicmVxdWVzdF9pZCI6IjAxSEY3WUFUMDAwMDAwMDAwMDAwMDAwMDAxIiwic2VjcmV0Ijp7ImluY2FybmF0aW9uIjoiMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAxNDkiLCJraW5kIjoiYWdlbnRfYXBpX2tleSIsIm5hbWUiOiJleGFtcGxlLWtleSJ9LCJ1c2UiOnsiaG9zdCI6ImFwaS5leGFtcGxlLmNvbSIsImxvY2F0aW9uIjoiaGVhZGVyOngtYXBpLWtleSIsIm1ldGhvZHMiOlsiR0VUIl0sInBhdGhfcHJlZml4IjoiL3YxIn0sInYiOiJjay1zZWNyZXQtZmxvdy1zdGF0ZW1lbnQvdjEifQ"
+                },
+                {
+                  "request_id": "01HF7YAT000000000000000002",
+                  "statement_b64url": "eyJkdXJhdGlvbnMiOlsidmVyc2lvbiJdLCJmbG93Ijp7ImNvZGVfaGFzaCI6IjAxMjM0NTY3ODlhYmNkZWYwMTIzNDU2Nzg5YWJjZGVmMDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWYiLCJmbG93X2lkIjoiZGFpbHktZmV0Y2giLCJpbnN0YWxsX2lkIjoiaW5zdGFsbC1BIiwidmVyc2lvbiI6N30sIm1lbWJlcl9pZCI6ImZlZC1jb21wdXRlcjoyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMiIsInJlcXVlc3RfZXhwaXJlc19hdF9tcyI6MTcwMDAwMDYwMDAwMCwicmVxdWVzdF9pZCI6IjAxSEY3WUFUMDAwMDAwMDAwMDAwMDAwMDAyIiwic2VjcmV0Ijp7ImluY2FybmF0aW9uIjoiMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAxNTAiLCJraW5kIjoiYWdlbnRfYXBpX2tleSIsIm5hbWUiOiJob21lLXNlcnZlci1rZXkifSwidXNlIjp7Imhvc3QiOiJuYXMuaG9tZS5leGFtcGxlIiwibG9jYXRpb24iOiJoZWFkZXI6eC1hcGkta2V5IiwibWV0aG9kcyI6WyJHRVQiXSwicGF0aF9wcmVmaXgiOiIiLCJwb3J0Ijo4NDQzfSwidiI6ImNrLXNlY3JldC1mbG93LXN0YXRlbWVudC92MSJ9"
+                }
+              ]
+            },
+            "kind": "flow_install",
+            "late_execution": "notify_only",
+            "material_damage": false,
+            "on_expiry": "deny",
+            "options": [
+              {
+                "effect": "grant",
+                "id": "install",
+                "label": "Install"
+              },
+              {
+                "effect": "decline",
+                "id": "decline",
+                "label": "Decline"
+              }
+            ],
+            "prompt": "Review the flow and its vault access.",
+            "requester_label": "reserved:basal",
+            "scope": {},
+            "state": "answered",
+            "subject": {
+              "label": "reserved:basal"
+            },
+            "target": {
+              "kind": "flow",
+              "label": "daily-fetch"
+            },
+            "title": "Install daily-fetch",
+            "urgency": "normal"
+          }
+        }
+      }
+    },
+    "file": {
+      "method": "consent.request",
+      "params": {
+        "default": "decline",
+        "flow_install": {
+          "flow": "daily-fetch",
+          "flow_identity": {
+            "code_hash": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+            "flow_id": "daily-fetch",
+            "install_id": "install-A",
+            "version": 7
+          },
+          "manifest": {
+            "opaque": true
+          },
+          "secrets": [
+            {
+              "request_id": "01HF7YAT000000000000000001",
+              "statement_b64url": "eyJkdXJhdGlvbnMiOlsidmVyc2lvbiJdLCJmbG93Ijp7ImNvZGVfaGFzaCI6IjAxMjM0NTY3ODlhYmNkZWYwMTIzNDU2Nzg5YWJjZGVmMDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWYiLCJmbG93X2lkIjoiZGFpbHktZmV0Y2giLCJpbnN0YWxsX2lkIjoiaW5zdGFsbC1BIiwidmVyc2lvbiI6N30sIm1lbWJlcl9pZCI6ImZlZC1jb21wdXRlcjoyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMiIsInJlcXVlc3RfZXhwaXJlc19hdF9tcyI6MTcwMDAwMDYwMDAwMCwicmVxdWVzdF9pZCI6IjAxSEY3WUFUMDAwMDAwMDAwMDAwMDAwMDAxIiwic2VjcmV0Ijp7ImluY2FybmF0aW9uIjoiMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAxNDkiLCJraW5kIjoiYWdlbnRfYXBpX2tleSIsIm5hbWUiOiJleGFtcGxlLWtleSJ9LCJ1c2UiOnsiaG9zdCI6ImFwaS5leGFtcGxlLmNvbSIsImxvY2F0aW9uIjoiaGVhZGVyOngtYXBpLWtleSIsIm1ldGhvZHMiOlsiR0VUIl0sInBhdGhfcHJlZml4IjoiL3YxIn0sInYiOiJjay1zZWNyZXQtZmxvdy1zdGF0ZW1lbnQvdjEifQ"
+            },
+            {
+              "request_id": "01HF7YAT000000000000000002",
+              "statement_b64url": "eyJkdXJhdGlvbnMiOlsidmVyc2lvbiJdLCJmbG93Ijp7ImNvZGVfaGFzaCI6IjAxMjM0NTY3ODlhYmNkZWYwMTIzNDU2Nzg5YWJjZGVmMDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWYiLCJmbG93X2lkIjoiZGFpbHktZmV0Y2giLCJpbnN0YWxsX2lkIjoiaW5zdGFsbC1BIiwidmVyc2lvbiI6N30sIm1lbWJlcl9pZCI6ImZlZC1jb21wdXRlcjoyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMiIsInJlcXVlc3RfZXhwaXJlc19hdF9tcyI6MTcwMDAwMDYwMDAwMCwicmVxdWVzdF9pZCI6IjAxSEY3WUFUMDAwMDAwMDAwMDAwMDAwMDAyIiwic2VjcmV0Ijp7ImluY2FybmF0aW9uIjoiMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAxNTAiLCJraW5kIjoiYWdlbnRfYXBpX2tleSIsIm5hbWUiOiJob21lLXNlcnZlci1rZXkifSwidXNlIjp7Imhvc3QiOiJuYXMuaG9tZS5leGFtcGxlIiwibG9jYXRpb24iOiJoZWFkZXI6eC1hcGkta2V5IiwibWV0aG9kcyI6WyJHRVQiXSwicGF0aF9wcmVmaXgiOiIiLCJwb3J0Ijo4NDQzfSwidiI6ImNrLXNlY3JldC1mbG93LXN0YXRlbWVudC92MSJ9"
+            }
+          ]
+        },
+        "kind": "flow_install",
+        "late_execution": "notify_only",
+        "material_damage": false,
+        "on_expiry": "deny",
+        "options": [
+          {
+            "effect": "grant",
+            "id": "install",
+            "label": "Install"
+          },
+          {
+            "effect": "decline",
+            "id": "decline",
+            "label": "Decline"
+          }
+        ],
+        "prompt": "Review the flow and its vault access.",
+        "scope": {},
+        "target": {
+          "kind": "flow",
+          "label": "daily-fetch"
+        },
+        "title": "Install daily-fetch",
+        "urgency": "normal"
+      },
+      "reply": {
+        "result": {
+          "elicitation_id": "el_1"
+        }
+      }
+    },
+    "get": {
+      "method": "consent.get",
+      "params": {
+        "clientFeatures": [
+          "secret-use-approval"
+        ],
+        "elicitationId": "el_1"
+      },
+      "reply": {
+        "result": {
+          "createdAtMs": 1700000000000,
+          "default": "decline",
+          "elicitationId": "el_1",
+          "expiresAtMs": 1700000600000,
+          "facts": [],
+          "flowInstall": {
+            "flow": "daily-fetch",
+            "flow_identity": {
+              "code_hash": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+              "flow_id": "daily-fetch",
+              "install_id": "install-A",
+              "version": 7
+            },
+            "manifest": {
+              "opaque": true
+            },
+            "secrets": [
+              {
+                "request_id": "01HF7YAT000000000000000001",
+                "statement_b64url": "eyJkdXJhdGlvbnMiOlsidmVyc2lvbiJdLCJmbG93Ijp7ImNvZGVfaGFzaCI6IjAxMjM0NTY3ODlhYmNkZWYwMTIzNDU2Nzg5YWJjZGVmMDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWYiLCJmbG93X2lkIjoiZGFpbHktZmV0Y2giLCJpbnN0YWxsX2lkIjoiaW5zdGFsbC1BIiwidmVyc2lvbiI6N30sIm1lbWJlcl9pZCI6ImZlZC1jb21wdXRlcjoyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMiIsInJlcXVlc3RfZXhwaXJlc19hdF9tcyI6MTcwMDAwMDYwMDAwMCwicmVxdWVzdF9pZCI6IjAxSEY3WUFUMDAwMDAwMDAwMDAwMDAwMDAxIiwic2VjcmV0Ijp7ImluY2FybmF0aW9uIjoiMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAxNDkiLCJraW5kIjoiYWdlbnRfYXBpX2tleSIsIm5hbWUiOiJleGFtcGxlLWtleSJ9LCJ1c2UiOnsiaG9zdCI6ImFwaS5leGFtcGxlLmNvbSIsImxvY2F0aW9uIjoiaGVhZGVyOngtYXBpLWtleSIsIm1ldGhvZHMiOlsiR0VUIl0sInBhdGhfcHJlZml4IjoiL3YxIn0sInYiOiJjay1zZWNyZXQtZmxvdy1zdGF0ZW1lbnQvdjEifQ"
+              },
+              {
+                "request_id": "01HF7YAT000000000000000002",
+                "statement_b64url": "eyJkdXJhdGlvbnMiOlsidmVyc2lvbiJdLCJmbG93Ijp7ImNvZGVfaGFzaCI6IjAxMjM0NTY3ODlhYmNkZWYwMTIzNDU2Nzg5YWJjZGVmMDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWYiLCJmbG93X2lkIjoiZGFpbHktZmV0Y2giLCJpbnN0YWxsX2lkIjoiaW5zdGFsbC1BIiwidmVyc2lvbiI6N30sIm1lbWJlcl9pZCI6ImZlZC1jb21wdXRlcjoyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMiIsInJlcXVlc3RfZXhwaXJlc19hdF9tcyI6MTcwMDAwMDYwMDAwMCwicmVxdWVzdF9pZCI6IjAxSEY3WUFUMDAwMDAwMDAwMDAwMDAwMDAyIiwic2VjcmV0Ijp7ImluY2FybmF0aW9uIjoiMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAxNTAiLCJraW5kIjoiYWdlbnRfYXBpX2tleSIsIm5hbWUiOiJob21lLXNlcnZlci1rZXkifSwidXNlIjp7Imhvc3QiOiJuYXMuaG9tZS5leGFtcGxlIiwibG9jYXRpb24iOiJoZWFkZXI6eC1hcGkta2V5IiwibWV0aG9kcyI6WyJHRVQiXSwicGF0aF9wcmVmaXgiOiIiLCJwb3J0Ijo4NDQzfSwidiI6ImNrLXNlY3JldC1mbG93LXN0YXRlbWVudC92MSJ9"
+              }
+            ]
+          },
+          "kind": "flow_install",
+          "lateExecution": "notify_only",
+          "materialDamage": false,
+          "onExpiry": "deny",
+          "options": [
+            {
+              "effect": "grant",
+              "id": "install",
+              "label": "Install"
+            },
+            {
+              "effect": "decline",
+              "id": "decline",
+              "label": "Decline"
+            }
+          ],
+          "prompt": "Review the flow and its vault access.",
+          "requesterLabel": "reserved:basal",
+          "requesterName": "Automations",
+          "scope": {},
+          "state": "pending",
+          "subject": {
+            "label": "reserved:basal"
+          },
+          "target": {
+            "kind": "flow",
+            "label": "daily-fetch"
+          },
+          "title": "Install daily-fetch",
+          "urgency": "normal"
+        }
+      }
+    }
+  },
+  "paired-desktop": {
+    "approve": {
+      "answer": {
+        "method": "consent.answer",
+        "params": {
+          "choiceId": "install",
+          "clientFeatures": [
+            "secret-use-approval"
+          ],
+          "elicitationId": "el_1",
+          "envelope_b64url": "eyJkZWNpc2lvbiI6ImFsbG93IiwiZGV2aWNlX2ZpbmdlcnByaW50IjoiMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTEiLCJkdXJhdGlvbiI6InZlcnNpb24iLCJncmFudF9leHBpcmVzX2F0X21zIjowLCJpc3N1ZWRfYXRfbXMiOjE3MDAwMDAwMDAwMDAsIml0ZW1zIjpbeyJyZXF1ZXN0X2lkIjoiMDFIRjdZQVQwMDAwMDAwMDAwMDAwMDAwMDEiLCJzdGF0ZW1lbnRfc2hhMjU2IjoiOWVhNDkwNzAxYjBmMzU4NWU3YWM3ZTYxZGNmZWU4OGQ5MjM2OTdkODhlMTdhYjYxZjViMTQzZDBlYTNmNGExMSJ9LHsicmVxdWVzdF9pZCI6IjAxSEY3WUFUMDAwMDAwMDAwMDAwMDAwMDAyIiwic3RhdGVtZW50X3NoYTI1NiI6ImRlZTU3Nzk5ODBiNzhmNDA0ZWQ1OTZiNjk1MDkxZmJiMWIxMTFiMGI3MGE0MjFjZWM3ODA2MzdhMTYwM2U0ZDcifV0sInYiOiJjay1zZWNyZXQtdXNlLWVudmVsb3BlL3YxIn0"
+        },
+        "reply": {
+          "result": {
+            "alreadyAnswered": false,
+            "elicitation": {
+              "answeredAtMs": 1700000000000,
+              "answeredChoiceId": "install",
+              "answeredDevice": "11111111111111111111111111111111",
+              "createdAtMs": 1700000000000,
+              "default": "decline",
+              "elicitationId": "el_1",
+              "expiresAtMs": 1700000600000,
+              "facts": [],
+              "flowInstall": {
+                "flow": "daily-fetch",
+                "flow_identity": {
+                  "code_hash": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+                  "flow_id": "daily-fetch",
+                  "install_id": "install-A",
+                  "version": 7
+                },
+                "manifest": {
+                  "opaque": true
+                },
+                "secrets": [
+                  {
+                    "request_id": "01HF7YAT000000000000000001",
+                    "statement_b64url": "eyJkdXJhdGlvbnMiOlsidmVyc2lvbiJdLCJmbG93Ijp7ImNvZGVfaGFzaCI6IjAxMjM0NTY3ODlhYmNkZWYwMTIzNDU2Nzg5YWJjZGVmMDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWYiLCJmbG93X2lkIjoiZGFpbHktZmV0Y2giLCJpbnN0YWxsX2lkIjoiaW5zdGFsbC1BIiwidmVyc2lvbiI6N30sIm1lbWJlcl9pZCI6ImZlZC1jb21wdXRlcjoyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMiIsInJlcXVlc3RfZXhwaXJlc19hdF9tcyI6MTcwMDAwMDYwMDAwMCwicmVxdWVzdF9pZCI6IjAxSEY3WUFUMDAwMDAwMDAwMDAwMDAwMDAxIiwic2VjcmV0Ijp7ImluY2FybmF0aW9uIjoiMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAxNDkiLCJraW5kIjoiYWdlbnRfYXBpX2tleSIsIm5hbWUiOiJleGFtcGxlLWtleSJ9LCJ1c2UiOnsiaG9zdCI6ImFwaS5leGFtcGxlLmNvbSIsImxvY2F0aW9uIjoiaGVhZGVyOngtYXBpLWtleSIsIm1ldGhvZHMiOlsiR0VUIl0sInBhdGhfcHJlZml4IjoiL3YxIn0sInYiOiJjay1zZWNyZXQtZmxvdy1zdGF0ZW1lbnQvdjEifQ"
+                  },
+                  {
+                    "request_id": "01HF7YAT000000000000000002",
+                    "statement_b64url": "eyJkdXJhdGlvbnMiOlsidmVyc2lvbiJdLCJmbG93Ijp7ImNvZGVfaGFzaCI6IjAxMjM0NTY3ODlhYmNkZWYwMTIzNDU2Nzg5YWJjZGVmMDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWYiLCJmbG93X2lkIjoiZGFpbHktZmV0Y2giLCJpbnN0YWxsX2lkIjoiaW5zdGFsbC1BIiwidmVyc2lvbiI6N30sIm1lbWJlcl9pZCI6ImZlZC1jb21wdXRlcjoyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMiIsInJlcXVlc3RfZXhwaXJlc19hdF9tcyI6MTcwMDAwMDYwMDAwMCwicmVxdWVzdF9pZCI6IjAxSEY3WUFUMDAwMDAwMDAwMDAwMDAwMDAyIiwic2VjcmV0Ijp7ImluY2FybmF0aW9uIjoiMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAxNTAiLCJraW5kIjoiYWdlbnRfYXBpX2tleSIsIm5hbWUiOiJob21lLXNlcnZlci1rZXkifSwidXNlIjp7Imhvc3QiOiJuYXMuaG9tZS5leGFtcGxlIiwibG9jYXRpb24iOiJoZWFkZXI6eC1hcGkta2V5IiwibWV0aG9kcyI6WyJHRVQiXSwicGF0aF9wcmVmaXgiOiIiLCJwb3J0Ijo4NDQzfSwidiI6ImNrLXNlY3JldC1mbG93LXN0YXRlbWVudC92MSJ9"
+                  }
+                ]
+              },
+              "kind": "flow_install",
+              "lateExecution": "notify_only",
+              "materialDamage": false,
+              "onExpiry": "deny",
+              "options": [
+                {
+                  "effect": "grant",
+                  "id": "install",
+                  "label": "Install"
+                },
+                {
+                  "effect": "decline",
+                  "id": "decline",
+                  "label": "Decline"
+                }
+              ],
+              "prompt": "Review the flow and its vault access.",
+              "requesterLabel": "reserved:basal",
+              "requesterName": "Automations",
+              "scope": {},
+              "secretUseAnswer": {
+                "decision": "allow",
+                "duration": "version",
+                "envelope_sha256": "7368cf2c73dfe6fcc30c0b1b01db8f111ab8caa3ba0d7a42e64c05605ae1d02f",
+                "items": [
+                  {
+                    "decision": "allow",
+                    "request_id": "01HF7YAT000000000000000001"
+                  },
+                  {
+                    "decision": "allow",
+                    "request_id": "01HF7YAT000000000000000002"
+                  }
+                ]
+              },
+              "state": "answered",
+              "subject": {
+                "label": "reserved:basal"
+              },
+              "target": {
+                "kind": "flow",
+                "label": "daily-fetch"
+              },
+              "title": "Install daily-fetch",
+              "urgency": "normal"
+            },
+            "ok": true
+          }
+        }
+      },
+      "requester_get": {
+        "method": "consent.get",
+        "params": {
+          "elicitation_id": "el_1"
+        },
+        "reply": {
+          "result": {
+            "answered_at_ms": 1700000000000,
+            "answered_choice_id": "install",
+            "answered_device": "11111111111111111111111111111111",
+            "answered_uptime_ms": 0,
+            "created_at_ms": 1700000000000,
+            "default": "decline",
+            "elicitation_id": "el_1",
+            "expires_at_ms": 1700000600000,
+            "facts": [],
+            "flow_install": {
+              "flow": "daily-fetch",
+              "flow_identity": {
+                "code_hash": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+                "flow_id": "daily-fetch",
+                "install_id": "install-A",
+                "version": 7
+              },
+              "manifest": {
+                "opaque": true
+              },
+              "secrets": [
+                {
+                  "request_id": "01HF7YAT000000000000000001",
+                  "statement_b64url": "eyJkdXJhdGlvbnMiOlsidmVyc2lvbiJdLCJmbG93Ijp7ImNvZGVfaGFzaCI6IjAxMjM0NTY3ODlhYmNkZWYwMTIzNDU2Nzg5YWJjZGVmMDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWYiLCJmbG93X2lkIjoiZGFpbHktZmV0Y2giLCJpbnN0YWxsX2lkIjoiaW5zdGFsbC1BIiwidmVyc2lvbiI6N30sIm1lbWJlcl9pZCI6ImZlZC1jb21wdXRlcjoyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMiIsInJlcXVlc3RfZXhwaXJlc19hdF9tcyI6MTcwMDAwMDYwMDAwMCwicmVxdWVzdF9pZCI6IjAxSEY3WUFUMDAwMDAwMDAwMDAwMDAwMDAxIiwic2VjcmV0Ijp7ImluY2FybmF0aW9uIjoiMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAxNDkiLCJraW5kIjoiYWdlbnRfYXBpX2tleSIsIm5hbWUiOiJleGFtcGxlLWtleSJ9LCJ1c2UiOnsiaG9zdCI6ImFwaS5leGFtcGxlLmNvbSIsImxvY2F0aW9uIjoiaGVhZGVyOngtYXBpLWtleSIsIm1ldGhvZHMiOlsiR0VUIl0sInBhdGhfcHJlZml4IjoiL3YxIn0sInYiOiJjay1zZWNyZXQtZmxvdy1zdGF0ZW1lbnQvdjEifQ"
+                },
+                {
+                  "request_id": "01HF7YAT000000000000000002",
+                  "statement_b64url": "eyJkdXJhdGlvbnMiOlsidmVyc2lvbiJdLCJmbG93Ijp7ImNvZGVfaGFzaCI6IjAxMjM0NTY3ODlhYmNkZWYwMTIzNDU2Nzg5YWJjZGVmMDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWYiLCJmbG93X2lkIjoiZGFpbHktZmV0Y2giLCJpbnN0YWxsX2lkIjoiaW5zdGFsbC1BIiwidmVyc2lvbiI6N30sIm1lbWJlcl9pZCI6ImZlZC1jb21wdXRlcjoyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMiIsInJlcXVlc3RfZXhwaXJlc19hdF9tcyI6MTcwMDAwMDYwMDAwMCwicmVxdWVzdF9pZCI6IjAxSEY3WUFUMDAwMDAwMDAwMDAwMDAwMDAyIiwic2VjcmV0Ijp7ImluY2FybmF0aW9uIjoiMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAxNTAiLCJraW5kIjoiYWdlbnRfYXBpX2tleSIsIm5hbWUiOiJob21lLXNlcnZlci1rZXkifSwidXNlIjp7Imhvc3QiOiJuYXMuaG9tZS5leGFtcGxlIiwibG9jYXRpb24iOiJoZWFkZXI6eC1hcGkta2V5IiwibWV0aG9kcyI6WyJHRVQiXSwicGF0aF9wcmVmaXgiOiIiLCJwb3J0Ijo4NDQzfSwidiI6ImNrLXNlY3JldC1mbG93LXN0YXRlbWVudC92MSJ9"
+                }
+              ]
+            },
+            "kind": "flow_install",
+            "late_execution": "notify_only",
+            "material_damage": false,
+            "on_expiry": "deny",
+            "options": [
+              {
+                "effect": "grant",
+                "id": "install",
+                "label": "Install"
+              },
+              {
+                "effect": "decline",
+                "id": "decline",
+                "label": "Decline"
+              }
+            ],
+            "prompt": "Review the flow and its vault access.",
+            "requester_label": "reserved:basal",
+            "scope": {},
+            "secret_use_answer": {
+              "decision": "allow",
+              "duration": "version",
+              "envelope_sha256": "7368cf2c73dfe6fcc30c0b1b01db8f111ab8caa3ba0d7a42e64c05605ae1d02f",
+              "items": [
+                {
+                  "decision": "allow",
+                  "request_id": "01HF7YAT000000000000000001"
+                },
+                {
+                  "decision": "allow",
+                  "request_id": "01HF7YAT000000000000000002"
+                }
+              ]
+            },
+            "state": "answered",
+            "subject": {
+              "label": "reserved:basal"
+            },
+            "target": {
+              "kind": "flow",
+              "label": "daily-fetch"
+            },
+            "title": "Install daily-fetch",
+            "urgency": "normal"
+          }
+        }
+      }
+    },
+    "decline": {
+      "answer": {
+        "method": "consent.answer",
+        "params": {
+          "choiceId": "decline",
+          "clientFeatures": [
+            "secret-use-approval"
+          ],
+          "elicitationId": "el_1"
+        },
+        "reply": {
+          "result": {
+            "alreadyAnswered": false,
+            "elicitation": {
+              "answeredAtMs": 1700000000000,
+              "answeredChoiceId": "decline",
+              "answeredDevice": "11111111111111111111111111111111",
+              "createdAtMs": 1700000000000,
+              "default": "decline",
+              "elicitationId": "el_1",
+              "expiresAtMs": 1700000600000,
+              "facts": [],
+              "flowInstall": {
+                "flow": "daily-fetch",
+                "flow_identity": {
+                  "code_hash": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+                  "flow_id": "daily-fetch",
+                  "install_id": "install-A",
+                  "version": 7
+                },
+                "manifest": {
+                  "opaque": true
+                },
+                "secrets": [
+                  {
+                    "request_id": "01HF7YAT000000000000000001",
+                    "statement_b64url": "eyJkdXJhdGlvbnMiOlsidmVyc2lvbiJdLCJmbG93Ijp7ImNvZGVfaGFzaCI6IjAxMjM0NTY3ODlhYmNkZWYwMTIzNDU2Nzg5YWJjZGVmMDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWYiLCJmbG93X2lkIjoiZGFpbHktZmV0Y2giLCJpbnN0YWxsX2lkIjoiaW5zdGFsbC1BIiwidmVyc2lvbiI6N30sIm1lbWJlcl9pZCI6ImZlZC1jb21wdXRlcjoyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMiIsInJlcXVlc3RfZXhwaXJlc19hdF9tcyI6MTcwMDAwMDYwMDAwMCwicmVxdWVzdF9pZCI6IjAxSEY3WUFUMDAwMDAwMDAwMDAwMDAwMDAxIiwic2VjcmV0Ijp7ImluY2FybmF0aW9uIjoiMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAxNDkiLCJraW5kIjoiYWdlbnRfYXBpX2tleSIsIm5hbWUiOiJleGFtcGxlLWtleSJ9LCJ1c2UiOnsiaG9zdCI6ImFwaS5leGFtcGxlLmNvbSIsImxvY2F0aW9uIjoiaGVhZGVyOngtYXBpLWtleSIsIm1ldGhvZHMiOlsiR0VUIl0sInBhdGhfcHJlZml4IjoiL3YxIn0sInYiOiJjay1zZWNyZXQtZmxvdy1zdGF0ZW1lbnQvdjEifQ"
+                  },
+                  {
+                    "request_id": "01HF7YAT000000000000000002",
+                    "statement_b64url": "eyJkdXJhdGlvbnMiOlsidmVyc2lvbiJdLCJmbG93Ijp7ImNvZGVfaGFzaCI6IjAxMjM0NTY3ODlhYmNkZWYwMTIzNDU2Nzg5YWJjZGVmMDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWYiLCJmbG93X2lkIjoiZGFpbHktZmV0Y2giLCJpbnN0YWxsX2lkIjoiaW5zdGFsbC1BIiwidmVyc2lvbiI6N30sIm1lbWJlcl9pZCI6ImZlZC1jb21wdXRlcjoyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMiIsInJlcXVlc3RfZXhwaXJlc19hdF9tcyI6MTcwMDAwMDYwMDAwMCwicmVxdWVzdF9pZCI6IjAxSEY3WUFUMDAwMDAwMDAwMDAwMDAwMDAyIiwic2VjcmV0Ijp7ImluY2FybmF0aW9uIjoiMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAxNTAiLCJraW5kIjoiYWdlbnRfYXBpX2tleSIsIm5hbWUiOiJob21lLXNlcnZlci1rZXkifSwidXNlIjp7Imhvc3QiOiJuYXMuaG9tZS5leGFtcGxlIiwibG9jYXRpb24iOiJoZWFkZXI6eC1hcGkta2V5IiwibWV0aG9kcyI6WyJHRVQiXSwicGF0aF9wcmVmaXgiOiIiLCJwb3J0Ijo4NDQzfSwidiI6ImNrLXNlY3JldC1mbG93LXN0YXRlbWVudC92MSJ9"
+                  }
+                ]
+              },
+              "kind": "flow_install",
+              "lateExecution": "notify_only",
+              "materialDamage": false,
+              "onExpiry": "deny",
+              "options": [
+                {
+                  "effect": "grant",
+                  "id": "install",
+                  "label": "Install"
+                },
+                {
+                  "effect": "decline",
+                  "id": "decline",
+                  "label": "Decline"
+                }
+              ],
+              "prompt": "Review the flow and its vault access.",
+              "requesterLabel": "reserved:basal",
+              "requesterName": "Automations",
+              "scope": {},
+              "secretUseAnswer": {
+                "decision": "decline",
+                "items": [
+                  {
+                    "decision": "decline",
+                    "request_id": "01HF7YAT000000000000000001"
+                  },
+                  {
+                    "decision": "decline",
+                    "request_id": "01HF7YAT000000000000000002"
+                  }
+                ]
+              },
+              "state": "answered",
+              "subject": {
+                "label": "reserved:basal"
+              },
+              "target": {
+                "kind": "flow",
+                "label": "daily-fetch"
+              },
+              "title": "Install daily-fetch",
+              "urgency": "normal"
+            },
+            "ok": true
+          }
+        }
+      },
+      "requester_get": {
+        "method": "consent.get",
+        "params": {
+          "elicitation_id": "el_1"
+        },
+        "reply": {
+          "result": {
+            "answered_at_ms": 1700000000000,
+            "answered_choice_id": "decline",
+            "answered_device": "11111111111111111111111111111111",
+            "answered_uptime_ms": 0,
+            "created_at_ms": 1700000000000,
+            "default": "decline",
+            "elicitation_id": "el_1",
+            "expires_at_ms": 1700000600000,
+            "facts": [],
+            "flow_install": {
+              "flow": "daily-fetch",
+              "flow_identity": {
+                "code_hash": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+                "flow_id": "daily-fetch",
+                "install_id": "install-A",
+                "version": 7
+              },
+              "manifest": {
+                "opaque": true
+              },
+              "secrets": [
+                {
+                  "request_id": "01HF7YAT000000000000000001",
+                  "statement_b64url": "eyJkdXJhdGlvbnMiOlsidmVyc2lvbiJdLCJmbG93Ijp7ImNvZGVfaGFzaCI6IjAxMjM0NTY3ODlhYmNkZWYwMTIzNDU2Nzg5YWJjZGVmMDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWYiLCJmbG93X2lkIjoiZGFpbHktZmV0Y2giLCJpbnN0YWxsX2lkIjoiaW5zdGFsbC1BIiwidmVyc2lvbiI6N30sIm1lbWJlcl9pZCI6ImZlZC1jb21wdXRlcjoyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMiIsInJlcXVlc3RfZXhwaXJlc19hdF9tcyI6MTcwMDAwMDYwMDAwMCwicmVxdWVzdF9pZCI6IjAxSEY3WUFUMDAwMDAwMDAwMDAwMDAwMDAxIiwic2VjcmV0Ijp7ImluY2FybmF0aW9uIjoiMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAxNDkiLCJraW5kIjoiYWdlbnRfYXBpX2tleSIsIm5hbWUiOiJleGFtcGxlLWtleSJ9LCJ1c2UiOnsiaG9zdCI6ImFwaS5leGFtcGxlLmNvbSIsImxvY2F0aW9uIjoiaGVhZGVyOngtYXBpLWtleSIsIm1ldGhvZHMiOlsiR0VUIl0sInBhdGhfcHJlZml4IjoiL3YxIn0sInYiOiJjay1zZWNyZXQtZmxvdy1zdGF0ZW1lbnQvdjEifQ"
+                },
+                {
+                  "request_id": "01HF7YAT000000000000000002",
+                  "statement_b64url": "eyJkdXJhdGlvbnMiOlsidmVyc2lvbiJdLCJmbG93Ijp7ImNvZGVfaGFzaCI6IjAxMjM0NTY3ODlhYmNkZWYwMTIzNDU2Nzg5YWJjZGVmMDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWYiLCJmbG93X2lkIjoiZGFpbHktZmV0Y2giLCJpbnN0YWxsX2lkIjoiaW5zdGFsbC1BIiwidmVyc2lvbiI6N30sIm1lbWJlcl9pZCI6ImZlZC1jb21wdXRlcjoyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMiIsInJlcXVlc3RfZXhwaXJlc19hdF9tcyI6MTcwMDAwMDYwMDAwMCwicmVxdWVzdF9pZCI6IjAxSEY3WUFUMDAwMDAwMDAwMDAwMDAwMDAyIiwic2VjcmV0Ijp7ImluY2FybmF0aW9uIjoiMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAxNTAiLCJraW5kIjoiYWdlbnRfYXBpX2tleSIsIm5hbWUiOiJob21lLXNlcnZlci1rZXkifSwidXNlIjp7Imhvc3QiOiJuYXMuaG9tZS5leGFtcGxlIiwibG9jYXRpb24iOiJoZWFkZXI6eC1hcGkta2V5IiwibWV0aG9kcyI6WyJHRVQiXSwicGF0aF9wcmVmaXgiOiIiLCJwb3J0Ijo4NDQzfSwidiI6ImNrLXNlY3JldC1mbG93LXN0YXRlbWVudC92MSJ9"
+                }
+              ]
+            },
+            "kind": "flow_install",
+            "late_execution": "notify_only",
+            "material_damage": false,
+            "on_expiry": "deny",
+            "options": [
+              {
+                "effect": "grant",
+                "id": "install",
+                "label": "Install"
+              },
+              {
+                "effect": "decline",
+                "id": "decline",
+                "label": "Decline"
+              }
+            ],
+            "prompt": "Review the flow and its vault access.",
+            "requester_label": "reserved:basal",
+            "scope": {},
+            "secret_use_answer": {
+              "decision": "decline",
+              "items": [
+                {
+                  "decision": "decline",
+                  "request_id": "01HF7YAT000000000000000001"
+                },
+                {
+                  "decision": "decline",
+                  "request_id": "01HF7YAT000000000000000002"
+                }
+              ]
+            },
+            "state": "answered",
+            "subject": {
+              "label": "reserved:basal"
+            },
+            "target": {
+              "kind": "flow",
+              "label": "daily-fetch"
+            },
+            "title": "Install daily-fetch",
+            "urgency": "normal"
+          }
+        }
+      }
+    },
+    "file": {
+      "method": "consent.request",
+      "params": {
+        "default": "decline",
+        "flow_install": {
+          "flow": "daily-fetch",
+          "flow_identity": {
+            "code_hash": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+            "flow_id": "daily-fetch",
+            "install_id": "install-A",
+            "version": 7
+          },
+          "manifest": {
+            "opaque": true
+          },
+          "secrets": [
+            {
+              "request_id": "01HF7YAT000000000000000001",
+              "statement_b64url": "eyJkdXJhdGlvbnMiOlsidmVyc2lvbiJdLCJmbG93Ijp7ImNvZGVfaGFzaCI6IjAxMjM0NTY3ODlhYmNkZWYwMTIzNDU2Nzg5YWJjZGVmMDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWYiLCJmbG93X2lkIjoiZGFpbHktZmV0Y2giLCJpbnN0YWxsX2lkIjoiaW5zdGFsbC1BIiwidmVyc2lvbiI6N30sIm1lbWJlcl9pZCI6ImZlZC1jb21wdXRlcjoyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMiIsInJlcXVlc3RfZXhwaXJlc19hdF9tcyI6MTcwMDAwMDYwMDAwMCwicmVxdWVzdF9pZCI6IjAxSEY3WUFUMDAwMDAwMDAwMDAwMDAwMDAxIiwic2VjcmV0Ijp7ImluY2FybmF0aW9uIjoiMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAxNDkiLCJraW5kIjoiYWdlbnRfYXBpX2tleSIsIm5hbWUiOiJleGFtcGxlLWtleSJ9LCJ1c2UiOnsiaG9zdCI6ImFwaS5leGFtcGxlLmNvbSIsImxvY2F0aW9uIjoiaGVhZGVyOngtYXBpLWtleSIsIm1ldGhvZHMiOlsiR0VUIl0sInBhdGhfcHJlZml4IjoiL3YxIn0sInYiOiJjay1zZWNyZXQtZmxvdy1zdGF0ZW1lbnQvdjEifQ"
+            },
+            {
+              "request_id": "01HF7YAT000000000000000002",
+              "statement_b64url": "eyJkdXJhdGlvbnMiOlsidmVyc2lvbiJdLCJmbG93Ijp7ImNvZGVfaGFzaCI6IjAxMjM0NTY3ODlhYmNkZWYwMTIzNDU2Nzg5YWJjZGVmMDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWYiLCJmbG93X2lkIjoiZGFpbHktZmV0Y2giLCJpbnN0YWxsX2lkIjoiaW5zdGFsbC1BIiwidmVyc2lvbiI6N30sIm1lbWJlcl9pZCI6ImZlZC1jb21wdXRlcjoyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMiIsInJlcXVlc3RfZXhwaXJlc19hdF9tcyI6MTcwMDAwMDYwMDAwMCwicmVxdWVzdF9pZCI6IjAxSEY3WUFUMDAwMDAwMDAwMDAwMDAwMDAyIiwic2VjcmV0Ijp7ImluY2FybmF0aW9uIjoiMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAxNTAiLCJraW5kIjoiYWdlbnRfYXBpX2tleSIsIm5hbWUiOiJob21lLXNlcnZlci1rZXkifSwidXNlIjp7Imhvc3QiOiJuYXMuaG9tZS5leGFtcGxlIiwibG9jYXRpb24iOiJoZWFkZXI6eC1hcGkta2V5IiwibWV0aG9kcyI6WyJHRVQiXSwicGF0aF9wcmVmaXgiOiIiLCJwb3J0Ijo4NDQzfSwidiI6ImNrLXNlY3JldC1mbG93LXN0YXRlbWVudC92MSJ9"
+            }
+          ]
+        },
+        "kind": "flow_install",
+        "late_execution": "notify_only",
+        "material_damage": false,
+        "on_expiry": "deny",
+        "options": [
+          {
+            "effect": "grant",
+            "id": "install",
+            "label": "Install"
+          },
+          {
+            "effect": "decline",
+            "id": "decline",
+            "label": "Decline"
+          }
+        ],
+        "prompt": "Review the flow and its vault access.",
+        "scope": {},
+        "target": {
+          "kind": "flow",
+          "label": "daily-fetch"
+        },
+        "title": "Install daily-fetch",
+        "urgency": "normal"
+      },
+      "reply": {
+        "result": {
+          "elicitation_id": "el_1"
+        }
+      }
+    },
+    "get": {
+      "method": "consent.get",
+      "params": {
+        "clientFeatures": [
+          "secret-use-approval"
+        ],
+        "elicitationId": "el_1"
+      },
+      "reply": {
+        "result": {
+          "createdAtMs": 1700000000000,
+          "default": "decline",
+          "elicitationId": "el_1",
+          "expiresAtMs": 1700000600000,
+          "facts": [],
+          "flowInstall": {
+            "flow": "daily-fetch",
+            "flow_identity": {
+              "code_hash": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+              "flow_id": "daily-fetch",
+              "install_id": "install-A",
+              "version": 7
+            },
+            "manifest": {
+              "opaque": true
+            },
+            "secrets": [
+              {
+                "request_id": "01HF7YAT000000000000000001",
+                "statement_b64url": "eyJkdXJhdGlvbnMiOlsidmVyc2lvbiJdLCJmbG93Ijp7ImNvZGVfaGFzaCI6IjAxMjM0NTY3ODlhYmNkZWYwMTIzNDU2Nzg5YWJjZGVmMDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWYiLCJmbG93X2lkIjoiZGFpbHktZmV0Y2giLCJpbnN0YWxsX2lkIjoiaW5zdGFsbC1BIiwidmVyc2lvbiI6N30sIm1lbWJlcl9pZCI6ImZlZC1jb21wdXRlcjoyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMiIsInJlcXVlc3RfZXhwaXJlc19hdF9tcyI6MTcwMDAwMDYwMDAwMCwicmVxdWVzdF9pZCI6IjAxSEY3WUFUMDAwMDAwMDAwMDAwMDAwMDAxIiwic2VjcmV0Ijp7ImluY2FybmF0aW9uIjoiMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAxNDkiLCJraW5kIjoiYWdlbnRfYXBpX2tleSIsIm5hbWUiOiJleGFtcGxlLWtleSJ9LCJ1c2UiOnsiaG9zdCI6ImFwaS5leGFtcGxlLmNvbSIsImxvY2F0aW9uIjoiaGVhZGVyOngtYXBpLWtleSIsIm1ldGhvZHMiOlsiR0VUIl0sInBhdGhfcHJlZml4IjoiL3YxIn0sInYiOiJjay1zZWNyZXQtZmxvdy1zdGF0ZW1lbnQvdjEifQ"
+              },
+              {
+                "request_id": "01HF7YAT000000000000000002",
+                "statement_b64url": "eyJkdXJhdGlvbnMiOlsidmVyc2lvbiJdLCJmbG93Ijp7ImNvZGVfaGFzaCI6IjAxMjM0NTY3ODlhYmNkZWYwMTIzNDU2Nzg5YWJjZGVmMDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWYiLCJmbG93X2lkIjoiZGFpbHktZmV0Y2giLCJpbnN0YWxsX2lkIjoiaW5zdGFsbC1BIiwidmVyc2lvbiI6N30sIm1lbWJlcl9pZCI6ImZlZC1jb21wdXRlcjoyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMiIsInJlcXVlc3RfZXhwaXJlc19hdF9tcyI6MTcwMDAwMDYwMDAwMCwicmVxdWVzdF9pZCI6IjAxSEY3WUFUMDAwMDAwMDAwMDAwMDAwMDAyIiwic2VjcmV0Ijp7ImluY2FybmF0aW9uIjoiMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAxNTAiLCJraW5kIjoiYWdlbnRfYXBpX2tleSIsIm5hbWUiOiJob21lLXNlcnZlci1rZXkifSwidXNlIjp7Imhvc3QiOiJuYXMuaG9tZS5leGFtcGxlIiwibG9jYXRpb24iOiJoZWFkZXI6eC1hcGkta2V5IiwibWV0aG9kcyI6WyJHRVQiXSwicGF0aF9wcmVmaXgiOiIiLCJwb3J0Ijo4NDQzfSwidiI6ImNrLXNlY3JldC1mbG93LXN0YXRlbWVudC92MSJ9"
+              }
+            ]
+          },
+          "kind": "flow_install",
+          "lateExecution": "notify_only",
+          "materialDamage": false,
+          "onExpiry": "deny",
+          "options": [
+            {
+              "effect": "grant",
+              "id": "install",
+              "label": "Install"
+            },
+            {
+              "effect": "decline",
+              "id": "decline",
+              "label": "Decline"
+            }
+          ],
+          "prompt": "Review the flow and its vault access.",
+          "requesterLabel": "reserved:basal",
+          "requesterName": "Automations",
+          "scope": {},
+          "state": "pending",
+          "subject": {
+            "label": "reserved:basal"
+          },
+          "target": {
+            "kind": "flow",
+            "label": "daily-fetch"
+          },
+          "title": "Install daily-fetch",
+          "urgency": "normal"
+        }
+      }
+    }
+  },
+  "paired-phone": {
+    "approve": {
+      "answer": {
+        "method": "consent.answer",
+        "params": {
+          "choiceId": "install",
+          "clientFeatures": [
+            "secret-use-approval"
+          ],
+          "elicitationId": "el_1",
+          "envelope_b64url": "eyJkZWNpc2lvbiI6ImFsbG93IiwiZGV2aWNlX2ZpbmdlcnByaW50IjoiMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTEiLCJkdXJhdGlvbiI6InZlcnNpb24iLCJncmFudF9leHBpcmVzX2F0X21zIjowLCJpc3N1ZWRfYXRfbXMiOjE3MDAwMDAwMDAwMDAsIml0ZW1zIjpbeyJyZXF1ZXN0X2lkIjoiMDFIRjdZQVQwMDAwMDAwMDAwMDAwMDAwMDEiLCJzdGF0ZW1lbnRfc2hhMjU2IjoiOWVhNDkwNzAxYjBmMzU4NWU3YWM3ZTYxZGNmZWU4OGQ5MjM2OTdkODhlMTdhYjYxZjViMTQzZDBlYTNmNGExMSJ9LHsicmVxdWVzdF9pZCI6IjAxSEY3WUFUMDAwMDAwMDAwMDAwMDAwMDAyIiwic3RhdGVtZW50X3NoYTI1NiI6ImRlZTU3Nzk5ODBiNzhmNDA0ZWQ1OTZiNjk1MDkxZmJiMWIxMTFiMGI3MGE0MjFjZWM3ODA2MzdhMTYwM2U0ZDcifV0sInYiOiJjay1zZWNyZXQtdXNlLWVudmVsb3BlL3YxIn0"
+        },
+        "reply": {
+          "result": {
+            "alreadyAnswered": false,
+            "elicitation": {
+              "answeredAtMs": 1700000000000,
+              "answeredChoiceId": "install",
+              "answeredDevice": "11111111111111111111111111111111",
+              "createdAtMs": 1700000000000,
+              "default": "decline",
+              "elicitationId": "el_1",
+              "expiresAtMs": 1700000600000,
+              "facts": [],
+              "flowInstall": {
+                "flow": "daily-fetch",
+                "flow_identity": {
+                  "code_hash": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+                  "flow_id": "daily-fetch",
+                  "install_id": "install-A",
+                  "version": 7
+                },
+                "manifest": {
+                  "opaque": true
+                },
+                "secrets": [
+                  {
+                    "request_id": "01HF7YAT000000000000000001",
+                    "statement_b64url": "eyJkdXJhdGlvbnMiOlsidmVyc2lvbiJdLCJmbG93Ijp7ImNvZGVfaGFzaCI6IjAxMjM0NTY3ODlhYmNkZWYwMTIzNDU2Nzg5YWJjZGVmMDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWYiLCJmbG93X2lkIjoiZGFpbHktZmV0Y2giLCJpbnN0YWxsX2lkIjoiaW5zdGFsbC1BIiwidmVyc2lvbiI6N30sIm1lbWJlcl9pZCI6ImZlZC1jb21wdXRlcjoyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMiIsInJlcXVlc3RfZXhwaXJlc19hdF9tcyI6MTcwMDAwMDYwMDAwMCwicmVxdWVzdF9pZCI6IjAxSEY3WUFUMDAwMDAwMDAwMDAwMDAwMDAxIiwic2VjcmV0Ijp7ImluY2FybmF0aW9uIjoiMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAxNDkiLCJraW5kIjoiYWdlbnRfYXBpX2tleSIsIm5hbWUiOiJleGFtcGxlLWtleSJ9LCJ1c2UiOnsiaG9zdCI6ImFwaS5leGFtcGxlLmNvbSIsImxvY2F0aW9uIjoiaGVhZGVyOngtYXBpLWtleSIsIm1ldGhvZHMiOlsiR0VUIl0sInBhdGhfcHJlZml4IjoiL3YxIn0sInYiOiJjay1zZWNyZXQtZmxvdy1zdGF0ZW1lbnQvdjEifQ"
+                  },
+                  {
+                    "request_id": "01HF7YAT000000000000000002",
+                    "statement_b64url": "eyJkdXJhdGlvbnMiOlsidmVyc2lvbiJdLCJmbG93Ijp7ImNvZGVfaGFzaCI6IjAxMjM0NTY3ODlhYmNkZWYwMTIzNDU2Nzg5YWJjZGVmMDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWYiLCJmbG93X2lkIjoiZGFpbHktZmV0Y2giLCJpbnN0YWxsX2lkIjoiaW5zdGFsbC1BIiwidmVyc2lvbiI6N30sIm1lbWJlcl9pZCI6ImZlZC1jb21wdXRlcjoyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMiIsInJlcXVlc3RfZXhwaXJlc19hdF9tcyI6MTcwMDAwMDYwMDAwMCwicmVxdWVzdF9pZCI6IjAxSEY3WUFUMDAwMDAwMDAwMDAwMDAwMDAyIiwic2VjcmV0Ijp7ImluY2FybmF0aW9uIjoiMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAxNTAiLCJraW5kIjoiYWdlbnRfYXBpX2tleSIsIm5hbWUiOiJob21lLXNlcnZlci1rZXkifSwidXNlIjp7Imhvc3QiOiJuYXMuaG9tZS5leGFtcGxlIiwibG9jYXRpb24iOiJoZWFkZXI6eC1hcGkta2V5IiwibWV0aG9kcyI6WyJHRVQiXSwicGF0aF9wcmVmaXgiOiIiLCJwb3J0Ijo4NDQzfSwidiI6ImNrLXNlY3JldC1mbG93LXN0YXRlbWVudC92MSJ9"
+                  }
+                ]
+              },
+              "kind": "flow_install",
+              "lateExecution": "notify_only",
+              "materialDamage": false,
+              "onExpiry": "deny",
+              "options": [
+                {
+                  "effect": "grant",
+                  "id": "install",
+                  "label": "Install"
+                },
+                {
+                  "effect": "decline",
+                  "id": "decline",
+                  "label": "Decline"
+                }
+              ],
+              "prompt": "Review the flow and its vault access.",
+              "requesterLabel": "reserved:basal",
+              "requesterName": "Automations",
+              "scope": {},
+              "secretUseAnswer": {
+                "decision": "allow",
+                "duration": "version",
+                "envelope_sha256": "7368cf2c73dfe6fcc30c0b1b01db8f111ab8caa3ba0d7a42e64c05605ae1d02f",
+                "items": [
+                  {
+                    "decision": "allow",
+                    "request_id": "01HF7YAT000000000000000001"
+                  },
+                  {
+                    "decision": "allow",
+                    "request_id": "01HF7YAT000000000000000002"
+                  }
+                ]
+              },
+              "state": "answered",
+              "subject": {
+                "label": "reserved:basal"
+              },
+              "target": {
+                "kind": "flow",
+                "label": "daily-fetch"
+              },
+              "title": "Install daily-fetch",
+              "urgency": "normal"
+            },
+            "ok": true
+          }
+        }
+      },
+      "requester_get": {
+        "method": "consent.get",
+        "params": {
+          "elicitation_id": "el_1"
+        },
+        "reply": {
+          "result": {
+            "answered_at_ms": 1700000000000,
+            "answered_choice_id": "install",
+            "answered_device": "11111111111111111111111111111111",
+            "answered_uptime_ms": 0,
+            "created_at_ms": 1700000000000,
+            "default": "decline",
+            "elicitation_id": "el_1",
+            "expires_at_ms": 1700000600000,
+            "facts": [],
+            "flow_install": {
+              "flow": "daily-fetch",
+              "flow_identity": {
+                "code_hash": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+                "flow_id": "daily-fetch",
+                "install_id": "install-A",
+                "version": 7
+              },
+              "manifest": {
+                "opaque": true
+              },
+              "secrets": [
+                {
+                  "request_id": "01HF7YAT000000000000000001",
+                  "statement_b64url": "eyJkdXJhdGlvbnMiOlsidmVyc2lvbiJdLCJmbG93Ijp7ImNvZGVfaGFzaCI6IjAxMjM0NTY3ODlhYmNkZWYwMTIzNDU2Nzg5YWJjZGVmMDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWYiLCJmbG93X2lkIjoiZGFpbHktZmV0Y2giLCJpbnN0YWxsX2lkIjoiaW5zdGFsbC1BIiwidmVyc2lvbiI6N30sIm1lbWJlcl9pZCI6ImZlZC1jb21wdXRlcjoyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMiIsInJlcXVlc3RfZXhwaXJlc19hdF9tcyI6MTcwMDAwMDYwMDAwMCwicmVxdWVzdF9pZCI6IjAxSEY3WUFUMDAwMDAwMDAwMDAwMDAwMDAxIiwic2VjcmV0Ijp7ImluY2FybmF0aW9uIjoiMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAxNDkiLCJraW5kIjoiYWdlbnRfYXBpX2tleSIsIm5hbWUiOiJleGFtcGxlLWtleSJ9LCJ1c2UiOnsiaG9zdCI6ImFwaS5leGFtcGxlLmNvbSIsImxvY2F0aW9uIjoiaGVhZGVyOngtYXBpLWtleSIsIm1ldGhvZHMiOlsiR0VUIl0sInBhdGhfcHJlZml4IjoiL3YxIn0sInYiOiJjay1zZWNyZXQtZmxvdy1zdGF0ZW1lbnQvdjEifQ"
+                },
+                {
+                  "request_id": "01HF7YAT000000000000000002",
+                  "statement_b64url": "eyJkdXJhdGlvbnMiOlsidmVyc2lvbiJdLCJmbG93Ijp7ImNvZGVfaGFzaCI6IjAxMjM0NTY3ODlhYmNkZWYwMTIzNDU2Nzg5YWJjZGVmMDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWYiLCJmbG93X2lkIjoiZGFpbHktZmV0Y2giLCJpbnN0YWxsX2lkIjoiaW5zdGFsbC1BIiwidmVyc2lvbiI6N30sIm1lbWJlcl9pZCI6ImZlZC1jb21wdXRlcjoyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMiIsInJlcXVlc3RfZXhwaXJlc19hdF9tcyI6MTcwMDAwMDYwMDAwMCwicmVxdWVzdF9pZCI6IjAxSEY3WUFUMDAwMDAwMDAwMDAwMDAwMDAyIiwic2VjcmV0Ijp7ImluY2FybmF0aW9uIjoiMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAxNTAiLCJraW5kIjoiYWdlbnRfYXBpX2tleSIsIm5hbWUiOiJob21lLXNlcnZlci1rZXkifSwidXNlIjp7Imhvc3QiOiJuYXMuaG9tZS5leGFtcGxlIiwibG9jYXRpb24iOiJoZWFkZXI6eC1hcGkta2V5IiwibWV0aG9kcyI6WyJHRVQiXSwicGF0aF9wcmVmaXgiOiIiLCJwb3J0Ijo4NDQzfSwidiI6ImNrLXNlY3JldC1mbG93LXN0YXRlbWVudC92MSJ9"
+                }
+              ]
+            },
+            "kind": "flow_install",
+            "late_execution": "notify_only",
+            "material_damage": false,
+            "on_expiry": "deny",
+            "options": [
+              {
+                "effect": "grant",
+                "id": "install",
+                "label": "Install"
+              },
+              {
+                "effect": "decline",
+                "id": "decline",
+                "label": "Decline"
+              }
+            ],
+            "prompt": "Review the flow and its vault access.",
+            "requester_label": "reserved:basal",
+            "scope": {},
+            "secret_use_answer": {
+              "decision": "allow",
+              "duration": "version",
+              "envelope_sha256": "7368cf2c73dfe6fcc30c0b1b01db8f111ab8caa3ba0d7a42e64c05605ae1d02f",
+              "items": [
+                {
+                  "decision": "allow",
+                  "request_id": "01HF7YAT000000000000000001"
+                },
+                {
+                  "decision": "allow",
+                  "request_id": "01HF7YAT000000000000000002"
+                }
+              ]
+            },
+            "state": "answered",
+            "subject": {
+              "label": "reserved:basal"
+            },
+            "target": {
+              "kind": "flow",
+              "label": "daily-fetch"
+            },
+            "title": "Install daily-fetch",
+            "urgency": "normal"
+          }
+        }
+      }
+    },
+    "decline": {
+      "answer": {
+        "method": "consent.answer",
+        "params": {
+          "choiceId": "decline",
+          "clientFeatures": [
+            "secret-use-approval"
+          ],
+          "elicitationId": "el_1"
+        },
+        "reply": {
+          "result": {
+            "alreadyAnswered": false,
+            "elicitation": {
+              "answeredAtMs": 1700000000000,
+              "answeredChoiceId": "decline",
+              "answeredDevice": "11111111111111111111111111111111",
+              "createdAtMs": 1700000000000,
+              "default": "decline",
+              "elicitationId": "el_1",
+              "expiresAtMs": 1700000600000,
+              "facts": [],
+              "flowInstall": {
+                "flow": "daily-fetch",
+                "flow_identity": {
+                  "code_hash": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+                  "flow_id": "daily-fetch",
+                  "install_id": "install-A",
+                  "version": 7
+                },
+                "manifest": {
+                  "opaque": true
+                },
+                "secrets": [
+                  {
+                    "request_id": "01HF7YAT000000000000000001",
+                    "statement_b64url": "eyJkdXJhdGlvbnMiOlsidmVyc2lvbiJdLCJmbG93Ijp7ImNvZGVfaGFzaCI6IjAxMjM0NTY3ODlhYmNkZWYwMTIzNDU2Nzg5YWJjZGVmMDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWYiLCJmbG93X2lkIjoiZGFpbHktZmV0Y2giLCJpbnN0YWxsX2lkIjoiaW5zdGFsbC1BIiwidmVyc2lvbiI6N30sIm1lbWJlcl9pZCI6ImZlZC1jb21wdXRlcjoyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMiIsInJlcXVlc3RfZXhwaXJlc19hdF9tcyI6MTcwMDAwMDYwMDAwMCwicmVxdWVzdF9pZCI6IjAxSEY3WUFUMDAwMDAwMDAwMDAwMDAwMDAxIiwic2VjcmV0Ijp7ImluY2FybmF0aW9uIjoiMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAxNDkiLCJraW5kIjoiYWdlbnRfYXBpX2tleSIsIm5hbWUiOiJleGFtcGxlLWtleSJ9LCJ1c2UiOnsiaG9zdCI6ImFwaS5leGFtcGxlLmNvbSIsImxvY2F0aW9uIjoiaGVhZGVyOngtYXBpLWtleSIsIm1ldGhvZHMiOlsiR0VUIl0sInBhdGhfcHJlZml4IjoiL3YxIn0sInYiOiJjay1zZWNyZXQtZmxvdy1zdGF0ZW1lbnQvdjEifQ"
+                  },
+                  {
+                    "request_id": "01HF7YAT000000000000000002",
+                    "statement_b64url": "eyJkdXJhdGlvbnMiOlsidmVyc2lvbiJdLCJmbG93Ijp7ImNvZGVfaGFzaCI6IjAxMjM0NTY3ODlhYmNkZWYwMTIzNDU2Nzg5YWJjZGVmMDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWYiLCJmbG93X2lkIjoiZGFpbHktZmV0Y2giLCJpbnN0YWxsX2lkIjoiaW5zdGFsbC1BIiwidmVyc2lvbiI6N30sIm1lbWJlcl9pZCI6ImZlZC1jb21wdXRlcjoyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMiIsInJlcXVlc3RfZXhwaXJlc19hdF9tcyI6MTcwMDAwMDYwMDAwMCwicmVxdWVzdF9pZCI6IjAxSEY3WUFUMDAwMDAwMDAwMDAwMDAwMDAyIiwic2VjcmV0Ijp7ImluY2FybmF0aW9uIjoiMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAxNTAiLCJraW5kIjoiYWdlbnRfYXBpX2tleSIsIm5hbWUiOiJob21lLXNlcnZlci1rZXkifSwidXNlIjp7Imhvc3QiOiJuYXMuaG9tZS5leGFtcGxlIiwibG9jYXRpb24iOiJoZWFkZXI6eC1hcGkta2V5IiwibWV0aG9kcyI6WyJHRVQiXSwicGF0aF9wcmVmaXgiOiIiLCJwb3J0Ijo4NDQzfSwidiI6ImNrLXNlY3JldC1mbG93LXN0YXRlbWVudC92MSJ9"
+                  }
+                ]
+              },
+              "kind": "flow_install",
+              "lateExecution": "notify_only",
+              "materialDamage": false,
+              "onExpiry": "deny",
+              "options": [
+                {
+                  "effect": "grant",
+                  "id": "install",
+                  "label": "Install"
+                },
+                {
+                  "effect": "decline",
+                  "id": "decline",
+                  "label": "Decline"
+                }
+              ],
+              "prompt": "Review the flow and its vault access.",
+              "requesterLabel": "reserved:basal",
+              "requesterName": "Automations",
+              "scope": {},
+              "secretUseAnswer": {
+                "decision": "decline",
+                "items": [
+                  {
+                    "decision": "decline",
+                    "request_id": "01HF7YAT000000000000000001"
+                  },
+                  {
+                    "decision": "decline",
+                    "request_id": "01HF7YAT000000000000000002"
+                  }
+                ]
+              },
+              "state": "answered",
+              "subject": {
+                "label": "reserved:basal"
+              },
+              "target": {
+                "kind": "flow",
+                "label": "daily-fetch"
+              },
+              "title": "Install daily-fetch",
+              "urgency": "normal"
+            },
+            "ok": true
+          }
+        }
+      },
+      "requester_get": {
+        "method": "consent.get",
+        "params": {
+          "elicitation_id": "el_1"
+        },
+        "reply": {
+          "result": {
+            "answered_at_ms": 1700000000000,
+            "answered_choice_id": "decline",
+            "answered_device": "11111111111111111111111111111111",
+            "answered_uptime_ms": 0,
+            "created_at_ms": 1700000000000,
+            "default": "decline",
+            "elicitation_id": "el_1",
+            "expires_at_ms": 1700000600000,
+            "facts": [],
+            "flow_install": {
+              "flow": "daily-fetch",
+              "flow_identity": {
+                "code_hash": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+                "flow_id": "daily-fetch",
+                "install_id": "install-A",
+                "version": 7
+              },
+              "manifest": {
+                "opaque": true
+              },
+              "secrets": [
+                {
+                  "request_id": "01HF7YAT000000000000000001",
+                  "statement_b64url": "eyJkdXJhdGlvbnMiOlsidmVyc2lvbiJdLCJmbG93Ijp7ImNvZGVfaGFzaCI6IjAxMjM0NTY3ODlhYmNkZWYwMTIzNDU2Nzg5YWJjZGVmMDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWYiLCJmbG93X2lkIjoiZGFpbHktZmV0Y2giLCJpbnN0YWxsX2lkIjoiaW5zdGFsbC1BIiwidmVyc2lvbiI6N30sIm1lbWJlcl9pZCI6ImZlZC1jb21wdXRlcjoyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMiIsInJlcXVlc3RfZXhwaXJlc19hdF9tcyI6MTcwMDAwMDYwMDAwMCwicmVxdWVzdF9pZCI6IjAxSEY3WUFUMDAwMDAwMDAwMDAwMDAwMDAxIiwic2VjcmV0Ijp7ImluY2FybmF0aW9uIjoiMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAxNDkiLCJraW5kIjoiYWdlbnRfYXBpX2tleSIsIm5hbWUiOiJleGFtcGxlLWtleSJ9LCJ1c2UiOnsiaG9zdCI6ImFwaS5leGFtcGxlLmNvbSIsImxvY2F0aW9uIjoiaGVhZGVyOngtYXBpLWtleSIsIm1ldGhvZHMiOlsiR0VUIl0sInBhdGhfcHJlZml4IjoiL3YxIn0sInYiOiJjay1zZWNyZXQtZmxvdy1zdGF0ZW1lbnQvdjEifQ"
+                },
+                {
+                  "request_id": "01HF7YAT000000000000000002",
+                  "statement_b64url": "eyJkdXJhdGlvbnMiOlsidmVyc2lvbiJdLCJmbG93Ijp7ImNvZGVfaGFzaCI6IjAxMjM0NTY3ODlhYmNkZWYwMTIzNDU2Nzg5YWJjZGVmMDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWYiLCJmbG93X2lkIjoiZGFpbHktZmV0Y2giLCJpbnN0YWxsX2lkIjoiaW5zdGFsbC1BIiwidmVyc2lvbiI6N30sIm1lbWJlcl9pZCI6ImZlZC1jb21wdXRlcjoyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMiIsInJlcXVlc3RfZXhwaXJlc19hdF9tcyI6MTcwMDAwMDYwMDAwMCwicmVxdWVzdF9pZCI6IjAxSEY3WUFUMDAwMDAwMDAwMDAwMDAwMDAyIiwic2VjcmV0Ijp7ImluY2FybmF0aW9uIjoiMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAxNTAiLCJraW5kIjoiYWdlbnRfYXBpX2tleSIsIm5hbWUiOiJob21lLXNlcnZlci1rZXkifSwidXNlIjp7Imhvc3QiOiJuYXMuaG9tZS5leGFtcGxlIiwibG9jYXRpb24iOiJoZWFkZXI6eC1hcGkta2V5IiwibWV0aG9kcyI6WyJHRVQiXSwicGF0aF9wcmVmaXgiOiIiLCJwb3J0Ijo4NDQzfSwidiI6ImNrLXNlY3JldC1mbG93LXN0YXRlbWVudC92MSJ9"
+                }
+              ]
+            },
+            "kind": "flow_install",
+            "late_execution": "notify_only",
+            "material_damage": false,
+            "on_expiry": "deny",
+            "options": [
+              {
+                "effect": "grant",
+                "id": "install",
+                "label": "Install"
+              },
+              {
+                "effect": "decline",
+                "id": "decline",
+                "label": "Decline"
+              }
+            ],
+            "prompt": "Review the flow and its vault access.",
+            "requester_label": "reserved:basal",
+            "scope": {},
+            "secret_use_answer": {
+              "decision": "decline",
+              "items": [
+                {
+                  "decision": "decline",
+                  "request_id": "01HF7YAT000000000000000001"
+                },
+                {
+                  "decision": "decline",
+                  "request_id": "01HF7YAT000000000000000002"
+                }
+              ]
+            },
+            "state": "answered",
+            "subject": {
+              "label": "reserved:basal"
+            },
+            "target": {
+              "kind": "flow",
+              "label": "daily-fetch"
+            },
+            "title": "Install daily-fetch",
+            "urgency": "normal"
+          }
+        }
+      }
+    },
+    "file": {
+      "method": "consent.request",
+      "params": {
+        "default": "decline",
+        "flow_install": {
+          "flow": "daily-fetch",
+          "flow_identity": {
+            "code_hash": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+            "flow_id": "daily-fetch",
+            "install_id": "install-A",
+            "version": 7
+          },
+          "manifest": {
+            "opaque": true
+          },
+          "secrets": [
+            {
+              "request_id": "01HF7YAT000000000000000001",
+              "statement_b64url": "eyJkdXJhdGlvbnMiOlsidmVyc2lvbiJdLCJmbG93Ijp7ImNvZGVfaGFzaCI6IjAxMjM0NTY3ODlhYmNkZWYwMTIzNDU2Nzg5YWJjZGVmMDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWYiLCJmbG93X2lkIjoiZGFpbHktZmV0Y2giLCJpbnN0YWxsX2lkIjoiaW5zdGFsbC1BIiwidmVyc2lvbiI6N30sIm1lbWJlcl9pZCI6ImZlZC1jb21wdXRlcjoyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMiIsInJlcXVlc3RfZXhwaXJlc19hdF9tcyI6MTcwMDAwMDYwMDAwMCwicmVxdWVzdF9pZCI6IjAxSEY3WUFUMDAwMDAwMDAwMDAwMDAwMDAxIiwic2VjcmV0Ijp7ImluY2FybmF0aW9uIjoiMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAxNDkiLCJraW5kIjoiYWdlbnRfYXBpX2tleSIsIm5hbWUiOiJleGFtcGxlLWtleSJ9LCJ1c2UiOnsiaG9zdCI6ImFwaS5leGFtcGxlLmNvbSIsImxvY2F0aW9uIjoiaGVhZGVyOngtYXBpLWtleSIsIm1ldGhvZHMiOlsiR0VUIl0sInBhdGhfcHJlZml4IjoiL3YxIn0sInYiOiJjay1zZWNyZXQtZmxvdy1zdGF0ZW1lbnQvdjEifQ"
+            },
+            {
+              "request_id": "01HF7YAT000000000000000002",
+              "statement_b64url": "eyJkdXJhdGlvbnMiOlsidmVyc2lvbiJdLCJmbG93Ijp7ImNvZGVfaGFzaCI6IjAxMjM0NTY3ODlhYmNkZWYwMTIzNDU2Nzg5YWJjZGVmMDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWYiLCJmbG93X2lkIjoiZGFpbHktZmV0Y2giLCJpbnN0YWxsX2lkIjoiaW5zdGFsbC1BIiwidmVyc2lvbiI6N30sIm1lbWJlcl9pZCI6ImZlZC1jb21wdXRlcjoyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMiIsInJlcXVlc3RfZXhwaXJlc19hdF9tcyI6MTcwMDAwMDYwMDAwMCwicmVxdWVzdF9pZCI6IjAxSEY3WUFUMDAwMDAwMDAwMDAwMDAwMDAyIiwic2VjcmV0Ijp7ImluY2FybmF0aW9uIjoiMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAxNTAiLCJraW5kIjoiYWdlbnRfYXBpX2tleSIsIm5hbWUiOiJob21lLXNlcnZlci1rZXkifSwidXNlIjp7Imhvc3QiOiJuYXMuaG9tZS5leGFtcGxlIiwibG9jYXRpb24iOiJoZWFkZXI6eC1hcGkta2V5IiwibWV0aG9kcyI6WyJHRVQiXSwicGF0aF9wcmVmaXgiOiIiLCJwb3J0Ijo4NDQzfSwidiI6ImNrLXNlY3JldC1mbG93LXN0YXRlbWVudC92MSJ9"
+            }
+          ]
+        },
+        "kind": "flow_install",
+        "late_execution": "notify_only",
+        "material_damage": false,
+        "on_expiry": "deny",
+        "options": [
+          {
+            "effect": "grant",
+            "id": "install",
+            "label": "Install"
+          },
+          {
+            "effect": "decline",
+            "id": "decline",
+            "label": "Decline"
+          }
+        ],
+        "prompt": "Review the flow and its vault access.",
+        "scope": {},
+        "target": {
+          "kind": "flow",
+          "label": "daily-fetch"
+        },
+        "title": "Install daily-fetch",
+        "urgency": "normal"
+      },
+      "reply": {
+        "result": {
+          "elicitation_id": "el_1"
+        }
+      }
+    },
+    "get": {
+      "method": "consent.get",
+      "params": {
+        "clientFeatures": [
+          "secret-use-approval"
+        ],
+        "elicitationId": "el_1"
+      },
+      "reply": {
+        "result": {
+          "createdAtMs": 1700000000000,
+          "default": "decline",
+          "elicitationId": "el_1",
+          "expiresAtMs": 1700000600000,
+          "facts": [],
+          "flowInstall": {
+            "flow": "daily-fetch",
+            "flow_identity": {
+              "code_hash": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+              "flow_id": "daily-fetch",
+              "install_id": "install-A",
+              "version": 7
+            },
+            "manifest": {
+              "opaque": true
+            },
+            "secrets": [
+              {
+                "request_id": "01HF7YAT000000000000000001",
+                "statement_b64url": "eyJkdXJhdGlvbnMiOlsidmVyc2lvbiJdLCJmbG93Ijp7ImNvZGVfaGFzaCI6IjAxMjM0NTY3ODlhYmNkZWYwMTIzNDU2Nzg5YWJjZGVmMDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWYiLCJmbG93X2lkIjoiZGFpbHktZmV0Y2giLCJpbnN0YWxsX2lkIjoiaW5zdGFsbC1BIiwidmVyc2lvbiI6N30sIm1lbWJlcl9pZCI6ImZlZC1jb21wdXRlcjoyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMiIsInJlcXVlc3RfZXhwaXJlc19hdF9tcyI6MTcwMDAwMDYwMDAwMCwicmVxdWVzdF9pZCI6IjAxSEY3WUFUMDAwMDAwMDAwMDAwMDAwMDAxIiwic2VjcmV0Ijp7ImluY2FybmF0aW9uIjoiMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAxNDkiLCJraW5kIjoiYWdlbnRfYXBpX2tleSIsIm5hbWUiOiJleGFtcGxlLWtleSJ9LCJ1c2UiOnsiaG9zdCI6ImFwaS5leGFtcGxlLmNvbSIsImxvY2F0aW9uIjoiaGVhZGVyOngtYXBpLWtleSIsIm1ldGhvZHMiOlsiR0VUIl0sInBhdGhfcHJlZml4IjoiL3YxIn0sInYiOiJjay1zZWNyZXQtZmxvdy1zdGF0ZW1lbnQvdjEifQ"
+              },
+              {
+                "request_id": "01HF7YAT000000000000000002",
+                "statement_b64url": "eyJkdXJhdGlvbnMiOlsidmVyc2lvbiJdLCJmbG93Ijp7ImNvZGVfaGFzaCI6IjAxMjM0NTY3ODlhYmNkZWYwMTIzNDU2Nzg5YWJjZGVmMDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWYiLCJmbG93X2lkIjoiZGFpbHktZmV0Y2giLCJpbnN0YWxsX2lkIjoiaW5zdGFsbC1BIiwidmVyc2lvbiI6N30sIm1lbWJlcl9pZCI6ImZlZC1jb21wdXRlcjoyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMiIsInJlcXVlc3RfZXhwaXJlc19hdF9tcyI6MTcwMDAwMDYwMDAwMCwicmVxdWVzdF9pZCI6IjAxSEY3WUFUMDAwMDAwMDAwMDAwMDAwMDAyIiwic2VjcmV0Ijp7ImluY2FybmF0aW9uIjoiMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAxNTAiLCJraW5kIjoiYWdlbnRfYXBpX2tleSIsIm5hbWUiOiJob21lLXNlcnZlci1rZXkifSwidXNlIjp7Imhvc3QiOiJuYXMuaG9tZS5leGFtcGxlIiwibG9jYXRpb24iOiJoZWFkZXI6eC1hcGkta2V5IiwibWV0aG9kcyI6WyJHRVQiXSwicGF0aF9wcmVmaXgiOiIiLCJwb3J0Ijo4NDQzfSwidiI6ImNrLXNlY3JldC1mbG93LXN0YXRlbWVudC92MSJ9"
+              }
+            ]
+          },
+          "kind": "flow_install",
+          "lateExecution": "notify_only",
+          "materialDamage": false,
+          "onExpiry": "deny",
+          "options": [
+            {
+              "effect": "grant",
+              "id": "install",
+              "label": "Install"
+            },
+            {
+              "effect": "decline",
+              "id": "decline",
+              "label": "Decline"
+            }
+          ],
+          "prompt": "Review the flow and its vault access.",
+          "requesterLabel": "reserved:basal",
+          "requesterName": "Automations",
+          "scope": {},
+          "state": "pending",
+          "subject": {
+            "label": "reserved:basal"
+          },
+          "target": {
+            "kind": "flow",
+            "label": "daily-fetch"
+          },
+          "title": "Install daily-fetch",
+          "urgency": "normal"
+        }
+      }
+    }
+  },
+  "rule_texts": [
+    "api.example.com/v1",
+    "nas.home.example:8443"
+  ]
+}

@@ -543,3 +543,48 @@ fn a_saved_key_statement_filed_before_the_switch_is_refused_as_invalid_params() 
     );
     assert_eq!(count(&store, "SELECT COUNT(*) FROM flow_entry_grants"), 0);
 }
+
+#[test]
+fn a_fleet_row_signs_no_port_and_no_address_the_automation_did_not_ask_for() {
+    let (_root, store) = fleet_setup("flow-install-ports");
+    let scope = |fields: Value| {
+        SecretScope::from_input("agent_api_key", &fields, Some("authorization_bearer")).unwrap()
+    };
+    put_scope(&store, "port", &scope(json!({"host":"x.test","port":8443})));
+    let mixed = json!({"rules":[
+        {"host":"x.test"},{"host":"x.test","port":8443},{"host":"192.0.2.10"},
+    ]});
+    put_scope(&store, "mixed", &scope(mixed));
+    let ask = |name: &str, host: &str, port: u16| {
+        let mut call = call("openai", "/v1");
+        call.name = name.into();
+        call.target = UseTarget::ApiKey {
+            scheme: "https".into(),
+            host: host.into(),
+            port,
+            path: "/".into(),
+            query: None,
+        };
+        ask_name(&store, Some(MACHINE), &call, true, NOW)
+    };
+    let uncovered = ask("mixed", "other.example", 443).unwrap_err();
+    assert_eq!(uncovered["error"]["code"], "not_found");
+    for (name, port) in [("port", 443), ("port", 8443), ("mixed", 8443)] {
+        assert_eq!(
+            ask(name, "x.test", port).unwrap_err(),
+            uncovered,
+            "{name} {port}"
+        );
+    }
+    let reply = ask("mixed", "x.test", 443).unwrap();
+    assert!(reader_accepts(&reply));
+    assert_eq!(
+        decoded(&reply, "payload_b64url")["rows"][0]["subject"]["destination"]["use"],
+        json!({"host":"x.test","path_prefix":"","location":"authorization_bearer"})
+    );
+    // Asking for the address would show it, which this Approvals can't do.
+    assert_eq!(
+        ask("mixed", "192.0.2.10", 443).unwrap_err()["error"]["code"],
+        "secret_port_unsupported"
+    );
+}

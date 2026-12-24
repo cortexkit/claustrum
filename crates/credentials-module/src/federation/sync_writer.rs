@@ -1287,6 +1287,12 @@ pub(super) async fn write_entry(
 #[path = "sync_mesh_tests.rs"]
 mod mesh_tests;
 
+/// The signed features entry of the vault at `box_id`, for the recorded samples.
+#[cfg(test)]
+pub(crate) fn sign_features_for_sample(box_id: &str, pem: &str) -> Vec<u8> {
+    sign_features(box_id, pem).unwrap()
+}
+
 #[cfg(test)]
 mod tests {
     use base64::{engine::general_purpose::STANDARD, Engine as _};
@@ -1931,6 +1937,90 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_secret_with_a_port_goes_out_once_the_peer_declares_that_it_reads_it() {
+        use super::super::sync_reader::sign_features_body;
+
+        let dir = TestTempDir::new("hub-sync-port-secret");
+        let mut fixture = Lifecycle::new(&dir).await;
+        fixture.worker.store.set_approvals_show_ports(true);
+        let key = credentials_core::agent_secret::SecretMaterial::ApiKey(
+            b"example-service-key-0001".to_vec().into(),
+        );
+        let framed = credentials_core::agent_secret::deposit_plaintext(&key);
+        let material = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(framed.expose());
+        let put: credentials_core::AdminOpBody = serde_json::from_value(json!({
+            "op":"admin.secret_put","v":2,"kind":"agent_api_key","name":"nas","host":null,
+            "path_prefix":null,"location":"authorization_bearer","origin":null,
+            "rules":[{"host":"nas.home.example","port":8443}],
+            "material_b64url":material,
+        }))
+        .unwrap();
+        credentials_core::admin_ops::apply(
+            &fixture.worker.store,
+            put,
+            "fixture",
+            credentials_core::admin_approval::ApprovalContext::Exempt,
+        )
+        .unwrap();
+        fixture.create("opaque:local");
+        let names = |fixture: &Lifecycle, entry: &HubEntry| -> Vec<String> {
+            let list = fixture.decode_to_b(entry);
+            let items = list["items"].as_array().unwrap().iter();
+            let mut names: Vec<_> =
+                items.map(|item| item["name"]["id"].as_str().unwrap().to_owned()).collect();
+            names.sort();
+            names
+        };
+        fixture.worker.reconcile().await.unwrap();
+        let before = fixture.outgoing().await.unwrap();
+        assert_eq!(names(&fixture, &before), ["opaque:local"]);
+
+        let entry = |box_id: &str, body: serde_json::Value, pem: &str| {
+            let mut body = body;
+            body["box"] = json!(box_id);
+            body["machine_id"] = json!(box_id);
+            sign_features_body(&body, pem)
+        };
+        let ours = json!({"capabilities":["secret-rule-port/v1"]});
+        let too_many: Vec<_> = (0..32).map(|n| format!("later-{n:02}/v1")).collect();
+        let key = format!("{B}.features");
+        for (case, value) in [
+            ("another computer's name", entry(A, ours.clone(), &fixture.b_pem)),
+            ("another computer's key", entry(B, ours.clone(), &fixture.a_pem)),
+            ("other capabilities", entry(B, json!({"capabilities":["later/v1"]}), &fixture.b_pem)),
+            ("33 capabilities", {
+                let mut names = too_many.clone();
+                names.push("secret-rule-port/v1".into());
+                entry(B, json!({"capabilities":names}), &fixture.b_pem)
+            }),
+            ("a capability of 65 bytes", {
+                let names = json!(["secret-rule-port/v1", "x".repeat(65)]);
+                entry(B, json!({"capabilities":names}), &fixture.b_pem)
+            }),
+        ] {
+            put_entry(&fixture, &key, &value).await;
+            fixture.worker.reconcile().await.unwrap();
+            let after = fixture.outgoing().await.unwrap();
+            assert_eq!(after.revision, before.revision, "{case} counted as a declaration");
+        }
+
+        // Unknown members and unknown capabilities don't get in the way, up to the limits.
+        let mut names_at_limit = too_many[..30].to_vec();
+        names_at_limit.push("secret-rule-port/v1".into());
+        names_at_limit.push("x".repeat(64));
+        let value =
+            entry(B, json!({"capabilities":names_at_limit,"later":{"a":1}}), &fixture.b_pem);
+        put_entry(&fixture, &key, &value).await;
+        fixture.worker.reconcile().await.unwrap();
+        let after = fixture.outgoing().await.unwrap();
+        assert_eq!(names(&fixture, &after), ["nas", "opaque:local"]);
+    }
+
+    async fn put_entry(fixture: &Lifecycle, key: &str, value: &[u8]) {
+        super::put(&fixture.remote, key, value).await.unwrap();
+    }
+
+    #[tokio::test]
     async fn sync_status_reports_the_secrets_mode_a_verified_key_entry_states() {
         use super::super::sync_reader::sign_key_body;
         use credentials_core::store::SyncStatus;
@@ -2477,6 +2567,39 @@ mod tests {
             assert_eq!(rig.all_reads(), reads, "the worker read the hub again");
             assert_eq!(rig.writes(&rig.own_key), 1);
             assert_eq!(rig.key_publications(), 1);
+            rig.stop().await;
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn a_vault_says_once_what_it_reads_and_a_peers_word_starts_a_round() {
+            let dir = TestTempDir::new("hub-sync-features");
+            let rig = Rig::start(&dir, true).await;
+            let own = format!("{A}.features");
+            rig.settle().await;
+            assert_eq!(rig.writes(&own), 1);
+            let entry = rig.stand_in.entry(SYNC_BUCKET, &own).unwrap().unwrap();
+            let wrapper: serde_json::Value = serde_json::from_slice(&entry.value).unwrap();
+            let body: serde_json::Value =
+                serde_json::from_str(wrapper["body"].as_str().unwrap()).unwrap();
+            assert_eq!(
+                body,
+                json!({"box":A,"machine_id":A,
+                    "capabilities":["secret-rule-port/v1", "sync-item-hold/v1"]})
+            );
+            let rounds = rig.rounds();
+            rig.release_live_events();
+            rig.settle().await;
+            assert_eq!(rig.rounds(), rounds, "its own entry started another round");
+            assert_eq!(rig.writes(&own), 1);
+
+            // The peer declares nothing yet. Its entry alone starts a round, which reads it.
+            let peer = format!("{B}.features");
+            let reads = rig.reads(&peer);
+            let declared = crate::federation::sync_writer::sign_features_for_sample(B, &signing_pem(32));
+            rig.stand_in.tamper(SYNC_BUCKET, &peer, &declared).unwrap();
+            rig.settle().await;
+            assert!(rig.rounds() > rounds);
+            assert!(rig.reads(&peer) > reads);
             rig.stop().await;
         }
 

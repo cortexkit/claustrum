@@ -179,8 +179,8 @@ pub fn help_text() -> &'static str {
      \n\
       \x20 --kind <kind>                api-key, site-login or local-program\n\
       \x20 --name <name>                secret name; put also takes it first\n\
-      \x20 --host <host>                api key: the approved host\n\
-      \x20 --rule <host[/prefix]>       api key: repeat for each approved rule\n\
+      \x20 --host <host[:port]>         api key: the approved host or IP address\n\
+      \x20 --rule <host[:port][/path]>  api key: repeat for each approved rule\n\
       \x20 --path-prefix <path>         api key: prefix without a trailing /\n\
       \x20 --location <where>           api key: where to put it; the default\n\
       \x20                             is authorization_bearer\n\
@@ -236,6 +236,9 @@ pub fn help_text() -> &'static str {
       daemon. Write a path prefix without a trailing /, for example /v1/items.\n\
       Use --rule or --host/--path-prefix, never both. One exact rule or one origin\n\
       keeps the legacy scope; wildcards or multiple entries need multi-host on.\n\
+      A host may have a port, as in nas.home.example:8443, or be an IP address, as\n\
+      in 192.0.2.10 or [2001:db8::1]:8443. Leave out port 443. The service must\n\
+      have a certificate this computer trusts.\n\
       \n\
       Secrets are addressed by name only (1-64 bytes of A-Z a-z 0-9 . _ -) and\n\
       never by a credential id. Names are create-only: a second put of a name is\n\
@@ -1387,4 +1390,55 @@ fn home_show(global: &GlobalArgs) -> Result<(), CliError> {
         status.role.as_str()
     );
     Ok(())
+}
+
+#[cfg(test)]
+mod address_tests {
+    use super::*;
+
+    #[test]
+    fn an_address_splits_into_the_host_as_data_carries_it_and_the_port() {
+        for (address, host, port) in [
+            ("nas.home.example", "nas.home.example", None),
+            ("nas.home.example:8443", "nas.home.example", Some(8443)),
+            ("192.0.2.10:1", "192.0.2.10", Some(1)),
+            ("[2001:db8::1]", "2001:db8::1", None),
+            ("[2001:db8::1]:65535", "2001:db8::1", Some(65535)),
+        ] {
+            assert_eq!(
+                split_address("--host", address).unwrap(),
+                (host, port),
+                "{address}"
+            );
+        }
+        for (address, reason) in [
+            ("x.test:443", "must leave out port 443"),
+            ("x.test:0", "must have a port from 1 to 65535"),
+            ("x.test:65536", "must have a port from 1 to 65535"),
+            ("x.test:08443", "must have a port from 1 to 65535"),
+            ("x.test:+80", "must have a port from 1 to 65535"),
+            ("x.test:", "must have a port from 1 to 65535"),
+            ("2001:db8::1", "must have brackets around an IPv6 address"),
+            ("[2001:db8::1", "without the closing ']'"),
+            ("[x.test]:80", "only around an IPv6 address"),
+            ("[2001:db8::1]80", "after ']'"),
+        ] {
+            let refused = split_address("--rule", address).unwrap_err().to_string();
+            assert!(
+                refused.contains("--rule") && refused.contains(reason),
+                "{address}: {refused}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_approvals_without_ports_is_explained_in_plain_words_on_both_paths() {
+        let refusal = StoreOpError::SecretPortUnsupported;
+        let online = CliError::RouteRefused(refusal.to_string());
+        for error in [CliError::Store(refusal), online] {
+            assert!(explain_put_refusal(error).to_string().contains(
+                "Approvals on this computer can't show a port yet. Update CortexKit, then try again. Nothing was saved."
+            ));
+        }
+    }
 }

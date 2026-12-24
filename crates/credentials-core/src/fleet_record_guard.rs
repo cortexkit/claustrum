@@ -68,7 +68,7 @@ pub use secret_permission::{
     SecretPermissionInput, SECRET_GRANT_DELIVER_WINDOW_MS,
 };
 pub(crate) use secret_permission_rows::fleet_secret_permission_rows;
-pub(crate) use secret_release::flow_matches as fleet_flow_holder_matches;
+pub(crate) use secret_release::{flow_matches as fleet_flow_holder_matches, signed_scope};
 pub(crate) use secret_removal::{
     remove_flow_install_grants, remove_secret_grant, remove_secret_row, SecretRemoval,
 };

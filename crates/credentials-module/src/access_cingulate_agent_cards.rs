@@ -50,14 +50,21 @@ pub(super) async fn run_pass(
     else {
         return;
     };
-    if !candidates.is_empty()
-        && cingulate
+    let catalog = if candidates.is_empty() {
+        None
+    } else {
+        let request = json!({"op":"catalog.list"});
+        cingulate
             .0
-            .control_request(&json!({"op":"catalog.list"}), CALL_TIMEOUT)
+            .control_request(&request, CALL_TIMEOUT)
             .await
-            .as_ref()
-            .is_ok_and(advertised)
-    {
+            .ok()
+    };
+    if let Some(catalog) = &catalog {
+        // Approvals may have been replaced by an older version since the last look.
+        crate::secret_ports::note_catalog(store, Some(catalog));
+    }
+    if catalog.as_ref().is_some_and(advertised) {
         for id in candidates {
             let claim_id = id.clone();
             let clock = approval_clock();

@@ -444,7 +444,7 @@ impl EncryptedStore {
             if scope.is_basic_auth() && !super::phone::basic_auth_enabled(tx) {
                 return Ok(Err(StoreOpError::SecretBasicAuthDisabled));
             }
-            if self.port_rule_unsupported(&scope) {
+            if self.port_rule_unsupported(tx, &scope)? {
                 return Ok(Err(StoreOpError::SecretPortUnsupported));
             }
             if let Err(error) = agent_secret::validate_new_key(&put.name, &scope, &material) {

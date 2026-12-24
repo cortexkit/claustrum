@@ -71,15 +71,13 @@ impl EncryptedStore {
                         return Ok(Ok(Err(SecretError::InvalidParams)));
                     }
                 }
-                let record = match self.check_secret_target(
-                    tx,
-                    &call.name,
-                    SecretSender::Basal,
-                    &call.target,
-                )? {
+                let record = match self.check_automation_target(tx, &call.name, &call.target)? {
                     Ok(record) => record,
                     Err(refusal) => return Ok(Err(refusal)),
                 };
+                if self.port_rule_unsupported(tx, &record.scope)? {
+                    return Ok(Ok(Err(SecretError::SecretPortUnsupported)));
+                }
                 let now = clock();
                 flow_pending(tx, call, asking_member, &record, methods.as_deref(), now).map(Ok)
             })
@@ -147,12 +145,7 @@ impl EncryptedStore {
         let snapshot = self
             .store
             .with_conn(|conn| {
-                let record = match self.check_secret_target(
-                    conn,
-                    &call.name,
-                    SecretSender::Basal,
-                    &call.target,
-                )? {
+                let record = match self.check_automation_target(conn, &call.name, &call.target)? {
                     Ok(record) => record,
                     Err(refusal) => return Ok(Err(refusal)),
                 };
@@ -185,12 +178,7 @@ impl EncryptedStore {
         // Recheck under the writer fence so concurrent first releases audit only once.
         let answer = self
             .fenced_write(|tx| {
-                let record = match self.check_secret_target(
-                    tx,
-                    &call.name,
-                    SecretSender::Basal,
-                    &call.target,
-                )? {
+                let record = match self.check_automation_target(tx, &call.name, &call.target)? {
                     Ok(record) => record,
                     Err(refusal) => return Ok(Err(refusal)),
                 };
@@ -285,12 +273,7 @@ impl EncryptedStore {
                 return Ok(Forwarded::Answer(Err(SecretError::NotFound)));
             }
             let now = clock();
-            let record = match self.check_secret_target(
-                tx,
-                &call.name,
-                SecretSender::Basal,
-                &call.target,
-            )? {
+            let record = match self.check_automation_target(tx, &call.name, &call.target)? {
                 Ok(record) => record,
                 Err(refusal) => return Ok(Forwarded::Refused(refusal)),
             };

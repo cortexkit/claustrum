@@ -205,7 +205,7 @@ pub struct DesktopApproval {
     card_ref: Option<String>,
     computer: String,
     summary: String,
-    card: Option<SecretCard>,
+    card: Option<Box<SecretCard>>,
 }
 
 impl DesktopApproval {
@@ -704,7 +704,7 @@ impl EncryptedStore {
                                 card_ref,
                                 computer,
                                 summary: text,
-                                card,
+                                card: card.map(Box::new),
                             })
                         }
                         DesktopPreview::AccessSummary { text, .. } => {

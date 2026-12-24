@@ -3898,7 +3898,11 @@ its per-recipient state by the recipient's identity from its binding.
   entry from before re-pairing at or below the floor is a replay, not an applied
   list or a restore signal. The generation and floor do not restart.
 * Changing the fleet-record key starts a new stream with a fresh floor. A value
-  signed with the old key no longer verifies against the current binding.
+  signed with the old key no longer verifies against the current binding. The
+  computer may have a new, empty vault, so an item missing from the first list of
+  a new stream is **not** deleted: the reader first takes over the old stream's
+  live items, as it does for a removed computer, and then applies the new list.
+  Items the new list still contains stay the writer's.
 * A later occupant of the same box has a different fingerprint and shares no
   state with the earlier occupant.
 * Moving the same identity to a new box does not reset its stream. New entries
@@ -3986,11 +3990,19 @@ The plaintext is UTF-8 JSON with one of two shapes:
   does not replace the retained items or consume the applied-list floor.
 
 `abandon_id` is a random 128-bit id encoded as 32 lowercase hex digits. It is
-absent before the writer has abandoned. After abandonment, the writer includes
+absent before the writer has abandoned. A vault that never published also starts
+with one if the hub holds an earlier vault's entry at its address, or if it joins
+as a new participant. After abandonment, the writer includes
 it on every list, starting with a list with no items or notes. A reader acts on
 each new id once per writer stream, using only its own retained list of that
 writer for hand-over before applying the new list. Missing the empty list does
-not skip the hand-over: the next normal list still carries the id.
+not skip the hand-over: the next normal list still carries the id. If the retained
+list cannot be read, the reader keeps the rows it serves from it as own items.
+
+A restored vault ends an own item for a peer's `held` report only if that report
+names a higher version, and for a `deleted` report only if it names at least the
+version held here. Otherwise it keeps the value under a new id. This also applies
+to a backup from before the first exchange.
 
 | Item member | Meaning |
 |---|---|
@@ -4015,7 +4027,8 @@ with different values, and they stay candidates until an edit or a resolve.
 A note or local deletion memory can suppress a retained item
 without changing the original owner's list.
 
-`for_you` contains **only feedback about the recipient**. All five members
+`for_you` contains **only feedback about the recipient's present stream**. It never
+names an item of an earlier stream of the same computer. All five members
 are required; the last four are arrays, empty when there is nothing to report.
 
 | Member | Shape and meaning |
@@ -4035,7 +4048,12 @@ later write and does not trigger a write.
 A writer drops a note only after every recipient's latest list acknowledges
 it and the latest applied list from the target's owner omits the item or
 shows it above the named version. Notes targeting a removed owner's items
-are never dropped.
+are never dropped. An owner that retires an item because another vault took it over
+sends a hand-over note for its own item, so that nobody reads the omission as a
+deletion. When a vault takes over a writer's items, it also passes on that writer's
+notes that the target's owner has not answered, if the writer's list has a value of
+the same name. Without one, the noted item counts as live again if its owner's latest
+list still shows it.
 
 Before applying, the reader validates the **whole** list, including its values
 and eligibility, unique ids and well-formed unique notes, and the scope of

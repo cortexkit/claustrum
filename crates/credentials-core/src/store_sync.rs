@@ -8,6 +8,8 @@ mod abandon;
 mod apply;
 #[path = "store_sync_handover.rs"]
 mod handover;
+#[path = "store_sync_identity.rs"]
+mod identity;
 #[path = "store_sync_live.rs"]
 pub(super) mod live;
 #[path = "store_sync_memory.rs"]

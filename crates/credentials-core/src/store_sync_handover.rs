@@ -60,7 +60,14 @@ impl EncryptedStore {
                 )? != 0 {
                     let retained = apply::load_retained(tx, &self.key)?;
                     let prior = retained.iter().find(|r| r.fingerprint == target.fingerprint);
-                    copy_live(tx, &self.key, &retained, prior)?;
+                    copy_live(tx, &self.key, &retained, prior, &BTreeSet::new())?;
+                    // Its notes are settled now. Kept in the list they would go on
+                    // suppressing items that nobody else deleted.
+                    apply::drop_retained_notes_tx(tx, &self.key, &target.fingerprint)?;
+                    let retained = apply::load_retained(tx, &self.key)?;
+                    super::abandon::release_closed_stream_holds_tx(
+                        tx, &self.key, &target.fingerprint, None, &retained,
+                    )?;
                     let updated = self.sync_materialize_tx(tx, &retained, own_box, None, now_ms())?;
                     return Ok((true, updated));
                 }
@@ -129,11 +136,47 @@ fn removal_params(target: &SyncRemovalTarget) -> [&str; 3] {
     [&target.fingerprint, &target.stream_key, &target.box_id]
 }
 
+/// The writer replaced items whose owners, as far as this computer knows, have not seen
+/// that yet. They never will hear it from the writer again, so this vault, which takes
+/// the replacing value over, passes the note on.
+///
+/// A note without a value of that name in the writer's list is not passed on. The writer
+/// deleted the item, or kept it for itself with the "this computer only" mark, and the
+/// owner may hold the only copy by now: if it still shows the item, the item counts again.
+fn settle_unseen_notes_tx(
+    tx: &Transaction<'_>,
+    retained: &[Retained],
+    prior: &Retained,
+    list: &apply::List,
+) -> rusqlite::Result<()> {
+    let mut orphaned = BTreeSet::new();
+    for noted in &list.notes {
+        let shown = retained
+            .iter()
+            .filter(|peer| peer.fingerprint != prior.fingerprint)
+            .filter_map(|peer| peer.list.as_ref())
+            .flat_map(|list| &list.items)
+            .find(|item| item.item_id == noted.item_id && item.version <= noted.version);
+        if shown.is_some_and(|shown| list.items.iter().any(|item| item.name == shown.name)) {
+            tx.execute(
+                "INSERT INTO sync_replace_notes (item_id, version, owner, handover) VALUES (?1, ?2, ?3, ?4)
+                 ON CONFLICT(item_id, version) DO NOTHING",
+                params![noted.item_id, sql_i64(noted.version)?, noted.owner, noted.handover],
+            )?;
+        } else {
+            orphaned.insert(noted.item_id.clone());
+        }
+    }
+    super::memory::record_orphaned_notes_tx(tx, orphaned)
+}
+
+/// Take over a writer's live items. `continued` names the ones it still publishes.
 pub(super) fn copy_live(
     tx: &Transaction<'_>,
     key: &MasterKey,
     retained: &[Retained],
     prior: Option<&Retained>,
+    continued: &BTreeSet<String>,
 ) -> rusqlite::Result<()> {
     let Some(prior) = prior else { return Ok(()) };
     let Some(list) = &prior.list else {
@@ -143,6 +186,7 @@ pub(super) fn copy_live(
         return Ok(());
     };
 
+    settle_unseen_notes_tx(tx, retained, prior, list)?;
     let suppressed = live::live_suppression(tx, retained)?;
     let mut owned = BTreeMap::<ItemName, Vec<_>>::new();
     for own in live::live_owned_items(tx, &suppressed)? {
@@ -152,7 +196,7 @@ pub(super) fn copy_live(
     }
     let now = now_ms();
     for item in &list.items {
-        if suppressed(&item.item_id, item.version) {
+        if continued.contains(&item.item_id) || suppressed(&item.item_id, item.version) {
             continue;
         }
         let value = live::decode_value(&item.name, &item.value)
@@ -284,7 +328,7 @@ impl EncryptedStore {
     }
 }
 
-fn note(
+pub(super) fn note(
     tx: &Transaction<'_>,
     owner: &str,
     id: &str,

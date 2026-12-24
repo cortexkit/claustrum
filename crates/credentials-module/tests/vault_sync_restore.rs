@@ -49,6 +49,27 @@ fn open(db: cortexkit_store::SqliteStore) -> Arc<EncryptedStore> {
     Arc::new(EncryptedStore::open(db, MasterKey::from_bytes([42; 32])).unwrap())
 }
 
+fn prepare(store: &EncryptedStore, member: &str) {
+    store
+        .set_federation_self_member_audited(member, AuditCtx::admin(AuditOp::FederationSelfSet))
+        .unwrap();
+    store
+        .set_federation_member_mapping_audited(true, AuditCtx::admin(AuditOp::FederationGateSet))
+        .unwrap();
+    store.ensure_fleet_keys(0).unwrap();
+}
+
+/// The public half of the vault's fleet-record key, which names its stream.
+fn signer(store: &EncryptedStore) -> String {
+    let meta = store.meta(RECORD_KEY_ID).unwrap();
+    let signer = store
+        .get_snapshot(RECORD_KEY_ID, meta.incarnation.as_deref().unwrap())
+        .unwrap();
+    public_key_ed25519(std::str::from_utf8(signer.record.payload.expose()).unwrap())
+        .unwrap()
+        .public_key_hex
+}
+
 #[derive(Debug, PartialEq, Eq)]
 struct Item {
     id: String,
@@ -84,27 +105,8 @@ impl Vault {
             EncryptedStore::migrate(&db).unwrap();
         }
         let store = open(db);
-        store
-            .set_federation_self_member_audited(
-                &fixture.member.member_id,
-                AuditCtx::admin(AuditOp::FederationSelfSet),
-            )
-            .unwrap();
-        store
-            .set_federation_member_mapping_audited(
-                true,
-                AuditCtx::admin(AuditOp::FederationGateSet),
-            )
-            .unwrap();
-        store.ensure_fleet_keys(0).unwrap();
-        let meta = store.meta(RECORD_KEY_ID).unwrap();
-        let signer = store
-            .get_snapshot(RECORD_KEY_ID, meta.incarnation.as_deref().unwrap())
-            .unwrap();
-        let signer =
-            public_key_ed25519(std::str::from_utf8(signer.record.payload.expose()).unwrap())
-                .unwrap()
-                .public_key_hex;
+        prepare(&store, &fixture.member.member_id);
+        let signer = signer(&store);
         Self {
             worker: None,
             fixture,
@@ -141,6 +143,27 @@ impl Vault {
                 .answer(TARGET_MODULE, method, Reply::Watch(body.clone()));
         }
         body
+    }
+
+    /// Change what Connected Devices tells a running vault.
+    async fn view(&self, peers: &[&Vault]) {
+        let body = self.answer(peers);
+        until(|| self.callosum.saw_method(WATCH) && self.callosum.saw_method(KEYS)).await;
+        assert_eq!(self.callosum.watch_snapshot(Some(body)).await, 2);
+    }
+
+    /// Lose the data folder: the same paired computer gets a new, empty vault.
+    fn replace_with_empty(&mut self, label: &str) {
+        assert!(self.worker.is_none());
+        let dir = self.root.join(label);
+        std::fs::create_dir(&dir).unwrap();
+        let path = dir.join("store.db");
+        let db = sqlite(&path);
+        EncryptedStore::migrate(&db).unwrap();
+        self.store = open(db);
+        self.sql = Connection::open(path).unwrap();
+        prepare(&self.store, &self.fixture.member.member_id);
+        self.signer = signer(&self.store);
     }
 
     fn start(&mut self, hub: &HubFixture) {
@@ -285,13 +308,6 @@ impl Vault {
     fn recovered(&self) -> bool {
         self.scalar("SELECT recovery_id IS NULL FROM sync_state", [])
     }
-
-    fn presync_restore(&self) -> bool {
-        self.scalar(
-            "SELECT EXISTS(SELECT 1 FROM sync_conditions WHERE active=1 AND reason='presync_restore')",
-            [],
-        )
-    }
 }
 
 struct Mesh<const N: usize> {
@@ -428,6 +444,124 @@ fn single<'a>(
                     ) == i64::from(v.fp != owner.fp)
             })
     })
+}
+
+fn feedback_names(list: &Value, id: &str) -> bool {
+    ["held", "deleted", "regressed"].iter().any(|fact| {
+        list["for_you"][fact]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|entry| entry["item_id"] == id)
+    })
+}
+
+/// A paired computer whose vault was lost comes back with a new, empty one. Its former
+/// keys stay with the others and return to it, whoever is on, and in whatever order the
+/// others come back.
+#[tokio::test]
+async fn an_empty_vault_on_a_paired_computer_gets_every_key_back() {
+    #[derive(Clone, Copy, PartialEq, Debug)]
+    enum Others {
+        On,
+        Off,
+        OneAfterAnother,
+    }
+    for others in [Others::On, Others::Off, Others::OneAfterAnother] {
+        let mut mesh = Mesh::<3>::new("restore-replaced-vault", false).await;
+        mesh.start_all().await;
+        let [a, b, c] = &mut mesh.vaults;
+        a.create(X, "made on a");
+        b.create(Y, "made on b");
+        values(&[a, b, c], X, Some("made on a")).await;
+        values(&[a, b, c], Y, Some("made on b")).await;
+        let old_item = a.own(X).id;
+        a.stop();
+        if others != Others::On {
+            b.stop();
+            c.stop();
+        }
+        a.replace_with_empty("replaced");
+        a.answer(&[b, c]);
+        if others == Others::On {
+            b.view(&[a, c]).await;
+            c.view(&[a, b]).await;
+        } else {
+            b.answer(&[a, c]);
+            c.answer(&[a, b]);
+        }
+        a.start(&mesh.hub);
+        if others != Others::On {
+            // The new vault's first lists are on the hub before anyone else wakes up.
+            until(|| a.delivered(b) > 0 && a.delivered(c) > 0).await;
+            b.start(&mesh.hub);
+        }
+        values(&[a, b], X, Some("made on a")).await;
+        values(&[a, b], Y, Some("made on b")).await;
+        match others {
+            Others::On => {}
+            Others::Off => c.start(&mesh.hub),
+            Others::OneAfterAnother => {
+                b.stop();
+                c.start(&mesh.hub);
+                until(|| c.floor(a) > 0).await;
+                assert!(c.serves(X, Some("made on a")));
+                b.start(&mesh.hub);
+            }
+        }
+        until(|| c.floor(a) > 0 && c.floor(b) > 0 && a.floor(c) > 0).await;
+        let vaults = [&*a, &*b, &*c];
+        values(&vaults, X, Some("made on a")).await;
+        values(&vaults, Y, Some("made on b")).await;
+        a.create(Z, "made on the new vault");
+        values(&vaults, Z, Some("made on the new vault")).await;
+        // The new vault never hears of an item it did not create.
+        for peer in [&*b, &*c] {
+            let list = entry(&mesh.hub, peer, a).unwrap();
+            assert!(!feedback_names(&list, &old_item), "{others:?}");
+        }
+        // B and C can both have taken the key over. A deletion covers only the copies its
+        // computer has seen, so wait until one is left.
+        until(|| b.owned(X).len() + c.owned(X).len() == 1).await;
+        let owner = if b.owned(X).is_empty() { &*c } else { &*b };
+        single(&vaults, owner, X, "made on a").await;
+        // One of the others deletes the key: it is gone everywhere, not revived.
+        b.delete(X);
+        values(&vaults, X, None).await;
+    }
+}
+
+/// B has a restored computer's key and is itself put back to an earlier state before it
+/// could hand the key over. The restored computer still has the value and keeps it.
+#[tokio::test]
+async fn a_row_waiting_for_a_hand_over_that_never_comes_keeps_its_value() {
+    let mut mesh = Mesh::<2>::new("restore-lost-hand-over", false).await;
+    mesh.start_all().await;
+    let [a, b] = &mut mesh.vaults;
+    let early_b = b.snapshot("early");
+    a.create(X, "one");
+    let item = a.own(X);
+    feedback(&mesh.hub, b, a, "held", &item.id, 1).await;
+    let backup = a.snapshot("backup");
+    a.edit(X, "two");
+    feedback(&mesh.hub, b, a, "held", &item.id, 2).await;
+    a.stop();
+    b.stop();
+    a.restore(&backup);
+    a.start(&mesh.hub);
+    until(|| a.abandon().is_some() && a.recovered()).await;
+    assert!(a.serves(X, Some("one")));
+    // Until then the hub still holds A's list from before the restore, with "two".
+    bounded(
+        mesh.hub
+            .wait_for_sync_entry(&a.box_id, &b.box_id, &b.store, 0, |list| {
+                list["abandon_id"].is_string()
+            }),
+    )
+    .await;
+    b.restore(&early_b);
+    b.start(&mesh.hub);
+    single(&[a, b], a, X, "one").await;
 }
 
 async fn capture(hub: &HubFixture, key: &str) -> Vec<u8> {
@@ -946,6 +1080,7 @@ async fn outgoing_history_signed_by_a_different_fleet_key_does_not_block_startup
     let mut mesh = Mesh::<2>::new("restore-other-fleet-signer", false).await;
     let a = &mesh.vaults[0];
     a.create(X, "before sync");
+    let original = a.own(X);
     let backup = a.snapshot("never-published");
     mesh.start_all().await;
     let [a, b] = &mut mesh.vaults;
@@ -977,17 +1112,20 @@ async fn outgoing_history_signed_by_a_different_fleet_key_does_not_block_startup
 
     a.restore(&backup);
     a.start(&mesh.hub);
-    until(|| a.presync_restore() || mesh.hub.sync_revision(&a.box_id, &b.box_id) != Some(replaced))
-        .await;
-    assert!(
-        !a.presync_restore(),
-        "another fleet signer cannot establish own history"
-    );
+    // An entry of an earlier vault at this address is not this vault's own history: its
+    // items keep their ids. It does show that the address had another vault, so the
+    // first list says that this one starts anew.
+    let list = bounded(mesh.hub.wait_for_sync_entry(
+        &a.box_id,
+        &b.box_id,
+        &b.store,
+        replaced,
+        |list| list["items"][0]["item_id"] == original.id,
+    ))
+    .await;
     assert!(a.recovered());
-    assert_eq!(a.abandon(), None);
-    let list = entry(&mesh.hub, a, b).unwrap();
-    assert_eq!(list["kind"], "list");
-    assert_eq!(list["items"][0]["item_id"], a.own(X).id);
+    assert_eq!(list["abandon_id"].as_str(), a.abandon().as_deref());
+    assert!(a.abandon().is_some());
 }
 
 #[tokio::test]

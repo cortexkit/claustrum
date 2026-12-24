@@ -279,11 +279,22 @@ impl EncryptedStore {
             )?;
             // A key change invalidates the old stream's target even though its
             // history remains in the store.
-            tx.execute(
+            let replaced = tx.execute(
                 "UPDATE sync_peers SET removed = 1, removal_ended = 1
                  WHERE fingerprint = ?1 AND stream_key <> ?2 AND removal_ended = 0",
                 params![target.fingerprint, target.stream_key],
             )?;
+            if replaced != 0 {
+                // The vault that promised to hand these rows back may be gone.
+                let retained = apply::load_retained(tx, &self.key)?;
+                super::abandon::release_closed_stream_holds_tx(
+                    tx,
+                    &self.key,
+                    target.fingerprint,
+                    Some(target.stream_key),
+                    &retained,
+                )?;
+            }
             status::record_verified_secrets_mode_tx(
                 tx,
                 target.fingerprint,
@@ -341,8 +352,8 @@ impl EncryptedStore {
                     tx,
                     ctx,
                     plaintext,
-                    Some(&mut |tx, retained, prior| {
-                        handover::copy_live(tx, &self.key, retained, prior)
+                    Some(&mut |tx, retained, prior, continued| {
+                        handover::copy_live(tx, &self.key, retained, prior, continued)
                     }),
                 )?;
                 Ok((Some(outcome), credentials))

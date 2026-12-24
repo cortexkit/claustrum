@@ -172,6 +172,16 @@ still apply normally. Check whether another remaining vault holds a readable
 copy, or arrange to re-create the missing values from a trusted source. Don't
 clear `handover_unavailable` until you've accounted for the affected rows.
 
+## A paired computer with a new, empty vault
+
+If a computer loses its vault folder and starts with an empty vault, leave it paired. The
+others keep the keys it had shared, take them over, and send them back to it. This also
+works if they were off at the time. Keys that no other computer had received are gone, and
+so are keys kept on the lost computer only.
+
+Update all computers. A computer with an earlier version can still read the empty vault's
+first list as a deletion if the hub has lost the old vault's entries.
+
 ## Restore a vault (abandonment)
 
 1. Prefer a recent backup. One from before the first exchange works too, but every

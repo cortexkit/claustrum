@@ -11,7 +11,7 @@ use credentials_core::{
 use tokio::sync::watch;
 
 use super::{
-    hub::Hub,
+    hub::{Hub, HubOperation},
     hub_manifest_reporter::{pem, store_work, SigningKey},
     ingress::decode_public_key_hex,
     sync_reader::{outgoing_generation, VerifiedPeer},
@@ -109,6 +109,11 @@ pub(super) async fn check(
                     stream_key: &peer.stream_key,
                     writer_box: &peer.box_id,
                     observed_own_generation: observed.map(|g| g.get() as u64),
+                    earlier_own_entry: observed.is_none()
+                        && round
+                            .outgoing
+                            .as_ref()
+                            .is_some_and(|entry| entry.operation == HubOperation::Put),
                     feedback: facts.as_ref(),
                 }
             })

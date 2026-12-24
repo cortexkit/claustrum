@@ -98,6 +98,93 @@ pub(super) fn forget_old_deletions_tx(
     Ok(changed)
 }
 
+/// Ids of items that a replace note asked their owner to drop, where the note's author
+/// is gone. The note can no longer reach the owner.
+const ORPHANED_NOTES: &str = "sync.orphaned_notes";
+
+fn orphaned(conn: &Connection) -> rusqlite::Result<BTreeSet<String>> {
+    Ok(federation_store::read_setting(conn, ORPHANED_NOTES)?
+        .and_then(|stored| serde_json::from_str(&stored).ok())
+        .unwrap_or_default())
+}
+
+fn store_orphaned_tx(tx: &Transaction<'_>, ids: &BTreeSet<String>) -> rusqlite::Result<()> {
+    let stored = serde_json::to_string(ids)
+        .map_err(|_| rusqlite_err("could not encode orphaned sync notes"))?;
+    federation_store::write_setting_tx(tx, ORPHANED_NOTES, &stored)
+}
+
+/// Remember notes that end together with their author's stream.
+pub(super) fn record_orphaned_notes_tx(
+    tx: &Transaction<'_>,
+    ids: BTreeSet<String>,
+) -> rusqlite::Result<()> {
+    let mut all = orphaned(tx)?;
+    let before = all.len();
+    all.extend(ids);
+    if all.len() != before {
+        store_orphaned_tx(tx, &all)?;
+    }
+    Ok(())
+}
+
+/// Let items count again whose owner still shows them although the only one who asked
+/// it to drop them is gone. The owner may hold the only copy. Without this it would
+/// serve the value for ever while this computer ignored it.
+///
+/// A note that is merely missing proves nothing: its author also drops it once the owner
+/// has answered, and that answer can reach this computer later.
+///
+/// `is_current` says whether a list is the latest its writer has on the hub.
+pub(super) fn revive_unanswered_tx(
+    tx: &Transaction<'_>,
+    retained: &[Retained],
+    is_current: impl Fn(&Retained, &str) -> bool,
+) -> rusqlite::Result<bool> {
+    let mut orphans = orphaned(tx)?;
+    if orphans.is_empty() {
+        return Ok(false);
+    }
+    let noted: BTreeSet<&str> = retained
+        .iter()
+        .filter_map(|peer| peer.list.as_ref())
+        .flat_map(List::notes_versions)
+        .map(|(id, _)| id)
+        .collect();
+    let mut forget = tx.prepare(
+        "DELETE FROM sync_deletion_memory WHERE item_id = ?1
+         AND EXISTS (SELECT 1 FROM sync_deletion_memory WHERE item_id = ?1 AND version >= ?2)
+         AND NOT EXISTS (SELECT 1 FROM sync_replace_notes n WHERE n.item_id = ?1)",
+    )?;
+    let mut changed = false;
+    for peer in retained {
+        for item in peer.list.iter().flat_map(|list| &list.items) {
+            if orphans.contains(&item.item_id)
+                && !noted.contains(item.item_id.as_str())
+                && is_current(peer, &item.owner)
+            {
+                changed |= forget.execute(params![item.item_id, sql_i64(item.version)?])? != 0;
+            }
+        }
+    }
+    let before = orphans.len();
+    let mut remembered =
+        tx.prepare("SELECT EXISTS(SELECT 1 FROM sync_deletion_memory WHERE item_id = ?1)")?;
+    let mut done = Vec::new();
+    for id in &orphans {
+        if !remembered.query_row([id], |r| r.get::<_, bool>(0))? {
+            done.push(id.clone());
+        }
+    }
+    for id in done {
+        orphans.remove(&id);
+    }
+    if orphans.len() != before {
+        store_orphaned_tx(tx, &orphans)?;
+    }
+    Ok(changed)
+}
+
 /// Leave the oldest remembered deletions out of a list that is too large to send, as
 /// long as every current computer has already confirmed them. Changes and new
 /// deletions keep flowing. The deletions stay remembered here; their owner only no
@@ -294,6 +381,16 @@ mod tests {
         // A missing note alone doesn't bring the item back. A's answer can be on its way.
         prepare(&store, true);
         assert_eq!(deleted(&store), [id(1), id(3), id(4)]);
+
+        // The note's author is gone, and A is here and still shows the item: it counts.
+        store
+            .fenced_write(|tx| record_orphaned_notes_tx(tx, [id(3)].into()))
+            .unwrap();
+        prepare(&store, false);
+        assert_eq!(deleted(&store), [id(1), id(3), id(4)]);
+        prepare(&store, true);
+        assert_eq!(deleted(&store), [id(1), id(4)]);
+        assert!(store.get("opaque:item-3").is_ok());
 
         // Once A's list no longer names them, the same entries go.
         receive(&store, 3, &[], &[]);

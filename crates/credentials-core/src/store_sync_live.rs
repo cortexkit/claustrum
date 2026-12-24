@@ -713,72 +713,117 @@ impl EncryptedStore {
         is_current_peer: impl Fn(&str, &str, &str) -> bool,
         still_current: impl FnOnce() -> bool,
     ) -> Result<bool, StoreOpError> {
-        Ok(self.fenced_write(|tx| {
-            if !still_current() {
-                return Ok(false);
-            }
-            let Some(own_box) = own_box(tx)? else {
-                return Ok(false);
-            };
-            let retained = apply::load_retained(tx, &self.key)?;
-            let live = read_live(tx, &self.key, &own_box, &retained)?;
-            let mut changed = false;
-            let mut stmt = tx.prepare(
-                "SELECT o.item_id, o.domain, o.name, o.version FROM sync_owned_items o
-                 WHERE EXISTS (SELECT 1 FROM sync_deletion_memory d WHERE d.item_id = o.item_id
-                               AND d.version = o.version AND d.cause IN ('note', 'handover'))",
-            )?;
-            let rows = stmt.query_map([], |r| {
-                Ok((
-                    r.get::<_, String>(0)?,
-                    Domain::from_db(&r.get::<_, String>(1)?)?,
-                    r.get::<_, String>(2)?,
-                    get_sql_uint::<u64>(r, 3)?,
-                ))
-            })?;
-            for (id, domain, name, version) in rows.collect::<rusqlite::Result<Vec<_>>>()? {
-                let mut author = None;
-                for peer in &retained {
-                    if peer.list.as_ref().is_some_and(|list| {
-                        list.notes_versions()
-                            .any(|(target, v)| target == id && v == version)
-                    }) {
-                        author = tx.query_row(
+        let (changed, _) = self.fenced_write_after_commit(
+            |tx| {
+                if !still_current() {
+                    return Ok((false, Vec::new()));
+                }
+                let Some(own_box) = own_box(tx)? else {
+                    return Ok((false, Vec::new()));
+                };
+                let retained = apply::load_retained(tx, &self.key)?;
+                let revived = super::memory::revive_unanswered_tx(tx, &retained, |peer, owner| {
+                    is_current_peer(&peer.fingerprint, &peer.stream_key, owner)
+                })?;
+                let updated = if revived {
+                    self.sync_materialize_tx(tx, &retained, &own_box, None, now_ms())?
+                } else {
+                    Vec::new()
+                };
+                let changed =
+                    self.prepare_lists_tx(tx, &own_box, &retained, recipients, &is_current_peer)?;
+                Ok((revived || changed, updated))
+            },
+            |(_, credentials)| {
+                for id in credentials {
+                    self.prune_token_key_runtime(id);
+                }
+            },
+        )?;
+        Ok(changed)
+    }
+
+    fn prepare_lists_tx(
+        &self,
+        tx: &Transaction<'_>,
+        own_box: &str,
+        retained: &[Retained],
+        recipients: &[(&str, &str, &str)],
+        is_current_peer: &impl Fn(&str, &str, &str) -> bool,
+    ) -> rusqlite::Result<bool> {
+        let live = read_live(tx, &self.key, own_box, retained)?;
+        let mut changed = false;
+        // A note above the version here names one this vault had before a restore.
+        // Showing the older one again would only be refused as a broken history.
+        let mut stmt = tx.prepare(
+            "SELECT o.item_id, o.domain, o.name, o.version FROM sync_owned_items o
+             WHERE EXISTS (SELECT 1 FROM sync_deletion_memory d WHERE d.item_id = o.item_id
+                           AND d.version >= o.version AND d.cause IN ('note', 'handover'))",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                Domain::from_db(&r.get::<_, String>(1)?)?,
+                r.get::<_, String>(2)?,
+                get_sql_uint::<u64>(r, 3)?,
+            ))
+        })?;
+        for (id, domain, name, version) in rows.collect::<rusqlite::Result<Vec<_>>>()? {
+            let mut author = None;
+            for peer in retained {
+                if peer.list.as_ref().is_some_and(|list| {
+                    list.notes_versions()
+                        .any(|(target, v)| target == id && v >= version)
+                }) {
+                    author = tx
+                        .query_row(
                             "SELECT box FROM sync_peers WHERE fingerprint = ?1 AND stream_key = ?2",
-                            params![peer.fingerprint, peer.stream_key], |r| r.get::<_, String>(0),
-                        ).optional()?;
-                        break;
-                    }
-                }
-                retire_owned_item_tx(tx, &id)?;
-                self.sync_row_audit(
-                    tx,
-                    domain.name(&name),
-                    author.as_deref().unwrap_or(&own_box),
-                    AuditOp::SyncReplaced,
-                )?;
-                changed = true;
-            }
-            for candidates in live.by_name.values() {
-                for (candidate, winner) in groups(candidates) {
-                    if candidate.stream.is_none()
-                        && candidate.id != winner.id
-                        && winner.stream.is_none_or(|peer| {
-                            is_current_peer(&peer.fingerprint, &peer.stream_key, winner.owner)
-                                && peer.list.as_ref().is_some_and(|list| {
-                                    list.for_you.holds(&candidate.id, candidate.version)
-                                })
-                        })
-                    {
-                        retire_owned_item_tx(tx, &candidate.id)?;
-                        changed = true;
-                    }
+                            params![peer.fingerprint, peer.stream_key],
+                            |r| r.get::<_, String>(0),
+                        )
+                        .optional()?;
+                    break;
                 }
             }
-            changed |= apply::prune_replace_notes(tx, &retained, recipients, &is_current_peer)?;
-            changed |= super::memory::forget_old_deletions_tx(tx, &retained, now_ms())?;
-            Ok(changed)
-        })?)
+            retire_owned_item_tx(tx, &id)?;
+            // If the item was only taken over, tell the others so. Seeing it leave
+            // this vault's list, they would otherwise take the value for deleted
+            // and refuse the copy that carries it on.
+            tx.execute(
+                "INSERT INTO sync_replace_notes (item_id, version, owner, handover)
+                 SELECT ?1, ?2, ?3, 1 WHERE NOT EXISTS (
+                     SELECT 1 FROM sync_deletion_memory
+                     WHERE item_id = ?1 AND version >= ?2 AND cause = 'note')
+                 ON CONFLICT(item_id, version) DO NOTHING",
+                params![id, sql_i64(version)?, own_box],
+            )?;
+            self.sync_row_audit(
+                tx,
+                domain.name(&name),
+                author.as_deref().unwrap_or(own_box),
+                AuditOp::SyncReplaced,
+            )?;
+            changed = true;
+        }
+        for candidates in live.by_name.values() {
+            for (candidate, winner) in groups(candidates) {
+                if candidate.stream.is_none()
+                    && candidate.id != winner.id
+                    && winner.stream.is_none_or(|peer| {
+                        is_current_peer(&peer.fingerprint, &peer.stream_key, winner.owner)
+                            && peer.list.as_ref().is_some_and(|list| {
+                                list.for_you.holds(&candidate.id, candidate.version)
+                            })
+                    })
+                {
+                    retire_owned_item_tx(tx, &candidate.id)?;
+                    changed = true;
+                }
+            }
+        }
+        changed |= apply::prune_replace_notes(tx, retained, recipients, is_current_peer)?;
+        changed |= super::memory::forget_old_deletions_tx(tx, retained, now_ms())?;
+        Ok(changed)
     }
 
     /// Project candidate metadata for a name that the caller may already list.

@@ -162,7 +162,7 @@ impl FleetRecordGuard {
         let invalid = || Err(SecretError::InvalidParams.into());
         let not_found = || Err(SecretError::NotFound.into());
         let fleet = tx.current_fleet()?;
-        if fleet.is_empty() {
+        if fleet.is_empty() || tx.computer_was_removed()? {
             return Ok(invalid());
         }
         let (call, credential) = match input {

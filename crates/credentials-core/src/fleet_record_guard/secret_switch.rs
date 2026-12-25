@@ -242,7 +242,7 @@ impl FleetRecordGuard {
         if mappable > MAX_SWITCH_CARD_RECORDS {
             return Ok(Err(SecretSwitchRefusal::BatchTooLarge { mappable }));
         }
-        if mappable > 0 && fleet.is_empty() {
+        if mappable > 0 && (fleet.is_empty() || tx.computer_was_removed()?) {
             return Ok(Err(SecretSwitchRefusal::NoCurrentFleet));
         }
         Ok(Ok(SwitchDraft {
@@ -425,6 +425,10 @@ impl FleetRecordGuard {
         };
         let fleet = tx.current_fleet()?;
         if tx.secret_switch_role().ok() != Some(baseline.role) || fleet != baseline.fleet_id {
+            return Ok(role_changed());
+        }
+        // The commit files the run's card, and nobody is asked on a removed computer.
+        if !baseline.records.is_empty() && tx.computer_was_removed()? {
             return Ok(role_changed());
         }
         let now_signed = i64::try_from(now).map_err(|_| rusqlite::Error::InvalidQuery)?;

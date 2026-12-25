@@ -149,7 +149,7 @@ impl EncryptedStore {
         }
         let records = FleetRecordTransaction::for_read(tx, self);
         let fleet = records.current_fleet()?;
-        if fleet.is_empty() {
+        if fleet.is_empty() || records.computer_was_removed()? {
             return Ok(Err(Error::FleetUnnamed));
         }
         let repo = input.repo.to_ascii_lowercase();
@@ -251,7 +251,8 @@ impl EncryptedStore {
         let records = FleetRecordTransaction::for_read(tx, self);
         let fleet = records.current_fleet()?;
         // Taking a card back needs no fleet; only a new grant does.
-        if fleet.is_empty() && !input.repos.is_empty() {
+        let no_fleet = fleet.is_empty() || records.computer_was_removed()?;
+        if no_fleet && !input.repos.is_empty() {
             return Ok(Err(Error::FleetUnnamed));
         }
         let names: BTreeMap<String, InstallationRepository> = input

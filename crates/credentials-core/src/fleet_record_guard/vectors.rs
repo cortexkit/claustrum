@@ -44,6 +44,7 @@ fn verify_published_wire(vectors: &Value) {
                 approval_key_fingerprint: fingerprint.into(),
                 fleet_since_ms: registered_at,
             }),
+            removed_from_account: false,
         },
         paired_boxes: [machine.to_owned()].into(),
         peer_versions: vectors["keys"]["computers"][machine]

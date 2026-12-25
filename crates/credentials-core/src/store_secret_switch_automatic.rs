@@ -9,7 +9,9 @@
 
 use rusqlite::{params, Connection, OptionalExtension};
 
-use super::super::{secret_catch_up::caught_up_in, secrets, FleetRecordTransaction};
+use super::super::{
+    computer_was_removed, secret_catch_up::caught_up_in, secrets, FleetRecordTransaction,
+};
 use crate::store::{
     fleet_store::CURRENT_FLEET_SETTING,
     get_sql_uint,
@@ -41,7 +43,8 @@ pub enum AutomaticSwitchHold {
     /// GitHub bots still get their permissions from a signed list, or the mode is unknown.
     BotPermissionsNotMoved,
     SecretsSyncOff,
-    /// Agents and Projects has not named the person's group of computers here yet.
+    /// Agents and Projects has not named the person's group of computers here yet, or this
+    /// computer was removed from the person's account.
     FleetUnnamed,
     /// Connected Devices has not reported that group's records delivered here yet.
     NothingDelivered,
@@ -129,10 +132,12 @@ fn hold(conn: &Connection, now_ms: i64) -> rusqlite::Result<Option<AutomaticSwit
             |row| row.get(0),
         )
         .optional()?;
+    // A computer that was removed from the person's account belongs to no group either.
+    let removed = computer_was_removed(conn)?;
     // The command accepts a vault without a named fleet when it has no permission to put on
     // a card. Here that would move every vault at its first start, before anything shows
     // that an approved permission can arrive.
-    let Some(fleet) = fleet else {
+    let Some(fleet) = fleet.filter(|_| !removed) else {
         return Ok(Some(AutomaticSwitchHold::FleetUnnamed));
     };
     if !caught_up_in(conn, &fleet)? {

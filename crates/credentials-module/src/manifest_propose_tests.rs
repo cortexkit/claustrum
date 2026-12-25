@@ -1187,6 +1187,7 @@ pub(crate) async fn deliver_approved_at(
                 fleet_since_ms: 1,
             }],
             self_app: None,
+            removed_from_account: false,
         },
         paired_boxes: Default::default(),
         peer_versions: vec![],

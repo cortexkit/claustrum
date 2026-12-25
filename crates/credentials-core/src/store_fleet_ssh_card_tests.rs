@@ -244,6 +244,7 @@ fn keys_with_second(
         devices: DeviceSnapshot {
             devices,
             self_app: None,
+            removed_from_account: false,
         },
         paired_boxes: Default::default(),
         peer_versions: vec![],
@@ -668,6 +669,7 @@ fn the_approver_key_kept_in_the_vault_settles_a_saved_secret_card() {
                 approval_key_fingerprint: held.fingerprint.clone(),
                 fleet_since_ms: 1,
             }),
+            removed_from_account: false,
         },
         paired_boxes: Default::default(),
         peer_versions: vec![],
@@ -1891,6 +1893,7 @@ fn rsa_answer(
                 fleet_since_ms: 30,
             }],
             self_app: None,
+            removed_from_account: false,
         },
         paired_boxes: Default::default(),
         peer_versions: vec![],

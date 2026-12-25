@@ -743,6 +743,11 @@ fn grants_plan(
     if !pairs.iter().any(grants_action) {
         return Ok(Err(Error::GrantNotInEffect));
     }
+    // A pause ends by itself, but only the person can bring a removed computer back. So the
+    // removal is answered first, and not as something to try again.
+    if records.computer_was_removed()? {
+        return Ok(Err(Error::GrantNotInEffect));
+    }
     // Pause is transient only when the same grant would otherwise authorize this request.
     if records.fleet_is_paused(&fleet)? {
         return Ok(Err(Error::GrantPaused));

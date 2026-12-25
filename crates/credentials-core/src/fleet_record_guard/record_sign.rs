@@ -4,8 +4,8 @@ use serde::Serialize;
 
 use super::{effect::fleet_gate, FleetRecordGuard};
 use crate::{
-    contract::MODULE_ID, fleet::RECORD_KEY_ID, signing, CredentialKind, EncryptedStore,
-    StoreOpError,
+    contract::MODULE_ID, fleet::RECORD_KEY_ID, signing,
+    store::fleet_records::FleetRecordTransaction, CredentialKind, EncryptedStore, StoreOpError,
 };
 
 /// How far ahead of the vault's clock a revoke or a deny may be dated.
@@ -78,6 +78,14 @@ pub(super) fn sign_record_with(
     let invalid = RecordSignRefusal::permanent("record_invalid");
     let canonical = URL_SAFE_NO_PAD.decode(record_b64url).map_err(|_| invalid)?;
     let record = Record::decode(&canonical).map_err(|_| invalid)?;
+    // The person's other computers no longer listen to a removed one, so no record that it
+    // signs may leave here, whatever the kind.
+    if store
+        .with_fleet_record_read(FleetRecordTransaction::computer_was_removed)
+        .map_err(|_| RecordSignRefusal::STORE_ERROR)?
+    {
+        return Err(RecordSignRefusal::permanent("computer_removed"));
+    }
     match (&record, guard) {
         (Record::Result(result), Some(guard)) => guard
             .with_signable_result(store, result, || {

@@ -303,9 +303,12 @@ impl EncryptedStore {
                                 self.note_agent_card_ask(open.as_ref());
                                 card = open;
                             }
-                            // The card producer finds nothing only when the call names no
+                            // Without a reason of its own, `not_found` means that the call names no
                             // agent to ask for.
-                            Err(refusal) if refusal.error == SecretError::NotFound => {
+                            Err(refusal)
+                                if refusal.error == SecretError::NotFound
+                                    && refusal.reason.is_none() =>
+                            {
                                 return Ok(Err(SecretUseRefusal::not_found(
                                     UseRefusalReason::NoFonso,
                                 )))
@@ -320,6 +323,12 @@ impl EncryptedStore {
                             state.hold(&records)?;
                         }
                     }
+                }
+                // Also for a call that can't file a card: no approval would help it here.
+                if card.is_none() && records.computer_was_removed()? {
+                    return Ok(Err(SecretUseRefusal::not_found(
+                        UseRefusalReason::ComputerRemoved,
+                    )));
                 }
                 Ok(Ok(FleetAgentUse::ApprovalRequired {
                     name: call.name.clone(),
@@ -401,10 +410,16 @@ impl EncryptedStore {
             },
             now,
         )?;
-        Ok(filed.map(|open| {
-            self.note_agent_card_ask(open.as_ref());
-            FleetSsh::Asked(open)
-        }))
+        Ok(filed
+            .map(|open| {
+                self.note_agent_card_ask(open.as_ref());
+                FleetSsh::Asked(open)
+            })
+            // The callers of SSH signing get every `not_found` without a reason.
+            .map_err(|refusal| match refusal.error {
+                SecretError::NotFound => SecretError::NotFound.into(),
+                _ => refusal,
+            }))
     }
 
     pub fn secret_release_mode_is_fleet(&self) -> Result<bool, SecretError> {

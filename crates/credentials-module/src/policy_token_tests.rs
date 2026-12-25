@@ -802,6 +802,7 @@ impl FleetGrantFixture {
                         fleet_since_ms: 1,
                     }],
                     self_app: None,
+                    removed_from_account: false,
                 },
                 paired_boxes: Default::default(),
                 peer_versions: vec![],

@@ -183,6 +183,10 @@ fn latest_request_expiry(
 const CATCHING_UP: &str = "Doesn't count yet: this computer is still catching up with your \
                            other computers. Until then, requests wait.";
 
+/// Below every shared permission on a computer that was removed from the person's account.
+const COMPUTER_REMOVED: &str = "Doesn't count: it was given for a CortexKit account that this \
+                                computer isn't in any more.";
+
 impl EncryptedStore {
     /// The caller must enforce provider admission; this method reads metadata only.
     pub fn secret_permissions_list(
@@ -237,9 +241,17 @@ impl EncryptedStore {
                 &records, agent_id, now_ms,
             )?);
             fleet_rows.sort_by(|a, b| a["id"].as_str().cmp(&b["id"].as_str()));
-            if records.fleet_is_paused(&records.current_fleet()?)? {
+            // Catching up doesn't help a removed computer, so its removal is what to say.
+            let problem = if records.computer_was_removed()? {
+                Some(json!({"reason": "computer_removed", "text": COMPUTER_REMOVED}))
+            } else if records.fleet_is_paused(&records.current_fleet()?)? {
+                Some(json!({"reason": "catching_up", "text": CATCHING_UP}))
+            } else {
+                None
+            };
+            if let Some(problem) = problem {
                 for row in &mut fleet_rows {
-                    row["problem"] = json!({"reason": "catching_up", "text": CATCHING_UP});
+                    row["problem"] = problem.clone();
                 }
             }
             grants.extend(fleet_rows);

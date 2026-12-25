@@ -74,7 +74,7 @@ pub(super) fn accepted_answers(
     }
     // Local enforcement does not change the answer reported for a signed record.
     subtract_local_removals(tx, env.fleet, &mut in_effect)?;
-    if tx.fleet_is_paused(env.fleet)? {
+    if tx.fleet_is_paused(env.fleet)? || tx.computer_was_removed()? {
         return Ok(EffectiveSet::default());
     }
     Ok(in_effect)

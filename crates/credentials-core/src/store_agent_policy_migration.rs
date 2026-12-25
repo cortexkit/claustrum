@@ -241,7 +241,7 @@ fn build_report(
 
     let records = FleetRecordTransaction::for_read(tx, store);
     let fleet = records.current_fleet().map_err(sql)?;
-    if fleet.is_empty() {
+    if fleet.is_empty() || records.computer_was_removed().map_err(sql)? {
         failures.push(Reason::NoCurrentFleet);
     }
     if machine.is_none() {

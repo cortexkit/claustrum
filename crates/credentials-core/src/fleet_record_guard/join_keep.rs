@@ -43,7 +43,8 @@ struct InEffect {
 }
 
 /// The bots' permissions as `bot_grants.active` shows them and the keys as a release finds
-/// them, each only on a vault that holds that kind in fleet records.
+/// them, each only on a vault that holds that kind in fleet records. Nothing on a computer
+/// that was removed from the person's account.
 fn in_effect(
     guard: Option<&FleetRecordGuard>,
     tx: &FleetRecordTransaction<'_, '_>,
@@ -52,6 +53,12 @@ fn in_effect(
 ) -> rusqlite::Result<InEffect> {
     let vocabulary = guard.map_or(&*DEFAULT_GITHUB_VOCABULARY, |guard| guard.vocabulary);
     let mut bots = Vec::new();
+    if tx.computer_was_removed()? {
+        return Ok(InEffect {
+            bots,
+            keys: Vec::new(),
+        });
+    }
     if tx.bot_grants_held()? {
         bots = inventory_with_vocabulary(tx, fleet, now, vocabulary)?;
         bots.retain(|pair| pair.row.subject["kind"] == "bot");
@@ -89,6 +96,12 @@ pub(crate) fn note_join(
     let tx = FleetRecordTransaction::for_read(tx, store);
     if !tx.join_tables_present()? {
         return Ok(JoinCounts::default());
+    }
+    // A computer that comes back to its account is marked as returned before it joins. One
+    // that joins while still marked as removed belongs to another account now, whose owner
+    // must not be asked to keep the former owner's permissions.
+    if tx.computer_was_removed()? {
+        tx.forget_join_rows()?;
     }
     let guard = machine.map(|machine| FleetRecordGuard::new(machine.into()));
     let InEffect { bots, keys } = in_effect(guard.as_ref(), &tx, former, now)?;
@@ -750,7 +763,9 @@ impl FleetRecordGuard {
 
     /// Take back an open card that asks for something that has ended since: a permission
     /// removed on this computer, a deleted key, an uninstalled automation. The next card
-    /// asks for the rest. A card whose answer has already arrived stays.
+    /// asks for the rest. A card whose answer has already arrived stays. On a computer that
+    /// was removed from the person's account every open card goes, because a yes wouldn't
+    /// count; its rows stay on the list.
     pub fn end_outdated_join_card(
         &self,
         store: &EncryptedStore,

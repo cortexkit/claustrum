@@ -211,6 +211,9 @@ pub enum UseRefusalReason {
     OtherDestination,
     /// The stamp maps to no asking scope, or names no agent where the vault needs one.
     NoFonso,
+    /// The use has no permission here, and this computer was removed from the person's
+    /// account. No card asks for one: a lasting answer would not count on this computer.
+    ComputerRemoved,
     /// `pending_limit` because the person has just declined this agent and secret, not
     /// because too many requests are open.
     Declined,
@@ -222,6 +225,7 @@ impl UseRefusalReason {
             Self::UnknownName => "unknown_name",
             Self::OtherDestination => "other_destination",
             Self::NoFonso => "no_fonso",
+            Self::ComputerRemoved => "computer_removed",
             Self::Declined => "declined",
         }
     }

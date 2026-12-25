@@ -145,6 +145,7 @@ fn key_snapshot(now: u64) -> KeyBookSnapshot {
         devices: crate::store::fleet_records::DeviceSnapshot {
             devices: vec![],
             self_app: None,
+            removed_from_account: false,
         },
         paired_boxes: Default::default(),
         peer_versions: vec![],
@@ -289,6 +290,7 @@ fn desktop_key_recounts_after_last_seen_without_verifying_pre_removal_grants() {
                 approval_key_fingerprint: fingerprint.clone(),
                 fleet_since_ms: 10,
             }),
+            removed_from_account: false,
         },
         paired_boxes: Default::default(),
         peer_versions: Vec::new(),
@@ -708,6 +710,7 @@ fn peer_keybook_keeps_only_previously_seen_keys_of_still_listed_computers() {
             devices: DeviceSnapshot {
                 devices: Vec::new(),
                 self_app: None,
+                removed_from_account: false,
             },
             paired_boxes: boxes.clone(),
             peer_versions: versions.to_vec(),
@@ -992,6 +995,7 @@ async fn peer_signed_revoke_replay_uses_a_key_learned_after_delivery() {
         devices: DeviceSnapshot {
             devices: Vec::new(),
             self_app: None,
+            removed_from_account: false,
         },
         paired_boxes: [OTHER.into()].into(),
         peer_versions: Vec::new(),
@@ -1288,6 +1292,7 @@ async fn accepted_grant_replays_after_desktop_key_replacement_without_reverifica
                     approval_key_fingerprint: records::fingerprint(&public),
                     fleet_since_ms: when,
                 }),
+                removed_from_account: false,
             },
             paired_boxes: Default::default(),
             peer_versions: vec![],

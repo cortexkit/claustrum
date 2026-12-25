@@ -1089,6 +1089,16 @@ async fn removed_permissions_row_immediately_leaves_effective_set_but_not_its_si
     assert_eq!(*f.reports.sent(), reports);
 }
 
+/// The same row while the fleet is paused.
+fn catching_up(mut row: Value) -> Value {
+    row["problem"] = json!({
+        "reason": "catching_up",
+        "text": "Doesn't count yet: this computer is still catching up with your other \
+                 computers. Until then, requests wait.",
+    });
+    row
+}
+
 #[tokio::test]
 async fn paused_permissions_row_says_so_and_has_no_effective_actions() {
     let f = Fixture::new();
@@ -1106,13 +1116,7 @@ async fn paused_permissions_row_says_so_and_has_no_effective_actions() {
             )
         })
         .unwrap();
-    let mut waiting = applied_row(&key, 20, None);
-    waiting["problem"] = json!({
-        "reason": "catching_up",
-        "text": "Doesn't count yet: this computer is still catching up with your other \
-                 computers. Until then, requests wait.",
-    });
-    assert_eq!(f.list(None, 20), [waiting]);
+    assert_eq!(f.list(None, 20), [catching_up(applied_row(&key, 20, None))]);
     assert!(
         f.effective(20).await.0.is_empty(),
         "the pause must suppress effective actions"
@@ -1229,7 +1233,7 @@ async fn recovery_keeps_redelivered_grants_paused_until_matching_caught_up() {
     assert_eq!(f.deliver(&grant, Some(&payload), 30).await, applied());
     let held = f.store.fleet_held_record(&key).unwrap().unwrap();
     assert_eq!(held.phase, RecordPhase::Accepted);
-    let listed = [applied_row(&key, 30, None), sibling_row(&key, 30)];
+    let listed = [applied_row(&key, 30, None), sibling_row(&key, 30)].map(catching_up);
     assert_eq!(f.list(None, 30), listed);
     assert!(f.effective(30).await.0.is_empty());
 
@@ -1242,7 +1246,7 @@ async fn recovery_keeps_redelivered_grants_paused_until_matching_caught_up() {
     assert!(f.effective(30).await.0.is_empty());
 
     assert_eq!(f.deliver(&revoke, None, 31).await, applied());
-    assert_eq!(f.list(None, 31), [sibling_row(&key, 30)]);
+    assert_eq!(f.list(None, 31), [catching_up(sibling_row(&key, 30))]);
     assert!(paused());
     assert!(f.effective(31).await.0.is_empty());
 

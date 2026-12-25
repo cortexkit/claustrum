@@ -758,8 +758,7 @@ fn approver_tap_statement_matches_connected_devices_samples() {
 
 /// One permission of another module than the vault, as a card's answer names it.
 fn tapped(tap: &[u8], change: impl FnOnce(&mut GrantInput), issued_at_ms: u64) -> TapText {
-    let mut input = texts::one_bot();
-    input.issuer = "plexus".into();
+    let mut input = texts::one_connection();
     change(&mut input);
     let (record, payload) = grant(input, FLEET, issued_at_ms, issued_at_ms + 86_400_000);
     TapText {
@@ -782,7 +781,7 @@ fn approver_tap_sign_signs_one_everyday_permission_and_audits_it() {
     let now = NOW as u64;
     let sign = |text: &TapText| {
         rig.store
-            .sign_if_everyday(MACHINE, now, text, |_| true)
+            .sign_approver_tap_text(MACHINE, now, text)
             .unwrap()
     };
     let text = tapped(&tap, |_| {}, now);
@@ -804,11 +803,23 @@ fn approver_tap_sign_signs_one_everyday_permission_and_audits_it() {
     // Nothing the vault guards itself is everyday, also when the library says so.
     let own = tapped(&tap, |input| input.issuer = MODULE_ID.into(), now);
     assert_eq!(sign(&own), Err(TapRefusal::NotEveryday));
-    // The released answer for everything, until the library has one.
-    let released = rig.store.sign_approver_tap_text(MACHINE, now, &text);
-    assert_eq!(released.unwrap(), Err(TapRefusal::NotEveryday));
+    assert_eq!(rig.tap_audit().len(), audited);
+    // The library's answer decides the rest: one website is, all of them aren't, nor is a bot,
+    // also beside a row that would be.
+    let changed = |change: &dyn Fn(&mut GrantInput)| sign(&tapped(&tap, change, now));
+    assert!(changed(&|input| input.rows = vec![texts::website_row("domain:x.test")]).is_ok());
+    for row in [
+        texts::website_row("public"),
+        texts::one_bot().rows.remove(0),
+    ] {
+        let alone = changed(&|input| input.rows = vec![row.clone()]);
+        assert_eq!(alone, Err(TapRefusal::NotEveryday));
+        let beside = changed(&|input| input.rows.push(row.clone()));
+        assert_eq!(beside, Err(TapRefusal::NotEveryday));
+    }
 
     // Without its audit row the signature doesn't leave the vault.
+    let audited = rig.tap_audit().len();
     let conn = rusqlite::Connection::open(&rig.path).unwrap();
     conn.execute_batch(
         "CREATE TRIGGER cut AFTER INSERT ON audit_log WHEN NEW.op = 'approver_tap_signed' \
@@ -817,14 +828,12 @@ fn approver_tap_sign_signs_one_everyday_permission_and_audits_it() {
     .unwrap();
     assert!(rig
         .store
-        .sign_if_everyday(MACHINE, now, &text, |_| true)
+        .sign_approver_tap_text(MACHINE, now, &text)
         .is_err());
     conn.execute_batch("DROP TRIGGER cut").unwrap();
     assert_eq!(rig.tap_audit().len(), audited);
 
-    let elsewhere = rig
-        .store
-        .sign_if_everyday(OTHER_MACHINE, now, &text, |_| true);
+    let elsewhere = rig.store.sign_approver_tap_text(OTHER_MACHINE, now, &text);
     assert_eq!(elsewhere.unwrap(), Err(TapRefusal::KeyMissing));
     rig.store.delete_approver_key(20).unwrap();
     assert_eq!(sign(&text), Err(TapRefusal::KeyMissing));
@@ -836,7 +845,7 @@ fn approver_tap_sign_refuses_everything_but_one_plain_permission() {
     let now = NOW as u64;
     let good = tapped(&tap, |_| {}, now);
     let refuses = |text: &TapText, why: &str| {
-        let refused = rig.store.sign_if_everyday(MACHINE, now, text, |_| true);
+        let refused = rig.store.sign_approver_tap_text(MACHINE, now, text);
         assert_eq!(refused.unwrap(), Err(TapRefusal::NotSignable), "{why}");
     };
     let with_input = |input: Vec<u8>| TapText {

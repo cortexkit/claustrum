@@ -31,7 +31,7 @@ pub const AGENT: &str = "agent_4444444444444444";
 const INCARNATION: &str = "00000000000000000000000000000149";
 const EXPIRY: i64 = NOW + 600_000;
 
-pub use cingulate_grant::DenyComputers;
+pub use cingulate_grant::{Decision as GrantDecision, DenyComputers, GrantInput as Grant};
 pub use cortexkit_fleet_records::Computers;
 
 pub use crate::store::approver_key::{ApprovalText as ApproverText, CardEnvelope, LiftedDocuments};
@@ -188,6 +188,46 @@ pub fn grant_of(rows: Vec<RowInput>) -> GrantInput {
 
 pub fn one_bot() -> GrantInput {
     grant_of(vec![bot_row(AGENT, "20418", "example-org/demo")])
+}
+
+/// The Fonso may read email in the account that is connected as Gmail. A press is enough.
+pub fn one_connection() -> GrantInput {
+    let holder = Holder::Agent {
+        agent_id: AGENT.into(),
+        workers: None,
+    };
+    let mut input = grant_of(vec![RowInput {
+        holder,
+        subject: Subject {
+            kind: SubjectKind::Connection,
+            id: "gmail".into(),
+            destination: None,
+        },
+        resource: None,
+        actions: vec![Action {
+            id: "gmail.messages.read".into(),
+            definition_digest: "11".repeat(32),
+            label: "Read email".into(),
+            effect: Effect::Read,
+        }],
+        groups: Vec::new(),
+        methods: None,
+    }]);
+    input.issuer = "plexus".into();
+    input
+}
+
+/// The Fonso may use the websites of `key` in its browser.
+pub fn website_row(key: &str) -> RowInput {
+    let mut row = one_connection().rows.remove(0);
+    row.subject.kind = SubjectKind::Ability;
+    row.subject.id = "browser".into();
+    row.resource = Some(Resource {
+        kind: ResourceKind::Website,
+        key: key.into(),
+        label: resource_label(ResourceKind::Website, key).unwrap(),
+    });
+    row
 }
 
 pub fn bots(count: usize) -> GrantInput {

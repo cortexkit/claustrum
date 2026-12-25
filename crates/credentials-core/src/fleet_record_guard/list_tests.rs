@@ -223,10 +223,10 @@ async fn the_largest_list_container_passes_the_guard_and_one_byte_more_does_not(
         calls: &calls,
     };
     let [(_, mut largest), _] = card(&secret, &[MACHINE]);
-    largest.resize(107_350, b' ');
+    largest.resize(109_910, b' ');
     let mut too_large = largest.clone();
     too_large.push(b' ');
-    assert_eq!(MAX_CONTAINER_B64URL, 143_134);
+    assert_eq!(MAX_CONTAINER_B64URL, 146_547);
     assert_eq!(URL_SAFE_NO_PAD.encode(&largest).len(), MAX_CONTAINER_B64URL);
     assert!(URL_SAFE_NO_PAD.encode(&too_large).len() > MAX_CONTAINER_B64URL);
 
@@ -337,5 +337,5 @@ fn published_list_vectors_replay_through_the_delivery_reader() {
             grants += 1;
         }
     }
-    assert_eq!(grants, 70);
+    assert_eq!(grants, 198);
 }

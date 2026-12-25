@@ -58,8 +58,8 @@ pub(crate) const TAP_SIGN: &str = "approver.tap_sign";
 pub(crate) const TAP_DELETE: &str = "approver.tap_key_delete";
 /// `approver.sign` also signs a `fleet-deny-lift/v1` record, with `denies` beside it.
 pub(crate) const LIFT_CAPABILITY: &str = "approver-sign-lift/v1";
-// The manifest names no capability for the tap key while the vault finds no permission
-// everyday and so signs nothing with it.
+/// The vault holds the second key, which signs everyday permissions without a question.
+pub(crate) const TAP_CAPABILITY: &str = "approver-tap-key/v1";
 
 const REGISTER: &str = "callosum.vault_approval_key_register";
 const REMOVE: &str = "callosum.vault_approval_key_remove";

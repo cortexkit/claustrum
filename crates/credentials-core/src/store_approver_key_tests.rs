@@ -970,7 +970,7 @@ fn approver_text_reads_a_card_only_with_the_list_of_all_its_parts() {
 }
 
 #[test]
-fn approver_text_reads_2_to_32_parts_and_refuses_33() {
+fn approver_text_reads_2_to_64_parts_and_refuses_65() {
     let rig = Rig::new("approver-card-limit");
     let fp = rig.fingerprint.as_str();
     let connection = || {
@@ -981,16 +981,16 @@ fn approver_text_reads_2_to_32_parts_and_refuses_33() {
     let mixed = |count| texts::card(fp, texts::automation_grants(count), Some(connection()));
     for (text, permissions) in [
         (records(2), 2),
-        (records(32), 32),
+        (records(64), 64),
         (mixed(1), 2),
-        (mixed(31), 32),
+        (mixed(63), 64),
     ] {
         let question = rig.question(&text);
         let count = format!(" {permissions} permissions, listed in Alfonso.");
         assert!(question.ends_with(&count), "{question}");
     }
-    rig.refuses_part(&records(33), None, "33 records");
-    rig.refuses_part(&mixed(32), None, "32 records and an envelope");
+    rig.refuses_part(&records(65), None, "65 records");
+    rig.refuses_part(&mixed(64), None, "64 records and an envelope");
 }
 
 /// The first two permissions stand in the question if both fit, otherwise the first one.

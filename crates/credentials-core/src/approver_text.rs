@@ -83,7 +83,7 @@ fn need(ok: bool) -> Read<()> {
 }
 
 /// How many records, and the envelope with them, one signature can cover.
-pub const MAX_CARD_DIGESTS: usize = 32;
+pub use cortexkit_fleet_records::MAX_DIGESTS as MAX_CARD_DIGESTS;
 
 /// The text to sign, and the documents that it names only by digest.
 #[derive(Clone, Default)]
@@ -1044,22 +1044,12 @@ pub enum TapRefusal {
     NotEveryday,
 }
 
-/// Whether a press is enough for this permission.
-///
-/// This is to be the answer of `everyday(&GrantPayload)` in `cingulate-grant`, which every
-/// guard asks as well. No published version has that function yet, so nothing is everyday.
-/// The vault never decides this by a list of its own: two lists would come to differ.
-pub(super) fn is_everyday(_payload: &GrantPayload) -> bool {
-    false
-}
-
 /// Read `text` completely for the second key with `fingerprint`. Nobody reads a question
 /// here, so anything but one plain permission is refused.
 pub(super) fn check_tap_text(
     fingerprint: &str,
     now_ms: u64,
     text: &TapText,
-    everyday: impl Fn(&GrantPayload) -> bool,
 ) -> Result<(), TapRefusal> {
     let read = permission_record(now_ms, &text.statement, &text.payload)
         .map_err(|_| TapRefusal::NotSignable)?;
@@ -1071,8 +1061,12 @@ pub(super) fn check_tap_text(
     {
         return Err(TapRefusal::NotSignable);
     }
-    // For what the vault itself guards, nothing is everyday, whatever the library says.
-    if read.payload.issuer() == crate::contract::MODULE_ID || !everyday(&read.payload) {
+    // Whether a press is enough is the library's answer, because every guard asks it too: a
+    // list of the vault's own would come to differ. For what the vault itself guards, nothing
+    // is everyday, whatever the library says.
+    if read.payload.issuer() == crate::contract::MODULE_ID
+        || !cingulate_grant::everyday(&read.payload)
+    {
         return Err(TapRefusal::NotEveryday);
     }
     Ok(())

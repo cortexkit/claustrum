@@ -2809,8 +2809,8 @@ fn delivery_decode_accepts_a_container_at_the_byte_cap_and_refuses_one_byte_more
     // JSON allows trailing whitespace, so padding a real container isolates the
     // length check from the envelope parser, which refuses with the same code.
     // The number is written out, so that a change of the library's limit shows up here.
-    assert!(bytes.len() < 107_350);
-    bytes.resize(107_350, b' ');
+    assert!(bytes.len() < 109_910);
+    bytes.resize(109_910, b' ');
     assert!(delivery::Delivery::decode(&bytes).is_ok());
     bytes.push(b' ');
     assert_eq!(

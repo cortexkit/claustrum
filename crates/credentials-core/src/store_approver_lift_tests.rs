@@ -596,10 +596,7 @@ fn approver_tap_key_never_signs_a_lift() {
             statement: text.statements[0].clone(),
             payload,
         };
-        // Also if the library called everything everyday.
-        let signed = rig
-            .store
-            .sign_if_everyday(MACHINE, NOW_MS, &tapped, |_| true);
+        let signed = rig.store.sign_approver_tap_text(MACHINE, NOW_MS, &tapped);
         assert_eq!(signed.unwrap(), Err(TapRefusal::NotSignable));
     }
     let audit = rig.store.read_audit(None).unwrap();

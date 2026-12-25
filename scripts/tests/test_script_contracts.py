@@ -1886,7 +1886,7 @@ printf '{"packages":[{"name":"other","version":"9.9.9"},{"name":"credentials-mod
             {'os': 'ubuntu', 'runner': 'ubuntu-latest'},
             {'os': 'windows', 'runner': 'windows-latest', 'windows_shard': 'core'},
             {'os': 'windows', 'runner': 'windows-latest', 'windows_shard': 'module', 'label': 'windows-module'},
-            {'os': 'macos', 'runner': 'macos-latest', 'macos_shard': 'core'},
+            {'os': 'macos', 'runner': 'macos-15', 'macos_shard': 'core'},
             {'os': 'macos', 'runner': 'macos-latest', 'macos_shard': 'module', 'label': 'macos-module'},
         ])
         steps = {step.get('name'): step for step in job['steps']}

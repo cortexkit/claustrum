@@ -454,7 +454,9 @@ async fn containers_from_answers_that_approvals_refuses_bring_no_grant() {
         assert_eq!(
             answers,
             [
-                ("33-digests", undecodable.clone()),
+                // Recorded when 32 was the most. A list can have 64 now, so it is read,
+                // and the signature is the one over the two real digests.
+                ("33-digests", invalid.clone()),
                 ("descending-digests", undecodable.clone()),
                 ("digest-of-a-record-missing", invalid.clone()),
                 ("digests-missing", invalid.clone()),

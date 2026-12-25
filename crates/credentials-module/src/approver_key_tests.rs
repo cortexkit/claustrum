@@ -624,12 +624,12 @@ async fn approver_parameters_are_closed() {
                 json!({"envelope_b64url":"AA", "statements_b64url":vec!["AA"; 17]}),
             ),
         ),
-        (SIGN, with_envelope(32)),
+        (SIGN, with_envelope(64)),
         (SIGN, with("input_b64url", json!("not base64!"))),
         (SIGN, with("statements_b64url", json!([]))),
         (
             SIGN,
-            with("statements_b64url", json!(vec![one.clone(); 33])),
+            with("statements_b64url", json!(vec![one.clone(); 65])),
         ),
     ] {
         let (kind, body) = rig.call_on(DESKTOP, method, params.clone()).await;
@@ -638,8 +638,8 @@ async fn approver_parameters_are_closed() {
     }
     // As many as a card can have are read, and refused for not belonging to this text.
     for params in [
-        with("statements_b64url", json!(vec![&one; 32])),
-        with_envelope(31),
+        with("statements_b64url", json!(vec![&one; 64])),
+        with_envelope(63),
     ] {
         assert_eq!(rig.call(SIGN, params).await, not_signable(Value::Null));
     }
@@ -1513,33 +1513,48 @@ async fn approver_signs_a_card_and_the_second_key_after_one_question() {
     assert!(rig.asked().is_empty());
 }
 
-/// The library doesn't say yet what is everyday, so a readable permission is refused, too.
+/// The parameters of `approver.tap_sign` for one permission.
+fn tap_params(fp: &str, input: texts::Grant, at: u64) -> Value {
+    let text = texts::permission_at(fp, input, at);
+    json!({
+        "input_b64url": URL_SAFE_NO_PAD.encode(&text.input),
+        "statement_b64url": URL_SAFE_NO_PAD.encode(&text.statements[0]),
+        "payload_b64url": URL_SAFE_NO_PAD.encode(&text.payloads.unwrap()[0]),
+    })
+}
+
 #[tokio::test]
-async fn approver_tap_sign_finds_nothing_everyday_yet() {
+async fn approver_tap_sign_signs_an_everyday_permission_and_asks_nobody() {
     let mut rig = Rig::new(127);
     let now = callosum_fleet::now_ms();
-    let params = |fp: &str, issuer: &str, at: u64| {
-        let mut input = texts::one_bot();
-        input.issuer = issuer.into();
-        let text = texts::permission_at(fp, input, at);
-        json!({
-            "input_b64url": URL_SAFE_NO_PAD.encode(&text.input),
-            "statement_b64url": URL_SAFE_NO_PAD.encode(&text.statements[0]),
-            "payload_b64url": URL_SAFE_NO_PAD.encode(&text.payloads.unwrap()[0]),
-        })
-    };
-    let missing = params(&"cd".repeat(32), "plexus", now);
+    let connection = texts::one_connection;
+    let missing = tap_params(&"cd".repeat(32), connection(), now);
     assert_eq!(
         rig.call(TAP_SIGN, missing).await,
         error("approver_key_missing", "permanent")
     );
     let first = fingerprint(&rig.create().await);
-    let tap = fingerprint(&rig.create_tap_key().await);
-    for issuer in ["plexus", "claustrum"] {
+    let public_key = rig.create_tap_key().await;
+    let tap = fingerprint(&public_key);
+
+    let params = tap_params(&tap, connection(), now);
+    let input = URL_SAFE_NO_PAD
+        .decode(params["input_b64url"].as_str().unwrap())
+        .unwrap();
+    let signed = rig.call(TAP_SIGN, params).await;
+    verified(&signed, &input, &public_key);
+    assert_eq!(signed.as_object().unwrap().len(), 1);
+    assert_eq!(rig.audited("approver_tap_signed").len(), 1);
+
+    let mut own = connection();
+    own.issuer = "claustrum".into();
+    let mut bot = texts::one_bot();
+    bot.issuer = "plexus".into();
+    for (why, input) in [("the vault's own", own), ("a bot", bot)] {
         assert_eq!(
-            rig.call(TAP_SIGN, params(&tap, issuer, now)).await,
+            rig.call(TAP_SIGN, tap_params(&tap, input, now)).await,
             error("not_everyday", "permanent"),
-            "{issuer}"
+            "{why}"
         );
     }
     // Taking back a "Don't allow" takes the first key, also with everything in its place.
@@ -1551,21 +1566,15 @@ async fn approver_tap_sign_finds_nothing_everyday_yet() {
     });
     // An unreadable text and the first key's text are refused for what they are.
     for params in [
-        params(&first, "plexus", now),
-        params(&tap, "plexus", now + 600_000),
+        tap_params(&first, connection(), now),
+        tap_params(&tap, connection(), now + 600_000),
         json!({"input_b64url":"AA", "statement_b64url":"AA", "payload_b64url":"AA"}),
         lift,
     ] {
         assert_eq!(rig.call(TAP_SIGN, params).await, not_signable(Value::Null));
     }
     assert!(rig.asked().is_empty());
-    assert!(rig.audited("approver_tap_signed").is_empty());
-    assert!(!crate::manifest("claustrum", None)
-        .capabilities
-        .unwrap()
-        .provides
-        .iter()
-        .any(|capability| capability.starts_with("approver-tap-key/")));
+    assert_eq!(rig.audited("approver_tap_signed").len(), 1);
 }
 
 /// The second key is replaced while the person reads the question about the old one.

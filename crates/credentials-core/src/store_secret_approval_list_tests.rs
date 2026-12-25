@@ -156,13 +156,13 @@ fn desktop_setup(tag: &str) -> (TestTempDir, EncryptedStore) {
 }
 
 #[test]
-fn a_list_that_holds_the_envelope_answers_for_p256_and_rsa_with_2_and_32_digests() {
+fn a_list_that_holds_the_envelope_answers_for_p256_and_rsa_with_2_and_64_digests() {
     let (_root, store) = fleet_setup("list-accepts");
     for (device, others) in [
         (Device::P256(consent()), 1),
-        (Device::P256(consent()), 31),
+        (Device::P256(consent()), 63),
         (Device::rsa(), 1),
-        (Device::rsa(), 31),
+        (Device::rsa(), 63),
     ] {
         count_key(&store, &device, false);
         let before = grants(&store);
@@ -216,13 +216,13 @@ fn a_list_without_the_envelope_or_of_a_wrong_shape_is_approval_invalid() {
         reversed.reverse();
         let mut upper = digests.clone();
         upper[0] = upper[0].to_uppercase();
-        let mut long = records(32);
+        let mut long = records(64);
         long.push(own.clone());
         long.sort();
         for (name, digests) in [
             ("empty", vec![]),
             ("one digest", vec![own.clone()]),
-            ("33 digests", long),
+            ("65 digests", long),
             ("not ascending", reversed),
             ("a digest twice", vec![own.clone(), own.clone()]),
             ("uppercase", upper),

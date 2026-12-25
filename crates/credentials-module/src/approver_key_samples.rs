@@ -6,6 +6,7 @@ use super::*;
 
 const DIR: &str = "tests/fixtures/approver-key-v1";
 const LIFT_DIR: &str = "tests/fixtures/approver-sign-lift-v1";
+const TAP_DIR: &str = "tests/fixtures/approver-tap-key-v1";
 
 #[derive(Default)]
 struct Recorder(Vec<Value>);
@@ -306,11 +307,209 @@ async fn approver_sign_lift_pins_producer_samples() {
             "cases": record.0,
         }),
     );
-    // Whoever copies the samples compares them with the digest in the contract.
-    let sums = Path::new(env!("CARGO_MANIFEST_DIR")).join(LIFT_DIR);
+    digest_is_in_the_contract(LIFT_DIR);
+}
+
+/// Whoever copies the samples compares them with the digest in the contract.
+fn digest_is_in_the_contract(dir: &str) {
+    let sums = Path::new(env!("CARGO_MANIFEST_DIR")).join(dir);
     let sums = fingerprint(&fs::read(sums.join("SHA256SUMS")).unwrap());
     let contract = include_str!("../../../docs/wire-contract-v1.md");
     assert!(contract.contains(&format!("`{sums}`")), "{sums}");
+}
+
+/// The second key from its making to its end, the first key's word for it, and what it signs.
+#[tokio::test]
+async fn approver_tap_key_pins_producer_samples() {
+    let mut record = Recorder::default();
+    let mut rig = Rig::new(142);
+    let empty = || json!({});
+    let at = NOW as u64;
+    let connection = texts::one_connection;
+    record
+        .call(&mut rig, "status-without-a-key", TAP_STATUS, empty())
+        .await;
+    let early = tap_params(&"cd".repeat(32), connection(), at);
+    record
+        .call(&mut rig, "refused-sign-without-a-key", TAP_SIGN, early)
+        .await;
+    let body = record
+        .call(&mut rig, "create-before-the-first-key", TAP_CREATE, empty())
+        .await;
+    assert!(body["result"].get("statement_b64url").is_none());
+
+    let public_key = rig.create().await;
+    let fp = fingerprint(&public_key);
+    let held = record
+        .call(&mut rig, "status-with-both-keys", TAP_STATUS, empty())
+        .await["result"]
+        .clone();
+    let again = record
+        .call(&mut rig, "create-again", TAP_CREATE, empty())
+        .await;
+    assert_eq!(again["result"], held);
+    let bytes = |member: &str| {
+        URL_SAFE_NO_PAD
+            .decode(held[member].as_str().unwrap())
+            .unwrap()
+    };
+    let tap_key = bytes("public_key_b64url");
+    let tap = fingerprint(&tap_key);
+    let statement = bytes("statement_b64url");
+
+    let alone = ApproverText {
+        input: statement.clone(),
+        statements: vec![statement.clone()],
+        ..ApproverText::default()
+    };
+    let body = record
+        .call(
+            &mut rig,
+            "first-key-signs-the-statement",
+            SIGN,
+            params(&alone),
+        )
+        .await;
+    verified(&body["result"], &statement, &public_key);
+    let mut card = texts::permission(&fp, connection());
+    card.tap_statement = Some(statement);
+    let body = record
+        .call(
+            &mut rig,
+            "first-key-signs-a-card-and-the-statement",
+            SIGN,
+            params(&card),
+        )
+        .await;
+    assert_eq!(body["result"].as_object().unwrap().len(), 2, "{body}");
+
+    let with_rows = |rows| {
+        let mut input = connection();
+        input.rows = rows;
+        input
+    };
+    for (case, input) in [
+        ("sign-a-connection", connection()),
+        (
+            "sign-a-website",
+            with_rows(vec![texts::website_row("domain:x.test")]),
+        ),
+    ] {
+        let params = tap_params(&tap, input, at);
+        let input = URL_SAFE_NO_PAD
+            .decode(params["input_b64url"].as_str().unwrap())
+            .unwrap();
+        let body = record.call(&mut rig, case, TAP_SIGN, params).await;
+        verified(&body["result"], &input, &tap_key);
+        assert!(record.0.last().unwrap()["question"].is_null(), "{case}");
+    }
+
+    let mut bot = texts::one_bot();
+    bot.issuer = "plexus".into();
+    let mut own = connection();
+    own.issuer = "claustrum".into();
+    let mut keep = connection();
+    keep.decision = texts::GrantDecision::KeepExisting;
+    let beside = vec![connection().rows.remove(0), texts::website_row("public")];
+    let mut spaced = tap_params(&tap, connection(), at);
+    spaced["statement_b64url"] = tap_params(&tap, own.clone(), at)["statement_b64url"].clone();
+    for (case, params, code) in [
+        ("a-bot", tap_params(&tap, bot, at), "not_everyday"),
+        (
+            "all-websites",
+            tap_params(&tap, with_rows(vec![texts::website_row("public")]), at),
+            "not_everyday",
+        ),
+        (
+            "one-row-of-two",
+            tap_params(&tap, with_rows(beside), at),
+            "not_everyday",
+        ),
+        (
+            "for-the-vault-itself",
+            tap_params(&tap, own, at),
+            "not_everyday",
+        ),
+        (
+            "for-the-first-key",
+            tap_params(&fp, connection(), at),
+            "text_not_signable",
+        ),
+        (
+            "another-decision",
+            tap_params(&tap, keep, at),
+            "text_not_signable",
+        ),
+        ("another-record", spaced, "text_not_signable"),
+        // The year 2100, which is ahead of every clock that runs this test.
+        (
+            "dated-ahead",
+            tap_params(&tap, connection(), 4_102_444_800_000),
+            "text_not_signable",
+        ),
+    ] {
+        let case = format!("refused-sign-{case}");
+        let body = record.call(&mut rig, &case, TAP_SIGN, params).await;
+        assert_eq!(body["result"]["error"]["code"], code, "{case}");
+        assert!(record.0.last().unwrap()["question"].is_null(), "{case}");
+    }
+    record
+        .call(
+            &mut rig,
+            "refused-sign-invalid-params",
+            TAP_SIGN,
+            json!({"input_b64url":"AA"}),
+        )
+        .await;
+    let sign = tap_params(&tap, connection(), at);
+    for (caller, channel) in [
+        ("fed-phone", PHONE),
+        ("fed-app", PAIRED_APP),
+        ("direct-without-the-mark", UNMARKED),
+    ] {
+        for (method, params) in [
+            (TAP_STATUS, empty()),
+            (TAP_CREATE, empty()),
+            (TAP_SIGN, sign.clone()),
+            (TAP_DELETE, empty()),
+        ] {
+            let case = format!("not-found-{caller}-{method}");
+            record
+                .call_on(&mut rig, &case, caller, channel, method, params)
+                .await;
+        }
+    }
+
+    record
+        .call(&mut rig, "delete-the-first-key", DELETE, empty())
+        .await;
+    let body = record
+        .call(
+            &mut rig,
+            "status-after-the-first-key-went",
+            TAP_STATUS,
+            empty(),
+        )
+        .await;
+    assert_eq!(body["result"]["state"], "none");
+    rig.create().await;
+    rig.create_tap_key().await;
+    record.call(&mut rig, "delete", TAP_DELETE, empty()).await;
+
+    pin(
+        TAP_DIR,
+        &json!({
+            "format": "approver-tap-key-v1",
+            "approval_public_key_b64url": URL_SAFE_NO_PAD.encode(&public_key),
+            "approval_key_fingerprint": fp,
+            "tap_public_key_b64url": URL_SAFE_NO_PAD.encode(&tap_key),
+            "tap_key_fingerprint": tap,
+            "computer": MEMBER,
+            "machine_id": MACHINE,
+            "cases": record.0,
+        }),
+    );
+    digest_is_in_the_contract(TAP_DIR);
 }
 
 async fn record_sign_refusals(
@@ -445,7 +644,7 @@ async fn record_card_refusals(record: &mut Recorder, rig: &mut Rig, fp: &str) {
     envelope["decision"] = json!("deny");
     part.envelope = texts::jcs(&envelope);
     texts::relist(fp, &mut denied);
-    let too_many = texts::card(fp, texts::automation_grants(33), None);
+    let too_many = texts::card(fp, texts::automation_grants(65), None);
     for (case, text) in [
         ("refused-sign-card-one-bad-record", bad_record),
         ("refused-sign-card-digest-twice", with_list(&twice)),
@@ -453,7 +652,7 @@ async fn record_card_refusals(record: &mut Recorder, rig: &mut Rig, fp: &str) {
         ("refused-sign-card-payload-missing", missing_payload),
         ("refused-sign-card-list-of-one", one),
         ("refused-sign-card-envelope-denies", denied),
-        ("refused-sign-card-33-records", too_many),
+        ("refused-sign-card-65-records", too_many),
     ] {
         record.call(rig, case, SIGN, params(&text)).await;
     }

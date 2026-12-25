@@ -24,7 +24,6 @@ use crate::{
     envelope::{self, RecordBinding},
     KeyId, MasterKey,
 };
-use cingulate_grant::GrantPayload;
 use cortexkit_fleet_records::fingerprint;
 
 #[path = "approver_text.rs"]
@@ -439,17 +438,6 @@ impl EncryptedStore {
         now_ms: u64,
         tapped: &TapText,
     ) -> Result<Result<Vec<u8>, TapRefusal>, StoreOpError> {
-        self.sign_if_everyday(machine, now_ms, tapped, text::is_everyday)
-    }
-
-    /// `everyday` is a parameter so that tests can sign before the library has an answer.
-    fn sign_if_everyday(
-        &self,
-        machine: &str,
-        now_ms: u64,
-        tapped: &TapText,
-        everyday: fn(&GrantPayload) -> bool,
-    ) -> Result<Result<Vec<u8>, TapRefusal>, StoreOpError> {
         self.fenced_write(|tx| {
             let Some(row) = read_row(tx, Purpose::Tap)? else {
                 return Ok(Err(TapRefusal::KeyMissing));
@@ -458,7 +446,7 @@ impl EncryptedStore {
                 return Ok(Err(TapRefusal::KeyMissing));
             };
             let own = fingerprint(&row.public_key);
-            if let Err(refusal) = text::check_tap_text(&own, now_ms, tapped, everyday) {
+            if let Err(refusal) = text::check_tap_text(&own, now_ms, tapped) {
                 return Ok(Err(refusal));
             }
             let signature: Signature = key.sign(&tapped.input);

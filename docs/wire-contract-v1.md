@@ -5977,7 +5977,7 @@ JSON (RFC 8785) of
 {"digests":["<sha256>",…],"kind":"signature-list/v1","signer":{"fingerprint":"<64 hex>","key":"device"}}
 ```
 
-`digests` holds 2 to 32 digests of 64 lowercase hex characters, each greater than the one
+`digests` holds 2 to 64 digests of 64 lowercase hex characters, each greater than the one
 before it. A digest is the SHA-256 of the exact bytes: of the record as decoded from
 `record_b64url`, or of the envelope as decoded from `envelope_b64url`. One signed thing alone
 keeps its own form, so a list of one is refused.
@@ -11368,7 +11368,7 @@ once after the answer. It accepts:
 | `input` | `statements_b64url` | `payloads_b64url` | `envelope` |
 |---|---|---|---|
 | `fleet-signature/v1`: the `cortexkit_fleet_records` signing input of one `fleet-grant/v1` record, signer `device` with this key's fingerprint | the record's canonical bytes | its grant payload | absent |
-| `signature-list/v1`: a card with 2 to 32 signed things | the card's records, in its order | one payload for each record, in the same order | the card's `ck-secret-use-envelope/v1`, if it has one |
+| `signature-list/v1`: a card with 2 to 64 signed things | the card's records, in its order | one payload for each record, in the same order | the card's `ck-secret-use-envelope/v1`, if it has one |
 | `fleet-signature/v1`: the signing input of one `fleet-deny-lift/v1` record, with the same signer | the lift's canonical bytes | absent; [`denies`](#taking-back-a-lasting-dont-allow) stands beside it | absent |
 | `ck-secret-use-envelope/v1` | one statement for each item, in the order of the items | absent | absent |
 | `ck-manifest-binding-envelope/v1`, `ck-vault-access-envelope/v1`, `ck-vault-recovery-passkey-envelope/v1` | the one statement | absent | absent |
@@ -11517,11 +11517,16 @@ marked Alfonso gets the uniform `not_found` before parameter decoding.
 | `approver.tap_sign` | `{input_b64url, statement_b64url, payload_b64url}` | `{signature_b64url}` |
 | `approver.tap_key_delete` | `{}` | `{state:"none"}` |
 
-**Not ready to use yet.** Which permissions are everyday is decided by one function of the
-library `cingulate-grant` that every guard calls. No published version has it, so this vault
-finds nothing everyday, and `approver.tap_sign` refuses every permission with
-`not_everyday`. The capability `approver-tap-key/v1` comes with the first version that signs.
-A caller doesn't offer any of this before the manifest lists it.
+A vault that signs with this key lists the capability `approver-tap-key/v1`. A caller offers
+none of this before the manifest lists it.
+
+**Everyday** is what one function of the library `cingulate-grant` says, `everyday`, which
+every guard calls, too. It is true only if every row lets an agent or a project use a plugin,
+an account that is connected through a plugin or a place in it, or one website or a domain
+with everything below it in the agent's browser. Secrets, saved keys, bots, email addresses,
+all public websites, folders, other abilities and automations need the first key. A later
+version of the library can say yes to more. A permission that only some vaults and guards
+find everyday is not refused for good by the others: they wait for their update.
 
 **Making it** asks nobody and registers nothing. The key is worth nothing until the first
 key has signed for it, and the desktop app brings that signature to Connected Devices. So
@@ -11579,7 +11584,7 @@ frame. The first failed check in this table decides the refusal; all are `perman
 |---|---|
 | `approver_key_missing` | This vault holds no tap key |
 | `text_not_signable` | The record or payload can't be read completely or don't belong together, another key's fingerprint, an issue time more than two minutes ahead, another decision, or another text: a list of several, a lift, a "Don't allow", a setting, an envelope or a removal |
-| `not_everyday` | The permission needs the first key and "Verify it's you". Always so for the issuer `claustrum` |
+| `not_everyday` | One of its rows needs the first key and "Verify it's you". Always so for the issuer `claustrum` |
 
 A failed store refuses `store_error` (`transient`) and nothing is signed. Whether a press is
 enough on this computer at all is a setting that Approvals and each guard look at; the vault
@@ -11597,6 +11602,10 @@ It is kept like the first key: sealed in the same table, in no list, grant, hand
 transfer, and always dropped by a restore from a backup. Creation, each signature and
 deletion write one audit row; a signature's row (`approver_tap_signed`) holds the SHA-256
 of `input`.
+
+Recorded calls:
+[`approver-tap-key-v1`](../crates/credentials-module/tests/fixtures/approver-tap-key-v1/).
+The SHA-256 of its `SHA256SUMS` is `046b677f17c71e5cc02cf1b24f41c16939c6c011250f1cf34addf6489dccdc9e`.
 
 ### Fleet record guard (`fleet-guard/v1`)
 

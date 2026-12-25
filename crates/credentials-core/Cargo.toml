@@ -107,9 +107,9 @@ cortexkit-store = { workspace = true }
 cortexkit-lease = { workspace = true }
 cortexkit-store-types = { workspace = true }
 cortexkit-paths = { workspace = true }
-cortexkit-fleet-records = "=0.2.4"
+cortexkit-fleet-records = "=0.2.5"
 fusiform-protocol = { workspace = true }
-cingulate-grant = "=0.6.1"
+cingulate-grant = "=0.6.2"
 rusqlite = { workspace = true }
 # tokio for the engine's per-credential single-flight async lock (sync feature is
 # enough here; the binary brings the full runtime).
@@ -155,7 +155,7 @@ linux-keyutils = "0.2.6"
 [dev-dependencies]
 ml-kem = { version = "=0.2.3", features = ["deterministic"] }
 claustrum-providers = { path = "../claustrum-providers", features = ["test-support"] }
-cortexkit-fleet-records = { version = "=0.2.4", features = ["test-vectors"] }
+cortexkit-fleet-records = { version = "=0.2.5", features = ["test-vectors"] }
 cortexkit-test-support = { workspace = true }
 tokio = { workspace = true, features = ["test-util"] }
 proptest = { workspace = true }

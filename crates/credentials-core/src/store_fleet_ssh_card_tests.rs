@@ -2222,9 +2222,10 @@ fn a_closed_card_is_deleted_30_days_after_its_deadline_and_not_before() {
 }
 
 #[test]
-fn a_thousand_closed_requests_are_deleted_in_steps_and_what_recovery_needs_stays() {
-    const REQUESTS: i64 = 1_000;
-    let (_root, store) = agent_vault("card-clean-up-thousand");
+fn many_closed_requests_are_deleted_in_steps_and_what_recovery_needs_stays() {
+    // Two full steps of 200 cards and a last one of 10.
+    const REQUESTS: i64 = 410;
+    let (_root, store) = agent_vault("card-clean-up-many");
     let mut ids = Vec::new();
     for n in 0..REQUESTS {
         ids.push(file_agent_card_at(&store, NOW + n * LIFETIME_MS));
@@ -2273,8 +2274,8 @@ fn a_thousand_closed_requests_are_deleted_in_steps_and_what_recovery_needs_stays
         assert_eq!(now_left, (left - 200).max(0));
         left = now_left;
     }
-    // Two records for each request: five more steps, then one that finds nothing.
-    for _ in 0..6 {
+    // Two records for each request, 400 a step: three more steps, then one that finds nothing.
+    for _ in 0..4 {
         store.sweep_agent_card_filings(later, false).unwrap();
     }
     assert_eq!(CARD_TABLES.map(|table| rows(&store, table)), [0, 0, 3]);

@@ -26,7 +26,17 @@ pub(crate) struct Home {
 }
 
 impl Home {
+    /// The home of a new vault. Its empty store has every schema step done, so the first
+    /// start doesn't run them.
     pub(crate) fn new() -> Self {
+        let home = Self::fresh();
+        let store = credentials_core::test_support::open_ready_sqlite(&home.descriptor());
+        drop(store.unwrap());
+        home
+    }
+
+    /// The home of a vault that has a key and no store yet.
+    fn fresh() -> Self {
         static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         let root = TestTempDir::new(format!(
             "new-vault-mode-{}-{}",
@@ -270,7 +280,7 @@ fn no_root() -> (FrameType, Value) {
 
 #[tokio::test(start_paused = true)]
 async fn a_fresh_home_has_cards_before_the_first_route_is_served() {
-    let home = Home::new();
+    let home = Home::fresh();
     let mut start = home.start(ASKS, false).await;
     let ask = start.asked().await;
     // While the question is open the vault answers probes, but binds no route. The frame

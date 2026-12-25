@@ -226,7 +226,7 @@ impl KeyFile {
             source: KeySource::OperatorPath { path: path.clone() },
         };
         let key = resolver::bootstrap(&config).unwrap();
-        let sqlite = cortexkit_store::open_sqlite(&descriptor(dir)).unwrap();
+        let sqlite = credentials_core::test_support::open_ready_sqlite(&descriptor(dir)).unwrap();
         EncryptedStore::migrate_with_key(&sqlite, &key).unwrap();
         drop(EncryptedStore::open(sqlite, copy(&key)).unwrap());
         std::fs::remove_file(&path).unwrap();

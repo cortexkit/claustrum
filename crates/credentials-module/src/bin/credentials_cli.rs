@@ -4158,7 +4158,9 @@ mod tests {
     /// the sign-ins the vault offers.
     #[test]
     fn a_closed_vault_folder_is_told_in_a_sentence_and_other_faults_keep_theirs() {
-        let told = |kind| CliError::MasterKey(MasterKeyError::Io(kind.into())).to_string();
+        let told = |kind: std::io::ErrorKind| {
+            CliError::MasterKey(MasterKeyError::Io(kind.into())).to_string()
+        };
         let closed = told(std::io::ErrorKind::PermissionDenied);
         assert!(
             closed.contains("isn't allowed to read the vault's folder"),

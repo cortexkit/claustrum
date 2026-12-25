@@ -147,5 +147,9 @@ chacha20poly1305 = { workspace = true }
 ml-kem = { version = "=0.2.3", features = ["deterministic", "zeroize"] }
 
 [target.'cfg(windows)'.dev-dependencies]
+cortexkit-windows-program-info = "0.1"
 # Opens a real Windows console for the sign-in tests, which a pipe can't stand in for.
 portable-pty = { version = "=0.9.0", default-features = false }
+
+[build-dependencies]
+cortexkit-windows-program-info = "0.1"

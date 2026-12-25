@@ -194,7 +194,7 @@ supervisor core first by construction. The binaries live in
 `~/.local/share/cortexkit/bin/`, with `ck-auth` also symlinked into `~/.local/bin/` for the
 `ck` dispatcher.
 
-**Claustrum releases require subc-core (the supervisor core), version 0.25.36 or newer.**
+**Claustrum releases require subc-core (the supervisor core), version 0.25.37 or newer.**
 Before installing v0.6.0, run `ck upgrade` to get that core. Do this before `ck setup claustrum` or a release-page install.
 
 The supervisor runs the daemon from its `subc.jsonc`, with the vault module marked

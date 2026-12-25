@@ -1110,11 +1110,11 @@ async fn fleet_desktop_key_changes_reevaluate_held_records_and_commit_with_audit
 
 #[test]
 fn fleet_guard_container_length_matches_the_carrier_bound() {
-    let at_cap = "A".repeat(143_134);
+    let at_cap = "A".repeat(146_547);
     assert!(decode_container(&at_cap).is_some());
-    assert_eq!(URL_SAFE_NO_PAD.decode(&at_cap).unwrap().len(), 107_350);
-    // One or two more characters still make valid base64url, so only the cap refuses them.
-    for more in ["A", "AA"] {
+    assert_eq!(URL_SAFE_NO_PAD.decode(&at_cap).unwrap().len(), 109_910);
+    // One or three more characters still make valid base64url, so only the cap refuses them.
+    for more in ["A", "AAA"] {
         let longer = format!("{at_cap}{more}");
         assert!(URL_SAFE_NO_PAD.decode(&longer).is_ok());
         assert!(decode_container(&longer).is_none());

@@ -393,7 +393,7 @@ async fn fleet_card_answer_applies_only_the_chosen_alternative_from_its_exact_co
 /// those bytes. One byte more is no answer.
 #[tokio::test]
 async fn fleet_card_answer_takes_the_largest_list_container_and_refuses_one_byte_more() {
-    for (length, applies) in [(107_350, true), (107_351, false)] {
+    for (length, applies) in [(109_910, true), (109_911, false)] {
         let mut t = Answers::new().await;
         let head = fleet_agent_card_head("H", 1);
         let body = t.file(&head, "scope", t.now).await;

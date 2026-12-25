@@ -31,6 +31,10 @@ pub(super) fn request_admin_status_with_schema(
     Ok((result, schema))
 }
 
+/// Set in a report that was read beside a running vault that is closed. Such a vault serves
+/// nothing, whatever the stored states say.
+const VAULT_CLOSED: &str = "vault_closed";
+
 fn request_inventory_report(
     global: &GlobalArgs,
     include_conflicts: bool,
@@ -38,6 +42,7 @@ fn request_inventory_report(
     let op = AdminOpBody::Status {
         v: ADMIN_OP_SCHEMA_V1,
     };
+    let mut closed = false;
     if let Some(conn_path) = &global.subc_conn {
         match admin_client::commit(
             &global.data_dir,
@@ -69,6 +74,7 @@ fn request_inventory_report(
             // why the vault serves nothing now.
             admin_client::RouteCommit::VaultClosed(m) => {
                 eprintln!("{m}\n(reading plaintext metadata directly)");
+                closed = true;
             }
             admin_client::RouteCommit::NoLiveModule(m) => {
                 // NOT the lease path: read verbs do not take the writer lease, and the
@@ -168,6 +174,9 @@ fn request_inventory_report(
         &mut result,
         credentials_core::store::settings_ref_sets_read_only(&db),
     );
+    if closed {
+        result[VAULT_CLOSED] = true.into();
+    }
     Ok((
         result,
         meta_schema.or(grant_schema),
@@ -566,7 +575,11 @@ pub(super) fn cmd_status(global: &GlobalArgs, args: &[String]) -> Result<(), Cli
         return Ok(());
     }
 
-    println!("vault: {status} ({serving}/{total} serving)");
+    if result[VAULT_CLOSED] == true {
+        println!("vault: closed (0/{total} serving)");
+    } else {
+        println!("vault: {status} ({serving}/{total} serving)");
+    }
     if let Some(copy) = catalog_copy {
         println!(
             "Model Catalog copy: rates_version={}, last confirmed {}s ago",

@@ -18,6 +18,7 @@ use std::{
 
 const WAITING: &str = "waiting for you to verify it's you";
 const STOP_HINT: &str = "Stop the vault and run the command again.";
+const TIMEOUT_HINT: &str = "Nobody answered in time. Run the command again.";
 const PREPARE: &str = "recovery.key_create_prepare";
 const FILE: &str = "recovery.password_file_create";
 const CONFIRM: &str = "recovery.key_create_confirm";
@@ -283,10 +284,17 @@ fn committed(outcome: RouteCommit, action: Action, method: &str) -> Result<Value
 
 fn refusal(method: &str, message: String) -> CliError {
     if let Some(error) = CliError::route_approval_refusal(&message) {
-        return if matches!(error, CliError::Approval(ApprovalRefusal::Unavailable(_))) {
-            error.with_hint(STOP_HINT.into())
-        } else {
-            error
+        return match &error {
+            CliError::Approval(ApprovalRefusal::Unavailable(reason)) => {
+                // Without the vault nothing has to be asked. That helps when asking is
+                // impossible, not when somebody was only too slow.
+                let hint = match reason.as_str() {
+                    "timeout" => TIMEOUT_HINT,
+                    _ => STOP_HINT,
+                };
+                error.with_hint(hint.into())
+            }
+            _ => error,
         };
     }
     if message

@@ -854,7 +854,22 @@ fn open_with_key_path(
     open_offline(data_dir, key_path.as_deref())
 }
 
+/// Said to a person whose vault already has a recovery key.
+const KEY_EXISTS: &str = "This vault already has a recovery key. If you lost the words, make a new one:\n    ck auth recovery-key create --replace";
+
 fn cmd_create(globals: &ParsedOptions, options: &ParsedOptions) -> Result<(), CliError> {
+    match create_key(globals, options) {
+        Err(CliError::Recovery {
+            code: RecoveryRefusal::RecoveryKeyExists,
+            ..
+        }) if options.optional("--format").is_none() && !options.has_flag("--json") => {
+            Err(RecoveryRefusal::RecoveryKeyExists.with_detail(KEY_EXISTS))
+        }
+        result => result,
+    }
+}
+
+fn create_key(globals: &ParsedOptions, options: &ParsedOptions) -> Result<(), CliError> {
     let path = options.optional("--to").map(PathBuf::from);
     let stdout = io::stdout();
     if path.is_none() && !stdout.is_terminal() {
@@ -877,6 +892,14 @@ fn cmd_create(globals: &ParsedOptions, options: &ParsedOptions) -> Result<(), Cl
                 .with_detail("stop the vault before discarding an unfinished recovery change"));
         }
         Err(CliError::DaemonRunning { .. }) => {
+            // The vault refuses this, too, but only after the command has said that it
+            // waits for the person. A store that can't be read here is the vault's to judge.
+            let kept = open_store_read_only(&store_path_in(&data_dir))
+                .ok()
+                .and_then(|conn| recovery::has_recovery_key(&conn).ok());
+            if !replace && kept == Some(true) {
+                return Err(RecoveryRefusal::RecoveryKeyExists.into());
+            }
             let vault = online::Vault::resolve(data_dir, explicit, globals)?;
             return vault.create(path.as_deref(), options.has_flag("--json"), output);
         }

@@ -661,6 +661,9 @@ async fn recover_beside_a_closed_vault_opens_the_same_process() {
     assert!(closed.status.success(), "{stderr}");
     assert!(stopped.status.success());
     assert_eq!(closed.stdout, stopped.stdout);
+    let shown = vault.cli_beside(&mut daemon, &["status"]).await;
+    let shown = String::from_utf8(shown.stdout).unwrap();
+    assert!(shown.starts_with("vault: closed (0/"), "{shown}");
     assert_eq!(
         stderr,
         format!("{sentence}\n(reading plaintext metadata directly)\n")

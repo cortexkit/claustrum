@@ -246,6 +246,7 @@ impl Daemon {
             registration: crate::Registration::Channel(Default::default()),
             launch_nonce: None,
             launch_nonce_source: None,
+            account_finish: None,
         };
         let config_path = root.join("claustrum.jsonc");
         let task = tokio::spawn(async move {

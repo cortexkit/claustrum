@@ -2261,6 +2261,22 @@ the account is deleted or this computer's key is no longer valid there. If the v
 other reason, its health stays as it was. One log line under `claustrum.account` gives the
 reason.
 
+**A new computer that waits to join your account** gets in by itself after 48 hours if nobody
+can approve it. The running vault then finishes the sign-in, so nobody has to type
+`ck account login --pair` again. While such a request waits (`enrollment.json` in the account
+folder, `~/.local/state/cortexkit/account/`, or `%LOCALAPPDATA%\cortexkit\account\` on
+Windows), the vault runs `ck-account login --finish` from CortexKit's `bin` folder: when the
+vault starts or the request changes, then every 10 minutes, and a minute after the time that
+the account service announced. After repeated failures it waits up to an hour. A locked vault
+runs nothing until it is unlocked.
+
+Each change is one line in the vault's log,
+`~/.local/share/cortexkit/claustrum/logs/claustrum.<date>.log`, under `claustrum.account`:
+`looked after this computer's request to join an account`, with `waiting`, `finished`,
+`cancelled` or another state. If the line says instead that the `ck account` program isn't
+installed, run `ck upgrade`. You never need to delete a file: a request that finished or was
+cancelled is left alone until there is a new one. The vault's health doesn't change.
+
 **A degraded vault still serves every healthy credential.** Retired credentials are listed
 separately and do not degrade health.
 

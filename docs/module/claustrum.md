@@ -85,6 +85,8 @@ What you turn off stays off, also after an update. Run the same command with `on
 
 **Warnings about your account.** When this computer is signed in to a CortexKit account, the vault looks about once an hour whether somebody asked to add or remove a device, link another account or delete the account. `ck status`, `ck doctor` and the computer's page in Alfonso then show it, with what to do if it wasn't you. The vault itself neither approves nor stops such a request.
 
+**A new computer that nobody could approve** finishes joining your account by itself while the vault runs.
+
 ## Security
 
 **What it stores, and where.** The store lives in `~/.local/share/cortexkit/claustrum/` on macOS and Linux, and in `%LOCALAPPDATA%\cortexkit\claustrum\` on Windows. Each record is encrypted on its own and bound to its name and version, so it can't be moved or swapped. The master key is never in that folder, and the backups that CortexKit makes don't contain it. On a Linux server the encrypted key is in the folder beside it, `~/.local/share/cortexkit/claustrum-key/`. A copy of your home folder can't be opened on another computer. A copy of the whole disk can't either, if the computer has a security chip (TPM); without one, encrypt the disk.

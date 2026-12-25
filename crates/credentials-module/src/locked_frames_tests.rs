@@ -1,7 +1,10 @@
 //! A vault that waits for its password, run as the whole module loop over a test
 //! connection. The clock is stopped, so the checks for the password take no time.
 
-use std::path::{Path, PathBuf};
+use std::{
+    path::{Path, PathBuf},
+    sync::atomic::Ordering,
+};
 
 use cortexkit_store::{Isolation, StorageBackend, StorageDescriptor};
 use credentials_core::{
@@ -17,7 +20,7 @@ use subc_protocol::{
 use subc_transport::{read_frame, write_frame};
 use tokio::{io::DuplexStream, sync::mpsc, task::JoinHandle};
 
-use crate::{Egress, ModuleConfig, ModuleError, ModuleHelloAckBody};
+use crate::{account_finish::Place, Egress, ModuleConfig, ModuleError, ModuleHelloAckBody};
 
 const PASSWORD: &str = "correct horse battery";
 const SENTENCE: &str = "Locked. Enter the vault's password with `ck auth unlock`.";
@@ -36,6 +39,11 @@ fn password() -> VaultPassword {
 
 impl LockedVault {
     async fn start(tag: &str) -> Self {
+        Self::start_with(tag, |_| None).await
+    }
+
+    /// `account_finish` gets the test's folder.
+    async fn start_with(tag: &str, account_finish: impl FnOnce(&Path) -> Option<Place>) -> Self {
         let root = TestTempDir::new(format!("locked-vault-{tag}-{}", std::process::id()));
         let dir = root.canonicalize().unwrap().join("claustrum");
         std::fs::create_dir(&dir).unwrap();
@@ -61,6 +69,7 @@ impl LockedVault {
             registration: crate::Registration::Legacy,
             launch_nonce: None,
             launch_nonce_source: None,
+            account_finish: account_finish(&root),
         };
         let config_path = root.join("claustrum.jsonc");
         let loop_task = tokio::spawn(async move {
@@ -374,6 +383,43 @@ async fn unlocking_closes_the_open_routes_and_the_same_process_starts_to_serve()
         .await;
     assert_eq!(ty, FrameType::Response);
     assert_eq!(answer["result"]["error"]["code"], "not_found");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_locked_vault_does_not_finish_a_waiting_request_to_join_an_account() {
+    let mut starts = None;
+    let mut vault = LockedVault::start_with("account-finish", |root| {
+        let request = root.join("enrollment.json");
+        std::fs::write(&request, "").unwrap();
+        // Only the attempt to start it counts here, so it needn't be a program.
+        let program = root.join("stand-in");
+        std::fs::write(&program, "").unwrap();
+        let place = Place::new(request, program);
+        starts = Some(place.starts());
+        Some(place)
+    })
+    .await;
+    let starts = || starts.as_ref().unwrap().load(Ordering::Relaxed);
+    tokio::time::sleep(std::time::Duration::from_secs(60 * 60)).await;
+    let (_, health) = vault.control(20, json!({"op": "health.check"})).await;
+    assert_eq!(health["metrics"]["locked"], "password_needed");
+    assert_eq!(starts(), 0);
+
+    PasswordStore::system()
+        .unlock(&vault.dir, &password(), None)
+        .unwrap();
+    // The vault may answer this one still locked; the next answer comes after its start.
+    let mut corr = 21;
+    loop {
+        let (_, health) = vault.control(corr, json!({"op": "health.check"})).await;
+        if health["metrics"].get("locked").is_none() {
+            break;
+        }
+        corr += 1;
+        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+    }
+    tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+    assert_eq!(starts(), 1);
 }
 
 #[test]

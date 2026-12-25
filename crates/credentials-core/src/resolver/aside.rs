@@ -4,11 +4,15 @@
 //!
 //! A stop at any point leaves the vault openable, in one of the two places. A key that
 //! was copied but not yet removed is recognised at the next try and removed then.
+//!
+//! The file of a key behind a password is copied as it is, because only the person could
+//! open it. It is sealed for the vault's old folder, so such a vault opens only after its
+//! folder and its key's folder have their old names back.
 
 use super::{
     choice::{sources_for, Backends},
-    ensure_vault_dir, fsync_parent_dir, source_record, KeyId, KeySlot, KeySource, MasterKeyError,
-    MasterKeyStore,
+    ensure_vault_dir, fsync_parent_dir, password, source_record, KeyId, KeySlot, KeySource,
+    MasterKeyError, MasterKeyStore,
 };
 use cortexkit_store::StoreLease;
 use std::path::{Path, PathBuf};
@@ -65,6 +69,19 @@ pub(super) fn set_vault_aside_with(
     let recorded = source_record::read_key_source(data_dir)?.filter(|_| !never_held_anything);
     let aside = aside_folder(data_dir, date);
     let copied = copy_keys(data_dir, &aside, recorded.as_ref(), platform, backends)?;
+    // Only Linux keeps a key behind a password.
+    let sealed = if platform == "linux" {
+        password::copy_sealed_file(data_dir, &aside)
+    } else {
+        Ok(None)
+    };
+    let sealed = match sealed {
+        Ok(sealed) => sealed,
+        Err(error) => {
+            give_up(&aside, &copied, backends);
+            return Err(error);
+        }
+    };
     // Windows doesn't rename a folder that has an open file, and doesn't rename over
     // another folder.
     #[cfg(windows)]
@@ -86,6 +103,9 @@ pub(super) fn set_vault_aside_with(
         // The vault has moved and opens in its new place, so this is no failure any more.
         // A key that stays here is found and removed by `finish_setting_aside`.
         let _ = with_folder(data_dir, || clear(data_dir, &copied, backends));
+    }
+    if let Some(sealed) = sealed {
+        let _ = password::remove_sealed_file(&sealed);
     }
     Ok(aside)
 }
@@ -160,6 +180,9 @@ pub(super) fn finish_setting_aside_with(
             if !here.is_empty() && here.iter().all(kept) {
                 clear(data_dir, std::slice::from_ref(&source), backends)?;
             }
+        }
+        if platform == "linux" {
+            password::remove_file_that_moved(data_dir, &earlier)?;
         }
         Ok(())
     })
@@ -240,6 +263,7 @@ fn give_up(aside: &Path, copied: &[KeySource], backends: Backends) {
     // The keys still are where they were. A copy that can't be removed is no harm.
     if aside.exists() || ensure_vault_dir(aside).is_ok() {
         let _ = clear(aside, copied, backends);
+        let _ = password::remove_sealed_copy(aside);
         // Only ever an empty folder: whatever went wrong, no vault is deleted here.
         let _ = std::fs::remove_dir(aside);
     }

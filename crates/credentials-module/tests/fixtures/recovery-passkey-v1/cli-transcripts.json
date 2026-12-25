@@ -69,7 +69,7 @@
     },
     "daemon_running": {
       "stdout": "",
-      "stderr": "error: the credentials daemon is running (holds the single-writer lease), and this verb has no route path — it can only run offline. Stop the daemon (ck module stop claustrum), run it, then start the daemon again. --subc will NOT help here.\n",
+      "stderr": "error: Stop the vault first: ck module stop claustrum. Then run ck auth recover --data-dir '<test-root>/recover/vault' again, and start it with ck module start claustrum.\n",
       "exit_status": 3
     },
     "key_store_occupied": {

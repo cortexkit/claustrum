@@ -10,12 +10,12 @@ use cortexkit_store::acquire_store_lease;
 use credentials_core::{
     resolver::{MoveOutcome, PasswordStore, VaultPassword, LOCKED_SENTENCE, MIN_PASSWORD_CHARS},
     secret::Secret,
-    KeyId,
+    KeyId, MasterKey,
 };
 
 use super::{
-    descriptor, open_sqlite, resolver, resolver_config, store_path, CliError, GlobalArgs,
-    KeySource, MasterKeyError, ParsedOptions, StoreError,
+    descriptor, descriptor_for, keys_cli, open_sqlite, resolve_globals, resolver, resolver_config,
+    store_path, CliError, GlobalArgs, KeySource, MasterKeyError, ParsedOptions, StoreError,
 };
 
 /// The longest line that `--password-stdin` accepts, without its line ending.
@@ -208,8 +208,30 @@ pub(super) fn cmd_unlock(global: &GlobalArgs, options: &ParsedOptions) -> Result
 
 /// First run with a password. Like the plain first run it needs the store lease, and an
 /// existing key is a success that changes nothing.
-pub(super) fn cmd_bootstrap(global: &GlobalArgs, options: &ParsedOptions) -> Result<(), CliError> {
+pub(super) fn cmd_bootstrap(
+    globals: &ParsedOptions,
+    options: &ParsedOptions,
+) -> Result<(), CliError> {
     require_linux(std::env::consts::OS)?;
+    let key_paths = keys_cli::named_key_files(globals);
+    if let Some(empty) = keys_cli::vault_to_replace(globals, options, &key_paths)? {
+        if !key_paths.is_empty() {
+            return Err(key_file_or_password());
+        }
+        let password = Input::from(options)?.new_password()?;
+        let store = PasswordStore::system();
+        let new = store
+            .try_new_password(&empty.data_dir, &password)
+            .map_err(CliError::MasterKey)?;
+        empty.set_aside()?;
+        let _store = open_sqlite(&descriptor_for(&empty.data_dir)).map_err(lease_error)?;
+        let key = store
+            .bootstrap_tried(&empty.data_dir, &new)
+            .map_err(CliError::MasterKey)?;
+        print_provisioned(&key);
+        return Ok(());
+    }
+    let global = &resolve_globals(globals)?;
     let recorded = resolver::read_key_source(&global.data_dir).map_err(CliError::MasterKey)?;
     if let Some(other) = recorded
         .as_ref()
@@ -222,20 +244,13 @@ pub(super) fn cmd_bootstrap(global: &GlobalArgs, options: &ParsedOptions) -> Res
         )));
     }
     if recorded.is_none() && matches!(global.key_source, KeySource::OperatorPath { .. }) {
-        return Err(CliError::Usage(
-            "choose either a key file (--key-path or CK_MASTER_KEY_PATH) or --password-stdin"
-                .into(),
-        ));
+        return Err(key_file_or_password());
     }
     // Read and check the password first, so a short one leaves nothing behind.
     let password = Input::from(options)?.new_password()?;
     let _store = open_sqlite(&descriptor(global)).map_err(lease_error)?;
     match PasswordStore::system().bootstrap(&global.data_dir, &password) {
-        Ok(key) => println!(
-            "provisioned a new master key (key_id {})\n\
-             After each restart of this computer, open the vault with `ck auth unlock`.",
-            key.key_id().to_hex()
-        ),
+        Ok(key) => print_provisioned(&key),
         Err(MasterKeyError::KeyAlreadyProvisioned(_)) => {
             // A first setup that stopped early has its key but no record yet.
             let config = resolver::ResolverConfig {
@@ -256,6 +271,20 @@ pub(super) fn cmd_bootstrap(global: &GlobalArgs, options: &ParsedOptions) -> Res
         Err(error) => return Err(CliError::MasterKey(error)),
     }
     Ok(())
+}
+
+fn key_file_or_password() -> CliError {
+    CliError::Usage(
+        "choose either a key file (--key-path or CK_MASTER_KEY_PATH) or --password-stdin".into(),
+    )
+}
+
+fn print_provisioned(key: &MasterKey) {
+    println!(
+        "provisioned a new master key (key_id {})\n\
+         After each restart of this computer, open the vault with `ck auth unlock`.",
+        key.key_id().to_hex()
+    );
 }
 
 pub(super) fn cmd_key_password(

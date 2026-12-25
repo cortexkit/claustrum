@@ -109,16 +109,8 @@ want are in the old vault.
    key by vault folder, so the move alone does not make the key available in
    Local. Enter the recovery words when prompted, not as command arguments.
 
-   PowerShell:
-
-   ```powershell
-   ck auth recover --data-dir "$env:LOCALAPPDATA\cortexkit\claustrum"
-   ```
-
-   Command Prompt (`cmd`):
-
-   ```bat
-   ck auth recover --data-dir "%LOCALAPPDATA%\cortexkit\claustrum"
+   ```sh
+   ck auth recover
    ```
 
 5. After recovery succeeds, start the vault: `ck module start claustrum`.
@@ -170,6 +162,7 @@ General exit codes (recovery-specific codes are in [section 10](#recovery-exit-s
 | 52 | the password for the vault is wrong; nothing was changed | try again; if it is lost, use [your recovery key](#a-forgotten-password) |
 | 41 | the old Windows vault is still in the Roaming folder | run `ck auth help windows-roaming` |
 | 50 | `bootstrap` found that only a password can keep this vault's key; nothing was written | give the vault a password; `ck setup claustrum` asks for one |
+| 53 | `bootstrap --replace-empty` found a vault that isn't empty, or that it couldn't read; nothing was changed | if its password is lost, use [your recovery key](#a-forgotten-password) |
 | 1 | usage, IO or other error | read the message |
 
 **Exit code 5 needs care.** The operation was sent to the running daemon and the
@@ -298,7 +291,9 @@ whether the vault has its key already. `why` is there when the first way isn't t
 that works. The exit status is 0 for every answer, also for `password`.
 
 `ck auth key status` shows where a vault keeps its key and whether the key can be read
-now. With `--json` it prints `key_source` (`null` without a key) and `open`.
+now. With `--json` it prints `key_source` (`null` without a key), `open` and `never_used`.
+`never_used` is `true` only for a vault that never held anything of yours, also while it is
+locked. Without a vault, or if it can't be read, it is `false`.
 
 **The key that systemd encrypted.** It lies in a folder beside the vault's folder, with
 `-key` added to the name: `~/.local/share/cortexkit/claustrum-key/` for the usual vault. The
@@ -312,8 +307,8 @@ after a restart, on this computer and for this account only.
   of the home folder is worthless, but a copy of the whole disk is not. Encrypt the disk if
   that matters to you.
 - A new installation of the system, another computer or another account can't open the
-  file. Bring the vault back with its recovery key: `ck auth recover --data-dir "$DATA_DIR"`.
-  A key file that doesn't open is kept beside the new one, with `.unopened` added.
+  file. Bring the vault back with its recovery key: `ck auth recover`. A key file that
+  doesn't open is kept beside the new one, with `.unopened` added.
 - A program that runs as your account can ask systemd for the key, as it can ask an open
   keyring.
 
@@ -377,8 +372,24 @@ yourself. Remove any `--key-path` or `CK_MASTER_KEY_PATH` that named the old key
 
 Nobody can recover the password. Stop the vault and run `ck auth recover` with your
 recovery words or file, in a terminal. If the computer has no other place for the key, it
-asks for a new password. The old sealed file is kept beside the new one as
+asks for a new password. The old sealed file is then kept beside the new one as
 `sealed-key.replaced.json`. Delete it once the vault opens.
+
+**A vault that was never used can start again.** If you lost the password before you put
+anything into the vault, for example because Setup was interrupted, you need no recovery key:
+
+```sh
+ck module stop claustrum
+ck auth bootstrap --replace-empty                                  # if the computer can keep the key itself
+ck auth bootstrap --password-stdin --replace-empty < password.txt  # with a new password
+```
+
+The old vault moves to `<vault folder>.aside-<date>`, its key to the folder of the same name
+with `-key` at the end, and a new vault takes its place. One line says where the old one is
+now. You can delete both of these folders. A vault that holds anything, or that can't be read,
+stays as it is, and the command exits 53. A password that is too short, a running vault or a
+computer that can't keep a key is noticed before anything moves. If the command is stopped
+halfway, run it again.
 
 **Operator key file:** for a computer that gets the key from a secret store of its own, for
 example from a deployment tool. The file holds the key in plain text, so use it only if
@@ -407,7 +418,7 @@ store or generate a replacement master key to retry setup.
 
 A `store.db` that holds records was sealed under a key already. If that key isn't on this
 computer, for example because the folder came back from a backup, `bootstrap` refuses (exit
-4) and names the command that brings the key back: `ck auth recover --data-dir "$DATA_DIR"`.
+4) and names the command that brings the key back: `ck auth recover`.
 
 On Unix every load checks that the key file is a regular file, not a symlink, owned by
 the current effective user, with no group or other permission bits. Use `chmod 600 <file>`
@@ -2993,13 +3004,17 @@ record of the restore, so a device that was paired and removed after the backup,
 again, can answer a secret request still waiting in the backup as if it were new. Otherwise use
 one of these recovery paths:
 
-1. **With the 24 words:** run `ck auth recover --data-dir "$DATA_DIR"` and enter them
-   at the hidden prompt.
+1. **With the 24 words:** run `ck auth recover` and enter them at the hidden prompt.
 2. **With a password-protected export:** run
-   `ck auth recover --data-dir "$DATA_DIR" --recovery-file "$RECOVERY_FILE"` and enter
-   the export password at the hidden prompt.
+   `ck auth recover --recovery-file "$RECOVERY_FILE"` and enter the export password at the
+   hidden prompt.
 3. **With a passkey file:** use the Alfonso desktop app to recover the restored vault
    with the file and your recovery passkey.
+
+Without `--data-dir`, `recover` uses the vault's usual folder. If that vault opens with the
+key it has, it prints `already_recovered` and leaves the vault as it is. For a vault that you
+restored to another folder, add `--data-dir <folder>`. The vault must be stopped
+(`ck module stop claustrum`).
 
 `recover` puts the key where `bootstrap` would put a new one on this computer, ignoring the
 restored `key-source`. On a Linux server where only a password is left, it asks for a new
@@ -3029,7 +3044,9 @@ the folder and at the key store before it downloads anything:
   vault you moved into it, and it opens there.
 
 A vault set aside goes with its key to `<vault folder>.aside-<date>` beside the old place.
-Nothing is lost: open it with `ck auth list --data-dir <that folder>`. The vault must be
+Nothing is lost: open it with `ck auth list --data-dir <that folder>`. A vault with a password
+doesn't open there. Its sealed key goes to the folder of the same name with `-key` at the end,
+and opens only when both folders have their old names back. The vault must be
 stopped (`ck module stop claustrum`); a running one is never moved. `--set-aside` also works
 without `--from-backup`, when a folder you restored stands where another vault was.
 

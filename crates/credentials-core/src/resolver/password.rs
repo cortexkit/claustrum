@@ -11,7 +11,7 @@ use super::{source_record, RecoveryCustody, RecoveryCustodyError, ResolverConfig
 use super::{KeySlot, KeySource, KeychainCli, MasterKeyError, MasterKeyStore};
 use crate::key::{KeyId, MasterKey};
 use crate::secret::Secret;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use subtle::ConstantTimeEq;
 use zeroize::Zeroizing;
 
@@ -101,7 +101,7 @@ pub struct PasswordStore {
 
 /// Held while a sealed key file is read, changed and replaced, so that two commands can't
 /// drop each other's change. The vault itself only reads the file, and needs no lock.
-struct FolderLock {
+pub(super) struct FolderLock {
     folder: KeyFolder,
     _lock: std::fs::File,
 }
@@ -119,6 +119,68 @@ fn read_file(data_dir: &Path) -> Result<Option<SealedFile>, MasterKeyError> {
         .read(FILE_NAME, MAX_FILE_BYTES)?
         .map(|bytes| SealedFile::parse(&bytes))
         .transpose()
+}
+
+fn read_bytes(data_dir: &Path) -> Result<Option<Vec<u8>>, MasterKeyError> {
+    KeyFolder::for_vault(data_dir)?.read(FILE_NAME, MAX_FILE_BYTES)
+}
+
+/// Copy the sealed file of the vault in `from` for the folder `to`, and read it back. The
+/// file is copied as it is, also while it is locked. It names the vault's folder in what it
+/// seals, so it opens only after the vault has its old folder name back.
+///
+/// The returned lock keeps a password change from replacing the file before
+/// [`remove_sealed_file`] removes it. `None` when there is no file.
+pub(super) fn copy_sealed_file(
+    from: &Path,
+    to: &Path,
+) -> Result<Option<FolderLock>, MasterKeyError> {
+    if read_bytes(from)?.is_none() {
+        return Ok(None);
+    }
+    let lock = FolderLock::take(from)?;
+    let Some(bytes) = lock.folder.read(FILE_NAME, MAX_FILE_BYTES)? else {
+        return Ok(None);
+    };
+    KeyFolder::for_vault(to)?.replace(FILE_NAME, &bytes)?;
+    if read_bytes(to)?.as_ref() != Some(&bytes) {
+        return Err(MasterKeyError::KeyStoreUnwritable(
+            "the copied sealed key could not be read back".into(),
+        ));
+    }
+    Ok(Some(lock))
+}
+
+/// Remove the sealed file that [`copy_sealed_file`] copied. The vault has moved, so its
+/// old folder may be gone.
+pub(super) fn remove_sealed_file(lock: &FolderLock) -> Result<(), MasterKeyError> {
+    lock.folder.remove(FILE_NAME)
+}
+
+/// Take back a copy that [`copy_sealed_file`] made for the folder `to`.
+pub(super) fn remove_sealed_copy(to: &Path) -> Result<(), MasterKeyError> {
+    KeyFolder::for_vault(to)?.remove(FILE_NAME)
+}
+
+/// Remove the sealed file stored for `data_dir` if one of `earlier` has the very same one:
+/// then a move stopped before it could remove it. Any other file stays.
+pub(super) fn remove_file_that_moved(
+    data_dir: &Path,
+    earlier: &[PathBuf],
+) -> Result<(), MasterKeyError> {
+    let moved = |here: &Vec<u8>| {
+        earlier
+            .iter()
+            .any(|aside| matches!(read_bytes(aside), Ok(Some(kept)) if kept == *here))
+    };
+    if !matches!(read_bytes(data_dir), Ok(Some(here)) if moved(&here)) {
+        return Ok(());
+    }
+    let lock = FolderLock::take(data_dir)?;
+    match lock.folder.read(FILE_NAME, MAX_FILE_BYTES)? {
+        Some(here) if moved(&here) => remove_sealed_file(&lock),
+        _ => Ok(()),
+    }
 }
 
 /// Only Linux uses this store. Other builds compile it, and find no file.
@@ -146,6 +208,9 @@ mod no_key_folder {
         }
         pub(super) fn lock(&self) -> Result<std::fs::File, MasterKeyError> {
             unsupported()
+        }
+        pub(super) fn remove(&self, _: &str) -> Result<(), MasterKeyError> {
+            Ok(())
         }
     }
 }
@@ -345,21 +410,7 @@ impl PasswordStore {
         password: &VaultPassword,
         cost: Cost,
     ) -> Result<MasterKey, MasterKeyError> {
-        let config = ResolverConfig {
-            data_dir: data_dir.into(),
-            source: KeySource::Password,
-        };
-        super::ensure_vault_dir(data_dir)?;
-        let recorded = source_record::check_record(&config)?;
-        let existing = read_file(data_dir)?.filter(|file| !file.is_empty());
-        if recorded && existing.is_some() {
-            return Err(already_provisioned());
-        }
-        let state = source_record::store_key_state(data_dir)?;
-        if state != source_record::StoreKeyState::NeverKeyed {
-            return Err(super::choice::sealed_elsewhere(data_dir, state));
-        }
-        if existing.is_some() {
+        if unrecorded_file(data_dir)? {
             // A first setup stopped before it recorded the source. Its key has sealed
             // nothing yet: use it if this password opens it, otherwise start over.
             match self.unlock(data_dir, password, None) {
@@ -368,12 +419,60 @@ impl PasswordStore {
                 Err(error) => return Err(error),
             }
         }
-        let new = NewPassword::with_cost(password, cost)?;
+        self.first_key(data_dir, &NewPassword::with_cost(password, cost)?)
+    }
+
+    fn first_key(&self, data_dir: &Path, new: &NewPassword) -> Result<MasterKey, MasterKeyError> {
         let key = MasterKey::generate().map_err(|_| MasterKeyError::Csprng)?;
         let lock = FolderLock::take(data_dir)?;
-        self.publish(data_dir, &lock, &new, [Some(&key), None], &mut |_| {})?;
+        self.publish(data_dir, &lock, new, [Some(&key), None], &mut |_| {})?;
         source_record::record_source(data_dir, &KeySource::Password)?;
         Ok(key)
+    }
+
+    /// Derive a new password and show that this computer can keep a key behind it, before
+    /// anything of the vault in `data_dir` is touched. The trial seals a random value under
+    /// a folder name that no vault has, and removes it whatever happens.
+    pub fn try_new_password(
+        &self,
+        data_dir: &Path,
+        password: &VaultPassword,
+    ) -> Result<NewPassword, MasterKeyError> {
+        self.try_new_password_with(data_dir, password, Cost::for_this_computer())
+    }
+
+    fn try_new_password_with(
+        &self,
+        data_dir: &Path,
+        password: &VaultPassword,
+        cost: Cost,
+    ) -> Result<NewPassword, MasterKeyError> {
+        let new = NewPassword::with_cost(password, cost)?;
+        let value = MasterKey::generate().map_err(|_| MasterKeyError::Csprng)?;
+        let trial = super::choice::TrialVault::beside(data_dir)?;
+        let name = new
+            .kdf
+            .memory_name(&KeychainCli::service_for(&trial.path)?)?;
+        let tried = FolderLock::take(&trial.path).and_then(|lock| {
+            self.publish(&trial.path, &lock, &new, [Some(&value), None], &mut |_| {})
+        });
+        let forgotten = self.memory.forget(&name);
+        let removed = remove_sealed_copy(&trial.path);
+        tried.and(forgotten).and(removed)?;
+        Ok(new)
+    }
+
+    /// First run with a password from [`PasswordStore::try_new_password`]. It refuses if
+    /// there is any key already. The caller holds the store lease.
+    pub fn bootstrap_tried(
+        &self,
+        data_dir: &Path,
+        new: &NewPassword,
+    ) -> Result<MasterKey, MasterKeyError> {
+        if unrecorded_file(data_dir)? {
+            return Err(already_provisioned());
+        }
+        self.first_key(data_dir, new)
     }
 
     /// Move a vault's key from another store to this one. The caller holds the store
@@ -436,6 +535,26 @@ impl PasswordStore {
             old_key_left: deleted.into_iter().find_map(Result::err),
         })
     }
+}
+
+/// Check that the vault in `data_dir` may get its first key. `true` when a first setup
+/// stopped after it wrote a sealed file and before it recorded the source.
+fn unrecorded_file(data_dir: &Path) -> Result<bool, MasterKeyError> {
+    let config = ResolverConfig {
+        data_dir: data_dir.into(),
+        source: KeySource::Password,
+    };
+    super::ensure_vault_dir(data_dir)?;
+    let recorded = source_record::check_record(&config)?;
+    let existing = read_file(data_dir)?.is_some_and(|file| !file.is_empty());
+    if recorded && existing {
+        return Err(already_provisioned());
+    }
+    let state = source_record::store_key_state(data_dir)?;
+    if state != source_record::StoreKeyState::NeverKeyed {
+        return Err(super::choice::sealed_elsewhere(data_dir, state));
+    }
+    Ok(existing)
 }
 
 /// What a move to a password left behind.

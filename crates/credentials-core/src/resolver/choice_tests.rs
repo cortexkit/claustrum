@@ -272,3 +272,16 @@ fn an_older_linux_is_named_as_the_reason() {
         assert!(!root.join("data").exists());
     }
 }
+
+#[test]
+fn a_key_file_is_tried_out_beside_its_place_and_nothing_is_left() {
+    let root = TestTempDir::new("choice-key-file");
+    let vault = root.join("claustrum");
+    let keys = root.join("keys");
+    let file = keys.join("master.key");
+    assert!(try_key_file(&vault, &file).is_err());
+    fs::create_dir(&keys).unwrap();
+    try_key_file(&vault, &file).unwrap();
+    assert!(names(&keys).is_empty());
+    assert_eq!(names(&root), ["keys"]);
+}

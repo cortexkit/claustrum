@@ -1353,6 +1353,7 @@ mod on_a_computer_that_is_set_up {
             isolated_cli::SYSTEMD_CREDS,
             fixture.root.join("systemd-creds"),
         );
+        command.env("CK_TEST_KEY_MEMORY", fixture.root.join("memory"));
         command
     }
 
@@ -1531,6 +1532,85 @@ mod on_a_computer_that_is_set_up {
         let aside = aside(&fixture);
         assert!(holds_mine(&fixture, &aside));
         assert!(text(&output.stderr).contains(&quoted(&aside)));
+    }
+
+    fn with_password(fixture: &Fixture, args: &[&str]) {
+        use std::process::Stdio;
+        let ck_auth = dev_command(ckdev_binary(env!("CARGO_BIN_EXE_ck-auth")));
+        let mut child = on_this_computer(fixture, ck_auth)
+            .args(args)
+            .args(["--password-stdin", "--data-dir", path(&fixture.data)])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        writeln!(child.stdin.take().unwrap(), "correct horse battery").unwrap();
+        let output = child.wait_with_output().unwrap();
+        assert!(output.status.success(), "{}", text(&output.stderr));
+    }
+
+    /// The sealed key names the vault's folder, so the vault opens only in that one.
+    #[test]
+    fn a_vault_with_a_password_says_how_it_opens_again_after_it_moved() {
+        let fixture = Fixture::new();
+        symlink(STAND_IN, fixture.root.join("systemd-creds")).unwrap();
+        fs::create_dir(fixture.root.join("memory")).unwrap();
+        with_password(&fixture, &["bootstrap"]);
+        put_something(&fixture);
+        let snapshot = Snapshot::new(&fixture);
+        let output = paste(
+            &fixture,
+            &recover_line(&fixture),
+            vec![],
+            None,
+            NO_TO_MOVING,
+        );
+        refused(&output, 32, "backup_vault_exists");
+        let stderr = text(&output.stderr);
+        assert!(
+            stderr.contains(" (it opens again once it has its old name back), and recover here:"),
+            "{stderr}"
+        );
+        assert!(!stderr.contains("still opens"), "{stderr}");
+
+        let output = paste(
+            &fixture,
+            &(recover_line(&fixture) + " --set-aside"),
+            restore_all(&snapshot),
+            Some(snapshot.clone()),
+            &[Answer::Words],
+        );
+        recovered(&output, &snapshot);
+        let aside = aside(&fixture);
+        let key_of = |vault: &Path| {
+            let name = vault.file_name().unwrap().to_str().unwrap();
+            vault.with_file_name(format!("{name}-key"))
+        };
+        let line = format!(
+            "The vault that was here is now in {}, and its key in {}. It doesn't open there. \
+             To open it with its password, give both folders their old names back: {} and {}.\n",
+            quoted(&aside),
+            quoted(&key_of(&aside)),
+            quoted(&fixture.data),
+            quoted(&key_of(&fixture.data)),
+        );
+        let stderr = text(&output.stderr);
+        assert_eq!(stderr.matches(&line).count(), 1, "{stderr}");
+        assert!(!stderr.contains("ck auth list"), "{stderr}");
+        assert_eq!(key_status(&fixture, &aside), "password shut");
+
+        // Do what the line says, after a restart of the computer.
+        let away = fixture.root.join("recovered vault");
+        for (from, to) in [(&fixture.data, &away), (&aside, &fixture.data)] {
+            fs::rename(from, to).unwrap();
+            fs::rename(key_of(from), key_of(to)).unwrap();
+        }
+        for entry in fs::read_dir(fixture.root.join("memory")).unwrap() {
+            fs::remove_file(entry.unwrap().path()).unwrap();
+        }
+        with_password(&fixture, &["unlock"]);
+        assert!(holds_mine(&fixture, &fixture.data));
     }
 
     #[test]

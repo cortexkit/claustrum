@@ -202,16 +202,34 @@ pub(super) fn try_store(
     tried.and(removed)
 }
 
+/// Show that a new vault's key can be written to the key file `path`, which doesn't exist
+/// yet. The trial uses a hidden name beside it, so that a stop can't leave a file that a
+/// vault would take for its key.
+pub fn try_key_file(data_dir: &Path, path: &Path) -> Result<(), MasterKeyError> {
+    let name = path
+        .file_name()
+        .ok_or_else(|| MasterKeyError::KeyPathInvalid("the key file must have a name".into()))?;
+    let mut nonce = [0u8; 8];
+    getrandom::getrandom(&mut nonce).map_err(|_| MasterKeyError::Csprng)?;
+    let mut trial = std::ffi::OsString::from(".");
+    trial.push(name);
+    trial.push(format!("-check-{:016x}", u64::from_be_bytes(nonce)));
+    let source = KeySource::OperatorPath {
+        path: path.with_file_name(trial),
+    };
+    try_store(source.backend().as_ref(), data_dir)
+}
+
 /// An empty folder beside the vault's. The name of a stored key comes from the vault's
 /// folder, so this gives the trial a name that no vault has, in the place that counts.
-struct TrialVault {
-    path: PathBuf,
+pub(super) struct TrialVault {
+    pub(super) path: PathBuf,
     /// Folders above it that weren't there, the deepest first.
     made: Vec<PathBuf>,
 }
 
 impl TrialVault {
-    fn beside(data_dir: &Path) -> Result<Self, MasterKeyError> {
+    pub(super) fn beside(data_dir: &Path) -> Result<Self, MasterKeyError> {
         let data_dir = std::path::absolute(data_dir).map_err(MasterKeyError::Io)?;
         let name = data_dir.file_name().ok_or_else(|| {
             MasterKeyError::KeyPathInvalid("the vault's folder must have a name".into())
@@ -244,6 +262,22 @@ impl Drop for TrialVault {
             let _ = std::fs::remove_dir(folder);
         }
     }
+}
+
+/// The key as the vault's own `key-source` record names it, if it is there and is the one
+/// with this id: such a vault needs no recovery. `None` for any other reason too, because a
+/// record or key that can't be read is what a recovery is for. This only reads.
+pub fn recorded_custody(data_dir: &Path, key_id: KeyId) -> Option<RecoveryCustody> {
+    let config = ResolverConfig {
+        data_dir: data_dir.to_owned(),
+        source: source_record::read_key_source(data_dir).ok()??,
+    };
+    super::resolve_for_db_read_only(&config, key_id).ok()?;
+    Some(RecoveryCustody {
+        config,
+        current_matches: true,
+        new_password: None,
+    })
 }
 
 /// Where a recovered key goes, after checking that no other key is there. The caller must

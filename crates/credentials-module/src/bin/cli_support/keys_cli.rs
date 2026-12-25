@@ -1,31 +1,64 @@
 //! Vault bootstrap, signing, key minting, rotation, and approval commands.
 
 use super::{
-    commit_admin, descriptor_for, has_flag, key_cli, open_admin_store, open_sqlite,
-    parse_credential_id, required, resolve_data_dir, resolve_store_key, resolver, resolver_config,
-    store_op, store_path, AdminAuditOp, AdminOpBody, AuthMethod, CliError, Ed25519KeyPair,
-    EncryptedStore, GlobalArgs, MasterKey, MasterKeyError, ParsedOptions, ResolverConfig,
-    StoreError, StoreMode, StoreOpError, SystemRandom, VaultRecord, ADMIN_OP_SCHEMA_V1,
-    ADMIN_OP_SCHEMA_V2,
+    cli_support::make_room::EmptyVault, commit_admin, descriptor_for, has_flag, key_cli,
+    non_empty_env, open_admin_store, open_sqlite, parse_credential_id, recovery_cli, required,
+    resolve_data_dir, resolve_store_key, resolver, resolver_config, store_op, store_path,
+    AdminAuditOp, AdminOpBody, AuthMethod, CliError, Ed25519KeyPair, EncryptedStore, GlobalArgs,
+    KeySource, MasterKey, MasterKeyError, ParsedOptions, ResolverConfig, StoreError, StoreMode,
+    StoreOpError, SystemRandom, VaultRecord, ADMIN_OP_SCHEMA_V1, ADMIN_OP_SCHEMA_V2,
 };
 use base64::Engine;
 use credentials_core::signing::PublicKey;
+use std::path::PathBuf;
+
+pub(super) const REPLACE_EMPTY_FLAG: &str = "--replace-empty";
+
+/// The vault that `--replace-empty` replaces, if the flag is given and a vault is there.
+pub(super) fn vault_to_replace(
+    globals: &ParsedOptions,
+    options: &ParsedOptions,
+    key_paths: &[PathBuf],
+) -> Result<Option<EmptyVault>, CliError> {
+    if !options.has_flag(REPLACE_EMPTY_FLAG) {
+        return Ok(None);
+    }
+    EmptyVault::find(&resolve_data_dir(globals)?.0, key_paths)
+}
+
+/// The key files that `--key-path` and `CK_MASTER_KEY_PATH` name.
+pub(super) fn named_key_files(globals: &ParsedOptions) -> Vec<PathBuf> {
+    let flag = globals.optional("--key-path").map(PathBuf::from);
+    let env = non_empty_env("CK_MASTER_KEY_PATH").map(PathBuf::from);
+    flag.into_iter().chain(env).collect()
+}
 
 pub(super) fn cmd_bootstrap(
     globals: &ParsedOptions,
     options: &ParsedOptions,
 ) -> Result<(), CliError> {
     let (data_dir, _) = resolve_data_dir(globals)?;
-    let key_path = globals.optional("--key-path").map(std::path::PathBuf::from);
+    let key_path = globals.optional("--key-path").map(PathBuf::from);
+    let empty = vault_to_replace(globals, options, &named_key_files(globals))?;
     // Before the store is opened, which makes the vault's folder: if only a password is
     // left, nothing may be written.
+    let place = empty
+        .as_ref()
+        .map_or_else(|| data_dir.clone(), EmptyVault::unused_folder);
     let choice =
-        resolver::choose_key_source(&data_dir, key_path.as_deref()).map_err(CliError::MasterKey)?;
+        resolver::choose_key_source(&place, key_path.as_deref()).map_err(CliError::MasterKey)?;
     if options.has_flag("--check") {
         key_cli::print_choice(&choice, options.has_flag("--json"));
         return Ok(());
     }
     let source = choice.source.ok_or(CliError::PasswordNeeded)?;
+    if let Some(empty) = empty {
+        if let KeySource::OperatorPath { path } = &source {
+            recovery_cli::check_key_path(&empty.data_dir, path)?;
+            resolver::try_key_file(&empty.data_dir, path).map_err(CliError::MasterKey)?;
+        }
+        empty.set_aside()?;
+    }
     let config = ResolverConfig { data_dir, source };
     // Bootstrap must also take the lease (the daemon must be stopped) and must not
     // clobber an existing key.

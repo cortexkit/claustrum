@@ -196,7 +196,7 @@ fn a_password_vault_opens_once_after_each_restart() {
     for (args, answer) in [
         (
             &["key", "status", "--json"][..],
-            r#"{"key_source":"password","open":false}"#,
+            r#"{"key_source":"password","open":false,"never_used":false}"#,
         ),
         (
             &["bootstrap", "--check", "--json"],

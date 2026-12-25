@@ -1,13 +1,13 @@
-//! Making room for a recovered vault: a vault or a key that is where the recovered one
-//! belongs moves aside, and nothing of it is lost.
+//! Making room for a recovered vault, or for a new one in the place of an empty vault: a
+//! vault or a key that is where the other one belongs moves aside, and nothing of it is lost.
 //!
 //! A vault that never held anything moves by itself. Anything else moves only if the
 //! person says so, with `--set-aside` or at the question. The look comes before anything
 //! is downloaded; the move comes last, when the recovered vault is ready to take the place.
 
 use crate::{
-    descriptor_for, recovery_cli::RecoveryRefusal, resolver, status_cli::format_ts_ms, CliError,
-    ParsedOptions,
+    descriptor_for, recovery_cli::RecoveryRefusal, resolver, status_cli::format_ts_ms,
+    store_path_in, CliError, ParsedOptions,
 };
 use cortexkit_store::{acquire_store_lease, StoreError, StoreLease};
 use credentials_core::{
@@ -112,9 +112,14 @@ impl Place<'_> {
         format!(
             "{found}Nothing was changed. There are two ways to get your backup.\n\
              Leave everything here as it is and recover into a new folder:\n  {}\n\
-             Or move what is here to {}, where it still opens, and recover here:\n  {}",
+             Or move what is here to {}{}, and recover here:\n  {}",
             self.command(Some(&new), false),
             shell_quoted(&aside),
+            if has_password(self.data_dir) {
+                " (it opens again once it has its old name back)"
+            } else {
+                ", where it still opens"
+            },
             self.command(None, true),
         )
     }
@@ -182,11 +187,22 @@ impl Room {
                         shell_quoted(data_dir)
                     )));
                 }
-                let aside = resolver::set_vault_aside(data_dir, &date, lease, empty)
-                    .map_err(CliError::MasterKey)?;
-                let aside = shell_quoted(&aside);
                 if empty {
-                    eprintln!("The empty vault that was here is now in {aside}.");
+                    return set_empty_vault_aside(data_dir, lease);
+                }
+                let password = has_password(data_dir);
+                let aside = resolver::set_vault_aside(data_dir, &date, lease, false)
+                    .map_err(CliError::MasterKey)?;
+                let key = shell_quoted(&key_folder(&aside));
+                let aside = shell_quoted(&aside);
+                if password {
+                    eprintln!(
+                        "The vault that was here is now in {aside}, and its key in {key}. It \
+                         doesn't open there. To open it with its password, give both folders \
+                         their old names back: {} and {}.",
+                        shell_quoted(data_dir),
+                        shell_quoted(&key_folder(data_dir))
+                    );
                 } else {
                     eprintln!(
                         "The vault that was here is now in {aside}. To look into it, run ck auth list --data-dir {aside}"
@@ -203,6 +219,64 @@ impl Room {
             }
         }
         Ok(())
+    }
+}
+
+fn set_empty_vault_aside(data_dir: &Path, lease: StoreLease) -> Result<(), CliError> {
+    let aside =
+        resolver::set_vault_aside(data_dir, &today(), lease, true).map_err(CliError::MasterKey)?;
+    let aside = shell_quoted(&aside);
+    eprintln!("The empty vault that was here is now in {aside}.");
+    Ok(())
+}
+
+/// A vault that never held anything, in whose place `bootstrap` makes a new one.
+pub(crate) struct EmptyVault {
+    pub(crate) data_dir: PathBuf,
+}
+
+impl EmptyVault {
+    /// Look at the vault that is there, or `None` if there is none. `key_paths` are the key
+    /// files that the person named for the new vault.
+    pub(crate) fn find(data_dir: &Path, key_paths: &[PathBuf]) -> Result<Option<Self>, CliError> {
+        let data_dir =
+            std::path::absolute(data_dir).map_err(|error| CliError::Io(error.to_string()))?;
+        let store = store_path_in(&data_dir).symlink_metadata();
+        if store.is_err_and(|error| error.kind() == io::ErrorKind::NotFound) {
+            // An earlier run may have stopped after the move and before it removed the key.
+            resolver::finish_setting_aside(&data_dir).map_err(CliError::MasterKey)?;
+            return Ok(None);
+        }
+        let _lease = stopped_vault(&data_dir)?;
+        if !vault_never_held_anything(&data_dir) {
+            return Err(CliError::VaultNotEmpty);
+        }
+        // It may belong to this vault or to another one.
+        for path in key_paths {
+            if path.symlink_metadata().is_ok() {
+                return Err(key_file_in_use(path));
+            }
+        }
+        Ok(Some(Self { data_dir }))
+    }
+
+    /// A folder that isn't there yet, to ask where a new vault would keep its key. Asking
+    /// for the vault's own folder would answer where the old vault keeps its key.
+    pub(crate) fn unused_folder(&self) -> PathBuf {
+        aside_folder(&self.data_dir, &today())
+    }
+
+    /// Move the vault with its key aside, and say where it is now. Everything else that
+    /// can refuse comes before this.
+    pub(crate) fn set_aside(&self) -> Result<(), CliError> {
+        let lease = stopped_vault(&self.data_dir)?;
+        // Something may have come into it since the first look.
+        if !vault_never_held_anything(&self.data_dir) {
+            return Err(CliError::VaultNotEmpty);
+        }
+        set_empty_vault_aside(&self.data_dir, lease)?;
+        // A key that could not be removed would be taken for the new vault's.
+        resolver::finish_setting_aside(&self.data_dir).map_err(CliError::MasterKey)
     }
 }
 
@@ -306,6 +380,22 @@ fn stopped_vault(data_dir: &Path) -> Result<StoreLease, CliError> {
         },
         other => CliError::StoreOpen(other),
     })
+}
+
+/// Whether the vault's key is behind a password. Its sealed file names the vault's folder, so
+/// it doesn't open under another folder name.
+fn has_password(data_dir: &Path) -> bool {
+    matches!(
+        resolver::read_key_source(data_dir),
+        Ok(Some(KeySource::Password))
+    )
+}
+
+/// The folder beside a vault's that holds its encrypted key.
+fn key_folder(data_dir: &Path) -> PathBuf {
+    let mut name = data_dir.file_name().unwrap_or_default().to_os_string();
+    name.push("-key");
+    data_dir.with_file_name(name)
 }
 
 fn has_files(folder: &Path) -> bool {

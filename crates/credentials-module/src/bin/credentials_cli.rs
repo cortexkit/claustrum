@@ -300,10 +300,15 @@ enum CliError {
     /// that code — only the message changes, from "stop the daemon" to the
     /// try-again wording carried here.
     VaultRestarting(String),
+    /// `recover` needs the vault stopped. The sentence repeats the folder that the person
+    /// named with `--data-dir`. Exit 3, like DaemonRunning.
+    RecoverWhileRunning(Option<PathBuf>),
     /// The master key could not be resolved (locked / absent / wrong).
     MasterKey(MasterKeyError),
     /// Nothing on this computer keeps a key safe without a password. Nothing was written.
     PasswordNeeded,
+    /// `bootstrap --replace-empty` found a vault that isn't provably empty.
+    VaultNotEmpty,
     VaultInRoaming(PathBuf),
     Recovery {
         code: RecoveryRefusal,
@@ -489,11 +494,12 @@ impl CliError {
             CliError::DaemonRunning { .. } => ExitCode::from(3),
             // A restarting vault holds the lease like a running one, so the
             // code stays 3 — only the message changes to "try again".
-            CliError::VaultRestarting(_) => ExitCode::from(3),
+            CliError::VaultRestarting(_) | CliError::RecoverWhileRunning(_) => ExitCode::from(3),
             CliError::MasterKey(MasterKeyError::PasswordTooShort) => ExitCode::from(51),
             CliError::MasterKey(MasterKeyError::WrongPassword) => ExitCode::from(52),
             CliError::MasterKey(_) => ExitCode::from(4),
             CliError::PasswordNeeded => ExitCode::from(50),
+            CliError::VaultNotEmpty => ExitCode::from(53),
             CliError::VaultInRoaming(_) => ExitCode::from(41),
             // A dispatched-but-unknown outcome gets its own code so a script does not
             // treat it as a clean failure and blindly retry a possibly-committed op.
@@ -550,6 +556,13 @@ impl std::fmt::Display for CliError {
             // A restarting vault holds the lease too, but "stop the daemon" is the
             // wrong remedy for a daemon that is already on its way back.
             CliError::VaultRestarting(m) => f.write_str(m),
+            CliError::RecoverWhileRunning(folder) => {
+                f.write_str("Stop the vault first: ck module stop claustrum. Then run ck auth recover")?;
+                if let Some(folder) = folder {
+                    write!(f, " --data-dir {}", resolver::shell_quoted(folder))?;
+                }
+                f.write_str(" again, and start it with ck module start claustrum.")
+            }
             CliError::MasterKey(MasterKeyError::NotBootstrapped) => write!(
                 f,
                 "master key: no master key has been provisioned; run `ck auth bootstrap` for a \
@@ -566,6 +579,10 @@ impl std::fmt::Display for CliError {
             CliError::PasswordNeeded => f.write_str(
                 "this computer can't keep the vault's key safe by itself, so the vault needs \
                  a password, which `ck setup claustrum` asks you for (nothing was written)",
+            ),
+            CliError::VaultNotEmpty => f.write_str(
+                "This vault isn't empty, so it was left as it is. If its password is lost, use \
+                 your recovery key: ck auth recover.",
             ),
             CliError::VaultInRoaming(path) => write!(
                 f,
@@ -780,8 +797,12 @@ fn run_args(args: Vec<String>) -> Result<(), CliError> {
     if command == "verify-audit" && options.has_flag("--store") {
         return cmd_verify_audit_store(&globals);
     }
-    if command == "bootstrap" && !options.has_flag(password_cli::STDIN_FLAG) {
-        return cmd_bootstrap(&globals, &options);
+    if command == "bootstrap" {
+        return if options.has_flag(password_cli::STDIN_FLAG) {
+            password_cli::cmd_bootstrap(&globals, &options)
+        } else {
+            cmd_bootstrap(&globals, &options)
+        };
     }
     if command == "key" && args.first().is_some_and(|what| what == "status") {
         return key_cli::cmd_key(&globals, &args, &options);
@@ -789,7 +810,6 @@ fn run_args(args: Vec<String>) -> Result<(), CliError> {
     let global = resolve_globals(&globals)?;
 
     match command.as_str() {
-        "bootstrap" => password_cli::cmd_bootstrap(&global, &options),
         "unlock" => password_cli::cmd_unlock(&global, &options),
         "key" => password_cli::cmd_key_password(&global, &options),
         "put" => cmd_put(&global, &args, options),
@@ -1029,7 +1049,12 @@ fn verb_flags(command: &str, subcommand: &str) -> FlagSpec {
             "--grant-requested",
             "--no-grants",
         ],
-        "bootstrap" => &["--check", "--json", "--password-stdin"],
+        "bootstrap" => &[
+            "--check",
+            "--json",
+            "--password-stdin",
+            keys_cli::REPLACE_EMPTY_FLAG,
+        ],
         "recover" => &["--passkey-secret-stdin", "--from-backup", "--set-aside"],
         _ => &[],
     };
@@ -1315,6 +1340,14 @@ fn scan_verb_args(
                     "--check only looks; leave --password-stdin out".into(),
                 ));
             }
+            "bootstrap"
+                if options.has_flag("--check")
+                    && options.has_flag(keys_cli::REPLACE_EMPTY_FLAG) =>
+            {
+                return Err(CliError::Usage(
+                    "--check only looks; leave --replace-empty out".into(),
+                ));
+            }
             "bootstrap" if options.has_flag("--json") && !options.has_flag("--check") => {
                 return Err(CliError::Usage(
                     "--json requires --check; see `ck auth bootstrap --help`".into(),
@@ -1460,10 +1493,7 @@ If the Local vault folder already contains data, stop; do not merge folders.
    ck auth --data-dir "%APPDATA%\cortexkit\claustrum" recovery-key create
 3. Move %APPDATA%\cortexkit\claustrum to %LOCALAPPDATA%\cortexkit\claustrum.
 4. Recover the master key at the new location. Enter the words when prompted.
-   PowerShell:
-   ck auth recover --data-dir "$env:LOCALAPPDATA\cortexkit\claustrum"
-   cmd:
-   ck auth recover --data-dir "%LOCALAPPDATA%\cortexkit\claustrum"
+   ck auth recover
 5. Start the vault: ck module start claustrum"#;
 
 /// Per-verb detail page for `ck auth help <verb>` (and `ck auth <verb> --help`).
@@ -2478,12 +2508,13 @@ fn help_verb(verb: &str) -> String {
         }
         "unlock" => password_cli::UNLOCK_HELP,
         "bootstrap" => {
-            "ck auth bootstrap [--check [--json]] [--password-stdin]\n\
+            "ck auth bootstrap [--check [--json]] [--password-stdin] [--replace-empty]\n\
              \n\
              \x20 --check  try how this computer can keep the vault's key; change nothing\n\
              \x20 --json   print the answer of --check as JSON\n\
              \x20 --password-stdin  Linux: put the key behind a password, read as one line\n\
              \x20                   from a pipe\n\
+             \x20 --replace-empty   start again if the vault that is here was never used\n\
              \n\
              NOTES\n\
              Set up a new vault: make its master key. Stop the vault first. A vault that\n\
@@ -2502,6 +2533,11 @@ fn help_verb(verb: &str) -> String {
              until you run ck auth unlock. The password needs at least 12 characters (exit\n\
              51 if it is shorter). Nobody can recover it for you: make a recovery key as\n\
              well, with ck auth recovery-key create.\n\
+             \n\
+             If you lost the password of a vault that never held anything, start again with\n\
+             --replace-empty. The old vault and its key move to a folder named\n\
+             <vault folder>.aside-<date> beside it, and a new vault takes its place. A\n\
+             vault that holds something stays as it is (exit 53): use ck auth recover.\n\
              \n\
              A folder that came back from a backup already has its key: use\n\
              ck auth recover, not this command."

@@ -1,4 +1,4 @@
-//! Producer for the `manage-phone-v1` sample set: for every `manage.*` operation, the
+//! Producer for the `manage-phone-v1` sample set: for each of [`SET_OPS`], the
 //! request, its success reply, each refusal the phone can get and the confirmation the
 //! phone is asked, all recorded from the real handler. The README beside the samples
 //! says who reads them and how to regenerate them.
@@ -13,6 +13,8 @@ use super::*;
 
 #[path = "manage_resolve_after_samples.rs"]
 mod resolve_after;
+#[path = "this_computer_only_phone.rs"]
+mod this_computer_only;
 
 const SET: &str = "manage-phone-v1";
 /// Recorded in place of every real row incarnation, which a fresh vault draws at random.
@@ -26,6 +28,9 @@ const VERSION: &str = "<version>";
 /// Recorded in place of each sync item id the vault draws at random for its own rows.
 const ITEM_ID: &str = "<item_id>";
 const LIST: &str = "connectors.list";
+/// The operations this published set records. The two this-computer-only operations have
+/// their own set, `manage-this-computer-only-v1`.
+const SET_OPS: std::ops::Range<usize> = 0..8;
 const ROW_OPS: [&str; 6] = [
     LOGOUT,
     REMOVE,
@@ -880,15 +885,15 @@ fn assert_inventory(result: &Value) {
     );
 }
 
-/// The manifest entry and title of each operation, as Connected Devices lists them.
-fn manifest_entries() -> Value {
+/// The manifest entry and title of `ops`, as Connected Devices lists them.
+fn manifest_entries(ops: std::ops::Range<usize>) -> Value {
     let declared = with_operations(Vec::new());
     assert_eq!(declared.len(), TITLES.len());
-    declared
+    declared[ops.clone()]
         .iter()
-        .zip(TITLES)
+        .zip(&TITLES[ops])
         .map(|(operation, (name, title))| {
-            assert_eq!(operation.name, name);
+            assert_eq!(operation.name, *name);
             let mut entry = serde_json::to_value(operation).unwrap();
             entry["title"] = json!(title);
             entry
@@ -1029,13 +1034,13 @@ async fn manage_phone_samples_are_producer_generated_and_pinned() {
     record_charge_basis_choices(&mut record, 174).await;
     record_revoke_grant(&mut record, 171).await;
     record_sync_resolve(&mut record, 172).await;
-    assert_eq!(record.ops.len(), OPS.len());
+    assert_eq!(record.ops.len(), SET_OPS.len());
     let connectors_list = record_connectors_list(&mut record, 173).await;
 
     let mut corpus = json!({
         "v": "ck-manage-phone-samples/v1",
         "connectors_list": connectors_list,
-        "manifest": manifest_entries(),
+        "manifest": manifest_entries(SET_OPS),
         "routes": record_routes().await,
         "ops": record.ops,
     });

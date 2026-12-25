@@ -9,13 +9,14 @@
 //! 2. the caller is a phone (`ApproverClass::Phone`), else uniform `not_found`;
 //! 3. the phone is in Callosum's pairing roster, read within `PHONE_OP_DEADLINE`;
 //! 4. the route carries the `production` build mark;
-//! 5. this computer's sync can exchange items;
+//! 5. this computer's sync can exchange items, unless the operation works without it;
 //! 6. the body parses and carries no bearer;
 //! 7. the target exists here, and `items` is present exactly for a synced name;
 //! 8. a sign-in copy is refused with the computer that holds it;
 //! 9. the row incarnation and reviewed set still match;
 //! 10. the safety level's widening plan is computed (no level refuses these ops);
-//! 11. the phone confirms, for the ops that prompt;
+//! 11. the phone confirms, for the ops that prompt (a this-computer-only mark that
+//!     already has the requested value was answered with success at step 9);
 //! 12. the change applies in one transaction that checks the guards again.
 //!
 //! There is no forward to another vault: a copy's change is made on its home.
@@ -30,8 +31,8 @@ use credentials_core::agent_secret::SecretError;
 use credentials_core::charge_basis::ChargeBasis;
 use credentials_core::federation::{ApproverClass, MEMBER_ID_PREFIX};
 use credentials_core::store::{
-    GrantOperation, ManageTarget, ReadGrant, SelectorKind, StoreOpError, SyncResolve,
-    SyncResolveCandidate,
+    EncryptedStore, GrantOperation, KeepHereReach, ManageTarget, ReadGrant, SelectorKind,
+    StoreOpError, SyncResolve, SyncResolveCandidate,
 };
 use credentials_core::PermissionHolder;
 use serde_json::{json, Map, Value};
@@ -54,8 +55,14 @@ pub(crate) const SET_CHARGE_BASIS: &str = "manage.set_charge_basis";
 pub(crate) const CLEAR_CONDITION: &str = "manage.clear_condition";
 pub(crate) const REVOKE_GRANT: &str = "manage.revoke_grant";
 pub(crate) const SYNC_RESOLVE: &str = "manage.sync_resolve";
+pub(crate) const SET_THIS_COMPUTER_ONLY: &str = "manage.set_this_computer_only";
+pub(crate) const SECRET_SET_THIS_COMPUTER_ONLY: &str = "manage.secret_set_this_computer_only";
 
-pub(crate) const OPS: [&str; 8] = [
+/// Declared by a vault that serves [`SET_THIS_COMPUTER_ONLY`] and
+/// [`SECRET_SET_THIS_COMPUTER_ONLY`].
+pub(crate) const THIS_COMPUTER_ONLY_CAPABILITY: &str = "manage-this-computer-only/v1";
+
+pub(crate) const OPS: [&str; 10] = [
     LOGOUT,
     REMOVE,
     REACTIVATE,
@@ -64,6 +71,8 @@ pub(crate) const OPS: [&str; 8] = [
     CLEAR_CONDITION,
     REVOKE_GRANT,
     SYNC_RESOLVE,
+    SET_THIS_COMPUTER_ONLY,
+    SECRET_SET_THIS_COMPUTER_ONLY,
 ];
 
 /// Whether `method` is one of the phone's change operations. Every route that is
@@ -73,7 +82,7 @@ pub(crate) fn is_op(method: &str) -> bool {
 }
 
 /// The titles the phone and desktop show when a person chooses a device's operations.
-pub(crate) const TITLES: [(&str, &str); 8] = [
+pub(crate) const TITLES: [(&str, &str); 10] = [
     (LOGOUT, "Sign out from the phone"),
     (REMOVE, "Remove a sign-in or key from the phone"),
     (REACTIVATE, "Turn a sign-in back on from the phone"),
@@ -82,9 +91,17 @@ pub(crate) const TITLES: [(&str, &str); 8] = [
     (CLEAR_CONDITION, "Clear a sign-in problem from the phone"),
     (REVOKE_GRANT, "Remove access from the phone"),
     (SYNC_RESOLVE, "Keep one synced key copy from the phone"),
+    (
+        SET_THIS_COMPUTER_ONLY,
+        "Keep a key on one computer by phone",
+    ),
+    (
+        SECRET_SET_THIS_COMPUTER_ONLY,
+        "Keep a secret on one computer by phone",
+    ),
 ];
 
-/// Add the eight `manage.*` mutations to the module's declared operations.
+/// Add the `manage.*` mutations to the module's declared operations.
 pub(crate) fn with_operations(
     mut operations: Vec<ManagementOperation>,
 ) -> Vec<ManagementOperation> {
@@ -120,6 +137,14 @@ pub(crate) fn with_operations(
         (
             SYNC_RESOLVE,
             "Keep one version of a synced key, after the phone confirms.",
+        ),
+        (
+            SET_THIS_COMPUTER_ONLY,
+            "Keep a saved key on this computer only or share it again, after the phone confirms.",
+        ),
+        (
+            SECRET_SET_THIS_COMPUTER_ONLY,
+            "Keep a Fonso's secret on this computer only or share it again, after the phone confirms.",
         ),
     ];
     operations.extend(described.map(|(name, description)| ManagementOperation {
@@ -248,14 +273,16 @@ async fn admit(
     if phone.peer_build.as_deref() != Some("production") {
         return Err(SecretError::PhoneNotAttested.body());
     }
-    let store = std::sync::Arc::clone(admin.manage_store());
-    let ready = tokio::task::spawn_blocking(move || store.sync_exchange_ready()).await;
-    match ready {
-        Ok(Ok(true)) => {}
-        Ok(Ok(false)) => {
-            return Err(json!({"error":{"code":"sync_not_ready","class":"transient"}}))
+    if NeedsSync::of(method).applies_to(params) {
+        let store = std::sync::Arc::clone(admin.manage_store());
+        let ready = tokio::task::spawn_blocking(move || store.sync_exchange_ready()).await;
+        match ready {
+            Ok(Ok(true)) => {}
+            Ok(Ok(false)) => {
+                return Err(json!({"error":{"code":"sync_not_ready","class":"transient"}}))
+            }
+            _ => return Err(SecretError::StoreError.body()),
         }
-        _ => return Err(SecretError::StoreError.body()),
     }
     let change = Change::parse(method, params).ok_or_else(invalid_params)?;
     Ok((change, Roster(reply.ok())))
@@ -275,6 +302,7 @@ enum ChangeKind {
         incarnation: String,
         items: Option<Vec<SyncResolveCandidate>>,
     },
+    Mark(MarkChange),
     Grant(String),
     Resolve {
         op: AdminOpBody,
@@ -285,8 +313,44 @@ enum ChangeKind {
     },
 }
 
+/// Setting or clearing the this-computer-only mark of a saved key or an agent secret.
+struct MarkChange {
+    op: AdminOpBody,
+    /// The sync domain of `name`: `credential` or `secret`.
+    domain: &'static str,
+    /// The credential id, or the secret's name.
+    name: String,
+    incarnation: String,
+    /// True to keep the row on this computer only, false to share it again.
+    keep: bool,
+    items: Option<Vec<SyncResolveCandidate>>,
+}
+
+/// Whether step 5 refuses a change while this computer's sync can't exchange items.
+#[derive(Clone, Copy)]
+enum NeedsSync {
+    Always,
+    /// Only a change that shares the row needs sync. Setting the mark takes the row out
+    /// of sync, so it works while sync is off, and the delete notes for the other
+    /// computers wait until sync is on again.
+    ToShare,
+}
+
+impl NeedsSync {
+    fn of(method: &str) -> Self {
+        shape(method).map_or(Self::Always, |shape| shape.needs_sync)
+    }
+
+    fn applies_to(self, params: &Value) -> bool {
+        match self {
+            Self::Always => true,
+            Self::ToShare => params.get("this_computer_only") != Some(&Value::Bool(true)),
+        }
+    }
+}
+
 /// The counterpart's name and version, the field naming the row, whether `items` is
-/// accepted, and the other fields the body may carry.
+/// accepted, the other fields the body may carry, and whether the change needs sync.
 struct Shape {
     counterpart: &'static str,
     v: u32,
@@ -294,6 +358,7 @@ struct Shape {
     takes_items: bool,
     required: &'static [&'static str],
     optional: &'static [&'static str],
+    needs_sync: NeedsSync,
 }
 
 fn shape(method: &str) -> Option<Shape> {
@@ -304,6 +369,11 @@ fn shape(method: &str) -> Option<Shape> {
         takes_items,
         required,
         optional,
+        needs_sync: NeedsSync::Always,
+    };
+    let mark = |counterpart, v, id_field| Shape {
+        needs_sync: NeedsSync::ToShare,
+        ..row(counterpart, v, id_field, true, &["this_computer_only"], &[])
     };
     Some(match method {
         LOGOUT => row("admin.logout", 1, "id", false, &[], &[]),
@@ -326,6 +396,8 @@ fn shape(method: &str) -> Option<Shape> {
             &["allowance"],
         ),
         CLEAR_CONDITION => row("admin.clear_condition", 1, "credential_id", false, &[], &[]),
+        SET_THIS_COMPUTER_ONLY => mark("admin.set_this_computer_only", 2, "credential_id"),
+        SECRET_SET_THIS_COMPUTER_ONLY => mark("admin.secret_set_this_computer_only", 1, "name"),
         _ => return None,
     })
 }
@@ -408,7 +480,9 @@ impl Change {
             None => None,
         };
         let mut body = object.clone();
-        // Only the charge-basis counterpart names the incarnation in its own body.
+        // Only the charge-basis body keeps the incarnation; the other counterparts' bodies
+        // either have no such field or answer another incarnation with `not_found`. The
+        // fence the change applies under compares it for every row.
         if shape.counterpart != "admin.set_charge_basis" {
             body.remove("incarnation");
         }
@@ -419,6 +493,25 @@ impl Change {
         body.insert("v".into(), json!(shape.v));
         let op = decode_op(Value::Object(body))?;
         op.validate_sync_items().ok()?;
+        let mark = match &op {
+            AdminOpBody::SetThisComputerOnly {
+                this_computer_only, ..
+            } => Some(("credential", *this_computer_only)),
+            AdminOpBody::SecretSetThisComputerOnly {
+                this_computer_only, ..
+            } => Some(("secret", *this_computer_only)),
+            _ => None,
+        };
+        if let Some((domain, keep)) = mark {
+            return Some(ChangeKind::Mark(MarkChange {
+                op,
+                domain,
+                name: id,
+                incarnation,
+                keep,
+                items,
+            }));
+        }
         Some(ChangeKind::Row {
             op,
             id,
@@ -575,6 +668,11 @@ impl Change {
                 apply(admin, route, op, &actor, WideningEffects::new(), None).await
             }
             ChangeKind::Row { .. } => self.run_row(admin, route, roster, &actor, names).await,
+            ChangeKind::Mark(change) => {
+                change
+                    .run(admin, route, roster, (self.method, &actor), names)
+                    .await
+            }
         }
     }
 
@@ -683,6 +781,133 @@ impl Change {
         }
         apply(admin, route, op, actor, effects, Some(incarnation)).await
     }
+}
+
+impl MarkChange {
+    /// Steps 7 to 12. The phone is asked in both directions at every safety level:
+    /// setting the mark can delete the copies on other computers, and clearing it hands
+    /// the value to all of them.
+    async fn run(
+        self,
+        admin: &AdminSurface,
+        route: &Route<'_>,
+        roster: &Roster,
+        (method, actor): (&'static str, &str),
+        names: impl Future<Output = ComputerNames>,
+    ) -> Option<Value> {
+        let Self {
+            op,
+            domain,
+            name,
+            incarnation,
+            keep,
+            items,
+        } = self;
+        let store = std::sync::Arc::clone(admin.manage_store());
+        let checked = {
+            let incarnation = incarnation.clone();
+            tokio::task::spawn_blocking(move || {
+                check_mark(
+                    &store,
+                    (domain, &name),
+                    &incarnation,
+                    keep,
+                    items.as_deref(),
+                )
+            })
+            .await
+        };
+        let (reach, row) = match checked {
+            Ok(Ok(Ok(Some(checked)))) => checked,
+            // The counterpart's reply to a value that is already there.
+            Ok(Ok(Ok(None))) => return Some(json!({"this_computer_only": keep})),
+            Ok(Ok(Err(refused))) => return Some(refused),
+            Ok(Err(error)) => return Some(store_refusal(&error)),
+            Err(_) => return Some(SecretError::StoreError.body()),
+        };
+        if let Err(error) = crate::admin_surface::validate_op(&op) {
+            return Some(apply_refusal(&error));
+        }
+        let effects = match admin.plan_phone_widening(&op).await {
+            Ok(plan) => plan.map(|plan| plan.effects).unwrap_or_default(),
+            Err(error) => return Some(store_refusal(&error)),
+        };
+        let summary = match reach {
+            Some(reach) => keep_summary(&row, names.await.this_computer(roster), reach),
+            None => share_summary(&row),
+        };
+        if let Err(refused) = confirm(admin, route, method, summary).await {
+            return refused;
+        }
+        apply(admin, route, op, actor, effects, Some(incarnation)).await
+    }
+}
+
+/// What a checked mark change would do on the person's other computers (`None` when it
+/// clears the mark), and how a summary names the row.
+type CheckedMark = (Option<KeepHereReach>, String);
+
+/// Steps 7 to 9 for a this-computer-only change. `Ok(Ok(None))` means the row already has
+/// the requested value: nothing to ask, change or audit, and `items` isn't compared, so
+/// a request sent again after a lost reply answers success.
+fn check_mark(
+    store: &EncryptedStore,
+    (domain, name): (&'static str, &str),
+    incarnation: &str,
+    keep: bool,
+    items: Option<&[SyncResolveCandidate]>,
+) -> Result<Result<Option<CheckedMark>, Value>, StoreOpError> {
+    let secret = domain == "secret";
+    // Step 7: the row is held here, as a row or a copy.
+    let target = if secret {
+        store.manage_secret_target(name)?
+    } else {
+        store.manage_target(name)?
+    };
+    if target == ManageTarget::Absent {
+        return Ok(Err(not_found()));
+    }
+    let marked = if secret {
+        store.check_secret_this_computer_only_target(name, None)
+    } else {
+        store.check_this_computer_only_target(name, None)
+    };
+    let unchanged = matches!(marked, Ok(marked) if marked == keep);
+    if keep && !unchanged {
+        store.check_sync_update_needed(domain, name)?;
+        if store.sync_items_for(domain, name)?.is_some() != items.is_some() {
+            return Ok(Err(invalid_params()));
+        }
+    }
+    // Step 8: only a sign-in has copies, and it is changed where it was made.
+    let local = match target {
+        ManageTarget::Copy { home_member, .. } => return Ok(Err(home_elsewhere(&home_member))),
+        ManageTarget::Local { incarnation } => incarnation,
+        ManageTarget::Absent => unreachable!("refused above"),
+    };
+    // Step 9: the row and its reviewed set are the ones the person saw, and it is a row
+    // that sync shares.
+    if local != incarnation {
+        return Ok(Err(store_refusal(&StoreOpError::RowChanged)));
+    }
+    marked?;
+    if unchanged {
+        return Ok(Ok(None));
+    }
+    let reach = if keep {
+        Some(store.review_keep_here_sync_change(domain, name, items)?)
+    } else {
+        None
+    };
+    let row = if secret {
+        row_text(None, name)
+    } else {
+        row_text(
+            crate::connectors::row_words(store, name, None)?.as_ref(),
+            name,
+        )
+    };
+    Ok(Ok(Some((reach, row))))
 }
 
 /// Step 12: the counterpart's own code, with the guards checked again inside its
@@ -1142,6 +1367,31 @@ fn row_summary(op: &AdminOpBody, row: &str, words: Option<&RowWords>, reach: &Re
         _ => lead("Change ").words(" ").place(reach),
     };
     sentence.words(".").fit()
+}
+
+/// "Keep <row> on <computer> only", and what that does on the person's other computers.
+fn keep_summary(row: &str, this_computer: Option<&str>, reach: KeepHereReach) -> String {
+    Sentence::default()
+        .words("Keep ")
+        .name(Fill::Row, row)
+        .words(" ")
+        .on(this_computer)
+        .words(match reach {
+            KeepHereReach::NothingSynced => " only.",
+            KeepHereReach::DeletesCopies => " only, and delete it from your other computers.",
+            KeepHereReach::OthersKeepTheirs => {
+                " only. Your other computers keep their own keys of that name."
+            }
+        })
+        .fit()
+}
+
+fn share_summary(row: &str) -> String {
+    Sentence::default()
+        .words("Share ")
+        .name(Fill::Row, row)
+        .words(" with all your computers.")
+        .fit()
 }
 
 /// A permission holder's name, the same in a confirmation and beside the permission's

@@ -43,7 +43,9 @@ pub(super) use identity::forget_computer_for_recovery_tx;
 pub(super) use live::{
     forget_switched_off_tx, inventory_from_snapshot, own_box, rebuild_live_peer_refs,
 };
-pub use live::{SyncCandidate, SyncConflict, SyncInventory, SyncItem, SyncRowInventory};
+pub use live::{
+    KeepHereReach, SyncCandidate, SyncConflict, SyncInventory, SyncItem, SyncRowInventory,
+};
 pub(super) use reread::request_reread_tx;
 pub(super) use rotation::rotate_sync_values_tx;
 pub use transport::{ReservedSyncWrite, SyncTransportCondition, SyncWrite, SyncWriteTarget};

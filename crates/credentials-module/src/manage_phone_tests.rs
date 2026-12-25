@@ -35,6 +35,7 @@ const ROW: &str = "OpenAI (manage-fixture)";
 /// This computer's name in [`computers`].
 const THIS_NAME: &str = "Work MacBook";
 const KEY_CANARY: &[u8] = b"manage-fixture-key-canary";
+const SECRET: &str = "deploy-key";
 const COPY: &str = "oauth:anthropic:manage-copy";
 const HOME: &str = "fed-computer:0123456789abcdef0123456789abcdef";
 const SELF_KEY: [u8; 32] = [0xab; 32];
@@ -44,13 +45,15 @@ const COMPUTERS_READ_README: &[u8] =
     include_bytes!("../tests/fixtures/callosum/computers-read-v1.2/README.md");
 const COMPUTERS_READ_SUMS: &[u8] =
     include_bytes!("../tests/fixtures/callosum/computers-read-v1.2/SHA256SUMS");
-const PROMPTING: [&str; 6] = [
+const PROMPTING: [&str; 8] = [
     LOGOUT,
     REMOVE,
     REACTIVATE,
     CLEAR_CONDITION,
     REVOKE_GRANT,
     SYNC_RESOLVE,
+    SET_THIS_COMPUTER_ONLY,
+    SECRET_SET_THIS_COMPUTER_ONLY,
 ];
 
 type Hook = Box<dyn Fn() + Send + Sync>;
@@ -220,6 +223,28 @@ fn key(store: &EncryptedStore) -> String {
     store.credential_incarnation(ID).unwrap()
 }
 
+/// A Fonso's API key named `name`, saved on this computer.
+fn secret(store: &EncryptedStore, name: &str) -> String {
+    use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
+    use credentials_core::agent_secret::{deposit_plaintext, SecretMaterial};
+    let material = SecretMaterial::ApiKey(KEY_CANARY.to_vec().into());
+    let put = json!({"op":"admin.secret_put","v":2,"name":name,"kind":"agent_api_key",
+        "host":"x.test","location":"authorization_bearer",
+        "material_b64url":URL_SAFE_NO_PAD.encode(deposit_plaintext(&material).expose())});
+    apply_op(store, put);
+    let ManageTarget::Local { incarnation } = store.manage_secret_target(name).unwrap() else {
+        panic!("{name} is held here");
+    };
+    incarnation
+}
+
+/// Apply a Desktop or terminal operation straight to the store, without a prompt.
+fn apply_op(store: &EncryptedStore, op: Value) {
+    use credentials_core::admin_approval::ApprovalContext;
+    let op = serde_json::from_value(op).unwrap();
+    credentials_core::admin_ops::apply(store, op, "fixture", ApprovalContext::Exempt).unwrap();
+}
+
 fn copy(store: &EncryptedStore) -> String {
     store
         .remote_add_audited(&NewRemoteRecord {
@@ -328,8 +353,19 @@ fn prepare(store: &EncryptedStore, method: &str) -> (Value, Option<Value>) {
         let body = json!({"id":format!("credential:{KEY_ID}"),"keep":keep,"candidates":candidates});
         return (body, Some(json!({"status":"resolved"})));
     }
+    if method == SECRET_SET_THIS_COMPUTER_ONLY {
+        let incarnation = secret(store, SECRET);
+        return (
+            json!({"name":SECRET,"incarnation":incarnation,"this_computer_only":true}),
+            Some(json!({"this_computer_only":true})),
+        );
+    }
     let incarnation = key(store);
     match method {
+        SET_THIS_COMPUTER_ONLY => (
+            json!({"credential_id":ID,"incarnation":incarnation,"this_computer_only":true}),
+            Some(json!({"this_computer_only":true})),
+        ),
         LOGOUT => (
             json!({"id":ID,"incarnation":incarnation}),
             Some(json!({"handles_revoked":0,"state_changed":true,"intent_cleared":false})),
@@ -382,7 +418,7 @@ fn daemon_accepts(summary: &str) -> bool {
 }
 
 #[test]
-fn the_eight_operation_names_are_declared_mutations_with_titles() {
+fn the_operation_names_are_declared_mutations_with_titles() {
     assert_eq!(
         OPS,
         [
@@ -394,6 +430,8 @@ fn the_eight_operation_names_are_declared_mutations_with_titles() {
             "manage.clear_condition",
             "manage.revoke_grant",
             "manage.sync_resolve",
+            "manage.set_this_computer_only",
+            "manage.secret_set_this_computer_only",
         ]
     );
     for op in OPS {
@@ -414,6 +452,10 @@ fn the_eight_operation_names_are_declared_mutations_with_titles() {
         assert!(manifest.contains(&format!("\"{name}\"")), "{name}");
         assert!(manifest.contains(title), "{name}");
     }
+    let capabilities = crate::manifest("claustrum", None).capabilities.unwrap();
+    assert!(capabilities
+        .provides
+        .contains(&"manage-this-computer-only/v1".to_owned()));
 }
 
 /// Each check answers before the later ones run, and none of them prompts or writes.
@@ -773,6 +815,7 @@ async fn a_guard_gone_stale_during_the_prompt_changes_nothing() {
             REACTIVATE,
             CLEAR_CONDITION,
             SET_CHARGE_BASIS,
+            SET_THIS_COMPUTER_ONLY,
         ] {
             seed += 1;
             let after_hook = Arc::new(AtomicUsize::new(0));
@@ -806,6 +849,9 @@ async fn a_guard_gone_stale_during_the_prompt_changes_nothing() {
             let body = match method {
                 LOGOUT | REMOVE | REACTIVATE => json!({"id":ID,"incarnation":incarnation}),
                 CLEAR_CONDITION => json!({"credential_id":ID,"incarnation":incarnation}),
+                SET_THIS_COMPUTER_ONLY => {
+                    json!({"credential_id":ID,"incarnation":incarnation,"this_computer_only":true})
+                }
                 _ => json!({
                     "credential_id":ID,"incarnation":incarnation,
                     "charge_basis":"subscription_included",
@@ -1584,6 +1630,16 @@ fn every_summary_from_the_longest_names_passes_the_daemons_rule() {
             .collect();
         summaries.push(resolve_summary(&row, &named));
     }
+    for reach in [
+        KeepHereReach::NothingSynced,
+        KeepHereReach::DeletesCopies,
+        KeepHereReach::OthersKeepTheirs,
+    ] {
+        for computer in [None, Some(computer.as_str())] {
+            summaries.push(keep_summary(&row, computer, reach));
+        }
+    }
+    summaries.push(share_summary(&"名".repeat(300)));
     for summary in &summaries {
         assert!(daemon_accepts(summary), "{summary}");
     }

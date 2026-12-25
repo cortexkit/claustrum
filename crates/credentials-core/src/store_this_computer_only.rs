@@ -163,15 +163,31 @@ fn secret_target(
     Ok(Ok(secret_marked(conn, name)?))
 }
 
+/// The row a change of the mark was reviewed against. The default checks nothing.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct ReviewedRow<'a> {
+    /// The incarnation in the request's own body: another one is `NotFound`.
+    pub(crate) incarnation: Option<&'a str>,
+    /// The incarnation a paired phone reviewed: another one is `RowChanged`.
+    pub(crate) fence: IncarnationFence<'a>,
+}
+
 fn name_target(
     conn: &Connection,
     key: &MasterKey,
     name: SyncName<'_>,
-    incarnation: Option<&str>,
+    row: ReviewedRow<'_>,
 ) -> rusqlite::Result<Result<bool, StoreOpError>> {
+    let fenced = match name {
+        SyncName::Credential(id) => row.fence.check(conn, id)?,
+        SyncName::Secret(name) => row.fence.check_secret(conn, name)?,
+    };
+    if let Err(error) = fenced {
+        return Ok(Err(error));
+    }
     match name {
-        SyncName::Credential(id) => target(conn, key, id, incarnation),
-        SyncName::Secret(name) => secret_target(conn, name, incarnation),
+        SyncName::Credential(id) => target(conn, key, id, row.incarnation),
+        SyncName::Secret(name) => secret_target(conn, name, row.incarnation),
     }
 }
 
@@ -349,13 +365,13 @@ impl EncryptedStore {
     pub(crate) fn set_this_computer_only_approved(
         &self,
         id: &str,
-        incarnation: Option<&str>,
+        row: ReviewedRow<'_>,
         new: bool,
         actor: &str,
         approval: admin_approval::ApprovalGuard<'_>,
     ) -> Result<(), StoreOpError> {
         self.fenced_write_or_refuse(|tx| {
-            let old = match target(tx, &self.key, id, incarnation)? {
+            let old = match name_target(tx, &self.key, SyncName::Credential(id), row)? {
                 Ok(old) => old,
                 Err(error) => return Ok(Err(error)),
             };
@@ -428,30 +444,24 @@ impl EncryptedStore {
     pub(crate) fn keep_on_this_computer_only_approved(
         &self,
         id: &str,
-        incarnation: Option<&str>,
+        row: ReviewedRow<'_>,
         items: Option<&[SyncResolveCandidate]>,
         actor: &str,
         approval: admin_approval::ApprovalGuard<'_>,
     ) -> Result<(), StoreOpError> {
-        self.keep_name_here_approved(
-            SyncName::Credential(id),
-            incarnation,
-            items,
-            actor,
-            approval,
-        )
+        self.keep_name_here_approved(SyncName::Credential(id), row, items, actor, approval)
     }
 
     fn keep_name_here_approved(
         &self,
         name: SyncName<'_>,
-        incarnation: Option<&str>,
+        row: ReviewedRow<'_>,
         items: Option<&[SyncResolveCandidate]>,
         actor: &str,
         approval: admin_approval::ApprovalGuard<'_>,
     ) -> Result<(), StoreOpError> {
         self.fenced_write_or_refuse(|tx| {
-            match name_target(tx, &self.key, name, incarnation)? {
+            match name_target(tx, &self.key, name, row)? {
                 Ok(false) => {}
                 Ok(true) => return Ok(Ok(())),
                 Err(error) => return Ok(Err(error)),
@@ -491,7 +501,7 @@ impl EncryptedStore {
     pub(crate) fn set_secret_this_computer_only_approved(
         &self,
         name: &str,
-        incarnation: Option<&str>,
+        row: ReviewedRow<'_>,
         new: bool,
         items: Option<&[SyncResolveCandidate]>,
         actor: &str,
@@ -499,10 +509,10 @@ impl EncryptedStore {
     ) -> Result<(), StoreOpError> {
         let name = SyncName::Secret(name);
         if new {
-            return self.keep_name_here_approved(name, incarnation, items, actor, approval);
+            return self.keep_name_here_approved(name, row, items, actor, approval);
         }
         self.fenced_write_or_refuse(|tx| {
-            match name_target(tx, &self.key, name, incarnation)? {
+            match name_target(tx, &self.key, name, row)? {
                 Ok(true) => {}
                 Ok(false) => return Ok(Ok(())),
                 Err(error) => return Ok(Err(error)),

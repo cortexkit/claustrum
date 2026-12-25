@@ -1,10 +1,12 @@
 //! Whether a vault never held anything of a person, so that a recovery may take its place.
 //!
 //! The question is answered with yes only for rows that are known to come from the vault
-//! itself at its first starts, or from CortexKit's modules, which connect as soon as a new
-//! vault runs and before a person has finished Setup. A table, a credential, a setting or an audit entry that
-//! isn't listed here counts as something of a person, so a later kind of row makes this
-//! answer no until somebody has looked at it.
+//! itself at its first starts, or from a module that Setup starts before a person has kept a
+//! recovery key. They write the same again into the vault that takes its place. Once Setup
+//! has started every module, that is no longer so: other devices know this computer by the
+//! identity that Connected Devices keeps here. A table, a credential, a setting or an audit
+//! entry that isn't listed here counts as something of a person, so a later kind of row
+//! makes this answer no until somebody has looked at it.
 
 use super::{
     access_switches::ACCESS_SWITCHES, installation_token::CORTEXKIT_GITHUB_RECORD_ID,
@@ -133,6 +135,7 @@ fn own_settings(conn: &rusqlite::Connection) -> rusqlite::Result<bool> {
             (crate::federation::SELF_MEMBER_SETTING, _) => true,
             // Nobody has answered an access request yet.
             ("access.answers_cursor", "0") => true,
+            (super::federation_store::LOGIN_SHARING_SETTING, "true") => true,
             (name, "true") => ACCESS_SWITCHES.iter().any(|(switch, _)| *switch == name),
             _ => false,
         };
@@ -143,19 +146,17 @@ fn own_settings(conn: &rusqlite::Connection) -> rusqlite::Result<bool> {
     Ok(true)
 }
 
-/// A module's first look at the list, or at a credential that the vault made. Only modules:
-/// another program asks after a person let it in.
+/// The first use of each permission by a module. What it used is of no matter: a credential
+/// of a person leaves its own rows, also after it was removed. Only modules: another program
+/// asks after a person let it in.
 fn own_auth_events(conn: &rusqlite::Connection) -> rusqlite::Result<bool> {
-    let mut statement =
-        conn.prepare("SELECT kind, principal_kind, credential_id FROM auth_events")?;
+    let mut statement = conn.prepare("SELECT kind, principal_kind FROM auth_events")?;
     let mut rows = statement.query([])?;
     while let Some(row) = rows.next()? {
         let kind: String = row.get(0)?;
         let principal: Option<String> = row.get(1)?;
-        let subject: String = row.get(2)?;
         if kind != AuthEventKind::ScopedFirstUse.as_str()
             || principal.as_deref() != Some("reserved")
-            || !(subject == "credential.list_scoped" || own_id(&subject))
         {
             return Ok(false);
         }
@@ -171,9 +172,14 @@ fn own_audit(conn: &rusqlite::Connection) -> rusqlite::Result<bool> {
         let id: Option<String> = row.get(1)?;
         let actor: String = row.get(2)?;
         let is = |known: AuditOp| known.as_str() == op;
-        // What a module may do comes with the module. The vault notes it when the module
-        // connects, before anybody has saved anything.
-        if is(AuditOp::DeclarationSeen) && actor.starts_with("reserved:") {
+        let by_setup = match (id.as_deref(), actor.as_str()) {
+            // What a module may do comes with the module, noted when it connects.
+            (_, module) if is(AuditOp::DeclarationSeen) => module.starts_with("reserved:"),
+            // The settings file is the person's, but it stays where it is.
+            (None, file) if file.starts_with("config:") => is(AuditOp::LoginSharingSet),
+            _ => false,
+        };
+        if by_setup {
             continue;
         }
         let own = match id.as_deref() {

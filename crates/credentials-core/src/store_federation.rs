@@ -75,7 +75,7 @@ fn gate_from_stored(value: Option<&str>) -> bool {
     value == Some("true")
 }
 
-const LOGIN_SHARING_SETTING: &str = "federation.login_sharing";
+pub(super) const LOGIN_SHARING_SETTING: &str = "federation.login_sharing";
 
 fn login_sharing_conn(conn: &rusqlite::Connection) -> rusqlite::Result<bool> {
     Ok(matches!(

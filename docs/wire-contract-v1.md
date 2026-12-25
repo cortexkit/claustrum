@@ -7411,6 +7411,9 @@ password 1,024 and API key 8,192 bytes. Location retains its legacy grammar:
 escapes. Header names are RFC 9110 tokens; Host, Cookie, Content-Length and
 Authorization are forbidden case-insensitively. Location is required for API keys and
 absent for logins. Material and TOTP validation and limits remain as above.
+With `authorization_bearer` the caller fills the key in after `Bearer`. After `token`, which
+GitHub's older programs write, it may do so too: the place and the service are the same, and
+the vault doesn't look at the word.
 The Basic sign-in extension below also admits `authorization_basic:<user>` for
 both single-host and multi-host API-key scopes, behind its separate creation gate.
 

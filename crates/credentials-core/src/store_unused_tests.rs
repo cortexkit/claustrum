@@ -42,22 +42,14 @@ impl Vault {
         assert!(store
             .start_with_approval_cards(ServicePolicyRoot::Absent)
             .unwrap());
-        // Setup starts other modules before the person has finished it.
-        for module in ["insula", "magic-context"] {
-            let nothing = DeclaredGrantSet::default();
-            assert!(store
-                .record_declared_grants_seen(module, Some("ff"), None, Some("release"), &nothing, 0)
-                .unwrap());
-            store
-                .record_scoped_first_use(
-                    "credential.list_scoped",
-                    "reserved",
-                    Some(module),
-                    GrantOperation::List,
-                )
-                .unwrap();
-        }
         drop(store);
+        vault
+    }
+
+    /// A started vault, and the rows of a real one that Setup had left at `stage`.
+    fn after_setup(tag: &str, rows: &str) -> Self {
+        let vault = Self::started(tag);
+        vault.change(rows);
         vault
     }
 
@@ -86,14 +78,7 @@ fn a_vault_that_only_started_never_held_anything() {
         }
     }
     // The answer below means something only if a start does fill the tables it looks at.
-    for table in [
-        "audit_log",
-        "auth_events",
-        "credentials",
-        "declared_grant_sets",
-        "settings",
-        "sync_name_backing",
-    ] {
+    for table in ["audit_log", "credentials", "settings", "sync_name_backing"] {
         assert!(filled.iter().any(|name| name == table), "{filled:?}");
     }
     assert_eq!(table_with_foreign_rows(&conn).unwrap(), None);
@@ -132,22 +117,6 @@ fn a_vault_that_held_something_is_not_unused() {
             "UPDATE audit_log SET actor = 'operator' WHERE seq = 1",
         ),
         (
-            "declaration-by-somebody-else",
-            "UPDATE audit_log SET actor = 'operator' WHERE op = 'declaration_seen'",
-        ),
-        (
-            "another-program-looked",
-            "UPDATE auth_events SET principal_kind = 'enrolled'",
-        ),
-        (
-            "a-module-used-a-key",
-            "UPDATE auth_events SET credential_id = 'api_key:one'",
-        ),
-        (
-            "a-failed-sign-in",
-            "UPDATE auth_events SET kind = 'refresh_failed'",
-        ),
-        (
             "unknown-table",
             "CREATE TABLE \"some \"\"new\"\" table\" (x); INSERT INTO \"some \"\"new\"\" table\" VALUES (1)",
         ),
@@ -182,4 +151,104 @@ fn files_and_unreadable_stores_count_as_something_held() {
     assert!(!vault.unused());
     std::fs::remove_file(vault.0.join("store.db")).unwrap();
     assert!(!vault.unused());
+}
+
+/// Setup waits for the person to keep a recovery key; the modules it started before ran.
+const AT_THE_RECOVERY_KEY: &str =
+    include_str!("../tests/fixtures/stores/setup-at-the-recovery-key.sql");
+/// All modules had run, and nobody had saved, signed in to or allowed anything.
+const FINISHED: &str = include_str!("../tests/fixtures/stores/setup-finished.sql");
+
+#[test]
+fn what_setup_leaves_before_a_recovery_key_is_kept_is_nothing_of_a_person() {
+    let vault = Vault::after_setup("at-the-recovery-key", AT_THE_RECOVERY_KEY);
+    let conn = crate::usable::open_store_read_only(&vault.0.join("store.db")).unwrap();
+    for table in ["auth_events", "declared_grant_sets"] {
+        assert!(exists(&conn, &format!("SELECT 1 FROM {table}"), []).unwrap());
+    }
+    assert_eq!(table_with_foreign_rows(&conn).unwrap(), None);
+    assert!(vault.unused());
+}
+
+/// Setup can't finish again with an empty vault then: Connected Devices doesn't start without
+/// the identity it kept here, because other devices know this computer by it.
+#[test]
+fn a_vault_of_a_finished_setup_was_used() {
+    let vault = Vault::after_setup("finished", FINISHED);
+    assert!(!vault.unused());
+    for (tag, table) in [
+        ("finished-identity", "module_secrets"),
+        ("finished-group", "fleet_epochs"),
+        ("finished-keys", "credentials"),
+    ] {
+        let vault = Vault::after_setup(tag, AT_THE_RECOVERY_KEY);
+        let rows = FINISHED
+            .split(";\n")
+            .find(|insert| insert.contains(&format!(" INTO {table} (")))
+            .unwrap();
+        vault.change(rows);
+        assert!(!vault.unused(), "{tag}");
+    }
+}
+
+#[test]
+fn what_a_person_does_during_setup_counts() {
+    let audit = |op: &str, id: &str, actor: &str| {
+        format!(
+            "INSERT INTO audit_log (ts_ms, op, credential_id, actor, prev_mac, entry_mac) \
+             VALUES (1, '{op}', '{id}', '{actor}', '', '')"
+        )
+    };
+    for (tag, sql) in [
+        ("their-key", audit("put", "apikey:one", "route-admin")),
+        (
+            "permission-for-a-program",
+            audit(
+                "grant_create",
+                "grant:read:enrolled:editor:category|llm-provider",
+                "route-admin",
+            ),
+        ),
+        (
+            "a-permission",
+            "INSERT INTO read_grants VALUES \
+             ('enrolled', 'editor', 'category', 'llm-provider', 'read', 1, 'operator')"
+                .into(),
+        ),
+        (
+            "permission-taken-back",
+            audit(
+                "grant_revoke",
+                "grant:read:reserved:broca:category|llm-provider",
+                "route-admin",
+            ),
+        ),
+        (
+            "declared-by-somebody-else",
+            audit("declaration_seen", "declaration|ff", "route-admin"),
+        ),
+        (
+            "something-else-from-the-settings-file",
+            "INSERT INTO audit_log (ts_ms, op, actor, prev_mac, entry_mac) \
+             SELECT 1, 'grant_create', actor, '', '' FROM audit_log \
+             WHERE op = 'login_sharing_set'"
+                .into(),
+        ),
+        (
+            "a-program-looked",
+            "UPDATE auth_events SET principal_kind = 'enrolled'".into(),
+        ),
+        (
+            "login-sharing-turned-off",
+            "UPDATE settings SET value = 'false' WHERE name = 'federation.login_sharing'".into(),
+        ),
+        (
+            "a-sign-in-failed",
+            "UPDATE auth_events SET kind = 'refresh_failed'".into(),
+        ),
+    ] {
+        let vault = Vault::after_setup(tag, AT_THE_RECOVERY_KEY);
+        vault.change(&sql);
+        assert!(!vault.unused(), "{tag}");
+    }
 }

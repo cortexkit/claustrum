@@ -295,7 +295,9 @@ that works. The exit status is 0 for every answer, also for `password`.
 `ck auth key status` shows where a vault keeps its key and whether the key can be read
 now. With `--json` it prints `key_source` (`null` without a key), `open` and `never_used`.
 `never_used` is `true` only for a vault that never held anything of yours, also while it is
-locked. Without a vault, or if it can't be read, it is `false`.
+locked. Without a vault, or if it can't be read, it is `false`. `has_recovery_key` says
+whether a recovery key opens this vault, also while it is locked. It is left out without a
+vault, or if that can't be told.
 
 **The key that systemd encrypted.** It lies in a folder beside the vault's folder, with
 `-key` added to the name: `~/.local/share/cortexkit/claustrum-key/` for the usual vault. The

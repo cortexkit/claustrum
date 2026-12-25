@@ -70,7 +70,9 @@ pub use choice::{
     choose_key_source, key_status, look_at_recovery_custody, preflight_recovery_custody,
     recorded_custody, try_key_file, KeyChoice, RefusedSource,
 };
-pub use closed::{look_before_start, store_in_use, ClosedState, ClosedVault, StartLook};
+pub use closed::{
+    look_before_start, store_in_use, vault_has_recovery_key, ClosedState, ClosedVault, StartLook,
+};
 pub use native::{CredentialManager, SecretService, SystemCredential};
 pub(crate) use password::install_recovered;
 pub use password::{MoveOutcome, NewPassword, PasswordStore, VaultPassword, MIN_PASSWORD_CHARS};

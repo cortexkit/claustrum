@@ -481,3 +481,43 @@ fn a_closed_vault_says_what_brings_its_key_back() {
          opens by itself."
     );
 }
+
+#[test]
+fn a_closed_vault_tells_whether_it_has_a_recovery_key() {
+    let vault = Vault::new("recovery-key-made");
+    let has_one = || vault_has_recovery_key(&vault.dir);
+    assert_eq!(has_one(), None, "no vault is there");
+    fs::write(vault.dir.join("store.db"), "not a database").unwrap();
+    assert_eq!(has_one(), None, "the store can't be read");
+    fs::remove_file(vault.dir.join("store.db")).unwrap();
+
+    seal(&vault.dir, OWN);
+    vault.hold(Holds::Credential);
+    assert_eq!(has_one(), Some(false));
+    let before = vault.files();
+    assert_eq!(has_one(), Some(false));
+    assert_eq!(vault.files(), before, "it only reads");
+
+    vault.hold(Holds::RecoveryKey);
+    assert_eq!(has_one(), Some(true));
+    // A running vault writes a lost file again, so the listed key still counts.
+    fs::remove_dir_all(vault.dir.join("recovery")).unwrap();
+    assert_eq!(has_one(), Some(true));
+}
+
+/// A new recovery key opens the vault as soon as its file is written, also if the vault was
+/// stopped before it could list the key. Before that, its words open nothing.
+#[test]
+fn a_recovery_key_counts_from_the_moment_it_opens_the_vault() {
+    let vault = Vault::new("recovery-key-unlisted");
+    seal(&vault.dir, OWN);
+    let sqlite = open_ready_sqlite(&descriptor(&vault.dir)).unwrap();
+    let store = EncryptedStore::open(sqlite, MasterKey::from_bytes([OWN; 32])).unwrap();
+    let key = RecoveryKey::new([5; 32]);
+    store
+        .stage_recovery_key(RecoveryChange::Created, &key)
+        .unwrap();
+    assert_eq!(vault_has_recovery_key(&vault.dir), Some(false));
+    store.publish_recovery_wrap(&vault.dir, &key).unwrap();
+    assert_eq!(vault_has_recovery_key(&vault.dir), Some(true));
+}

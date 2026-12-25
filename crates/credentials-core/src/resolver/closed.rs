@@ -13,7 +13,7 @@ use super::{
     source_record, KeyId, KeySlot, KeySource, MasterKeyError, PasswordStore, ResolverConfig,
     LOCKED_SENTENCE,
 };
-use crate::recovery::{has_recovery_key, wrap_file_key_id};
+use crate::recovery::{has_recovery_key, wrap_file_key_id, RecoveryRowError};
 use rusqlite::{Connection, OpenFlags};
 use std::path::{Path, PathBuf};
 
@@ -214,7 +214,8 @@ fn look(
     let vault = ClosedVault {
         state,
         source: config.source,
-        has_recovery_key: store.has_recovery_key,
+        // If the store can't tell, name the way back that most vaults have.
+        has_recovery_key: store.recovery_key.unwrap_or(true),
         never_used: store.never_used,
     };
     Ok(StartLook::Closed(vault, error))
@@ -264,7 +265,8 @@ fn key_folder_is_gone(source: &KeySource) -> bool {
 struct StoreFacts {
     /// The id of the key that the store is sealed under.
     sealed_under: Option<KeyId>,
-    has_recovery_key: bool,
+    /// Whether a recovery key opens this vault. `None` if the store can't tell.
+    recovery_key: Option<bool>,
     never_used: bool,
 }
 
@@ -277,7 +279,7 @@ impl StoreFacts {
         let Some(uri) = unchanging_uri(&path).map_err(|e| fault(&e))? else {
             return Ok(Self {
                 sealed_under: None,
-                has_recovery_key: false,
+                recovery_key: None,
                 never_used: false,
             });
         };
@@ -297,8 +299,7 @@ impl StoreFacts {
                 None
             };
             // A copy of the key that a recovery key opens is enough to recover the vault, even
-            // if the store doesn't list the recovery key. If the store can't tell, name the
-            // way back that most vaults have.
+            // if the store doesn't list the recovery key.
             let has_copy = sealed_under.is_some()
                 && std::fs::read_dir(data_dir.join("recovery")).is_ok_and(|entries| {
                     entries
@@ -307,12 +308,30 @@ impl StoreFacts {
                 });
             Ok(Self {
                 sealed_under,
-                has_recovery_key: has_copy || has_recovery_key(&conn).unwrap_or(true),
+                recovery_key: has_copy
+                    .then_some(true)
+                    .or_else(|| lists_recovery_key(&conn).ok()),
                 never_used: crate::store::never_held_anything(data_dir, &conn),
             })
         };
         read().map_err(|e| fault(&e))
     }
+}
+
+/// A new vault has no table for recovery keys before its first start.
+fn lists_recovery_key(conn: &Connection) -> Result<bool, RecoveryRowError> {
+    let has_table: bool = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'vault_secrets')",
+        [],
+        |row| row.get(0),
+    )?;
+    Ok(has_table && has_recovery_key(conn)?)
+}
+
+/// Whether a recovery key opens the vault in this folder. It tells it also while the vault is
+/// closed or runs. `None` if there is no vault, or if its store can't tell. It only reads.
+pub fn vault_has_recovery_key(data_dir: &Path) -> Option<bool> {
+    StoreFacts::read(data_dir).ok()?.recovery_key
 }
 
 /// The URI with which SQLite reads the store's newest state and creates no file. A plain

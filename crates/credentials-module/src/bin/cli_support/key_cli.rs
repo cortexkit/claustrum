@@ -43,12 +43,14 @@ pub(super) fn help_text(verb: &str) -> &'static str {
     match verb {
         "key status" => {
             "ck auth key status [--json]\n\n\
-            \x20 --json  print key_source, open and never_used as JSON\n\n\
+            \x20 --json  print the answer as JSON\n\n\
             NOTES\n\
             Shows where the vault keeps its master key, and whether it can be read now.\n\
             Changes nothing and works while the vault runs.\n\
             never_used is true only for a vault that never held anything of yours. Such\n\
-            a vault can start again with ck auth bootstrap --replace-empty.\n\n\
+            a vault can start again with ck auth bootstrap --replace-empty.\n\
+            has_recovery_key says whether a recovery key opens this vault. It is left out if\n\
+            that can't be told.\n\n\
             keychain            macOS: your login keychain\n\
             credential-manager  Windows: Credential Manager\n\
             secret-service      Linux: the keyring of your desktop\n\
@@ -128,11 +130,14 @@ fn cmd_status(globals: &ParsedOptions, json: bool) -> Result<(), CliError> {
     let status =
         resolver::key_status(&data_dir, key_path.as_deref()).map_err(CliError::MasterKey)?;
     if json {
-        let answer = json!({
+        let mut answer = json!({
             "key_source": status.as_ref().map(|(source, _)| source.name()),
             "open": status.as_ref().is_some_and(|(_, open)| open.is_ok()),
             "never_used": never_used(&data_dir),
         });
+        if let Some(has_one) = resolver::vault_has_recovery_key(&data_dir) {
+            answer["has_recovery_key"] = has_one.into();
+        }
         println!("{answer}");
         return Ok(());
     }

@@ -437,7 +437,7 @@ mod on_a_server {
         let status = computer.status();
         assert_eq!(
             status,
-            serde_json::json!({"key_source": "password", "open": false, "never_used": true})
+            serde_json::json!({"key_source": "password", "open": false, "never_used": true, "has_recovery_key": false})
         );
         let old = fs::read(computer.sealed(&computer.data)).unwrap();
         let (code, stdout, stderr) = computer.type_in(WITH_PASSWORD, SECOND);

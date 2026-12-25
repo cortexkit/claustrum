@@ -690,8 +690,9 @@ mod process {
             .envs(passed.map(|name| (name, format!("planted {name}"))))
             .env("PATH", &path)
             .env(FOLDER, root.as_os_str())
-            // Only `subc_os` may read the nonce, and a test refuses its whole name in the
-            // vault's source. This only plants it.
+            // Another test refuses the whole name of `LAUNCH_NONCE`, the secret with which
+            // the service recognises the vault, anywhere in the vault's source, because only
+            // the library `subc_os` may read it. Here it is only planted.
             .envs(
                 [
                     "LAUNCH_NONCE",

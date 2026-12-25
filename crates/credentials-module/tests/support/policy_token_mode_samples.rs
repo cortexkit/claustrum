@@ -324,7 +324,7 @@ async fn policy_token_scope_reason_samples_match_the_published_cases() {
     .into_bytes();
     assert!(!String::from_utf8_lossy(&bytes).contains("must-not-leak"));
     let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/vectors/policy-token-scope-reason-v1");
+        .join("../credentials-module/tests/vectors/policy-token-scope-reason-v1");
     if std::env::var("CK_EMIT_SECRET_VECTORS").as_deref() == Ok("1") {
         fs::create_dir_all(&dir).unwrap();
         fs::write(dir.join("cases.json"), &bytes).unwrap();

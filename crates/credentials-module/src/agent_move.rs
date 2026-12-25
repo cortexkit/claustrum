@@ -33,13 +33,11 @@ use crate::{
     ModuleError,
 };
 
-/// The refusal on an agent-data route while the vault waits for its password. This role has
-/// its own set of codes, and `unavailable` is the one that asks the caller to try later.
-pub(super) fn locked_refusal() -> ErrorBody {
-    ErrorBody::new(
-        RefusalCode::Unavailable,
-        credentials_core::resolver::LOCKED_SENTENCE,
-    )
+/// The refusal on an agent-data route while the vault is closed, with what a person has to
+/// do. This role has its own set of codes, and `unavailable` is the one that asks the caller
+/// to try later.
+pub(super) fn locked_refusal(sentence: String) -> ErrorBody {
+    ErrorBody::new(RefusalCode::Unavailable, sentence)
 }
 
 #[derive(Default)]

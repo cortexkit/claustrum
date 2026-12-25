@@ -201,7 +201,7 @@ fn schema_has_object(conn: &Connection, name: &str) -> rusqlite::Result<bool> {
     )
 }
 
-fn has_audit_key(conn: &Connection) -> rusqlite::Result<bool> {
+pub(super) fn has_audit_key(conn: &Connection) -> rusqlite::Result<bool> {
     if !schema_has_object(conn, "vault_secrets")? {
         return Ok(false);
     }
@@ -282,7 +282,7 @@ fn inspect_store<T>(
     run().map(Some).map_err(|e| inspection_error(&e))
 }
 
-fn inspection_error(path: &Path, error: &dyn std::fmt::Display) -> MasterKeyError {
+pub(super) fn inspection_error(path: &Path, error: &dyn std::fmt::Display) -> MasterKeyError {
     MasterKeyError::KeySourceInvalid(format!(
         "cannot determine whether {} was keyed: {error}",
         path.display()

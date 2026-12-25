@@ -300,6 +300,9 @@ enum CliError {
     /// that code — only the message changes, from "stop the daemon" to the
     /// try-again wording carried here.
     VaultRestarting(String),
+    /// The running vault is closed because its key is missing or its password wasn't
+    /// entered. Exit 4, as for a stopped vault whose key can't be read.
+    VaultClosed(String),
     /// `recover` needs the vault stopped. The sentence repeats the folder that the person
     /// named with `--data-dir`. Exit 3, like DaemonRunning.
     RecoverWhileRunning(Option<PathBuf>),
@@ -497,7 +500,7 @@ impl CliError {
             CliError::VaultRestarting(_) | CliError::RecoverWhileRunning(_) => ExitCode::from(3),
             CliError::MasterKey(MasterKeyError::PasswordTooShort) => ExitCode::from(51),
             CliError::MasterKey(MasterKeyError::WrongPassword) => ExitCode::from(52),
-            CliError::MasterKey(_) => ExitCode::from(4),
+            CliError::MasterKey(_) | CliError::VaultClosed(_) => ExitCode::from(4),
             CliError::PasswordNeeded => ExitCode::from(50),
             CliError::VaultNotEmpty => ExitCode::from(53),
             CliError::VaultInRoaming(_) => ExitCode::from(41),
@@ -555,7 +558,7 @@ impl std::fmt::Display for CliError {
             ),
             // A restarting vault holds the lease too, but "stop the daemon" is the
             // wrong remedy for a daemon that is already on its way back.
-            CliError::VaultRestarting(m) => f.write_str(m),
+            CliError::VaultRestarting(m) | CliError::VaultClosed(m) => f.write_str(m),
             CliError::RecoverWhileRunning(folder) => {
                 f.write_str("Stop the vault first: ck module stop claustrum. Then run ck auth recover")?;
                 if let Some(folder) = folder {
@@ -2925,6 +2928,7 @@ fn provider_route_result(
         admin_client::RouteCommit::Refused(m) => Err(CliError::route_refused(m)),
         admin_client::RouteCommit::Indeterminate(m) => Err(CliError::RouteIndeterminate(m)),
         admin_client::RouteCommit::VaultRestarting(m) => Err(CliError::VaultRestarting(m)),
+        admin_client::RouteCommit::VaultClosed(m) => Err(CliError::VaultClosed(m)),
         admin_client::RouteCommit::LocalFailure(m) | admin_client::RouteCommit::NoLiveModule(m) => {
             Err(CliError::LocalFailure(m))
         }
@@ -3082,6 +3086,7 @@ fn commit_admin_over(
             admin_client::RouteCommit::VaultRestarting(m) => {
                 return Err(CliError::VaultRestarting(m));
             }
+            admin_client::RouteCommit::VaultClosed(m) => return Err(CliError::VaultClosed(m)),
             admin_client::RouteCommit::NoLiveModule(m) => {
                 if non_empty_env("SUBC_CONNECTION_FILE")
                     .map(PathBuf::from)

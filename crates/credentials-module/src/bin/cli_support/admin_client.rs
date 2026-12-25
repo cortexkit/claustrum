@@ -24,7 +24,7 @@ use credentials_core::admin_approval::OPERATOR_CONFIRM_DEADLINE;
 use credentials_core::admin_auth::{AdminMacKey, TranscriptParts, ADMIN_NONCE_LEN, VAULT_ID_LEN};
 use credentials_core::admin_ops::{AdminOpBody, ADMIN_OP_SCHEMA_V2};
 use credentials_core::key::{KeyId, MasterKey};
-use credentials_core::resolver::{self, MasterKeyError, ResolverConfig};
+use credentials_core::resolver::{self, MasterKeyError, ResolverConfig, StartLook};
 use credentials_core::secret::Secret;
 use credentials_core::vault_id_for;
 use serde::Serialize;
@@ -107,6 +107,10 @@ pub enum RouteCommit {
     /// caller must refuse with a try-again message and MUST NOT fall back —
     /// nothing was dispatched.
     VaultRestarting(String),
+    /// The module runs, but the vault is closed: its key is missing or it waits for its
+    /// password. Carries the sentence that says what to do. Nothing was changed, and the
+    /// offline path needs the same key.
+    VaultClosed(String),
     /// The module refused the op (auth, gate, or a store error). Terminal — do NOT
     /// fall back (the module is alive and said no).
     ///
@@ -301,6 +305,7 @@ async fn commit_prepared(
         // cannot interfere with the real operation's challenge or response.
         let outcome = commit_route(
             conn_path,
+            data_dir,
             &vault_id,
             preview_bytes,
             preflighted_key,
@@ -315,6 +320,7 @@ async fn commit_prepared(
     }
     commit_route(
         conn_path,
+        data_dir,
         &vault_id,
         bytes,
         preflighted_key,
@@ -345,8 +351,10 @@ fn run_async<F: std::future::Future<Output = RouteCommit>>(fut: F) -> RouteCommi
     rt.block_on(fut)
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn commit_route(
     conn_path: &std::path::Path,
+    data_dir: &std::path::Path,
     vault_id: &[u8; VAULT_ID_LEN],
     op_bytes: Secret<Vec<u8>>,
     preflighted_key: Option<&MasterKey>,
@@ -395,9 +403,9 @@ async fn commit_route(
     let (nonce, key_id_hex, module_vault_id_hex) =
         match challenge(&mut stream, route_channel, route_epoch).await {
             Ok(v) => v,
-            // Only a vault without its password refuses a challenge this way.
+            // Only a closed vault refuses a challenge this way.
             Err(RpcFail::Refused(m)) if m == "vault_locked/transient" => {
-                return RouteCommit::Refused(resolver::LOCKED_SENTENCE.into());
+                return closed_vault(data_dir);
             }
             Err(RpcFail::Refused(m)) => return RouteCommit::Refused(m),
             Err(RpcFail::Transport(m)) => return RouteCommit::NoLiveModule(m),
@@ -475,6 +483,19 @@ async fn commit_route(
     .await;
     drop(confirm);
     outcome
+}
+
+/// Why the running vault is closed. Its refusals don't say it, so that all of them look
+/// alike to every caller. This command looks for the key in the same way as the vault.
+fn closed_vault(data_dir: &std::path::Path) -> RouteCommit {
+    match resolver::look_before_start(data_dir, None) {
+        Ok(StartLook::Closed(vault, _)) => RouteCommit::VaultClosed(vault.sentence()),
+        // The key has just come back, and the vault notices it with its next look.
+        Ok(StartLook::KeyFound | StartLook::NotSetUp) => {
+            RouteCommit::VaultRestarting("the vault is opening; try again in a few seconds".into())
+        }
+        Err(error) => RouteCommit::VaultClosed(format!("The vault is closed: {error}")),
+    }
 }
 
 enum RpcFail {
@@ -930,6 +951,7 @@ pub(crate) mod tests {
 
             let outcome = commit_route(
                 &conn,
+                scratch.path(),
                 &vault_id,
                 Secret::new(b"{}".to_vec()),
                 None,

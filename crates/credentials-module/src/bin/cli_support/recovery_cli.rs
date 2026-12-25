@@ -418,6 +418,7 @@ fn cmd_phone_passkey_file(globals: &ParsedOptions) -> Result<(), CliError> {
                 RouteCommit::VaultRestarting(message) => {
                     return Err(CliError::VaultRestarting(message));
                 }
+                RouteCommit::VaultClosed(message) => return Err(CliError::VaultClosed(message)),
                 RouteCommit::Refused(reason) => {
                     return Err(CliError::PhoneRequest(format!(
                         "refused: {}",
@@ -478,6 +479,7 @@ async fn wait_for_phone<Sleep: Future<Output = ()>>(
             RouteCommit::VaultRestarting(message) => {
                 return Err(CliError::VaultRestarting(message));
             }
+            RouteCommit::VaultClosed(message) => return Err(CliError::VaultClosed(message)),
             _ => return Err(CliError::PhoneRequest(LOST_VAULT.into())),
         };
         let message = match outcome {

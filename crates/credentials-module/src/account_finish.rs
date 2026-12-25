@@ -28,6 +28,10 @@ use tokio::{
 /// `ck account` tells the vault nothing about a new request, so the vault looks.
 const LOOK_INTERVAL: Duration = Duration::from_secs(30);
 const USUAL_WAIT: Duration = Duration::from_secs(10 * 60);
+/// A new request is often approved on another device within minutes, with the person
+/// watching this computer's screen. So at first the step runs more often.
+const FRESH_WAIT: Duration = Duration::from_secs(60);
+const FRESH_FOR: Duration = Duration::from_secs(30 * 60);
 /// An unfinished step often succeeds a moment later, so the next tries come sooner.
 const UNFINISHED_WAIT: Duration = Duration::from_secs(60);
 const SOON_TRIES: usize = 5;
@@ -153,8 +157,11 @@ pub(crate) async fn run(place: Place) {
 }
 
 fn wall_now_ms() -> i64 {
-    SystemTime::now()
-        .duration_since(SystemTime::UNIX_EPOCH)
+    epoch_ms(SystemTime::now())
+}
+
+fn epoch_ms(time: SystemTime) -> i64 {
+    time.duration_since(SystemTime::UNIX_EPOCH)
         .ok()
         .and_then(|time| i64::try_from(time.as_millis()).ok())
         .unwrap_or(0)
@@ -249,6 +256,8 @@ struct Watch<S, C> {
     wall_now_ms: C,
     /// The modification time of the request that `due` belongs to.
     seen: Option<SystemTime>,
+    /// By the computer's clock, when the request was new.
+    since_ms: Option<i64>,
     due: Due,
     /// Answers in a row that said unfinished.
     unfinished: usize,
@@ -266,6 +275,7 @@ impl<S: Step, C: Fn() -> i64 + Send> Watch<S, C> {
             step,
             wall_now_ms,
             seen: None,
+            since_ms: None,
             due: Due::default(),
             unfinished: 0,
             failures: 0,
@@ -319,12 +329,20 @@ impl<S: Step, C: Fn() -> i64 + Send> Watch<S, C> {
             self.logged = None;
         }
         self.seen = modified;
+        self.since_ms = modified.map(epoch_ms);
         self.due = Due {
             at: modified.map(|_| Instant::now()),
             wall_ms: None,
         };
         self.unfinished = 0;
         self.failures = 0;
+    }
+
+    /// A time in the future means that the clock was set back, so the age is unknown.
+    fn fresh(&self, now_ms: i64) -> bool {
+        self.since_ms.is_some_and(|since| {
+            (0..FRESH_FOR.as_millis() as i64).contains(&now_ms.saturating_sub(since))
+        })
     }
 
     fn note(&mut self, outcome: &Outcome, started_ms: i64) {
@@ -337,6 +355,7 @@ impl<S: Step, C: Fn() -> i64 + Send> Watch<S, C> {
         );
         let wait = match answer {
             Answer::None | Answer::Finished | Answer::Cancelled => None,
+            Answer::Waiting { .. } if self.fresh(started_ms) => Some(FRESH_WAIT),
             Answer::Busy | Answer::Waiting { .. } => Some(USUAL_WAIT),
             Answer::Unfinished if self.unfinished <= SOON_TRIES => Some(UNFINISHED_WAIT),
             Answer::Unfinished => Some(USUAL_WAIT),

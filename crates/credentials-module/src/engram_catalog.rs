@@ -4,9 +4,9 @@
 /// constant is the only copy anyone edits. It used to be placed by hand, and that copy
 /// fell behind: `signed-envelopes/` was kept for weeks and never backed up.
 ///
-/// `signed-payloads/` and `signed-envelopes/` are written by hand during manifest
-/// signing ceremonies (see `docs/gh-manifest-signing.md`), not by the daemon,
-/// so nothing else would notice them missing from a backup. Any new directory the vault
+/// `signed-payloads/` and `signed-envelopes/` hold the signed GitHub rule files of older
+/// versions. Nothing writes them any more, but the audit chain names their hashes, so a
+/// backup keeps them. Any new directory the vault
 /// retains in its data dir belongs here, and the daemon's catalog tests name them.
 ///
 /// The non-captured entries say what else lives in the data dir and why Engram leaves it

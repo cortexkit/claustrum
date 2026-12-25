@@ -5,7 +5,7 @@ use credentials_core::{
         self, AskingScope, FlowIdentity, SecretFlowApproval, SecretMaterial, SecretScope,
         SecretSender, SecretUse, UseTarget,
     },
-    store::{AccessRequestOutcome, GhManifestProposal, PhoneOperation},
+    store::{AccessRequestOutcome, PhoneOperation},
     AdminOpBody,
 };
 use serde_json::Value;
@@ -804,7 +804,7 @@ async fn desktop_confirm_switch_off_and_unstamped_refusals_do_not_prompt() {
             assert_eq!(result(&reply)["error"]["code"], "not_found");
         } else {
             assert_operator_carrier_required(reply.header.ty, &reply.body, "secret.approve");
-            for method in ["manifest.approve", secret_phone::OP_ACCESS_APPROVE, secret_phone::DELETE_OP] {
+            for method in [secret_phone::OP_ACCESS_APPROVE, secret_phone::DELETE_OP] {
                 let other = rig
                     .route_at(DESKTOP_CHANNEL, CONFIRM_EPOCH, method, submitted.clone())
                     .await;
@@ -825,10 +825,6 @@ fn unsigned_approvals(rig: &Rig, item: &Value) -> Vec<(&'static str, Value)> {
         (
             "secret.approve",
             use_params(std::slice::from_ref(item), COMPUTER_FP, NOW, "hour"),
-        ),
-        (
-            "manifest.approve",
-            manifest_params(&manifest_proposal(rig)),
         ),
         (
             secret_phone::OP_ACCESS_APPROVE,
@@ -1130,7 +1126,6 @@ async fn desktop_approval_batch_compares_grammar_before_ordered_single_checks() 
         batch_item("flow", use_params(std::slice::from_ref(&flow), COMPUTER_FP, NOW, "permanent")),
         batch_item("flow", params(deny_flow)),
         batch_item("access", params(deny_access)),
-        batch_item("access", manifest_params(&manifest_proposal(&rig))),
         valid.clone(),
     ];
     let before = snapshot(&rig);
@@ -1352,149 +1347,6 @@ fn plugin_op(rig: &Rig, label: &str, display_name: Option<&str>) -> AdminOpBody 
     serde_json::from_value(json!({"op":"admin.enroll_approve","v":2,"final_name":label,"request_id":proposal.request_id,"grant_requested":true})).unwrap()
 }
 
-fn manifest_proposal(rig: &Rig) -> GhManifestProposal {
-    manifest_proposal_for(rig, "repo-bot", "Octo/New")
-}
-
-fn manifest_proposal_for(rig: &Rig, app_slug: &str, repo: &str) -> GhManifestProposal {
-    use credentials_core::store::{GhManifestProposalInput, GhManifestSource, GhManifestVersion};
-    use ring::signature::{Ed25519KeyPair, KeyPair as _};
-    let der = Ed25519KeyPair::generate_pkcs8(&ring::rand::SystemRandom::new()).unwrap();
-    let root = Ed25519KeyPair::from_pkcs8(der.as_ref()).unwrap();
-    let record = credentials_core::VaultRecord::new_static(
-        credentials_core::CredentialKind::SigningKey,
-        "operator",
-        format!(
-            "-----BEGIN PRIVATE KEY-----\n{}\n-----END PRIVATE KEY-----\n",
-            base64::engine::general_purpose::STANDARD.encode(der.as_ref())
-        )
-        .into_bytes(),
-        None,
-    );
-    rig.store
-        .put_legacy_manifest_root_for_tests(&record, AuditCtx::admin(AuditOp::Put))
-        .unwrap();
-    let manifest = include_bytes!("../../credentials-core/tests/fixtures/gh-manifest-v28.json");
-    let signature = root.sign(manifest);
-    rig.store
-        .store_gh_manifest(
-            &GhManifestVersion {
-                version: 28,
-                manifest_bytes: manifest,
-                manifest_sha256: &sc_sha256_hex(manifest),
-                key_id: &credentials_core::signing::key_id_for_public(root.public_key().as_ref()),
-                signature: signature.as_ref().try_into().unwrap(),
-                signed_at_ms: NOW,
-                source: GhManifestSource::Import,
-                approval_audit_seq: None,
-            },
-            AuditCtx::admin(AuditOp::GhManifestStore),
-        )
-        .unwrap();
-    rig.store
-        .set_manifest_one_tap_audited(true, AuditCtx::admin(AuditOp::GhManifestOneTapSet))
-        .unwrap();
-    let prepared = rig
-        .store
-        .prepare_gh_manifest_proposal(GhManifestProposalInput {
-            agent_id: AGENT.into(),
-            app_id: 42,
-            app_slug: app_slug.into(),
-            repo: repo.into(),
-            installation_permissions: std::collections::BTreeMap::from([
-                ("contents".into(), "write".into()),
-                ("metadata".into(), "read".into()),
-            ]),
-        })
-        .unwrap();
-    let mut p = rig
-        .store
-        .propose_gh_manifest_binding(&prepared, "reserved:plexus", || true, || NOW)
-        .unwrap();
-    // The envelope commits to the statement, so pin its proposal ID and recompute the digest.
-    let old_id = std::mem::replace(&mut p.proposal_id, "01HF7YAT000000000000000004".into());
-    let mut statement: Value = serde_json::from_slice(&p.statement_bytes).unwrap();
-    statement["proposal_id"] = json!(p.proposal_id);
-    statement.sort_all_objects();
-    p.statement_bytes = serde_json::to_vec(&statement).unwrap();
-    p.statement_sha256 = sc_sha256_hex(&p.statement_bytes);
-    assert_eq!(db(rig).execute(
-        "UPDATE gh_manifest_proposals SET proposal_id=?1, statement_bytes=?2, statement_sha256=?3 WHERE proposal_id=?4",
-        rusqlite::params![p.proposal_id, p.statement_bytes, p.statement_sha256, old_id],
-    ).unwrap(), 1);
-    p
-}
-
-fn manifest_params(p: &GhManifestProposal) -> Value {
-    params(
-        json!({"decision":"allow","device_fingerprint":COMPUTER_FP,"issued_at_ms":NOW,
-        "proposal_id":p.proposal_id,"statement_sha256":p.statement_sha256,"v":"ck-manifest-binding-envelope/v1"}),
-    )
-}
-
-#[tokio::test]
-async fn desktop_confirm_manifest_approval_records_confirmed_reply() {
-    let (rig, stand) = setup(true, true, confirmed()).await;
-    let proposal = manifest_proposal(&rig);
-    let submitted = manifest_params(&proposal);
-    let reply = route(&rig, "manifest.approve", submitted.clone()).await;
-    assert_eq!(
-        result(&reply),
-        json!({"status":"approved","proposal_id":proposal.proposal_id,"version":29,"manifest_sha256":proposal.manifest_sha256})
-    );
-    sample(
-        "manifest.confirmed",
-        "manifest.approve",
-        submitted,
-        &reply,
-        Some(&one_summary(&stand)),
-    );
-}
-
-#[tokio::test]
-async fn desktop_confirm_manifest_refuses_card_ref_before_prompting() {
-    let (rig, stand) = setup(true, true, confirmed()).await;
-    let mut submitted = manifest_params(&manifest_proposal(&rig));
-    submitted["card_ref"] = json!("manifest-card");
-    let before = snapshot(&rig);
-    let reply = rig
-        .route_at(DESKTOP_CHANNEL, CONFIRM_EPOCH, "manifest.approve", submitted.clone())
-        .await;
-    assert_eq!(reply.header.ty, FrameType::Error);
-    assert_eq!(
-        serde_json::from_slice::<Value>(&reply.body).unwrap(),
-        json!({"code":"invalid_params","message":"params not decodable: invalid secret params"})
-    );
-    no_prompt(&stand);
-    assert_eq!(snapshot(&rig), before);
-    sample("manifest.card-ref", "manifest.approve", submitted, &reply, None);
-}
-
-#[tokio::test]
-async fn desktop_confirm_manifest_declined_person_writes_nothing() {
-    let (rig, stand) = setup(
-        true,
-        true,
-        refused("operator_declined", json!({"reason":"person"})),
-    )
-    .await;
-    let submitted = manifest_params(&manifest_proposal(&rig));
-    let before = snapshot(&rig);
-    let reply = route(&rig, "manifest.approve", submitted.clone()).await;
-    assert_eq!(
-        result(&reply),
-        json!({"error":{"code":"approval_declined","class":"permanent","reason":"person"}})
-    );
-    assert_eq!(snapshot(&rig), before);
-    sample(
-        "manifest.declined",
-        "manifest.approve",
-        submitted,
-        &reply,
-        Some(&one_summary(&stand)),
-    );
-}
-
 async fn expect_summary(rig: &Rig, stand: &StandIn, method: &str, params: Value, expected: &str) {
     // Refusing at the prompt leaves the pending requests available for the other cases.
     let before = snapshot(rig);
@@ -1573,14 +1425,6 @@ async fn desktop_confirm_summary_uses_stored_requests_for_each_card() {
         "Delete 2 secrets and their 0 grants: operations-key, secondary-key",
     )
     .await;
-    expect_summary(
-        &rig,
-        &stand,
-        "manifest.approve",
-        manifest_params(&manifest_proposal(&rig)),
-        "Let bot repo-bot use repository Octo/New.",
-    )
-    .await;
     for (label, display, id) in [
         ("named-plugin", Some("Visible Plugin"), 2),
         ("plain-plugin", None, 3),
@@ -1629,36 +1473,6 @@ async fn desktop_confirm_summary_accepts_200_scalars_and_shortens_201() {
             &stand,
             "secret.approve",
             use_params(&[item], COMPUTER_FP, NOW, "version"),
-            &expected,
-        )
-        .await;
-    }
-}
-
-#[tokio::test]
-async fn desktop_confirm_manifest_summary_omits_repo_above_200_scalars() {
-    let slug = "a".repeat(100);
-    for (name_len, show_repo) in [(70, true), (71, false)] {
-        let (rig, stand) = setup(
-            true,
-            true,
-            refused("operator_declined", json!({"reason":"person"})),
-        )
-        .await;
-        let repo = format!("Octo/{}", "x".repeat(name_len));
-        let proposal = manifest_proposal_for(&rig, &slug, &repo);
-        let detailed = format!("Let bot {slug} use repository {repo}.");
-        assert_eq!(detailed.chars().count(), if show_repo { 200 } else { 201 });
-        let expected = if show_repo {
-            detailed
-        } else {
-            format!("Let bot {slug} use one more repository.")
-        };
-        expect_summary(
-            &rig,
-            &stand,
-            "manifest.approve",
-            manifest_params(&proposal),
             &expected,
         )
         .await;

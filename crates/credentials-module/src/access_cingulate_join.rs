@@ -11,16 +11,11 @@ use credentials_core::store::fleet_records::{JoinCounts, JoinEvent, JoinStep};
 use tokio::time::{sleep, sleep_until, Instant};
 
 use super::{
-    approval_clock, attach_subject_names, card_filing_reply, migration_store_call, read_feed,
-    switch_card_advertised, Cingulate, EncryptedStore, GrantFilingReply, OutboundClient,
-    PhoneRequests, StoreOpError, CALL_TIMEOUT,
+    approval_clock, attach_subject_names, card_filing_reply, card_store_call,
+    grant_cards_advertised, read_feed, subject_names_advertised, switch_card_advertised, Cingulate,
+    EncryptedStore, GrantFilingReply, OutboundClient, PhoneRequests, StoreOpError, CALL_TIMEOUT,
 };
-use crate::{
-    admin_surface::{
-        grant_cards_advertised, secret_switch_admin::live_heads, subject_names_advertised,
-    },
-    ReadSurface,
-};
+use crate::{admin_surface::secret_switch_admin::live_heads, ReadSurface};
 use serde_json::{json, Value};
 
 /// How long to wait after an attempt that another module kept from finishing: Approvals is
@@ -163,7 +158,7 @@ pub(crate) async fn tend(
         return false;
     };
     let clock = approval_clock();
-    let wanted = migration_store_call(store, move |store| {
+    let wanted = card_store_call(store, move |store| {
         Ok((
             store.fleet_join_card_unfiled()?,
             store.fleet_join_card_due(clock())?,
@@ -200,7 +195,7 @@ pub(crate) async fn tend(
 
 async fn file(cingulate: &Cingulate<'_>, store: &Arc<EncryptedStore>, names: bool) -> bool {
     let clock = approval_clock();
-    let claimed = migration_store_call(store, move |store| {
+    let claimed = card_store_call(store, move |store| {
         store.claim_fleet_join_card(clock(), true)
     })
     .await;
@@ -227,7 +222,7 @@ async fn send(
 async fn record(store: &Arc<EncryptedStore>, card_key: String, reply: GrantFilingReply) -> bool {
     let known = !matches!(reply, GrantFilingReply::Unknown);
     let clock = approval_clock();
-    let recorded = migration_store_call(store, move |store| {
+    let recorded = card_store_call(store, move |store| {
         store.record_fleet_join_card(&card_key, reply.outcome(), clock())
     })
     .await;
@@ -239,7 +234,7 @@ async fn record(store: &Arc<EncryptedStore>, card_key: String, reply: GrantFilin
 async fn withdraw(cingulate: &Cingulate<'_>, store: &Arc<EncryptedStore>) -> bool {
     let clock = approval_clock();
     let Ok(cards) =
-        migration_store_call(store, move |store| store.fleet_join_withdrawals(clock())).await
+        card_store_call(store, move |store| store.fleet_join_withdrawals(clock())).await
     else {
         return false;
     };
@@ -260,7 +255,7 @@ async fn withdraw(cingulate: &Cingulate<'_>, store: &Arc<EncryptedStore>) -> boo
             continue;
         }
         let card_key = card.card_key;
-        finished &= migration_store_call(store, move |store| {
+        finished &= card_store_call(store, move |store| {
             store.confirm_fleet_join_withdrawal(&card_key)
         })
         .await

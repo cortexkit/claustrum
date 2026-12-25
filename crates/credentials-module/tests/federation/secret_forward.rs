@@ -858,7 +858,7 @@ async fn forwarded_worker_statements_name_only_on_behalf_of_agent() {
 }
 
 #[tokio::test]
-async fn forwarded_secret_and_manifest_calls_keep_the_modules_invalid_params_refusal() {
+async fn forwarded_secret_calls_keep_the_modules_invalid_params_refusal() {
     let rig = Rig::new("forward-invalid-params").await;
     let principal = Principal::Reserved {
         module_id: "aft".into(),
@@ -876,31 +876,6 @@ async fn forwarded_secret_and_manifest_calls_keep_the_modules_invalid_params_ref
         rig.reader.route_secret_call(call).await,
         SecretRoute::Answer(SecretForwardAnswer::InvalidParams)
     ));
-
-    let method = "manifest.latest";
-    rig.vaults.callosum.answer(
-        crate::support::TARGET_MODULE,
-        method,
-        Reply::RouteRefusal("invalid_params".into()),
-    );
-    assert!(matches!(
-        rig.reader.route_manifest_call(method, &json!({})).await,
-        Some(SecretForwardAnswer::InvalidParams)
-    ));
-    rig.vaults.callosum.answer(
-        crate::support::TARGET_MODULE,
-        method,
-        Reply::RouteRefusal("unknown_method".into()),
-    );
-    let Some(SecretForwardAnswer::Reply(reply)) =
-        rig.reader.route_manifest_call(method, &json!({})).await
-    else {
-        panic!("expected a transient refusal");
-    };
-    assert_eq!(
-        reply,
-        json!({"error":{"code":"home_unavailable","class":"transient"}})
-    );
 }
 
 /// An AFT `secret.use` on B is answered `approval_required` with a v2 statement naming

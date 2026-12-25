@@ -1904,8 +1904,6 @@ fn the_manifest_shows_no_read_surface_op_can_trigger_a_send() {
         "consumer_conditions.rs",
         "limiter.rs",
         "manifest.rs",
-        "manifest_active_report.rs",
-        "manifest_binding_vectors_tests.rs",
         "manifest_identity.rs",
         "manifest_propose.rs",
         "manifest_propose_bindings.rs",
@@ -1994,10 +1992,7 @@ fn the_manifest_shows_no_read_surface_op_can_trigger_a_send() {
         "federation/hub_binding.rs",
         "federation/hub_home_writer.rs",
         "federation/hub_home_writer_tests.rs",
-        "federation/hub_manifest.rs",
-        "federation/hub_manifest_collector.rs",
-        "federation/hub_manifest_reporter.rs",
-        "federation/hub_manifest_tests.rs",
+        "federation/hub_work.rs",
         "federation/hub_logins.rs",
         "federation/hub_member_watcher.rs",
         "federation/hub_member_watcher_tests.rs",
@@ -2020,11 +2015,8 @@ fn the_manifest_shows_no_read_surface_op_can_trigger_a_send() {
         "federation/sync_status.rs",
         "federation/sync_writer.rs",
         "federation/login_sharing.rs",
-        "federation/manifest_watch_ingress.rs",
         "federation/home_watch_projection_tests.rs",
-        "federation/home_watch_route_tests.rs",
         "federation/long_lived_remote_tests.rs",
-        "federation/manifest_watch.rs",
     ];
     let mut on_disk = Vec::new();
     for dir in ["", "callosum_fleet", "federation"] {

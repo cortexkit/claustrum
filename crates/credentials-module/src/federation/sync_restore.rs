@@ -12,7 +12,7 @@ use tokio::sync::watch;
 
 use super::{
     hub::{Hub, HubOperation},
-    hub_manifest_reporter::{pem, store_work, SigningKey},
+    hub_work::{pem, store_work, SigningKey},
     ingress::decode_public_key_hex,
     sync_reader::{outgoing_generation, VerifiedPeer},
     sync_writer::{Identity, RoundPeer, RunAgain, SyncError, Views, SYNC_BUCKET},

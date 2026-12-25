@@ -647,7 +647,6 @@ async fn backup_audiences_refuse_a_phone_route_even_with_an_enrollment_token() {
             &rig.surface,
             &rig.admin,
             crate::federation::RouteCaller::Phone("00".repeat(16).into()),
-            None,
         )
         .await
         .unwrap();

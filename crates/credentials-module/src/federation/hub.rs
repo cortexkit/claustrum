@@ -11,7 +11,6 @@ use tokio::sync::watch;
 pub(crate) mod stand_in;
 
 pub(crate) const SHARED_LOGINS: &str = "vault-shared-logins";
-pub(crate) const MANIFEST_ACTIVE: &str = "vault-manifest-active";
 pub(crate) const RECOVERY_KEY: &str = cortexkit_bus_naming::federation::VAULT_RECOVERY_KEY_BUCKET;
 
 #[derive(Clone)]

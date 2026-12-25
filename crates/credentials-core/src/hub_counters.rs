@@ -42,44 +42,6 @@ impl<'de> Deserialize<'de> for HubGeneration {
     }
 }
 
-pub const MAX_HUB_REPORT_SEQ: i64 = 9_007_199_254_740_991;
-
-/// A manifest report sequence is an integer token that fits exactly in a
-/// JavaScript number. Deserialize as an integer, not via a floating-point value.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub struct HubReportSeq(i64);
-
-impl HubReportSeq {
-    pub const FIRST: Self = Self(1);
-
-    pub fn new(value: i64) -> Option<Self> {
-        (1..=MAX_HUB_REPORT_SEQ)
-            .contains(&value)
-            .then_some(Self(value))
-    }
-
-    pub fn get(self) -> i64 {
-        self.0
-    }
-
-    pub fn checked_next(self) -> Option<Self> {
-        Self::new(self.0 + 1)
-    }
-}
-
-impl Serialize for HubReportSeq {
-    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.serialize_i64(self.0)
-    }
-}
-
-impl<'de> Deserialize<'de> for HubReportSeq {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        Self::new(i64::deserialize(deserializer)?)
-            .ok_or_else(|| de::Error::custom("manifest report seq out of range"))
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -108,37 +70,5 @@ mod tests {
             );
         }
         assert_eq!(HubGeneration::new(i64::MAX).unwrap().checked_next(), None);
-    }
-
-    #[test]
-    fn hub_report_seq_requires_a_positive_safe_integer_token() {
-        for (wire, expected) in [("1", 1), ("9007199254740991", 9_007_199_254_740_991)] {
-            let seq: HubReportSeq = serde_json::from_str(wire).unwrap();
-            assert_eq!(seq.get(), expected);
-            assert_eq!(serde_json::to_string(&seq).unwrap(), wire);
-        }
-        for wire in [
-            "9007199254740992",
-            "\"1\"",
-            "1.0",
-            "1.5",
-            "1e0",
-            "1E+0",
-            "0",
-            "-1",
-            "+1",
-            "01",
-        ] {
-            assert!(
-                serde_json::from_str::<HubReportSeq>(wire).is_err(),
-                "{wire}"
-            );
-        }
-        assert_eq!(
-            HubReportSeq::new(9_007_199_254_740_991)
-                .unwrap()
-                .checked_next(),
-            None
-        );
     }
 }

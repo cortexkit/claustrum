@@ -287,9 +287,6 @@ fn explain(code: &str, detail: &Value) -> String {
             "The vault holding the secrets, {}, has not reported fleet yet. Switch it\nfirst.",
             named("home_member")
         ),
-        "bot_switch_not_run" => {
-            "Switch bot permissions first: ck auth policy migrate start.".into()
-        }
         "secrets_sync_disabled" => "Secrets sync is off on this vault.".into(),
         "approvals_capability_missing" => format!(
             "Approvals does not declare {}. Update Approvals.",
@@ -596,11 +593,6 @@ fn explain_automatic(state: AutomaticSwitchState, refusal: Option<&Value>) -> Op
                  run ck auth secret home show"
                     .to_owned()
             }
-            Hold::BotPermissionsNotMoved => {
-                "the vault cannot move them while GitHub bots use a signed list; run \
-                 ck auth policy migrate start"
-                    .to_owned()
-            }
             Hold::SecretsSyncOff => {
                 "the vault cannot move them while secrets_sync is false; set it to true in the \
                  vault's settings"
@@ -677,8 +669,7 @@ pub(crate) fn help_text(path: &str) -> String {
              \x20 status   show this vault's and each paired vault's mode\n\
              \n\
              NOTES\n\
-             A vault without old secret permissions switches by itself. For any\n\
-             other, switch bot permissions first (ck auth policy migrate start).\n\
+             A vault without old secret permissions switches by itself.\n\
              Switch the vault that holds the secrets first; switch each other computer\n\
              once that vault reports fleet. Run ck auth help secret switch <verb>\n\
              for that verb's page."
@@ -725,7 +716,6 @@ mod tests {
             hint("approvals_capability_missing/permanent: capability=grant-card-batch/v1")
                 .contains("grant-card-batch/v1")
         );
-        assert!(hint("bot_switch_not_run/permanent").contains("policy migrate start"));
         // Anything else is left as the route said it.
         assert!(matches!(
             explain_refusal(CliError::Io("x".into())),
@@ -759,7 +749,6 @@ mod tests {
             (Hold::RunInProgress, "ck auth secret switch start again"),
             (Hold::RequestOpen { ends_at_ms: 1 }, "open secret requests"),
             (Hold::SecretHomeUnusable, "ck auth secret home show"),
-            (Hold::BotPermissionsNotMoved, "ck auth policy migrate start"),
             (Hold::SecretsSyncOff, "secrets_sync"),
             (Hold::FleetUnnamed, "Agents and Projects"),
             (Hold::NothingDelivered, "Connected Devices"),
@@ -901,11 +890,7 @@ mod tests {
             );
         }
         // These need somebody's command or setting, which their own words name.
-        for hold in [
-            Hold::SecretHomeUnusable,
-            Hold::BotPermissionsNotMoved,
-            Hold::SecretsSyncOff,
-        ] {
+        for hold in [Hold::SecretHomeUnusable, Hold::SecretsSyncOff] {
             assert!(!asks_the_running_vault(AutomaticSwitchState::Held(hold)));
         }
         // What would refuse the person's command comes before the command.

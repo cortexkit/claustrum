@@ -8,10 +8,8 @@ use tokio::{sync::watch, task::JoinHandle};
 
 use crate::federation::{
     hub::{Backoff, Hub},
-    hub_binding, hub_home_writer, hub_manifest_collector, hub_manifest_reporter,
-    hub_member_watcher, hub_recovery_key,
-    manifest_watch_ingress::ManifestWatchHub,
-    sharing, sync_status, sync_writer, OutboundClient,
+    hub_binding, hub_home_writer, hub_member_watcher, hub_recovery_key, sharing, sync_status,
+    sync_writer, OutboundClient,
 };
 
 /// Owns a task for the lifetime of the daemon's registration loop.
@@ -74,17 +72,14 @@ pub(crate) fn start(
     store: Arc<EncryptedStore>,
     outbound: OutboundClient,
     hub: impl Future<Output = Option<Arc<dyn Hub>>> + Send + 'static,
-    manifest_watches: Option<Arc<ManifestWatchHub>>,
     fleet_recovery: Arc<hub_recovery_key::FleetRecovery>,
     sync_outgoing: Arc<sync_status::OutgoingObservations>,
 ) -> [AbortOnDrop; 2] {
-    // Callosum pairing reconciliation and local manifest watches also serve paths
-    // that don't use the hub. Start them even while the hub connection is pending.
+    // Pairing reconciliation serves paths that don't use the hub, so start it immediately.
     let (pairings_tx, pairings_rx) = watch::channel(None);
     let sharing = tokio::spawn(sharing::run_with_pairing_snapshots(
         Arc::clone(&store),
         outbound.clone(),
-        manifest_watches,
         Some(pairings_tx),
     ));
     let tasks = tokio::spawn(async move {
@@ -118,19 +113,12 @@ pub(crate) fn start(
                 joined_rx.clone(),
                 pairings_rx.clone(),
             ),
-            hub_manifest_reporter::run(Arc::clone(&store), Arc::clone(&hub)),
             hub_recovery_key::publish(Arc::clone(&store), Arc::clone(&hub), recovery_reset_rx),
             hub_recovery_key::collect(
                 Arc::clone(&hub),
                 joined_rx.clone(),
                 fleet_recovery,
                 recovery_resets,
-            ),
-            hub_manifest_collector::run(
-                Arc::clone(&store),
-                Arc::clone(&hub),
-                joined_rx,
-                pairings_rx
             ),
         );
     });

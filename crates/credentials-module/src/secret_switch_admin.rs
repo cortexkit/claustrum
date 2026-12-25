@@ -102,7 +102,6 @@ fn preflight_refusal_json(refusal: &Refusal) -> Value {
         Refusal::ReadersUnconfirmed { readers } => body["readers"] = json!(readers),
         Refusal::StoreError
         | Refusal::RemoteSetupIncomplete
-        | Refusal::BotSwitchNotRun
         | Refusal::SecretsSyncDisabled
         | Refusal::AppsUnreadable
         | Refusal::AppsNotSeen => {}

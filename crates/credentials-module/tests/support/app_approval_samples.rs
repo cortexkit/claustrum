@@ -9,7 +9,6 @@ mod secret_approve_digests_samples;
 
 use super::*;
 use crate::{
-    manifest_propose::tests::manifest_binding_vectors,
     operator_op_tests::Rig,
     secret_phone::APPROVAL_TEST_CLOCK_MS,
     tests::{
@@ -655,20 +654,9 @@ async fn record_app_approval_samples() {
     }
 
     let (hour, hour_statement) = record_hour_sample(&f).await;
-    let (manifest, manifest_statement, at, expected) =
-        manifest_binding_vectors::app_approval_request(&f.rig.store, &db, FP, &signer());
-    let manifest = record_phone_sample(
-        &f,
-        "app_manifest_approval",
-        manifest["method"].as_str().unwrap(),
-        manifest["params"].clone(),
-        at,
-        expected,
-    )
-    .await;
     let (flow, [flow_api_key, flow_site_login]) =
         record_flow_sample(&register, &valid_roster).await;
-    cases.extend([hour, manifest, flow]);
+    cases.extend([hour, flow]);
 
     let audit = f.rig.store.read_audit(None).unwrap();
     let mut new_deposit_only = register_params(key.as_bytes());
@@ -764,7 +752,6 @@ async fn record_app_approval_samples() {
             "matching":valid_roster, "missing":roster(None, PAIRING), "different":roster(Some(&changed), PAIRING),
         },
         "statement_b64url":{"access":access_statement,"secret":secret_statement,"secret_hour":hour_statement,
-            "manifest":manifest_statement,
             "flow_api_key":flow_api_key,"flow_site_login":flow_site_login},
         "cases":cases,
     })).unwrap();

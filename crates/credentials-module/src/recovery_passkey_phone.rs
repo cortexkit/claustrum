@@ -108,35 +108,6 @@ impl PhoneRecoveryAdmin for PhoneRequests {
         AdminOutcome::Ok(json!({"outcome":outcome}))
     }
 
-    async fn start_policy_migration(
-        self: Arc<Self>,
-        store: &Arc<EncryptedStore>,
-        outbound: &OutboundClient,
-        machine: Option<&str>,
-        subject_names: bool,
-    ) -> Result<Value, credentials_core::store::StoreOpError> {
-        crate::access_cingulate::start_policy_migration(
-            store,
-            outbound,
-            &self,
-            machine,
-            subject_names,
-        )
-        .await
-    }
-
-    async fn withdraw_migration_cards(
-        &self,
-        store: &Arc<EncryptedStore>,
-        outbound: Option<&OutboundClient>,
-        only_grant_id: Option<&str>,
-        deadline: Option<tokio::time::Instant>,
-    ) -> Vec<credentials_core::store::MigrationWithdrawalStatus> {
-        self.wake().notify_one();
-        crate::access_cingulate::withdraw_migration_cards(store, outbound, only_grant_id, deadline)
-            .await
-    }
-
     fn wake_card_pass(&self) {
         self.wake().notify_one();
     }
@@ -547,7 +518,6 @@ pub(crate) struct PhoneRequests {
     draw: Box<Draw>,
     wake: Arc<Notify>,
     pub(crate) answers_lock: tokio::sync::Mutex<()>,
-    pub(crate) migration_start_lock: tokio::sync::Mutex<()>,
     pub(crate) proposal_filing_lock: tokio::sync::Mutex<()>,
 }
 
@@ -574,7 +544,6 @@ impl PhoneRequests {
             draw: Box::new(draw),
             wake: Arc::default(),
             answers_lock: tokio::sync::Mutex::default(),
-            migration_start_lock: tokio::sync::Mutex::default(),
             proposal_filing_lock: tokio::sync::Mutex::default(),
         }
     }

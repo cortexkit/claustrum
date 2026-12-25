@@ -3109,9 +3109,6 @@ fn create_member_grant_tx(
     if changed == 0 {
         return Ok(false);
     }
-    if grant.operation == MemberGrantOperation::SecretUse && schema >= HUB_ENTRIES_SCHEMA_VERSION {
-        hub_entries::reset_hub_manifest_pairing_tx(tx, &grant.member_id, &grant.pairing_id)?;
-    }
     audit_member_grant_tx(tx, audit_key, grant, AuditOp::MemberGrantCreate)?;
     Ok(true)
 }
@@ -3126,16 +3123,10 @@ pub(super) fn revoke_member_grant_tx(
     } else {
         "source"
     };
-    let changed = tx.execute(
+    tx.execute(
         &format!("DELETE FROM member_grants WHERE member_id = ?1 AND operation = ?2 AND selector_kind = ?3 AND selector = ?4 AND {source} = ?5"),
         rusqlite::params![grant.member_id, grant.operation.as_str(), grant.selector.kind_str(), grant.selector.selector_str(), grant.source.as_str()],
     )?;
-    if changed != 0
-        && grant.operation == MemberGrantOperation::SecretUse
-        && read_schema_version(tx)? >= HUB_ENTRIES_SCHEMA_VERSION
-    {
-        hub_entries::clear_hub_manifest_report_tx(tx, &grant.member_id)?;
-    }
     audit_member_grant_tx(tx, audit_key, grant, AuditOp::MemberGrantRevoke)
 }
 

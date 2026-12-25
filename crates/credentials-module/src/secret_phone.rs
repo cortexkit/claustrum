@@ -42,14 +42,13 @@ const MAX_DESCRIBED_PROVIDERS: usize = 32;
 const MAX_DESCRIBED_RESOURCES: usize = 32;
 // THRESHOLD: limit the byte length of a user-supplied credential id suffix.
 const MAX_KEY_LABEL_BYTES: usize = 64;
-pub const PHONE_OPS: [&str; 13] = [
+pub const PHONE_OPS: [&str; 12] = [
     "secret.phone_keys_register",
     "secret.deposit_keys",
     "secret.deposit",
     KEY_DEPOSIT_OP,
     OP_CONNECT_DESCRIBE,
     "secret.approve",
-    "manifest.approve",
     OP_ACCESS_APPROVE,
     OP_PASSKEY_SEAL_PHONE,
     LIST_OP,
@@ -64,11 +63,10 @@ pub fn is_phone_op(method: &str) -> bool {
 
 /// These operations establish signing authority or act on it. Delete's
 /// statement request is gated too, so an untrusted build cannot create pending work.
-pub const ATTESTED_PHONE_OPS: [&str; 6] = [
+pub const ATTESTED_PHONE_OPS: [&str; 5] = [
     "secret.phone_keys_register",
     "secret.approve",
     DELETE_OP,
-    "manifest.approve",
     OP_ACCESS_APPROVE,
     OP_PASSKEY_SEAL_PHONE,
 ];
@@ -530,7 +528,6 @@ async fn serve_with_pairing(
             | DELETE_OP
             | KEY_DEPOSIT_OP
             | OP_CONNECT_DESCRIBE
-            | "manifest.approve"
             | "secret.approve"
             | "secret.phone_keys_register"
     );
@@ -1003,20 +1000,13 @@ pub(crate) fn parse(
                 ciphertext,
             }))
         }
-        "manifest.approve" | OP_ACCESS_APPROVE => {
+        OP_ACCESS_APPROVE => {
             keys(params, &["envelope_b64url", "signature_b64url"], &[])?;
             let envelope = base64(text(params, "envelope_b64url")?)?;
             let signature = base64(text(params, "signature_b64url")?)?;
-            Ok(if method == OP_ACCESS_APPROVE {
-                PhoneOperation::AccessApprove {
-                    envelope,
-                    signature,
-                }
-            } else {
-                PhoneOperation::ManifestApprove {
-                    envelope,
-                    signature,
-                }
+            Ok(PhoneOperation::AccessApprove {
+                envelope,
+                signature,
             })
         }
         "secret.approve" | DELETE_OP if params.get("envelope_b64url").is_some() => {

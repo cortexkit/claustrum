@@ -31,48 +31,6 @@ async fn record(cases: &mut Vec<Value>, rig: &mut Rig, name: &str, params: Value
     }));
 }
 
-async fn policy_cases(cases: &mut Vec<Value>) {
-    let (mut rig, github, _) = setup();
-    rig.store.set_authorization_mode_for_test("policy").unwrap();
-    pin_clock(&rig);
-    let request = params_with_action();
-    record(
-        cases,
-        &mut rig,
-        "policy_mint",
-        request.clone(),
-        mint("policy"),
-    )
-    .await;
-
-    let mut without_version = request.clone();
-    without_version
-        .as_object_mut()
-        .unwrap()
-        .remove("policy_version");
-    record(
-        cases,
-        &mut rig,
-        "policy_without_version",
-        without_version,
-        policy_refusal("policy_version_not_active", "permanent"),
-    )
-    .await;
-
-    rig.sql(&format!(
-        "UPDATE credentials SET state = 'needs_reauth' WHERE credential_id = '{APP}'"
-    ));
-    record(
-        cases,
-        &mut rig,
-        "policy_needs_reauth",
-        request,
-        policy_refusal("needs_reauth", "auth_required"),
-    )
-    .await;
-    github.counts(1, 1);
-}
-
 async fn grants_cases(cases: &mut Vec<Value>) {
     let (mut rig, github, _) = setup_grants().await;
     pin_clock(&rig);
@@ -144,26 +102,22 @@ fn checksum(cases: &[u8]) -> String {
 }
 
 #[tokio::test]
-async fn policy_token_mode_samples_regenerate_byte_for_byte() {
+async fn policy_token_grants_samples_match_the_published_cases() {
     let mut cases = Vec::new();
-    policy_cases(&mut cases).await;
     grants_cases(&mut cases).await;
-    let mut generated = serde_json::to_vec_pretty(&json!({"cases": cases})).unwrap();
-    generated.push(b'\n');
-
     let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/vectors/policy-token-mode-v1");
-    let cases_path = dir.join("cases.json");
-    let sums_path = dir.join("SHA256SUMS");
-    if std::env::var("CK_EMIT_SECRET_VECTORS").as_deref() == Ok("1") {
-        fs::create_dir_all(&dir).unwrap();
-        fs::write(cases_path, &generated).unwrap();
-        fs::write(sums_path, checksum(&generated)).unwrap();
-    } else {
-        let pinned = fs::read(cases_path).unwrap();
-        assert_eq!(fs::read_to_string(sums_path).unwrap(), checksum(&pinned));
-        assert!(
-            pinned == generated,
-            "cases.json differs; regenerate with CK_EMIT_SECRET_VECTORS=1"
-        );
-    }
+    let pinned = fs::read(dir.join("cases.json")).unwrap();
+    assert_eq!(
+        fs::read_to_string(dir.join("SHA256SUMS")).unwrap(),
+        checksum(&pinned)
+    );
+    let pinned: Value = serde_json::from_slice(&pinned).unwrap();
+    let surviving: Vec<_> = pinned["cases"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|case| case["name"].as_str().unwrap().starts_with("grants_"))
+        .cloned()
+        .collect();
+    assert_eq!(cases, surviving);
 }

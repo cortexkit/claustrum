@@ -29,7 +29,6 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use credentials_core::store::ServicePolicyRoot;
 use serde::Deserialize as _;
 use serde_json::{json, Value};
 use subc_client_rs::registration::{ClaimError, ClaimMinter};
@@ -38,7 +37,6 @@ use subc_control::{
     ConsumerIdentity,
 };
 use subc_protocol::claim::ClaimRateLimitedDetail;
-use subc_protocol::session::ModuleControlResponseToModule;
 use subc_protocol::{
     error_codes, BindIdentity, ErrorBody, Flags, Frame, FrameType, Priority, RouteTarget,
 };
@@ -198,31 +196,6 @@ impl RegistrationClaims {
             biased;
             reply = rx => reply.map_err(|_| ClaimError::Unavailable),
             () = writer.closed() => Err(ClaimError::Unavailable),
-        }
-    }
-
-    /// Ask the CortexKit service for the policy root it holds for this computer, on the
-    /// connection this vault registered with. The caller must keep reading that connection
-    /// and hand its frames to [`Self::dispatch`]. Anything but a clean reply in time is
-    /// [`ServicePolicyRoot::Unknown`].
-    pub async fn policy_root(&self) -> ServicePolicyRoot {
-        let request = json!({"op": subc_protocol::policy_root::GET_OP});
-        let reply = tokio::time::timeout(ADMIN_OP_BUDGET, self.control_call(&request, false)).await;
-        let Ok(Ok(reply)) = reply else {
-            return ServicePolicyRoot::Unknown;
-        };
-        if reply.header.ty != FrameType::Response {
-            return ServicePolicyRoot::Unknown;
-        }
-        match serde_json::from_slice(&reply.body) {
-            Ok(ModuleControlResponseToModule::PolicyRoot(root)) if root.pin.is_some() => {
-                ServicePolicyRoot::Pinned
-            }
-            // Not proof that no root was ever pinned: the service gives the same empty pin
-            // when it cannot use a pin it has, for example after an interrupted move of the
-            // key or with a damaged key history. It has no field that tells them apart.
-            Ok(ModuleControlResponseToModule::PolicyRoot(_)) => ServicePolicyRoot::Absent,
-            _ => ServicePolicyRoot::Unknown,
         }
     }
 

@@ -232,7 +232,6 @@ pub(crate) enum Refusal {
     HomeNotSwitched {
         home_member: String,
     },
-    BotSwitchNotRun,
     SecretsSyncDisabled,
     /// The first required capability this vault's Approvals does not declare. When the
     /// catalog cannot be read, none is known, so it names the first one.
@@ -275,7 +274,6 @@ impl Refusal {
             Self::StoreError => "store_error",
             Self::RemoteSetupIncomplete => "remote_setup_incomplete",
             Self::HomeNotSwitched { .. } => "home_not_switched",
-            Self::BotSwitchNotRun => "bot_switch_not_run",
             Self::SecretsSyncDisabled => "secrets_sync_disabled",
             Self::ApprovalsCapabilityMissing { .. } => "approvals_capability_missing",
             Self::SenderCapabilityMissing { .. } => "sender_capability_missing",
@@ -313,7 +311,6 @@ impl Refusal {
             Self::StoreError
             | Self::RemoteSetupIncomplete
             | Self::HomeNotSwitched { .. }
-            | Self::BotSwitchNotRun
             | Self::SecretsSyncDisabled
             | Self::AppsUnreadable
             | Self::AppsNotSeen
@@ -420,11 +417,6 @@ impl Readiness<'_> {
                     home_member: home_member.clone(),
                 });
             }
-        }
-        match local.bot_switch_run {
-            Some(true) => {}
-            Some(false) => return Err(Refusal::BotSwitchNotRun),
-            None => return Err(Refusal::StoreError),
         }
         if !local.secrets_sync {
             return Err(Refusal::SecretsSyncDisabled);

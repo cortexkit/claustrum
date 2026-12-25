@@ -1,7 +1,6 @@
 use super::*;
 use crate::federation::{
-    hub::{stand_in::StandIn, HubIdentity, HubWatch, MANIFEST_ACTIVE},
-    hub_manifest_reporter,
+    hub::{stand_in::StandIn, HubIdentity, HubWatch},
     sharing::decode_snapshot,
 };
 use crate::hub_tasks;
@@ -15,7 +14,6 @@ use credentials_core::{
     key::MasterKey,
     oauth::OAuthCredential,
     record::{CredentialKind, RecordIdentity, VaultRecord},
-    store::{GhManifestActivationReport, GhManifestVerdict},
     test_support::TestTempDir,
 };
 use serde_json::Value;
@@ -24,7 +22,7 @@ use std::{
     sync::atomic::{AtomicU64, Ordering},
     time::Duration,
 };
-use tokio::{sync::Notify, task::JoinHandle};
+use tokio::sync::Notify;
 
 const HOME_BOX: &str = "00000000000000000000000000000001";
 const MEMBER_BOX: &str = "00000000000000000000000000000002";
@@ -1059,15 +1057,14 @@ async fn wait_named_hub(rig: &Rig, id: &str) {
     .await;
 }
 
-async fn publication(hub: &StandIn) -> (Box<dyn HubWatch>, Box<dyn HubWatch>) {
-    let observer = hub.client(HOME_BOX);
-    (
-        observer.watch_bucket(SHARED_LOGINS).await.unwrap(),
-        observer.watch_bucket(MANIFEST_ACTIVE).await.unwrap(),
-    )
+async fn publication(hub: &StandIn) -> Box<dyn HubWatch> {
+    hub.client(HOME_BOX)
+        .watch_bucket(SHARED_LOGINS)
+        .await
+        .unwrap()
 }
 
-async fn counters((logins, report): &mut (Box<dyn HubWatch>, Box<dyn HubWatch>)) -> [i64; 3] {
+async fn counters(logins: &mut Box<dyn HubWatch>) -> [i64; 2] {
     let mut generations = BTreeSet::new();
     let mut boxes = BTreeSet::new();
     for _ in 0..2 {
@@ -1087,25 +1084,10 @@ async fn counters((logins, report): &mut (Box<dyn HubWatch>, Box<dyn HubWatch>))
         .collect::<Vec<_>>()
         .try_into()
         .unwrap();
-    let entry = put(report.as_mut()).await;
-    assert_eq!(entry.key, HOME_BOX);
-    let envelope: Value = serde_json::from_slice(&entry.value).unwrap();
-    let body: Value = serde_json::from_str(envelope["body"].as_str().unwrap()).unwrap();
-    assert_eq!(body["version"], 1);
-    [first, second, body["seq"].as_i64().unwrap()]
+    [first, second]
 }
 
-fn start_publishers(rig: &mut Rig) -> JoinHandle<()> {
-    rig.start();
-    tokio::spawn(hub_manifest_reporter::run(
-        Arc::clone(&rig.store),
-        Arc::new(rig.client.clone()),
-    ))
-}
-
-async fn stop_publishers(rig: &mut Rig, reporter: JoinHandle<()>) {
-    reporter.abort();
-    assert!(wait(reporter).await.unwrap_err().is_cancelled());
+async fn stop_publishers(rig: &mut Rig) {
     rig.stop().await;
     // A store job the publishers had already handed to spawn_blocking keeps running
     // after the abort and can still commit. Tests that watch for writes after this
@@ -1121,7 +1103,7 @@ async fn stop_publishers(rig: &mut Rig, reporter: JoinHandle<()>) {
     }
 }
 
-async fn delivered_vault() -> (Rig, JoinHandle<()>, [i64; 3]) {
+async fn delivered_vault() -> (Rig, [i64; 2]) {
     let mut rig = Rig::new();
     rig.setup();
     rig.grant(NEW_MEMBER, NEW_PAIR, ID);
@@ -1132,22 +1114,8 @@ async fn delivered_vault() -> (Rig, JoinHandle<()>, [i64; 3]) {
             (NEW_FP, NEW_PAIR, MEMBER_SCALAR, NEW_MEMBER_BOX),
         ],
     )));
-    rig.store.ensure_fleet_keys(0).unwrap();
-    rig.store
-        .record_hub_own_report(
-            &GhManifestActivationReport {
-                member_id: HOME,
-                version: 1,
-                payload_sha256: HUB_A,
-                verdict: GhManifestVerdict::Valid,
-                reason: None,
-                reported_at_ms: 0,
-            },
-            AuditCtx::vault(AuditOp::GhManifestActivation),
-        )
-        .unwrap();
     let mut watch = publication(&rig.hub).await;
-    let reporter = start_publishers(&mut rig);
+    rig.start();
     let before = counters(&mut watch).await;
     let mut writes = rig.store.subscribe_writes();
     wait(async {
@@ -1162,13 +1130,12 @@ async fn delivered_vault() -> (Rig, JoinHandle<()>, [i64; 3]) {
         }
     })
     .await;
-    assert!(rig.store.hub_report_task_state().unwrap().unwrap().sent);
-    (rig, reporter, before)
+    (rig, before)
 }
 
 #[tokio::test(start_paused = true)]
-async fn hub_move_reseeds_both_buckets_on_a_live_connection_replacement() {
-    let (mut rig, reporter, before) = delivered_vault().await;
+async fn hub_move_reseeds_login_lists_on_a_live_connection_replacement() {
+    let (mut rig, before) = delivered_vault().await;
     rig.client.connect_to(&rig.hub, named_hub(HUB_A, 1));
     let store = Arc::clone(&rig.store);
     let client = rig.client.clone();
@@ -1212,13 +1179,13 @@ async fn hub_move_reseeds_both_buckets_on_a_live_connection_replacement() {
 
     tracker.abort();
     assert!(wait(tracker).await.unwrap_err().is_cancelled());
-    stop_publishers(&mut rig, reporter).await;
+    stop_publishers(&mut rig).await;
 }
 
 #[tokio::test(start_paused = true)]
 async fn hub_move_queue_survives_restart_before_publication() {
-    let (mut rig, reporter, before) = delivered_vault().await;
-    stop_publishers(&mut rig, reporter).await;
+    let (mut rig, before) = delivered_vault().await;
+    stop_publishers(&mut rig).await;
     rig.client.connect_to(&rig.hub, named_hub(HUB_A, 1));
     hub_tasks::observe_hub_identity(&rig.store, &rig.client)
         .await
@@ -1238,57 +1205,49 @@ async fn hub_move_queue_survives_restart_before_publication() {
         queued.iter().all(|row| !row.delivered),
         "all login lists must remain queued after reopening the store"
     );
-    assert!(
-        !rig.store.hub_report_task_state().unwrap().unwrap().sent,
-        "the report must remain queued after reopening the store"
-    );
 
     // Startup sees the already-recorded destination and resumes the queued work.
     hub_tasks::observe_hub_identity(&rig.store, &rig.client)
         .await
         .unwrap();
     let mut watch = publication(&new).await;
-    let reporter = start_publishers(&mut rig);
+    rig.start();
     let after = counters(&mut watch).await;
     assert!(after.into_iter().zip(before).all(|(new, old)| new >= old));
-    stop_publishers(&mut rig, reporter).await;
+    stop_publishers(&mut rig).await;
 }
 
 #[tokio::test(start_paused = true)]
 async fn first_hub_identity_reseeds_the_current_hub_but_repeated_identity_does_not() {
-    let (mut rig, reporter, before) = delivered_vault().await;
-    stop_publishers(&mut rig, reporter).await;
+    let (mut rig, before) = delivered_vault().await;
+    stop_publishers(&mut rig).await;
     assert_eq!(seeded_hub(&rig), None);
 
     let mut queued_logins = rig.store.list_hub_login_targets().unwrap();
     queued_logins
         .iter_mut()
         .for_each(|row| row.delivered = false);
-    let mut queued_report = rig.store.hub_report_task_state().unwrap().unwrap();
-    queued_report.sent = false;
     rig.client.connect_to(&rig.hub, named_hub(HUB_A, 1));
     hub_tasks::observe_hub_identity(&rig.store, &rig.client)
         .await
         .unwrap();
     assert_eq!(seeded_hub(&rig).as_deref(), Some(HUB_A));
     assert!(rig.store.list_hub_login_targets().unwrap() == queued_logins);
-    assert!(rig.store.hub_report_task_state().unwrap() == Some(queued_report));
 
     // Remove the hub copies to exercise the writes; publishers leave matching
     // values in place when checking delivery.
     let keys = [
         (SHARED_LOGINS, format!("{HOME_BOX}.{MEMBER_BOX}")),
         (SHARED_LOGINS, format!("{HOME_BOX}.{NEW_MEMBER_BOX}")),
-        (MANIFEST_ACTIVE, HOME_BOX.to_owned()),
     ];
     for (bucket, key) in &keys {
         rig.hub.delete(bucket, key).unwrap();
     }
     let mut watch = publication(&rig.hub).await;
-    let reporter = start_publishers(&mut rig);
+    rig.start();
     let after = counters(&mut watch).await;
     assert!(after.into_iter().zip(before).all(|(new, old)| new >= old));
-    stop_publishers(&mut rig, reporter).await;
+    stop_publishers(&mut rig).await;
 
     let entries = |hub: &StandIn| {
         keys.each_ref()
@@ -1296,7 +1255,6 @@ async fn first_hub_identity_reseeds_the_current_hub_but_repeated_identity_does_n
     };
     let republished = entries(&rig.hub);
     let logins = rig.store.list_hub_login_targets().unwrap();
-    let report = rig.store.hub_report_task_state().unwrap();
     for identity in [named_hub(HUB_A, 2), None] {
         let writes = rig.store.subscribe_writes();
         rig.client.connect_to(&rig.hub, identity);
@@ -1306,15 +1264,14 @@ async fn first_hub_identity_reseeds_the_current_hub_but_repeated_identity_does_n
         assert_eq!(seeded_hub(&rig).as_deref(), Some(HUB_A));
         assert!(!writes.has_changed().unwrap());
         assert!(rig.store.list_hub_login_targets().unwrap() == logins);
-        assert!(rig.store.hub_report_task_state().unwrap() == report);
         assert_eq!(entries(&rig.hub), republished);
     }
 }
 
 #[tokio::test(start_paused = true)]
 async fn first_hub_identity_reseeds_an_empty_replacement_hub() {
-    let (mut rig, reporter, before) = delivered_vault().await;
-    stop_publishers(&mut rig, reporter).await;
+    let (mut rig, before) = delivered_vault().await;
+    stop_publishers(&mut rig).await;
     assert_eq!(seeded_hub(&rig), None);
 
     let new = StandIn::new();
@@ -1333,46 +1290,10 @@ async fn first_hub_identity_reseeds_an_empty_replacement_hub() {
         queued.iter().all(|row| !row.delivered),
         "first observation must queue every delivered login list"
     );
-    assert!(
-        !rig.store.hub_report_task_state().unwrap().unwrap().sent,
-        "first observation must queue the sent report"
-    );
-
-    let reporter = start_publishers(&mut rig);
+    rig.start();
     let after = counters(&mut watch).await;
     assert!(after.into_iter().zip(before).all(|(new, old)| new >= old));
-    stop_publishers(&mut rig, reporter).await;
-}
-
-#[tokio::test(start_paused = true)]
-async fn hub_move_marks_an_already_repaired_report_sent_without_rewriting_it() {
-    let (mut rig, reporter, _) = delivered_vault().await;
-    rig.client.connect_to(&rig.hub, named_hub(HUB_A, 1));
-    hub_tasks::observe_hub_identity(&rig.store, &rig.client)
-        .await
-        .unwrap();
-
-    let new = StandIn::new();
-    let mut watch = publication(&new).await;
-    rig.client.connect_to(&new, named_hub(HUB_B, 2));
-    // Let ordinary reconnect repair publish first, before the observer queues the move.
-    counters(&mut watch).await;
-    let published = new.entry(MANIFEST_ACTIVE, HOME_BOX).unwrap().unwrap();
-    let mut writes = rig.store.subscribe_writes();
-    hub_tasks::observe_hub_identity(&rig.store, &rig.client)
-        .await
-        .unwrap();
-    wait(async {
-        while !rig.store.hub_report_task_state().unwrap().unwrap().sent {
-            writes.changed().await.unwrap();
-        }
-    })
-    .await;
-    assert_eq!(
-        new.entry(MANIFEST_ACTIVE, HOME_BOX).unwrap().unwrap(),
-        published
-    );
-    stop_publishers(&mut rig, reporter).await;
+    stop_publishers(&mut rig).await;
 }
 
 /// A home upgraded to a version that sends server addresses holds a delivered login list

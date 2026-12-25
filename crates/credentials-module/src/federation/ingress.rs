@@ -85,11 +85,8 @@ pub const OP_SECRET_REQUEST_FLOW_APPROVAL: &str = "federation.secret_request_flo
 pub const OP_SECRET_REVOKE_FLOW_GRANTS: &str = "federation.secret_revoke_flow_grants";
 /// A paired computer asks whether this computer serves the grants it keeps copies of.
 pub const OP_SECRET_GRANT_STATES: &str = "federation.secret_grant_states";
-pub const OP_MANIFEST_LATEST: &str = "federation.manifest_latest";
-pub const OP_MANIFEST_WATCH: &str = "federation.manifest_watch";
-
 /// The closed allowlist of a federation channel. Nothing else is dispatched there.
-pub const FEDERATION_OPS: [&str; 13] = [
+pub const FEDERATION_OPS: [&str; 11] = [
     OP_REMOTE_TOKEN,
     OP_REPORT_AUTH_FAILURE,
     OP_REPORT_CONDITION,
@@ -101,8 +98,6 @@ pub const FEDERATION_OPS: [&str; 13] = [
     OP_SECRET_REQUEST_FLOW_APPROVAL,
     OP_SECRET_REVOKE_FLOW_GRANTS,
     OP_SECRET_GRANT_STATES,
-    OP_MANIFEST_LATEST,
-    OP_MANIFEST_WATCH,
 ];
 
 /// The HPKE `info` of a sealed token reply. A transfer envelope uses a different
@@ -1302,7 +1297,6 @@ pub type CallosumStub = Arc<dyn Fn(&str) -> Option<Value> + Send + Sync>;
 /// This vault in its role as home: it answers other members' federation ops.
 pub struct HomeVault {
     engine: Arc<RefreshEngine>,
-    pub manifest_watches: Arc<super::manifest_watch_ingress::ManifestWatchHub>,
     /// The outbound client the home uses to ask callosum about pairings and keys. Set
     /// once at startup; until then every lookup is unavailable (transient).
     callosum: OnceLock<OutboundClient>,
@@ -1339,7 +1333,6 @@ impl HomeVault {
     pub fn new(engine: Arc<RefreshEngine>) -> Self {
         Self {
             engine,
-            manifest_watches: Arc::default(),
             callosum: OnceLock::new(),
             cooldown_clock: Arc::new(wall_now_ms),
             secret_clock: Arc::new(wall_now_ms),
@@ -1458,8 +1451,6 @@ impl HomeVault {
                 match method {
                     OP_REMOTE_TOKEN => self.remote_token(member, params, budget).await,
                     // A watch needs streaming replies; this dispatcher returns only one reply.
-                    OP_MANIFEST_WATCH => Err(Refusal::NotFound),
-                    OP_MANIFEST_LATEST => self.manifest_op(member, params, budget).await,
                     OP_REPORT_AUTH_FAILURE => {
                         self.report_auth_failure(member, params, budget).await
                     }
@@ -1516,121 +1507,6 @@ impl HomeVault {
             })),
             Err(refusal) => HomeAnswer::Reply(json!({ "error": refusal.body() })),
         }
-    }
-
-    pub(crate) async fn prepare_manifest_watch(
-        &self,
-        member: &str,
-        params: &Value,
-    ) -> Result<super::manifest_watch_ingress::PreparedWatch, HomeAnswer> {
-        let budget = tokio::time::Instant::now() + self.op_deadline;
-        // Subscribe before the first projection, including while the open checks wait.
-        let writes = self.engine.store().subscribe_writes();
-        let work = async {
-            if carries_bearer(params) {
-                return Err(Refusal::InvalidParams(
-                    "a federation channel takes no handle or enrollment_token".into(),
-                ));
-            }
-            self.secret_home_self()?;
-            let pairing = self
-                .current_pairing(member, OP_MANIFEST_WATCH, budget)
-                .await?;
-            self.require_secret_use_grant(member, &pairing, OP_MANIFEST_WATCH)?;
-            if !params.as_object().is_some_and(|object| object.is_empty()) {
-                return Err(Refusal::InvalidParams(
-                    "manifest_watch takes exactly {}".into(),
-                ));
-            }
-            self.engine
-                .store()
-                .federation_self_member()
-                .map_err(|_| STORE_ERROR)?
-                .ok_or(Refusal::Local("remote_setup_incomplete", "permanent"))?;
-            let projection = Self::project_manifest_watch(self.engine.store(), member, &pairing)
-                .map_err(|_| STORE_ERROR)?
-                .ok_or(Refusal::NotFound)?;
-            // Synchronous store reads cannot be interrupted by timeout_at. Check again
-            // before admitting a stream, so a slow first projection cannot evict one.
-            if tokio::time::Instant::now() >= budget {
-                return Err(Refusal::HomeUnavailable);
-            }
-            Ok(super::manifest_watch_ingress::PreparedWatch {
-                member: member.to_owned(),
-                pairing,
-                projection,
-                store: Arc::clone(self.engine.store()),
-                writes,
-                budget: self.op_deadline,
-            })
-        };
-        let outcome = tokio::time::timeout_at(budget, work)
-            .await
-            .unwrap_or(Err(Refusal::HomeUnavailable));
-        outcome.map_err(|refusal| match refusal {
-            Refusal::InvalidParams(detail) => HomeAnswer::InvalidParams(detail),
-            other => HomeAnswer::Reply(json!({"error": other.body()})),
-        })
-    }
-
-    async fn manifest_op(
-        &self,
-        member: &str,
-        params: &Value,
-        budget: tokio::time::Instant,
-    ) -> Result<Value, Refusal> {
-        self.secret_home_self()?;
-        let pairing = self
-            .current_pairing(member, OP_MANIFEST_LATEST, budget)
-            .await?;
-        self.require_secret_use_grant(member, &pairing, OP_MANIFEST_LATEST)?;
-        if !params.as_object().is_some_and(|p| p.is_empty()) {
-            return Err(Refusal::InvalidParams(
-                "manifest_latest takes exactly {}".into(),
-            ));
-        }
-        match self
-            .engine
-            .store()
-            .latest_gh_manifest()
-            .map_err(|_| STORE_ERROR)?
-        {
-            Some(latest) => Ok(json!(latest)),
-            None => Err(Refusal::NotFound),
-        }
-    }
-
-    pub(crate) fn project_manifest_watch(
-        store: &EncryptedStore,
-        member: &str,
-        pairing: &str,
-    ) -> Result<Option<Value>, ()> {
-        match store.secret_home_role() {
-            SecretHomeRole::Home { .. } => {}
-            SecretHomeRole::StoreError => return Err(()),
-            _ => return Ok(None),
-        }
-        if !store
-            .list_member_grants()
-            .map_err(|_| ())?
-            .iter()
-            .any(|grant| {
-                grant.member_id == member
-                    && grant.pairing_id == pairing
-                    && grant.operation == MemberGrantOperation::SecretUse
-                    && grant.selector == MemberGrantSelector::None
-            })
-        {
-            return Ok(None);
-        }
-        let latest = store.latest_gh_manifest_metadata().map_err(|_| ())?;
-        let value = match latest {
-            None => json!({"version":null,"manifest_sha256":null}),
-            Some((version, manifest_sha256)) => {
-                json!({"version":version,"manifest_sha256":manifest_sha256})
-            }
-        };
-        Ok(Some(value))
     }
 
     /// `federation.remote_token`: the numbered checks below run in order and the first
@@ -2272,10 +2148,6 @@ impl HomeVault {
     /// ends here after one hop. A setting this vault cannot place answers
     /// `remote_setup_incomplete` naming this vault, and an unreadable store
     /// `store_error`.
-    fn secret_home_self(&self) -> Result<Option<String>, Refusal> {
-        Self::secret_home_self_on(self.engine.store())
-    }
-
     fn secret_home_self_on(store: &EncryptedStore) -> Result<Option<String>, Refusal> {
         match store.secret_home_role() {
             SecretHomeRole::Home { self_member } => Ok(self_member),
@@ -2307,15 +2179,6 @@ impl HomeVault {
     /// A selector-free `secret_use` member grant stored under the member's CURRENT
     /// pairing id. A grant recorded under an older pairing is ignored, so re-pairing a
     /// computer stops its forwarded secret calls until the grant is made again.
-    fn require_secret_use_grant(
-        &self,
-        member: &str,
-        pairing_id: &str,
-        subject: &str,
-    ) -> Result<(), Refusal> {
-        Self::require_secret_use_grant_on(self.engine.store(), member, pairing_id, subject)
-    }
-
     fn require_secret_use_grant_on(
         store: &EncryptedStore,
         member: &str,

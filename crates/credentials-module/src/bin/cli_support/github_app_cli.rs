@@ -19,9 +19,6 @@ use crate::{
     CliError, GlobalArgs,
 };
 
-#[path = "github_app_record_fonsos.rs"]
-mod record_fonsos;
-
 // GitHub Docs, "Registering a GitHub App": names may have at most 34 characters.
 const MAX_APP_NAME_CHARS: usize = 34;
 const MAX_GITHUB_ORG_CHARS: usize = 39;
@@ -129,7 +126,6 @@ pub(crate) fn flag_spec(verb: &str) -> (&'static [&'static str], &'static [&'sta
     match verb {
         "create" => (CREATE_VALUE_FLAGS, CREATE_SWITCHES),
         "relay-retry" | "rotate-webhook-secret" => (&["--slug"], &[]),
-        "record-fonsos" => (&[], record_fonsos::SWITCHES),
         _ => (&[], &[]),
     }
 }
@@ -279,7 +275,6 @@ pub(super) fn cmd(global: &GlobalArgs, args: &[String]) -> Result<(), CliError> 
             }
             run_maintenance(verb, slug, commit, |line| println!("{line}"))
         }
-        "record-fonsos" => record_fonsos::cmd(global, args),
         _ => Err(usage(help("github-app"))),
     }
 }
@@ -772,13 +767,11 @@ pub(super) fn help(verb: &str) -> &'static str {
             Update the relay first, then GitHub. If interrupted, run the same command\n\
             again to resume the pending rotation without generating another secret."
         }
-        "github-app record-fonsos" => record_fonsos::HELP,
         _ => {
             "ck auth github-app <command> [flags]\n\n\
             \x20 create                 Create and install a private App for a Fonso.\n\
             \x20 relay-retry            Retry registration of a saved App's relay slot.\n\
-            \x20 rotate-webhook-secret  Rotate or resume rotation of the webhook secret.\n\
-            \x20 record-fonsos          Record which Fonso each App saved by hand is for.\n\n\
+            \x20 rotate-webhook-secret  Rotate or resume rotation of the webhook secret.\n\n\
             Run `ck auth help github-app <command>` for details."
         }
     }

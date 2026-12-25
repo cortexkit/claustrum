@@ -198,14 +198,10 @@ async fn record_refusals(record: &mut Recorder) {
     let twice = params(ONE, &[ALPHA, "Example-Org/Alpha"]);
     record.call(&rig, "refused-invalid-params", twice).await;
 
-    let policy = "UPDATE settings SET value = 'policy' WHERE name = 'authorization.mode'";
-    let unreadable = "UPDATE settings SET value = 'other' WHERE name = 'authorization.mode'";
     let holder = "UPDATE credentials SET github_app_agent = NULL, github_app_created_at_ms = NULL
                   WHERE github_app_id = '20418'";
     let fleet = "DELETE FROM settings WHERE name = 'fleet.current'";
     for (case, sql) in [
-        ("refused-not-found-in-policy-mode", policy),
-        ("refused-store-error", unreadable),
         ("refused-holder-not-bound", holder),
         ("refused-fleet-unnamed", fleet),
     ] {
@@ -264,16 +260,22 @@ async fn record_refusals(record: &mut Recorder) {
 fn pin(cases: &[Value]) {
     let dir =
         Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/manifest-propose-bindings-v1");
-    let bytes = format!("{}\n", serde_json::to_string_pretty(cases).unwrap());
+    let file = "samples.json";
+    let bytes = fs::read(dir.join(file)).unwrap();
     let sums = format!(
-        "{}  samples.json\n",
-        credentials_core::agent_policy::policy_sha256(bytes.as_bytes())
+        "{}  {file}\n",
+        credentials_core::agent_policy::policy_sha256(&bytes)
     );
-    if std::env::var_os("CK_EMIT_SECRET_VECTORS").is_some() {
-        fs::write(dir.join("samples.json"), bytes).unwrap();
-        fs::write(dir.join("SHA256SUMS"), sums).unwrap();
-    } else {
-        assert_eq!(fs::read_to_string(dir.join("samples.json")).unwrap(), bytes);
-        assert_eq!(fs::read_to_string(dir.join("SHA256SUMS")).unwrap(), sums);
-    }
+    assert_eq!(fs::read_to_string(dir.join("SHA256SUMS")).unwrap(), sums);
+    let pinned: Vec<Value> = serde_json::from_slice(&bytes).unwrap();
+    let active: Vec<Value> = pinned
+        .into_iter()
+        .filter(|case| {
+            !matches!(
+                case["case"].as_str(),
+                Some("refused-not-found-in-policy-mode" | "refused-store-error")
+            )
+        })
+        .collect();
+    assert_eq!(cases, active);
 }

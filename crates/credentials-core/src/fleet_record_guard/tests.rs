@@ -196,17 +196,6 @@ mod suppression_tests;
 #[path = "vectors.rs"]
 mod vectors;
 
-impl FleetRecordGuard {
-    pub(crate) fn without_groups_for_test(machine: String) -> Self {
-        static WITHOUT_GROUPS: std::sync::LazyLock<Vocabulary> =
-            std::sync::LazyLock::new(|| Vocabulary::new(&[V1, V1_1]));
-        Self {
-            vocabulary: &WITHOUT_GROUPS,
-            ..Self::new(machine)
-        }
-    }
-}
-
 fn grant_input(n: u8) -> GrantInput {
     fixtures::grant_input(id(n), MACHINE)
 }

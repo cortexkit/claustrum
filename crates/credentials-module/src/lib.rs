@@ -30,7 +30,6 @@ mod grant_revoke_wait;
 #[cfg(feature = "test-support")]
 #[path = "federation/hub_tasks.rs"]
 mod hub_tasks;
-pub mod manifest_active_report;
 pub mod manifest_identity;
 #[cfg(not(test))]
 pub mod operator_admission;
@@ -77,7 +76,7 @@ pub async fn observe_hub_bindings_for_test(
     let (paired_tx, paired_rx) = tokio::sync::watch::channel(None);
     let (joins_tx, mut joins_rx) = tokio::sync::watch::channel(None);
     tokio::select! {
-        _ = run_with_pairing_snapshots(store, client.clone(), None, Some(paired_tx)) => {},
+        _ = run_with_pairing_snapshots(store, client.clone(), Some(paired_tx)) => {},
         _ = run_binding_feed(own_box, client, paired_rx, joins_tx) => {},
         _ = async {
             while joins_rx.changed().await.is_ok() {
@@ -101,7 +100,7 @@ pub async fn record_pairing_snapshots_for_test(
     use federation::sharing::run_with_pairing_snapshots;
     let (paired_tx, mut paired_rx) = tokio::sync::watch::channel(None);
     tokio::select! {
-        _ = run_with_pairing_snapshots(store, client, None, Some(paired_tx)) => {},
+        _ = run_with_pairing_snapshots(store, client, Some(paired_tx)) => {},
         _ = async {
             while paired_rx.changed().await.is_ok() {
                 let devices = paired_rx.borrow_and_update().as_ref().map(|snapshot| {
@@ -131,15 +130,6 @@ pub mod hub_test_support {
 
     const SYNC_BUCKET: &str = "vault-synced-items";
 
-    pub fn record_manifest_report(
-        store: &EncryptedStore,
-        member_id: &str,
-        body: &serde_json::Value,
-    ) -> serde_json::Value {
-        let report = crate::manifest_active_report::parse_active_report(body).unwrap();
-        crate::manifest_active_report::record_own_manifest_active_report(store, member_id, &report)
-    }
-
     /// One shared hub, with a separate connection signal for each vault.
     pub struct HubFixture(StandIn);
 
@@ -162,7 +152,6 @@ pub mod hub_test_support {
                 store,
                 outbound,
                 ready(Some(hub)),
-                None,
                 Arc::default(),
                 Arc::default(),
             );
@@ -184,14 +173,8 @@ pub mod hub_test_support {
             let hub: Arc<dyn Hub> = Arc::new(client.clone());
             let (release, released) = tokio::sync::oneshot::channel();
             let connected = async move { released.await.ok().map(|()| hub) };
-            let guards = hub_tasks::start(
-                store,
-                outbound,
-                connected,
-                None,
-                Arc::default(),
-                Arc::default(),
-            );
+            let guards =
+                hub_tasks::start(store, outbound, connected, Arc::default(), Arc::default());
             (
                 RunningVault {
                     client,

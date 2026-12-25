@@ -1,32 +1,20 @@
 # Bot grants switch producer samples
 
 Sample set tag: `bot-grants-switch-v1`. Each JSON file is tagged by its basename.
-The named tests record output from the vault's admin, guard, permissions and
-route handlers and check the pretty-printed JSON bytes, including the final
-newline. `SHA256SUMS` pins the JSON files for consumers.
+The byte checks exercise the vault’s guard, permissions and bot-grant routes.
+`SHA256SUMS` pins all JSON files for consumers.
 
 ## Cases
 
 | Files | Producer |
 |---|---|
-| `dry-run-*.json` | Migration admin dry run: a converged 37-row policy, uncovered kinds and actions, a passing exclusion, an unencodable batch, and rollout and convergence refusals. |
-| `admin-refused-*.json` | Message text for a refused migration admin operation, before it is wrapped in an `admin_refused` Error frame. |
-| `status-*.json` | Migration status after actual guard and card state transitions; the `none` and window-ended-with-withdrawal samples come from the offline CLI with fixture state. |
-| `migration-consent-request.json` | The vault's migration card filing handler with the tagged Cingulate keep-existing fixture as input. |
 | `guard-refused-*.json` | Local guard answers; the first-delivery cheap refusals are not sent as result reports. |
-| `report-migration-*.json` | The delivery route response and the outbound `callosum.fleet_result_report` params for a held record and an applied switch. |
 | `permissions-*.json` | Each row is produced by `permissions/v1` inventory projection: all groups, partial survival, coverage restored by another grant, or only v1 action labels. |
-| `proposal-*.json` | Grants-mode `manifest.propose_binding` replies and the grant card the vault files. |
-| `bot-grants-*.json` | `bot_grants.active` response bodies in both modes and `bot_grants.watch` notices at switch, `use` apply and revoke. |
-
-The once-approval refusal case was removed with `policy.request_action` and `policy.approve_action`.
+| `bot-grants-*.json` | Bot-grant snapshots and watch notices. The policy snapshot is a historical sample. |
 
 All credentials and signing keys used to obtain these replies are test-only.
-Random batch and proposal ids, record digests derived from those ids, and
-watch epochs are replaced with fixed values. For the proposal card, the test
-recomputes the payload digest after replacing the random grant id and encodes
-the resulting payload and record as base64url. The tests use fixed clocks for
-the captured filing and grant histories.
+Watch epochs are replaced with fixed values. The tests use fixed clocks for the
+captured grant histories.
 
 ## Verify or regenerate
 
@@ -38,18 +26,9 @@ then copy its generated JSON back before updating checksums.
 
 ```sh
 cargo test --locked -p credentials-core --features test-support --lib -- \
-  cingulate_grant_card_v23 cheap_checks_precede holder_conflict_is_final \
-  converged_v8_shape_previews missing_read_causes excluded_send_group_passes \
-  zero_rows_no_group_duplicates convergence_checks_newest permissions_list_named_groups \
-  bot_grants_generation_is_current_after_each_writer_commit migration_checks_prioritize \
-  migration_status_preserves migration_status_shows migration_start_uses_current \
-  migration_start_closes_only migration_freeze_refuses migration_cancel_and_apply
-cargo test --locked -p credentials-module --features credentials-core/test-support --bin ck-claustrum -- \
-  migration_grant_filing migration_signed_delivery bot_grants_switch_view_samples \
-  manifest_propose_grant_card_retries manifest_propose_grants_mode_pins \
-  policy_token_grants_preserves_common_check_order
-cargo test --locked -p credentials-module --features credentials-core/test-support \
-  --test status_json policy_migration_status_pins_one_json_sample_per_phase
+  cheap_checks_precede holder_conflict_is_final permissions_list_named_groups
+cargo test --locked -p credentials-module --features test-support --bin ck-claustrum -- \
+  bot_grants_switch_view_samples policy_token_grants_preserves_common_check_order
 cd crates/credentials-module/tests/fixtures/bot-grants-switch-v1
 shasum -a 256 -c SHA256SUMS
 ```

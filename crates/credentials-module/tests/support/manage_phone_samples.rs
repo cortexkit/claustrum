@@ -529,7 +529,7 @@ async fn dispatch(
         serde_json::to_vec(&json!({"method":method, "params":params})).unwrap(),
     )
     .unwrap();
-    crate::dispatch_route_request(frame, &writer, surface, admin, caller, None)
+    crate::dispatch_route_request(frame, &writer, surface, admin, caller)
         .await
         .unwrap();
     crate::operator_op_tests::desktop_samples::sample(&replies.recv().await.unwrap())

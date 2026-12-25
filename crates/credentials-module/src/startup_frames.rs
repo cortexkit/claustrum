@@ -335,13 +335,6 @@ fn locked_answer(
                 "vault_locked/transient",
             );
         }
-        federation::ingress::OP_MANIFEST_WATCH => {
-            return federation::manifest_watch_ingress::refusal(
-                header,
-                federation::HomeAnswer::Reply(error),
-            )
-            .map_err(ModuleError::Message);
-        }
         // One refusal for each item, as when each read finds the key missing. An oversized
         // batch gets a single one, as always.
         crate::OP_GET_MANY => {

@@ -111,12 +111,9 @@ const GITHUB_RELEASES: &[Release] = &[
 ];
 
 /// Load the release default for GitHub, with `source` identifying the embedded bytes.
+#[cfg(any(test, feature = "test-support"))]
 pub fn github_default_rule_set() -> Result<RuleSet, PolicyError> {
     github_rule_set_for_release(GITHUB_DEFAULT_RELEASE, GITHUB_DEFAULT_SHA256)
-}
-
-pub(crate) fn github_release_names() -> impl Iterator<Item = &'static str> {
-    GITHUB_RELEASES.iter().map(|item| item.release)
 }
 
 pub(crate) fn github_rule_set_for_named_release(release: &str) -> Result<RuleSet, PolicyError> {
@@ -133,6 +130,7 @@ pub fn github_rule_set_for_test(release: &str) -> RuleSet {
     github_rule_set_for_named_release(release).unwrap()
 }
 
+#[cfg(any(test, feature = "test-support"))]
 pub(super) fn github_rule_set_for_release(
     release: &str,
     sha256: &str,

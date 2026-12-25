@@ -10,7 +10,7 @@ use rusqlite::{params, Connection, OptionalExtension, Transaction};
 use serde_json::Value;
 
 use crate::agent_secret::SecretError;
-use crate::store::{fleet_records::computer_was_removed, EncryptedStore, MigrationFilingOutcome};
+use crate::store::{fleet_records::computer_was_removed, EncryptedStore, GrantCardFilingOutcome};
 use base64::{prelude::BASE64_URL_SAFE_NO_PAD, Engine as _};
 use cortexkit_fleet_records::Record;
 
@@ -149,17 +149,17 @@ impl EncryptedStore {
     pub fn record_secret_switch_card_filing(
         &self,
         run_id: &str,
-        outcome: MigrationFilingOutcome<'_>,
+        outcome: GrantCardFilingOutcome<'_>,
     ) -> Result<(), SecretError> {
         self.fenced_write(|tx| {
             match outcome {
-                MigrationFilingOutcome::Filed(card_id) => tx.execute(
+                GrantCardFilingOutcome::Filed(card_id) => tx.execute(
                     "UPDATE secret_switch_runs SET card_filing_state = 'filed', card_id = ?2
                       WHERE run_id = ?1 AND card_filing_state = 'attempted'",
                     params![run_id, card_id],
                 )?,
-                MigrationFilingOutcome::Unknown => 0,
-                MigrationFilingOutcome::Failed => tx.execute(
+                GrantCardFilingOutcome::Unknown => 0,
+                GrantCardFilingOutcome::Failed => tx.execute(
                     "UPDATE secret_switch_runs SET card_filing_state = 'failed'
                       WHERE run_id = ?1 AND card_filing_state = 'attempted'",
                     [run_id],

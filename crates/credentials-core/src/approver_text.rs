@@ -28,9 +28,6 @@ use crate::{
         SECRET_ISSUE_SKEW_LIMIT_MS,
     },
     federation::{valid_member_id, MEMBER_ID_PREFIX, SELF_MEMBER_SETTING},
-    gh_manifest::{
-        ManifestBindingEnvelope, ManifestBindingStatement, MANIFEST_BINDING_STATEMENT_V1,
-    },
     recovery::passkey_phone,
     store::{
         access_approval::parse_desktop_access_envelope,
@@ -326,7 +323,6 @@ fn read_question(known: &Known<'_>, text: &ApprovalText) -> Result<String, TextN
             let card = secret_envelope(known, input, statements)?;
             compose(with_number(card.first, card.count, "requests"))
         }
-        Some("ck-manifest-binding-envelope/v1") => manifest_envelope(known, input, one()?),
         Some("ck-vault-access-envelope/v1") => access_envelope(known, input, one()?),
         Some("ck-vault-recovery-passkey-envelope/v1") => passkey_envelope(known, input, one()?),
         Some(TAP_KEY_STATEMENT) => {
@@ -1516,36 +1512,6 @@ fn asker_parts(known: &Known<'_>, call: &SecretUse) -> Option<Vec<Part>> {
 }
 
 // ---- the envelopes about one request -------------------------------------------------
-
-fn manifest_envelope(known: &Known<'_>, input: &[u8], statement: &[u8]) -> Read<String> {
-    let envelope = ManifestBindingEnvelope::parse_canonical(input, known.fingerprint)
-        .map_err(|_| Unreadable)?;
-    not_from_the_future(known.now_ms, envelope.issued_at_ms)?;
-    need(sha256_hex_of_bytes(statement) == envelope.statement_sha256)?;
-    let read: ManifestBindingStatement =
-        serde_json::from_slice(statement).map_err(|_| Unreadable)?;
-    need(
-        read.v == MANIFEST_BINDING_STATEMENT_V1
-            && read.proposal_id == envelope.proposal_id
-            && read.canonical_bytes().is_ok_and(|bytes| bytes == statement),
-    )?;
-    let permissions: Vec<_> = read
-        .installation_permissions
-        .iter()
-        .map(|(permission, level)| format!("{permission} {level}"))
-        .collect();
-    let mut parts = vec![words("Allow ")];
-    parts.extend(known.fonso(&read.agent_id));
-    parts.extend([
-        words(" to use the bot "),
-        name(read.app_slug),
-        words(" in "),
-        name(read.repo),
-        words(" until you remove it. Allowed: "),
-        Detail(permissions.join(", ")),
-    ]);
-    compose(parts)
-}
 
 fn access_envelope(known: &Known<'_>, input: &[u8], statement: &[u8]) -> Read<String> {
     let envelope =

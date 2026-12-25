@@ -229,7 +229,7 @@ fn a_temporary_permission_holds_the_vault_until_its_last_millisecond() {
 
 #[test]
 fn each_missing_condition_of_this_vault_holds_it_and_writes_nothing() {
-    let cases: [(Change, AutomaticSwitchHold); 7] = [
+    let cases: [(Change, AutomaticSwitchHold); 6] = [
         (
             |store| {
                 sql(
@@ -262,10 +262,6 @@ fn each_missing_condition_of_this_vault_holds_it_and_writes_nothing() {
                 store.record_secrets_sync(false).unwrap();
             },
             AutomaticSwitchHold::SecretsSyncOff,
-        ),
-        (
-            |store| store.set_authorization_mode_for_test("policy").unwrap(),
-            AutomaticSwitchHold::BotPermissionsNotMoved,
         ),
         (
             |store| {
@@ -315,7 +311,6 @@ fn the_callers_checks_decide_on_the_transactions_own_state() {
                 assert_eq!(local.catch_up, SecretCatchUpStatus::Forwarded);
                 assert_eq!(local.role, SecretHomeRole::Single);
                 assert!(local.secrets_sync && local.fleet_records_arrive);
-                assert_eq!(local.bot_switch_run, Some(true));
                 assert!(sync.peers.is_empty());
                 false
             },

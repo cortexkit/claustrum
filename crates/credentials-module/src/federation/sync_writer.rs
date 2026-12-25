@@ -19,7 +19,7 @@ use tokio::sync::watch;
 use super::{
     hub::{Backoff, Hub, HubEntry, HubError, HubEvent, HubOperation},
     hub_binding::{HubBinding, HubBindings},
-    hub_manifest_reporter::{pem, store_work, SigningKey, SigningKeyCache},
+    hub_work::{pem, store_work, SigningKey, SigningKeyCache},
     sharing::VaultSharingSnapshot,
     sync_handover,
     sync_reader::{fleet_stream_key, sign_features, sign_key, VerifiedPeer},

@@ -180,13 +180,13 @@ async fn propose(
     machine: Option<&str>,
     reads: &InstallationReads,
     http: Option<Arc<dyn HttpTransport>>,
-) -> Result<Value, GhManifestProposalError> {
+) -> Result<Value, BotGrantProposalError> {
     let deadline = Instant::now() + PROPOSE_DEADLINE;
     let now = approval_clock()();
     let reader = Arc::clone(store);
     let bots = tokio::task::spawn_blocking(move || reader.bots_lacking_groups(now))
         .await
-        .unwrap_or(Err(GhManifestProposalError::StoreError))?;
+        .unwrap_or(Err(BotGrantProposalError::StoreError))?;
     let installations = reads.permissions(store, http, &bots, now, deadline).await;
 
     // The store checks the deadline with the writer held. Do not cancel this job: an
@@ -203,7 +203,7 @@ async fn propose(
         )
     })
     .await
-    .unwrap_or(Err(GhManifestProposalError::StoreError))?;
+    .unwrap_or(Err(BotGrantProposalError::StoreError))?;
 
     // Without a connection the next call files the card, and the background pass takes the
     // old one back.

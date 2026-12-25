@@ -1,31 +1,23 @@
-//! The canonical policy and signature envelope for binding GitHub Apps to agents.
+//! The embedded rules and action vocabulary for GitHub permissions.
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use base64::prelude::{Engine, BASE64_STANDARD};
 use serde::{de::DeserializeOwned, Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 
 use crate::gh_manifest::{
-    sha256_hex, validate_installation_permissions, GhManifest, ManifestValue,
-    MAX_MANIFEST_JSON_INTEGER,
+    sha256_hex, validate_installation_permissions, ManifestValue, MAX_MANIFEST_JSON_INTEGER,
 };
-use crate::signing::MAX_SIGN_PAYLOAD;
 
 mod defaults;
 pub(crate) mod github_vocabulary;
 mod matching;
-mod narrowing;
 pub mod secret_vocabulary;
 
-pub use defaults::github_default_rule_set;
+pub(crate) use defaults::github_rule_set_for_named_release;
 #[cfg(any(test, feature = "test-support"))]
-pub use defaults::github_rule_set_for_test;
-pub(crate) use defaults::{github_release_names, github_rule_set_for_named_release};
-pub(crate) use narrowing::validate_signer_rule_sets;
+pub use defaults::{github_default_rule_set, github_rule_set_for_test};
 
-pub const AGENT_POLICY_SCHEMA_V1: &str = "ck-agent-policy/v1";
-pub const AGENT_POLICY_SEPARATOR: &[u8] = b"ck-agent-policy/v1\0";
 pub const MAX_POLICY_DOCUMENT_BYTES: usize = 1024 * 1024;
 const MAX_SOURCE_RELEASE_BYTES: usize = 64;
 const MAX_POLICY_HOST_BYTES: usize = 253;
@@ -40,17 +32,12 @@ pub enum PolicyError {
     TooLarge,
     InvalidInteger,
     WrongSchema,
-    InvalidVersion,
-    InvalidRootKeyId,
-    UnsupportedService,
     WrongRuleSetName,
     WrongExtractor,
     InvalidSourceRelease,
     InvalidSourceDigest,
     UnknownDefaultRelease,
     UnknownDefaultDigest,
-    RuleSetNotNarrowed,
-    NarrowedUnderFallback,
     InvalidHost,
     HostOrder,
     RedirectHostConflict,
@@ -96,16 +83,6 @@ pub enum PolicyError {
     EmptyAction,
     UnknownActionLeg,
     DeniedActionLeg,
-    EmptyAgentName,
-    InvalidIdentity,
-    SharedIdentity,
-    DuplicateBinding,
-    BindingOrder,
-    EmptyResources,
-    InvalidResource,
-    DuplicateResource,
-    ResourceOrder,
-    ManifestProjectionCollision,
 }
 
 impl std::fmt::Display for PolicyError {
@@ -120,117 +97,10 @@ impl std::fmt::Display for PolicyError {
 
 impl std::error::Error for PolicyError {}
 
-pub fn check_signed_input_len(policy_len: usize) -> Result<usize, PolicyError> {
-    policy_len
-        .checked_add(AGENT_POLICY_SEPARATOR.len())
-        .filter(|len| *len <= MAX_SIGN_PAYLOAD)
-        .ok_or(PolicyError::TooLarge)
-}
-
-pub fn signed_input(policy: &[u8]) -> Result<Vec<u8>, PolicyError> {
-    let mut input = Vec::with_capacity(check_signed_input_len(policy.len())?);
-    input.extend_from_slice(AGENT_POLICY_SEPARATOR);
-    input.extend_from_slice(policy);
-    Ok(input)
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct AgentPolicyEnvelope {
-    pub v: u32,
-    pub policy: String,
-    pub key_id: String,
-    pub signature_b64: String,
-}
-
-impl AgentPolicyEnvelope {
-    pub fn new(policy: String, key_id: String, signature: &[u8; 64]) -> Self {
-        Self {
-            v: 1,
-            policy,
-            key_id,
-            signature_b64: BASE64_STANDARD.encode(signature),
-        }
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct AgentPolicy {
-    pub schema: String,
-    pub version: i64,
-    pub issued_at_unix_secs: i64,
-    pub root_key_id: String,
-    pub rule_sets: BTreeMap<String, RuleSet>,
-    pub bindings: Vec<Binding>,
-}
-
-impl AgentPolicy {
-    pub fn parse_canonical(bytes: &[u8]) -> Result<Self, PolicyError> {
-        let policy: Self = parse_canonical(bytes)?;
-        policy.validate()?;
-        Ok(policy)
-    }
-
-    pub fn canonical_bytes(&self) -> Result<Vec<u8>, PolicyError> {
-        let bytes = canonical_bytes(self)?;
-        self.validate()?;
-        Ok(bytes)
-    }
-
-    /// Encode a generated document, checking the signing-input length before model validation.
-    pub(crate) fn canonical_signing_bytes(&self) -> Result<Vec<u8>, PolicyError> {
-        let bytes = encode_jcs(self)?;
-        check_signed_input_len(bytes.len())?;
-        self.validate()?;
-        Ok(bytes)
-    }
-
-    fn validate(&self) -> Result<(), PolicyError> {
-        use PolicyError::*;
-        if self.schema != AGENT_POLICY_SCHEMA_V1 {
-            return Err(WrongSchema);
-        }
-        if self.version <= 0 {
-            return Err(InvalidVersion);
-        }
-        if !lower_hex(&self.root_key_id, 16) {
-            return Err(InvalidRootKeyId);
-        }
-        for (service, rules) in &self.rule_sets {
-            if service != "github" {
-                return Err(UnsupportedService);
-            }
-            rules.validate()?;
-        }
-        validate_bindings(&self.bindings)
-    }
-
-    /// The repository-to-agent map represented by a validated policy's bindings.
-    pub fn github_projection(&self) -> BTreeMap<String, String> {
-        self.bindings
-            .iter()
-            .flat_map(|binding| {
-                binding
-                    .resources
-                    .iter()
-                    .map(|repo| (repo.clone(), binding.agent.clone()))
-            })
-            .collect()
-    }
-}
-
-pub fn manifest_projection(manifest: &GhManifest) -> Result<BTreeMap<String, String>, PolicyError> {
-    let mut projection = BTreeMap::new();
-    for (repo, agent) in manifest.bindings() {
-        if projection
-            .insert(repo.to_ascii_lowercase(), agent.to_owned())
-            .is_some()
-        {
-            return Err(PolicyError::ManifestProjectionCollision);
-        }
-    }
-    Ok(projection)
+/// Encode an old policy row for an upgrade regression without installing a policy reader.
+#[cfg(any(test, feature = "test-support"))]
+pub fn canonical_legacy_policy_for_test(value: &impl Serialize) -> Vec<u8> {
+    canonical_bytes(value).expect("valid legacy policy fixture")
 }
 
 pub fn policy_sha256(bytes: &[u8]) -> String {
@@ -254,8 +124,7 @@ fn definition_digest<T: Serialize>(
     })?))
 }
 
-/// The registry id that an App creation request may attest. Existing policy
-/// bindings also accept older agent names and do not use this check. The registry's
+/// The registry id that an App creation request may attest. The registry's
 /// ids have 16 hex digits, but its earliest ones have 8 and are still in use.
 pub fn valid_github_app_agent(agent: &str) -> bool {
     agent.strip_prefix("agent_").is_some_and(|id| {
@@ -354,64 +223,6 @@ fn only_true<'de, D: Deserializer<'de>>(d: D) -> Result<bool, D::Error> {
 // Omitting a member invokes its default; explicitly giving null does not.
 fn present<'de, D: Deserializer<'de>, T: Deserialize<'de>>(d: D) -> Result<Option<T>, D::Error> {
     T::deserialize(d).map(Some)
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Binding {
-    pub service: String,
-    pub agent: String,
-    pub identity: String,
-    pub resources: Vec<String>,
-}
-
-fn validate_bindings(bindings: &[Binding]) -> Result<(), PolicyError> {
-    use PolicyError::*;
-    let mut agents = BTreeSet::new();
-    let mut identities = BTreeSet::new();
-    let mut resources = BTreeSet::new();
-    for binding in bindings {
-        if binding.service != "github" {
-            return Err(UnsupportedService);
-        }
-        if binding.agent.is_empty() {
-            return Err(EmptyAgentName);
-        }
-        if !agents.insert((&binding.service, &binding.agent)) {
-            return Err(DuplicateBinding);
-        }
-        if !binding
-            .identity
-            .strip_prefix("github_app:")
-            .is_some_and(valid_app_slug)
-        {
-            return Err(InvalidIdentity);
-        }
-        if !identities.insert(&binding.identity) {
-            return Err(SharedIdentity);
-        }
-        if binding.resources.is_empty() {
-            return Err(EmptyResources);
-        }
-        for resource in &binding.resources {
-            if !matching::valid_resource(resource) {
-                return Err(InvalidResource);
-            }
-            if !resources.insert(resource) {
-                return Err(DuplicateResource);
-            }
-        }
-        if binding.resources.windows(2).any(|pair| pair[0] > pair[1]) {
-            return Err(ResourceOrder);
-        }
-    }
-    if bindings
-        .windows(2)
-        .any(|pair| (&pair[0].service, &pair[0].agent) > (&pair[1].service, &pair[1].agent))
-    {
-        return Err(BindingOrder);
-    }
-    Ok(())
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

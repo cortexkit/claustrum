@@ -1183,8 +1183,6 @@ pub enum StoreOpError {
     TransferKeyProtected,
     PolicyRootProtected,
     GitHubAppCompanionProtected,
-    PolicyRootExists,
-    PolicyRootEstablished,
     PolicyRootAbsent,
     /// The reserved deposit key is absent, inactive, or undecodable. Bootstrap leaves
     /// an existing key untouched so deposits fail closed; no recovery command exists.
@@ -1239,12 +1237,6 @@ pub enum StoreOpError {
     /// silently regenerating the key (which would make all existing entries
     /// unverifiable).
     CorruptVault(String),
-    /// An underlying storage/backend error.
-    PolicyMigrationStoreUnavailable,
-    PolicyMigrationRefused {
-        code: &'static str,
-        reason: Option<serde_json::Value>,
-    },
     /// A paired-device change named a row incarnation the vault no longer holds.
     /// Only a caller that passes an expected incarnation can receive it.
     RowChanged,
@@ -1445,8 +1437,6 @@ impl std::fmt::Display for StoreOpError {
             ),
             StoreOpError::PolicyRootProtected => f.write_str("policy_root_protected/permanent: the policy root credential id is protected"),
             StoreOpError::GitHubAppCompanionProtected => f.write_str("github_app_companion_protected/permanent: the vault manages GitHub App webhook credentials"),
-            StoreOpError::PolicyRootExists => f.write_str("policy_root_exists/permanent: a policy root is already configured"),
-            StoreOpError::PolicyRootEstablished => f.write_str("policy_root_established/permanent: signed manifest or policy versions already exist; initialization cannot recover a lost root"),
             StoreOpError::PolicyRootAbsent => f.write_str("policy_root_absent/permanent: no usable policy root is configured"),
             StoreOpError::SigningKeyNotFound => f.write_str("signing_key_not_found/permanent: credential not found"),
             StoreOpError::NotSigningKey => f.write_str("not_signing_key/permanent: credential is not a signing key"),
@@ -1461,18 +1451,6 @@ impl std::fmt::Display for StoreOpError {
             ),
             StoreOpError::Encode(m) => write!(f, "record encode failed: {m}"),
             StoreOpError::CorruptVault(m) => write!(f, "vault corrupt: {m}"),
-            StoreOpError::PolicyMigrationStoreUnavailable => {
-                f.write_str("store_error/transient: could not read policy migration inputs")
-            }
-            StoreOpError::PolicyMigrationRefused { code, reason } => {
-                write!(f, "{code}/{}", self.wire_class().unwrap_or("permanent"))?;
-                if *code == "policy_frozen" {
-                    f.write_str(": bot permissions are moving to grants; finish or cancel the move first")?;
-                } else if let Some(reason) = reason {
-                    write!(f, ": {reason}")?;
-                }
-                Ok(())
-            }
             StoreOpError::RowChanged => {
                 f.write_str("row_changed/permanent: the row changed since it was read")
             }
@@ -1500,8 +1478,6 @@ impl StoreOpError {
             Self::ThisComputerOnlySynced => Some("this_computer_only_synced"),
             Self::ThisComputerOnlyBusy => Some("this_computer_only_busy"),
             Self::ThisComputerOnlyNotApplicable => Some("this_computer_only_not_applicable"),
-            Self::PolicyMigrationStoreUnavailable => Some("store_error"),
-            Self::PolicyMigrationRefused { code, .. } => Some(code),
             StoreOpError::ModuleSecret(error) => Some(error.code()),
             StoreOpError::InvalidAgentSsh | StoreOpError::GrantIdAmbiguous => {
                 Some("invalid_params")
@@ -1557,8 +1533,6 @@ impl StoreOpError {
             StoreOpError::TransferKeyProtected => Some("transfer_key_protected"),
             StoreOpError::PolicyRootProtected => Some("policy_root_protected"),
             StoreOpError::GitHubAppCompanionProtected => Some("github_app_companion_protected"),
-            StoreOpError::PolicyRootExists => Some("policy_root_exists"),
-            StoreOpError::PolicyRootEstablished => Some("policy_root_established"),
             StoreOpError::PolicyRootAbsent => Some("policy_root_absent"),
             StoreOpError::SigningKeyNotFound => Some("signing_key_not_found"),
             StoreOpError::NotSigningKey => Some("not_signing_key"),
@@ -1571,13 +1545,7 @@ impl StoreOpError {
     /// Stable class paired with [`Self::wire_code`].
     pub fn wire_class(&self) -> Option<&'static str> {
         match self {
-            Self::ApprovalStale
-            | Self::ThisComputerOnlyBusy
-            | Self::PolicyMigrationStoreUnavailable => Some("transient"),
-            Self::PolicyMigrationRefused {
-                code: "grant_cards_unavailable",
-                ..
-            } => Some("transient"),
+            Self::ApprovalStale | Self::ThisComputerOnlyBusy => Some("transient"),
             Self::ModuleSecret(error) => Some(error.class()),
             _ => self.wire_code().map(|_| "permanent"),
         }
@@ -1659,7 +1627,6 @@ pub struct EncryptedStore {
     safety_settings: Mutex<Option<crate::settings::SafetySettings>>,
     mapping_gates: Mutex<MappingGates>,
     mapping_gate_writes: Mutex<()>,
-    policy_token_memo: policy_token::ParsedPolicyMemo,
     token_keys: Mutex<token_serving::TokenRuntime>,
     active_sync_sends: std::sync::Arc<AtomicU64>,
     /// Whether Approvals and Code Tools on this computer read a rule with a port or an IP
@@ -1720,9 +1687,6 @@ pub struct EncryptedStore {
     // coalesce, so a quick off-then-on leaves the setting where it started; a
     // watcher compares this count instead and still sees the turn-on.
     login_sharing_enables: AtomicU64,
-    // How many local manifest reports this process has recorded. An identical
-    // repeat changes no row, so the reporter compares this count to see it.
-    own_report_records: AtomicU64,
     #[cfg(any(test, feature = "test-support"))]
     deposit_cookie_audit_fault: AtomicBool,
     #[cfg(any(test, feature = "test-support"))]
@@ -2174,7 +2138,7 @@ mod bot_grants_view;
 pub mod fleet_records;
 #[path = "store_grant_revoke.rs"]
 pub mod grant_revoke;
-pub use bot_grants_view::BotGrantsSnapshot;
+pub use bot_grants_view::{BotGrantBinding, BotGrantsSnapshot};
 #[path = "store_fleet.rs"]
 mod fleet_store;
 
@@ -2190,39 +2154,29 @@ pub use settings_refs::{
 #[path = "declared_grants_tests.rs"]
 mod declared_grants_tests;
 
-#[path = "store_gh_activations.rs"]
-mod gh_activations;
 #[path = "store_hub_entries.rs"]
 mod hub_entries;
 pub use hub_entries::*;
 
-#[path = "store_gh_admin.rs"]
-mod gh_admin;
-#[path = "store_gh_binding_admin.rs"]
-mod gh_binding_admin;
-
-#[path = "store_gh_approval.rs"]
-mod gh_approval;
+fn store_sql_error(error: rusqlite::Error) -> StoreOpError {
+    StoreOpError::Store(error.to_string())
+}
 
 #[path = "store_gh_manifests.rs"]
 mod gh_manifests;
 
-#[path = "store_agent_policy.rs"]
-mod agent_policy;
+#[cfg(test)]
+#[path = "store_github_app_manifest_tests.rs"]
+mod github_app_manifest_tests;
 
-#[path = "store_agent_policy_admin.rs"]
-mod agent_policy_admin;
-#[path = "store_agent_policy_migration.rs"]
-mod agent_policy_migration;
-pub use agent_policy_migration::{
-    grant_card_record_id, MigrationCardAnswer, MigrationFiling, MigrationFilingOutcome,
-    MigrationStart, MigrationStatus, MigrationWithdrawal, MigrationWithdrawalRetry,
-    MigrationWithdrawalStatus, MIGRATION_DELIVERY_WINDOW_MS,
+#[path = "store_grant_cards.rs"]
+mod grant_cards;
+pub use grant_cards::{
+    grant_card_record_id, GrantCardAnswer, GrantCardFilingOutcome, GrantCardWithdrawal,
 };
 
 #[path = "store_new_vault_mode.rs"]
 mod new_vault_mode;
-pub use new_vault_mode::ServicePolicyRoot;
 
 #[path = "store_agent_moves.rs"]
 pub mod agent_moves;
@@ -2234,9 +2188,6 @@ pub use github_app_store::{
     GitHubAppRelayError, ListedGitHubApp, WebhookRotation,
 };
 
-#[path = "store_github_app_owners.rs"]
-mod github_app_owners;
-
 #[path = "store_installation_token.rs"]
 mod installation_token;
 #[path = "store_policy_token.rs"]
@@ -2246,14 +2197,11 @@ pub use installation_token::{
     CORTEXKIT_GITHUB_RELAY_ORIGIN,
 };
 
-#[path = "store_gh_proposals.rs"]
-mod gh_proposals;
-
 #[path = "store_bot_grant_proposals.rs"]
 mod bot_grant_proposals;
 pub(crate) use bot_grant_proposals::bot_grant_row;
 pub use bot_grant_proposals::{
-    BotGrantCard, BotGrantList, BotGrantListInput, BotGrantProposal, BotGrantProposalOutcome,
+    BotGrantCard, BotGrantList, BotGrantListInput, BotGrantProposal, BotGrantProposalError,
     BotGrantRepositoryStatus, BotGroupCard, BotLackingGroups, InstallationPermissions,
     InstallationRepository, MAX_BOT_GRANT_REPOSITORIES,
 };
@@ -2280,29 +2228,13 @@ pub use grants::{
     BACKUP_ENABLE_AUDIENCE, BACKUP_READ_AUDIENCE,
 };
 
-pub use agent_policy::{
-    ActiveAgentPolicy, AgentPolicyRead, AgentPolicyRollout, AgentPolicySummary,
-};
 pub use policy_token::{
-    AuthorizationMode, PolicyTokenCandidate, PolicyTokenDecision, PolicyTokenError,
-    PolicyTokenFailure, PolicyTokenHandoff, PolicyTokenPlan, PolicyTokenRecord,
-    PolicyTokenRecordKey, PolicyTokenRequest,
+    PolicyTokenCandidate, PolicyTokenDecision, PolicyTokenError, PolicyTokenFailure,
+    PolicyTokenHandoff, PolicyTokenPlan, PolicyTokenRecord, PolicyTokenRecordKey,
+    PolicyTokenRequest,
 };
 
-pub use gh_activations::{
-    GhManifestActivationOutcome, GhManifestActivationReport, GhManifestActiveStatus,
-    GhManifestComputerStatus, GhManifestHandoffEnvelope, GhManifestLatest,
-    GhManifestLowerVersionReported, GhManifestVerdict,
-};
-
-pub use gh_manifests::{
-    is_policy_root_id, GhManifestSource, GhManifestVersion, GH_MANIFEST_ROOT_KEY_ID,
-};
-
-pub use gh_proposals::{
-    manifest_one_tap_status_read_only, GhManifestProposal, GhManifestProposalError,
-    GhManifestProposalInput, PreparedGhManifestProposal, MANIFEST_ONE_TAP_SETTING,
-};
+pub use gh_manifests::{is_policy_root_id, GH_MANIFEST_ROOT_KEY_ID};
 
 #[path = "store_gateway.rs"]
 mod gateway;
@@ -2427,7 +2359,6 @@ impl EncryptedStore {
             fixture_root: std::sync::OnceLock::new(),
             mapping_gates: Mutex::new(gates),
             mapping_gate_writes: Mutex::new(()),
-            policy_token_memo: policy_token::ParsedPolicyMemo::default(),
             token_keys: Mutex::default(),
             active_sync_sends: Default::default(),
             port_rules_ready: AtomicBool::new(false),
@@ -2439,7 +2370,6 @@ impl EncryptedStore {
             catalog_trust: Default::default(),
             catalog_writes: Mutex::default(),
             login_sharing_enables: AtomicU64::new(0),
-            own_report_records: AtomicU64::new(0),
             #[cfg(any(test, feature = "test-support"))]
             deposit_cookie_audit_fault: AtomicBool::new(false),
             #[cfg(any(test, feature = "test-support"))]

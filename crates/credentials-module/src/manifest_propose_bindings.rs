@@ -13,6 +13,7 @@ use credentials_core::{
 
 use super::{groups::InstallationReads, *};
 use crate::{access_cingulate::take_back_bot_cards, secret_phone::approval_clock};
+use serde::Deserialize;
 
 pub const OP: &str = "manifest.propose_bindings";
 
@@ -77,7 +78,7 @@ pub async fn serve(
     let params = match admitted {
         Ok(Ok(params)) => params,
         Ok(Err(answer)) => return answer,
-        Err(_) => return store_refusal(GhManifestProposalError::StoreError),
+        Err(_) => return store_refusal(BotGrantProposalError::StoreError),
     };
     let Some(outbound) = outbound else {
         return refusal("identity_unavailable", "transient");
@@ -144,7 +145,7 @@ async fn propose(
         )
     })
     .await
-    .unwrap_or(Err(GhManifestProposalError::StoreError))
+    .unwrap_or(Err(BotGrantProposalError::StoreError))
     .map_err(store_refusal)?;
 
     match &mut list.card {

@@ -17,9 +17,9 @@ use credentials_core::{
     },
     secret::SecretString,
     store::{
-        AuthorizationMode, EncryptedStore, PolicyTokenCandidate, PolicyTokenError,
-        PolicyTokenFailure, PolicyTokenHandoff, PolicyTokenPlan, PolicyTokenRecord,
-        PolicyTokenRecordKey, PolicyTokenRequest,
+        EncryptedStore, PolicyTokenCandidate, PolicyTokenError, PolicyTokenFailure,
+        PolicyTokenHandoff, PolicyTokenPlan, PolicyTokenRecord, PolicyTokenRecordKey,
+        PolicyTokenRequest,
     },
     ReqwestTransport,
 };
@@ -65,7 +65,7 @@ struct Refusal {
     code: &'static str,
     class: ErrorClass,
     #[serde(skip_serializing_if = "Option::is_none")]
-    mode: Option<AuthorizationMode>,
+    mode: Option<&'static str>,
 }
 
 impl Refusal {
@@ -96,7 +96,7 @@ impl Refusal {
         }
     }
 
-    fn in_mode(mut self, mode: Option<AuthorizationMode>) -> Self {
+    fn in_mode(mut self, mode: Option<&'static str>) -> Self {
         self.mode = mode;
         self
     }
@@ -115,8 +115,6 @@ impl From<PolicyTokenError> for Refusal {
             ActionRequired => Self::permanent("action_required"),
             GrantNotInEffect => Self::permanent("grant_not_in_effect"),
             GrantPaused => Self::transient("grant_paused"),
-            VersionNotActive => Self::permanent("policy_version_not_active"),
-            ApprovalRequired => Self::permanent("approval_required"),
             ScopeUnavailable => Self::permanent("policy_token_scope_unavailable"),
             NotInstalled => Self::permanent("not_installed"),
             NeedsReauth => Self::read("needs_reauth", ReadError::NeedsReauth),
@@ -321,8 +319,7 @@ impl PolicyTokens {
         module_id: Arc<str>,
         request: Arc<PolicyTokenRequest>,
         plan: PolicyTokenPlan,
-        mut mode: AuthorizationMode,
-    ) -> Result<(Arc<Token>, AuthorizationMode), Refusal> {
+    ) -> Result<Arc<Token>, Refusal> {
         let deadline = crate::grant_revoke_wait::Deadline::current();
         let PolicyTokenPlan {
             mut record,
@@ -353,13 +350,12 @@ impl PolicyTokens {
                     })
                     .await;
                     match current {
-                        Ok(Ok((current, current_mode)))
+                        Ok(Ok(current))
                             if current.record.key != key.record
                                 && current.repositories == key.repositories
                                 && current.permissions == key.permissions =>
                         {
                             record = current.record;
-                            mode = current_mode;
                             continue;
                         }
                         Ok(Err(failure))
@@ -372,12 +368,12 @@ impl PolicyTokens {
                         {
                             return Err(failure.into())
                         }
-                        _ => return Err(error.in_mode(Some(mode))),
+                        _ => return Err(error.in_mode(Some("grants"))),
                     }
                 }
-                Err(error) => return Err(error.in_mode(Some(mode))),
+                Err(error) => return Err(error.in_mode(Some("grants"))),
             };
-            let (decision, handoff_mode) = deadline.recheck(store.grant_revoke_barrier(), || async {
+            let decision = deadline.recheck(store.grant_revoke_barrier(), || async {
                 let store = Arc::clone(store);
                 let module_id = Arc::clone(&module_id);
                 let request = Arc::clone(&request);
@@ -398,10 +394,9 @@ impl PolicyTokens {
                     )
                 })
                 .await
-                .map_err(|_| Refusal::STORE_ERROR.in_mode(Some(mode)))?
+                .map_err(|_| Refusal::STORE_ERROR.in_mode(Some("grants")))?
                 .map_err(Refusal::from)
             }, |result| matches!(result, Err(error) if error.code == crate::grant_revoke_wait::PENDING)).await?;
-            mode = handoff_mode;
             match decision {
                 PolicyTokenHandoff::Released => {
                     #[cfg(test)]
@@ -417,7 +412,7 @@ impl PolicyTokens {
                             entry.cached = Some(Arc::clone(&token));
                         }
                     }
-                    return Ok((token, mode));
+                    return Ok(token);
                 }
                 PolicyTokenHandoff::RecordChanged(current) => {
                     self.entries.lock().unwrap().remove(&key);
@@ -428,7 +423,7 @@ impl PolicyTokens {
                 }
             }
         }
-        Err(Refusal::GITHUB_UNAVAILABLE.in_mode(Some(mode)))
+        Err(Refusal::GITHUB_UNAVAILABLE.in_mode(Some("grants")))
     }
 }
 
@@ -544,13 +539,13 @@ pub(crate) async fn serve(
                 .is_object()
                 .then(|| serde_json::from_value(params).ok())
                 .flatten();
-            let (plan, mode) =
+            let plan =
                 store.prepare_policy_token(&module_id, request.as_ref(), || cache.now())?;
             let request = request.ok_or(PolicyTokenFailure {
                 error: PolicyTokenError::InvalidParams,
                 mode: None,
             })?;
-            Ok((request, plan, mode))
+            Ok((request, plan))
         })
         .await
         .unwrap_or(Err(PolicyTokenFailure {
@@ -559,11 +554,7 @@ pub(crate) async fn serve(
         }))
     }, |reply| matches!(reply, Err(failure) if failure.error == PolicyTokenError::GrantRevocationsPending)).await;
     let result = match prepared {
-        Ok((request, plan, mode)) => {
-            cache
-                .issue(store, module_id, Arc::new(request), plan, mode)
-                .await
-        }
+        Ok((request, plan)) => cache.issue(store, module_id, Arc::new(request), plan).await,
         Err(PolicyTokenFailure {
             error: PolicyTokenError::InvalidParams,
             ..
@@ -581,9 +572,9 @@ pub(crate) async fn serve(
         Err(error) => Err(error.into()),
     };
     let body = match result {
-        Ok((token, mode)) => {
+        Ok(token) => {
             let mut result = json!(token.as_ref());
-            result["mode"] = json!(mode);
+            result["mode"] = json!("grants");
             result
         }
         Err(error) => json!({"error":error}),

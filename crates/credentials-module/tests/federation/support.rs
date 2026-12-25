@@ -461,7 +461,6 @@ pub enum Reply {
     /// and returns what it answered, so the requester's fetch crosses a real route.
     Handler(Responder),
     /// Relay a real home's watch through the same socket as ordinary routed calls.
-    HomeWatch(HomeWatchRelay),
     /// Accept the request, signal [`Held::arrived`], and answer only when the test
     /// calls [`Held::release`]. This is how a test orders its steps against an
     /// outstanding call without sleeping: it knows the call is in flight, and it
@@ -588,35 +587,6 @@ pub async fn answer_on_test_runtime(
     test_runtime.spawn(answer).await.unwrap_or(Reply::Stall)
 }
 
-#[derive(Clone)]
-pub struct HomeWatchRelay {
-    home: Arc<claustrum_module_probe::federation::HomeVault>,
-    member: String,
-    runtime: tokio::runtime::Handle,
-    frames: Arc<Mutex<Vec<Frame>>>,
-}
-
-impl std::fmt::Debug for HomeWatchRelay {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("HomeWatchRelay").finish_non_exhaustive()
-    }
-}
-
-impl HomeWatchRelay {
-    pub fn new(home: Arc<claustrum_module_probe::federation::HomeVault>, member: &str) -> Self {
-        Self {
-            home,
-            member: member.into(),
-            runtime: tokio::runtime::Handle::current(),
-            frames: Arc::default(),
-        }
-    }
-
-    pub fn frames(&self) -> Vec<Frame> {
-        self.frames.lock().unwrap().clone()
-    }
-}
-
 pub fn reexport_manifest_watch_frame(home_frame: Frame) -> Frame {
     let header = home_frame.header;
     // Callosum fed-reexport-watch-v1.0 §8.9 drops a Response body on completion.
@@ -663,22 +633,6 @@ pub fn reexport_manifest_watch_frame(home_frame: Frame) -> Frame {
             .unwrap()
         }
         _ => home_frame,
-    }
-}
-
-struct LiveHomeWatch {
-    relay: HomeWatchRelay,
-    header: subc_protocol::EnvelopeHeader,
-    forward: tokio::task::JoinHandle<()>,
-}
-
-impl Drop for LiveHomeWatch {
-    fn drop(&mut self) {
-        self.relay
-            .home
-            .manifest_watches
-            .cancel(self.header.channel, self.header.corr);
-        self.forward.abort();
     }
 }
 
@@ -1247,7 +1201,6 @@ async fn serve_one(
     // Requests a test answered with `Reply::Stall`: recorded and never replied to.
     let mut stalled: Vec<(u16, u32, u64)> = Vec::new();
     let mut watches = HashMap::<(u16, u64), u32>::new();
-    let mut home_watches = HashMap::<(u16, u64), LiveHomeWatch>::new();
     // Tests waiting for this connection to end after `close_connections`.
     let mut closing: Vec<tokio::sync::oneshot::Sender<()>> = Vec::new();
     let (command_sender, mut commands) = tokio::sync::mpsc::unbounded_channel();
@@ -1314,7 +1267,6 @@ async fn serve_one(
                             .collect();
                         for channel in &channels {
                             watches.retain(|(on, _), _| on != channel);
-                            home_watches.retain(|(on, _), _| on != channel);
                             open_routes.remove(channel);
                             let epoch = route_epochs.remove(channel).unwrap_or(1);
                             closed_routes.insert(*channel, (target.clone(), epoch));
@@ -1339,7 +1291,6 @@ async fn serve_one(
             }
         };
         if frame.header.ty == FrameType::Cancel {
-            home_watches.remove(&(frame.header.channel, frame.header.corr));
             if watches
                 .remove(&(frame.header.channel, frame.header.corr))
                 .is_some()
@@ -1556,44 +1507,6 @@ async fn serve_one(
             continue;
         };
         match reply {
-            Reply::HomeWatch(relay) => {
-                assert_eq!(method, "federation.manifest_watch");
-                let header = frame.header;
-                let pending = relay.home.manifest_watches.register(header);
-                let (tx, mut rx) = tokio::sync::mpsc::channel::<Frame>(32);
-                let home = Arc::clone(&relay.home);
-                let member = relay.member.clone();
-                relay.runtime.spawn(async move {
-                    home.manifest_watches
-                        .open(&home, pending, &tx, header, &member, &params)
-                        .await
-                        .expect("home manifest watch open");
-                });
-                let writer = Arc::clone(&writer);
-                let observed = Arc::clone(&relay.frames);
-                let forward = tokio::spawn(async move {
-                    while let Some(home_frame) = rx.recv().await {
-                        observed.lock().unwrap().push(home_frame.clone());
-                        let forwarded = reexport_manifest_watch_frame(home_frame);
-                        let terminal = forwarded.header.ty != FrameType::StreamData;
-                        if write_frame(&mut *writer.lock().await, &forwarded)
-                            .await
-                            .is_err()
-                            || terminal
-                        {
-                            break;
-                        }
-                    }
-                });
-                home_watches.insert(
-                    (header.channel, header.corr),
-                    LiveHomeWatch {
-                        relay,
-                        header,
-                        forward,
-                    },
-                );
-            }
             Reply::Watch(body) => {
                 watches.insert(
                     (frame.header.channel, frame.header.corr),
@@ -1617,22 +1530,21 @@ async fn serve_one(
                 note.record(&body);
                 // Callosum treats a home watch Response as clean completion and
                 // drops its body instead of forwarding it to the origin.
-                let reply =
-                    if method == "federation.manifest_watch" && ledger_target.starts_with("fed:") {
-                        watch_frame(
-                            frame.header.channel,
-                            frame.header.epoch,
-                            frame.header.corr,
-                            None,
-                        )
-                    } else {
-                        response_on_channel(
-                            frame.header.channel,
-                            frame.header.epoch,
-                            frame.header.corr,
-                            body,
-                        )
-                    };
+                let reply = if method == "fixture.watch" && ledger_target.starts_with("fed:") {
+                    watch_frame(
+                        frame.header.channel,
+                        frame.header.epoch,
+                        frame.header.corr,
+                        None,
+                    )
+                } else {
+                    response_on_channel(
+                        frame.header.channel,
+                        frame.header.epoch,
+                        frame.header.corr,
+                        body,
+                    )
+                };
                 let _ = write_frame(&mut *writer.lock().await, &reply).await;
             }
             Reply::Permanent(code) | Reply::RetrySafe(code) => {

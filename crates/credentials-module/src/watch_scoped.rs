@@ -38,19 +38,13 @@ struct Registry {
     draining: bool,
 }
 
-#[cfg(test)]
-type PolicySnapshotHook = Box<dyn FnOnce(serde_json::Value) -> serde_json::Value + Send>;
-
 pub(crate) struct WatchHub {
     entries: Arc<Mutex<Registry>>,
     snapshots: Arc<Semaphore>,
-    manifest_upstreams: Arc<crate::federation::manifest_watch::Hub>,
     #[cfg(test)]
     pub(crate) completed: watch::Sender<u64>,
     #[cfg(test)]
     pub(crate) exited: watch::Sender<u64>,
-    #[cfg(test)]
-    pub(crate) policy_snapshot_hook: Mutex<Option<PolicySnapshotHook>>,
     #[cfg(test)]
     pub(crate) bot_grants_clock: OnceLock<Box<dyn Fn() -> u64 + Send + Sync>>,
     #[cfg(test)]
@@ -63,13 +57,10 @@ impl Default for WatchHub {
         Self {
             entries: Arc::default(),
             snapshots: Arc::new(Semaphore::new(MAX_WATCHES)),
-            manifest_upstreams: Arc::default(),
             #[cfg(test)]
             completed: watch::channel(0).0,
             #[cfg(test)]
             exited: watch::channel(0).0,
-            #[cfg(test)]
-            policy_snapshot_hook: Mutex::default(),
             #[cfg(test)]
             bot_grants_clock: OnceLock::new(),
             #[cfg(test)]
@@ -92,8 +83,6 @@ enum Inventory {
         params: Arc<ListScopedParams>,
     },
     Connectors(Arc<crate::admin_surface::AdminSurface>),
-    Manifest,
-    Policy,
     BotGrants,
 }
 
@@ -208,24 +197,6 @@ impl WatchHub {
         self.open_inventory(surface, writer, header, Inventory::Connectors(admin))
     }
 
-    pub(crate) fn open_manifest(
-        &self,
-        surface: Arc<ReadSurface>,
-        writer: mpsc::Sender<Frame>,
-        header: subc_protocol::EnvelopeHeader,
-    ) -> bool {
-        self.open_inventory(surface, writer, header, Inventory::Manifest)
-    }
-
-    pub(crate) fn open_policy(
-        &self,
-        surface: Arc<ReadSurface>,
-        writer: mpsc::Sender<Frame>,
-        header: subc_protocol::EnvelopeHeader,
-    ) -> bool {
-        self.open_inventory(surface, writer, header, Inventory::Policy)
-    }
-
     pub(crate) fn open_bot_grants(
         &self,
         surface: Arc<ReadSurface>,
@@ -285,7 +256,6 @@ impl WatchHub {
         let readiness = surface.store().grant_revoke_barrier().subscribe();
         let entries = Arc::clone(&self.entries);
         let snapshots = Arc::clone(&self.snapshots);
-        let manifest_upstreams = Arc::clone(&self.manifest_upstreams);
         #[cfg(test)]
         let completed = self.completed.clone();
         #[cfg(test)]
@@ -300,7 +270,6 @@ impl WatchHub {
                 writes,
                 readiness,
                 snapshots,
-                manifest_upstreams,
                 #[cfg(test)]
                 completed,
             };
@@ -373,7 +342,6 @@ struct Subscription {
     writes: watch::Receiver<()>,
     readiness: credentials_core::store::grant_revoke_barrier::GrantRevokeChanges,
     snapshots: Arc<Semaphore>,
-    manifest_upstreams: Arc<crate::federation::manifest_watch::Hub>,
     #[cfg(test)]
     completed: watch::Sender<u64>,
 }
@@ -398,13 +366,6 @@ async fn snapshot<T: Send + 'static>(
 
 impl Subscription {
     async fn run(&mut self) -> Result<(), ModuleError> {
-        if matches!(self.inventory, Inventory::Manifest) {
-            if let credentials_core::store::SecretHomeRole::Remote { home_member } =
-                self.surface.store().secret_home_role()
-            {
-                return self.run_manifest_remote(&home_member).await;
-            }
-        }
         let mut last = None;
         let mut seq = 0u64;
         let mut next_expiry_ms = None;
@@ -434,47 +395,19 @@ impl Subscription {
                     }
                     let snapshot = snapshot(snapshots, move || match inventory {
                         Inventory::Scoped { caller, params } => surface.watch_scoped_with_expiry(&caller, &params)
-                            .map(|(view, keys, expiry)| (json!({"view":view, "keys":keys}), None, expiry)),
+                            .map(|(view, keys, expiry)| (json!({"view":view, "keys":keys}), expiry)),
                         Inventory::Connectors(_) => crate::connectors::list(surface.store(), surface.watches.charge_basis_now()).and_then(|(reply, expiry)| {
-                            reply["version"].as_str().map(|version| (json!({"version":version}), None, expiry)).ok_or(ReadError::StoreError)
+                            reply["version"].as_str().map(|version| (json!({"version":version}), expiry)).ok_or(ReadError::StoreError)
                         }),
-                        Inventory::Manifest => {
-                            let reply = crate::manifest::watch_snapshot(surface.store());
-                            if reply["error"]["code"] == "store_error" { Err(ReadError::StoreError) } else { Ok((reply, None, None)) }
-                        }
-                        Inventory::Policy => {
-                            let (reply, rollout) = crate::manifest::policy_watch_snapshot(surface.store());
-                            #[cfg(test)]
-                            let reply = {
-                                let hook = surface.watches.policy_snapshot_hook.lock().unwrap().take();
-                                match hook {
-                                    Some(hook) => hook(reply),
-                                    None => reply,
-                                }
-                            };
-                            // Rollout changes wake readers without adding a notice member.
-                            if reply["error"]["code"] == "store_error" {
-                                Err(ReadError::StoreError)
-                            } else {
-                                Ok((reply, rollout, None))
-                            }
-                        }
                         Inventory::BotGrants => crate::manifest::bot_grants_snapshot(&surface).map(|view| {
-                            (json!({"mode": view.mode, "generation": view.generation}), None, view.next_expiry_ms)
+                            (json!({"mode": view.mode, "generation": view.generation}), view.next_expiry_ms)
                         }),
                     }).await;
                     match snapshot {
-                        Ok((values, rollout, expiry)) => {
+                        Ok((values, expiry)) => {
                             retry_backoff.reset();
                             next_expiry_ms = expiry;
-                            if values.get("error").is_some() {
-                                let body = serde_json::to_vec(&wrap_result(values)).map_err(ModuleError::Json)?;
-                                emit(&writer, header, FrameType::Response, body).await?;
-                                return Ok(false);
-                            }
-                            if last.as_ref().is_none_or(|(last_values, last_rollout)| {
-                                *last_values != values || *last_rollout != rollout
-                            }) {
+                            if last.as_ref() != Some(&values) {
                                 seq += 1;
                                 let mut notice = values.clone();
                                 notice["kind"] = json!("changed");
@@ -482,7 +415,7 @@ impl Subscription {
                                 notice["seq"] = json!(seq);
                                 let body = serde_json::to_vec(&notice).map_err(ModuleError::Json)?;
                                 emit(&writer, header, FrameType::StreamData, body).await?;
-                                last = Some((values, rollout));
+                                last = Some(values);
                             }
                             Ok(true)
                         }
@@ -520,58 +453,6 @@ impl Subscription {
                 _ = tokio::time::sleep(COALESCE) => {}
             }
             self.writes.borrow_and_update();
-        }
-        self.finish().await
-    }
-
-    async fn run_manifest_remote(&mut self, home: &str) -> Result<(), ModuleError> {
-        use crate::federation::manifest_watch::State;
-        let session = self
-            .manifest_upstreams
-            .subscribe(home, self.surface.remote().outbound_client());
-        let mut current = session.current.clone();
-        let mut seq = 0;
-        let mut last = None;
-        loop {
-            let state = current.borrow_and_update().clone();
-            tokio::select! {
-                biased;
-                _ = self.stopped.changed() => break,
-                result = async {
-                    match state {
-                        State::Opening => {}
-                        State::Current(value) => {
-                            if last.as_ref() != Some(&value) {
-                                seq += 1;
-                                let mut notice = value.clone();
-                                notice["kind"] = json!("changed");
-                                notice["epoch"] = json!(process_epoch());
-                                notice["seq"] = json!(seq);
-                                emit(&self.writer, self.header, FrameType::StreamData, serde_json::to_vec(&notice).map_err(ModuleError::Json)?).await?;
-                                last = Some(value);
-                            }
-                        }
-                        State::Refused(reply) => {
-                            emit(&self.writer, self.header, FrameType::Response, serde_json::to_vec(&wrap_result(reply)).map_err(ModuleError::Json)?).await?;
-                            return Ok(false);
-                        }
-                        State::End => {
-                            if seq == 0 {
-                                emit(&self.writer, self.header, FrameType::Response, serde_json::to_vec(&wrap_result(json!({"error":{"code":"home_unavailable","class":"transient"}}))).map_err(ModuleError::Json)?).await?;
-                            } else {
-                                emit(&self.writer, self.header, FrameType::StreamEnd, Vec::new()).await?;
-                            }
-                            return Ok(false);
-                        }
-                    }
-                    Ok::<_, ModuleError>(true)
-                } => { if !result? { return Ok(()); } }
-            }
-            tokio::select! {
-                biased;
-                _ = self.stopped.changed() => break,
-                result = current.changed() => { if result.is_err() { break; } }
-            }
         }
         self.finish().await
     }

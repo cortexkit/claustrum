@@ -797,7 +797,7 @@ async fn fleet_member_phone_and_refused_routes_cannot_borrow_entorhinal_identity
                 serde_json::to_vec(&json!({"method":op,"params":null})).unwrap(),
             )
             .unwrap();
-            dispatch_route_request(frame, &writer, &surface, &admin, caller, None)
+            dispatch_route_request(frame, &writer, &surface, &admin, caller)
                 .await
                 .unwrap();
             let reply = receiver.recv().await.unwrap();

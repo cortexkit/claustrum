@@ -1,5 +1,6 @@
 use super::*;
 use crate::policy_token::OP_INSTALLATION_REPOSITORIES as OP;
+use credentials_core::record::CredentialKind;
 use credentials_core::refresh_adapters::github_app::ACCESS_TOKENS_URL_PREFIX;
 
 const SAMPLE_APP: &str = "github_app:example-app";
@@ -244,23 +245,36 @@ async fn installation_repositories_page_accepts_100_and_refuses_101() {
     }
 }
 
-async fn assert_policy_parity(rig: &mut Rig, module: &str, expected: Value) {
-    let token_refusal = rig.call(module, OP_POLICY_TOKEN, params()).await;
-    let mut expected_token = expected.clone();
-    if expected["error"]["code"] != "not_found" {
-        expected_token["error"]["mode"] = json!("policy");
+async fn assert_local_refusals(rig: &mut Rig, module: &str, listing: Value, token_code: &str) {
+    let token_refusal = rig
+        .call(module, OP_POLICY_TOKEN, params_with_action())
+        .await;
+    let mut token = if token_code == "grant_not_in_effect" {
+        refusal(token_code, "permanent")
+    } else {
+        assert_eq!(listing["error"]["code"], token_code);
+        listing.clone()
+    };
+    if token_code != "not_found" {
+        token["error"]["mode"] = json!("grants");
     }
-    assert_eq!(token_refusal, expected_token);
-    assert_eq!(rig.call(module, OP, listing_params(APP)).await, expected);
+    assert_eq!(token_refusal, token);
+    assert_eq!(rig.call(module, OP, listing_params(APP)).await, listing);
 }
 
 #[tokio::test]
-async fn installation_repositories_matches_policy_token_local_refusals() {
-    let (mut rig, github, _) = setup();
+async fn installation_repositories_and_policy_token_report_local_refusals() {
+    let (mut rig, github, _) = setup_grants().await;
     grant(&rig, "plexus", APP, GrantOperation::Read);
     grant(&rig, "other", APP, GrantOperation::PolicyToken);
     for module in ["plexus", "other"] {
-        assert_policy_parity(&mut rig, module, refusal("not_found", "permanent")).await;
+        assert_local_refusals(
+            &mut rig,
+            module,
+            refusal("not_found", "permanent"),
+            "not_found",
+        )
+        .await;
     }
     for (state, code, class) in [
         ("needs_reauth", "needs_reauth", "auth_required"),
@@ -270,38 +284,65 @@ async fn installation_repositories_matches_policy_token_local_refusals() {
         rig.sql(&format!(
             "UPDATE credentials SET state='{state}' WHERE credential_id='{APP}'"
         ));
-        assert_policy_parity(&mut rig, "aft", refusal(code, class)).await;
-        assert_policy_parity(&mut rig, "plexus", refusal("not_found", "permanent")).await;
+        // Token authorization requires an effective grant for an active App.
+        // Repository discovery only requires the reserved caller's exact grant.
+        assert_local_refusals(&mut rig, "aft", refusal(code, class), "grant_not_in_effect").await;
+        assert_local_refusals(
+            &mut rig,
+            "plexus",
+            refusal("not_found", "permanent"),
+            "not_found",
+        )
+        .await;
     }
     rig.sql(&format!(
-        "UPDATE credentials SET github_app_install_pending=1 WHERE credential_id='{APP}'"
+        "UPDATE credentials SET github_app_install_pending=1, state='active' WHERE credential_id='{APP}'"
     ));
-    assert_policy_parity(&mut rig, "aft", refusal("not_installed", "permanent")).await;
+    assert_local_refusals(
+        &mut rig,
+        "aft",
+        refusal("not_installed", "permanent"),
+        "not_installed",
+    )
+    .await;
     rig.sql(&format!(
         "DELETE FROM credentials WHERE credential_id='{APP}'"
     ));
-    assert_policy_parity(&mut rig, "aft", refusal("not_installed", "permanent")).await;
+    assert_local_refusals(
+        &mut rig,
+        "aft",
+        refusal("not_installed", "permanent"),
+        "grant_not_in_effect",
+    )
+    .await;
     rig.store
         .create(
             APP,
             &VaultRecord::new_static(CredentialKind::ApiKey, "test", b"not-an-app".to_vec(), None),
         )
         .unwrap();
-    assert_policy_parity(
+    assert_local_refusals(
         &mut rig,
         "aft",
         refusal("installation_unusable", "permanent"),
+        "grant_not_in_effect",
     )
     .await;
     use_remote_home(&rig);
-    assert_policy_parity(&mut rig, "aft", refusal("not_found", "permanent")).await;
+    assert_local_refusals(
+        &mut rig,
+        "aft",
+        refusal("not_found", "permanent"),
+        "not_found",
+    )
+    .await;
     github.counts(0, 0);
     assert!(first_uses(&rig).is_empty());
 }
 
 #[tokio::test]
 async fn installation_repositories_matches_policy_token_mint_refusals_without_latching() {
-    let (mut rig, _, _) = setup();
+    let (mut rig, _, _) = setup_grants().await;
     let captured: Value = serde_json::from_slice(INSTALLATIONS).unwrap();
     for (status, expected, exchanges) in [
         (None, refusal("installation_unusable", "permanent"), 0),
@@ -309,7 +350,10 @@ async fn installation_repositories_matches_policy_token_mint_refusals_without_la
         (Some(404), refusal("github_unavailable", "transient"), 1),
         (Some(503), refusal("github_unavailable", "transient"), 1),
     ] {
-        for (op, request) in [(OP_POLICY_TOKEN, params()), (OP, listing_params(APP))] {
+        for (op, request) in [
+            (OP_POLICY_TOKEN, params_with_action()),
+            (OP, listing_params(APP)),
+        ] {
             let mut github = GithubListing::new("selected", []);
             if let Some(status) = status {
                 github.installation[0]["client_id"] = captured[0]["client_id"].clone();
@@ -328,7 +372,7 @@ async fn installation_repositories_matches_policy_token_mint_refusals_without_la
             let github = github.install(&rig);
             let mut expected = expected.clone();
             if op == OP_POLICY_TOKEN {
-                expected["error"]["mode"] = json!("policy");
+                expected["error"]["mode"] = json!("grants");
             }
             assert_eq!(rig.call("aft", op, request).await, expected);
             assert_eq!(github.exchange_count.load(Ordering::SeqCst), exchanges);

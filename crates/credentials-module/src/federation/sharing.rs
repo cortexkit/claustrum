@@ -217,7 +217,6 @@ async fn apply(
     store: Arc<EncryptedStore>,
     body: Value,
     removals: &Arc<PendingRemovals>,
-    manifest_watches: Option<&super::manifest_watch_ingress::ManifestWatchHub>,
     hub_pairings: Option<&PairingSnapshots>,
 ) -> Result<(), String> {
     let snapshot = Arc::new(check_snapshot(&body).map_err(|reason| {
@@ -252,9 +251,6 @@ async fn apply(
     .await
     .map_err(|e| e.to_string())?
     .map_err(|e| e.to_string())?;
-    if let Some(hub) = manifest_watches {
-        hub.paired_devices(snapshot.devices.clone());
-    }
     if let Some(pairings) = hub_pairings {
         pairings.send_replace(Some(snapshot));
     }
@@ -406,15 +402,7 @@ impl PendingRemovals {
 /// Run until cancelled by the daemon's task guard. Every reopen starts with a full
 /// read; the watch's initial snapshot closes the read/subscribe race.
 pub async fn run(store: Arc<EncryptedStore>, client: OutboundClient) {
-    run_with_manifest_watches(store, client, None).await;
-}
-
-pub async fn run_with_manifest_watches(
-    store: Arc<EncryptedStore>,
-    client: OutboundClient,
-    manifest_watches: Option<Arc<super::manifest_watch_ingress::ManifestWatchHub>>,
-) {
-    run_with_pairing_snapshots(store, client, manifest_watches, None).await;
+    run_with_pairing_snapshots(store, client, None).await;
 }
 
 /// The paused-clock times immediately before and after the retry sleep.
@@ -446,21 +434,19 @@ fn report_retry_timing(event: fn(tokio::time::Instant) -> RetryTimingForTest) {
 pub(crate) async fn run_with_pairing_snapshots(
     store: Arc<EncryptedStore>,
     client: OutboundClient,
-    manifest_watches: Option<Arc<super::manifest_watch_ingress::ManifestWatchHub>>,
     hub_pairings: Option<PairingSnapshots>,
 ) {
     let removals = Arc::new(PendingRemovals::default());
     // Keep the removal queue alive across reconnects and login-sharing changes.
     tokio::select! {
         _ = removals.run(Arc::clone(&store)) => {},
-        _ = reconcile(store, client, manifest_watches, hub_pairings, &removals) => {},
+        _ = reconcile(store, client, hub_pairings, &removals) => {},
     }
 }
 
 async fn reconcile(
     store: Arc<EncryptedStore>,
     client: OutboundClient,
-    manifest_watches: Option<Arc<super::manifest_watch_ingress::ManifestWatchHub>>,
     hub_pairings: Option<PairingSnapshots>,
     removals: &Arc<PendingRemovals>,
 ) {
@@ -475,7 +461,6 @@ async fn reconcile(
                 &client,
                 &mut retries,
                 removals,
-                manifest_watches.as_deref(),
                 hub_pairings.as_ref(),
                 &mut warned_mismatch,
             );
@@ -532,7 +517,6 @@ async fn watch(
     client: &OutboundClient,
     retries: &mut RetryState,
     removals: &Arc<PendingRemovals>,
-    manifest_watches: Option<&super::manifest_watch_ingress::ManifestWatchHub>,
     hub_pairings: Option<&PairingSnapshots>,
     warned_mismatch: &mut bool,
 ) -> Result<(), String> {
@@ -550,14 +534,7 @@ async fn watch(
             _ => error.message().to_string(),
         })?;
     learn_self_member(&store, &snapshot, warned_mismatch).await?;
-    apply(
-        Arc::clone(&store),
-        snapshot,
-        removals,
-        manifest_watches,
-        hub_pairings,
-    )
-    .await?;
+    apply(Arc::clone(&store), snapshot, removals, hub_pairings).await?;
     let mut subscription = client
         .subscribe(
             "callosum",
@@ -574,14 +551,7 @@ async fn watch(
         };
         first = false;
         learn_self_member(&store, &snapshot, warned_mismatch).await?;
-        apply(
-            Arc::clone(&store),
-            snapshot,
-            removals,
-            manifest_watches,
-            hub_pairings,
-        )
-        .await?;
+        apply(Arc::clone(&store), snapshot, removals, hub_pairings).await?;
         if retries.applied() {
             tracing::info!(target: "federation", "vault sharing snapshot reconciliation recovered");
         }

@@ -2,7 +2,6 @@
 use super::fonso_label::named_fonso;
 use super::*;
 use crate::agent_secret::{verify_approval_signature, ApprovalEnvelope, SecretError};
-use crate::gh_manifest::ManifestBindingEnvelope;
 use serde_json::{json, Value};
 
 #[path = "store_secret_batch.rs"]
@@ -90,37 +89,10 @@ impl ApprovalAuthority<'_> {
         }
     }
 
-    /// The caller checks the issue time, after looking for the reply to an identical resend.
-    pub(in crate::store) fn manifest(
-        &self,
-        bytes: &[u8],
-        fingerprint: &str,
-    ) -> Result<ManifestBindingEnvelope, SecretError> {
-        match self {
-            Self::Paired {
-                public_key,
-                signature,
-                ..
-            } => ManifestBindingEnvelope::verify(bytes, signature, public_key, fingerprint),
-            Self::DesktopConfirmed { .. } => {
-                ManifestBindingEnvelope::parse_canonical(bytes, fingerprint)
-            }
-            // Only secret-use envelopes are answered with the fleet consent key.
-            Self::FleetDevice { .. } | Self::ThisComputer { .. } => {
-                Err(SecretError::ApprovalInvalid)
-            }
-        }
-    }
-
-    pub(in crate::store) fn actor(&self, fingerprint: &str, manifest: bool) -> String {
+    pub(in crate::store) fn actor(&self, fingerprint: &str) -> String {
         match self {
             Self::Paired { class, .. } | Self::FleetDevice { class, .. } => {
-                let route = class.route_id(fingerprint);
-                if manifest {
-                    format!("{route}/approver:{route}")
-                } else {
-                    route
-                }
+                class.route_id(fingerprint)
             }
             Self::DesktopConfirmed { computer } => format!("desktop_confirmed:{computer}"),
             Self::ThisComputer { computer, .. } => format!("desktop_signed:{computer}"),
@@ -141,7 +113,6 @@ fn parse_as_named(bytes: &[u8]) -> Result<ApprovalEnvelope, SecretError> {
 #[derive(Clone, Copy)]
 pub enum DesktopApprovalOp {
     Secret,
-    Manifest,
     Access,
     Delete,
 }
@@ -152,7 +123,6 @@ impl DesktopApprovalOp {
             Self::Secret | Self::Delete => reply["results"].as_array().is_some_and(|items| {
                 !items.is_empty() && items.iter().all(|item| item["outcome"] == "granted")
             }),
-            Self::Manifest => reply["status"] == "approved",
             Self::Access => reply["state"] == "approved",
         }
     }
@@ -802,9 +772,6 @@ impl EncryptedStore {
                 matches!(plan.op, DesktopApprovalOp::Delete),
                 now,
             ),
-            DesktopApprovalOp::Manifest => {
-                self.gh_manifest_approval_tx(tx, fingerprint, authority, &plan.bytes, now)
-            }
             DesktopApprovalOp::Access => {
                 self.access_approval_tx(tx, fingerprint, authority, &plan.bytes, now)
             }
@@ -833,9 +800,6 @@ impl EncryptedStore {
                 matches!(op, DesktopApprovalOp::Delete),
                 now,
             ),
-            DesktopApprovalOp::Manifest => {
-                self.gh_manifest_desktop_preview(tx, fingerprint, authority, bytes, now)
-            }
             DesktopApprovalOp::Access => {
                 self.access_desktop_preview(tx, fingerprint, authority, bytes, now)
             }

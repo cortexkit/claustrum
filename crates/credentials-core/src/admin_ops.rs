@@ -17,7 +17,6 @@ use serde::{Deserialize, Serialize};
 
 use crate::admin_approval::{ApprovalContext, ApprovalGuard};
 use crate::admin_widening::WideningClass;
-use crate::agent_policy::Binding;
 use crate::agent_secret::SecretPut;
 use crate::audit::AuditRecord;
 use crate::audit::{AuditCtx, AuditOp};
@@ -124,41 +123,6 @@ where
     Ok((v, request_id, recovery_key_id))
 }
 
-#[derive(Clone, Serialize, Deserialize)]
-#[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
-pub enum GitHubBindingChange {
-    Remove { repo: String },
-    Move { repo: String, to: String },
-    App { agent: String, slug: String },
-}
-
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct GitHubBindingBase {
-    pub manifest_version: i64,
-    pub policy_version: i64,
-}
-
-#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct GitHubBindingPreview {
-    pub base: GitHubBindingBase,
-    pub old: Vec<Binding>,
-    pub new: Vec<Binding>,
-}
-
-#[derive(Clone, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct AgentPolicyMigrateDryRunArgs {
-    pub v: u32,
-}
-
-#[derive(Clone, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct AgentPolicyMigrationArgs {
-    pub v: u32,
-}
-
 /// The body of `admin.secret_switch_dry_run` and `admin.secret_switch_start`.
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -231,37 +195,6 @@ pub enum AdminOpBody {
     },
     #[serde(rename = "admin.ssh_key_agent_deny")]
     SshKeyAgentDeny { v: u32, id: String },
-    #[serde(rename = "admin.manifest_import")]
-    ManifestImport {
-        v: u32,
-        envelope: crate::store::GhManifestHandoffEnvelope,
-    },
-    #[serde(rename = "admin.manifest_sign")]
-    ManifestSign {
-        v: u32,
-        manifest_bytes: String,
-        approver: String,
-    },
-    #[serde(rename = "admin.manifest_export")]
-    ManifestExport { v: u32, version: i64 },
-    #[serde(rename = "admin.manifest_list")]
-    ManifestList { v: u32 },
-    #[serde(rename = "admin.manifest_retire_machine")]
-    ManifestRetireMachine { v: u32, member_id: String },
-    #[serde(rename = "admin.manifest_one_tap_set")]
-    ManifestOneTapSet { v: u32, enabled: bool },
-    #[serde(rename = "admin.manifest_one_tap_status")]
-    ManifestOneTapStatus { v: u32 },
-    #[serde(rename = "admin.github_binding_preview")]
-    GitHubBindingPreview { v: u32, change: GitHubBindingChange },
-    #[serde(rename = "admin.github_binding_commit")]
-    GitHubBindingCommit {
-        v: u32,
-        change: GitHubBindingChange,
-        base: GitHubBindingBase,
-    },
-    #[serde(rename = "admin.policy_root_init")]
-    PolicyRootInit { v: u32 },
     #[serde(rename = "admin.policy_root_show")]
     PolicyRootShow { v: u32 },
     #[serde(rename = "admin.github_app_manifest_prepare")]
@@ -282,9 +215,6 @@ pub enum AdminOpBody {
     GitHubAppRelayRetry { v: u32, slug: String },
     #[serde(rename = "admin.github_app_webhook_rotate")]
     GitHubAppWebhookRotate { v: u32, slug: String },
-    /// Record the owner of each hand-saved GitHub App from the active signed policy.
-    #[serde(rename = "admin.github_app_record_fonsos")]
-    GitHubAppRecordFonsos { v: u32, dry_run: bool },
     #[serde(rename = "recovery.passkey_phone_request")]
     RecoveryPasskeyPhoneRequest { v: u32 },
     #[serde(rename = "recovery.passkey_phone_status")]
@@ -307,43 +237,12 @@ pub enum AdminOpBody {
         request_id: String,
         recovery_key_id: String,
     },
-    #[serde(rename = "admin.agent_policy_sign")]
-    AgentPolicySign {
-        v: u32,
-        policy_bytes: String,
-        manifest_version: i64,
-        approver: String,
-    },
-    #[serde(rename = "admin.agent_policy_list")]
-    AgentPolicyList { v: u32 },
-    #[serde(rename = "admin.agent_policy_migrate_dry_run")]
-    AgentPolicyMigrateDryRun(AgentPolicyMigrateDryRunArgs),
-    #[serde(rename = "admin.agent_policy_migrate_status")]
-    AgentPolicyMigrateStatus(AgentPolicyMigrationArgs),
-    #[serde(rename = "admin.agent_policy_migrate_start")]
-    AgentPolicyMigrateStart(AgentPolicyMigrationArgs),
-    #[serde(rename = "admin.agent_policy_migrate_cancel")]
-    AgentPolicyMigrateCancel(AgentPolicyMigrationArgs),
     #[serde(rename = "admin.secret_switch_dry_run")]
     SecretSwitchDryRun(SecretSwitchArgs),
     #[serde(rename = "admin.secret_switch_status")]
     SecretSwitchStatus(SecretSwitchStatusArgs),
     #[serde(rename = "admin.secret_switch_start")]
     SecretSwitchStart(SecretSwitchArgs),
-    #[serde(rename = "admin.agent_policy_export")]
-    AgentPolicyExport { v: u32, version: i64 },
-    #[serde(rename = "admin.agent_policy_derive")]
-    AgentPolicyDerive {
-        v: u32,
-        manifest_version: i64,
-        identities: std::collections::BTreeMap<String, String>,
-        #[serde(
-            default,
-            deserialize_with = "present_string",
-            skip_serializing_if = "Option::is_none"
-        )]
-        rules_release: Option<String>,
-    },
     #[serde(rename = "admin.store")]
     Store {
         v: u32,
@@ -1033,21 +932,7 @@ impl std::fmt::Debug for AdminOpBody {
                 .field("v", v)
                 .field("service", service)
                 .finish(),
-            AdminOpBody::ManifestImport { v, .. } | AdminOpBody::ManifestSign { v, .. } => f
-                .debug_struct(self.op_name())
-                .field("v", v)
-                .field("manifest_bytes", &"<redacted>")
-                .finish(),
-            AdminOpBody::ManifestExport { v, version } => f
-                .debug_struct("ManifestExport")
-                .field("v", v)
-                .field("version", version)
-                .finish(),
-            AdminOpBody::ManifestList { v } | AdminOpBody::ManifestOneTapStatus { v } => {
-                f.debug_struct(self.op_name()).field("v", v).finish()
-            }
-            AdminOpBody::PolicyRootInit { v }
-            | AdminOpBody::PolicyRootShow { v }
+            AdminOpBody::PolicyRootShow { v }
             | AdminOpBody::RecoveryPasskeyPhoneRequest { v }
             | AdminOpBody::GitHubAppRelaySlotOpen { v } => {
                 f.debug_struct(self.op_name()).field("v", v).finish()
@@ -1063,51 +948,15 @@ impl std::fmt::Debug for AdminOpBody {
                 .debug_struct(self.op_name())
                 .field("v", v)
                 .finish_non_exhaustive(),
-            AdminOpBody::GitHubAppRecordFonsos { v, dry_run } => f
-                .debug_struct(self.op_name())
-                .field("v", v)
-                .field("dry_run", dry_run)
-                .finish(),
             AdminOpBody::GitHubAppManifestPrepare { v, .. }
             | AdminOpBody::GitHubAppInstallCheck { v, .. }
-            | AdminOpBody::GitHubBindingPreview { v, .. }
-            | AdminOpBody::GitHubBindingCommit { v, .. }
             | AdminOpBody::GitHubAppRelayRetry { v, .. }
             | AdminOpBody::GitHubAppWebhookRotate { v, .. }
             | AdminOpBody::GitHubAppCreateComplete { v, .. } => f
                 .debug_struct(self.op_name())
                 .field("v", v)
                 .finish_non_exhaustive(),
-            AdminOpBody::ManifestRetireMachine { v, member_id } => f
-                .debug_struct("ManifestRetireMachine")
-                .field("v", v)
-                .field("member_id", member_id)
-                .finish(),
-            AdminOpBody::ManifestOneTapSet { v, enabled } => f
-                .debug_struct("ManifestOneTapSet")
-                .field("v", v)
-                .field("enabled", enabled)
-                .finish(),
-            AdminOpBody::AgentPolicySign {
-                v,
-                manifest_version,
-                ..
-            }
-            | AdminOpBody::AgentPolicyDerive {
-                v,
-                manifest_version,
-                ..
-            } => f
-                .debug_struct(self.op_name())
-                .field("v", v)
-                .field("manifest_version", manifest_version)
-                .finish(),
-            AdminOpBody::AgentPolicyList { v }
-            | AdminOpBody::AgentPolicyMigrateDryRun(AgentPolicyMigrateDryRunArgs { v })
-            | AdminOpBody::AgentPolicyMigrateStatus(AgentPolicyMigrationArgs { v })
-            | AdminOpBody::AgentPolicyMigrateStart(AgentPolicyMigrationArgs { v })
-            | AdminOpBody::AgentPolicyMigrateCancel(AgentPolicyMigrationArgs { v })
-            | AdminOpBody::SecretSwitchStatus(SecretSwitchStatusArgs { v }) => {
+            AdminOpBody::SecretSwitchStatus(SecretSwitchStatusArgs { v }) => {
                 f.debug_struct(self.op_name()).field("v", v).finish()
             }
             AdminOpBody::SecretSwitchDryRun(SecretSwitchArgs {
@@ -1121,11 +970,6 @@ impl std::fmt::Debug for AdminOpBody {
                 .debug_struct(self.op_name())
                 .field("v", v)
                 .field("confirmed_readers", confirmed_readers)
-                .finish(),
-            AdminOpBody::AgentPolicyExport { v, version } => f
-                .debug_struct(self.op_name())
-                .field("v", v)
-                .field("version", version)
                 .finish(),
             AdminOpBody::OperatorSign { v, id, .. } => f
                 .debug_struct("OperatorSign")
@@ -1689,16 +1533,6 @@ impl AdminOpBody {
             | AdminOpBody::ProviderRemove { v, .. }
             | AdminOpBody::OperatorSign { v, .. }
             | AdminOpBody::SigningPublicKey { v, .. }
-            | AdminOpBody::ManifestImport { v, .. }
-            | AdminOpBody::ManifestSign { v, .. }
-            | AdminOpBody::ManifestExport { v, .. }
-            | AdminOpBody::ManifestList { v }
-            | AdminOpBody::ManifestRetireMachine { v, .. }
-            | AdminOpBody::ManifestOneTapSet { v, .. }
-            | AdminOpBody::ManifestOneTapStatus { v }
-            | AdminOpBody::GitHubBindingPreview { v, .. }
-            | AdminOpBody::GitHubBindingCommit { v, .. }
-            | AdminOpBody::PolicyRootInit { v }
             | AdminOpBody::PolicyRootShow { v }
             | AdminOpBody::GitHubAppManifestPrepare { v, .. }
             | AdminOpBody::GitHubAppInstallCheck { v, .. }
@@ -1711,18 +1545,9 @@ impl AdminOpBody {
             | AdminOpBody::GitHubAppCreateComplete { v, .. }
             | AdminOpBody::GitHubAppRelayRetry { v, .. }
             | AdminOpBody::GitHubAppWebhookRotate { v, .. }
-            | AdminOpBody::GitHubAppRecordFonsos { v, .. }
-            | AdminOpBody::AgentPolicySign { v, .. }
-            | AdminOpBody::AgentPolicyList { v }
-            | AdminOpBody::AgentPolicyMigrateDryRun(AgentPolicyMigrateDryRunArgs { v })
-            | AdminOpBody::AgentPolicyMigrateStatus(AgentPolicyMigrationArgs { v })
-            | AdminOpBody::AgentPolicyMigrateStart(AgentPolicyMigrationArgs { v })
-            | AdminOpBody::AgentPolicyMigrateCancel(AgentPolicyMigrationArgs { v })
             | AdminOpBody::SecretSwitchDryRun(SecretSwitchArgs { v, .. })
             | AdminOpBody::SecretSwitchStatus(SecretSwitchStatusArgs { v })
             | AdminOpBody::SecretSwitchStart(SecretSwitchArgs { v, .. })
-            | AdminOpBody::AgentPolicyExport { v, .. }
-            | AdminOpBody::AgentPolicyDerive { v, .. }
             | AdminOpBody::StoreWithIdentityPolicy { v, .. }
             | AdminOpBody::SetIdentity { v, .. }
             | AdminOpBody::Invalidate { v, .. }
@@ -1830,30 +1655,9 @@ impl AdminOpBody {
                     ADMIN_OP_SCHEMA_V2
                 }
             }
-            AdminOpBody::AgentPolicyDerive {
-                rules_release: Some(_),
-                ..
-            } => ADMIN_OP_SCHEMA_V3,
-            AdminOpBody::ManifestImport { .. }
-            | AdminOpBody::ManifestSign { .. }
-            | AdminOpBody::GitHubBindingPreview { .. }
-            | AdminOpBody::GitHubBindingCommit { .. }
-            | AdminOpBody::ManifestExport { .. }
-            | AdminOpBody::ManifestList { .. }
-            | AdminOpBody::ManifestRetireMachine { .. }
-            | AdminOpBody::ManifestOneTapSet { .. }
-            | AdminOpBody::ManifestOneTapStatus { .. }
-            | AdminOpBody::AgentPolicySign { .. }
-            | AdminOpBody::AgentPolicyList { .. }
-            | AdminOpBody::AgentPolicyMigrateDryRun(_)
-            | AdminOpBody::AgentPolicyMigrateStatus(_)
-            | AdminOpBody::AgentPolicyMigrateStart(_)
-            | AdminOpBody::AgentPolicyMigrateCancel(_)
-            | AdminOpBody::SecretSwitchDryRun(_)
+            AdminOpBody::SecretSwitchDryRun(_)
             | AdminOpBody::SecretSwitchStatus(_)
             | AdminOpBody::SecretSwitchStart(_)
-            | AdminOpBody::AgentPolicyExport { .. }
-            | AdminOpBody::AgentPolicyDerive { .. }
             | AdminOpBody::GrantCreateV2 { .. }
             | AdminOpBody::StoreWithMediaChoice { .. }
             | AdminOpBody::ApprovalPreview { .. }
@@ -1903,15 +1707,13 @@ impl AdminOpBody {
             | AdminOpBody::MemberRevoke { .. }
             | AdminOpBody::SigningPublicKey { .. }
             | AdminOpBody::MemberList { .. } => ADMIN_OP_SCHEMA_V2,
-            AdminOpBody::PolicyRootInit { .. }
-            | AdminOpBody::PolicyRootShow { .. }
+            AdminOpBody::PolicyRootShow { .. }
             | AdminOpBody::GitHubAppManifestPrepare { .. }
             | AdminOpBody::GitHubAppInstallCheck { .. }
             | AdminOpBody::GitHubAppRelaySlotOpen { .. }
             | AdminOpBody::GitHubAppCreateComplete { .. }
             | AdminOpBody::GitHubAppRelayRetry { .. }
             | AdminOpBody::GitHubAppWebhookRotate { .. }
-            | AdminOpBody::GitHubAppRecordFonsos { .. }
             | AdminOpBody::Store { .. }
             | AdminOpBody::StoreWithCategories { .. }
             | AdminOpBody::OperatorSign { .. }
@@ -2042,17 +1844,7 @@ impl AdminOpBody {
             AdminOpBody::TransferInit { .. } | AdminOpBody::TransferRecover { .. } => {
                 Some(crate::federation::VAULT_TRANSFER_ID)
             }
-            AdminOpBody::ManifestSign { .. } | AdminOpBody::ManifestImport { .. }
-            | AdminOpBody::AgentPolicySign { .. } | AdminOpBody::PolicyRootInit { .. }
-            | AdminOpBody::GitHubBindingCommit { .. } => {
-                Some(crate::store::GH_MANIFEST_ROOT_KEY_ID)
-            }
             AdminOpBody::RevokeHandle { .. }
-            | AdminOpBody::ManifestExport { .. }
-            | AdminOpBody::ManifestList { .. }
-            | AdminOpBody::ManifestRetireMachine { .. }
-            | AdminOpBody::ManifestOneTapSet { .. }
-            | AdminOpBody::ManifestOneTapStatus { .. }
             | AdminOpBody::PolicyRootShow { .. }
             | AdminOpBody::SigningPublicKey { .. }
             | AdminOpBody::RecoveryPasskeyPhoneRequest { .. }
@@ -2062,26 +1854,17 @@ impl AdminOpBody {
             | AdminOpBody::RecoveryKeyCreateConfirm { .. }
             | AdminOpBody::GitHubAppManifestPrepare { .. }
             | AdminOpBody::GitHubAppInstallCheck { .. }
-            | AdminOpBody::GitHubBindingPreview { .. }
             | AdminOpBody::GitHubAppRelaySlotOpen { .. }
             | AdminOpBody::GitHubAppCreateComplete { .. }
             | AdminOpBody::GitHubAppRelayRetry { .. }
             | AdminOpBody::GitHubAppWebhookRotate { .. }
             // Recording owners can write many Apps, so no single credential lock fits.
             // Its one write transaction orders it against refreshes of each App.
-            | AdminOpBody::GitHubAppRecordFonsos { .. }
-            | AdminOpBody::AgentPolicyList { .. }
-            | AdminOpBody::AgentPolicyMigrateDryRun(_)
-            | AdminOpBody::AgentPolicyMigrateStatus(_)
-            | AdminOpBody::AgentPolicyMigrateStart(_)
-            | AdminOpBody::AgentPolicyMigrateCancel(_)
             // The switch commits the mode in one store transaction that names no
             // credential; the fenced write orders it.
             | AdminOpBody::SecretSwitchDryRun(_)
             | AdminOpBody::SecretSwitchStatus(_)
             | AdminOpBody::SecretSwitchStart(_)
-            | AdminOpBody::AgentPolicyExport { .. }
-            | AdminOpBody::AgentPolicyDerive { .. }
             | AdminOpBody::ProviderSet { .. }
             | AdminOpBody::ProviderRemove { .. }
             | AdminOpBody::RevokeHandleByHash { .. }
@@ -2174,16 +1957,6 @@ impl AdminOpBody {
             AdminOpBody::SshKeyAgentAllow { .. } => "admin.ssh_key_agent_allow",
             AdminOpBody::SshKeyAgentDeny { .. } => "admin.ssh_key_agent_deny",
             AdminOpBody::OperatorSign { .. } => "admin.operator_sign",
-            AdminOpBody::ManifestImport { .. } => "admin.manifest_import",
-            AdminOpBody::ManifestSign { .. } => "admin.manifest_sign",
-            AdminOpBody::GitHubBindingPreview { .. } => "admin.github_binding_preview",
-            AdminOpBody::GitHubBindingCommit { .. } => "admin.github_binding_commit",
-            AdminOpBody::ManifestExport { .. } => "admin.manifest_export",
-            AdminOpBody::ManifestList { .. } => "admin.manifest_list",
-            AdminOpBody::ManifestRetireMachine { .. } => "admin.manifest_retire_machine",
-            AdminOpBody::ManifestOneTapSet { .. } => "admin.manifest_one_tap_set",
-            AdminOpBody::ManifestOneTapStatus { .. } => "admin.manifest_one_tap_status",
-            AdminOpBody::PolicyRootInit { .. } => "admin.policy_root_init",
             AdminOpBody::PolicyRootShow { .. } => "admin.policy_root_show",
             AdminOpBody::SigningPublicKey { .. } => "admin.signing_public_key",
             AdminOpBody::GitHubAppManifestPrepare { .. } => "admin.github_app_manifest_prepare",
@@ -2197,18 +1970,9 @@ impl AdminOpBody {
             AdminOpBody::GitHubAppCreateComplete { .. } => "admin.github_app_create_complete",
             AdminOpBody::GitHubAppRelayRetry { .. } => "admin.github_app_relay_retry",
             AdminOpBody::GitHubAppWebhookRotate { .. } => "admin.github_app_webhook_rotate",
-            AdminOpBody::GitHubAppRecordFonsos { .. } => "admin.github_app_record_fonsos",
-            AdminOpBody::AgentPolicySign { .. } => "admin.agent_policy_sign",
-            AdminOpBody::AgentPolicyList { .. } => "admin.agent_policy_list",
-            AdminOpBody::AgentPolicyMigrateDryRun(_) => "admin.agent_policy_migrate_dry_run",
-            AdminOpBody::AgentPolicyMigrateStatus(_) => "admin.agent_policy_migrate_status",
-            AdminOpBody::AgentPolicyMigrateStart(_) => "admin.agent_policy_migrate_start",
-            AdminOpBody::AgentPolicyMigrateCancel(_) => "admin.agent_policy_migrate_cancel",
             AdminOpBody::SecretSwitchDryRun(_) => "admin.secret_switch_dry_run",
             AdminOpBody::SecretSwitchStatus(_) => "admin.secret_switch_status",
             AdminOpBody::SecretSwitchStart(_) => "admin.secret_switch_start",
-            AdminOpBody::AgentPolicyExport { .. } => "admin.agent_policy_export",
-            AdminOpBody::AgentPolicyDerive { .. } => "admin.agent_policy_derive",
             AdminOpBody::ProviderSet { .. } => "admin.provider_set",
             AdminOpBody::ProviderRemove { .. } => "admin.provider_remove",
             AdminOpBody::Store { .. } => "admin.store",
@@ -2294,27 +2058,10 @@ impl AdminOpBody {
             | AdminOpBody::ProviderSet { .. }
             | AdminOpBody::ProviderRemove { .. }
             | AdminOpBody::OperatorSign { .. }
-            | AdminOpBody::ManifestImport { .. }
-            | AdminOpBody::ManifestSign { .. }
-            | AdminOpBody::ManifestExport { .. }
-            | AdminOpBody::ManifestList { .. }
-            | AdminOpBody::ManifestRetireMachine { .. }
-            | AdminOpBody::ManifestOneTapSet { .. }
-            | AdminOpBody::ManifestOneTapStatus { .. }
-            | AdminOpBody::GitHubBindingPreview { .. }
-            | AdminOpBody::GitHubBindingCommit { .. }
-            | AdminOpBody::PolicyRootInit { .. }
             | AdminOpBody::PolicyRootShow { .. }
             | AdminOpBody::GitHubAppManifestPrepare { .. }
-            | AdminOpBody::GitHubAppRecordFonsos { .. }
-            | AdminOpBody::AgentPolicySign { .. }
-            | AdminOpBody::AgentPolicyList { .. }
-            | AdminOpBody::AgentPolicyMigrateDryRun(_)
-            | AdminOpBody::AgentPolicyMigrateStatus(_)
             // The switch status reads only this vault's store.
             | AdminOpBody::SecretSwitchStatus(_)
-            | AdminOpBody::AgentPolicyExport { .. }
-            | AdminOpBody::AgentPolicyDerive { .. }
             | AdminOpBody::StoreWithIdentityPolicy { .. }
             | AdminOpBody::SetIdentity { .. }
             | AdminOpBody::Invalidate { .. }
@@ -2398,8 +2145,6 @@ impl AdminOpBody {
             AdminOpBody::SecretSwitchDryRun(_)
             | AdminOpBody::SecretSwitchStart(_)
             | AdminOpBody::GitHubAppRelaySlotOpen { .. }
-            | AdminOpBody::AgentPolicyMigrateStart(_)
-            | AdminOpBody::AgentPolicyMigrateCancel(_)
             | AdminOpBody::RecoveryPasskeyPhoneRequest { .. }
             | AdminOpBody::RecoveryPasskeyPhoneStatus { .. }
             | AdminOpBody::RecoveryKeyCreatePrepare { .. }
@@ -2886,7 +2631,6 @@ fn apply_inner(
     }
     op.check_store_mode()?;
     op.check_github_app_companion()?;
-    store.check_bot_signing_op(&op)?;
     // The federation ops that need an awaited outbound call (a peer key lookup, a home
     // fetch, a delivery) cannot run here: `apply` is synchronous and runs wherever a
     // caller holds the write lease, including the offline CLI. They are dispatched by
@@ -2914,16 +2658,12 @@ fn apply_inner(
         AdminOpBody::ApprovalPreview { .. } => Err(StoreOpError::Encode(
             "invalid_params: approval preview is only available on the live admin route".into(),
         )),
-        AdminOpBody::PolicyRootInit { .. } => store.init_policy_root_admin(actor),
         AdminOpBody::PolicyRootShow { .. } => store.show_policy_root_admin(),
         AdminOpBody::SigningPublicKey { id, .. } => {
             Ok(serde_json::json!(store.signing_public_key(&id)?))
         }
         AdminOpBody::GitHubAppManifestPrepare { agent, .. } => {
             store.prepare_github_app_manifest(&agent, machine)
-        }
-        AdminOpBody::GitHubAppRecordFonsos { dry_run, .. } => {
-            store.record_github_app_owners_admin(dry_run, actor)
         }
         AdminOpBody::SshKeyAgentAllow { id, targets, .. } => {
             let enrollment = store.set_agent_ssh_audited_approved(
@@ -2938,77 +2678,7 @@ fn apply_inner(
             store.set_agent_ssh_audited(&id, None, actor)?;
             Ok(serde_json::json!({"targets": []}))
         }
-        AdminOpBody::ManifestImport { envelope, .. } => {
-            store.import_gh_manifest_admin(&envelope, actor, approval)
-        }
-        AdminOpBody::ManifestSign {
-            manifest_bytes,
-            approver,
-            ..
-        } => store.sign_gh_manifest_admin(&manifest_bytes, &approver, actor, approval),
-        AdminOpBody::GitHubBindingPreview { change, .. } => {
-            store.preview_github_binding_admin(&change)
-        }
-        AdminOpBody::GitHubBindingCommit { change, base, .. } => {
-            store.commit_github_binding_admin(&change, base, actor, approval)
-        }
-        AdminOpBody::ManifestExport { version, .. } => {
-            let envelope = store.export_gh_manifest_admin(version)?;
-            serde_json::to_value(envelope).map_err(|e| StoreOpError::Encode(e.to_string()))
-        }
-        AdminOpBody::ManifestList { .. } => store.list_gh_manifests_admin(),
-        AdminOpBody::ManifestRetireMachine { member_id, .. } => {
-            crate::federation::check_member_id(&member_id)?;
-            store.retire_gh_manifest_member(
-                &member_id,
-                wall_now_ms(),
-                AuditCtx::route_admin(AuditOp::GhManifestRetire, actor),
-            )?;
-            Ok(serde_json::json!({"retired": true, "member_id": member_id}))
-        }
-        AdminOpBody::ManifestOneTapSet { enabled, .. } => {
-            let changed = store.set_manifest_one_tap_audited_approved(
-                enabled,
-                AuditCtx::route_admin(AuditOp::GhManifestOneTapSet, actor),
-                approval,
-            )?;
-            Ok(serde_json::json!({"one_tap": enabled, "changed": changed}))
-        }
-        AdminOpBody::ManifestOneTapStatus { .. } => {
-            Ok(serde_json::json!({"one_tap": store.manifest_one_tap_status()}))
-        }
-        AdminOpBody::AgentPolicySign {
-            policy_bytes,
-            manifest_version,
-            approver,
-            ..
-        } => store.sign_agent_policy_admin(
-            &policy_bytes,
-            manifest_version,
-            &approver,
-            actor,
-            approval,
-        ),
-        AdminOpBody::AgentPolicyList { .. } => store.list_agent_policies_admin(),
-        AdminOpBody::AgentPolicyMigrateDryRun(_) => {
-            store.agent_policy_migrate_dry_run_admin(machine)
-        }
-        AdminOpBody::AgentPolicyMigrateStatus(_) => Ok(serde_json::json!(
-            store.migration_status(crate::store::now_ms())?
-        )),
         AdminOpBody::SecretSwitchStatus(_) => store.secret_switch_status_admin(),
-        AdminOpBody::AgentPolicyExport { version, .. } => {
-            serde_json::to_value(store.export_agent_policy_admin(version)?)
-                .map_err(|error| StoreOpError::Encode(error.to_string()))
-        }
-        AdminOpBody::AgentPolicyDerive {
-            manifest_version,
-            identities,
-            rules_release,
-            ..
-        } => store
-            .derive_agent_policy_admin(manifest_version, &identities, rules_release.as_deref())
-            .map(serde_json::Value::String),
         AdminOpBody::ProviderSet {
             v,
             service,
@@ -3834,8 +3504,6 @@ fn apply_inner(
         op @ (AdminOpBody::GitHubAppRelaySlotOpen { .. }
         | AdminOpBody::SecretSwitchDryRun(_)
         | AdminOpBody::SecretSwitchStart(_)
-        | AdminOpBody::AgentPolicyMigrateStart(_)
-        | AdminOpBody::AgentPolicyMigrateCancel(_)
         | AdminOpBody::RecoveryPasskeyPhoneRequest { .. }
         | AdminOpBody::RecoveryPasskeyPhoneStatus { .. }
         | AdminOpBody::RecoveryKeyCreatePrepare { .. }
@@ -4915,141 +4583,6 @@ mod admin_schema_v2_tests {
                 Some("signing:ssh"),
             ),
             (
-                "ManifestImport",
-                AdminOpBody::ManifestImport {
-                    v: v2,
-                    envelope: crate::store::GhManifestHandoffEnvelope {
-                        key_id: "a".repeat(16),
-                        manifest_bytes: "{}".into(),
-                        signature: "".into(),
-                    },
-                },
-                v2,
-                Some(crate::store::GH_MANIFEST_ROOT_KEY_ID),
-            ),
-            (
-                "ManifestSign",
-                AdminOpBody::ManifestSign {
-                    v: v2,
-                    manifest_bytes: "{}".into(),
-                    approver: "operator".into(),
-                },
-                v2,
-                Some(crate::store::GH_MANIFEST_ROOT_KEY_ID),
-            ),
-            (
-                "GitHubBindingPreview",
-                AdminOpBody::GitHubBindingPreview {
-                    v: v2,
-                    change: GitHubBindingChange::Remove {
-                        repo: "org/r".into(),
-                    },
-                },
-                v2,
-                None,
-            ),
-            (
-                "GitHubBindingCommit",
-                AdminOpBody::GitHubBindingCommit {
-                    v: v2,
-                    change: GitHubBindingChange::Remove {
-                        repo: "org/r".into(),
-                    },
-                    base: GitHubBindingBase {
-                        manifest_version: 42,
-                        policy_version: 7,
-                    },
-                },
-                v2,
-                Some(crate::store::GH_MANIFEST_ROOT_KEY_ID),
-            ),
-            (
-                "GitHubAppRecordFonsos",
-                AdminOpBody::GitHubAppRecordFonsos {
-                    v: v1,
-                    dry_run: true,
-                },
-                v1,
-                None,
-            ),
-            (
-                "ManifestExport",
-                AdminOpBody::ManifestExport { v: v2, version: 28 },
-                v2,
-                None,
-            ),
-            (
-                "ManifestList",
-                AdminOpBody::ManifestList { v: v2 },
-                v2,
-                None,
-            ),
-            (
-                "ManifestRetireMachine",
-                AdminOpBody::ManifestRetireMachine {
-                    v: v2,
-                    member_id: "member".into(),
-                },
-                v2,
-                None,
-            ),
-            (
-                "ManifestOneTapSet",
-                AdminOpBody::ManifestOneTapSet {
-                    v: v2,
-                    enabled: true,
-                },
-                v2,
-                None,
-            ),
-            (
-                "ManifestOneTapStatus",
-                AdminOpBody::ManifestOneTapStatus { v: v2 },
-                v2,
-                None,
-            ),
-            (
-                "AgentPolicySign",
-                AdminOpBody::AgentPolicySign {
-                    v: v2,
-                    policy_bytes: "{}".into(),
-                    manifest_version: 42,
-                    approver: "owner".into(),
-                },
-                v2,
-                Some(crate::store::GH_MANIFEST_ROOT_KEY_ID),
-            ),
-            (
-                "AgentPolicyList",
-                AdminOpBody::AgentPolicyList { v: v2 },
-                v2,
-                None,
-            ),
-            (
-                "AgentPolicyMigrateDryRun",
-                AdminOpBody::AgentPolicyMigrateDryRun(AgentPolicyMigrateDryRunArgs { v: v2 }),
-                v2,
-                None,
-            ),
-            (
-                "AgentPolicyMigrateStatus",
-                AdminOpBody::AgentPolicyMigrateStatus(AgentPolicyMigrationArgs { v: v2 }),
-                v2,
-                None,
-            ),
-            (
-                "AgentPolicyMigrateStart",
-                AdminOpBody::AgentPolicyMigrateStart(AgentPolicyMigrationArgs { v: v2 }),
-                v2,
-                None,
-            ),
-            (
-                "AgentPolicyMigrateCancel",
-                AdminOpBody::AgentPolicyMigrateCancel(AgentPolicyMigrationArgs { v: v2 }),
-                v2,
-                None,
-            ),
-            (
                 "SecretSwitchDryRun",
                 AdminOpBody::SecretSwitchDryRun(SecretSwitchArgs {
                     v: v2,
@@ -5070,23 +4603,6 @@ mod admin_schema_v2_tests {
                     v: v2,
                     confirmed_readers: Vec::new(),
                 }),
-                v2,
-                None,
-            ),
-            (
-                "AgentPolicyExport",
-                AdminOpBody::AgentPolicyExport { v: v2, version: 1 },
-                v2,
-                None,
-            ),
-            (
-                "AgentPolicyDerive",
-                AdminOpBody::AgentPolicyDerive {
-                    v: v2,
-                    manifest_version: 42,
-                    identities: [("agent".into(), "github_app:sample".into())].into(),
-                    rules_release: None,
-                },
                 v2,
                 None,
             ),

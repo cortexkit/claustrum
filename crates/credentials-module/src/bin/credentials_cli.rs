@@ -211,9 +211,7 @@ fn finish(result: Result<(), CliError>) -> ExitCode {
 fn finish_with(result: Result<(), CliError>, print: &mut impl FnMut(&str)) -> ExitCode {
     match result {
         Ok(()) => ExitCode::SUCCESS,
-        Err(CliError::PolicyMigrationNotReady | CliError::SecretSwitchNotReady) => {
-            ExitCode::FAILURE
-        }
+        Err(CliError::SecretSwitchNotReady) => ExitCode::FAILURE,
         Err(CliError::Reported(code)) => code,
         Err(CliError::WithHint { error, hint }) => {
             let status = finish_with(Err(*error), print);
@@ -279,7 +277,6 @@ fn finish_with(result: Result<(), CliError>, print: &mut impl FnMut(&str)) -> Ex
 /// "daemon is running" (try again later) from a usage/IO error.
 #[derive(Debug)]
 enum CliError {
-    PolicyMigrationNotReady,
     /// A secrets switch dry run found the vault not ready; its report is already printed.
     SecretSwitchNotReady,
     /// A command with independent results already printed each one.
@@ -526,7 +523,6 @@ impl CliError {
 impl std::fmt::Display for CliError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            CliError::PolicyMigrationNotReady => f.write_str("policy is not ready to migrate"),
             CliError::SecretSwitchNotReady => {
                 f.write_str("this vault is not ready to switch secret permissions")
             }
@@ -873,15 +869,12 @@ fn run_args(args: Vec<String>) -> Result<(), CliError> {
         "verify-audit" => cmd_verify_audit(&global),
         "verify-github-apps" => github_apps::cmd_verify(&global),
         "github-app" => github_app_cli::cmd(&global, &args),
-        "github" => cli_support::github_bindings_cli::cmd_github(&global, &args),
         "transfer" => cli_support::federation_cli::cmd_transfer(&global, &args),
         "remote" => cli_support::federation_cli::cmd_remote(&global, &args),
         "member" => cli_support::federation_cli::cmd_member(&global, &args),
         "federation" => cli_support::federation_cli::cmd_federation(&global, &args),
         "secret" => cli_support::secret_cli::cmd_secret(&global, &args),
         "module-secret" => module_secret_cli::cmd_module_secret(&global, &args),
-        "manifest" => cli_support::manifest_cli::cmd_manifest(&global, &args),
-        "policy" => cli_support::policy_cli::cmd_policy(&global, &args),
         "policy-root" => keys_cli::cmd_policy_root(&global, &args),
         other => Err(unknown_verb(other)),
     }
@@ -926,13 +919,6 @@ fn verb_flags(command: &str, subcommand: &str) -> FlagSpec {
         "module-secret" => {
             return (
                 module_secret_cli::value_flags(subcommand).unwrap_or(&[]),
-                &[],
-            )
-        }
-        "manifest" => return (cli_support::manifest_cli::value_flags(subcommand), &[]),
-        "policy" => {
-            return (
-                cli_support::policy_cli::value_flags(subcommand).unwrap_or(&[]),
                 &[],
             )
         }
@@ -1338,9 +1324,6 @@ fn scan_verb_args(
             "ssh-key" => {
                 parse_ssh_key_op(&args)?;
             }
-            "manifest" => cli_support::manifest_cli::guard_args(&args)?,
-            "github" => cli_support::github_bindings_cli::guard_args(&args)?,
-            "policy" => cli_support::policy_cli::guard_args(&args)?,
             "policy-root" => keys_cli::guard_policy_root_args(&args)?,
             "key" => key_cli::guard_args(&args)?,
             "bootstrap"
@@ -1419,9 +1402,7 @@ const USAGE_SHORT: &str = "ck auth — CortexKit provider-credential vault\n\
        enroll              approve, label, list or revoke consumer enrollments\n\
        categories          which categories exist and what they cover\n\
        approve             record a master-key approval before a signing window\n\
-        manifest            import, sign and track GitHub routing manifests\n\
-          policy              derive, sign, list, export or migrate bot permissions\n\
-         policy-root         initialize or show the policy signing root\n\
+         policy-root         show an existing policy signing root\n\
             put                 store or generate a secret; enroll gateway keys\n\
            mint-signing-key    generate and custody a new Ed25519 signing key\n\
            public-key          show an existing Ed25519 signing key's public half\n\
@@ -1450,7 +1431,6 @@ const USAGE_SHORT: &str = "ck auth — CortexKit provider-credential vault\n\
        verify-audit        verify the audit chain (and SQLite with --store)\n\
        verify-github-apps  check GitHub App record ids against GitHub's slugs\n\
         github-app          create Apps, record their Fonsos or manage webhooks\n\
-       github              change and sign GitHub repository and App bindings\n\
        transfer            send, receive, accept or reject a sealed key transfer\n\
        remote              add or remove a login homed in another vault\n\
        member              grant another vault remote reads or deliveries\n\
@@ -1526,23 +1506,11 @@ fn help_verb(verb: &str) -> String {
     ) {
         return recovery_cli::help_text(verb).into();
     }
-    if verb == "github" {
-        return "ck auth github <subcommand>\n\n  --repo <owner/name>  repository to remove or move\n  --to <agent>        destination Fonso (move)\n  --agent <agent>     Fonso whose App should change\n  --app <slug>        replacement GitHub App\n\nNOTES\nManage GitHub repository and App bindings. See ck auth github bindings --help.".into();
-    }
-    if verb == "github bindings" || verb.starts_with("github bindings ") {
-        return cli_support::github_bindings_cli::help_text(verb.strip_prefix("github bindings "));
-    }
     if verb == "github-app" || verb.starts_with("github-app ") {
         return github_app_cli::help(verb).into();
     }
     if verb == "module-secret" || verb.starts_with("module-secret ") {
         return module_secret_cli::help_text(verb.strip_prefix("module-secret "));
-    }
-    if verb == "manifest" || verb.starts_with("manifest ") {
-        return cli_support::manifest_cli::help_text(verb.strip_prefix("manifest "));
-    }
-    if verb == "policy" || verb.starts_with("policy ") {
-        return cli_support::policy_cli::help_text(verb.strip_prefix("policy "));
     }
     if verb == "key" || verb.starts_with("key ") {
         return key_cli::help_text(verb).into();
@@ -4567,17 +4535,30 @@ mod deposit_cli_tests {
 
     #[test]
     fn policy_root_cli_prints_the_public_identity_and_protects_mint_and_put() {
+        use base64::Engine as _;
+        use credentials_core::audit::{AuditCtx, AuditOp};
+
         let root = root("policy-root-cli");
         let global = global(&root);
         let absent = invoke(&root, &["policy-root", "show"]);
         assert!(!absent.status.success());
         assert!(String::from_utf8_lossy(&absent.stderr).contains("policy_root_absent/permanent:"));
-        let init = success(&root, &["policy-root", "init"]);
-        assert_eq!(init, success(&root, &["policy-root", "show"]));
-        let id = "signing:policy-root:1";
+        let id = credentials_core::store::GH_MANIFEST_ROOT_KEY_ID;
         let store = open_for_admin(&global, false).unwrap();
+        let fixture =
+            ring::signature::Ed25519KeyPair::generate_pkcs8(&ring::rand::SystemRandom::new())
+                .unwrap();
+        let pem = format!(
+            "-----BEGIN PRIVATE KEY-----\n{}\n-----END PRIVATE KEY-----\n",
+            base64::engine::general_purpose::STANDARD.encode(fixture.as_ref())
+        );
+        let record =
+            VaultRecord::new_static(CredentialKind::SigningKey, "test", pem.into_bytes(), None);
+        store
+            .put_policy_root_for_tests(id, &record, AuditCtx::admin(AuditOp::Put))
+            .unwrap();
         let tip = store.audit_tip().unwrap();
-        let record = store.get(id).unwrap();
+        let shown = success(&root, &["policy-root", "show"]);
         let public = credentials_core::signing::public_key_ed25519(
             std::str::from_utf8(record.payload.expose()).unwrap(),
         )
@@ -4594,7 +4575,7 @@ mod deposit_cli_tests {
             .map(|group| format!("{:02x}{:02x}", group[0], group[1]))
             .collect::<Vec<_>>()
             .join(" ");
-        assert!(init.ends_with(&format!(
+        assert!(shown.ends_with(&format!(
             "credential_id {id}\nkey_id {}\npublic_key_hex {}\nfingerprint {fingerprint}\n",
             public.key_id, public.public_key_hex,
         )));
@@ -4619,173 +4600,28 @@ mod deposit_cli_tests {
             open_for_admin(&global, false).unwrap().audit_tip().unwrap(),
             tip
         );
-        for verb in ["init", "show"] {
-            let help = success(&root, &["help", "policy-root", verb]);
-            assert!(help.contains(&format!("ck auth policy-root {verb}")));
-            assert!(help.lines().all(|line| line.len() <= 80));
-        }
+        let help = success(&root, &["help", "policy-root", "show"]);
+        assert!(help.contains("ck auth policy-root show"));
+        assert!(help.lines().all(|line| line.len() <= 80));
         std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
-    fn signing_commands_say_that_a_vault_with_approval_cards_has_nothing_to_sign() {
-        let root = root("nothing-to-sign");
-        open_for_admin(&global(&root), false)
-            .unwrap()
-            .set_authorization_mode_for_test("grants")
-            .unwrap();
-        let file = |name: &str, text: &str| {
-            let path = root.join(name);
-            std::fs::write(&path, text).unwrap();
-            path.display().to_string()
-        };
-        let object = file("object.json", "{}");
-        let policy = file(
-            "policy.json",
-            r#"{"bindings":[],"issued_at_unix_secs":1,"root_key_id":"0123456789abcdef","rule_sets":{},"schema":"ck-agent-policy/v1","version":1}"#,
-        );
-        let envelope = file(
-            "envelope.json",
-            r#"{"key_id":"0123456789abcdef","manifest_bytes":"{}","signature":"AA=="}"#,
-        );
-        let out = root.join("derived.json").display().to_string();
-        let sentence =
-            "This computer uses approval cards for bot permissions. There is nothing to sign.";
-        for args in [
-            &["manifest", "sign", "--file", &object, "--approver", "a"][..],
-            &["manifest", "import", "--envelope", &envelope],
-            &["manifest", "one-tap", "on"],
-            &[
-                "policy",
-                "sign",
-                "--file",
-                &policy,
-                "--manifest-version",
-                "1",
-                "--approver",
-                "a",
-            ],
-            &[
-                "policy",
-                "derive",
-                "--manifest-version",
-                "1",
-                "--identities",
-                &object,
-                "--out",
-                &out,
-            ],
-            &["policy", "migrate", "dry-run"],
-            &["policy", "migrate", "start"],
-        ] {
-            let output = invoke(&root, args);
-            assert_eq!(output.status.code(), Some(1), "{args:?}");
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            assert!(
-                stderr
-                    .lines()
-                    .any(|line| line == format!("error: {sentence}")),
-                "{args:?}: {stderr}"
+    fn signed_file_commands_are_unknown_verbs() {
+        let root = root("old-signed-file-verbs");
+        for verb in ["manifest", "policy", "github"] {
+            let actual = invoke(&root, &[verb]);
+            let unknown = invoke(&root, &["never-a-verb"]);
+            assert_eq!(actual.status, unknown.status);
+            assert_eq!(actual.stdout, unknown.stdout);
+            assert_eq!(
+                String::from_utf8(actual.stderr)
+                    .unwrap()
+                    .replace(verb, "never-a-verb"),
+                String::from_utf8(unknown.stderr).unwrap()
             );
         }
-        for args in [
-            &["manifest", "list"][..],
-            &["manifest", "one-tap", "status"],
-            &["manifest", "one-tap", "off"],
-            &["policy", "list"],
-            &["policy", "migrate", "status"],
-        ] {
-            success(&root, args);
-        }
-        // What the running vault answers: the second code to `migrate start` after a move.
-        for code in ["grants_mode/permanent", "already_switched/permanent"] {
-            let error =
-                cli_support::manifest_cli::nothing_to_sign(CliError::RouteRefused(code.into()));
-            assert_eq!(error.to_string(), sentence);
-        }
-        let other = CliError::RouteRefused("policy_frozen/permanent: detail".into());
-        assert!(cli_support::manifest_cli::nothing_to_sign(other)
-            .to_string()
-            .contains("policy_frozen"));
         std::fs::remove_dir_all(root).unwrap();
-    }
-
-    /// Deposits the fleet's legacy root and names it as the policy signing root, as
-    /// migration 52 does on a vault that already held it. Minting the id through
-    /// `mint-signing-key` alone leaves the root setting unset, so signing refuses.
-    fn put_legacy_policy_root(global: &GlobalArgs) {
-        let pkcs8 = Ed25519KeyPair::generate_pkcs8(&SystemRandom::new()).unwrap();
-        open_for_admin(global, false)
-            .unwrap()
-            .put_legacy_manifest_root_for_tests(
-                &VaultRecord::new_static(
-                    AuthMethod::Signing.credential_kind(),
-                    "operator",
-                    keys_cli::pem_wrap_private_key(pkcs8.as_ref()).into_bytes(),
-                    None,
-                ),
-                credentials_core::audit::AuditCtx::admin(credentials_core::audit::AuditOp::Put),
-            )
-            .unwrap();
-    }
-
-    fn put_policy_test_identity(global: &GlobalArgs) {
-        use credentials_core::oauth::OAuthCredential;
-
-        open_for_admin(global, false)
-            .unwrap()
-            .create(
-                "github_app:sample",
-                &VaultRecord::new_oauth(
-                    "operator",
-                    "github_app",
-                    OAuthCredential {
-                        access_token: "sample".to_string().into(),
-                        // Policy signing opens the App's real signing material, so the
-                        // identity needs a key that parses, not a placeholder string.
-                        refresh_token: include_str!(
-                            "../../../credentials-core/tests/fixtures/github_app/test_private_key_pkcs1.pem"
-                        )
-                        .to_string()
-                        .into(),
-                        expires_at_ms: None,
-                        token_url: String::new(),
-                        client_id: Some("sample".into()),
-                        client_secret: None,
-                        service_resource: None,
-                        scopes: Vec::new(),
-                    },
-                    Vec::new(),
-                ),
-            )
-            .unwrap();
-    }
-
-    #[test]
-    fn policy_migration_dry_run_parses_only_the_documented_path_and_json_flag() {
-        let parse =
-            |args: &[&str]| parse_invocation(args.iter().map(|arg| (*arg).into()).collect());
-        assert!(parse(&["policy", "migrate", "dry-run"]).is_ok());
-        let invocation = parse(&["policy", "migrate", "dry-run", "--json"]).unwrap();
-        assert!(invocation.options.has_flag("--json"));
-        for args in [
-            &["policy", "migrate"][..],
-            &["policy", "migrate", "unknown"],
-            &["policy", "migrate", "--json", "dry-run"],
-            &["policy", "migrate", "dry-run", "--machine-id", "extra"],
-            &["policy", "migrate", "dry-run", "--json", "--json"],
-        ] {
-            assert!(parse(args).is_err(), "{args:?}");
-        }
-        let help = help_verb("policy migrate dry-run");
-        assert!(help.contains("ck auth policy migrate dry-run [--json]"));
-        assert!(help.lines().all(|line| line.chars().count() <= 80));
-        assert_eq!(
-            finish_with(Err(CliError::PolicyMigrationNotReady), &mut |_| panic!(
-                "report is already printed"
-            )),
-            ExitCode::FAILURE
-        );
     }
 
     #[test]
@@ -4882,318 +4718,6 @@ mod deposit_cli_tests {
             )),
             ExitCode::FAILURE
         );
-    }
-
-    #[test]
-    fn policy_migration_status_and_control_verbs_parse_only_documented_arguments() {
-        let parse =
-            |args: &[&str]| parse_invocation(args.iter().map(|arg| (*arg).into()).collect());
-        for verb in ["start", "status", "cancel"] {
-            assert!(parse(&["policy", "migrate", verb]).is_ok());
-            let help = help_verb(&format!("policy migrate {verb}"));
-            assert!(help.starts_with(&format!("ck auth policy migrate {verb}")));
-            assert!(help.lines().all(|line| line.chars().count() <= 80));
-        }
-        assert!(parse(&["policy", "migrate", "status", "--json"])
-            .unwrap()
-            .options
-            .has_flag("--json"));
-        for args in [
-            &["policy", "migrate", "start", "--json"][..],
-            &["policy", "migrate", "cancel", "--json"],
-            &["policy", "migrate", "status", "--json", "--json"],
-            &["policy", "migrate", "status", "extra"],
-            &["policy", "migrate", "--json", "status"],
-        ] {
-            assert!(parse(args).is_err(), "{args:?}");
-        }
-    }
-
-    #[test]
-    fn policy_cli_oversized_derivation_leaves_the_output_untouched() {
-        use credentials_core::signing::MAX_SIGN_PAYLOAD;
-        use serde_json::json;
-
-        let root = root("policy-derive-size");
-        let global = global(&root);
-        put_legacy_policy_root(&global);
-        put_policy_test_identity(&global);
-        // The manifest fits the signer; including the seeded rules pushes the policy over.
-        let agent = "x".repeat(MAX_SIGN_PAYLOAD - 1_000);
-        let manifest = serde_json::to_string_pretty(&json!({
-            "manifest_version": 42, "issued_at_unix_secs": 1, "bindings": {"Org/R": &agent},
-        }))
-        .unwrap()
-            + "\n";
-        let manifest_path = root.join("manifest.json");
-        let identities_path = root.join("identities.json");
-        let out = root.join("policy.json");
-        std::fs::write(&manifest_path, manifest).unwrap();
-        std::fs::write(
-            &identities_path,
-            serde_json::to_vec(&json!({(agent): "github_app:sample"})).unwrap(),
-        )
-        .unwrap();
-        std::fs::write(&out, "existing file").unwrap();
-        success(
-            &root,
-            &[
-                "manifest",
-                "sign",
-                "--file",
-                manifest_path.to_str().unwrap(),
-                "--approver",
-                "owner",
-            ],
-        );
-        let tip = || open_for_admin(&global, false).unwrap().audit_tip().unwrap();
-        let before = tip();
-        let result = invoke(
-            &root,
-            &[
-                "policy",
-                "derive",
-                "--manifest-version",
-                "42",
-                "--identities",
-                identities_path.to_str().unwrap(),
-                "--out",
-                out.to_str().unwrap(),
-            ],
-        );
-        assert!(!result.status.success());
-        assert!(String::from_utf8_lossy(&result.stderr).contains("policy_too_large"));
-        assert_eq!(std::fs::read_to_string(&out).unwrap(), "existing file");
-        assert_eq!(tip(), before);
-        std::fs::remove_dir_all(root).unwrap();
-    }
-
-    #[test]
-    fn policy_cli_derives_signs_lists_and_recovers_an_inactive_envelope() {
-        use credentials_core::agent_policy::{github_default_rule_set, AgentPolicy};
-        use serde_json::{json, Value};
-
-        const OLD_RELEASE: &str = "cortexkit-defaults-2026.11";
-        const SECOND_RELEASE: &str = "cortexkit-defaults-2026.11.2";
-        const THIRD_RELEASE: &str = "cortexkit-defaults-2026.11.3";
-        const FOURTH_RELEASE: &str = "cortexkit-defaults-2026.12";
-        const FIFTH_RELEASE: &str = "cortexkit-defaults-2026.12.2";
-        const SIXTH_RELEASE: &str = "cortexkit-defaults-2026.12.3";
-        const SEVENTH_RELEASE: &str = "cortexkit-defaults-2026.12.4";
-        const EIGHTH_RELEASE: &str = "cortexkit-defaults-2026.12.5";
-        const NEW_RELEASE: &str = "cortexkit-defaults-2026.12.6";
-        const FALLBACK_RELEASE: &str = "cortexkit-defaults-2026.12.7";
-        const DENIED_RELEASE: &str = "cortexkit-defaults-2026.12.8";
-        const WORKFLOW_RELEASE: &str = "cortexkit-defaults-2026.12.9";
-        let root = root("policy-cli");
-        let global = global(&root);
-        let json_output = |args: &[&str]| {
-            success(&root, args)
-                .lines()
-                .find_map(|line| serde_json::from_str::<Value>(line).ok())
-                .unwrap()
-        };
-        assert_eq!(
-            json_output(&["policy", "list"]),
-            json!({"policies": [], "head": null, "active": null})
-        );
-        put_legacy_policy_root(&global);
-        let path = |file: &str| root.join(file).to_str().unwrap().to_owned();
-        let manifest_file = path("manifest.json");
-        let identities_file = path("identities.json");
-        let policy_file = path("policy.json");
-        let initial_manifest = |version| {
-            serde_json::to_string_pretty(&json!({
-            "manifest_version": version, "issued_at_unix_secs": 1, "bindings": {"Org/R": "agent"},
-        })).unwrap() + "\n"
-        };
-        let manifest_sign = |version| {
-            std::fs::write(&manifest_file, initial_manifest(version)).unwrap();
-            success(
-                &root,
-                &[
-                    "manifest",
-                    "sign",
-                    "--file",
-                    &manifest_file,
-                    "--approver",
-                    "owner",
-                ],
-            );
-        };
-        manifest_sign(41);
-        manifest_sign(42);
-        let derive = |version, release| {
-            let mut args = vec![
-                "policy",
-                "derive",
-                "--manifest-version",
-                version,
-                "--identities",
-                &identities_file,
-                "--out",
-                &policy_file,
-            ];
-            if let Some(release) = release {
-                args.extend(["--rules-release", release]);
-            }
-            invoke(&root, &args)
-        };
-        let sign = |version| {
-            json_output(&[
-                "policy",
-                "sign",
-                "--file",
-                &policy_file,
-                "--manifest-version",
-                version,
-                "--approver",
-                "owner",
-            ])
-        };
-        std::fs::write(&identities_file, r#"{"agent":"github_app:sample"}"#).unwrap();
-        std::fs::write(&policy_file, "leave this alone").unwrap();
-        assert!(!derive("41", None).status.success());
-        assert!(!derive("42", None).status.success());
-        assert_eq!(
-            std::fs::read_to_string(&policy_file).unwrap(),
-            "leave this alone"
-        );
-        put_policy_test_identity(&global);
-        let derive_policy = |version, release| {
-            let derived = derive(version, release);
-            assert!(
-                derived.status.success(),
-                "{}",
-                String::from_utf8_lossy(&derived.stderr)
-            );
-            let text = std::fs::read_to_string(&policy_file).unwrap();
-            let parsed = AgentPolicy::parse_canonical(text.as_bytes()).unwrap();
-            (text, parsed)
-        };
-        let (_, seeded) = derive_policy("42", None);
-        assert_eq!(seeded.rule_sets["github"].source.release, NEW_RELEASE);
-        assert_eq!(
-            seeded.rule_sets["github"],
-            github_default_rule_set().unwrap()
-        );
-        let (policy, head) = derive_policy("42", Some(OLD_RELEASE));
-        assert!(!policy.ends_with('\n'));
-        assert_eq!(head.bindings[0].resources, ["org/r"]);
-        assert_eq!(head.rule_sets["github"].source.release, OLD_RELEASE);
-        assert_eq!(head.rule_sets["github"].revision, 1);
-        let first = sign("42");
-        assert_eq!(first["envelope"]["policy"], policy);
-        let published = global.data_dir.join("signed-policies/v1-envelope.json");
-        let original = std::fs::read(&published).unwrap();
-        let check_mode = || {
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt as _;
-                assert_eq!(
-                    std::fs::metadata(&published).unwrap().permissions().mode() & 0o777,
-                    0o600
-                );
-            }
-        };
-        check_mode();
-        assert!(!derive("42", Some(NEW_RELEASE)).status.success());
-        assert_eq!(std::fs::read_to_string(&policy_file).unwrap(), policy);
-        manifest_sign(43);
-        let tip = || open_for_admin(&global, false).unwrap().audit_tip().unwrap();
-        let (copied_text, copied) = derive_policy("43", None);
-        assert_eq!(copied.rule_sets, head.rule_sets);
-        assert_eq!(copied.bindings, head.bindings);
-        let before_unknown = tip();
-        let unknown = derive("43", Some("not-a-release"));
-        assert!(!unknown.status.success());
-        let error = String::from_utf8_lossy(&unknown.stderr);
-        assert!(error.contains("rules_release_unknown"), "{error}");
-        let known = [
-            OLD_RELEASE,
-            SECOND_RELEASE,
-            THIRD_RELEASE,
-            FOURTH_RELEASE,
-            FIFTH_RELEASE,
-            SIXTH_RELEASE,
-            SEVENTH_RELEASE,
-            EIGHTH_RELEASE,
-            NEW_RELEASE,
-            FALLBACK_RELEASE,
-            DENIED_RELEASE,
-            WORKFLOW_RELEASE,
-        ]
-        .join(", ");
-        assert!(
-            error.contains(&format!("known releases: {known}")),
-            "{error}"
-        );
-        assert_eq!(std::fs::read_to_string(&policy_file).unwrap(), copied_text);
-        assert_eq!(tip(), before_unknown);
-        assert_eq!(json_output(&["policy", "list"])["head"], 1);
-
-        let (text, with_fallback) = derive_policy("43", Some(FALLBACK_RELEASE));
-        let rules = &with_fallback.rule_sets["github"];
-        assert_eq!(rules.source.release, FALLBACK_RELEASE);
-        assert_eq!((rules.revision, rules.kinds.len()), (10, 60));
-        assert!(rules.kind("github.repo.read_other").unwrap().fallback);
-        assert_eq!(text.matches(r#""fallback":true"#).count(), 1);
-
-        let (_, with_workflow_writes) = derive_policy("43", Some(WORKFLOW_RELEASE));
-        let rules = &with_workflow_writes.rule_sets["github"];
-        assert_eq!(rules.source.release, WORKFLOW_RELEASE);
-        assert_eq!((rules.revision, rules.kinds.len()), (12, 72));
-        assert!(rules.kind("github.actions.workflow.dispatch").is_some());
-
-        let (upgraded_text, upgraded) = derive_policy("43", Some(NEW_RELEASE));
-        assert!(!upgraded_text.contains(r#""fallback""#));
-        let rules = &upgraded.rule_sets["github"];
-        assert_eq!(rules.source.release, NEW_RELEASE);
-        assert_eq!((rules.revision, rules.kinds.len()), (9, 59));
-        assert_eq!(*rules, github_default_rule_set().unwrap());
-        assert_eq!(upgraded.bindings, head.bindings);
-        let second = sign("43");
-        assert_eq!(second["version"], 2);
-        assert_eq!(second["envelope"]["policy"], upgraded_text);
-        let before = tip();
-        let list = json_output(&["policy", "list"]);
-        assert_eq!(list["head"], 2);
-        assert_eq!(list["active"], Value::Null);
-        assert_eq!(
-            list["policies"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .map(|row| row["version"].as_i64().unwrap())
-                .collect::<Vec<_>>(),
-            [1, 2]
-        );
-        std::fs::remove_file(&published).unwrap();
-        assert_eq!(
-            json_output(&["policy", "export", "--version", "1"]),
-            first["envelope"]
-        );
-        assert_eq!(std::fs::read(&published).unwrap(), original);
-        check_mode();
-        let missing = invoke(&root, &["policy", "export", "--version", "9"]);
-        assert!(!missing.status.success());
-        assert!(String::from_utf8_lossy(&missing.stderr).contains("not found"));
-        assert_eq!(tip(), before);
-        assert_eq!(
-            std::fs::read_dir(published.parent().unwrap())
-                .unwrap()
-                .count(),
-            2
-        );
-        for verb in ["sign", "list", "export", "derive"] {
-            let help = success(&root, &["help", "policy", verb]);
-            assert!(help.contains(&format!("ck auth policy {verb}")));
-            if verb == "derive" {
-                assert!(help.contains("--rules-release <release>"));
-            }
-            assert!(help.lines().all(|line| line.chars().count() <= 80));
-        }
-        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

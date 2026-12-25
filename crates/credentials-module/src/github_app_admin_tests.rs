@@ -412,6 +412,15 @@ impl Rig {
         machine: bool,
         adapters: Vec<Arc<dyn RefreshAdapter>>,
     ) -> Self {
+        Self::with_daemon_context(steps, machine, adapters, None)
+    }
+
+    fn with_daemon_context(
+        steps: Vec<Step>,
+        machine: bool,
+        adapters: Vec<Arc<dyn RefreshAdapter>>,
+        fleet_machine: Option<&str>,
+    ) -> Self {
         let (read, store, db_path, root) = crate::tests::tmp_surface_with_store(SEED);
         let key = MasterKey::from_bytes([SEED; MASTER_KEY_LEN]);
         let vault_id = credentials_core::vault_id_for(db_path.parent().unwrap()).unwrap();
@@ -429,7 +438,8 @@ impl Rig {
             AdminMacKey::derive(&key),
             vault_id,
             key.key_id(),
-        );
+        )
+        .with_fleet_machine(fleet_machine);
         admin.record_bind_at(1, 1, Principal::Direct, "");
         let machine_path = root.join("machine.json");
         if machine {
@@ -805,7 +815,18 @@ async fn github_app_relay_slot_open_deadline_cancels_mint_and_relay_io() {
 async fn github_app_admin_ops_reject_offline_open_and_check_route_admission_before_effects() {
     use crate::federation::RouteCaller;
 
-    let rig = Rig::new(vec![], true);
+    let rig = Rig::with_daemon_context(
+        vec![],
+        true,
+        vec![],
+        Some("22222222222222222222222222222222"),
+    );
+    rig.db
+        .execute(
+            "INSERT INTO settings (name, value, updated_at_ms) VALUES ('fleet.current', ?1, 0)",
+            ["11111111111111111111111111111111"],
+        )
+        .unwrap();
     rig.store
         .set_federation_member_mapping_audited(true, AuditCtx::admin(AuditOp::FederationGateSet))
         .unwrap();

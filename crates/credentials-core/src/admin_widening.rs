@@ -4,7 +4,7 @@
 //! recompute the same effects on its own connection and compare them as sets.
 
 use super::{DeclaredGrantSet, EncryptedStore, GrantOperation, SetCategoryMode};
-use crate::admin_ops::{AdminOpBody, GitHubBindingChange, SecretHomeTarget, StoreMode};
+use crate::admin_ops::{AdminOpBody, SecretHomeTarget, StoreMode};
 use crate::charge_basis::ChargeAllowance;
 use crate::federation::{MemberGrantSelector, MEMBER_MAPPING_SETTING, VAULT_TRANSFER_ID};
 use crate::record::{AgentSshTarget, CredentialKind};
@@ -153,7 +153,6 @@ enum Predicate<'a> {
         id: &'a str,
         targets: &'a [AgentSshTarget],
     },
-    GitHubBinding(&'a GitHubBindingChange),
     SecretPut {
         name: &'a str,
         kind: &'a str,
@@ -200,7 +199,6 @@ fn classify(op: &AdminOpBody) -> Classification<'_> {
         BASIC_AUTH_SETTING, DESKTOP_CONFIRM_SETTING, LOCAL_PROGRAMS_SETTING, MULTI_HOST_SETTING,
         PHONE_MAPPING_SETTING,
     };
-    use super::MANIFEST_ONE_TAP_SETTING;
     use AdminOpBody::*;
     use Classification::*;
     let switch = |setting, name, enabled, both_ways| {
@@ -228,21 +226,10 @@ fn classify(op: &AdminOpBody) -> Classification<'_> {
         Status { .. }
         | ApprovalPreview { .. }
         | SigningPublicKey { .. }
-        | ManifestExport { .. }
-        | ManifestList { .. }
-        | ManifestOneTapStatus { .. }
         | PolicyRootShow { .. }
-        | AgentPolicyList { .. }
-        | AgentPolicyMigrateDryRun(_)
-        | AgentPolicyMigrateStatus(_)
-        | AgentPolicyMigrateStart(_)
-        | AgentPolicyMigrateCancel(_)
         | SecretSwitchDryRun(_)
         | SecretSwitchStatus(_)
         | SecretSwitchStart(_)
-        | AgentPolicyExport { .. }
-        | AgentPolicyDerive { .. }
-        | GitHubBindingPreview { .. }
         | ModuleSecretList { .. }
         | RemoteList { .. }
         | MemberList { .. }
@@ -261,7 +248,6 @@ fn classify(op: &AdminOpBody) -> Classification<'_> {
         | SecretRevokeGrant { .. }
         | RemoteRemove { .. }
         | MemberRevoke { .. }
-        | ManifestRetireMachine { .. }
         | TransferReject { .. }
         | EnrollLabel { .. }
         | SetIdentity { .. }
@@ -270,7 +256,6 @@ fn classify(op: &AdminOpBody) -> Classification<'_> {
         | SyncResolve { .. }
         | SyncClearCondition { .. }
         | OperatorSign { .. }
-        | PolicyRootInit { .. }
         | FederationSelfSet { .. }
         | TransferSend { .. }
         | TransferResume { .. }
@@ -280,8 +265,6 @@ fn classify(op: &AdminOpBody) -> Classification<'_> {
         | GitHubAppRelaySlotOpen { .. }
         | GitHubAppRelayRetry { .. }
         | GitHubAppWebhookRotate { .. }
-        // The signed policy already lets the recorded Fonso use the App.
-        | GitHubAppRecordFonsos { .. }
         | RecoveryPasskeyPhoneRequest { .. }
         | RecoveryPasskeyPhoneStatus { .. }
         | RecoveryKeyCreatePrepare { .. }
@@ -357,9 +340,6 @@ fn classify(op: &AdminOpBody) -> Classification<'_> {
         } => Always(item("Approve enrollment", &[request_id, final_name], None)),
         AdminOpBody::EnrollReissue { name, .. } => Classification::EnrollReissue(name),
         MintHandle { id, .. } => Always(item("Mint an access handle for", &[], Some(id))),
-        ManifestImport { .. } => Always(item("Import a signed manifest", &[], None)),
-        ManifestSign { .. } => Always(item("Sign a manifest", &[], None)),
-        AgentPolicySign { .. } => Always(item("Sign an agent policy", &[], None)),
         Approval { credential_id, .. } => {
             Always(item("Approve signing with", &[], Some(credential_id)))
         }
@@ -389,12 +369,6 @@ fn classify(op: &AdminOpBody) -> Classification<'_> {
             Classification::ModuleSecretMove { from, to }
         }
         Reactivate { id, .. } => Conditional(Predicate::Reactivate(id)),
-        ManifestOneTapSet { enabled, .. } => switch(
-            MANIFEST_ONE_TAP_SETTING,
-            "one-tap approvals",
-            *enabled,
-            false,
-        ),
         SecretMultiHostSet { enabled, .. } => {
             switch(MULTI_HOST_SETTING, "multi-host secrets", *enabled, false)
         }
@@ -442,7 +416,6 @@ fn classify(op: &AdminOpBody) -> Classification<'_> {
         }),
         ProviderRemove { service, .. } => Conditional(Predicate::ProviderRemove(service)),
         SshKeyAgentAllow { id, targets, .. } => Conditional(Predicate::SshAllow { id, targets }),
-        GitHubBindingCommit { change, .. } => Conditional(Predicate::GitHubBinding(change)),
         SecretPut { name, kind, .. } => Conditional(Predicate::SecretPut { name, kind }),
         SecretHomeSet { home, .. } => Conditional(Predicate::SecretHome(home)),
         Store {
@@ -536,21 +509,10 @@ impl AdminOpBody {
             ApprovalPreview { .. } => return None,
             Status { .. }
             | SigningPublicKey { .. }
-            | ManifestExport { .. }
-            | ManifestList { .. }
-            | ManifestOneTapStatus { .. }
             | PolicyRootShow { .. }
-            | AgentPolicyList { .. }
-            | AgentPolicyMigrateDryRun(_)
-            | AgentPolicyMigrateStatus(_)
-            | AgentPolicyMigrateStart(_)
-            | AgentPolicyMigrateCancel(_)
             | SecretSwitchDryRun(_)
             | SecretSwitchStatus(_)
             | SecretSwitchStart(_)
-            | AgentPolicyExport { .. }
-            | AgentPolicyDerive { .. }
-            | GitHubBindingPreview { .. }
             | ModuleSecretList { .. }
             | RemoteList { .. }
             | MemberList { .. }
@@ -569,7 +531,6 @@ impl AdminOpBody {
             | SecretRevokeGrant { .. }
             | RemoteRemove { .. }
             | MemberRevoke { .. }
-            | ManifestRetireMachine { .. }
             | TransferReject { .. }
             | EnrollLabel { .. }
             | SetIdentity { .. }
@@ -581,7 +542,6 @@ impl AdminOpBody {
             | SyncResolve { .. }
             | SyncClearCondition { .. }
             | OperatorSign { .. }
-            | PolicyRootInit { .. }
             | FederationSelfSet { .. }
             | TransferSend { .. }
             | TransferResume { .. }
@@ -595,16 +555,12 @@ impl AdminOpBody {
             | RecoveryKeyCreateConfirm { .. }
             | GitHubAppRelayRetry { .. }
             | GitHubAppWebhookRotate { .. }
-            | GitHubAppRecordFonsos { .. }
             | GrantCreate { .. }
             | GrantRevoke { .. }
             | GrantCreateV2 { .. }
             | EnrollApprove { .. }
             | EnrollReissue { .. }
             | MintHandle { .. }
-            | ManifestImport { .. }
-            | ManifestSign { .. }
-            | AgentPolicySign { .. }
             | Approval { .. }
             | TransferAccept { .. }
             | TransferRecover { .. }
@@ -612,7 +568,6 @@ impl AdminOpBody {
             | MemberGrant { .. }
             | ModuleSecretMove { .. }
             | Reactivate { .. }
-            | ManifestOneTapSet { .. }
             | SecretMultiHostSet { .. }
             | SecretBasicAuthSet { .. }
             | SecretLocalProgramsSet { .. }
@@ -623,7 +578,6 @@ impl AdminOpBody {
             | ProviderSet { .. }
             | ProviderRemove { .. }
             | SshKeyAgentAllow { .. }
-            | GitHubBindingCommit { .. }
             | SecretHomeSet { .. }
             | SetCategory { .. }
             | SetProviders { .. }

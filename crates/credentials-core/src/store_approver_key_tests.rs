@@ -8,7 +8,6 @@ use super::*;
 use crate::{
     agent_secret::{ApprovalEnvelope, LocalUse, SecretScope, SecretUse},
     contract::{MODULE_ID, STORAGE_NAMESPACE},
-    gh_manifest::ManifestBindingEnvelope,
     store::fleet_records::{DesktopKeyChange, DeviceSnapshot, LocalDeviceObservation},
     test_support::{
         approver_texts::{self as texts, ApproverText, AGENT, FLEET, MACHINE, NOW},
@@ -232,10 +231,6 @@ fn approver_text_questions_for_every_kind() {
                 "Delete the secret hetzner on all your computers.",
             ),
             (
-                "bot-repository",
-                "Allow Fonso agent_4444444444444444 to use the bot example-bot in example-org/demo until you remove it. Allowed: contents write, metadata read",
-            ),
-            (
                 "plugin-connect",
                 "Connect the plugin sample-plugin and give it read access to apikey:openai until you remove it, and 1 more. 2 permissions, listed in Alfonso.",
             ),
@@ -445,17 +440,6 @@ fn approver_text_questions_follow_the_holder_place_decision_and_duration() {
         changed[member] = value;
         changed
     };
-    let base = texts::manifest_statement();
-    let mut manifests = vec![rig.question(&texts::manifest(fp, &base))];
-    for (member, value) in [
-        ("agent_id", json!("agent_5555")),
-        ("app_slug", json!("another-bot")),
-        ("repo", json!("example-org/other")),
-        ("installation_permissions", json!({"contents":"read"})),
-    ] {
-        manifests.push(rig.question(&texts::manifest(fp, &changed(&base, member, value))));
-    }
-    distinct("bot repository", manifests);
 
     let base = texts::added_access_statement();
     let grant = |selector: &str, operation: &str| json!([{"selector_kind":"exact","selector":selector,"operation":operation}]);
@@ -718,22 +702,13 @@ fn approver_text_refuses_a_statement_the_vault_would_not_write() {
     let usual = texts::use_statement(1, &texts::web_call(Some(AGENT)), &api, "");
     let read = |bytes: &[u8]| serde_json::from_slice::<Value>(bytes).unwrap();
 
-    let foreign = [
-        texts::jcs(&texts::plugin_statement()),
-        texts::jcs(&texts::manifest_statement()),
-    ];
+    let foreign = [texts::jcs(&texts::plugin_statement())];
     for statement in foreign {
         for (decision, duration) in [("allow", "once"), ("allow", "version"), ("delete", "none")] {
             let text = texts::secret_envelope(fp, vec![statement.clone()], decision, duration);
             rig.refuses(&text, "another envelope's statement");
         }
     }
-    let mut with_id = read(&usual);
-    with_id["proposal_id"] = with_id["request_id"].clone();
-    rig.refuses(
-        &texts::manifest(fp, &with_id),
-        "a secret statement in a bot envelope",
-    );
     for tag in [
         "ck-vault-access-envelope/v1",
         "ck-broker-action-envelope/v1",
@@ -1179,9 +1154,6 @@ fn approver_signature_passes_the_vaults_own_verifier_for_every_envelope() {
         match head["v"].as_str() {
             Some("ck-secret-use-envelope/v1") => {
                 ApprovalEnvelope::verify(&text.input, &signature, key, fp).unwrap();
-            }
-            Some("ck-manifest-binding-envelope/v1") => {
-                ManifestBindingEnvelope::verify(&text.input, &signature, key, fp).unwrap();
             }
             Some("ck-vault-access-envelope/v1") => {
                 crate::store::access_approval::AccessApprovalEnvelope::verify(

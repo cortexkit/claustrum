@@ -350,17 +350,7 @@ async fn a_locked_vault_answers_every_class_of_request_with_vault_locked() {
         // Subscriptions.
         ("auth.watch_scoped", json!({}), response(error.clone())),
         ("connectors.watch", json!({}), response(error.clone())),
-        ("manifest.watch", json!({}), response(error.clone())),
-        ("policy.watch", json!({}), response(error.clone())),
-        (
-            "federation.manifest_watch",
-            json!({}),
-            (
-                FrameType::Error,
-                json!({"code": "vault_locked", "message": "vault locked",
-                    "detail": {"class": "transient"}}),
-            ),
-        ),
+        ("bot_grants.watch", json!({}), response(error.clone())),
         // Refusals with a text of their own.
         ("operator.op", json!({}), response(error_in_words.clone())),
         ("login.start", json!({}), response(error_in_words.clone())),

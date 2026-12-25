@@ -198,6 +198,7 @@ pub(crate) const ALL: &[(&str, &str)] = &[
     ("credential.status", "Check a sign-in or key"),
     ("credential.sign", "Sign data with a saved key"),
     ("credential.public_key", "Show a public key"),
+    (crate::bus_hub_tls::OP, "Replace the hub's connection key"),
     ("credential.open", "Open protected data"),
     ("credential.seal", "Protect data for a recipient"),
     (

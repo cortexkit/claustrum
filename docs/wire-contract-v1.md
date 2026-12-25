@@ -435,7 +435,8 @@ that are not hubs:
 | `signing:bus-federation-account:1` | sign NATS user JWTs for modules in the computer's federation account |
 
 Creation is create-only: one `fleet_key_create` audit row per missing key, with
-actor `vault`, and no replacement or new row on a subsequent start. All generations
+actor `vault`, and no replacement or new row on a subsequent start. Startup never
+replaces a key, including the hub TLS key. All generations
 under these five prefixes admit only exact `read` and `sign` grants to
 `reserved:ckbus`. Other principals, operations, non-exact selectors naming these
 keys, and bearer-handle minting receive `bus_key_reserved` / `permanent`. Category
@@ -464,6 +465,31 @@ so consumer TLS handshakes and other consumer signatures add no per-signature au
 row. They are not opted into operator signing: `ck auth sign` requires a separate
 operator opt-in as for any other key. If opted in, operator signatures still require
 their normal durable audit row and still apply the purpose check.
+
+**`bus.hub_tls_rotate`** (`bus-hub-tls-rotate/v1`, write) replaces
+`signing:bus-hub-tls:1` after a confirmed hub move. It is available only to
+`reserved:ckbus` with an exact `sign` grant for that id. Everyone else, including
+the operator's direct route, receives uniform `not_found` before parameter
+validation. Like scoped `credential.sign`, it does not use the limiter for
+handle-based fetches, and it follows the signing route's locked or closed vault
+behavior.
+
+The request is an object containing only `expected_public_key`: the 64 lowercase
+hex digits of the raw Ed25519 public key to replace. Any other member or form
+returns `invalid_params`. The reply is an object with `public_key` (64 lowercase
+hex digits), `key_id` (as returned by `credential.public_key`), and the integer
+`record_version`.
+
+When the expectation matches, the vault replaces the key pair in place, increases
+`record_version` by one, and writes an `overwrite` audit row attributed to
+`reserved:ckbus`, all in one transaction. Grants and record flags are unchanged,
+and the old private key is not retained. If the
+expectation does not match, the vault returns the current key and version without
+writing anything, so retrying the same request after a lost reply is safe. A
+missing row is `not_found`; the vault refuses a retired or invalidated row with
+`needs_reauth`, a non-signing key with `kind_not_signable`, and an unreadable
+key with `corrupt` (or `vault_locked` if the master key does not match), as in
+`credential.sign`. This operation never creates or repairs a record.
 
 ### 2.1 Enrollment, for a consumer with no supervised identity
 

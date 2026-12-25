@@ -2635,6 +2635,28 @@ mod receipt_tests {
             .unwrap()
     }
 
+    /// A flow gets a secret through its own grant, never through an agent's.
+    #[test]
+    fn a_forwarded_flow_never_gets_a_secret_through_an_agents_grant() {
+        let (_root, store) = setup("receipt-flow-as-agent");
+        agent_grant(&store, "agent-grant", "permanent", 0);
+        let flow = SecretUse {
+            sender: SecretSender::Basal,
+            ..call()
+        };
+        let answer = store.secret_use_sealed(
+            &flow,
+            &request(&aad()),
+            |reply| -> Result<SealedRelease, ()> { panic!("released to a flow: {reply}") },
+            || NOW,
+        );
+        assert_eq!(answer.unwrap_err(), SecretError::NotFound);
+        assert_eq!(releases(&store), 0);
+        // The same call from the agent is released.
+        let seals = Cell::new(0);
+        assert_eq!(forward(&store, &aad(), NOW, &seals), Ok(sealed(1)));
+    }
+
     #[test]
     fn a_forwarded_release_audits_its_asker_and_a_local_release_audits_what_it_always_did() {
         let (_root, store) = setup("receipt-audit-asker");

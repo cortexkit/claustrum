@@ -94,6 +94,7 @@ impl Rig {
                 path: data_dir.join("store.db").to_string_lossy().into_owned(),
             },
         };
+        drop(credentials_core::test_support::open_ready_sqlite(&descriptor).unwrap());
         let ack: ModuleHelloAckBody = serde_json::from_value(json!({
             "negotiated_ver": PROTOCOL_VERSION, "subc_ops": ["operator.confirm"],
             "subc_capabilities": if gated { vec![CONFIG_GATE_CAPABILITY] } else { vec![] },
@@ -1482,6 +1483,13 @@ fn gate_refuses_unknown_duplicate_and_misplaced_fleet_layers() {
     let mut proposal = fleet.clone();
     proposal.proposal_id = Some("not-a-fleet-proposal".into());
 
+    let mut other_module = fleet.clone();
+    other_module.module_id = "plexus".into();
+    let mut project = fleet.clone();
+    project.project_id = Some("a-project".into());
+    let mut workspace = fleet.clone();
+    workspace.workspace_id = Some("a-workspace".into());
+
     let mut missing = fleet.clone();
     missing.bytes = None;
     missing.digest = None;
@@ -1496,6 +1504,9 @@ fn gate_refuses_unknown_duplicate_and_misplaced_fleet_layers() {
         ("duplicate fleet", vec![missing, fleet.clone()]),
         ("fleet with path", vec![path]),
         ("fleet with proposal", vec![proposal]),
+        ("fleet of another module", vec![other_module]),
+        ("fleet of a project", vec![project]),
+        ("fleet of a workspace", vec![workspace]),
         ("fleet after user", vec![user, fleet]),
     ] {
         assert!(settings_input(&layers).is_err(), "accepted {case}");

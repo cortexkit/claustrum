@@ -1271,26 +1271,32 @@ fn a_backup_with_a_damaged_vault_is_refused_in_plain_words_and_changes_nothing()
 
 #[test]
 fn captured_stdout_stderr_and_logs_do_not_contain_recovery_secrets() {
-    let fixture = Fixture::new();
-    let mut echoed = sample(RECOVERY, "wrapper_missing");
-    // An unsafe remote refusal may echo request values. Put the key in the code
-    // and all three inputs in free-form text so raw logging would expose them.
-    echoed["reply"]["code"] = json!(fixture.derived.expose());
-    echoed["reply"]["message"] = json!(format!(
-        "{} {} {}",
-        fixture.words.expose(),
-        fixture.jwt.expose(),
-        fixture.derived.expose(),
-    ));
-    let (output, target) = run_script(&fixture, recover(echoed), None, true);
-    refusal(
-        &output,
-        39,
-        Some("backup_restore_failed"),
-        "Backup and Restore refused the recovery request",
-    );
-    no_leftover(&fixture, &output, target);
-    fixture.assert_unpublished();
+    // An unsafe remote refusal may echo request values. Put the key or the account's token
+    // in the code and all three inputs in free-form text so raw logging would expose them.
+    for account_token in [false, true] {
+        let fixture = Fixture::new();
+        let mut echoed = sample(RECOVERY, "wrapper_missing");
+        echoed["reply"]["code"] = json!(if account_token {
+            fixture.jwt.expose()
+        } else {
+            fixture.derived.expose()
+        });
+        echoed["reply"]["message"] = json!(format!(
+            "{} {} {}",
+            fixture.words.expose(),
+            fixture.jwt.expose(),
+            fixture.derived.expose(),
+        ));
+        let (output, target) = run_script(&fixture, recover(echoed), None, true);
+        refusal(
+            &output,
+            39,
+            Some("backup_restore_failed"),
+            "Backup and Restore refused the recovery request",
+        );
+        no_leftover(&fixture, &output, target);
+        fixture.assert_unpublished();
+    }
 }
 
 #[test]

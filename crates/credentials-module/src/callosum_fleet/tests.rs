@@ -1903,6 +1903,27 @@ fn fleet_guard_keybook_rejects_consent_key_outside_phone_approval_rows() {
     local["self_app"]["approval_public_key_b64url"] = key.clone();
     assert!(keybook::decode_devices(&local).is_none());
 
+    // Only a phone that registered its own key, or an app a phone vouched for, may approve.
+    for (class, source, approves) in [
+        ("phone", "self", true),
+        ("app", "vouched", true),
+        ("phone", "vouched", false),
+        ("app", "self", false),
+        ("computer", "self", false),
+        ("computer", "vouched", false),
+        ("sim", "self", false),
+        ("unknown", "self", false),
+    ] {
+        let mut row = phone_observation(&"1".repeat(32), public.as_bytes());
+        row["class"] = json!(class);
+        row["approval_key_source"] = json!(source);
+        assert_eq!(
+            keybook::decode_devices(&json!({"devices":[row]})).is_some(),
+            approves,
+            "{class} {source}"
+        );
+    }
+
     let mut bare_phone =
         json!({"fingerprint":"1".repeat(32),"pairing_id":"fixture-pairing","class":"phone"});
     assert!(keybook::decode_devices(&json!({"devices":[bare_phone]})).is_some());

@@ -941,6 +941,36 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_hosted_mcp_refresh_token_never_goes_to_another_address() {
+        for token_url in [
+            "https://evil.test/token",
+            "https://mcp.linear.app/token",
+            "http://mcp.notion.com/token",
+            "https://mcp.notion.com:8443/token",
+        ] {
+            let cred = OAuthCredential {
+                access_token: "inert-access".to_owned().into(),
+                refresh_token: "inert-refresh".to_owned().into(),
+                expires_at_ms: None,
+                token_url: token_url.into(),
+                client_id: Some("public-test-client".into()),
+                client_secret: None,
+                service_resource: None,
+                scopes: Vec::new(),
+            };
+            let http = FixtureTransport::ok(200, r#"{"access_token":"inert-new-access"}"#);
+            let result = HostedMcpAdapter
+                .refresh_for_record(NOTION.default_id, &cred, &http)
+                .await;
+            assert!(
+                matches!(result, Err(RefreshError::InvalidGrant(_))),
+                "{token_url}"
+            );
+            assert!(http.requests().is_empty(), "the token went to {token_url}");
+        }
+    }
+
+    #[tokio::test]
     async fn hosted_mcp_refresh_rejects_missing_or_empty_access_and_non_string_refresh() {
         let cred = OAuthCredential {
             access_token: "inert-access".to_owned().into(),
@@ -1118,6 +1148,20 @@ mod tests {
                 reply[field] = json!(endpoint);
                 assert_metadata_refused(reply, "unapproved MCP authorization endpoint").await;
             }
+        }
+    }
+
+    /// Without S256 a stolen sign-in code can be exchanged by whoever has it.
+    #[tokio::test]
+    async fn hosted_mcp_never_signs_in_at_a_service_without_pkce_s256() {
+        for offered in [json!([]), json!(["plain"])] {
+            let mut reply = metadata();
+            reply["code_challenge_methods_supported"] = offered;
+            assert_metadata_refused(
+                reply,
+                "MCP authorization server does not advertise PKCE S256",
+            )
+            .await;
         }
     }
 

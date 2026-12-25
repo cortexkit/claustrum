@@ -2040,6 +2040,8 @@ impl EncryptedStore {
         key: Option<&MasterKey>,
         target: u32,
     ) -> Result<(), StoreError> {
+        #[cfg(any(test, feature = "test-support"))]
+        skip_disk_waits(store)?;
         let recorded = store.with_conn(read_schema_version)?;
         refuse_store_ahead_of_binary(recorded, newest_migration_version())?;
 
@@ -2167,11 +2169,24 @@ pub(super) fn configure_durability(store: &SqliteStore) -> Result<(), StoreError
             conn.pragma_update(None, "checkpoint_fullfsync", "ON")
         })
         .map_err(|error| StoreError::Backend(error.to_string()))?;
-    // A full drive flush per commit stalls every other program on a developer's Mac, and
-    // test stores are thrown away. This code is not compiled into the vault.
     #[cfg(any(test, feature = "test-support"))]
-    if !crate::test_support::keeps_drive_flush() {
-        store.set_drive_cache_flush(cortexkit_store::DriveCacheFlush::Off)?;
-    }
+    skip_disk_waits(store)?;
     Ok(())
+}
+
+/// Commits of a test store don't wait for the disk. Test stores are thrown away, the waits
+/// were most of the time of many tests, and a full drive flush per commit stalls every
+/// other program on a developer's Mac. A commit still survives the death of the process,
+/// which is what the kill tests check; only a power loss could take it back.
+///
+/// This code is not compiled into the vault.
+#[cfg(any(test, feature = "test-support"))]
+fn skip_disk_waits(store: &SqliteStore) -> Result<(), StoreError> {
+    if crate::test_support::keeps_drive_flush() {
+        return Ok(());
+    }
+    store.set_drive_cache_flush(cortexkit_store::DriveCacheFlush::Off)?;
+    store
+        .with_conn(|conn| conn.pragma_update(None, "synchronous", "OFF"))
+        .map_err(|error| StoreError::Backend(error.to_string()))
 }

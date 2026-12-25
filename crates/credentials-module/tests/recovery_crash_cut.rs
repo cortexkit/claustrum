@@ -120,7 +120,7 @@ impl Vault {
     fn seed(&self, cut: Cut) -> KeyId {
         let master = resolver::bootstrap(&self.config).unwrap();
         let id = master.key_id();
-        let sqlite = open_sqlite(&self.descriptor()).unwrap();
+        let sqlite = credentials_core::test_support::open_ready_sqlite(&self.descriptor()).unwrap();
         EncryptedStore::migrate_with_key(&sqlite, &master).unwrap();
         let store = EncryptedStore::open(sqlite, master).unwrap();
         let record =

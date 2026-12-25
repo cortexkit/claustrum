@@ -57,6 +57,7 @@ impl Vault {
             .unwrap()
             .status
             .success());
+        credentials_core::test_support::write_ready_store(&vault.data);
         let sqlite = open_sqlite(&vault.descriptor()).unwrap();
         let key = vault.master();
         EncryptedStore::migrate_with_key(&sqlite, &key).unwrap();

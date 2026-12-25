@@ -34,7 +34,7 @@ use credentials_core::{
         SyncReadContext, SyncResolve, SyncStatus, SyncWriteTarget,
     },
     sync_seal,
-    test_support::TestTempDir,
+    test_support::{open_ready_sqlite, TestTempDir},
 };
 use rusqlite::{params, Connection, OptionalExtension};
 use serde_json::{json, Value};
@@ -48,16 +48,20 @@ const WATCH: &str = "callosum.paired_devices_watch";
 const KEYS: &str = "callosum.peer_keys_watch";
 const FIXTURE_KEY: [u8; 32] = [42; 32];
 
-fn sqlite(path: &Path) -> cortexkit_store::SqliteStore {
-    cortexkit_store::open_sqlite(&cortexkit_store::StorageDescriptor {
+fn descriptor(path: &Path) -> cortexkit_store::StorageDescriptor {
+    cortexkit_store::StorageDescriptor {
         module_id: credentials_core::contract::MODULE_ID.into(),
         storage_namespace: credentials_core::contract::STORAGE_NAMESPACE.into(),
         isolation: cortexkit_store::Isolation::Module,
         backend: cortexkit_store::StorageBackend::Sqlite {
             path: path.to_string_lossy().into_owned(),
         },
-    })
-    .unwrap()
+    }
+}
+
+/// Reopens the store at `path`, or makes an empty one without any schema step.
+fn sqlite(path: &Path) -> cortexkit_store::SqliteStore {
+    cortexkit_store::open_sqlite(&descriptor(path)).unwrap()
 }
 
 struct Vault {
@@ -90,12 +94,13 @@ impl Vault {
         std::fs::create_dir(&root).unwrap();
         let callosum = SharedCallosumStandIn::start(&root).await;
         let fixture = VaultFixture::new(&root, "data", &fingerprint, &callosum);
-        let db = sqlite(&fixture.store_path());
-        if legacy {
+        let db = if legacy {
+            let db = sqlite(&fixture.store_path());
             credentials_core::store::migrate_through_for_test(&db, 73).unwrap();
+            db
         } else {
-            EncryptedStore::migrate(&db).unwrap();
-        }
+            open_ready_sqlite(&descriptor(&fixture.store_path())).unwrap()
+        };
         let store = Arc::new(EncryptedStore::open(db, MasterKey::from_bytes(FIXTURE_KEY)).unwrap());
         store
             .set_federation_self_member_audited(

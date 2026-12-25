@@ -91,7 +91,7 @@ impl Vault {
         let wrap = data_dir
             .join("recovery")
             .join(format!("master-key.{}.wrapped", key.key_id().to_hex()));
-        let sqlite = open_sqlite(&descriptor).unwrap();
+        let sqlite = credentials_core::test_support::open_ready_sqlite(&descriptor).unwrap();
         EncryptedStore::migrate_with_key(&sqlite, &key).unwrap();
         let store = EncryptedStore::open(sqlite, key).unwrap();
         store

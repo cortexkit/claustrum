@@ -5,7 +5,7 @@ pub mod fleet_records;
 mod ready_store;
 pub mod secret_page;
 
-pub use ready_store::open_ready_sqlite;
+pub use ready_store::{open_ready_sqlite, write_ready_store};
 
 thread_local! {
     static KEEP_DRIVE_FLUSH: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
@@ -15,8 +15,8 @@ pub(crate) fn keeps_drive_flush() -> bool {
     KEEP_DRIVE_FLUSH.get()
 }
 
-/// Open stores on this thread with the vault's real durability settings. Other tests
-/// skip the drive flush.
+/// Open stores on this thread with the vault's real durability settings. Commits of all
+/// other test stores don't wait for the disk.
 #[cfg(test)]
 pub(crate) fn with_drive_flush<T>(body: impl FnOnce() -> T) -> T {
     struct Reset;

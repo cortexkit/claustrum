@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use cortexkit_store::{open_sqlite, Isolation, SqliteStore, StorageBackend, StorageDescriptor};
+use cortexkit_store::{Isolation, SqliteStore, StorageBackend, StorageDescriptor};
 use credentials_core::{
     test_support::TestTempDir, EncryptedStore, MasterKey, MODULE_ID, STORAGE_NAMESPACE,
 };
@@ -66,7 +66,7 @@ fn rig(label: &str) -> (TestTempDir, Arc<EncryptedStore>, Arc<InvalidCounts>) {
 }
 
 fn sqlite(root: &std::path::Path) -> SqliteStore {
-    open_sqlite(&StorageDescriptor {
+    credentials_core::test_support::open_ready_sqlite(&StorageDescriptor {
         module_id: MODULE_ID.into(),
         storage_namespace: STORAGE_NAMESPACE.into(),
         isolation: Isolation::Module,

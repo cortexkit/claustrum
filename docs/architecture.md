@@ -19,8 +19,10 @@ are easy to break. The consumer-facing wire surface is specified in
 | `claustrum-model` | `crates/claustrum-model` | Credential records, the canonical OAuth credential, the encryption envelope, credential ids, provider plan observations, and formats and validation for secrets used by a Fonso (your long-lived AI partner). No storage or network dependencies. |
 | `claustrum-providers` | `crates/claustrum-providers` | Provider catalog, bounded refresh adapters, OAuth and device login flows, provider plan detection, HTTP transport, APNs provider-token minting and submission, and Bedrock. Depends on the model, not the store. |
 | `credentials-core` | `crates/credentials-core` | Custody logic, wire-agnostic: master-key resolution, the encrypted store and its migrations, the refresh engine, the audit chain, enrollment, Ed25519 signing, and X25519 KEM keys. It re-exports the model types and provider adapters and never speaks the supervisor protocol. |
-| `ck-claustrum` | `crates/credentials-module/src/main.rs` | The daemon. Registers with the supervisor as the reserved `claustrum` management surface and serves the read surface (`read_surface.rs`), the authenticated admin surface (`admin_surface.rs`) and the health probe. Per-connection rate limits live in `limiter.rs`. |
-| `ck-auth` | `crates/credentials-module/src/bin/credentials_cli.rs` | The operator CLI, run as `ck auth <verb>`. It is the only write surface an operator uses: login, import, put, grants, handles, enrollment, audit. Helpers live in `src/bin/cli_support/`. |
+| `ck-claustrum` | `crates/claustrum-daemon` | The daemon. Registers with the supervisor as the reserved `claustrum` management surface and serves the read surface (`read_surface.rs`), the authenticated admin surface (`admin_surface.rs`) and the health probe. Per-connection rate limits live in `limiter.rs`. |
+| `ck-auth` | `crates/claustrum-cli` | The operator CLI, run as `ck auth <verb>`. It is the only write surface an operator uses: login, import, put, grants, handles, enrollment, audit. Helpers live in `src/cli_support/`. It never depends on the daemon's crate, so a change in one doesn't rebuild the other. |
+| `claustrum-outbound` | `crates/claustrum-outbound` | What the daemon and the CLI share: the client with which the vault calls other modules, the sign-in exchanges, and small shared values such as the data directory rule and the backup descriptor. |
+| `credentials-module` | `crates/credentials-module` | The package that ships both programs. Each is one call into its library (`src/bin/`). It also holds the integration tests, which start the programs, and the recorded samples. |
 | `cortexkit-claustrum-client` | `crates/claustrum-client` | The Rust client for supervised modules. |
 | `cortexkit-recovery-file` | `crates/recovery-file` | The recovery key and its 24 words, the file a passkey opens, and the answer an app sends for a phone recovery card. No storage, network or clock. `credentials-core` uses it for its own formats, and apps outside this repository build on it. |
 | `@cortexkit/claustrum-client` | `packages/client` | The TypeScript client. Both clients live here so their decoders are tested against the producer's own serialized replies. |
@@ -169,7 +171,7 @@ lost it once means another writer holds authority.
 
 While the daemon runs it holds the lease, so `ck auth` sends write operations to it over
 the route plane. Each admin operation is authorized by two gates
-(`crates/credentials-module/src/admin_surface.rs`):
+(`crates/claustrum-daemon/src/admin_surface.rs`):
 
 - **Gate 1, provenance:** the bind's supervisor-stamped principal must be `direct`. This
   removes the accidental consumer class; it is not the security boundary.
@@ -308,7 +310,7 @@ inventoried in [Windows file custody](windows-file-custody.md).
   refusal licenses a consumer to destroy its own configuration.
 - **Reads are bounded per connection.** A handle is at least 128 bits of randomness, so it
   cannot be guessed. `credential.get_many` takes at most 8 handles (`GET_MANY_MAX` in
-  `crates/credentials-module/src/limiter.rs`). A connection that reaches 64 fetches in 60
+  `crates/claustrum-daemon/src/limiter.rs`). A connection that reaches 64 fetches in 60
   seconds, or 16 distinct handles, raises a durable
   `fetch_rate_anomaly` alarm; the requests are still served, so the alarm detects a sweep
   rather than blocking it.

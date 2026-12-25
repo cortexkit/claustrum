@@ -19,12 +19,12 @@ answered by the daemon's `operator.confirm` stand-in. The contract is
 | `SHA256SUMS` | SHA-256 of the nine JSON files. |
 
 The JSON files and `SHA256SUMS` are written by the `desktop_confirm_*` tests in
-`crates/credentials-module/src/desktop_confirm_tests.rs` (included into
+`crates/claustrum-daemon/src/desktop_confirm_tests.rs` (included into
 `secret_home_vectors_tests.rs`), which fail when a file differs from what the
 handlers produce. Never edit them by hand; regenerate with:
 
 ```sh
-CK_EMIT_SECRET_VECTORS=1 cargo test --locked -p credentials-module --features test-support --bin ck-claustrum desktop_confirm
+CK_EMIT_SECRET_VECTORS=1 cargo test --locked -p claustrum-daemon --features test-support --lib desktop_confirm
 ```
 
 Each sample uses the `secret-home-desktop-v1` shape with one extra field,

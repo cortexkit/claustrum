@@ -47,6 +47,6 @@ To re-record (with a fresh success file nonce) and check the samples, run from
 the workspace root:
 
 ```sh
-CK_EMIT_RECOVERY_PASSKEY_PHONE_FIXTURES=1 cargo test --locked -p credentials-module --features test-support --bin ck-claustrum phone_passkey_samples_match_the_live_handlers
+CK_EMIT_RECOVERY_PASSKEY_PHONE_FIXTURES=1 cargo test --locked -p claustrum-daemon --features test-support --lib phone_passkey_samples_match_the_live_handlers
 cargo test --locked -p credentials-module --features test-support --test recovery_passkey_phone_wire
 ```

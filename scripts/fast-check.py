@@ -25,6 +25,10 @@ DAEMON_FILTERS = [
     "every_daemon_output_site_is_enumerated",
     "no_shipped_source_reads_the_launch_nonce_directly",
 ]
+# The two programs, their libraries and what those share. The integration tests start the
+# programs, and the libraries' unit tests read test files and samples of the module, so a
+# change in one of these crates runs the tests of all four.
+VAULT_CRATES = {"credentials-module", "claustrum-daemon", "claustrum-cli", "claustrum-outbound"}
 # Pin critical names as well as broad groups, so a removed test cannot hide among
 # other matches for a broad filter such as "wire" or "scoped".
 REQUIRED_DAEMON_TESTS = [
@@ -92,13 +96,16 @@ def scope(base, metadata):
     # credentials-core/test-support and credentials-core/migration-tools.
     if {"claustrum-model", "claustrum-providers"} & set(crates) and "credentials-core" not in crates:
         crates.append("credentials-core")
+    if VAULT_CRATES & set(crates):
+        members_named = {package["name"] for package in members}
+        crates = [*set(crates) | (VAULT_CRATES & members_named)]
     return sorted(crates), paths, members
 
 
-def run(label, command, tests=False):
+def run(label, command, tests=False, cwd=ROOT):
     print(f"\n=== {label} ===\n$ {shlex.join(command)}", flush=True)
     start = time.monotonic()
-    result = subprocess.run(command, cwd=ROOT, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    result = subprocess.run(command, cwd=cwd, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
     print(result.stdout, end="", flush=True)
     seconds = time.monotonic() - start
     print(f"{label}: {seconds:.2f}s (exit {result.returncode})", flush=True)
@@ -117,6 +124,17 @@ def run(label, command, tests=False):
     return result.stdout
 
 
+def library_tests(crate, messages):
+    """The unit-test program of a library, from the messages of a cargo build."""
+    built = [json.loads(line) for line in messages.splitlines() if line.startswith("{")]
+    programs = [m["executable"] for m in built
+                if m.get("reason") == "compiler-artifact" and m["profile"]["test"]
+                and m["target"]["name"] == crate and "lib" in m["target"]["kind"]]
+    if len(programs) != 1 or not programs[0]:
+        raise RuntimeError(f"expected one unit-test program of {crate}, found {programs}")
+    return programs[0]
+
+
 def linux_checks(crates):
     if sys.platform != "linux":
         raise RuntimeError("Linux worker refuses to compile on this host")
@@ -126,17 +144,22 @@ def linux_checks(crates):
         packages = [arg for crate in crates for arg in ("-p", crate)]
         features = ["--features", FEATURES] if {"credentials-core", "credentials-module"} & set(crates) else []
         run("changed-crate clippy", ["cargo", "clippy", "--locked", *packages, *features, "--all-targets", "--", "-D", "warnings"])
-    # Test targets activate the self dev-dependency's test-support feature.
-    run("vault release warnings (default features)", ["cargo", "clippy", "--locked", "--release", "-p",
-        "credentials-module", "--lib", "--bins", "--no-deps", "--", "-D", "warnings"])
+    # Test targets activate the test-support feature through dev-dependencies.
+    run("vault release warnings (default features)", ["cargo", "clippy", "--locked", "--release",
+        *[arg for crate in sorted(VAULT_CRATES) for arg in ("-p", crate)], "--lib", "--bins", "--no-deps", "--", "-D", "warnings"])
     if crates:
         run("changed-crate tests", ["cargo", "test", "--locked", *packages, *features], tests=True)
     cargo = ["cargo", "test", "--locked", "--workspace", "--features", FEATURES]
-    listed = run("cross-seat test registration", cargo + ["--bin", "ck-claustrum", "--", "--list"])
+    # Selecting one crate changes the features of what it depends on and would rebuild all
+    # of it. So build every library's tests as the runs below do, and start the daemon's.
+    print("building the unit tests of every library", flush=True)
+    daemon = library_tests("claustrum_daemon", output(*cargo, "--lib", "--no-run", "--message-format=json"))
+    home = ROOT / "crates/claustrum-daemon"
+    listed = run("cross-seat test registration", [daemon, "--list"], cwd=home)
     names = [line.removesuffix(": test") for line in listed.splitlines() if line.endswith(": test")]
     verify_registration(names)
     run("cross-seat wire, authorization, uniform refusal, anti-enumeration and source scans",
-        cargo + ["--bin", "ck-claustrum", "--", *DAEMON_FILTERS, "--nocapture"], tests=True)
+        [daemon, *DAEMON_FILTERS, "--nocapture"], tests=True, cwd=home)
     run("migration safety (store::tests:: OR migration)", cargo + ["--lib", "--", "store::tests::", "migration", "--nocapture"], tests=True)
     run("migration tools", cargo + ["--test", "key_verify_takes_nothing", "--", "--nocapture"], tests=True)
     run("released v0.1.2 migration compatibility", cargo + ["--test", "v012_release_compat", "--", "--ignored", "--nocapture"], tests=True)

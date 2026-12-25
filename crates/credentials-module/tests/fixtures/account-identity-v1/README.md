@@ -10,6 +10,6 @@ against the pinned file. To regenerate both files, run on the build server and
 return the two files to the checkout:
 
 ```sh
-CK_EMIT_ACCOUNT_IDENTITY_SAMPLES=1 cargo test --locked -p credentials-module \
-  --features test-support --bin ck-claustrum account_identity_wire_samples
+CK_EMIT_ACCOUNT_IDENTITY_SAMPLES=1 cargo test --locked -p claustrum-daemon \
+  --features test-support --lib account_identity_wire_samples
 ```

@@ -7,7 +7,7 @@ use credentials_core::{admin_approval::ApprovalContext, admin_ops, charge_basis:
 use std::{future::ready, path::Path};
 
 const SAMPLES: &str = concat!(
-    env!("CARGO_MANIFEST_DIR"),
+    concat!(env!("CARGO_MANIFEST_DIR"), "/../credentials-module"),
     "/tests/fixtures/catalog-trust-v1"
 );
 /// Within the supplied claims, which all start before it and have no end.

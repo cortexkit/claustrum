@@ -8,13 +8,6 @@ license = "MIT"
 repository = "https://github.com/cortexkit/claustrum"
 description = "The claustrum subc module: registers a reserved ManagementSurface, serves the anonymous read surface (credential.get/status/report_auth_failure) over the subc wire, and runs the master-key-gated admin surface (put/import/invalidate/rotate_master_key) off the runtime channel."
 
-# A library whose ONE module is the outbound client, so the federation test binary can
-# link the client without a second copy of the daemon. The daemon target is unchanged;
-# nothing in the crate uses this library.
-[lib]
-name = "claustrum_module_probe"
-path = "src/lib.rs"
-
 # The supervised daemon exe. Named with the fleet-wide `ck-*` prefix (Activity
 # Monitor grouping). The package name stays `credentials-module` while the
 # module_id is `claustrum` — and the module_id is the load-bearing one: it derives
@@ -22,7 +15,9 @@ path = "src/lib.rs"
 # admin-transcript vault id. The executable's filename derives nothing.
 [[bin]]
 name = "ck-claustrum"
-path = "src/main.rs"
+path = "src/bin/ck-claustrum/main.rs"
+# The daemon's unit tests are in `claustrum-daemon`; the program only calls it.
+test = false
 
 # The admin CLI — the `ck auth` dispatcher target (`ck <domain>` execs `ck-<domain>`).
 # Writes commit through the RUNNING module automatically (auto-discovered subc
@@ -32,7 +27,9 @@ path = "src/main.rs"
 # while the daemon follows the module id.
 [[bin]]
 name = "ck-auth"
-path = "src/bin/credentials_cli.rs"
+path = "src/bin/ck-auth/main.rs"
+# The command's unit tests are in `claustrum-cli`; the program only calls it.
+test = false
 
 [[bin]]
 name = "ckdev-claustrum-consumer"
@@ -60,79 +57,70 @@ path = "tests/recover_from_backup_refusals.rs"
 
 [features]
 default = []
-test-support = ["credentials-core/test-support"]
-consumer-e2e = ["dep:cortexkit-claustrum-client"]
-import-prompt-seam = []
+test-support = ["claustrum-daemon/test-support", "claustrum-cli/test-support"]
+# Everything here is only for the test program `ckdev-claustrum-consumer`.
+consumer-e2e = [
+  "dep:cortexkit-claustrum-client",
+  "dep:serde_json",
+  "dep:subc-client-rs",
+  "dep:subc-protocol",
+  "dep:tokio",
+]
+import-prompt-seam = ["claustrum-cli/import-prompt-seam"]
 # Debug-only Windows CLI rendezvous points keep real handles open for the
 # runtime tests. The shipped default-feature release contains none of them.
-windows-runtime-test-seam = ["credentials-core/test-support"]
+windows-runtime-test-seam = ["claustrum-cli/windows-runtime-test-seam"]
 
 [dependencies]
+claustrum-daemon = { path = "../claustrum-daemon" }
+claustrum-cli = { path = "../claustrum-cli" }
+cortexkit-claustrum-client = { path = "../claustrum-client", optional = true }
+serde_json = { workspace = true, optional = true }
+subc-client-rs = { version = "0.52.20", optional = true }
+subc-protocol = { workspace = true, optional = true }
+tokio = { workspace = true, optional = true }
+
+[dev-dependencies]
+# The integration tests link both libraries without cfg(test), so their test seams come
+# from the feature. Dev-dependency features never reach a release build.
+claustrum-daemon = { path = "../claustrum-daemon", features = ["test-support"] }
+claustrum-cli = { path = "../claustrum-cli", features = ["test-support"] }
+claustrum-outbound = { path = "../claustrum-outbound", features = ["test-support"] }
+credentials-core = { path = "../credentials-core", features = ["test-support"] }
 ring = { workspace = true }
 base64 = { workspace = true }
-credentials-core = { path = "../credentials-core" }
-cortexkit-role-agent-data = "=0.5.1"
 subc-protocol = { workspace = true }
 subc-transport = { workspace = true }
-subc-os = { workspace = true }
+subc-os = { workspace = true, features = ["test-support"] }
 subc-control = { workspace = true }
-subc-config = { workspace = true }
 subc-client-rs = "0.52.20"
-fusiform-protocol = { workspace = true }
 cortexkit-bus-client = "0.7.1"
 cortexkit-bus-naming = "0.5.14"
 cortexkit-bus-nats = "0.5.6"
-cortexkit-bus-trait = "0.3.1"
 async-nats = "0.50"
-cortexkit-claustrum-client = { path = "../claustrum-client", optional = true }
 cortexkit-store = { workspace = true }
-# `durable_replace`: the engram catalog and the OpenCode file writers replace a file
-# through it so the replace survives a power loss on Windows as well as Unix.
 cortexkit-lease = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
-tokio = { workspace = true, features = ["signal"] }
 # For the APNs hand-send example, which performs the submission itself. The daemon
 # does not submit notifications; the core crate owns the request shape and this
 # crate only needs a client to hand it.
 reqwest = { workspace = true }
 async-trait = { workspace = true }
-# The daemon's own log lines. The CLI does not initialise a logger: its output is
-# the operator's terminal, not a fleet segment.
-cortexkit-log = { workspace = true }
-cortexkit-doctor = "=0.7.2"
 tracing = { workspace = true }
 rusqlite = { workspace = true, features = ["hooks"] }
-# The CLI's `login` command stamps the minted token's expiry from wall-clock time.
 chrono = { workspace = true }
-# Interactive login UX: the provider picker (arrow keys + fuzzy filter) and the
-# add-vs-replace account prompt. CLI-only; the daemon never prompts.
 dialoguer = { version = "0.12", features = ["fuzzy-select"] }
-
-[target.'cfg(unix)'.dependencies]
-# Effective uid/gid for ancestor checks and echo control for pasted callbacks.
-rustix = { version = "1.1.4", features = ["event", "fs", "process", "termios", "thread"] }
-
-[target.'cfg(not(unix))'.dependencies]
-console = "0.16.4"
-
-[dev-dependencies]
-cortexkit-role-agent-data = { version = "=0.5.1", features = ["test-vectors"] }
-cortexkit-role-llm-runner = { workspace = true }
-# Integration tests link the probe library without cfg(test); enable its seams only
-# in the development graph, never in a default-feature release build.
-credentials-module = { path = ".", features = ["test-support"] }
-subc-os = { workspace = true, features = ["test-support"] }
+cortexkit-doctor = "=0.7.2"
 cortexkit-test-support = { workspace = true }
 cortexkit-doctor-conformance = "=0.7.2"
 # Regenerates `doctor-manifest.json` from the daemon's log call sites, so a test can
 # refuse a committed manifest that no longer matches the source. Keep this pin equal
 # to the generator version named in that test's regenerate command.
 cortexkit-log-manifest = "=0.3.5"
-credentials-core = { path = "../credentials-core", features = ["test-support"] }
 # `test-util` gives the federation tests a paused clock, so a deadline is checked in
 # virtual time rather than against the build machine's load.
-tokio = { workspace = true, features = ["test-util"] }
+tokio = { workspace = true, features = ["signal", "test-util"] }
 # Unix PTY smoke coverage drives dialoguer's real terminal adapter under the gate.
 libc = "0.2"
 # Checks the SHA-256 pins on vendored fixtures from other repositories.
@@ -145,6 +133,9 @@ p256 = { workspace = true }
 aws-lc-rs = { version = "1.19.0", default-features = false }
 chacha20poly1305 = { workspace = true }
 ml-kem = { version = "=0.2.3", features = ["deterministic", "zeroize"] }
+
+[target.'cfg(unix)'.dev-dependencies]
+rustix = { version = "1.1.4", features = ["event", "fs", "process", "termios", "thread"] }
 
 [target.'cfg(windows)'.dev-dependencies]
 cortexkit-windows-program-info = "0.1"

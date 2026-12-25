@@ -610,6 +610,7 @@ sys.exit(101)
         hosts = []
         domains = []
         for crates in [('credentials-core', 'credentials-module'),
+                       ('claustrum-daemon', 'claustrum-cli', 'claustrum-outbound'),
                        ('claustrum-model', 'claustrum-providers')]:
             for crate in crates:
                 relative = f'crates/{crate}/src/probe.rs'
@@ -1909,8 +1910,8 @@ printf '{"packages":[{"name":"other","version":"9.9.9"},{"name":"credentials-mod
         self.assertNotIn('continue-on-error', step)
         for shard, packages in [
             ('', '--workspace'),
-            ('core', '--workspace --exclude credentials-module --features credentials-core/test-support'),
-            ('module', '-p credentials-module'),
+            ('core', '--workspace --exclude credentials-module --exclude claustrum-daemon --exclude claustrum-cli --exclude claustrum-outbound --features credentials-core/test-support'),
+            ('module', '-p credentials-module -p claustrum-daemon -p claustrum-cli -p claustrum-outbound'),
         ]:
             run = self.run_shell('cargo() { echo "cargo $*"; }\n' + step['run'], dict(self.env, MACOS_SHARD=shard))
             self.assertEqual(run.returncode, 0, run.stdout)

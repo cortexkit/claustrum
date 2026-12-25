@@ -1,4 +1,4 @@
-#[path = "../src/bin/cli_support/command_paths.rs"]
+#[path = "../../claustrum-cli/src/cli_support/command_paths.rs"]
 mod command_paths;
 #[allow(dead_code)]
 #[path = "support/isolated_cli.rs"]

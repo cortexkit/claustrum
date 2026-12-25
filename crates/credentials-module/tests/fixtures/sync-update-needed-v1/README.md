@@ -23,5 +23,5 @@ The values are inert, and none of them appears in the file. `SHA256SUMS` pins th
 bytes. To regenerate this version only:
 
 ```sh
-CK_EMIT_SYNC_CONFLICT_LISTING_FIXTURES=1 cargo test --locked -p credentials-module --features credentials-core/test-support --bin ck-claustrum a_name_that_waits_for_an_update_is_marked_and_every_change_is_refused
+CK_EMIT_SYNC_CONFLICT_LISTING_FIXTURES=1 cargo test --locked -p claustrum-daemon --features credentials-core/test-support --lib a_name_that_waits_for_an_update_is_marked_and_every_change_is_refused
 ```

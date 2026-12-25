@@ -401,7 +401,7 @@ async fn a_local_program_target_is_invalid_for_flow_approval_on_either_route() {
     };
     let mut params = golden("request_flow_approval.request.api_key");
     params["target"] = golden("use.request.local_program")["target"].clone();
-    let call = claustrum_module_probe::secret_use::sender_call(
+    let call = claustrum_daemon::test_access::secret_use::sender_call(
         "secret.request_flow_approval",
         Some(&principal),
         &params,
@@ -412,13 +412,13 @@ async fn a_local_program_target_is_invalid_for_flow_approval_on_either_route() {
         SecretRoute::Answer(SecretForwardAnswer::InvalidParams)
     ));
     assert!(matches!(
-        claustrum_module_probe::secret_use::serve_flow_approval(
+        claustrum_daemon::test_access::secret_use::serve_flow_approval(
             &rig.a.store,
             Some(&principal),
             &params,
             || rig.vaults.a.clock.wall_ms()
         ),
-        claustrum_module_probe::secret_use::UseAnswer::InvalidParams
+        claustrum_daemon::test_access::secret_use::UseAnswer::InvalidParams
     ));
     assert_eq!(
         count(&rig, "SELECT COUNT(*) FROM secret_pending_requests"),
@@ -454,7 +454,7 @@ async fn reserved_flow_ids_are_grammar_errors_even_at_the_pending_cap() {
 
     let mut params = golden("request_flow_approval.request.api_key");
     let local = |params: &Value| {
-        claustrum_module_probe::secret_use::serve_flow_approval(
+        claustrum_daemon::test_access::secret_use::serve_flow_approval(
             &rig.a.store,
             Some(&principal),
             params,
@@ -463,13 +463,13 @@ async fn reserved_flow_ids_are_grammar_errors_even_at_the_pending_cap() {
     };
     params["flow"]["flow_id"] = json!(FLOW_STATEMENT_V2);
     assert!(
-        matches!(local(&params), claustrum_module_probe::secret_use::UseAnswer::Reply(reply) if reply["status"] == "approval_required")
+        matches!(local(&params), claustrum_daemon::test_access::secret_use::UseAnswer::Reply(reply) if reply["status"] == "approval_required")
     );
     params["flow"]["flow_id"] = json!(FLOW_STATEMENT_V3);
     assert!(
-        matches!(local(&params), claustrum_module_probe::secret_use::UseAnswer::Reply(reply) if reply["status"] == "approval_required")
+        matches!(local(&params), claustrum_daemon::test_access::secret_use::UseAnswer::Reply(reply) if reply["status"] == "approval_required")
     );
-    let legacy_v3 = claustrum_module_probe::secret_use::sender_call(
+    let legacy_v3 = claustrum_daemon::test_access::secret_use::sender_call(
         "secret.request_flow_approval",
         Some(&principal),
         &params,
@@ -483,7 +483,7 @@ async fn reserved_flow_ids_are_grammar_errors_even_at_the_pending_cap() {
     params["target"]["host"] = json!("z.test");
     assert!(matches!(
         local(&params),
-        claustrum_module_probe::secret_use::UseAnswer::InvalidParams
+        claustrum_daemon::test_access::secret_use::UseAnswer::InvalidParams
     ));
     params["target"]["host"] = json!("x.test");
 
@@ -508,7 +508,7 @@ async fn reserved_flow_ids_are_grammar_errors_even_at_the_pending_cap() {
             params["name"] = json!(name);
             params["flow"]["flow_id"] = json!(tag);
             let invalid = if is_remote {
-                let call = claustrum_module_probe::secret_use::sender_call(
+                let call = claustrum_daemon::test_access::secret_use::sender_call(
                     "secret.request_flow_approval",
                     Some(&principal),
                     &params,
@@ -521,7 +521,7 @@ async fn reserved_flow_ids_are_grammar_errors_even_at_the_pending_cap() {
             } else {
                 matches!(
                     local(&params),
-                    claustrum_module_probe::secret_use::UseAnswer::InvalidParams
+                    claustrum_daemon::test_access::secret_use::UseAnswer::InvalidParams
                 )
             };
             observations.push((full, name, tag, is_remote, invalid));
@@ -532,7 +532,7 @@ async fn reserved_flow_ids_are_grammar_errors_even_at_the_pending_cap() {
 
 #[tokio::test]
 async fn a_revoked_member_grant_fences_admitted_flow_writes() {
-    use claustrum_module_probe::secret_use::{
+    use claustrum_daemon::test_access::secret_use::{
         serve_flow_approval_forwarded, serve_revoke_flow_grants_forwarded, UseAnswer,
     };
     let rig = Rig::new("secret-flow-member-fence").await;
@@ -591,17 +591,17 @@ async fn local_and_forwarded_flow_approvals_enforce_the_flow_id_grammar() {
         params["flow"]["flow_id"] = json!(id);
         assert!(
             matches!(
-                claustrum_module_probe::secret_use::serve_flow_approval(
+                claustrum_daemon::test_access::secret_use::serve_flow_approval(
                     &rig.a.store,
                     Some(&principal),
                     &params,
                     || now
                 ),
-                claustrum_module_probe::secret_use::UseAnswer::InvalidParams
+                claustrum_daemon::test_access::secret_use::UseAnswer::InvalidParams
             ),
             "local: {id:?}"
         );
-        let call = claustrum_module_probe::secret_use::sender_call(
+        let call = claustrum_daemon::test_access::secret_use::sender_call(
             "secret.request_flow_approval",
             Some(&principal),
             &params,
@@ -621,8 +621,8 @@ async fn local_and_forwarded_flow_approvals_enforce_the_flow_id_grammar() {
     );
     for id in ["x".into(), "x".repeat(256)] {
         params["flow"]["flow_id"] = json!(id);
-        let claustrum_module_probe::secret_use::UseAnswer::Reply(local) =
-            claustrum_module_probe::secret_use::serve_flow_approval(
+        let claustrum_daemon::test_access::secret_use::UseAnswer::Reply(local) =
+            claustrum_daemon::test_access::secret_use::serve_flow_approval(
                 &rig.a.store,
                 Some(&principal),
                 &params,
@@ -688,8 +688,8 @@ async fn a_forwarded_flow_is_approved_and_revoked_only_for_its_asking_computer()
         module_id: "basal".into(),
     };
     let now = rig.vaults.a.clock.wall_ms();
-    let claustrum_module_probe::secret_use::UseAnswer::Reply(local_asked) =
-        claustrum_module_probe::secret_use::serve_flow_approval(
+    let claustrum_daemon::test_access::secret_use::UseAnswer::Reply(local_asked) =
+        claustrum_daemon::test_access::secret_use::serve_flow_approval(
             &rig.a.store,
             Some(&principal),
             &approval,
@@ -755,7 +755,7 @@ fn assert_no_secret_rows(fixture: &VaultFixture) {
 
 #[tokio::test]
 async fn a_remote_role_phone_is_sent_home_without_creating_secret_state() {
-    use claustrum_module_probe::secret_phone::{serve, PhoneAnswer};
+    use claustrum_daemon::test_access::secret_phone::{serve, PhoneAnswer};
     let rig = Rig::new("secret-remote-phone").await;
     rig.vaults
         .callosum
@@ -916,8 +916,8 @@ async fn an_unset_home_keeps_v1_statement_bytes_and_accepts_a_flow_named_for_a_v
     };
     let now = rig.vaults.a.clock.wall_ms();
     let ask = |params: &Value| {
-        let claustrum_module_probe::secret_use::UseAnswer::Reply(reply) =
-            claustrum_module_probe::secret_use::serve_flow_approval(
+        let claustrum_daemon::test_access::secret_use::UseAnswer::Reply(reply) =
+            claustrum_daemon::test_access::secret_use::serve_flow_approval(
                 &rig.a.store,
                 Some(&principal),
                 params,

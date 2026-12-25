@@ -1,6 +1,6 @@
 use std::{path::Path, sync::Arc, time::Duration};
 
-use claustrum_module_probe::{
+use claustrum_daemon::test_access::{
     federation::{
         ingress::OP_REMOTE_TOKEN, transfer::ensure_transfer_key, HomeAnswer, HomeVault,
         OutboundClient, RemoteAnswer, RemoteReader,

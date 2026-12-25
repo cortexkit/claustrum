@@ -21,8 +21,8 @@ The tests compare each sample byte-for-byte and check `SHA256SUMS`. To record
 all three, run on Linux from the repository root:
 
 ```sh
-CK_EMIT_CHARGE_BASIS_V1=1 cargo test --locked -p credentials-module \
-  --features test-support --bin ck-claustrum charge_basis_sample
+CK_EMIT_CHARGE_BASIS_V1=1 cargo test --locked -p claustrum-daemon \
+  --features test-support --lib charge_basis_sample
 CK_EMIT_CHARGE_BASIS_V1=1 cargo test --locked -p credentials-module \
   --features test-support --test cli_list_json charge_basis_sample
 (cd crates/credentials-module/tests/fixtures/charge-basis-v1 && \

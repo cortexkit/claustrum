@@ -11,7 +11,7 @@ use crate::tests::federation_fixture_support::{
     fed_provider_name, temp_root, wait_for_signal, wait_until, Held, HomeStore, Ledger, Reply,
     Responder, TwoVaults, TARGET_MODULE,
 };
-use claustrum_module_probe::federation::{ingress as fed, outbound};
+use claustrum_daemon::test_access::federation::{ingress as fed, outbound};
 use credentials_core::federation::{
     MemberGrantOperation, MemberGrantSelector, NewRemoteRecord, VAULT_TRANSFER_ID,
 };

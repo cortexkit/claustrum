@@ -22,8 +22,8 @@ bytes and checksums. To regenerate all four samples and `SHA256SUMS`, run the
 recording tests serially on Linux from the repository root:
 
 ```sh
-CK_EMIT_CHARGE_BASIS_V1_1=1 cargo test --locked -p credentials-module \
-  --features test-support --bin ck-claustrum charge_basis_sample -- --test-threads=1
+CK_EMIT_CHARGE_BASIS_V1_1=1 cargo test --locked -p claustrum-daemon \
+  --features test-support --lib charge_basis_sample -- --test-threads=1
 CK_EMIT_CHARGE_BASIS_V1_1=1 cargo test --locked -p credentials-module \
   --features test-support --test cli_list_json charge_basis_sample -- --test-threads=1
 ```

@@ -39,7 +39,7 @@ vault fixtures because their original request IDs overlap.
 [one-hour secret approval]: ../../../../credentials-core/tests/vectors/secret-approval-v1.json
 [flow secret approval]: ../../../../credentials-core/tests/vectors/secret-flow-approval-v1.json
 
-Regenerate with `CK_EMIT_SECRET_VECTORS=1 cargo test --locked -p credentials-module
+Regenerate with `CK_EMIT_SECRET_VECTORS=1 cargo test --locked -p claustrum-daemon
 --features credentials-core/test-support app_approval_samples_regenerate_byte_for_byte`.
 The same test without the environment variable checks the recordings and their
 `SHA256SUMS` byte for byte.

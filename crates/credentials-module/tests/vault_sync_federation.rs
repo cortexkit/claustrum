@@ -14,7 +14,7 @@ use std::{
 };
 
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
-use claustrum_module_probe::hub_test_support::{HubFixture, RunningVault};
+use claustrum_daemon::test_access::hub_test_support::{HubFixture, RunningVault};
 use cortexkit_store::{open_sqlite, Isolation, StorageBackend, StorageDescriptor, StoreError};
 use credentials_core::{
     admin_approval::ApprovalContext,

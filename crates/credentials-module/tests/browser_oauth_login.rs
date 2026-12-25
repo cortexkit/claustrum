@@ -1,5 +1,5 @@
 //! Process-level browser OAuth regression tests. All CLI runs use an isolated home.
-#![cfg(all(unix, debug_assertions, feature = "test-support"))]
+#![cfg(all(unix, debug_assertions))]
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};

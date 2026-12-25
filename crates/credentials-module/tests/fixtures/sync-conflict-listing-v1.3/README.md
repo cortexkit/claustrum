@@ -9,5 +9,5 @@ listing fixture pins the local incarnation and plan observation time.
 `SHA256SUMS` pins the recorded bytes. To regenerate this version only:
 
 ```sh
-CK_EMIT_SYNC_CONFLICT_LISTING_FIXTURES=1 cargo test --locked -p credentials-module --features credentials-core/test-support --bin ck-claustrum synced_billing_metadata_reaches_receivers_and_the_earliest_copy_wins
+CK_EMIT_SYNC_CONFLICT_LISTING_FIXTURES=1 cargo test --locked -p claustrum-daemon --features credentials-core/test-support --lib synced_billing_metadata_reaches_receivers_and_the_earliest_copy_wins
 ```

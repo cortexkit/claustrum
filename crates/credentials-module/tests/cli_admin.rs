@@ -30,10 +30,10 @@ mod sync_conflict_fixture;
 mod sync_conflict_listing_cli;
 
 #[allow(dead_code)]
-#[path = "../src/bin/cli_support/credential_client.rs"]
+#[path = "../../claustrum-cli/src/cli_support/credential_client.rs"]
 mod credential_client;
 #[allow(dead_code)]
-#[path = "../src/bin/cli_support/route_client.rs"]
+#[path = "../../claustrum-cli/src/cli_support/route_client.rs"]
 mod route_client;
 
 /// Point this suite at a specific `ck-auth` instead of the one cargo just built.
@@ -78,7 +78,7 @@ mod declared_grants_cli;
 #[path = "support/remote_grant_reach_cli.rs"]
 mod remote_grant_reach_cli;
 
-#[cfg(all(debug_assertions, feature = "test-support"))]
+#[cfg(debug_assertions)]
 #[path = "support/operator_audit.rs"]
 mod operator_audit;
 
@@ -570,7 +570,7 @@ fn bootstrap_is_idempotent_but_a_real_key_store_failure_is_not() {
 /// which only debug `test-support` builds read. A staged release `ck-auth` compiles that
 /// redirect out and would call the real GitHub API, so these arms verify the source and
 /// skip, saying why, when `CRED_CLI_BIN` points at a staged artifact.
-#[cfg(all(debug_assertions, feature = "test-support"))]
+#[cfg(debug_assertions)]
 fn skips_staged_github_api(name: &str) -> bool {
     if std::env::var_os(CLI_BIN_ENV).is_some() {
         eprintln!(
@@ -582,7 +582,7 @@ fn skips_staged_github_api(name: &str) -> bool {
     false
 }
 
-#[cfg(all(debug_assertions, feature = "test-support"))]
+#[cfg(debug_assertions)]
 #[test]
 fn a_github_app_deposit_lands_oauth_shaped_rather_than_static() {
     if skips_staged_github_api("a_github_app_deposit_lands_oauth_shaped_rather_than_static") {
@@ -670,7 +670,7 @@ fn a_github_app_deposit_lands_oauth_shaped_rather_than_static() {
     let _ = std::fs::remove_dir_all(&rig);
 }
 
-#[cfg(all(debug_assertions, feature = "test-support"))]
+#[cfg(debug_assertions)]
 fn github_app_oauth() -> credentials_core::oauth::OAuthCredential {
     credentials_core::oauth::OAuthCredential {
         access_token: String::new().into(),
@@ -688,7 +688,7 @@ fn github_app_oauth() -> credentials_core::oauth::OAuthCredential {
     }
 }
 
-#[cfg(all(debug_assertions, feature = "test-support"))]
+#[cfg(debug_assertions)]
 fn github_app_installations() -> serde_json::Value {
     serde_json::from_str(include_str!(
         "../../credentials-core/tests/fixtures/github_app/installations.json"
@@ -696,13 +696,13 @@ fn github_app_installations() -> serde_json::Value {
     .unwrap()
 }
 
-#[cfg(all(debug_assertions, feature = "test-support"))]
+#[cfg(debug_assertions)]
 struct GithubAppServer {
     url: String,
     done: std::sync::mpsc::Receiver<()>,
 }
 
-#[cfg(all(debug_assertions, feature = "test-support"))]
+#[cfg(debug_assertions)]
 impl GithubAppServer {
     fn new(responses: Vec<(u16, serde_json::Value)>) -> Self {
         Self::with_before_reply(responses, || {})
@@ -767,7 +767,7 @@ impl GithubAppServer {
     }
 }
 
-#[cfg(all(debug_assertions, feature = "test-support"))]
+#[cfg(debug_assertions)]
 #[test]
 fn verify_github_apps_releases_the_wal_snapshot_before_contacting_github() {
     if skips_staged_github_api(
@@ -818,7 +818,7 @@ fn verify_github_apps_releases_the_wal_snapshot_before_contacting_github() {
     assert_eq!(busy, 0, "GitHub requests must not pin the WAL checkpoint");
 }
 
-#[cfg(all(debug_assertions, feature = "test-support"))]
+#[cfg(debug_assertions)]
 #[test]
 fn github_app_deposit_refusals_store_nothing() {
     if skips_staged_github_api("github_app_deposit_refusals_store_nothing") {
@@ -890,7 +890,7 @@ fn github_app_deposit_refusals_store_nothing() {
     ));
 }
 
-#[cfg(all(debug_assertions, feature = "test-support"))]
+#[cfg(debug_assertions)]
 #[test]
 fn verify_github_apps_reports_mismatch_without_writing_under_writer_lease() {
     if skips_staged_github_api(
@@ -946,7 +946,7 @@ fn verify_github_apps_reports_mismatch_without_writing_under_writer_lease() {
     }
 }
 
-#[cfg(all(debug_assertions, feature = "test-support"))]
+#[cfg(debug_assertions)]
 #[test]
 fn verify_github_apps_reports_installation_failures_and_exits_zero_only_for_ok() {
     if skips_staged_github_api(
@@ -2037,7 +2037,7 @@ fn verbs_with_positional_subcommands_accept_them_before_dispatch() {
 /// verbs and fails rather than passing on an empty set.
 #[test]
 fn every_dispatchable_verb_appears_in_the_top_level_verb_table() {
-    let src = include_str!("../src/bin/credentials_cli.rs");
+    let src = include_str!("../../claustrum-cli/src/lib.rs");
     // Anchored on the dispatcher, whose arms ARE the dispatchable set. Reading the
     // source rather than a list is the point: a hand-kept list is what let `enroll` ship
     // undiscoverable while every help check stayed green.
@@ -2111,14 +2111,14 @@ fn accepted_help_flags(verb: &str) -> Vec<String> {
         .strip_prefix("recovery-key ")
         .map(|subcommand| {
             (
-                include_str!("../src/bin/cli_support/recovery_cli.rs"),
+                include_str!("../../claustrum-cli/src/cli_support/recovery_cli.rs"),
                 subcommand,
             )
         })
         .or_else(|| {
             verb.strip_prefix("sync ").map(|subcommand| {
                 (
-                    include_str!("../src/bin/cli_support/sync_cli.rs"),
+                    include_str!("../../claustrum-cli/src/cli_support/sync_cli.rs"),
                     subcommand,
                 )
             })
@@ -2139,7 +2139,7 @@ fn accepted_help_flags(verb: &str) -> Vec<String> {
             .collect();
     }
     if verb == "ssh-key" {
-        return include_str!("../src/bin/credentials_cli.rs")
+        return include_str!("../../claustrum-cli/src/lib.rs")
             .split_once("fn parse_ssh_key_op(")
             .unwrap()
             .1
@@ -2155,7 +2155,7 @@ fn accepted_help_flags(verb: &str) -> Vec<String> {
     // the sub-verb name rather than by the whole two-word verb, so they are read there:
     // `put_flags` and `REVOKE_FLAGS` are exactly the set its page must document.
     if verb == "secret" {
-        let src = include_str!("../src/bin/cli_support/secret_cli.rs");
+        let src = include_str!("../../claustrum-cli/src/cli_support/secret_cli.rs");
         // `put_flags` is a function whose body is the table; `REVOKE_FLAGS` is a constant
         // whose literal is closed by the `]` at the end of its own line. Reading each up
         // to its closing `]` therefore gives exactly the entries, with no prose and no
@@ -2191,7 +2191,7 @@ fn accepted_help_flags(verb: &str) -> Vec<String> {
         }
         return out;
     }
-    let src = include_str!("../src/bin/credentials_cli.rs");
+    let src = include_str!("../../claustrum-cli/src/lib.rs");
     let mut out: Vec<String> = Vec::new();
     for (idx, _) in src.match_indices("=> &[") {
         // The arm pattern is everything from the previous newline up to the fat arrow.
@@ -5409,7 +5409,9 @@ fn shipped_test_hatch_env_names() -> Vec<String> {
         .expect("workspace root")
         .to_path_buf();
     let mut out = Vec::new();
-    walk(&workspace.join("crates/credentials-module/src"), &mut out);
+    walk(&workspace.join("crates/claustrum-daemon/src"), &mut out);
+    walk(&workspace.join("crates/claustrum-cli/src"), &mut out);
+    walk(&workspace.join("crates/claustrum-outbound/src"), &mut out);
     walk(&workspace.join("crates/credentials-core/src"), &mut out);
     walk(&workspace.join("crates/claustrum-model/src"), &mut out);
     walk(&workspace.join("crates/claustrum-providers/src"), &mut out);
@@ -7006,7 +7008,7 @@ fn every_verb_help_uses_a_flags_table_and_notes_layout() {
     let mut violations = Vec::new();
     // Derive the value-taking globals from the hoister, where the parser defines
     // which flags may precede the verb. Version exits before that parser runs.
-    let src = include_str!("../src/bin/credentials_cli.rs");
+    let src = include_str!("../../claustrum-cli/src/lib.rs");
     let hoisted = src
         .split_once("const GLOBAL_FLAGS:")
         .expect("global hoist definition")

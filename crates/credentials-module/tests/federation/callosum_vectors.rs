@@ -7,10 +7,10 @@
 //! change on callosum's side is caught when the vectors are refreshed from its next tag,
 //! which is the point to copy them again rather than let a live home read "not paired".
 
-use claustrum_module_probe::federation::ingress::{
+use claustrum_daemon::test_access::federation::ingress::{
     decode_paired_devices, decode_peer_transfer_key, decode_self_member, Lookup,
 };
-use claustrum_module_probe::federation::sharing::{decode_snapshot, SharingTombstone};
+use claustrum_daemon::test_access::federation::sharing::{decode_snapshot, SharingTombstone};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
@@ -180,7 +180,7 @@ macro_rules! sharing_fixture {
         fn $name() {
             let body = reply(PAIRED_DEVICES, stringify!($name));
             let body = body.get("notices").map_or(&body, |notices| &notices[0]);
-            let decoded = claustrum_module_probe::federation::sharing::decode_snapshot(body);
+            let decoded = claustrum_daemon::test_access::federation::sharing::decode_snapshot(body);
             match $members {
                 Some(count) => {
                     let decoded = decoded.expect("published snapshot must decode");
@@ -391,7 +391,7 @@ fn every_v1_5_snapshot_has_unchanged_sharing_without_tombstones() {
             assert_eq!(legacy.devices, explicit.devices, "{name}");
             assert_eq!(legacy.computers, explicit.computers, "{name}");
             let members =
-                |snapshot: &claustrum_module_probe::federation::sharing::VaultSharingSnapshot| {
+                |snapshot: &claustrum_daemon::test_access::federation::sharing::VaultSharingSnapshot| {
                     snapshot
                         .members
                         .iter()

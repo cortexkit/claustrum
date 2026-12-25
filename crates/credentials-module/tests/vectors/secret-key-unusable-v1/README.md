@@ -19,5 +19,5 @@ uses fixed synthetic keys and retains the recorded successful incarnation when
 comparing or regenerating the replies. `SHA256SUMS` covers the eight JSON files.
 
 ```sh
-CK_EMIT_SECRET_VECTORS=1 cargo test --locked -p credentials-module --features test-support --bin ck-claustrum secret_key_unusable_
+CK_EMIT_SECRET_VECTORS=1 cargo test --locked -p claustrum-daemon --features test-support --lib secret_key_unusable_
 ```

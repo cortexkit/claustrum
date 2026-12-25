@@ -3,8 +3,8 @@
 use std::time::Duration;
 
 use async_trait::async_trait;
-use claustrum_module_probe::federation::{management_surface, OutboundClient};
-use claustrum_module_probe::manifest_identity::{
+use claustrum_daemon::test_access::federation::{management_surface, OutboundClient};
+use claustrum_daemon::test_access::manifest_identity::{
     check_identity, decode_identity_reply, EntorhinalIdentity, GithubIdentity,
     GithubIdentitySource, GoneReason, IdentityCheckError, IdentityRefusal, IdentityReply,
 };

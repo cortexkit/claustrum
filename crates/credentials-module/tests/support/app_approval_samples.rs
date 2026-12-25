@@ -825,9 +825,12 @@ async fn app_key_replacement_rolls_back_without_audit_and_pending_answers_use_th
 fn pin_samples(set: &str, bytes: &mut Vec<u8>) {
     bytes.push(b'\n');
     let sums = format!("{}  cases.json\n", digest(bytes));
-    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/vectors")
-        .join(set);
+    let dir = PathBuf::from(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../credentials-module"
+    ))
+    .join("tests/vectors")
+    .join(set);
     let emit = std::env::var("CK_EMIT_SECRET_VECTORS").as_deref() == Ok("1");
     for (name, bytes) in [
         ("cases.json", bytes.as_slice()),
@@ -1002,8 +1005,11 @@ async fn app_approval_samples_rsa_v2_regenerate_byte_for_byte() {
 fn callosum_desktop_approver_rows_decode_through_paired_device_reader() {
     use credentials_core::federation::{ApproverClass, ApproverDevice};
 
-    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/vectors/callosum-desktop-approver-v1");
+    let dir = PathBuf::from(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../credentials-module"
+    ))
+    .join("tests/vectors/callosum-desktop-approver-v1");
     // The vendored bytes must match SOURCE, so a changed file fails here.
     let source = std::fs::read_to_string(dir.join("SOURCE"))
         .expect("callosum-desktop-approver-v1/SOURCE must exist");
@@ -1145,8 +1151,11 @@ fn callosum_desktop_approver_rows_decode_through_paired_device_reader() {
 fn callosum_desktop_approver_v2_rsa_rows_decode_through_paired_device_reader() {
     use credentials_core::federation::{ApproverClass, ApproverDevice};
 
-    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/vectors/callosum-desktop-approver-v2");
+    let dir = PathBuf::from(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../credentials-module"
+    ))
+    .join("tests/vectors/callosum-desktop-approver-v2");
     // The vendored bytes must match SOURCE, so a changed file fails here.
     let source = std::fs::read_to_string(dir.join("SOURCE"))
         .expect("callosum-desktop-approver-v2/SOURCE must exist");

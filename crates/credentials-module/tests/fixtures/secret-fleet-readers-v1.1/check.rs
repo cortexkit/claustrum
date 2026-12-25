@@ -15,7 +15,11 @@ pub(crate) fn pin(file: &str, cases: &Value, secrets: &[&[u8]]) {
 pub(crate) fn pin_in(folder: &str, file: &str, cases: &Value, secrets: &[&[u8]]) {
     let text = serde_json::to_string_pretty(cases).unwrap() + "\n";
     assert_no_secret_value(&text, secrets);
-    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join(folder);
+    let dir = Path::new(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../credentials-module"
+    ))
+    .join(folder);
     let path = dir.join(file);
     if std::env::var("CK_EMIT_SECRET_VECTORS").as_deref() == Ok("1") {
         fs::write(&path, text).unwrap();

@@ -176,8 +176,8 @@ admission, their param decode failures are `Response` refusals
 Purpose-bound ck-bus signing input refusals use the classless transport `Error`
 shape with `invalid_params`, after authorizing the caller; ordinary request decoding
 is unchanged.
-The transport refusal is emitted by `send_route_error` in
-`main.rs` using `subc_protocol::ErrorBody`, whose fields are `code`, `message` and an
+The transport refusal is emitted by `send_route_error` in the daemon's
+`lib.rs` using `subc_protocol::ErrorBody`, whose fields are `code`, `message` and an
 optional `detail` — **there is no `class` field on that type**, so its absence is
 structural rather than an omission on some paths.
 
@@ -1616,8 +1616,8 @@ Regenerate deliberately with these commands, run serially; never edit sample
 bytes or hashes by hand:
 
 ```sh
-CK_EMIT_SECRET_VECTORS=1 cargo test --locked -p credentials-module --features credentials-core/test-support --bin ck-claustrum tests::scoped_watch::gateway_scoped_vectors_are_producer_generated_and_pinned -- --exact --nocapture
-CK_EMIT_SECRET_VECTORS=1 cargo test --locked -p credentials-module --features credentials-core/test-support --bin ck-claustrum admin_surface::tests::gateway_refusal_vectors_are_producer_generated_and_pinned -- --exact --nocapture
+CK_EMIT_SECRET_VECTORS=1 cargo test --locked -p claustrum-daemon --features credentials-core/test-support --lib tests::scoped_watch::gateway_scoped_vectors_are_producer_generated_and_pinned -- --exact --nocapture
+CK_EMIT_SECRET_VECTORS=1 cargo test --locked -p claustrum-daemon --features credentials-core/test-support --lib admin_surface::tests::gateway_refusal_vectors_are_producer_generated_and_pinned -- --exact --nocapture
 CK_EMIT_SECRET_VECTORS=1 cargo test --locked -p credentials-module --features credentials-core/test-support --test cli_admin gateway_list_cli::gateway_list_json_vectors_are_producer_generated_and_pinned -- --exact --nocapture
 ```
 
@@ -2497,7 +2497,7 @@ home. These are `admin_refused` route errors, not consumer `result.error` replie
 The vault's consumer replies are pinned in
 `crates/credentials-module/tests/fixtures/login-conditions-v1/consumer-ops.json`.
 Regenerate them and their checksum with `CK_EMIT_CONDITION_VECTORS=1 cargo test
---locked -p credentials-module --features credentials-core/test-support --bin ck-claustrum
+--locked -p claustrum-daemon --features credentials-core/test-support --lib
 consumer_condition_producer_replies_and_local_outcomes_are_pinned`.
 The scoped (plain, marked, marked with a dated plan, and sign-only) and connector
 replies are pinned in the same directory's `surfaces.json`. Use the same command
@@ -2693,7 +2693,7 @@ If this document and the source disagree, the source wins and this document is a
 
 | fact | source |
 |---|---|
-| classes and codes | `credentials-module/src/read_surface.rs` (`ErrorClass`, `ErrorBody`) |
+| classes and codes | `claustrum-daemon/src/read_surface.rs` (`ErrorClass`, `ErrorBody`) |
 | frame envelope shape | pinned by `error_frame_shape_is_pinned` |
 | class set | pinned by `error_class_wire_strings_match_pinned_set` |
 | status key set | pinned by `the_status_wire_key_set_is_a_contract_and_a_rename_obliges_an_announcement` |
@@ -2790,7 +2790,7 @@ UTF-8 bytes of `row:42|conn:7|recipients:` followed by these 32 bytes (hex):
 `a0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebf`.
 The generator uses publicly known synthetic keys and a fixed ephemeral IKM only for
 reproducibility; real senders must use fresh randomness. Regenerate just this fixture
-entry with `UPDATE_FIXTURES=1 cargo test -p credentials-module --bin ck-claustrum
+entry with `UPDATE_FIXTURES=1 cargo test -p claustrum-daemon --lib
 tests::key_and_scoped_wire_fixture_pins_real_success_replies -- --exact`, and verify
 the independent receiver and sender with `python3 scripts/hpke-independent-open.py`.
 The entry's `refusal_cases`, `refusal_requests` and `refusals` arrays correspond by
@@ -4216,9 +4216,9 @@ over-cap value (`list_too_large`).
 The wire carries **no `pairing_id`**. As in [Hub login lists](#hub-login-lists),
 the binding is a local join for the same peer fingerprint: the paired-computer
 view and peer-key view must agree on that peer's pairing id
-([`HubBindings::join`](../crates/credentials-module/src/federation/hub_binding.rs#L84-L109)).
+([`HubBindings::join`](../crates/claustrum-daemon/src/federation/hub_binding.rs#L84-L109)).
 That check does not supply a mutually known pairing id for use on the wire;
-the shared-login [`LoginAad`](../crates/credentials-module/src/federation/hub_logins.rs#L18-L26)
+the shared-login [`LoginAad`](../crates/claustrum-daemon/src/federation/hub_logins.rs#L18-L26)
 does not transmit one either.
 
 The stream identity is the member fingerprint **and the verified fleet-record
@@ -4794,7 +4794,7 @@ Every key set in this section is **closed**. A request missing a required key, o
 carrying any key not shown, is refused with `invalid_params`. A reply carries exactly the
 keys shown; a key marked `?` is present only in the case the text names. Each example
 marked "golden" is checked by the vault's tests (`secret_*_key_sets_match_the_contract`
-in `crates/credentials-module/src/secret_contract_tests.rs`): its key set is pinned, the
+in `crates/claustrum-daemon/src/secret_contract_tests.rs`): its key set is pinned, the
 vault's parser accepts the request, and the vault's real reply has the same key set.
 Examples show the unwrapped result; transport responses wrap it in `{"result": …}`.
 
@@ -4922,7 +4922,7 @@ so these rows omit `group`.
 The producer-generated pair is published in
 `crates/credentials-core/tests/vectors/permissions-local-grants-v1.json`, with its
 companion `permissions-local-grants-v1.SHA256SUMS`. Regenerate it on Linux with
-`CK_EMIT_SECRET_VECTORS=1 cargo test --locked -p credentials-module --features
+`CK_EMIT_SECRET_VECTORS=1 cargo test --locked -p claustrum-daemon --features
 credentials-core/test-support
 permissions_local_grants_dispatcher_pins_real_approval_samples -- --nocapture`.
 The existing credential-grant permissions corpus remains byte-identical.
@@ -5006,7 +5006,7 @@ They include an exact grant whose `subject_label` is one long credential id, so
 the apps can check how a long label wraps on screen:
 `crates/credentials-core/tests/vectors/permissions-credential-grants-v1.json`.
 Regenerate them with
-`CK_EMIT_SECRET_VECTORS=1 cargo test --locked -p credentials-module --bin ck-claustrum --features credentials-core/test-support permissions_credential_grants_dispatcher_lists_and_pins_samples`.
+`CK_EMIT_SECRET_VECTORS=1 cargo test --locked -p claustrum-daemon --lib --features credentials-core/test-support permissions_credential_grants_dispatcher_lists_and_pins_samples`.
 
 #### Fleet-grant permissions rows
 
@@ -5088,7 +5088,7 @@ Producer samples, for removals by call and by event:
 [`inventory_tests.rs`](../crates/credentials-core/src/fleet_record_guard/inventory_tests.rs)
 pins the provider rows for both an applied grant and its replacement.
 
-Producer samples: [`crates/credentials-module/tests/fixtures/fleet-revoke-v1/`](../crates/credentials-module/tests/fixtures/fleet-revoke-v1/), regenerate with `CK_EMIT_FLEET_REVOKE_VECTORS=1 cargo test --locked -p credentials-module --bin ck-claustrum --features credentials-core/test-support fleet_revoke_producer_samples_are_pinned`.
+Producer samples: [`crates/credentials-module/tests/fixtures/fleet-revoke-v1/`](../crates/credentials-module/tests/fixtures/fleet-revoke-v1/), regenerate with `CK_EMIT_FLEET_REVOKE_VECTORS=1 cargo test --locked -p claustrum-daemon --lib --features credentials-core/test-support fleet_revoke_producer_samples_are_pinned`.
 See also the [group rendering samples](../crates/credentials-module/tests/fixtures/bot-grants-switch-v1/#cases).
 
 ##### Secret subjects
@@ -5137,7 +5137,7 @@ outcomes: `revoked`, then `not_found` while the row is absent. A row id that onl
 an inert copy carries returns `not_found`. Any other `fleet:` id is revoked as a
 bot row, unchanged.
 
-Producer samples: [`crates/credentials-module/tests/fixtures/permissions-secret-fleet-v1/`](../crates/credentials-module/tests/fixtures/permissions-secret-fleet-v1/), regenerate with `CK_EMIT_SECRET_VECTORS=1 cargo test --locked -p credentials-module --bin ck-claustrum --features credentials-core/test-support permissions_secret_fleet_samples_are_pinned`.
+Producer samples: [`crates/credentials-module/tests/fixtures/permissions-secret-fleet-v1/`](../crates/credentials-module/tests/fixtures/permissions-secret-fleet-v1/), regenerate with `CK_EMIT_SECRET_VECTORS=1 cargo test --locked -p claustrum-daemon --lib --features credentials-core/test-support permissions_secret_fleet_samples_are_pinned`.
 
 #### Revoking a fleet row on this computer
 
@@ -5183,12 +5183,12 @@ Local removals and pauses do not change the reported record answer. See
 [Pause after recovery and adoption](#pause-after-recovery-and-adoption).
 
 `this_computer_revoke_replays_served_fixture_and_retries_identically` in
-[`callosum_fleet/tests.rs`](../crates/credentials-module/src/callosum_fleet/tests.rs)
+[`callosum_fleet/tests.rs`](../crates/claustrum-daemon/src/callosum_fleet/tests.rs)
 pins the provider request, reply and outbound retry by replaying the
 `this_computer` path from Cingulate's
 [served revoke sample](../crates/credentials-module/tests/fixtures/cingulate/served-revoke-this-computer.json).
 
-Producer samples: [`crates/credentials-module/tests/fixtures/fleet-revoke-v1/`](../crates/credentials-module/tests/fixtures/fleet-revoke-v1/), regenerate with `CK_EMIT_FLEET_REVOKE_VECTORS=1 cargo test --locked -p credentials-module --bin ck-claustrum --features credentials-core/test-support fleet_revoke_producer_samples_are_pinned`.
+Producer samples: [`crates/credentials-module/tests/fixtures/fleet-revoke-v1/`](../crates/credentials-module/tests/fixtures/fleet-revoke-v1/), regenerate with `CK_EMIT_FLEET_REVOKE_VECTORS=1 cargo test --locked -p claustrum-daemon --lib --features credentials-core/test-support fleet_revoke_producer_samples_are_pinned`.
 
 #### Durable grant revocation (`grant-revoke/v1`)
 
@@ -9885,9 +9885,9 @@ pin the checks and signature ordering. The same file's
 `revoke_sign_replays_connected_devices_fleet_revoke_sign_v1` replays Connected
 Devices' producer [revoke queue cases](../crates/credentials-core/tests/fixtures/callosum/fleet-revoke-sign-v1/cases.json).
 
-Producer samples: [`crates/credentials-module/tests/fixtures/fleet-revoke-v1/`](../crates/credentials-module/tests/fixtures/fleet-revoke-v1/), regenerate with `CK_EMIT_FLEET_REVOKE_VECTORS=1 cargo test --locked -p credentials-module --bin ck-claustrum --features credentials-core/test-support fleet_revoke_producer_samples_are_pinned`.
+Producer samples: [`crates/credentials-module/tests/fixtures/fleet-revoke-v1/`](../crates/credentials-module/tests/fixtures/fleet-revoke-v1/), regenerate with `CK_EMIT_FLEET_REVOKE_VECTORS=1 cargo test --locked -p claustrum-daemon --lib --features credentials-core/test-support fleet_revoke_producer_samples_are_pinned`.
 
-Producer samples for denies: [`crates/credentials-module/tests/fixtures/fleet-deny-sign-v1/`](../crates/credentials-module/tests/fixtures/fleet-deny-sign-v1/), regenerate with `CK_EMIT_FLEET_DENY_VECTORS=1 cargo test --locked -p credentials-module --bin ck-claustrum --features credentials-core/test-support fleet_deny_sign_producer_samples_are_pinned`.
+Producer samples for denies: [`crates/credentials-module/tests/fixtures/fleet-deny-sign-v1/`](../crates/credentials-module/tests/fixtures/fleet-deny-sign-v1/), regenerate with `CK_EMIT_FLEET_DENY_VECTORS=1 cargo test --locked -p claustrum-daemon --lib --features credentials-core/test-support fleet_deny_sign_producer_samples_are_pinned`.
 
 ### This computer's desktop fleet key
 
@@ -10526,14 +10526,14 @@ follows redelivery to the restarted guard. A carrier that still omits
   verifies.
 
 `fleet_guard_caught_up_keeps_the_pause_until_an_earlier_delivery_commits` in
-[`callosum_fleet/tests.rs`](../crates/credentials-module/src/callosum_fleet/tests.rs)
+[`callosum_fleet/tests.rs`](../crates/claustrum-daemon/src/callosum_fleet/tests.rs)
 pins the barrier and reply. `recovery_keeps_redelivered_grants_paused_until_matching_caught_up`
 in [`inventory_tests.rs`](../crates/credentials-core/src/fleet_record_guard/inventory_tests.rs)
 and `restoring_backup_retains_earlier_own_keys_but_loses_keys_added_after_backup`
 in [`delivery_tests.rs`](../crates/credentials-core/src/fleet_record_guard/delivery_tests.rs)
 pin the recovery behavior.
 
-Producer samples: [`crates/credentials-module/tests/fixtures/fleet-revoke-v1/`](../crates/credentials-module/tests/fixtures/fleet-revoke-v1/), regenerate with `CK_EMIT_FLEET_REVOKE_VECTORS=1 cargo test --locked -p credentials-module --bin ck-claustrum --features credentials-core/test-support fleet_revoke_producer_samples_are_pinned`.
+Producer samples: [`crates/credentials-module/tests/fixtures/fleet-revoke-v1/`](../crates/credentials-module/tests/fixtures/fleet-revoke-v1/), regenerate with `CK_EMIT_FLEET_REVOKE_VECTORS=1 cargo test --locked -p claustrum-daemon --lib --features credentials-core/test-support fleet_revoke_producer_samples_are_pinned`.
 
 ## 19. Module-owned secrets (`module_secret.*`)
 
@@ -12170,7 +12170,7 @@ grant `selector_kind`; apps must refuse to draw it.
 Regenerate all four files from the handlers; do not edit them by hand:
 
 ```sh
-CK_EMIT_SECRET_VECTORS=1 cargo test --locked -p credentials-module --features test-support --bin ck-claustrum access_approval_samples_tests::vault_access_approval_samples_regenerate_byte_for_byte -- --exact
+CK_EMIT_SECRET_VECTORS=1 cargo test --locked -p claustrum-daemon --features test-support --lib access_approval_samples_tests::vault_access_approval_samples_regenerate_byte_for_byte -- --exact
 ```
 
 Apply the tag `vault-access-approval-vectors-v1` only after the handlers and
@@ -12750,7 +12750,7 @@ Regenerate both files from the handlers; do not edit the JSON or hashes by
 hand:
 
 ```sh
-CK_EMIT_SECRET_VECTORS=1 cargo test --locked -p credentials-module --features test-support --bin ck-claustrum login_daemon::tests::desktop_samples::desktop_vault_actions_samples_are_producer_generated_and_pinned -- --exact --nocapture
+CK_EMIT_SECRET_VECTORS=1 cargo test --locked -p claustrum-daemon --features test-support --lib login_daemon::tests::desktop_samples::desktop_vault_actions_samples_are_producer_generated_and_pinned -- --exact --nocapture
 ```
 
 Apply `desktop-vault-actions-samples-v1` only after the handlers and samples
@@ -12762,7 +12762,7 @@ and unavailable operator presence. The v1 corpus is unchanged. To regenerate
 the v2 file and its checksum:
 
 ```sh
-CK_EMIT_SECRET_VECTORS=1 cargo test --locked -p credentials-module --features test-support --bin ck-claustrum desktop_vault_removal_samples_are_producer_generated_and_pinned
+CK_EMIT_SECRET_VECTORS=1 cargo test --locked -p claustrum-daemon --features test-support --lib desktop_vault_removal_samples_are_producer_generated_and_pinned
 ```
 
 ## 22. Desktop key creation (`gateway.create`, `apikey.create`, `key.create`)

@@ -24,9 +24,12 @@ pub fn pin_v1_1(samples: &[(&str, &[u8])]) {
 }
 
 fn pin_set(set: &str, names: &[&str], samples: &[(&str, &[u8])]) {
-    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/fixtures")
-        .join(set);
+    let dir = PathBuf::from(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../credentials-module"
+    ))
+    .join("tests/fixtures")
+    .join(set);
     let digest_line = |name, bytes: &[u8]| format!("{:x}  {name}\n", Sha256::digest(bytes));
     if std::env::var_os("CK_EMIT_SECRET_VECTORS").is_some() {
         for (name, bytes) in samples {

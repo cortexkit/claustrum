@@ -38,5 +38,5 @@ regenerate intentionally, set `CK_EMIT_RECOVERY_FILE_CHOICE_FIXTURES` to an
 absolute output directory and run from the repository root:
 
 ```sh
-cargo test --locked -p credentials-module --features test-support --bin ck-claustrum desktop_recovery_file_choice_samples_match_the_handlers
+cargo test --locked -p claustrum-daemon --features test-support --lib desktop_recovery_file_choice_samples_match_the_handlers
 ```

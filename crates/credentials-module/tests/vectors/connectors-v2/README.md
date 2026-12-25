@@ -16,5 +16,5 @@ in `connectors-v1`.
 Regenerate on Linux with:
 
 ```sh
-CK_EMIT_CONNECTOR_V2_VECTORS=1 cargo test --locked -p credentials-module --features test-support --bin ck-claustrum connectors_v2_vectors_are_generated_by_handler_and_pinned_to_sha256sums
+CK_EMIT_CONNECTOR_V2_VECTORS=1 cargo test --locked -p claustrum-daemon --features test-support --lib connectors_v2_vectors_are_generated_by_handler_and_pinned_to_sha256sums
 ```

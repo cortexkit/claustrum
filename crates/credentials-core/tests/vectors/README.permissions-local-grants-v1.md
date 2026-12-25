@@ -16,7 +16,7 @@ The existing `permissions-credential-grants-v1.json` corpus remains unchanged.
 Regenerate on Linux from the repository root:
 
 ```sh
-CK_EMIT_SECRET_VECTORS=1 cargo test --locked -p credentials-module \
+CK_EMIT_SECRET_VECTORS=1 cargo test --locked -p claustrum-daemon \
   --features credentials-core/test-support \
   permissions_local_grants_dispatcher_pins_real_approval_samples -- --nocapture
 ```

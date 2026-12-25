@@ -1,0 +1,1674 @@
+use crate::desktop_confirm::OperatorConfirmation;
+use crate::operator_confirmation::{confirmed, refused, StandIn};
+use credentials_core::{
+    agent_secret::{
+        self, AskingScope, FlowIdentity, SecretFlowApproval, SecretMaterial, SecretScope,
+        SecretSender, SecretUse, UseTarget,
+    },
+    store::{AccessRequestOutcome, PhoneOperation},
+    AdminOpBody,
+};
+use serde_json::Value;
+use subc_protocol::session::OperatorConfirmRequest;
+
+mod phone_connect {
+    use super::*;
+    include!("phone_connect_tests.rs");
+
+    mod flow_refusals {
+        use super::*;
+        include!("flow_refusal_samples_tests.rs");
+    }
+}
+
+const FIXTURE_SEED: u8 = 239;
+const CONFIRM_EPOCH: u32 = 17;
+const NOW: i64 = 1_700_000_000_000;
+const COMPUTER_FP: &str = "00000000000000000000000000000011";
+/// The fingerprint that older vaults took from a desktop approving without a device key.
+const DEV_FP: &str = "00000000000000000000000000000000";
+const NAME: &str = "operations-key";
+const AGENT: &str = "agent_4444444444444444";
+
+async fn setup(stamped: bool, enabled: bool, reply: Value) -> (Rig, Arc<StandIn>) {
+    setup_with_hook(stamped, enabled, reply, None).await
+}
+
+async fn setup_with_hook(
+    stamped: bool,
+    enabled: bool,
+    reply: Value,
+    hook: Option<Box<dyn Fn() + Send + Sync>>,
+) -> (Rig, Arc<StandIn>) {
+    let rig = Rig::new(FIXTURE_SEED).await;
+    rig.set_self(SELF_MEMBER);
+    rig.bind_direct_at(stamped.then_some(DESKTOP_APP), CONFIRM_EPOCH)
+        .await;
+    rig.store
+        .set_secret_desktop_confirm_audited(
+            enabled,
+            AuditCtx::admin(AuditOp::SecretDesktopConfirmSet),
+        )
+        .unwrap();
+    let stand = StandIn::attach(&rig.admin, Ok(reply), hook);
+    (rig, stand)
+}
+
+fn db(rig: &Rig) -> rusqlite::Connection {
+    rusqlite::Connection::open(&rig.db_path).unwrap()
+}
+
+type Snapshot = Vec<Vec<Vec<rusqlite::types::Value>>>;
+
+fn snapshot(rig: &Rig) -> Snapshot {
+    snapshot_conn(&db(rig))
+}
+
+fn snapshot_conn(conn: &rusqlite::Connection) -> Snapshot {
+    [
+        "agent_secrets",
+        "secret_pending_requests",
+        "secret_grants",
+        "secret_flow_grants",
+        "flow_entry_requests",
+        "flow_entry_grants",
+        "flow_connect_bindings",
+        "secret_approval_replies",
+        "secret_phone_observations",
+        "gh_manifest_proposals",
+        "gh_manifests",
+        "access_requests",
+        "pending_enrollments",
+        "enrolled_consumers",
+        "read_grants",
+        "auth_events",
+        "settings",
+        "audit_log",
+    ]
+    .into_iter()
+    .map(|table| {
+        let mut stmt = conn
+            .prepare(&format!("SELECT * FROM {table} ORDER BY 1"))
+            .unwrap();
+        let columns = stmt.column_count();
+        stmt.query_map([], |r| (0..columns).map(|i| r.get(i)).collect())
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap()
+    })
+    .collect()
+}
+
+fn seed_api(rig: &Rig, name: &str, n: u8) {
+    // The pinned envelope commits to the statement, including the incarnation.
+    // Seed a sealed test record with a fixed incarnation so the bytes are reproducible.
+    let key = MasterKey::from_bytes([FIXTURE_SEED; MASTER_KEY_LEN]);
+    let incarnation = format!("{n:032x}");
+    let scope = SecretScope::ApiKey {
+        host: api_host(),
+        path_prefix: None,
+        location: "authorization_bearer".into(),
+    };
+    let material =
+        SecretMaterial::ApiKey(credentials_core::secret::Secret::new(b"fixture".to_vec()));
+    let sealed = agent_secret::seal(&key, &incarnation, name, &scope, &material).unwrap();
+    db(rig).execute(
+        "INSERT INTO agent_secrets (name,kind,incarnation,state,host,location,record_version,key_id,envelope,created_at_ms) \
+         VALUES (?1,'agent_api_key',?2,'active',?3,'authorization_bearer',1,?4,?5,?6)",
+        rusqlite::params![name, incarnation, api_host(), key.key_id().to_hex(), sealed, NOW],
+    ).unwrap();
+}
+
+fn api_host() -> String {
+    secret_golden("deposit.request.api_key")["host"]
+        .as_str()
+        .unwrap()
+        .to_owned()
+}
+
+fn api_target() -> UseTarget {
+    UseTarget::ApiKey {
+        scheme: "https".into(),
+        query: None,
+        host: api_host(),
+        port: 443,
+        path: "/".into(),
+    }
+}
+
+fn pin_request_id(rig: &Rig, request: Value, n: u8) -> Value {
+    assert_eq!(request["status"], "approval_required");
+    let id = format!("01HF7YAT00{n:016}");
+    let mut statement: Value =
+        serde_json::from_slice(&sc_unb64(request["statement_b64url"].as_str().unwrap())).unwrap();
+    statement["request_id"] = json!(id);
+    statement.sort_all_objects();
+    let bytes = serde_json::to_vec(&statement).unwrap();
+    let digest = sc_sha256_hex(&bytes);
+    assert_eq!(db(rig).execute(
+        "UPDATE secret_pending_requests SET request_id=?1, statement_bytes=?2, statement_sha256=?3 WHERE request_id=?4",
+        rusqlite::params![id, bytes, digest, request["request_id"].as_str().unwrap()],
+    ).unwrap(), 1);
+    json!({"request_id": id, "statement_sha256":digest})
+}
+
+fn secret_item(rig: &Rig, name: &str, agent: Option<&str>, n: u8, now: i64) -> Value {
+    covered_item(rig, name, agent, "scope", n, now)
+}
+
+fn covered_item(rig: &Rig, name: &str, agent: Option<&str>, coverage: &str, n: u8, now: i64) -> Value {
+    let call = SecretUse {
+        name: name.into(),
+        sender: SecretSender::Aft,
+        scope: AskingScope {
+            owner: "reserved:prefrontal".into(),
+            kind: "head".into(),
+            scope_ref: format!("scope-{n}"),
+            epoch: 1,
+        },
+        worker_parent: None,
+        coverage: coverage.into(),
+        agent_id: agent.map(str::to_owned),
+        target: api_target(),
+    };
+    let request = rig.store.secret_use_from(&call, "", || now).unwrap().reply;
+    pin_request_id(rig, request, n)
+}
+
+fn flow_item(rig: &Rig, name: &str, flow_id: &str, n: u8) -> Value {
+    let call = batch_flow_call(name, flow_id, "install-1", api_target());
+    let request = rig
+        .store
+        .secret_request_flow_approval(&call, || NOW)
+        .unwrap()
+        .reply;
+    pin_request_id(rig, request, n)
+}
+
+fn batch_flow_call(name: &str, flow_id: &str, install_id: &str, target: UseTarget) -> SecretFlowApproval {
+    SecretFlowApproval {
+        name: name.into(),
+        flow: FlowIdentity {
+            flow_id: flow_id.into(),
+            version: 1,
+            code_hash: "a".repeat(64),
+            install_id: install_id.into(),
+        },
+        target,
+        methods: Some(vec!["GET".into()]),
+    }
+}
+
+fn seed_phone(rig: &Rig) {
+    let key = p256::ecdsa::SigningKey::from_bytes((&[7u8; 32]).into()).unwrap();
+    let op = PhoneOperation::Register {
+        deposit_pub: credentials_core::kem::public_half(
+            &credentials_core::kem::generate_key().unwrap(),
+        )
+        .unwrap()
+        .0,
+        approval_pub: key
+            .verifying_key()
+            .to_encoded_point(false)
+            .as_bytes()
+            .to_vec(),
+    };
+    rig.store
+        .secret_phone_operation(PHONE_FP, Some("pair-home"), NOW, &op, || true, || NOW)
+        .unwrap();
+}
+
+fn delete_item(rig: &Rig, name: &str, n: u8) -> (Value, i64) {
+    let op = PhoneOperation::DeleteRequest { name: name.into() };
+    let request = rig
+        .store
+        .secret_phone_operation(PHONE_FP, Some("pair-home"), NOW, &op, || true, || NOW)
+        .unwrap();
+    let expiry = request["expires_at_ms"].as_i64().unwrap();
+    (pin_request_id(rig, request, n), expiry)
+}
+
+fn params(envelope: Value) -> Value {
+    let mut envelope = envelope;
+    envelope.sort_all_objects();
+    json!({"envelope_b64url":sc_b64(&serde_json::to_vec(&envelope).unwrap())})
+}
+
+fn use_params(items: &[Value], fp: &str, now: i64, duration: &str) -> Value {
+    let grant_expires_at = match duration {
+        "once" => now + 600_000,
+        "hour" => now + 3_600_000,
+        "session" => now + 86_400_000,
+        "permanent" | "version" => 0,
+        _ => unreachable!(),
+    };
+    params(
+        json!({"v":"ck-secret-use-envelope/v1","items":items,"decision":"allow",
+        "duration":duration,"grant_expires_at_ms":grant_expires_at,"device_fingerprint":fp,"issued_at_ms":now}),
+    )
+}
+
+fn delete_params(items: &[Value], grant_expires_at: i64) -> Value {
+    params(
+        json!({"v":"ck-secret-use-envelope/v1","items":items,"decision":"delete",
+        "duration":"none","grant_expires_at_ms":grant_expires_at,"device_fingerprint":COMPUTER_FP,"issued_at_ms":NOW}),
+    )
+}
+
+async fn route(rig: &Rig, method: &str, params: Value) -> Frame {
+    let reply = route_frame(rig, method, params).await;
+    assert_eq!(reply.header.ty, FrameType::Response);
+    reply
+}
+
+async fn route_frame(rig: &Rig, method: &str, params: Value) -> Frame {
+    use crate::secret_phone::APPROVAL_TEST_CLOCK_MS;
+    let old = APPROVAL_TEST_CLOCK_MS.replace(Some(NOW));
+    let reply = rig
+        .route_at(DESKTOP_CHANNEL, CONFIRM_EPOCH, method, params)
+        .await;
+    APPROVAL_TEST_CLOCK_MS.set(old);
+    reply
+}
+
+fn result(frame: &Frame) -> Value {
+    serde_json::from_slice::<Value>(&frame.body).unwrap()["result"].clone()
+}
+
+fn one_summary(stand: &StandIn) -> String {
+    let requests = stand.requests.lock().unwrap();
+    assert_eq!(requests.len(), 1);
+    crate::operator_admission::assert_portable_summary(&requests[0].summary);
+    requests[0].summary.clone()
+}
+
+fn no_prompt(stand: &StandIn) {
+    assert!(stand.requests.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn flow_entry_approval_checks_admission_and_grammar_before_resolving_a_provider() {
+    use crate::secret_use::{serve_flow_approval, UseAnswer};
+    use credentials_core::catalog::PROVIDER_CATALOG;
+    use subc_protocol::Principal;
+
+    let (rig, stand) = setup(true, true, confirmed()).await;
+    let row = PROVIDER_CATALOG.token_key_provider("appstoreconnect").unwrap();
+    let mut params = secret_golden("request_flow_approval.request.api_key");
+    params["provider"] = json!(row.key);
+    params["target"] = json!({"scheme":"https","host":row.hosts[0],"path":"/"});
+    let store = &rig.store;
+    let basal = Principal::Reserved { module_id: "basal".into() };
+    let ask = |params: &Value| serve_flow_approval(store, Some(&basal), params, || NOW);
+    assert!(matches!(serve_flow_approval(store, None, &Value::Null, || NOW), UseAnswer::Reply(reply)
+        if reply == agent_secret::SecretError::NotFound.body()));
+    for (key, value) in [("credential", json!(row.default_id)), ("credential", Value::Null), ("methods", Value::Null), ("provider", Value::Null)] {
+        let mut bad = params.clone();
+        bad[key] = value;
+        assert!(matches!(ask(&bad), UseAnswer::InvalidParams), "{key}");
+    }
+    for target in [json!({"origin":format!("https://{}", row.hosts[0])}), json!({"scheme":"https","host":row.hosts[0],"path":"/apps/"}), json!({"scheme":"https","host":row.hosts[0],"path":"/","query":"x=1"})] {
+        let mut bad = params.clone();
+        bad["target"] = target;
+        assert!(matches!(ask(&bad), UseAnswer::InvalidParams));
+    }
+    let mut bad = params.clone();
+    bad.as_object_mut().unwrap().remove("provider");
+    bad["connect_ref"] = json!("ref-alone");
+    assert!(matches!(ask(&bad), UseAnswer::InvalidParams));
+
+    let mut bad = params.clone();
+    bad["provider"] = json!("missing-provider");
+    bad["target"]["port"] = json!(8443);
+    assert!(matches!(ask(&bad), UseAnswer::Reply(reply) if reply["error"] == json!({"code":"unknown_provider","class":"permanent"})));
+    bad["provider"] = json!(row.key);
+    assert!(matches!(ask(&bad), UseAnswer::Reply(reply) if reply["error"] == json!({"code":"host_not_allowed","class":"permanent"})));
+    assert!(matches!(ask(&params), UseAnswer::Reply(reply) if reply["error"] == json!({"code":"needs_connect","class":"permanent","provider":row.key})));
+    assert_eq!(db(&rig).query_row("SELECT COUNT(*) FROM flow_entry_requests", [], |r| r.get::<_, i64>(0)).unwrap(), 0);
+
+    params["connect_ref"] = json!("install-card");
+    let mut reserved = params.clone();
+    reserved["flow"]["flow_id"] = json!(std::str::from_utf8(agent_secret::FLOW_CONNECT_STATEMENT_TAG).unwrap());
+    assert!(matches!(ask(&reserved), UseAnswer::InvalidParams));
+    let mut legacy = secret_golden("request_flow_approval.request.api_key");
+    seed_api(&rig, "key", 1);
+    legacy["flow"]["flow_id"] = reserved["flow"]["flow_id"].clone();
+    assert!(matches!(ask(&legacy), UseAnswer::Reply(reply) if reply["status"] == "approval_required"));
+
+    let UseAnswer::Reply(request) = ask(&params) else { panic!("expected a connect request") };
+    assert_eq!(request["status"], "approval_required");
+    let statement = sc_unb64(request["statement_b64url"].as_str().unwrap());
+    let item = json!({"request_id":request["request_id"],"statement_sha256":sc_sha256_hex(&statement)});
+    let reply = route(&rig, "secret.approve", use_params(&[item], COMPUTER_FP, NOW, "version")).await;
+    assert_eq!(result(&reply)["results"][0]["outcome"], "granted");
+    assert_eq!(one_summary(&stand), "Allow the automation daily-fetch to use the App Store Connect key you connect to it.");
+}
+
+#[tokio::test]
+async fn flow_entry_release_provider_and_v1_grants_coexist_on_the_wire() {
+    use crate::secret_use::{serve_flow_approval, UseAnswer};
+    use credentials_core::catalog::PROVIDER_CATALOG;
+    use credentials_core::record::{CredentialKind, VaultRecord};
+    use subc_protocol::Principal;
+
+    const BASAL: u16 = 214;
+    let (rig, _) = setup(true, true, confirmed()).await;
+    bind_reserved_route(&rig.surface, &rig.admin, &rig.routes, BASAL, 1, "basal", "").await;
+    let row = PROVIDER_CATALOG.api_key_provider("openai").unwrap();
+    rig.store.create(row.default_id, &VaultRecord::new_static(CredentialKind::ApiKey, "fixture", b"provider-fixture".to_vec(), None)).unwrap();
+    seed_api(&rig, "key", 1);
+    let basal = Principal::Reserved { module_id: "basal".into() };
+    let legacy = secret_golden("request_flow_approval.request.api_key");
+    let mut entry = legacy.clone();
+    entry["provider"] = json!(row.key);
+    entry["target"] = json!({"scheme":"https","host":row.hosts[0],"path":"/apps"});
+    for request in [&legacy, &entry] {
+        let UseAnswer::Reply(asked) = serve_flow_approval(&rig.store, Some(&basal), request, || NOW) else { panic!("expected a flow request") };
+        let statement = sc_unb64(asked["statement_b64url"].as_str().unwrap());
+        let item = json!({"request_id":asked["request_id"],"statement_sha256":sc_sha256_hex(&statement)});
+        let approved = route(&rig, "secret.approve", use_params(&[item], COMPUTER_FP, NOW, "version")).await;
+        assert_eq!(result(&approved)["results"][0]["outcome"], "granted");
+    }
+
+    let mut named = secret_golden("use.request.flow.api_key");
+    let mut provider = named.clone();
+    provider.as_object_mut().unwrap().remove("name");
+    provider["provider"] = json!(row.key);
+    provider["target"] = json!({"scheme":"https","host":row.hosts[0],"path":"/apps/1"});
+
+    let barrier = rig.store.grant_revoke_barrier();
+    barrier.arm();
+    let binding = barrier.bind("box_flows").unwrap();
+    tokio::time::pause();
+    for (request, table) in [(&named, "secret_flow_grants"), (&provider, "flow_entry_grants")] {
+        let audit = rig.store.audit_tip().unwrap();
+        let conn = db(&rig);
+        let usage = || conn.query_row(&format!("SELECT count(*) FROM {table} WHERE first_released OR last_use_ms IS NOT NULL"), [], |r| r.get::<_, i64>(0)).unwrap();
+        let pending = rig.route(BASAL, "secret.use", request.clone()).await;
+        assert_eq!(pending.header.ty, FrameType::Response);
+        assert_eq!(result(&pending), json!({"error":{"code":"grant_revocations_pending","class":"transient"}}));
+        assert_eq!(usage(), 0);
+        assert_eq!(rig.store.audit_tip().unwrap(), audit);
+    }
+    barrier.drained(&binding);
+
+    let plain = rig.route(BASAL, "secret.use", named.clone()).await;
+    assert_eq!(plain.header.ty, FrameType::Response);
+    assert_eq!(result(&plain)["key_b64url"], sc_b64(b"fixture"));
+    let released = rig.route(BASAL, "secret.use", provider.clone()).await;
+    assert_eq!(result(&released), json!({"status":"released","kind":"agent_api_key","key_b64url":sc_b64(b"provider-fixture"),"location":"authorization_bearer"}));
+    for (request, table, expected) in [(&named, "secret_flow_grants", &plain), (&provider, "flow_entry_grants", &released)] {
+        assert_eq!(db(&rig).execute(&format!("UPDATE {table} SET provenance='operator'"), []).unwrap(), 1);
+        barrier.bind("box_flows_next").unwrap();
+        let started = tokio::time::Instant::now();
+        assert_eq!(rig.route(BASAL, "secret.use", request.clone()).await.body, expected.body);
+        assert_eq!(tokio::time::Instant::now(), started);
+    }
+    named["target"]["query"] = json!("");
+    let empty_query = rig.route(BASAL, "secret.use", named.clone()).await;
+    assert_eq!(empty_query.header.ty, FrameType::Error);
+    assert_eq!(serde_json::from_slice::<Value>(&empty_query.body).unwrap()["code"], "invalid_params");
+    named["target"]["query"] = json!("opaque=%2F");
+    assert_eq!(rig.route(BASAL, "secret.use", named).await.body, plain.body);
+
+    for (field, value) in [("name", Some(json!("key"))), ("provider", None)] {
+        let mut bad = provider.clone();
+        if let Some(value) = value { bad[field] = value; } else { bad.as_object_mut().unwrap().remove(field); }
+        let frame = rig.route(BASAL, "secret.use", bad).await;
+        assert_eq!(frame.header.ty, FrameType::Response);
+        assert_eq!(result(&frame), json!({"error":{"code":"invalid_request","class":"permanent"}}));
+    }
+    for query in [Value::Null, json!("#fragment"), json!("has space"), json!("é")] {
+        let mut bad = provider.clone();
+        bad["target"]["query"] = query;
+        let frame = rig.route(BASAL, "secret.use", bad).await;
+        assert_eq!(frame.header.ty, FrameType::Error);
+        assert_eq!(serde_json::from_slice::<Value>(&frame.body).unwrap()["code"], "invalid_params");
+    }
+    for (field, value) in [("connect_ref", Some(json!("card"))), ("method", None),
+        ("target", Some(json!({"origin":format!("https://{}", row.hosts[0])}))),
+        ("target", Some(json!({"origin":format!("https://{}", row.hosts[0]),"query":""})))] {
+        let mut bad = provider.clone();
+        if let Some(value) = value { bad[field] = value; } else { bad.as_object_mut().unwrap().remove(field); }
+        let frame = rig.route(BASAL, "secret.use", bad).await;
+        assert_eq!(frame.header.ty, FrameType::Error);
+        assert_eq!(serde_json::from_slice::<Value>(&frame.body).unwrap()["code"], "invalid_params");
+    }
+}
+
+fn sample(name: &str, method: &str, params: Value, frame: &Frame, summary: Option<&str>) {
+    let mut value = case(name, method, &frame.body);
+    value["request"]["params"] = params;
+    value["reply_frame_type"] = json!(match frame.header.ty {
+        FrameType::Response => "response",
+        FrameType::Error => "error",
+        kind => panic!("unexpected confirmation reply {kind:?}"),
+    });
+    value["summary"] = json!(summary);
+    let dir = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../credentials-module")).join("tests/vectors/desktop-confirm-v1");
+    let path = dir.join(format!("{name}.json"));
+    let bytes = serde_json::to_vec_pretty(&value).unwrap();
+    let emit = std::env::var_os("CK_EMIT_SECRET_VECTORS").is_some();
+    if emit {
+        let _guard = EMIT_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(&path, &bytes).unwrap();
+        pin_desktop_sums(&dir, true);
+    }
+    assert_eq!(
+        std::fs::read(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display())),
+        bytes,
+        "{name}"
+    );
+    if !emit {
+        pin_desktop_sums(&dir, false);
+    }
+}
+
+#[tokio::test]
+async fn desktop_confirm_secret_grant_pins_route_and_keeps_auditable_provenance() {
+    let (rig, stand) = setup(true, true, confirmed()).await;
+    seed_api(&rig, NAME, 1);
+    let item = secret_item(&rig, NAME, Some(AGENT), 1, NOW);
+    let submitted = use_params(std::slice::from_ref(&item), COMPUTER_FP, NOW, "hour");
+    let first = route(&rig, "secret.approve", submitted.clone()).await;
+    assert_eq!(
+        result(&first),
+        json!({"results":[{"request_id":item["request_id"],"outcome":"granted"}]})
+    );
+    let prompt = one_summary(&stand);
+    assert_eq!(
+        prompt,
+        "Allow agent_4444444444444444 to use the secret operations-key for an hour."
+    );
+    assert_eq!(
+        serde_json::to_value(&stand.requests.lock().unwrap()[0]).unwrap(),
+        json!({
+            "op":"operator.confirm", "summary":prompt, "route_channel":DESKTOP_CHANNEL, "route_epoch":CONFIRM_EPOCH,
+        })
+    );
+    let digest = sc_sha256_hex(&sc_unb64(submitted["envelope_b64url"].as_str().unwrap()));
+    let provenance: (String, String) = db(&rig)
+        .query_row(
+            "SELECT g.envelope_sha256, a.actor FROM secret_grants g JOIN audit_log a \
+         ON a.payload_hash=g.envelope_sha256 WHERE a.op='secret_grant_create'",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(
+        provenance,
+        (digest, format!("desktop_confirmed:{SELF_MEMBER}"))
+    );
+    let after_grant = snapshot(&rig);
+    let replay = route(&rig, "secret.approve", submitted.clone()).await;
+    assert_eq!(replay.body, first.body);
+    assert_eq!(snapshot(&rig), after_grant);
+    assert_eq!(one_summary(&stand), prompt);
+    sample(
+        "allow.confirmed",
+        "secret.approve",
+        submitted,
+        &first,
+        Some(&prompt),
+    );
+}
+
+#[tokio::test]
+async fn desktop_confirm_flow_grant_records_card_ref() {
+    let (rig, stand) = setup(true, true, confirmed()).await;
+    seed_api(&rig, NAME, 1);
+    let item = flow_item(&rig, NAME, "daily-import", 4);
+    let mut submitted = use_params(std::slice::from_ref(&item), COMPUTER_FP, NOW, "version");
+    submitted["card_ref"] = json!("flow-card");
+    let reply = route(&rig, "secret.approve", submitted.clone()).await;
+    assert_eq!(
+        result(&reply),
+        json!({"results":[{"request_id":item["request_id"],"outcome":"granted"}]})
+    );
+    let card_ref: String = db(&rig)
+        .query_row(
+            "SELECT card_ref FROM secret_flow_grants WHERE flow_id='daily-import'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(submitted["card_ref"], card_ref);
+    sample(
+        "flow-allow.confirmed",
+        "secret.approve",
+        submitted,
+        &reply,
+        Some(&one_summary(&stand)),
+    );
+}
+
+async fn assert_daemon_refusal(daemon: Value, expected: Value, vector: Option<&str>) {
+    let (rig, stand) = setup(true, true, daemon).await;
+    seed_api(&rig, NAME, 1);
+    let item = secret_item(&rig, NAME, Some(AGENT), 1, NOW);
+    let submitted = use_params(&[item], COMPUTER_FP, NOW, "hour");
+    let before = snapshot(&rig);
+    let reply = route(&rig, "secret.approve", submitted.clone()).await;
+    assert_eq!(result(&reply)["error"], expected);
+    assert_eq!(snapshot(&rig), before);
+    let summary = one_summary(&stand);
+    if let Some(vector) = vector {
+        sample(vector, "secret.approve", submitted, &reply, Some(&summary));
+    }
+}
+
+#[tokio::test]
+async fn desktop_confirm_declined_person_writes_nothing() {
+    assert_daemon_refusal(
+        refused("operator_declined", json!({"reason":"person"})),
+        json!({"code":"approval_declined","class":"permanent","reason":"person"}),
+        Some("allow.declined"),
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn desktop_confirm_declined_backoff_preserves_retry_delay_without_writing() {
+    assert_daemon_refusal(
+        refused("operator_declined", json!({"reason":"backoff", "retry_after_ms":431})),
+        json!({"code":"approval_declined","class":"permanent","reason":"backoff","retry_after_ms":431}),
+        None,
+    ).await;
+}
+
+#[tokio::test]
+async fn desktop_confirm_no_presence_writes_nothing() {
+    assert_daemon_refusal(
+        refused(
+            "operator_presence_unavailable",
+            json!({"reason":"no_presence"}),
+        ),
+        json!({"code":"approval_unavailable","class":"transient","reason":"no_presence"}),
+        Some("allow.unavailable"),
+    )
+    .await;
+}
+
+macro_rules! refusal_case {
+    ($name:ident, $op:literal, $reason:literal, $code:literal, $class:literal) => {
+        #[tokio::test]
+        async fn $name() {
+            assert_daemon_refusal(
+                refused($op, json!({"reason":$reason})),
+                json!({"code":$code,"class":$class,"reason":$reason}),
+                None,
+            ).await;
+        }
+    };
+}
+
+refusal_case!(
+    desktop_confirm_route_closed,
+    "operator_declined",
+    "route_closed",
+    "approval_declined",
+    "permanent"
+);
+refusal_case!(
+    desktop_confirm_module_closed,
+    "operator_declined",
+    "module_closed",
+    "approval_declined",
+    "permanent"
+);
+refusal_case!(
+    desktop_confirm_caller_cancelled,
+    "operator_declined",
+    "caller_cancelled",
+    "approval_declined",
+    "permanent"
+);
+refusal_case!(
+    desktop_confirm_timeout,
+    "operator_presence_unavailable",
+    "timeout",
+    "approval_unavailable",
+    "transient"
+);
+refusal_case!(
+    desktop_confirm_module_limit,
+    "operator_presence_unavailable",
+    "module_limit",
+    "approval_unavailable",
+    "transient"
+);
+refusal_case!(
+    desktop_confirm_queue_full,
+    "operator_presence_unavailable",
+    "queue_full",
+    "approval_unavailable",
+    "transient"
+);
+refusal_case!(
+    desktop_confirm_queue_wait,
+    "operator_presence_unavailable",
+    "queue_wait",
+    "approval_unavailable",
+    "transient"
+);
+refusal_case!(
+    desktop_confirm_provider_stuck,
+    "operator_presence_unavailable",
+    "provider_stuck",
+    "approval_unavailable",
+    "transient"
+);
+refusal_case!(
+    desktop_confirm_unsupported_platform,
+    "operator_presence_unavailable",
+    "unsupported_platform",
+    "approval_unavailable",
+    "transient"
+);
+refusal_case!(
+    desktop_confirm_provider_error,
+    "operator_presence_unavailable",
+    "provider_error",
+    "approval_unavailable",
+    "transient"
+);
+
+#[tokio::test]
+async fn desktop_confirm_summary_invalid_is_store_error() {
+    let error = credentials_core::agent_secret::SecretError::StoreError.body();
+    assert_daemon_refusal(
+        refused("operator_summary_invalid", Value::Null),
+        error["error"].clone(),
+        None,
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn desktop_confirm_not_permitted_is_store_error() {
+    let error = credentials_core::agent_secret::SecretError::StoreError.body();
+    assert_daemon_refusal(
+        refused("operator_request_not_permitted", Value::Null),
+        error["error"].clone(),
+        None,
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn desktop_confirm_unknown_outcome_is_not_confirmation() {
+    assert_daemon_refusal(
+        json!({"op":"operator.confirm","outcome":"not-confirmed"}),
+        json!({"code":"approval_unavailable","class":"transient","reason":"provider_error"}),
+        None,
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn desktop_confirm_not_home_names_the_remedy_without_prompting() {
+    let (rig, stand) = setup(true, true, confirmed()).await;
+    rig.set_home(Some(HOME_MEMBER));
+    let submitted = params(json!({}));
+    let before = snapshot(&rig);
+    let reply = route(&rig, "secret.approve", submitted.clone()).await;
+    assert_eq!(
+        result(&reply),
+        json!({"error":{"code":"secret_home_elsewhere","class":"permanent","remedy_member":HOME_MEMBER}})
+    );
+    no_prompt(&stand);
+    assert_eq!(snapshot(&rig), before);
+    sample("allow.not-home", "secret.approve", submitted, &reply, None);
+}
+
+#[tokio::test]
+async fn desktop_confirm_without_a_self_member_refuses_without_prompting() {
+    let (rig, stand) = setup(true, true, confirmed()).await;
+    db(&rig)
+        .execute(
+            "DELETE FROM settings WHERE name='federation.self_member'",
+            [],
+        )
+        .unwrap();
+    let before = snapshot(&rig);
+    let reply = route(&rig, "secret.approve", params(json!({}))).await;
+    assert_eq!(result(&reply)["error"]["code"], "secret_setup_incomplete");
+    no_prompt(&stand);
+    assert_eq!(snapshot(&rig), before);
+}
+
+#[tokio::test]
+async fn desktop_confirm_wrong_fingerprint_is_refused_before_prompting() {
+    let (rig, stand) = setup(true, true, confirmed()).await;
+    rig.store_old_unsigned_approval_setting();
+    seed_api(&rig, NAME, 1);
+    let now = sc_now_ms();
+    let item = secret_item(&rig, NAME, Some(AGENT), 1, now);
+    let before = snapshot(&rig);
+    let submitted = use_params(&[item], DEV_FP, now, "hour");
+    let reply = route(&rig, "secret.approve", submitted).await;
+    assert_eq!(result(&reply)["error"]["code"], "approval_invalid");
+    no_prompt(&stand);
+    assert_eq!(snapshot(&rig), before);
+}
+
+#[tokio::test]
+async fn desktop_confirm_request_consumed_during_prompt_is_refused_without_writing() {
+    let path: Arc<std::sync::OnceLock<std::path::PathBuf>> = Arc::default();
+    let after_consume: Arc<std::sync::OnceLock<Snapshot>> = Arc::default();
+    let consume = {
+        let (path, after_consume) = (Arc::clone(&path), Arc::clone(&after_consume));
+        move || {
+            let conn = rusqlite::Connection::open(path.get().unwrap()).unwrap();
+            assert_eq!(
+                conn.execute("UPDATE secret_pending_requests SET consumed=1", [])
+                    .unwrap(),
+                1
+            );
+            after_consume.set(snapshot_conn(&conn)).unwrap();
+        }
+    };
+    let (rig, stand) = setup_with_hook(true, true, confirmed(), Some(Box::new(consume))).await;
+    path.set(rig.db_path.clone()).unwrap();
+    seed_api(&rig, NAME, 1);
+    let item = secret_item(&rig, NAME, Some(AGENT), 1, NOW);
+    let submitted = use_params(std::slice::from_ref(&item), COMPUTER_FP, NOW, "hour");
+    let reply = route(&rig, "secret.approve", submitted).await;
+    assert_eq!(
+        result(&reply),
+        json!({"results":[{"request_id":item["request_id"],"outcome":"refused","code":"approval_invalid"}]})
+    );
+    assert_eq!(&snapshot(&rig), after_consume.get().unwrap());
+    one_summary(&stand);
+}
+
+#[tokio::test]
+async fn desktop_confirm_switch_off_and_unstamped_refusals_do_not_prompt() {
+    for (name, stamped, enabled) in [
+        ("allow.switch-off", true, false),
+        ("allow.unstamped", false, true),
+    ] {
+        let (rig, stand) = setup(stamped, enabled, confirmed()).await;
+        seed_api(&rig, NAME, 1);
+        let item = secret_item(&rig, NAME, Some(AGENT), 1, NOW);
+        let submitted = use_params(&[item], COMPUTER_FP, NOW, "hour");
+        let before = snapshot(&rig);
+        let reply = if stamped {
+            route(&rig, "secret.approve", submitted.clone()).await
+        } else {
+            rig.route_at(DESKTOP_CHANNEL, CONFIRM_EPOCH, "secret.approve", submitted.clone())
+                .await
+        };
+        if stamped {
+            assert_eq!(result(&reply)["error"]["code"], "not_found");
+        } else {
+            assert_operator_carrier_required(reply.header.ty, &reply.body, "secret.approve");
+            for method in [secret_phone::OP_ACCESS_APPROVE, secret_phone::DELETE_OP] {
+                let other = rig
+                    .route_at(DESKTOP_CHANNEL, CONFIRM_EPOCH, method, submitted.clone())
+                    .await;
+                assert_eq!(other.header.ty, reply.header.ty, "{method}");
+                assert_eq!(other.body, reply.body, "{method}");
+            }
+        }
+        no_prompt(&stand);
+        assert_eq!(snapshot(&rig), before);
+        sample(name, "secret.approve", submitted, &reply, None);
+    }
+}
+
+/// Every approval method of the trusted desktop, with an unsigned envelope that names this
+/// computer.
+fn unsigned_approvals(rig: &Rig, item: &Value) -> Vec<(&'static str, Value)> {
+    vec![
+        (
+            "secret.approve",
+            use_params(std::slice::from_ref(item), COMPUTER_FP, NOW, "hour"),
+        ),
+        (
+            secret_phone::OP_ACCESS_APPROVE,
+            access_params(rig, &added_access(), "old-setting-key-01", 2),
+        ),
+        (
+            secret_phone::DELETE_OP,
+            delete_params(std::slice::from_ref(item), NOW + 600_000),
+        ),
+    ]
+}
+
+fn naming_fingerprint(submitted: &Value, fingerprint: &str) -> Value {
+    let bytes = sc_unb64(submitted["envelope_b64url"].as_str().unwrap());
+    let mut envelope: Value = serde_json::from_slice(&bytes).unwrap();
+    envelope["device_fingerprint"] = json!(fingerprint);
+    params(envelope)
+}
+
+/// Older vaults could store `secret.dev_desktop_approvals = true` and then took an approval
+/// from the trusted desktop with no signature and no question. The stored value must do
+/// nothing: without the confirmation switch every method answers its plain refusal, and with
+/// it nothing is granted until the person has answered.
+#[tokio::test]
+async fn a_stored_unsigned_approval_setting_never_grants_silently() {
+    let (rig, stand) = setup(true, false, confirmed()).await;
+    rig.store_old_unsigned_approval_setting();
+    // An access request is filed only where somebody could approve it.
+    seed_phone(&rig);
+    seed_api(&rig, NAME, 1);
+    let item = secret_item(&rig, NAME, Some(AGENT), 1, NOW);
+    for (method, submitted) in unsigned_approvals(&rig, &item) {
+        let before = snapshot(&rig);
+        for request in [
+            naming_fingerprint(&submitted, DEV_FP),
+            submitted,
+            json!({"envelope_b64url":"not-base64!"}),
+        ] {
+            let reply = route(&rig, method, request).await;
+            assert_eq!(
+                std::str::from_utf8(&reply.body).unwrap(),
+                r#"{"result":{"error":{"class":"permanent","code":"not_found"}}}"#,
+                "{method}"
+            );
+        }
+        assert_eq!(snapshot(&rig), before, "{method}");
+    }
+    no_prompt(&stand);
+
+    let declined = refused("operator_declined", json!({"reason":"person"}));
+    let (rig, stand) = setup(true, true, declined).await;
+    rig.store_old_unsigned_approval_setting();
+    seed_api(&rig, NAME, 1);
+    let item = secret_item(&rig, NAME, Some(AGENT), 1, NOW);
+    let before = snapshot(&rig);
+    let approve = |fingerprint| use_params(std::slice::from_ref(&item), fingerprint, NOW, "hour");
+    let reply = route(&rig, "secret.approve", approve(DEV_FP)).await;
+    assert_eq!(result(&reply)["error"]["code"], "approval_invalid");
+    no_prompt(&stand);
+    let reply = route(&rig, "secret.approve", approve(COMPUTER_FP)).await;
+    assert_eq!(result(&reply)["error"]["code"], "approval_declined");
+    one_summary(&stand);
+    assert_eq!(snapshot(&rig), before);
+}
+
+#[tokio::test]
+async fn desktop_confirm_secret_home_fingerprint_matches_approval_admission() {
+    for (mode, confirm_enabled, expected_fp) in
+        [("confirm", true, Some(COMPUTER_FP)), ("off", false, None)]
+    {
+        let (rig, stand) = setup(true, confirm_enabled, confirmed()).await;
+        rig.store_old_unsigned_approval_setting();
+        let home = route(&rig, secret_phone::HOME_OP, json!({})).await;
+        let approval = &result(&home)["desktop_approval"];
+        assert_eq!(approval, &json!({"mode":mode,"device_fingerprint":expected_fp}));
+        let reported_fp = approval["device_fingerprint"].as_str();
+
+        seed_api(&rig, NAME, 1);
+        let item = secret_item(&rig, NAME, Some(AGENT), 1, NOW);
+        let before = snapshot(&rig);
+        for fingerprint in [COMPUTER_FP, DEV_FP] {
+            if Some(fingerprint) != reported_fp {
+                let submitted = use_params(std::slice::from_ref(&item), fingerprint, NOW, "hour");
+                let reply = route(&rig, "secret.approve", submitted).await;
+                let expected_code = if reported_fp.is_some() { "approval_invalid" } else { "not_found" };
+                assert_eq!(result(&reply)["error"]["code"], expected_code, "{mode}");
+                assert_eq!(snapshot(&rig), before, "{mode}");
+                no_prompt(&stand);
+            }
+        }
+        if let Some(fingerprint) = reported_fp {
+            let submitted = use_params(std::slice::from_ref(&item), fingerprint, NOW, "hour");
+            let reply = route(&rig, "secret.approve", submitted).await;
+            assert_eq!(
+                result(&reply),
+                json!({"results":[{"request_id":item["request_id"],"outcome":"granted"}]}),
+                "{mode}",
+            );
+        }
+        assert_eq!(stand.requests.lock().unwrap().len(), usize::from(confirm_enabled), "{mode}");
+    }
+}
+
+#[tokio::test]
+async fn desktop_confirm_secret_home_reports_local_mode_even_when_home_is_remote() {
+    let (rig, stand) = setup(true, true, confirmed()).await;
+    rig.set_home(Some(HOME_MEMBER));
+    let home = route(&rig, secret_phone::HOME_OP, json!({})).await;
+    let home = result(&home);
+    assert_eq!(home, json!({"home":false,"home_member_id":HOME_MEMBER,
+        "desktop_approval":{"mode":"confirm","device_fingerprint":COMPUTER_FP}}));
+
+    let fingerprint = home["desktop_approval"]["device_fingerprint"].as_str().unwrap();
+    let submitted = use_params(&[], fingerprint, NOW, "hour");
+    let reply = route(&rig, "secret.approve", submitted).await;
+    assert_eq!(result(&reply), json!({"error":{"code":"secret_home_elsewhere",
+        "class":"permanent","remedy_member":HOME_MEMBER}}));
+    no_prompt(&stand);
+}
+
+#[tokio::test]
+async fn desktop_confirm_delete_pins_count_and_authority() {
+    let (rig, stand) = setup(true, true, confirmed()).await;
+    seed_api(&rig, NAME, 1);
+    let item = secret_item(&rig, NAME, Some(AGENT), 1, NOW);
+    let grant = route(
+        &rig,
+        "secret.approve",
+        use_params(&[item], COMPUTER_FP, NOW, "hour"),
+    )
+    .await;
+    assert_eq!(result(&grant)["results"][0]["outcome"], "granted");
+    stand.requests.lock().unwrap().clear();
+    seed_phone(&rig);
+    let (item, expiry) = delete_item(&rig, NAME, 2);
+    let submitted = delete_params(&[item], expiry);
+    let reply = route(&rig, "secret.delete", submitted.clone()).await;
+    assert_eq!(result(&reply)["results"][0]["outcome"], "granted");
+    let summary = one_summary(&stand);
+    assert_eq!(
+        summary,
+        "Delete the secret operations-key and its 1 grants."
+    );
+    assert!(!db(&rig)
+        .query_row("SELECT EXISTS(SELECT 1 FROM agent_secrets)", [], |row| row
+            .get::<_, bool>(
+            0
+        ))
+        .unwrap());
+    let digest = sc_sha256_hex(&sc_unb64(submitted["envelope_b64url"].as_str().unwrap()));
+    let audit: (String, String) = db(&rig)
+        .query_row(
+            "SELECT actor, payload_hash FROM audit_log WHERE op='secret_delete'",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(audit, (format!("desktop_confirmed:{SELF_MEMBER}"), digest));
+    sample(
+        "delete.confirmed",
+        "secret.delete",
+        submitted,
+        &reply,
+        Some(&summary),
+    );
+}
+
+fn added_access() -> AdminOpBody {
+    serde_json::from_value(json!({"op":"admin.grant_create_v2","v":2,"principal_kind":"reserved",
+        "principal_id":"sample-module","selector_kind":"exact","selector":"apikey:openai","operation":"read"})).unwrap()
+}
+
+fn access_params(rig: &Rig, op: &AdminOpBody, key: &str, id: u8) -> Value {
+    EncryptedStore::fix_access_request_id_for_test(key, &format!("b{id:063x}"));
+    let AccessRequestOutcome::File(filing) = rig.store.request_access(key, op, || NOW).unwrap()
+    else {
+        panic!("access request not filed");
+    };
+    params(
+        json!({"decision":"allow","device_fingerprint":COMPUTER_FP,"issued_at_ms":NOW,
+        "request_id":filing.request_id,"statement_sha256":sc_sha256_hex(&sc_unb64(&filing.statement_b64url)),
+        "v":"ck-vault-access-envelope/v1"}),
+    )
+}
+
+fn batch_item(kind: &str, mut envelope: Value) -> Value {
+    envelope["kind"] = json!(kind);
+    envelope
+}
+
+fn batch_flow(item: Value) -> Value {
+    batch_item("flow", use_params(&[item], COMPUTER_FP, NOW, "version"))
+}
+
+async fn batch(rig: &Rig, items: &[Value]) -> Frame {
+    route_frame(rig, crate::desktop_confirm::BATCH_OP, json!({"items":items})).await
+}
+
+fn batch_code(frame: &Frame, code: &str) {
+    if code == "invalid_params" {
+        assert_eq!(frame.header.ty, FrameType::Error);
+        assert_eq!(serde_json::from_slice::<Value>(&frame.body).unwrap()["code"], code);
+    } else {
+        assert_eq!(frame.header.ty, FrameType::Response);
+        assert_eq!(result(frame)["error"]["code"], code);
+    }
+}
+
+fn batch_sample(name: &str, items: &[Value], reply: &Frame, summary: Option<&str>) {
+    let path = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../credentials-module"))
+        .join(format!("tests/fixtures/connect-flow-v1/batch-{name}.json"));
+    let mut sample = json!({
+        "method":crate::desktop_confirm::BATCH_OP,"params":{"items":items},
+        "frame":if reply.header.ty == FrameType::Response {"Response"} else {"Error"},
+        "body":serde_json::from_slice::<Value>(&reply.body).unwrap(),"summary":summary,
+    });
+    sample.sort_all_objects();
+    let mut bytes = serde_json::to_vec_pretty(&sample).unwrap();
+    bytes.push(b'\n');
+    if std::env::var_os("CK_EMIT_SECRET_VECTORS").is_some() {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, bytes).unwrap();
+    } else {
+        assert_eq!(std::fs::read(path).unwrap(), bytes);
+    }
+}
+
+#[test]
+fn desktop_approval_batch_count_accepts_32_and_refuses_33_and_empty() {
+    let item = json!({"kind":"access", "envelope_b64url":"YQ"});
+    let parse = crate::secret_phone::parse_desktop_approval_batch;
+    for count in [1, 32] {
+        assert_eq!(parse(&json!({"items":vec![item.clone();count]})).unwrap().len(), count);
+    }
+    for count in [0, 33] {
+        assert_eq!(parse(&json!({"items":vec![item.clone();count]})).err(), Some(agent_secret::SecretError::InvalidParams));
+    }
+}
+
+#[tokio::test]
+async fn desktop_approval_batch_confirms_three_and_never_replays() {
+    let (rig, stand) = setup(true, true, confirmed()).await;
+    seed_api(&rig, "first-key", 1);
+    seed_api(&rig, "second-key", 2);
+    let mut first = batch_flow(flow_item(&rig, "first-key", "flow watcher", 1));
+    first["card_ref"] = json!("card-fixture");
+    let items = [
+        first,
+        batch_flow(flow_item(&rig, "second-key", "flow watcher", 2)),
+        batch_item("access", access_params(&rig, &added_access(), "batch-three-mixed-001", 3)),
+    ];
+    let reply = batch(&rig, &items).await;
+    assert_eq!(result(&reply), json!({"status":"approved","applied":3}));
+    let summary = one_summary(&stand);
+    assert_eq!(summary, "Approve 3 vault permissions");
+    assert_eq!(serde_json::to_value(&stand.requests.lock().unwrap()[0]).unwrap().get("kind"), None);
+    batch_sample("approved", &items, &reply, Some(&summary));
+    let conn = db(&rig);
+    let rows = conn.prepare("SELECT op,actor FROM audit_log WHERE op IN ('secret_grant_create','access_approval') ORDER BY rowid").unwrap()
+        .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))).unwrap()
+        .collect::<rusqlite::Result<Vec<_>>>().unwrap();
+    assert_eq!(rows.iter().map(|(op, _)| op.as_str()).collect::<Vec<_>>(), ["secret_grant_create","secret_grant_create","access_approval"]);
+    assert!(rows.iter().all(|(_, actor)| actor == &format!("desktop_confirmed:{SELF_MEMBER}")));
+    let before = snapshot(&rig);
+    let replay = batch(&rig, &items).await;
+    batch_code(&replay, "already_decided");
+    batch_sample("already-decided", &items, &replay, None);
+    let access_replay = batch(&rig, &items[2..]).await;
+    batch_code(&access_replay, "already_decided");
+    one_summary(&stand);
+    assert_eq!(snapshot(&rig), before);
+}
+
+#[tokio::test]
+async fn desktop_approval_batch_compares_grammar_before_ordered_single_checks() {
+    let (rig, stand) = setup(true, true, confirmed()).await;
+    seed_api(&rig, NAME, 1);
+    let access = access_params(&rig, &added_access(), "batch-grammar-order-01", 1);
+    assert_eq!(result(&route(&rig, "access.approve", access.clone()).await)["state"], "approved");
+    stand.requests.lock().unwrap().clear();
+    let decided = batch_item("access", access.clone());
+    let flow = flow_item(&rig, NAME, "same flow", 2);
+    let valid = batch_flow(flow.clone());
+    let agent = secret_item(&rig, NAME, Some(AGENT), 3, NOW);
+    let mut bogus = flow.clone();
+    bogus["statement_sha256"] = json!("f".repeat(64));
+    let invalid_statement = batch_flow(bogus);
+    let mut unknown_key = valid.clone();
+    unknown_key["unknown"] = json!(true);
+    let mut deny_access: Value = serde_json::from_slice(&sc_unb64(access["envelope_b64url"].as_str().unwrap())).unwrap();
+    deny_access["decision"] = json!("deny");
+    let mut deny_flow: Value = serde_json::from_slice(&sc_unb64(valid["envelope_b64url"].as_str().unwrap())).unwrap();
+    deny_flow["decision"] = json!("deny");
+    let malformed = [
+        unknown_key,
+        batch_flow(agent.clone()),
+        batch_item("flow", use_params(std::slice::from_ref(&agent), COMPUTER_FP, NOW, "hour")),
+        batch_item("flow", use_params(&[flow.clone(), agent], COMPUTER_FP, NOW, "version")),
+        batch_item("flow", use_params(std::slice::from_ref(&flow), COMPUTER_FP, NOW, "permanent")),
+        batch_item("flow", params(deny_flow)),
+        batch_item("access", params(deny_access)),
+        valid.clone(),
+    ];
+    let before = snapshot(&rig);
+    for bad in malformed {
+        batch_code(&batch(&rig, &[decided.clone(), valid.clone(), bad]).await, "invalid_params");
+    }
+    let items = [decided.clone(), invalid_statement.clone(), json!({"kind":"access", "envelope_b64url":"not-base64!"})];
+    let invalid = batch(&rig, &items).await;
+    batch_code(&invalid, "invalid_params");
+    batch_sample("invalid-params", &items, &invalid, None);
+    batch_code(&batch(&rig, &[decided.clone(), invalid_statement.clone()]).await, "already_decided");
+    batch_code(&batch(&rig, &[invalid_statement, decided]).await, "approval_invalid");
+    no_prompt(&stand);
+    assert_eq!(snapshot(&rig), before);
+}
+
+#[tokio::test]
+async fn desktop_approval_batch_off_and_declined_write_nothing() {
+    let (rig, stand) = setup(true, false, confirmed()).await;
+    rig.store_old_unsigned_approval_setting();
+    let items = [json!({"bogus":"not parsed"})];
+    let before = snapshot(&rig);
+    let reply = batch(&rig, &items).await;
+    assert_eq!(result(&reply), json!({"error":{"code":"not_found","class":"permanent"}}));
+    batch_sample("off", &items, &reply, None);
+    no_prompt(&stand);
+    assert_eq!(snapshot(&rig), before);
+
+    let (rig, stand) = setup(false, true, confirmed()).await;
+    assert_eq!(result(&batch(&rig, &items).await), json!({"error":{"code":"not_found","class":"permanent"}}));
+    no_prompt(&stand);
+
+    let (rig, stand) = setup(true, true, refused("operator_declined", json!({"reason":"person"}))).await;
+    seed_api(&rig, NAME, 1);
+    let long = "a".repeat(255);
+    let items = [batch_flow(flow_item(&rig, NAME, &long, 1))];
+    let before = snapshot(&rig);
+    let reply = batch(&rig, &items).await;
+    assert_eq!(result(&reply), json!({"error":{"code":"approval_declined","class":"permanent","reason":"person"}}));
+    let summary = one_summary(&stand);
+    assert_eq!(summary.chars().count(), 200);
+    assert_eq!(summary, format!("Approve 1 vault permission for {}…", "a".repeat(168)));
+    batch_sample("declined", &items, &reply, Some(&summary));
+    assert_eq!(snapshot(&rig), before);
+}
+
+#[tokio::test]
+async fn desktop_approval_batch_revoked_during_prompt_is_stale_without_writes() {
+    let during: Arc<std::sync::OnceLock<Box<dyn Fn() + Send + Sync>>> = Arc::default();
+    let (rig, stand) = setup_with_hook(true, true, confirmed(), Some(Box::new({
+        let during = Arc::clone(&during);
+        move || during.get().unwrap()()
+    }))).await;
+    seed_api(&rig, NAME, 1);
+    let call = batch_flow_call(NAME, "one flow", "separate-install", api_target());
+    let other = rig.store.secret_request_flow_approval(&call, || NOW).unwrap().reply;
+    let items = [
+        batch_item("access", access_params(&rig, &added_access(), "batch-stale-during-01", 1)),
+        batch_flow(flow_item(&rig, NAME, "another flow", 2)),
+        batch_flow(pin_request_id(&rig, other, 3)),
+    ];
+    let after_revoke = Arc::new(std::sync::OnceLock::new());
+    assert!(during.set(Box::new({
+        let (store, path, after_revoke) = (Arc::clone(&rig.store), rig.db_path.clone(), Arc::clone(&after_revoke));
+        move || {
+            store.revoke_flow_grants("separate-install", Some(1)).unwrap();
+            after_revoke.set(snapshot_conn(&rusqlite::Connection::open(&path).unwrap())).unwrap();
+        }
+    })).is_ok());
+    let reply = batch(&rig, &items).await;
+    assert_eq!(result(&reply), json!({"error":{"code":"approval_stale","class":"permanent"}}));
+    let summary = one_summary(&stand);
+    assert_eq!(summary, "Approve 3 vault permissions");
+    batch_sample("stale", &items, &reply, Some(&summary));
+    assert_eq!(&snapshot(&rig), after_revoke.get().unwrap());
+    let conn = db(&rig);
+    assert_eq!(conn.query_row("SELECT state FROM access_requests", [], |r| r.get::<_, String>(0)).unwrap(), "pending");
+    assert_eq!(conn.query_row("SELECT consumed FROM secret_pending_requests", [], |r| r.get::<_, i64>(0)).unwrap(), 0);
+}
+
+#[tokio::test]
+async fn desktop_approval_batch_entry_and_extended_flow_are_not_duplicates() {
+    use credentials_core::{catalog::PROVIDER_CATALOG, record::{CredentialKind, VaultRecord}, store::EntryApprovalSelector};
+    let (rig, stand) = setup(true, true, confirmed()).await;
+    rig.store.set_secret_multi_host_audited(true, AuditCtx::admin(AuditOp::SecretMultiHostSet)).unwrap();
+    let row = PROVIDER_CATALOG.api_key_provider("openai").unwrap();
+    let host = row.hosts[0];
+    rig.store.create(row.default_id, &VaultRecord::new_static(CredentialKind::ApiKey, "fixture", b"fixture entry".to_vec(), None)).unwrap();
+    rig.store.secret_put_audited(&agent_secret::SecretPut { port: None,
+        name: NAME.into(), kind: "agent_api_key".into(), host: None, path_prefix: None,
+        location: Some("authorization_bearer".into()), origin: None,
+        rules: Some(json!([{"host":host},{"host":api_host()}])), origins: None, program: None,
+        r#use: None, targets: None,
+        material_b64url: sc_b64(agent_secret::deposit_plaintext(&SecretMaterial::ApiKey(credentials_core::secret::Secret::new(b"fixture-service-key".to_vec()))).expose()),
+    }, "fixture").unwrap();
+    let mut call = batch_flow_call(NAME, "one watcher", "install-one", UseTarget::ApiKey {
+        scheme:"https".into(), host:host.into(), port:443, path:"/apps".into(),
+        query: None,
+    });
+    let request = rig.store.secret_request_flow_approval(&call, || NOW).unwrap().reply;
+    let statement = sc_unb64(request["statement_b64url"].as_str().unwrap());
+    assert_eq!(serde_json::from_slice::<Value>(&statement).unwrap()["v"], "ck-secret-flow-statement/v3");
+    let named = batch_flow(pin_request_id(&rig, request, 1));
+    let selector = EntryApprovalSelector::Credential(row.default_id.into());
+    let entry = |call: &SecretFlowApproval| {
+        let pending = rig.store.request_entry_flow_approval(call, &selector, PROVIDER_CATALOG, || NOW).unwrap();
+        assert_eq!(pending["status"], "approval_required");
+        let statement = sc_unb64(pending["statement_b64url"].as_str().unwrap());
+        batch_flow(json!({"request_id":pending["request_id"],"statement_sha256":sc_sha256_hex(&statement)}))
+    };
+    let first = entry(&call);
+    let UseTarget::ApiKey { path, .. } = &mut call.target else { unreachable!() };
+    *path = "/next".into();
+    let second = entry(&call);
+    assert_ne!(first, second);
+    let before = snapshot(&rig);
+    batch_code(&batch(&rig, &[first.clone(), second]).await, "invalid_params");
+    no_prompt(&stand);
+    assert_eq!(snapshot(&rig), before);
+
+    let reply = batch(&rig, &[named, first]).await;
+    assert_eq!(result(&reply), json!({"status":"approved","applied":2}));
+    assert_eq!(one_summary(&stand), "Approve 2 vault permissions for one watcher");
+    let permissions = rig.store.secret_permissions_list(None, NOW).unwrap();
+    assert_eq!(permissions["grants"].as_array().unwrap().len(), 2);
+    assert_eq!(permissions["grants"][1]["subject_label"], format!("OpenAI (API Key) key {}", row.default_id));
+    assert_ne!(permissions["grants"][0]["id"], permissions["grants"][1]["id"]);
+}
+
+#[tokio::test]
+async fn desktop_confirm_access_grant_is_approved() {
+    let (rig, stand) = setup(true, true, confirmed()).await;
+    let submitted = access_params(&rig, &added_access(), "desktop-confirm-access-grant-01", 1);
+    let reply = route(&rig, "access.approve", submitted.clone()).await;
+    let body = result(&reply);
+    assert_eq!(body["state"], "approved", "{body}");
+    let summary = one_summary(&stand);
+    assert_eq!(summary, "Give sample-module read access to apikey:openai.");
+    let actor: String = db(&rig)
+        .query_row(
+            "SELECT actor FROM audit_log WHERE op='access_approval'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(actor, format!("desktop_confirmed:{SELF_MEMBER}"));
+    sample(
+        "access.confirmed",
+        "access.approve",
+        submitted,
+        &reply,
+        Some(&summary),
+    );
+}
+
+#[tokio::test]
+async fn desktop_confirm_uses_channel_zero_and_rejects_noncanonical_success_shape() {
+    let (writer, mut frames) = mpsc::channel(1);
+    let control = crate::federation::outbound::RegistrationClaims::new(writer);
+    for (reply, should_confirm) in [
+        (confirmed(), true),
+        (
+            json!({"op":"operator.confirm","outcome":"confirmed","unexpected":true}),
+            false,
+        ),
+    ] {
+        let ask = control.confirm(OperatorConfirmRequest::new(
+            "Allow a test operation.",
+            DESKTOP_CHANNEL,
+            CONFIRM_EPOCH,
+        ));
+        let answer = async {
+            let frame = frames.recv().await.unwrap();
+            assert_eq!(frame.header.ty, FrameType::Request);
+            assert_eq!((frame.header.channel, frame.header.epoch), (0, 0));
+            assert_eq!(
+                serde_json::from_slice::<Value>(&frame.body).unwrap(),
+                json!({
+                    "op":"operator.confirm","summary":"Allow a test operation.",
+                    "route_channel":DESKTOP_CHANNEL,"route_epoch":CONFIRM_EPOCH,
+                })
+            );
+            let reply = Frame::build(
+                FrameType::Response,
+                control_flags(),
+                0,
+                0,
+                frame.header.corr,
+                serde_json::to_vec(&reply).unwrap(),
+            )
+            .unwrap();
+            assert!(control.dispatch(&reply));
+        };
+        let (reply, ()) = tokio::join!(ask, answer);
+        assert_eq!(reply.is_ok(), should_confirm);
+    }
+}
+
+fn plugin_op(rig: &Rig, label: &str, display_name: Option<&str>) -> AdminOpBody {
+    use credentials_core::enrollment::{
+        enrollment_secret_hash, RequestedGrant, RequestedGrantSelector,
+    };
+    let token = sc_sha256_hex(label.as_bytes());
+    let proposal = rig
+        .store
+        .propose_enrollment_with_requested_grants_by(
+            None,
+            label,
+            &enrollment_secret_hash(&token).unwrap(),
+            display_name,
+            Some(&[RequestedGrant {
+                selector: RequestedGrantSelector::Exact("apikey:openai".into()),
+                operation: credentials_core::store::GrantOperation::Read,
+            }]),
+        )
+        .unwrap();
+    db(rig).execute("UPDATE pending_enrollments SET created_at_ms = ?1, expires_at_ms = ?2 WHERE request_id = ?3",
+        rusqlite::params![NOW, NOW + 600_000, proposal.request_id]).unwrap();
+    serde_json::from_value(json!({"op":"admin.enroll_approve","v":2,"final_name":label,"request_id":proposal.request_id,"grant_requested":true})).unwrap()
+}
+
+async fn expect_summary(rig: &Rig, stand: &StandIn, method: &str, params: Value, expected: &str) {
+    // Refusing at the prompt leaves the pending requests available for the other cases.
+    let before = snapshot(rig);
+    let reply = route(rig, method, params).await;
+    assert_eq!(
+        result(&reply)["error"]["code"],
+        "approval_declined",
+        "{method}: {expected}"
+    );
+    assert_eq!(one_summary(stand), expected);
+    stand.requests.lock().unwrap().clear();
+    assert_eq!(snapshot(rig), before);
+}
+
+#[tokio::test]
+async fn desktop_confirm_summary_uses_stored_requests_for_each_card() {
+    let (rig, stand) = setup(
+        true,
+        true,
+        refused("operator_declined", json!({"reason":"person"})),
+    )
+    .await;
+    seed_api(&rig, NAME, 1);
+    seed_api(&rig, "secondary-key", 2);
+    let a = secret_item(&rig, NAME, Some(AGENT), 1, NOW);
+    let b = secret_item(&rig, "secondary-key", None, 2, NOW);
+    let c = secret_item(&rig, NAME, None, 3, NOW);
+    let mut submitted = use_params(std::slice::from_ref(&a), COMPUTER_FP, NOW, "once");
+    submitted["card_ref"] = json!("caller-summary");
+    expect_summary(
+        &rig,
+        &stand,
+        "secret.approve",
+        submitted,
+        "Allow agent_4444444444444444 to use the secret operations-key once.",
+    )
+    .await;
+    for (duration, expected) in [
+        ("session", "for a day"),
+        ("permanent", "until you revoke it"),
+    ] {
+        expect_summary(
+            &rig,
+            &stand,
+            "secret.approve",
+            use_params(std::slice::from_ref(&b), COMPUTER_FP, NOW, duration),
+            &format!("Allow prefrontal to use the secret secondary-key {expected}."),
+        )
+        .await;
+    }
+    expect_summary(
+        &rig,
+        &stand,
+        "secret.approve",
+        use_params(&[a, b, c], COMPUTER_FP, NOW, "hour"),
+        "Approve 3 requests from 2 different askers to use 2 secrets for an hour: operations-key, secondary-key",
+    )
+    .await;
+    let flow = flow_item(&rig, NAME, "daily-import", 4);
+    expect_summary(
+        &rig,
+        &stand,
+        "secret.approve",
+        use_params(&[flow], COMPUTER_FP, NOW, "version"),
+        "Allow the automation daily-import to use the secret operations-key.",
+    )
+    .await;
+    seed_phone(&rig);
+    let (delete_a, expiry) = delete_item(&rig, NAME, 5);
+    let (delete_b, _) = delete_item(&rig, "secondary-key", 6);
+    expect_summary(
+        &rig,
+        &stand,
+        "secret.delete",
+        delete_params(&[delete_a, delete_b], expiry),
+        "Delete 2 secrets and their 0 grants: operations-key, secondary-key",
+    )
+    .await;
+    for (label, display, id) in [
+        ("named-plugin", Some("Visible Plugin"), 2),
+        ("plain-plugin", None, 3),
+    ] {
+        let op = plugin_op(&rig, label, display);
+        let submitted = access_params(&rig, &op, &format!("desktop-confirm-access-{label}"), id);
+        expect_summary(
+            &rig,
+            &stand,
+            "access.approve",
+            submitted,
+            &format!(
+                "Approve the plugin {} with 1 permissions.",
+                display.unwrap_or(label)
+            ),
+        )
+        .await;
+    }
+}
+
+#[tokio::test]
+async fn desktop_confirm_summary_accepts_200_scalars_and_shortens_201() {
+    let (rig, stand) = setup(
+        true,
+        true,
+        refused("operator_declined", json!({"reason":"person"})),
+    )
+    .await;
+    seed_api(&rig, NAME, 1);
+    let prefix = "Allow the automation ";
+    let suffix = " to use the secret operations-key.";
+    let allowed = 200 - prefix.chars().count() - suffix.chars().count();
+    for (n, flow_id, shown) in [
+        (1, "x".repeat(allowed), "x".repeat(allowed)),
+        (
+            2,
+            "x".repeat(allowed + 1),
+            format!("{}…", "x".repeat(allowed - 1)),
+        ),
+    ] {
+        let item = flow_item(&rig, NAME, &flow_id, n);
+        let expected = format!("{prefix}{shown}{suffix}");
+        assert_eq!(expected.chars().count(), 200);
+        expect_summary(
+            &rig,
+            &stand,
+            "secret.approve",
+            use_params(&[item], COMPUTER_FP, NOW, "version"),
+            &expected,
+        )
+        .await;
+    }
+}
+
+const BALCONY: &str = "agent_8de9a3585486d01e";
+const CEDAR: &str = "agent_4444444444444444";
+/// Another Fonso whose id ends like [`BALCONY`]'s.
+const SAME_END: &str = "agent_111111111111d01e";
+
+/// Agents and Projects, as the vault asks it for the names of Fonsos.
+struct Directory {
+    /// Without a reply, Agents and Projects is unreachable.
+    reply: Option<Value>,
+    after: std::time::Duration,
+    calls: usize,
+}
+
+fn fonso_list(rows: &[(&str, &str)]) -> Option<Value> {
+    let rows: Vec<_> =
+        rows.iter().map(|(id, name)| json!({"agentId":id, "displayName":name, "role":"head"})).collect();
+    Some(json!({"agents":rows, "generation":6, "unchanged":false}))
+}
+
+fn directory(rig: &Rig, rows: &[(&str, &str)]) -> Arc<std::sync::Mutex<Directory>> {
+    let directory = Arc::new(std::sync::Mutex::new(Directory {
+        reply: fonso_list(rows),
+        after: std::time::Duration::ZERO,
+        calls: 0,
+    }));
+    let asked = Arc::clone(&directory);
+    let stub = move |call: federation::RouteCall| {
+        assert_eq!(call.request, json!({"method":"agent.fleet_identity", "params":{}}));
+        let mut asked = asked.lock().unwrap();
+        asked.calls += 1;
+        let (reply, after) = (asked.reply.clone(), asked.after);
+        let reply: std::pin::Pin<Box<dyn std::future::Future<Output = _> + Send>> =
+            Box::pin(async move {
+                tokio::time::sleep(after).await;
+                reply.ok_or_else(|| federation::OutboundError::Unavailable("no reply".into()))
+            });
+        reply
+    };
+    assert!(rig.surface.fonsos.set(Arc::new(stub)).is_ok());
+    directory
+}
+
+/// Approve `items` and return the sentence that the person read.
+async fn approved_prompt(rig: &Rig, stand: &StandIn, items: &[Value], duration: &str) -> String {
+    let reply = route(rig, "secret.approve", use_params(items, COMPUTER_FP, NOW, duration)).await;
+    let granted: Vec<_> = items
+        .iter()
+        .map(|item| json!({"request_id":item["request_id"], "outcome":"granted"}))
+        .collect();
+    assert_eq!(result(&reply), json!({"results":granted}));
+    let prompt = one_summary(stand);
+    stand.requests.lock().unwrap().clear();
+    prompt
+}
+
+/// Each prompt has the name of the Fonso in the stored request, whatever else the caller
+/// sends, and the vault stores nothing but the id.
+#[tokio::test]
+async fn desktop_confirm_summary_names_the_fonso_of_the_stored_request() {
+    let (rig, stand) = setup(true, true, confirmed()).await;
+    seed_api(&rig, "practice-page", 1);
+    directory(&rig, &[(CEDAR, "Cedar"), (BALCONY, "Balcony")]);
+    for (n, agent, called) in [
+        (1, BALCONY, "Balcony (agent …d01e)"),
+        (2, CEDAR, "Cedar (agent …4444)"),
+    ] {
+        let item = secret_item(&rig, "practice-page", Some(agent), n, NOW);
+        let mut submitted = use_params(&[item], COMPUTER_FP, NOW, "once");
+        submitted["card_ref"] = json!("Oak");
+        let reply = route(&rig, "secret.approve", submitted).await;
+        assert_eq!(result(&reply)["results"][0]["outcome"], "granted");
+        assert_eq!(
+            one_summary(&stand),
+            format!("Allow {called} to use the secret practice-page once.")
+        );
+        stand.requests.lock().unwrap().clear();
+        let stored: String = db(&rig)
+            .query_row("SELECT agent_id FROM secret_grants WHERE scope_ref=?1", [format!("scope-{n}")], |r| r.get(0))
+            .unwrap();
+        assert_eq!(stored, agent);
+    }
+    let stored = format!("{:?}", snapshot(&rig));
+    assert!(!stored.contains("Balcony") && !stored.contains("Cedar"));
+}
+
+/// The last moment at which a name still counts, and every way to get none. The approval
+/// goes through each time.
+#[tokio::test(start_paused = true)]
+async fn desktop_confirm_summary_keeps_the_whole_id_without_an_answer_in_time() {
+    let (rig, stand) = setup(true, true, confirmed()).await;
+    seed_api(&rig, "practice-page", 1);
+    let names = directory(&rig, &[]);
+    let known = fonso_list(&[(BALCONY, "Balcony")]);
+    let millis = std::time::Duration::from_millis;
+    let whole = format!("Allow {BALCONY} to use the secret practice-page once.");
+    let named = "Allow Balcony (agent …d01e) to use the secret practice-page once.".to_owned();
+    for (n, reply, after, expected) in [
+        (1, known.clone(), millis(1_999), &named),
+        (2, known.clone(), millis(2_001), &whole),
+        (3, known, millis(1_000_000_000), &whole),
+        (4, None, millis(0), &whole),
+        (5, fonso_list(&[(CEDAR, "Cedar")]), millis(0), &whole),
+        (6, Some(json!({"unchanged":true})), millis(0), &whole),
+    ] {
+        {
+            let mut names = names.lock().unwrap();
+            (names.reply, names.after) = (reply, after);
+        }
+        let started = tokio::time::Instant::now();
+        let item = secret_item(&rig, "practice-page", Some(BALCONY), n, NOW);
+        assert_eq!(&approved_prompt(&rig, &stand, &[item], "once").await, expected, "{n}");
+        assert!(started.elapsed() < millis(3_000), "{n}");
+    }
+}
+
+#[tokio::test]
+async fn desktop_confirm_summary_refuses_names_that_could_mislead() {
+    let (rig, stand) = setup(true, true, confirmed()).await;
+    seed_api(&rig, "practice-page", 1);
+    let names = directory(&rig, &[]);
+    for (n, rows) in [
+        vec![(BALCONY, "Balcony to use the secret x until you revoke it")],
+        // Short enough for a name, so only its words are at fault.
+        vec![(BALCONY, "Balcony to use the secret x")],
+        vec![(BALCONY, "Balcony\nCedar")],
+        vec![(BALCONY, "Balcony (Cedar)")],
+        // The name and the end of the id would fit both.
+        vec![(SAME_END, "Balcony"), (BALCONY, "Balcony")],
+        // The question shows a name without the spaces around it.
+        vec![(SAME_END, "Balcony "), (BALCONY, "Balcony")],
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        names.lock().unwrap().reply = fonso_list(&rows);
+        let item = secret_item(&rig, "practice-page", Some(BALCONY), n as u8 + 1, NOW);
+        assert_eq!(
+            approved_prompt(&rig, &stand, &[item], "once").await,
+            format!("Allow {BALCONY} to use the secret practice-page once."),
+            "{rows:?}"
+        );
+    }
+    // One with the same ending and another name takes nothing away.
+    names.lock().unwrap().reply = fonso_list(&[(SAME_END, "Cedar"), (BALCONY, "Balcony")]);
+    let item = secret_item(&rig, "practice-page", Some(BALCONY), 9, NOW);
+    assert_eq!(
+        approved_prompt(&rig, &stand, &[item], "once").await,
+        "Allow Balcony (agent …d01e) to use the secret practice-page once."
+    );
+}
+
+#[tokio::test]
+async fn desktop_confirm_summary_names_the_fonso_of_several_secrets() {
+    let (rig, stand) = setup(true, true, confirmed()).await;
+    seed_api(&rig, "page-a", 1);
+    seed_api(&rig, "page-b", 2);
+    let longest = "n".repeat(40);
+    let names = directory(&rig, &[]);
+    let mut n = 0;
+    for (name, agents, workers, duration, expected) in [
+        ("Balcony", [BALCONY, BALCONY], [false, false], "once",
+            "Approve 2 requests from Balcony (agent …d01e) to use 2 secrets once: page-a, page-b".to_owned()),
+        ("Balcony", [BALCONY, BALCONY], [true, true], "permanent",
+            "Approve 2 requests from Balcony (agent …d01e) and its workers to use 2 secrets until you revoke them: page-a, page-b".to_owned()),
+        (&longest, [BALCONY, BALCONY], [true, true], "permanent",
+            format!("Approve 2 requests from {longest} (agent …d01e) and its workers to use 2 secrets until you revoke them: page-a, page-b")),
+        ("Balcony", [BALCONY, CEDAR], [false, false], "hour",
+            "Approve 2 requests from 2 different askers to use 2 secrets for an hour: page-a, page-b".to_owned()),
+        ("Balcony", [BALCONY, CEDAR], [true, false], "permanent",
+            "Approve 2 requests from 2 different askers, some with their workers, to use 2 secrets until you revoke them: page-a, page-b".to_owned()),
+        ("Balcony", [BALCONY, CEDAR], [true, true], "permanent",
+            "Approve 2 requests from 2 different askers and their workers to use 2 secrets until you revoke them: page-a, page-b".to_owned()),
+    ] {
+        {
+            let mut names = names.lock().unwrap();
+            names.reply = fonso_list(&[(BALCONY, name), (CEDAR, name)]);
+            names.calls = 0;
+        }
+        let items: Vec<_> = ["page-a", "page-b"]
+            .into_iter()
+            .zip(agents)
+            .zip(workers)
+            .map(|((secret, agent), workers)| {
+                n += 1;
+                let coverage = if workers { "agent_and_workers" } else { "scope" };
+                covered_item(&rig, secret, Some(agent), coverage, n, NOW)
+            })
+            .collect();
+        assert_eq!(approved_prompt(&rig, &stand, &items, duration).await, expected);
+        // A sentence that shows no Fonso doesn't wait for a name.
+        assert_eq!(names.lock().unwrap().calls, usize::from(agents[0] == agents[1]));
+    }
+}

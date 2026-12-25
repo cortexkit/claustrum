@@ -114,7 +114,11 @@ fn checksum(cases: &[u8]) -> String {
 async fn policy_token_grants_samples_match_the_published_cases() {
     let mut cases = Vec::new();
     grants_cases(&mut cases).await;
-    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/vectors/policy-token-mode-v1");
+    let dir = PathBuf::from(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../credentials-module"
+    ))
+    .join("tests/vectors/policy-token-mode-v1");
     let pinned = fs::read(dir.join("cases.json")).unwrap();
     assert_eq!(
         fs::read_to_string(dir.join("SHA256SUMS")).unwrap(),

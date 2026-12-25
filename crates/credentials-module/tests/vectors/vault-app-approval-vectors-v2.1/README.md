@@ -26,7 +26,7 @@ The recorder fixes the clock and the generated ids and incarnations that
 appear in signed bytes or reads. Regenerate from the repository root:
 
 ```sh
-CK_EMIT_SECRET_VECTORS=1 cargo test --locked -p credentials-module \
+CK_EMIT_SECRET_VECTORS=1 cargo test --locked -p claustrum-daemon \
   --features credentials-core/test-support app_approval_samples_flow_entries_v2_1_regenerate_byte_for_byte
 ```
 

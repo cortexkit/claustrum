@@ -4,9 +4,12 @@
 /// Write `cases.json` and `SHA256SUMS` under `tests/fixtures/<folder>` when the environment
 /// variable `emit` is `1`; otherwise compare both files byte for byte.
 pub(crate) fn pin(folder: &str, emit: &str, cases: &serde_json::Value) {
-    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/fixtures")
-        .join(folder);
+    let dir = std::path::Path::new(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../credentials-module"
+    ))
+    .join("tests/fixtures")
+    .join(folder);
     let bytes = format!("{}\n", serde_json::to_string_pretty(cases).unwrap());
     let digest: String = ring::digest::digest(&ring::digest::SHA256, bytes.as_bytes())
         .as_ref()

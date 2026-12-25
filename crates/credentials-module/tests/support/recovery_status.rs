@@ -311,7 +311,7 @@ impl Samples {
     }
 
     fn pin(self) {
-        let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        let dir = PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../credentials-module"))
             .join("tests/fixtures/recovery-status-desktop-v1");
         let emit = std::env::var("CK_EMIT_RECOVERY_STATUS_FIXTURES").as_deref() == Ok("1");
         let compare_or_emit = |name: &str, bytes: &[u8]| {

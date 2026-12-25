@@ -429,8 +429,8 @@ jobs:
           set -euo pipefail
           case "$MACOS_SHARD" in
             '') packages=(--workspace) ;;
-            core) packages=(--workspace --exclude credentials-module --features credentials-core/test-support) ;;
-            module) packages=(-p credentials-module) ;;
+            core) packages=(--workspace --exclude credentials-module --exclude claustrum-daemon --exclude claustrum-cli --exclude claustrum-outbound --features credentials-core/test-support) ;;
+            module) packages=(-p credentials-module -p claustrum-daemon -p claustrum-cli -p claustrum-outbound) ;;
             *) echo "unknown macOS shard: $MACOS_SHARD" >&2; exit 1 ;;
           esac
           cargo test --locked --no-fail-fast "${packages[@]}" --all-targets

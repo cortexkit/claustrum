@@ -153,8 +153,11 @@ async fn desktop_token_key_local_create_is_atomic() {
     provides.retain(|capability| capability == CAPABILITY);
     assert_eq!(provides, [CAPABILITY]);
     let output = json!({"capabilities":{"provides":provides},"cases":cases});
-    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/fixtures/token-key-local-create-v1/cases.json");
+    let path = std::path::Path::new(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../credentials-module"
+    ))
+    .join("tests/fixtures/token-key-local-create-v1/cases.json");
     let bytes = serde_json::to_string_pretty(&output).unwrap() + "\n";
     assert!(!bytes.contains("PRIVATE KEY"));
     if std::env::var("CK_EMIT_SECRET_VECTORS").as_deref() == Ok("1") {
@@ -666,8 +669,11 @@ fn pin_samples(corpus: &Value) {
             "sample unexpectedly contains private input"
         );
     }
-    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/fixtures/token-key-v1.1/desktop-key.json");
+    let path = std::path::Path::new(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../credentials-module"
+    ))
+    .join("tests/fixtures/token-key-v1.1/desktop-key.json");
     if std::env::var("CK_EMIT_SECRET_VECTORS").as_deref() == Ok("1") {
         std::fs::write(&path, &bytes).unwrap();
     }

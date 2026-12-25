@@ -126,8 +126,9 @@ bun run build && bun test packages
 | a provider host or URL | the source constant, then `python3 scripts/endpoint-hosts.py --update` and review the diff of `docs/endpoint-hosts.txt` |
 | a cryptographic domain separator | do not change one: existing vaults would stop opening. A new one is recorded in `docs/domain-separators.txt` by the same `--update` |
 | a threshold constant (a cap, ceiling or limit) | name its boundary test in `docs/threshold-controls.txt`; `scripts/threshold-controls.py` refuses an unrecorded one |
-| read-surface and admin-surface operations | `crates/credentials-module/src/read_surface.rs`, `admin_surface.rs`, wired in `main.rs`; document wire changes in [`docs/wire-contract-v1.md`](docs/wire-contract-v1.md) |
-| an operator verb | `crates/credentials-module/src/bin/credentials_cli.rs` and `src/bin/cli_support/`; document it in [`docs/operator-runbook.md`](docs/operator-runbook.md) |
+| read-surface and admin-surface operations | `crates/claustrum-daemon/src/read_surface.rs`, `admin_surface.rs`, wired in `lib.rs`; document wire changes in [`docs/wire-contract-v1.md`](docs/wire-contract-v1.md) |
+| something that both the daemon and `ck auth` need | `crates/claustrum-outbound/src/`; the command must not depend on the daemon's crate |
+| an operator verb | `crates/claustrum-cli/src/lib.rs` and `src/cli_support/`; document it in [`docs/operator-runbook.md`](docs/operator-runbook.md) |
 | a new audit op, alarm reason or auth-event kind | the enum in `crates/credentials-core/src/audit.rs`, and its row in the operator runbook's vocabulary tables (tests enforce this) |
 | the recovery key, its words, the passkey file and the phone answer | `crates/recovery-file/src/`; its sample sets are copies, and tests in the vault crates compare them with the originals |
 | client decoders | `crates/claustrum-client` and `packages/client`, tested against the producer's fixtures |

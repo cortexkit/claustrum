@@ -9,9 +9,12 @@ pub(crate) fn pin_charge_basis_v1_1_sample(name: &str, bytes: &[u8]) {
 }
 
 fn pin_sample(version: &str, name: &str, bytes: &[u8]) {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/fixtures")
-        .join(version);
+    let root = Path::new(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../credentials-module"
+    ))
+    .join("tests/fixtures")
+    .join(version);
     let path = root.join(name);
     if version == "charge-basis-v1" && std::env::var_os("CK_EMIT_CHARGE_BASIS_V1").is_some() {
         std::fs::write(path, bytes).unwrap();

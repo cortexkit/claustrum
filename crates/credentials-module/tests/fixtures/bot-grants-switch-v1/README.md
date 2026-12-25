@@ -27,7 +27,7 @@ then copy its generated JSON back before updating checksums.
 ```sh
 cargo test --locked -p credentials-core --features test-support --lib -- \
   cheap_checks_precede holder_conflict_is_final permissions_list_named_groups
-cargo test --locked -p credentials-module --features test-support --bin ck-claustrum -- \
+cargo test --locked -p claustrum-daemon --features test-support --lib -- \
   bot_grants_switch_view_samples policy_token_grants_preserves_common_check_order
 cd crates/credentials-module/tests/fixtures/bot-grants-switch-v1
 shasum -a 256 -c SHA256SUMS

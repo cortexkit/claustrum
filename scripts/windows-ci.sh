@@ -21,8 +21,8 @@ windows_ci() {
     case "$shard" in
       # The module's dev-dependency enables core's test-support in a full workspace
       # run. Keep that feature so core's feature-gated suites still run here.
-      core) test_packages+=(--exclude credentials-module --features credentials-core/test-support) ;;
-      module) test_packages=(-p credentials-module) ;;
+      core) test_packages+=(--exclude credentials-module --exclude claustrum-daemon --exclude claustrum-cli --exclude claustrum-outbound --features credentials-core/test-support) ;;
+      module) test_packages=(-p credentials-module -p claustrum-daemon -p claustrum-cli -p claustrum-outbound) ;;
       *) fail "Invalid CK_WINDOWS_CI_SHARD: expected core or module" ;;
     esac
     [[ "$offline" = 0 && "${CARGO_NET_OFFLINE:-}" != true ]] ||

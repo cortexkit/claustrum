@@ -11,11 +11,11 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use base64::Engine as _;
-use claustrum_module_probe::federation::ingress::{
+use claustrum_daemon::test_access::federation::ingress::{
     project_access_token, OP_CLEAR_CONDITION, OP_REMOTE_TOKEN, OP_REPORT_AUTH_FAILURE,
     OP_REPORT_CONDITION, OP_TRANSFER_DELIVER, REMOTE_TOKEN_INFO,
 };
-use claustrum_module_probe::federation::{HomeAnswer, HomeVault, HOME_OP_DEADLINE};
+use claustrum_daemon::test_access::federation::{HomeAnswer, HomeVault, HOME_OP_DEADLINE};
 use credentials_core::audit::{AuditCtx, AuditOp};
 use credentials_core::federation::{MemberGrantOperation, MemberGrantSelector, VAULT_TRANSFER_ID};
 use credentials_core::oauth::OAuthCredential;
@@ -69,7 +69,7 @@ impl Rig {
 
     async fn build(
         tag: &str,
-        gate: Option<claustrum_module_probe::federation::ingress::IssueAuditGate>,
+        gate: Option<claustrum_daemon::test_access::federation::ingress::IssueAuditGate>,
     ) -> Self {
         let root = crate::support::temp_root(tag);
         let vaults = TwoVaults::new(&root).await;
@@ -678,7 +678,7 @@ async fn an_unpaired_member_is_not_found_and_a_failed_pairing_lookup_is_transien
 
 #[tokio::test]
 async fn phone_pairing_module_refusals_keep_absent_and_unavailable_distinct() {
-    use claustrum_module_probe::secret_phone::{serve, PhoneAnswer};
+    use claustrum_daemon::test_access::secret_phone::{serve, PhoneAnswer};
 
     let rig = Rig::new("phone-pairing-refusal").await;
     for (code, expected) in [
@@ -1183,27 +1183,28 @@ async fn repeated_fetches_at_one_version_write_one_remote_issue_row_also_after_a
 fn pause_fetch(
     nth: usize,
 ) -> (
-    claustrum_module_probe::federation::ingress::IssueAuditGate,
+    claustrum_daemon::test_access::federation::ingress::IssueAuditGate,
     tokio::sync::mpsc::Receiver<tokio::sync::oneshot::Sender<()>>,
 ) {
     let (reached_tx, reached_rx) = tokio::sync::mpsc::channel(1);
     let count = Arc::new(AtomicUsize::new(0));
     let reached_tx = Arc::new(Mutex::new(Some(reached_tx)));
-    let gate: claustrum_module_probe::federation::ingress::IssueAuditGate = Arc::new(move || {
-        let count = Arc::clone(&count);
-        let reached_tx = Arc::clone(&reached_tx);
-        Box::pin(async move {
-            if count.fetch_add(1, Ordering::SeqCst) + 1 != nth {
-                return;
-            }
-            let Some(reached) = reached_tx.lock().unwrap().take() else {
-                return;
-            };
-            let (resume_tx, resume_rx) = tokio::sync::oneshot::channel();
-            let _ = reached.send(resume_tx).await;
-            let _ = resume_rx.await;
-        })
-    });
+    let gate: claustrum_daemon::test_access::federation::ingress::IssueAuditGate =
+        Arc::new(move || {
+            let count = Arc::clone(&count);
+            let reached_tx = Arc::clone(&reached_tx);
+            Box::pin(async move {
+                if count.fetch_add(1, Ordering::SeqCst) + 1 != nth {
+                    return;
+                }
+                let Some(reached) = reached_tx.lock().unwrap().take() else {
+                    return;
+                };
+                let (resume_tx, resume_rx) = tokio::sync::oneshot::channel();
+                let _ = reached.send(resume_tx).await;
+                let _ = resume_rx.await;
+            })
+        });
     (gate, reached_rx)
 }
 

@@ -436,9 +436,12 @@ async fn capture_recovery(
 }
 
 pub(super) fn pin_cases(cases: &Cases, set: &str, emit: &str) {
-    let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/fixtures")
-        .join(set);
+    let dir = Path::new(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../credentials-module"
+    ))
+    .join("tests/fixtures")
+    .join(set);
     let bytes = format!("{}\n", serde_json::to_string_pretty(cases).unwrap());
     let sums = format!("{}  cases.json\n", fingerprint(bytes.as_bytes()));
     for (name, expected) in [("cases.json", bytes), ("SHA256SUMS", sums)] {

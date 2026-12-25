@@ -10121,6 +10121,61 @@ fn secret_put_and_delete_accept_the_name_as_a_flag() {
 }
 
 #[test]
+fn put_replaces_a_key_and_keeps_it_on_this_computer_in_one_command() {
+    let vault = GrantCliVault::new("put-replace-this-computer-only");
+    vault.bootstrap();
+    let file = material_file(&vault.root, 0o600, "first-value");
+    let id = "opaque:kept-here";
+    let put = |flags: &[&str]| {
+        let mut args = vec!["put", "--id", id, "--kind", "opaque", "--payload-file"];
+        args.push(file.to_str().unwrap());
+        args.extend(flags);
+        vault.run(&args)
+    };
+    let stored = || {
+        let list = vault.run(&["list", "--json"]);
+        assert!(list.status.success());
+        let list: serde_json::Value = serde_json::from_slice(&list.stdout).unwrap();
+        let marked = list["credentials"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["id"] == id)
+            .unwrap()["this_computer_only"]
+            == true;
+        let store = open_leased_store(&vault.data_dir, &vault.key_path);
+        (store.get(id).unwrap().payload.expose().clone(), marked)
+    };
+
+    // Nothing to replace yet: the mark must not change what --replace alone does.
+    let without_mark = put(&["--replace"]).status.code();
+    let removed = vault.run(&["remove", "--id", id]);
+    assert_eq!(removed.status.success(), without_mark == Some(0));
+    let with_mark = put(&["--replace", "--this-computer-only"]);
+    assert_eq!(
+        with_mark.status.code(),
+        without_mark,
+        "{}",
+        String::from_utf8_lossy(&with_mark.stderr)
+    );
+    if without_mark == Some(0) {
+        assert_eq!(stored(), (b"first-value".to_vec(), true));
+        assert!(vault.run(&["remove", "--id", id]).status.success());
+    }
+
+    assert!(put(&[]).status.success());
+    assert_eq!(stored(), (b"first-value".to_vec(), false));
+    std::fs::write(&file, "second-value").unwrap();
+    let replaced = put(&["--replace", "--this-computer-only"]);
+    assert!(
+        replaced.status.success(),
+        "{}",
+        String::from_utf8_lossy(&replaced.stderr)
+    );
+    assert_eq!(stored(), (b"second-value".to_vec(), true));
+}
+
+#[test]
 fn secret_this_computer_only_marks_on_put_or_later_and_list_shows_the_mark() {
     let vault = GrantCliVault::new("secret-this-computer-only");
     vault.bootstrap();

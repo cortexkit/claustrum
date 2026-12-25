@@ -38,6 +38,7 @@
 
 use std::{collections::BTreeSet, sync::Arc, time::Duration};
 
+use credentials_core::display_name::validate_display_name;
 use credentials_core::{
     federation::is_lower_hex_16_bytes,
     store::{
@@ -130,7 +131,7 @@ pub(crate) struct PairedComputers {
 }
 
 /// Whether the apps that look at this person's cards show the vault's new ones.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Apps {
     Ready,
     /// No app has looked at cards lately.
@@ -139,6 +140,8 @@ pub(crate) enum Apps {
     Lacks {
         kind: &'static str,
         feature: &'static str,
+        /// The device's name, if Approvals knows it.
+        name: Option<String>,
     },
 }
 
@@ -221,6 +224,7 @@ pub(crate) enum Refusal {
     AppsFeatureMissing {
         kind: &'static str,
         feature: &'static str,
+        name: Option<String>,
     },
     /// This computer's member id when no fleet record route has reached this vault yet;
     /// `None` when Connected Devices could not be read.
@@ -264,7 +268,8 @@ impl Refusal {
     }
 
     /// What the refusal names, as `key=value` pairs. A computer is not among them: the
-    /// route names it as the remedy member.
+    /// route names it as the remedy member. A device's name isn't either, because the log
+    /// shows this text.
     pub(crate) fn detail(&self) -> Option<String> {
         match self {
             Self::ApprovalsCapabilityMissing { capability } => {
@@ -273,7 +278,7 @@ impl Refusal {
             Self::SenderCapabilityMissing { module } => Some(format!(
                 "module={module} capability={REQUIRED_SENDER_CAPABILITY}"
             )),
-            Self::AppsFeatureMissing { kind, feature } => {
+            Self::AppsFeatureMissing { kind, feature, .. } => {
                 Some(format!("kind={kind} feature={feature}"))
             }
             Self::ReadersUnconfirmed { readers } => Some(format!("readers={}", readers.join(","))),
@@ -407,8 +412,16 @@ impl Readiness<'_> {
         match self.fresh(self.apps.as_ref()) {
             Some(Apps::Ready) => {}
             Some(Apps::NotSeen) => return Err(Refusal::AppsNotSeen),
-            Some(&Apps::Lacks { kind, feature }) => {
-                return Err(Refusal::AppsFeatureMissing { kind, feature })
+            Some(Apps::Lacks {
+                kind,
+                feature,
+                name,
+            }) => {
+                return Err(Refusal::AppsFeatureMissing {
+                    kind,
+                    feature,
+                    name: name.clone(),
+                })
             }
             None => return Err(Refusal::AppsUnreadable),
         }
@@ -521,7 +534,7 @@ pub(crate) fn approvals_capabilities(catalog: &Value) -> Option<BTreeSet<String>
     )
 }
 
-/// Read a `consent.app_features` reply: `{"apps":[{"kind","lacks":[…]}]}`, one entry for
+/// Read a `consent.app_features` reply: `{"apps":[{"kind","lacks":[…],"name"?}]}`, one entry for
 /// each app that looked at cards in the last 30 days, with the features asked about that it
 /// lacks. `None` for a reply this build cannot read. An app of a kind it does not know is
 /// still an app the person may answer with, so it counts.
@@ -552,6 +565,11 @@ pub(crate) fn decode_apps(body: &Value) -> Option<Apps> {
                     _ => "unknown",
                 },
                 feature,
+                name: app
+                    .get("name")
+                    .and_then(Value::as_str)
+                    // One that can't be shown is left out, and the text says "a phone".
+                    .and_then(|name| validate_display_name(name).ok()),
             };
         }
     }

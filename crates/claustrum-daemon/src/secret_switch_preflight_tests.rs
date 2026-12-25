@@ -304,7 +304,9 @@ fn apps_that_cannot_show_the_new_cards_refuse_after_the_senders() {
     readiness.apps = now(Apps::Lacks {
         kind: "phone",
         feature: "grant-card-secrets",
+        name: Some("Ufuk's old iPhone".into()),
     });
+    // The log shows this text, so it doesn't name the device.
     assert_eq!(
         refusal(&readiness).to_string(),
         "apps_feature_missing/permanent: kind=phone feature=grant-card-secrets"
@@ -320,7 +322,14 @@ fn apps_that_cannot_show_the_new_cards_refuse_after_the_senders() {
 
 #[test]
 fn an_answer_about_the_apps_names_the_first_one_that_lacks_a_feature() {
-    let lacks = |kind, feature| Some(Apps::Lacks { kind, feature });
+    let named = |kind, feature, name: Option<&str>| {
+        Some(Apps::Lacks {
+            kind,
+            feature,
+            name: name.map(str::to_owned),
+        })
+    };
+    let lacks = |kind, feature| named(kind, feature, None);
     for (apps, expected) in [
         (json!([]), Some(Apps::NotSeen)),
         (json!([{"kind":"desktop","lacks":[]}]), Some(Apps::Ready)),
@@ -343,6 +352,19 @@ fn an_answer_about_the_apps_names_the_first_one_that_lacks_a_feature() {
         (
             json!([{"lacks":["grant-card"]}]),
             lacks("unknown", "grant-card"),
+        ),
+        (
+            json!([{"kind":"phone","lacks":["grant-card"],"name":"Zoe's device"}]),
+            named("phone", "grant-card", Some("Zoe's device")),
+        ),
+        // A name that can't be shown doesn't make the answer unreadable.
+        (
+            json!([{"kind":"phone","lacks":["grant-card"],"name":"a\u{202e}b"}]),
+            lacks("phone", "grant-card"),
+        ),
+        (
+            json!([{"kind":"phone","lacks":["grant-card"],"name":7}]),
+            lacks("phone", "grant-card"),
         ),
         // Not what was asked about, or not a list.
         (json!([{"kind":"phone","lacks":["x"]}]), None),
@@ -380,7 +402,7 @@ fn the_vault_reads_the_answers_about_the_apps_that_approvals_recorded() {
     };
     assert_eq!(
         digest(SUMS.as_bytes()),
-        "c2a5eb64218b98ed156c8f3ebed98a8ea418f748619e44046a3a2664a1d1833b"
+        "5e32e93fc7b34903858a9ac30141066c8e92c6ad2c4378b0fce4e9b7fdc43393"
     );
     let mut read = std::collections::BTreeMap::new();
     for line in SUMS.lines() {
@@ -404,11 +426,12 @@ fn the_vault_reads_the_answers_about_the_apps_that_approvals_recorded() {
     let phone = Apps::Lacks {
         kind: "phone",
         feature: "grant-card-alternatives",
+        name: Some("Zoe's device".into()),
     };
     for (story, expected) in [
         ("nobody yet", Apps::NotSeen),
         ("Alfonso alone", Apps::Ready),
-        ("the phone lacks a feature", phone),
+        ("the phone lacks a feature", phone.clone()),
         ("after the phone was updated", Apps::Ready),
         ("three apps", phone),
         ("after the phone was unpaired", Apps::Ready),

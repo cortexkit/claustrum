@@ -238,7 +238,9 @@ fn unready_sender_sentence(module: &str) -> String {
 }
 
 /// Why the vault can't switch while an app of `kind` would not show the card of a first use.
-fn unready_app_sentence(kind: &str) -> String {
+/// `name` is the device's, if the vault knows it.
+fn unready_app_sentence(kind: &str, name: Option<&str>) -> String {
+    let named = name.map(|name| format!("Alfonso on {name}"));
     let (app, update) = match kind {
         "desktop" => ("Alfonso on this computer", "Update it, then try again."),
         "phone" => (
@@ -254,6 +256,7 @@ fn unready_app_sentence(kind: &str) -> String {
             "Update Alfonso on this computer and on your phone, then try again.",
         ),
     };
+    let app = named.as_deref().unwrap_or(app);
     format!("{app} can't show the vault's new cards yet. {update}")
 }
 
@@ -298,7 +301,9 @@ fn explain(code: &str, detail: &Value) -> String {
                 .into()
         }
         "apps_not_seen" => "No app that answers your cards has connected yet.".into(),
-        "apps_feature_missing" => unready_app_sentence(text(&detail["kind"])),
+        "apps_feature_missing" => {
+            unready_app_sentence(text(&detail["kind"]), detail["name"].as_str())
+        }
         "fleet_delivery_not_ready" if detail["computer"].is_string() => {
             "Connected Devices hasn't delivered any approval to this vault yet, so the\nanswered card could not arrive. Update or restart Connected Devices, then run again."
                 .into()
@@ -337,6 +342,14 @@ fn explain_refusal(error: CliError) -> CliError {
         return error;
     };
     let mut fields = serde_json::Map::new();
+    // A device's name comes last and may contain spaces.
+    let (detail, name) = match detail.split_once(" name=") {
+        Some((detail, name)) => (detail, Some(name)),
+        None => (detail, None),
+    };
+    if let Some(name) = name {
+        fields.insert("name".into(), name.into());
+    }
     for (key, value) in detail
         .split_whitespace()
         .filter_map(|pair| pair.split_once('='))
@@ -810,13 +823,23 @@ mod tests {
                  Update it there, or remove the computer if you no longer use it."
                     .to_owned(),
             ),
+            (
+                app("phone") + " name=Ufuk's old iPhone",
+                "Alfonso on Ufuk's old iPhone can't show the vault's new cards yet. Update it \
+                 there, or remove the phone if you no longer use it."
+                    .to_owned(),
+            ),
         ] {
             assert_eq!(hint(&refused), sentence);
             // The report of a dry run holds the same members.
             let (head, detail) = refused.split_once(": ").unwrap_or((&refused, ""));
             let mut refusal = serde_json::json!({"code": head.split_once('/').unwrap().0});
+            let (detail, name) = detail.split_once(" name=").unwrap_or((detail, ""));
             for (key, value) in detail.split(' ').filter_map(|pair| pair.split_once('=')) {
                 refusal[key] = value.into();
+            }
+            if !name.is_empty() {
+                refusal["name"] = name.into();
             }
             assert!(waits_for(&refusal));
             assert!(

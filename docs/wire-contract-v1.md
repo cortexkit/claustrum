@@ -9043,7 +9043,7 @@ order; the first one that fails names the refusal:
 | `sender_capability_missing` | `module`, `capability` | A module that sends secret calls for a Fonso does not declare `secret-use-fleet/v1`, so it could not wait for a card the vault files itself: `aft` (Code Tools), which must be installed, then `cerebellum` (Browser and Computer Use), if the catalog lists it (the first missing one is named). An installed module that is stopped or disabled counts by what it declared last. While the catalog says that it is not complete, a `cerebellum` it does not list counts as missing. An unreadable catalog names `aft` |
 | `apps_unreadable` | | Approvals did not answer `consent.app_features` (below), or this build cannot read the answer |
 | `apps_not_seen` | | No app that answers this person's cards has looked at them in the last 30 days |
-| `apps_feature_missing` | `kind`, `feature` | An app lacks a feature that the vault's new cards need, so Approvals would hide them from it. `kind` is `desktop`, `phone`, `other_computer` or `unknown`; the first app and its first missing feature are named |
+| `apps_feature_missing` | `kind`, `feature`, `name` (when known) | An app lacks a feature that the vault's new cards need, so Approvals would hide them from it. `kind` is `desktop`, `phone`, `other_computer` or `unknown`; the first app and its first missing feature are named. `name` is the name of the paired device it runs on, 1 to 40 characters |
 | `fleet_delivery_not_ready` | `computer` (member id or `null`) | Connected Devices cannot be read (`null`), or has never reported the current fleet's records caught up to this vault (this computer's id), so an answered card could not arrive |
 | `sync_not_live` | `computer` | The first lists between this vault and a paired one have not both arrived, something waits to be published to it, or it has a sync condition or unresolved conflict |
 | `readers_unconfirmed` | `readers` (ids, in list order) | A listed reader is missing from `confirmed_readers` |
@@ -9051,10 +9051,11 @@ order; the first one that fails names the refusal:
 For the `apps_*` codes the vault calls Approvals on the route its cards are filed on:
 `consent.app_features {features: ["grant-card", "grant-card-secrets",
 "grant-card-alternatives", "secret-use-envelope"]}`. The answer is
-`{apps: [{kind, lacks}]}` with one entry for each app that looked at cards in the last
+`{apps: [{kind, lacks, name?}]}` with one entry for each app that looked at cards in the last
 30 days, and in `lacks` the features it does not have. Members the vault does not know
 are ignored, and an app of an unknown kind counts as an app. Approvals 0.78.0 is the
-first version that answers.
+first version that answers, and 0.86.0 the first that names a paired device. A name that
+can't be shown is ignored.
 
 Then both read the live agent heads from Agents and Projects
 (`agent.fleet_identity`) and inventory this vault's legacy grants with the
@@ -9089,8 +9090,8 @@ prepares, records and discards nothing.
 `remedy_member=<id>` for `home_not_switched`, `fleet_delivery_not_ready` and
 `sync_not_live` when a computer is named, `capability=<id>` for
 `approvals_capability_missing`, `module=<id> capability=<id>` for
-`sender_capability_missing`, `kind=<kind> feature=<name>` for
-`apps_feature_missing` and `readers=<id>,...` for
+`sender_capability_missing`, `kind=<kind> feature=<name>` and, when known, ` name=<device name>` at the
+end for `apps_feature_missing` and `readers=<id>,...` for
 `readers_unconfirmed`. A refused start leaves no switch run open and nothing
 prepared. On success one transaction has written mode `fleet`, retired every
 legacy grant row except connection items (`retired` lists the ids per table)

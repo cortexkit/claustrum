@@ -93,9 +93,16 @@ fn preflight_refusal_json(refusal: &Refusal) -> Value {
             body["module"] = json!(module);
             body["capability"] = json!(preflight::REQUIRED_SENDER_CAPABILITY);
         }
-        Refusal::AppsFeatureMissing { kind, feature } => {
+        Refusal::AppsFeatureMissing {
+            kind,
+            feature,
+            name,
+        } => {
             body["kind"] = json!(kind);
             body["feature"] = json!(feature);
+            if let Some(name) = name {
+                body["name"] = json!(name);
+            }
         }
         Refusal::FleetDeliveryNotReady { computer } => body["computer"] = json!(computer),
         Refusal::SyncNotLive { computer } => body["computer"] = json!(computer),
@@ -123,9 +130,16 @@ fn preflight_refusal(refusal: &Refusal) -> AdminOutcome {
         _ => None,
     };
     let outcome = refused(refusal.code(), refusal.class(), member);
-    match refusal.detail() {
-        Some(detail) => outcome.with_detail(&detail),
-        None => outcome,
+    match (refusal.detail(), refusal) {
+        // The name is last, because it may contain spaces.
+        (
+            Some(detail),
+            Refusal::AppsFeatureMissing {
+                name: Some(name), ..
+            },
+        ) => outcome.with_detail(&format!("{detail} name={name}")),
+        (Some(detail), _) => outcome.with_detail(&detail),
+        (None, _) => outcome,
     }
 }
 

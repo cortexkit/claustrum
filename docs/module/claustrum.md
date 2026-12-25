@@ -110,7 +110,7 @@ If two computers have different values for the same key or secret, each goes on 
 
 **Known limits:**
 
-- Any program running as you can ask the OS key store for the master key, read a plugin's token file, or run `ck auth`. The vault makes this detectable and revocable, not impossible.
+- Any program running as you can ask the OS key store for the master key, read a plugin's token file, or run `ck auth`. That includes a Fonso's commands where they run without a sandbox. The vault makes this detectable and revocable, not impossible.
 - Deleting the newest audit entries leaves a shorter log that still verifies.
 - Claude sign-ins end. `ck auth login` asks Anthropic for a sign-in that lasts a year. If Anthropic grants one, the vault can't extend it, so you sign in again before it ends; `ck auth list` shows the date. If Anthropic doesn't grant one, the vault says so and renews the login itself, but Anthropic can still end it after about a month.
 - Some MCP servers give no way to renew a sign-in. The vault keeps such a login until its token ends, and then asks you to sign in again.

@@ -155,7 +155,7 @@ General exit codes (recovery-specific codes are in [section 10](#recovery-exit-s
 |-----:|---------|------------|
 | 0 | success | — |
 | 3 | the daemon holds the lease and this verb needs it, or recovery-key create or export has no connection file | stop the daemon and retry, or supply `--subc` for online create or export |
-| 4 | master key could not be resolved (key store shut, password not entered since the last restart, key absent, or wrong) | run `ck auth unlock` if the message says `Locked`; otherwise `ck auth key status` shows where the key is and why it can't be read; see [section 2](#2-bootstrap-the-master-key) |
+| 4 | master key could not be resolved (key store shut, password not entered since the last restart, key absent, or wrong) | run `ck auth unlock` if the message says `Locked`; if it says the command isn't allowed to read the vault's folder, run it in your own terminal and not in a sandbox; otherwise `ck auth key status` shows where the key is and why it can't be read; see [section 2](#2-bootstrap-the-master-key) |
 | 5 | **indeterminate**: the op reached the daemon but the reply was lost | see below |
 | 6 | `revoke-handle` matched no live handle | check the handle or stored `handle_hash`; accept 6 only if an already-revoked handle is expected |
 | 51 | the new password for the vault is shorter than 12 characters | choose a longer one |

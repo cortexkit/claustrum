@@ -575,6 +575,18 @@ impl std::fmt::Display for CliError {
                 | MasterKeyError::PasswordTooShort
                 | MasterKeyError::WrongPassword),
             ) => write!(f, "{e}"),
+            // Also how a sandbox that closes the vault's folder shows itself.
+            CliError::MasterKey(MasterKeyError::Io(e))
+                if e.kind() == std::io::ErrorKind::PermissionDenied =>
+            {
+                write!(
+                    f,
+                    "this command isn't allowed to read the vault's folder or its key ({e}). \
+                     Run it in your own terminal, as the account that the vault belongs to. \
+                     `ck auth` doesn't work in a Fonso's sandbox: the Fonso needs your \
+                     permission to run it outside"
+                )
+            }
             CliError::MasterKey(e) => write!(f, "master key: {e}"),
             CliError::PasswordNeeded => f.write_str(
                 "this computer can't keep the vault's key safe by itself, so the vault needs \
@@ -4144,6 +4156,18 @@ mod tests {
 
     /// People and scripts copy these names into `--provider`, so the list must match
     /// the sign-ins the vault offers.
+    #[test]
+    fn a_closed_vault_folder_is_told_in_a_sentence_and_other_faults_keep_theirs() {
+        let told = |kind| CliError::MasterKey(MasterKeyError::Io(kind.into())).to_string();
+        let closed = told(std::io::ErrorKind::PermissionDenied);
+        assert!(
+            closed.contains("isn't allowed to read the vault's folder"),
+            "{closed}"
+        );
+        assert!(closed.contains("in your own terminal"), "{closed}");
+        assert!(!told(std::io::ErrorKind::NotFound).contains("terminal"));
+    }
+
     #[test]
     fn login_help_lists_every_sign_in_provider_and_no_other() {
         let help = super::help_verb("login");

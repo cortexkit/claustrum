@@ -578,21 +578,58 @@ jobs:
           program-name: CortexKit Credential Vault
           output: target/notices/THIRD-PARTY-NOTICES.md
 
-      - name: Sign, package, notarize and verify macOS assets
+      - name: Write the App Store Connect key
         if: runner.os == 'macOS'
         env:
           APP_STORE_CONNECT_API_KEY: ${{ secrets.APP_STORE_CONNECT_API_KEY }}
-          APP_STORE_CONNECT_API_KEY_ID: ${{ secrets.APP_STORE_CONNECT_API_KEY_ID }}
-          APP_STORE_CONNECT_API_ISSUER_ID: ${{ secrets.APP_STORE_CONNECT_API_ISSUER_ID }}
-          PLATFORM: ${{ matrix.platform }}
         run: |
           set -euo pipefail
           : "${APP_STORE_CONNECT_API_KEY:?missing App Store Connect API key}"
-          export APP_STORE_CONNECT_API_KEY_PATH="$RUNNER_TEMP/notary-key.p8"
           umask 077
-          printf '%s' "$APP_STORE_CONNECT_API_KEY" > "$APP_STORE_CONNECT_API_KEY_PATH"
-          unset APP_STORE_CONNECT_API_KEY
-          bash scripts/macos-sign-notarize.sh "$RELEASE_DIR" dist "$PLATFORM" target/notices/THIRD-PARTY-NOTICES.md
+          printf '%s' "$APP_STORE_CONNECT_API_KEY" > "$RUNNER_TEMP/notary-key.p8"
+
+      # `ck auth` asks people for nothing, so it stays a plain program.
+      - name: Sign, package, notarize and verify the macOS command
+        if: runner.os == 'macOS'
+        env:
+          APP_STORE_CONNECT_API_KEY_PATH: ${{ runner.temp }}/notary-key.p8
+          APP_STORE_CONNECT_API_KEY_ID: ${{ secrets.APP_STORE_CONNECT_API_KEY_ID }}
+          APP_STORE_CONNECT_API_ISSUER_ID: ${{ secrets.APP_STORE_CONNECT_API_ISSUER_ID }}
+          PLATFORM: ${{ matrix.platform }}
+        run: bash scripts/macos-sign-notarize.sh "$RELEASE_DIR" dist "$PLATFORM" target/notices/THIRD-PARTY-NOTICES.md ck-auth
+
+      # macOS shows a plain program's file name in its permission windows. Only an app can
+      # bring the name "Credential Vault" and a sentence that says why it asks.
+      - name: Make the macOS app of the vault
+        id: app
+        if: runner.os == 'macOS'
+        uses: cortexkit/commons/.github/actions/macos-module-app@5db5f8b186f6927203b2654dcbf17cdd814d1a7e
+        with:
+          module-id: claustrum
+          program: ${{ env.RELEASE_DIR }}/ck-claustrum
+          version: ${{ needs.prepare.outputs.version }}
+          notices: target/notices/THIRD-PARTY-NOTICES.md
+          api-key-path: ${{ runner.temp }}/notary-key.p8
+          api-key-id: ${{ secrets.APP_STORE_CONNECT_API_KEY_ID }}
+          api-issuer-id: ${{ secrets.APP_STORE_CONNECT_API_ISSUER_ID }}
+
+      - name: Check the macOS app in its finished ZIP
+        if: runner.os == 'macOS'
+        uses: cortexkit/commons/.github/actions/macos-module-app@5db5f8b186f6927203b2654dcbf17cdd814d1a7e
+        with:
+          mode: check
+          module-id: claustrum
+          archive: ${{ steps.app.outputs.archive }}
+          version: ${{ needs.prepare.outputs.version }}
+          notices: target/notices/THIRD-PARTY-NOTICES.md
+          team-id: 5R5846NBPW
+
+      - name: Put the macOS app beside the other assets
+        if: runner.os == 'macOS'
+        env:
+          ARCHIVE: ${{ steps.app.outputs.archive }}
+          CHECKSUM: ${{ steps.app.outputs.checksum }}
+        run: mv -n "$ARCHIVE" "$CHECKSUM" dist/
 
       # Clean up even when import, signing, notarization or verification fails.
       - name: Remove signing credentials
@@ -738,7 +775,13 @@ jobs:
             python3 scripts/check_windows_imports.py "$t"/*.exe
           fi
           for b in ck-claustrum ck-auth; do
-            smoke_binary="$(ckdev_binary "$t/$b$ext" "$t")"
+            packaged="$t/$b$ext"
+            app="$t/Credential Vault.app/Contents/MacOS/$b"
+            if [[ "$RUNNER_OS-$b" == macOS-ck-claustrum ]]; then packaged="$app"; fi
+            smoke_binary="$(ckdev_binary "$packaged" "$t")"
+            # macOS ends a copy whose signature names an app that isn't around it. The
+            # app's own check has already started the program as it was signed.
+            if [[ "$packaged" == "$app" ]]; then codesign --force --sign - "$smoke_binary"; fi
             v=$("$smoke_binary" --version)
             echo "$b -> $v"
             case "$v" in

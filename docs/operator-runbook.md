@@ -222,10 +222,12 @@ For manual downloads, choose the suffix matching your system:
 
 Each target has `ck-claustrum-<suffix>.zip` and `ck-auth-<suffix>.zip` archives, each with
 a matching `.zip.sha256` sidecar. `ck setup` does not support Intel Macs.
-The macOS programs are Developer ID signed, and each finished macOS ZIP is notarized
-before its checksum and upload. Gatekeeper can approve a program extracted from a
-browser-downloaded ZIP. Since a ZIP cannot hold a stapled ticket, macOS may contact
-Apple to retrieve the notarization ticket.
+On macOS, the vault's ZIP holds an app, `Credential Vault.app`, so that macOS shows that
+name in its permission windows. The program is inside, at `Contents/MacOS/ck-claustrum`.
+Copy or move the whole app: macOS ends a copy of the program that lacks the rest of it.
+`ck-auth` is a plain program. Both are Developer ID signed and notarized before their
+checksums and upload. The app carries Apple's notarization ticket. A plain program can't,
+so Gatekeeper may ask Apple the first time `ck-auth` starts.
 Each release also attaches the vault's documentation as `module-claustrum.md` with a
 matching `module-claustrum.md.sha256` sidecar. Assets are built on the platform they
 run on, and each `.zip.sha256` holds the SHA-256 digest of the zip bytes. Downloading

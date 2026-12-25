@@ -1,13 +1,16 @@
 #!/usr/bin/env bash
-# Sign, package, notarize and verify the public macOS release assets.
+# Sign, package, notarize and verify macOS programs of a release that stay plain
+# programs. The vault itself becomes an app, which another release step makes.
 # Development builds use scripts/release-build.sh instead; this lane requires Apple
 # credentials and never falls back to an ad hoc signature.
 set -euo pipefail
 
-source_dir="${1:?usage: $0 <source-dir> <asset-dir> <darwin-target> <notices-file>}"
+source_dir="${1:?usage: $0 <source-dir> <asset-dir> <darwin-target> <notices-file> <program>...}"
 asset_dir="${2:?asset directory is required}"
 target="${3:?darwin target is required}"
 notices_source="${4:?third-party notices file is required}"
+shift 4
+[[ $# -gt 0 ]] || { echo "REFUSING: name at least one program" >&2; exit 1; }
 [[ "$target" == darwin-arm64 ]] || { echo "REFUSING: not a macOS release target: $target" >&2; exit 1; }
 
 : "${APP_STORE_CONNECT_API_KEY_PATH:?missing App Store Connect API key file}"
@@ -132,7 +135,7 @@ verify_notarized_archive() {
 # runtime prevents a same-user debugger from reading vault secrets from process memory.
 # --timestamp uses Apple's secure timestamp service, so the signature remains valid
 # after the certificate expires. There is deliberately no ad hoc fallback.
-for binary in ck-claustrum ck-auth; do
+for binary in "$@"; do
   program="$source_dir/$binary"
   [[ -f "$program" ]] || { echo "REFUSING: release program is missing: $program" >&2; exit 1; }
   codesign --force --options runtime --timestamp --sign "$identity" --identifier "$binary" "$program"
@@ -142,7 +145,7 @@ done
 notices=THIRD-PARTY-NOTICES.md
 mkdir -p "$asset_dir"
 cp "$notices_source" "$asset_dir/$notices"
-for binary in ck-claustrum ck-auth; do
+for binary in "$@"; do
   name="$binary-$target"
   cp "$source_dir/$binary" "$asset_dir/$binary"
   # macOS runners provide zip, as they did for the existing packaging step. Keep

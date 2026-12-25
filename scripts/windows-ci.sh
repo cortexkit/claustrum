@@ -38,7 +38,7 @@ windows_ci() {
   fi
   if [[ -z "$shard" || "$shard" = checks ]]; then
     windows_pre_test_checks "$offline"
-    run_expect 4 "Windows operator filesystem workflows" timeout 600 \
+    run_expect 4 "Windows operator filesystem workflows" bash scripts/ci-test-step.sh 10 \
       cargo test --locked -p credentials-module --features windows-runtime-test-seam \
       --test windows_runtime -- --nocapture --test-threads=1
   fi
@@ -51,7 +51,7 @@ windows_ci() {
     # The kill-9, rotation and login targets are Unix-gated; Windows runs the migration
     # tools' tests in key_verify_takes_nothing and ck_key_move_lease from this command.
     run_expect 5 "Security-conformance suite (crash-safety seams)" \
-      cargo test --locked --workspace --features credentials-core/test-support,credentials-core/kill9-test-seam,credentials-core/rotate-test-seam,credentials-core/login-test-seam,credentials-core/migration-tools \
+      bash scripts/ci-test-step.sh 6 cargo test --locked --workspace --features credentials-core/test-support,credentials-core/kill9-test-seam,credentials-core/rotate-test-seam,credentials-core/login-test-seam,credentials-core/migration-tools \
       --test kill9_mid_refresh --test rotate_crash_cut --test login_crash_cut --test key_verify_takes_nothing --test ck_key_move_lease
   fi
 }
@@ -90,16 +90,17 @@ windows_pre_test_checks() {
   run_check "Clippy (conformance seams)" cargo clippy --locked --workspace --all-targets \
     --features kill9-test-seam,rotate-test-seam,login-test-seam,migration-tools,import-prompt-seam,windows-runtime-test-seam -- -D warnings
   run_expect 1 "Windows Credential Manager round trips" env CK_NATIVE_STORE_TESTS=1 \
-    cargo test --locked --workspace --test native_store -- --ignored --nocapture --test-threads=1
+    bash scripts/ci-test-step.sh 10 cargo test --locked --workspace --test native_store -- --ignored --nocapture --test-threads=1
 }
 
 # Rebuild Cargo/libtest notices from their metadata, not from whole output lines:
 # executable directories and test output belong only in the usual captured log.
 windows_cargo_test_progress() {
-  local LC_ALL=C line clean binary='' running=0 failure_dump=0
+  local LC_ALL=C line clean binary='' running=0 failure_dump=0 named=' '
   local sgr=$'\033''\[[0-9;]*m'
   local start='^[[:blank:]]*Running[[:blank:]]+[^[:cntrl:]]+\.rs[[:blank:]]+\(([^[:cntrl:]]*[/\\])?([a-zA-Z0-9_-]+(\.exe)?)\)$'
   local suite='^running [0-9]+ tests?$'
+  local finished='^test ([a-zA-Z_][a-zA-Z0-9_:]*) \.\.\. (ok|FAILED)'
   local slow='^test ([a-zA-Z_][a-zA-Z0-9_]*(::[a-zA-Z_][a-zA-Z0-9_]*)*) has been running for over ([0-9]+) seconds$'
 
   while IFS= read -r line || [[ -n "$line" ]]; do
@@ -124,6 +125,10 @@ windows_cargo_test_progress() {
     elif [[ "$running" == 1 && "$clean" =~ $slow ]]; then
       printf '  [test progress] %s: %s running for over %s seconds\n' \
         "$binary" "${BASH_REMATCH[1]}" "${BASH_REMATCH[3]}" >&3
+      named+="${BASH_REMATCH[1]} "
+    elif [[ "$running" == 1 && "$clean" =~ $finished && "$named" == *" ${BASH_REMATCH[1]} "* ]]; then
+      # ci-test-step.sh lists the named tests for which this line never came.
+      printf '  [test progress] %s: %s finished\n' "$binary" "${BASH_REMATCH[1]}" >&3
     fi
   done
 }
@@ -157,7 +162,7 @@ windows_format() {
 windows_client_without_transport() {
   cargo build --locked -p cortexkit-claustrum-client --no-default-features || return
   run_expect 50 "Client without transport tests" \
-    cargo test --locked -p cortexkit-claustrum-client --no-default-features
+    bash scripts/ci-test-step.sh 5 cargo test --locked -p cortexkit-claustrum-client --no-default-features
   local tree forbidden
   tree="$(cargo tree --locked -p cortexkit-claustrum-client --no-default-features -e normal --prefix none --color never)" || return
   if forbidden="$(printf '%s\n' "$tree" | grep -E '^(subc-transport|subc-os|tokio) v')"; then

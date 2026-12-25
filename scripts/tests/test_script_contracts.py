@@ -1942,14 +1942,14 @@ printf '{"packages":[{"name":"other","version":"9.9.9"},{"name":"credentials-mod
         matrix = job['strategy']['matrix']
         self.assertEqual(set(matrix), {'include'})
         self.assertCountEqual(matrix['include'], [
-            {'os': 'ubuntu', 'runner': 'ubuntu-latest', 'tests': 'all'},
+            {'os': 'ubuntu', 'runner': 'ubuntu-latest', 'tests': 'all', 'minutes': '45'},
             {'os': 'ubuntu', 'label': 'ubuntu-checks', 'runner': 'ubuntu-latest', 'checks': 'true'},
-            {'os': 'windows', 'runner': 'windows-latest', 'tests': 'rest'},
-            {'os': 'windows', 'label': 'windows-checks', 'runner': 'windows-latest', 'checks': 'true'},
-            {'os': 'windows', 'label': 'windows-module', 'runner': 'windows-latest', 'tests': 'module-unit'},
-            {'os': 'windows', 'label': 'windows-module-cli', 'cache': 'windows-module', 'runner': 'windows-latest', 'tests': 'module-integration'},
-            {'os': 'macos', 'runner': 'macos-15', 'tests': 'rest', 'checks': 'true'},
-            {'os': 'macos', 'label': 'macos-module', 'runner': 'macos-latest', 'tests': 'module'},
+            {'os': 'windows', 'runner': 'windows-latest', 'tests': 'rest', 'minutes': '40'},
+            {'os': 'windows', 'label': 'windows-checks', 'runner': 'windows-latest', 'checks': 'true', 'minutes': '40'},
+            {'os': 'windows', 'label': 'windows-module', 'runner': 'windows-latest', 'tests': 'module-unit', 'minutes': '45'},
+            {'os': 'windows', 'label': 'windows-module-cli', 'cache': 'windows-module', 'runner': 'windows-latest', 'tests': 'module-integration', 'minutes': '45'},
+            {'os': 'macos', 'runner': 'macos-15', 'tests': 'rest', 'checks': 'true', 'minutes': '20'},
+            {'os': 'macos', 'label': 'macos-module', 'runner': 'macos-latest', 'tests': 'module', 'minutes': '45'},
         ])
         steps = {step.get('name'): step for step in job['steps']}
         native = steps['macOS Keychain round trips']
@@ -2024,7 +2024,7 @@ printf '{"packages":[{"name":"other","version":"9.9.9"},{"name":"credentials-mod
         self.assertEqual(step.get('if'), "runner.os == 'Windows'")
         self.assertNotIn('continue-on-error', step)
         self.assertEqual(step['shell'], 'bash')
-        self.assertEqual(step['run'], 'bash scripts/gate.sh --lane windows-ci')
+        self.assertTrue(step['run'].endswith(' bash scripts/gate.sh --lane windows-ci'))
         self.assertIn('windows-ci) windows_ci ;;', text('scripts/gate.sh'))
         self.assertIn('source scripts/windows-ci.sh', text('scripts/gate.sh'))
         gate = text('scripts/windows-ci.sh').replace('\\\n', '').splitlines()

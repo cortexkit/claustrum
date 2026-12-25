@@ -756,24 +756,28 @@ jobs:
       fail-fast: false
       matrix:
         # `tests` names a part of scripts/test-parts.py; `checks` adds everything else.
+        # `minutes` limits the Test step to about twice what it usually takes.
         include:
           - os: linux-arm64
             label: linux-arm64
             runner: ubuntu-24.04-arm
             host: aarch64-unknown-linux-gnu
             tests: all
+            minutes: 45
             checks: true
           - os: windows-arm64
             label: windows-arm64
             runner: windows-11-arm
             host: aarch64-pc-windows-msvc
             tests: rest
+            minutes: 25
             checks: true
           - os: windows-arm64
             label: windows-arm64-module
             runner: windows-11-arm
             host: aarch64-pc-windows-msvc
             tests: module
+            minutes: 60
     env:
       # As in ci.yml: file and line in a backtrace, without the slow rest of the debug info.
       CARGO_PROFILE_DEV_DEBUG: line-tables-only
@@ -833,13 +837,13 @@ jobs:
 
       - name: Bun test packages (Linux)
         if: matrix.checks && runner.os == 'Linux'
-        timeout-minutes: 20
+        timeout-minutes: 5
         shell: bash
         run: bun run test:hermetic
 
       - name: Bun test packages (Windows)
         if: matrix.checks && runner.os == 'Windows'
-        timeout-minutes: 20
+        timeout-minutes: 5
         shell: bash
         env:
           # Keep Git Bash from rewriting the hermetic test environment's paths.
@@ -851,29 +855,34 @@ jobs:
 
       - name: Linux Secret Service round trips and locked refusal
         if: matrix.checks && runner.os == 'Linux'
+        timeout-minutes: 8
         env:
           CK_NATIVE_STORE_TESTS: '1'
-        run: bash scripts/test-native-store.sh
+        shell: bash
+        run: exec bash scripts/ci-test-step.sh 8 bash scripts/test-native-store.sh
 
       - name: Windows Credential Manager round trips
         if: matrix.checks && runner.os == 'Windows'
+        timeout-minutes: 10
         env:
           CK_NATIVE_STORE_TESTS: '1'
-        run: cargo test --locked --workspace --test native_store -- --ignored --nocapture --test-threads=1
+        shell: bash
+        run: exec bash scripts/ci-test-step.sh 10 cargo test --locked --workspace --test native_store -- --ignored --nocapture --test-threads=1
 
       - name: Test
+        timeout-minutes: ${{ matrix.minutes }}
         env:
           TEST_PART: ${{ matrix.tests }}
+          TEST_MINUTES: ${{ matrix.minutes }}
         shell: bash
-        run: python3 scripts/test-parts.py run "$TEST_PART"
+        run: exec bash scripts/ci-test-step.sh "$TEST_MINUTES" python3 scripts/test-parts.py run "$TEST_PART"
 
       - name: Client without transport
         if: matrix.checks
+        timeout-minutes: 5
         shell: bash
         run: |
           set -euo pipefail
-          cargo build --locked -p cortexkit-claustrum-client --no-default-features
-          cargo test --locked -p cortexkit-claustrum-client --no-default-features
           tree="$(cargo tree --locked -p cortexkit-claustrum-client --no-default-features -e normal --prefix none --color never)"
           if forbidden="$(grep -E '^(subc-transport|subc-os|tokio) v' <<< "$tree")"; then
             echo "client_no_default_features_excludes_transport: FAILED" >&2
@@ -881,10 +890,14 @@ jobs:
             exit 1
           fi
           echo "client_no_default_features_excludes_transport: passed (3 forbidden packages absent)"
+          cargo build --locked -p cortexkit-claustrum-client --no-default-features
+          exec bash scripts/ci-test-step.sh 5 cargo test --locked -p cortexkit-claustrum-client --no-default-features
 
       - name: Security-conformance suite (crash-safety seams)
         if: matrix.checks
-        run: cargo test --locked --workspace --features credentials-core/test-support,credentials-core/kill9-test-seam,credentials-core/rotate-test-seam,credentials-core/login-test-seam,credentials-core/migration-tools --test kill9_mid_refresh --test rotate_crash_cut --test login_crash_cut --test key_verify_takes_nothing --test ck_key_move_lease
+        timeout-minutes: 6
+        shell: bash
+        run: exec bash scripts/ci-test-step.sh 6 cargo test --locked --workspace --features credentials-core/test-support,credentials-core/kill9-test-seam,credentials-core/rotate-test-seam,credentials-core/login-test-seam,credentials-core/migration-tools --test kill9_mid_refresh --test rotate_crash_cut --test login_crash_cut --test key_verify_takes_nothing --test ck_key_move_lease
 
   module_page:
     permissions:

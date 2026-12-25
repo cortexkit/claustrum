@@ -185,10 +185,26 @@ class TestParts(unittest.TestCase):
             self.assertLessEqual(sum(entry['os'] == 'macos' for entry in entries), 2,
                                  'the organization shares a small number of Macs')
             step = next(step for step in described['steps'] if step.get('name') == 'Test')
-            self.assertEqual(step['env'], {'TEST_PART': '${{ matrix.tests }}'})
-            self.assertEqual(step['run'], 'python3 scripts/test-parts.py run "$TEST_PART"')
+            self.assertEqual(step['env'], {'TEST_PART': '${{ matrix.tests }}', 'TEST_MINUTES': '${{ matrix.minutes }}'})
+            self.assertTrue(step['run'].endswith(' python3 scripts/test-parts.py run "$TEST_PART"'))
             self.assertNotIn('continue-on-error', step)
             self.assertIn(step.get('if'), (None, "matrix.tests && runner.os != 'Windows'"))
+            # A hang ends at about twice the usual time, and the log names the test. The script
+            # needs the step's limit to end before it, and `exec` to receive a cancellation.
+            for step in described['steps']:
+                run = step.get('run', '')
+                if not re.search(r'cargo test|test-parts|test-native-store|windows-ci', run):
+                    continue
+                with self.subTest(job=name, step=step['name']):
+                    limit = re.search(r'^(?:CK_\S+ \\\n)?exec bash scripts/ci-test-step\.sh (\S+) ', run, re.M)
+                    self.assertIsNotNone(limit)
+                    if limit[1] == '"$TEST_MINUTES"':
+                        self.assertEqual(step['timeout-minutes'], '${{ matrix.minutes }}')
+                    else:
+                        self.assertEqual(step['timeout-minutes'], limit[1])
+            for entry in entries:
+                self.assertEqual('minutes' in entry, 'tests' in entry or entry['os'] == 'windows', entry)
+                self.assertLessEqual(int(entry.get('minutes', 0)), 60)
 
 
 if __name__ == '__main__':

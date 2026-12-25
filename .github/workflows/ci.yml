@@ -62,10 +62,13 @@ jobs:
       matrix:
         # `tests` names the part of scripts/test-parts.py that a job runs. `checks` runs
         # everything else: scans, lints, native key stores and the release checks.
+        # `minutes` limits the job's test step: about twice what it usually takes. When a limit
+        # strikes, scripts/ci-test-step.sh names the tests that were still running.
         include:
             - os: ubuntu
               runner: ubuntu-latest
               tests: all
+              minutes: 45
             - os: ubuntu
               label: ubuntu-checks
               runner: ubuntu-latest
@@ -73,30 +76,36 @@ jobs:
             - os: windows
               runner: windows-latest
               tests: rest
+              minutes: 40
             - os: windows
               label: windows-checks
               runner: windows-latest
               checks: true
+              minutes: 40
             - os: windows
               label: windows-module
               runner: windows-latest
               tests: module-unit
+              minutes: 45
             - os: windows
               label: windows-module-cli
               cache: windows-module
               runner: windows-latest
               tests: module-integration
+              minutes: 45
             # Two macOS jobs, because the organization's number of Macs at once is limited.
             # This one runs on the oldest macOS that CortexKit supports. It also reads the
             # login Keychain, which changes between versions; the other runs on the newest.
             - os: macos
               runner: macos-15
               tests: rest
+              minutes: 20
               checks: true
             - os: macos
               label: macos-module
               runner: macos-latest
               tests: module
+              minutes: 45
     defaults:
       run:
         working-directory: claustrum
@@ -230,10 +239,9 @@ jobs:
 
       - name: Bun test packages
         if: matrix.checks && runner.os != 'Windows'
-        # A hung test held this step for over four hours on Windows (until the job's default
-        # 360-minute limit), and with it every train waiting on CI. The whole step takes
-        # under five minutes when healthy, so fail it well before then.
-        timeout-minutes: 20
+        # A hung test once held this step for over four hours on Windows, and with it every
+        # train waiting on CI. A healthy one takes about 12 seconds.
+        timeout-minutes: 5
         # Windows runs the client's Bun tests from windows-ci.sh, with the same hermetic
         # environment.
         shell: bash
@@ -242,6 +250,7 @@ jobs:
       # Operator shell scripts use POSIX subprocess paths and macOS deploy tooling.
       - name: Script contracts
         if: matrix.checks && runner.os != 'Windows'
+        timeout-minutes: 5
         run: python3 -m unittest discover -s scripts/tests -v
 
       # Cargo now keeps a package's builds in `build/<package>/<hash>`. Versions of this action
@@ -272,15 +281,14 @@ jobs:
 
       # One command list for GitHub and the local gate's native Windows runner. Only GitHub
       # splits it over jobs: one runs the checks, the others a part of the tests each.
-      # The limit leaves room for the slowest part; a hang still ends here rather than at
-      # GitHub's six-hour job limit.
       - name: Windows CI checks
         if: runner.os == 'Windows'
-        timeout-minutes: 100
+        timeout-minutes: ${{ matrix.minutes }}
         shell: bash
         env:
           CK_WINDOWS_CI_SHARD: ${{ matrix.tests || 'checks' }}
-        run: bash scripts/gate.sh --lane windows-ci
+          TEST_MINUTES: ${{ matrix.minutes }}
+        run: exec bash scripts/ci-test-step.sh "$TEST_MINUTES" bash scripts/gate.sh --lane windows-ci
 
       - name: Clippy
         if: matrix.checks && runner.os != 'Windows'
@@ -314,7 +322,7 @@ jobs:
         timeout-minutes: 8
         env:
           CK_NATIVE_STORE_TESTS: '1'
-        run: bash scripts/test-native-store.sh
+        run: exec bash scripts/ci-test-step.sh 8 bash scripts/test-native-store.sh
 
       - name: macOS Keychain round trips
         if: matrix.checks && runner.os == 'macOS'
@@ -408,7 +416,7 @@ jobs:
 
           # The packages and features of the Test step, which then builds nothing twice.
           CK_NATIVE_STORE_KEYCHAIN="$keychain" \
-            cargo test --locked --workspace --exclude credentials-module \
+            exec bash scripts/ci-test-step.sh 8 cargo test --locked --workspace --exclude credentials-module \
               --features credentials-core/test-support --test native_store -- --ignored
 
       - name: Restore macOS Keychain settings
@@ -450,22 +458,20 @@ jobs:
 
       - name: Test
         if: matrix.tests && runner.os != 'Windows'
-        # Leave about twice the time of the slowest healthy job.
-        timeout-minutes: 75
+        timeout-minutes: ${{ matrix.minutes }}
         # Which packages and targets belong to a part is decided in scripts/test-parts.py
         # alone, and a contract test checks that each platform's parts cover everything once.
         env:
           TEST_PART: ${{ matrix.tests }}
-        run: python3 scripts/test-parts.py run "$TEST_PART"
+          TEST_MINUTES: ${{ matrix.minutes }}
+        run: exec bash scripts/ci-test-step.sh "$TEST_MINUTES" python3 scripts/test-parts.py run "$TEST_PART"
 
       - name: Client without transport
         if: matrix.checks && runner.os != 'Windows'
-        timeout-minutes: 20
+        timeout-minutes: 5
         shell: bash
         run: |
           set -euo pipefail
-          cargo build --locked -p cortexkit-claustrum-client --no-default-features
-          cargo test --locked -p cortexkit-claustrum-client --no-default-features
           tree="$(cargo tree --locked -p cortexkit-claustrum-client --no-default-features -e normal --prefix none --color never)"
           if forbidden="$(printf '%s\n' "$tree" | grep -E '^(subc-transport|subc-os|tokio) v')"; then
             echo "client_no_default_features_excludes_transport: FAILED" >&2
@@ -473,6 +479,8 @@ jobs:
             exit 1
           fi
           echo "client_no_default_features_excludes_transport: passed (3 forbidden packages absent)"
+          cargo build --locked -p cortexkit-claustrum-client --no-default-features
+          exec bash scripts/ci-test-step.sh 5 cargo test --locked -p cortexkit-claustrum-client --no-default-features
 
       # The real-daemon e2e rig spawns the subc daemon (exe `ck-subc`; the PACKAGE
       # is still subc-core) as a subprocess. Build it from the sibling checkout so
@@ -494,10 +502,10 @@ jobs:
       # cfg(windows) branches via the regular suite above.
       - name: Real-daemon e2e (ship gate, no silent skip)
         if: matrix.checks && runner.os == 'Linux'
-        timeout-minutes: 75
+        timeout-minutes: 10
         env:
           CRED_REQUIRE_DAEMON: "1"
-        run: cargo test --locked --workspace --features credentials-core/test-support --test real_daemon_e2e -- --ignored --test-threads=1
+        run: exec bash scripts/ci-test-step.sh 10 cargo test --locked --workspace --features credentials-core/test-support --test real_daemon_e2e -- --ignored --test-threads=1
 
       # Assert test-only environment hatches are absent from a REAL release binary. It
       # is #[ignore]'d because it builds the release profile, so without this step it
@@ -506,8 +514,8 @@ jobs:
       # is the expensive part.
       - name: Release-artifact assertions (ship gate)
         if: matrix.checks && runner.os == 'Linux'
-        timeout-minutes: 75
-        run: cargo test --locked --workspace --features credentials-core/test-support --test cli_admin test_escape_hatches_are_absent -- --ignored
+        timeout-minutes: 12
+        run: exec bash scripts/ci-test-step.sh 12 cargo test --locked --workspace --features credentials-core/test-support --test cli_admin test_escape_hatches_are_absent -- --ignored
 
       # The released v0.1.2 artifact must keep reading a store that carries every
       # later migration: it predates the store-ahead refusal, so it is the binary a
@@ -516,23 +524,23 @@ jobs:
       # and linux-x64, the two the test knows how to fetch.
       - name: Released v0.1.2 reads a migration-N store
         if: matrix.checks && runner.os == 'Linux'
-        timeout-minutes: 20
-        run: cargo test --locked --workspace --features credentials-core/test-support --test v012_release_compat -- --ignored --nocapture
+        timeout-minutes: 5
+        run: exec bash scripts/ci-test-step.sh 5 cargo test --locked --workspace --features credentials-core/test-support --test v012_release_compat -- --ignored --nocapture
 
       # Keep feature variants after the default-feature suites to avoid relinking
       # back to default features. Run these additional test targets rather than
       # repeating the workspace suite.
       - name: Security-conformance suite (crash-safety seams)
         if: matrix.checks && runner.os != 'Windows'
-        timeout-minutes: 75
-        run: cargo test --locked --workspace --features credentials-core/test-support,credentials-core/kill9-test-seam,credentials-core/rotate-test-seam,credentials-core/login-test-seam,credentials-core/migration-tools --test kill9_mid_refresh --test rotate_crash_cut --test login_crash_cut --test key_verify_takes_nothing --test ck_key_move_lease
+        timeout-minutes: 6
+        run: exec bash scripts/ci-test-step.sh 6 cargo test --locked --workspace --features credentials-core/test-support,credentials-core/kill9-test-seam,credentials-core/rotate-test-seam,credentials-core/login-test-seam,credentials-core/migration-tools --test kill9_mid_refresh --test rotate_crash_cut --test login_crash_cut --test key_verify_takes_nothing --test ck_key_move_lease
 
       # Probe the separately built default-feature artifact, not the seam binary.
       - name: Interactive import picker + real-terminal smoke
         if: matrix.checks && runner.os == 'Linux'
-        timeout-minutes: 75
+        timeout-minutes: 10
         shell: bash
         run: |
           cargo build --release --locked -p credentials-module --bin ck-auth
           export CK_AUTH_IMPORT_SHIPPED_BINARY="$PWD/target/release/ck-auth"
-          cargo test --locked --workspace --features credentials-core/test-support,credentials-module/import-prompt-seam --test import_picker -- --test-threads=1
+          exec bash scripts/ci-test-step.sh 10 cargo test --locked --workspace --features credentials-core/test-support,credentials-module/import-prompt-seam --test import_picker -- --test-threads=1

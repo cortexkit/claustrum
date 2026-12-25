@@ -81,12 +81,13 @@ class WindowsLane(unittest.TestCase):
             self.assertIn(step.get("if"), conditions, step)
             if step.get("if") in (None, "runner.os == 'Windows'"):
                 run_steps.append(step)
-        self.assertEqual([step["run"] for step in run_steps], ["bash scripts/gate.sh --lane windows-ci"])
+        self.assertEqual([step["run"] for step in run_steps], [
+            'exec bash scripts/ci-test-step.sh "$TEST_MINUTES" bash scripts/gate.sh --lane windows-ci'])
         self.assertEqual(run_steps[0]["if"], "runner.os == 'Windows'")
         self.assertEqual(run_steps[0]["shell"], "bash")
-        self.assertEqual(run_steps[0]["timeout-minutes"], "100")
         self.assertNotIn("continue-on-error", run_steps[0])
-        self.assertEqual(run_steps[0]["env"], {"CK_WINDOWS_CI_SHARD": "${{ matrix.tests || 'checks' }}"})
+        self.assertEqual(run_steps[0]["env"], {"CK_WINDOWS_CI_SHARD": "${{ matrix.tests || 'checks' }}",
+                                               "TEST_MINUTES": "${{ matrix.minutes }}"})
         driver = (ROOT / "scripts/gate-driver.py").read_text()
         self.assertIn('("Windows CI", remote_command("windows"), "Windows")', driver)
         bun_step = next(step for step in steps if step.get("uses") == "oven-sh/setup-bun@v2")
@@ -142,10 +143,10 @@ windows_ci
             "--", "-D", "warnings"])
         self.assertEqual(commands["Test"], ["cargo", "test", "--locked", "--no-fail-fast", "--workspace", "--all-targets"])
         self.assertEqual(commands["Windows Credential Manager round trips"], [
-            "env", "CK_NATIVE_STORE_TESTS=1", "cargo", "test", "--locked", "--workspace",
+            "env", "CK_NATIVE_STORE_TESTS=1", "bash", "scripts/ci-test-step.sh", "10", "cargo", "test", "--locked", "--workspace",
             "--test", "native_store", "--", "--ignored", "--nocapture", "--test-threads=1"])
         self.assertEqual(commands["Windows operator filesystem workflows"], [
-            "timeout", "600", "cargo", "test", "--locked", "-p", "credentials-module", "--features",
+            "bash", "scripts/ci-test-step.sh", "10", "cargo", "test", "--locked", "-p", "credentials-module", "--features",
             "windows-runtime-test-seam", "--test", "windows_runtime", "--", "--nocapture", "--test-threads=1"])
         bun = commands["Bun test packages"]
         self.assertEqual(bun[:4], ["env", "XDG_RUNTIME_DIR=/nonexistent",

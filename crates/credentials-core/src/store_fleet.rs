@@ -228,6 +228,38 @@ fn removals(conn: &rusqlite::Connection, fleet: &str) -> Result<BTreeSet<String>
     Ok(result)
 }
 
+fn has_removal_receipt(
+    conn: &rusqlite::Connection,
+    item: &FleetRemoval,
+) -> Result<bool, FleetError> {
+    Ok(conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM fleet_removal_receipts WHERE member_id = ?1 AND removal_id = ?2)",
+        [&item.member_id, &item.removal_id],
+        |r| r.get(0),
+    )?)
+}
+
+/// The recorded removals of `fleet` that end with `returned`.
+fn ended_removals(
+    conn: &rusqlite::Connection,
+    fleet: &str,
+    returned: &FleetRemoval,
+) -> Result<Vec<FleetRemoval>, FleetError> {
+    let mut stmt = conn.prepare_cached(
+        "SELECT member_id, removal_id FROM fleet_removals WHERE fleet = ?1 AND member_id = ?2",
+    )?;
+    let mut recorded: Vec<FleetRemoval> = stmt
+        .query_map([fleet, &returned.member_id], |r| {
+            Ok(FleetRemoval {
+                member_id: r.get(0)?,
+                removal_id: r.get(1)?,
+            })
+        })?
+        .collect::<rusqlite::Result<_>>()?;
+    recorded.retain(|item| returned.covers(item));
+    Ok(recorded)
+}
+
 /// Whether any of `members` has a recorded removal, probed per member so the
 /// cost follows the holder list rather than the append-only removal history.
 fn any_removed(
@@ -1186,6 +1218,56 @@ impl EncryptedStore {
         })
     }
 
+    /// End the removals of computers that are back in the account, so that they can hold the
+    /// keys of the current fleet again. Each ends the named removal and the older ones of the
+    /// same computer. A removal that only this vault knows as a newer one stays.
+    ///
+    /// The receipts stay and the named removal gets one, so that an old tombstone that
+    /// Connected Devices sends again can't remove the computer once more. A held fleet keeps
+    /// its removals, because it can belong to another account.
+    pub fn fleet_end_removals(&self, returned: &[FleetRemoval]) -> Result<usize, FleetError> {
+        if returned.iter().any(|item| {
+            !crate::federation::valid_member_id(&item.member_id) || item.removal_id.is_empty()
+        }) {
+            return Err(FleetError::InvalidParams);
+        }
+        // Connected Devices repeats the list in every snapshot, so usually there is nothing
+        // to write.
+        let nothing_to_do = self.fleet_read(|conn| {
+            let fleet = current_fleet(conn)?;
+            for item in returned {
+                if !has_removal_receipt(conn, item)?
+                    || !ended_removals(conn, &fleet, item)?.is_empty()
+                {
+                    return Ok(false);
+                }
+            }
+            Ok(true)
+        })?;
+        if nothing_to_do {
+            return Ok(0);
+        }
+        self.fleet_write(|tx| {
+            let fleet = current_fleet(tx)?;
+            let mut count = 0;
+            for item in returned {
+                tx.execute(
+                    "INSERT OR IGNORE INTO fleet_removal_receipts (member_id, removal_id) VALUES (?1, ?2)",
+                    [&item.member_id, &item.removal_id],
+                )?;
+                for ended in ended_removals(tx, &fleet, item)? {
+                    tx.execute(
+                        "DELETE FROM fleet_removals WHERE fleet = ?1 AND member_id = ?2 AND removal_id = ?3",
+                        [&fleet, &ended.member_id, &ended.removal_id],
+                    )?;
+                    audit_fleet(tx, &self.audit_key, AuditOp::FleetRemovalEnded)?;
+                    count += 1;
+                }
+            }
+            Ok(count)
+        })
+    }
+
     pub fn fleet_epoch_wrap_for(
         &self,
         member_id: &str,
@@ -1858,6 +1940,99 @@ mod tests {
             assert!(entry.payload_hash.is_none());
         }
         assert_eq!(store.verify_audit_chain().unwrap(), None);
+    }
+
+    /// Computer 2 leaves the account and comes back. Computer 1 rotated the key meanwhile.
+    #[test]
+    fn fleet_ended_removal_lets_the_computer_hold_the_current_key_again() {
+        let (_a, a) = rig("fleet-return-a", 1);
+        let (_b, b) = rig("fleet-return-b", 2);
+        for store in [&a, &b] {
+            store.fleet_name_current(FLEET_A).unwrap();
+        }
+        seed(&a, 1, &[id(1)]);
+        let (to_b, from_a) = ([peer(&b, 2)], [peer(&a, 1)]);
+        let wrap = a.fleet_epoch_wrap_for(&id(2), &to_b).unwrap();
+        b.fleet_epoch_import(&wrap, &from_a).unwrap();
+        a.fleet_record_removals(&[tombstone(2, "200:2:1")], 5)
+            .unwrap();
+        let minted = a.fleet_epoch_mint(&[id(1)], &to_b).unwrap();
+        a.fleet_epoch_commit(minted.epoch, &minted.mint_id).unwrap();
+        let sealed = a
+            .fleet_epoch_seal(FleetSealer::Entorhinal, b"context", b"record")
+            .unwrap();
+        assert_eq!(
+            a.fleet_epoch_wrap_for(&id(2), &to_b).unwrap_err(),
+            FleetError::MembersMismatch
+        );
+
+        let before = audit_len(&a);
+        assert_eq!(a.fleet_end_removals(&[tombstone(2, "200:2:1")]), Ok(1));
+        let audit = a.read_audit(None).unwrap();
+        assert_eq!(audit.len(), before + 1);
+        assert_eq!(audit[before].op, "fleet_removal_ended");
+        assert_eq!(a.verify_audit_chain().unwrap(), None);
+        let wrap = a.fleet_epoch_wrap_for(&id(2), &to_b).unwrap();
+        assert_eq!(b.fleet_epoch_import(&wrap, &from_a).unwrap().epochs, [2]);
+        let opened = b.fleet_epoch_open(
+            FleetSealer::Entorhinal,
+            sealed.epoch,
+            &decode(&sealed.nonce, 24).unwrap(),
+            &decode(&sealed.ciphertext, MAX_BYTES + 16).unwrap(),
+            b"context",
+        );
+        assert_eq!(opened.unwrap().expose().as_slice(), b"record");
+    }
+
+    #[test]
+    fn fleet_end_removals_covers_older_ones_and_keeps_newer_foreign_and_held_ones() {
+        let (_b, b) = rig("fleet-return-scope", 1);
+        b.fleet_name_current(FLEET_A).unwrap();
+        seed(&b, 1, &[id(1)]);
+        seed_held(&b, FLEET_B, 1, &[id(1)]);
+        let held = tombstone(3, "100:1:1");
+        b.fleet_record_removals_captured(&[(FLEET_B, &held)], 1)
+            .unwrap();
+        b.fleet_record_removals(
+            &[
+                tombstone(3, "110:1:1"),
+                tombstone(3, "120:2:1"),
+                tombstone(3, "130:3:1"),
+                tombstone(3, "opaque"),
+                tombstone(4, "90:1:1"),
+            ],
+            2,
+        )
+        .unwrap();
+        // The vault never saw 125. Numbers are compared, not text: 1000 is later than 125.
+        b.fleet_record_removals(&[tombstone(3, "1000:4:1")], 3)
+            .unwrap();
+        let returned = [tombstone(3, "125:2:2")];
+        assert_eq!(b.fleet_end_removals(&returned), Ok(2));
+        let left = |fleet| -> Vec<_> {
+            stored_removals(&b, fleet)
+                .into_iter()
+                .map(|(_, removal_id, _)| removal_id)
+                .collect()
+        };
+        assert_eq!(left(FLEET_A), ["1000:4:1", "130:3:1", "opaque", "90:1:1"]);
+        assert_eq!(left(FLEET_B), ["100:1:1"]);
+
+        assert_no_fleet_write(&b, Ok(0), || b.fleet_end_removals(&returned));
+        // Neither an ended removal nor the one that the vault never saw comes back.
+        for repeated in ["120:2:1", "125:2:2"] {
+            assert_no_fleet_write(&b, Ok(0), || {
+                b.fleet_record_removals(&[tombstone(3, repeated)], 4)
+            });
+        }
+        assert_eq!(b.fleet_end_removals(&[tombstone(3, "opaque")]), Ok(1));
+        assert_eq!(
+            b.fleet_record_removals(&[tombstone(3, "2000:5:1")], 5),
+            Ok(1)
+        );
+        assert_no_fleet_write(&b, Err(FleetError::InvalidParams), || {
+            b.fleet_end_removals(&[tombstone(3, "")])
+        });
     }
 
     #[test]

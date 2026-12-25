@@ -11262,7 +11262,22 @@ Removal follows account tombstones on the existing Callosum
 Callosum versions; when present they contain unique lowercase fingerprints and
 nonempty opaque removal ids. Invalid snapshots record nothing. New
 `(member_id, removal_id)` observations are durable and audited; replays write
-nothing, and later absence never deletes a removal. Removals apply only within
+nothing, and later absence never deletes a removal, not even while the roster
+lists the computer. An older copy of Callosum's store can cause exactly that.
+
+A removal ends only through the optional `returned` list of the same replies and
+notices: `[{"fingerprint", "removal_id"}]`, one entry for each computer whose
+removal is over because the account let it in anew and it is paired here again.
+The vault ends the named removal and the older ones of that computer, by the
+time at the front of `removal_id` (`<issued_at_ms>:…`; an id without it ends only
+itself). It looks only at the current fleet. A newer removal that Callosum
+doesn't name stays. Each ended removal writes one `fleet_removal_ended` audit
+row. The named id counts as seen from then on, so an old tombstone can't remove
+the computer again. A computer in both lists is removed. After that,
+`wrap_for` gives the computer every retained epoch, also those that were made
+while it was away.
+
+Removals apply only within
 their fleet. `fleet.drop` deletes the held fleet's removals but retains receipts,
 so replay cannot restore those removals. A holder not yet aware of a
 join can keep sealing until it imports the enlarged holder set or learns a

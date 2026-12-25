@@ -294,6 +294,29 @@ mod tests {
         assert_eq!(rig.store.get(ID).unwrap().record_version, 1);
     }
 
+    /// A key that the person switched off must not come back as a new, usable one.
+    #[tokio::test]
+    async fn bus_hub_tls_rotate_leaves_a_retired_key_alone() {
+        let pem = fixed_pem(0x24);
+        let rig = Rig::new(&record(&pem));
+        rig.grant(GrantOperation::Sign);
+        rig.store
+            .retire_and_revoke_all_audited(ID, AuditCtx::admin(AuditOp::Invalidate))
+            .unwrap();
+        let version = rig.store.meta(ID).unwrap().record_version;
+        let audit = rig.store.read_audit(None).unwrap();
+        assert_eq!(
+            rig.response(
+                OP,
+                params(&public_key_ed25519(&pem).unwrap().public_key_hex)
+            )
+            .await["error"]["code"],
+            "needs_reauth"
+        );
+        assert_eq!(rig.store.meta(ID).unwrap().record_version, version);
+        assert_eq!(rig.store.read_audit(None).unwrap(), audit);
+    }
+
     #[tokio::test]
     async fn bus_hub_tls_rotate_random_keys_and_retry_through_dispatch() {
         let old_pem = fixed_pem(0x24);

@@ -978,3 +978,50 @@ fn an_unfiled_switch_card_expires_at_its_earliest_record_deadline() {
 
 #[path = "secret_switch_commit_tests.rs"]
 mod commit_tests;
+
+#[test]
+fn a_switch_with_permissions_to_ask_for_waits_until_a_removed_computer_returns() {
+    let (_dir, _, store) = three_permissions();
+    let guard = FleetRecordGuard::new(MACHINE.into());
+    store.record_removal_from_account(true).unwrap();
+    assert_eq!(
+        prepare_switch(&guard, &store, 1).unwrap_err(),
+        SecretSwitchRefusal::NoCurrentFleet
+    );
+
+    store.record_removal_from_account(false).unwrap();
+    let run = prepare_switch(&guard, &store, 1).unwrap().run_id;
+    store.record_removal_from_account(true).unwrap();
+    assert!(matches!(
+        guard.commit_secret_switch(&store, &run, 2).unwrap(),
+        Err(SecretSwitchRefusal::InventoryChanged {
+            role_changed: true,
+            ..
+        })
+    ));
+
+    store.record_removal_from_account(false).unwrap();
+    let run = prepare_switch(&guard, &store, 3).unwrap().run_id;
+    assert!(guard.commit_secret_switch(&store, &run, 4).unwrap().is_ok());
+    store.record_removal_from_account(true).unwrap();
+    assert_eq!(store.secret_switch_card_pending(5).unwrap(), None);
+    assert!(store
+        .claim_secret_switch_card_filing(5, true)
+        .unwrap()
+        .is_none());
+    store.record_removal_from_account(false).unwrap();
+    assert!(store.secret_switch_card_pending(6).unwrap().is_some());
+    assert!(store
+        .claim_secret_switch_card_filing(6, true)
+        .unwrap()
+        .is_some());
+    // Approvals may already show a card whose filing reply was lost, so it is followed.
+    store
+        .record_secret_switch_card_filing(&run, MigrationFilingOutcome::Unknown)
+        .unwrap();
+    store.record_removal_from_account(true).unwrap();
+    assert!(store
+        .claim_secret_switch_card_filing(7, true)
+        .unwrap()
+        .is_some_and(|attempt| attempt.retry));
+}

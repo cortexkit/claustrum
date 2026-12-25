@@ -1168,3 +1168,79 @@ fn recovery_discards_local_revoke_state_keeps_own_keys_and_pauses_only_named_cur
         assert_eq!(paused, expected);
     }
 }
+
+#[test]
+fn a_removal_from_the_account_is_stored_and_audited_once_and_ends_with_a_recovery() {
+    let (dir, descriptor, store) = rig("fleet-removed-computer");
+    let read = |removed| DeviceSnapshot {
+        removed_from_account: removed,
+        ..absent()
+    };
+    let removed = |store: &EncryptedStore| {
+        store
+            .with_fleet_record_read(|tx| tx.computer_was_removed())
+            .unwrap()
+    };
+    let audited = |store: &EncryptedStore| -> Vec<(String, String)> {
+        store
+            .with_raw_conn(|conn| {
+                conn.prepare(
+                    "SELECT op, actor FROM audit_log WHERE op LIKE 'fleet_computer_%' ORDER BY seq",
+                )?
+                .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+                .collect()
+            })
+            .unwrap()
+    };
+    let gone = ("fleet_computer_removed".to_owned(), "reserved:callosum".to_owned());
+    let back = ("fleet_computer_returned".to_owned(), "reserved:callosum".to_owned());
+
+    observed(&store, &read(false), 1);
+    assert!(!removed(&store));
+    assert_eq!(audited(&store), []);
+    observed(&store, &read(true), 2);
+    observed(&store, &read(true), 3);
+    assert!(removed(&store));
+    assert_eq!(audited(&store), [gone.clone()]);
+    assert!(store.reconcile_fleet_devices(None, 4).unwrap().is_none());
+    assert!(removed(&store), "a failed read says nothing");
+
+    drop(store);
+    let reopen = || {
+        EncryptedStore::open(
+            open_sqlite(&descriptor).unwrap(),
+            MasterKey::from_bytes([61; 32]),
+        )
+        .unwrap()
+    };
+    let store = reopen();
+    assert!(removed(&store), "a restart keeps the state");
+    observed(&store, &read(false), 5);
+    observed(&store, &read(false), 6);
+    assert!(!removed(&store));
+    assert_eq!(audited(&store), [gone.clone(), back.clone()]);
+
+    // The notice of a watch writes the same state, and only a change is a write.
+    let mut writes = store.subscribe_writes();
+    writes.borrow_and_update();
+    store.record_removal_from_account(true).unwrap();
+    assert!(writes.has_changed().unwrap());
+    writes.borrow_and_update();
+    store.record_removal_from_account(true).unwrap();
+    assert!(!writes.has_changed().unwrap());
+    assert!(removed(&store));
+    assert_eq!(audited(&store), [gone.clone(), back, gone]);
+
+    let recovery_key = RecoveryKey::new([67; 32]);
+    store
+        .publish_recovery_wrap(&dir.canonicalize().unwrap(), &recovery_key)
+        .unwrap();
+    drop(store);
+    let (store, _, _) = RecoveryPreflight::open(&descriptor)
+        .unwrap()
+        .authenticate(recovery_key)
+        .unwrap()
+        .commit()
+        .unwrap();
+    assert!(!removed(&store), "the backup may be of another computer");
+}

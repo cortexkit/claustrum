@@ -1195,3 +1195,114 @@ async fn an_automation_uninstalled_after_the_join_is_not_asked_for() {
     assert!(guard.end_outdated_join_card(&rig.store, JOIN + 4).unwrap());
     assert_eq!(rig.card("second", JOIN + 5).rows(), [KEY_TWO]);
 }
+
+#[tokio::test]
+async fn a_join_card_waits_with_its_whole_list_while_the_computer_is_out_of_the_account() {
+    let rig = full_rig().await;
+    rig.joined();
+    let list = || rig.count("SELECT count(*) FROM fleet_join_keep WHERE record_id IS NULL");
+    assert_eq!(list(), 5);
+    rig.store.record_removal_from_account(true).unwrap();
+    assert!(!rig.store.fleet_join_card_due(JOIN + 1).unwrap());
+    assert_eq!(
+        rig.store.fleet_join_step(JOIN + 1).unwrap(),
+        JoinStep::AwaitingRecords
+    );
+    assert!(!rig.make(JOIN + 1));
+    assert_eq!(list(), 5, "nothing leaves the list");
+
+    rig.store.record_removal_from_account(false).unwrap();
+    let all = [BOT_ONE_A, BOT_ONE_B, BOT_TWO, KEY_ONE, KEY_TWO];
+    assert_eq!(rig.card("card", JOIN + 2).rows(), all);
+
+    // An open card is taken back, because a yes would not count, and comes again later.
+    rig.store.record_removal_from_account(true).unwrap();
+    assert!(rig.store.claim_fleet_join_card(JOIN + 3, true).unwrap().is_none());
+    assert!(rig
+        .guard
+        .end_outdated_join_card(&rig.store, JOIN + 3)
+        .unwrap());
+    assert_eq!(rig.store.fleet_join_withdrawals(JOIN + 3).unwrap().len(), 1);
+    assert_eq!(list(), 5);
+    rig.store.record_removal_from_account(false).unwrap();
+    assert_eq!(rig.card("again", JOIN + 4).rows(), all);
+}
+
+#[tokio::test]
+async fn a_new_owner_is_not_asked_to_keep_the_former_owners_permissions() {
+    let rig = full_rig().await;
+    rig.joined();
+    rig.card("card", JOIN + 1);
+    rig.give(
+        bot_input(30, HEAD_B, "102", &["example-org/new"]),
+        FLEET_B,
+        JOIN as u64 + 2,
+    )
+    .await;
+    // The computer joins another account's group while it still counts as removed.
+    rig.store.record_removal_from_account(true).unwrap();
+    assert_eq!(rig.join(FLEET_C, JOIN + DAY), counts(0, 0));
+    rig.records_arrive(FLEET_C);
+    assert_eq!(rig.count("SELECT count(*) FROM fleet_join_keep"), 0);
+    assert_eq!(rig.count("SELECT count(*) FROM fleet_join"), 0);
+    rig.store.record_removal_from_account(false).unwrap();
+    assert!(!rig.make(JOIN + DAY + 1));
+    assert_eq!(
+        rig.store.fleet_join_withdrawals(JOIN + 3).unwrap().len(),
+        1,
+        "the card of the earlier join is taken back"
+    );
+}
+
+#[tokio::test]
+async fn a_removed_computer_asks_for_no_bot_permission_and_takes_the_group_card_back() {
+    use crate::store::GhManifestProposalError;
+
+    let rig = Rig::new();
+    rig.give_bot(1, AGENT, "101", &["example-org/a"]).await;
+    let installations = std::collections::BTreeMap::from([(
+        101,
+        ["actions", "contents", "issues", "pull_requests", "workflows"]
+            .map(|name| (name.to_owned(), "write".to_owned()))
+            .into(),
+    )]);
+    let groups = |at| {
+        rig.store
+            .propose_bot_groups(&installations, Some(MACHINE), || true, || at)
+            .unwrap()
+    };
+    let open = groups(JOIN).card.expect("a card for the new groups");
+    let repos = |repos: Vec<(String, InstallationRepository)>, at| {
+        rig.store.propose_bot_grants(
+            &BotGrantListInput {
+                agent_id: AGENT.into(),
+                app_id: 101,
+                app_slug: "bot-one".into(),
+                repos,
+                installation_permissions: std::collections::BTreeMap::new(),
+            },
+            Some(MACHINE),
+            || true,
+            || at,
+        )
+    };
+    let new = vec![("example-org/new".to_owned(), InstallationRepository::Usable)];
+
+    rig.store.record_removal_from_account(true).unwrap();
+    assert!(rig.store.bots_lacking_groups(JOIN + 1).unwrap().is_empty());
+    let taken_back = groups(JOIN + 1);
+    assert!(taken_back.card.is_none());
+    assert_eq!(taken_back.ended_grant_ids, [open.grant_id]);
+    assert!(matches!(
+        repos(new.clone(), JOIN + 1),
+        Err(GhManifestProposalError::FleetUnnamed)
+    ));
+    assert!(
+        repos(Vec::new(), JOIN + 1).unwrap().card.is_none(),
+        "an empty list still takes cards back"
+    );
+
+    rig.store.record_removal_from_account(false).unwrap();
+    assert!(groups(JOIN + 2).card.is_some(), "the next look asks again");
+    assert!(repos(new, JOIN + 2).unwrap().card.is_some());
+}

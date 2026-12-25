@@ -1295,3 +1295,24 @@ fn migration_70_pins_state_columns_and_rejects_impossible_writes() {
         Ok(())
     }).unwrap();
 }
+
+#[test]
+fn migration_neither_starts_nor_sends_its_card_again_on_a_removed_computer() {
+    let (_dir, store) = taxonomy_tests::rig("migration-computer-removed", 72);
+    setup(&store, release(), bindings(1, 2));
+    let refused = || match start(&store, START_MS).unwrap_err() {
+        StoreOpError::PolicyMigrationRefused {
+            reason: Some(reason),
+            ..
+        } => assert_eq!(reason["kind"], "no_current_fleet"),
+        other => panic!("expected a refusal, got {other:?}"),
+    };
+    store.record_removal_from_account(true).unwrap();
+    refused();
+    store.record_removal_from_account(false).unwrap();
+    assert!(start(&store, START_MS).unwrap().needs_filing);
+    store.record_removal_from_account(true).unwrap();
+    refused();
+    store.record_removal_from_account(false).unwrap();
+    assert!(start(&store, START_MS).unwrap().needs_filing);
+}

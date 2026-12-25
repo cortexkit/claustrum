@@ -8,6 +8,9 @@ use crate::store::{
 };
 use serde_json::json;
 
+#[path = "removed_computer_tests.rs"]
+mod removed_computer_tests;
+
 const ROW_KEY: &str =
     "agent:agent_example_a|bot:github_app:20418|repository:github:example-org/demo";
 const ROW_ID: &str =

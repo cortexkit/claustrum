@@ -775,3 +775,24 @@ async fn grant_states_answer_only_for_this_computers_exact_records_in_request_or
         [json!({"grant_id": flow.id, "record_digest": flow.digest, "state": "held"})]
     );
 }
+
+#[tokio::test]
+async fn own_grants_are_held_while_the_computer_is_out_of_the_account() {
+    let (_dir, _, store) = secret_rig();
+    seed_secret(&store);
+    let guard = FleetRecordGuard::new(MACHINE.into());
+    let flow = apply_flow(&guard, &store, &versioned("sample", 1), &key(52), 4).await;
+    let state = || {
+        page(&store, &GrantStateReports::new())["secrets"][0]["fleet_grants"][0]["state"].clone()
+    };
+    assert_eq!(state(), "live");
+    store.record_removal_from_account(true).unwrap();
+    assert_eq!(state(), "held");
+    store.record_removal_from_account(false).unwrap();
+    assert_eq!(state(), "live");
+    store.record_removal_from_account(true).unwrap();
+    store
+        .secret_permissions_revoke(&flow.id, "operator", 5)
+        .unwrap();
+    assert_eq!(state(), "removed");
+}

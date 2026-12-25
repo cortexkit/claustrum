@@ -11512,8 +11512,8 @@ marked Alfonso gets the uniform `not_found` before parameter decoding.
 
 | Method | Parameters | Successful reply |
 |---|---|---|
-| `approver.tap_key_status` | `{}` | `{state:"none"}` or `{state:"held", public_key_b64url}` |
-| `approver.tap_key_create` | `{}` | `{state:"held", public_key_b64url}`; the held key if there is one |
+| `approver.tap_key_status` | `{}` | `{state:"none"}` or `{state:"held", public_key_b64url, statement_b64url?, tap_key_signature_b64url?}` |
+| `approver.tap_key_create` | `{}` | The same, `held`; the held key if there is one |
 | `approver.tap_sign` | `{input_b64url, statement_b64url, payload_b64url}` | `{signature_b64url}` |
 | `approver.tap_key_delete` | `{}` | `{state:"none"}` |
 
@@ -11535,6 +11535,18 @@ canonical JSON with exactly these three members:
 ```text
 {"approval_key_fingerprint":"<64 hex>","tap_public_key_b64url":"<unpadded base64url of 65 bytes>","v":"ck-tap-key/v1"}
 ```
+
+**The tap key signs the statement, too.** Connected Devices registers a second key only with
+that key's own signature over the same bytes. Without it, a device could name another
+device's key as its own. So `approver.tap_key_status` and `approver.tap_key_create` give both
+parts that only the vault can make: `statement_b64url`, the statement for the approval key
+that this computer has registered now, also if the desktop app keeps that key itself, and
+`tap_key_signature_b64url`, the tap key's DER-encoded ECDSA over SHA-256 of the statement.
+The two come together. They are absent while no approval key is registered here; register the
+first key and ask again. Nobody is asked and no audit row is written, because the signature
+approves nothing: the tap key counts only when the first key has signed the statement as
+well. The app sends the statement with both signatures to `callosum.local_tap_key_register`:
+the first key's as `signature`, this one as `tap_key_signature`.
 
 If the first key is in the vault, too, `approver.sign` signs the statement. It must name
 exactly the two keys that the vault holds now. Everything else is `text_not_signable`

@@ -14,7 +14,11 @@ use p256::ecdsa::{signature::Signer as _, Signature, SigningKey};
 use rusqlite::{params, Connection, OptionalExtension, Transaction};
 use zeroize::Zeroizing;
 
-use super::{append_audit_tx, fleet_records::FleetRecordTransaction, EncryptedStore, StoreOpError};
+use super::{
+    append_audit_tx,
+    fleet_records::{desktop_key, FleetRecordTransaction},
+    EncryptedStore, StoreOpError,
+};
 use crate::{
     audit::{AuditOp, AuditRecord},
     envelope::{self, RecordBinding},
@@ -72,6 +76,24 @@ pub struct ApproverSignatures {
     pub input: Vec<u8>,
     /// For the statement about the second key, if one was signed beside the input.
     pub tap_statement: Option<Vec<u8>>,
+}
+
+/// The second key, and what Connected Devices needs from it to register it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HeldTapKey {
+    /// The uncompressed SEC1 point.
+    pub public_key: Vec<u8>,
+    /// `None` while this computer has no registered approval key, wherever that one is kept.
+    pub registration: Option<TapKeyRegistration>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TapKeyRegistration {
+    /// What this computer's first key has to sign, too.
+    pub statement: Vec<u8>,
+    /// The second key's own signature over the statement. It proves that the second key is
+    /// held here: without it a device could name another device's key as its own.
+    pub signature: Vec<u8>,
 }
 
 /// What a key is for. Each purpose has at most one key.
@@ -347,10 +369,32 @@ impl EncryptedStore {
         drop_key_tx(tx, public_key)
     }
 
-    /// The public half of the key this computer can sign everyday permissions with.
-    pub fn approver_tap_key(&self, machine: &str) -> Result<Option<Vec<u8>>, StoreOpError> {
+    /// The key this computer can sign everyday permissions with. Its signature here approves
+    /// nothing and is the same each time, so it has no audit row: the second key counts only
+    /// once the first one has signed the same statement, after the person's answer.
+    pub fn approver_tap_key(&self, machine: &str) -> Result<Option<HeldTapKey>, StoreOpError> {
         self.store
-            .with_conn(|conn| self.usable_tap_key(conn, machine))
+            .with_conn(|conn| {
+                let read = conn.unchecked_transaction()?;
+                let Some(row) = read_row(&read, Purpose::Tap)? else {
+                    return Ok(None);
+                };
+                let Some(key) = row.open(&self.key, machine) else {
+                    return Ok(None);
+                };
+                let registration = desktop_key(&read)?.map(|first| {
+                    let statement = tap_key_statement(&fingerprint(&first), &row.public_key);
+                    let signature: Signature = key.sign(&statement);
+                    TapKeyRegistration {
+                        statement,
+                        signature: signature.to_der().as_bytes().to_vec(),
+                    }
+                });
+                Ok(Some(HeldTapKey {
+                    public_key: row.public_key,
+                    registration,
+                }))
+            })
             .map_err(Into::into)
     }
 

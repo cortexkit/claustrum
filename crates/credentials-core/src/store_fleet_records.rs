@@ -46,7 +46,7 @@ pub use join::{
     JoinCardAttempt, JoinCounts, JoinEvent, JoinStep, JoinWithdrawal, MAX_JOIN_KEEP_AGE_MS,
     MIN_JOIN_CARD_PAUSE_MS,
 };
-pub(crate) use keys::discard_for_recovery;
+pub(crate) use keys::{desktop_key, discard_for_recovery};
 pub use keys::{
     DesktopKeyChange, DeviceObservation, DeviceSnapshot, LocalDeviceObservation, PeerKey,
     RemovedKey,

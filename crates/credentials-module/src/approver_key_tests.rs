@@ -1387,6 +1387,29 @@ async fn approver_tap_key_is_made_and_deleted_without_a_question_or_a_registrati
     assert_eq!(rig.audited("approver_tap_key_delete").len(), 1);
 }
 
+/// Connected Devices takes the second key only with its own signature over the statement
+/// that the first key signs. The desktop app gets both parts here and asks nobody for them.
+#[tokio::test]
+async fn approver_tap_key_proves_itself_for_the_registered_first_key() {
+    let mut rig = Rig::new(127);
+    let first = rig.create().await;
+    let tap = rig.create_tap_key().await;
+    let statement =
+        credentials_core::store::approver_key::tap_key_statement(&fingerprint(&first), &tap);
+    rig.asked();
+    let status = rig.call(TAP_STATUS, json!({})).await;
+    assert_eq!(status.as_object().unwrap().len(), 4, "{status}");
+    assert_eq!(
+        status["statement_b64url"],
+        json!(URL_SAFE_NO_PAD.encode(&statement))
+    );
+    let proof = json!({"signature_b64url": status["tap_key_signature_b64url"]});
+    verified(&proof, &statement, &tap);
+    assert_eq!(rig.call(TAP_CREATE, json!({})).await, status);
+    assert!(rig.asked().is_empty());
+    assert!(rig.signatures().is_empty());
+}
+
 #[tokio::test]
 async fn approver_tap_key_ends_with_the_first_key_on_every_route_that_ends_it() {
     for (seed, way) in [

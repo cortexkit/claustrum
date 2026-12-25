@@ -34,7 +34,8 @@ impl Rig {
     }
 
     fn tap(&self) -> Option<Vec<u8>> {
-        self.store.approver_tap_key(MACHINE).unwrap()
+        let held = self.store.approver_tap_key(MACHINE).unwrap();
+        held.map(|key| key.public_key)
     }
 
     fn tap_audit(&self) -> Vec<(String, Option<String>)> {
@@ -100,13 +101,28 @@ fn approver_tap_key_is_made_once_without_a_first_key_and_audited() {
     assert_eq!(store.approver_key(MACHINE).unwrap(), None);
     assert_eq!(store.fleet_desktop_key().unwrap(), None);
 
-    // The desktop app registers a first key that it keeps itself. The second one stays.
+    // Without a registered first key there is nothing to prove yet.
+    let held = store.approver_tap_key(MACHINE).unwrap().unwrap();
+    assert_eq!((held.public_key, held.registration), (tap.clone(), None));
+
+    // The desktop app registers a first key that it keeps itself. The second one stays, and
+    // proves itself for exactly that key.
     let own = public_half(&NewApproverKey::from_scalar_for_test(&[0x33; 32]).0);
     list(&store, &own);
+    let held = store.approver_tap_key(MACHINE).unwrap().unwrap();
+    assert_eq!(held.public_key, tap);
+    let registration = held.registration.clone().unwrap();
     assert_eq!(
-        store.approver_tap_key(MACHINE).unwrap().as_ref(),
-        Some(&tap)
+        registration.statement,
+        tap_key_statement(&fingerprint(&own), &tap)
     );
+    assert!(verifies(
+        &registration.statement,
+        &registration.signature,
+        &tap
+    ));
+    // The same bytes each time, and no audit row: see the operations below.
+    assert_eq!(store.approver_tap_key(MACHINE).unwrap(), Some(held));
 
     store.delete_approver_tap_key().unwrap();
     store.delete_approver_tap_key().unwrap();
@@ -703,7 +719,12 @@ fn approver_tap_statement_matches_connected_devices_samples() {
         ));
     }
 
+    // This vault's own proof is for the same bytes.
     let own = decode(&statements[0]["params"]["statement"]);
+    let held = rig.store.approver_tap_key(MACHINE).unwrap().unwrap();
+    let registration = held.registration.unwrap();
+    assert_eq!(registration.statement, own);
+    assert!(verifies(&own, &registration.signature, &tap));
     assert_eq!(
         decode(&statements[0]["first_public_key_b64url"]),
         rig.public_key

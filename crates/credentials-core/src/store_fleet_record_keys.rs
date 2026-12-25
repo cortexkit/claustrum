@@ -198,7 +198,7 @@ pub(crate) fn discard_for_recovery(
     Ok(())
 }
 
-fn desktop_key(conn: &Connection) -> rusqlite::Result<Option<Vec<u8>>> {
+pub(crate) fn desktop_key(conn: &Connection) -> rusqlite::Result<Option<Vec<u8>>> {
     conn.query_row(
         "SELECT public_key FROM fleet_desktop_key WHERE singleton = 1",
         [],

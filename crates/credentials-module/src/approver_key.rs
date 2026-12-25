@@ -19,7 +19,7 @@ use credentials_core::{
     federation::is_lower_hex_sha256,
     store::{
         approver_key::{
-            ApprovalText, CardEnvelope, FaultyPart, HeldApproverKey, LiftedDocuments,
+            ApprovalText, CardEnvelope, FaultyPart, HeldApproverKey, HeldTapKey, LiftedDocuments,
             NewApproverKey, Reader, SignableText, TapRefusal, TapText, MAX_CARD_DIGESTS,
         },
         fleet_records::DesktopKeyChange,
@@ -480,13 +480,21 @@ async fn tap_status(surface: &Arc<ReadSurface>) -> Result<Answer, ModuleError> {
     let store = Arc::clone(surface.store());
     let key = blocking_task(move || store.approver_tap_key(&machine)).await?;
     Ok(key
-        .map(|key| {
-            Some(match key {
-                Some(key) => held(&key),
-                None => json!({"state": "none"}),
-            })
-        })
+        .map(|key| Some(tap_held(key.as_ref())))
         .map_err(Refusal::from))
+}
+
+/// The key with the two parts of its registration that only the vault can make.
+fn tap_held(key: Option<&HeldTapKey>) -> Value {
+    let Some(key) = key else {
+        return json!({"state": "none"});
+    };
+    let mut reply = held(&key.public_key);
+    if let Some(registration) = &key.registration {
+        reply["statement_b64url"] = json!(URL_SAFE_NO_PAD.encode(&registration.statement));
+        reply["tap_key_signature_b64url"] = json!(URL_SAFE_NO_PAD.encode(&registration.signature));
+    }
+    reply
 }
 
 /// Asks nobody and registers nothing: the key counts nowhere until the first approval key
@@ -499,10 +507,13 @@ async fn tap_create(surface: &Arc<ReadSurface>) -> Result<Answer, ModuleError> {
     let kept = Arc::clone(surface);
     let key = blocking_task(move || {
         let new = kept.approver_key.new_tap_key()?;
-        kept.store().keep_approver_tap_key(&machine, new)
+        kept.store().keep_approver_tap_key(&machine, new)?;
+        kept.store().approver_tap_key(&machine)
     })
     .await?;
-    Ok(key.map(|key| Some(held(&key))).map_err(Refusal::from))
+    Ok(key
+        .map(|key| Some(tap_held(key.as_ref())))
+        .map_err(Refusal::from))
 }
 
 /// Asks nobody: the person's press in Alfonso is the answer, and only for a permission that

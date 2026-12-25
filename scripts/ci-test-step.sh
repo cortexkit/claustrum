@@ -62,7 +62,8 @@ def stop_everything():
         try:
             os.killpg(process.pid, sent)
             process.wait(3)
-        except (ProcessLookupError, subprocess.TimeoutExpired):
+        # macOS says "not permitted" for a group whose last members have ended but aren't gone.
+        except (ProcessLookupError, PermissionError, subprocess.TimeoutExpired):
             pass
 
 

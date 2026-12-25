@@ -197,6 +197,30 @@ async fn waiting_and_busy_are_asked_again_every_ten_minutes() {
     }
 }
 
+/// The other tests' clock is far ahead of the file's time, so their request is an old one.
+#[tokio::test(start_paused = true)]
+async fn a_new_request_is_asked_every_minute_for_half_an_hour() {
+    let rig = Rig::new([WAITING]);
+    let made_ms = epoch_ms(modified(&rig.request()).unwrap().unwrap());
+    // The step writes the file, which doesn't make the request new again.
+    rig.script.lock().unwrap().writes = Some(rig.request());
+    rig.jump_ms.store(made_ms - START_MS, Ordering::Relaxed);
+    let _task = rig.start();
+    sleep(51 * MINUTE).await;
+    let mut waits = vec![MINUTE; 30];
+    waits.extend([10 * MINUTE; 2]);
+    assert_waits(&rig.runs(), &waits);
+
+    // A clock that shows a time before the request says nothing about its age.
+    let rig = Rig::new([WAITING]);
+    let made_ms = epoch_ms(modified(&rig.request()).unwrap().unwrap());
+    rig.jump_ms
+        .store(made_ms - START_MS - 60 * 60 * 1000, Ordering::Relaxed);
+    let _task = rig.start();
+    sleep(11 * MINUTE).await;
+    assert_waits(&rig.runs(), &[10 * MINUTE]);
+}
+
 #[tokio::test(start_paused = true)]
 async fn waiting_is_also_asked_a_minute_after_the_announced_time() {
     let by_itself_at_ms = Some(START_MS + 15 * 60 * 1000);

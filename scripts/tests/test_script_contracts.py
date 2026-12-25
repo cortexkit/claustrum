@@ -1212,7 +1212,8 @@ fi
                 self.assertEqual(step['if'], real_only)
         self.assertEqual(jobs['publish']['if'], real_only)
         self.assertEqual(jobs['publish']['needs'], 'verify')
-        self.assertEqual(jobs['verify']['needs'], ['prepare', 'assets', 'module_page'])
+        self.assertEqual(jobs['verify']['needs'], ['prepare', 'assets', 'arm64_tests', 'module_page'])
+        self.assertEqual(set(jobs), {*jobs['verify']['needs'], 'verify', 'publish'})
 
         steps = {step.get('name'): step for job in jobs.values() for step in job['steps']}
         for name in ('Generate release manifest', 'Resolve the crate version',
@@ -1255,6 +1256,54 @@ fi
             f'rehearsal-{platform}' for platform in RELEASE_RUNNERS]
         for artifact_name in expected_downloads:
             self.assertTrue(artifact_pattern_matches(pattern, artifact_name), artifact_name)
+
+    def test_release_verification_refuses_a_skipped_cancelled_or_failed_job(self):
+        verify = module('lib/workflow-gates').parse_workflow(
+            os.fspath(ROOT / '.github/workflows/release.yml'))['jobs']['verify']
+        # Without a condition of its own GitHub would skip this job after a skipped one,
+        # and a run whose last jobs were skipped is green.
+        self.assertEqual(verify['if'], '${{ !cancelled() }}')
+        step = verify['steps'][0]
+        self.assertEqual(step['name'], 'Require every job before this one to have passed')
+        self.assertNotIn('if', step)
+        self.assertEqual(step['env'], {'NEEDS': '${{ toJSON(needs) }}'})
+        for result, expected in (('success', 0), ('skipped', 1), ('cancelled', 1), ('failure', 1)):
+            needs = {name: {'result': 'success', 'outputs': {}} for name in verify['needs']}
+            needs['arm64_tests']['result'] = result
+            with self.subTest(result=result):
+                run = self.run_shell(step['run'], dict(self.env, NEEDS=json.dumps(needs)))
+                self.assertEqual(run.returncode, expected, run.stdout)
+                self.assertIn(f'arm64_tests: {result}', run.stdout)
+        self.assertNotEqual(self.run_shell(step['run'], dict(self.env, NEEDS='{}')).returncode, 0)
+
+    def test_release_package_jobs_use_no_cache_and_only_build(self):
+        # What people install must not contain anything that another run left in a cache.
+        jobs = module('lib/workflow-gates').parse_workflow(
+            os.fspath(ROOT / '.github/workflows/release.yml'))['jobs']
+        for name in ('prepare', 'assets', 'module_page', 'verify', 'publish'):
+            for step in jobs[name]['steps']:
+                with self.subTest(job=name, step=step.get('name') or step.get('uses')):
+                    # setup-bun restores Bun itself from GitHub's cache.
+                    self.assertNotRegex(step.get('uses', ''), r'cache|setup-bun|setup-node')
+                    self.assertFalse([key for key in step.get('with', {}) if 'cache' in key])
+                    self.assertNotRegex(step.get('run', ''), r'cargo test|test-parts|sccache')
+        self.assertNotIn('rust-cache', text('.github/workflows/release.yml'))
+        self.assertNotIn('actions/cache', text('.github/workflows/release.yml'))
+
+    def test_release_arm64_tests_have_no_rights_and_test_the_released_commit(self):
+        job = module('lib/workflow-gates').parse_workflow(
+            os.fspath(ROOT / '.github/workflows/release.yml'))['jobs']['arm64_tests']
+        self.assertEqual(job['needs'], 'prepare')
+        self.assertNotIn('permissions', job)
+        self.assertNotIn('secrets.', json.dumps(job))
+        checkout = job['steps'][0]
+        self.assertEqual(checkout['with'], {
+            'ref': '${{ needs.prepare.outputs.checked_sha }}', 'persist-credentials': 'false'})
+        runners = {entry['os']: (entry['runner'], entry['host']) for entry in job['strategy']['matrix']['include']}
+        self.assertEqual(runners, {
+            'linux-arm64': (RELEASE_RUNNERS['linux-arm64'], 'aarch64-unknown-linux-gnu'),
+            'windows-arm64': (RELEASE_RUNNERS['windows-arm64'], 'aarch64-pc-windows-msvc')})
+        self.assertEqual(job['strategy']['fail-fast'], 'false')
 
     def test_manual_public_release_still_requires_a_tag(self):
         step = self.release_step('Require a tag for a manual release')

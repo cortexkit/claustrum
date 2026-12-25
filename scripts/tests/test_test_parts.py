@@ -93,8 +93,8 @@ class TestParts(unittest.TestCase):
         cls.packages = parts.workspace()
 
     def test_every_target_runs_in_exactly_one_job_of_each_platform(self):
-        jobs = platforms(CI, 'test')
-        self.assertEqual(set(jobs), {'ubuntu', 'windows', 'macos'})
+        jobs = {**platforms(CI, 'test'), **platforms(RELEASE, 'arm64_tests')}
+        self.assertEqual(set(jobs), {'ubuntu', 'windows', 'macos', 'linux-arm64', 'windows-arm64'})
         for platform, chosen in jobs.items():
             with self.subTest(platform=platform, parts=chosen):
                 self.assertEqual(problems(chosen, self.packages), [])
@@ -172,7 +172,7 @@ class TestParts(unittest.TestCase):
         self.assertLessEqual(set(FEATURE_PROGRAMS.values()), set(ALSO_NAMED))
 
     def test_every_job_has_work_and_every_platform_runs_the_checks_once(self):
-        for path, name in ((CI, 'test'),):
+        for path, name in ((CI, 'test'), (RELEASE, 'arm64_tests')):
             described = job(path, name)
             self.assertNotIn('if', described)
             self.assertNotIn('continue-on-error', described)

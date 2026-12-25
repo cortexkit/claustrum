@@ -355,14 +355,8 @@ jobs:
         with:
           toolchain: 1.100.1${{ matrix.arm64_host && format('-{0}', matrix.arm64_host) || '' }}
 
-      - uses: oven-sh/setup-bun@v2
-        if: matrix.arm64_host
-        with:
-          bun-version: 1.3.14
-
-      # Windows on Arm can run x64 tools under emulation. Check the tools that
-      # build and run the suites so emulation cannot satisfy the native test gate.
-      - name: Verify native ARM64 test toolchains
+      # Windows on Arm can run x64 tools under emulation. Refuse an emulated compiler.
+      - name: Verify the native ARM64 compiler
         if: matrix.arm64_host
         shell: bash
         env:
@@ -375,82 +369,6 @@ jobs:
             echo "REFUSING: runner architecture $RUNNER_ARCH and Rust host must match $EXPECTED_HOST." >&2
             exit 1
           fi
-          bun -e 'if (process.arch !== "arm64") throw new Error(`Expected native ARM64 Bun, got ${process.arch}`)'
-
-      - name: Install Linux native store test services
-        if: matrix.arm64_host && runner.os == 'Linux'
-        run: |
-          set -euo pipefail
-          sudo apt-get update \
-            -o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources \
-            -o Dir::Etc::sourceparts=- \
-            -o APT::Get::List-Cleanup=0
-          sudo apt-get install -y --no-install-recommends dbus gnome-keyring
-
-      - name: Bun install
-        if: matrix.arm64_host
-        run: bun install --frozen-lockfile
-
-      - name: Bun build (Windows)
-        if: matrix.arm64_host && runner.os == 'Windows'
-        run: bun run build
-
-      - name: Bun typecheck
-        if: matrix.arm64_host
-        run: bun run typecheck
-
-      - name: Bun test packages (Linux)
-        if: matrix.arm64_host && runner.os == 'Linux'
-        timeout-minutes: 20
-        shell: bash
-        run: bun run test:hermetic
-
-      - name: Bun test packages (Windows)
-        if: matrix.arm64_host && runner.os == 'Windows'
-        timeout-minutes: 20
-        shell: bash
-        env:
-          # Keep Git Bash from rewriting the hermetic test environment's paths.
-          MSYS_NO_PATHCONV: '1'
-          MSYS2_ARG_CONV_EXCL: '*'
-          XDG_RUNTIME_DIR: /nonexistent
-          CLAUSTRUM_SUBC_CONNECTION: /nonexistent/x.json
-        run: bun test packages/client
-
-      - name: Linux Secret Service round trips and locked refusal
-        if: matrix.arm64_host && runner.os == 'Linux'
-        env:
-          CK_NATIVE_STORE_TESTS: '1'
-        run: bash scripts/test-native-store.sh
-
-      - name: Windows Credential Manager round trips
-        if: matrix.arm64_host && runner.os == 'Windows'
-        env:
-          CK_NATIVE_STORE_TESTS: '1'
-        run: cargo test --locked --workspace --test native_store -- --ignored --nocapture --test-threads=1
-
-      - name: Test workspace
-        if: matrix.arm64_host
-        run: cargo test --locked --workspace --all-targets
-
-      - name: Client without transport
-        if: matrix.arm64_host
-        shell: bash
-        run: |
-          set -euo pipefail
-          cargo build --locked -p cortexkit-claustrum-client --no-default-features
-          cargo test --locked -p cortexkit-claustrum-client --no-default-features
-          tree="$(cargo tree --locked -p cortexkit-claustrum-client --no-default-features -e normal --prefix none --color never)"
-          if forbidden="$(grep -E '^(subc-transport|subc-os|tokio) v' <<< "$tree")"; then
-            echo "client_no_default_features_excludes_transport: FAILED" >&2
-            printf '%s\n' "$forbidden" >&2
-            exit 1
-          fi
-          echo "client_no_default_features_excludes_transport: passed (3 forbidden packages absent)"
-
-      - name: Security-conformance suite (crash-safety seams)
-        if: matrix.arm64_host
-        run: cargo test --locked --workspace --features credentials-core/test-support,credentials-core/kill9-test-seam,credentials-core/rotate-test-seam,credentials-core/login-test-seam,credentials-core/migration-tools --test kill9_mid_refresh --test rotate_crash_cut --test login_crash_cut --test key_verify_takes_nothing
 
       - name: Install Zig and cargo-zigbuild
         if: runner.os == 'Linux'
@@ -826,6 +744,145 @@ jobs:
           if-no-files-found: error
           overwrite: true
 
+  # ci.yml has no Arm runners, so the tests of the two Arm platforms run here. They have
+  # jobs of their own beside the package jobs: a package doesn't wait for the tests in front
+  # of it, and what people install comes from a job that ran nothing but its own build.
+  # `verify` and `publish` still wait for these jobs.
+  arm64_tests:
+    name: Test (${{ matrix.label }})
+    needs: prepare
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        # `tests` names a part of scripts/test-parts.py; `checks` adds everything else.
+        include:
+          - os: linux-arm64
+            label: linux-arm64
+            runner: ubuntu-24.04-arm
+            host: aarch64-unknown-linux-gnu
+            tests: all
+            checks: true
+          - os: windows-arm64
+            label: windows-arm64
+            runner: windows-11-arm
+            host: aarch64-pc-windows-msvc
+            tests: rest
+            checks: true
+          - os: windows-arm64
+            label: windows-arm64-module
+            runner: windows-11-arm
+            host: aarch64-pc-windows-msvc
+            tests: module
+    steps:
+      # The tests need no token, so none is left in the checkout for them to find.
+      - name: Checkout claustrum
+        uses: actions/checkout@v5
+        with:
+          ref: ${{ needs.prepare.outputs.checked_sha }}
+          persist-credentials: false
+
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31
+        with:
+          toolchain: 1.100.1-${{ matrix.host }}
+
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.3.14
+
+      # Windows on Arm can run x64 tools under emulation. Check the tools that
+      # build and run the suites so emulation cannot satisfy the native test gate.
+      - name: Verify native ARM64 test toolchains
+        shell: bash
+        env:
+          EXPECTED_HOST: ${{ matrix.host }}
+        run: |
+          set -euo pipefail
+          rust_info=$(rustc -vV)
+          printf '%s\n' "$rust_info"
+          if [[ "$RUNNER_ARCH" != ARM64 ]] || ! grep -Fx "host: $EXPECTED_HOST" <<< "$rust_info"; then
+            echo "REFUSING: runner architecture $RUNNER_ARCH and Rust host must match $EXPECTED_HOST." >&2
+            exit 1
+          fi
+          bun -e 'if (process.arch !== "arm64") throw new Error(`Expected native ARM64 Bun, got ${process.arch}`)'
+
+      - name: Install Linux native store test services
+        if: matrix.checks && runner.os == 'Linux'
+        run: |
+          set -euo pipefail
+          sudo apt-get update \
+            -o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources \
+            -o Dir::Etc::sourceparts=- \
+            -o APT::Get::List-Cleanup=0
+          sudo apt-get install -y --no-install-recommends dbus gnome-keyring
+
+      - name: Bun install
+        if: matrix.checks
+        run: bun install --frozen-lockfile
+
+      - name: Bun build (Windows)
+        if: matrix.checks && runner.os == 'Windows'
+        run: bun run build
+
+      - name: Bun typecheck
+        if: matrix.checks
+        run: bun run typecheck
+
+      - name: Bun test packages (Linux)
+        if: matrix.checks && runner.os == 'Linux'
+        timeout-minutes: 20
+        shell: bash
+        run: bun run test:hermetic
+
+      - name: Bun test packages (Windows)
+        if: matrix.checks && runner.os == 'Windows'
+        timeout-minutes: 20
+        shell: bash
+        env:
+          # Keep Git Bash from rewriting the hermetic test environment's paths.
+          MSYS_NO_PATHCONV: '1'
+          MSYS2_ARG_CONV_EXCL: '*'
+          XDG_RUNTIME_DIR: /nonexistent
+          CLAUSTRUM_SUBC_CONNECTION: /nonexistent/x.json
+        run: bun test packages/client
+
+      - name: Linux Secret Service round trips and locked refusal
+        if: matrix.checks && runner.os == 'Linux'
+        env:
+          CK_NATIVE_STORE_TESTS: '1'
+        run: bash scripts/test-native-store.sh
+
+      - name: Windows Credential Manager round trips
+        if: matrix.checks && runner.os == 'Windows'
+        env:
+          CK_NATIVE_STORE_TESTS: '1'
+        run: cargo test --locked --workspace --test native_store -- --ignored --nocapture --test-threads=1
+
+      - name: Test
+        env:
+          TEST_PART: ${{ matrix.tests }}
+        shell: bash
+        run: python3 scripts/test-parts.py run "$TEST_PART"
+
+      - name: Client without transport
+        if: matrix.checks
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo build --locked -p cortexkit-claustrum-client --no-default-features
+          cargo test --locked -p cortexkit-claustrum-client --no-default-features
+          tree="$(cargo tree --locked -p cortexkit-claustrum-client --no-default-features -e normal --prefix none --color never)"
+          if forbidden="$(grep -E '^(subc-transport|subc-os|tokio) v' <<< "$tree")"; then
+            echo "client_no_default_features_excludes_transport: FAILED" >&2
+            printf '%s\n' "$forbidden" >&2
+            exit 1
+          fi
+          echo "client_no_default_features_excludes_transport: passed (3 forbidden packages absent)"
+
+      - name: Security-conformance suite (crash-safety seams)
+        if: matrix.checks
+        run: cargo test --locked --workspace --features credentials-core/test-support,credentials-core/kill9-test-seam,credentials-core/rotate-test-seam,credentials-core/login-test-seam,credentials-core/migration-tools --test kill9_mid_refresh --test rotate_crash_cut --test login_crash_cut --test key_verify_takes_nothing --test ck_key_move_lease
+
   module_page:
     permissions:
       contents: write
@@ -870,11 +927,25 @@ jobs:
       # and job permissions cannot depend on the workflow input.
       contents: write
     name: Verify all uploaded assets
-    needs: [prepare, assets, module_page]
+    needs: [prepare, assets, arm64_tests, module_page]
+    # GitHub skips a job after a skipped one and still calls the run green. Run whatever
+    # happened before, and refuse in the first step unless all of it passed.
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     env:
       ASSET_DIR: verified-assets
     steps:
+      - name: Require every job before this one to have passed
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: |
+          set -euo pipefail
+          jq -r 'to_entries[] | "\(.key): \(.value.result)"' <<< "$NEEDS"
+          if ! jq -e 'length > 0 and all(.[]; .result == "success")' <<< "$NEEDS" >/dev/null; then
+            echo "REFUSING: every job listed above must have run and passed." >&2
+            exit 1
+          fi
+
       - name: Download draft release assets
         if: ${{ !inputs.rehearse }}
         env:

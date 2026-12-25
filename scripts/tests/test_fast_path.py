@@ -3,6 +3,7 @@
 import contextlib
 import importlib.util
 import io
+import json
 import os
 from pathlib import Path
 import re
@@ -73,6 +74,25 @@ class FastScope(unittest.TestCase):
                 with self.subTest(message=message), self.assertRaises(RuntimeError):
                     fast.run('probe', ['printf', '%s', message], tests=True)
             fast.run('probe', ['printf', 'test result: ok. 1 passed\n'], tests=True)
+
+    def test_the_daemon_tests_are_the_library_built_for_testing(self):
+        def artifact(name, kind, test, path):
+            return json.dumps({'reason': 'compiler-artifact', 'target': {'name': name, 'kind': [kind]},
+                               'profile': {'test': test}, 'executable': path})
+        messages = [artifact('claustrum_daemon', 'lib', False, None), artifact('claustrum_cli', 'lib', True, '/cli'),
+                    artifact('claustrum_daemon', 'lib', True, '/daemon'), '{"reason":"build-finished","success":true}']
+        self.assertEqual(fast.library_tests('claustrum_daemon', '\n'.join(messages)), '/daemon')
+        with self.assertRaisesRegex(RuntimeError, 'expected one unit-test program'):
+            fast.library_tests('claustrum_daemon', '\n'.join(messages[:2]))
+
+    def test_a_change_in_one_vault_crate_selects_all_four(self):
+        packages = [dict(id=name, name=name, manifest_path=str(self.root / 'crates' / name / 'Cargo.toml'))
+                    for name in (*fast.VAULT_CRATES, 'credentials-core')]
+        metadata = dict(packages=packages, workspace_members=[package['name'] for package in packages])
+        for crate in fast.VAULT_CRATES:
+            with patch.object(fast, 'ROOT', self.root), \
+                    patch.object(fast, 'output', side_effect=[f'crates/{crate}/src/x.rs\0', '']):
+                self.assertEqual(fast.scope('base', metadata)[0], sorted(fast.VAULT_CRATES))
 
     def test_missing_or_unselected_critical_protection_is_refused(self):
         with patch.object(fast, 'REQUIRED_DAEMON_TESTS', ['credential_get_request_key_set_is_pinned']), \

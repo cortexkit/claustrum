@@ -102,10 +102,10 @@ def scope(base, metadata):
     return sorted(crates), paths, members
 
 
-def run(label, command, tests=False):
+def run(label, command, tests=False, cwd=ROOT):
     print(f"\n=== {label} ===\n$ {shlex.join(command)}", flush=True)
     start = time.monotonic()
-    result = subprocess.run(command, cwd=ROOT, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    result = subprocess.run(command, cwd=cwd, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
     print(result.stdout, end="", flush=True)
     seconds = time.monotonic() - start
     print(f"{label}: {seconds:.2f}s (exit {result.returncode})", flush=True)
@@ -124,6 +124,17 @@ def run(label, command, tests=False):
     return result.stdout
 
 
+def library_tests(crate, messages):
+    """The unit-test program of a library, from the messages of a cargo build."""
+    built = [json.loads(line) for line in messages.splitlines() if line.startswith("{")]
+    programs = [m["executable"] for m in built
+                if m.get("reason") == "compiler-artifact" and m["profile"]["test"]
+                and m["target"]["name"] == crate and "lib" in m["target"]["kind"]]
+    if len(programs) != 1 or not programs[0]:
+        raise RuntimeError(f"expected one unit-test program of {crate}, found {programs}")
+    return programs[0]
+
+
 def linux_checks(crates):
     if sys.platform != "linux":
         raise RuntimeError("Linux worker refuses to compile on this host")
@@ -139,15 +150,16 @@ def linux_checks(crates):
     if crates:
         run("changed-crate tests", ["cargo", "test", "--locked", *packages, *features], tests=True)
     cargo = ["cargo", "test", "--locked", "--workspace", "--features", FEATURES]
-    # The integration tests link the daemon with this feature, so naming it here lets both
-    # use one build of the library.
-    daemon = ["cargo", "test", "--locked", "-p", "claustrum-daemon", "--lib",
-              "--features", FEATURES + ",claustrum-daemon/test-support"]
-    listed = run("cross-seat test registration", daemon + ["--", "--list"])
+    # Selecting one crate changes the features of what it depends on and would rebuild all
+    # of it. So build every library's tests as the runs below do, and start the daemon's.
+    print("building the unit tests of every library", flush=True)
+    daemon = library_tests("claustrum_daemon", output(*cargo, "--lib", "--no-run", "--message-format=json"))
+    home = ROOT / "crates/claustrum-daemon"
+    listed = run("cross-seat test registration", [daemon, "--list"], cwd=home)
     names = [line.removesuffix(": test") for line in listed.splitlines() if line.endswith(": test")]
     verify_registration(names)
     run("cross-seat wire, authorization, uniform refusal, anti-enumeration and source scans",
-        daemon + ["--", *DAEMON_FILTERS, "--nocapture"], tests=True)
+        [daemon, *DAEMON_FILTERS, "--nocapture"], tests=True, cwd=home)
     run("migration safety (store::tests:: OR migration)", cargo + ["--lib", "--", "store::tests::", "migration", "--nocapture"], tests=True)
     run("migration tools", cargo + ["--test", "key_verify_takes_nothing", "--", "--nocapture"], tests=True)
     run("released v0.1.2 migration compatibility", cargo + ["--test", "v012_release_compat", "--", "--ignored", "--nocapture"], tests=True)

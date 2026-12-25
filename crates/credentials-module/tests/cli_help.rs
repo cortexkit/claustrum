@@ -330,10 +330,6 @@ fn invalid_arguments_name_the_token_and_point_to_the_right_help() {
     }
     for (args, help) in [
         (&["stray"][..], "ck auth --help"),
-        (
-            &["github", "bindings", "stray"][..],
-            "ck auth github bindings --help",
-        ),
         (&["list", "stray"][..], "ck auth list --help"),
     ] {
         check_refusal(home.run(AUTH, args), args, "stray", help);

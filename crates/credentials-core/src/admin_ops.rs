@@ -4421,14 +4421,6 @@ mod tests {
     }
 
     #[test]
-    fn agent_policy_derive_without_release_keeps_the_v2_request_bytes() {
-        let legacy = br#"{"op":"admin.agent_policy_derive","v":2,"manifest_version":42,"identities":{"agent":"github_app:sample"}}"#;
-        let op: AdminOpBody = serde_json::from_slice(legacy).unwrap();
-        assert!(op.has_valid_schema_version());
-        assert_eq!(op.to_bytes().unwrap(), legacy);
-    }
-
-    #[test]
     fn legacy_create_store_bytes_remain_compatible() {
         let op = AdminOpBody::Store {
             this_computer_only: None,

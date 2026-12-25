@@ -187,6 +187,7 @@ async fn group_label_and_effect_are_checked_before_loading_the_keybook() {
 #[tokio::test]
 async fn accepted_groups_keep_replacements_during_vocabulary_withdrawal_and_restoration() {
     let (_dir, descriptor, store) = rig();
+    store.set_authorization_mode_for_test("policy").unwrap();
     fleet(&store, FLEET);
     app(&store, "demo", "20418", Some(AGENT));
     let guard = FleetRecordGuard::new(MACHINE.into());

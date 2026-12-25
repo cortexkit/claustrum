@@ -11236,10 +11236,10 @@ mod tests {
             assert!(!federation::is_federation_op(method));
             for channel in [97, 98, 99] {
                 let reply = routed_reply(&surface, &admin, channel, method, json!({})).await;
-                if channel == 99 {
+                if channel == 99 || (channel == 97 && method != "federation.remote_watch") {
                     assert_eq!(reply, (FrameType::Response, not_found.clone()));
                 } else {
-                    assert_eq!(reply.0, FrameType::Error);
+                    assert_eq!(reply.0, FrameType::Error, "{method}");
                     assert_eq!(
                         serde_json::from_slice::<serde_json::Value>(&reply.1).unwrap(),
                         json!({"code":"unknown_method","message":format!("unknown method '{method}'")})
@@ -24781,7 +24781,7 @@ mod tests {
             .map(|(level, args)| (level, args.split_whitespace().collect::<Vec<_>>().join(" ")))
             .collect();
         assert_eq!(plan_sites, vec![("warn".into(), "target: \"claustrum.plan\", credential_id = %credential_id, provider = observation.provider, raw = %raw, \"provider reported a plan the vault cannot map\"".into())]);
-        assert_eq!(output_site_arguments(include_str!("new_vault_mode.rs"), &shapes), vec![
+        assert_eq!(output_site_arguments(include_str!("new_vault_mode.rs"), &shapes).into_iter().map(|(level, args)| (level, args.split_whitespace().collect::<Vec<_>>().join(" "))).collect::<Vec<_>>(), vec![
             ("warn".into(), "target: \"claustrum.bots\", \"could not write the bot permission setting for older vault versions\"".into()),
             ("warn".into(), "target: \"claustrum.bots\", \"bot permission setting store task stopped\"".into()),
         ]);
@@ -24849,9 +24849,9 @@ mod tests {
                 "hub_member_watcher.rs",
                 "//! Apply authenticated login inventories",
             ),
-            (14, "fleet_ops.rs", "//! Fleet boundary:"),
+            (13, "fleet_ops.rs", "//! Fleet boundary:"),
             (
-                16,
+                15,
                 "module_secret.rs",
                 "//! Private, attested module-owned secret operations.",
             ),

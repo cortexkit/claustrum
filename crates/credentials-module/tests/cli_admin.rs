@@ -6994,7 +6994,7 @@ fn every_verb_help_uses_a_flags_table_and_notes_layout() {
     // budget for verbs: it equals the number of verbs `ck auth help` lists.
     assert_eq!(
         verbs.len(),
-        56,
+        53,
         "the rendered verb-table scan must include every verb"
     );
     assert!(verbs.contains(&"public-key"));
@@ -8822,6 +8822,15 @@ impl ProviderRoutePeer {
         .unwrap();
         EncryptedStore::migrate_with_key(&sqlite, &key).unwrap();
         let store = EncryptedStore::open(sqlite, key).unwrap();
+        if drop_create_reply {
+            rusqlite::Connection::open(vault.data_dir.join("store.db"))
+                .unwrap()
+                .execute(
+                    "INSERT OR IGNORE INTO settings (name, value, updated_at_ms) VALUES ('fleet.current', ?1, 0)",
+                    ["11111111111111111111111111111111"],
+                )
+                .unwrap();
+        }
         let listener = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).unwrap();
         listener.set_nonblocking(true).unwrap();
         let connection = vault.root.join("provider-route.json");
@@ -8912,7 +8921,7 @@ impl ProviderRoutePeer {
                                     (FrameType::Error, serde_json::json!({"message":"unsupported admin.gateway_create"}))
                                 } else {
                                     let is_gateway_create = matches!(op, AdminOpBody::GatewayCreate { .. });
-                                    match credentials_core::admin_ops::apply(&store, op, "route-cli-test", credentials_core::admin_approval::ApprovalContext::Exempt) {
+                                    match credentials_core::admin_ops::apply_on_machine(&store, op, "route-cli-test", credentials_core::admin_approval::ApprovalContext::Exempt, "22222222222222222222222222222222") {
                                         Ok(mut result) => {
                                             if is_gateway_create {
                                                 if let (Some(object), Some(extra)) = (

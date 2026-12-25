@@ -68,8 +68,14 @@ pub(in crate::store) fn grant_card_answer(
     if card.is_empty() {
         return Ok(());
     }
+    let withdrawn = tx.execute(
+        "DELETE FROM agent_policy_migration_withdrawals AS w
+         WHERE (w.card_id = ?1 OR w.grant_id = ?2)
+           AND EXISTS (SELECT 1 FROM bot_grant_proposals AS p WHERE p.grant_id = w.grant_id)",
+        params![card, grant],
+    )?;
     let proposal = super::bot_grant_proposals::bot_grant_card_answer(tx, card, grant, state)?;
-    if tombstone && proposal == 0 {
+    if tombstone && withdrawn == 0 && proposal == 0 {
         tx.execute(
             "INSERT INTO grant_card_tombstones (card_id, seen_at_ms) VALUES (?1, ?2)
              ON CONFLICT(card_id) DO NOTHING",
@@ -80,6 +86,11 @@ pub(in crate::store) fn grant_card_answer(
 }
 
 pub(in crate::store) fn prune_grant_cards(tx: &Transaction<'_>, now: i64) -> rusqlite::Result<()> {
+    tx.execute(
+        "DELETE FROM agent_policy_migration_withdrawals AS w WHERE w.drop_after_ms < ?1
+         AND EXISTS (SELECT 1 FROM bot_grant_proposals AS p WHERE p.grant_id = w.grant_id)",
+        [now],
+    )?;
     tx.execute(
         "DELETE FROM grant_card_tombstones WHERE seen_at_ms < ?1",
         [now.saturating_sub(TOMBSTONE_RETENTION_MS)],

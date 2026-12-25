@@ -415,6 +415,15 @@ impl Rig {
         Self::with_daemon_context(steps, machine, adapters, None)
     }
 
+    fn ready_to_prepare(steps: Vec<Step>, machine: bool) -> Self {
+        Self::with_daemon_context(
+            steps,
+            machine,
+            vec![],
+            Some("22222222222222222222222222222222"),
+        )
+    }
+
     fn with_daemon_context(
         steps: Vec<Step>,
         machine: bool,
@@ -475,6 +484,13 @@ impl Rig {
         admin.github_apps.clock = Some(1_800_000_000_000);
         admin.github_apps.machine_path = Some(machine_path);
         let db = rusqlite::Connection::open(db_path).unwrap();
+        if fleet_machine.is_some() {
+            db.execute(
+                "INSERT INTO settings (name, value, updated_at_ms) VALUES ('fleet.current', ?1, 0)",
+                ["11111111111111111111111111111111"],
+            )
+            .unwrap();
+        }
         Self {
             admin: Arc::new(admin),
             read,
@@ -815,18 +831,7 @@ async fn github_app_relay_slot_open_deadline_cancels_mint_and_relay_io() {
 async fn github_app_admin_ops_reject_offline_open_and_check_route_admission_before_effects() {
     use crate::federation::RouteCaller;
 
-    let rig = Rig::with_daemon_context(
-        vec![],
-        true,
-        vec![],
-        Some("22222222222222222222222222222222"),
-    );
-    rig.db
-        .execute(
-            "INSERT INTO settings (name, value, updated_at_ms) VALUES ('fleet.current', ?1, 0)",
-            ["11111111111111111111111111111111"],
-        )
-        .unwrap();
+    let rig = Rig::ready_to_prepare(vec![], true);
     rig.store
         .set_federation_member_mapping_audited(true, AuditCtx::admin(AuditOp::FederationGateSet))
         .unwrap();
@@ -2198,7 +2203,7 @@ async fn github_app_create_and_rotate_work_on_a_non_home_fleet_vault() {
     steps.push(reply(200, json!({"id": 99})));
     steps.extend(put_steps(reply(200, json!({}))));
     steps.push(reply(200, json!({})));
-    let rig = Rig::new(steps, true);
+    let rig = Rig::ready_to_prepare(steps, true);
     rig.db
         .execute_batch(
             "INSERT INTO settings (name, value, updated_at_ms) VALUES

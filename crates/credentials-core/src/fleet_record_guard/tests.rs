@@ -106,6 +106,22 @@ fn app(store: &EncryptedStore, slug: &str, id: &str, agent: Option<&str>) {
         .unwrap();
 }
 
+fn seed_unchecked_action_label(store: &EncryptedStore, grant: &Record, action: &str) {
+    // Earlier vaults could accept an action before its display label was known.
+    let updated = store
+        .with_fleet_record_transaction(|tx| {
+            tx.test_execute(
+                "UPDATE fleet_grant_rows SET actions = (SELECT json_group_array(json(
+                 CASE WHEN json_extract(value, '$.id') = ?2
+                      THEN json_set(value, '$.label', 'wrong label', '$.checked', json('false'))
+                      ELSE value END)) FROM json_each(actions)) WHERE grant_id = ?1",
+                rusqlite::params![record_key(grant).id, action],
+            )
+        })
+        .unwrap();
+    assert_eq!(updated, 1);
+}
+
 struct Book<'a> {
     keys: Vec<DeviceKey>,
     calls: &'a Cell<usize>,
@@ -1102,16 +1118,22 @@ async fn vocabulary_withdrawal_suspends_correct_labels_but_does_not_clear_final_
                 .unwrap()
                 .unwrap()
                 .phase,
-            RecordPhase::Accepted
+            if accepted_before_withdrawal {
+                RecordPhase::Accepted
+            } else {
+                RecordPhase::Held
+            }
         );
         let report_count = reports.sent().len();
-        assert_eq!(
+        let replay = if accepted_before_withdrawal {
             guard
                 .deliver(&store, &bytes, || 24, unexpected_keybook(), &reports)
                 .await
-                .unwrap(),
-            answer("vocabulary_unknown")
-        );
+                .unwrap()
+        } else {
+            deliver(&guard, &store, &bytes, 24, &book, &reports).await
+        };
+        assert_eq!(replay, answer("vocabulary_unknown"));
         assert_eq!(reports.sent().len(), report_count);
         assert_eq!(
             guard
@@ -1215,9 +1237,7 @@ async fn display_marked_grant_still_supersedes_its_predecessor() {
 
     let mut input = grant_input(2);
     input.replaces.push(id(1));
-    let mut unrecognized = action("github.actions.job_log", "v1.1");
-    unrecognized.label = "wrong label".into();
-    input.rows[0].actions = vec![unrecognized];
+    input.rows[0].actions = vec![action("github.actions.job_log", "v1.1")];
     let (replacement, payload) = grant(input, 21, 100);
     let replacement_bytes = signed(&replacement, Some(&payload), &signer, &secret);
     assert_eq!(
@@ -1226,6 +1246,11 @@ async fn display_marked_grant_still_supersedes_its_predecessor() {
     );
 
     guard.vocabulary = &DEFAULT_GITHUB_VOCABULARY;
+    assert_eq!(
+        deliver(&guard, &store, &replacement_bytes, 21, &book, &reports).await,
+        applied()
+    );
+    seed_unchecked_action_label(&store, &replacement, "github.actions.job_log");
     let effect = guard
         .recheck(
             &store,
@@ -1474,7 +1499,7 @@ async fn fleet_scoped_grant_is_refused_even_for_an_uninstalled_app() {
 }
 
 #[tokio::test]
-async fn accepted_grant_reports_missing_app_before_holder_and_unknown_vocabulary() {
+async fn grant_waits_for_the_app_then_its_holder_then_known_vocabulary() {
     let (_dir, _, store) = rig();
     fleet(&store, FLEET);
     let guard = FleetRecordGuard::new(MACHINE.into());
@@ -1500,11 +1525,16 @@ async fn accepted_grant_reports_missing_app_before_holder_and_unknown_vocabulary
     ] {
         app(&store, "demo", "20418", attested_agent);
         assert_eq!(
-            guard
-                .deliver(&store, &bytes, || 20, unexpected_keybook(), &reports)
-                .await
-                .unwrap(),
+            deliver(&guard, &store, &bytes, 20, &book, &reports).await,
             answer(expected)
+        );
+        assert_eq!(
+            store
+                .fleet_held_record(&record_key(&record))
+                .unwrap()
+                .unwrap()
+                .phase,
+            RecordPhase::Held
         );
     }
     let sent = reports.sent();
@@ -2241,18 +2271,15 @@ async fn accepted_not_in_effect_still_replaces_and_replacement_order_is_stable()
             deliver(&guard, &store, &x_bytes, 20, &book, &reports).await,
             applied()
         );
+        app(&store, "demo", "20418", None);
+        app(&store, "replacement", "999", Some(AGENT));
         for n in order {
             let mut input = grant_input(n);
             input.replaces = vec![id(1)];
             input.rows[0].subject.id = "github_app:999".into();
             let (r, payload) = grant(input, 15, 100);
             let bytes = signed(&r, Some(&payload), &signer, &secret);
-            assert_eq!(
-                deliver(&guard, &store, &bytes, 20, &book, &reports)
-                    .await
-                    .reason,
-                reason("subject_unknown")
-            );
+            deliver(&guard, &store, &bytes, 20, &book, &reports).await;
             assert_eq!(
                 store
                     .fleet_held_record(&record_key(&r))
@@ -2262,6 +2289,8 @@ async fn accepted_not_in_effect_still_replaces_and_replacement_order_is_stable()
                 RecordPhase::Accepted
             );
         }
+        app(&store, "replacement", "999", None);
+        app(&store, "demo", "20418", Some(AGENT));
         assert_eq!(
             store
                 .fleet_held_record(&record_key(&x))
@@ -2553,7 +2582,6 @@ async fn supported_actions_enter_effect_per_action_and_new_mismatch_is_permanent
     app(&store, "demo", "20418", Some(AGENT));
     let mut guard = FleetRecordGuard::new(MACHINE.into());
     let v1_only = Box::leak(Box::new(Vocabulary::new(&[V1])));
-    guard.vocabulary = v1_only;
     let reports = Reports::default();
     let secret = key(3);
     let signer = device(&secret);
@@ -2563,15 +2591,18 @@ async fn supported_actions_enter_effect_per_action_and_new_mismatch_is_permanent
         calls: &calls,
     };
     let mut original = grant_input(1);
-    let mut extra = action("github.actions.job_log", "v1.1");
-    extra.label = "wrong label".into();
-    original.rows[0].actions = vec![action("github.actions.job.get", "v1"), extra];
+    original.rows[0].actions = vec![
+        action("github.actions.job.get", "v1"),
+        action("github.actions.job_log", "v1.1"),
+    ];
     let (record, payload) = grant(original, 10, 100);
     let bytes = signed(&record, Some(&payload), &signer, &secret);
     assert_eq!(
         deliver(&guard, &store, &bytes, 20, &book, &reports).await,
         applied()
     );
+    guard.vocabulary = v1_only;
+    seed_unchecked_action_label(&store, &record, "github.actions.job_log");
     let usable = guard
         .recheck(
             &store,
@@ -2655,8 +2686,10 @@ async fn cancellation_narrows_by_row_and_action_and_prioritizes_suspended_surviv
     input.rows[0]
         .actions
         .push(action("github.actions.job.get", "v1"));
-    let mut suspended = input.rows[0].clone();
-    suspended.subject.id = "github_app:999".into();
+    app(&store, "second", "999", Some("agent_example_b"));
+    let mut suspended = fixtures::bot_row("agent_example_b", "999", "example-org/secondary");
+    suspended.actions.clone_from(&input.rows[0].actions);
+    suspended.groups.clear();
     input.rows.push(suspended);
     let row_key = "agent:agent_example_a|bot:github_app:20418|repository:github:example-org/demo";
     let (record, payload) = grant(input, 10, 100);
@@ -2665,6 +2698,14 @@ async fn cancellation_narrows_by_row_and_action_and_prioritizes_suspended_surviv
         deliver(&guard, &store, &bytes, 20, &book, &reports).await,
         applied()
     );
+    store
+        .with_fleet_record_transaction(|tx| {
+            tx.test_execute(
+                "UPDATE credentials SET state='retired' WHERE credential_id='github_app:second'",
+                [],
+            )
+        })
+        .unwrap();
     let removal = |n, action_id: Option<&str>, row_key: &str| {
         signed(
             &revoke(
@@ -2710,7 +2751,7 @@ async fn cancellation_narrows_by_row_and_action_and_prioritizes_suspended_surviv
     let last = removal(
         4,
         None,
-        "agent:agent_example_a|bot:github_app:999|repository:github:example-org/demo",
+        "agent:agent_example_b|bot:github_app:999|repository:github:example-org/secondary",
     );
     assert_eq!(
         deliver(&guard, &store, &last, 22, &book, &reports).await,
@@ -2749,11 +2790,20 @@ async fn app_resolution_uses_active_numeric_id_not_slug_and_rechecks_attestation
         reason("subject_unknown")
     );
     app(&store, "demo", "20418", None);
-    let replay = || guard.deliver(&store, &bytes, || 23, unexpected_keybook(), &reports);
-    assert_eq!(replay().await.unwrap().reason, reason("holder_not_bound"));
+    assert_eq!(
+        deliver(&guard, &store, &bytes, 21, &book, &reports)
+            .await
+            .reason,
+        reason("holder_not_bound")
+    );
     app(&store, "20418", "9", None);
     app(&store, "demo", "20418", Some(AGENT));
-    assert_eq!(replay().await.unwrap(), applied());
+    assert_eq!(
+        deliver(&guard, &store, &bytes, 22, &book, &reports).await,
+        applied()
+    );
+    let calls_at_acceptance = calls.get();
+    let replay = || guard.deliver(&store, &bytes, || 23, unexpected_keybook(), &reports);
     app(&store, "duplicate", "20418", None);
     assert_eq!(replay().await.unwrap().reason, reason("subject_unknown"));
     store
@@ -2766,7 +2816,7 @@ async fn app_resolution_uses_active_numeric_id_not_slug_and_rechecks_attestation
     assert_eq!(replay().await.unwrap(), applied());
     app(&store, "demo", "20418", Some("agent_other"));
     assert_eq!(replay().await.unwrap().reason, reason("holder_not_bound"));
-    assert_eq!(calls.get(), 1);
+    assert_eq!(calls.get(), calls_at_acceptance);
 }
 
 #[tokio::test]

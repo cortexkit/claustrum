@@ -79,7 +79,7 @@ async fn frame(rig: &mut Rig) -> Frame {
 async fn bot_grants_reads_admit_only_plexus_and_serve_only_single_or_home() {
     let mut rig = Rig::new();
     let ingress = Ingress::new(&rig);
-    let empty = json!({"mode":"grants", "generation":0, "bindings":[]});
+    let empty = json!({"mode":"grants", "generation":1, "bindings":[]});
     assert_eq!(
         rig.call("plexus", OP_BOT_GRANTS_ACTIVE, json!({})).await,
         empty
@@ -119,7 +119,7 @@ async fn bot_grants_reads_admit_only_plexus_and_serve_only_single_or_home() {
         .await;
     let notice = rig.notice(1, 13, 1).await;
     assert_eq!(notice["mode"], "grants");
-    assert_eq!(notice["generation"], 0);
+    assert_eq!(notice["generation"], 1);
     ingress.stop(&rig, FrameType::Cancel, 1, 13).await;
     crate::assert_cancelled_watch(&frame(&mut rig).await, 1, 3, 13);
 

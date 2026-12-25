@@ -1430,7 +1430,7 @@ const USAGE_SHORT: &str = "ck auth — CortexKit provider-credential vault\n\
        usable              check which credentials can serve or refresh\n\
        verify-audit        verify the audit chain (and SQLite with --store)\n\
        verify-github-apps  check GitHub App record ids against GitHub's slugs\n\
-        github-app          create Apps, record their Fonsos or manage webhooks\n\
+         github-app          create Apps for Fonsos or manage their webhooks\n\
        transfer            send, receive, accept or reject a sealed key transfer\n\
        remote              add or remove a login homed in another vault\n\
        member              grant another vault remote reads or deliveries\n\
@@ -4558,6 +4558,7 @@ mod deposit_cli_tests {
             .put_policy_root_for_tests(id, &record, AuditCtx::admin(AuditOp::Put))
             .unwrap();
         let tip = store.audit_tip().unwrap();
+        drop(store);
         let shown = success(&root, &["policy-root", "show"]);
         let public = credentials_core::signing::public_key_ed25519(
             std::str::from_utf8(record.payload.expose()).unwrap(),
@@ -4579,7 +4580,6 @@ mod deposit_cli_tests {
             "credential_id {id}\nkey_id {}\npublic_key_hex {}\nfingerprint {fingerprint}\n",
             public.key_id, public.public_key_hex,
         )));
-        drop(store);
         for id in [id, "signing:policy-root:foo"] {
             for replace in [false, true] {
                 let mut args = vec!["mint-signing-key", "--id", id];

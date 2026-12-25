@@ -543,6 +543,9 @@ impl FleetGrantFixture {
 
     async fn allow_repo(&self, rig: &Rig, id: &str, repo: &str, expires_at_ms: Option<i64>) {
         let mut input = fixtures::grant_input(id.repeat(16), GRANT_MACHINE);
+        input.rows[0]
+            .actions
+            .push(fixtures::action("comment", "v1"));
         input.expires_at_ms = expires_at_ms;
         let resource = input.rows[0].resource.as_mut().unwrap();
         resource.key = format!("github:{repo}");
@@ -637,7 +640,7 @@ async fn bot_grants_proposal_visible_while_paused_and_mints_a_plexus_token() {
     pause_grants(&rig);
     assert_eq!(
         rig.call("plexus", OP_BOT_GRANTS_ACTIVE, json!({})).await,
-        json!({"mode":"grants", "generation":1, "bindings":[
+        json!({"mode":"grants", "generation":2, "bindings":[
             {"service":"github", "agent":"agent_example_a", "identity":APP, "resources":["org/r"]}
         ]})
     );
@@ -665,6 +668,14 @@ async fn bot_grants_proposal_visible_while_paused_and_mints_a_plexus_token() {
 async fn bot_grants_switch_view_samples_follow_signed_apply_and_revoke() {
     let (mut rig, _) = setup_app();
     let fleet = FleetGrantFixture::new(&rig);
+    // The sample follows a vault that switched from policy at generation zero.
+    Connection::open(&rig.path)
+        .unwrap()
+        .execute(
+            "UPDATE bot_grants_view SET generation = 0, digest = ?1, dirty = 0",
+            [policy_sha256(b"[]")],
+        )
+        .unwrap();
 
     let ingress = Ingress::new(&rig);
     ingress.bind(&rig, 1, "plexus");
@@ -1426,12 +1437,12 @@ fn replace_record(rig: &Rig, recreate: bool) {
             "DELETE FROM credentials WHERE credential_id = '{APP}'"
         ));
         rig.store.create(APP, &app_record(None)).unwrap();
-        rig.sql(&format!("UPDATE credentials SET github_app_id = '20418', github_app_agent = 'agent_example_a', github_app_slug = 'plex-alfonso', github_app_created_at_ms = 0 WHERE credential_id = '{APP}'"));
     } else {
         rig.store
             .overwrite_unconditional_audited(APP, &app_record(None), AuditCtx::admin(AuditOp::Put))
             .unwrap();
     }
+    rig.sql(&format!("UPDATE credentials SET github_app_id = '20418', github_app_agent = 'agent_example_a', github_app_slug = 'plex-alfonso', github_app_created_at_ms = 0 WHERE credential_id = '{APP}'"));
 }
 
 #[tokio::test]
@@ -1588,7 +1599,7 @@ async fn policy_token_slug_reuse_for_another_agent_hides_mismatch_even_with_warm
     let before = first_uses(&rig);
     assert_eq!(
         rig.call("aft", OP_POLICY_TOKEN, params_with_action()).await,
-        refusal("not_found", "permanent")
+        grants_refusal("grant_not_in_effect", "permanent")
     );
     assert_eq!(first_uses(&rig), before);
     github.counts(1, 1);
@@ -1606,7 +1617,10 @@ async fn policy_token_slug_reuse_for_another_agent_does_not_retry_an_inflight_mi
     signal(posted).await;
     reuse_slug_for_another_agent(&rig);
     release.send(()).unwrap();
-    assert_eq!(reply(&mut rig, 10).await, refusal("not_found", "permanent"));
+    assert_eq!(
+        reply(&mut rig, 10).await,
+        grants_refusal("grant_not_in_effect", "permanent")
+    );
     assert!(first_uses(&rig).is_empty());
     github.counts(1, 1);
 }
@@ -1643,17 +1657,14 @@ async fn policy_token_cache_checks_current_state_and_exact_sealed_bytes() {
     let original = rig.call("aft", OP_POLICY_TOKEN, params_with_action()).await;
     assert_eq!(original["token"], "fixture-token-1");
     grant(&rig, "plexus", APP, GrantOperation::PolicyToken);
-    for (state, code, class) in [
-        ("needs_reauth", "needs_reauth", "auth_required"),
-        ("corrupt", "corrupt", "permanent"),
-    ] {
+    for state in ["needs_reauth", "corrupt"] {
         rig.sql(&format!(
             "UPDATE credentials SET state = '{state}' WHERE credential_id = '{APP}'"
         ));
         assert_eq!(
             rig.call("plexus", OP_POLICY_TOKEN, params_with_action())
                 .await,
-            grants_refusal(code, class)
+            grants_refusal("grant_not_in_effect", "permanent")
         );
     }
     rig.sql(&format!(

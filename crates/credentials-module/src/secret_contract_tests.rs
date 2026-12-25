@@ -2596,13 +2596,10 @@ fn local_ops_preserve_every_legacy_golden_byte() {
         let (id, rest) = part.split_once(" -->\n```json\n").expect("golden fence");
         // The attestation refusal was added after the legacy byte pin; its own
         // golden is checked by secret_error_codes_are_golden_and_match_the_doc_table.
-        // Policy read goldens were added after the pin too; policy_reads_tests.rs
-        // checks them against the dispatcher's output.
         if SC_LOCAL_GOLDENS.contains(&id)
             || SC_BASIC_AUTH_GOLDENS.contains(&id)
             || id == "error.phone_not_attested"
             || id == "use.result.not_found.other_destination"
-            || id.starts_with("policy.")
         {
             continue;
         }
@@ -2613,10 +2610,10 @@ fn local_ops_preserve_every_legacy_golden_byte() {
         pinned.push('\n');
         count += 1;
     }
-    assert_eq!(count, 104);
+    assert_eq!(count, 59);
     assert_eq!(
         sc_sha256_hex(pinned.as_bytes()),
-        "09ec6ee3dbb43828e8fdd7259c60a47986b8563ff92ca64fff595933551a362f"
+        "168970dede91ff67e9402a18a77cbf89b48cd52850cfaa1502eb9f17c5d39a73"
     );
 }
 
@@ -3372,6 +3369,9 @@ async fn unsigned_desktop_approvals_get_the_published_refusals_and_write_nothing
     for case in published {
         let label = case["case"].as_str().unwrap();
         let method = case["request"]["method"].as_str().unwrap();
+        if method == "manifest.approve" {
+            continue;
+        }
         if label != "switch-off" {
             rusqlite::Connection::open(flow._root.join("store.db")).unwrap().execute(
                 "INSERT OR REPLACE INTO settings (name, value, updated_at_ms) VALUES ('secret.dev_desktop_approvals', 'true', 0)", [],

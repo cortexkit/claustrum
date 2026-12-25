@@ -190,7 +190,7 @@ async fn phone_passkey_without_daemon_continuation_is_not_found() {
 #[tokio::test]
 async fn phone_allowlist_and_bearers_fail_before_lookup() {
     let (_root, store) = rig("allowlist");
-    assert_eq!(PHONE_OPS.len(), 13);
+    assert_eq!(PHONE_OPS.len(), 12);
     assert!(PHONE_OPS.contains(&OP_PASSKEY_SEAL_PHONE));
     assert!(ATTESTED_PHONE_OPS.contains(&OP_PASSKEY_SEAL_PHONE));
     for method in [

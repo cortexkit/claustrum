@@ -329,7 +329,7 @@ fn every_admin_variant_matches_the_widening_table() {
                 "self_member": MEMBER, "home": MEMBER, "from": MEMBER, "to": "destination",
                 "kind": "api_key", "name": "fixture", "material_b64url": "", "module": "fixture",
                 "grant_id": "fixture", "request_id": "fixture", "final_name": "fixture",
-                "agent": "fixture", "slug": "fixture", "code": "",
+                "approver": "fixture", "agent": "fixture", "slug": "fixture", "code": "",
                 "artifact_sha256": "", "payload_b64": "", "identity": {}, "targets": []
             });
             let extra = json!({

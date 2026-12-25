@@ -187,6 +187,8 @@ pub struct CredentialResolverError {
     refusal: Option<VaultRefusal>,
     safe_message: String,
     retry_after_ms: Option<u64>,
+    reason: Option<String>,
+    missing: Option<Vec<String>>,
     established_route_dead: bool,
     sdk_route_credit_exhausted: bool,
 }
@@ -200,6 +202,8 @@ impl CredentialResolverError {
             refusal: None,
             safe_message: safe_message.into(),
             retry_after_ms: None,
+            reason: None,
+            missing: None,
             established_route_dead: false,
             sdk_route_credit_exhausted: false,
         }
@@ -223,6 +227,8 @@ impl CredentialResolverError {
             refusal: None,
             safe_message: message.into(),
             retry_after_ms: None,
+            reason: None,
+            missing: None,
             established_route_dead: false,
             sdk_route_credit_exhausted: false,
         }
@@ -247,6 +253,22 @@ impl CredentialResolverError {
     /// also `None`, never a decode failure.
     pub fn retry_after_ms(&self) -> Option<u64> {
         self.retry_after_ms
+    }
+
+    /// The optional `reason` string of a `result.error` refusal, passed on verbatim.
+    /// `credential.policy_token` sends it on `policy_token_scope_unavailable` after a
+    /// GitHub 422; an unknown `reason` value is kept rather than treated as malformed.
+    /// Also `None` when `reason` is absent or is not a string.
+    pub fn reason(&self) -> Option<&str> {
+        self.reason.as_deref()
+    }
+
+    /// The optional `missing` list of a `result.error` refusal: requested permissions
+    /// as `<permission>:<level>` strings. `credential.policy_token` sends it only with
+    /// `reason == "permission_not_granted"`. Also `None` when `missing` is absent or
+    /// is not an array of strings.
+    pub fn missing(&self) -> Option<&[String]> {
+        self.missing.as_deref()
     }
 
     pub fn retryable(&self) -> bool {
@@ -2530,6 +2552,8 @@ fn classify_route_open_error(body: ErrorBody) -> CredentialResolverError {
             refusal: None,
             safe_message: body.message,
             retry_after_ms: None,
+            reason: None,
+            missing: None,
             established_route_dead: false,
             sdk_route_credit_exhausted: false,
         }
@@ -2554,6 +2578,8 @@ fn classify_established_route_verdict(
             refusal: None,
             safe_message: body.message,
             retry_after_ms: None,
+            reason: None,
+            missing: None,
             established_route_dead: true,
             sdk_route_credit_exhausted: false,
         };

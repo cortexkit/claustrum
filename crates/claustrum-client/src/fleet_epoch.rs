@@ -123,6 +123,8 @@ fn refusal(body: &RawValue) -> Result<Option<CredentialResolverError>, Credentia
         refusal: None,
         safe_message: "vault refused the fleet epoch operation".to_owned(),
         retry_after_ms: None,
+        reason: None,
+        missing: None,
         established_route_dead: false,
         sdk_route_credit_exhausted: false,
     }))

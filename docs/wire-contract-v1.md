@@ -8573,9 +8573,9 @@ then the carried vocabulary), the vault checks in order:
    kind's `credential.github_permissions` from the newest release rule set used to
    build a carried vocabulary version. Other repositories or actions in the grant
    cannot widen the scope. The App credential must still be usable. No GitHub
-   call occurs before these local checks pass. If the GitHub App permission
-   check finds a required permission missing, the vault returns
-   `policy_token_scope_unavailable`.
+   call occurs before these local checks pass. If the kind has no GitHub
+   permission scope to mint, the vault returns `policy_token_scope_unavailable`
+   without `reason` or `missing`.
 
 #### Replies and token handoff
 
@@ -8623,7 +8623,7 @@ the new row once; an unusable row or a failed authorization is not retried.
 | `transient` | `vault_locked` | Credential was sealed under a different master key |
 | `permanent` | `installation_unusable` | App material or the installation does not support the mint |
 | `permanent` | `installation_suspended` | GitHub marks the installation as suspended |
-| `permanent` | `policy_token_scope_unavailable` | The prepared scope no longer matches, or GitHub cannot issue the requested scope |
+| `permanent` | `policy_token_scope_unavailable` | The kind has no permission scope, the prepared scope no longer matches, or GitHub refused the scope; a 422 exchange refusal with readable installation permissions adds `reason` (and `missing` for `permission_not_granted`) |
 | `permanent` | `policy_token_scope_mismatch` | The GitHub reply does not confirm the exact scope |
 | `transient` | `github_unavailable` | GitHub is unavailable, the reply is unusable or expired, or the row changed again |
 | `transient` | `store_error` | A store check or release commit failed |
@@ -8635,8 +8635,55 @@ No refusal returns a token, the caller’s action digest, or a provider response
 body. An unreadable credential is not quarantined, and mint failures do not
 change its state.
 
+#### Scope-unavailable `reason` and `missing`
+
+Only after GitHub answers the narrowed token exchange with **422** does
+`policy_token_scope_unavailable` add `reason`, and optionally `missing`. Both
+optional members are omitted on every other refusal of this code. The two forms
+are:
+
+```json
+{"code":"policy_token_scope_unavailable","class":"permanent","mode":"grants","reason":"repository_not_accessible"}
+{"code":"policy_token_scope_unavailable","class":"permanent","mode":"grants","reason":"permission_not_granted","missing":["actions:write"]}
+```
+
+(These two objects are the `result.error` member of a `Response` frame body.)
+
+- `reason` is decided by comparing the requested permissions with the
+  `permissions` object of the installation that this mint's installation
+  discovery just read. No extra request to GitHub is made and no wait is added.
+  GitHub's `message`, `errors` and every other reply field never decide `reason`
+  and never reach the refusal or a log.
+- Permission levels rank `read` < `write` < `admin`: `write` includes `read`, and
+  `admin` includes both. The installation holds a requested permission when its
+  level ranks at or above the requested level.
+- `permission_not_granted` carries `missing`: every requested permission the
+  installation does not hold at the requested level or above, formatted as
+  `<permission>:<read|write|admin>` with the **requested** level, sorted as
+  strings. Only permission names from the requested scope (the vault's embedded
+  GitHub vocabulary) appear in `missing`, never names from GitHub's reply.
+  `missing` never appears without `permission_not_granted`.
+- `repository_not_accessible` has no `missing` member: the installation holds
+  every requested permission at or above the requested level, and GitHub still
+  answered 422.
+- Neither member is present (today's plain form) when the installation's
+  `permissions` is missing or unreadable (not an object whose values are all
+  `read`, `write` or `admin`), or when `policy_token_scope_unavailable` comes from
+  another cause: the kind needs no permission, the scope changed between asking
+  and answering, a local scope-shape check refused, or GitHub did not answer the
+  exchange with 422 (`403`, `5xx` and transport failures give `github_unavailable`
+  and never a `reason`).
+- What is granted does not change. A mint's refusal is shared by every caller
+  waiting on the same mint, and each receives these members.
+- Callers decoding this refusal pass `reason` and `missing` on and tolerate an
+  unknown `reason` string. `credential.installation_repositories` and the bot
+  cards (`manifest.propose_groups`) keep their answers unchanged.
+
 See the pinned [policy-token-mode-v1 samples](../crates/credentials-module/tests/vectors/policy-token-mode-v1/)
-for grants-based mints and refusals.
+for grants-based mints and refusals. Its `grants_scope_unavailable` case keeps the
+old plain form from before `reason` and `missing` existed and is superseded for
+that fixture; current replies and plain-form cases are recorded in
+[policy-token-scope-reason-v1](../crates/credentials-module/tests/vectors/policy-token-scope-reason-v1/).
 
 ### GitHub App presence
 

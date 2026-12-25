@@ -113,6 +113,8 @@ fn classify_route_credit_exhausted(
         refusal: None,
         safe_message: message.into(),
         retry_after_ms: None,
+        reason: None,
+        missing: None,
         established_route_dead: false,
         sdk_route_credit_exhausted: true,
     }

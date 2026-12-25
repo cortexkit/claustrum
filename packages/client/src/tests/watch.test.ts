@@ -1,6 +1,6 @@
 import { expect, test } from 'bun:test'
 import { readFileSync } from 'node:fs'
-import { ClaustrumClient, ScopedWatchError, type ScopedWatchNotice } from '../index'
+import { ClaustrumClient, ClaustrumCredentialError, ScopedWatchError, type ScopedWatchNotice } from '../index'
 import { decodeScopedWatchNotice } from '../watch'
 import { rejectionOf } from './settle'
 
@@ -101,6 +101,45 @@ test('policyToken sends the exact request and never falls back after a refusal',
       { identity: 'github_app:agent', service: 'github', kind: 'add_issue_comment', resource: 'org/r', policy_version: 1,
         action: 'github.issues.read', action_digest: 'fixture-digest' },
     ])
+  } finally {
+    client.close()
+  }
+})
+
+test('policyToken passes scope-unavailable reason and missing on and tolerates unknown reason', async () => {
+  const daemon = new WatchDaemon()
+  const client = await clientWith(daemon)
+  const input = { identity: 'github_app:agent', service: 'github', kind: 'add_issue_comment', resource: 'org/r', policyVersion: 1 }
+  try {
+    const recorded = JSON.parse(readFileSync(new URL('../../../../crates/credentials-module/tests/vectors/policy-token-scope-reason-v1/cases.json', import.meta.url), 'utf8'))
+    expect(recorded.cases).toHaveLength(4)
+    const seenReasons = new Set<unknown>()
+    for (const entry of recorded.cases) {
+      daemon.reply = entry.body
+      const thrown = await rejectionOf(client.policyToken(input))
+      expect(thrown).toBeInstanceOf(ClaustrumCredentialError)
+      const error = thrown as ClaustrumCredentialError
+      const wire = entry.body.result.error
+      expect(error.code).toBe('policy_token_scope_unavailable')
+      expect(error.class).toBe('permanent')
+      expect(error.reason).toBe(wire.reason)
+      expect(error.missing).toEqual(wire.missing)
+      seenReasons.add(wire.reason)
+    }
+    expect(seenReasons).toEqual(new Set(['permission_not_granted', 'repository_not_accessible', undefined]))
+
+    for (const [extra, reason, missing] of [
+      [{ reason: 'future_reason', missing: ['contents:write'] }, 'future_reason', ['contents:write']],
+      [{ reason: 'permission_not_granted', missing: 'actions:write' }, 'permission_not_granted', undefined],
+      [{ reason: 7, missing: [1] }, undefined, undefined],
+    ] as const) {
+      daemon.reply = { result: { error: { code: 'policy_token_scope_unavailable', class: 'permanent', mode: 'grants', ...extra } } }
+      const error = await rejectionOf(client.policyToken(input)) as ClaustrumCredentialError
+      expect(error).toBeInstanceOf(ClaustrumCredentialError)
+      expect(error.code).toBe('policy_token_scope_unavailable')
+      expect(error.reason).toBe(reason)
+      expect(error.missing).toEqual(missing)
+    }
   } finally {
     client.close()
   }

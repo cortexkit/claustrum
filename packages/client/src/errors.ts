@@ -14,15 +14,24 @@ export type ClaustrumCredentialErrorAction =
 
 export class ClaustrumCredentialError extends Error {
   readonly ['class']: ClaustrumCredentialErrorClass
+  /** Optional `reason` from the refusal, kept verbatim even when not yet a known value. */
+  readonly reason?: string
+  /** Optional `missing` permission levels from the refusal (`<permission>:<level>`). */
+  readonly missing?: readonly string[]
 
   constructor(
     public readonly code: string,
     errorClass: ClaustrumCredentialErrorClass,
     public readonly action: ClaustrumCredentialErrorAction,
+    details?: { reason?: string, missing?: readonly string[] },
   ) {
     super(`Claustrum credential request failed: ${code}`)
     this.name = 'ClaustrumCredentialError'
     this['class'] = errorClass
+    const reason = details?.reason
+    const missing = details?.missing
+    if (reason !== undefined) this.reason = reason
+    if (missing !== undefined) this.missing = missing
   }
 }
 
@@ -75,7 +84,13 @@ export function asCredentialError(
   if (typeof rawClass !== 'string') logUnknownClass('unknown')
   else if (!hasValidClass) logUnknownClass(rawClass)
   const code = hasCode ? rawCode : fallbackCode
-  return new ClaustrumCredentialError(code, errorClass, credentialErrorAction(errorClass))
+  const details: { reason?: string, missing?: readonly string[] } = {}
+  if (typeof error?.reason === 'string') details.reason = error.reason
+  const rawMissing = error?.missing
+  if (Array.isArray(rawMissing) && rawMissing.every((entry: unknown): entry is string => typeof entry === 'string')) {
+    details.missing = [...rawMissing]
+  }
+  return new ClaustrumCredentialError(code, errorClass, credentialErrorAction(errorClass), details)
 }
 
 export function hasCredentialError(response: unknown): boolean {

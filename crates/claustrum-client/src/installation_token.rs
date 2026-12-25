@@ -70,6 +70,8 @@ fn installation_token_result(bytes: &[u8]) -> Result<&RawValue, CredentialResolv
             refusal: None,
             safe_message: "vault refused the installation token operation".to_owned(),
             retry_after_ms,
+            reason: None,
+            missing: None,
             established_route_dead: false,
             sdk_route_credit_exhausted: false,
         });

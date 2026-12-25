@@ -12,18 +12,17 @@ windows_ci() {
     *) fail "Windows CI lane refuses to run on this host" ;;
   esac
   local shard="${CK_WINDOWS_CI_SHARD-}" offline=0
-  local test_packages=(--workspace)
+  local test_command=(cargo test --locked --no-fail-fast --workspace --all-targets)
   # The full gate's Windows runner stays offline even if it inherits GitHub's environment.
   if [[ "${GITHUB_ACTIONS:-}" != true || "${CK_WINDOWS_GATE_OFFLINE:-}" = 1 ]]; then
     offline=1
   fi
   if [[ -n "${CK_WINDOWS_CI_SHARD+x}" ]]; then
     case "$shard" in
-      # The module's dev-dependency enables core's test-support in a full workspace
-      # run. Keep that feature so core's feature-gated suites still run here.
-      core) test_packages+=(--exclude credentials-module --features credentials-core/test-support) ;;
-      module) test_packages=(-p credentials-module) ;;
-      *) fail "Invalid CK_WINDOWS_CI_SHARD: expected core or module" ;;
+      # `checks` runs no part of the all-targets test; the others are its parts.
+      checks) ;;
+      rest|module-unit|module-integration) test_command=(python3 scripts/test-parts.py run "$shard") ;;
+      *) fail "Invalid CK_WINDOWS_CI_SHARD: expected checks, rest, module-unit or module-integration" ;;
     esac
     [[ "$offline" = 0 && "${CARGO_NET_OFFLINE:-}" != true ]] ||
       fail "CK_WINDOWS_CI_SHARD requires online GitHub Actions"
@@ -37,29 +36,44 @@ windows_ci() {
   if [[ "$offline" = 1 ]]; then
     export CARGO_NET_OFFLINE=true
   fi
-  if [[ "$shard" != module ]]; then
+  if [[ -z "$shard" || "$shard" = checks ]]; then
     windows_pre_test_checks "$offline"
+    run_expect 4 "Windows operator filesystem workflows" timeout 600 \
+      cargo test --locked -p credentials-module --features windows-runtime-test-seam \
+      --test windows_runtime -- --nocapture --test-threads=1
   fi
-  WINDOWS_CARGO_TEST_PROGRESS="$((1 - offline))" \
-    run_expect 1 "Test" cargo test --locked --no-fail-fast "${test_packages[@]}" --all-targets
-  [[ "$shard" != module ]] || return 0
-  run_check "Client without transport" windows_client_without_transport
-  run_expect 4 "Windows operator filesystem workflows" timeout 600 \
-    cargo test --locked -p credentials-module --features windows-runtime-test-seam \
-    --test windows_runtime -- --nocapture --test-threads=1
-  # The kill-9, rotation and login targets are Unix-gated; Windows runs the three
-  # migration-tool tests in key_verify_takes_nothing from this same CI invocation.
-  run_expect 3 "Security-conformance suite (crash-safety seams)" \
-    cargo test --locked --workspace --features credentials-core/test-support,credentials-core/kill9-test-seam,credentials-core/rotate-test-seam,credentials-core/login-test-seam,credentials-core/migration-tools \
-    --test kill9_mid_refresh --test rotate_crash_cut --test login_crash_cut --test key_verify_takes_nothing
+  if [[ "$shard" != checks ]]; then
+    WINDOWS_CARGO_TEST_PROGRESS="$((1 - offline))" \
+      run_expect 1 "Test" "${test_command[@]}"
+  fi
+  if [[ -z "$shard" || "$shard" = rest ]]; then
+    run_check "Client without transport" windows_client_without_transport
+    # The kill-9, rotation and login targets are Unix-gated; Windows runs the migration
+    # tools' tests in key_verify_takes_nothing and ck_key_move_lease from this command.
+    run_expect 5 "Security-conformance suite (crash-safety seams)" \
+      cargo test --locked --workspace --features credentials-core/test-support,credentials-core/kill9-test-seam,credentials-core/rotate-test-seam,credentials-core/login-test-seam,credentials-core/migration-tools \
+      --test kill9_mid_refresh --test rotate_crash_cut --test login_crash_cut --test key_verify_takes_nothing --test ck_key_move_lease
+  fi
 }
 
+# Cheap refusals first: the checks that need no build, then the lints, then the tests.
 windows_pre_test_checks() {
   local offline="$1"
   local install_args=(--frozen-lockfile)
   if [[ "$offline" = 1 ]]; then
     install_args+=(--offline)
   fi
+  run_check "Inbound contract check" bash scripts/check-inbound-contracts.sh \
+    "${CRED_SUBCONSCIOUS_ROOT:-../subconscious}/docs/push-sealed-payload.md"
+  run_check "Endpoint hosts" python3 scripts/endpoint-hosts.py
+  windows_git_check "File size" python3 scripts/check-file-size.py
+  run_check "Path rendering" python3 scripts/check-path-rendering.py
+  run_check "Check development binary execution names" python3 scripts/check-ckdev-execution.py
+  run_check "Design doc status claims" python3 scripts/check-doc-status.py
+  windows_git_check "Fixture line endings" python3 scripts/check-fixture-line-endings.py
+  run_check "Threshold boundary controls" python3 scripts/threshold-controls.py
+  run_check "Format check" windows_format
+  run_check "Outside path deps" python3 scripts/check-outside-path-deps.py
   if [[ "$offline" = 0 || "$WINDOWS_MOTOR_HAS_OFFLINE_BUN_CACHE" = 1 ]]; then
     run_check "Bun install" "$BUN" install "${install_args[@]}"
     run_check "Bun build" "$BUN" run build
@@ -72,22 +86,11 @@ windows_pre_test_checks() {
       windows_unchecked "$label" "$reason"
     done
   fi
-  run_check "Inbound contract check" bash scripts/check-inbound-contracts.sh \
-    "${CRED_SUBCONSCIOUS_ROOT:-../subconscious}/docs/push-sealed-payload.md"
-  run_check "Endpoint hosts" python3 scripts/endpoint-hosts.py
-  windows_git_check "File size" python3 scripts/check-file-size.py
-  run_check "Path rendering" python3 scripts/check-path-rendering.py
-  run_check "Outside path deps" python3 scripts/check-outside-path-deps.py
-  run_check "Check development binary execution names" python3 scripts/check-ckdev-execution.py
-  run_check "Design doc status claims" python3 scripts/check-doc-status.py
-  run_expect 1 "Windows Credential Manager round trips" env CK_NATIVE_STORE_TESTS=1 \
-    cargo test --locked --workspace --test native_store -- --ignored --nocapture --test-threads=1
-  windows_git_check "Fixture line endings" python3 scripts/check-fixture-line-endings.py
-  run_check "Threshold boundary controls" python3 scripts/threshold-controls.py
-  run_check "Format check" windows_format
   run_check "Clippy" cargo clippy --locked --workspace --all-targets -- -D warnings
   run_check "Clippy (conformance seams)" cargo clippy --locked --workspace --all-targets \
     --features kill9-test-seam,rotate-test-seam,login-test-seam,migration-tools,import-prompt-seam,windows-runtime-test-seam -- -D warnings
+  run_expect 1 "Windows Credential Manager round trips" env CK_NATIVE_STORE_TESTS=1 \
+    cargo test --locked --workspace --test native_store -- --ignored --nocapture --test-threads=1
 }
 
 # Rebuild Cargo/libtest notices from their metadata, not from whole output lines:

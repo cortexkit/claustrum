@@ -1893,15 +1893,18 @@ printf '{"packages":[{"name":"other","version":"9.9.9"},{"name":"credentials-mod
         matrix = job['strategy']['matrix']
         self.assertEqual(set(matrix), {'include'})
         self.assertCountEqual(matrix['include'], [
-            {'os': 'ubuntu', 'runner': 'ubuntu-latest'},
-            {'os': 'windows', 'runner': 'windows-latest', 'windows_shard': 'core'},
-            {'os': 'windows', 'runner': 'windows-latest', 'windows_shard': 'module', 'label': 'windows-module'},
-            {'os': 'macos', 'runner': 'macos-15', 'macos_shard': 'core'},
-            {'os': 'macos', 'runner': 'macos-latest', 'macos_shard': 'module', 'label': 'macos-module'},
+            {'os': 'ubuntu', 'runner': 'ubuntu-latest', 'tests': 'all'},
+            {'os': 'ubuntu', 'label': 'ubuntu-checks', 'runner': 'ubuntu-latest', 'checks': 'true'},
+            {'os': 'windows', 'runner': 'windows-latest', 'tests': 'rest'},
+            {'os': 'windows', 'label': 'windows-checks', 'runner': 'windows-latest', 'checks': 'true'},
+            {'os': 'windows', 'label': 'windows-module', 'runner': 'windows-latest', 'tests': 'module-unit'},
+            {'os': 'windows', 'label': 'windows-module-cli', 'runner': 'windows-latest', 'tests': 'module-integration'},
+            {'os': 'macos', 'runner': 'macos-15', 'tests': 'rest', 'checks': 'true'},
+            {'os': 'macos', 'label': 'macos-module', 'runner': 'macos-latest', 'tests': 'module'},
         ])
         steps = {step.get('name'): step for step in job['steps']}
         native = steps['macOS Keychain round trips']
-        self.assertEqual(native['if'], "runner.os == 'macOS' && matrix.macos_shard != 'module'")
+        self.assertEqual(native['if'], "matrix.checks && runner.os == 'macOS'")
         self.assertEqual(native['env']['CK_NATIVE_STORE_TESTS'], '1')
         self.assertEqual(native['timeout-minutes'], '8')
         self.assertIn("perl -e 'alarm 60; exec @ARGV' /usr/bin/security", native['run'])
@@ -1913,22 +1916,18 @@ printf '{"packages":[{"name":"other","version":"9.9.9"},{"name":"credentials-mod
         cleanup = steps['Restore macOS Keychain settings']
         self.assertEqual(cleanup['if'], "always() && runner.os == 'macOS'")
 
-    def test_the_two_macos_jobs_together_run_every_package(self):
-        workflow = module('lib/workflow-gates').parse_workflow(os.fspath(ROOT / '.github/workflows/ci.yml'))
-        step = next(step for step in workflow['jobs']['test']['steps'] if step.get('name') == 'Test')
-        self.assertEqual(step['if'], "runner.os != 'Windows'")
-        self.assertEqual(step['env'], {'MACOS_SHARD': '${{ matrix.macos_shard }}'})
-        self.assertNotIn('continue-on-error', step)
-        for shard, packages in [
-            ('', '--workspace'),
-            ('core', '--workspace --exclude credentials-module --features credentials-core/test-support'),
-            ('module', '-p credentials-module'),
-        ]:
-            run = self.run_shell('cargo() { echo "cargo $*"; }\n' + step['run'], dict(self.env, MACOS_SHARD=shard))
-            self.assertEqual(run.returncode, 0, run.stdout)
-            self.assertEqual(run.stdout.strip(), f'cargo test --locked --no-fail-fast {packages} --all-targets')
-        unknown = self.run_shell('cargo() { echo "cargo $*"; }\n' + step['run'], dict(self.env, MACOS_SHARD='modul'))
-        self.assertNotEqual(unknown.returncode, 0)
+    def test_ci_refuses_cheaply_before_it_builds(self):
+        steps = module('lib/workflow-gates').parse_workflow(os.fspath(ROOT / '.github/workflows/ci.yml'))['jobs']['test']['steps']
+        labels = [step.get('name') or step['uses'].split('@')[0] for step in steps]
+        order = ['Endpoint hosts', 'dtolnay/rust-toolchain', 'Format check', 'Bun test packages', 'Script contracts',
+                 'Swatinem/rust-cache', 'Clippy', 'Linux Secret Service round trips and locked refusal', 'Test',
+                 'Build subc binaries (real-daemon e2e)']
+        self.assertEqual(sorted(order, key=labels.index), order)
+        scans = [step['name'] for step in steps if step.get('run', '').startswith(('python3 scripts/check-', 'bash scripts/check-'))]
+        for name in scans:
+            # This one resolves every dependency, so it comes after the cache that holds them.
+            if name != 'Outside path deps':
+                self.assertLess(labels.index(name), labels.index('dtolnay/rust-toolchain'), name)
 
     def test_windows_runtime_workflows_are_a_required_ci_and_gate_arm(self):
         workflow = module('lib/workflow-gates').parse_workflow(os.fspath(ROOT / '.github/workflows/ci.yml'))

@@ -238,19 +238,54 @@ exits with `no master key has been provisioned` (see
 
 The CI run for every commit that lands on master (`ci.yml`) runs the native test suites
 on Apple Silicon macOS, Linux x64, and Windows x64.
-The release workflow runs the native suites for Linux ARM64 and Windows ARM64.
+A release rehearsal runs the native suites for Linux ARM64 and Windows ARM64.
 
-To rehearse the five-platform release without creating or modifying a GitHub release:
+A release publishes the packages of a rehearsal byte for byte and builds nothing itself:
+
+1. Rehearse the commit on master. This builds the packages for all five platforms and
+   touches no GitHub release:
+
+   ```sh
+   gh workflow run release.yml --ref master -f rehearse=true
+   ```
+
+   Look for **Verify all uploaded assets** in the run. The archives, module page, checksums
+   and manifest are workflow artifacts, not release downloads. The `rehearsal-release-text`
+   artifact holds the release title and text so they can be read before a tag exists. A
+   rehearsal needs no tag and warns about development-only code that would block a public
+   release.
+2. Download the packages, install them and test them:
+
+   ```sh
+   gh run download <run id> --dir rehearsal
+   ```
+
+   Don't re-run a run whose packages were tested: that replaces them.
+3. Try the publishing half. It does all checks of a release for the dispatched commit and
+   lists what a release would upload, but creates, uploads and publishes nothing:
+
+   ```sh
+   gh workflow run release.yml --ref master -f rehearse_publish=true
+   ```
+
+   A docs address that doesn't answer yet and development-only code give only a warning
+   here. Both stop a release.
+4. Tag exactly the rehearsed commit (`headSha` in
+   `gh run view <run id> --json headSha`) and push the tag. The release refuses if that
+   commit has no successful rehearsal.
+
+Both dispatches run for the newest commit on master. If master has moved on since the
+rehearsal, pass a branch that points at the rehearsed commit as `--ref` in step 3.
+
+If a commit has several successful rehearsals, the release refuses and lists their ids.
+Name the one whose packages were tested:
 
 ```sh
-gh workflow run release.yml --ref master -f rehearse=true
+gh workflow run release.yml --ref master -f tag=v<version> -f tested_run=<run id>
 ```
 
-Look for **Verify all uploaded assets** in the run. The archives, module page, checksums
-and manifest are workflow artifacts, not release downloads. The `rehearsal-release-text`
-artifact holds the release title and text so they can be read before a tag exists. A
-rehearsal needs no tag and warns about development-only code that would block a public
-release.
+`tested_run` works with `rehearse_publish` too. Artifacts expire after 90 days, GitHub's
+default. After that, rehearse the commit again and test the new packages.
 
 ## 2. Bootstrap the master key
 

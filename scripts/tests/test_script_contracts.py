@@ -684,7 +684,7 @@ sys.exit(101)
         self.assertEqual(checked['id'], 'checked')
         self.assertNotIn('if', checked)
         checkout = next(step for step in prepare['steps'] if step.get('uses', '').startswith('actions/checkout@'))
-        self.assertEqual(checkout['with']['ref'], '${{ inputs.rehearse && github.sha || inputs.tag || github.ref }}')
+        self.assertEqual(checkout['with']['ref'], '${{ (inputs.rehearse || inputs.rehearse_publish) && github.sha || inputs.tag || github.ref }}')
         self.assertIn('git merge-base --is-ancestor "$checked_sha" origin/master', checked['run'])
         self.assertIn('echo "sha=$checked_sha" >> "$GITHUB_OUTPUT"', checked['run'])
         self.assertLess(checked['run'].index('exit 1'), checked['run'].index('echo "sha=$checked_sha"'))
@@ -762,8 +762,7 @@ sys.exit(101)
             self.assertEqual(check['uses'], generate['uses'])
             self.assertEqual(check['with'], {
                 **inputs, 'mode': 'check', 'archive': f'dist/{binary}-${{{{ matrix.platform }}}}.zip'})
-            for upload in ('Upload to the release', 'Upload rehearsal archives'):
-                self.assertLess(names.index(check['name']), names.index(upload))
+            self.assertLess(names.index(check['name']), names.index('Upload rehearsal archives'))
         self.assertLess(names.index(generate['name']), names.index('Package assets'))
 
     def test_release_packages_each_binary_with_the_notices(self):
@@ -854,7 +853,7 @@ sys.exit(101)
         self.assertIn('cp "$RELEASE_DIR/$b$ext" "$out/$b$ext"', steps['Package assets']['run'])
         self.assertLess(names.index('Install Zig and cargo-zigbuild'), names.index('Build release binaries'))
         self.assertLess(names.index('Build release binaries'), names.index(check['name']))
-        for step in ('Package assets', 'Upload to the release', 'Upload rehearsal archives'):
+        for step in ('Package assets', 'Upload rehearsal archives'):
             self.assertLess(names.index(check['name']), names.index(step))
 
     def prepare_macos_release(self):
@@ -1071,7 +1070,7 @@ fi
                 self.assertIn(message, result.stdout)
                 self.assertFalse(list((self.root / 'dist').glob('*.sha256')))
 
-    def test_release_macos_notarizes_before_checksum_and_either_upload(self):
+    def test_release_macos_notarizes_before_checksum_and_upload(self):
         workflow = module('lib/workflow-gates').parse_workflow(os.fspath(ROOT / '.github/workflows/release.yml'))
         assets = workflow['jobs']['assets']
         steps = {step.get('name'): step for step in assets['steps']}
@@ -1132,17 +1131,16 @@ fi
         })
         self.assertEqual(steps['Package assets']['if'], "runner.os != 'macOS'")
 
-        # Both publication and rehearsal reach the same signing lane. An ad hoc
-        # package cannot bypass it through the old cross-platform packing step.
+        # An ad hoc package cannot bypass the signing lane through the old
+        # cross-platform packing step.
         self.assertNotIn('--sign -', signed['run'])
         self.assertLess(names.index('Build release binaries'), names.index(imported['name']))
         self.assertLess(names.index(imported['name']), names.index('Generate third-party notices'))
         self.assertLess(names.index('Generate third-party notices'), names.index(key['name']))
         lane = [names.index(step['name']) for step in mac_lane]
         self.assertEqual(lane, sorted(lane))
-        for upload in ('Upload to the release', 'Upload rehearsal archives'):
-            self.assertLess(names.index(placed['name']), names.index(upload))
-            self.assertLess(names.index(cleanup['name']), names.index(upload))
+        for step in (placed, cleanup):
+            self.assertLess(names.index(step['name']), names.index('Upload rehearsal archives'))
 
         self.assertEqual(cleanup['if'], "always() && runner.os == 'macOS'")
         self.assertIn('rm -f "$RUNNER_TEMP/developer-id.p12" "$RUNNER_TEMP/notary-key.p8"', cleanup['run'])
@@ -1189,20 +1187,22 @@ fi
         self.assertNotIn('notes', inputs)
 
         jobs = workflow['jobs']
-        real_only = '${{ !inputs.rehearse }}'
+        not_rehearsal = '${{ !inputs.rehearse }}'
+        real_only = '${{ !inputs.rehearse && !inputs.rehearse_publish }}'
         release_steps = [step for job in jobs.values() for step in job['steps']
                          if re.search(r'\bgh\s+release\b', step.get('run', ''))]
         self.assertEqual({step['name'] for step in release_steps}, {
-            'Create or update the draft release', 'Upload release manifest',
-            'Upload to the release', 'Upload module page to the release',
+            'Refuse to replace a published release', 'Create or update the draft release',
+            'Upload the tested packages to the release',
             'Download draft release assets', 'Undraft the release',
         })
         for step in release_steps:
             with self.subTest(step=step['name']):
-                self.assertEqual(step['if'], real_only)
-        self.assertEqual(jobs['publish']['if'], real_only)
+                # The refusal only looks at a release, so a trial of publishing runs it too.
+                reads_only = step['name'] == 'Refuse to replace a published release'
+                self.assertEqual(step['if'], not_rehearsal if reads_only else real_only)
         self.assertEqual(jobs['publish']['needs'], 'verify')
-        self.assertEqual(jobs['verify']['needs'], ['prepare', 'assets', 'module_page'])
+        self.assertEqual(jobs['verify']['needs'], ['prepare', 'assets', 'module_page', 'tested_packages'])
 
         steps = {step.get('name'): step for job in jobs.values() for step in job['steps']}
         for name in ('Generate release manifest', 'Resolve the crate version',
@@ -1212,9 +1212,9 @@ fi
                      "Write the release's title and text"):
             self.assertNotIn('if', steps[name], name)
         # The shared packager still runs in every non-macOS rehearsal. macOS uses
-        # its signing, notarization and packaging lane in both rehearsal and release.
+        # its signing, notarization and packaging lane.
         self.assertEqual(steps['Package assets']['if'], "runner.os != 'macOS'")
-        self.assertEqual(steps['Refuse a tag that disagrees with the crate version']['if'], real_only)
+        self.assertEqual(steps['Refuse a tag that disagrees with the crate version']['if'], not_rehearsal)
         for name, artifact_name, path in (
                 ('Upload rehearsal manifest', 'rehearsal-manifest', 'release-manifest.json'),
                 ('Upload rehearsal release text', 'rehearsal-release-text', 'release-text'),
@@ -1248,7 +1248,7 @@ fi
 
     def test_manual_public_release_still_requires_a_tag(self):
         step = self.release_step('Require a tag for a manual release')
-        self.assertEqual(step['if'], "github.event_name == 'workflow_dispatch' && !inputs.rehearse")
+        self.assertEqual(step['if'], "github.event_name == 'workflow_dispatch' && !inputs.rehearse && !inputs.rehearse_publish")
         self.assertEqual(step['env']['TAG'], '${{ inputs.tag }}')
         missing = self.run_shell(step['run'], dict(self.env, TAG=''))
         self.assertEqual(missing.returncode, 1, missing.stdout)
@@ -1263,7 +1263,7 @@ fi
         marker.write_text('// remove before the next public release\n')
         step = self.release_step('Refuse development-only code')
         self.assertNotIn('if', step)
-        self.assertEqual(step['env']['REHEARSE'], '${{ inputs.rehearse || false }}')
+        self.assertEqual(step['env']['REHEARSE'], '${{ inputs.rehearse || inputs.rehearse_publish || false }}')
         live = self.run_shell(step['run'], dict(self.env, REHEARSE='false'), cwd=self.root)
         self.assertEqual(live.returncode, 1, live.stdout)
         self.assertIn('REFUSING:', live.stdout)
@@ -1300,17 +1300,16 @@ fi
         result = self.run_shell(step['run'], cwd=self.root)
         self.assertEqual(result.returncode, 0, result.stdout)
 
-    def test_release_packages_and_uploads_one_module_page_with_a_two_field_sidecar(self):
+    def test_rehearsal_packages_one_module_page_with_a_two_field_sidecar(self):
         workflow = module('lib/workflow-gates').parse_workflow(os.fspath(ROOT / '.github/workflows/release.yml'))
         page_job = workflow['jobs']['module_page']
         self.assertEqual(page_job['needs'], 'prepare')
         self.assertNotIn('strategy', page_job)
-        self.assertNotIn('if', page_job)
+        self.assertEqual(page_job['if'], 'inputs.rehearse')
         checkout = next(step for step in page_job['steps'] if step.get('uses', '').startswith('actions/checkout@'))
         self.assertEqual(checkout['with']['ref'], '${{ needs.prepare.outputs.checked_sha }}')
         labels = [step.get('name') for step in page_job['steps']]
-        for upload_label in ('Upload module page to the release', 'Upload rehearsal module page'):
-            self.assertLess(labels.index('Package module page and checksum'), labels.index(upload_label))
+        self.assertLess(labels.index('Package module page and checksum'), labels.index('Upload rehearsal module page'))
 
         page = self.root / 'docs/module/claustrum.md'
         page.parent.mkdir(parents=True)
@@ -1323,14 +1322,6 @@ fi
         digest = hashlib.sha256(payload).hexdigest()
         self.assertEqual((self.root / 'module-claustrum.md.sha256').read_bytes(),
                          f'{digest}  module-claustrum.md\n'.encode())
-
-        self.executable('gh', 'printf "%s\\n" "$@"')
-        upload = self.release_step('Upload module page to the release')
-        env = dict(self.env, TAG='v1', GITHUB_REPOSITORY='scratch/repo')
-        result = self.run_shell(upload['run'], env, cwd=self.root)
-        self.assertEqual(result.returncode, 0, result.stdout)
-        self.assertEqual(result.stdout.splitlines(), ['release', 'upload', 'v1', 'module-claustrum.md',
-                                                       'module-claustrum.md.sha256', '--repo', 'scratch/repo', '--clobber'])
 
     def uploaded_release(self):
         assets = self.root / 'uploaded'
@@ -1526,7 +1517,10 @@ exit 0
         self.stub_release_gh()
         text_file = self.root / 'text.md'
         text_file.write_bytes(b'Published body from release-text\n')
-        step = self.release_step('Create or update the draft release')
+        step = self.release_step('Refuse to replace a published release')
+        labels = [step.get('name') for step in module('lib/workflow-gates').parse_workflow(
+            os.fspath(ROOT / '.github/workflows/release.yml'))['jobs']['prepare']['steps']]
+        self.assertLess(labels.index(step['name']), labels.index('Create or update the draft release'))
         env = dict(self.env, TAG='v0.6.0', GITHUB_REPOSITORY='scratch/repo',
                    REPLACE_PUBLISHED='false', TITLE='Credential Vault (Claustrum) 0.6.0',
                    TEXT_FILE=os.fspath(text_file), STUB_RELEASE_EXISTS='1', STUB_IS_DRAFT='false')
@@ -1536,8 +1530,11 @@ exit 0
         self.assertEqual([call[:2] for call in self.gh_calls()],
                          [['release', 'view'], ['release', 'view']])
 
-        env['REPLACE_PUBLISHED'] = 'true'
-        result = self.run_shell(step['run'], env, cwd=self.root)
+        for allowed in ({'REPLACE_PUBLISHED': 'true'}, {'STUB_IS_DRAFT': 'true'}, {'STUB_RELEASE_EXISTS': '0'}):
+            result = self.run_shell(step['run'], dict(env, **allowed), cwd=self.root)
+            self.assertEqual(result.returncode, 0, result.stdout)
+        create = self.release_step('Create or update the draft release')
+        result = self.run_shell(create['run'], env, cwd=self.root)
         self.assertEqual(result.returncode, 0, result.stdout)
         edit_calls = [call for call in self.gh_calls() if call[:2] == ['release', 'edit']]
         self.assertEqual(len(edit_calls), 1)
@@ -1561,16 +1558,13 @@ exit 0
 
         cases = (
             ('create', {'STUB_RELEASE_EXISTS': '0'}, 'create', {'--draft', '--verify-tag'}),
-            ('edit_draft', {'STUB_RELEASE_EXISTS': '1', 'STUB_IS_DRAFT': 'true', 'REPLACE_PUBLISHED': 'false'},
-             'edit', {'--draft=true'}),
-            ('replace_published', {'STUB_RELEASE_EXISTS': '1', 'STUB_IS_DRAFT': 'false', 'REPLACE_PUBLISHED': 'true'},
-             'edit', {'--draft=true'}),
+            ('edit', {'STUB_RELEASE_EXISTS': '1'}, 'edit', {'--draft=true'}),
         )
         for label, extra, verb, flags in cases:
             with self.subTest(case=label):
                 (self.root / 'gh-calls.jsonl').unlink(missing_ok=True)
                 env = {**self.env, 'TAG': 'v0.6.0', 'GITHUB_REPOSITORY': 'scratch/repo',
-                       'REPLACE_PUBLISHED': 'false', 'TITLE': title,
+                       'TITLE': title,
                        'TEXT_FILE': os.fspath(text_file), **extra}
                 result = self.run_shell(step['run'], env, cwd=self.root)
                 self.assertEqual(result.returncode, 0, result.stdout)
@@ -1643,7 +1637,7 @@ sys.exit(99)
         text_file.write_bytes(text_bytes)
         state_path = self.root / 'release-state.json'
         env = dict(self.env, GH_STATE=os.fspath(state_path), TAG='v0.6.0',
-                   GITHUB_REPOSITORY='scratch/repo', REPLACE_PUBLISHED='false',
+                   GITHUB_REPOSITORY='scratch/repo',
                    TITLE='Credential Vault (Claustrum) 0.6.0', TEXT_FILE=os.fspath(text_file))
         create = self.release_step('Create or update the draft release')
         result = self.run_shell(create['run'], env, cwd=self.root)
@@ -1722,6 +1716,19 @@ printf '{"packages":[{"name":"other","version":"9.9.9"},{"name":"credentials-mod
         # !inputs.rehearse stays true for that dispatch and false for rehearsals.
         self.assertNotIn('github.ref', step['with']['check-docs'])
 
+        # Only a trial of publishing goes on after a docs address that doesn't answer. The
+        # text is then written again without that check, so other failures still stop it.
+        failed = "inputs.rehearse_publish && steps.release-text.outcome == 'failure'"
+        self.assertEqual(step['continue-on-error'], '${{ inputs.rehearse_publish || false }}')
+        again = steps["Write the trial's text without checking the docs address"]
+        self.assertEqual(again['if'], failed)
+        self.assertNotIn('continue-on-error', again)
+        self.assertEqual(again['uses'], step['uses'])
+        self.assertEqual(again['with'], {**step['with'], 'check-docs': 'false'})
+        warning = steps['Warn about the docs address']
+        self.assertEqual(warning['if'], failed)
+        self.assertIn('::warning::', warning['run'])
+
     def test_current_version_has_release_notes_without_wrapped_paragraphs(self):
         # Self-check the scanner: consecutive list items are separate blocks, while
         # a sentence broken across two source lines is flagged.
@@ -1760,7 +1767,7 @@ printf '{"packages":[{"name":"other","version":"9.9.9"},{"name":"credentials-mod
                 self.assertEqual(result.returncode, 1, result.stdout)
                 self.assertIn(f'missing {asset.name}', result.stdout)
 
-    def test_release_manifest_is_uploaded_from_workspace_core_floor(self):
+    def test_release_manifest_is_generated_from_workspace_core_floor(self):
         version = workspace_core_version()
         resolve = self.release_step('Resolve minimum core version')
         output = self.root / 'core-output'
@@ -1778,22 +1785,13 @@ printf '{"packages":[{"name":"other","version":"9.9.9"},{"name":"credentials-mod
         self.assertEqual(json.loads((self.root / 'release-manifest.json').read_text()),
                          release_manifest_body())
 
-        # release-manifest.json feeds the shared text step and must exist before it
-        # runs; in a real release it is uploaded only after the draft exists.
+        # release-manifest.json feeds the shared text step, and a release compares the
+        # tested run's manifest with it, so it must exist before both.
         workflow = module('lib/workflow-gates').parse_workflow(os.fspath(ROOT / '.github/workflows/release.yml'))
         labels = [step.get('name') for step in workflow['jobs']['prepare']['steps']]
         self.assertLess(labels.index('Resolve minimum core version'), labels.index('Generate release manifest'))
         self.assertLess(labels.index('Generate release manifest'), labels.index("Write the release's title and text"))
-        self.assertLess(labels.index('Create or update the draft release'), labels.index('Upload release manifest'))
-
-        upload = self.release_step('Upload release manifest')
-        self.executable('gh', 'printf "%s\\n" "$*" > "$HOME/upload-args"\ncp release-manifest.json "$HOME/uploaded-manifest"')
-        env = dict(self.env, TAG='v1', GITHUB_REPOSITORY='scratch/repo', REQUIRES_CORE=version)
-        result = self.run_shell(upload['run'], env, cwd=self.root)
-        self.assertEqual(result.returncode, 0, result.stdout)
-        self.assertEqual(json.loads((self.root / 'uploaded-manifest').read_text()), release_manifest_body())
-        self.assertIn('release-manifest.json', (self.root / 'upload-args').read_text())
-        self.assertIn('--clobber', (self.root / 'upload-args').read_text())
+        self.assertLess(labels.index('Generate release manifest'), labels.index('Find the tested run'))
 
     def test_acceptance_docs_describe_staged_identity_not_old_build_comparison(self):
         accept = text('docs/operator-runbook.md').split('### Accept\n', 1)[1]

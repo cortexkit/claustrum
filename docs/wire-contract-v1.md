@@ -3915,7 +3915,12 @@ the approval result's statement decodes to the §15 `statement.flow.v2` golden.
 ### Grant states: `federation.secret_grant_states`
 
 A vault that uses fleet permissions keeps inert copies of the secret grants that serve on
-other computers, for its Secrets page. It asks each copy's computer whether that
+other computers, for its Secrets page. It advertises `fleet-guard-others/v1`, which asks
+Connected Devices to deliver grants and revokes with issuer `claustrum` that name only
+other computers, with the usual `fleet.record_deliver`. They come after this computer's own
+records and after `fleet.records_caught_up`, once for each start of the vault, and again
+after a resync. The vault answers `{}`, never lists them in `fleet.records_held` and never
+reports a result for them. It asks each copy's computer whether that
 computer serves the exact record.
 
 Request `{records: [{grant_id, record_digest}]}`: 1 to 256 entries

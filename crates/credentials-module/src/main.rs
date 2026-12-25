@@ -4264,6 +4264,9 @@ fn manifest(module_id: &str, launch_nonce_source: Option<LaunchNonceSource>) -> 
             approver_key::TAP_CAPABILITY.to_owned(),
             "doctor/v1".to_owned(),
             "backup-enable-token/v1".to_owned(),
+            // Connected Devices also delivers the vault's grants and revokes that name only
+            // other computers. The vault keeps them as copies for the Secrets page.
+            "fleet-guard-others/v1".to_owned(),
             // Accepts one device signature over a list of digests, in fleet record
             // containers and on `secret.approve`.
             "signature-list/v1".to_owned(),
@@ -5224,6 +5227,7 @@ mod tests {
                 "approver-tap-key/v1",
                 "doctor/v1",
                 "backup-enable-token/v1",
+                "fleet-guard-others/v1",
                 "signature-list/v1",
                 "secret-rule-port/v1",
                 "push-psk/v1",

@@ -391,6 +391,27 @@ async fn installation_repositories_matches_policy_token_mint_refusals_without_la
 }
 
 #[tokio::test]
+async fn installation_repositories_422_keeps_github_unavailable_without_scope_reason() {
+    let (mut rig, github, _) = setup_grants().await;
+    grant(&rig, "plexus", APP, GrantOperation::PolicyToken);
+    github.exchange_faults.lock().unwrap().push_back((
+        422,
+        json!({"message":"Permission is not granted to the GitHub App"}),
+    ));
+    let reply = rig.call("plexus", OP, listing_params(APP)).await;
+    assert_eq!(
+        reply,
+        json!({"error":{"code":"github_unavailable","class":"transient"}})
+    );
+    assert_eq!(
+        serde_json::to_string(&reply).unwrap(),
+        "{\"error\":{\"class\":\"transient\",\"code\":\"github_unavailable\"}}"
+    );
+    github.counts(1, 1);
+    assert!(first_uses(&rig).is_empty());
+}
+
+#[tokio::test]
 async fn installation_repositories_refuses_incomplete_changed_and_malformed_pages() {
     let mut rig = listing_rig(true);
     for (pages, expected) in [

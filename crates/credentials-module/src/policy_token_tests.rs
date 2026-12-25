@@ -39,6 +39,9 @@ struct Github {
     posts: Mutex<Vec<Value>>,
     barriers: Mutex<VecDeque<HeldPost>>,
     exchange_faults: Mutex<VecDeque<(u16, Value)>>,
+    /// Overrides `permissions` in the installation reply: `Some(Value::Null)` omits the
+    /// member, and `None` leaves the fixture's permissions unchanged.
+    installation_permissions: Mutex<Option<Value>>,
 }
 
 impl Github {
@@ -62,6 +65,13 @@ impl HttpTransport for Github {
         self.gets.fetch_add(1, Ordering::SeqCst);
         let mut reply: Value = serde_json::from_slice(INSTALLATIONS).unwrap();
         reply[0]["account"] = json!({"login":"Org"});
+        if let Some(permissions) = self.installation_permissions.lock().unwrap().clone() {
+            if permissions.is_null() {
+                reply[0].as_object_mut().unwrap().remove("permissions");
+            } else {
+                reply[0]["permissions"] = permissions;
+            }
+        }
         Ok(HttpResponse {
             status: 200,
             body: serde_json::to_vec(&reply).unwrap(),
@@ -878,15 +888,36 @@ async fn policy_token_grants_requests_only_the_kind_scope_and_reports_missing_ap
     github.counts(0, 0);
     rig.store.fleet_records_caught_up(GRANT_FLEET, 21).unwrap();
 
+    // The fixture installation holds both requested permissions (`issues:write` and
+    // `pull_requests:write`), so a 422 exchange refusal is about repository access
+    // even though GitHub's message talks about permission.
     github.exchange_faults.lock().unwrap().push_back((
         422,
         json!({"message":"Permission is not granted to the GitHub App"}),
     ));
+    let mut repository_reason = grants_refusal("policy_token_scope_unavailable", "permanent");
+    repository_reason["error"]["reason"] = json!("repository_not_accessible");
+    assert_eq!(
+        rig.call("aft", OP_POLICY_TOKEN, request.clone()).await,
+        repository_reason
+    );
+
+    // With `issues` held only at `read`, the missing `write` permission is named.
+    *github.installation_permissions.lock().unwrap() =
+        Some(json!({"issues":"read","pull_requests":"write","metadata":"read"}));
+    github
+        .exchange_faults
+        .lock()
+        .unwrap()
+        .push_back((422, json!({"message":"Validation Failed"})));
+    let mut missing_issue_write = grants_refusal("policy_token_scope_unavailable", "permanent");
+    missing_issue_write["error"]["reason"] = json!("permission_not_granted");
+    missing_issue_write["error"]["missing"] = json!(["issues:write"]);
     assert_eq!(
         rig.call("aft", OP_POLICY_TOKEN, request).await,
-        grants_refusal("policy_token_scope_unavailable", "permanent")
+        missing_issue_write
     );
-    github.counts(1, 1);
+    github.counts(2, 2);
     assert_eq!(
         github.posts.lock().unwrap()[0],
         json!({
@@ -894,6 +925,145 @@ async fn policy_token_grants_requests_only_the_kind_scope_and_reports_missing_ap
         })
     );
     assert!(first_uses(&rig).is_empty());
+}
+
+#[tokio::test]
+async fn policy_token_scope_unavailable_reasons_only_after_422_with_readable_permissions() {
+    let (mut rig, github, _) = setup_grants().await;
+    let request = params_with_action();
+    let scope_refusal = |reason: Option<Value>| {
+        let mut refusal = grants_refusal("policy_token_scope_unavailable", "permanent");
+        if let Some(reason) = reason {
+            refusal["error"]["reason"] = reason["reason"].clone();
+            if reason.get("missing").is_some() {
+                refusal["error"]["missing"] = reason["missing"].clone();
+            }
+        }
+        refusal
+    };
+
+    let cases = [
+        (
+            json!({"issues":"write","pull_requests":"read","metadata":"read"}),
+            422,
+            "must-not-leak: Repository not found",
+            Some(json!({"reason":"permission_not_granted","missing":["pull_requests:write"]})),
+        ),
+        (
+            json!({"pull_requests":"read","metadata":"read"}),
+            422,
+            "must-not-leak: Repository not found or not accessible",
+            Some(
+                json!({"reason":"permission_not_granted","missing":["issues:write","pull_requests:write"]}),
+            ),
+        ),
+        (
+            json!({"issues":"admin","pull_requests":"write","metadata":"read"}),
+            422,
+            "must-not-leak: Permission is not granted to the GitHub App",
+            Some(json!({"reason":"repository_not_accessible"})),
+        ),
+        (
+            Value::Null,
+            422,
+            "must-not-leak: Permission is not granted",
+            None,
+        ),
+        (
+            json!({"issues":"owner","pull_requests":"write"}),
+            422,
+            "must-not-leak: Permission is not granted",
+            None,
+        ),
+        (
+            json!("unreadable"),
+            422,
+            "must-not-leak: Permission is not granted",
+            None,
+        ),
+        (
+            json!({"issues":"read"}),
+            403,
+            "must-not-leak: Permission is not granted",
+            None,
+        ),
+        (
+            json!({"issues":"read"}),
+            500,
+            "must-not-leak: Permission is not granted",
+            None,
+        ),
+        (
+            json!({"issues":"read"}),
+            503,
+            "must-not-leak: Permission is not granted",
+            None,
+        ),
+    ];
+    for (installation_permissions, status, message, reason) in &cases {
+        *github.installation_permissions.lock().unwrap() = Some(installation_permissions.clone());
+        github.exchange_faults.lock().unwrap().push_back((
+            *status,
+            json!({"message":message,"errors":[{"detail":"must-not-leak"}]}),
+        ));
+        let expected = if *status == 422 {
+            scope_refusal(reason.clone())
+        } else {
+            grants_refusal("github_unavailable", "transient")
+        };
+        let actual = rig.call("aft", OP_POLICY_TOKEN, request.clone()).await;
+        assert_eq!(
+            actual, expected,
+            "status {status}, permissions {installation_permissions}"
+        );
+        assert!(!actual.to_string().contains("must-not-leak"));
+    }
+    github.counts(cases.len(), cases.len());
+    assert!(first_uses(&rig).is_empty());
+}
+
+#[tokio::test]
+async fn policy_token_shared_mint_scope_refusal_reaches_every_waiter_with_members() {
+    let (mut rig, github, _) = setup_grants().await;
+    grant(&rig, "plexus", APP, GrantOperation::PolicyToken);
+    *github.installation_permissions.lock().unwrap() =
+        Some(json!({"issues":"write","metadata":"read"}));
+    github.exchange_faults.lock().unwrap().push_back((
+        422,
+        json!({"message":"must-not-leak: Repository not found"}),
+    ));
+    let ingress = Ingress::new(&rig);
+    ingress.bind(&rig, 1, "aft");
+    ingress.bind(&rig, 2, "plexus");
+    let (posted, release) = github.stall_next_post();
+    ingress
+        .dispatch(&rig, request(OP_POLICY_TOKEN, params_with_action(), 1, 10))
+        .await;
+    signal(posted).await;
+    let (joined, waiting) = oneshot::channel();
+    *rig.surface.policy_tokens.joined.lock().unwrap() = Some(joined);
+    ingress
+        .dispatch(&rig, request(OP_POLICY_TOKEN, params_with_action(), 2, 11))
+        .await;
+    signal(waiting).await;
+    release.send(()).unwrap();
+
+    let mut expected = grants_refusal("policy_token_scope_unavailable", "permanent");
+    expected["error"]["reason"] = json!("permission_not_granted");
+    expected["error"]["missing"] = json!(["pull_requests:write"]);
+    let mut results = BTreeMap::new();
+    for _ in 0..2 {
+        let received = frame(&mut rig).await;
+        assert_eq!(received.header.ty, FrameType::Response);
+        let body = body(&received);
+        assert!(!body.to_string().contains("must-not-leak"));
+        results.insert(received.header.corr, body["result"].clone());
+    }
+    assert_eq!(results.len(), 2);
+    assert_eq!(results[&10], expected);
+    assert_eq!(results[&11], expected);
+    assert!(first_uses(&rig).is_empty());
+    github.counts(1, 1);
 }
 
 #[tokio::test]
@@ -1354,29 +1524,35 @@ async fn policy_token_mint_failures_are_opaque_and_never_cached() {
     let (mut rig, github, _) = setup_grants().await;
     let invalid_scope = json!({"token":"must-not-leak", "expires_at":"2100-01-01T00:00:00Z", "repositories":[{"full_name":"org/other"}], "permissions":{"issues":"write","pull_requests":"write"}});
     let provider_error = json!({"message":"must-not-leak suspended"});
-    for (status, body, code, class) in [
+    for (status, body, code, class, reason) in [
         (
             201,
             invalid_scope,
             "policy_token_scope_mismatch",
             "permanent",
+            None,
         ),
         (
             422,
             provider_error.clone(),
             "policy_token_scope_unavailable",
             "permanent",
+            Some("repository_not_accessible"),
         ),
-        (403, provider_error, "github_unavailable", "transient"),
+        (403, provider_error, "github_unavailable", "transient", None),
     ] {
         github
             .exchange_faults
             .lock()
             .unwrap()
             .push_back((status, body));
+        let mut expected = grants_refusal(code, class);
+        if let Some(reason) = reason {
+            expected["error"]["reason"] = json!(reason);
+        }
         assert_eq!(
             rig.call("aft", OP_POLICY_TOKEN, params_with_action()).await,
-            grants_refusal(code, class)
+            expected
         );
     }
     github.counts(3, 3);

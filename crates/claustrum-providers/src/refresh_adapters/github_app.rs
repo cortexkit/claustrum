@@ -158,14 +158,24 @@ pub struct GithubNarrowedInstallationToken {
     pub permissions: BTreeMap<String, String>,
 }
 
-/// Narrowed mint failures carry no response data. Only `GithubUnavailable` is retryable.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// Narrowed mint failures never carry GitHub's response text. Only `GithubUnavailable`
+/// is retryable. `ScopeUnavailable` carries a reason only when GitHub answered the
+/// token exchange with 422 and the installation's permissions were readable.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum GithubNarrowedInstallationError {
     InstallationUnusable,
     InstallationSuspended,
-    ScopeUnavailable,
+    ScopeUnavailable(Option<GithubScopeUnavailableReason>),
     ScopeMismatch,
     GithubUnavailable,
+}
+
+/// What is missing after GitHub refused a narrowed token exchange with 422, decided
+/// from the installation permissions already read during that mint.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum GithubScopeUnavailableReason {
+    RepositoryNotAccessible,
+    PermissionNotGranted { missing: Vec<String> },
 }
 
 #[derive(Debug, Serialize)]
@@ -670,7 +680,7 @@ pub async fn mint_narrowed_installation_token(
         .collect();
     repositories.sort_unstable();
     if repositories.is_empty() || repositories.windows(2).any(|pair| pair[0] == pair[1]) {
-        return Err(Error::ScopeUnavailable);
+        return Err(Error::ScopeUnavailable(None));
     }
     let names: Vec<_> = repositories
         .iter()
@@ -680,7 +690,7 @@ pub async fn mint_narrowed_installation_token(
             })
         })
         .collect::<Option<_>>()
-        .ok_or(Error::ScopeUnavailable)?;
+        .ok_or(Error::ScopeUnavailable(None))?;
     let authorization = app_authorization(cred)?;
     let headers = GithubAppAdapter::auth_headers(authorization.expose());
     let installation = discover_narrowed_installation(record_id, cred, &headers, http).await?;
@@ -707,9 +717,9 @@ pub async fn mint_narrowed_installation_token(
         repositories: names.into_iter().map(|(_, name)| name).collect(),
         permissions,
     })
-    .map_err(|_| Error::ScopeUnavailable)?;
+    .map_err(|_| Error::ScopeUnavailable(None))?;
     let (access_token, expires_at_ms, reply) =
-        exchange_narrowed_token(installation.id, &headers, body, http).await?;
+        exchange_narrowed_token(&installation, permissions, &headers, body, http).await?;
     if !narrowed_repositories_match(reply.get("repositories"), &repositories) {
         return Err(Error::ScopeMismatch);
     }
@@ -767,7 +777,8 @@ type NarrowedTokenReply = (
 );
 
 async fn exchange_narrowed_token(
-    installation_id: u64,
+    installation: &Installation,
+    requested_permissions: &BTreeMap<String, String>,
     headers: &[(&str, &str)],
     body: Vec<u8>,
     http: &dyn HttpTransport,
@@ -775,7 +786,7 @@ async fn exchange_narrowed_token(
     use GithubNarrowedInstallationError as Error;
     let response = http
         .post(
-            &access_tokens_url(installation_id),
+            &access_tokens_url(installation.id),
             headers,
             "application/json",
             body,
@@ -784,7 +795,12 @@ async fn exchange_narrowed_token(
         .map_err(|_| Error::GithubUnavailable)?;
     match response.status {
         201 => {}
-        422 => return Err(Error::ScopeUnavailable),
+        422 => {
+            return Err(Error::ScopeUnavailable(scope_unavailable_reason(
+                installation,
+                requested_permissions,
+            )))
+        }
         _ => return Err(Error::GithubUnavailable),
     }
 
@@ -841,12 +857,13 @@ pub async fn list_installation_repositories(
     let permissions = BTreeMap::from([("metadata".to_owned(), "read".to_owned())]);
     let body = serde_json::to_vec(&serde_json::json!({"permissions": permissions}))
         .map_err(|_| GithubUnavailable)?;
-    let (token, _, reply) = exchange_narrowed_token(installation.id, &headers, body, http)
-        .await
-        .map_err(|error| match error {
-            GithubNarrowedInstallationError::ScopeUnavailable => GithubUnavailable,
-            other => other,
-        })?;
+    let (token, _, reply) =
+        exchange_narrowed_token(&installation, &permissions, &headers, body, http)
+            .await
+            .map_err(|error| match error {
+                GithubNarrowedInstallationError::ScopeUnavailable(_) => GithubUnavailable,
+                other => other,
+            })?;
     if canonical_permissions(reply.get("permissions")).as_ref() != Some(&permissions) {
         return Err(GithubUnavailable.into());
     }
@@ -900,6 +917,44 @@ pub async fn list_installation_repositories(
         }
     }
     Err(ListingChanged)
+}
+
+fn permission_level_rank(level: &str) -> Option<u8> {
+    match level {
+        "read" => Some(0),
+        "write" => Some(1),
+        "admin" => Some(2),
+        _ => None,
+    }
+}
+
+/// Explain a 422 exchange refusal from the installation permissions already read, with
+/// no extra GitHub request and without reading GitHub's message text. Only names from
+/// `requested` (the vault's own requested scope) are ever placed in `missing`, and the
+/// entries are sorted strings so their order never depends on `:` relative to other
+/// characters in a permission name.
+fn scope_unavailable_reason(
+    installation: &Installation,
+    requested: &BTreeMap<String, String>,
+) -> Option<GithubScopeUnavailableReason> {
+    let held = installation.known_permissions()?;
+    let mut missing = Vec::new();
+    for (name, level) in requested {
+        let requested_rank = permission_level_rank(level)?;
+        let holds = held
+            .get(name)
+            .and_then(|granted| permission_level_rank(granted))
+            .is_some_and(|granted_rank| granted_rank >= requested_rank);
+        if !holds {
+            missing.push(format!("{name}:{level}"));
+        }
+    }
+    if missing.is_empty() {
+        Some(GithubScopeUnavailableReason::RepositoryNotAccessible)
+    } else {
+        missing.sort_unstable();
+        Some(GithubScopeUnavailableReason::PermissionNotGranted { missing })
+    }
 }
 
 fn narrowed_repositories_match(value: Option<&serde_json::Value>, expected: &[String]) -> bool {

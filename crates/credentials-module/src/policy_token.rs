@@ -11,7 +11,7 @@ use credentials_core::{
         github_app::{
             list_installation_repositories, mint_narrowed_installation_token,
             GithubInstallationRepositories, GithubInstallationRepositoriesError,
-            GithubNarrowedInstallationError,
+            GithubNarrowedInstallationError, GithubScopeUnavailableReason,
         },
         HttpTransport,
     },
@@ -60,12 +60,16 @@ impl Token {
     }
 }
 
-#[derive(Clone, Copy, Serialize)]
+#[derive(Clone, Serialize)]
 struct Refusal {
     code: &'static str,
     class: ErrorClass,
     #[serde(skip_serializing_if = "Option::is_none")]
     mode: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reason: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    missing: Option<Vec<String>>,
 }
 
 impl Refusal {
@@ -77,6 +81,8 @@ impl Refusal {
             code,
             class: ErrorClass::Permanent,
             mode: None,
+            reason: None,
+            missing: None,
         }
     }
 
@@ -85,6 +91,8 @@ impl Refusal {
             code,
             class: ErrorClass::Transient,
             mode: None,
+            reason: None,
+            missing: None,
         }
     }
 
@@ -93,7 +101,26 @@ impl Refusal {
             code,
             class: error.class(),
             mode: None,
+            reason: None,
+            missing: None,
         }
+    }
+
+    fn scope_unavailable(reason: Option<GithubScopeUnavailableReason>) -> Self {
+        let mut refusal = Self::permanent("policy_token_scope_unavailable");
+        match reason {
+            Some(GithubScopeUnavailableReason::RepositoryNotAccessible) => {
+                refusal.reason = Some("repository_not_accessible");
+            }
+            Some(GithubScopeUnavailableReason::PermissionNotGranted { missing })
+                if !missing.is_empty() =>
+            {
+                refusal.reason = Some("permission_not_granted");
+                refusal.missing = Some(missing);
+            }
+            _ => {}
+        }
+        refusal
     }
 
     fn in_mode(mut self, mode: Option<&'static str>) -> Self {
@@ -131,7 +158,7 @@ impl From<GithubNarrowedInstallationError> for Refusal {
         use GithubNarrowedInstallationError::*;
         match error {
             GithubUnavailable => Self::GITHUB_UNAVAILABLE,
-            ScopeUnavailable => Self::permanent("policy_token_scope_unavailable"),
+            ScopeUnavailable(reason) => Self::scope_unavailable(reason),
             ScopeMismatch => Self::permanent("policy_token_scope_mismatch"),
             InstallationUnusable => Self::permanent("installation_unusable"),
             InstallationSuspended => Self::permanent("installation_suspended"),
@@ -580,4 +607,61 @@ pub(crate) async fn serve(
         Err(error) => json!({"error":error}),
     };
     crate::send_route_result(writer, header, crate::wrap_result(body)).await
+}
+
+#[cfg(test)]
+mod refusal_tests {
+    use super::*;
+    use credentials_core::{
+        refresh_adapters::github_app::GithubScopeUnavailableReason,
+        store::{PolicyTokenError, PolicyTokenFailure},
+    };
+
+    #[test]
+    fn scope_unavailable_other_causes_never_carry_reason_or_missing() {
+        // Both non-mint causes of `PolicyTokenError::ScopeUnavailable` (a kind with no
+        // token permissions in `grants_plan`, and a scope change caught in `handoff_grants`)
+        // reach the wire through `From<PolicyTokenFailure>`.
+        for mode in [Some("grants"), None] {
+            let refusal: Refusal = PolicyTokenFailure {
+                error: PolicyTokenError::ScopeUnavailable,
+                mode,
+            }
+            .into();
+            let mut expected = json!({"code":"policy_token_scope_unavailable","class":"permanent"});
+            if let Some(mode) = mode {
+                expected["mode"] = json!(mode);
+            }
+            assert_eq!(json!({"error":refusal}), json!({"error":expected}));
+        }
+
+        for mint_error in [
+            GithubNarrowedInstallationError::ScopeUnavailable(None),
+            GithubNarrowedInstallationError::ScopeUnavailable(Some(
+                GithubScopeUnavailableReason::PermissionNotGranted {
+                    missing: Vec::new(),
+                },
+            )),
+            GithubNarrowedInstallationError::ScopeMismatch,
+            GithubNarrowedInstallationError::GithubUnavailable,
+            GithubNarrowedInstallationError::InstallationUnusable,
+        ] {
+            let refusal = Refusal::from(mint_error).in_mode(Some("grants"));
+            let value = serde_json::to_value(&refusal).unwrap();
+            assert!(value.get("reason").is_none(), "{value}");
+            assert!(value.get("missing").is_none(), "{value}");
+        }
+
+        // Non-scope refusals never gain either member.
+        for refusal in [
+            Refusal::GITHUB_UNAVAILABLE,
+            Refusal::STORE_ERROR,
+            Refusal::from(PolicyTokenError::GrantNotInEffect),
+            Refusal::from(GithubNarrowedInstallationError::ScopeMismatch),
+        ] {
+            let value = serde_json::to_value(refusal).unwrap();
+            assert!(value.get("reason").is_none(), "{value}");
+            assert!(value.get("missing").is_none(), "{value}");
+        }
+    }
 }

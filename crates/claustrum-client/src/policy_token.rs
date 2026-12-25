@@ -83,6 +83,10 @@ struct MaybeRefusal<'a> {
 struct PolicyRefusal<'a> {
     code: &'a str,
     class: &'a str,
+    #[serde(default)]
+    reason: Option<serde_json::Value>,
+    #[serde(default)]
+    missing: Option<serde_json::Value>,
 }
 
 pub(super) fn policy_result(bytes: &[u8]) -> Result<&RawValue, CredentialResolverError> {
@@ -101,6 +105,15 @@ pub(super) fn policy_result(bytes: &[u8]) -> Result<&RawValue, CredentialResolve
             "auth_required" => CredentialErrorClass::AuthRequired,
             _ => return Err(invalid_policy_reply()),
         };
+        // Like `retry_after_ms` on installation tokens, a malformed optional hint is
+        // absent rather than a reason to turn a refusal into an invalid reply.
+        let missing = error.missing.as_ref().and_then(|value| {
+            value
+                .as_array()?
+                .iter()
+                .map(|entry| entry.as_str().map(str::to_owned))
+                .collect::<Option<Vec<_>>>()
+        });
         // A policy not_found can mean the caller or vault role was refused, not
         // that a credential is absent. Keep the producer's code and class intact.
         return Err(CredentialResolverError {
@@ -109,6 +122,12 @@ pub(super) fn policy_result(bytes: &[u8]) -> Result<&RawValue, CredentialResolve
             refusal: None,
             safe_message: "vault refused the policy operation".to_owned(),
             retry_after_ms: None,
+            reason: error
+                .reason
+                .as_ref()
+                .and_then(serde_json::Value::as_str)
+                .map(str::to_owned),
+            missing,
             established_route_dead: false,
             sdk_route_credit_exhausted: false,
         });
@@ -161,5 +180,100 @@ impl ClaustrumCredentialResolver {
         let bytes = serde_json::to_vec(&json!({ "method": method, "params": params }))
             .map_err(|_| invalid_policy_reply())?;
         target.sensitive_request(Secret::new(bytes), method).await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn policy_token_refusal_passes_reason_and_missing_and_tolerates_unknown_reason() {
+        let cases = [
+            (
+                json!({"code":"policy_token_scope_unavailable","class":"permanent","mode":"grants",
+                    "reason":"permission_not_granted","missing":["actions:write","issues:write"]}),
+                Some("permission_not_granted"),
+                Some(vec!["actions:write", "issues:write"]),
+            ),
+            (
+                json!({"code":"policy_token_scope_unavailable","class":"permanent","mode":"grants",
+                    "reason":"repository_not_accessible"}),
+                Some("repository_not_accessible"),
+                None,
+            ),
+            (
+                json!({"code":"policy_token_scope_unavailable","class":"permanent","mode":"grants"}),
+                None,
+                None,
+            ),
+            (
+                json!({"code":"policy_token_scope_unavailable","class":"permanent","mode":"grants",
+                    "reason":"a_future_reason","missing":["contents:read"]}),
+                Some("a_future_reason"),
+                Some(vec!["contents:read"]),
+            ),
+            (
+                json!({"code":"policy_token_scope_unavailable","class":"permanent","mode":"grants",
+                    "reason":42,"missing":"actions:write"}),
+                None,
+                None,
+            ),
+            (
+                json!({"code":"policy_token_scope_unavailable","class":"permanent","mode":"grants",
+                    "reason":"permission_not_granted","missing":["actions:write",1]}),
+                Some("permission_not_granted"),
+                None,
+            ),
+        ];
+        for (error, expected_reason, expected_missing) in cases {
+            let bytes = serde_json::to_vec(&json!({"result":{"error":error}})).unwrap();
+            let decoded = decode_policy_token_reply(&bytes).unwrap_err();
+            assert_eq!(decoded.code(), "policy_token_scope_unavailable");
+            assert_eq!(decoded.class, CredentialErrorClass::Permanent);
+            assert_eq!(decoded.reason(), expected_reason, "{error}");
+            let expected_missing: Option<Vec<String>> =
+                expected_missing.map(|items| items.into_iter().map(str::to_owned).collect());
+            assert_eq!(decoded.missing(), expected_missing.as_deref(), "{error}");
+        }
+    }
+
+    #[test]
+    fn policy_token_decodes_the_recorded_scope_reason_samples() {
+        use sha2::{Digest, Sha256};
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../credentials-module/tests/vectors/policy-token-scope-reason-v1");
+        let pinned = std::fs::read(dir.join("cases.json")).unwrap();
+        let sums = std::fs::read_to_string(dir.join("SHA256SUMS")).unwrap();
+        assert_eq!(
+            sums,
+            format!("{:x}  cases.json\n", Sha256::digest(&pinned)),
+            "policy-token-scope-reason-v1 checksum"
+        );
+        let document: serde_json::Value = serde_json::from_slice(&pinned).unwrap();
+        let cases = document["cases"].as_array().unwrap();
+        assert_eq!(cases.len(), 4);
+        for case in cases {
+            let bytes = serde_json::to_vec(&case["body"]).unwrap();
+            let error = decode_policy_token_reply(&bytes).unwrap_err();
+            let recorded = &case["body"]["result"]["error"];
+            assert_eq!(error.class, CredentialErrorClass::Permanent, "{case}");
+            assert_eq!(error.code(), recorded["code"].as_str().unwrap(), "{case}");
+            assert_eq!(
+                error.reason(),
+                recorded["reason"].as_str(),
+                "reason for {}",
+                case["name"]
+            );
+            let expected_missing: Option<Vec<String>> =
+                recorded["missing"].as_array().map(|items| {
+                    items
+                        .iter()
+                        .map(|item| item.as_str().unwrap().to_owned())
+                        .collect()
+                });
+            assert_eq!(error.missing(), expected_missing.as_deref(), "{case}");
+            assert_eq!(error.retry_after_ms(), None);
+        }
     }
 }

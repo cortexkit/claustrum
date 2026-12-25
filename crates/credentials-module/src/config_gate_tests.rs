@@ -136,6 +136,7 @@ impl Rig {
             },
             launch_nonce: (!channel).then(|| "test-nonce".into()),
             launch_nonce_source: None,
+            account_finish: None,
         };
         let config_path = path.clone();
         let task = tokio::spawn(async move {

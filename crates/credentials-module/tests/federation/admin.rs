@@ -1943,6 +1943,8 @@ fn the_manifest_shows_no_read_surface_op_can_trigger_a_send() {
         "grant_revoke_request.rs",
         "supervisor_catalog.rs",
         "secret_call_route.rs",
+        "account_finish.rs",
+        "account_finish_tests.rs",
         "account_token.rs",
         "account_token_confirmed.rs",
         "account_token_confirmed_tests.rs",

@@ -29,6 +29,7 @@ mod access_approval_samples_tests;
 mod access_cingulate;
 mod access_request;
 mod access_switches;
+mod account_finish;
 mod account_token_mint;
 mod admin_surface;
 #[cfg(test)]
@@ -350,6 +351,9 @@ struct ModuleConfig {
     /// Where that nonce came from, declared in the manifest's provenance so the
     /// supervisor can tell which modules no longer need the environment copy.
     launch_nonce_source: Option<LaunchNonceSource>,
+    /// `None` where no request to join an account is looked after. Tests leave it out, so
+    /// that they never touch the request of the person who runs them.
+    account_finish: Option<account_finish::Place>,
 }
 
 impl ModuleConfig {
@@ -359,7 +363,12 @@ impl ModuleConfig {
         // A validated channel's adoption error is fatal, never a nonce fallback.
         let registration_channel = registration::adopt_channel()
             .map_err(|e| ModuleError::Message(format!("registration channel: {e}")))?;
-        Self::with_registration_channel(connection_file_path, module_id, registration_channel)
+        let config =
+            Self::with_registration_channel(connection_file_path, module_id, registration_channel)?;
+        Ok(Self {
+            account_finish: account_finish::Place::from_env(),
+            ..config
+        })
     }
 
     fn with_registration_channel(
@@ -405,6 +414,7 @@ impl ModuleConfig {
             },
             launch_nonce,
             launch_nonce_source,
+            account_finish: None,
         })
     }
 }
@@ -1106,6 +1116,12 @@ where
     let _account_warnings = AbortOnDrop(tokio::spawn(read_surface::account_warnings::run(
         Arc::clone(&surface),
     )));
+    // Only here, behind the wait for the vault's password: the step that this runs asks the
+    // vault to sign.
+    let _account_finish = config
+        .account_finish
+        .clone()
+        .map(|place| AbortOnDrop(tokio::spawn(account_finish::run(place))));
     let _usage_guard = AbortOnDrop(Arc::clone(&surface.usage).spawn(outbound));
     // `remote add` fetches through this same reader, so it validates a home reply
     // against exactly the adapter set and reply type a consumer read uses.
@@ -5014,6 +5030,7 @@ mod tests {
             registration: Registration::Channel(Default::default()),
             launch_nonce: None,
             launch_nonce_source: None,
+            account_finish: None,
         };
         module_loop_with_config_path(
             reader,
@@ -24718,6 +24735,10 @@ mod tests {
     ///   warn/info/debug! the account's warnings can't be read, can be again, aren't read
     ///             without a sign-in, or hold notices this vault can't use: fixed text,
     ///             HTTP status, fixed reason codes and counts only; never notice content
+    ///   info!     this computer's waiting request to join an account: one of eight fixed
+    ///             state words when it changed and the length of what `ck account` wrote to
+    ///             stderr, or once that the program is missing; never its output, an
+    ///             account id or anything from the file of the request
     ///
     /// `credential.policy_token` has no log sites. Approvals
     /// signed by a paired device have no operation-specific logs.
@@ -24816,6 +24837,7 @@ mod tests {
             hub_tasks,
             include_str!("org_learner.rs"),
             include_str!("account_warnings.rs"),
+            include_str!("account_finish.rs"),
             include_str!("agent_move_settle.rs"),
             include_str!("github_app_identity.rs"),
             login_daemon,
@@ -24849,7 +24871,7 @@ mod tests {
         let observed = (println, eprintln, writeln, tracing, other);
         assert_eq!(
             observed,
-            (3, 4, 1, 79, 0),
+            (3, 4, 1, 81, 0),
             "the daemon's output sites changed (println, eprintln, writeln, tracing, other). Before \
              updating this count, confirm the new site logs no secret and bounds any \
              request field -- then add it to the list in \

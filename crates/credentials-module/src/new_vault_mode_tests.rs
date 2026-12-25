@@ -151,6 +151,7 @@ impl Home {
             registration: crate::Registration::Legacy,
             launch_nonce: Some("test-nonce".into()),
             launch_nonce_source: None,
+            account_finish: None,
         };
         let config_path = self.root.join("claustrum.jsonc");
         let task = tokio::spawn(async move {

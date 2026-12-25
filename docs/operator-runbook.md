@@ -345,9 +345,10 @@ ck auth key password                                # change the password
 - The password needs at least 12 characters. There is no other rule.
 - `ck auth unlock` keeps the vault open until the computer restarts, also when the vault is
   updated or restarted. The password itself is stored nowhere.
-- **Turn on lingering for the account**, or the password is asked again after your last
-  session ends: `loginctl enable-linger`. A server needs this anyway, so that CortexKit
-  runs while nobody is logged in.
+- **A server needs lingering for the account:** `loginctl enable-linger`. Otherwise
+  CortexKit stops when nobody is logged in.
+- **Logging out doesn't reliably close the vault.** On Ubuntu 24.04 it is still open at the
+  next login, also without lingering. Only a restart of the computer closes it for certain.
 - The sealed key is in `sealed-key.json`, in a folder beside the vault's folder with `-key`
   at the end of its name: `~/.local/share/cortexkit/claustrum-key/`. It must belong to the
   vault's account, with mode `0700`, and the file with mode `0600`. A copy of it is useless

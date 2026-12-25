@@ -319,7 +319,7 @@ fn quick_check_failed() -> Finding {
         "The Credential Vault's store failed its integrity check. Send a doctor report before changing anything, so no key is lost.", vec![])
         .with_detail("Stop the vault before restoring a known-good copy from Backup and Restore or a disk backup. If this computer no longer has the master key for that copy, use your recovery key with ck auth recover after restoring it. A recovery key restores access to a backup; it does not repair damaged data.")
         .expect("fixed detail")
-        .with_commands(vec!["ck module stop claustrum".into(), "ck auth recover".into()])
+        .with_commands(vec!["ck module stop claustrum".into()])
         .expect("fixed commands")
 }
 

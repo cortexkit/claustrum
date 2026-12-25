@@ -491,10 +491,7 @@ fn store_quick_check_reports_a_damaged_page_with_leftover_wal_only_in_full_mode(
     assert_affected_login(&output);
     let finding = get(&output, "store.corrupt", Severity::Error);
     assert_eq!(finding.summary(), "The Credential Vault's store failed its integrity check. Send a doctor report before changing anything, so no key is lost.");
-    assert_eq!(
-        finding.commands(),
-        ["ck module stop claustrum", "ck auth recover"]
-    );
+    assert_eq!(finding.commands(), ["ck module stop claustrum"]);
     assert!(finding
         .detail()
         .unwrap()

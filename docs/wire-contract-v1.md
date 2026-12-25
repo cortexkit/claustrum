@@ -11972,7 +11972,9 @@ row, `fleet_computer_removed` or `fleet_computer_returned`.
 - `permissions.list` keeps showing the `fleet:` rows, each with a `problem`.
 
 **What stays the same.** `fleet.current`, sealing, opening, epochs, `fleet.list` and
-`fleet.adopt` don't look at the removal. Neither does taking a permission away: a removal in a
+`fleet.adopt` work as always; only the
+[list that a join keeps](#keeping-permissions-after-a-join) is empty. Taking a permission
+away doesn't look at the removal either: a removal in a
 list, a signed revoke and a `grant.revoke` event work as always, for the current fleet. A
 permission that was taken away in the meantime doesn't come back with the computer.
 

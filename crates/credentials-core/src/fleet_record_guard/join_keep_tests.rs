@@ -1253,6 +1253,44 @@ async fn a_new_owner_is_not_asked_to_keep_the_former_owners_permissions() {
     );
 }
 
+/// The request names the Fonso and the bot. The bot's key was given to one Fonso, and
+/// nobody else gets a card for it, or the key itself.
+#[tokio::test]
+async fn another_fonso_gets_neither_a_card_nor_the_key_of_a_bot() {
+    use crate::store::BotGrantProposalError;
+
+    let rig = Rig::new();
+    let ask = |agent: &str| {
+        rig.store.propose_bot_grants(
+            &BotGrantListInput {
+                agent_id: agent.into(),
+                app_id: 101,
+                app_slug: "bot-one".into(),
+                repos: vec![("example-org/new".into(), InstallationRepository::Usable)],
+                installation_permissions: std::collections::BTreeMap::new(),
+            },
+            Some(MACHINE),
+            || true,
+            || JOIN,
+        )
+    };
+    assert!(matches!(
+        ask("agent_example_other"),
+        Err(BotGrantProposalError::HolderNotBound)
+    ));
+    assert_eq!(rig.count("SELECT count(*) FROM bot_grant_proposals"), 0);
+    assert!(matches!(
+        rig.store
+            .github_app_oauth_for_bot_proposal("github_app:bot-one", "agent_example_other"),
+        Err(BotGrantProposalError::HolderNotBound)
+    ));
+
+    assert!(
+        ask(AGENT).unwrap().card.is_some(),
+        "its own Fonso gets the card"
+    );
+}
+
 #[tokio::test]
 async fn a_removed_computer_asks_for_no_bot_permission_and_takes_the_group_card_back() {
     use crate::store::BotGrantProposalError;

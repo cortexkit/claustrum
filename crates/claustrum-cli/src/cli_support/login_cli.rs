@@ -32,7 +32,7 @@ struct LoginClock {
 
 impl LoginClock {
     fn new() -> Result<Self, CliError> {
-        #[cfg(all(debug_assertions, feature = "test-support"))]
+        #[cfg(all(debug_assertions, any(test, feature = "test-support")))]
         if let Some(value) = std::env::var_os("CK_AUTH_TEST_LOGIN_WALL_MS") {
             let fixed_wall_ms = value.to_str().and_then(|value| value.parse::<i64>().ok());
             return fixed_wall_ms
@@ -71,7 +71,7 @@ impl DeviceClock for LoginClock {
 }
 
 pub(super) fn login_transport() -> Result<Box<dyn HttpTransport>, CliError> {
-    #[cfg(all(debug_assertions, feature = "test-support"))]
+    #[cfg(all(debug_assertions, any(test, feature = "test-support")))]
     if let Some(path) = std::env::var_os("CK_AUTH_TEST_LOGIN_REPLIES") {
         return reply_replay::from_path(path.into());
     }
@@ -144,7 +144,7 @@ fn mcp_login_error(error: mcp::GenericLoginError) -> CliError {
     CliError::Io(message)
 }
 
-#[cfg(all(debug_assertions, feature = "test-support"))]
+#[cfg(all(debug_assertions, any(test, feature = "test-support")))]
 mod reply_replay {
     use super::{CliError, HttpTransport};
     use credentials_core::refresh_adapters::{HttpResponse, RefreshError};
@@ -1367,7 +1367,7 @@ pub(super) fn cmd_login(global: &GlobalArgs, args: &[String]) -> Result<Option<S
         return Ok(Some(id));
     }
 
-    #[cfg(all(debug_assertions, feature = "test-support"))]
+    #[cfg(all(debug_assertions, any(test, feature = "test-support")))]
     let wire = &browser_login::test_wire(wire);
     let approve_on = browser_login::approve_on(args)?;
     let replace = login_replace(args, interactive.replace);
@@ -1424,7 +1424,7 @@ pub(super) fn cmd_login(global: &GlobalArgs, args: &[String]) -> Result<Option<S
             login_listener::loopback_bind_addr(wire.redirect_uri)
                 .and_then(|addr| login_listener::capture_callback(&addr))
         };
-    #[cfg(all(debug_assertions, feature = "test-support"))]
+    #[cfg(all(debug_assertions, any(test, feature = "test-support")))]
     let wire = &browser_login::test_wire_for_listener(wire, listener.as_ref())?;
 
     // ONE redirect for the whole flow. The token exchange replays the redirect, and

@@ -1,6 +1,6 @@
 //! Browser sign-ins in a real Windows console, where a read can't be interrupted. A pipe
 //! can't stand in for the console, so each test opens a pseudo console.
-#![cfg(all(windows, debug_assertions, feature = "test-support"))]
+#![cfg(all(windows, debug_assertions))]
 #![forbid(unsafe_code)]
 
 use std::io::{BufRead, BufReader, Read, Write};

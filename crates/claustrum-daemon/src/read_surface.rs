@@ -7185,7 +7185,6 @@ mod list_scoped_tests {
     }
 
     #[test]
-    #[cfg(feature = "test-support")]
     fn inventory_projects_each_credential_with_one_catalog_lookup() {
         use credentials_core::catalog::take_catalog_lookups;
         let registered = credentials_core::store::RegisteredProvider {

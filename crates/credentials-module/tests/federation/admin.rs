@@ -2040,7 +2040,8 @@ fn the_manifest_shows_no_read_surface_op_can_trigger_a_send() {
         "a daemon source file was added or removed: classify it in this manifest"
     );
 
-    // What the daemon shares with the command is in a crate of its own. None of it may send.
+    // What the daemon shares with the command is in a crate of its own. No file there may
+    // name the transfer sender.
     let shared = src.join("../../claustrum-outbound/src");
     let mut shared_on_disk: Vec<_> = std::fs::read_dir(&shared)
         .unwrap()

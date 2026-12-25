@@ -589,7 +589,7 @@ struct Registry {
 #[derive(Default)]
 pub(crate) struct LoginSessions {
     registry: Mutex<Registry>,
-    #[cfg(all(debug_assertions, feature = "test-support"))]
+    #[cfg(all(debug_assertions, any(test, feature = "test-support")))]
     hooks: TestHooks,
 }
 
@@ -612,7 +612,7 @@ impl LoginSessions {
     }
 
     fn clock(&self) -> &(dyn DeviceClock + Send) {
-        #[cfg(all(debug_assertions, feature = "test-support"))]
+        #[cfg(all(debug_assertions, any(test, feature = "test-support")))]
         if let Some(clock) = &self.hooks.clock {
             return clock.as_ref();
         }
@@ -620,7 +620,7 @@ impl LoginSessions {
     }
 
     fn draw(&self) -> Result<[u8; 16], Refusal> {
-        #[cfg(all(debug_assertions, feature = "test-support"))]
+        #[cfg(all(debug_assertions, any(test, feature = "test-support")))]
         if let Some(draw) = &self.hooks.entropy {
             return draw().ok_or(Refusal::StartFailed);
         }
@@ -632,7 +632,7 @@ impl LoginSessions {
     }
 
     fn key_row(&self, provider: &str) -> Option<&'static ApiKeyProvider> {
-        #[cfg(all(debug_assertions, feature = "test-support"))]
+        #[cfg(all(debug_assertions, any(test, feature = "test-support")))]
         if let Some(row) = self.hooks.key_row.filter(|row| row.key == provider) {
             return Some(row);
         }
@@ -640,7 +640,7 @@ impl LoginSessions {
     }
 
     fn transport(&self) -> Result<Arc<dyn HttpTransport>, Refusal> {
-        #[cfg(all(debug_assertions, feature = "test-support"))]
+        #[cfg(all(debug_assertions, any(test, feature = "test-support")))]
         if let Some(http) = &self.hooks.transport {
             return Ok(Arc::clone(http));
         }
@@ -652,7 +652,7 @@ impl LoginSessions {
     fn bind(&self, redirect: &str) -> Option<TcpListener> {
         let addr: std::net::SocketAddr =
             login_shared::loopback_bind_addr(redirect)?.parse().ok()?;
-        #[cfg(all(debug_assertions, feature = "test-support"))]
+        #[cfg(all(debug_assertions, any(test, feature = "test-support")))]
         let addr = {
             if self.hooks.fail_listener {
                 return None;
@@ -667,10 +667,10 @@ impl LoginSessions {
     }
 }
 
-#[cfg(all(debug_assertions, feature = "test-support"))]
+#[cfg(all(debug_assertions, any(test, feature = "test-support")))]
 type DepositHook = dyn Fn(&EncryptedStore) + Send + Sync;
 
-#[cfg(all(debug_assertions, feature = "test-support"))]
+#[cfg(all(debug_assertions, any(test, feature = "test-support")))]
 #[derive(Default)]
 struct TestHooks {
     clock: Option<Arc<dyn DeviceClock + Send>>,
@@ -1802,7 +1802,7 @@ fn start_browser(
     if let Some(google) = GoogleLoginProvider::parse(wire.key) {
         return start_google_browser(sessions, key, target, wire, google);
     }
-    #[cfg(all(debug_assertions, feature = "test-support"))]
+    #[cfg(all(debug_assertions, any(test, feature = "test-support")))]
     let wire = sessions.hooks.browser_wire.as_ref().unwrap_or(wire);
     let pkce = generate_pkce().map_err(|_| Refusal::StartFailed)?;
     let verifier = pkce.verifier.into();
@@ -2077,7 +2077,7 @@ async fn complete_claimed(routes: Arc<RouteEpochs>, admin: Arc<AdminSurface>, cl
     // or either transaction; the registry discards the outcome on a closed route.
     let terminal = commit(&routes.3, &admin, session.route, target, prepared).await;
     routes.3.registry().finish_commit(&session, terminal);
-    #[cfg(all(debug_assertions, feature = "test-support"))]
+    #[cfg(all(debug_assertions, any(test, feature = "test-support")))]
     if let Some(finished) = &routes.3.hooks.finished {
         finished();
     }
@@ -2266,7 +2266,7 @@ async fn commit(
     target: Target,
     record: PreparedRecord,
 ) -> Value {
-    #[cfg(not(all(debug_assertions, feature = "test-support")))]
+    #[cfg(not(all(debug_assertions, any(test, feature = "test-support"))))]
     let _ = sessions;
     let engine = admin.login_engine();
     let (record, flow_pins) = if target.replace && record.key {
@@ -2288,7 +2288,7 @@ async fn commit(
         (record, None)
     };
     let lock = engine.acquire_admin_lock(&target.id);
-    #[cfg(all(debug_assertions, feature = "test-support"))]
+    #[cfg(all(debug_assertions, any(test, feature = "test-support")))]
     let lock = async {
         let mut lock = std::pin::pin!(lock);
         let mut waiting = sessions.hooks.lock_waiting.as_ref();
@@ -2305,7 +2305,7 @@ async fn commit(
     };
     let guard = lock.await;
     let store = Arc::clone(engine.store());
-    #[cfg(all(debug_assertions, feature = "test-support"))]
+    #[cfg(all(debug_assertions, any(test, feature = "test-support")))]
     let deposited = sessions.hooks.deposited.clone();
     tokio::task::spawn_blocking(move || {
         let _guard = guard;
@@ -2314,7 +2314,7 @@ async fn commit(
             target,
             record,
             flow_pins.as_ref(),
-            #[cfg(all(debug_assertions, feature = "test-support"))]
+            #[cfg(all(debug_assertions, any(test, feature = "test-support")))]
             deposited.as_deref(),
         )
     })
@@ -2327,7 +2327,7 @@ fn commit_locked(
     target: Target,
     prepared: PreparedRecord,
     flow_pins: Option<&FlowPinCarryPlan>,
-    #[cfg(all(debug_assertions, feature = "test-support"))] deposited: Option<&DepositHook>,
+    #[cfg(all(debug_assertions, any(test, feature = "test-support")))] deposited: Option<&DepositHook>,
 ) -> Value {
     let Target {
         id,
@@ -2436,7 +2436,7 @@ fn commit_locked(
             sealed_identity
         };
         if identity.is_some() {
-            #[cfg(all(debug_assertions, feature = "test-support"))]
+            #[cfg(all(debug_assertions, any(test, feature = "test-support")))]
             if let Some(deposited) = deposited {
                 deposited(store);
             }
@@ -2626,6 +2626,7 @@ async fn serve_watch(
     Ok(())
 }
 
-#[cfg(all(test, debug_assertions, feature = "test-support"))]
+#[cfg(test)]
+#[cfg(debug_assertions)]
 #[path = "../../credentials-module/tests/support/login_daemon.rs"]
 mod tests;

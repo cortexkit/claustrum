@@ -8,7 +8,7 @@ use crate::{tokio_block_on, CliError, GlobalArgs};
 
 fn http() -> Result<impl credentials_core::refresh_adapters::HttpTransport, CliError> {
     let http = ReqwestTransport::new().map_err(|e| CliError::Io(e.to_string()))?;
-    #[cfg(all(debug_assertions, feature = "test-support"))]
+    #[cfg(all(debug_assertions, any(test, feature = "test-support")))]
     let http = TestHttp(http);
     Ok(http)
 }
@@ -106,10 +106,10 @@ pub fn cmd_verify(global: &GlobalArgs) -> Result<(), CliError> {
 }
 
 /// Only debug test builds can redirect the authenticated check to a loopback fixture.
-#[cfg(all(debug_assertions, feature = "test-support"))]
+#[cfg(all(debug_assertions, any(test, feature = "test-support")))]
 struct TestHttp(ReqwestTransport);
 
-#[cfg(all(debug_assertions, feature = "test-support"))]
+#[cfg(all(debug_assertions, any(test, feature = "test-support")))]
 #[async_trait::async_trait]
 impl credentials_core::refresh_adapters::HttpTransport for TestHttp {
     async fn get(

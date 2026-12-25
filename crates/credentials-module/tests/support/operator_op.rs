@@ -35,7 +35,7 @@ mod this_computer_only_admin;
 #[path = "this_computer_only_desktop_samples.rs"]
 mod this_computer_only_desktop_samples;
 
-#[cfg(all(debug_assertions, feature = "test-support"))]
+#[cfg(debug_assertions)]
 #[path = "desktop_operator_samples.rs"]
 pub(crate) mod desktop_samples;
 

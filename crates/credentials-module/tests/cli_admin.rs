@@ -78,7 +78,7 @@ mod declared_grants_cli;
 #[path = "support/remote_grant_reach_cli.rs"]
 mod remote_grant_reach_cli;
 
-#[cfg(all(debug_assertions, feature = "test-support"))]
+#[cfg(debug_assertions)]
 #[path = "support/operator_audit.rs"]
 mod operator_audit;
 
@@ -570,7 +570,7 @@ fn bootstrap_is_idempotent_but_a_real_key_store_failure_is_not() {
 /// which only debug `test-support` builds read. A staged release `ck-auth` compiles that
 /// redirect out and would call the real GitHub API, so these arms verify the source and
 /// skip, saying why, when `CRED_CLI_BIN` points at a staged artifact.
-#[cfg(all(debug_assertions, feature = "test-support"))]
+#[cfg(debug_assertions)]
 fn skips_staged_github_api(name: &str) -> bool {
     if std::env::var_os(CLI_BIN_ENV).is_some() {
         eprintln!(
@@ -582,7 +582,7 @@ fn skips_staged_github_api(name: &str) -> bool {
     false
 }
 
-#[cfg(all(debug_assertions, feature = "test-support"))]
+#[cfg(debug_assertions)]
 #[test]
 fn a_github_app_deposit_lands_oauth_shaped_rather_than_static() {
     if skips_staged_github_api("a_github_app_deposit_lands_oauth_shaped_rather_than_static") {
@@ -670,7 +670,7 @@ fn a_github_app_deposit_lands_oauth_shaped_rather_than_static() {
     let _ = std::fs::remove_dir_all(&rig);
 }
 
-#[cfg(all(debug_assertions, feature = "test-support"))]
+#[cfg(debug_assertions)]
 fn github_app_oauth() -> credentials_core::oauth::OAuthCredential {
     credentials_core::oauth::OAuthCredential {
         access_token: String::new().into(),
@@ -688,7 +688,7 @@ fn github_app_oauth() -> credentials_core::oauth::OAuthCredential {
     }
 }
 
-#[cfg(all(debug_assertions, feature = "test-support"))]
+#[cfg(debug_assertions)]
 fn github_app_installations() -> serde_json::Value {
     serde_json::from_str(include_str!(
         "../../credentials-core/tests/fixtures/github_app/installations.json"
@@ -696,13 +696,13 @@ fn github_app_installations() -> serde_json::Value {
     .unwrap()
 }
 
-#[cfg(all(debug_assertions, feature = "test-support"))]
+#[cfg(debug_assertions)]
 struct GithubAppServer {
     url: String,
     done: std::sync::mpsc::Receiver<()>,
 }
 
-#[cfg(all(debug_assertions, feature = "test-support"))]
+#[cfg(debug_assertions)]
 impl GithubAppServer {
     fn new(responses: Vec<(u16, serde_json::Value)>) -> Self {
         Self::with_before_reply(responses, || {})
@@ -767,7 +767,7 @@ impl GithubAppServer {
     }
 }
 
-#[cfg(all(debug_assertions, feature = "test-support"))]
+#[cfg(debug_assertions)]
 #[test]
 fn verify_github_apps_releases_the_wal_snapshot_before_contacting_github() {
     if skips_staged_github_api(
@@ -818,7 +818,7 @@ fn verify_github_apps_releases_the_wal_snapshot_before_contacting_github() {
     assert_eq!(busy, 0, "GitHub requests must not pin the WAL checkpoint");
 }
 
-#[cfg(all(debug_assertions, feature = "test-support"))]
+#[cfg(debug_assertions)]
 #[test]
 fn github_app_deposit_refusals_store_nothing() {
     if skips_staged_github_api("github_app_deposit_refusals_store_nothing") {
@@ -890,7 +890,7 @@ fn github_app_deposit_refusals_store_nothing() {
     ));
 }
 
-#[cfg(all(debug_assertions, feature = "test-support"))]
+#[cfg(debug_assertions)]
 #[test]
 fn verify_github_apps_reports_mismatch_without_writing_under_writer_lease() {
     if skips_staged_github_api(
@@ -946,7 +946,7 @@ fn verify_github_apps_reports_mismatch_without_writing_under_writer_lease() {
     }
 }
 
-#[cfg(all(debug_assertions, feature = "test-support"))]
+#[cfg(debug_assertions)]
 #[test]
 fn verify_github_apps_reports_installation_failures_and_exits_zero_only_for_ok() {
     if skips_staged_github_api(

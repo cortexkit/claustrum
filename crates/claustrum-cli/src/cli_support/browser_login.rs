@@ -23,7 +23,7 @@ pub enum BrowserAction {
 
 /// Local fake endpoints for process-level tests. Release builds cannot redirect
 /// authorization or token exchange through an environment variable.
-#[cfg(all(debug_assertions, feature = "test-support"))]
+#[cfg(all(debug_assertions, any(test, feature = "test-support")))]
 pub fn test_endpoint(field: &str, default: &'static str) -> &'static str {
     let Some(value) = std::env::var("CK_AUTH_TEST_LOGIN_WIRE")
         .ok()
@@ -39,7 +39,7 @@ pub fn test_endpoint(field: &str, default: &'static str) -> &'static str {
     Box::leak(value.into_boxed_str())
 }
 
-#[cfg(all(debug_assertions, feature = "test-support"))]
+#[cfg(all(debug_assertions, any(test, feature = "test-support")))]
 pub fn test_wire(
     wire: &credentials_core::catalog::LoginProvider,
 ) -> credentials_core::catalog::LoginProvider {
@@ -54,7 +54,7 @@ pub fn test_wire(
     }
 }
 
-#[cfg(all(debug_assertions, feature = "test-support"))]
+#[cfg(all(debug_assertions, any(test, feature = "test-support")))]
 pub(super) fn test_wire_for_listener(
     wire: &credentials_core::catalog::LoginProvider,
     listener: Option<&login_listener::CallbackListener>,
@@ -65,7 +65,7 @@ pub(super) fn test_wire_for_listener(
     })
 }
 
-#[cfg(all(debug_assertions, feature = "test-support"))]
+#[cfg(all(debug_assertions, any(test, feature = "test-support")))]
 pub(super) fn test_redirect_for_listener(
     redirect_uri: &'static str,
     listener: Option<&login_listener::CallbackListener>,

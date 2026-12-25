@@ -848,8 +848,8 @@ impl AdminSurface {
 
     /// Simulate the daemon's signed desktop stamp for the module's integration
     /// tests. This is not a request path and is not built into release binaries.
-    #[cfg(all(debug_assertions, feature = "test-support"))]
-    #[allow(dead_code)] // Only called through the test probe library.
+    #[cfg(all(debug_assertions, any(test, feature = "test-support")))]
+    #[allow(dead_code)] // Only called by the integration tests.
     pub fn record_desktop_bind_for_test(&self, channel: u16, epoch: u32) {
         self.record_connector_bind(
             channel,

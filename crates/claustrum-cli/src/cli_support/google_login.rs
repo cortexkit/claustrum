@@ -87,7 +87,7 @@ pub fn cmd_login(
     let state = generate_state().map_err(|error| CliError::Io(format!("csprng: {error}")))?;
     let (authorize_endpoint, token_endpoint, redirect_uri) =
         (AUTHORIZE_URL, TOKEN_URL, wire.redirect_uri());
-    #[cfg(all(debug_assertions, feature = "test-support"))]
+    #[cfg(all(debug_assertions, any(test, feature = "test-support")))]
     let (authorize_endpoint, token_endpoint, redirect_uri) = (
         super::browser_login::test_endpoint("authorize_url", authorize_endpoint),
         super::browser_login::test_endpoint("token_url", token_endpoint),
@@ -113,7 +113,7 @@ pub fn cmd_login(
         )
     };
 
-    #[cfg(all(debug_assertions, feature = "test-support"))]
+    #[cfg(all(debug_assertions, any(test, feature = "test-support")))]
     let plan = {
         let bound_redirect =
             super::browser_login::test_redirect_for_listener(redirect_uri, listener.as_ref())?;
@@ -344,10 +344,10 @@ fn own_client_login(
     let sign_in =
         own_client::SignIn::new(provider, client, &scopes, previous_scopes, stored_client)
             .map_err(CliError::OwnClient)?;
-    #[cfg(all(debug_assertions, feature = "test-support"))]
+    #[cfg(all(debug_assertions, any(test, feature = "test-support")))]
     let wire = &browser_login::test_wire(wire);
     let userinfo_endpoint = credentials_core::google_workspace::USERINFO_URL;
-    #[cfg(all(debug_assertions, feature = "test-support"))]
+    #[cfg(all(debug_assertions, any(test, feature = "test-support")))]
     let userinfo_endpoint = browser_login::test_endpoint("userinfo_url", userinfo_endpoint);
 
     let listener = if capture {

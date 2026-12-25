@@ -267,7 +267,8 @@ pub(crate) async fn create(
     })
 }
 
-#[cfg(all(test, debug_assertions, feature = "test-support"))]
+#[cfg(test)]
+#[cfg(debug_assertions)]
 mod tests {
     use super::*;
     use credentials_core::audit::{AuditCtx, AuditOp};

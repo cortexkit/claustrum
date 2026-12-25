@@ -139,7 +139,8 @@ def linux_checks(crates):
     if crates:
         run("changed-crate tests", ["cargo", "test", "--locked", *packages, *features], tests=True)
     cargo = ["cargo", "test", "--locked", "--workspace", "--features", FEATURES]
-    # The workspace run above it enables the same features, so nothing is built twice.
+    # The integration tests link the daemon with this feature, so naming it here lets both
+    # use one build of the library.
     daemon = ["cargo", "test", "--locked", "-p", "claustrum-daemon", "--lib",
               "--features", FEATURES + ",claustrum-daemon/test-support"]
     listed = run("cross-seat test registration", daemon + ["--", "--list"])

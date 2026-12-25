@@ -379,7 +379,15 @@ async fn capture_recovery(
             json!({}),
         )
         .await;
-    assert_eq!(&reply, applied);
+    let mut waiting = applied.clone();
+    for row in waiting["result"]["grants"].as_array_mut().unwrap() {
+        row["problem"] = json!({
+            "reason": "catching_up",
+            "text": "Doesn't count yet: this computer is still catching up with your other \
+                     computers. Until then, requests wait.",
+        });
+    }
+    assert_eq!(reply, waiting);
 
     let reply = routes
         .capture(

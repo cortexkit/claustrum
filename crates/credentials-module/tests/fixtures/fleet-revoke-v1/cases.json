@@ -128,6 +128,10 @@
             },
             "id": "fleet:agent:agent_example_a|bot:github_app:20418|repository:github:example-org/demo",
             "module": "claustrum",
+            "problem": {
+              "reason": "catching_up",
+              "text": "Doesn't count yet: this computer is still catching up with your other computers. Until then, requests wait."
+            },
             "scope": "fleet-grant",
             "scope_label": "Read an Actions job log",
             "subject_label": "demo in example-org/demo"

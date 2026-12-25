@@ -8,7 +8,7 @@ body sent to the Callosum management surface. All identities are synthetic.
 | --- | --- |
 | `list_applied` | One applied fleet-grant row, in the vault provider's `permissions.list` shape. |
 | `list_replaced` | A replacement grant changes the primary grant, not the row `id`. |
-| `list_paused` | Recovery pauses the fleet; the delivered row is still listed. |
+| `list_paused` | Recovery pauses the fleet; the delivered row is still listed, and its `problem` says that it doesn't count yet. |
 | `revoke`, `revoke_repeated` | `permissions.revoke` with the listed `fleet:` ID returns `revoked`, then `not_found`. |
 | `outbound_revoke_sign` | The vault's `callosum.fleet_revoke_sign` request for that intent, with the canonical record as an object. |
 | `sign_revoke` | Callosum passes that same canonical record as unpadded base64url to `fleet.record_sign`; the vault returns its signer and detached signature. |

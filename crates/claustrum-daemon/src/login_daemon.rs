@@ -2327,7 +2327,9 @@ fn commit_locked(
     target: Target,
     prepared: PreparedRecord,
     flow_pins: Option<&FlowPinCarryPlan>,
-    #[cfg(all(debug_assertions, any(test, feature = "test-support")))] deposited: Option<&DepositHook>,
+    #[cfg(all(debug_assertions, any(test, feature = "test-support")))] deposited: Option<
+        &DepositHook,
+    >,
 ) -> Value {
     let Target {
         id,

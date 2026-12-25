@@ -19,12 +19,8 @@ mod tests {
             .find("\npub(super) fn ")
             .map(|offset| offset + 1)
             .unwrap_or(body.len());
-        let (_, exchange) = SHARED
-            .split_once("pub async fn exchange_code(")
-            .unwrap();
-        let (exchange, _) = exchange
-            .split_once("pub fn uses_device_login(")
-            .unwrap();
+        let (_, exchange) = SHARED.split_once("pub async fn exchange_code(").unwrap();
+        let (exchange, _) = exchange.split_once("pub fn uses_device_login(").unwrap();
         [&body[..end], exchange].concat()
     }
 

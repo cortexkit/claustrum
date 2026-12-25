@@ -726,6 +726,11 @@ fn approver_tap_statement_matches_connected_devices_samples() {
             &decode(&sample["params"]["signature"]),
             &first
         ));
+        assert!(verifies(
+            &statement,
+            &decode(&sample["params"]["tap_key_signature"]),
+            &tap
+        ));
     }
 
     // This vault's own proof is for the same bytes.

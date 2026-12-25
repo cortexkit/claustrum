@@ -33,6 +33,12 @@ const NEW_VAULT_MODE: &str = "authorization-mode|grants|new-vault";
 /// Whether the vault in `data_dir` is provably empty. Hold its writer lease: a running
 /// vault could store something right after this was asked. Anything unreadable is a no.
 pub fn vault_never_held_anything(data_dir: &Path) -> bool {
+    crate::usable::open_store_read_only(&data_dir.join("store.db"))
+        .is_ok_and(|conn| never_held_anything(data_dir, &conn))
+}
+
+/// The same question over a connection that is open already.
+pub(crate) fn never_held_anything(data_dir: &Path, conn: &rusqlite::Connection) -> bool {
     // Files that exist only once somebody made a recovery key or signed something.
     let no_files = ["recovery", "signed-payloads", "signed-envelopes"]
         .iter()
@@ -40,9 +46,7 @@ pub fn vault_never_held_anything(data_dir: &Path) -> bool {
             Ok(mut entries) => entries.next().is_none(),
             Err(error) => error.kind() == std::io::ErrorKind::NotFound,
         });
-    no_files
-        && crate::usable::open_store_read_only(&data_dir.join("store.db"))
-            .is_ok_and(|conn| matches!(table_with_foreign_rows(&conn), Ok(None)))
+    no_files && matches!(table_with_foreign_rows(conn), Ok(None))
 }
 
 /// The first table with a row that the vault didn't write by itself.

@@ -215,6 +215,7 @@ impl Vault {
             // Never settle a confirm the vault never saw: without the Status
             // round trip there is nothing to keep or discard yet.
             RouteCommit::VaultRestarting(message) => Err(CliError::VaultRestarting(message)),
+            RouteCommit::VaultClosed(message) => Err(CliError::VaultClosed(message)),
             _ => self.settle_confirm(id, path, None),
         }
     }
@@ -274,6 +275,7 @@ fn committed(outcome: RouteCommit, action: Action, method: &str) -> Result<Value
             route_path_exists: true,
         }),
         RouteCommit::VaultRestarting(message) => Err(CliError::VaultRestarting(message)),
+        RouteCommit::VaultClosed(message) => Err(CliError::VaultClosed(message)),
         RouteCommit::LocalFailure(message) => Err(CliError::LocalFailure(message)),
         RouteCommit::Indeterminate(_) => Err(action.unknown_before_output()),
     }

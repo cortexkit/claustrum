@@ -1,5 +1,6 @@
 //! Reading the service's connection before the vault serves routes: while the vault waits
-//! for its password, and while a startup step waits for an answer on the connection.
+//! for its key or its password, and while a startup step waits for an answer on the
+//! connection.
 
 use std::{
     collections::{HashMap, VecDeque},
@@ -9,7 +10,7 @@ use std::{
     time::Duration,
 };
 
-use credentials_core::resolver::{self, KeySource, PasswordStore, LOCKED_SENTENCE};
+use credentials_core::resolver::{self, ClosedState, ClosedVault, KeySource, StartLook};
 use serde_json::{json, Value};
 use subc_protocol::{
     session::{
@@ -17,7 +18,7 @@ use subc_protocol::{
     },
     EnvelopeHeader, Frame, FrameType,
 };
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, watch};
 
 use crate::{
     admin_surface::AdminSurface, agent_move, config_gate::Gate, control_flags, federation,
@@ -86,38 +87,62 @@ impl StartupFrames<'_> {
     }
 }
 
-/// How often a locked vault looks for the key that `ck auth unlock` leaves behind. The key
-/// is in memory that the Linux kernel keeps for this account, outside any process.
-const UNLOCK_POLL: Duration = Duration::from_secs(1);
-
-/// Whether this vault only waits for its password. It reads the key source, the sealed key
-/// file and the key memory, never the store, so commands can work beside a locked vault.
-/// An error is no answer: at the start the normal start reports it, and later the vault
-/// keeps waiting.
-fn is_locked(data_dir: &Path) -> Result<bool, resolver::MasterKeyError> {
-    match resolver::read_key_source(data_dir)? {
-        Some(KeySource::Password) => PasswordStore::system().is_locked(data_dir),
-        _ => Ok(false),
-    }
+/// How long a closed vault waits before it looks for its key again.
+fn pause(vault: &ClosedVault) -> Duration {
+    Duration::from_secs(match (vault.state, &vault.source) {
+        // The key that `ck auth unlock` leaves behind is in memory that the Linux kernel
+        // keeps for this account. Asking for it costs next to nothing.
+        (ClosedState::PasswordNeeded, _) => 1,
+        // Each look starts the `security` command of macOS.
+        (_, KeySource::Keychain) => 30,
+        _ => 5,
+    })
 }
 
-/// `None` if the vault isn't locked. Otherwise a wait that ends when a person has entered
-/// the password, or has given the vault another key store.
-pub(crate) fn locked(data_dir: &Path) -> Option<impl Future<Output = ()> + Send + 'static> {
-    if !is_locked(data_dir).unwrap_or(false) {
-        return None;
-    }
+/// Why the vault is closed now. A change of the reason shows up here.
+pub(crate) type Closed = watch::Receiver<ClosedVault>;
+
+/// `None` if the normal start can go on: with its key, or to report what is wrong.
+/// Otherwise why the vault is closed, and a wait that ends when the vault can get its key.
+pub(crate) async fn closed(
+    data_dir: &Path,
+) -> Option<(Closed, impl Future<Output = ()> + Send + 'static)> {
+    let key_path = crate::key_path_from_args(std::env::args_os().skip(1)).ok()?;
     let data_dir = data_dir.to_owned();
-    Some(async move {
+    let look = {
+        let data_dir = data_dir.clone();
+        move || resolver::look_before_start(&data_dir, key_path.as_deref())
+    };
+    let first = tokio::task::spawn_blocking(look.clone()).await;
+    let Ok(Ok(StartLook::Closed(vault, error))) = first else {
+        return None;
+    };
+    // The precise error is for the log only: it can name the key's id.
+    if vault.state == ClosedState::PasswordNeeded {
+        tracing::warn!(target: "claustrum", "the vault is locked and waits for its password");
+    } else {
+        tracing::warn!(target: "claustrum", ?error, "the vault is closed and waits for its key");
+    }
+    let (reason, closed) = watch::channel(vault);
+    let opened = async move {
         loop {
-            tokio::time::sleep(UNLOCK_POLL).await;
-            let data_dir = data_dir.clone();
-            let check = tokio::task::spawn_blocking(move || is_locked(&data_dir));
-            if matches!(check.await, Ok(Ok(false))) {
-                return;
+            let pause = pause(&reason.borrow());
+            tokio::time::sleep(pause).await;
+            let (look, data_dir) = (look.clone(), data_dir.clone());
+            // `ck auth recover` puts the key back before it has finished, and a start needs
+            // the lease that it still holds then. So the lease is asked about last.
+            let look = move || (look(), resolver::store_in_use(&data_dir));
+            // An error is no answer: somebody may be bringing the key back right now.
+            match tokio::task::spawn_blocking(look).await {
+                Ok((Ok(StartLook::KeyFound), false)) => return,
+                Ok((Ok(StartLook::Closed(vault, _)), _)) => {
+                    reason.send_replace(vault);
+                }
+                _ => {}
             }
         }
-    })
+    };
+    Some((closed, opened))
 }
 
 /// The frame loop of a vault without its master key: it answers everything and keeps
@@ -127,6 +152,7 @@ pub(crate) struct LockedFrames<'a> {
     pub ingress: &'a mut mpsc::Receiver<Result<Frame, ModuleError>>,
     pub control: &'a RegistrationClaims,
     pub egress: &'a Egress,
+    pub closed: Closed,
 }
 
 struct LockedRoute {
@@ -136,18 +162,22 @@ struct LockedRoute {
 }
 
 impl LockedFrames<'_> {
-    /// Answer until `unlocked` ends, then close the routes that are open, so their users
+    fn sentence(&self) -> String {
+        self.closed.borrow().sentence()
+    }
+
+    /// Answer until `opened` ends, then close the routes that are open, so their users
     /// connect again to a vault that has just started. `false` means that the service
     /// closed the connection first.
     pub(crate) async fn serve_until(
         &mut self,
-        unlocked: impl Future<Output = ()>,
+        opened: impl Future<Output = ()>,
     ) -> Result<bool, ModuleError> {
         let mut routes = HashMap::<u16, LockedRoute>::new();
-        tokio::pin!(unlocked);
+        tokio::pin!(opened);
         loop {
             tokio::select! {
-                () = &mut unlocked => break,
+                () = &mut opened => break,
                 frame = self.ingress.recv() => {
                     let Some(frame) = frame.transpose()? else { return Ok(false) };
                     if !self.serve(frame, &mut routes).await? { return Ok(false) }
@@ -189,10 +219,10 @@ impl LockedFrames<'_> {
         match header.ty {
             FrameType::Request => {
                 let answer = if route.agent_data {
-                    let body = json!(agent_move::locked_refusal());
+                    let body = json!(agent_move::locked_refusal(self.sentence()));
                     frame_with(header, FrameType::Error, &body)?
                 } else {
-                    locked_answer(header, &frame.body)?
+                    locked_answer(header, &frame.body, &self.sentence())?
                 };
                 send(&self.egress.route, answer).await?;
             }
@@ -233,9 +263,11 @@ impl LockedFrames<'_> {
                 let refuse =
                     |code, message| route_error_frame(header.ver, 0, 0, header.corr, code, message);
                 match serde_json::from_slice::<ModuleControlRequest>(&frame.body) {
-                    Ok(ModuleControlRequest::HealthCheck {}) => {
-                        frame_with(header, FrameType::Response, &json!(locked_health()))?
-                    }
+                    Ok(ModuleControlRequest::HealthCheck {}) => frame_with(
+                        header,
+                        FrameType::Response,
+                        &json!(locked_health(&self.closed.borrow())),
+                    )?,
                     Ok(ModuleControlRequest::RouteBind { scope, .. })
                         if scope
                             .as_ref()
@@ -271,18 +303,23 @@ impl LockedFrames<'_> {
 }
 
 /// Degraded, never failing: restarting the vault doesn't help, only a person does.
-fn locked_health() -> ModuleControlResponse {
+fn locked_health(vault: &ClosedVault) -> ModuleControlResponse {
+    let sentence = vault.sentence();
     ModuleControlResponse::HealthCheck {
         status: HealthStatus::Degraded,
-        detail: Some(LOCKED_SENTENCE.into()),
-        metrics: Some(json!({ "locked": "password_needed" })),
-        summary: Some(LOCKED_SENTENCE.into()),
+        detail: Some(sentence.clone()),
+        metrics: Some(json!({ "locked": vault.metric() })),
+        summary: Some(sentence),
     }
 }
 
 /// Refuse one route request as `vault_locked`, class `transient`, in the shape that this
 /// operation's refusals already have, because some readers accept no other member.
-fn locked_answer(header: EnvelopeHeader, body: &[u8]) -> Result<Frame, ModuleError> {
+fn locked_answer(
+    header: EnvelopeHeader,
+    body: &[u8],
+    sentence: &str,
+) -> Result<Frame, ModuleError> {
     let code = read_surface::ReadError::VaultLocked;
     let error = json!({ "error": read_surface::ErrorBody { code, class: code.class() } });
     let request: Value = serde_json::from_slice(body).unwrap_or_default();
@@ -323,7 +360,7 @@ fn locked_answer(header: EnvelopeHeader, body: &[u8]) -> Result<Frame, ModuleErr
                 || login_daemon::Method::parse(method).is_some() =>
         {
             let mut error = error;
-            error["error"]["message"] = LOCKED_SENTENCE.into();
+            error["error"]["message"] = sentence.into();
             error
         }
         _ => error,

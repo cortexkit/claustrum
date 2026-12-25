@@ -65,6 +65,11 @@ fn request_inventory_report(
             admin_client::RouteCommit::VaultRestarting(m) => {
                 eprintln!("({m}; reading plaintext metadata directly)");
             }
+            // The report below needs neither the key nor the running vault. The sentence says
+            // why the vault serves nothing now.
+            admin_client::RouteCommit::VaultClosed(m) => {
+                eprintln!("{m}\n(reading plaintext metadata directly)");
+            }
             admin_client::RouteCommit::NoLiveModule(m) => {
                 // NOT the lease path: read verbs do not take the writer lease, and the
                 // message must not say they do. The test pins stdout AND stderr

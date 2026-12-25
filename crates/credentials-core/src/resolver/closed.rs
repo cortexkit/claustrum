@@ -1,0 +1,364 @@
+//! Whether a vault that has been set up can get its key now, asked before the normal start.
+//!
+//! A vault whose key is gone, or whose password nobody has entered yet, can't open until a
+//! person does something. Its module then stays running and closed, and says what to do. If
+//! it ended instead, the supervisor would start it again and again.
+//!
+//! The question is asked with the code that the start itself uses, so the two can't
+//! disagree. Asking creates, writes and repairs nothing, and takes no lease: commands such
+//! as `ck auth recover` work beside a closed vault.
+
+use super::{
+    choice::Backends, key_source_is_supported, resolve_for_db_with, resolve_read_only_with,
+    source_record, KeyId, KeySlot, KeySource, MasterKeyError, PasswordStore, ResolverConfig,
+    LOCKED_SENTENCE,
+};
+use crate::recovery::{has_recovery_key, wrap_file_key_id};
+use rusqlite::{Connection, OpenFlags};
+use std::path::{Path, PathBuf};
+
+/// What a closed vault waits for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ClosedState {
+    PasswordNeeded,
+    /// No key on this computer opens the vault.
+    KeyMissing,
+    /// The system's own key store is locked or doesn't answer, so nobody can tell whether
+    /// the key is there.
+    KeyStoreUnavailable,
+}
+
+/// A vault that can't open now, and what a person needs to know to open it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ClosedVault {
+    pub state: ClosedState,
+    pub source: KeySource,
+    has_recovery_key: bool,
+    never_used: bool,
+}
+
+/// The answer to whether the normal start can go on.
+#[derive(Debug)]
+pub enum StartLook {
+    /// The key is there. For the macOS keychain it means that there is an entry: only the
+    /// start opens it.
+    KeyFound,
+    /// Nobody has set this vault up yet, so there is no key that could be missing.
+    NotSetUp,
+    /// The vault can't open. The error is what the start would report.
+    Closed(ClosedVault, MasterKeyError),
+}
+
+impl ClosedVault {
+    /// The value of `metrics.locked` in the vault's health.
+    pub fn metric(&self) -> &'static str {
+        match self.state {
+            ClosedState::PasswordNeeded => "password_needed",
+            ClosedState::KeyMissing => "key_missing",
+            ClosedState::KeyStoreUnavailable => "key_store_unavailable",
+        }
+    }
+
+    /// What is wrong and what to do about it, for a person. Health, commands and refusals
+    /// all use these words.
+    pub fn sentence(&self) -> String {
+        match &self.source {
+            KeySource::OperatorPath { path } => {
+                self.words(&format!("The vault's key file `{}`", path.display()))
+            }
+            _ => self.sentence_without_path(),
+        }
+    }
+
+    /// The same without the key file's path, for a report that a person may send away.
+    pub fn sentence_without_path(&self) -> String {
+        self.words("The vault's key file")
+    }
+
+    fn words(&self, key_file: &str) -> String {
+        const MISSING: &str = "The vault's key can't be found on this computer";
+        match self.state {
+            ClosedState::PasswordNeeded => return LOCKED_SENTENCE.into(),
+            ClosedState::KeyStoreUnavailable => {
+                return "This computer's password store is locked or doesn't answer. Unlock it, \
+                        then the vault opens by itself."
+                    .into()
+            }
+            ClosedState::KeyMissing => {}
+        }
+        if matches!(self.source, KeySource::OperatorPath { .. }) {
+            let recover = if self.has_recovery_key {
+                ", or run `ck auth recover` with your recovery key"
+            } else {
+                ""
+            };
+            return format!(
+                "{key_file} can't be found or doesn't fit this vault. Put it back{recover}."
+            );
+        }
+        // An open log file keeps Windows from renaming the vault's folder, so there
+        // `--replace-empty` doesn't work while the module runs.
+        let can_replace = self.source != KeySource::CredentialManager;
+        if self.has_recovery_key {
+            let why = if self.source == KeySource::CredentialManager {
+                " Windows forgets it when somebody else resets your password."
+            } else {
+                ""
+            };
+            format!("{MISSING}.{why} Bring it back with your recovery key: run `ck auth recover`.")
+        } else if self.never_used && can_replace {
+            format!(
+                "{MISSING}. Nothing is saved in this vault yet: run `ck auth bootstrap \
+                 --replace-empty`."
+            )
+        } else {
+            format!(
+                "{MISSING}, and this vault has no recovery key. Restore the key from a backup \
+                 of this computer."
+            )
+        }
+    }
+}
+
+/// Look whether the vault in `data_dir` can get its key now. `flag_path` is the start's own
+/// `--key-path`. An error is a fault that no key brought back would mend, or one that can't
+/// be judged from here; the normal start reports those.
+pub fn look_before_start(
+    data_dir: &Path,
+    flag_path: Option<&Path>,
+) -> Result<StartLook, MasterKeyError> {
+    let env_path = std::env::var_os("CK_MASTER_KEY_PATH").map(PathBuf::from);
+    look(
+        data_dir,
+        flag_path,
+        env_path.as_deref(),
+        std::env::consts::OS,
+        &KeySource::backend,
+    )
+}
+
+/// Whether somebody holds the vault's writer lease: a running vault, or a command such as
+/// `ck auth recover` that may be about to change the key. This asks the operating system
+/// and takes no lock, so a command that starts at this moment still gets the lease. A system
+/// that can't tell counts as free, because opening the store asks again and refuses.
+pub fn store_in_use(data_dir: &Path) -> bool {
+    cortexkit_lease::FileLeaseStore::new(data_dir)
+        .any_held()
+        .unwrap_or(false)
+}
+
+fn look(
+    data_dir: &Path,
+    flag_path: Option<&Path>,
+    env_path: Option<&Path>,
+    platform: &str,
+    backends: Backends,
+) -> Result<StartLook, MasterKeyError> {
+    let recorded = source_record::read_key_source(data_dir)?;
+    // A vault that only waits for its password is known without its store.
+    if recorded == Some(KeySource::Password) && PasswordStore::system().is_locked(data_dir)? {
+        let vault = ClosedVault {
+            state: ClosedState::PasswordNeeded,
+            source: KeySource::Password,
+            has_recovery_key: false,
+            never_used: false,
+        };
+        return Ok(StartLook::Closed(vault, MasterKeyError::PasswordNeeded));
+    }
+    let store = StoreFacts::read(data_dir)?;
+    // Without a record and without a sealed store, no key was ever made for this vault.
+    if recorded.is_none() && store.sealed_under.is_none() {
+        return Ok(StartLook::NotSetUp);
+    }
+    let source = source_record::recorded_or_requested_source(data_dir, flag_path, env_path)?
+        // Only a macOS vault from before the record can be sealed without having one.
+        .unwrap_or(KeySource::Keychain);
+    let config = ResolverConfig {
+        data_dir: data_dir.into(),
+        source,
+    };
+    let backend = backends(&config.source);
+    let found = if config.source == KeySource::Keychain {
+        // Opening an entry of a locked login keychain, or one that belongs to another
+        // program, can make macOS show the person a window. A closed vault looks again and
+        // again, so the window would come back each time. That is why a look here only asks
+        // whether there is an entry, which needs no permission. The normal start then opens
+        // the entry once. If it can't be opened or doesn't fit, the start fails.
+        let there = |slot| {
+            // An error is for the start to report.
+            backend.has_entry(data_dir, slot).unwrap_or(true)
+        };
+        match store.sealed_under {
+            _ if there(KeySlot::Current) || there(KeySlot::Next) => Ok(()),
+            Some(expected) => Err(MasterKeyError::NoKeyVisible {
+                expected,
+                keychain: true,
+            }),
+            None => Err(MasterKeyError::NotBootstrapped),
+        }
+    } else {
+        match store.sealed_under {
+            Some(key_id) => resolve_for_db_with(&config, key_id, backend.as_ref()),
+            None => resolve_read_only_with(&config, backend.as_ref()),
+        }
+        .map(drop)
+    };
+    let error = match found {
+        Ok(()) => return Ok(StartLook::KeyFound),
+        Err(error) => error,
+    };
+    let sealed = store.sealed_under.is_some();
+    let Some(state) = closed_state(&error, &config.source, sealed, platform) else {
+        return Err(error);
+    };
+    let vault = ClosedVault {
+        state,
+        source: config.source,
+        has_recovery_key: store.has_recovery_key,
+        never_used: store.never_used,
+    };
+    Ok(StartLook::Closed(vault, error))
+}
+
+/// Whether the vault stays closed because of this error, or fails to start.
+fn closed_state(
+    error: &MasterKeyError,
+    source: &KeySource,
+    sealed: bool,
+    platform: &str,
+) -> Option<ClosedState> {
+    use MasterKeyError as E;
+    match error {
+        E::PasswordNeeded => Some(ClosedState::PasswordNeeded),
+        E::NoKeyVisible { .. } | E::NoSlotMatchesDb { .. } | E::KeyMismatch { .. } => {
+            Some(ClosedState::KeyMissing)
+        }
+        // A store of another system never answers here, and unlocking wouldn't change that.
+        E::NativeStoreUnavailable { .. } if key_source_is_supported(source, platform) => {
+            Some(match source {
+                // Nothing can be unlocked: systemd opens this key only on the computer and
+                // for the account that made it. It may also only be slow, so the vault keeps
+                // looking.
+                KeySource::SystemCredential => ClosedState::KeyMissing,
+                _ => ClosedState::KeyStoreUnavailable,
+            })
+        }
+        // A key file on a drive that isn't connected: its folder is gone as well.
+        E::KeyPathInvalid(_) if sealed && key_folder_is_gone(source) => {
+            Some(ClosedState::KeyMissing)
+        }
+        _ => None,
+    }
+}
+
+fn key_folder_is_gone(source: &KeySource) -> bool {
+    let KeySource::OperatorPath { path } = source else {
+        return false;
+    };
+    path.parent().is_some_and(|folder| {
+        matches!(folder.metadata(), Err(error) if error.kind() == std::io::ErrorKind::NotFound)
+    })
+}
+
+/// What the look needs from the store. It stands there in plain text.
+struct StoreFacts {
+    /// The id of the key that the store is sealed under.
+    sealed_under: Option<KeyId>,
+    has_recovery_key: bool,
+    never_used: bool,
+}
+
+impl StoreFacts {
+    /// The connection is closed when this returns, because `ck auth recover` may move the
+    /// vault's folder.
+    fn read(data_dir: &Path) -> Result<Self, MasterKeyError> {
+        let path = data_dir.join("store.db");
+        let fault = |error: &dyn std::fmt::Display| source_record::inspection_error(&path, error);
+        let Some(uri) = unchanging_uri(&path).map_err(|e| fault(&e))? else {
+            return Ok(Self {
+                sealed_under: None,
+                has_recovery_key: false,
+                never_used: false,
+            });
+        };
+        let read = || -> rusqlite::Result<Self> {
+            let conn = Connection::open_with_flags(
+                uri,
+                OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_URI,
+            )?;
+            // Without this, closing the connection can write the log back into the store.
+            conn.set_db_config(
+                rusqlite::config::DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE,
+                true,
+            )?;
+            let sealed_under = if source_record::has_audit_key(&conn)? {
+                crate::usable::read_db_key_id_hex(&conn)?.and_then(|id| KeyId::from_hex(&id))
+            } else {
+                None
+            };
+            // A copy of the key that a recovery key opens is enough to recover the vault, even
+            // if the store doesn't list the recovery key. If the store can't tell, name the
+            // way back that most vaults have.
+            let has_copy = sealed_under.is_some()
+                && std::fs::read_dir(data_dir.join("recovery")).is_ok_and(|entries| {
+                    entries
+                        .flatten()
+                        .any(|file| wrap_file_key_id(&file.file_name()) == sealed_under)
+                });
+            Ok(Self {
+                sealed_under,
+                has_recovery_key: has_copy || has_recovery_key(&conn).unwrap_or(true),
+                never_used: crate::store::never_held_anything(data_dir, &conn),
+            })
+        };
+        read().map_err(|e| fault(&e))
+    }
+}
+
+/// The URI with which SQLite reads the store's newest state and creates no file. A plain
+/// read-only connection would create the `-wal` and `-shm` files that a cleanly closed store
+/// doesn't have. `None` if there is no store.
+fn unchanging_uri(store: &Path) -> std::io::Result<Option<String>> {
+    let beside = |suffix: &str| {
+        let mut path = store.as_os_str().to_os_string();
+        path.push(suffix);
+        PathBuf::from(path)
+    };
+    let len = |path: PathBuf| match path.metadata() {
+        Ok(file) => Ok(file.len()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(0),
+        Err(error) => Err(error),
+    };
+    if !store.try_exists()? {
+        return Ok(None);
+    }
+    let parameters = if len(beside("-wal"))? == 0 {
+        // Everything is in the store itself. SQLite then looks for no other file.
+        "immutable=1"
+    } else if beside("-shm").try_exists()? {
+        // Read the newest changes from the log, and build its index in memory.
+        "readonly_shm=1"
+    } else {
+        return Err(std::io::Error::other(
+            "its newest changes can't be read without writing",
+        ));
+    };
+    let path = std::path::absolute(store)?;
+    let path = path
+        .to_str()
+        .ok_or_else(|| std::io::Error::other("its path isn't valid Unicode"))?;
+    // An encoded backslash keeps every kind of Windows path as it is.
+    let mut uri = String::from("file:");
+    for byte in path.bytes() {
+        if byte.is_ascii_alphanumeric() || b"/:-_.".contains(&byte) {
+            uri.push(byte.into());
+        } else {
+            uri += &format!("%{byte:02X}");
+        }
+    }
+    Ok(Some(format!("{uri}?mode=ro&{parameters}")))
+}
+
+#[cfg(test)]
+#[path = "closed_tests.rs"]
+mod tests;

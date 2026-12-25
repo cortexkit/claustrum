@@ -274,8 +274,9 @@ pub(super) fn help_text(verb: &str) -> &'static str {
             \x20 --passkey-secret-stdin read the passkey secret from stdin\n\
             \x20 --set-aside           move the vault or key that is in the place aside\n\n\
             NOTES\n\
-            Stop the vault module before running either form. Without --data-dir, this\n\
-            is the usual vault of this computer, for example after a lost password. If\n\
+            Stop the vault module before running either form. A vault that is closed\n\
+            because its key or password is missing can stay running, and opens by itself.\n\
+            Without --data-dir, this is the usual vault of this computer. If\n\
             that vault opens with its own key, it is left as it is. With --data-dir, it\n\
             is a vault that you restored to another folder.\n\n\
             --from-backup needs Backup and Restore with private restore support. It puts the\n\
@@ -418,6 +419,7 @@ fn cmd_phone_passkey_file(globals: &ParsedOptions) -> Result<(), CliError> {
                 RouteCommit::VaultRestarting(message) => {
                     return Err(CliError::VaultRestarting(message));
                 }
+                RouteCommit::VaultClosed(message) => return Err(CliError::VaultClosed(message)),
                 RouteCommit::Refused(reason) => {
                     return Err(CliError::PhoneRequest(format!(
                         "refused: {}",
@@ -478,6 +480,7 @@ async fn wait_for_phone<Sleep: Future<Output = ()>>(
             RouteCommit::VaultRestarting(message) => {
                 return Err(CliError::VaultRestarting(message));
             }
+            RouteCommit::VaultClosed(message) => return Err(CliError::VaultClosed(message)),
             _ => return Err(CliError::PhoneRequest(LOST_VAULT.into())),
         };
         let message = match outcome {

@@ -55,6 +55,7 @@ use crate::key::{KeyId, MasterKey, MASTER_KEY_LEN};
 
 mod aside;
 mod choice;
+mod closed;
 #[cfg(unix)]
 // Stores for Linux keep their files in this folder. Other Unix builds compile only some.
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
@@ -69,6 +70,7 @@ pub use choice::{
     choose_key_source, key_status, look_at_recovery_custody, preflight_recovery_custody,
     recorded_custody, try_key_file, KeyChoice, RefusedSource,
 };
+pub use closed::{look_before_start, store_in_use, ClosedState, ClosedVault, StartLook};
 pub use native::{CredentialManager, SecretService, SystemCredential};
 pub(crate) use password::install_recovered;
 pub use password::{MoveOutcome, NewPassword, PasswordStore, VaultPassword, MIN_PASSWORD_CHARS};
@@ -429,6 +431,12 @@ pub trait MasterKeyStore {
         slot: KeySlot,
     ) -> Result<Option<MasterKey>, MasterKeyError>;
 
+    /// Whether `slot` has an entry, whatever is in it. The keychain answers this without
+    /// opening the entry, so macOS never asks a person for it.
+    fn has_entry(&self, data_dir: &Path, slot: KeySlot) -> Result<bool, MasterKeyError> {
+        Ok(self.load_slot(data_dir, slot)?.is_some())
+    }
+
     /// Persist `key` to `slot`, REPLACING whatever is there. Replace (not
     /// create-only) is required because a rotation writes `Next` over any stale key
     /// an aborted prior rotation may have left. First-run clobber-safety is enforced
@@ -495,6 +503,11 @@ impl MasterKeyStore for KeychainCli {
             Err(MasterKeyError::NotBootstrapped) => Ok(None),
             Err(e) => Err(e),
         }
+    }
+
+    fn has_entry(&self, data_dir: &Path, slot: KeySlot) -> Result<bool, MasterKeyError> {
+        let service = Self::service_for(data_dir)?;
+        keychain_has_entry(&KeychainItem::new(&service, &Self::account_for(slot)))
     }
 
     fn store_slot(
@@ -666,8 +679,15 @@ fn resolve_with_backend(
 /// Load the current master key when there is no recorded fingerprint, without
 /// changing the vault.
 pub fn resolve_read_only(config: &ResolverConfig) -> Result<MasterKey, MasterKeyError> {
+    resolve_read_only_with(config, config.source.backend().as_ref())
+}
+
+fn resolve_read_only_with(
+    config: &ResolverConfig,
+    backend: &dyn MasterKeyStore,
+) -> Result<MasterKey, MasterKeyError> {
     resolve_dir_exists(config)?;
-    resolve_current(config, None, config.source.backend().as_ref())
+    resolve_current(config, None, backend)
 }
 
 fn resolve_dir_exists(config: &ResolverConfig) -> Result<bool, MasterKeyError> {
@@ -1367,7 +1387,12 @@ impl<'a> KeychainItem<'a> {
     }
 }
 
-fn load_from_keychain(item: &KeychainItem<'_>) -> Result<MasterKey, MasterKeyError> {
+/// Ask for an entry. Only `-w` opens it, and opening is what can make macOS ask a person
+/// to unlock the keychain or to allow the access.
+fn find_in_keychain(
+    item: &KeychainItem<'_>,
+    open_entry: bool,
+) -> Result<std::process::Output, MasterKeyError> {
     let mut command = std::process::Command::new(SECURITY_BIN);
     command.args([
         "find-generic-password",
@@ -1375,11 +1400,29 @@ fn load_from_keychain(item: &KeychainItem<'_>) -> Result<MasterKey, MasterKeyErr
         item.service,
         "-a",
         item.account,
-        "-w",
     ]);
+    if open_entry {
+        command.arg("-w");
+    }
     #[cfg(all(test, target_os = "macos"))]
     command.args(item.keychain_file);
-    let output = command.output().map_err(spawn_error)?;
+    command.output().map_err(spawn_error)
+}
+
+fn keychain_has_entry(item: &KeychainItem<'_>) -> Result<bool, MasterKeyError> {
+    let output = find_in_keychain(item, false)?;
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    // Without `-w` a found entry prints its names and dates. None of that is needed.
+    match classify_keychain_find(output.status.code(), "", &stderr) {
+        KeychainFind::Found(_) => Ok(true),
+        KeychainFind::NotFound => Ok(false),
+        KeychainFind::Locked => Err(MasterKeyError::VaultLocked),
+        KeychainFind::Error(m) => Err(MasterKeyError::KeychainExec(m)),
+    }
+}
+
+fn load_from_keychain(item: &KeychainItem<'_>) -> Result<MasterKey, MasterKeyError> {
+    let output = find_in_keychain(item, true)?;
     let stdout = Zeroizing::new(output.stdout);
     // Invalid UTF-8 cannot be a hex key. Borrow the output without allocating a
     // lossy copy; the strict hex decoder refuses an empty successful response.
@@ -1730,6 +1773,7 @@ mod tests {
                 load_from_keychain(&item),
                 Err(MasterKeyError::NotBootstrapped)
             ));
+            assert!(!keychain_has_entry(&item).expect("look without an entry"));
             for byte in [0x12, 0x34] {
                 let key = MasterKey::from_bytes([byte; MASTER_KEY_LEN]);
                 replace_in_keychain(&item, &key)
@@ -1739,6 +1783,7 @@ mod tests {
                     stored.as_bytes() == key.as_bytes(),
                     "stored key did not match"
                 );
+                assert!(keychain_has_entry(&item).expect("look at the entry"));
             }
             delete_from_keychain(&item).expect("delete the item without prompting");
             assert!(matches!(

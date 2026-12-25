@@ -910,19 +910,19 @@ where
         }
     }));
 
-    // A vault whose password nobody has entered since the computer started stays up and
-    // answers, without opening the store. Exiting would only make the supervisor start it
-    // again in a loop, and a clean exit would leave it stopped.
+    // A vault whose key is gone, or whose password nobody has entered since the computer
+    // started, stays up and answers, without opening the store. Exiting would only make the
+    // supervisor start it again in a loop, and a clean exit would leave it stopped.
     let data_dir = storage_data_dir(&ack)?.1;
     init_fleet_log(&config.module_id, &data_dir);
-    if let Some(unlocked) = startup_frames::locked(&data_dir) {
-        tracing::warn!(target: "claustrum", "the vault is locked and waits for its password");
+    if let Some((closed, opened)) = startup_frames::closed(&data_dir).await {
         let mut locked = startup_frames::LockedFrames {
             ingress: &mut ingress,
             control: &daemon_control,
             egress: &egress,
+            closed,
         };
-        if !locked.serve_until(unlocked).await? {
+        if !locked.serve_until(opened).await? {
             return Ok(());
         }
         tracing::info!(target: "claustrum", "the vault is unlocked and starts");
@@ -4079,6 +4079,16 @@ fn resolver_config_from_args(
     data_dir: PathBuf,
     args: impl IntoIterator<Item = std::ffi::OsString>,
 ) -> Result<ResolverConfig, ModuleError> {
+    let key_path = key_path_from_args(args)?;
+    let source = resolver::key_source(&data_dir, key_path.as_deref())
+        .map_err(|e| ModuleError::Message(format!("master key: {e}")))?;
+    Ok(ResolverConfig { data_dir, source })
+}
+
+/// The key file that `--key-path` names.
+fn key_path_from_args(
+    args: impl IntoIterator<Item = std::ffi::OsString>,
+) -> Result<Option<PathBuf>, ModuleError> {
     let mut args = args.into_iter();
     let mut key_path = None;
     while let Some(arg) = args.next() {
@@ -4101,9 +4111,7 @@ fn resolver_config_from_args(
             key_path = Some(PathBuf::from(value));
         }
     }
-    let source = resolver::key_source(&data_dir, key_path.as_deref())
-        .map_err(|e| ModuleError::Message(format!("master key: {e}")))?;
-    Ok(ResolverConfig { data_dir, source })
+    Ok(key_path)
 }
 
 /// The module's capability manifest: a ManagementSurface exposing its read
@@ -24613,6 +24621,9 @@ mod tests {
     ///   warn!     engram-catalog.json could not be written: fixed text and the io error
     ///             KIND only (never its message, which can carry a path)
     ///   warn/info! the vault waits for its password, and no longer does: fixed text only
+    ///   warn!     the vault waits for its key: the resolver's error, raised before any request
+    ///             is read. It can name key ids, the key file or what the key store answered,
+    ///             never key bytes
     ///   info!     switches for the person's own devices turned on at start: a count only
     ///   warn!     those switches could not be stored at start: the store's own error text,
     ///             raised before any connection is served, so it can carry no request bytes
@@ -24820,6 +24831,7 @@ mod tests {
             include_str!("recovery_passkey_route.rs"),
             access_switches,
             join_card,
+            include_str!("startup_frames.rs"),
         ];
         let count = |shape: &str| -> usize {
             let pattern = format!("{shape}{}", "!(");
@@ -24837,7 +24849,7 @@ mod tests {
         let observed = (println, eprintln, writeln, tracing, other);
         assert_eq!(
             observed,
-            (3, 4, 1, 78, 0),
+            (3, 4, 1, 79, 0),
             "the daemon's output sites changed (println, eprintln, writeln, tracing, other). Before \
              updating this count, confirm the new site logs no secret and bounds any \
              request field -- then add it to the list in \

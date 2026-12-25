@@ -1,4 +1,5 @@
-//! On-disk diagnostics without a daemon, master-key access, or a writable store handle.
+//! On-disk diagnostics without a daemon or a writable store handle. The only question about
+//! the master key is whether the vault could start with it.
 
 use cortexkit_doctor::module::{self, CheckError, FixOutcome, FixRefusal, PreflightError};
 use cortexkit_doctor::store::{Store, READ_PRAGMAS};
@@ -6,6 +7,7 @@ use cortexkit_doctor::{
     Evidence, EvidenceValue, Finding, FindingId, Fix, Mode, PathCategory, Severity,
 };
 use credentials_core::contract::MODULE_ID;
+use credentials_core::resolver::{self, ClosedState, ClosedVault, KeySource, StartLook};
 use rusqlite::{config::DbConfig, Connection, OpenFlags};
 use std::ffi::OsString;
 use std::fs::{self, File, Metadata};
@@ -95,7 +97,47 @@ fn check(home: &Path, mode: Mode) -> Result<Vec<Finding>, CheckError> {
         Ok(None) => {}
         Err(not_read) => findings.push(not_read.finding()),
     }
+    findings.extend(closed_vault(&vault, deadline));
     Ok(findings)
+}
+
+/// What the health of a closed vault says as well. It is found for a stopped vault, too.
+fn closed_vault(vault: &Path, deadline: Instant) -> Option<Finding> {
+    // A vault that holds its lease has its key, even if this session can't reach the store
+    // where the key is, as over SSH.
+    if resolver::store_in_use(vault) {
+        return None;
+    }
+    // A key store that doesn't answer must not keep the other findings back.
+    let (tell, told) = std::sync::mpsc::channel();
+    let data_dir = vault.to_owned();
+    std::thread::spawn(move || {
+        let _ = tell.send(resolver::look_before_start(&data_dir, None));
+    });
+    let left = deadline.saturating_duration_since(Instant::now());
+    let Ok(Ok(StartLook::Closed(closed, _))) = told.recv_timeout(left) else {
+        return None;
+    };
+    closed_finding(&closed)
+}
+
+fn closed_finding(closed: &ClosedVault) -> Option<Finding> {
+    let id = match closed.state {
+        // The vault's health says how to enter the password.
+        ClosedState::PasswordNeeded => return None,
+        ClosedState::KeyMissing => "key.missing",
+        ClosedState::KeyStoreUnavailable => "key.store_unavailable",
+    };
+    let evidence = match &closed.source {
+        KeySource::OperatorPath { path } => path_evidence("key_file".into(), path),
+        _ => None,
+    };
+    Some(finding(
+        id,
+        Severity::Error,
+        closed.sentence_without_path(),
+        evidence.into_iter().collect(),
+    ))
 }
 
 fn metadata(path: &Path) -> Result<Option<Metadata>, LocalError> {

@@ -8,6 +8,11 @@
 //! daemon's code into a library to satisfy that would rewrite every module declaration
 //! in `main.rs` for no other reason, and would make the whole daemon a public API
 //! surface.
+//!
+//! It has no unit tests of its own. The daemon compiles the same files, so its test build
+//! already runs every test in them; without the next line each one would be compiled and
+//! run a second time.
+#![cfg(not(test))]
 #![forbid(unsafe_code)]
 
 // Only the hub test harness starts sync workers from this library.
@@ -17,7 +22,6 @@ macro_rules! sync_worker_modules {
     };
 }
 
-#[cfg(not(test))]
 mod account_token_mint;
 #[allow(dead_code)] // The daemon binary owns the confirmation dispatcher.
 mod desktop_confirm;
@@ -32,36 +36,23 @@ mod grant_revoke_wait;
 mod hub_tasks;
 pub mod manifest_active_report;
 pub mod manifest_identity;
-#[cfg(not(test))]
 pub mod operator_admission;
-#[cfg(all(not(test), feature = "test-support"))]
+#[cfg(feature = "test-support")]
 #[path = "../tests/support/operator_confirmation.rs"]
 pub mod operator_confirmation;
-#[cfg(test)]
-#[path = "../tests/support/phone_sample_pin.rs"]
-mod phone_sample_pin;
 mod plan_warnings;
 #[allow(dead_code)] // The daemon binary also serves the alert sender's operations.
 mod push_keys;
-#[cfg(test)]
-#[path = "../tests/fixtures/secret-fleet-readers-v1.1/check.rs"]
-mod secret_fleet_samples;
 pub mod secret_phone;
 mod secret_ports;
 pub mod secret_use;
 
-// Left out of this library's own unit-test build: the module's unit tests need the
-// daemon's test helpers, and they already run in the daemon binary's test build.
-#[cfg(not(test))]
 #[path = "admin_surface.rs"]
 pub mod admin_surface;
-#[cfg(not(test))]
 mod agent_move_writes;
-#[cfg(not(test))]
 mod agent_residence;
 // The secrets switch's readiness checks, for the admin surface above and for the CLI's
-// list of installed readers. Its unit tests run in the daemon binary's test build.
-#[cfg(not(test))]
+// list of installed readers.
 pub mod secret_switch_preflight;
 mod supervisor_catalog;
 

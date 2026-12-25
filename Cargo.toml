@@ -3,7 +3,7 @@ resolver = "2"
 members = ["crates/claustrum-model", "crates/claustrum-providers", "crates/credentials-core", "crates/credentials-module", "crates/claustrum-client", "crates/recovery-file"]
 
 [workspace.metadata.release]
-requires_core = "0.25.23"
+requires_core = "0.25.36"
 # The newest store migration. `ck upgrade` copies store.db before an update, and can put
 # program and store back together, only because the release declares this number.
 store_format = 90

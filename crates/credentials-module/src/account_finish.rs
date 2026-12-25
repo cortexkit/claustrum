@@ -311,9 +311,10 @@ impl<S: Step, C: Fn() -> i64 + Send> Watch<S, C> {
 
     /// The file appeared, changed or went away.
     fn start_over(&mut self, modified: Option<SystemTime>) {
-        // After a last word about one request, the file can only hold another one. Without
-        // such a word the same state isn't logged again, so a `ck account` that is too old
-        // for this step gives one line and not one for each request.
+        // A finished, cancelled or missing request isn't asked for again, so a file that
+        // changes after such an answer holds another request, whose state is logged anew.
+        // Otherwise the same state isn't logged again: a `ck account` that is too old for
+        // this step gives one line and not one for each request.
         if self.seen.is_some() && self.due.never() {
             self.logged = None;
         }

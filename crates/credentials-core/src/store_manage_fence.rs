@@ -1,7 +1,7 @@
 //! The expected-incarnation fence that paired-device changes pass to the store
 //! writes behind them.
 //!
-//! A phone reviews one row of `connectors.list` and names that row's `incarnation`
+//! A phone reviews one row of `connectors.list` or `secret.list` and names that row's `incarnation`
 //! in its change. The write checks the name again inside its own transaction, so a
 //! row replaced, removed or turned into a copy while the person was answering the
 //! prompt changes nothing. Desktop's calls pass [`IncarnationFence::NONE`], which
@@ -50,6 +50,35 @@ impl<'a> IncarnationFence<'a> {
             ManageTarget::Absent => Err(StoreOpError::NotFound),
         })
     }
+
+    /// [`Self::check`] for the agent secret `name`. A secret never has a login copy, so
+    /// it is held here or absent.
+    pub(super) fn check_secret(
+        self,
+        conn: &rusqlite::Connection,
+        name: &str,
+    ) -> rusqlite::Result<Result<(), StoreOpError>> {
+        let Some(expected) = self.0 else {
+            return Ok(Ok(()));
+        };
+        Ok(match secret_incarnation(conn, name)? {
+            Some(incarnation) if incarnation == expected => Ok(()),
+            Some(_) => Err(StoreOpError::RowChanged),
+            None => Err(StoreOpError::NotFound),
+        })
+    }
+}
+
+fn secret_incarnation(conn: &rusqlite::Connection, name: &str) -> rusqlite::Result<Option<String>> {
+    if read_schema_version(conn)? < AGENT_SECRET_SCHEMA_VERSION {
+        return Ok(None);
+    }
+    conn.query_row(
+        "SELECT incarnation FROM agent_secrets WHERE name = ?1",
+        [name],
+        |row| row.get(0),
+    )
+    .optional()
 }
 
 /// Where a credential id lives from this vault's point of view.
@@ -100,6 +129,16 @@ impl EncryptedStore {
     /// its fence in its own transaction; this read only answers before a prompt.
     pub fn manage_target(&self, id: &str) -> Result<ManageTarget, StoreOpError> {
         Ok(self.store.with_read(|conn| manage_target(conn, id))?)
+    }
+
+    /// [`Self::manage_target`] for the agent secret `name`: held here, or absent.
+    pub fn manage_secret_target(&self, name: &str) -> Result<ManageTarget, StoreOpError> {
+        Ok(self
+            .store
+            .with_read(|conn| secret_incarnation(conn, name))?
+            .map_or(ManageTarget::Absent, |incarnation| ManageTarget::Local {
+                incarnation,
+            }))
     }
 
     /// Whether `id` is a synced name, so a change to it must carry the reviewed

@@ -2517,10 +2517,10 @@ pub fn apply_with_deposit_identity_and_flow_pins(
     Ok((result, identity))
 }
 
-/// Apply a paired-device change: the six row ops (`logout`, `remove`, `reactivate`,
-/// `set_plan`, `set_charge_basis`, `clear_condition`) refuse inside their own
-/// transaction when the row no longer has `fence`'s incarnation. Other ops ignore the
-/// fence. Desktop callers use [`apply`], which passes none.
+/// Apply a paired-device change: the row ops (`logout`, `remove`, `reactivate`,
+/// `set_plan`, `set_charge_basis`, `clear_condition`, `set_this_computer_only`,
+/// `secret_set_this_computer_only`) refuse inside their own transaction when the row no
+/// longer has `fence`'s incarnation. Other ops ignore the fence. Desktop callers use [`apply`], which passes none.
 pub fn apply_fenced(
     store: &EncryptedStore,
     op: AdminOpBody,
@@ -3339,10 +3339,14 @@ fn apply_inner(
             items,
             ..
         } => {
+            let row = crate::store::ReviewedRow {
+                incarnation: incarnation.as_deref(),
+                fence,
+            };
             if keeps_only_here {
                 store.keep_on_this_computer_only_approved(
                     &credential_id,
-                    incarnation.as_deref(),
+                    row,
                     items.as_deref(),
                     actor,
                     approval,
@@ -3350,7 +3354,7 @@ fn apply_inner(
             } else {
                 store.set_this_computer_only_approved(
                     &credential_id,
-                    incarnation.as_deref(),
+                    row,
                     this_computer_only,
                     actor,
                     approval,
@@ -3739,7 +3743,10 @@ fn apply_inner(
         } => {
             store.set_secret_this_computer_only_approved(
                 &name,
-                incarnation.as_deref(),
+                crate::store::ReviewedRow {
+                    incarnation: incarnation.as_deref(),
+                    fence,
+                },
                 this_computer_only,
                 items.as_deref(),
                 actor,

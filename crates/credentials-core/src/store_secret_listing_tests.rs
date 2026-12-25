@@ -667,3 +667,93 @@ fn secret_worker_agent_vectors_are_emitted_by_real_statements_and_listing() {
         );
     }
 }
+
+/// The phone changes a synced secret with the versions its list shows, so its rows carry
+/// Desktop's `sync` and `sync_conflict`. A paired desktop app's rows don't, and neither
+/// does a secret kept on this computer only.
+#[test]
+fn only_a_phones_secret_list_carries_the_sync_members_desktop_gets() {
+    use crate::federation::{ApproverClass, ApproverDevice, ApproverPairing, PhoneProof};
+    use crate::store::SyncReadContext;
+    use base64::engine::general_purpose::STANDARD;
+    use sha2::{Digest, Sha256};
+    const OWN: &str = "cccccccccccccccccccccccccccccccc";
+    let (_root, store) = list_setup("secret-list-sync");
+    let publish = |owner: &str, item: &str, value: &[u8]| {
+        let material = SecretMaterial::ApiKey(value.to_vec().into());
+        let list = json!({"kind":"list","generation":"1","notes":[],
+            "items":[{"item_id":item,"owner":owner,"name":{"domain":"secret","id":"shared"},
+                "version":1,"created_at_ms":10,"value":{"kind":"agent_api_key",
+                    "scope":{"host":"x.test","path_prefix":"","location":"authorization_bearer"},
+                    "material":STANDARD.encode(agent_secret::deposit_plaintext(&material).expose())}}],
+            "for_you":{"floor":"0","held":[],"deleted":[],"regressed":[],"notes_done":[]}});
+        store
+            .apply_verified_sync_list(
+                &SyncReadContext {
+                    fingerprint: owner,
+                    stream_key: "fixture",
+                    writer_box: owner,
+                    own_box: OWN,
+                    generation: 1,
+                },
+                &serde_json::to_vec(&list).unwrap(),
+            )
+            .unwrap();
+    };
+    let approval_pub = signer()
+        .verifying_key()
+        .to_encoded_point(false)
+        .as_bytes()
+        .to_vec();
+    let app = |op: &PhoneOperation| {
+        store.secret_approver_operation(
+            ApproverDevice {
+                class: ApproverClass::App,
+                fingerprint: FP,
+            },
+            Some(&ApproverPairing {
+                id: "pair-app".into(),
+                approval_key_fingerprint: Some(format!("{:x}", Sha256::digest(&approval_pub))),
+                phone_proof: PhoneProof::Unreported,
+            }),
+            NOW,
+            op,
+            || true,
+            || NOW,
+        )
+    };
+    app(&PhoneOperation::Register {
+        deposit_pub: vec![2; 32],
+        approval_pub: approval_pub.clone(),
+    })
+    .unwrap();
+    publish(&"a".repeat(32), &"1".repeat(32), b"first");
+    for conflicting in [false, true] {
+        if conflicting {
+            publish(&"b".repeat(32), &"2".repeat(32), b"second");
+        }
+        let phone = phone(&store, &PhoneOperation::List, NOW).unwrap();
+        let desktop = store.secret_desktop_list(|| NOW).unwrap();
+        assert_eq!(phone, desktop);
+        let row = &phone["secrets"][0];
+        assert_eq!(
+            row["sync"]["items"].as_array().unwrap().len(),
+            1 + usize::from(conflicting)
+        );
+        assert_eq!(row.get("sync_conflict").is_some(), conflicting);
+        let mut without = phone.clone();
+        let row = without["secrets"][0].as_object_mut().unwrap();
+        row.remove("sync");
+        row.remove("sync_conflict");
+        assert_eq!(app(&PhoneOperation::List).unwrap(), without);
+    }
+    let items = store.sync_items_for("secret", "shared").unwrap().unwrap();
+    let op = serde_json::from_value(json!({"op":"admin.secret_set_this_computer_only","v":1,
+        "name":"shared","this_computer_only":true,"items":items}))
+    .unwrap();
+    let exempt = crate::admin_approval::ApprovalContext::Exempt;
+    crate::admin_ops::apply(&store, op, "fixture", exempt).unwrap();
+    let kept = phone(&store, &PhoneOperation::List, NOW).unwrap();
+    assert_eq!(kept["secrets"][0]["this_computer_only"], true);
+    assert!(kept["secrets"][0].get("sync").is_none(), "{kept}");
+}

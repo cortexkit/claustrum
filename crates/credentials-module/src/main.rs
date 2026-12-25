@@ -4225,6 +4225,7 @@ fn manifest(module_id: &str, launch_nonce_source: Option<LaunchNonceSource>) -> 
             // Secret rules may name a port or an IP address.
             credentials_core::agent_secret::PORT_RULE_CAPABILITY.to_owned(),
             push_keys::CAPABILITY.to_owned(),
+            manage_phone::THIS_COMPUTER_ONLY_CAPABILITY.to_owned(),
             cortexkit_role_agent_data::PROVIDES.to_owned(),
         ],
         requires: Vec::new(),
@@ -5174,6 +5175,7 @@ mod tests {
                 "signature-list/v1",
                 "secret-rule-port/v1",
                 "push-psk/v1",
+                "manage-this-computer-only/v1",
                 "agent-data/v1",
             ]
         );
@@ -5636,6 +5638,14 @@ mod tests {
             (
                 "manage.sync_resolve",
                 "Keep one synced key copy from the phone",
+            ),
+            (
+                "manage.set_this_computer_only",
+                "Keep a key on one computer by phone",
+            ),
+            (
+                "manage.secret_set_this_computer_only",
+                "Keep a secret on one computer by phone",
             ),
         ]
         .into_iter()

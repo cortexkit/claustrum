@@ -19,9 +19,12 @@ statement; for a synced name the vault issues `ck-secret-delete-statement/v2`, w
 No phone-route operation replaces a synced secret's value. `secret.deposit` and
 `key.deposit` add new entries only: a name that already exists is refused (`name_exists`
 for a secret, `exists` for a key). There is no paired-phone list on the phone route
-either; before a delete the phone reads `secret.list`, which each case records first. The
-phone's list carries no sync member: the reviewed set reaches the phone only inside the
-delete statement.
+either; before a delete the phone reads `secret.list`, which each case records first. A
+synced secret's row there carries `sync` with the live versions, and `sync_conflict` while
+two computers have different values, just as on the desktop. A delete doesn't send that
+set: its reviewed set is the one inside the delete statement. The phone sends `sync.items`
+back only to keep a secret on one computer
+([`manage-this-computer-only-v1`](../manage-this-computer-only-v1/README.md)).
 
 ## The rig
 

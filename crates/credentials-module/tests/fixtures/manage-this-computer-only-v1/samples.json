@@ -1,0 +1,1403 @@
+{
+  "capability": "manage-this-computer-only/v1",
+  "manifest": [
+    {
+      "description": "Keep a saved key on this computer only or share it again, after the phone confirms.",
+      "kind": "mutate",
+      "name": "manage.set_this_computer_only",
+      "title": "Keep a key on one computer by phone"
+    },
+    {
+      "description": "Keep a Fonso's secret on this computer only or share it again, after the phone confirms.",
+      "kind": "mutate",
+      "name": "manage.secret_set_this_computer_only",
+      "title": "Keep a secret on one computer by phone"
+    }
+  ],
+  "ops": {
+    "manage.secret_set_this_computer_only": {
+      "refusals": {
+        "approval_declined": {
+          "confirm": {
+            "kind": "operation",
+            "op": "operator.confirm",
+            "operation": "manage.secret_set_this_computer_only",
+            "route_channel": 9,
+            "route_epoch": 3,
+            "summary": "Keep sync-listing-secret on Work MacBook only, and delete it from your other computers."
+          },
+          "given": "The person declines the confirmation on the phone.",
+          "reply": {
+            "body": {
+              "result": {
+                "error": {
+                  "class": "permanent",
+                  "code": "approval_declined",
+                  "reason": "person"
+                }
+              }
+            },
+            "frame": "Response"
+          },
+          "request": {
+            "method": "manage.secret_set_this_computer_only",
+            "params": {
+              "incarnation": "<incarnation>",
+              "items": [
+                {
+                  "item_id": "33333333333333333333333333333333",
+                  "version": 1
+                }
+              ],
+              "name": "sync-listing-secret",
+              "this_computer_only": true
+            }
+          }
+        },
+        "approval_unavailable": {
+          "confirm": {
+            "kind": "operation",
+            "op": "operator.confirm",
+            "operation": "manage.secret_set_this_computer_only",
+            "route_channel": 9,
+            "route_epoch": 3,
+            "summary": "Keep sync-listing-secret on Work MacBook only, and delete it from your other computers."
+          },
+          "given": "The confirmation times out.",
+          "reply": {
+            "body": {
+              "result": {
+                "error": {
+                  "class": "transient",
+                  "code": "approval_unavailable",
+                  "reason": "timeout"
+                }
+              }
+            },
+            "frame": "Response"
+          },
+          "request": {
+            "method": "manage.secret_set_this_computer_only",
+            "params": {
+              "incarnation": "<incarnation>",
+              "items": [
+                {
+                  "item_id": "33333333333333333333333333333333",
+                  "version": 1
+                }
+              ],
+              "name": "sync-listing-secret",
+              "this_computer_only": true
+            }
+          }
+        },
+        "invalid_params.items": {
+          "given": "The row is synced and the body has no items.",
+          "reply": {
+            "body": {
+              "result": {
+                "error": {
+                  "class": "permanent",
+                  "code": "invalid_params"
+                }
+              }
+            },
+            "frame": "Response"
+          },
+          "request": {
+            "method": "manage.secret_set_this_computer_only",
+            "params": {
+              "incarnation": "<incarnation>",
+              "name": "sync-listing-secret",
+              "this_computer_only": true
+            }
+          }
+        },
+        "invalid_params.items_when_clearing": {
+          "given": "Sharing the row, with items: only keeping it here reviews a set.",
+          "reply": {
+            "body": {
+              "result": {
+                "error": {
+                  "class": "permanent",
+                  "code": "invalid_params"
+                }
+              }
+            },
+            "frame": "Response"
+          },
+          "request": {
+            "method": "manage.secret_set_this_computer_only",
+            "params": {
+              "incarnation": "<incarnation>",
+              "items": [
+                {
+                  "item_id": "33333333333333333333333333333333",
+                  "version": 1
+                }
+              ],
+              "name": "sync-listing-secret",
+              "this_computer_only": false
+            }
+          }
+        },
+        "not_found.caller": {
+          "given": "A fed-app: approver is paired like a phone but is not a phone.",
+          "reply": {
+            "body": {
+              "result": {
+                "error": {
+                  "class": "permanent",
+                  "code": "not_found"
+                }
+              }
+            },
+            "frame": "Response"
+          },
+          "request": {
+            "method": "manage.secret_set_this_computer_only",
+            "params": {
+              "incarnation": "<incarnation>",
+              "name": "sync-listing-secret",
+              "this_computer_only": false
+            }
+          }
+        },
+        "not_found.target": {
+          "given": "No row with this name is held on this computer.",
+          "reply": {
+            "body": {
+              "result": {
+                "error": {
+                  "class": "permanent",
+                  "code": "not_found"
+                }
+              }
+            },
+            "frame": "Response"
+          },
+          "request": {
+            "method": "manage.secret_set_this_computer_only",
+            "params": {
+              "incarnation": "<incarnation>",
+              "items": [
+                {
+                  "item_id": "33333333333333333333333333333333",
+                  "version": 1
+                }
+              ],
+              "name": "absent-secret",
+              "this_computer_only": true
+            }
+          }
+        },
+        "pairing_unavailable": {
+          "given": "Callosum's pairing roster can't be read before the deadline.",
+          "reply": {
+            "body": {
+              "result": {
+                "error": {
+                  "class": "transient",
+                  "code": "pairing_unavailable"
+                }
+              }
+            },
+            "frame": "Response"
+          },
+          "request": {
+            "method": "manage.secret_set_this_computer_only",
+            "params": {
+              "incarnation": "<incarnation>",
+              "name": "sync-listing-secret",
+              "this_computer_only": false
+            }
+          }
+        },
+        "phone_not_attested": {
+          "given": "The phone route's build mark is development, not production.",
+          "reply": {
+            "body": {
+              "result": {
+                "error": {
+                  "class": "permanent",
+                  "code": "phone_not_attested"
+                }
+              }
+            },
+            "frame": "Response"
+          },
+          "request": {
+            "method": "manage.secret_set_this_computer_only",
+            "params": {
+              "incarnation": "<incarnation>",
+              "name": "sync-listing-secret",
+              "this_computer_only": false
+            }
+          }
+        },
+        "phone_not_registered": {
+          "given": "The phone is absent from Callosum's pairing roster.",
+          "reply": {
+            "body": {
+              "result": {
+                "error": {
+                  "class": "permanent",
+                  "code": "phone_not_registered"
+                }
+              }
+            },
+            "frame": "Response"
+          },
+          "request": {
+            "method": "manage.secret_set_this_computer_only",
+            "params": {
+              "incarnation": "<incarnation>",
+              "name": "sync-listing-secret",
+              "this_computer_only": false
+            }
+          }
+        },
+        "reviewed_set.stale": {
+          "given": "The items name a version that isn't the row's current one.",
+          "reply": {
+            "body": {
+              "result": {
+                "error": {
+                  "class": "permanent",
+                  "code": "not_found",
+                  "message": "The requested item was not found."
+                }
+              }
+            },
+            "frame": "Response"
+          },
+          "request": {
+            "method": "manage.secret_set_this_computer_only",
+            "params": {
+              "incarnation": "<incarnation>",
+              "items": [
+                {
+                  "item_id": "33333333333333333333333333333333",
+                  "version": 9
+                }
+              ],
+              "name": "sync-listing-secret",
+              "this_computer_only": true
+            }
+          }
+        },
+        "row_changed": {
+          "given": "The row's incarnation differs from the one in the request.",
+          "reply": {
+            "body": {
+              "result": {
+                "error": {
+                  "class": "permanent",
+                  "code": "row_changed",
+                  "message": "The item changed since it was shown. Refresh and try again."
+                }
+              }
+            },
+            "frame": "Response"
+          },
+          "request": {
+            "method": "manage.secret_set_this_computer_only",
+            "params": {
+              "incarnation": "00000000000000000000000000000000",
+              "items": [
+                {
+                  "item_id": "33333333333333333333333333333333",
+                  "version": 1
+                }
+              ],
+              "name": "sync-listing-secret",
+              "this_computer_only": true
+            }
+          }
+        },
+        "statement_outdated": {
+          "confirm": {
+            "kind": "operation",
+            "op": "operator.confirm",
+            "operation": "manage.secret_set_this_computer_only",
+            "route_channel": 9,
+            "route_epoch": 3,
+            "summary": "Keep sync-listing-secret on Work MacBook only."
+          },
+          "given": "The row wasn't synced when the phone read it, so the body has no items. While the question was open, sync brought another computer's row of that name.",
+          "reply": {
+            "body": {
+              "result": {
+                "error": {
+                  "class": "permanent",
+                  "code": "statement_outdated",
+                  "message": "This change predates reviewed sync sets and cannot change a synced name. Nothing changed; update the app and review the name again."
+                }
+              }
+            },
+            "frame": "Response"
+          },
+          "request": {
+            "method": "manage.secret_set_this_computer_only",
+            "params": {
+              "incarnation": "<incarnation>",
+              "name": "sync-listing-secret",
+              "this_computer_only": true
+            }
+          }
+        },
+        "store_error": {
+          "confirm": {
+            "kind": "operation",
+            "op": "operator.confirm",
+            "operation": "manage.secret_set_this_computer_only",
+            "route_channel": 9,
+            "route_epoch": 3,
+            "summary": "Keep sync-listing-secret on Work MacBook only, and delete it from your other computers."
+          },
+          "given": "The confirmation service refuses the vault's request as not permitted.",
+          "reply": {
+            "body": {
+              "result": {
+                "error": {
+                  "class": "transient",
+                  "code": "store_error"
+                }
+              }
+            },
+            "frame": "Response"
+          },
+          "request": {
+            "method": "manage.secret_set_this_computer_only",
+            "params": {
+              "incarnation": "<incarnation>",
+              "items": [
+                {
+                  "item_id": "33333333333333333333333333333333",
+                  "version": 1
+                }
+              ],
+              "name": "sync-listing-secret",
+              "this_computer_only": true
+            }
+          }
+        },
+        "sync_conflict_unresolved": {
+          "given": "This computer saved a value of its own and also looks after a different one, taken over from a computer that was removed. Neither is chosen yet.",
+          "reply": {
+            "body": {
+              "result": {
+                "error": {
+                  "class": "permanent",
+                  "code": "sync_conflict_unresolved",
+                  "message": "Resolve the different synced values before making this change."
+                }
+              }
+            },
+            "frame": "Response"
+          },
+          "request": {
+            "method": "manage.secret_set_this_computer_only",
+            "params": {
+              "incarnation": "<incarnation>",
+              "items": [
+                {
+                  "item_id": "<item_id:own>",
+                  "version": 1
+                },
+                {
+                  "item_id": "<item_id:taken-over>",
+                  "version": 1
+                }
+              ],
+              "name": "sync-listing-secret",
+              "this_computer_only": true
+            }
+          }
+        },
+        "sync_not_ready": {
+          "given": "This computer's secrets_sync is off.",
+          "reply": {
+            "body": {
+              "result": {
+                "error": {
+                  "class": "transient",
+                  "code": "sync_not_ready"
+                }
+              }
+            },
+            "frame": "Response"
+          },
+          "request": {
+            "method": "manage.secret_set_this_computer_only",
+            "params": {
+              "incarnation": "<incarnation>",
+              "name": "sync-listing-secret",
+              "this_computer_only": false
+            }
+          }
+        },
+        "sync_update_needed": {
+          "given": "A newer vault on another computer changed the row in a way this one can't read.",
+          "reply": {
+            "body": {
+              "result": {
+                "error": {
+                  "class": "permanent",
+                  "code": "sync_update_needed",
+                  "message": "This key was changed by a newer CortexKit on another of your computers. Update CortexKit here first."
+                }
+              }
+            },
+            "frame": "Response"
+          },
+          "request": {
+            "method": "manage.secret_set_this_computer_only",
+            "params": {
+              "incarnation": "<incarnation>",
+              "items": [
+                {
+                  "item_id": "33333333333333333333333333333333",
+                  "version": 1
+                }
+              ],
+              "name": "sync-listing-secret",
+              "this_computer_only": true
+            }
+          }
+        },
+        "this_computer_only_not_applicable": {
+          "given": "The secret is for a program on this computer, which sync never shares.",
+          "reply": {
+            "body": {
+              "result": {
+                "error": {
+                  "class": "permanent",
+                  "code": "this_computer_only_not_applicable",
+                  "message": "The vault refused the operation."
+                }
+              }
+            },
+            "frame": "Response"
+          },
+          "request": {
+            "method": "manage.secret_set_this_computer_only",
+            "params": {
+              "incarnation": "<incarnation>",
+              "name": "admin-password",
+              "this_computer_only": true
+            }
+          }
+        }
+      },
+      "success": {
+        "clear": {
+          "confirm": {
+            "kind": "operation",
+            "op": "operator.confirm",
+            "operation": "manage.secret_set_this_computer_only",
+            "route_channel": 9,
+            "route_epoch": 3,
+            "summary": "Share sync-listing-secret with all your computers."
+          },
+          "given": "The row is kept on this computer only; the phone confirms sharing it.",
+          "reply": {
+            "body": {
+              "result": {
+                "this_computer_only": false
+              }
+            },
+            "frame": "Response"
+          },
+          "request": {
+            "method": "manage.secret_set_this_computer_only",
+            "params": {
+              "incarnation": "<incarnation>",
+              "name": "sync-listing-secret",
+              "this_computer_only": false
+            }
+          }
+        },
+        "clear.already_shared": {
+          "given": "The row is already shared, so the phone isn't asked.",
+          "reply": {
+            "body": {
+              "result": {
+                "this_computer_only": false
+              }
+            },
+            "frame": "Response"
+          },
+          "request": {
+            "method": "manage.secret_set_this_computer_only",
+            "params": {
+              "incarnation": "<incarnation>",
+              "name": "sync-listing-secret",
+              "this_computer_only": false
+            }
+          }
+        },
+        "set.already_set": {
+          "given": "The same request again, as after a lost reply: the row is already kept here, so the phone isn't asked and nothing changes.",
+          "reply": {
+            "body": {
+              "result": {
+                "this_computer_only": true
+              }
+            },
+            "frame": "Response"
+          },
+          "request": {
+            "method": "manage.secret_set_this_computer_only",
+            "params": {
+              "incarnation": "<incarnation>",
+              "items": [
+                {
+                  "item_id": "33333333333333333333333333333333",
+                  "version": 1
+                }
+              ],
+              "name": "sync-listing-secret",
+              "this_computer_only": true
+            }
+          }
+        },
+        "set.copies_elsewhere": {
+          "confirm": {
+            "kind": "operation",
+            "op": "operator.confirm",
+            "operation": "manage.secret_set_this_computer_only",
+            "route_channel": 9,
+            "route_epoch": 3,
+            "summary": "Keep sync-listing-secret on Work MacBook only, and delete it from your other computers."
+          },
+          "given": "Another computer saved the row and this one has a copy; the phone confirms. The other computer deletes its original.",
+          "reply": {
+            "body": {
+              "result": {
+                "this_computer_only": true
+              }
+            },
+            "frame": "Response"
+          },
+          "request": {
+            "method": "manage.secret_set_this_computer_only",
+            "params": {
+              "incarnation": "<incarnation>",
+              "items": [
+                {
+                  "item_id": "33333333333333333333333333333333",
+                  "version": 1
+                }
+              ],
+              "name": "sync-listing-secret",
+              "this_computer_only": true
+            }
+          }
+        },
+        "set.never_synced": {
+          "confirm": {
+            "kind": "operation",
+            "op": "operator.confirm",
+            "operation": "manage.secret_set_this_computer_only",
+            "route_channel": 9,
+            "route_epoch": 3,
+            "summary": "Keep sync-listing-secret on Work MacBook only."
+          },
+          "given": "The row never synced, so the body has no items; the phone confirms.",
+          "reply": {
+            "body": {
+              "result": {
+                "this_computer_only": true
+              }
+            },
+            "frame": "Response"
+          },
+          "request": {
+            "method": "manage.secret_set_this_computer_only",
+            "params": {
+              "incarnation": "<incarnation>",
+              "name": "sync-listing-secret",
+              "this_computer_only": true
+            }
+          }
+        },
+        "set.other_values_elsewhere": {
+          "confirm": {
+            "kind": "operation",
+            "op": "operator.confirm",
+            "operation": "manage.secret_set_this_computer_only",
+            "route_channel": 9,
+            "route_epoch": 3,
+            "summary": "Keep sync-listing-secret on Work MacBook only. Your other computers keep their own keys of that name."
+          },
+          "given": "Two other computers saved different values under this name, and this one uses the first; the phone confirms. The other computers keep theirs.",
+          "reply": {
+            "body": {
+              "result": {
+                "this_computer_only": true
+              }
+            },
+            "frame": "Response"
+          },
+          "request": {
+            "method": "manage.secret_set_this_computer_only",
+            "params": {
+              "incarnation": "<incarnation>",
+              "items": [
+                {
+                  "item_id": "33333333333333333333333333333333",
+                  "version": 1
+                },
+                {
+                  "item_id": "44444444444444444444444444444444",
+                  "version": 1
+                }
+              ],
+              "name": "sync-listing-secret",
+              "this_computer_only": true
+            }
+          }
+        },
+        "set.sync_off": {
+          "confirm": {
+            "kind": "operation",
+            "op": "operator.confirm",
+            "operation": "manage.secret_set_this_computer_only",
+            "route_channel": 9,
+            "route_epoch": 3,
+            "summary": "Keep sync-listing-secret on Work MacBook only, and delete it from your other computers."
+          },
+          "given": "This computer's secrets_sync is off; the phone confirms. The other computer deletes its original once sync is on again.",
+          "reply": {
+            "body": {
+              "result": {
+                "this_computer_only": true
+              }
+            },
+            "frame": "Response"
+          },
+          "request": {
+            "method": "manage.secret_set_this_computer_only",
+            "params": {
+              "incarnation": "<incarnation>",
+              "items": [
+                {
+                  "item_id": "33333333333333333333333333333333",
+                  "version": 1
+                }
+              ],
+              "name": "sync-listing-secret",
+              "this_computer_only": true
+            }
+          }
+        }
+      }
+    },
+    "manage.set_this_computer_only": {
+      "refusals": {
+        "approval_declined": {
+          "confirm": {
+            "kind": "operation",
+            "op": "operator.confirm",
+            "operation": "manage.set_this_computer_only",
+            "route_channel": 9,
+            "route_epoch": 3,
+            "summary": "Keep OpenAI (manage-fixture) on Work MacBook only, and delete it from your other computers."
+          },
+          "given": "The person declines the confirmation on the phone.",
+          "reply": {
+            "body": {
+              "result": {
+                "error": {
+                  "class": "permanent",
+                  "code": "approval_declined",
+                  "reason": "person"
+                }
+              }
+            },
+            "frame": "Response"
+          },
+          "request": {
+            "method": "manage.set_this_computer_only",
+            "params": {
+              "credential_id": "apikey:openai:manage-fixture",
+              "incarnation": "<incarnation>",
+              "items": [
+                {
+                  "item_id": "11111111111111111111111111111111",
+                  "version": 1
+                }
+              ],
+              "this_computer_only": true
+            }
+          }
+        },
+        "approval_unavailable": {
+          "confirm": {
+            "kind": "operation",
+            "op": "operator.confirm",
+            "operation": "manage.set_this_computer_only",
+            "route_channel": 9,
+            "route_epoch": 3,
+            "summary": "Keep OpenAI (manage-fixture) on Work MacBook only, and delete it from your other computers."
+          },
+          "given": "The confirmation times out.",
+          "reply": {
+            "body": {
+              "result": {
+                "error": {
+                  "class": "transient",
+                  "code": "approval_unavailable",
+                  "reason": "timeout"
+                }
+              }
+            },
+            "frame": "Response"
+          },
+          "request": {
+            "method": "manage.set_this_computer_only",
+            "params": {
+              "credential_id": "apikey:openai:manage-fixture",
+              "incarnation": "<incarnation>",
+              "items": [
+                {
+                  "item_id": "11111111111111111111111111111111",
+                  "version": 1
+                }
+              ],
+              "this_computer_only": true
+            }
+          }
+        },
+        "invalid_params.items": {
+          "given": "The row is synced and the body has no items.",
+          "reply": {
+            "body": {
+              "result": {
+                "error": {
+                  "class": "permanent",
+                  "code": "invalid_params"
+                }
+              }
+            },
+            "frame": "Response"
+          },
+          "request": {
+            "method": "manage.set_this_computer_only",
+            "params": {
+              "credential_id": "apikey:openai:manage-fixture",
+              "incarnation": "<incarnation>",
+              "this_computer_only": true
+            }
+          }
+        },
+        "invalid_params.items_when_clearing": {
+          "given": "Sharing the row, with items: only keeping it here reviews a set.",
+          "reply": {
+            "body": {
+              "result": {
+                "error": {
+                  "class": "permanent",
+                  "code": "invalid_params"
+                }
+              }
+            },
+            "frame": "Response"
+          },
+          "request": {
+            "method": "manage.set_this_computer_only",
+            "params": {
+              "credential_id": "apikey:openai:manage-fixture",
+              "incarnation": "<incarnation>",
+              "items": [
+                {
+                  "item_id": "11111111111111111111111111111111",
+                  "version": 1
+                }
+              ],
+              "this_computer_only": false
+            }
+          }
+        },
+        "manage_home_elsewhere": {
+          "given": "The id is a copy of a sign-in made on another computer.",
+          "reply": {
+            "body": {
+              "result": {
+                "error": {
+                  "class": "permanent",
+                  "code": "manage_home_elsewhere",
+                  "detail": {
+                    "home_computer": "fed-computer:0123456789abcdef0123456789abcdef"
+                  }
+                }
+              }
+            },
+            "frame": "Response"
+          },
+          "request": {
+            "method": "manage.set_this_computer_only",
+            "params": {
+              "credential_id": "oauth:anthropic:manage-copy",
+              "incarnation": "<incarnation>",
+              "this_computer_only": true
+            }
+          }
+        },
+        "not_found.caller": {
+          "given": "A fed-app: approver is paired like a phone but is not a phone.",
+          "reply": {
+            "body": {
+              "result": {
+                "error": {
+                  "class": "permanent",
+                  "code": "not_found"
+                }
+              }
+            },
+            "frame": "Response"
+          },
+          "request": {
+            "method": "manage.set_this_computer_only",
+            "params": {
+              "credential_id": "apikey:openai:manage-fixture",
+              "incarnation": "<incarnation>",
+              "this_computer_only": false
+            }
+          }
+        },
+        "not_found.target": {
+          "given": "No row with this name is held on this computer.",
+          "reply": {
+            "body": {
+              "result": {
+                "error": {
+                  "class": "permanent",
+                  "code": "not_found"
+                }
+              }
+            },
+            "frame": "Response"
+          },
+          "request": {
+            "method": "manage.set_this_computer_only",
+            "params": {
+              "credential_id": "apikey:manage-absent",
+              "incarnation": "<incarnation>",
+              "items": [
+                {
+                  "item_id": "11111111111111111111111111111111",
+                  "version": 1
+                }
+              ],
+              "this_computer_only": true
+            }
+          }
+        },
+        "pairing_unavailable": {
+          "given": "Callosum's pairing roster can't be read before the deadline.",
+          "reply": {
+            "body": {
+              "result": {
+                "error": {
+                  "class": "transient",
+                  "code": "pairing_unavailable"
+                }
+              }
+            },
+            "frame": "Response"
+          },
+          "request": {
+            "method": "manage.set_this_computer_only",
+            "params": {
+              "credential_id": "apikey:openai:manage-fixture",
+              "incarnation": "<incarnation>",
+              "this_computer_only": false
+            }
+          }
+        },
+        "phone_not_attested": {
+          "given": "The phone route's build mark is development, not production.",
+          "reply": {
+            "body": {
+              "result": {
+                "error": {
+                  "class": "permanent",
+                  "code": "phone_not_attested"
+                }
+              }
+            },
+            "frame": "Response"
+          },
+          "request": {
+            "method": "manage.set_this_computer_only",
+            "params": {
+              "credential_id": "apikey:openai:manage-fixture",
+              "incarnation": "<incarnation>",
+              "this_computer_only": false
+            }
+          }
+        },
+        "phone_not_registered": {
+          "given": "The phone is absent from Callosum's pairing roster.",
+          "reply": {
+            "body": {
+              "result": {
+                "error": {
+                  "class": "permanent",
+                  "code": "phone_not_registered"
+                }
+              }
+            },
+            "frame": "Response"
+          },
+          "request": {
+            "method": "manage.set_this_computer_only",
+            "params": {
+              "credential_id": "apikey:openai:manage-fixture",
+              "incarnation": "<incarnation>",
+              "this_computer_only": false
+            }
+          }
+        },
+        "reviewed_set.stale": {
+          "given": "The items name a version that isn't the row's current one.",
+          "reply": {
+            "body": {
+              "result": {
+                "error": {
+                  "class": "permanent",
+                  "code": "not_found",
+                  "message": "The requested item was not found."
+                }
+              }
+            },
+            "frame": "Response"
+          },
+          "request": {
+            "method": "manage.set_this_computer_only",
+            "params": {
+              "credential_id": "apikey:openai:manage-fixture",
+              "incarnation": "<incarnation>",
+              "items": [
+                {
+                  "item_id": "11111111111111111111111111111111",
+                  "version": 9
+                }
+              ],
+              "this_computer_only": true
+            }
+          }
+        },
+        "row_changed": {
+          "given": "The row's incarnation differs from the one in the request.",
+          "reply": {
+            "body": {
+              "result": {
+                "error": {
+                  "class": "permanent",
+                  "code": "row_changed",
+                  "message": "The item changed since it was shown. Refresh and try again."
+                }
+              }
+            },
+            "frame": "Response"
+          },
+          "request": {
+            "method": "manage.set_this_computer_only",
+            "params": {
+              "credential_id": "apikey:openai:manage-fixture",
+              "incarnation": "00000000000000000000000000000000",
+              "items": [
+                {
+                  "item_id": "11111111111111111111111111111111",
+                  "version": 1
+                }
+              ],
+              "this_computer_only": true
+            }
+          }
+        },
+        "statement_outdated": {
+          "confirm": {
+            "kind": "operation",
+            "op": "operator.confirm",
+            "operation": "manage.set_this_computer_only",
+            "route_channel": 9,
+            "route_epoch": 3,
+            "summary": "Keep OpenAI (manage-fixture) on Work MacBook only."
+          },
+          "given": "The row wasn't synced when the phone read it, so the body has no items. While the question was open, sync brought another computer's row of that name.",
+          "reply": {
+            "body": {
+              "result": {
+                "error": {
+                  "class": "permanent",
+                  "code": "statement_outdated",
+                  "message": "This change predates reviewed sync sets and cannot change a synced name. Nothing changed; update the app and review the name again."
+                }
+              }
+            },
+            "frame": "Response"
+          },
+          "request": {
+            "method": "manage.set_this_computer_only",
+            "params": {
+              "credential_id": "apikey:openai:manage-fixture",
+              "incarnation": "<incarnation>",
+              "this_computer_only": true
+            }
+          }
+        },
+        "store_error": {
+          "confirm": {
+            "kind": "operation",
+            "op": "operator.confirm",
+            "operation": "manage.set_this_computer_only",
+            "route_channel": 9,
+            "route_epoch": 3,
+            "summary": "Keep OpenAI (manage-fixture) on Work MacBook only, and delete it from your other computers."
+          },
+          "given": "The confirmation service refuses the vault's request as not permitted.",
+          "reply": {
+            "body": {
+              "result": {
+                "error": {
+                  "class": "transient",
+                  "code": "store_error"
+                }
+              }
+            },
+            "frame": "Response"
+          },
+          "request": {
+            "method": "manage.set_this_computer_only",
+            "params": {
+              "credential_id": "apikey:openai:manage-fixture",
+              "incarnation": "<incarnation>",
+              "items": [
+                {
+                  "item_id": "11111111111111111111111111111111",
+                  "version": 1
+                }
+              ],
+              "this_computer_only": true
+            }
+          }
+        },
+        "sync_conflict_unresolved": {
+          "given": "This computer saved a value of its own and also looks after a different one, taken over from a computer that was removed. Neither is chosen yet.",
+          "reply": {
+            "body": {
+              "result": {
+                "error": {
+                  "class": "permanent",
+                  "code": "sync_conflict_unresolved",
+                  "message": "Resolve the different synced values before making this change."
+                }
+              }
+            },
+            "frame": "Response"
+          },
+          "request": {
+            "method": "manage.set_this_computer_only",
+            "params": {
+              "credential_id": "apikey:openai:manage-fixture",
+              "incarnation": "<incarnation>",
+              "items": [
+                {
+                  "item_id": "<item_id:own>",
+                  "version": 1
+                },
+                {
+                  "item_id": "<item_id:taken-over>",
+                  "version": 1
+                }
+              ],
+              "this_computer_only": true
+            }
+          }
+        },
+        "sync_not_ready": {
+          "given": "This computer's secrets_sync is off.",
+          "reply": {
+            "body": {
+              "result": {
+                "error": {
+                  "class": "transient",
+                  "code": "sync_not_ready"
+                }
+              }
+            },
+            "frame": "Response"
+          },
+          "request": {
+            "method": "manage.set_this_computer_only",
+            "params": {
+              "credential_id": "apikey:openai:manage-fixture",
+              "incarnation": "<incarnation>",
+              "this_computer_only": false
+            }
+          }
+        },
+        "sync_update_needed": {
+          "given": "A newer vault on another computer changed the row in a way this one can't read.",
+          "reply": {
+            "body": {
+              "result": {
+                "error": {
+                  "class": "permanent",
+                  "code": "sync_update_needed",
+                  "message": "This key was changed by a newer CortexKit on another of your computers. Update CortexKit here first."
+                }
+              }
+            },
+            "frame": "Response"
+          },
+          "request": {
+            "method": "manage.set_this_computer_only",
+            "params": {
+              "credential_id": "apikey:sync-listing",
+              "incarnation": "<incarnation>",
+              "items": [
+                {
+                  "item_id": "11111111111111111111111111111111",
+                  "version": 1
+                }
+              ],
+              "this_computer_only": true
+            }
+          }
+        },
+        "this_computer_only_not_applicable": {
+          "given": "The row is a sign-in made in the browser, which sync never shares.",
+          "reply": {
+            "body": {
+              "result": {
+                "error": {
+                  "class": "permanent",
+                  "code": "this_computer_only_not_applicable",
+                  "message": "The vault refused the operation."
+                }
+              }
+            },
+            "frame": "Response"
+          },
+          "request": {
+            "method": "manage.set_this_computer_only",
+            "params": {
+              "credential_id": "oauth:anthropic:manage-kept-login",
+              "incarnation": "<incarnation>",
+              "this_computer_only": true
+            }
+          }
+        }
+      },
+      "success": {
+        "clear": {
+          "confirm": {
+            "kind": "operation",
+            "op": "operator.confirm",
+            "operation": "manage.set_this_computer_only",
+            "route_channel": 9,
+            "route_epoch": 3,
+            "summary": "Share OpenAI (manage-fixture) with all your computers."
+          },
+          "given": "The row is kept on this computer only; the phone confirms sharing it.",
+          "reply": {
+            "body": {
+              "result": {
+                "this_computer_only": false
+              }
+            },
+            "frame": "Response"
+          },
+          "request": {
+            "method": "manage.set_this_computer_only",
+            "params": {
+              "credential_id": "apikey:openai:manage-fixture",
+              "incarnation": "<incarnation>",
+              "this_computer_only": false
+            }
+          }
+        },
+        "clear.already_shared": {
+          "given": "The row is already shared, so the phone isn't asked.",
+          "reply": {
+            "body": {
+              "result": {
+                "this_computer_only": false
+              }
+            },
+            "frame": "Response"
+          },
+          "request": {
+            "method": "manage.set_this_computer_only",
+            "params": {
+              "credential_id": "apikey:openai:manage-fixture",
+              "incarnation": "<incarnation>",
+              "this_computer_only": false
+            }
+          }
+        },
+        "set.already_set": {
+          "given": "The same request again, as after a lost reply: the row is already kept here, so the phone isn't asked and nothing changes.",
+          "reply": {
+            "body": {
+              "result": {
+                "this_computer_only": true
+              }
+            },
+            "frame": "Response"
+          },
+          "request": {
+            "method": "manage.set_this_computer_only",
+            "params": {
+              "credential_id": "apikey:openai:manage-fixture",
+              "incarnation": "<incarnation>",
+              "items": [
+                {
+                  "item_id": "11111111111111111111111111111111",
+                  "version": 1
+                }
+              ],
+              "this_computer_only": true
+            }
+          }
+        },
+        "set.copies_elsewhere": {
+          "confirm": {
+            "kind": "operation",
+            "op": "operator.confirm",
+            "operation": "manage.set_this_computer_only",
+            "route_channel": 9,
+            "route_epoch": 3,
+            "summary": "Keep OpenAI (manage-fixture) on Work MacBook only, and delete it from your other computers."
+          },
+          "given": "Another computer saved the row and this one has a copy; the phone confirms. The other computer deletes its original.",
+          "reply": {
+            "body": {
+              "result": {
+                "this_computer_only": true
+              }
+            },
+            "frame": "Response"
+          },
+          "request": {
+            "method": "manage.set_this_computer_only",
+            "params": {
+              "credential_id": "apikey:openai:manage-fixture",
+              "incarnation": "<incarnation>",
+              "items": [
+                {
+                  "item_id": "11111111111111111111111111111111",
+                  "version": 1
+                }
+              ],
+              "this_computer_only": true
+            }
+          }
+        },
+        "set.never_synced": {
+          "confirm": {
+            "kind": "operation",
+            "op": "operator.confirm",
+            "operation": "manage.set_this_computer_only",
+            "route_channel": 9,
+            "route_epoch": 3,
+            "summary": "Keep OpenAI (manage-fixture) on Work MacBook only."
+          },
+          "given": "The row never synced, so the body has no items; the phone confirms.",
+          "reply": {
+            "body": {
+              "result": {
+                "this_computer_only": true
+              }
+            },
+            "frame": "Response"
+          },
+          "request": {
+            "method": "manage.set_this_computer_only",
+            "params": {
+              "credential_id": "apikey:openai:manage-fixture",
+              "incarnation": "<incarnation>",
+              "this_computer_only": true
+            }
+          }
+        },
+        "set.other_values_elsewhere": {
+          "confirm": {
+            "kind": "operation",
+            "op": "operator.confirm",
+            "operation": "manage.set_this_computer_only",
+            "route_channel": 9,
+            "route_epoch": 3,
+            "summary": "Keep OpenAI (manage-fixture) on Work MacBook only. Your other computers keep their own keys of that name."
+          },
+          "given": "Two other computers saved different values under this name, and this one uses the first; the phone confirms. The other computers keep theirs.",
+          "reply": {
+            "body": {
+              "result": {
+                "this_computer_only": true
+              }
+            },
+            "frame": "Response"
+          },
+          "request": {
+            "method": "manage.set_this_computer_only",
+            "params": {
+              "credential_id": "apikey:openai:manage-fixture",
+              "incarnation": "<incarnation>",
+              "items": [
+                {
+                  "item_id": "11111111111111111111111111111111",
+                  "version": 1
+                },
+                {
+                  "item_id": "22222222222222222222222222222222",
+                  "version": 1
+                }
+              ],
+              "this_computer_only": true
+            }
+          }
+        },
+        "set.sync_off": {
+          "confirm": {
+            "kind": "operation",
+            "op": "operator.confirm",
+            "operation": "manage.set_this_computer_only",
+            "route_channel": 9,
+            "route_epoch": 3,
+            "summary": "Keep OpenAI (manage-fixture) on Work MacBook only, and delete it from your other computers."
+          },
+          "given": "This computer's secrets_sync is off; the phone confirms. The other computer deletes its original once sync is on again.",
+          "reply": {
+            "body": {
+              "result": {
+                "this_computer_only": true
+              }
+            },
+            "frame": "Response"
+          },
+          "request": {
+            "method": "manage.set_this_computer_only",
+            "params": {
+              "credential_id": "apikey:openai:manage-fixture",
+              "incarnation": "<incarnation>",
+              "items": [
+                {
+                  "item_id": "11111111111111111111111111111111",
+                  "version": 1
+                }
+              ],
+              "this_computer_only": true
+            }
+          }
+        }
+      }
+    }
+  },
+  "v": "ck-manage-this-computer-only-samples/v1"
+}

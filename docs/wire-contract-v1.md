@@ -1877,7 +1877,9 @@ one HMAC audit row with op `set_this_computer_only` and target
 `this_computer_only:<credential-id>|<old 0/1>|<new 0/1>`. Clearing a set mark allows
 the key to sync to every computer and requires `operator.confirm` at Careful or
 Locked. Clearing behaves the same in v1 and v2; `items` is accepted only when v2
-sets the mark, and is otherwise `invalid_params/permanent`.
+sets the mark, and is otherwise `invalid_params/permanent`. A paired phone makes the
+same change with `manage.set_this_computer_only`, whose counterpart is v2 (see
+[Phone changes](#phone-changes-manage)).
 
 #### v1: mark a key that has not synced
 
@@ -2006,7 +2008,9 @@ value does nothing and writes no audit row. A change writes one audit row with o
 transaction and is never published. A local-program secret with the mark refuses
 `this_computer_only_not_applicable/permanent`. `ck auth secret put` sends v3
 only with `--this-computer-only`; `ck auth secret this-computer-only --name
-<name> [--off]` sends the setter and reads the reviewed set itself. `ck auth
+<name> [--off]` sends the setter and reads the reviewed set itself. A paired phone's
+counterpart is `manage.secret_set_this_computer_only` (see
+[Phone changes](#phone-changes-manage)). `ck auth
 secret list` ends a marked secret's line with `(this computer only)`. The
 trusted desktop's `operator.op` offers the setter and `admin.secret_put` v3; see
 [§ 20](#20-operatorop--desktop-vault-operations).
@@ -4532,7 +4536,8 @@ exposes values in listings or diagnostics.
 
 An existing eligible name is synced once the vault has a Computer Box ID and
 the name has a live sync item; before that, listings omit `sync` and changes
-remain local. A synced row on trusted Desktop `secret.list` or `connectors.list`,
+remain local. A synced row on trusted Desktop `secret.list` or `connectors.list`, on a
+paired phone's `secret.list`, on
 authenticated `admin.status`, or `ck auth list --json` carries
 `sync: {items: [{item_id, version, owner, created_at_ms, in_use}]}`, even when
 it has only one item. It also carries `update_needed: true` if a newer vault changed the
@@ -4572,8 +4577,8 @@ Exactly one, the item being served, also carries `in_use: true`; other
 candidates omit `in_use`. List every live candidate, including the one being
 served. Candidate values and value digests are never listed.
 
-The member appears on `result.secrets[]` for the [trusted desktop
-`secret.list`](#secretlist), on `result.rows[]` for [`connectors.list`](#16-vault-connectors-connectorslist-connectorswatch),
+The member appears on `result.secrets[]` for the [trusted desktop's and the paired
+phone's `secret.list`](#secretlist), on `result.rows[]` for [`connectors.list`](#16-vault-connectors-connectorslist-connectorswatch),
 and on `result.credentials[]` for authenticated `admin.status` (including
 [`operator.op`](#20-operatorop--desktop-vault-operations)). `ck auth list --json`
 passes it through on `credentials[]`. The human `ck auth list` and `ck auth secret list`
@@ -4663,7 +4668,7 @@ an empty array or `null`. Show that the change reaches all the person's computer
 This applies to `admin.remove`, `admin.secret_delete`, `admin.set_category`,
 `admin.set_providers`, `admin.set_plan`, `admin.set_charge_basis` (v2 and v3),
 `admin.set_this_computer_only` v2 and `admin.secret_set_this_computer_only` when
-setting the mark,
+setting the mark (and so for their phone counterparts, which take the set in any order),
 replacement modes of `admin.store` (including a v3 marked replacement) and
 `admin.store_with_media_choice`, `admin.store_with_identity_policy`, and
 replacement `key.create` and key-mode `login.start`. CLI changes read and send the
@@ -5509,9 +5514,10 @@ Grant revocation is unsigned, but still requires the phone preflight.
 
 ### Phone changes: `manage.*`
 
-A paired phone changes this vault's own sign-ins and keys with eight operations. Each
-body is the Desktop counterpart's body without `v`, plus the row's `incarnation` from
-the `connectors.list` reply the person acted on. The change runs the counterpart's
+A paired phone changes this vault's own sign-ins, keys and Fonsos' secrets with ten
+operations. Each body is the Desktop counterpart's body without `v`, plus the row's
+`incarnation` from the `connectors.list` reply (`secret.list` for a secret) the person
+acted on. The change runs the counterpart's
 own code (its safety level, grant protection and audit chain); the audit actor is
 `operator_device:fed-phone:<fingerprint>`. Each returns its counterpart's success
 reply unchanged.
@@ -5526,6 +5532,8 @@ reply unchanged.
 | `manage.clear_condition` | `credential_id`, `incarnation` | `admin.clear_condition` | always |
 | `manage.revoke_grant` | `grant_id`: a `cg_` id from a row's `permissions` | Approvals' `permissions.revoke` for a non-`fleet:` id; success is `{"outcome":"revoked"}` | always |
 | `manage.sync_resolve` | `id`, `keep`, `candidates` | `admin.sync_resolve` | always |
+| `manage.set_this_computer_only` | `credential_id`, `incarnation`, `this_computer_only` (boolean), `items`² | `admin.set_this_computer_only` (v2) | always |
+| `manage.secret_set_this_computer_only` | `name`, `incarnation`, `this_computer_only` (boolean), `items`² | `admin.secret_set_this_computer_only` (v1) | always |
 
 `candidates` holds the reviewed `{item_id, version}` pairs, 2 to 256 with unique ids. On
 this route the order of `candidates` and `items` doesn't matter; vaults up to `b81d0ee5`
@@ -5536,6 +5544,21 @@ synced name and refused `invalid_params` when it isn't. `items` on `logout`,
 `reactivate` or `clear_condition` is `invalid_params`. The phone sends `items`
 exactly when the `connectors.list` row it acts on carries a `sync` member, copying
 `sync.items` as `{item_id, version}`; a this-computer-only row has no `sync`.
+
+² The same set, from the row's `sync.items` on `connectors.list` or `secret.list`. It is
+required when `this_computer_only` is `true` and the row is a synced name, and refused
+`invalid_params` when the row isn't one or when `this_computer_only` is `false`.
+
+The two this-computer-only operations keep a saved key or a Fonso's secret on the
+computer the phone sends the request to (`true`), or share it with all the person's
+computers again (`false`). A vault that serves both lists the capability
+`manage-this-computer-only/v1` under `capabilities.provides`. The phone is asked in both
+directions at every safety level: keeping can delete the copies on other computers, and
+sharing hands the value to all of them. A row that already has the requested value
+answers success without asking the phone and without an audit row, and its `items` aren't
+compared, so a request can be sent again after a lost reply; the row and its
+`incarnation` must still match. Recorded samples:
+[`manage-this-computer-only-v1`](../crates/credentials-module/tests/fixtures/manage-this-computer-only-v1/README.md).
 
 After a lost `manage.sync_resolve` reply, read `connectors.list` again (recorded
 before/after rows are in
@@ -5582,13 +5605,20 @@ Checks run in this order and the first failure answers:
    `phone_not_registered` for an absent device);
 4. the route's `peer_build` is exactly `"production"` (`phone_not_attested`);
 5. this computer's sync can exchange items: the member gate is on, login sharing is
-   not off and `secrets_sync` is on (`sync_not_ready`);
+   not off and `secrets_sync` is on (`sync_not_ready`). Each operation says whether it
+   needs this. All do, except the two this-computer-only operations with
+   `this_computer_only: true`: that only takes the row out of sync, so it works while
+   sync is off, and the delete notes for the other computers wait until it is on again.
+   Sharing a row promises a copy on every computer, so it needs sync;
 6. the body has exactly the keys above, no `v`, `op` or bearer (`invalid_params`);
 7. the row is held here as a row or a copy, the grant is a visible `cg_` grant, or the
    name has a live same-name choice (`not_found`); `items` presence (`invalid_params`);
-8. a sign-in copy (`manage_home_elsewhere`, for the six row operations only);
+8. a sign-in copy (`manage_home_elsewhere`, for the operations that name a
+   `connectors.list` row by `id` or `credential_id`; not `sync_resolve`);
 9. the row's `incarnation` (`row_changed`) and the reviewed set (the Desktop
-   counterpart's codes), then the counterpart's own pre-checks;
+   counterpart's codes), then the counterpart's own pre-checks. The this-computer-only
+   operations check `this_computer_only_not_applicable` before the set, and answer
+   success here when the row already has the requested value;
 10. the safety level's planned access changes (no level refuses these operations);
 11. the phone's confirmation;
 12. the change, in one transaction that checks the incarnation, copy and reviewed set
@@ -5608,6 +5638,7 @@ Every refusal is a `Response` whose result is `{"error":{"code","class",...}}`:
 | `manage_home_elsewhere` | `permanent` | the row is a copy; `error.detail` is `{"home_computer":"fed-computer:<32 hex>"}` |
 | `row_changed` | `permanent` | the row's `incarnation` differs from the request |
 | reviewed-set codes | as Desktop | a stale or conflicting set: `not_found`, `statement_outdated`, `sync_conflict_unresolved`; `sync_update_needed` |
+| `this_computer_only_not_applicable` | `permanent` | a this-computer-only operation on a row that sync never shares: a sign-in made in the browser, a signing key, a local-program secret |
 | `approval_declined` | `permanent` | the person declined; `error.reason`, optional `error.retry_after_ms` |
 | `approval_unavailable` | `transient` | timed out, a non-`confirmed` outcome or no `operator.confirm`; `error.reason` |
 | `store_error` | `transient` | the confirmation path's store failure |
@@ -5632,6 +5663,9 @@ permission is named by its holder's label: an enrolled consumer's display name, 
 the module's `display_name` from the daemon's `catalog.list` (read only for a
 module holder), else `<principal id> access to <subject>`. A same-name choice names
 the kept copy's computer and UTC date, with no time of day, and lists no versions.
+Keeping a row on this computer says "delete it from your other computers" only when they
+delete it: when the live values differ, the other computers keep theirs and the summary
+says so. A secret is named by its name.
 For example:
 
 | op | summary |
@@ -5644,6 +5678,8 @@ For example:
 | `set_charge_basis` | `Count OpenAI (work) as paid per use with 10 usd free each month on Work MacBook.` |
 | `revoke_grant` | `Remove a permission on Work MacBook: Claude sign-in for Pi.` / `Remove a permission on Work MacBook: plexus access to OpenAI (work).` |
 | `sync_resolve` | `Keep the copy of OpenAI (work) saved on Home iMac on 18 Dec 2026 and replace the copy saved on another computer.` / `… and replace 2 other copies.` |
+| `set_this_computer_only`, `secret_set_this_computer_only` with `true` | `Keep OpenAI (work) on Work MacBook only, and delete it from your other computers.` / `Keep OpenAI (work) on Work MacBook only. Your other computers keep their own keys of that name.` / nothing synced yet: `Keep OpenAI (work) on Work MacBook only.` |
+| the same with `false` | `Share OpenAI (work) with all your computers.` |
 
 The daemon shows a summary only if it is 1 to 200 characters (Unicode scalar
 values, `MAX_MANAGE_SUMMARY_CHARS`), has no whitespace at either end, and every
@@ -6045,7 +6081,7 @@ keys. It gets the same inventory and home-role refusals as the paired, registere
 An unstamped direct route gets the desktop carrier refusal in § 20.
 
 Request `{}`. Reply `{secrets: [{name, kind, incarnation, state, unusable_reason?, host?,
-path_prefix?, port?, location?, origin?, this_computer_only?, waiting_computers?, grants: [{grant_id, scope: {owner, kind, ref}, coverage, duration,
+path_prefix?, port?, location?, origin?, this_computer_only?, sync?, sync_conflict?, waiting_computers?, grants: [{grant_id, scope: {owner, kind, ref}, coverage, duration,
 agent_id, expires_at_ms?, last_use_ms?, local_use?}], flow_grants: [{grant_id, flow: {flow_id,
 version, install_id}, duration, methods?, last_use_ms?}]}],
 ssh_keys?: [{credential_id, incarnation, fingerprint, grants}], rule_ports?: true}`. An API key carries `host`,
@@ -6060,7 +6096,13 @@ the capabilities of modules.
 `state` is `active` or `corrupt`. A secret [marked this computer only](#adminset_this_computer_only)
 carries `this_computer_only: true`; the member is absent on every other secret, never
 `false` or `null`, so an unmarked row is unchanged. `ssh_keys` and the fleet page's
-`other_computers` never carry it. `waiting_computers` is a sorted, nonempty array of member
+`other_computers` never carry it. On a paired phone's route (`fed-phone:`) and the trusted
+desktop's, a secret with live sync items carries `sync`, and `sync_conflict` while their
+values differ, in the shape of [the duplicate listing](#listing-duplicates-and-resolving-a-candidate);
+both are absent on a secret that isn't synced or is marked this computer only. A
+`fed-app:` route's rows never carry them. The phone sends `sync.items` back as the
+reviewed set of [`manage.secret_set_this_computer_only`](#phone-changes-manage).
+`waiting_computers` is a sorted, nonempty array of member
 ids (`fed-computer:<32 hex>`): computers that are paired and share their secrets with this
 one at the moment, but don't have this secret yet, because their vault is too old to read
 its port or IP address. It is absent when there are none. `unusable_reason` stands only

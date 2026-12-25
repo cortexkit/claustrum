@@ -1,15 +1,16 @@
 //! On-disk diagnostics without a daemon, master-key access, or a writable store handle.
 
 use cortexkit_doctor::module::{self, CheckError, FixOutcome, FixRefusal, PreflightError};
+use cortexkit_doctor::store::{Store, READ_PRAGMAS};
 use cortexkit_doctor::{
     Evidence, EvidenceValue, Finding, FindingId, Fix, Mode, PathCategory, Severity,
 };
 use credentials_core::contract::MODULE_ID;
-use rusqlite::{Connection, OpenFlags};
+use rusqlite::{config::DbConfig, Connection, OpenFlags};
 use std::ffi::OsString;
 use std::fs::{self, File, Metadata};
-use std::io::{self, Read, Seek, SeekFrom};
-use std::path::{Path, PathBuf};
+use std::io::{self, Read};
+use std::path::Path;
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
@@ -51,7 +52,7 @@ struct LocalError;
 
 fn check(home: &Path, mode: Mode) -> Result<Vec<Finding>, CheckError> {
     // Leave time for serialization and the runner's process startup. A SQLite
-    // progress callback bounds large scans without taking a lock or setting a busy timeout.
+    // progress callback bounds large scans without waiting for a writer.
     let deadline = Instant::now()
         + match mode {
             Mode::Quick => Duration::from_secs(9),
@@ -73,27 +74,26 @@ fn check(home: &Path, mode: Mode) -> Result<Vec<Finding>, CheckError> {
         findings.push(permissions);
     }
     let store = vault.join(STORE);
-    let store_meta = metadata(&store)?;
     let key_source = vault.join(KEY_SOURCE);
-    if store_meta.is_some() && metadata(&key_source)?.is_some() && !readable_key_source(&key_source)
+    if metadata(&store)?.is_some()
+        && metadata(&key_source)?.is_some()
+        && !readable_key_source(&key_source)
     {
         findings.push(finding(
             "key_source.unreadable", Severity::Error,
             "The Credential Vault can't read its record of where the master key is kept, so it won't start. Send a doctor report so it can be repaired.",
             vec![],
-        ));
+        )
+        .with_commands(vec!["ck auth key status".into()])
+        .expect("fixed command"));
     }
-    // A leftover sidecar is enough to distrust the main file, even if the vault
-    // has already stopped. Do not recover, checkpoint, inspect or lock the sidecars.
-    if sidecar_exists(&vault)? {
-        findings.push(store_in_use());
-        return Ok(findings);
-    }
-    if let Some(meta) = store_meta {
-        if !meta.is_file() || is_link(&meta) {
-            return Err(CheckError);
-        }
-        inspect_store(&store, mode, deadline, &mut findings)?;
+    // The daemon and ck auth take their writer lease beside store.db, where
+    // Store looks by default. Keep the SQLite findings separate until the
+    // library confirms that no writer used the store during the check.
+    match Store::new(store).read(|uri| inspect_store(uri, mode, deadline)) {
+        Ok(Some(checked)) => findings.extend(checked?),
+        Ok(None) => {}
+        Err(not_read) => findings.push(not_read.finding()),
     }
     Ok(findings)
 }
@@ -157,11 +157,6 @@ fn readable_key_source(path: &Path) -> bool {
         .is_ok_and(|bytes| {
             bytes <= limit && credentials_core::resolver::parse_key_source_record(&raw).is_ok()
         })
-}
-
-fn sidecar_exists(vault: &Path) -> Result<bool, LocalError> {
-    Ok(metadata(&vault.join("store.db-wal"))?.is_some()
-        || metadata(&vault.join("store.db-shm"))?.is_some())
 }
 
 fn finding(
@@ -282,51 +277,27 @@ fn shell_arg(arg: &str) -> String {
     format!("'{escaped}'")
 }
 
-fn inspect_store(
-    path: &Path,
-    mode: Mode,
-    deadline: Instant,
-    findings: &mut Vec<Finding>,
-) -> Result<(), LocalError> {
+fn inspect_store(uri: &str, mode: Mode, deadline: Instant) -> Result<Vec<Finding>, LocalError> {
     let open = || {
-        let mut file = open_regular(path).map_err(|_| LocalError)?;
-        let mut version = [0; 4];
-        file.seek(SeekFrom::Start(60)).map_err(|_| LocalError)?;
-        file.read_exact(&mut version).map_err(|_| LocalError)?;
-        // SQLite's header version is not the vault's migration version. Keep
-        // both available, but only the namespace's migration ledger decides compatibility.
-        let _header_user_version = u32::from_be_bytes(version);
-        let uri = immutable_uri(&sqlite_path(path)?)?;
-        let vault = path.parent().ok_or(LocalError)?;
-        if sidecar_exists(vault)? {
-            return Ok(None);
-        }
         let mut conn = Connection::open_with_flags(
             uri,
             OpenFlags::SQLITE_OPEN_READ_ONLY
                 | OpenFlags::SQLITE_OPEN_URI
                 | OpenFlags::SQLITE_OPEN_NOFOLLOW,
-        )
-        .map_err(|_| LocalError)?;
-        conn.busy_timeout(Duration::ZERO).map_err(|_| LocalError)?;
-        conn.progress_handler(1_000, Some(move || Instant::now() >= deadline))
-            .map_err(|_| LocalError)?;
-        Ok(Some(conn))
+        )?;
+        conn.set_db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, true)?;
+        conn.execute_batch(READ_PRAGMAS)?;
+        conn.progress_handler(1_000, Some(move || Instant::now() >= deadline))?;
+        Ok::<_, rusqlite::Error>(conn)
     };
 
     let conn = match open() {
-        Ok(Some(opened)) => opened,
-        Ok(None) => {
-            findings.push(store_in_use());
-            return Ok(());
-        }
-        Err(_) if mode == Mode::Full => {
-            findings.push(quick_check_failed());
-            return Ok(());
-        }
-        Err(err) => return Err(err),
+        Ok(opened) => opened,
+        Err(_) if mode == Mode::Full => return Ok(vec![quick_check_failed()]),
+        Err(_) => return Err(LocalError),
     };
-    let metadata = inspect_tables(&conn, findings);
+    let mut findings = Vec::new();
+    let metadata = inspect_tables(&conn, &mut findings);
     if mode == Mode::Full {
         let ok = conn
             .query_row("PRAGMA quick_check", [], |row| row.get::<_, String>(0))
@@ -336,71 +307,20 @@ fn inspect_store(
         }
         if !ok {
             findings.push(quick_check_failed());
-            return Ok(());
+            return Ok(findings);
         }
     }
-    metadata.map_err(|_| LocalError)
+    metadata.map_err(|_| LocalError)?;
+    Ok(findings)
 }
 
 fn quick_check_failed() -> Finding {
     finding("store.corrupt", Severity::Error,
         "The Credential Vault's store failed its integrity check. Send a doctor report before changing anything, so no key is lost.", vec![])
-}
-
-fn store_in_use() -> Finding {
-    finding(
-        "store.in_use",
-        Severity::Info,
-        "The Credential Vault's store is in use, so this check skipped it. Run `ck health claustrum` to see its live state.",
-        vec![],
-    )
-}
-
-/// SQLite's Unix file layer refuses `SQLITE_OPEN_NOFOLLOW` when any folder on
-/// the path is a symbolic link, not only the file itself. A data home can sit
-/// behind one (macOS's temporary folders are under `/var`, a link to
-/// `/private/var`). Resolve the folders above the store so the flag only refuses
-/// a link at `store.db`, which `open_regular` has already refused.
-#[cfg(unix)]
-fn sqlite_path(path: &Path) -> Result<PathBuf, LocalError> {
-    let folder = path.parent().ok_or(LocalError)?;
-    let name = path.file_name().ok_or(LocalError)?;
-    Ok(fs::canonicalize(folder).map_err(|_| LocalError)?.join(name))
-}
-
-/// Windows' SQLite file layer does not check the folders above the file.
-#[cfg(windows)]
-fn sqlite_path(path: &Path) -> Result<PathBuf, LocalError> {
-    Ok(path.to_path_buf())
-}
-
-fn immutable_uri(path: &Path) -> Result<String, LocalError> {
-    use std::fmt::Write;
-    let mut uri = String::from("file:");
-    #[cfg(unix)]
-    let bytes = path.as_os_str().as_encoded_bytes();
-    #[cfg(windows)]
-    let path = path.to_str().ok_or(LocalError)?.replace('\\', "/");
-    #[cfg(windows)]
-    let path = match path.strip_prefix("//?/") {
-        Some(verbatim) => match verbatim.strip_prefix("UNC/") {
-            Some(unc) => format!("////{unc}"),
-            None => verbatim.to_owned(),
-        },
-        None if path.starts_with("//") => format!("//{path}"),
-        None => path,
-    };
-    #[cfg(windows)]
-    let bytes = path.as_bytes();
-    for &byte in bytes {
-        if byte.is_ascii_alphanumeric() || b"/-_.~:".contains(&byte) {
-            uri.push(char::from(byte));
-        } else {
-            write!(uri, "%{byte:02X}").expect("writing a String cannot fail");
-        }
-    }
-    uri.push_str("?immutable=1");
-    Ok(uri)
+        .with_detail("Stop the vault before restoring a known-good copy from Backup and Restore or a disk backup. If this computer no longer has the master key for that copy, use your recovery key with ck auth recover after restoring it. A recovery key restores access to a backup; it does not repair damaged data.")
+        .expect("fixed detail")
+        .with_commands(vec!["ck module stop claustrum".into()])
+        .expect("fixed commands")
 }
 
 fn has_table(conn: &Connection, name: &str) -> rusqlite::Result<bool> {

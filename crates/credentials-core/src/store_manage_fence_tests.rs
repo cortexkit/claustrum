@@ -1,4 +1,4 @@
-//! The expected-incarnation fence on the six row writes behind a phone's changes.
+//! The expected-incarnation fence on the row writes behind a phone's changes.
 
 use super::super::taxonomy_tests::{api_record, rig};
 use super::*;
@@ -47,7 +47,21 @@ fn ops(id: &str) -> Vec<AdminOpBody> {
         },
         AdminOpBody::ClearCondition {
             v: 1,
+            credential_id: id.clone(),
+        },
+        AdminOpBody::SetThisComputerOnly {
+            v: 2,
+            credential_id: id.clone(),
+            this_computer_only: true,
+            incarnation: None,
+            items: None,
+        },
+        AdminOpBody::SetThisComputerOnly {
+            v: 2,
             credential_id: id,
+            this_computer_only: false,
+            incarnation: None,
+            items: None,
         },
     ]
 }

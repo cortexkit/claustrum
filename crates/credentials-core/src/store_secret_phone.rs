@@ -459,19 +459,7 @@ impl EncryptedStore {
                 }
             }
             let mut reply = self.secret_list_tx(tx, clock(), page)?;
-            let mut inventory =
-                sync::inventory_from_snapshot(tx, &self.key, sync::ConflictDomain::Secret)?;
-            for row in reply["secrets"]
-                .as_array_mut()
-                .expect("desktop secret rows")
-            {
-                if let Some(sync) = row["name"].as_str().and_then(|name| inventory.remove(name)) {
-                    row["sync"] = json!(sync.live);
-                    if let Some(conflict) = sync.conflict {
-                        row["sync_conflict"] = json!(conflict);
-                    }
-                }
-            }
+            self.attach_secret_sync(tx, &mut reply)?;
             Ok(Ok(reply))
         })
         .map_err(|_| SecretError::StoreError)?
@@ -515,6 +503,27 @@ impl EncryptedStore {
             reply["rule_ports"] = json!(true);
         }
         Ok(reply)
+    }
+
+    /// Add `sync`, and `sync_conflict` while the values differ, to each listed secret that
+    /// has live sync items. A caller that can change a synced secret sends the listed set
+    /// back as the versions the person reviewed.
+    fn attach_secret_sync(
+        &self,
+        tx: &rusqlite::Transaction<'_>,
+        reply: &mut Value,
+    ) -> rusqlite::Result<()> {
+        let mut inventory =
+            sync::inventory_from_snapshot(tx, &self.key, sync::ConflictDomain::Secret)?;
+        for row in reply["secrets"].as_array_mut().expect("listed secrets") {
+            if let Some(sync) = row["name"].as_str().and_then(|name| inventory.remove(name)) {
+                row["sync"] = json!(sync.live);
+                if let Some(conflict) = sync.conflict {
+                    row["sync_conflict"] = json!(conflict);
+                }
+            }
+        }
+        Ok(())
     }
 
     /// Name on each listed secret the paired computers that don't have it yet, because
@@ -773,7 +782,15 @@ impl EncryptedStore {
                 PhoneOperation::Deposit(deposit) => self.deposit_tx(tx, fingerprint, &deposit_pub, deposit, op_now),
                 PhoneOperation::KeyDeposit(deposit) => self.key_deposit_tx(tx, fingerprint, &deposit_pub, deposit, op_now),
                 PhoneOperation::ConnectedProviders(catalog, providers, resources) => self.connected_catalog_entries_conn(tx, *catalog, providers, resources.as_deref().unwrap_or_default()).map(|ids| Ok(json!(ids))),
-                PhoneOperation::List => self.secret_list_tx(tx, op_now, page).map(Ok),
+                PhoneOperation::List => {
+                    let mut reply = self.secret_list_tx(tx, op_now, page)?;
+                    // Only a phone can change a synced secret on this route; a paired
+                    // desktop app's reply stays without the set.
+                    if device.class == ApproverClass::Phone {
+                        self.attach_secret_sync(tx, &mut reply)?;
+                    }
+                    Ok(Ok(reply))
+                }
                 // A list names its signer by the key's own fingerprint. Before the switch to fleet
                 // permissions the envelope names the device by its route instead, so nothing
                 // connects the two and a list can't answer.

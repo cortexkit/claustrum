@@ -110,7 +110,7 @@ If two computers have different values for the same key or secret, each goes on 
 
 **Known limits:**
 
-- Any program running as you can ask the OS key store for the master key, read a plugin's token file, or run `ck auth`. The vault makes this detectable and revocable, not impossible.
+- Any program running as you can ask the OS key store for the master key, read a plugin's token file, or run `ck auth`. That includes a Fonso's commands where they run without a sandbox. The vault makes this detectable and revocable, not impossible.
 - Deleting the newest audit entries leaves a shorter log that still verifies.
 - Claude sign-ins end. `ck auth login` asks Anthropic for a sign-in that lasts a year. If Anthropic grants one, the vault can't extend it, so you sign in again before it ends; `ck auth list` shows the date. If Anthropic doesn't grant one, the vault says so and renews the login itself, but Anthropic can still end it after about a month.
 - Some MCP servers give no way to renew a sign-in. The vault keeps such a login until its token ends, and then asks you to sign in again.
@@ -183,6 +183,8 @@ The vault's commands are `ck auth <verb>`; `ck auth help <verb>` shows each one'
 | `failing` | The vault can't read its data. Check that the disk isn't full, then run `ck module restart claustrum`. |
 
 **`ck doctor`** checks that the vault's program is installed and that it runs healthy. When logins need signing in again, it names up to three of them and ends with the `ck auth login … --replace` command to run. Fill in any `<provider>` or `<id>` from `ck auth list`. Credentials it says can't be read must be added again.
+
+Doctor can check a stopped vault's saved data, including changes saved just before a crash. It doesn't change your files. `ck doctor --full` also checks the database for damage. If the vault is using the database, Doctor skips it instead of waiting; use `ck health claustrum` to check the running vault.
 
 **Common problems:**
 

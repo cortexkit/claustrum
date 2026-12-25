@@ -155,7 +155,7 @@ General exit codes (recovery-specific codes are in [section 10](#recovery-exit-s
 |-----:|---------|------------|
 | 0 | success | — |
 | 3 | the daemon holds the lease and this verb needs it, or recovery-key create or export has no connection file | stop the daemon and retry, or supply `--subc` for online create or export |
-| 4 | master key could not be resolved (key store shut, password not entered since the last restart, key absent, or wrong) | run `ck auth unlock` if the message says `Locked`; otherwise `ck auth key status` shows where the key is and why it can't be read; see [section 2](#2-bootstrap-the-master-key) |
+| 4 | master key could not be resolved (key store shut, password not entered since the last restart, key absent, or wrong) | run `ck auth unlock` if the message says `Locked`; if it says the command isn't allowed to read the vault's folder, run it in your own terminal and not in a sandbox; otherwise `ck auth key status` shows where the key is and why it can't be read; see [section 2](#2-bootstrap-the-master-key) |
 | 5 | **indeterminate**: the op reached the daemon but the reply was lost | see below |
 | 6 | `revoke-handle` matched no live handle | check the handle or stored `handle_hash`; accept 6 only if an already-revoked handle is expected |
 | 51 | the new password for the vault is shorter than 12 characters | choose a longer one |
@@ -194,7 +194,7 @@ supervisor core first by construction. The binaries live in
 `~/.local/share/cortexkit/bin/`, with `ck-auth` also symlinked into `~/.local/bin/` for the
 `ck` dispatcher.
 
-**Claustrum releases require subc-core (the supervisor core), version 0.25.36 or newer.**
+**Claustrum releases require subc-core (the supervisor core), version 0.25.37 or newer.**
 Before installing v0.6.0, run `ck upgrade` to get that core. Do this before `ck setup claustrum` or a release-page install.
 
 The supervisor runs the daemon from its `subc.jsonc`, with the vault module marked
@@ -345,9 +345,10 @@ ck auth key password                                # change the password
 - The password needs at least 12 characters. There is no other rule.
 - `ck auth unlock` keeps the vault open until the computer restarts, also when the vault is
   updated or restarted. The password itself is stored nowhere.
-- **Turn on lingering for the account**, or the password is asked again after your last
-  session ends: `loginctl enable-linger`. A server needs this anyway, so that CortexKit
-  runs while nobody is logged in.
+- **A server needs lingering for the account:** `loginctl enable-linger`. Otherwise
+  CortexKit stops when nobody is logged in.
+- **Logging out doesn't reliably close the vault.** On Ubuntu 24.04 it is still open at the
+  next login, also without lingering. Only a restart of the computer closes it for certain.
 - The sealed key is in `sealed-key.json`, in a folder beside the vault's folder with `-key`
   at the end of its name: `~/.local/share/cortexkit/claustrum-key/`. It must belong to the
   vault's account, with mode `0700`, and the file with mode `0600`. A copy of it is useless
@@ -2369,19 +2370,21 @@ Connect key keeps failing, check the computer's clock before you replace the key
 
 `ck doctor` checks the default vault directory without opening the master key or talking
 to the daemon. The vault reports on-disk findings; use `ck health claustrum` for live state.
-`ck doctor --full` adds a SQLite quick check when neither of the store's sidecar files exists.
-These findings do not apply changes automatically.
+It can read a stopped vault, including committed changes left in its write-ahead log
+after a crash, without changing any files. `ck doctor --full` adds a SQLite quick check
+when the store can be read. Neither mode waits for a running vault or applies repairs.
 
 | Finding | What it means and what to do |
 |---|---|
 | `data.permissions` | The vault folder or one of its files is not owner-only. On macOS and Linux, run `chmod -R go-rwx` on the folder shown. On Windows, use Security / Advanced to ensure only the owner has access and disable inheritance. |
-| `key_source.unreadable` | The `key-source` record exists but is unreadable or malformed. Send a doctor report. An absent record alone is not a finding: startup can infer the source for an older vault. |
-| `store.in_use` | `store.db-wal` or `store.db-shm` exists. Doctor does not open the store; use `ck health claustrum` for live state. |
+| `key_source.unreadable` | The `key-source` record exists but is unreadable or malformed. Run `ck auth key status` and send a doctor report. An absent record alone is not a finding: startup can infer the source for an older vault. |
+| `store.in_use` | The store is or may be in use, for example by the running vault or an offline `ck auth` command holding its writer lease. Doctor skips it; use `ck health claustrum` for live state, or stop the vault and check again. |
+| `store.not_checked` | Doctor could not safely read the store without changing files, or could not tell whether the store was in use. The finding says why; it is not an integrity result. |
 | `store.newer_than_program` | The store was migrated past this build's newest migration. Run `ck upgrade` to install the newest release. |
 | `login.needs_reauth` | The listed sign-ins need replacement. Run each `ck auth login --provider … --id … --replace` command shown in the evidence. |
 | `refresh.intent_left` | The vault stopped during a refresh. On the next start it reconciles the intent and may require signing in again. Use the login command shown for the interrupted refresh. |
 | `store.corrupt_rows` | Some credential records are quarantined. Replace a key with `ck auth put --replace` or sign in again with `ck auth login --replace`, keeping the existing credential id and handles. |
-| `store.corrupt` | A full check found that SQLite could not verify the stopped store. Send a doctor report before changing anything. |
+| `store.corrupt` | A full check found that SQLite could not verify the stopped store. Send a doctor report before changing anything. Keep the vault stopped when restoring a known-good copy; see [Restore the vault](#restore-the-vault) if the copy needs its master key recovered. |
 
 ### Verify the audit chain
 

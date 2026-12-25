@@ -71,11 +71,11 @@ mod migrations;
 #[path = "store_sync.rs"]
 mod sync;
 pub use sync::{
-    present_sync_items, valid_sync_items, ReservedSyncWrite, SyncAbandonOutcome, SyncAbandonPeer,
-    SyncApplyOutcome, SyncCandidate, SyncConflict, SyncFeedback, SyncHeldRow, SyncInventory,
-    SyncItem, SyncPeerStatus, SyncReadContext, SyncRejection, SyncRemovalTarget, SyncResolve,
-    SyncResolveCandidate, SyncRestoreFeedback, SyncRestoreOutcome, SyncRowInventory, SyncStatus,
-    SyncTransportCondition, SyncWrite, SyncWriteTarget, SYNC_HANDOVER_UNAVAILABLE,
+    present_sync_items, valid_sync_items, KeepHereReach, ReservedSyncWrite, SyncAbandonOutcome,
+    SyncAbandonPeer, SyncApplyOutcome, SyncCandidate, SyncConflict, SyncFeedback, SyncHeldRow,
+    SyncInventory, SyncItem, SyncPeerStatus, SyncReadContext, SyncRejection, SyncRemovalTarget,
+    SyncResolve, SyncResolveCandidate, SyncRestoreFeedback, SyncRestoreOutcome, SyncRowInventory,
+    SyncStatus, SyncTransportCondition, SyncWrite, SyncWriteTarget, SYNC_HANDOVER_UNAVAILABLE,
 };
 #[path = "store_sync_local.rs"]
 mod sync_local;
@@ -135,6 +135,7 @@ const FLEET_JOIN_SCHEMA_VERSION: u32 = 89;
 const APPROVER_TAP_KEY_SCHEMA_VERSION: u32 = 90;
 #[path = "store_this_computer_only.rs"]
 mod this_computer_only;
+pub(crate) use this_computer_only::ReviewedRow;
 pub use this_computer_only::{
     this_computer_only_ids_read_only, this_computer_only_secret_names_read_only,
 };

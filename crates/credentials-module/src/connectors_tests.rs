@@ -1445,6 +1445,8 @@ mod connectors_contract {
                 crate::push_keys::SECRETS_READ => None,
                 name if crate::push_keys::is_sender_op(name) => None,
                 crate::recovery_route::DERIVED_KEY => None,
+                // Only the Message Bus, with its exact grant for the one key; no request names it.
+                OP_BUS_HUB_TLS_ROTATE => None,
                 // Service Connections checks local App presence by its attested identity.
                 crate::github_app_present::OP => None,
                 // A phone's changes are admitted by its pairing and production build and

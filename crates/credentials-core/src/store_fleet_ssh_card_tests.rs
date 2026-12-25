@@ -2306,7 +2306,7 @@ fn a_removed_computer_files_no_ssh_card_and_refuses_without_a_reason() {
     store.record_removal_from_account(true).unwrap();
     assert_eq!(
         sign_at(&store, &call, NOW),
-        Err(SecretError::NotFound.into())
+        Err(agent_secret::SecretError::NotFound.into())
     );
     assert_eq!(cards(), 0);
     store.record_removal_from_account(false).unwrap();

@@ -17,9 +17,9 @@ the corresponding test pins.
 | `paired-devices-v5/cases.json` | `test-vectors/paired-devices-v5/cases.json` | `paired-devices-vectors-v5.0` | `b964c0502a545f62bc3f5f6ad0327f2efc515251` | `e8a3935682e1931db20c1206ff282c9e2b95bdc26e5d03594a5d8cceff3de374` |
 | `paired-devices-v5/README.md` | `test-vectors/paired-devices-v5/README.md` | `paired-devices-vectors-v5.0` | `b964c0502a545f62bc3f5f6ad0327f2efc515251` | `fc71886bfa604285ebffc0b5cec515e3d9bf601e32bb8069149ae0e8dd57b39b` |
 | `paired-devices-v5/SHA256SUMS` | `test-vectors/paired-devices-v5/SHA256SUMS` | `paired-devices-vectors-v5.0` | `b964c0502a545f62bc3f5f6ad0327f2efc515251` | `f7000d0c00ed5cedecff09f71f5d8925b3987d7c8ef002352d40d2f4d4c11542` |
-| `paired-devices-v7/cases.json` | `test-vectors/paired-devices-v7/cases.json` | `paired-devices-vectors-v7.0` | `7633fe72` | `b50101b109dc1da258b24410c569d291e8c58a61bcffa9b00cf74c0d022a3af2` |
-| `paired-devices-v7/README.md` | `test-vectors/paired-devices-v7/README.md` | `paired-devices-vectors-v7.0` | `7633fe72` | `d1603bace8f66727bde25c677bce4c15bf43e0d5f534bdc29eb21e05e29ee885` |
-| `paired-devices-v7/SHA256SUMS` | `test-vectors/paired-devices-v7/SHA256SUMS` | `paired-devices-vectors-v7.0` | `7633fe72` | `e14ec2649cdaf8c79e62aed56d4b31081f295ccd22a23fce6ac90c36a2b3a4bc` |
+| `paired-devices-v8/cases.json` | `test-vectors/paired-devices-v8/cases.json` | `paired-devices-vectors-v8.0` | `23627cdacd5b9ea1fa345668d57b4b2ccf61869f` | `664457f0ef82e73dd70ac368b776130bc38451449b56dbd24d776a7d88342256` |
+| `paired-devices-v8/README.md` | `test-vectors/paired-devices-v8/README.md` | `paired-devices-vectors-v8.0` | `23627cdacd5b9ea1fa345668d57b4b2ccf61869f` | `407c2c79a3a123582b9fee03d0944e6691f747d54db94ccfe78648e0b87ef946` |
+| `paired-devices-v8/SHA256SUMS` | `test-vectors/paired-devices-v8/SHA256SUMS` | `paired-devices-vectors-v8.0` | `23627cdacd5b9ea1fa345668d57b4b2ccf61869f` | `f83277825a37ca4484ff46d0fe524d66a3d1357fab984bc0e454e4fa9770b22b` |
 | `peer-keys-v3/cases.json` | `test-vectors/peer-keys-v3/cases.json` | `peer-keys-vectors-v3.1` | `6e9e1337570ca9e94a382f44b46bc5011ea81135` | `b5243386c46b0551c21f24f45dd696fb8edaa2dcb260b71e0d4f7da7e880979c` |
 | `peer-keys-v3/README.md` | `test-vectors/peer-keys-v3/README.md` | `peer-keys-vectors-v3.1` | `6e9e1337570ca9e94a382f44b46bc5011ea81135` | `eaecef1ceec27a38bc542de7f17c71db7f368725dbc6b528f8107d985dfbd2ea` |
 | `peer-keys-v3/SHA256SUMS` | `test-vectors/peer-keys-v3/SHA256SUMS` | `peer-keys-vectors-v3.1` | `6e9e1337570ca9e94a382f44b46bc5011ea81135` | `d9a3774670b45e1a81f69b738564fa0a5496d6de0b145477a6aa799ebfc71d16` |
@@ -50,7 +50,7 @@ The paired-devices-v5 fixture (tag object `b8ee9ecb`) is pinned and replayed in
 `src/callosum_fleet/tests.rs`. It covers replies from a Callosum that doesn't
 send `attested_by` on phone rows.
 
-The paired-devices-v7 fixture is replayed in the same file. Its phone rows also drive
+The paired-devices-v8 fixture is replayed in the same file. Its phone rows also drive
 key registration in `tests/support/phone_key_proofs.rs`.
 
 The vault-approval-key fixture is pinned and replayed in `src/approver_key_tests.rs`.

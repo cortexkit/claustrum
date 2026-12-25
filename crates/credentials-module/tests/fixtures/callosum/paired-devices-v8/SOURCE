@@ -1,8 +1,8 @@
 repository=https://github.com/cortexkit/callosum
-tag=paired-devices-vectors-v7.0
-commit=7633fe72
-path=test-vectors/paired-devices-v7
-sha256=e14ec2649cdaf8c79e62aed56d4b31081f295ccd22a23fce6ac90c36a2b3a4bc  SHA256SUMS
+tag=paired-devices-vectors-v8.0
+commit=23627cdacd5b9ea1fa345668d57b4b2ccf61869f
+path=test-vectors/paired-devices-v8
+sha256=f83277825a37ca4484ff46d0fe524d66a3d1357fab984bc0e454e4fa9770b22b  SHA256SUMS
 
 Vault reader: a phone row's attested_by says which proof of the genuine app
 Callosum accepted. android_key makes the row's approval key the only one the
@@ -20,3 +20,7 @@ must be p256_sec1 and accompany the usual phone consent bytes. Malformed keys
 refuse the entire reply. Paired app keys count for fleet verification when
 the row enables fleet records. The self_app bytes are validated but do not
 replace the locally registered key.
+
+self.removed_from_account is true while this computer was removed from its account,
+and absent otherwise. The vault then lets no permission count that is shared with the
+person's other computers; any other value refuses the entire reply.

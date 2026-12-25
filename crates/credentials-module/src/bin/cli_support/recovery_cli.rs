@@ -617,6 +617,13 @@ fn complete_recover(
             .replace_source_record()
             .map_err(CliError::MasterKey)?;
         drop(verified);
+        if custody.config.source == super::KeySource::Password {
+            // The computer keeps an opened key until it restarts, also when the vault stops.
+            eprintln!(
+                "This vault is open, so nothing was changed. If you forgot its password, \
+                 restart this computer, then run this command again."
+            );
+        }
         return writeln!(stdout, "already_recovered {master_id}").map_err(output_failed);
     }
 

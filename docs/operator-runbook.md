@@ -375,6 +375,9 @@ recovery words or file, in a terminal. If the computer has no other place for th
 asks for a new password. The old sealed file is then kept beside the new one as
 `sealed-key.replaced.json`. Delete it once the vault opens.
 
+The computer keeps an opened key until it restarts, also while the vault is stopped. As long as
+that lasts, `recover` finds nothing to do and says so. Restart the computer first.
+
 **A vault that was never used can start again.** If you lost the password before you put
 anything into the vault, for example because Setup was interrupted, you need no recovery key:
 

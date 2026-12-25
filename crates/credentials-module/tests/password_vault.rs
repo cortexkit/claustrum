@@ -375,8 +375,22 @@ fn a_forgotten_password_is_replaced_with_the_recovery_words() {
         .find(|line| line.split_whitespace().count() == 24)
         .unwrap();
     let words = format!("{words}\n").into_bytes();
-    vault.restart_computer();
     let forgotten = fs::read(vault.sealed_file()).unwrap();
+
+    // As long as this computer has the opened key, there is nothing to recover.
+    let (status, screen) = terminal_cli::run_for(
+        vault.command(&["recover"]),
+        &[("Recovery words (hidden): ", &words, true)],
+        HANG,
+    );
+    assert_eq!(status.code(), Some(0), "{screen}");
+    assert!(screen.contains("already_recovered "), "{screen}");
+    assert!(
+        screen.contains("If you forgot its password, restart this computer"),
+        "{screen}"
+    );
+    assert_eq!(fs::read(vault.sealed_file()).unwrap(), forgotten);
+    vault.restart_computer();
 
     let second = format!("{SECOND}\n").into_bytes();
     let (status, screen) = terminal_cli::run_for(

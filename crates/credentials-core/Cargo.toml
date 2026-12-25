@@ -107,7 +107,7 @@ cortexkit-store = { workspace = true }
 cortexkit-lease = { workspace = true }
 cortexkit-store-types = { workspace = true }
 cortexkit-paths = { workspace = true }
-cortexkit-fleet-records = "=0.2.5"
+cortexkit-fleet-records = "=0.2.6"
 fusiform-protocol = { workspace = true }
 cingulate-grant = "=0.6.4"
 rusqlite = { workspace = true }
@@ -155,7 +155,7 @@ linux-keyutils = "0.2.6"
 [dev-dependencies]
 ml-kem = { version = "=0.2.3", features = ["deterministic"] }
 claustrum-providers = { path = "../claustrum-providers", features = ["test-support"] }
-cortexkit-fleet-records = { version = "=0.2.5", features = ["test-vectors"] }
+cortexkit-fleet-records = { version = "=0.2.6", features = ["test-vectors"] }
 cortexkit-test-support = { workspace = true }
 tokio = { workspace = true, features = ["test-util"] }
 proptest = { workspace = true }

@@ -97,6 +97,20 @@ pub struct FleetRemoval {
     pub removal_id: String,
 }
 
+impl FleetRemoval {
+    /// Whether the end of this removal ends `other` too: the same one, or an older one of
+    /// the same computer. Connected Devices puts the time of the removal first
+    /// (`<issued_at_ms>:…`). An id without that time ends only itself.
+    pub fn covers(&self, other: &Self) -> bool {
+        let issued_at = |id: &str| id.split(':').next()?.parse::<u64>().ok();
+        self.member_id == other.member_id
+            && (self.removal_id == other.removal_id
+                || issued_at(&self.removal_id)
+                    .zip(issued_at(&other.removal_id))
+                    .is_some_and(|(own, other)| other < own))
+    }
+}
+
 /// The daemon formats refusals; this enum defines their complete code vocabulary.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FleetError {

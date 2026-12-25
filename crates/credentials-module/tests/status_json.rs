@@ -373,7 +373,7 @@ fn status_says_in_one_line_why_secret_permissions_have_not_moved_and_what_to_run
         String::from_utf8(vault.status(&[]).stdout)
             .unwrap()
             .lines()
-            .find(|line| line.starts_with("secret permissions hold on this computer only"))
+            .find(|line| line.starts_with("your other computers can't see or remove this computer's secret permissions yet"))
             .map(str::to_owned)
     };
     let held = line().expect("a vault that did not move says so");
@@ -467,7 +467,11 @@ fn secret_permissions_line(vault: &Vault, refusal: Value) -> String {
     String::from_utf8(output.stdout)
         .unwrap()
         .lines()
-        .find(|line| line.starts_with("secret permissions hold on this computer only"))
+        .find(|line| {
+            line.starts_with(
+                "your other computers can't see or remove this computer's secret permissions yet",
+            )
+        })
         .expect("a vault that did not move says so")
         .to_owned()
 }
@@ -488,7 +492,7 @@ fn status_names_what_the_running_vault_still_waits_for() {
             json!({"code":"sender_capability_missing", "module":"aft",
                 "capability":"secret-use-fleet/v1"})
         ),
-        "secret permissions hold on this computer only: Code Tools on this computer can't \
+        "your other computers can't see or remove this computer's secret permissions yet: Code Tools on this computer can't \
          wait for the vault's approval card yet. Update CortexKit, then try again."
     );
     assert_eq!(
@@ -497,7 +501,7 @@ fn status_names_what_the_running_vault_still_waits_for() {
             json!({"code":"apps_feature_missing", "kind":"desktop",
                 "feature":"grant-card-alternatives"})
         ),
-        "secret permissions hold on this computer only: Alfonso on this computer can't show \
+        "your other computers can't see or remove this computer's secret permissions yet: Alfonso on this computer can't show \
          the vault's new cards yet. Update it, then try again."
     );
     // Only the command needs the live Fonsos, so they are not why the vault waits.
@@ -525,15 +529,15 @@ fn status_names_what_the_running_vault_still_waits_for() {
             json!({"code":"approvals_capability_missing",
                 "capability":"consent-app-features/v1"})
         ),
-        "secret permissions hold on this computer only, because 1 temporary permission must end \
+        "your other computers can't see or remove this computer's secret permissions yet, because 1 temporary permission must end \
          first, and then this is still missing: Approvals does not declare \
          consent-app-features/v1. Update Approvals."
     );
     for other in nothing_else {
         assert_eq!(
             secret_permissions_line(&vault, other),
-            "secret permissions hold on this computer only: the vault moves them by itself when \
-             the last temporary permission has ended; to move them now, run \
+            "your other computers can't see or remove this computer's secret permissions yet: the vault changes that by itself when \
+             the last temporary permission has ended; to change it now, run \
              ck auth secret switch start"
         );
     }

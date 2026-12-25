@@ -273,7 +273,10 @@ impl Carrier {
                     // been authenticated. A forged conflicting digest could
                     // otherwise shadow the genuine result for this id and machine.
                     // The guard itself reports qualifying held answers only.
-                    if answer.state == ResultState::Refused {
+                    //
+                    // A record for another computer isn't a fault. Connected Devices
+                    // delivers those at each start for the Secrets page's copies.
+                    if answer.state == ResultState::Refused && reason != "wrong_computer" {
                         warn_delivery(reason);
                     }
                 }

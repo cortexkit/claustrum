@@ -224,13 +224,25 @@ async fn mcp_discovery_prefers_document_and_uses_dcr_only_when_not_supported() {
     let (_, client) = discover_metadata(doc.clone()).await.unwrap();
     assert_eq!(
         client,
-        ClientSelection::Document,
+        ClientSelection::Document {
+            register: Some(doc["registration_endpoint"].as_str().unwrap().into())
+        },
         "document wins when both are offered"
     );
+    // A registration address that the vault wouldn't call is no way to register.
+    let offered = doc["registration_endpoint"].clone();
+    doc["registration_endpoint"] = json!("http://plain.example.test/register");
+    let (_, client) = discover_metadata(doc.clone()).await.unwrap();
+    assert_eq!(client, ClientSelection::Document { register: None });
+    doc["registration_endpoint"] = offered;
 
     doc.as_object_mut().unwrap().remove("registration_endpoint");
     let (_, client) = discover_metadata(doc).await.unwrap();
-    assert_eq!(client, ClientSelection::Document, "DCR need not be offered");
+    assert_eq!(
+        client,
+        ClientSelection::Document { register: None },
+        "DCR need not be offered"
+    );
 }
 
 #[tokio::test]
@@ -411,7 +423,7 @@ async fn mcp_discovery_replays_recorded_public_challenges_and_metadata() {
             .run(concat!("https://", $host, "/mcp"))
             .await
             .unwrap();
-            assert_eq!(client, ClientSelection::Document);
+            assert!(matches!(client, ClientSelection::Document { .. }));
             assert_eq!(
                 endpoints.authorize,
                 concat!("https://", $host, "/authorize")

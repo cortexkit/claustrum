@@ -5,6 +5,7 @@ job ran. These tests compare the jobs in the workflows with `cargo metadata`.
 """
 import copy
 import importlib.util
+import json
 import os
 from pathlib import Path
 import re
@@ -57,10 +58,20 @@ def job(path, name):
     return gates.parse_workflow(os.fspath(ROOT / path))['jobs'][name]
 
 
+def entries_of(path, name):
+    """The jobs of a matrix that run tests or checks."""
+    if path == CI:
+        return job(path, name)['strategy']['matrix']['include']
+    # The rehearsal's matrix is put together by a step of `prepare`.
+    step = next(step for step in job(RELEASE, 'prepare')['steps'] if step.get('id') == 'legs')
+    listed = json.loads(re.search(r"<<'JSON'\n(.*?)\nJSON\n", step['run'], re.S)[1])
+    return [{key: 'true' if value is True else str(value) for key, value in entry.items()} for entry in listed]
+
+
 def platforms(path, name):
     """The parts that the jobs of each platform run."""
     result = {}
-    for entry in job(path, name)['strategy']['matrix']['include']:
+    for entry in entries_of(path, name):
         result.setdefault(entry['os'], [])
         if 'tests' in entry:
             result[entry['os']].append(entry['tests'])
@@ -93,7 +104,7 @@ class TestParts(unittest.TestCase):
         cls.packages = parts.workspace()
 
     def test_every_target_runs_in_exactly_one_job_of_each_platform(self):
-        jobs = {**platforms(CI, 'test'), **platforms(RELEASE, 'arm64_tests')}
+        jobs = {**platforms(CI, 'test'), **platforms(RELEASE, 'assets')}
         self.assertEqual(set(jobs), {'ubuntu', 'windows', 'macos', 'linux-arm64', 'windows-arm64'})
         for platform, chosen in jobs.items():
             with self.subTest(platform=platform, parts=chosen):
@@ -126,7 +137,7 @@ class TestParts(unittest.TestCase):
 
     def test_steps_after_the_tests_build_the_packages_of_their_job(self):
         # Another selection turns on other features and compiles shared crates again.
-        for path, name in ((CI, 'test'), (RELEASE, 'arm64_tests')):
+        for path, name in ((CI, 'test'), (RELEASE, 'assets')):
             for step in job(path, name)['steps']:
                 run = step.get('run', '')
                 if 'cargo test' not in run or step['name'] == 'Client without transport':
@@ -189,11 +200,12 @@ class TestParts(unittest.TestCase):
         self.assertLessEqual(set(FEATURE_PROGRAMS.values()), set(ALSO_NAMED))
 
     def test_every_job_has_work_and_every_platform_runs_the_checks_once(self):
-        for path, name in ((CI, 'test'), (RELEASE, 'arm64_tests')):
+        for path, name in ((CI, 'test'), (RELEASE, 'assets')):
             described = job(path, name)
-            self.assertNotIn('if', described)
+            # Only a rehearsal builds and tests; a release publishes what it made.
+            self.assertEqual(described.get('if'), None if path == CI else 'inputs.rehearse')
             self.assertNotIn('continue-on-error', described)
-            entries = described['strategy']['matrix']['include']
+            entries = entries_of(path, name)
             for entry in entries:
                 self.assertTrue(entry.get('tests') or entry.get('checks'), entry)
             for platform in {entry['os'] for entry in entries}:
@@ -205,7 +217,7 @@ class TestParts(unittest.TestCase):
             self.assertEqual(step['env'], {'TEST_PART': '${{ matrix.tests }}', 'TEST_MINUTES': '${{ matrix.minutes }}'})
             self.assertTrue(step['run'].endswith(' python3 scripts/test-parts.py run "$TEST_PART"'))
             self.assertNotIn('continue-on-error', step)
-            self.assertIn(step.get('if'), (None, "matrix.tests && runner.os != 'Windows'"))
+            self.assertIn(step.get('if'), ("matrix.tests", "matrix.tests && runner.os != 'Windows'"))
             # A hang ends at about twice the usual time, and the log names the test. The script
             # needs the step's limit to end before it, and `exec` to receive a cancellation.
             for step in described['steps']:

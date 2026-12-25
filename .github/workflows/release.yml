@@ -1,6 +1,10 @@
 name: Release
 
-# TAG-TRIGGERED, AND THE ASSETS ARE BUILT ON THE PLATFORM THEY RUN ON. That is not a
+# A RELEASE BUILDS NOTHING. A rehearsal builds the packages and keeps them as run
+# artifacts, people install and test those, and the tag then publishes the same bytes. A
+# second build would give everyone files that nobody has tried.
+#
+# THE ASSETS ARE BUILT ON THE PLATFORM THEY RUN ON. That is not a
 # convenience: this workspace links `ring`, whose x86-64 routines are hand-written
 # perlasm, and a cross-build from a darwin laptop failed at link with every one of those
 # symbols undefined (bn_mul_mont_nohw, bn_gather5, gcm_init_avx) after the C half had
@@ -15,18 +19,29 @@ on:
       # Version tags only (v0.4.0). A bare "v*" also matched sample tags such as
       # vault-access-approval-vectors-v1 and started a release for them.
       - "v[0-9]*"
-  # Manual, so a release can be re-cut when a tag already exists (a dropped webhook, or
-  # assets re-uploaded after a workflow fix) without inventing a throwaway tag.
+  # Manual, for rehearsals, and so a release can be re-cut when a tag already exists (a
+  # dropped webhook, or assets re-uploaded after a workflow fix) without inventing a
+  # throwaway tag.
   workflow_dispatch:
     inputs:
       tag:
-        description: "Existing tag to build and upload assets for"
+        description: "Existing tag to publish the tested packages for"
+        required: false
+      tested_run:
+        description: "Id of the tested rehearsal run (the number in its address), needed only when several rehearsed the commit"
         required: false
       # Rehearsal uses the dispatch commit. It does not check a release tag, only
       # warns about development-only code, and never creates, replaces or publishes
       # a GitHub release. A green rehearsal does not make a tag releasable.
       rehearse:
         description: "Verify all release assets without touching a GitHub release"
+        type: boolean
+        default: false
+      # The publishing half otherwise runs for the first time on the release day. The
+      # trial runs it for the dispatched commit with the same refusals, but it creates no
+      # draft and uploads and publishes nothing.
+      rehearse_publish:
+        description: "Try publishing the tested packages of this commit without touching a GitHub release"
         type: boolean
         default: false
       replace_published:
@@ -49,30 +64,35 @@ jobs:
   # THE RELEASE MUST EXIST BEFORE ANY ASSET UPLOADS INTO IT, and `gh release upload`
   # does NOT create one -- it resolves the tag to an existing release and fails if there
   # is none. Without this job the whole workflow depends on a human having run
-  # `gh release create` first, in the right order, every time; get it backwards and the
-  # runners can all build perfectly and then fail at the last step.
-  #
-  # It is a SEPARATE JOB rather than a step in the matrix because runners starting
-  # together would race to create the same release. One job creates it before the
-  # matrix fans out behind `needs`.
+  # `gh release create` first, in the right order, every time.
   #
   # Draft, so a release cannot be seen with a partial asset set: the last job publishes it
-  # only after every platform has uploaded. A watcher polling for the release either does
-  # not see it or sees it complete.
+  # only after every file has been uploaded and checked. A watcher polling for the release
+  # either does not see it or sees it complete.
   prepare:
     permissions:
       contents: write
+      # To find the tested run and read its release manifest.
+      actions: read
     name: Prepare release or rehearsal
     runs-on: ubuntu-latest
     outputs:
       checked_sha: ${{ steps.checked.outputs.sha }}
       asset_matrix: ${{ steps.platforms.outputs.matrix }}
+      rehearsal_matrix: ${{ steps.legs.outputs.matrix }}
       requires_core: ${{ steps.core.outputs.requires_core }}
       store_format: ${{ steps.core.outputs.store_format }}
       version: ${{ steps.version.outputs.version }}
+      tested_run: ${{ steps.tested.outputs.run }}
     steps:
+      - name: Refuse two rehearsals at once
+        if: inputs.rehearse && inputs.rehearse_publish
+        run: |
+          echo "REFUSING: rehearse builds the packages and rehearse_publish needs them tested, so set only one." >&2
+          exit 1
+
       - name: Require a tag for a manual release
-        if: github.event_name == 'workflow_dispatch' && !inputs.rehearse
+        if: github.event_name == 'workflow_dispatch' && !inputs.rehearse && !inputs.rehearse_publish
         env:
           TAG: ${{ inputs.tag }}
         run: |
@@ -109,7 +129,7 @@ jobs:
       # is worse than not having it.
       - uses: actions/checkout@v5
         with:
-          ref: ${{ inputs.rehearse && github.sha || inputs.tag || github.ref }}
+          ref: ${{ (inputs.rehearse || inputs.rehearse_publish) && github.sha || inputs.tag || github.ref }}
           fetch-depth: 0
 
       - name: Refuse a commit that is not on master
@@ -157,12 +177,35 @@ jobs:
           )
           printf 'matrix=%s\n' "$matrix" >> "$GITHUB_OUTPUT"
 
+      # ci.yml has no Arm runners, so the tests of the two Arm platforms run in the
+      # rehearsal. They are legs of their own beside the packages: a package doesn't wait
+      # for the tests in front of it, and what people install comes from a runner that did
+      # nothing but build it. `verify` needs every leg. A test leg has no `platform`, the
+      # name under which packages are built, stored and later released.
+      # `tests` names a part of scripts/test-parts.py, `checks` adds everything else, and
+      # `minutes` limits the tests to about twice what they usually take.
+      - name: Define the legs of a rehearsal
+        id: legs
+        env:
+          ASSET_MATRIX: ${{ steps.platforms.outputs.matrix }}
+        run: |
+          tests=$(jq -c . <<'JSON'
+          [
+            {"os":"linux-arm64","label":"linux-arm64","runner":"ubuntu-24.04-arm","arm64_host":"aarch64-unknown-linux-gnu","tests":"all","checks":true,"minutes":45},
+            {"os":"windows-arm64","label":"windows-arm64","runner":"windows-11-arm","arm64_host":"aarch64-pc-windows-msvc","tests":"rest","checks":true,"minutes":25},
+            {"os":"windows-arm64","label":"windows-arm64-module","runner":"windows-11-arm","arm64_host":"aarch64-pc-windows-msvc","tests":"module","minutes":60}
+          ]
+          JSON
+          )
+          matrix=$(jq -c --argjson tests "$tests" '{include: (.include + $tests)}' <<< "$ASSET_MATRIX")
+          printf 'matrix=%s\n' "$matrix" >> "$GITHUB_OUTPUT"
+
       # Development-only features that must not ship carry the phrase below in their
       # source. A public release must not ship them, and nothing else would notice one
       # left behind, so the release refuses while any remains.
       - name: Refuse development-only code
         env:
-          REHEARSE: ${{ inputs.rehearse || false }}
+          REHEARSE: ${{ inputs.rehearse || inputs.rehearse_publish || false }}
         run: |
           set -euo pipefail
           # Published desktop approval samples are frozen, including their README wording.
@@ -187,8 +230,7 @@ jobs:
       # never bumped, so acceptance refused and the placement rolled back -- a state
       # strictly worse than the release it superseded, which at least matched its tag.
       #
-      # Refuse in `prepare` before any draft exists rather than in the asset matrix,
-      # where a mismatch is found only after a draft release has been created.
+      # Refuse in `prepare`, before any draft exists.
       # Resolving the version once here also gives the release text and all five
       # asset builds the same version.
       - name: Resolve the crate version
@@ -202,11 +244,12 @@ jobs:
                    if p["name"]=="credentials-module"))')
           printf 'version=%s\n' "$have" >> "$GITHUB_OUTPUT"
 
+      # A trial has no tag, so it checks the one this commit would need.
       - name: Refuse a tag that disagrees with the crate version
         if: ${{ !inputs.rehearse }}
         shell: bash
         env:
-          TAG: ${{ inputs.tag || github.ref_name }}
+          TAG: ${{ inputs.rehearse_publish && format('v{0}', steps.version.outputs.version) || inputs.tag || github.ref_name }}
           CRATE_VERSION: ${{ steps.version.outputs.version }}
         run: |
           set -euo pipefail
@@ -241,12 +284,31 @@ jobs:
           printf '{"requires_core":"%s","stores":{"store.db":%s}}\n' \
             "$REQUIRES_CORE" "$STORE_FORMAT" > release-manifest.json
 
+      # Before any draft exists. The rehearsal must be of the very commit checked above:
+      # that commit is on master, so the workflow file that made the packages was
+      # reviewed too.
+      - name: Find the tested run
+        id: tested
+        if: ${{ !inputs.rehearse }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          CHECKED_SHA: ${{ steps.checked.outputs.sha }}
+          ASSET_MATRIX: ${{ steps.platforms.outputs.matrix }}
+          TESTED_RUN: ${{ inputs.tested_run }}
+        run: |
+          set -euo pipefail
+          run=$(python3 scripts/tested-run.py pick release-manifest.json)
+          echo "publishing the packages of run $run"
+          printf 'run=%s\n' "$run" >> "$GITHUB_OUTPUT"
+
       # check-docs is explicit rather than left to the action's tag-ref default: a
       # hand-dispatched run for an existing tag runs on a branch github.ref, where the
       # default would skip checking that the docs address answers 200. Rehearsals never
-      # check it because the page for unreleased docs may not be public yet.
+      # check it because the page for unreleased docs may not be public yet. A trial does
+      # check it, but only warns, for the same reason.
       - name: Write the release's title and text
         id: release-text
+        continue-on-error: ${{ inputs.rehearse_publish || false }}
         uses: cortexkit/commons/.github/actions/release-text@fb38d47a94ec9b57926f247efc2aab981f929244
         with:
           module-id: claustrum
@@ -257,16 +319,32 @@ jobs:
           changes: .cortexkit/release-notes/v${{ steps.version.outputs.version }}.md
           check-docs: ${{ !inputs.rehearse }}
 
-      # TITLE and TEXT_FILE reach the shell through env, never through inline
-      # ${{ }} interpolation in `run`, so release text cannot be evaluated as shell.
-      - name: Create or update the draft release
+      # The step above fails for several reasons. Only the docs address may be ignored in
+      # a trial, so every other failure has to appear again here and stop it.
+      - name: Write the trial's text without checking the docs address
+        if: inputs.rehearse_publish && steps.release-text.outcome == 'failure'
+        uses: cortexkit/commons/.github/actions/release-text@fb38d47a94ec9b57926f247efc2aab981f929244
+        with:
+          module-id: claustrum
+          version: ${{ steps.version.outputs.version }}
+          page: docs/module/claustrum.md
+          manifest: release-manifest.json
+          first-version: 0.1.0
+          changes: .cortexkit/release-notes/v${{ steps.version.outputs.version }}.md
+          check-docs: false
+
+      - name: Warn about the docs address
+        if: inputs.rehearse_publish && steps.release-text.outcome == 'failure'
+        run: echo "::warning::Trial only, the docs address did not answer 200, which blocks a public release."
+
+      # A step of its own, so a trial meets this refusal without reaching a command that
+      # changes a release.
+      - name: Refuse to replace a published release
         if: ${{ !inputs.rehearse }}
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          TAG: ${{ inputs.tag || github.ref_name }}
+          TAG: ${{ inputs.rehearse_publish && format('v{0}', steps.version.outputs.version) || inputs.tag || github.ref_name }}
           REPLACE_PUBLISHED: ${{ inputs.replace_published || false }}
-          TITLE: ${{ steps.release-text.outputs.title }}
-          TEXT_FILE: ${{ steps.release-text.outputs.text-file }}
         run: |
           set -euo pipefail
           if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
@@ -275,6 +353,20 @@ jobs:
               echo "REFUSING: $TAG is published; set replace_published explicitly to replace its assets." >&2
               exit 1
             fi
+          fi
+
+      # TITLE and TEXT_FILE reach the shell through env, never through inline
+      # ${{ }} interpolation in `run`, so release text cannot be evaluated as shell.
+      - name: Create or update the draft release
+        if: ${{ !inputs.rehearse && !inputs.rehearse_publish }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ inputs.tag || github.ref_name }}
+          TITLE: ${{ steps.release-text.outputs.title }}
+          TEXT_FILE: ${{ steps.release-text.outputs.text-file }}
+        run: |
+          set -euo pipefail
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             # Hide the release while its replacement asset set is incomplete.
             gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --draft=true \
               --title "$TITLE" --notes-file "$TEXT_FILE"
@@ -283,15 +375,6 @@ jobs:
               --title "$TITLE" --draft --verify-tag \
               --notes-file "$TEXT_FILE"
           fi
-
-      - name: Upload release manifest
-        if: ${{ !inputs.rehearse }}
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          TAG: ${{ inputs.tag || github.ref_name }}
-        run: |
-          gh release upload "$TAG" release-manifest.json \
-            --repo "$GITHUB_REPOSITORY" --clobber
 
       - name: Upload rehearsal manifest
         if: inputs.rehearse
@@ -313,16 +396,17 @@ jobs:
           overwrite: true
 
   assets:
+    if: inputs.rehearse
     permissions:
-      contents: write
-    name: ${{ matrix.platform }}
+      contents: read
+    name: ${{ matrix.platform || format('Test ({0})', matrix.label) }}
     needs: prepare
     runs-on: ${{ matrix.runner }}
     strategy:
       # Let the other platforms finish so their failures are visible in the same run.
-      # The publish job still requires every platform to succeed.
+      # A release takes its packages only from a run in which every platform succeeded.
       fail-fast: false
-      matrix: ${{ fromJSON(needs.prepare.outputs.asset_matrix) }}
+      matrix: ${{ fromJSON(needs.prepare.outputs.rehearsal_matrix) }}
     env:
       LINUX_RUST_TARGET: ${{ matrix.rust_target }}
       RELEASE_DIR: ${{ matrix.rust_target && format('target/{0}/release', matrix.rust_target) || 'target/release' }}
@@ -331,6 +415,8 @@ jobs:
         uses: actions/checkout@v5
         with:
           ref: ${{ needs.prepare.outputs.checked_sha }}
+          # The tests need no token, so none is left in their checkout for them to find.
+          persist-credentials: ${{ !matrix.tests }}
 
       # A tag can move after prepare checks its ancestry. Always build and stamp
       # the commit prepare checked, whether it came from a tag or the dispatch ref.
@@ -370,8 +456,117 @@ jobs:
             exit 1
           fi
 
+      - uses: oven-sh/setup-bun@v2
+        if: matrix.tests
+        with:
+          bun-version: 1.3.14
+
+      # An emulated Bun would satisfy the test gate without testing Arm. The line tables are
+      # explained in ci.yml; no other leg gets this setting.
+      - name: Prepare the test tools
+        if: matrix.tests
+        shell: bash
+        run: |
+          bun -e 'if (process.arch !== "arm64") throw new Error(`Expected native ARM64 Bun, got ${process.arch}`)'
+          echo 'CARGO_PROFILE_DEV_DEBUG=line-tables-only' >> "$GITHUB_ENV"
+
+      - name: Install Linux native store test services
+        if: matrix.checks && runner.os == 'Linux'
+        run: |
+          set -euo pipefail
+          sudo apt-get update \
+            -o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources \
+            -o Dir::Etc::sourceparts=- \
+            -o APT::Get::List-Cleanup=0
+          sudo apt-get install -y --no-install-recommends dbus gnome-keyring
+
+      - name: Bun install
+        if: matrix.checks
+        run: bun install --frozen-lockfile
+
+      - name: Bun build (Windows)
+        if: matrix.checks && runner.os == 'Windows'
+        run: bun run build
+
+      - name: Bun typecheck
+        if: matrix.checks
+        run: bun run typecheck
+
+      - name: Bun test packages (Linux)
+        if: matrix.checks && runner.os == 'Linux'
+        timeout-minutes: 5
+        shell: bash
+        run: bun run test:hermetic
+
+      - name: Bun test packages (Windows)
+        if: matrix.checks && runner.os == 'Windows'
+        timeout-minutes: 5
+        shell: bash
+        env:
+          # Keep Git Bash from rewriting the hermetic test environment's paths.
+          MSYS_NO_PATHCONV: '1'
+          MSYS2_ARG_CONV_EXCL: '*'
+          XDG_RUNTIME_DIR: /nonexistent
+          CLAUSTRUM_SUBC_CONNECTION: /nonexistent/x.json
+        run: bun test packages/client
+
+      - name: Linux Secret Service round trips and locked refusal
+        if: matrix.checks && runner.os == 'Linux'
+        timeout-minutes: 8
+        env:
+          CK_NATIVE_STORE_TESTS: '1'
+        shell: bash
+        run: exec bash scripts/ci-test-step.sh 8 bash scripts/test-native-store.sh
+
+      - name: Windows Credential Manager round trips
+        if: matrix.checks && runner.os == 'Windows'
+        timeout-minutes: 10
+        env:
+          CK_NATIVE_STORE_TESTS: '1'
+          TEST_PART: ${{ matrix.tests }}
+        shell: bash
+        run: |
+          PACKAGES=$(python3 scripts/test-parts.py packages "$TEST_PART")
+          exec bash scripts/ci-test-step.sh 10 cargo test --locked $PACKAGES --test native_store -- --ignored --nocapture --test-threads=1
+
+      - name: Test
+        if: matrix.tests
+        timeout-minutes: ${{ matrix.minutes }}
+        env:
+          TEST_PART: ${{ matrix.tests }}
+          TEST_MINUTES: ${{ matrix.minutes }}
+        shell: bash
+        run: exec bash scripts/ci-test-step.sh "$TEST_MINUTES" python3 scripts/test-parts.py run "$TEST_PART"
+
+      - name: Client without transport
+        if: matrix.checks
+        timeout-minutes: 5
+        shell: bash
+        run: |
+          set -euo pipefail
+          tree="$(cargo tree --locked -p cortexkit-claustrum-client --no-default-features -e normal --prefix none --color never)"
+          if forbidden="$(grep -E '^(subc-transport|subc-os|tokio) v' <<< "$tree")"; then
+            echo "client_no_default_features_excludes_transport: FAILED" >&2
+            printf '%s\n' "$forbidden" >&2
+            exit 1
+          fi
+          echo "client_no_default_features_excludes_transport: passed (3 forbidden packages absent)"
+          cargo build --locked -p cortexkit-claustrum-client --no-default-features
+          exec bash scripts/ci-test-step.sh 5 cargo test --locked -p cortexkit-claustrum-client --no-default-features
+
+      - name: Security-conformance suite (crash-safety seams)
+        if: matrix.checks
+        timeout-minutes: 6
+        shell: bash
+        # The job's own packages: a second selection would build shared crates again.
+        env:
+          TEST_PART: ${{ matrix.tests }}
+        run: |
+          PACKAGES=$(python3 scripts/test-parts.py packages "$TEST_PART")
+          exec bash scripts/ci-test-step.sh 6 cargo test --locked $PACKAGES --features credentials-core/test-support,credentials-core/kill9-test-seam,credentials-core/rotate-test-seam,credentials-core/login-test-seam,credentials-core/migration-tools --test kill9_mid_refresh --test rotate_crash_cut --test login_crash_cut --test key_verify_takes_nothing --test ck_key_move_lease
+
       - name: Install Zig and cargo-zigbuild
-        if: runner.os == 'Linux'
+        if: matrix.platform && runner.os == 'Linux'
         shell: bash
         env:
           ZIG_VERSION: '0.15.2'
@@ -400,7 +595,7 @@ jobs:
       # side by side in a program, and one that ends in `c:` before `/cargo` looked like
       # `C:/cargo` to the check.
       - name: Give Cargo's folder a short name on Windows
-        if: runner.os == 'Windows'
+        if: matrix.platform && runner.os == 'Windows'
         shell: bash
         run: echo 'CARGO_HOME=C:\ckhome' >> "$GITHUB_ENV"
 
@@ -410,6 +605,7 @@ jobs:
       # every acceptance ladder, and the operator has no way to tell which build they hold.
       # --locked so the published artifact resolves the committed lockfile, never a drifted one.
       - name: Build release binaries
+        if: matrix.platform
         shell: bash
         env:
           CK_BUILD_REV: ${{ steps.rev.outputs.sha }}
@@ -433,17 +629,18 @@ jobs:
           fi
 
       - name: Check that no build folder is in the programs
+        if: matrix.platform
         shell: bash
         run: |
           if [[ "$RUNNER_OS" == Windows ]]; then ext=.exe; else ext=; fi
           python3 scripts/release-paths.py check "$RELEASE_DIR/ck-claustrum$ext" "$RELEASE_DIR/ck-auth$ext"
 
       - name: Check Linux glibc requirements
-        if: runner.os == 'Linux'
+        if: matrix.platform && runner.os == 'Linux'
         run: python3 scripts/check-release-glibc.py "$RELEASE_DIR/ck-claustrum" "$RELEASE_DIR/ck-auth"
 
       # The release keychain exists only for this macOS job. Missing credentials are
-      # fatal in both publications and rehearsals; there is no ad hoc fallback.
+      # fatal; there is no ad hoc fallback.
       - name: Import Developer ID certificate
         if: runner.os == 'macOS'
         env:
@@ -488,6 +685,7 @@ jobs:
       # Every download carries the license texts of the code compiled into it. The step
       # reads crates from Cargo.lock and everything else from licenses/components.json.
       - name: Generate third-party notices
+        if: matrix.platform
         uses: cortexkit/commons/.github/actions/third-party-notices@eab5798f49b5b69b9a16d1ea7dd845980ca7ccf0
         with:
           manifest-paths: crates/credentials-module/Cargo.toml
@@ -560,7 +758,7 @@ jobs:
           fi
 
       - name: Package assets
-        if: runner.os != 'macOS'
+        if: matrix.platform && runner.os != 'macOS'
         shell: bash
         env:
           PLATFORM: ${{ matrix.platform }}
@@ -619,6 +817,7 @@ jobs:
           rm "$out/$notices"
 
       - name: Check the notices in the daemon archive
+        if: matrix.platform
         uses: cortexkit/commons/.github/actions/third-party-notices@eab5798f49b5b69b9a16d1ea7dd845980ca7ccf0
         with:
           manifest-paths: crates/credentials-module/Cargo.toml
@@ -629,6 +828,7 @@ jobs:
           archive: dist/ck-claustrum-${{ matrix.platform }}.zip
 
       - name: Check the notices in the CLI archive
+        if: matrix.platform
         uses: cortexkit/commons/.github/actions/third-party-notices@eab5798f49b5b69b9a16d1ea7dd845980ca7ccf0
         with:
           manifest-paths: crates/credentials-module/Cargo.toml
@@ -646,6 +846,7 @@ jobs:
       # Every runner builds for itself, so every platform can run the packaged binaries
       # and verify their build identity before upload.
       - name: Verify packaged versions and revisions
+        if: matrix.platform
         shell: bash
         env:
           BUILT_REV: ${{ steps.rev.outputs.sha }}
@@ -725,18 +926,8 @@ jobs:
           done
           finished=1
 
-      - name: Upload to the release
-        if: ${{ !inputs.rehearse }}
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          TAG: ${{ inputs.tag || github.ref_name }}
-        shell: bash
-        run: |
-          gh release upload "$TAG" dist/* \
-            --repo "$GITHUB_REPOSITORY" --clobber
-
       - name: Upload rehearsal archives
-        if: inputs.rehearse
+        if: inputs.rehearse && matrix.platform
         uses: actions/upload-artifact@v4
         with:
           name: rehearsal-${{ matrix.platform }}
@@ -744,172 +935,10 @@ jobs:
           if-no-files-found: error
           overwrite: true
 
-  # ci.yml has no Arm runners, so the tests of the two Arm platforms run here. They have
-  # jobs of their own beside the package jobs: a package doesn't wait for the tests in front
-  # of it, and what people install comes from a job that ran nothing but its own build.
-  # `verify` and `publish` still wait for these jobs.
-  arm64_tests:
-    name: Test (${{ matrix.label }})
-    needs: prepare
-    runs-on: ${{ matrix.runner }}
-    strategy:
-      fail-fast: false
-      matrix:
-        # `tests` names a part of scripts/test-parts.py; `checks` adds everything else.
-        # `minutes` limits the Test step to about twice what it usually takes.
-        include:
-          - os: linux-arm64
-            label: linux-arm64
-            runner: ubuntu-24.04-arm
-            host: aarch64-unknown-linux-gnu
-            tests: all
-            minutes: 45
-            checks: true
-          - os: windows-arm64
-            label: windows-arm64
-            runner: windows-11-arm
-            host: aarch64-pc-windows-msvc
-            tests: rest
-            minutes: 25
-            checks: true
-          - os: windows-arm64
-            label: windows-arm64-module
-            runner: windows-11-arm
-            host: aarch64-pc-windows-msvc
-            tests: module
-            minutes: 60
-    env:
-      # As in ci.yml: file and line in a backtrace, without the slow rest of the debug info.
-      CARGO_PROFILE_DEV_DEBUG: line-tables-only
-    steps:
-      # The tests need no token, so none is left in the checkout for them to find.
-      - name: Checkout claustrum
-        uses: actions/checkout@v5
-        with:
-          ref: ${{ needs.prepare.outputs.checked_sha }}
-          persist-credentials: false
-
-      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31
-        with:
-          toolchain: 1.100.1-${{ matrix.host }}
-
-      - uses: oven-sh/setup-bun@v2
-        with:
-          bun-version: 1.3.14
-
-      # Windows on Arm can run x64 tools under emulation. Check the tools that
-      # build and run the suites so emulation cannot satisfy the native test gate.
-      - name: Verify native ARM64 test toolchains
-        shell: bash
-        env:
-          EXPECTED_HOST: ${{ matrix.host }}
-        run: |
-          set -euo pipefail
-          rust_info=$(rustc -vV)
-          printf '%s\n' "$rust_info"
-          if [[ "$RUNNER_ARCH" != ARM64 ]] || ! grep -Fx "host: $EXPECTED_HOST" <<< "$rust_info"; then
-            echo "REFUSING: runner architecture $RUNNER_ARCH and Rust host must match $EXPECTED_HOST." >&2
-            exit 1
-          fi
-          bun -e 'if (process.arch !== "arm64") throw new Error(`Expected native ARM64 Bun, got ${process.arch}`)'
-
-      - name: Install Linux native store test services
-        if: matrix.checks && runner.os == 'Linux'
-        run: |
-          set -euo pipefail
-          sudo apt-get update \
-            -o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources \
-            -o Dir::Etc::sourceparts=- \
-            -o APT::Get::List-Cleanup=0
-          sudo apt-get install -y --no-install-recommends dbus gnome-keyring
-
-      - name: Bun install
-        if: matrix.checks
-        run: bun install --frozen-lockfile
-
-      - name: Bun build (Windows)
-        if: matrix.checks && runner.os == 'Windows'
-        run: bun run build
-
-      - name: Bun typecheck
-        if: matrix.checks
-        run: bun run typecheck
-
-      - name: Bun test packages (Linux)
-        if: matrix.checks && runner.os == 'Linux'
-        timeout-minutes: 5
-        shell: bash
-        run: bun run test:hermetic
-
-      - name: Bun test packages (Windows)
-        if: matrix.checks && runner.os == 'Windows'
-        timeout-minutes: 5
-        shell: bash
-        env:
-          # Keep Git Bash from rewriting the hermetic test environment's paths.
-          MSYS_NO_PATHCONV: '1'
-          MSYS2_ARG_CONV_EXCL: '*'
-          XDG_RUNTIME_DIR: /nonexistent
-          CLAUSTRUM_SUBC_CONNECTION: /nonexistent/x.json
-        run: bun test packages/client
-
-      - name: Linux Secret Service round trips and locked refusal
-        if: matrix.checks && runner.os == 'Linux'
-        timeout-minutes: 8
-        env:
-          CK_NATIVE_STORE_TESTS: '1'
-        shell: bash
-        run: exec bash scripts/ci-test-step.sh 8 bash scripts/test-native-store.sh
-
-      - name: Windows Credential Manager round trips
-        if: matrix.checks && runner.os == 'Windows'
-        timeout-minutes: 10
-        env:
-          CK_NATIVE_STORE_TESTS: '1'
-          TEST_PART: ${{ matrix.tests }}
-        shell: bash
-        run: |
-          PACKAGES=$(python3 scripts/test-parts.py packages "$TEST_PART")
-          exec bash scripts/ci-test-step.sh 10 cargo test --locked $PACKAGES --test native_store -- --ignored --nocapture --test-threads=1
-
-      - name: Test
-        timeout-minutes: ${{ matrix.minutes }}
-        env:
-          TEST_PART: ${{ matrix.tests }}
-          TEST_MINUTES: ${{ matrix.minutes }}
-        shell: bash
-        run: exec bash scripts/ci-test-step.sh "$TEST_MINUTES" python3 scripts/test-parts.py run "$TEST_PART"
-
-      - name: Client without transport
-        if: matrix.checks
-        timeout-minutes: 5
-        shell: bash
-        run: |
-          set -euo pipefail
-          tree="$(cargo tree --locked -p cortexkit-claustrum-client --no-default-features -e normal --prefix none --color never)"
-          if forbidden="$(grep -E '^(subc-transport|subc-os|tokio) v' <<< "$tree")"; then
-            echo "client_no_default_features_excludes_transport: FAILED" >&2
-            printf '%s\n' "$forbidden" >&2
-            exit 1
-          fi
-          echo "client_no_default_features_excludes_transport: passed (3 forbidden packages absent)"
-          cargo build --locked -p cortexkit-claustrum-client --no-default-features
-          exec bash scripts/ci-test-step.sh 5 cargo test --locked -p cortexkit-claustrum-client --no-default-features
-
-      - name: Security-conformance suite (crash-safety seams)
-        if: matrix.checks
-        timeout-minutes: 6
-        shell: bash
-        # The job's own packages: a second selection would build shared crates again.
-        env:
-          TEST_PART: ${{ matrix.tests }}
-        run: |
-          PACKAGES=$(python3 scripts/test-parts.py packages "$TEST_PART")
-          exec bash scripts/ci-test-step.sh 6 cargo test --locked $PACKAGES --features credentials-core/test-support,credentials-core/kill9-test-seam,credentials-core/rotate-test-seam,credentials-core/login-test-seam,credentials-core/migration-tools --test kill9_mid_refresh --test rotate_crash_cut --test login_crash_cut --test key_verify_takes_nothing --test ck_key_move_lease
-
   module_page:
+    if: inputs.rehearse
     permissions:
-      contents: write
+      contents: read
     name: Package the module documentation page
     needs: prepare
     runs-on: ubuntu-latest
@@ -924,15 +953,6 @@ jobs:
           cp docs/module/claustrum.md module-claustrum.md
           sha256sum module-claustrum.md > module-claustrum.md.sha256
 
-      - name: Upload module page to the release
-        if: ${{ !inputs.rehearse }}
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          TAG: ${{ inputs.tag || github.ref_name }}
-        run: |
-          gh release upload "$TAG" module-claustrum.md module-claustrum.md.sha256 \
-            --repo "$GITHUB_REPOSITORY" --clobber
-
       - name: Upload rehearsal module page
         if: inputs.rehearse
         uses: actions/upload-artifact@v4
@@ -944,34 +964,71 @@ jobs:
           if-no-files-found: error
           overwrite: true
 
+  # Every file is checked before the first upload, so a damaged or incomplete artifact
+  # never reaches the draft.
+  tested_packages:
+    if: ${{ !inputs.rehearse }}
+    permissions:
+      contents: write
+      # To download the artifacts of the tested run.
+      actions: read
+    name: Upload the tested packages
+    needs: prepare
+    runs-on: ubuntu-latest
+    outputs:
+      sha256: ${{ steps.fetch.outputs.sha256 }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ needs.prepare.outputs.checked_sha }}
+
+      - name: Download and check the tested packages
+        id: fetch
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TESTED_RUN: ${{ needs.prepare.outputs.tested_run }}
+          ASSET_MATRIX: ${{ needs.prepare.outputs.asset_matrix }}
+        run: python3 scripts/tested-run.py fetch tested-packages
+
+      - name: Upload the tested packages to the release
+        if: ${{ !inputs.rehearse && !inputs.rehearse_publish }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          gh release upload "$TAG" tested-packages/* \
+            --repo "$GITHUB_REPOSITORY" --clobber
+
   # Verify the stored bytes, not the original build files.
+  #
+  # The jobs before this one differ between a rehearsal and a release, and the others are
+  # skipped. GitHub skips a job after a skipped one unless its condition calls a status
+  # function such as cancelled(). Such a condition also runs after a failure, so it must
+  # name the results it needs.
   verify:
+    if: >-
+      ${{ !cancelled() && needs.prepare.result == 'success' &&
+      ((inputs.rehearse && needs.assets.result == 'success' && needs.module_page.result == 'success') ||
+      (!inputs.rehearse && needs.tested_packages.result == 'success')) }}
     permissions:
       # This job only reads. GitHub requires write access to view draft releases,
       # and job permissions cannot depend on the workflow input.
       contents: write
+      # A trial downloads the artifacts of the tested run.
+      actions: read
     name: Verify all uploaded assets
-    needs: [prepare, assets, arm64_tests, module_page]
-    # GitHub skips a job after a skipped one and still calls the run green. Run whatever
-    # happened before, and refuse in the first step unless all of it passed.
-    if: ${{ !cancelled() }}
+    needs: [prepare, assets, module_page, tested_packages]
     runs-on: ubuntu-latest
     env:
       ASSET_DIR: verified-assets
     steps:
-      - name: Require every job before this one to have passed
-        env:
-          NEEDS: ${{ toJSON(needs) }}
-        run: |
-          set -euo pipefail
-          jq -r 'to_entries[] | "\(.key): \(.value.result)"' <<< "$NEEDS"
-          if ! jq -e 'length > 0 and all(.[]; .result == "success")' <<< "$NEEDS" >/dev/null; then
-            echo "REFUSING: every job listed above must have run and passed." >&2
-            exit 1
-          fi
+      - uses: actions/checkout@v5
+        if: ${{ !inputs.rehearse }}
+        with:
+          ref: ${{ needs.prepare.outputs.checked_sha }}
 
       - name: Download draft release assets
-        if: ${{ !inputs.rehearse }}
+        if: ${{ !inputs.rehearse && !inputs.rehearse_publish }}
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ inputs.tag || github.ref_name }}
@@ -987,6 +1044,17 @@ jobs:
           # Download only the artifacts verified below. rehearsal-release-text holds
           # title.txt and text.md, and a broad rehearsal-* pattern would merge them
           # into the asset directory alongside program archives and checksums.
+          pattern: rehearsal-{manifest,module-page,*-x64,*-arm64}
+          path: ${{ env.ASSET_DIR }}
+          merge-multiple: true
+
+      # A trial has no draft, so a second download of the tested run stands in for it.
+      - name: Download the tested packages in place of a draft
+        if: inputs.rehearse_publish
+        uses: actions/download-artifact@v4
+        with:
+          run-id: ${{ needs.prepare.outputs.tested_run }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
           pattern: rehearsal-{manifest,module-page,*-x64,*-arm64}
           path: ${{ env.ASSET_DIR }}
           merge-multiple: true
@@ -1039,9 +1107,27 @@ jobs:
             exit 1
           fi
 
-  # No partial or unverified release can be published, even with fail-fast disabled.
+      # The checksum files come from the same draft, so a changed archive with a matching
+      # checksum file would pass the step above.
+      - name: Compare the draft with the tested run
+        if: ${{ !inputs.rehearse }}
+        env:
+          ASSET_MATRIX: ${{ needs.prepare.outputs.asset_matrix }}
+          TESTED_SHA256: ${{ needs.tested_packages.outputs.sha256 }}
+        run: python3 scripts/tested-run.py compare "$ASSET_DIR"
+
+      - name: Say what a release would have uploaded
+        if: inputs.rehearse_publish
+        env:
+          TESTED_RUN: ${{ needs.prepare.outputs.tested_run }}
+          TESTED_SHA256: ${{ needs.tested_packages.outputs.sha256 }}
+        run: python3 scripts/tested-run.py report
+
+  # No partial or unverified release can be published. The build jobs are always skipped
+  # in a release, and GitHub passes a skip on to every later job. cancelled() turns that
+  # off here too, so the condition asks for a green verify by name.
   publish:
-    if: ${{ !inputs.rehearse }}
+    if: ${{ !cancelled() && !inputs.rehearse && !inputs.rehearse_publish && needs.verify.result == 'success' }}
     permissions:
       contents: write
     name: Publish verified release
@@ -1049,7 +1135,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Undraft the release
-        if: ${{ !inputs.rehearse }}
+        if: ${{ !inputs.rehearse && !inputs.rehearse_publish }}
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ inputs.tag || github.ref_name }}

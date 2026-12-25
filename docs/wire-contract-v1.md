@@ -435,7 +435,8 @@ that are not hubs:
 | `signing:bus-federation-account:1` | sign NATS user JWTs for modules in the computer's federation account |
 
 Creation is create-only: one `fleet_key_create` audit row per missing key, with
-actor `vault`, and no replacement or new row on a subsequent start. All generations
+actor `vault`, and no replacement or new row on a subsequent start. Startup never
+replaces a key, including the hub TLS key. All generations
 under these five prefixes admit only exact `read` and `sign` grants to
 `reserved:ckbus`. Other principals, operations, non-exact selectors naming these
 keys, and bearer-handle minting receive `bus_key_reserved` / `permanent`. Category
@@ -464,6 +465,31 @@ so consumer TLS handshakes and other consumer signatures add no per-signature au
 row. They are not opted into operator signing: `ck auth sign` requires a separate
 operator opt-in as for any other key. If opted in, operator signatures still require
 their normal durable audit row and still apply the purpose check.
+
+**`bus.hub_tls_rotate`** (`bus-hub-tls-rotate/v1`, write) replaces
+`signing:bus-hub-tls:1` after a confirmed hub move. It is available only to
+`reserved:ckbus` with an exact `sign` grant for that id. Everyone else, including
+the operator's direct route, receives uniform `not_found` before parameter
+validation. Like scoped `credential.sign`, it does not use the limiter for
+handle-based fetches, and it follows the signing route's locked or closed vault
+behavior.
+
+The request is an object containing only `expected_public_key`: the 64 lowercase
+hex digits of the raw Ed25519 public key to replace. Any other member or form
+returns `invalid_params`. The reply is an object with `public_key` (64 lowercase
+hex digits), `key_id` (as returned by `credential.public_key`), and the integer
+`record_version`.
+
+When the expectation matches, the vault replaces the key pair in place, increases
+`record_version` by one, and writes an `overwrite` audit row attributed to
+`reserved:ckbus`, all in one transaction. Grants and record flags are unchanged,
+and the old private key is not retained. If the
+expectation does not match, the vault returns the current key and version without
+writing anything, so retrying the same request after a lost reply is safe. A
+missing row is `not_found`; the vault refuses a retired or invalidated row with
+`needs_reauth`, a non-signing key with `kind_not_signable`, and an unreadable
+key with `corrupt` (or `vault_locked` if the master key does not match), as in
+`credential.sign`. This operation never creates or repairs a record.
 
 ### 2.1 Enrollment, for a consumer with no supervised identity
 
@@ -3889,7 +3915,12 @@ the approval result's statement decodes to the §15 `statement.flow.v2` golden.
 ### Grant states: `federation.secret_grant_states`
 
 A vault that uses fleet permissions keeps inert copies of the secret grants that serve on
-other computers, for its Secrets page. It asks each copy's computer whether that
+other computers, for its Secrets page. It advertises `fleet-guard-others/v1`, which asks
+Connected Devices to deliver grants and revokes with issuer `claustrum` that name only
+other computers, with the usual `fleet.record_deliver`. They come after this computer's own
+records and after `fleet.records_caught_up`, once for each start of the vault, and again
+after a resync. The vault answers `{}`, never lists them in `fleet.records_held` and never
+reports a result for them. It asks each copy's computer whether that
 computer serves the exact record.
 
 Request `{records: [{grant_id, record_digest}]}`: 1 to 256 entries
@@ -11236,7 +11267,22 @@ Removal follows account tombstones on the existing Callosum
 Callosum versions; when present they contain unique lowercase fingerprints and
 nonempty opaque removal ids. Invalid snapshots record nothing. New
 `(member_id, removal_id)` observations are durable and audited; replays write
-nothing, and later absence never deletes a removal. Removals apply only within
+nothing, and later absence never deletes a removal, not even while the roster
+lists the computer. An older copy of Callosum's store can cause exactly that.
+
+A removal ends only through the optional `returned` list of the same replies and
+notices: `[{"fingerprint", "removal_id"}]`, one entry for each computer whose
+removal is over because the account let it in anew and it is paired here again.
+The vault ends the named removal and the older ones of that computer, by the
+time at the front of `removal_id` (`<issued_at_ms>:…`; an id without it ends only
+itself). It looks only at the current fleet. A newer removal that Callosum
+doesn't name stays. Each ended removal writes one `fleet_removal_ended` audit
+row. The named id counts as seen from then on, so an old tombstone can't remove
+the computer again. A computer in both lists is removed. After that,
+`wrap_for` gives the computer every retained epoch, also those that were made
+while it was away.
+
+Removals apply only within
 their fleet. `fleet.drop` deletes the held fleet's removals but retains receipts,
 so replay cannot restore those removals. A holder not yet aware of a
 join can keep sealing until it imports the enlarged holder set or learns a
@@ -11834,7 +11880,7 @@ and action support checks, in that order.
 | `replaced` | ended | `superseded`, no reason; `superseded_by` names the replacing grant |
 | `cancelled` | ended | `removed`, no reason |
 | `expired` | ended | `expired`, no reason |
-| `issued_in_future` | final | `refused`, `issued_in_future` |
+| `issued_in_future` (a grant dated more than five minutes ahead, a revoke more than 48 hours ahead) | final | `refused`, `issued_in_future` |
 | `window_too_long` | final | `refused`, `window_too_long` |
 
 #### Evaluating group grants and the migration batch
@@ -14062,8 +14108,16 @@ without registration if the authorization server advertises
 vault fetches it without redirects and checks its exact bytes against a pinned
 digest. Otherwise, the vault registers a public client if `registration_endpoint`
 is advertised, or refuses with `registration_unsupported` if neither is offered.
-A refusal at authorize or token exchange does not trigger a retry with dynamic
-registration. Existing records keep their client until replaced.
+
+Some servers that offer both ways compare the callback address literally and refuse the
+document, because its loopback callback names no port (RFC 8252 section 7.3 tells them to
+ignore the port). If a server offers both, the vault therefore asks its authorization
+address once before the browser opens, with a state and challenge that it doesn't use
+again, no cookies and no redirect followed. After a 4xx answer other than 408 and 429 it
+registers a public client with this sign-in's exact callback; if that fails, too, it goes
+on with the document. Any other answer, or none, keeps the document. A refusal in the
+browser or at token exchange does not trigger a retry with dynamic registration. Existing
+records keep their client until replaced.
 
 <a id="registration-refused"></a>
 Some services register only programs they have approved. If the registration endpoint

@@ -1503,22 +1503,22 @@ fn v5_phone_watch(name: &str, notices: &[Value]) {
     assert_eq!(book[second].removed_after, Some(220), "{name}: remove");
 }
 
-fn paired_devices_v7() -> Value {
-    let bytes = include_bytes!("../../tests/fixtures/callosum/paired-devices-v7/cases.json");
+fn paired_devices_v8() -> Value {
+    let bytes = include_bytes!("../../tests/fixtures/callosum/paired-devices-v8/cases.json");
     assert_eq!(
         fingerprint(bytes),
-        "b50101b109dc1da258b24410c569d291e8c58a61bcffa9b00cf74c0d022a3af2"
+        "664457f0ef82e73dd70ac368b776130bc38451449b56dbd24d776a7d88342256"
     );
     let paired: Value = serde_json::from_slice(bytes).unwrap();
-    assert_eq!(paired["version"], 7);
+    assert_eq!(paired["version"], 8);
     paired
 }
 
 #[test]
-fn fleet_guard_replays_callosum_paired_devices_v7() {
-    let paired = paired_devices_v7();
+fn fleet_guard_replays_callosum_paired_devices_v8() {
+    let paired = paired_devices_v8();
     let cases = paired["cases"].as_array().unwrap();
-    assert_eq!(cases.len(), 27);
+    assert_eq!(cases.len(), 30);
     for case in cases {
         let name = case["name"].as_str().unwrap();
         let body = &case["reply"];
@@ -1620,6 +1620,31 @@ fn fleet_guard_replays_callosum_paired_devices_v7() {
                     v5_sharing_notice(name, notice, 4, 0);
                     v7_phone_proofs(name, notice);
                 }
+            }
+            "removed_from_account_read" => {
+                v7_no_remote_key(name, body, None);
+                assert!(paired_devices(name, body).removed_from_account, "{name}");
+            }
+            "removed_from_account_ckbus_read" => {
+                assert_eq!(case["caller"], "reserved:ckbus");
+                assert!(keybook::decode_devices(body).is_none(), "{name}");
+            }
+            "removed_from_account_watch" => {
+                // Before the removal, after it, and back in the same account.
+                let notices = v5_notices(case);
+                let read = |notice: &Value| {
+                    v5_sharing_notice(name, notice, 1, 0);
+                    v7_no_remote_key(name, notice, None);
+                    let removed = paired_devices(name, notice).removed_from_account;
+                    assert_eq!(
+                        crate::federation::decode_removed_from_account(notice),
+                        Some(removed),
+                        "{name}"
+                    );
+                    removed
+                };
+                let removed: Vec<_> = notices.iter().map(read).collect();
+                assert_eq!(removed, [false, true, false], "{name}");
             }
             _ => panic!("no replay expectations for {name}"),
         }
@@ -1723,7 +1748,7 @@ fn v7_desktop_observation(name: &str, body: &Value, since: Option<u64>) {
 
 #[test]
 fn fleet_guard_keybook_rejects_mismatched_v7_desktop_fingerprint() {
-    let paired = paired_devices_v7();
+    let paired = paired_devices_v8();
     let app = &named(&paired, "paired_desktop_approval_key")["device_after"];
     let local = &named(&paired, "local_approval_key_read")["reply"];
     for (name, mut body) in [
@@ -1755,7 +1780,7 @@ fn fleet_guard_keybook_rejects_mismatched_v7_desktop_fingerprint() {
 
 #[test]
 fn fleet_guard_keybook_rejects_one_byte_short_v7_desktop_key() {
-    let paired = paired_devices_v7();
+    let paired = paired_devices_v8();
     let case = named(&paired, "paired_desktop_approval_key");
     for stage in ["device_after", "device_after_permission_removed"] {
         let mut row = case[stage].clone();
@@ -1774,7 +1799,7 @@ fn fleet_guard_keybook_rejects_one_byte_short_v7_desktop_key() {
 
 #[test]
 fn fleet_guard_keybook_rejects_non_p256_v7_phone_form() {
-    let paired = paired_devices_v7();
+    let paired = paired_devices_v8();
     let body = &named(&paired, "phone_approval_key_read")["reply"];
     paired_devices("valid v7 phone", body);
     let mut wrong_form = body.clone();
@@ -1794,7 +1819,7 @@ fn fleet_guard_keybook_rejects_non_p256_v7_phone_form() {
 
 #[test]
 fn fleet_guard_keybook_rejects_invalid_v7_desktop_projections() {
-    let paired = paired_devices_v7();
+    let paired = paired_devices_v8();
     let read = named(&paired, "paired_desktop_approval_key");
     let watch = named(&paired, "paired_desktop_approval_key_watch");
     let local = named(&paired, "local_approval_key_read");
@@ -1917,7 +1942,7 @@ impl ReportSink for IgnoreReports {
 }
 
 fn paired_desktop_row(form: &str, public: &[u8]) -> Value {
-    let vectors = paired_devices_v7();
+    let vectors = paired_devices_v8();
     let watch = named(&vectors, "paired_desktop_approval_key_watch");
     let mut row = v5_notices(watch)[1..=2]
         .iter()

@@ -256,6 +256,69 @@ fn gateway_no_models_note(
     ))
 }
 
+/// The same write with the "This computer only" mark. Every body that `put` builds is here.
+fn kept_on_this_computer(mut op: AdminOpBody) -> AdminOpBody {
+    match &mut op {
+        AdminOpBody::Store {
+            v,
+            mode,
+            this_computer_only,
+            ..
+        } => {
+            // A marked replacement uses v3, which keeps the key here and
+            // deletes it from the other computers; a create stays on v2.
+            *v = if matches!(mode, StoreMode::Create) {
+                ADMIN_OP_SCHEMA_V2
+            } else {
+                ADMIN_OP_SCHEMA_V3
+            };
+            *this_computer_only = Some(true);
+        }
+        // `--replace` sends the identity-aware body, which has no place for the mark.
+        // `admin.store` v3 replaces the same way and keeps the row's identity, too.
+        AdminOpBody::StoreWithIdentityPolicy {
+            id,
+            record,
+            audit_op,
+            clear_identity: false,
+            ..
+        } => {
+            return AdminOpBody::Store {
+                v: ADMIN_OP_SCHEMA_V3,
+                id: std::mem::take(id),
+                record: record.clone(),
+                audit_op: *audit_op,
+                mode: StoreMode::ReplaceUnconditional,
+                this_computer_only: Some(true),
+                items: None,
+            };
+        }
+        AdminOpBody::StoreWithCategories {
+            v,
+            this_computer_only,
+            ..
+        } => {
+            *v = ADMIN_OP_SCHEMA_V2;
+            *this_computer_only = Some(true);
+        }
+        AdminOpBody::StoreWithMediaChoice {
+            v,
+            this_computer_only,
+            ..
+        }
+        | AdminOpBody::GatewayCreate {
+            v,
+            this_computer_only,
+            ..
+        } => {
+            *v = ADMIN_OP_SCHEMA_V3;
+            *this_computer_only = Some(true);
+        }
+        _ => unreachable!("put only constructs credential write operations"),
+    }
+    op
+}
+
 pub(super) fn cmd_put(
     global: &GlobalArgs,
     args: &[String],
@@ -297,49 +360,15 @@ pub(super) fn cmd_put(
     }
     let replace = options.has_flag("--replace");
     let local_only = options.has_flag("--this-computer-only");
-    let commit_put = |mut op| {
-        if local_only {
-            match &mut op {
-                AdminOpBody::Store {
-                    v,
-                    mode,
-                    this_computer_only,
-                    ..
-                } => {
-                    // A marked replacement uses v3, which keeps the key here and
-                    // deletes it from the other computers; a create stays on v2.
-                    *v = if matches!(mode, StoreMode::Create) {
-                        ADMIN_OP_SCHEMA_V2
-                    } else {
-                        ADMIN_OP_SCHEMA_V3
-                    };
-                    *this_computer_only = Some(true);
-                }
-                AdminOpBody::StoreWithCategories {
-                    v,
-                    this_computer_only,
-                    ..
-                } => {
-                    *v = ADMIN_OP_SCHEMA_V2;
-                    *this_computer_only = Some(true);
-                }
-                AdminOpBody::StoreWithMediaChoice {
-                    v,
-                    this_computer_only,
-                    ..
-                }
-                | AdminOpBody::GatewayCreate {
-                    v,
-                    this_computer_only,
-                    ..
-                } => {
-                    *v = ADMIN_OP_SCHEMA_V3;
-                    *this_computer_only = Some(true);
-                }
-                _ => unreachable!("put only constructs credential write operations"),
-            }
-        }
-        commit_admin(global, op)
+    let commit_put = |op| {
+        commit_admin(
+            global,
+            if local_only {
+                kept_on_this_computer(op)
+            } else {
+                op
+            },
+        )
     };
     let cas = options.optional("--expected-hash");
     let media_picked = if generate_hex.is_none()

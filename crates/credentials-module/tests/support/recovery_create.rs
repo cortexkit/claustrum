@@ -24,7 +24,7 @@ use subc_transport::{authenticate_server, connection_file, write_frame, Connecti
 use tokio::{
     net::{TcpListener, TcpStream},
     process::{Child, Command},
-    time::timeout,
+    time::{sleep, timeout, Duration},
 };
 
 use crate::common::{control_rpc, read_frame_timeout, tmp_root, Route, SETUP_TIMEOUT};
@@ -134,6 +134,18 @@ impl Daemon {
         )
         .await
         .unwrap();
+        // The vault opens its store only after this answer. A command that starts before then
+        // finds the store free, takes it for its own work, and the vault gives up.
+        timeout(SETUP_TIMEOUT, async {
+            while !resolver::store_in_use(&vault.config.data_dir) {
+                if let Some(status) = child.try_wait().unwrap() {
+                    panic!("module exited before it opened its store: {status:?}");
+                }
+                sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("module did not open its store");
         Self {
             child,
             peer,

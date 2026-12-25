@@ -640,7 +640,7 @@ async fn fleet_tombstones_persist_from_the_existing_watch_but_local_unpair_does_
     );
     let mut repeat = snapshot("empty");
     repeat["tombstones"] = tombstone;
-    rig.callosum.watch_snapshot(Some(repeat)).await;
+    rig.callosum.watch_snapshot(Some(repeat.clone())).await;
     rig.grants(0).await;
     rig.callosum
         .watch_snapshot(Some(snapshot("all_classes")))
@@ -664,6 +664,18 @@ async fn fleet_tombstones_persist_from_the_existing_watch_but_local_unpair_does_
             .count(),
         1
     );
+    // Only this list ends the removal, not the roster that names the computer again.
+    let mut back = snapshot("all_classes");
+    back["returned"] = repeat["tombstones"].clone();
+    rig.callosum.watch_snapshot(Some(back)).await;
+    let blocked = || {
+        rig.home
+            .store
+            .fleet_epoch_status()
+            .unwrap()
+            .sealing_blocked_by
+    };
+    wait_until(|| blocked().is_empty()).await;
     rig.stop().await;
 }
 

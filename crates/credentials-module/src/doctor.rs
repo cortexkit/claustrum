@@ -406,7 +406,7 @@ fn inspect_tables(conn: &Connection, findings: &mut Vec<Finding>) -> rusqlite::R
             |_| None,
         )? {
             findings.push(finding("store.corrupt_rows", Severity::Warning,
-                "Some saved keys or sign-ins can't be read. Sign in again, or replace each key shown with `ck auth put --replace`.", evidence));
+                "Some saved keys or sign-ins can't be read. Sign in again, replace a signing key with `ck auth mint-signing-key --replace`, or replace an API key with `ck auth put --replace`.", evidence));
         }
     }
     if has_table(conn, "refresh_intent")? {

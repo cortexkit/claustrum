@@ -220,12 +220,17 @@ async fn fleet_revoke_producer_samples_are_pinned() {
         "UPDATE fleet_local_revoke_intents SET record_id = ?1, issued_at_ms = ?2 WHERE state = 'unbuilt'",
         rusqlite::params![REVOKE_ID, REVOKE_AT],
     ).unwrap(), 1);
-    let mut sender = std::pin::pin!(Carrier::run_revokes(
-        Arc::clone(&routes.surface),
-        None,
-        RETRY_INTERVAL
-    ));
-    completed_revoke_pass(sender.as_mut(), &routes.surface).await;
+    {
+        let mut sender = std::pin::pin!(Carrier::run_revokes(
+            Arc::clone(&routes.surface),
+            None,
+            RETRY_INTERVAL
+        ));
+        completed_revoke_pass(sender.as_mut(), &routes.surface).await;
+        // The commit of the removal left a wake behind, so the sender goes straight on to a
+        // second pass and can stop while it holds the carrier's lock. Nobody polls it any
+        // more, so it has to be dropped before the signing requests below wait for that lock.
+    }
     let call = calls.try_recv().unwrap();
     assert_eq!(
         call.target,

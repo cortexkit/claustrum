@@ -464,7 +464,7 @@ fn store_corrupt_rows_points_to_replacement_in_place() {
     drop(conn);
     let output = vault.check(Mode::Quick);
     let finding = get(&output, "store.corrupt_rows", Severity::Warning);
-    assert_eq!(finding.summary(), "Some saved keys or sign-ins can't be read. Sign in again, or replace each key shown with `ck auth put --replace`.");
+    assert_eq!(finding.summary(), "Some saved keys or sign-ins can't be read. Sign in again, replace a signing key with `ck auth mint-signing-key --replace`, or replace an API key with `ck auth put --replace`.");
     assert_eq!(
         finding.evidence()[0].value(),
         &EvidenceValue::Ref("apikey:openai".into())

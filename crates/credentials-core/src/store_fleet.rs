@@ -7,6 +7,23 @@ use chacha20poly1305::{
 };
 use std::collections::{BTreeMap, BTreeSet};
 
+#[derive(serde::Serialize)]
+pub struct BusHubTlsRotation {
+    pub public_key: String,
+    pub key_id: String,
+    pub record_version: u64,
+}
+
+fn bus_hub_tls_public(record: &VaultRecord) -> Result<[u8; 32], StoreOpError> {
+    if record.kind != CredentialKind::SigningKey {
+        return Err(StoreOpError::NotSigningKey);
+    }
+    std::str::from_utf8(record.payload.expose())
+        .ok()
+        .and_then(|pem| crate::signing::ed25519_public_bytes(pem).ok())
+        .ok_or_else(|| StoreOpError::Corrupt("unusable Ed25519 signing key".into()))
+}
+
 struct EpochRow {
     epoch: u32,
     blob: Vec<u8>,
@@ -209,6 +226,38 @@ fn removals(conn: &rusqlite::Connection, fleet: &str) -> Result<BTreeSet<String>
     #[cfg(test)]
     REMOVAL_SCANS.with(|count| count.set(count.get() + 1));
     Ok(result)
+}
+
+fn has_removal_receipt(
+    conn: &rusqlite::Connection,
+    item: &FleetRemoval,
+) -> Result<bool, FleetError> {
+    Ok(conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM fleet_removal_receipts WHERE member_id = ?1 AND removal_id = ?2)",
+        [&item.member_id, &item.removal_id],
+        |r| r.get(0),
+    )?)
+}
+
+/// The recorded removals of `fleet` that end with `returned`.
+fn ended_removals(
+    conn: &rusqlite::Connection,
+    fleet: &str,
+    returned: &FleetRemoval,
+) -> Result<Vec<FleetRemoval>, FleetError> {
+    let mut stmt = conn.prepare_cached(
+        "SELECT member_id, removal_id FROM fleet_removals WHERE fleet = ?1 AND member_id = ?2",
+    )?;
+    let mut recorded: Vec<FleetRemoval> = stmt
+        .query_map([fleet, &returned.member_id], |r| {
+            Ok(FleetRemoval {
+                member_id: r.get(0)?,
+                removal_id: r.get(1)?,
+            })
+        })?
+        .collect::<rusqlite::Result<_>>()?;
+    recorded.retain(|item| returned.covers(item));
+    Ok(recorded)
 }
 
 /// Whether any of `members` has a recorded removal, probed per member so the
@@ -605,6 +654,135 @@ impl EncryptedStore {
                     credential_id: Some(id.into()), payload_hash: None, actor: "vault".into(), alarm: None })?;
             }
             Ok(())
+        })
+    }
+
+    /// The route must attest `reserved:ckbus`. Evaluate its exact sign grant in
+    /// the same transaction as the replacement, before invoking the request parser.
+    /// `None` means the authorized caller supplied invalid parameters.
+    pub fn rotate_bus_hub_tls(
+        &self,
+        expected: impl FnOnce() -> Option<[u8; 32]>,
+    ) -> Result<Option<BusHubTlsRotation>, StoreOpError> {
+        self.rotate_bus_hub_tls_with(expected, || {
+            generate_record_key()
+                .map_err(|_| StoreOpError::Store("cannot generate hub TLS key".into()))
+        })
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn rotate_bus_hub_tls_with_test_key(
+        &self,
+        expected: impl FnOnce() -> Option<[u8; 32]>,
+        pem: &str,
+    ) -> Result<Option<BusHubTlsRotation>, StoreOpError> {
+        self.rotate_bus_hub_tls_with(expected, || Ok(pem.to_owned()))
+    }
+
+    fn rotate_bus_hub_tls_with(
+        &self,
+        expected: impl FnOnce() -> Option<[u8; 32]>,
+        generate: impl FnOnce() -> Result<String, StoreOpError>,
+    ) -> Result<Option<BusHubTlsRotation>, StoreOpError> {
+        use super::grant_revoke_barrier::{reserved_exact_admission, Admission};
+        use crate::signing::{key_id_for_public, BUS_HUB_TLS_KEY_ID as ID};
+
+        self.fenced_write_or_refuse(|tx| {
+            match reserved_exact_admission(
+                tx,
+                self.grant_revoke_barrier().is_closed(),
+                "ckbus",
+                ID,
+                GrantOperation::Sign,
+            )? {
+                Admission::Absent => return Ok(Err(StoreOpError::NotFound)),
+                Admission::Pending => return Ok(Err(StoreOpError::GrantRevocationsPending)),
+                Admission::Allowed => {}
+            }
+            let Some(expected) = expected() else {
+                return Ok(Ok(None));
+            };
+            let pending = github_app_store::install_pending_column(read_schema_version(tx)?);
+            let row = tx
+                .query_row(
+                    &format!(
+                        "SELECT record_version, state, envelope FROM credentials \
+                         WHERE credential_id = ?1 AND {pending} = 0"
+                    ),
+                    [ID],
+                    |row| {
+                        Ok((
+                            row.get::<_, i64>(0)?,
+                            row.get::<_, String>(1)?,
+                            row.get::<_, Vec<u8>>(2)?,
+                        ))
+                    },
+                )
+                .optional()?;
+            let Some((mut version, state, blob)) = row else {
+                return Ok(Err(StoreOpError::NotFound));
+            };
+
+            let prepare = || {
+                match RecordState::from_str(&state) {
+                    RecordState::Active => {}
+                    RecordState::Corrupt => return Err(StoreOpError::Quarantined),
+                    RecordState::NeedsReauth | RecordState::Retired => {
+                        return Err(StoreOpError::NeedsReauth)
+                    }
+                }
+                // Unlike a normal read, rotation never changes the state of a broken row.
+                let plaintext =
+                    credentials::open_credential_read_only(&self.key, ID, version, &blob)?;
+                let mut record = VaultRecord::decode(&plaintext)
+                    .map_err(|_| StoreOpError::Corrupt("invalid credential record".into()))?;
+                let mut public = bus_hub_tls_public(&record)?;
+                let replacement = if public == expected {
+                    version = version.checked_add(1).ok_or_else(|| {
+                        StoreOpError::Store("hub TLS key version exhausted".into())
+                    })?;
+                    record.record_version = version as u64;
+                    record.payload = generate()?.into_bytes().into();
+                    public = bus_hub_tls_public(&record)?;
+                    if public == expected {
+                        return Err(StoreOpError::Store("hub TLS key did not change".into()));
+                    }
+                    Some(self.seal_record(ID, &record)?)
+                } else {
+                    None
+                };
+                Ok((
+                    BusHubTlsRotation {
+                        public_key: hex32(&public),
+                        key_id: key_id_for_public(&public),
+                        record_version: version as u64,
+                    },
+                    replacement,
+                ))
+            };
+            let (rotation, replacement) = match prepare() {
+                Ok(prepared) => prepared,
+                Err(error) => return Ok(Err(error)),
+            };
+            if let Some(envelope) = replacement {
+                tx.execute(
+                    "UPDATE credentials SET record_version = ?2, envelope = ?3, updated_at_ms = ?4 \
+                     WHERE credential_id = ?1",
+                    rusqlite::params![ID, rotation.record_version as i64, envelope, now_ms()],
+                )?;
+                append_audit_tx(
+                    tx,
+                    &self.audit_key,
+                    &AuditRecord {
+                        op: AuditOp::Overwrite,
+                        credential_id: Some(ID.into()),
+                        payload_hash: None,
+                        actor: "reserved:ckbus".into(),
+                        alarm: None,
+                    },
+                )?;
+            }
+            Ok(Ok(Some(rotation)))
         })
     }
 
@@ -1035,6 +1213,56 @@ impl EncryptedStore {
                     alarm: None,
                 })?;
                 count += 1;
+            }
+            Ok(count)
+        })
+    }
+
+    /// End the removals of computers that are back in the account, so that they can hold the
+    /// keys of the current fleet again. Each ends the named removal and the older ones of the
+    /// same computer. A removal that only this vault knows as a newer one stays.
+    ///
+    /// The receipts stay and the named removal gets one, so that an old tombstone that
+    /// Connected Devices sends again can't remove the computer once more. A held fleet keeps
+    /// its removals, because it can belong to another account.
+    pub fn fleet_end_removals(&self, returned: &[FleetRemoval]) -> Result<usize, FleetError> {
+        if returned.iter().any(|item| {
+            !crate::federation::valid_member_id(&item.member_id) || item.removal_id.is_empty()
+        }) {
+            return Err(FleetError::InvalidParams);
+        }
+        // Connected Devices repeats the list in every snapshot, so usually there is nothing
+        // to write.
+        let nothing_to_do = self.fleet_read(|conn| {
+            let fleet = current_fleet(conn)?;
+            for item in returned {
+                if !has_removal_receipt(conn, item)?
+                    || !ended_removals(conn, &fleet, item)?.is_empty()
+                {
+                    return Ok(false);
+                }
+            }
+            Ok(true)
+        })?;
+        if nothing_to_do {
+            return Ok(0);
+        }
+        self.fleet_write(|tx| {
+            let fleet = current_fleet(tx)?;
+            let mut count = 0;
+            for item in returned {
+                tx.execute(
+                    "INSERT OR IGNORE INTO fleet_removal_receipts (member_id, removal_id) VALUES (?1, ?2)",
+                    [&item.member_id, &item.removal_id],
+                )?;
+                for ended in ended_removals(tx, &fleet, item)? {
+                    tx.execute(
+                        "DELETE FROM fleet_removals WHERE fleet = ?1 AND member_id = ?2 AND removal_id = ?3",
+                        [&fleet, &ended.member_id, &ended.removal_id],
+                    )?;
+                    audit_fleet(tx, &self.audit_key, AuditOp::FleetRemovalEnded)?;
+                    count += 1;
+                }
             }
             Ok(count)
         })
@@ -1712,6 +1940,99 @@ mod tests {
             assert!(entry.payload_hash.is_none());
         }
         assert_eq!(store.verify_audit_chain().unwrap(), None);
+    }
+
+    /// Computer 2 leaves the account and comes back. Computer 1 rotated the key meanwhile.
+    #[test]
+    fn fleet_ended_removal_lets_the_computer_hold_the_current_key_again() {
+        let (_a, a) = rig("fleet-return-a", 1);
+        let (_b, b) = rig("fleet-return-b", 2);
+        for store in [&a, &b] {
+            store.fleet_name_current(FLEET_A).unwrap();
+        }
+        seed(&a, 1, &[id(1)]);
+        let (to_b, from_a) = ([peer(&b, 2)], [peer(&a, 1)]);
+        let wrap = a.fleet_epoch_wrap_for(&id(2), &to_b).unwrap();
+        b.fleet_epoch_import(&wrap, &from_a).unwrap();
+        a.fleet_record_removals(&[tombstone(2, "200:2:1")], 5)
+            .unwrap();
+        let minted = a.fleet_epoch_mint(&[id(1)], &to_b).unwrap();
+        a.fleet_epoch_commit(minted.epoch, &minted.mint_id).unwrap();
+        let sealed = a
+            .fleet_epoch_seal(FleetSealer::Entorhinal, b"context", b"record")
+            .unwrap();
+        assert_eq!(
+            a.fleet_epoch_wrap_for(&id(2), &to_b).unwrap_err(),
+            FleetError::MembersMismatch
+        );
+
+        let before = audit_len(&a);
+        assert_eq!(a.fleet_end_removals(&[tombstone(2, "200:2:1")]), Ok(1));
+        let audit = a.read_audit(None).unwrap();
+        assert_eq!(audit.len(), before + 1);
+        assert_eq!(audit[before].op, "fleet_removal_ended");
+        assert_eq!(a.verify_audit_chain().unwrap(), None);
+        let wrap = a.fleet_epoch_wrap_for(&id(2), &to_b).unwrap();
+        assert_eq!(b.fleet_epoch_import(&wrap, &from_a).unwrap().epochs, [2]);
+        let opened = b.fleet_epoch_open(
+            FleetSealer::Entorhinal,
+            sealed.epoch,
+            &decode(&sealed.nonce, 24).unwrap(),
+            &decode(&sealed.ciphertext, MAX_BYTES + 16).unwrap(),
+            b"context",
+        );
+        assert_eq!(opened.unwrap().expose().as_slice(), b"record");
+    }
+
+    #[test]
+    fn fleet_end_removals_covers_older_ones_and_keeps_newer_foreign_and_held_ones() {
+        let (_b, b) = rig("fleet-return-scope", 1);
+        b.fleet_name_current(FLEET_A).unwrap();
+        seed(&b, 1, &[id(1)]);
+        seed_held(&b, FLEET_B, 1, &[id(1)]);
+        let held = tombstone(3, "100:1:1");
+        b.fleet_record_removals_captured(&[(FLEET_B, &held)], 1)
+            .unwrap();
+        b.fleet_record_removals(
+            &[
+                tombstone(3, "110:1:1"),
+                tombstone(3, "120:2:1"),
+                tombstone(3, "130:3:1"),
+                tombstone(3, "opaque"),
+                tombstone(4, "90:1:1"),
+            ],
+            2,
+        )
+        .unwrap();
+        // The vault never saw 125. Numbers are compared, not text: 1000 is later than 125.
+        b.fleet_record_removals(&[tombstone(3, "1000:4:1")], 3)
+            .unwrap();
+        let returned = [tombstone(3, "125:2:2")];
+        assert_eq!(b.fleet_end_removals(&returned), Ok(2));
+        let left = |fleet| -> Vec<_> {
+            stored_removals(&b, fleet)
+                .into_iter()
+                .map(|(_, removal_id, _)| removal_id)
+                .collect()
+        };
+        assert_eq!(left(FLEET_A), ["1000:4:1", "130:3:1", "opaque", "90:1:1"]);
+        assert_eq!(left(FLEET_B), ["100:1:1"]);
+
+        assert_no_fleet_write(&b, Ok(0), || b.fleet_end_removals(&returned));
+        // Neither an ended removal nor the one that the vault never saw comes back.
+        for repeated in ["120:2:1", "125:2:2"] {
+            assert_no_fleet_write(&b, Ok(0), || {
+                b.fleet_record_removals(&[tombstone(3, repeated)], 4)
+            });
+        }
+        assert_eq!(b.fleet_end_removals(&[tombstone(3, "opaque")]), Ok(1));
+        assert_eq!(
+            b.fleet_record_removals(&[tombstone(3, "2000:5:1")], 5),
+            Ok(1)
+        );
+        assert_no_fleet_write(&b, Err(FleetError::InvalidParams), || {
+            b.fleet_end_removals(&[tombstone(3, "")])
+        });
     }
 
     #[test]

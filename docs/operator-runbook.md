@@ -238,19 +238,54 @@ exits with `no master key has been provisioned` (see
 
 The CI run for every commit that lands on master (`ci.yml`) runs the native test suites
 on Apple Silicon macOS, Linux x64, and Windows x64.
-The release workflow runs the native suites for Linux ARM64 and Windows ARM64.
+A release rehearsal runs the native suites for Linux ARM64 and Windows ARM64.
 
-To rehearse the five-platform release without creating or modifying a GitHub release:
+A release publishes the packages of a rehearsal byte for byte and builds nothing itself:
+
+1. Rehearse the commit on master. This builds the packages for all five platforms and
+   touches no GitHub release:
+
+   ```sh
+   gh workflow run release.yml --ref master -f rehearse=true
+   ```
+
+   Look for **Verify all uploaded assets** in the run. The archives, module page, checksums
+   and manifest are workflow artifacts, not release downloads. The `rehearsal-release-text`
+   artifact holds the release title and text so they can be read before a tag exists. A
+   rehearsal needs no tag and warns about development-only code that would block a public
+   release.
+2. Download the packages, install them and test them:
+
+   ```sh
+   gh run download <run id> --dir rehearsal
+   ```
+
+   Don't re-run a run whose packages were tested: that replaces them.
+3. Try the publishing half. It does all checks of a release for the dispatched commit and
+   lists what a release would upload, but creates, uploads and publishes nothing:
+
+   ```sh
+   gh workflow run release.yml --ref master -f rehearse_publish=true
+   ```
+
+   A docs address that doesn't answer yet and development-only code give only a warning
+   here. Both stop a release.
+4. Tag exactly the rehearsed commit (`headSha` in
+   `gh run view <run id> --json headSha`) and push the tag. The release refuses if that
+   commit has no successful rehearsal.
+
+Both dispatches run for the newest commit on master. If master has moved on since the
+rehearsal, pass a branch that points at the rehearsed commit as `--ref` in step 3.
+
+If a commit has several successful rehearsals, the release refuses and lists their ids.
+Name the one whose packages were tested:
 
 ```sh
-gh workflow run release.yml --ref master -f rehearse=true
+gh workflow run release.yml --ref master -f tag=v<version> -f tested_run=<run id>
 ```
 
-Look for **Verify all uploaded assets** in the run. The archives, module page, checksums
-and manifest are workflow artifacts, not release downloads. The `rehearsal-release-text`
-artifact holds the release title and text so they can be read before a tag exists. A
-rehearsal needs no tag and warns about development-only code that would block a public
-release.
+`tested_run` works with `rehearse_publish` too. Artifacts expire after 90 days, GitHub's
+default. After that, rehearse the commit again and test the new packages.
 
 ## 2. Bootstrap the master key
 
@@ -2297,8 +2332,8 @@ can approve it. The running vault then finishes the sign-in, so nobody has to ty
 `ck account login --pair` again. While such a request waits (`enrollment.json` in the account
 folder, `~/.local/state/cortexkit/account/`, or `%LOCALAPPDATA%\cortexkit\account\` on
 Windows), the vault runs `ck-account login --finish` from CortexKit's `bin` folder: when the
-vault starts or the request changes, then every 10 minutes, and a minute after the time that
-the account service announced. After repeated failures it waits up to an hour. A locked vault
+vault starts or the request changes, then every minute for the first half hour and every
+10 minutes after that, and a minute after the time that the account service announced. After repeated failures it waits up to an hour. A locked vault
 runs nothing until it is unlocked.
 
 Each change is one line in the vault's log,
@@ -2432,7 +2467,7 @@ when the store can be read. Neither mode waits for a running vault or applies re
 | `store.newer_than_program` | The store was migrated past this build's newest migration. Run `ck upgrade` to install the newest release. |
 | `login.needs_reauth` | The listed sign-ins need replacement. Run each `ck auth login --provider … --id … --replace` command shown in the evidence. |
 | `refresh.intent_left` | The vault stopped during a refresh. On the next start it reconciles the intent and may require signing in again. Use the login command shown for the interrupted refresh. |
-| `store.corrupt_rows` | Some credential records are quarantined. Replace a key with `ck auth put --replace` or sign in again with `ck auth login --replace`, keeping the existing credential id and handles. |
+| `store.corrupt_rows` | Some credential records are quarantined. Replace a signing key with `ck auth mint-signing-key --id <id> --replace`, put a new API key with `ck auth put --replace`, or sign in again with `ck auth login --replace`, keeping the existing credential id and handles. |
 | `store.corrupt` | A full check found that SQLite could not verify the stopped store. Send a doctor report before changing anything. Keep the vault stopped when restoring a known-good copy; see [Restore the vault](#restore-the-vault) if the copy needs its master key recovered. |
 
 ### Verify the audit chain
@@ -2614,6 +2649,7 @@ remain visible in history and can still be verified; no new rows use this value.
 | `fleet_epoch_import` | Import authenticated epoch keys or grow their stored holder sets; no target or payload. |
 | `fleet_epoch_wrap_for` | Export held epochs in a join wrap, including successful retries; no target or payload. |
 | `fleet_removal` | Append one previously unseen member/removal-id pair; no target or payload. |
+| `fleet_removal_ended` | End one recorded removal, because the computer is back in the account; no target or payload. |
 | `fleet_name_current` | Give the unnamed fleet its id and move its epoch and removal rows; no target or payload. |
 | `fleet_adopt` | Make the held fleet current; no target or payload. |
 | `fleet_drop` | Delete the held fleet's epoch and removal rows, keeping removal receipts; no target or payload. |
@@ -3344,13 +3380,19 @@ serves only the public half. Startup leaves per-signature auditing off to avoid 
 row for every TLS handshake. Startup also leaves operator-signing opt-in off; an
 explicitly opted-in operator signature remains audited and purpose-checked.
 
-Rotate a bus key in place with **`ck auth put --replace`**, retaining its credential
-id and increasing `record_version`. Never delete and re-mint it: that resets the
-version remembered by peers. Re-grant consumers if deliberately changing to a new
+Rotate a bus signing key in place with **`ck auth mint-signing-key --id <id> --replace`**,
+retaining its credential id and increasing `record_version`. Never delete and re-mint
+it: that resets the version. Re-grant consumers if deliberately changing to a new
 generation id. Rotating `signing:bus-hub-tls:1` changes the hub's TLS
 SubjectPublicKeyInfo (SPKI), the public-key identity that callosum announces;
 coordinate the new announcement with the hub rollout. Rotating
 `signing:bus-leaf:1` requires a new leaf JWT issued by the hub for the new public key.
+
+After the operator confirms a hub move, ck-bus can replace only
+`signing:bus-hub-tls:1` itself with `bus.hub_tls_rotate` and its exact `sign` grant.
+The new identity tells reconnecting computers that the hub has emptied its streams,
+so they know to send again. No additional confirmation is needed, and repeating
+the request for the old public key does not rotate a second time.
 
 The `gh` routing-manifest root follows its own ceremony: see
 [manifest signing](gh-manifest-signing.md).

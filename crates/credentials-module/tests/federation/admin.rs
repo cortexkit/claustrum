@@ -1926,6 +1926,7 @@ fn the_manifest_shows_no_read_surface_op_can_trigger_a_send() {
         "policy_reads_tests.rs",
         "policy_token.rs",
         "push_keys.rs",
+        "bus_hub_tls.rs",
         "push_keys_tests.rs",
         "policy_token_tests.rs",
         "installation_repositories_tests.rs",

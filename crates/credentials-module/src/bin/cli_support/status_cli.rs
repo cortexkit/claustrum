@@ -582,10 +582,11 @@ pub(super) fn cmd_status(global: &GlobalArgs, args: &[String]) -> Result<(), Cli
         media.as_str(),
         widening.as_str(),
     );
-    if let Some(line) = db
-        .as_ref()
-        .and_then(crate::cli_support::secret_switch_cli::automatic_move_line)
-    {
+    if let Some(line) = db.as_ref().and_then(|db| {
+        // A report without a schema version came from the running vault.
+        let running = store_schema.is_none().then_some(global);
+        crate::cli_support::secret_switch_cli::automatic_move_line(db, running)
+    }) {
         println!("{line}");
     }
     if result["fenced_out"].as_bool() == Some(true) {
@@ -599,10 +600,18 @@ pub(super) fn cmd_status(global: &GlobalArgs, args: &[String]) -> Result<(), Cli
         println!("{line}");
     }
     if fleet_recovery_key_conflict {
-        println!("computers in this fleet keep different recovery keys");
+        println!(
+            "Your other computers keep different recovery keys. Keep them all: each key opens \
+             the vault of the computer that made it. To use one for all, see \
+             ck auth help recovery-key import."
+        );
     } else if let (Some(fleet), Some(kept)) = (fleet_recovery_key_id, recovery.key_id.as_deref()) {
         if fleet != kept {
-            println!("fleet recovery key id {fleet} differs from this vault's");
+            println!(
+                "Your other computers keep another recovery key (id {fleet}). Keep both: each \
+                 key opens the vault of the computer that made it. To use one for all, see \
+                 ck auth help recovery-key import."
+            );
         }
     }
     println!();

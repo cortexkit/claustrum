@@ -660,25 +660,30 @@ fn fleet_status_json_samples_are_recorded_online_and_offline() {
     vault.keep_recovery_key();
     let local = vault.json_status();
     let human = vault.online_status(&[], local["recovery_key_id"].as_str(), false, Some(true));
-    assert!(!human.contains("fleet recovery key id"));
-    assert!(!human.contains("different recovery keys"));
+    assert!(!human.contains("Your other computers keep"));
     let human = vault.online_status(&[], Some(FLEET), false, Some(false));
     assert_eq!(
         human
             .lines()
-            .filter(|line| line.starts_with("fleet recovery key id"))
+            .filter(|line| line.starts_with("Your other computers keep"))
             .collect::<Vec<_>>(),
         [format!(
-            "fleet recovery key id {FLEET} differs from this vault's"
+            "Your other computers keep another recovery key (id {FLEET}). Keep both: each key \
+             opens the vault of the computer that made it. To use one for all, see \
+             ck auth help recovery-key import."
         )]
     );
     let human = vault.online_status(&[], None, true, None);
     assert_eq!(
         human
             .lines()
-            .filter(|line| line.contains("fleet keep different recovery keys"))
+            .filter(|line| line.starts_with("Your other computers keep"))
             .collect::<Vec<_>>(),
-        ["computers in this fleet keep different recovery keys"]
+        [
+            "Your other computers keep different recovery keys. Keep them all: each key opens \
+             the vault of the computer that made it. To use one for all, see \
+             ck auth help recovery-key import."
+        ]
     );
 }
 

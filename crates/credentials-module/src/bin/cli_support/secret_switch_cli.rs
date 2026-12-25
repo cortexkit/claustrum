@@ -85,14 +85,9 @@ pub fn cmd_switch(global: &GlobalArgs, args: &[String]) -> Result<(), CliError> 
             print_report(&status, json, render_status);
             let waiting = credentials_core::usable::open_store_read_only(&store_path(global))
                 .ok()
-                .and_then(|db| automatic_state(&db))
-                .and_then(|state| {
-                    let refusal = asks_the_running_vault(state)
-                        .then(|| running_vault_refusal(global))
-                        .flatten();
-                    explain_automatic(state, refusal.as_ref())
-                });
-            if let Some(line) = waiting.filter(|_| !json) {
+                .filter(|_| !json)
+                .and_then(|db| automatic_move_line(&db, Some(global)));
+            if let Some(line) = waiting {
                 println!("{line}");
             }
             Ok(())
@@ -165,10 +160,11 @@ fn running_vault_refusal(global: &GlobalArgs) -> Option<Value> {
 }
 
 /// Whether something outside the vault can keep it from moving, now or when the vault itself
-/// is ready.
+/// is ready, or keep the person's own command from moving it.
 fn asks_the_running_vault(state: AutomaticSwitchState) -> bool {
     match state {
         AutomaticSwitchState::Switched => false,
+        AutomaticSwitchState::Held(AutomaticSwitchHold::PermissionsHeld { .. }) => true,
         AutomaticSwitchState::Held(hold) => hold.ends_by_itself(),
         AutomaticSwitchState::Clear => true,
     }
@@ -494,9 +490,17 @@ fn render_status(status: &Value) -> String {
 }
 
 /// One sentence for a vault that has not moved by itself: why, and what to run. `None` once
-/// it has moved, or when a store from an older version cannot tell.
-pub(crate) fn automatic_move_line(db: &rusqlite::Connection) -> Option<String> {
-    explain_automatic(automatic_state(db)?, None)
+/// it has moved, or when a store from an older version cannot tell. `running` is given while
+/// the vault runs, so that it can say what is still missing outside of it.
+pub(crate) fn automatic_move_line(
+    db: &rusqlite::Connection,
+    running: Option<&GlobalArgs>,
+) -> Option<String> {
+    let state = automatic_state(db)?;
+    let refusal = running
+        .filter(|_| asks_the_running_vault(state))
+        .and_then(running_vault_refusal);
+    explain_automatic(state, refusal.as_ref())
 }
 
 fn automatic_state(db: &rusqlite::Connection) -> Option<AutomaticSwitchState> {
@@ -541,6 +545,15 @@ fn explain_automatic(state: AutomaticSwitchState, refusal: Option<&Value>) -> Op
             .replace('\n', " ")
     };
     if let (AutomaticSwitchState::Held(hold), Some(refusal)) = (state, refusal) {
+        if let Hold::PermissionsHeld { count } = hold {
+            // The person's command would refuse now, so what is missing comes first.
+            return Some(format!(
+                "secret permissions hold on this computer only, and they can't move yet: {} \
+                 After that, {count} old permission{} your approval again.",
+                sentence(refusal),
+                if count == 1 { " needs" } else { "s need" },
+            ));
+        }
         if let Some(first) = ends_first(hold, refusal) {
             return Some(format!(
                 "secret permissions hold on this computer only, because {first}, and then this \
@@ -889,12 +902,27 @@ mod tests {
         }
         // These need somebody's command or setting, which their own words name.
         for hold in [
-            Hold::PermissionsHeld { count: 1 },
             Hold::SecretHomeUnusable,
             Hold::BotPermissionsNotMoved,
             Hold::SecretsSyncOff,
         ] {
             assert!(!asks_the_running_vault(AutomaticSwitchState::Held(hold)));
+        }
+        // What would refuse the person's command comes before the command.
+        for (count, again) in [(1, "1 old permission needs"), (2, "2 old permissions need")] {
+            let held = AutomaticSwitchState::Held(Hold::PermissionsHeld { count });
+            assert!(asks_the_running_vault(held));
+            let refusal = serde_json::json!({"code": "sender_capability_missing",
+                "module": "cerebellum", "capability": "secret-use-fleet/v1"});
+            assert_eq!(
+                explain_automatic(held, Some(&refusal)).unwrap(),
+                format!(
+                    "secret permissions hold on this computer only, and they can't move yet: \
+                     Browser and Computer Use on this computer can't wait for the vault's \
+                     approval card yet. Update CortexKit, then try again. After that, {again} \
+                     your approval again."
+                )
+            );
         }
         assert!(asks_the_running_vault(AutomaticSwitchState::Clear));
         assert!(!asks_the_running_vault(AutomaticSwitchState::Switched));

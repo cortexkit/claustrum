@@ -366,13 +366,27 @@ async fn a_computer_that_is_not_paired_now_is_not_asked() {
     copy(&store, 2, OTHER);
     let stub = Stub::new("live");
     let cache = Arc::new(GrantStateCache::default());
-    let refresh = || cache.refresh(Arc::clone(&store), asker(&stub), fixed_clock());
-    let (reports, paired) = refresh().await;
+    let (reports, paired) = cache
+        .refresh(Arc::clone(&store), asker(&stub), fixed_clock())
+        .await;
     assert_eq!(stub.asked().len(), 1);
     assert!(!reports.contains_key(&copy_key("deadbeef400000000000000000000000", &left)));
     assert_eq!(paired[OTHER], fingerprint(OTHER));
-    // The page needs the names also when no report is stale.
-    assert_eq!(refresh().await.1, paired);
+}
+
+#[tokio::test]
+async fn the_names_come_also_when_no_report_is_stale() {
+    let (_root, store) = store();
+    seed::switched(&store, FLEET, true);
+    copy(&store, 1, OTHER);
+    let stub = Stub::new("live");
+    let cache = Arc::new(GrantStateCache::default());
+    let refresh = || cache.refresh(Arc::clone(&store), asker(&stub), fixed_clock());
+    let (_, first) = refresh().await;
+    let (_, second) = refresh().await;
+    assert_eq!(stub.asked().len(), 1);
+    assert_eq!(second[OTHER], fingerprint(OTHER));
+    assert_eq!(first, second);
 }
 
 #[tokio::test]

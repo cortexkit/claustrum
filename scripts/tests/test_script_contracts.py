@@ -1947,7 +1947,7 @@ printf '{"packages":[{"name":"other","version":"9.9.9"},{"name":"credentials-mod
             {'os': 'windows', 'runner': 'windows-latest', 'tests': 'rest'},
             {'os': 'windows', 'label': 'windows-checks', 'runner': 'windows-latest', 'checks': 'true'},
             {'os': 'windows', 'label': 'windows-module', 'runner': 'windows-latest', 'tests': 'module-unit'},
-            {'os': 'windows', 'label': 'windows-module-cli', 'runner': 'windows-latest', 'tests': 'module-integration'},
+            {'os': 'windows', 'label': 'windows-module-cli', 'cache': 'windows-module', 'runner': 'windows-latest', 'tests': 'module-integration'},
             {'os': 'macos', 'runner': 'macos-15', 'tests': 'rest', 'checks': 'true'},
             {'os': 'macos', 'label': 'macos-module', 'runner': 'macos-latest', 'tests': 'module'},
         ])
@@ -1964,6 +1964,34 @@ printf '{"packages":[{"name":"other","version":"9.9.9"},{"name":"credentials-mod
         self.assertNotIn('continue-on-error', native)
         cleanup = steps['Restore macOS Keychain settings']
         self.assertEqual(cleanup['if'], "always() && runner.os == 'macOS'")
+
+    def test_rust_caches_are_kept_per_job_and_written_by_master_alone(self):
+        job = module('lib/workflow-gates').parse_workflow(os.fspath(ROOT / '.github/workflows/ci.yml'))['jobs']['test']
+        caches = [step for step in job['steps'] if 'rust-cache' in step.get('uses', '')]
+        self.assertEqual(len(caches), 1)
+        # Older versions delete most crates before saving: see the comment in ci.yml.
+        self.assertIn('rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3', text('.github/workflows/ci.yml'))
+        self.assertEqual(caches[0]['with']['save-if'], "${{ github.ref == 'refs/heads/master' && !matrix.cache }}")
+        self.assertEqual(caches[0]['with']['key'], '${{ matrix.cache || matrix.label || matrix.os }}')
+        # Only the settings count, not the comments around them.
+        profiles, inside = [], False
+        for line in text('Cargo.toml').splitlines():
+            line = line.split('#')[0].strip()
+            if line.startswith('['):
+                inside = line.startswith('[profile')
+            if inside and line:
+                profiles.append(line)
+        digest = hashlib.sha256('\n'.join(profiles).encode()).hexdigest()[:8]
+        self.assertEqual(caches[0]['with']['prefix-key'], f'v0-rust-{digest}',
+                         'the build profiles changed: write this prefix-key into ci.yml')
+        entries = job['strategy']['matrix']['include']
+        labels = [entry.get('label', entry['os']) for entry in entries]
+        self.assertEqual(len(labels), len(set(labels)))
+        for entry in entries:
+            if 'cache' in entry:
+                writer = entries[labels.index(entry['cache'])]
+                self.assertNotIn('cache', writer)
+                self.assertEqual((writer['os'], writer['runner']), (entry['os'], entry['runner']))
 
     def test_ci_refuses_cheaply_before_it_builds(self):
         steps = module('lib/workflow-gates').parse_workflow(os.fspath(ROOT / '.github/workflows/ci.yml'))['jobs']['test']['steps']

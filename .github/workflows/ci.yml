@@ -79,6 +79,7 @@ jobs:
               tests: module-unit
             - os: windows
               label: windows-module-cli
+              cache: windows-module
               runner: windows-latest
               tests: module-integration
             # Two macOS jobs, because the organization's number of Macs at once is limited.
@@ -239,8 +240,24 @@ jobs:
         if: matrix.checks && runner.os != 'Windows'
         run: python3 -m unittest discover -s scripts/tests -v
 
-      - uses: Swatinem/rust-cache@bc2d2e71bd35c5549942babaa51a89c586b981d1 # v2.8.1
+      # Cargo now keeps a package's builds in `build/<package>/<hash>`. Versions of this action
+      # before 2.9 cut such a name at its last hyphen and deleted the package before saving, and
+      # 2.8.1 saved nothing at all on macOS, while the log still said "full match: true".
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
+          # The action's own key covers Cargo.lock and the crates' manifests, but not the build
+          # profiles in the root Cargo.toml. Without them in the key, a changed profile would
+          # find the old cache, build everything anew in every run and never save it.
+          # A contract test prints the value to put here.
+          prefix-key: v0-rust-1710bebe
+          # Jobs build with different features, and of two jobs with one key only the first
+          # saves. A job with `cache` in the matrix compiles the same crates as the job it
+          # names, so it reads that one's cache and saves none.
+          key: ${{ matrix.cache || matrix.label || matrix.os }}
+          # A branch can't read another branch's caches, only master's. A cache saved on one
+          # train/** branch is therefore of no use to the next, takes minutes, and pushes
+          # master's out of the repository's 10 GB. No pull request can write what master reads.
+          save-if: ${{ github.ref == 'refs/heads/master' && !matrix.cache }}
           workspaces: |
             claustrum -> target
             ${{ runner.os == 'Linux' && 'subconscious -> target' || '' }}

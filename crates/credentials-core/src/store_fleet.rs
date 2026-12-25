@@ -7,6 +7,23 @@ use chacha20poly1305::{
 };
 use std::collections::{BTreeMap, BTreeSet};
 
+#[derive(serde::Serialize)]
+pub struct BusHubTlsRotation {
+    pub public_key: String,
+    pub key_id: String,
+    pub record_version: u64,
+}
+
+fn bus_hub_tls_public(record: &VaultRecord) -> Result<[u8; 32], StoreOpError> {
+    if record.kind != CredentialKind::SigningKey {
+        return Err(StoreOpError::NotSigningKey);
+    }
+    std::str::from_utf8(record.payload.expose())
+        .ok()
+        .and_then(|pem| crate::signing::ed25519_public_bytes(pem).ok())
+        .ok_or_else(|| StoreOpError::Corrupt("unusable Ed25519 signing key".into()))
+}
+
 struct EpochRow {
     epoch: u32,
     blob: Vec<u8>,
@@ -605,6 +622,135 @@ impl EncryptedStore {
                     credential_id: Some(id.into()), payload_hash: None, actor: "vault".into(), alarm: None })?;
             }
             Ok(())
+        })
+    }
+
+    /// The route must attest `reserved:ckbus`. Evaluate its exact sign grant in
+    /// the same transaction as the replacement, before invoking the request parser.
+    /// `None` means the authorized caller supplied invalid parameters.
+    pub fn rotate_bus_hub_tls(
+        &self,
+        expected: impl FnOnce() -> Option<[u8; 32]>,
+    ) -> Result<Option<BusHubTlsRotation>, StoreOpError> {
+        self.rotate_bus_hub_tls_with(expected, || {
+            generate_record_key()
+                .map_err(|_| StoreOpError::Store("cannot generate hub TLS key".into()))
+        })
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn rotate_bus_hub_tls_with_test_key(
+        &self,
+        expected: impl FnOnce() -> Option<[u8; 32]>,
+        pem: &str,
+    ) -> Result<Option<BusHubTlsRotation>, StoreOpError> {
+        self.rotate_bus_hub_tls_with(expected, || Ok(pem.to_owned()))
+    }
+
+    fn rotate_bus_hub_tls_with(
+        &self,
+        expected: impl FnOnce() -> Option<[u8; 32]>,
+        generate: impl FnOnce() -> Result<String, StoreOpError>,
+    ) -> Result<Option<BusHubTlsRotation>, StoreOpError> {
+        use super::grant_revoke_barrier::{reserved_exact_admission, Admission};
+        use crate::signing::{key_id_for_public, BUS_HUB_TLS_KEY_ID as ID};
+
+        self.fenced_write_or_refuse(|tx| {
+            match reserved_exact_admission(
+                tx,
+                self.grant_revoke_barrier().is_closed(),
+                "ckbus",
+                ID,
+                GrantOperation::Sign,
+            )? {
+                Admission::Absent => return Ok(Err(StoreOpError::NotFound)),
+                Admission::Pending => return Ok(Err(StoreOpError::GrantRevocationsPending)),
+                Admission::Allowed => {}
+            }
+            let Some(expected) = expected() else {
+                return Ok(Ok(None));
+            };
+            let pending = github_app_store::install_pending_column(read_schema_version(tx)?);
+            let row = tx
+                .query_row(
+                    &format!(
+                        "SELECT record_version, state, envelope FROM credentials \
+                         WHERE credential_id = ?1 AND {pending} = 0"
+                    ),
+                    [ID],
+                    |row| {
+                        Ok((
+                            row.get::<_, i64>(0)?,
+                            row.get::<_, String>(1)?,
+                            row.get::<_, Vec<u8>>(2)?,
+                        ))
+                    },
+                )
+                .optional()?;
+            let Some((mut version, state, blob)) = row else {
+                return Ok(Err(StoreOpError::NotFound));
+            };
+
+            let prepare = || {
+                match RecordState::from_str(&state) {
+                    RecordState::Active => {}
+                    RecordState::Corrupt => return Err(StoreOpError::Quarantined),
+                    RecordState::NeedsReauth | RecordState::Retired => {
+                        return Err(StoreOpError::NeedsReauth)
+                    }
+                }
+                // Unlike a normal read, rotation never changes the state of a broken row.
+                let plaintext =
+                    credentials::open_credential_read_only(&self.key, ID, version, &blob)?;
+                let mut record = VaultRecord::decode(&plaintext)
+                    .map_err(|_| StoreOpError::Corrupt("invalid credential record".into()))?;
+                let mut public = bus_hub_tls_public(&record)?;
+                let replacement = if public == expected {
+                    version = version.checked_add(1).ok_or_else(|| {
+                        StoreOpError::Store("hub TLS key version exhausted".into())
+                    })?;
+                    record.record_version = version as u64;
+                    record.payload = generate()?.into_bytes().into();
+                    public = bus_hub_tls_public(&record)?;
+                    if public == expected {
+                        return Err(StoreOpError::Store("hub TLS key did not change".into()));
+                    }
+                    Some(self.seal_record(ID, &record)?)
+                } else {
+                    None
+                };
+                Ok((
+                    BusHubTlsRotation {
+                        public_key: hex32(&public),
+                        key_id: key_id_for_public(&public),
+                        record_version: version as u64,
+                    },
+                    replacement,
+                ))
+            };
+            let (rotation, replacement) = match prepare() {
+                Ok(prepared) => prepared,
+                Err(error) => return Ok(Err(error)),
+            };
+            if let Some(envelope) = replacement {
+                tx.execute(
+                    "UPDATE credentials SET record_version = ?2, envelope = ?3, updated_at_ms = ?4 \
+                     WHERE credential_id = ?1",
+                    rusqlite::params![ID, rotation.record_version as i64, envelope, now_ms()],
+                )?;
+                append_audit_tx(
+                    tx,
+                    &self.audit_key,
+                    &AuditRecord {
+                        op: AuditOp::Overwrite,
+                        credential_id: Some(ID.into()),
+                        payload_hash: None,
+                        actor: "reserved:ckbus".into(),
+                        alarm: None,
+                    },
+                )?;
+            }
+            Ok(Ok(Some(rotation)))
         })
     }
 

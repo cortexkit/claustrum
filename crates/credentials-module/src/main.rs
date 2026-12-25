@@ -36,6 +36,7 @@ mod admin_surface;
 #[path = "../tests/support/app_approval_samples.rs"]
 mod app_approval_samples;
 mod approver_key;
+mod bus_hub_tls;
 mod callosum_fleet;
 mod catalog_copy;
 #[cfg(test)]
@@ -223,6 +224,7 @@ const OP_REPORT_AUTH_FAILURE: &str = "credential.report_auth_failure";
 const OP_REPORT_CONDITION: &str = "credential.report_condition";
 const OP_CLEAR_CONDITION: &str = "credential.clear_condition";
 const OP_SIGN: &str = "credential.sign";
+const OP_BUS_HUB_TLS_ROTATE: &str = "bus.hub_tls_rotate";
 const OP_PUBLIC_KEY: &str = "credential.public_key";
 const OP_OPEN: &str = "credential.open";
 const OP_SEAL: &str = "credential.seal";
@@ -2093,6 +2095,7 @@ struct RouteRequest {
     header: subc_protocol::EnvelopeHeader,
     grant_deadline: grant_revoke_wait::Deadline,
     body: Result<ReadRequest, serde_json::Error>,
+    bus_hub_tls_body: Option<Box<[u8]>>,
     fleet_ticket: Option<callosum_fleet::Ticket>,
     confirmed_token: Option<read_surface::confirmed_account_token::Pending>,
 }
@@ -2110,10 +2113,18 @@ fn count_route_decode<'de, D: serde::Deserializer<'de>>(de: D) -> Result<String,
 
 impl RouteRequest {
     fn decode(frame: Frame) -> Self {
+        let body = serde_json::from_slice::<ReadRequest>(&frame.body);
+        // Keep the original rotation request so its strict decoder can reject
+        // duplicate parameter names instead of seeing a last-value-wins JSON map.
+        let bus_hub_tls_body = body
+            .as_ref()
+            .is_ok_and(|request| request.method == OP_BUS_HUB_TLS_ROTATE)
+            .then(|| frame.body.into_boxed_slice());
         Self {
             header: frame.header,
             grant_deadline: grant_revoke_wait::Deadline::from_arrival(),
-            body: serde_json::from_slice(&frame.body),
+            body,
+            bus_hub_tls_body,
             fleet_ticket: None,
             confirmed_token: None,
         }
@@ -2254,6 +2265,16 @@ async fn dispatch_request(
         return approver_key::serve(op, decoded, writer, surface, admin, bind, routes).await;
     }
     let method = decoded.body.as_ref().ok();
+    if let Some(body) = decoded.bus_hub_tls_body {
+        return Box::pin(bus_hub_tls::serve(
+            writer,
+            header,
+            surface.store(),
+            &caller,
+            body,
+        ))
+        .await;
+    }
     if !matches!(&caller, federation::RouteCaller::Principal(_))
         && method.is_some_and(|request| {
             read_surface::confirmed_account_token::is_backup_request(
@@ -4147,6 +4168,7 @@ fn manifest(module_id: &str, launch_nonce_source: Option<LaunchNonceSource>) -> 
             // Secret rules may name a port or an IP address.
             credentials_core::agent_secret::PORT_RULE_CAPABILITY.to_owned(),
             push_keys::CAPABILITY.to_owned(),
+            bus_hub_tls::CAPABILITY.to_owned(),
             manage_phone::THIS_COMPUTER_ONLY_CAPABILITY.to_owned(),
             cortexkit_role_agent_data::PROVIDES.to_owned(),
         ],
@@ -4599,6 +4621,11 @@ fn manifest(module_id: &str, launch_nonce_source: Option<LaunchNonceSource>) -> 
                 name: OP_PUBLIC_KEY.to_string(),
                 description: Some("Return the public half of a saved signing key without exposing the private key.".to_string()),
                 kind: ManagementOperationKind::Query,
+            },
+            ManagementOperation {
+                name: OP_BUS_HUB_TLS_ROTATE.to_string(),
+                description: Some("Replace the Message Bus hub's TLS identity after a hub move.".to_string()),
+                kind: ManagementOperationKind::Mutate,
             },
             ManagementOperation {
                 name: OP_OPEN.to_string(),
@@ -5082,6 +5109,7 @@ mod tests {
                 "signature-list/v1",
                 "secret-rule-port/v1",
                 "push-psk/v1",
+                "bus-hub-tls-rotate/v1",
                 "manage-this-computer-only/v1",
                 "agent-data/v1",
             ]
@@ -5442,6 +5470,7 @@ mod tests {
             ("credential.status", "Check a sign-in or key"),
             ("credential.sign", "Sign data with a saved key"),
             ("credential.public_key", "Show a public key"),
+            ("bus.hub_tls_rotate", "Replace the hub's connection key"),
             ("credential.open", "Open protected data"),
             ("credential.seal", "Protect data for a recipient"),
             (

@@ -67,11 +67,13 @@ impl std::fmt::Display for SignError {
 /// manifest is under 4 KiB) and far below anything that would stall the loop.
 pub const MAX_SIGN_PAYLOAD: usize = 1024 * 1024;
 
+pub(crate) const BUS_HUB_TLS_KEY_ID: &str = "signing:bus-hub-tls:1";
+
 pub const BUS_SIGNING_KEY_IDS: [&str; 5] = [
     "signing:bus-leaf:1",
     "signing:bus-hub-operator:1",
     "signing:bus-hub-account:1",
-    "signing:bus-hub-tls:1",
+    BUS_HUB_TLS_KEY_ID,
     "signing:bus-federation-account:1",
 ];
 

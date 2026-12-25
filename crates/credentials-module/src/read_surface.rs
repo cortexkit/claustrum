@@ -5921,7 +5921,7 @@ fn map_seal_error(error: credentials_core::kem::SealError) -> ReadError {
 /// not found" is a reasonable simplification that silently inverts a cross-repo
 /// promise. It is pinned by `an_unmapped_store_error_is_never_permanent`, which
 /// exists because that mutation once left the entire workspace green.
-fn map_store_error(e: &StoreOpError) -> ReadError {
+pub(crate) fn map_store_error(e: &StoreOpError) -> ReadError {
     use credentials_core::envelope::EnvelopeError;
     match e {
         StoreOpError::NotFound => ReadError::NotFound,

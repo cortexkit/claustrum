@@ -1,0 +1,44 @@
+{
+  "cases": [
+    {
+      "has_exact_sign_grant": false,
+      "name": "without_sign_grant",
+      "principal": "reserved:ckbus",
+      "reply_frame": "Response",
+      "reply_utf8": "{\"result\":{\"error\":{\"class\":\"permanent\",\"code\":\"not_found\"}}}",
+      "request_utf8": "{\"method\":\"bus.hub_tls_rotate\",\"params\":{\"expected_public_key\":\"58936604abda112bc94933569c82f8d0cc0ddf92a3f8329f2f448f7f484a594c\"}}"
+    },
+    {
+      "has_exact_sign_grant": true,
+      "name": "rotated",
+      "principal": "reserved:ckbus",
+      "reply_frame": "Response",
+      "reply_utf8": "{\"result\":{\"key_id\":\"0ae90e360e0ade84\",\"public_key\":\"d62f016a1efd1e4fdf793eb42cd84471e1ba9f0cf04d1287b5cc71f616287cb8\",\"record_version\":2}}",
+      "request_utf8": "{\"method\":\"bus.hub_tls_rotate\",\"params\":{\"expected_public_key\":\"58936604abda112bc94933569c82f8d0cc0ddf92a3f8329f2f448f7f484a594c\"}}"
+    },
+    {
+      "has_exact_sign_grant": true,
+      "name": "retried",
+      "principal": "reserved:ckbus",
+      "reply_frame": "Response",
+      "reply_utf8": "{\"result\":{\"key_id\":\"0ae90e360e0ade84\",\"public_key\":\"d62f016a1efd1e4fdf793eb42cd84471e1ba9f0cf04d1287b5cc71f616287cb8\",\"record_version\":2}}",
+      "request_utf8": "{\"method\":\"bus.hub_tls_rotate\",\"params\":{\"expected_public_key\":\"58936604abda112bc94933569c82f8d0cc0ddf92a3f8329f2f448f7f484a594c\"}}"
+    },
+    {
+      "has_exact_sign_grant": true,
+      "name": "unknown_member",
+      "principal": "reserved:ckbus",
+      "reply_frame": "Error",
+      "reply_utf8": "{\"code\":\"invalid_params\",\"message\":\"params not decodable: expected only expected_public_key (64 lowercase hexadecimal digits)\"}",
+      "request_utf8": "{\"method\":\"bus.hub_tls_rotate\",\"params\":{\"expected_public_key\":\"d62f016a1efd1e4fdf793eb42cd84471e1ba9f0cf04d1287b5cc71f616287cb8\",\"extra\":true}}"
+    },
+    {
+      "has_exact_sign_grant": false,
+      "name": "another_module",
+      "principal": "reserved:callosum",
+      "reply_frame": "Response",
+      "reply_utf8": "{\"result\":{\"error\":{\"class\":\"permanent\",\"code\":\"not_found\"}}}",
+      "request_utf8": "{\"method\":\"bus.hub_tls_rotate\",\"params\":{\"expected_public_key\":\"d62f016a1efd1e4fdf793eb42cd84471e1ba9f0cf04d1287b5cc71f616287cb8\"}}"
+    }
+  ]
+}

@@ -2228,7 +2228,7 @@ when the store can be read. Neither mode waits for a running vault or applies re
 | `store.newer_than_program` | The store was migrated past this build's newest migration. Run `ck upgrade` to install the newest release. |
 | `login.needs_reauth` | The listed sign-ins need replacement. Run each `ck auth login --provider … --id … --replace` command shown in the evidence. |
 | `refresh.intent_left` | The vault stopped during a refresh. On the next start it reconciles the intent and may require signing in again. Use the login command shown for the interrupted refresh. |
-| `store.corrupt_rows` | Some credential records are quarantined. Replace a key with `ck auth put --replace` or sign in again with `ck auth login --replace`, keeping the existing credential id and handles. |
+| `store.corrupt_rows` | Some credential records are quarantined. Replace a signing key with `ck auth mint-signing-key --id <id> --replace`, put a new API key with `ck auth put --replace`, or sign in again with `ck auth login --replace`, keeping the existing credential id and handles. |
 | `store.corrupt` | A full check found that SQLite could not verify the stopped store. Send a doctor report before changing anything. Keep the vault stopped when restoring a known-good copy; see [Restore the vault](#restore-the-vault) if the copy needs its master key recovered. |
 
 ### Verify the audit chain
@@ -3140,13 +3140,19 @@ serves only the public half. Startup leaves per-signature auditing off to avoid 
 row for every TLS handshake. Startup also leaves operator-signing opt-in off; an
 explicitly opted-in operator signature remains audited and purpose-checked.
 
-Rotate a bus key in place with **`ck auth put --replace`**, retaining its credential
-id and increasing `record_version`. Never delete and re-mint it: that resets the
-version remembered by peers. Re-grant consumers if deliberately changing to a new
+Rotate a bus signing key in place with **`ck auth mint-signing-key --id <id> --replace`**,
+retaining its credential id and increasing `record_version`. Never delete and re-mint
+it: that resets the version. Re-grant consumers if deliberately changing to a new
 generation id. Rotating `signing:bus-hub-tls:1` changes the hub's TLS
 SubjectPublicKeyInfo (SPKI), the public-key identity that callosum announces;
 coordinate the new announcement with the hub rollout. Rotating
 `signing:bus-leaf:1` requires a new leaf JWT issued by the hub for the new public key.
+
+After the operator confirms a hub move, ck-bus can replace only
+`signing:bus-hub-tls:1` itself with `bus.hub_tls_rotate` and its exact `sign` grant.
+The new identity tells reconnecting computers that the hub has emptied its streams,
+so they know to send again. No additional confirmation is needed, and repeating
+the request for the old public key does not rotate a second time.
 
 ### Bus-seal KEM key
 

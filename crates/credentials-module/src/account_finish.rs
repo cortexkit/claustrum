@@ -173,7 +173,7 @@ enum Answer {
 
 impl Answer {
     /// `printed` has to be exactly one JSON value. A state that a later `ck account` adds
-    /// counts as failed.
+    /// counts as waiting: that program works, and it is asked again at the usual pace.
     fn read(printed: &[u8]) -> Self {
         #[derive(Deserialize)]
         struct Printed {
@@ -186,14 +186,14 @@ impl Answer {
         match printed.state.as_str() {
             "none" => Self::None,
             "busy" => Self::Busy,
-            "waiting" => Self::Waiting {
-                by_itself_at_ms: printed.by_itself_at_ms,
-            },
             "finished" => Self::Finished,
             "unfinished" => Self::Unfinished,
             "cancelled" => Self::Cancelled,
             "unreachable" => Self::Unreachable,
-            _ => Self::Failed,
+            "failed" => Self::Failed,
+            _ => Self::Waiting {
+                by_itself_at_ms: printed.by_itself_at_ms,
+            },
         }
     }
 
@@ -310,8 +310,10 @@ impl<S: Step, C: Fn() -> i64 + Send> Watch<S, C> {
 
     /// The file appeared, changed or went away.
     fn start_over(&mut self, modified: Option<SystemTime>) {
-        // After a last word about one request, the file can only hold another one.
-        if self.due.never() {
+        // After a last word about one request, the file can only hold another one. Without
+        // such a word the same state isn't logged again, so a `ck account` that is too old
+        // for this step gives one line and not one for each request.
+        if self.seen.is_some() && self.due.never() {
             self.logged = None;
         }
         self.seen = modified;

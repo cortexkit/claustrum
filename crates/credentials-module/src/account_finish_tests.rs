@@ -306,6 +306,8 @@ async fn without_the_file_nothing_runs() {
     touch(&rig.request());
     sleep(MINUTE).await;
     assert_eq!(rig.runs().len(), 2);
+    // A program that is too old fails for every request. That is said only once.
+    assert_eq!(rig.states(), ["failed"]);
 }
 
 #[tokio::test(start_paused = true)]
@@ -413,14 +415,22 @@ fn every_printed_state_is_understood_and_anything_else_counts_as_failed() {
             waiting(Some(1_800_000_000_000)),
         ),
         (
-            "{\"state\":\"finished\",\"account_id\":\"01K\"}\n",
+            "{\"state\":\"finished\",\"account_id\":\"01K00000000000000000000F02\"}\n",
             Answer::Finished,
         ),
         (r#"{"state":"unfinished","later":[1]}"#, Answer::Unfinished),
         (r#"{"state":"cancelled"}"#, Answer::Cancelled),
         (r#"{"state":"unreachable"}"#, Answer::Unreachable),
-        (r#"{"state":"failed","code":"x"}"#, Answer::Failed),
-        (r#"{"state":"teleported"}"#, Answer::Failed),
+        (
+            r#"{"state":"failed","code":"service_refused"}"#,
+            Answer::Failed,
+        ),
+        // A later program may add states and members.
+        (r#"{"state":"teleported","later":[1]}"#, waiting(None)),
+        (
+            r#"{"state":"waiting","by_itself_at_ms":5,"later":[1]}"#,
+            waiting(Some(5)),
+        ),
         (r#"{"by_itself_at_ms":1}"#, Answer::Failed),
         (
             r#"{"state":"waiting","by_itself_at_ms":"soon"}"#,
@@ -544,6 +554,7 @@ mod process {
     #[tokio::test]
     async fn an_exit_code_or_an_output_that_does_not_fit_counts_as_failed() {
         for body in [
+            r#"echo '{"state":"failed","code":"service_refused"}'; exit 1"#,
             r#"echo '{"state":"finished"}'; exit 1"#,
             // An older program that doesn't know the option.
             "echo 'error: unexpected argument' >&2; exit 2",
@@ -679,17 +690,20 @@ mod process {
             .envs(passed.map(|name| (name, format!("planted {name}"))))
             .env("PATH", &path)
             .env(FOLDER, root.as_os_str())
+            // Only `subc_os` may read the nonce, and a test refuses its whole name in the
+            // vault's source. This only plants it.
             .envs(
                 [
-                    "SUBC_LAUNCH_NONCE",
-                    "SUBC_LAUNCH_NONCE_FD",
-                    "SUBC_MODULE_ID",
-                    "SUBC_CONNECTION_FILE",
-                    "CK_MASTER_KEY_PATH",
-                    "CK_LOG",
-                    "ANTHROPIC_API_KEY",
+                    "LAUNCH_NONCE",
+                    "LAUNCH_NONCE_FD",
+                    "MODULE_ID",
+                    "CONNECTION_FILE",
                 ]
-                .map(|name| (name, "the vault's own")),
+                .map(|name| (format!("SUBC_{name}"), "the vault's own")),
+            )
+            .envs(
+                ["CK_MASTER_KEY_PATH", "CK_LOG", "ANTHROPIC_API_KEY"]
+                    .map(|name| (name, "the vault's own")),
             )
             .output()
             .unwrap();

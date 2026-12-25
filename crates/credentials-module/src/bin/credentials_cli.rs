@@ -300,6 +300,9 @@ enum CliError {
     /// that code — only the message changes, from "stop the daemon" to the
     /// try-again wording carried here.
     VaultRestarting(String),
+    /// `recover` needs the vault stopped. The sentence repeats the folder that the person
+    /// named with `--data-dir`. Exit 3, like DaemonRunning.
+    RecoverWhileRunning(Option<PathBuf>),
     /// The master key could not be resolved (locked / absent / wrong).
     MasterKey(MasterKeyError),
     /// Nothing on this computer keeps a key safe without a password. Nothing was written.
@@ -491,7 +494,7 @@ impl CliError {
             CliError::DaemonRunning { .. } => ExitCode::from(3),
             // A restarting vault holds the lease like a running one, so the
             // code stays 3 — only the message changes to "try again".
-            CliError::VaultRestarting(_) => ExitCode::from(3),
+            CliError::VaultRestarting(_) | CliError::RecoverWhileRunning(_) => ExitCode::from(3),
             CliError::MasterKey(MasterKeyError::PasswordTooShort) => ExitCode::from(51),
             CliError::MasterKey(MasterKeyError::WrongPassword) => ExitCode::from(52),
             CliError::MasterKey(_) => ExitCode::from(4),
@@ -553,6 +556,13 @@ impl std::fmt::Display for CliError {
             // A restarting vault holds the lease too, but "stop the daemon" is the
             // wrong remedy for a daemon that is already on its way back.
             CliError::VaultRestarting(m) => f.write_str(m),
+            CliError::RecoverWhileRunning(folder) => {
+                f.write_str("Stop the vault first: ck module stop claustrum. Then run ck auth recover")?;
+                if let Some(folder) = folder {
+                    write!(f, " --data-dir {}", resolver::shell_quoted(folder))?;
+                }
+                f.write_str(" again, and start it with ck module start claustrum.")
+            }
             CliError::MasterKey(MasterKeyError::NotBootstrapped) => write!(
                 f,
                 "master key: no master key has been provisioned; run `ck auth bootstrap` for a \
@@ -1483,10 +1493,7 @@ If the Local vault folder already contains data, stop; do not merge folders.
    ck auth --data-dir "%APPDATA%\cortexkit\claustrum" recovery-key create
 3. Move %APPDATA%\cortexkit\claustrum to %LOCALAPPDATA%\cortexkit\claustrum.
 4. Recover the master key at the new location. Enter the words when prompted.
-   PowerShell:
-   ck auth recover --data-dir "$env:LOCALAPPDATA\cortexkit\claustrum"
-   cmd:
-   ck auth recover --data-dir "%LOCALAPPDATA%\cortexkit\claustrum"
+   ck auth recover
 5. Start the vault: ck module start claustrum"#;
 
 /// Per-verb detail page for `ck auth help <verb>` (and `ck auth <verb> --help`).

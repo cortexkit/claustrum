@@ -437,7 +437,14 @@ fn recover_preflight_checks_path_and_missing_store_before_the_lease() {
     let output = vault.output(&[]);
     assert_eq!(output.status.code(), Some(3));
     assert!(output.stdout.is_empty());
-    assert!(String::from_utf8_lossy(&output.stderr).contains("this verb has no route path"));
+    assert_eq!(
+        String::from_utf8_lossy(&output.stderr),
+        format!(
+            "error: Stop the vault first: ck module stop claustrum. Then run ck auth recover \
+             --data-dir '{}' again, and start it with ck module start claustrum.\n",
+            vault.data.display()
+        )
+    );
     drop(lease);
     vault.snapshot().assert_unchanged(&before);
 }
@@ -662,7 +669,7 @@ fn recover_preflight_help_and_usage_do_not_expose_misplaced_words() {
     let help = vault.output(&["--help"]);
     assert!(help.status.success());
     let help = String::from_utf8(help.stdout).unwrap();
-    assert!(help.starts_with("ck auth recover --data-dir <folder> [--key-path <file>]"));
+    assert!(help.starts_with("ck auth recover [--data-dir <folder>] [--key-path <file>]"));
     assert!(help.contains("--recovery-file <file>"));
     assert!(help.lines().all(|line| line.chars().count() <= 80));
 

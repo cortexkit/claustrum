@@ -224,7 +224,7 @@ fn failure(samples: &mut Transcripts, name: &'static str, status: i32, output: O
     assert!(sample.stdout.is_empty(), "{name} wrote a result line");
     let expected = match name {
         "usage" => "error: --passkey-secret-stdin requires --recovery-file".into(),
-        "daemon_running" => "error: the credentials daemon is running".into(),
+        "daemon_running" => String::new(),
         _ => format!("refused: {name}"),
     };
     assert!(
@@ -232,7 +232,9 @@ fn failure(samples: &mut Transcripts, name: &'static str, status: i32, output: O
             .stderr
             .lines()
             .any(|line| if name == "daemon_running" {
-                line.starts_with(&expected)
+                // Import and recover each have a sentence of their own.
+                line.starts_with("error: the credentials daemon is running")
+                    || line.starts_with("error: Stop the vault first: ck module stop claustrum.")
             } else {
                 line == expected
             }),

@@ -71,8 +71,7 @@ fn windows_roaming_help_is_available_without_opening_a_vault() {
         r#"ck auth --data-dir "$env:APPDATA\cortexkit\claustrum" recovery-key create"#,
         r#"ck auth --data-dir "%APPDATA%\cortexkit\claustrum" recovery-key create"#,
         r"Move %APPDATA%\cortexkit\claustrum to %LOCALAPPDATA%\cortexkit\claustrum",
-        r#"ck auth recover --data-dir "$env:LOCALAPPDATA\cortexkit\claustrum""#,
-        r#"ck auth recover --data-dir "%LOCALAPPDATA%\cortexkit\claustrum""#,
+        "4. Recover the master key at the new location. Enter the words when prompted.\n   ck auth recover\n",
         "ck module start claustrum",
     ] {
         assert!(page.contains(step), "missing help step: {step}");

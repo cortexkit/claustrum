@@ -264,6 +264,22 @@ impl Drop for TrialVault {
     }
 }
 
+/// The key as the vault's own `key-source` record names it, if it is there and is the one
+/// with this id: such a vault needs no recovery. `None` for any other reason too, because a
+/// record or key that can't be read is what a recovery is for. This only reads.
+pub fn recorded_custody(data_dir: &Path, key_id: KeyId) -> Option<RecoveryCustody> {
+    let config = ResolverConfig {
+        data_dir: data_dir.to_owned(),
+        source: source_record::read_key_source(data_dir).ok()??,
+    };
+    super::resolve_for_db_read_only(&config, key_id).ok()?;
+    Some(RecoveryCustody {
+        config,
+        current_matches: true,
+        new_password: None,
+    })
+}
+
 /// Where a recovered key goes, after checking that no other key is there. The caller must
 /// hold the writer lease and must have checked the operator path before taking it.
 /// A copied `key-source` describes the old computer, not this destination.

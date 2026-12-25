@@ -263,10 +263,11 @@ pub(super) fn cmd_recovery_key(
 pub(super) fn help_text(verb: &str) -> &'static str {
     match verb {
         "recover" => {
-            "ck auth recover --data-dir <folder> [--key-path <file>] [flags]\n\
+            "ck auth recover [--data-dir <folder>] [--key-path <file>] [flags]\n\
             ck auth recover --from-backup --account-file <file> [--computer <32 hex>]\n\
             \x20               [--recovery-file <file> [--passkey-secret-stdin]]\n\
             \x20               [--set-aside]\n\n\
+            \x20 --data-dir <folder>   a vault you restored to another folder than the usual\n\
             \x20 --from-backup         recover a vault from Backup and Restore\n\
             \x20 --account-file <file> read the private account token for --from-backup\n\
             \x20 --computer <32 hex>   select the computer whose backup to restore\n\
@@ -274,8 +275,9 @@ pub(super) fn help_text(verb: &str) -> &'static str {
             \x20 --passkey-secret-stdin read the passkey secret from stdin\n\
             \x20 --set-aside           move the vault or key that is in the place aside\n\n\
             NOTES\n\
-            Stop the vault module before running either form. Without --from-backup,\n\
-            point --data-dir at the restored vault.\n\n\
+            Stop the vault module before running either form. Without --data-dir, this\n\
+            is the usual vault of this computer, for example after a lost password. If\n\
+            that vault opens with its own key, it is left as it is.\n\n\
             --from-backup needs Backup and Restore with private restore support. It puts the\n\
             vault into --data-dir or the default vault directory. A vault there that\n\
             never held anything moves aside by itself. One that holds something stays,\n\
@@ -529,11 +531,20 @@ pub(super) fn cmd_recover(
     globals: &ParsedOptions,
     options: &ParsedOptions,
 ) -> Result<(), CliError> {
+    // A folder that the person names may be a copy from another computer, whose record of
+    // where the key is means nothing here. The usual folder is this computer's own vault: if
+    // it opens, its key and its record stay as they are.
+    let own_vault = globals.optional("--data-dir").is_none();
     let (verified, custody) = preflight_recover(
         globals,
         options,
         prompt_recovery_input,
         |data_dir, key_path, key_id| {
+            if own_vault && key_path.is_none() {
+                if let Some(custody) = resolver::recorded_custody(data_dir, key_id) {
+                    return Ok(custody);
+                }
+            }
             custody_with_room(data_dir, key_path, key_id, options.has_flag("--set-aside"))
         },
     )?;
@@ -638,7 +649,8 @@ fn preflight_recover(
         credentials_core::KeyId,
     ) -> Result<RecoveryCustody, RecoveryCustodyError>,
 ) -> Result<(AuthenticatedRecovery, RecoveryCustody), CliError> {
-    let data_dir = std::path::absolute(globals.required("--data-dir")?)
+    let named_dir = globals.optional("--data-dir").map(PathBuf::from);
+    let data_dir = std::path::absolute(resolve_data_dir(globals)?.0)
         .map_err(|_| RecoveryRefusal::RecoveryStoreUnreadable)?;
     let key_path = globals.optional("--key-path").map(PathBuf::from);
     if let Some(path) = key_path.as_deref() {
@@ -658,6 +670,10 @@ fn preflight_recover(
             })
         },
     )
+    .map_err(|error| match error {
+        CliError::DaemonRunning { .. } => CliError::RecoverWhileRunning(named_dir),
+        error => error,
+    })
 }
 
 fn recovery_key_path(custody: &RecoveryCustody) -> Option<&Path> {

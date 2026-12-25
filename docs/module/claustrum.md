@@ -165,7 +165,7 @@ The vault's commands are `ck auth <verb>`; `ck auth help <verb>` shows each one'
 | `transfer` | Send a static key to a paired computer, or accept one | `ck auth transfer send --id apikey:groq --to <member>` |
 | `secret` | Manage Fonso secrets and their grants | `ck auth secret list` |
 | `key status` | Where the vault keeps its master key, and whether it can be read now | `ck auth key status` |
-| `recover` | Open a vault folder that came from another computer with your recovery key | `ck auth recover --data-dir <folder>` |
+| `recover` | Open your vault with your recovery key, for example after a lost password. `--data-dir` names a vault folder that came from another computer | `ck auth recover` |
 | `events` | Why a credential stopped working | `ck auth events --limit 50` |
 | `verify-audit` | Check that nobody changed the log; with `--store`, also check the vault's database for damage | `ck auth verify-audit --store` |
 
@@ -188,7 +188,7 @@ The vault's commands are `ck auth <verb>`; `ck auth help <verb>` shows each one'
 
 - *A login keeps needing sign-in.* `ck auth events` shows why. If a module reported a refusal but the vault's own refreshes were fine, try `ck auth reactivate --id <id>`; if it fails again soon, sign in again with `--replace`.
 - *"Locked. Enter the vault's password with `ck auth unlock`."* The computer was restarted. Run the command there once. Modules and Fonsos that need the vault wait until then and go on by themselves.
-- *The master key can't be found (exit code 4).* `ck auth key status` shows where the key should be and why it can't be read. On a Mac, unlock your login keychain. On Windows, sign in as the vault's owner. On a Linux desktop, sign in at the computer itself: a login over SSH doesn't open the keyring. After a new installation of the system, get the vault back with your recovery key: `ck auth recover --data-dir ~/.local/share/cortexkit/claustrum`. Never create a new master key: the store can't be read without the original.
+- *The master key can't be found (exit code 4).* `ck auth key status` shows where the key should be and why it can't be read. On a Mac, unlock your login keychain. On Windows, sign in as the vault's owner. On a Linux desktop, sign in at the computer itself: a login over SSH doesn't open the keyring. After a new installation of the system, get the vault back with your recovery key: `ck auth recover`. Never create a new master key: the store can't be read without the original.
 - *Your network inspects connections or needs a proxy.* The vault reaches providers through the proxy in `HTTPS_PROXY`, or else the one in the macOS or Windows network settings, and it accepts the certificates your computer trusts. It never goes around a proxy that doesn't answer; `ck auth login` then says that it was the proxy. On Linux, set `HTTPS_PROXY` for the service, not only in your shell.
 - *A plugin can't see a credential.* Check `ck auth enroll list` and `ck auth grants`. A category grant reaches only credentials in that category.
 - *Shared logins don't appear on another computer.* Both computers need Connected Devices, must be paired, and must have `/login_sharing` on. Member mapping must be on too; it is, unless you ran `ck auth federation mapping off`. Check `ck auth remote list` there.

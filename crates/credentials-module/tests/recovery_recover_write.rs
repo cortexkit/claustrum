@@ -14,7 +14,8 @@ use credentials_core::{
     resolver::{self, KeySlot, KeySource},
     secret::Secret,
     store::{
-        migrate_through_for_test, newest_migration_version, read_audit_read_only, EncryptedStore,
+        approver_key::NewApproverKey, migrate_through_for_test, newest_migration_version,
+        read_audit_read_only, EncryptedStore,
     },
     test_support::TestTempDir,
     usable::open_store_read_only,
@@ -28,6 +29,7 @@ use std::{
 };
 
 const CREDENTIAL: &str = "apikey:recover-test";
+const MACHINE: &str = "test-machine";
 const PAYLOAD: &[u8] = b"recovery round-trip test payload";
 
 struct Vault {
@@ -47,8 +49,20 @@ impl Vault {
         }
     }
 
+    /// In the folder that commands use without `--data-dir`.
+    fn usual(label: &str) -> Self {
+        let mut vault = Self::new(label);
+        let home = vault.root.canonicalize().unwrap().join("home");
+        vault.data = home.join("share/cortexkit/claustrum");
+        vault
+    }
+
     fn provisioned(label: &str) -> Self {
-        let vault = Self::new(label);
+        Self::new(label).provision()
+    }
+
+    fn provision(self) -> Self {
+        let vault = self;
         vault.run(&["bootstrap"]);
         let payload = vault.root.join("payload");
         fs::write(&payload, PAYLOAD).unwrap();
@@ -177,8 +191,24 @@ impl Vault {
         assert_eq!(status.code(), Some(0), "export failed");
     }
 
+    /// `recover` as a person types it, without naming a folder or a key file.
+    fn plain_recover(&self) -> Command {
+        let mut command = dev_command(ckdev_binary(env!("CARGO_BIN_EXE_ck-auth")));
+        isolated_cli::isolate_in(&mut command, &self.root.join("home"));
+        command.arg("recover");
+        command
+    }
+
     fn recover(&self, answer: &Secret<String>, file: Option<&Path>) -> RecoveryOutput {
-        let mut cli = self.command(&["recover"]);
+        self.recover_with(self.command(&["recover"]), answer, file)
+    }
+
+    fn recover_with(
+        &self,
+        mut cli: Command,
+        answer: &Secret<String>,
+        file: Option<&Path>,
+    ) -> RecoveryOutput {
         let prompt = if let Some(path) = file {
             cli.arg("--recovery-file").arg(path);
             "Recovery file password (hidden): "
@@ -218,6 +248,70 @@ impl Vault {
             stdout: Secret::new(fs::read_to_string(capture).unwrap()),
             screen,
         }
+    }
+
+    /// An approver key and a device of the fleet, which a recovery puts on hold.
+    fn put_what_a_recovery_resets(&self) {
+        let store = EncryptedStore::open_for_recovery(
+            open_sqlite(&self.descriptor()).unwrap(),
+            self.current().unwrap(),
+        )
+        .unwrap();
+        store
+            .keep_approver_key(MACHINE, NewApproverKey::generate().unwrap())
+            .unwrap();
+        drop(store);
+        Connection::open(self.db())
+            .unwrap()
+            .execute_batch(
+                "INSERT INTO fleet_counted_device_keys
+                     (fingerprint, public_key, fleet_since_ms, is_local, state)
+                 VALUES ('device', x'ABCD', 12, 0, 'counting')",
+            )
+            .unwrap();
+    }
+
+    /// Whether there is an approver key, and the state of the device.
+    #[cfg(target_os = "linux")]
+    fn what_a_recovery_resets(&self, key: MasterKey) -> (bool, String) {
+        let store =
+            EncryptedStore::open_for_recovery(open_sqlite(&self.descriptor()).unwrap(), key)
+                .unwrap();
+        let approver = store.approver_key(MACHINE).unwrap().is_some();
+        drop(store);
+        let state = open_store_read_only(&self.db())
+            .unwrap()
+            .query_row("SELECT state FROM fleet_counted_device_keys", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        (approver, state)
+    }
+
+    /// Every row of the store, and the record of where the key is.
+    fn everything(&self) -> (Vec<String>, String) {
+        let conn = open_store_read_only(&self.db()).unwrap();
+        let tables: Vec<String> = conn
+            .prepare("SELECT name FROM sqlite_schema WHERE type = 'table' ORDER BY name")
+            .unwrap()
+            .query_map([], |row| row.get(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        let mut rows = Vec::new();
+        for table in tables {
+            let mut all = conn.prepare(&format!("SELECT * FROM \"{table}\"")).unwrap();
+            let columns = all.column_count();
+            let mut found = all.query([]).unwrap();
+            while let Some(row) = found.next().unwrap() {
+                let values: Vec<rusqlite::types::Value> = (0..columns)
+                    .map(|column| row.get(column).unwrap())
+                    .collect();
+                rows.push(format!("{table}: {values:?}"));
+            }
+        }
+        let source = fs::read_to_string(self.data.join("key-source")).unwrap();
+        (rows, source)
     }
 
     fn audit(&self) -> Vec<AuditEntry> {
@@ -297,6 +391,133 @@ fn recovery_write_restores_credential_and_audit_with_words_or_file() {
     copy.assert_source();
     copy.assert_credential();
     assert_eq!(copy.used_count(), 1);
+}
+
+/// This computer's own vault, whose key is in a key file that the short command doesn't name.
+#[test]
+fn recover_without_a_folder_changes_nothing_in_a_vault_that_opens() {
+    let vault = Vault::usual("default-opens").provision();
+    let (_, words) = vault.create(false);
+    let master_id = vault.current().unwrap().key_id();
+    vault.put_what_a_recovery_resets();
+    let before = vault.everything();
+    vault
+        .recover_with(vault.plain_recover(), &words, None)
+        .success("already_recovered", master_id);
+    assert!(vault.everything() == before, "a healthy vault was changed");
+    vault.assert_source();
+    vault.assert_credential();
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn recover_without_a_folder_recovers_a_vault_whose_key_is_gone() {
+    // A lost key file, and records that name no key at all.
+    for record in [None, Some(""), Some("version:1\nunknown\n")] {
+        let vault = Vault::usual("default-lost").provision();
+        let (_, words) = vault.create(false);
+        let master_id = vault.current().unwrap().key_id();
+        let bytes = *vault.current().unwrap().as_bytes();
+        let master = || MasterKey::from_bytes(bytes);
+        vault.put_what_a_recovery_resets();
+        assert_eq!(
+            vault.what_a_recovery_resets(master()),
+            (true, "counting".into())
+        );
+        fs::remove_file(&vault.key_path).unwrap();
+        match record {
+            Some(record) => fs::write(vault.data.join("key-source"), record).unwrap(),
+            None => vault.assert_source(),
+        }
+        vault
+            .recover_with(with_systemd(vault.plain_recover(), &vault), &words, None)
+            .success("recovered", master_id);
+        assert_eq!(
+            resolver::read_key_source(&vault.data).unwrap(),
+            Some(KeySource::SystemCredential)
+        );
+        assert_eq!(vault.used_count(), 1);
+        assert_eq!(
+            vault.what_a_recovery_resets(master()),
+            (false, "unreconciled".into())
+        );
+        // Now it opens, so the same command again has nothing to do.
+        let before = vault.everything();
+        vault
+            .recover_with(with_systemd(vault.plain_recover(), &vault), &words, None)
+            .success("already_recovered", master_id);
+        assert!(vault.everything() == before);
+    }
+}
+
+/// A stand-in for `systemd-creds`, so that this computer keeps a key by itself.
+#[cfg(target_os = "linux")]
+fn with_systemd(mut command: Command, vault: &Vault) -> Command {
+    let link = vault.root.join("systemd-creds");
+    if !link.exists() {
+        std::os::unix::fs::symlink(
+            concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../credentials-core/tests/fixtures/systemd-creds-stand-in.sh"
+            ),
+            &link,
+        )
+        .unwrap();
+    }
+    command.env(isolated_cli::SYSTEMD_CREDS, link);
+    command
+}
+
+#[test]
+fn recover_uses_the_folder_that_is_named_and_not_the_usual_one() {
+    let usual = Vault::usual("named-folder").provision();
+    let (_, words) = usual.create(false);
+    let master_id = usual.current().unwrap().key_id();
+    let before = usual.everything();
+    let named = usual.copy("named-folder-copy");
+    let mut command = usual.plain_recover();
+    command.arg("--data-dir").arg(&named.data);
+    command.arg("--key-path").arg(&named.key_path);
+    usual
+        .recover_with(command, &words, None)
+        .success("recovered", master_id);
+    named.assert_source();
+    assert_eq!(named.used_count(), 1);
+    assert!(usual.everything() == before);
+
+    // A copied record may name a key that is there too. It doesn't decide for a named folder.
+    #[cfg(target_os = "linux")]
+    {
+        let named = usual.copy("named-folder-record");
+        let mut command = with_systemd(usual.plain_recover(), &usual);
+        command.arg("--data-dir").arg(&named.data);
+        usual
+            .recover_with(command, &words, None)
+            .success("recovered", master_id);
+        assert_eq!(
+            resolver::read_key_source(&named.data).unwrap(),
+            Some(KeySource::SystemCredential)
+        );
+    }
+    assert!(usual.everything() == before);
+}
+
+#[test]
+fn recover_without_a_folder_says_how_to_stop_a_running_vault() {
+    let vault = Vault::usual("default-running").provision();
+    vault.create(false);
+    let before = vault.everything();
+    let running = cortexkit_store::acquire_store_lease(&vault.descriptor()).unwrap();
+    let output = vault.plain_recover().output().unwrap();
+    drop(running);
+    assert_eq!(output.status.code(), Some(3));
+    assert!(output.stdout.is_empty());
+    assert_eq!(
+        String::from_utf8(output.stderr).unwrap(),
+        "error: Stop the vault first: ck module stop claustrum. Then run ck auth recover again, \
+         and start it with ck module start claustrum.\n"
+    );
+    assert!(vault.everything() == before);
 }
 
 #[test]

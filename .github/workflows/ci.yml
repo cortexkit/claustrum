@@ -406,8 +406,10 @@ jobs:
           # the system's unlock prompt, which nobody can answer on a headless runner.
           probe_delete 'delete Current' 0 master-key
 
+          # The packages and features of the Test step, which then builds nothing twice.
           CK_NATIVE_STORE_KEYCHAIN="$keychain" \
-            cargo test --locked -p credentials-core --test native_store -- --ignored
+            cargo test --locked --workspace --exclude credentials-module \
+              --features credentials-core/test-support --test native_store -- --ignored
 
       - name: Restore macOS Keychain settings
         if: always() && runner.os == 'macOS'

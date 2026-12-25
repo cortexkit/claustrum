@@ -136,7 +136,8 @@ impl Place {
         }
     }
 
-    #[cfg(test)]
+    // Only the test of a locked vault asks, and a vault has no password on Windows.
+    #[cfg(all(test, unix))]
     pub(crate) fn starts(&self) -> std::sync::Arc<std::sync::atomic::AtomicUsize> {
         std::sync::Arc::clone(&self.starts)
     }

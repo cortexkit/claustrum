@@ -197,6 +197,41 @@ fn prepare(store: &EncryptedStore, agent: &str) -> Result<serde_json::Value, Sto
 }
 
 #[test]
+fn github_app_manifest_prepare_pins_permissions_from_newest_rules_release() {
+    let (_dir, store) = taxonomy_tests::rig("github-app-prepare-newest", 77);
+    let mut policy = policy_fixture(1, KEY_ID);
+    policy.rule_sets.insert(
+        "github".into(),
+        crate::agent_policy::github_rule_set_for_test("cortexkit-defaults-2026.12.9"),
+    );
+    store
+        .with_raw_conn(|conn| {
+            raw_manifest(conn, 41)?;
+            let mut row = raw_policy(1, 41);
+            row[1] = policy.canonical_bytes().unwrap().into();
+            conn.execute(
+                "INSERT INTO agent_policies VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                params_from_iter(row),
+            )?;
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(
+        prepare(&store, MANIFEST_AGENT).unwrap()["default_permissions"],
+        serde_json::json!({
+            "actions": "write",
+            "checks": "read",
+            "contents": "write",
+            "issues": "write",
+            "merge_queues": "write",
+            "metadata": "read",
+            "pull_requests": "write",
+            "statuses": "read"
+        })
+    );
+}
+
+#[test]
 fn github_app_manifest_prepare_defaults_checks_agent_and_writes_nothing() {
     let (_dir, store) = taxonomy_tests::rig("github-app-prepare", 77);
     let before = store.audit_tip().unwrap();
@@ -237,8 +272,9 @@ fn github_app_manifest_prepare_defaults_checks_agent_and_writes_nothing() {
 }
 
 #[test]
-fn github_app_manifest_prepare_uses_active_narrowed_policy_and_refuses_failed_reads() {
+fn github_app_manifest_prepare_ignores_narrowed_and_unreadable_policy() {
     let (_dir, store) = taxonomy_tests::rig("github-app-prepare-active", 79);
+    let defaults = prepare(&store, MANIFEST_AGENT).unwrap();
     let member = "fed-computer:22222222222222222222222222222222";
     let mut policy = policy_fixture(1, KEY_ID);
     let rules = policy.rule_sets.get_mut("github").unwrap();
@@ -261,20 +297,8 @@ fn github_app_manifest_prepare_uses_active_narrowed_policy_and_refuses_failed_re
         Ok(())
     }).unwrap();
     let before = store.audit_tip().unwrap();
-    let reply = prepare(&store, MANIFEST_AGENT).unwrap();
-    assert_eq!(
-        reply["default_permissions"],
-        serde_json::json!({
-            "actions": "write", "contents": "read", "issues": "write", "metadata": "read",
-            "pull_requests": "read"
-        })
-    );
+    assert_eq!(prepare(&store, MANIFEST_AGENT).unwrap(), defaults);
 
-    let refuse_unavailable = || {
-        assert!(
-            matches!(prepare(&store, MANIFEST_AGENT), Err(StoreOpError::Encode(reason)) if reason.starts_with("policy_unavailable:"))
-        )
-    };
     store
         .with_raw_conn(|conn| {
             raw_manifest(conn, 42)?;
@@ -289,11 +313,11 @@ fn github_app_manifest_prepare_uses_active_narrowed_policy_and_refuses_failed_re
             Ok(())
         })
         .unwrap();
-    refuse_unavailable();
+    assert_eq!(prepare(&store, MANIFEST_AGENT).unwrap(), defaults);
     store
         .with_raw_conn(|conn| conn.execute("DROP TABLE gh_manifest_activations", []))
         .unwrap();
-    refuse_unavailable();
+    assert_eq!(prepare(&store, MANIFEST_AGENT).unwrap(), defaults);
     assert_eq!(store.audit_tip().unwrap(), before);
 }
 

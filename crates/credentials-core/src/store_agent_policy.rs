@@ -10,8 +10,8 @@ use super::{
     EncryptedStore, SecretHomeRole, StoreOpError,
 };
 use crate::agent_policy::{
-    github_default_rule_set, policy_sha256, signed_input, valid_github_app_agent,
-    validate_signer_rule_sets, AgentPolicy, PolicyError, RuleSet,
+    github_vocabulary::release_kinds, policy_sha256, signed_input, valid_github_app_agent,
+    validate_signer_rule_sets, AgentPolicy, Kind, PolicyError,
 };
 use crate::enrollment::decode_lower_hex_32;
 use crate::signing::public_key_ed25519;
@@ -314,25 +314,20 @@ impl EncryptedStore {
                 "agent_invalid: expected agent_ followed by 8 or 16 lowercase hex digits".into(),
             ));
         }
-        let (app, policy, card_refusal) = self
+        let (app, card_refusal) = self
             .store
             .with_conn(|conn| {
                 let tx = conn.unchecked_transaction()?;
                 super::github_app_store::github_app_operator_role(&tx)
                     .map_err(|_| rusqlite::Error::InvalidQuery)?;
                 let app = super::github_app_store::github_app_for_agent_conn(&tx, agent)?;
-                let policy = if app.is_some() {
-                    None
-                } else {
-                    head_agent_policy_conn(&tx).map_err(|_| rusqlite::Error::InvalidQuery)?
-                };
                 let card_refusal = if app.is_some() {
                     None
                 } else {
                     card_refusal(self, &tx, machine)?
                 };
                 tx.commit()?;
-                Ok((app, policy, card_refusal))
+                Ok((app, card_refusal))
             })
             .map_err(|_| manifest_policy_unavailable())?;
         if let Some(app) = app {
@@ -348,14 +343,11 @@ impl EncryptedStore {
         if let Some(refusal) = card_refusal {
             return Err(StoreOpError::Encode(refusal.into()));
         }
-        let rules = match policy {
-            Some(mut policy) => policy.rule_sets.remove("github"),
-            None => Some(github_default_rule_set().map_err(|_| manifest_policy_unavailable())?),
-        };
+        let kinds = release_kinds().ok_or_else(manifest_policy_unavailable)?;
 
         Ok(serde_json::json!({
             "status": "absent",
-            "default_permissions": github_app_manifest_permissions(rules.as_ref()),
+            "default_permissions": github_app_manifest_permissions(kinds),
             "default_events": ["issues", "issue_comment", "pull_request", "pull_request_review",
                 "pull_request_review_comment", "release", "workflow_job", "workflow_run"],
         }))
@@ -634,20 +626,9 @@ fn manifest_policy_unavailable() -> StoreOpError {
     StoreOpError::Encode("policy_unavailable: could not read the serving GitHub policy".into())
 }
 
-fn github_app_manifest_permissions(rules: Option<&RuleSet>) -> BTreeMap<&str, &str> {
-    // A permission card can offer cancelling, repeating and starting test runs, which older
-    // stored rules don't mention. The App needs `actions: write` for them.
-    let mut permissions = BTreeMap::from([
-        ("actions", "write"),
-        ("contents", "read"),
-        ("issues", "read"),
-        ("pull_requests", "read"),
-    ]);
-    for credential in rules
-        .into_iter()
-        .flat_map(|rules| &rules.kinds)
-        .filter_map(|kind| kind.credential.as_ref())
-    {
+fn github_app_manifest_permissions(kinds: &[Kind]) -> BTreeMap<&str, &str> {
+    let mut permissions = BTreeMap::new();
+    for credential in kinds.iter().filter_map(|kind| kind.credential.as_ref()) {
         for (name, level) in &credential.github_permissions {
             let existing = permissions.entry(name.as_str()).or_insert(level.as_str());
             if level == "admin" || (level == "write" && *existing == "read") {

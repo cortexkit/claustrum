@@ -115,30 +115,6 @@ fn one_tap_refuses_unrecognized_rule_set_source_without_writing() {
     assert_pending(&store, &p.proposal_id);
 }
 
-#[test]
-fn github_app_creation_respects_head_rules_before_activation() {
-    let (_dir, store, public) = ready("app-creation-head-rules");
-    let defaults = store
-        .prepare_github_app_manifest(FIRST_AGENT, None)
-        .unwrap();
-    let baseline =
-        json!({"actions":"write", "contents":"read", "issues":"read", "pull_requests":"read"});
-    assert_ne!(defaults["default_permissions"], baseline);
-    sign_policy(&store, &initial_policy(&public), 28);
-    assert_eq!(
-        store
-            .with_raw_conn(active_agent_policy_version_conn)
-            .unwrap(),
-        None
-    );
-    assert_eq!(
-        store
-            .prepare_github_app_manifest(FIRST_AGENT, None)
-            .unwrap()["default_permissions"],
-        baseline
-    );
-}
-
 fn create_bound_apps(store: &EncryptedStore, policy: &AgentPolicy) -> BTreeMap<String, String> {
     let pem = include_str!("../tests/fixtures/github_app/test_private_key_pkcs1.pem")
         .to_owned()

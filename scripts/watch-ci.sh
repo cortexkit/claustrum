@@ -137,7 +137,11 @@ while true; do
     case "$CONC" in
       success) exit 0 ;;
       cancelled) echo "CI_SUPERSEDED run=$RID (cancelled; not a red build)"; exit 2 ;;
-      *) exit 1 ;;
+      *)
+        # A job that fails as the run ends is never seen by the check below.
+        [ -z "$FAILED_JOB" ] || echo "CI_FAILED job='${FAILED_JOB%%|*}' run=$RID"
+        exit 1
+        ;;
     esac
   fi
   if [ -n "$FAILED_JOB" ]; then

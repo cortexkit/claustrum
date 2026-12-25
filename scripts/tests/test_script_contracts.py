@@ -553,6 +553,16 @@ sys.exit(101)
         self.assertEqual(result.returncode, 2, result.stdout)
         self.assertIn('CI_SUPERSEDED', result.stdout)
 
+    def test_watch_names_the_failed_job_while_the_run_goes_on_and_after_it_ended(self):
+        self.executable('sleep', ':')
+        for snapshot in ('in_progress||Test (windows-module-cli)|7', 'completed|failure|Test (windows-module-cli)|7'):
+            self.executable('gh', f'case "$*" in *"--json status,conclusion,jobs"*) echo "{snapshot}";; esac')
+            with self.subTest(snapshot=snapshot):
+                result = subprocess.run(['bash', 'scripts/watch-ci.sh', '123'], cwd=ROOT, env=self.env, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=WATCH_HANG_GUARD_SECONDS)
+                self.assertEqual(result.returncode, 1, result.stdout)
+                # train-push.sh reads the name from this form.
+                self.assertRegex(result.stdout, r"job='Test \(windows-module-cli\)'")
+
     def test_default_workflow_is_ci(self):
         for path in ('scripts/watch-ci.sh', 'scripts/train-push.sh'):
             self.assertIn('${WATCH_CI_WORKFLOW:-ci.yml}', text(path))

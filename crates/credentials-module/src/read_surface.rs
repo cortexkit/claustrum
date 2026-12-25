@@ -7558,10 +7558,11 @@ mod list_scoped_tests {
 mod health_staleness_tests {
     use super::*;
     use crate::limiter::Caps;
-    use cortexkit_store::{open_sqlite, Isolation, StorageBackend, StorageDescriptor};
+    use cortexkit_store::{Isolation, StorageBackend, StorageDescriptor};
     use credentials_core::key::{MasterKey, MASTER_KEY_LEN};
     use credentials_core::record::{CredentialKind, VaultRecord};
     use credentials_core::store::EncryptedStore;
+    use credentials_core::test_support::open_ready_sqlite;
     use credentials_core::test_support::TestTempDir;
 
     /// A surface over a healthy vault holding one active credential, so the
@@ -7576,7 +7577,7 @@ mod health_staleness_tests {
                 path: root.join("store.db").to_string_lossy().into_owned(),
             },
         };
-        let store = open_sqlite(&descriptor).expect("open");
+        let store = open_ready_sqlite(&descriptor).expect("open");
         EncryptedStore::migrate(&store).expect("migrate");
         let store = EncryptedStore::open(store, MasterKey::from_bytes([3; MASTER_KEY_LEN]))
             .expect("open vault");

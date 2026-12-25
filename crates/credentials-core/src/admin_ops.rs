@@ -5660,8 +5660,9 @@ mod admin_schema_v2_tests {
 mod operator_sign_tests {
     use super::*;
     use crate::key::MasterKey;
+    use crate::test_support::open_ready_sqlite;
     use crate::test_support::TestTempDir;
-    use cortexkit_store::{open_sqlite, Isolation, StorageBackend, StorageDescriptor};
+    use cortexkit_store::{Isolation, StorageBackend, StorageDescriptor};
     use ring::signature::{UnparsedPublicKey, ED25519};
 
     fn vault() -> (TestTempDir, EncryptedStore) {
@@ -5680,7 +5681,7 @@ mod operator_sign_tests {
                 path: root.join("store.db").to_string_lossy().into_owned(),
             },
         };
-        let sqlite = open_sqlite(&descriptor).unwrap();
+        let sqlite = open_ready_sqlite(&descriptor).unwrap();
         EncryptedStore::migrate(&sqlite).unwrap();
         let store = EncryptedStore::open(sqlite, MasterKey::from_bytes([0x61; 32])).unwrap();
         (root, store)
@@ -5975,8 +5976,9 @@ mod remote_record_handle_tests {
     use super::*;
     use crate::federation::NewRemoteRecord;
     use crate::key::MasterKey;
+    use crate::test_support::open_ready_sqlite;
     use crate::test_support::TestTempDir;
-    use cortexkit_store::{open_sqlite, Isolation, StorageBackend, StorageDescriptor};
+    use cortexkit_store::{Isolation, StorageBackend, StorageDescriptor};
 
     fn vault() -> (TestTempDir, EncryptedStore) {
         let root = TestTempDir::new(format!("remote-record-handle-{}", std::process::id()));
@@ -5988,7 +5990,7 @@ mod remote_record_handle_tests {
                 path: root.join("store.db").to_string_lossy().into_owned(),
             },
         };
-        let sqlite = open_sqlite(&descriptor).unwrap();
+        let sqlite = open_ready_sqlite(&descriptor).unwrap();
         EncryptedStore::migrate(&sqlite).unwrap();
         let store = EncryptedStore::open(sqlite, MasterKey::from_bytes([0x62; 32])).unwrap();
         (root, store)

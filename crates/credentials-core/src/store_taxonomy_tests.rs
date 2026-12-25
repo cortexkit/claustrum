@@ -5,7 +5,7 @@ use crate::record::CredentialKind;
 use crate::test_support::TestTempDir;
 use cortexkit_store::{open_sqlite, Isolation, StorageBackend, StorageDescriptor};
 
-pub(super) fn sqlite(label: &str, seed: u8) -> (TestTempDir, SqliteStore) {
+fn new_vault(label: &str, seed: u8) -> (TestTempDir, StorageDescriptor) {
     let root = TestTempDir::new(format!("taxonomy-{label}-{}-{seed}", std::process::id()));
     let descriptor = StorageDescriptor {
         module_id: crate::contract::MODULE_ID.into(),
@@ -15,12 +15,25 @@ pub(super) fn sqlite(label: &str, seed: u8) -> (TestTempDir, SqliteStore) {
             path: root.join("store.db").to_string_lossy().into_owned(),
         },
     };
+    (root, descriptor)
+}
+
+/// A new store with no schema at all, for tests that run some of the schema steps.
+pub(super) fn sqlite(label: &str, seed: u8) -> (TestTempDir, SqliteStore) {
+    let (root, descriptor) = new_vault(label, seed);
     (root, open_sqlite(&descriptor).expect("open sqlite"))
 }
 
-pub(super) fn rig(label: &str, seed: u8) -> (TestTempDir, EncryptedStore) {
-    let (root, sqlite) = sqlite(label, seed);
+/// A new store with every schema step done.
+pub(super) fn ready_sqlite(label: &str, seed: u8) -> (TestTempDir, SqliteStore) {
+    let (root, descriptor) = new_vault(label, seed);
+    let sqlite = crate::test_support::open_ready_sqlite(&descriptor).expect("open sqlite");
     EncryptedStore::migrate(&sqlite).expect("migrate");
+    (root, sqlite)
+}
+
+pub(super) fn rig(label: &str, seed: u8) -> (TestTempDir, EncryptedStore) {
+    let (root, sqlite) = ready_sqlite(label, seed);
     let store = EncryptedStore::open(sqlite, MasterKey::from_bytes([seed; 32])).expect("store");
     (root, store)
 }

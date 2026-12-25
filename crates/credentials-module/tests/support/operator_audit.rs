@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use claustrum_module_probe::admin_surface::AdminSurface;
 use claustrum_module_probe::operator_admission::{execute_operator_op, RouteEpochMap};
-use cortexkit_store::{open_sqlite, Isolation, SqliteStore, StorageBackend, StorageDescriptor};
+use cortexkit_store::{Isolation, SqliteStore, StorageBackend, StorageDescriptor};
 use credentials_core::admin_auth::AdminMacKey;
 use credentials_core::engine::RefreshEngine;
 use credentials_core::http::ReqwestTransport;
@@ -43,7 +43,7 @@ impl Vault {
     }
 
     fn sqlite(&self) -> SqliteStore {
-        open_sqlite(&StorageDescriptor {
+        credentials_core::test_support::open_ready_sqlite(&StorageDescriptor {
             module_id: credentials_core::contract::MODULE_ID.into(),
             storage_namespace: credentials_core::contract::STORAGE_NAMESPACE.into(),
             isolation: Isolation::Module,

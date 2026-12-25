@@ -164,7 +164,7 @@ pub(super) fn tmp_descriptor() -> (TestTempDir, StorageDescriptor) {
 }
 
 pub(super) fn open_store(descriptor: &StorageDescriptor, seed: u8) -> EncryptedStore {
-    let store = open_sqlite(descriptor).expect("open");
+    let store = crate::test_support::open_ready_sqlite(descriptor).expect("open");
     EncryptedStore::migrate(&store).expect("migrate");
     EncryptedStore::open(store, MasterKey::from_bytes([seed; MASTER_KEY_LEN])).expect("open vault")
 }

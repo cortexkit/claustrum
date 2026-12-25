@@ -2,7 +2,10 @@ pub use claustrum_providers::test_support::TestTempDir;
 
 pub mod approver_texts;
 pub mod fleet_records;
+mod ready_store;
 pub mod secret_page;
+
+pub use ready_store::open_ready_sqlite;
 
 thread_local! {
     static KEEP_DRIVE_FLUSH: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };

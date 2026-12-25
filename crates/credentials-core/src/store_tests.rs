@@ -510,7 +510,7 @@ fn the_online_grant_listing_keeps_read_and_sign_separate_and_orders_by_prefix() 
             path: db.to_string_lossy().into_owned(),
         },
     };
-    let sqlite = open_sqlite(&descriptor).expect("open");
+    let sqlite = crate::test_support::open_ready_sqlite(&descriptor).expect("open");
     EncryptedStore::migrate(&sqlite).expect("migrate");
     let store = EncryptedStore::open(sqlite, MasterKey::from_bytes([9u8; 32])).expect("store");
 
@@ -796,7 +796,7 @@ fn store_at(db: &std::path::Path, seed: u8) -> EncryptedStore {
             path: db.to_string_lossy().into_owned(),
         },
     };
-    let store = open_sqlite(&descriptor).expect("open");
+    let store = crate::test_support::open_ready_sqlite(&descriptor).expect("open");
     EncryptedStore::migrate(&store).expect("migrate");
     let key = MasterKey::from_bytes([seed; MASTER_KEY_LEN]);
     EncryptedStore::open(store, key).expect("open vault")

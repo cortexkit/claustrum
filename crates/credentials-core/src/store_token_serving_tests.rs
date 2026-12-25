@@ -1,8 +1,9 @@
 use super::*;
+use crate::test_support::open_ready_sqlite;
 use crate::test_support::TestTempDir;
 use crate::{catalog::PROVIDER_CATALOG, store::TokenKeyWriteMode};
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
-use cortexkit_store::{open_sqlite, Isolation, StorageBackend, StorageDescriptor};
+use cortexkit_store::{Isolation, StorageBackend, StorageDescriptor};
 use p256::{
     ecdsa::SigningKey,
     pkcs8::{EncodePrivateKey, LineEnding},
@@ -14,7 +15,7 @@ const LABEL: &str = "tokenkey:appstoreconnect:other";
 const NOW: i64 = 20_000_000;
 
 fn store_at(path: &std::path::Path) -> EncryptedStore {
-    let db = open_sqlite(&StorageDescriptor {
+    let db = open_ready_sqlite(&StorageDescriptor {
         module_id: crate::contract::MODULE_ID.into(),
         storage_namespace: crate::contract::STORAGE_NAMESPACE.into(),
         isolation: Isolation::Module,

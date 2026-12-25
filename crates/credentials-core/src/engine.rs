@@ -1480,6 +1480,7 @@ fn now_ms() -> i64 {
 #[cfg(test)]
 mod lock_registry_tests {
     use super::*;
+    use crate::test_support::open_ready_sqlite;
     use crate::{
         engine_tests::{
             engine as stub_engine, open_store, tmp_descriptor, unexpired_oauth_record, StubAdapter,
@@ -1488,7 +1489,7 @@ mod lock_registry_tests {
         refresh_adapters::fixture::FixtureTransport,
         test_support::TestTempDir,
     };
-    use cortexkit_store::{open_sqlite, Isolation, StorageBackend, StorageDescriptor};
+    use cortexkit_store::{Isolation, StorageBackend, StorageDescriptor};
     use std::future::Future;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -1499,7 +1500,7 @@ mod lock_registry_tests {
             std::process::id(),
             SEQ.fetch_add(1, Ordering::Relaxed)
         ));
-        let raw = open_sqlite(&StorageDescriptor {
+        let raw = open_ready_sqlite(&StorageDescriptor {
             module_id: crate::contract::MODULE_ID.into(),
             storage_namespace: crate::contract::STORAGE_NAMESPACE.into(),
             isolation: Isolation::Module,

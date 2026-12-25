@@ -1,6 +1,7 @@
 use std::time::Duration;
 
-use cortexkit_store::{open_sqlite, Isolation, StorageBackend, StorageDescriptor};
+use cortexkit_store::{Isolation, StorageBackend, StorageDescriptor};
+use credentials_core::test_support::open_ready_sqlite;
 use credentials_core::{
     audit::{AuditCtx, AuditOp},
     contract::{MODULE_ID, STORAGE_NAMESPACE},
@@ -58,7 +59,7 @@ fn signing_pem(seed: u8) -> String {
 
 fn vault(label: &str, key: Option<&RecoveryKey>) -> (TestTempDir, Arc<EncryptedStore>) {
     let dir = TestTempDir::new(format!("hub-recovery-{label}-{}", std::process::id()));
-    let sqlite = open_sqlite(&StorageDescriptor {
+    let sqlite = open_ready_sqlite(&StorageDescriptor {
         module_id: MODULE_ID.into(),
         storage_namespace: STORAGE_NAMESPACE.into(),
         isolation: Isolation::Module,

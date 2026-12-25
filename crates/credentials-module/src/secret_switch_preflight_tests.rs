@@ -836,7 +836,7 @@ async fn gathering_reads_this_vault_in_check_order_and_writes_nothing() {
             path: root.join("store.db").to_string_lossy().into_owned(),
         },
     };
-    let sqlite = cortexkit_store::open_sqlite(&descriptor).unwrap();
+    let sqlite = credentials_core::test_support::open_ready_sqlite(&descriptor).unwrap();
     EncryptedStore::migrate(&sqlite).unwrap();
     let store = Arc::new(EncryptedStore::open(sqlite, MasterKey::from_bytes([93; 32])).unwrap());
     let db = rusqlite::Connection::open(root.join("store.db")).unwrap();

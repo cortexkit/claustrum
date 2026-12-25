@@ -23,7 +23,7 @@ fn rig(name: &str) -> (TestTempDir, StorageDescriptor, EncryptedStore) {
         },
     };
     let master = MasterKey::from_bytes([61; 32]);
-    let sqlite = open_sqlite(&descriptor).unwrap();
+    let sqlite = crate::test_support::open_ready_sqlite(&descriptor).unwrap();
     EncryptedStore::migrate_with_key(&sqlite, &master).unwrap();
     let store = EncryptedStore::open(sqlite, master).unwrap();
     (dir, descriptor, store)

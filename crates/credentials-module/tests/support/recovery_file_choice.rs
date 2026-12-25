@@ -37,7 +37,7 @@ fn rig_at(configure: impl FnOnce(&Path) -> RouteEpochs) -> Rig {
             path: root.join("store.db").to_str().unwrap().into(),
         },
     };
-    let sqlite = open_sqlite(&descriptor).unwrap();
+    let sqlite = credentials_core::test_support::open_ready_sqlite(&descriptor).unwrap();
     EncryptedStore::migrate(&sqlite).unwrap();
     let store = Arc::new(EncryptedStore::open(sqlite, master_key()).unwrap());
     let engine = Arc::new(RefreshEngine::new(

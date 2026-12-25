@@ -121,8 +121,9 @@ impl EncryptedStore {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::open_ready_sqlite;
     use crate::{kem, test_support::TestTempDir};
-    use cortexkit_store::{open_sqlite, Isolation, StorageBackend, StorageDescriptor};
+    use cortexkit_store::{Isolation, StorageBackend, StorageDescriptor};
     use std::sync::atomic::{AtomicU64, Ordering};
 
     fn new_store() -> (TestTempDir, EncryptedStore) {
@@ -137,7 +138,7 @@ mod tests {
     }
 
     fn open_store(root: &TestTempDir, seed: u8) -> EncryptedStore {
-        let sqlite = open_sqlite(&StorageDescriptor {
+        let sqlite = open_ready_sqlite(&StorageDescriptor {
             module_id: crate::contract::MODULE_ID.into(),
             storage_namespace: crate::contract::STORAGE_NAMESPACE.into(),
             isolation: Isolation::Module,

@@ -2069,6 +2069,10 @@ mod secret_permission_schema_tests;
 mod taxonomy_tests;
 
 #[cfg(test)]
+#[path = "store_ready_tests.rs"]
+mod ready_tests;
+
+#[cfg(test)]
 #[path = "store_admin_apply_taxonomy_tests.rs"]
 mod admin_apply_taxonomy_tests;
 

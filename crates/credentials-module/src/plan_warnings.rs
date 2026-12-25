@@ -141,7 +141,7 @@ mod tests {
 
     #[tokio::test]
     async fn every_plan_a_refresh_cannot_map_is_warned_about_once() {
-        use cortexkit_store::{open_sqlite, Isolation, StorageBackend, StorageDescriptor};
+        use cortexkit_store::{Isolation, StorageBackend, StorageDescriptor};
         use credentials_core::engine::RefreshEngine;
         use credentials_core::key::{MasterKey, MASTER_KEY_LEN};
         use credentials_core::oauth::OAuthCredential;
@@ -151,6 +151,7 @@ mod tests {
             fixture::FixtureTransport, openai::OpenAiAdapter, xai::XaiAdapter, HttpResponse,
         };
         use credentials_core::store::EncryptedStore;
+        use credentials_core::test_support::open_ready_sqlite;
         use credentials_core::test_support::TestTempDir;
 
         let chatgpt = CHATGPT_UNMAPPED
@@ -162,7 +163,7 @@ mod tests {
         });
         let cases: Vec<_> = chatgpt.chain(xai).collect();
         let root = TestTempDir::new(format!("ck-plan-warnings-{}", std::process::id()));
-        let raw = open_sqlite(&StorageDescriptor {
+        let raw = open_ready_sqlite(&StorageDescriptor {
             module_id: credentials_core::MODULE_ID.into(),
             storage_namespace: credentials_core::STORAGE_NAMESPACE.into(),
             isolation: Isolation::Module,

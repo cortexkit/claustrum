@@ -1296,7 +1296,8 @@ pub(crate) fn sign_features_for_sample(box_id: &str, pem: &str) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use base64::{engine::general_purpose::STANDARD, Engine as _};
-    use cortexkit_store::{open_sqlite, Isolation, StorageBackend, StorageDescriptor};
+    use cortexkit_store::{Isolation, StorageBackend, StorageDescriptor};
+    use credentials_core::test_support::open_ready_sqlite;
     use credentials_core::{
         contract::{MODULE_ID, STORAGE_NAMESPACE},
         fleet::RECORD_KEY_ID,
@@ -1394,7 +1395,7 @@ mod tests {
         let home = dir.join(name);
         std::fs::create_dir(&home).unwrap();
         let path = home.join("store.db");
-        let sqlite = open_sqlite(&StorageDescriptor {
+        let sqlite = open_ready_sqlite(&StorageDescriptor {
             module_id: MODULE_ID.into(),
             storage_namespace: STORAGE_NAMESPACE.into(),
             isolation: Isolation::Module,

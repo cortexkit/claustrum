@@ -253,13 +253,14 @@ impl RecoveryCustody {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::open_ready_sqlite;
     use crate::{
         contract::{MODULE_ID, STORAGE_NAMESPACE},
         recovery::read_recovery_key,
         resolver::{preflight_recovery_custody, KeySource, MasterKeyError},
         test_support::TestTempDir,
     };
-    use cortexkit_store::{open_sqlite, Isolation};
+    use cortexkit_store::Isolation;
     use std::cell::Cell;
 
     struct RejectWrites(Cell<usize>);
@@ -302,7 +303,7 @@ mod tests {
             path: key_path.clone(),
         }
         .backend();
-        let sqlite = open_sqlite(&descriptor).unwrap();
+        let sqlite = open_ready_sqlite(&descriptor).unwrap();
         backend
             .store_slot(&data, KeySlot::Current, &master)
             .unwrap();

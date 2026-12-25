@@ -2849,7 +2849,7 @@ mod tests {
                 path: root.join("store.db").to_string_lossy().into_owned(),
             },
         };
-        let store = open_sqlite(&descriptor).expect("open");
+        let store = credentials_core::test_support::open_ready_sqlite(&descriptor).expect("open");
         EncryptedStore::migrate(&store).expect("migrate");
         let key = MasterKey::from_bytes([seed; MASTER_KEY_LEN]);
         let mac_key = AdminMacKey::derive(&key);

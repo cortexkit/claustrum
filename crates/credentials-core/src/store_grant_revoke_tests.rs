@@ -1,5 +1,5 @@
 use super::*;
-use crate::store::taxonomy_tests::{rig, sqlite};
+use crate::store::taxonomy_tests::{ready_sqlite, rig};
 use crate::MasterKey;
 use cortexkit_store::{open_sqlite, Isolation, StorageBackend, StorageDescriptor};
 use serde_json::Value;
@@ -157,8 +157,7 @@ fn delayed_local_families_remove_only_older_or_equal_stored_rows() {
 
 #[test]
 fn confirmation_bytes_commit_with_the_mutation_and_replay_after_restart() {
-    let (root, db) = sqlite("grant-revoke-restart", 62);
-    EncryptedStore::migrate(&db).unwrap();
+    let (root, db) = ready_sqlite("grant-revoke-restart", 62);
     let store = EncryptedStore::open(db, MasterKey::from_bytes([62; 32])).unwrap();
     let revoke = request("rvk_42_d823d2414c853b97", "grt_02");
     seed_local(&store, "secret_grants", revoke.grant_id, REQUESTED);
@@ -349,8 +348,7 @@ fn fleet_row_narrows_hidden_older_and_equal_pairs_without_touching_siblings() {
 
 #[test]
 fn fleet_reservation_wins_id_collisions_across_restart_and_narrows_off_machine() {
-    let (root, db) = sqlite("grant-revoke-fleet-reservation", 65);
-    EncryptedStore::migrate(&db).unwrap();
+    let (root, db) = ready_sqlite("grant-revoke-fleet-reservation", 65);
     let store = EncryptedStore::open(db, MasterKey::from_bytes([65; 32])).unwrap();
     name_fleet(&store);
     seed_fleet_pair(

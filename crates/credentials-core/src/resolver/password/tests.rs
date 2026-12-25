@@ -1,8 +1,9 @@
 use super::*;
 use crate::resolver::{self, OperatorPathStore};
 use crate::store::EncryptedStore;
+use crate::test_support::open_ready_sqlite;
 use crate::test_support::TestTempDir;
-use cortexkit_store::{open_sqlite, Isolation, SqliteStore, StorageBackend, StorageDescriptor};
+use cortexkit_store::{Isolation, SqliteStore, StorageBackend, StorageDescriptor};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::PathBuf;
 
@@ -68,7 +69,7 @@ impl Vault {
     }
 
     fn open_store(&self) -> SqliteStore {
-        open_sqlite(&StorageDescriptor {
+        open_ready_sqlite(&StorageDescriptor {
             module_id: crate::contract::MODULE_ID.into(),
             storage_namespace: crate::contract::STORAGE_NAMESPACE.into(),
             isolation: Isolation::Module,

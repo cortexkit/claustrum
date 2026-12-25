@@ -134,7 +134,6 @@ base64 = { workspace = true }
 ring = { workspace = true }
 hpke = { workspace = true }
 cortexkit-push-seal = { workspace = true }
-subc-os = { workspace = true }
 
 [target.'cfg(unix)'.dependencies]
 # Effective uid for the operator key-file owner check, through a safe API: this crate
@@ -142,6 +141,7 @@ subc-os = { workspace = true }
 rustix = { version = "1.1.4", features = ["process"] }
 
 [target.'cfg(windows)'.dependencies]
+subc-os = { workspace = true }
 keyring = { version = "3.6.3", default-features = false, features = ["windows-native"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
@@ -156,7 +156,6 @@ linux-keyutils = "0.2.6"
 ml-kem = { version = "=0.2.3", features = ["deterministic"] }
 claustrum-providers = { path = "../claustrum-providers", features = ["test-support"] }
 cortexkit-fleet-records = { version = "=0.2.4", features = ["test-vectors"] }
-subc-os = { workspace = true, features = ["test-support"] }
 cortexkit-test-support = { workspace = true }
 tokio = { workspace = true, features = ["test-util"] }
 proptest = { workspace = true }
@@ -164,3 +163,6 @@ proptest = { workspace = true }
 # row's ciphertext on disk, then prove the read path quarantines fail-closed).
 # Hooks let the manifest-watch test count its queries and projected columns.
 rusqlite = { workspace = true, features = ["hooks"] }
+
+[target.'cfg(windows)'.dev-dependencies]
+subc-os = { workspace = true, features = ["test-support"] }

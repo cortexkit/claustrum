@@ -6256,6 +6256,9 @@ last fresh report about the name: its `sync` member when the name is synced ther
 `local: true` when it is that computer's own unsynced secret. Without a fresh report it
 carries neither, and readers must not take it for the same secret as a local one of that
 name. Two copies with one record id and different digests are two entries.
+`computer` is the pairing's fingerprint, the id of every other `fed-computer:` member. A
+computer that isn't paired here now is named by its machine id, which matches no paired
+computer, and isn't asked for states.
 `other_computers` is sorted by `computer`, then `name`, then `grant_id`, then
 `record_digest`; each `fleet_grants` is sorted by `grant_id`, then `record_digest`.
 

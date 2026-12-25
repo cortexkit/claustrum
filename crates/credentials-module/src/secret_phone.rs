@@ -18,7 +18,7 @@ use credentials_core::{
 };
 use serde_json::{json, Value};
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     future::Future,
     pin::Pin,
     sync::Arc,
@@ -110,11 +110,13 @@ pub(crate) fn approval_clock() -> impl Fn() -> i64 {
 }
 
 /// What a fleet-mode `secret.list` needs from the daemon besides the store: this
-/// computer's machine id and the other computers' latest grant-state reports.
+/// computer's machine id, the other computers' latest grant-state reports, and the paired
+/// computers' fingerprints by machine id.
 #[derive(Default)]
 pub struct SecretPage {
     pub machine: Option<String>,
     pub reports: GrantStateReports,
+    pub paired: BTreeMap<String, String>,
 }
 
 impl SecretPage {
@@ -122,6 +124,7 @@ impl SecretPage {
         FleetPageInputs {
             machine: self.machine.as_deref(),
             reports: Some(&self.reports),
+            paired: Some(&self.paired),
         }
     }
 }

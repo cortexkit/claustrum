@@ -221,6 +221,30 @@ fn replace_if_changed(joined: &watch::Sender<Option<HubBindings>>, current: Opti
     joined.send_replace(current);
 }
 
+/// Pairing fingerprints by machine id, from one `callosum.peer_keys_read` reply. Signed
+/// records name a computer by machine id, while member routes and the apps go by the
+/// fingerprint. A machine id that two peers claim maps to neither.
+pub(crate) fn computers_by_machine(peer_keys: &Value) -> BTreeMap<String, String> {
+    let mut claims = BTreeMap::<String, Vec<&Value>>::new();
+    let peers = peer_keys.get("peers").and_then(Value::as_array);
+    for peer in peers.into_iter().flatten() {
+        if let Some(machine) = machine_id(peer) {
+            claims.entry(machine.to_owned()).or_default().push(peer);
+        }
+    }
+    claims
+        .into_iter()
+        .filter_map(|(machine, peers)| {
+            let [peer] = peers.as_slice() else {
+                return None;
+            };
+            let fingerprint = peer.get("fingerprint")?.as_str()?;
+            (peer.get("class")? == "computer" && is_lower_hex_16_bytes(fingerprint))
+                .then(|| (machine, fingerprint.to_owned()))
+        })
+        .collect()
+}
+
 fn machine_id(peer: &Value) -> Option<&str> {
     peer.get("machine_id")?
         .as_str()
@@ -351,6 +375,24 @@ mod tests {
         let join = HubBindings::join(OWN_BOX, &paired, &duplicate).unwrap();
         assert_eq!(join.member(MEMBER), HubMember::Unmapped);
         assert!(join.by_box(BOX).is_none());
+    }
+
+    #[test]
+    fn machine_ids_lead_to_the_fingerprint_of_one_paired_computer() {
+        let fingerprint = MEMBER.strip_prefix("fed-computer:").unwrap();
+        let mut reply = fixture_reply();
+        assert_eq!(
+            computers_by_machine(&reply),
+            [(BOX.to_owned(), fingerprint.to_owned())].into()
+        );
+        let mut phone = reply.clone();
+        phone["peers"][0]["class"] = json!("phone");
+        assert!(computers_by_machine(&phone).is_empty());
+        reply["peers"].as_array_mut().unwrap().push(json!({
+            "class": "computer", "fingerprint": OTHER_FP, "machine_id": BOX
+        }));
+        assert!(computers_by_machine(&reply).is_empty(), "a copied computer");
+        assert!(computers_by_machine(&json!({"code": "fed_not_ready"})).is_empty());
     }
 
     #[test]

@@ -705,7 +705,7 @@ impl AdminSurface {
     /// What a fleet-mode `secret.list` needs besides the store: this computer's machine
     /// id and the other computers' grant-state reports, refreshed first where stale.
     pub(crate) async fn secret_page(&self) -> crate::secret_phone::SecretPage {
-        let reports = self
+        let (reports, paired) = self
             .grant_states
             .refresh(
                 Arc::clone(self.engine.store()),
@@ -716,6 +716,7 @@ impl AdminSurface {
         crate::secret_phone::SecretPage {
             machine: self.fleet_machine.clone(),
             reports,
+            paired,
         }
     }
 

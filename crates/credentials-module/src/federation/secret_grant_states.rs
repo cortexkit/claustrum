@@ -31,8 +31,8 @@ use credentials_core::{
 use serde_json::{json, Value};
 
 use super::{
-    ingress::OP_SECRET_GRANT_STATES, management_surface, remote_read::fed_provider_module,
-    OutboundClient, RouteCall,
+    hub_binding::computers_by_machine, ingress::OP_SECRET_GRANT_STATES, management_surface,
+    remote_read::fed_provider_module, OutboundClient, RouteCall,
 };
 
 /// THRESHOLD: the longest one `secret.list` waits, in total, for the targets' answers.
@@ -137,9 +137,12 @@ fn parse_reply(records: &[RecordKey], reply: &Value) -> Option<Vec<AnsweredRecor
         .collect()
 }
 
-/// Sends one request to a paired computer's vault and returns its reply body, or `None`
-/// when no usable reply came back.
+/// How the refresh reaches the paired computers' vaults. `ask` sends one request and
+/// returns its reply body, or `None` when no usable reply came back.
 pub trait GrantStateAsker: Send + Sync {
+    /// The computers paired now: pairing fingerprint by machine id.
+    fn paired(&self) -> Pin<Box<dyn Future<Output = BTreeMap<String, String>> + Send>>;
+
     fn ask(
         &self,
         member: String,
@@ -151,6 +154,23 @@ pub trait GrantStateAsker: Send + Sync {
 pub struct OutboundAsker(pub OutboundClient);
 
 impl GrantStateAsker for OutboundAsker {
+    fn paired(&self) -> Pin<Box<dyn Future<Output = BTreeMap<String, String>> + Send>> {
+        let client = self.0.clone();
+        Box::pin(async move {
+            let call = RouteCall {
+                target: management_surface("callosum"),
+                prelude: None,
+                request: json!({"method": "callosum.peer_keys_read", "params": {}}),
+            };
+            let reply = client
+                .call("callosum", call, GRANT_STATE_ANSWER_DEADLINE)
+                .await;
+            reply
+                .map(|reply| computers_by_machine(&reply))
+                .unwrap_or_default()
+        })
+    }
+
     fn ask(
         &self,
         member: String,
@@ -195,7 +215,9 @@ impl GrantStateCache {
     }
 
     /// Refresh stale reports for the copies the Secrets page lists and return the reports
-    /// for those copies. Reports for copies that no longer exist are dropped first, so the
+    /// for those copies, with the paired computers' fingerprints by machine id. A copy's
+    /// computer that isn't paired now is not asked.
+    /// Reports for copies that no longer exist are dropped first, so the
     /// map never holds more entries than there are copies. Without an `asker` (no outbound
     /// client yet) nothing is asked and the stored reports are returned as they are.
     pub async fn refresh(
@@ -203,7 +225,8 @@ impl GrantStateCache {
         store: Arc<EncryptedStore>,
         asker: Option<Arc<dyn GrantStateAsker>>,
         clock: GrantStateClock,
-    ) -> GrantStateReports {
+    ) -> (GrantStateReports, BTreeMap<String, String>) {
+        let limit = tokio::time::Instant::now() + Duration::from_millis(GRANT_STATE_WAIT_LIMIT_MS);
         let listing = tokio::task::spawn_blocking(move || store.fleet_secret_inert_listing())
             .await
             .ok()
@@ -236,17 +259,25 @@ impl GrantStateCache {
                 }
             }
         }
-        if let Some(asker) = asker.filter(|_| !stale.is_empty()) {
+        let mut paired = BTreeMap::new();
+        if let Some(asker) = asker.filter(|_| !listed.is_empty()) {
+            // Also without a stale report, because the page names each copy's computer.
+            paired = tokio::time::timeout_at(limit, asker.paired())
+                .await
+                .unwrap_or_default();
             let mut answers = Vec::new();
             for (computer, records) in stale {
+                let Some(fingerprint) = paired.get(&computer) else {
+                    continue;
+                };
                 for chunk in records.chunks(MAX_GRANT_STATE_RECORDS) {
                     let cache = Arc::clone(self);
                     let asker = Arc::clone(&asker);
                     let clock = Arc::clone(&clock);
                     let computer = computer.clone();
+                    let member = format!("{MEMBER_ID_PREFIX}{fingerprint}");
                     let chunk = chunk.to_vec();
                     answers.push(tokio::spawn(async move {
-                        let member = format!("{MEMBER_ID_PREFIX}{computer}");
                         let Some(reply) = asker.ask(member, request_body(&chunk)).await else {
                             return;
                         };
@@ -274,19 +305,20 @@ impl GrantStateCache {
             }
             // Dropping a join handle does not stop its task, so an answer that misses
             // this wait is still stored for the next listing.
-            let _ = tokio::time::timeout(Duration::from_millis(GRANT_STATE_WAIT_LIMIT_MS), async {
+            let _ = tokio::time::timeout_at(limit, async {
                 for answer in answers {
                     let _ = answer.await;
                 }
             })
             .await;
         }
-        let reports = self.reports();
-        reports
+        let reports = self
+            .reports()
             .iter()
             .filter(|(key, _)| listed.contains(key))
             .map(|(key, report)| (key.clone(), report.clone()))
-            .collect()
+            .collect();
+        (reports, paired)
     }
 }
 

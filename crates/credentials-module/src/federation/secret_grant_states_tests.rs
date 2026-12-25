@@ -121,7 +121,17 @@ impl Stub {
     }
 }
 
+/// A pairing's fingerprint is never the machine id that the records name.
+fn fingerprint(machine: &str) -> String {
+    machine.replacen("deadbeef", "f00dcafe", 1)
+}
+
 impl GrantStateAsker for Stub {
+    fn paired(&self) -> Pin<Box<dyn Future<Output = BTreeMap<String, String>> + Send>> {
+        let paired = [OTHER, THIRD].map(|machine| (machine.to_owned(), fingerprint(machine)));
+        Box::pin(async move { paired.into() })
+    }
+
     fn ask(
         &self,
         member: String,
@@ -302,10 +312,10 @@ async fn a_refresh_asks_only_stale_listed_copies_by_computer_and_keeps_their_ans
     );
 
     let stub = Stub::new("live");
-    let reports = cache
+    let (reports, _) = cache
         .refresh(Arc::clone(&store), asker(&stub), fixed_clock())
         .await;
-    let member = |machine: &str| format!("{MEMBER_ID_PREFIX}{machine}");
+    let member = |machine: &str| format!("{MEMBER_ID_PREFIX}{}", fingerprint(machine));
     assert_eq!(
         stub.asked(),
         [
@@ -349,6 +359,23 @@ async fn a_refresh_asks_only_stale_listed_copies_by_computer_and_keeps_their_ans
 }
 
 #[tokio::test]
+async fn a_computer_that_is_not_paired_now_is_not_asked() {
+    let (_root, store) = store();
+    seed::switched(&store, FLEET, true);
+    let left = copy(&store, 1, "deadbeef400000000000000000000000");
+    copy(&store, 2, OTHER);
+    let stub = Stub::new("live");
+    let cache = Arc::new(GrantStateCache::default());
+    let refresh = || cache.refresh(Arc::clone(&store), asker(&stub), fixed_clock());
+    let (reports, paired) = refresh().await;
+    assert_eq!(stub.asked().len(), 1);
+    assert!(!reports.contains_key(&copy_key("deadbeef400000000000000000000000", &left)));
+    assert_eq!(paired[OTHER], fingerprint(OTHER));
+    // The page needs the names also when no report is stale.
+    assert_eq!(refresh().await.1, paired);
+}
+
+#[tokio::test]
 async fn a_refresh_splits_more_than_the_maximum_records_for_one_computer() {
     let (_root, store) = store();
     seed::switched(&store, FLEET, true);
@@ -356,7 +383,7 @@ async fn a_refresh_splits_more_than_the_maximum_records_for_one_computer() {
         copy(&store, n, OTHER);
     }
     let stub = Stub::new("held");
-    let reports = Arc::new(GrantStateCache::default())
+    let (reports, _) = Arc::new(GrantStateCache::default())
         .refresh(Arc::clone(&store), asker(&stub), fixed_clock())
         .await;
     let mut sizes: Vec<usize> = stub.asked().iter().map(|(_, ids)| ids.len()).collect();
@@ -371,7 +398,7 @@ async fn nothing_is_asked_before_the_catch_up_completes() {
     seed::switched(&store, FLEET, false);
     copy(&store, 1, OTHER);
     let stub = Stub::new("live");
-    let reports = Arc::new(GrantStateCache::default())
+    let (reports, _) = Arc::new(GrantStateCache::default())
         .refresh(Arc::clone(&store), asker(&stub), fixed_clock())
         .await;
     assert!(stub.asked().is_empty());
@@ -388,14 +415,14 @@ async fn a_listing_waits_up_to_the_limit_and_keeps_a_later_answer_for_the_next_o
     let stub = Arc::new(Stub {
         state: "live",
         delay: BTreeMap::from([
-            (OTHER.to_owned(), limit - Duration::from_millis(1)),
-            (THIRD.to_owned(), limit + Duration::from_millis(1)),
+            (fingerprint(OTHER), limit - Duration::from_millis(1)),
+            (fingerprint(THIRD), limit + Duration::from_millis(1)),
         ]),
         asked: Mutex::default(),
     });
     let cache = Arc::new(GrantStateCache::default());
     let started = tokio::time::Instant::now();
-    let reports = cache
+    let (reports, _) = cache
         .refresh(Arc::clone(&store), asker(&stub), fixed_clock())
         .await;
     assert_eq!(started.elapsed(), limit);
@@ -406,7 +433,7 @@ async fn a_listing_waits_up_to_the_limit_and_keeps_a_later_answer_for_the_next_o
     tokio::time::sleep(Duration::from_millis(10)).await;
     assert!(cache.reports().contains_key(&copy_key(THIRD, &late)));
     let next = Stub::new("live");
-    let reports = cache
+    let (reports, _) = cache
         .refresh(Arc::clone(&store), asker(&next), fixed_clock())
         .await;
     assert!(next.asked().is_empty());

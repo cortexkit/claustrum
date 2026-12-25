@@ -40,11 +40,10 @@ class CortexkitLayout(unittest.TestCase):
 
     def test_allowlisted_paths_pass(self):
         self.make_repo([".cortexkit/WORKER.md", ".cortexkit/release-notes/v1.md",
-                        ".cortexkit/skills/x/SKILL.md", ".cortexkit/rules/r.md",
-                        ".cortexkit/claustrum.jsonc"])
+                        ".cortexkit/rules/r.md", ".cortexkit/claustrum.jsonc"])
         result = self.run_check()
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("5 tracked path(s)", result.stdout)
+        self.assertIn("4 tracked path(s)", result.stdout)
 
     def test_a_private_file_unignored_by_a_bang_rule_fails(self):
         # The case `git ls-files -ci` misses: tracked, and no longer ignored.
@@ -59,6 +58,13 @@ class CortexkitLayout(unittest.TestCase):
         result = self.run_check()
         self.assertEqual(result.returncode, 1)
         self.assertIn("internal-docs/designs/d.md", result.stderr)
+
+    def test_a_skill_fails(self):
+        # Skills live in .agents/skills/.
+        self.make_repo([".cortexkit/skills/x/SKILL.md"])
+        result = self.run_check()
+        self.assertEqual(result.returncode, 1)
+        self.assertIn(".cortexkit/skills/x/SKILL.md", result.stderr)
 
     def test_git_failure_fails_closed(self):
         # No repository at all: git ls-files fails, and an empty list must not pass.

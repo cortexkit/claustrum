@@ -1,7 +1,8 @@
 //! Whether a vault never held anything of a person, so that a recovery may take its place.
 //!
 //! The question is answered with yes only for rows that are known to come from the vault
-//! itself at its first starts. A table, a credential, a setting or an audit entry that
+//! itself at its first starts, or from CortexKit's modules, which connect as soon as a new
+//! vault runs and before a person has finished Setup. A table, a credential, a setting or an audit entry that
 //! isn't listed here counts as something of a person, so a later kind of row makes this
 //! answer no until somebody has looked at it.
 
@@ -17,6 +18,7 @@ const BOOKKEEPING: &[&str] = &[
     "cortexkit_fence",
     "cortexkit_owner",
     "cortexkit_schema_version",
+    "declared_grant_sets",
     "grants_generation",
     "secret_permission_state",
     "sqlite_sequence",
@@ -50,6 +52,7 @@ fn table_with_foreign_rows(conn: &rusqlite::Connection) -> rusqlite::Result<Opti
     for table in tables {
         let fine = match table.as_str() {
             "credentials" => own_credentials(conn)?,
+            "auth_events" => own_auth_events(conn)?,
             "audit_log" => own_audit(conn)?,
             "settings" => own_settings(conn)?,
             "vault_secrets" => !exists(
@@ -140,6 +143,26 @@ fn own_settings(conn: &rusqlite::Connection) -> rusqlite::Result<bool> {
     Ok(true)
 }
 
+/// A module's first look at the list, or at a credential that the vault made. Only modules:
+/// another program asks after a person let it in.
+fn own_auth_events(conn: &rusqlite::Connection) -> rusqlite::Result<bool> {
+    let mut statement =
+        conn.prepare("SELECT kind, principal_kind, credential_id FROM auth_events")?;
+    let mut rows = statement.query([])?;
+    while let Some(row) = rows.next()? {
+        let kind: String = row.get(0)?;
+        let principal: Option<String> = row.get(1)?;
+        let subject: String = row.get(2)?;
+        if kind != AuthEventKind::ScopedFirstUse.as_str()
+            || principal.as_deref() != Some("reserved")
+            || !(subject == "credential.list_scoped" || own_id(&subject))
+        {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
 fn own_audit(conn: &rusqlite::Connection) -> rusqlite::Result<bool> {
     let mut statement = conn.prepare("SELECT op, credential_id, actor FROM audit_log")?;
     let mut rows = statement.query([])?;
@@ -148,6 +171,11 @@ fn own_audit(conn: &rusqlite::Connection) -> rusqlite::Result<bool> {
         let id: Option<String> = row.get(1)?;
         let actor: String = row.get(2)?;
         let is = |known: AuditOp| known.as_str() == op;
+        // What a module may do comes with the module. The vault notes it when the module
+        // connects, before anybody has saved anything.
+        if is(AuditOp::DeclarationSeen) && actor.starts_with("reserved:") {
+            continue;
+        }
         let own = match id.as_deref() {
             _ if is(AuditOp::FederationSelfSet) => true,
             None => ACCESS_SWITCHES.into_iter().any(|(_, op)| is(op)),

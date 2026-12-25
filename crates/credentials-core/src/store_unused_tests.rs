@@ -42,6 +42,21 @@ impl Vault {
         assert!(store
             .start_with_approval_cards(ServicePolicyRoot::Absent)
             .unwrap());
+        // Setup starts other modules before the person has finished it.
+        for module in ["insula", "magic-context"] {
+            let nothing = DeclaredGrantSet::default();
+            assert!(store
+                .record_declared_grants_seen(module, Some("ff"), None, Some("release"), &nothing, 0)
+                .unwrap());
+            store
+                .record_scoped_first_use(
+                    "credential.list_scoped",
+                    "reserved",
+                    Some(module),
+                    GrantOperation::List,
+                )
+                .unwrap();
+        }
         drop(store);
         vault
     }
@@ -71,7 +86,14 @@ fn a_vault_that_only_started_never_held_anything() {
         }
     }
     // The answer below means something only if a start does fill the tables it looks at.
-    for table in ["audit_log", "credentials", "settings", "sync_name_backing"] {
+    for table in [
+        "audit_log",
+        "auth_events",
+        "credentials",
+        "declared_grant_sets",
+        "settings",
+        "sync_name_backing",
+    ] {
         assert!(filled.iter().any(|name| name == table), "{filled:?}");
     }
     assert_eq!(table_with_foreign_rows(&conn).unwrap(), None);
@@ -108,6 +130,22 @@ fn a_vault_that_held_something_is_not_unused() {
         (
             "actor",
             "UPDATE audit_log SET actor = 'operator' WHERE seq = 1",
+        ),
+        (
+            "declaration-by-somebody-else",
+            "UPDATE audit_log SET actor = 'operator' WHERE op = 'declaration_seen'",
+        ),
+        (
+            "another-program-looked",
+            "UPDATE auth_events SET principal_kind = 'enrolled'",
+        ),
+        (
+            "a-module-used-a-key",
+            "UPDATE auth_events SET credential_id = 'api_key:one'",
+        ),
+        (
+            "a-failed-sign-in",
+            "UPDATE auth_events SET kind = 'refresh_failed'",
         ),
         (
             "unknown-table",

@@ -66,10 +66,12 @@ jobs:
               runner: windows-latest
               windows_shard: module
               label: windows-module
-            # The oldest macOS that CortexKit supports. This job also reads the login
-            # Keychain, which changes between versions; the other one runs on the newest.
+            # This job belongs on macos-15, the oldest macOS that CortexKit supports, because
+            # it also reads the login Keychain, which changes between versions. It goes there
+            # once cortexkit-test-support stops moving write-protected folders, which
+            # macOS 15 refuses.
             - os: macos
-              runner: macos-15
+              runner: macos-latest
               macos_shard: core
             - os: macos
               runner: macos-latest

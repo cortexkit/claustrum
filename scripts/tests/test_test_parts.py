@@ -112,6 +112,9 @@ class TestParts(unittest.TestCase):
     def test_a_gap_and_a_double_run_are_both_found(self):
         self.assertIn('credentials-module: test cli_admin runs in 0 jobs',
                       problems(['rest', 'module-unit'], self.packages))
+        # An example can hold tests although `cargo metadata` says otherwise.
+        self.assertIn('credentials-module: example vault_read_probe runs in 0 jobs',
+                      problems(['rest', 'module-integration'], self.packages))
         self.assertIn('credentials-module: bin ck-auth runs in 2 jobs',
                       problems(['rest', 'module', 'module-unit'], self.packages))
         # A kind of target that no group knows is refused rather than guessed.
@@ -121,6 +124,20 @@ class TestParts(unittest.TestCase):
         self.assertEqual(problems(['rest', 'module-unit', 'module-integration'], odd),
                          ['credentials-module: bench speed runs in 0 jobs'])
 
+    def test_steps_after_the_tests_build_the_packages_of_their_job(self):
+        # Another selection turns on other features and compiles shared crates again.
+        for path, name in ((CI, 'test'), (RELEASE, 'arm64_tests')):
+            for step in job(path, name)['steps']:
+                run = step.get('run', '')
+                if 'cargo test' not in run or step['name'] == 'Client without transport':
+                    continue
+                with self.subTest(job=name, step=step['name']):
+                    self.assertRegex(run, r'cargo test --locked (\$PACKAGES|--workspace) ')
+                    if '$PACKAGES' in run:
+                        self.assertIn('PACKAGES=$(python3 scripts/test-parts.py packages "$TEST_PART")', run)
+                    else:
+                        self.assertIn("runner.os == 'Linux'", step['if'], 'only the Linux jobs build the whole workspace')
+
     def test_a_named_package_that_left_the_workspace_is_refused(self):
         renamed = [p for p in self.packages if p['name'] != 'credentials-module']
         for part in ('rest', 'module', 'module-unit', 'module-integration'):
@@ -129,9 +146,9 @@ class TestParts(unittest.TestCase):
 
     def test_the_parts_give_cargo_these_arguments(self):
         for part, expected in {
-            'all': '--workspace --all-targets',
-            'rest': '--workspace --exclude credentials-module --features credentials-core/test-support --all-targets',
-            'module': '-p credentials-module --all-targets',
+            'all': '--workspace --lib --bins --examples --test *',
+            'rest': '--workspace --exclude credentials-module --features credentials-core/test-support --lib --bins --examples --test *',
+            'module': '-p credentials-module --lib --bins --examples --test *',
             'module-unit': '-p credentials-module --lib --bins --examples',
             'module-integration': '-p credentials-module --test *',
         }.items():

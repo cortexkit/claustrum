@@ -328,10 +328,12 @@ jobs:
         if: matrix.checks && runner.os == 'macOS'
         env:
           CK_NATIVE_STORE_TESTS: '1'
+          TEST_PART: ${{ matrix.tests }}
         timeout-minutes: 8
         shell: bash
         run: |
           set -euo pipefail
+          PACKAGES=$(python3 scripts/test-parts.py packages "$TEST_PART")
           scratch=$(mktemp -d "$RUNNER_TEMP/claustrum-native-store.XXXXXX")
           printf 'CK_NATIVE_STORE_SCRATCH=%s\n' "$scratch" >> "$GITHUB_ENV"
           keychain="$scratch/claustrum-native.keychain-db"
@@ -416,8 +418,7 @@ jobs:
 
           # The packages and features of the Test step, which then builds nothing twice.
           CK_NATIVE_STORE_KEYCHAIN="$keychain" \
-            exec bash scripts/ci-test-step.sh 8 cargo test --locked --workspace --exclude credentials-module \
-              --features credentials-core/test-support --test native_store -- --ignored
+            exec bash scripts/ci-test-step.sh 8 cargo test --locked $PACKAGES --test native_store -- --ignored
 
       - name: Restore macOS Keychain settings
         if: always() && runner.os == 'macOS'
@@ -533,7 +534,12 @@ jobs:
       - name: Security-conformance suite (crash-safety seams)
         if: matrix.checks && runner.os != 'Windows'
         timeout-minutes: 6
-        run: exec bash scripts/ci-test-step.sh 6 cargo test --locked --workspace --features credentials-core/test-support,credentials-core/kill9-test-seam,credentials-core/rotate-test-seam,credentials-core/login-test-seam,credentials-core/migration-tools --test kill9_mid_refresh --test rotate_crash_cut --test login_crash_cut --test key_verify_takes_nothing --test ck_key_move_lease
+        # The job's own packages: a second selection would build shared crates again.
+        env:
+          TEST_PART: ${{ matrix.tests || 'all' }}
+        run: |
+          PACKAGES=$(python3 scripts/test-parts.py packages "$TEST_PART")
+          exec bash scripts/ci-test-step.sh 6 cargo test --locked $PACKAGES --features credentials-core/test-support,credentials-core/kill9-test-seam,credentials-core/rotate-test-seam,credentials-core/login-test-seam,credentials-core/migration-tools --test kill9_mid_refresh --test rotate_crash_cut --test login_crash_cut --test key_verify_takes_nothing --test ck_key_move_lease
 
       # Probe the separately built default-feature artifact, not the seam binary.
       - name: Interactive import picker + real-terminal smoke

@@ -866,8 +866,11 @@ jobs:
         timeout-minutes: 10
         env:
           CK_NATIVE_STORE_TESTS: '1'
+          TEST_PART: ${{ matrix.tests }}
         shell: bash
-        run: exec bash scripts/ci-test-step.sh 10 cargo test --locked --workspace --test native_store -- --ignored --nocapture --test-threads=1
+        run: |
+          PACKAGES=$(python3 scripts/test-parts.py packages "$TEST_PART")
+          exec bash scripts/ci-test-step.sh 10 cargo test --locked $PACKAGES --test native_store -- --ignored --nocapture --test-threads=1
 
       - name: Test
         timeout-minutes: ${{ matrix.minutes }}
@@ -897,7 +900,12 @@ jobs:
         if: matrix.checks
         timeout-minutes: 6
         shell: bash
-        run: exec bash scripts/ci-test-step.sh 6 cargo test --locked --workspace --features credentials-core/test-support,credentials-core/kill9-test-seam,credentials-core/rotate-test-seam,credentials-core/login-test-seam,credentials-core/migration-tools --test kill9_mid_refresh --test rotate_crash_cut --test login_crash_cut --test key_verify_takes_nothing --test ck_key_move_lease
+        # The job's own packages: a second selection would build shared crates again.
+        env:
+          TEST_PART: ${{ matrix.tests }}
+        run: |
+          PACKAGES=$(python3 scripts/test-parts.py packages "$TEST_PART")
+          exec bash scripts/ci-test-step.sh 6 cargo test --locked $PACKAGES --features credentials-core/test-support,credentials-core/kill9-test-seam,credentials-core/rotate-test-seam,credentials-core/login-test-seam,credentials-core/migration-tools --test kill9_mid_refresh --test rotate_crash_cut --test login_crash_cut --test key_verify_takes_nothing --test ck_key_move_lease
 
   module_page:
     permissions:

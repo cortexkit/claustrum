@@ -141,13 +141,13 @@ windows_ci
             "cargo", "clippy", "--locked", "--workspace", "--all-targets", "--features",
             "kill9-test-seam,rotate-test-seam,login-test-seam,migration-tools,import-prompt-seam,windows-runtime-test-seam",
             "--", "-D", "warnings"])
-        self.assertEqual(commands["Test"], ["cargo", "test", "--locked", "--no-fail-fast", "--workspace", "--all-targets"])
+        self.assertEqual(commands["Test"], ["python3", "scripts/test-parts.py", "run", "all"])
         self.assertEqual(commands["Windows Credential Manager round trips"], [
             "env", "CK_NATIVE_STORE_TESTS=1", "bash", "scripts/ci-test-step.sh", "10", "cargo", "test", "--locked", "--workspace",
             "--test", "native_store", "--", "--ignored", "--nocapture", "--test-threads=1"])
         self.assertEqual(commands["Windows operator filesystem workflows"], [
-            "bash", "scripts/ci-test-step.sh", "10", "cargo", "test", "--locked", "-p", "credentials-module", "--features",
-            "windows-runtime-test-seam", "--test", "windows_runtime", "--", "--nocapture", "--test-threads=1"])
+            "bash", "scripts/ci-test-step.sh", "10", "cargo", "test", "--locked", "--workspace", "--features",
+            "credentials-module/windows-runtime-test-seam", "--test", "windows_runtime", "--", "--nocapture", "--test-threads=1"])
         bun = commands["Bun test packages"]
         self.assertEqual(bun[:4], ["env", "XDG_RUNTIME_DIR=/nonexistent",
                                    "CLAUSTRUM_SUBC_CONNECTION=/nonexistent/x.json", "timeout"])
@@ -161,7 +161,7 @@ windows_ci
 
     def test_windows_ci_shards_run_every_command_once(self):
         full = self.windows_rows(github="true", forced="")
-        full_test = ["expect", "1", "Test", "cargo", "test", "--locked", "--no-fail-fast", "--workspace", "--all-targets"]
+        full_test = ["expect", "1", "Test", "python3", "scripts/test-parts.py", "run", "all"]
         self.assertEqual(full.count(full_test), 1)
         setup = ["check", "Windows setup", "python3", "scripts/windows-setup.py"]
         ran = []
@@ -172,8 +172,13 @@ windows_ci
             self.assertEqual(tests, [] if shard == "checks" else [
                 ["expect", "1", "Test", "python3", "scripts/test-parts.py", "run", shard]])
             ran += [row for row in rows[1:] if row not in tests]
+        # The rest's last command names the packages that its tests were built with, so that
+        # nothing shared is compiled again. The core's tests in it are the same.
+        packages = "--workspace --exclude credentials-module --features credentials-core/test-support".split()
+        last = [packages if word == ["--workspace"] else word for word in ([w] for w in full[-1])]
+        expected = [row for row in full[:-1] if row not in (setup, full_test)] + [[w for part in last for w in part]]
         # test_test_parts.py checks that the three parts together are the whole test.
-        self.assertEqual(ran, [row for row in full if row not in (setup, full_test)])
+        self.assertEqual(ran, expected)
 
     def test_windows_ci_refuses_invalid_or_offline_shards_before_running_checks(self):
         for shard in ("", "all", "REST", "rest module"):

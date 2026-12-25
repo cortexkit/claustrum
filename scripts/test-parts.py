@@ -1,21 +1,28 @@
 #!/usr/bin/env python3
 """Run one part of the workspace's tests, so that GitHub can spread them over several jobs.
 
-    test-parts.py run PART      run the part with `cargo test`
-    test-parts.py args PART     print its `cargo test` arguments, one per line
+    test-parts.py run PART        run the part with `cargo test`
+    test-parts.py packages PART   print the packages and features it builds, for a step
+                                  that runs single tests of them in the same job
 
 The jobs of one platform must together run every package's every target once.
 `all` is the whole workspace in one job. Otherwise one job takes `rest`, everything that
 no other part names: a new package runs there without anybody listing it. A new test file
 of a named package runs in that package's part. scripts/tests/test_test_parts.py checks
 the workflows against this file and `cargo metadata`.
+
+`packages` keeps a job to one set of features. Cargo joins the features of all packages it
+builds together, so `-p`, `--workspace` and `rest` each compile many shared crates anew.
+
+The examples belong to the parts too: some hold tests. `cargo metadata` calls their
+`test` false, and still Cargo runs those tests when a command names the examples.
 """
 import json
 import subprocess
 import sys
 
-# Parts that name their packages. `unit` is the tests inside the sources, with the examples
-# built beside them; `integration` is the files in the package's tests folder.
+# Parts that name their packages. `unit` is the tests inside the sources and the examples;
+# `integration` is the files in the package's tests folder.
 NAMED = {
     'module': (('credentials-module',), ('unit', 'integration')),
     'module-unit': (('credentials-module',), ('unit',)),
@@ -56,9 +63,9 @@ def features_for_rest(packages):
                    for feature in dependency['features']})
 
 
-def cargo_arguments(part, packages):
+def package_arguments(part, packages):
     if part == 'all':
-        return ['--workspace', '--all-targets']
+        return ['--workspace']
     names = {package['name'] for package in packages}
     # Cargo only warns about an unknown `--exclude`, and its package would then run twice.
     missing = [package for package in named_packages() if package not in names]
@@ -70,12 +77,13 @@ def cargo_arguments(part, packages):
         for package in named_packages():
             arguments += ['--exclude', package]
         features = features_for_rest(packages)
-        return arguments + (['--features', ','.join(features)] if features else []) + ['--all-targets']
-    chosen, groups = NAMED[part]
-    arguments = [argument for package in chosen for argument in ('-p', package)]
-    if set(groups) == set(SELECT):
-        return arguments + ['--all-targets']
-    return arguments + [argument for group in groups for argument in SELECT[group]]
+        return arguments + (['--features', ','.join(features)] if features else [])
+    return [argument for package in NAMED[part][0] for argument in ('-p', package)]
+
+
+def cargo_arguments(part, packages):
+    groups = NAMED[part][1] if part in NAMED else SELECT
+    return package_arguments(part, packages) + [argument for group in groups for argument in SELECT[group]]
 
 
 def targets(part, packages):
@@ -87,24 +95,23 @@ def targets(part, packages):
             continue
         for target in package['targets']:
             kind = target['kind'][0]
-            if kind == 'custom-build':
-                continue
-            if part in NAMED and GROUPS.get(kind) not in NAMED[part][1]:
+            if GROUPS.get(kind) not in (NAMED[part][1] if part in NAMED else SELECT):
                 continue
             selected.add((package['name'], kind, target['name']))
     return selected
 
 
 def main(arguments):
-    if len(arguments) != 2 or arguments[0] not in ('run', 'args') or arguments[1] not in PARTS:
-        sys.exit(f"usage: test-parts.py run|args PART\nparts: {', '.join(PARTS)}")
+    if len(arguments) != 2 or arguments[0] not in ('run', 'packages') or arguments[1] not in PARTS:
+        sys.exit(f"usage: test-parts.py run|packages PART\nparts: {', '.join(PARTS)}")
     action, part = arguments
-    selection = cargo_arguments(part, workspace())
-    if action == 'args':
-        print('\n'.join(selection))
+    if action == 'packages':
+        # Bytes, because Python would end the line with a carriage return on Windows and the
+        # shell would hand that to Cargo.
+        sys.stdout.buffer.write((' '.join(package_arguments(part, workspace())) + '\n').encode())
         return 0
     # One run names every failing test, not only those in the first failing target.
-    command = ['cargo', 'test', '--locked', '--no-fail-fast', *selection]
+    command = ['cargo', 'test', '--locked', '--no-fail-fast', *cargo_arguments(part, workspace())]
     print('+', *command, flush=True)
     return subprocess.run(command).returncode
 

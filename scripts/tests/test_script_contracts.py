@@ -2029,7 +2029,7 @@ printf '{"packages":[{"name":"other","version":"9.9.9"},{"name":"credentials-mod
         self.assertIn('source scripts/windows-ci.sh', text('scripts/gate.sh'))
         gate = text('scripts/windows-ci.sh').replace('\\\n', '').splitlines()
         arm = next(line for line in gate if 'run_expect 4 "Windows operator filesystem workflows"' in line)
-        self.assertIn('--features windows-runtime-test-seam', arm)
+        self.assertIn('--features credentials-module/windows-runtime-test-seam', arm)
         self.assertIn('--test windows_runtime -- --nocapture --test-threads=1', arm)
 
     def test_release_tokens_are_scoped_and_build_is_registry_only(self):

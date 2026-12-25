@@ -12,7 +12,7 @@ windows_ci() {
     *) fail "Windows CI lane refuses to run on this host" ;;
   esac
   local shard="${CK_WINDOWS_CI_SHARD-}" offline=0
-  local test_command=(cargo test --locked --no-fail-fast --workspace --all-targets)
+  local packages=(--workspace)
   # The full gate's Windows runner stays offline even if it inherits GitHub's environment.
   if [[ "${GITHUB_ACTIONS:-}" != true || "${CK_WINDOWS_GATE_OFFLINE:-}" = 1 ]]; then
     offline=1
@@ -20,8 +20,10 @@ windows_ci() {
   if [[ -n "${CK_WINDOWS_CI_SHARD+x}" ]]; then
     case "$shard" in
       # `checks` runs no part of the all-targets test; the others are its parts.
-      checks) ;;
-      rest|module-unit|module-integration) test_command=(python3 scripts/test-parts.py run "$shard") ;;
+      checks|module-unit|module-integration) ;;
+      # The commands after the tests build the same packages, so that nothing shared is
+      # compiled again with other features.
+      rest) read -r -a packages <<< "$(python3 scripts/test-parts.py packages rest)" ;;
       *) fail "Invalid CK_WINDOWS_CI_SHARD: expected checks, rest, module-unit or module-integration" ;;
     esac
     [[ "$offline" = 0 && "${CARGO_NET_OFFLINE:-}" != true ]] ||
@@ -39,19 +41,19 @@ windows_ci() {
   if [[ -z "$shard" || "$shard" = checks ]]; then
     windows_pre_test_checks "$offline"
     run_expect 4 "Windows operator filesystem workflows" bash scripts/ci-test-step.sh 10 \
-      cargo test --locked -p credentials-module --features windows-runtime-test-seam \
+      cargo test --locked --workspace --features credentials-module/windows-runtime-test-seam \
       --test windows_runtime -- --nocapture --test-threads=1
   fi
   if [[ "$shard" != checks ]]; then
     WINDOWS_CARGO_TEST_PROGRESS="$((1 - offline))" \
-      run_expect 1 "Test" "${test_command[@]}"
+      run_expect 1 "Test" python3 scripts/test-parts.py run "${shard:-all}"
   fi
   if [[ -z "$shard" || "$shard" = rest ]]; then
     run_check "Client without transport" windows_client_without_transport
     # The kill-9, rotation and login targets are Unix-gated; Windows runs the migration
     # tools' tests in key_verify_takes_nothing and ck_key_move_lease from this command.
     run_expect 5 "Security-conformance suite (crash-safety seams)" \
-      bash scripts/ci-test-step.sh 6 cargo test --locked --workspace --features credentials-core/test-support,credentials-core/kill9-test-seam,credentials-core/rotate-test-seam,credentials-core/login-test-seam,credentials-core/migration-tools \
+      bash scripts/ci-test-step.sh 6 cargo test --locked "${packages[@]}" --features credentials-core/test-support,credentials-core/kill9-test-seam,credentials-core/rotate-test-seam,credentials-core/login-test-seam,credentials-core/migration-tools \
       --test kill9_mid_refresh --test rotate_crash_cut --test login_crash_cut --test key_verify_takes_nothing --test ck_key_move_lease
   fi
 }

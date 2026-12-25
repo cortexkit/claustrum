@@ -178,6 +178,11 @@ fn latest_request_expiry(
     Ok(latest)
 }
 
+/// Below every shared permission while the fleet is paused. Approvals' contract gives these
+/// words for a module that holds a request back instead of asking the person.
+const CATCHING_UP: &str = "Doesn't count yet: this computer is still catching up with your \
+                           other computers. Until then, requests wait.";
+
 impl EncryptedStore {
     /// The caller must enforce provider admission; this method reads metadata only.
     pub fn secret_permissions_list(
@@ -232,6 +237,11 @@ impl EncryptedStore {
                 &records, agent_id, now_ms,
             )?);
             fleet_rows.sort_by(|a, b| a["id"].as_str().cmp(&b["id"].as_str()));
+            if records.fleet_is_paused(&records.current_fleet()?)? {
+                for row in &mut fleet_rows {
+                    row["problem"] = json!({"reason": "catching_up", "text": CATCHING_UP});
+                }
+            }
             grants.extend(fleet_rows);
             Ok(json!({"grants":grants}))
         }).map_err(|_|SecretError::StoreError)

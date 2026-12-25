@@ -4974,9 +4974,12 @@ off listing or local revocation.
 the current fleet's inventory. A `(grant_id, row_key)` is in the inventory if
 the grant is accepted for the current fleet, has not expired or been superseded
 through `replaces`, and the pair still has a guard action after verified
-cancellations and local removals. The inventory ignores the fleet pause: a
-paused row looks identical to an unpaused one, even though its actions are not
-in effect. Listing writes no record answer or report state and sends no reports.
+cancellations and local removals. The inventory ignores the fleet pause, during which no
+fleet grant is in effect, for example after a restore until Connected Devices has delivered
+everything again. Then every `fleet:` row, a secret's too, has the member
+`"problem": {"reason": "catching_up", "text": "Doesn't count yet: this computer is still
+catching up with your other computers. Until then, requests wait."}`. It can still be removed. Listing writes
+no record answer or report state and sends no reports.
 
 When several grants contribute to a row, the latest accepted grant is primary;
 the greatest `grant_id` breaks ties. Replacement can change the primary without

@@ -1090,7 +1090,7 @@ async fn removed_permissions_row_immediately_leaves_effective_set_but_not_its_si
 }
 
 #[tokio::test]
-async fn paused_permissions_row_is_identical_but_has_no_effective_actions() {
+async fn paused_permissions_row_says_so_and_has_no_effective_actions() {
     let f = Fixture::new();
     let key = f.accept(grant_input(1), 20).await;
     let listed = f.list(None, 20);
@@ -1106,11 +1106,26 @@ async fn paused_permissions_row_is_identical_but_has_no_effective_actions() {
             )
         })
         .unwrap();
-    assert_eq!(f.list(None, 20), listed);
+    let mut waiting = applied_row(&key, 20, None);
+    waiting["problem"] = json!({
+        "reason": "catching_up",
+        "text": "Doesn't count yet: this computer is still catching up with your other \
+                 computers. Until then, requests wait.",
+    });
+    assert_eq!(f.list(None, 20), [waiting]);
     assert!(
         f.effective(20).await.0.is_empty(),
         "the pause must suppress effective actions"
     );
+    f.store
+        .with_fleet_record_transaction(|tx| {
+            tx.test_execute(
+                "UPDATE fleet_paused_fleets SET paused = 0 WHERE fleet_id = ?1",
+                [FLEET],
+            )
+        })
+        .unwrap();
+    assert_eq!(f.list(None, 20), listed);
     assert_eq!(f.store.fleet_held_record(&key).unwrap(), held);
     assert_eq!(*f.reports.sent(), reports);
 }

@@ -2410,6 +2410,7 @@ remain visible in history and can still be verified; no new rows use this value.
 | `fleet_epoch_import` | Import authenticated epoch keys or grow their stored holder sets; no target or payload. |
 | `fleet_epoch_wrap_for` | Export held epochs in a join wrap, including successful retries; no target or payload. |
 | `fleet_removal` | Append one previously unseen member/removal-id pair; no target or payload. |
+| `fleet_removal_ended` | End one recorded removal, because the computer is back in the account; no target or payload. |
 | `fleet_name_current` | Give the unnamed fleet its id and move its epoch and removal rows; no target or payload. |
 | `fleet_adopt` | Make the held fleet current; no target or payload. |
 | `fleet_drop` | Delete the held fleet's epoch and removal rows, keeping removal receipts; no target or payload. |

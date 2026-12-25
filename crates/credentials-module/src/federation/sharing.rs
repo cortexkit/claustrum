@@ -10,7 +10,7 @@ use credentials_core::federation::{
     is_lower_hex_16_bytes, is_lower_hex_sha256, valid_pairing_id, VaultSharingMember,
 };
 use credentials_core::fleet::{FleetError, FleetRemoval};
-use credentials_core::store::{EncryptedStore, LearnSelfMemberOutcome};
+use credentials_core::store::{EncryptedStore, LearnSelfMemberOutcome, StoreOpError};
 use serde::Deserialize;
 use serde_json::{json, Value};
 
@@ -29,6 +29,8 @@ struct Snapshot {
     identity: Identity,
     #[serde(default)]
     tombstones: Vec<Tombstone>,
+    #[serde(default)]
+    returned: Vec<Tombstone>,
 }
 
 #[derive(Deserialize)]
@@ -86,6 +88,10 @@ pub struct VaultSharingSnapshot {
     /// device is unmapped: it is neither a computer nor proof that one went away.
     pub unrecognised: Vec<String>,
     pub tombstones: Vec<SharingTombstone>,
+    /// Removals that are over: the account let the computer in anew and it is paired here
+    /// again. Nothing else ends a removal, not even a roster that lists the computer without
+    /// a tombstone, because an older copy of Connected Devices' store can do that.
+    pub returned: Vec<SharingTombstone>,
 }
 
 pub(crate) type PairingSnapshots = tokio::sync::watch::Sender<Option<Arc<VaultSharingSnapshot>>>;
@@ -152,24 +158,28 @@ fn check_snapshot(body: &Value) -> Result<VaultSharingSnapshot, &'static str> {
         }
         devices.push((device.fingerprint, device.pairing_id));
     }
-    let mut tombstone_fingerprints = BTreeSet::new();
-    let mut tombstones = Vec::new();
-    for tombstone in snapshot.tombstones {
-        if !is_lower_hex_16_bytes(&tombstone.fingerprint) {
-            return Err("tombstone_fingerprint");
-        }
-        if tombstone.removal_id.is_empty() {
-            return Err("tombstone_removal_id");
-        }
-        if !tombstone_fingerprints.insert(tombstone.fingerprint.clone()) {
-            return Err("duplicate_tombstone");
-        }
-        tombstones.push(SharingTombstone {
-            member_id: format!("fed-computer:{}", tombstone.fingerprint),
-            removal_id: tombstone.removal_id,
-        });
-    }
-    tombstones.sort_by(|a, b| a.member_id.cmp(&b.member_id));
+    let tombstones = check_removals(
+        snapshot.tombstones,
+        [
+            "tombstone_fingerprint",
+            "tombstone_removal_id",
+            "duplicate_tombstone",
+        ],
+    )?;
+    let mut returned = check_removals(
+        snapshot.returned,
+        [
+            "returned_fingerprint",
+            "returned_removal_id",
+            "duplicate_returned",
+        ],
+    )?;
+    // A computer that is removed now isn't back, whatever else the roster says.
+    returned.retain(|item| {
+        tombstones
+            .iter()
+            .all(|tombstone| tombstone.member_id != item.member_id)
+    });
     Ok(VaultSharingSnapshot {
         own_fingerprint,
         members,
@@ -178,7 +188,34 @@ fn check_snapshot(body: &Value) -> Result<VaultSharingSnapshot, &'static str> {
         computers,
         unrecognised,
         tombstones,
+        returned,
     })
+}
+
+/// One list of removals, sorted by computer. `reasons` names a bad fingerprint, an empty id
+/// and a repeated computer.
+fn check_removals(
+    list: Vec<Tombstone>,
+    reasons: [&'static str; 3],
+) -> Result<Vec<SharingTombstone>, &'static str> {
+    let mut removals = BTreeMap::new();
+    for item in list {
+        if !is_lower_hex_16_bytes(&item.fingerprint) {
+            return Err(reasons[0]);
+        }
+        if item.removal_id.is_empty() {
+            return Err(reasons[1]);
+        }
+        let member_id = format!("fed-computer:{}", item.fingerprint);
+        if removals.insert(member_id, item.removal_id).is_some() {
+            return Err(reasons[2]);
+        }
+    }
+    let removal = |(member_id, removal_id)| SharingTombstone {
+        member_id,
+        removal_id,
+    };
+    Ok(removals.into_iter().map(removal).collect())
 }
 
 fn request(method: &str) -> RouteCall {
@@ -244,9 +281,12 @@ async fn apply(
         if reconciled.enabled {
             super::transfer::ensure_transfer_key(&store, "vault")?;
         }
-        store
-            .reconcile_vault_sharing_audited(&reconciled.members)
-            .map(|_| ())
+        store.reconcile_vault_sharing_audited(&reconciled.members)?;
+        // Last, so that a failure can't delay the changes above. It fails the snapshot, and
+        // the retry reads the roster again.
+        removals
+            .end(&store, &reconciled.returned)
+            .map_err(|error| StoreOpError::Store(error.code().into()))
     })
     .await
     .map_err(|e| e.to_string())?
@@ -322,6 +362,28 @@ impl PendingRemovals {
         if Self::record_batch(store, &mut items, &pairs).is_err() {
             self.observed.notify_one();
         }
+    }
+
+    /// End the removals of computers that are back, also those that still wait to be written.
+    fn end(&self, store: &EncryptedStore, returned: &[SharingTombstone]) -> Result<(), FleetError> {
+        if returned.is_empty() {
+            return Ok(());
+        }
+        let removal = |member_id: &str, removal_id: &str| FleetRemoval {
+            member_id: member_id.into(),
+            removal_id: removal_id.into(),
+        };
+        let returned: Vec<_> = returned
+            .iter()
+            .map(|item| removal(&item.member_id, &item.removal_id))
+            .collect();
+        let mut items = self.items.blocking_lock();
+        items.retain(|(member_id, removal_id), _| {
+            let waiting = removal(member_id, removal_id);
+            !returned.iter().any(|item| item.covers(&waiting))
+        });
+        store.fleet_end_removals(&returned)?;
+        Ok(())
     }
 
     fn retry(&self, store: &EncryptedStore) -> Result<(), FleetError> {
@@ -700,6 +762,73 @@ mod tests {
             Some(FLEET_AFTER)
         );
         assert!(pending.items.blocking_lock().is_empty());
+    }
+
+    #[test]
+    fn returned_ends_waiting_and_recorded_removals_up_to_the_named_one() {
+        let (_root, store, conn) = removal_store("returned");
+        let pending = PendingRemovals::default();
+        let member = "fed-computer:11111111111111111111111111111111";
+        let item = |member_id: &str, removal_id: &str| SharingTombstone {
+            member_id: member_id.into(),
+            removal_id: removal_id.into(),
+        };
+        pending.record(&store, vec![item(member, "100:1:1")]);
+        fail_removal_writes(&conn);
+        pending.record(&store, vec![item(member, "200:2:1")]);
+        let other = "fed-computer:22222222222222222222222222222222";
+        pending.record(&store, vec![item(other, "50:1:1")]);
+        assert_eq!(pending.items.blocking_lock().len(), 2);
+
+        pending.end(&store, &[item(member, "200:2:1")]).unwrap();
+        assert_eq!(recorded_fleet(&conn, "100:1:1"), None);
+        conn.execute_batch("DROP TRIGGER fail_removal").unwrap();
+        pending.retry(&store).unwrap();
+        // The removal that waited doesn't come back with the retry, also not as a repeat.
+        pending.record(&store, vec![item(member, "200:2:1")]);
+        assert_eq!(recorded_fleet(&conn, "200:2:1"), None);
+        assert_eq!(
+            recorded_fleet(&conn, "50:1:1").as_deref(),
+            Some(FLEET_BEFORE),
+            "another computer's removal stays"
+        );
+    }
+
+    #[test]
+    fn returned_is_read_strictly_and_a_tombstone_wins() {
+        let decode = |tombstones: Value, returned: Value| {
+            check_snapshot(&json!({
+                "self": {"static_public_key_hex": "00".repeat(32)},
+                "devices": [],
+                "tombstones": tombstones,
+                "returned": returned,
+            }))
+            .map(|snapshot| snapshot.returned)
+        };
+        let row =
+            |digit: &str, id: &str| json!({"fingerprint": digit.repeat(32), "removal_id": id});
+        let back = |digit: &str, id: &str| SharingTombstone {
+            member_id: format!("fed-computer:{}", digit.repeat(32)),
+            removal_id: id.into(),
+        };
+        assert_eq!(
+            decode(
+                json!([row("b", "9:1:1")]),
+                json!([row("a", "7:1:1"), row("b", "8:1:1")])
+            ),
+            Ok(vec![back("a", "7:1:1")])
+        );
+        for (returned, reason) in [
+            (json!([row("A", "1:1:1")]), "returned_fingerprint"),
+            (json!([row("a", "")]), "returned_removal_id"),
+            (
+                json!([row("a", "1:1:1"), row("a", "2:1:1")]),
+                "duplicate_returned",
+            ),
+            (json!([{"fingerprint": "a".repeat(32)}]), "shape"),
+        ] {
+            assert_eq!(decode(json!([]), returned), Err(reason));
+        }
     }
 
     #[test]

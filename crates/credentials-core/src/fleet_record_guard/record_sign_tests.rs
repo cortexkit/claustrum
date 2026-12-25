@@ -644,3 +644,49 @@ fn deny_sign_replays_connected_devices_fleet_deny_v1() {
     }
     assert_eq!(container, delivered);
 }
+
+#[test]
+fn a_removed_computer_signs_no_record_of_any_kind() {
+    let (_dir, _, store) = rig();
+    let guard = FleetRecordGuard::new(MACHINE.into());
+    fleet(&store, FLEET);
+    store.ensure_fleet_keys(1).unwrap();
+    let (grant, _) = grant(grant_input(1), NOW, NOW + 100);
+    let records = [
+        Record::Result(unreported_result()),
+        Record::Revoke(other_issuer_revoke()),
+        Record::Deny(deny()),
+        grant,
+    ];
+    let sign = |guard: Option<&FleetRecordGuard>, input: &str| {
+        sign_record(&store, guard, input, NOW)
+            .map(|_| ())
+            .map_err(|refusal| (refusal.code, refusal.class))
+    };
+    let usual = || {
+        records
+            .each_ref()
+            .map(|record| sign(Some(&guard), &record_sign_input(record)))
+    };
+    let before = usual();
+    assert_eq!(before[1..3], [Ok(()), Ok(())]);
+
+    store.record_removal_from_account(true).unwrap();
+    for record in &records {
+        for guard in [Some(&guard), None] {
+            assert_eq!(
+                sign(guard, &record_sign_input(record)),
+                Err(("computer_removed", "permanent")),
+                "{:?}",
+                record.kind(),
+            );
+        }
+    }
+    assert_eq!(
+        sign(Some(&guard), "e30"),
+        Err(("record_invalid", "permanent"))
+    );
+
+    store.record_removal_from_account(false).unwrap();
+    assert_eq!(usual(), before);
+}

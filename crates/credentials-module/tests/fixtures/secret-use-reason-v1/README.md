@@ -8,8 +8,11 @@ and `reserved:cerebellum` it holds one `not_found` per `reason`:
 - `other_destination`: the secret is saved for this caller, but its approved host,
   path or origin does not cover the target.
 - `no_fonso`: the stamp maps to no Fonso that could be asked about.
+- `computer_removed`: the Fonso has a permission for all of the person's computers, but this
+  computer was removed from the person's account. The vault then uses no such permission
+  and asks for no new one.
 
-The last case, `another_caller`, is `reserved:cingulate` sending a valid request. It
+The case `another_caller` is `reserved:cingulate` sending a valid request. It
 gets the same `code` and `class` without `reason`, as does every caller other than
 those two.
 

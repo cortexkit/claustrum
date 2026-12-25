@@ -10,7 +10,7 @@ use rusqlite::{params, Connection, OptionalExtension, Transaction};
 use serde_json::Value;
 
 use crate::agent_secret::SecretError;
-use crate::store::{EncryptedStore, MigrationFilingOutcome};
+use crate::store::{fleet_records::computer_was_removed, EncryptedStore, MigrationFilingOutcome};
 use base64::{prelude::BASE64_URL_SAFE_NO_PAD, Engine as _};
 use cortexkit_fleet_records::Record;
 
@@ -52,6 +52,17 @@ fn is_batch(body: &[u8]) -> bool {
         .is_some_and(|body| body.pointer("/grant/records").is_some())
 }
 
+/// The states, as an SQL list, in which a card still goes to Approvals. A computer that was
+/// removed from the person's account sends no new card. A request whose reply was lost goes
+/// again, because Approvals may already show that card.
+fn open_filing_states(conn: &Connection) -> rusqlite::Result<&'static str> {
+    Ok(if computer_was_removed(conn)? {
+        "'attempted'"
+    } else {
+        "'unfiled','attempted'"
+    })
+}
+
 impl EncryptedStore {
     /// End filing for a card whose earliest record deadline has passed: such a card counts
     /// as expired, filed or not, and is never refiled.
@@ -75,11 +86,12 @@ impl EncryptedStore {
     pub fn secret_switch_card_pending(&self, now: i64) -> Result<Option<bool>, SecretError> {
         self.store
             .with_conn(|conn| {
+                let states = open_filing_states(conn)?;
                 conn.query_row(
                     &format!(
                         "SELECT card_request FROM secret_switch_runs
                           WHERE committed_at_ms IS NOT NULL AND card_request IS NOT NULL
-                            AND card_filing_state IN ('unfiled','attempted') AND {DEADLINE} > ?1
+                            AND card_filing_state IN ({states}) AND {DEADLINE} > ?1
                           ORDER BY committed_at_ms LIMIT 1"
                     ),
                     [now],
@@ -100,12 +112,13 @@ impl EncryptedStore {
         feed_read: bool,
     ) -> Result<Option<SecretSwitchCardAttempt>, SecretError> {
         self.fenced_write(|tx| {
+            let states = open_filing_states(tx)?;
             let claimed: Option<(String, Vec<u8>, bool)> = tx
                 .query_row(
                     &format!(
                         "SELECT run_id, card_request, card_filing_state = 'attempted' FROM secret_switch_runs
                           WHERE committed_at_ms IS NOT NULL AND card_request IS NOT NULL
-                            AND (card_filing_state = 'unfiled' OR (card_filing_state = 'attempted' AND ?2))
+                            AND card_filing_state IN ({states}) AND (card_filing_state = 'unfiled' OR ?2)
                             AND {DEADLINE} > ?1
                           ORDER BY committed_at_ms LIMIT 1"
                     ),

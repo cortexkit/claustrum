@@ -244,6 +244,7 @@ fn keys_with_second(
         devices: DeviceSnapshot {
             devices,
             self_app: None,
+            removed_from_account: false,
         },
         paired_boxes: Default::default(),
         peer_versions: vec![],
@@ -668,6 +669,7 @@ fn the_approver_key_kept_in_the_vault_settles_a_saved_secret_card() {
                 approval_key_fingerprint: held.fingerprint.clone(),
                 fleet_since_ms: 1,
             }),
+            removed_from_account: false,
         },
         paired_boxes: Default::default(),
         peer_versions: vec![],
@@ -1891,6 +1893,7 @@ fn rsa_answer(
                 fleet_since_ms: 30,
             }],
             self_app: None,
+            removed_from_account: false,
         },
         paired_boxes: Default::default(),
         peer_versions: vec![],
@@ -2292,4 +2295,21 @@ fn a_thousand_closed_requests_are_deleted_in_steps_and_what_recovery_needs_stays
             "answered_choice_id":"decline"}),
     );
     assert_eq!(rows(&store, "secret_decline_cooldowns"), 0);
+}
+
+/// The callers of SSH signing never get a reason beside `not_found`.
+#[test]
+fn a_removed_computer_files_no_ssh_card_and_refuses_without_a_reason() {
+    let (_root, store) = setup("ssh-computer-removed", SSH_MACHINE);
+    let call = ssh_call();
+    let cards = || count(&store, "SELECT count(*) FROM secret_agent_cards");
+    store.record_removal_from_account(true).unwrap();
+    assert_eq!(
+        sign_at(&store, &call, NOW),
+        Err(agent_secret::SecretError::NotFound.into())
+    );
+    assert_eq!(cards(), 0);
+    store.record_removal_from_account(false).unwrap();
+    assert_eq!(sign_at(&store, &call, NOW), Ok(approval_required()));
+    assert_eq!(cards(), 1);
 }

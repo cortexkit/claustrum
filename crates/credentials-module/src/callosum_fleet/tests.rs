@@ -3186,3 +3186,126 @@ async fn a_phone_secret_approval_waits_for_the_first_keybook_attempt_after_a_sta
     let again = routed_reply(&surface, &admin, 95, "secret.approve", json!({})).await;
     assert_eq!(again.0, FrameType::Response);
 }
+
+fn own_devices(removed: bool) -> Value {
+    let mut body = json!({"devices":[],"self":{"static_public_key_hex":"ab".repeat(32)}});
+    if removed {
+        body["self"]["removed_from_account"] = json!(true);
+    }
+    body
+}
+
+#[test]
+fn a_devices_reply_says_whether_this_computer_was_removed_from_the_account() {
+    let read = |body: Value| {
+        let read = keybook::decode_devices(&body).map(|devices| devices.removed_from_account);
+        if body.get("devices").is_some() {
+            assert_eq!(crate::federation::decode_removed_from_account(&body), read);
+        }
+        read
+    };
+    assert_eq!(read(json!({"devices":[]})), Some(false));
+    assert_eq!(read(own_devices(false)), Some(false));
+    assert_eq!(read(own_devices(true)), Some(true));
+    for other in [
+        json!(false),
+        json!("true"),
+        json!(1),
+        json!({}),
+        Value::Null,
+    ] {
+        let mut body = own_devices(true);
+        body["self"]["removed_from_account"] = other;
+        assert_eq!(read(body.clone()), None, "{body}");
+    }
+    for own in [json!("self"), json!([]), json!(true), Value::Null] {
+        assert_eq!(read(json!({"devices":[],"self":own})), None);
+    }
+    for refusal in [json!({"code":"busy"}), json!({"error":{"code":"busy"}})] {
+        assert_eq!(read(refusal), None);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_notice_of_the_removal_counts_at_once_and_a_failed_read_keeps_it() {
+    let (surface, _, store, _, _root) = scoped_rig_with_db(242);
+    let surface = ready_surface(surface);
+    let mut keybook = HeldKeybook::attach(&surface);
+    let retry = Duration::from_secs(60);
+    let run = Carrier::start(&surface, None, retry).await.unwrap();
+    let _task = crate::AbortOnDrop(tokio::spawn(run));
+    keybook.read().await.send(Some(own_devices(false))).unwrap();
+    let quiet = retry * 5;
+    assert!(tokio::time::timeout(quiet, keybook.reads.recv())
+        .await
+        .is_err());
+
+    // What the task that holds Connected Devices' watch does with a notice.
+    let noticed = tokio::time::Instant::now();
+    store.record_removal_from_account(true).unwrap();
+    let read = keybook.read().await;
+    assert_eq!(noticed.elapsed(), Duration::ZERO, "no timer is waited for");
+    assert!(store.removed_from_account().unwrap());
+    read.send(None).unwrap();
+    assert!(tokio::time::timeout(quiet, keybook.reads.recv())
+        .await
+        .is_err());
+    assert!(store.removed_from_account().unwrap());
+
+    // Any other read that gets an answer brings the state up to date too.
+    store.fleet_name_current(FLEET).unwrap();
+    keybook.read().await.send(Some(own_devices(false))).unwrap();
+    while let Ok(Some(again)) = tokio::time::timeout(quiet, keybook.reads.recv()).await {
+        again.send(Some(own_devices(false))).unwrap();
+    }
+    assert!(!store.removed_from_account().unwrap());
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_removed_computer_lists_and_removes_a_shared_permission_but_signs_nothing() {
+    let rig = RevokeRig::new(&"09".repeat(16), |_, _| Ok(json!({"queued":true}))).await;
+    let store = rig.surface.store();
+    store.ensure_fleet_keys(1).unwrap();
+    store.record_removal_from_account(true).unwrap();
+    let listed = rig.permissions("permissions.list", json!({})).await;
+    let row = &listed["grants"][0];
+    assert_eq!(
+        row["problem"],
+        json!({"reason":"computer_removed",
+            "text":"Doesn't count: it was given for a CortexKit account that this computer isn't in any more."})
+    );
+    assert_eq!(
+        rig.permissions("permissions.revoke", json!({"id":row["id"]}))
+            .await,
+        json!({"outcome":"revoked"})
+    );
+
+    store.prepare_local_fleet_revokes(MACHINE).unwrap();
+    let (state, record) = rig.intent();
+    assert_eq!(state, "unsent");
+    rig.admin.record_bind_at(
+        84,
+        1,
+        Principal::Reserved {
+            module_id: "callosum".into(),
+        },
+        "",
+    );
+    let sign = || async {
+        let params = json!({"record_b64url":URL_SAFE_NO_PAD.encode(&record)});
+        let (ty, body) = routed_reply(&rig.surface, &rig.admin, 84, RECORD_SIGN, params).await;
+        assert_eq!(ty, FrameType::Response);
+        serde_json::from_slice::<Value>(&body).unwrap()["result"].clone()
+    };
+    assert_eq!(
+        sign().await,
+        json!({"error":{"code":"computer_removed","class":"permanent"}})
+    );
+
+    store.record_removal_from_account(false).unwrap();
+    assert!(sign().await["signature_b64url"].is_string());
+    assert_eq!(
+        rig.permissions("permissions.list", json!({})).await,
+        json!({"grants":[]})
+    );
+}

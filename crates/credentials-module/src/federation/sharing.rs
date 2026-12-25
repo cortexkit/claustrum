@@ -14,7 +14,7 @@ use credentials_core::store::{EncryptedStore, LearnSelfMemberOutcome};
 use serde::Deserialize;
 use serde_json::{json, Value};
 
-use super::ingress::{decode_self_member, Lookup};
+use super::ingress::{decode_removed_from_account, decode_self_member, Lookup};
 use super::outbound::{
     management_surface, OutboundClient, OutboundError, RouteCall, ADMIN_OP_BUDGET,
 };
@@ -234,7 +234,13 @@ async fn apply(
     })?);
     let removals = Arc::clone(removals);
     let reconciled = Arc::clone(&snapshot);
+    let removed_from_account = decode_removed_from_account(&body);
     tokio::task::spawn_blocking(move || {
+        // First, so that a failure of the sharing changes below can't delay it: permissions
+        // given for the person's computers stop or start to count here with this write.
+        if let Some(removed) = removed_from_account {
+            store.record_removal_from_account(removed)?;
+        }
         removals.record(&store, reconciled.tombstones.clone());
         if reconciled.enabled {
             super::transfer::ensure_transfer_key(&store, "vault")?;

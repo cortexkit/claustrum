@@ -556,6 +556,21 @@ pub fn decode_self_member(body: &Value) -> Lookup<String> {
         })
 }
 
+/// Whether a paired-devices reply or notice says that this computer was removed from the
+/// person's CortexKit account: `"self":{…,"removed_from_account":true}`. Callosum leaves the
+/// member out otherwise, also when it doesn't know. `None` means that the member, or `self`,
+/// is malformed, so the reply says nothing that can be relied on.
+pub fn decode_removed_from_account(body: &Value) -> Option<bool> {
+    let Some(own) = body.get("self") else {
+        return Some(false);
+    };
+    match own.as_object()?.get("removed_from_account") {
+        None => Some(false),
+        Some(Value::Bool(true)) => Some(true),
+        Some(_) => None,
+    }
+}
+
 /// One call to Callosum's management surface (`method`, no params) within the
 /// remaining budget. A refusal is distinct from a roster or an unanswered call.
 pub async fn callosum_lookup(

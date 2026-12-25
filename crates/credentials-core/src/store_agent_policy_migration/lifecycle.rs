@@ -1,7 +1,7 @@
 use cortexkit_fleet_records::{self as records, Computers, Grant, Record};
 use rusqlite::params;
 
-use super::super::fleet_records::{held, RecordKey, RecordPhase};
+use super::super::fleet_records::{computer_was_removed, held, RecordKey, RecordPhase};
 use super::*;
 
 #[path = "apply.rs"]
@@ -178,6 +178,14 @@ impl EncryptedStore {
                 let now = clock();
                 if let Some(batch) = active_batch(tx).map_err(sql)? {
                     let needs_filing = batch.start(tx, now)?;
+                    // Filing the card again would ask the person on a removed computer.
+                    if needs_filing && computer_was_removed(tx).map_err(sql)? {
+                        let reason = Reason::NoCurrentFleet;
+                        return Err(StoreOpError::PolicyMigrationRefused {
+                            code: reason.code(),
+                            reason: Some(json!(reason)),
+                        });
+                    }
                     return Ok(batch.summary(needs_filing));
                 }
                 refuse_in_grants_mode(tx)?;

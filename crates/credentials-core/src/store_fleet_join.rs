@@ -11,8 +11,8 @@ use rusqlite::{params, Connection, OptionalExtension, Transaction};
 use serde_json::Value;
 
 use super::{
-    decode, encode, get_sql_uint, secret_switch::card::card_record_ids, EncryptedStore,
-    FleetRecordTransaction, StoreOpError,
+    computer_was_removed, decode, encode, get_sql_uint, secret_switch::card::card_record_ids,
+    EncryptedStore, FleetRecordTransaction, StoreOpError,
 };
 use crate::store::{
     read_schema_version, MigrationFilingOutcome, OpenCard, FLEET_JOIN_SCHEMA_VERSION,
@@ -104,7 +104,8 @@ pub enum JoinEvent {
 pub enum JoinStep {
     /// No list, or its card waits for the person.
     Nothing,
-    /// The new fleet's records or the removals from before haven't arrived yet.
+    /// The new fleet's records or the removals from before haven't arrived yet, or this
+    /// computer was removed from the person's account. A store write tells when that changes.
     AwaitingRecords,
     /// Nothing before this time.
     At(i64),
@@ -292,9 +293,19 @@ impl FleetRecordTransaction<'_, '_> {
         schema_present(self.tx)
     }
 
+    /// Forget every permission that a card could still ask to keep.
+    pub(crate) fn forget_join_rows(&self) -> rusqlite::Result<()> {
+        self.tx.execute("DELETE FROM fleet_join_keep", [])?;
+        Ok(())
+    }
+
     /// Whether the vault may make a card now: the join is current, its records have arrived,
-    /// no card is open and no pause runs.
+    /// no card is open and no pause runs. On a computer that was removed from the person's
+    /// account the list waits as it is, so that the card can follow if the computer returns.
     pub(crate) fn join_card_due(&self, fleet: &str, now: i64) -> rusqlite::Result<bool> {
+        if self.computer_was_removed()? {
+            return Ok(false);
+        }
         self.tx.query_row(
             concat!(
                 "SELECT EXISTS(SELECT 1 FROM fleet_join WHERE fleet_id = ?1
@@ -555,7 +566,7 @@ fn step(conn: &Connection, removals_pending: bool, now: i64) -> rusqlite::Result
         JoinStep::Nothing
     } else if now >= over {
         JoinStep::Due
-    } else if paused || removals_pending {
+    } else if paused || removals_pending || computer_was_removed(conn)? {
         JoinStep::AwaitingRecords
     } else if now < next {
         JoinStep::At(next.min(over))
@@ -604,6 +615,9 @@ impl EncryptedStore {
         feed_read: bool,
     ) -> Result<Option<JoinCardAttempt>, StoreOpError> {
         self.fenced_write(|tx| {
+            if computer_was_removed(tx)? {
+                return Ok(None);
+            }
             let claimed: Option<(String, Vec<u8>, bool)> = tx
                 .query_row(
                     "SELECT card_key, request, state = 'attempted' FROM fleet_join_cards

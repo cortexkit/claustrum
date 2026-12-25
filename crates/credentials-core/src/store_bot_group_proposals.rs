@@ -229,7 +229,8 @@ impl EncryptedStore {
     ) -> rusqlite::Result<Result<Vec<GroupRow>, Error>> {
         let records = FleetRecordTransaction::for_read(tx, self);
         let fleet = records.current_fleet()?;
-        if fleet.is_empty() {
+        // With nothing to ask for, the caller also takes the open card back.
+        if fleet.is_empty() || records.computer_was_removed()? {
             return Ok(Ok(Vec::new()));
         }
         if records.fleet_is_paused(&fleet)? {

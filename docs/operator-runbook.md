@@ -2571,6 +2571,8 @@ remain visible in history and can still be verified; no new rows use this value.
 | `fleet_desktop_key_register` | The trusted local desktop registers its proven fleet key; no target, payload hash is the new public key's SHA-256 fingerprint. |
 | `fleet_desktop_key_replace` | The trusted local desktop replaces its fleet key after proving the new key; no target, payload hash is the new public key's SHA-256 fingerprint. |
 | `fleet_desktop_key_remove` | The trusted local desktop removes its held fleet key; no target, payload hash is the removed public key's SHA-256 fingerprint. |
+| `fleet_computer_removed` | Connected Devices said that this computer was removed from the person's CortexKit account, so permissions given for all their computers stop counting here; no target or payload. |
+| `fleet_computer_returned` | Connected Devices no longer says that this computer was removed, so those permissions count again; no target or payload. |
 | `approver_key_create` | The trusted local desktop had the vault make this computer's approval key; no target, payload hash is the public key's SHA-256 fingerprint. |
 | `approver_key_sign` | The vault signed one approval text after the person answered "Verify it's you" at this computer; no target, payload hash is the SHA-256 of the signed bytes. |
 | `approver_key_delete` | The trusted local desktop had the vault destroy its approval key; no target, payload hash is the public key's SHA-256 fingerprint. |

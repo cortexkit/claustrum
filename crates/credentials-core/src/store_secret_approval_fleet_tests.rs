@@ -294,6 +294,7 @@ fn observe(store: &EncryptedStore, devices: &[(&SigningKey, u64)], at: u64) {
     let snapshot = DeviceSnapshot {
         devices,
         self_app: None,
+        removed_from_account: false,
     };
     store
         .reconcile_fleet_devices(Some(&snapshot), at)

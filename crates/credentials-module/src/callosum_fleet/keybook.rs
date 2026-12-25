@@ -1,6 +1,7 @@
 use std::collections::BTreeSet;
 
 use super::lifecycle::Callosum;
+use crate::federation::decode_removed_from_account;
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 use credentials_core::{
     agent_secret::{
@@ -162,6 +163,7 @@ fn decode_desktop_key(row: &Value, approval_key_fingerprint: &str) -> Option<Opt
 
 pub(super) fn decode_devices(body: &Value) -> Option<DeviceSnapshot> {
     let rows = refuse_or_list(body, "devices")?;
+    let removed_from_account = decode_removed_from_account(body)?;
     let mut identities = BTreeSet::new();
     let mut devices = Vec::new();
     for row in rows {
@@ -239,7 +241,11 @@ pub(super) fn decode_devices(body: &Value) -> Option<DeviceSnapshot> {
     } else {
         None
     };
-    Some(DeviceSnapshot { devices, self_app })
+    Some(DeviceSnapshot {
+        devices,
+        self_app,
+        removed_from_account,
+    })
 }
 
 #[derive(Deserialize)]

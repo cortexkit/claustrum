@@ -233,6 +233,7 @@ impl Answers {
                     .into_iter()
                     .collect(),
                 self_app: None,
+                removed_from_account: false,
             },
             paired_boxes: Default::default(),
             peer_versions: vec![],

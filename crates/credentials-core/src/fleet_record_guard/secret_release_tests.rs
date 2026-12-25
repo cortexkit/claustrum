@@ -607,3 +607,277 @@ async fn fleet_token_release_rechecks_hold_after_mint_before_commit() {
     );
     assert_eq!(row_state(&store, &key), (true, None));
 }
+
+fn asked_cards(store: &EncryptedStore) -> i64 {
+    store
+        .with_fleet_record_transaction(|tx| {
+            tx.test_query(
+                "SELECT (SELECT count(*) FROM secret_agent_cards)
+                      + (SELECT count(*) FROM secret_filed_requests)
+                      + (SELECT count(*) FROM secret_pending_requests)",
+                [],
+                |r| r.get(0),
+            )
+        })
+        .unwrap()
+}
+
+#[tokio::test]
+async fn a_removed_computer_releases_no_shared_secret_and_asks_for_none() {
+    let (_dir, _, store) = secret_rig();
+    set_scope(&store, ORIGINAL);
+    store
+        .with_fleet_record_transaction(|tx| {
+            tx.test_execute(
+                "INSERT INTO settings (name, value, updated_at_ms) VALUES ('federation.self_member', ?1, 0)",
+                [format!("fed-computer:{MACHINE}")],
+            )
+        })
+        .unwrap();
+    let guard = FleetRecordGuard::new(MACHINE.into());
+    let scope = |kind: &str, scope_ref: &str| AskingScope {
+        owner: "reserved:prefrontal".into(),
+        kind: kind.into(),
+        scope_ref: scope_ref.into(),
+        epoch: 1,
+    };
+    let (asking, working) = (scope("head", "H"), scope("worker", "W"));
+    let head = VerifiedAgentStamp::Head {
+        scope: &asking,
+        agent_id: Some(AGENT),
+    };
+    let worker = VerifiedAgentStamp::Worker {
+        scope: &working,
+        linked_parent: Some(&asking),
+        on_behalf_of_agent: Some(AGENT),
+    };
+    store.record_secret_head_stamp(head).unwrap();
+    let by_target = SecretUseByTarget {
+        sender: SecretSender::Aft,
+        scope: asking.clone(),
+        worker_parent: None,
+        coverage: "scope".into(),
+        agent_id: Some(AGENT.into()),
+        target: flow_call().target,
+    };
+    let named = by_target.with_name("sample".into());
+    let mut from_worker = by_target.with_name("sample".into());
+    from_worker.scope = working.clone();
+    from_worker.worker_parent = Some(asking.clone());
+    let built = guard
+        .prepare_local_fleet_permission(
+            &store,
+            1,
+            SecretPreparation::Agent {
+                name: "sample",
+                stamp: head,
+                duration: AgentPermissionDuration::Permanent { workers: true },
+                request_id: "card",
+                generation: 1,
+            },
+        )
+        .unwrap();
+    apply_prepared(&guard, &store, &built, Some("card"), 2).await;
+    let before = asked_cards(&store);
+
+    // The vault may be asked for a card (`Some`) or only for an answer (`None`).
+    let uses = |now: i64| {
+        [
+            store.fleet_agent_use_for_card(MACHINE, head, &asking, &named, || now),
+            store.fleet_agent_use_by_target_for_card(MACHINE, head, &asking, &by_target, || now),
+            store.fleet_agent_use_for_card(MACHINE, worker, &working, &from_worker, || now),
+            store.fleet_agent_use(Some(MACHINE), head, &named, || now),
+        ]
+    };
+    let assert_released = |now| {
+        for answer in uses(now) {
+            assert!(matches!(answer, Ok(FleetAgentUse::Released(_))));
+        }
+    };
+    let assert_removed = |answer: Result<FleetAgentUse, SecretUseRefusal>| {
+        assert_eq!(
+            answer.err(),
+            Some(SecretUseRefusal::not_found(
+                UseRefusalReason::ComputerRemoved
+            ))
+        );
+    };
+    assert_released(3);
+    store.record_removal_from_account(true).unwrap();
+    for answer in uses(4) {
+        assert_removed(answer);
+    }
+    assert_removed(store.fleet_agent_use_fresh_card(MACHINE, head, &asking, &named, || 4));
+    assert_eq!(asked_cards(&store), before, "nobody is asked");
+
+    // The person gave this one for this conversation alone, not for all computers.
+    store
+        .with_fleet_record_transaction(|tx| {
+            tx.test_execute(
+                "INSERT INTO secret_grants (grant_id, secret_name, incarnation, scope_owner,
+                     scope_kind, scope_ref, coverage, duration, expires_at_ms, granted_at_ms,
+                     envelope_sha256, agent_id, session_epoch, settlement_destination)
+                 VALUES ('session', 'sample', ?1, 'reserved:prefrontal', 'head', 'H', 'scope',
+                         'session', 100, 1, 'digest', ?2, 1, ?3)",
+                params![
+                    SECRET_INC,
+                    AGENT,
+                    SecretScope::ApiKey {
+                        host: "x.test".into(),
+                        path_prefix: Some("/repos/a".into()),
+                        location: ORIGINAL.into(),
+                    }
+                    .use_fields()
+                    .to_string()
+                ],
+            )
+        })
+        .unwrap();
+    assert!(matches!(
+        store.fleet_agent_use_for_card(MACHINE, head, &asking, &named, || 99),
+        Ok(FleetAgentUse::Released(_))
+    ));
+    assert_removed(store.fleet_agent_use_for_card(MACHINE, head, &asking, &named, || 100));
+
+    store.record_removal_from_account(false).unwrap();
+    assert_released(101);
+}
+
+#[test]
+fn a_card_saved_before_the_removal_is_sent_only_after_the_return() {
+    let (_dir, _, store) = secret_rig();
+    set_scope(&store, ORIGINAL);
+    store
+        .with_fleet_record_transaction(|tx| {
+            tx.test_execute(
+                "INSERT INTO settings (name, value, updated_at_ms) VALUES ('federation.self_member', ?1, 0)",
+                [format!("fed-computer:{MACHINE}")],
+            )
+        })
+        .unwrap();
+    let asking = AskingScope {
+        owner: "reserved:prefrontal".into(),
+        kind: "head".into(),
+        scope_ref: "H".into(),
+        epoch: 1,
+    };
+    let stamp = VerifiedAgentStamp::Head {
+        scope: &asking,
+        agent_id: Some(AGENT),
+    };
+    let call = SecretUseByTarget {
+        sender: SecretSender::Aft,
+        scope: asking.clone(),
+        worker_parent: None,
+        coverage: "scope".into(),
+        agent_id: Some(AGENT.into()),
+        target: flow_call().target,
+    }
+    .with_name("sample".into());
+    let ask = |now| store.fleet_agent_use_for_card(MACHINE, stamp, &asking, &call, || now);
+    let Ok(FleetAgentUse::ApprovalRequired {
+        card: Some(card), ..
+    }) = ask(3)
+    else {
+        panic!("expected a card")
+    };
+    let claim = |now, feed_read| {
+        store
+            .claim_agent_card_filing(&card.request_id, now, feed_read)
+            .unwrap()
+    };
+    store.record_removal_from_account(true).unwrap();
+    assert!(claim(4, true).is_none());
+    assert_eq!(
+        ask(4).err(),
+        Some(SecretUseRefusal::not_found(
+            UseRefusalReason::ComputerRemoved
+        )),
+        "the open card would not help either"
+    );
+    store.record_removal_from_account(false).unwrap();
+    assert!(claim(5, false).is_some_and(|attempt| !attempt.retry));
+    // Approvals may already show a card whose filing reply was lost, so it is followed.
+    store.record_removal_from_account(true).unwrap();
+    assert!(claim(6, true).is_some_and(|attempt| attempt.retry));
+}
+
+#[tokio::test]
+async fn a_removed_computer_gives_an_automation_neither_a_secret_nor_a_saved_key() {
+    let (_dir, _, store) = secret_rig();
+    set_scope(&store, "header:X-Api-Key");
+    let guard = FleetRecordGuard::new(MACHINE.into());
+    let named = flow_call();
+    let provider = PROVIDER_CATALOG.api_key_provider("openai").unwrap();
+    store
+        .create(
+            provider.default_id,
+            &crate::VaultRecord::new_static(
+                crate::CredentialKind::ApiKey,
+                "fixture",
+                b"fixture".to_vec(),
+                None,
+            ),
+        )
+        .unwrap();
+    let mut saved = flow_call();
+    saved.name = "saved-key".into();
+    let UseTarget::ApiKey { host, .. } = &mut saved.target else {
+        unreachable!()
+    };
+    *host = provider.hosts[0].into();
+    let prepare_both = |now| {
+        [
+            guard.prepare_local_fleet_permission(
+                &store,
+                now,
+                SecretPreparation::FlowSecret(&named),
+            ),
+            guard.prepare_local_fleet_permission(
+                &store,
+                now,
+                SecretPreparation::FlowCredential {
+                    call: &saved,
+                    credential_id: provider.default_id,
+                    provider: provider.key,
+                },
+            ),
+        ]
+    };
+    store.record_removal_from_account(true).unwrap();
+    for refused in prepare_both(1) {
+        assert_eq!(
+            refused.err(),
+            Some(EntryFlowError::Secret(SecretError::InvalidParams))
+        );
+    }
+    store.record_removal_from_account(false).unwrap();
+    for built in prepare_both(1) {
+        apply_prepared(&guard, &store, &built.unwrap(), None, 2).await;
+    }
+
+    let secret_use = SecretFlowUse {
+        name: named.name.clone(),
+        flow: named.flow.clone(),
+        target: named.target.clone(),
+        method: Some("GET".into()),
+    };
+    let entry_use = entry_call(&saved, EntryFlowUseSelector::Provider(provider.key.into()));
+    for (removed, now) in [(false, 3), (true, 4), (false, 5)] {
+        store.record_removal_from_account(removed).unwrap();
+        let secret = store
+            .secret_flow_use_on_machine(&secret_use, Some(MACHINE), || now)
+            .map(|outcome| outcome.reply["status"].clone());
+        let entry = store
+            .use_flow_entry_on_machine(&entry_use, PROVIDER_CATALOG, Some(MACHINE), || now)
+            .await
+            .map(|reply| reply["status"].clone());
+        if removed {
+            assert_eq!(secret, Err(SecretError::NotFound));
+            assert_eq!(entry, Err(EntryFlowError::Secret(SecretError::NotFound)));
+        } else {
+            assert_eq!(secret.unwrap(), "released");
+            assert_eq!(entry.unwrap(), "released");
+        }
+    }
+}

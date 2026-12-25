@@ -23,6 +23,7 @@ fn snapshot(listed: Option<&[u8]>) -> DeviceSnapshot {
             approval_key_fingerprint: fingerprint(key),
             fleet_since_ms: 10,
         }),
+        removed_from_account: false,
     }
 }
 

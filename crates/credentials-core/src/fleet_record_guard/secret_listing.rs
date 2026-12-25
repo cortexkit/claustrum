@@ -18,8 +18,9 @@ use crate::store::fleet_records::{secrets::SecretPin, FleetRecordTransaction, Re
 pub(crate) enum OwnGrantState {
     /// The row serves a matching call here.
     Live,
-    /// The row is accepted but waits: its secret changed incarnation, or the secret's
-    /// destination no longer matches the one the grant signs.
+    /// The row is accepted but waits: its secret changed incarnation, the secret's
+    /// destination no longer matches the one the grant signs, the fleet is paused, or this
+    /// computer was removed from the person's account.
     Held,
     /// A removal started on this computer and its signed revoke has not come back yet.
     Removed,
@@ -70,7 +71,7 @@ pub(crate) fn own_secret_grants(
     let surviving = effect::surviving_actions(tx, &fleet, &grants, now)?;
     let mut serving = effect::surviving_actions(tx, &fleet, &grants, now)?;
     effect::subtract_local_removals(tx, &fleet, &mut serving)?;
-    let paused = tx.fleet_is_paused(&fleet)?;
+    let waits = tx.fleet_is_paused(&fleet)? || tx.computer_was_removed()?;
     let mut listed = Vec::new();
     for grant in &grants {
         if !serves_on(grant, machine, now) || replacements.contains_key(grant.key.id.as_str()) {
@@ -94,7 +95,7 @@ pub(crate) fn own_secret_grants(
             }
             let state = if !in_set(&serving) {
                 OwnGrantState::Removed
-            } else if paused
+            } else if waits
                 || usage.destination_changed
                 || !matches_current_secret(tx, &usage.binding_name, incarnation, &usage)?
             {

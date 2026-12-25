@@ -30,7 +30,7 @@ impl FleetRecordGuard {
         now: u64,
         includes: impl Fn(&AcceptedGrant, &GrantRow) -> bool,
     ) -> rusqlite::Result<Vec<FleetSecretUse>> {
-        if !tx.permission_mode_is_fleet()? {
+        if !tx.permission_mode_is_fleet()? || tx.computer_was_removed()? {
             return Ok(Vec::new());
         }
         let grants = tx.accepted_grants(fleet)?;

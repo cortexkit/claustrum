@@ -8,8 +8,8 @@ use crate::{
     agent_secret::SecretError,
     audit::{AuditOp, AuditRecord},
     store::{
-        append_audit_tx, approver_key::end_tap_key_tx, grant_revoke::finalize_before_recovery,
-        store_agent_secrets::secret_home_role_conn,
+        append_audit_tx, approver_key::end_tap_key_tx, federation_store::write_setting_tx,
+        grant_revoke::finalize_before_recovery, store_agent_secrets::secret_home_role_conn,
     },
 };
 
@@ -35,6 +35,28 @@ pub struct LocalDeviceObservation {
 pub struct DeviceSnapshot {
     pub devices: Vec<DeviceObservation>,
     pub self_app: Option<LocalDeviceObservation>,
+    /// The account service has said that this computer was removed from the person's
+    /// account. A reply that doesn't mention it means that it was not.
+    pub removed_from_account: bool,
+}
+
+/// Present, with the value `true`, while Connected Devices says that this computer was
+/// removed from the person's account. No row means that it was not.
+const REMOVED_FROM_ACCOUNT_SETTING: &str = "fleet.computer_removed_from_account";
+
+/// Whether this computer was removed from the person's CortexKit account. Permissions that
+/// the person gave for their computers then don't count here, and nobody is asked for new
+/// ones. The records stay, and count again when the computer comes back.
+///
+/// Ask this only where a permission takes effect or a new one is prepared. Removing a
+/// permission must not depend on it: a removal that finds nothing to remove here would give
+/// the permission back when the computer returns.
+pub(crate) fn computer_was_removed(conn: &Connection) -> rusqlite::Result<bool> {
+    conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM settings WHERE name = ?1)",
+        [REMOVED_FROM_ACCOUNT_SETTING],
+        |row| row.get(0),
+    )
 }
 
 pub enum DesktopKeyChange<'a> {
@@ -130,6 +152,21 @@ impl EncryptedStore {
             .map_err(|_| SecretError::StoreError.body())?
     }
 
+    /// Store what a notice of `callosum.paired_devices_watch` says about this computer's place
+    /// in the account. Every use of a permission reads the stored state, so a change counts at
+    /// once. The commit also wakes the task that reads Connected Devices and evaluates the
+    /// signed records again.
+    pub fn record_removal_from_account(&self, removed: bool) -> Result<(), StoreOpError> {
+        self.with_fleet_record_transaction(|tx| tx.set_removed_from_account(removed))
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn removed_from_account(&self) -> Result<bool, StoreOpError> {
+        self.store
+            .with_conn(computer_was_removed)
+            .map_err(Into::into)
+    }
+
     /// Do not even enter a write transaction on a failed or invalid read.
     pub fn reconcile_fleet_devices(
         &self,
@@ -170,6 +207,12 @@ pub(crate) fn discard_for_recovery(
         )?;
     }
     super::super::sync::forget_computer_for_recovery_tx(tx)?;
+    // The backup may come from another computer, so its answer says nothing about this one.
+    // The next read of Connected Devices gives the right one.
+    tx.execute(
+        "DELETE FROM settings WHERE name = ?1",
+        [REMOVED_FROM_ACCOUNT_SETTING],
+    )?;
     let current: Option<String> = tx
         .query_row(
             "SELECT value FROM settings WHERE name = ?1",
@@ -268,6 +311,40 @@ fn register_desktop(conn: &Connection, public_key: &[u8]) -> rusqlite::Result<()
 }
 
 impl FleetRecordTransaction<'_, '_> {
+    /// See [`computer_was_removed`].
+    pub(crate) fn computer_was_removed(&self) -> rusqlite::Result<bool> {
+        computer_was_removed(self.tx)
+    }
+
+    /// Write only a change, so that repeated reads leave no audit rows and wake nobody.
+    fn set_removed_from_account(&self, removed: bool) -> rusqlite::Result<()> {
+        if self.computer_was_removed()? == removed {
+            return Ok(());
+        }
+        let op = if removed {
+            write_setting_tx(self.tx, REMOVED_FROM_ACCOUNT_SETTING, "true")?;
+            AuditOp::FleetComputerRemoved
+        } else {
+            self.tx.execute(
+                "DELETE FROM settings WHERE name = ?1",
+                [REMOVED_FROM_ACCOUNT_SETTING],
+            )?;
+            AuditOp::FleetComputerReturned
+        };
+        append_audit_tx(
+            self.tx,
+            self.audit_key,
+            &AuditRecord {
+                op,
+                credential_id: None,
+                payload_hash: None,
+                actor: "reserved:callosum".into(),
+                alarm: None,
+            },
+        )?;
+        Ok(())
+    }
+
     pub(crate) fn own_key_history(&self, machine: &str) -> rusqlite::Result<Vec<[u8; 32]>> {
         let mut stmt = self.tx.prepare(
             "SELECT public_key FROM fleet_own_key_history WHERE machine_id = ?1 ORDER BY public_key",
@@ -347,6 +424,7 @@ impl FleetRecordTransaction<'_, '_> {
         snapshot: &DeviceSnapshot,
         observed_at_ms: u64,
     ) -> rusqlite::Result<BTreeMap<String, DeviceKey>> {
+        self.set_removed_from_account(snapshot.removed_from_account)?;
         let first = desktop_key(self.tx)?.map(|key| fingerprint(&key));
         let listed = snapshot
             .self_app

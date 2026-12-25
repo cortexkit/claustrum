@@ -454,3 +454,20 @@ async fn grants_proposal_checks_merged_coverage_and_conflicts_while_paused() {
 
 #[path = "bot_card_tests.rs"]
 mod bot_card_tests;
+
+#[tokio::test]
+async fn grants_proposal_on_a_removed_computer_refuses_like_one_without_a_named_fleet() {
+    let (_dir, store) = taxonomy_tests::rig("grant-proposal-computer-removed", 86);
+    let (policy, _) = switched(&store).await;
+    let now = NOW as i64;
+    let request = input(&policy.bindings[0], 100);
+    store.record_removal_from_account(true).unwrap();
+    let before = every_table_row(&store.store);
+    assert!(matches!(
+        propose(&store, &request, now),
+        Err(ProposalError::FleetUnnamed)
+    ));
+    assert_eq!(every_table_row(&store.store), before);
+    store.record_removal_from_account(false).unwrap();
+    pending(&store, &request, now);
+}

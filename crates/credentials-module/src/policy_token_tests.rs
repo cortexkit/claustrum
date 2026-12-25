@@ -802,6 +802,7 @@ impl FleetGrantFixture {
                         fleet_since_ms: 1,
                     }],
                     self_app: None,
+                    removed_from_account: false,
                 },
                 paired_boxes: Default::default(),
                 peer_versions: vec![],
@@ -2791,4 +2792,29 @@ async fn policy_token_rollout_requires_newer_approval_even_before_it_is_ready() 
         policy_refusal("approval_required", "permanent")
     );
     github.counts(0, 0);
+}
+
+async fn ask(rig: &mut Rig) -> Value {
+    rig.call("aft", OP_POLICY_TOKEN, params_with_action()).await
+}
+
+#[tokio::test]
+async fn policy_token_is_refused_on_a_removed_computer_and_given_again_after_its_return() {
+    let (mut rig, github, _fleet) = setup_grants().await;
+    let token = ask(&mut rig).await["token"].clone();
+    assert!(token.is_string());
+    pause_grants(&rig);
+    rig.store.record_removal_from_account(true).unwrap();
+    assert_eq!(
+        ask(&mut rig).await,
+        grants_refusal("grant_not_in_effect", "permanent")
+    );
+    rig.store.record_removal_from_account(false).unwrap();
+    assert_eq!(
+        ask(&mut rig).await,
+        grants_refusal("grant_paused", "transient")
+    );
+    rig.store.fleet_records_caught_up(GRANT_FLEET, 21).unwrap();
+    assert_eq!(ask(&mut rig).await["token"], token);
+    github.counts(1, 1);
 }

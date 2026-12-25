@@ -395,3 +395,14 @@ fn attempts_at_once_and_the_command_move_the_vault_exactly_once() {
     );
     assert_eq!(switch_audit(&store).len(), 1);
 }
+
+#[test]
+fn a_removed_computer_stays_where_it_is_until_it_returns() {
+    let (_dir, _, store) = ready_rig();
+    store.record_removal_from_account(true).unwrap();
+    let before = everything(&store);
+    assert_eq!(attempt(&store), held(AutomaticSwitchHold::FleetUnnamed));
+    assert_eq!(everything(&store), before);
+    store.record_removal_from_account(false).unwrap();
+    assert!(matches!(attempt(&store), AutomaticSwitch::Switched { .. }));
+}

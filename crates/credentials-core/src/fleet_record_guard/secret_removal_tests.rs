@@ -977,3 +977,83 @@ async fn a_removal_queued_for_one_listed_computer_is_sent_to_the_fleet() {
     );
     assert!(!serves(&t.there.2, &t.there.1, &t.grant, 5));
 }
+
+#[tokio::test]
+async fn a_secret_permission_taken_away_on_a_removed_computer_stays_away_after_its_return() {
+    use crate::store::grant_revoke::{GrantRevokeApplication, GrantRevokeRequest};
+
+    for way in ["row", "grant", "install", "signed revoke", "event", "none"] {
+        let (_dir, _, store) = secret_rig();
+        seed_secret(&store);
+        let guard = FleetRecordGuard::new(MACHINE.into());
+        let signer = key(52);
+        let call = versioned("sample", 1);
+        let grant = apply_flow(&guard, &store, &call, &signer, 2).await;
+        let row = || {
+            store.secret_permissions_list(None, 3).unwrap()["grants"][0]["id"]
+                .as_str()
+                .map(str::to_owned)
+        };
+        store.record_removal_from_account(true).unwrap();
+        assert!(serving(&guard, &store, &call, 3).is_empty());
+        let id = row().expect("the row stays listed");
+        assert!(id.starts_with("fleet:"));
+        let revoked = json!({"outcome":"revoked"});
+        match way {
+            "row" => assert_eq!(
+                store
+                    .secret_permissions_revoke_on_machine(&id, "operator", 3, Some(MACHINE))
+                    .unwrap(),
+                revoked
+            ),
+            "grant" => assert_eq!(
+                store
+                    .secret_permissions_revoke_on_machine(&grant.id, "operator", 3, Some(MACHINE))
+                    .unwrap(),
+                revoked
+            ),
+            "install" => assert_eq!(store.revoke_flow_grants(INSTALL, None).unwrap(), 1),
+            "signed revoke" => {
+                let record = listed_revoke(90, 3, on(&[MACHINE]), vec![whole(&grant.id)]);
+                let bytes = signed(&record, None, &device(&signer), &signer);
+                let book = signer_book(&signer);
+                assert_eq!(
+                    deliver(&guard, &store, &bytes, 3, &book, &Reports::default()).await,
+                    applied()
+                );
+            }
+            "event" => {
+                let request = GrantRevokeRequest {
+                    account: "box_fixture",
+                    revoke_id: "event",
+                    module: crate::MODULE_ID,
+                    grant_id: &id,
+                    granted_at_ms: None,
+                    requested_at_ms: 3,
+                    device_checked: false,
+                    fleet: None,
+                };
+                let GrantRevokeApplication::Confirmed(confirmation) =
+                    store.apply_grant_revoke(&request, Some(MACHINE)).unwrap()
+                else {
+                    panic!("this removal is confirmed at once")
+                };
+                let body: Value = serde_json::from_slice(&confirmation.bytes).unwrap();
+                assert_eq!(body["outcome"], "revoked");
+            }
+            _ => {
+                store.record_removal_from_account(false).unwrap();
+                assert_eq!(
+                    serving(&guard, &store, &call, 4),
+                    [grant.id],
+                    "without a removal it counts again"
+                );
+                continue;
+            }
+        }
+        assert_eq!(row(), None, "{way}");
+        store.record_removal_from_account(false).unwrap();
+        assert!(serving(&guard, &store, &call, 4).is_empty(), "{way}");
+        assert_eq!(row(), None, "{way}");
+    }
+}

@@ -1,7 +1,7 @@
 //! Durable filing for fleet agent approval cards. A broker settlement alone grants nothing.
 
 use super::super::{
-    fleet_records::{secrets::SecretPin, FleetRecordTransaction},
+    fleet_records::{computer_was_removed, secrets::SecretPin, FleetRecordTransaction},
     fleet_store::CURRENT_FLEET_SETTING,
     get_sql_uint, rusqlite_err, sha256_hex_of_bytes, sql_i64, EncryptedStore,
 };
@@ -9,7 +9,7 @@ use super::{phone, use_secret::Record};
 use crate::{
     agent_secret::{
         fleet_approval_statement, fleet_local_approval_statement, request_id, AskingScope,
-        LocalUse, SecretError, SecretUse, SecretUseRefusal, UseTarget,
+        LocalUse, SecretError, SecretUse, SecretUseRefusal, UseRefusalReason, UseTarget,
         MAX_SECRET_PENDING_PER_SCOPE, MAX_SECRET_PENDING_TOTAL, SECRET_PENDING_LIFETIME_LIMIT_MS,
     },
     fleet_record_guard::{
@@ -153,7 +153,7 @@ pub(super) fn ssh_local_use(local: &LocalUse, name: &str, fingerprint: &str) -> 
 /// answer is being checked. At the pending limits, and for a minute after the person declined
 /// (with the reason `declined`, whatever else is open), no card is filed and the answer is
 /// `pending_limit`, so an `approval_required` that names a card never stands for one nobody
-/// can see.
+/// can see. A computer that was removed from the person's account files no card either.
 ///
 /// Keep a pending card's filed bytes intact: direct approval can refuse an old issuer with
 /// `wrong_computer`, while feed settlement still checks the answer against the original
@@ -173,6 +173,11 @@ pub(super) fn prepare(
     let Some(agent) = call.agent_id.as_deref() else {
         return Ok(Err(SecretError::NotFound.into()));
     };
+    if records.computer_was_removed()? {
+        return Ok(Err(SecretUseRefusal::not_found(
+            UseRefusalReason::ComputerRemoved,
+        )));
+    }
     let fleet = records.current_fleet()?;
     if fleet.is_empty() {
         return Ok(Ok(None));
@@ -471,15 +476,18 @@ impl EncryptedStore {
         feed_read: bool,
     ) -> Result<Option<AgentCardAttempt>, SecretError> {
         self.fenced_write(|tx| {
+            // A card saved before this computer was removed from the account isn't shown any
+            // more. One that Approvals may already have is still followed.
+            let removed = computer_was_removed(tx)?;
             let claimed = tx.query_row(
                 "UPDATE secret_agent_cards
                     SET attempts=attempts+1, recovery_attempted=CASE WHEN active=0 THEN 1 ELSE recovery_attempted END
                   WHERE request_id=?1 AND expires_at_ms>?2 AND card_id IS NULL AND settled_card_id IS NULL
-                    AND (attempts=0 OR ?3) AND (
+                    AND (attempts=0 OR ?3) AND (attempts>0 OR NOT ?5) AND (
                         (active=1 AND fleet_id=(SELECT value FROM settings WHERE name=?4))
                         OR (active=0 AND attempts>0 AND recovery_attempted=0))
                   RETURNING request_body, attempts>1",
-                params![id, now, feed_read, CURRENT_FLEET_SETTING],
+                params![id, now, feed_read, CURRENT_FLEET_SETTING, removed],
                 |r| Ok((r.get::<_,Vec<u8>>(0)?, r.get::<_,bool>(1)?)),
             ).optional()?;
             let Some((bytes, retry)) = claimed else { return Ok(None); };

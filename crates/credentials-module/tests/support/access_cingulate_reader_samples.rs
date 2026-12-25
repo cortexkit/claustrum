@@ -192,6 +192,7 @@ impl Answers {
                     device("0000000000000000000000000000000b", "second-pairing", second),
                 ],
                 self_app: None,
+                removed_from_account: false,
             },
             paired_boxes: Default::default(),
             peer_versions: vec![],

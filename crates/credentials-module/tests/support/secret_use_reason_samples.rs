@@ -177,7 +177,103 @@ async fn secret_use_reason_samples_name_each_reason_for_both_agent_senders() {
     let reply = ask(&rig, 94, &params).await;
     assert_eq!(reply, json!({"result":uniform()}));
     record("cingulate", "another_caller", &params, &reply);
+
+    let removed = shared_permission_rig(173);
+    for route in sender_routes() {
+        bind(&removed.1, route.channel, route.caller);
+        let params = use_params(route.saved, &stamp, &route.covered);
+        // With a permission the same call is served, so only the removal refuses it.
+        assert_eq!(
+            ask(&removed, route.channel, &params).await["result"]["status"],
+            "released",
+            "{}",
+            route.caller
+        );
+    }
+    removed.2.record_removal_from_account(true).unwrap();
+    for route in sender_routes() {
+        let params = use_params(route.saved, &stamp, &route.covered);
+        let reply = ask(&removed, route.channel, &params).await;
+        assert_eq!(
+            reply,
+            json!({"result":{"error":{
+                "code":"not_found","class":"permanent","reason":"computer_removed"
+            }}}),
+            "{}",
+            route.caller
+        );
+        record(route.caller, "computer_removed", &params, &reply);
+    }
+    removed.2.record_removal_from_account(false).unwrap();
+    for route in sender_routes() {
+        let params = use_params(route.saved, &stamp, &route.covered);
+        assert_eq!(
+            ask(&removed, route.channel, &params).await["result"]["status"],
+            "released"
+        );
+    }
     pin(&samples);
+}
+
+/// A vault on fleet permissions, where `agent-A` may use both secrets by signed records.
+fn shared_permission_rig(seed: u8) -> Surfaces {
+    use credentials_core::{agent_secret::SecretScope, test_support::secret_page};
+
+    const FLEET: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    const MACHINE: &str = "22222222222222222222222222222222";
+    let (surface, admin, store, db, root) = scoped_rig_with_db(seed);
+    store.retain_fixture_root(root);
+    let surface = Arc::new(
+        Arc::try_unwrap(surface)
+            .ok()
+            .unwrap()
+            .with_fleet_record_machine(Some(MACHINE)),
+    );
+    let admin = Arc::new(
+        Arc::try_unwrap(admin)
+            .ok()
+            .unwrap()
+            .with_fleet_machine(Some(MACHINE)),
+    );
+    save_both_secrets(&store);
+    secret_page::switched(&store, FLEET, true);
+    let scopes = [
+        (
+            "key",
+            SecretScope::ApiKey {
+                host: "x.test".into(),
+                path_prefix: Some("/repos/a".into()),
+                location: "header:X-Api-Key".into(),
+            },
+        ),
+        (
+            "login",
+            SecretScope::SiteLogin {
+                origin: "https://x.test".into(),
+            },
+        ),
+    ];
+    for (n, (name, scope)) in scopes.into_iter().enumerate() {
+        let incarnation: String = rusqlite::Connection::open(&db)
+            .unwrap()
+            .query_row(
+                "SELECT incarnation FROM agent_secrets WHERE name = ?1",
+                [name],
+                |row| row.get(0),
+            )
+            .unwrap();
+        let input = secret_page::agent_grant_input(
+            &format!("{:032x}", 0x100 + n),
+            MACHINE,
+            name,
+            &scope,
+            "agent-A",
+            false,
+            None,
+        );
+        secret_page::accept_secret_grant(&store, FLEET, input, 1, &incarnation);
+    }
+    (surface, admin, store)
 }
 
 fn uniform() -> Value {

@@ -326,6 +326,7 @@ fn local(key: &[u8], since: u64) -> DeviceSnapshot {
             approval_key_fingerprint: fingerprint(key),
             fleet_since_ms: since,
         }),
+        removed_from_account: false,
     }
 }
 
@@ -333,6 +334,7 @@ fn absent() -> DeviceSnapshot {
     DeviceSnapshot {
         devices: vec![],
         self_app: None,
+        removed_from_account: false,
     }
 }
 
@@ -602,6 +604,7 @@ fn restored_phone_and_fed_app_rows_wait_for_vault_registration_without_a_removal
             })
             .collect(),
         self_app: None,
+        removed_from_account: false,
     };
     assert!(observed(&store, &snapshot, 81).is_empty());
     for (key, device) in devices.iter().zip(&snapshot.devices) {
@@ -701,6 +704,7 @@ fn unflagged_registered_device_never_counts_and_retires_a_previously_counted_key
             fleet_since_ms: 10,
         }],
         self_app: None,
+        removed_from_account: false,
     };
     registered(&store, &key, &snapshot.devices[0]);
     assert!(
@@ -751,6 +755,7 @@ fn a_listed_removed_key_only_counts_after_the_latest_removal_time() {
             fleet_since_ms: 10,
         }],
         self_app: None,
+        removed_from_account: false,
     };
     registered(&store, &key, &snapshot.devices[0]);
     assert_eq!(observed(&store, &snapshot, 20)[&id].registered_at_ms, 10);
@@ -1162,4 +1167,81 @@ fn recovery_discards_local_revoke_state_keeps_own_keys_and_pauses_only_named_cur
             .unwrap_or_default();
         assert_eq!(paused, expected);
     }
+}
+
+#[test]
+fn a_removal_from_the_account_is_stored_and_audited_once_and_ends_with_a_recovery() {
+    let (dir, descriptor, store) = rig("fleet-removed-computer");
+    let read = |removed| DeviceSnapshot {
+        removed_from_account: removed,
+        ..absent()
+    };
+    let removed = |store: &EncryptedStore| {
+        store
+            .with_fleet_record_read(|tx| tx.computer_was_removed())
+            .unwrap()
+    };
+    let audited = |store: &EncryptedStore| -> Vec<String> {
+        store
+            .with_raw_conn(|conn| {
+                conn.prepare(
+                    "SELECT op || ' ' || actor FROM audit_log WHERE op LIKE 'fleet_computer_%' ORDER BY seq",
+                )?
+                .query_map([], |row| row.get(0))?
+                .collect()
+            })
+            .unwrap()
+    };
+    let gone = "fleet_computer_removed reserved:callosum";
+    let back = "fleet_computer_returned reserved:callosum";
+
+    observed(&store, &read(false), 1);
+    assert!(!removed(&store));
+    assert!(audited(&store).is_empty());
+    observed(&store, &read(true), 2);
+    observed(&store, &read(true), 3);
+    assert!(removed(&store));
+    assert_eq!(audited(&store), [gone]);
+    assert!(store.reconcile_fleet_devices(None, 4).unwrap().is_none());
+    assert!(removed(&store), "a failed read says nothing");
+
+    drop(store);
+    let reopen = || {
+        EncryptedStore::open(
+            open_sqlite(&descriptor).unwrap(),
+            MasterKey::from_bytes([61; 32]),
+        )
+        .unwrap()
+    };
+    let store = reopen();
+    assert!(removed(&store), "a restart keeps the state");
+    observed(&store, &read(false), 5);
+    observed(&store, &read(false), 6);
+    assert!(!removed(&store));
+    assert_eq!(audited(&store), [gone, back]);
+
+    // `callosum.paired_devices_watch` reports the same state through this function. It
+    // writes only when the state changes.
+    let mut writes = store.subscribe_writes();
+    writes.borrow_and_update();
+    store.record_removal_from_account(true).unwrap();
+    assert!(writes.has_changed().unwrap());
+    writes.borrow_and_update();
+    store.record_removal_from_account(true).unwrap();
+    assert!(!writes.has_changed().unwrap());
+    assert!(removed(&store));
+    assert_eq!(audited(&store), [gone, back, gone]);
+
+    let recovery_key = RecoveryKey::new([67; 32]);
+    store
+        .publish_recovery_wrap(&dir.canonicalize().unwrap(), &recovery_key)
+        .unwrap();
+    drop(store);
+    let (store, _, _) = RecoveryPreflight::open(&descriptor)
+        .unwrap()
+        .authenticate(recovery_key)
+        .unwrap()
+        .commit()
+        .unwrap();
+    assert!(!removed(&store), "the backup may be of another computer");
 }

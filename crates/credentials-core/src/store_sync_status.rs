@@ -49,8 +49,9 @@ pub struct SyncPeerStatus {
     pub first_abandon_generation: Option<String>,
     pub retained_abandon_id: Option<String>,
     /// The feedback floor in this peer's retained list: the highest generation of this
-    /// vault's stream that the peer reports having applied. Comparing it with
-    /// `last_delivered` shows whether the peer has applied everything delivered to it.
+    /// vault's stream that the peer reports having applied. It may stay below
+    /// `last_delivered` although the peer has applied that list: a peer doesn't write a
+    /// list only to confirm one.
     pub retained_for_you_floor: Option<String>,
     pub refusal_counts: BTreeMap<String, u64>,
     pub conditions: Vec<String>,

@@ -10446,7 +10446,7 @@ order; the first one that fails names the refusal:
 | `apps_not_seen` | | No app that answers this person's cards has looked at them in the last 30 days |
 | `apps_feature_missing` | `kind`, `feature` | An app lacks a feature that the vault's new cards need, so Approvals would hide them from it. `kind` is `desktop`, `phone`, `other_computer` or `unknown`; the first app and its first missing feature are named |
 | `fleet_delivery_not_ready` | `computer` (member id or `null`) | Connected Devices cannot be read (`null`), or has never reported the current fleet's records caught up to this vault (this computer's id), so an answered card could not arrive |
-| `sync_not_live` | `computer` | A paired vault has not applied everything this vault delivered, something waits to be published to it, or it has a sync condition or unresolved conflict |
+| `sync_not_live` | `computer` | The first lists between this vault and a paired one have not both arrived, something waits to be published to it, or it has a sync condition or unresolved conflict |
 | `readers_unconfirmed` | `readers` (ids, in list order) | A listed reader is missing from `confirmed_readers` |
 
 For the `apps_*` codes the vault calls Approvals on the route its cards are filed on:

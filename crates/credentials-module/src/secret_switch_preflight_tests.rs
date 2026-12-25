@@ -538,11 +538,7 @@ fn sync_not_live_names_the_computer_for_each_unfinished_stream() {
         readiness.sync = now(sync_status(vec![peer]));
         refusal(&readiness)
     };
-    // The peer reports having applied less than this vault delivered.
-    assert_eq!(
-        peers(&|peer| peer.retained_for_you_floor = Some("3".into())),
-        sync_not_live(PEER)
-    );
+    // No list of the peer has arrived yet.
     assert_eq!(
         peers(&|peer| peer.retained_for_you_floor = None),
         sync_not_live(PEER)
@@ -561,11 +557,17 @@ fn sync_not_live_names_the_computer_for_each_unfinished_stream() {
     );
     assert_eq!(peers(&|peer| peer.duplicates = 1), sync_not_live(PEER));
     assert_eq!(peers(&|peer| peer.bound = Some(false)), sync_not_live(PEER));
-    // A floor above what was delivered is fine.
-    assert!(matches!(
-        peers(&|peer| peer.retained_for_you_floor = Some("5".into())),
-        Refusal::ReadersUnconfirmed { .. }
-    ));
+    // Read from two real computers that had gone quiet: each had applied the other's newest
+    // list, and neither had written a further one to say so.
+    for (delivered, confirmed) in [("9", "8"), ("8", "7")] {
+        assert!(matches!(
+            peers(&|peer| {
+                peer.last_delivered = Some(delivered.into());
+                peer.retained_for_you_floor = Some(confirmed.into());
+            }),
+            Refusal::ReadersUnconfirmed { .. }
+        ));
+    }
 
     let mut readiness = passing(&outgoing);
     readiness.confirmed_readers.clear();

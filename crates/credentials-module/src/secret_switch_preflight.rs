@@ -21,7 +21,7 @@
 //! 8. Connected Devices can be read, and has delivered to this vault in the current
 //!    fleet, so the answered card can arrive. Another computer is not checked here: a
 //!    record waits for it, and it runs this same check before its own switch;
-//! 9. each paired vault has applied everything this vault delivered to it, nothing
+//! 9. this vault has a list from each paired vault and has delivered its own to it, nothing
 //!    is waiting to be published to it, and it has no active sync condition or
 //!    unresolved same-name conflict;
 //! 10. the operator has confirmed each installed app reader the vault cannot observe.
@@ -481,8 +481,12 @@ impl Readiness<'_> {
         Ok(home_member.is_none())
     }
 
-    /// Whether paired vault `fingerprint` has applied everything this vault delivered
-    /// to it, with nothing new waiting to be published and nothing unresolved.
+    /// Whether the two lists of this vault and paired vault `fingerprint` have met, with
+    /// nothing new waiting to be published and nothing unresolved.
+    ///
+    /// It doesn't ask whether the peer has confirmed this vault's newest list. A vault never
+    /// writes a list only to confirm one, so when both have gone quiet, the newest list of
+    /// one of them, or of both, stays unconfirmed for good.
     fn sync_live(&self, fingerprint: &str) -> bool {
         let Some(sync) = self.fresh(self.sync.as_ref()) else {
             return false;
@@ -503,14 +507,8 @@ impl Readiness<'_> {
         let (Some(current), None) = (bound.next(), bound.next()) else {
             return false;
         };
-        let generation = |value: &Option<String>| value.as_deref()?.parse::<u64>().ok();
-        let (Some(delivered), Some(applied)) = (
-            generation(&current.last_delivered),
-            generation(&current.retained_for_you_floor),
-        ) else {
-            return false;
-        };
-        applied >= delivered
+        current.last_delivered.is_some()
+            && current.retained_for_you_floor.is_some()
             && self
                 .outgoing
                 .get(fingerprint, &current.stream_key)

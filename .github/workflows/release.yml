@@ -774,6 +774,9 @@ jobs:
             runner: windows-11-arm
             host: aarch64-pc-windows-msvc
             tests: module
+    env:
+      # As in ci.yml: file and line in a backtrace, without the slow rest of the debug info.
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
     steps:
       # The tests need no token, so none is left in the checkout for them to find.
       - name: Checkout claustrum

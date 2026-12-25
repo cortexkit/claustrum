@@ -42,6 +42,10 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: always
+  # Line tables keep file and line in a panic's backtrace. The rest of the debug info serves
+  # an interactive debugger, which no job runs, and made up over a third of the compile time
+  # of our own crates. Only test builds use this profile; released programs don't.
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
 
 jobs:
   # Run natively on GitHub-hosted Linux, Windows, and Apple Silicon macOS.

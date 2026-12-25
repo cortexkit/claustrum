@@ -1993,6 +1993,17 @@ printf '{"packages":[{"name":"other","version":"9.9.9"},{"name":"credentials-mod
                 self.assertNotIn('cache', writer)
                 self.assertEqual((writer['os'], writer['runner']), (entry['os'], entry['runner']))
 
+    def test_test_builds_carry_line_tables_and_release_builds_are_untouched(self):
+        parse = module('lib/workflow-gates').parse_workflow
+        ci = parse(os.fspath(ROOT / '.github/workflows/ci.yml'))
+        release = parse(os.fspath(ROOT / '.github/workflows/release.yml'))
+        for env in (ci['env'], release['jobs']['arm64_tests']['env']):
+            self.assertEqual(env['CARGO_PROFILE_DEV_DEBUG'], 'line-tables-only')
+        # No profile setting reaches the job that builds what people install.
+        for env in (release['env'], release['jobs']['assets']['env']):
+            self.assertFalse([name for name in env if name.startswith('CARGO_PROFILE')])
+        self.assertNotIn('CARGO_PROFILE_RELEASE', text('.github/workflows/ci.yml'))
+
     def test_ci_refuses_cheaply_before_it_builds(self):
         steps = module('lib/workflow-gates').parse_workflow(os.fspath(ROOT / '.github/workflows/ci.yml'))['jobs']['test']['steps']
         labels = [step.get('name') or step['uses'].split('@')[0] for step in steps]

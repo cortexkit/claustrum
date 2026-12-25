@@ -215,10 +215,25 @@ fn a_ready_store_records_the_owner_that_opened_it() {
 
 #[test]
 fn a_ready_store_has_the_same_file_permissions_as_a_built_one() {
-    let (built_dir, _built) = built_step_by_step();
-    let (ready_dir, _ready) = ready();
-    for name in ["store.db", "store.db-wal", "store.db-shm", ""] {
-        let paths = [&built_dir, &ready_dir].map(|dir| dir.join("vault").join(name));
+    let dirs = ["built-store", "copied-store"].map(TestTempDir::new);
+    let built = open_sqlite(&descriptor(&dirs[0])).unwrap();
+    let copied = open_ready_sqlite(&descriptor(&dirs[1])).unwrap();
+    for store in [&built, &copied] {
+        EncryptedStore::migrate(store).unwrap();
+        // A write, so that the write-ahead log and its index exist in both.
+        store
+            .with_conn(|conn| conn.execute_batch("CREATE TABLE written (id INTEGER)"))
+            .unwrap();
+    }
+    // On Windows the write-ahead log and its index are left out: they are private through
+    // the folder, but whether they also have rights of their own depends on whether they
+    // existed when the store was opened.
+    #[cfg(unix)]
+    let names = ["store.db", "store.db-wal", "store.db-shm", ""];
+    #[cfg(windows)]
+    let names = ["store.db", ""];
+    for name in names {
+        let paths = dirs.each_ref().map(|dir| dir.join("vault").join(name));
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;

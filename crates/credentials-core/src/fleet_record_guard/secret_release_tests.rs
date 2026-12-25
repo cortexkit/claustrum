@@ -828,7 +828,11 @@ async fn a_removed_computer_gives_an_automation_neither_a_secret_nor_a_saved_key
     *host = provider.hosts[0].into();
     let prepare_both = |now| {
         [
-            guard.prepare_local_fleet_permission(&store, now, SecretPreparation::FlowSecret(&named)),
+            guard.prepare_local_fleet_permission(
+                &store,
+                now,
+                SecretPreparation::FlowSecret(&named),
+            ),
             guard.prepare_local_fleet_permission(
                 &store,
                 now,

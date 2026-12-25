@@ -185,7 +185,9 @@ async fn secret_use_reason_samples_name_each_reason_for_both_agent_senders() {
         // With a permission the same call is served, so only the removal refuses it.
         assert_eq!(
             ask(&removed, route.channel, &params).await["result"]["status"],
-            "released"
+            "released",
+            "{}",
+            route.caller
         );
     }
     removed.2.record_removal_from_account(true).unwrap();
@@ -226,6 +228,12 @@ fn shared_permission_rig(seed: u8) -> Surfaces {
             .ok()
             .unwrap()
             .with_fleet_record_machine(Some(MACHINE)),
+    );
+    let admin = Arc::new(
+        Arc::try_unwrap(admin)
+            .ok()
+            .unwrap()
+            .with_fleet_machine(Some(MACHINE)),
     );
     save_both_secrets(&store);
     secret_page::switched(&store, FLEET, true);

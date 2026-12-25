@@ -1181,27 +1181,27 @@ fn a_removal_from_the_account_is_stored_and_audited_once_and_ends_with_a_recover
             .with_fleet_record_read(|tx| tx.computer_was_removed())
             .unwrap()
     };
-    let audited = |store: &EncryptedStore| -> Vec<(String, String)> {
+    let audited = |store: &EncryptedStore| -> Vec<String> {
         store
             .with_raw_conn(|conn| {
                 conn.prepare(
-                    "SELECT op, actor FROM audit_log WHERE op LIKE 'fleet_computer_%' ORDER BY seq",
+                    "SELECT op || ' ' || actor FROM audit_log WHERE op LIKE 'fleet_computer_%' ORDER BY seq",
                 )?
-                .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+                .query_map([], |row| row.get(0))?
                 .collect()
             })
             .unwrap()
     };
-    let gone = ("fleet_computer_removed".to_owned(), "reserved:callosum".to_owned());
-    let back = ("fleet_computer_returned".to_owned(), "reserved:callosum".to_owned());
+    let gone = "fleet_computer_removed reserved:callosum";
+    let back = "fleet_computer_returned reserved:callosum";
 
     observed(&store, &read(false), 1);
     assert!(!removed(&store));
-    assert_eq!(audited(&store), []);
+    assert!(audited(&store).is_empty());
     observed(&store, &read(true), 2);
     observed(&store, &read(true), 3);
     assert!(removed(&store));
-    assert_eq!(audited(&store), [gone.clone()]);
+    assert_eq!(audited(&store), [gone]);
     assert!(store.reconcile_fleet_devices(None, 4).unwrap().is_none());
     assert!(removed(&store), "a failed read says nothing");
 
@@ -1218,9 +1218,10 @@ fn a_removal_from_the_account_is_stored_and_audited_once_and_ends_with_a_recover
     observed(&store, &read(false), 5);
     observed(&store, &read(false), 6);
     assert!(!removed(&store));
-    assert_eq!(audited(&store), [gone.clone(), back.clone()]);
+    assert_eq!(audited(&store), [gone, back]);
 
-    // The notice of a watch writes the same state, and only a change is a write.
+    // `callosum.paired_devices_watch` reports the same state through this function. It
+    // writes only when the state changes.
     let mut writes = store.subscribe_writes();
     writes.borrow_and_update();
     store.record_removal_from_account(true).unwrap();
@@ -1229,7 +1230,7 @@ fn a_removal_from_the_account_is_stored_and_audited_once_and_ends_with_a_recover
     store.record_removal_from_account(true).unwrap();
     assert!(!writes.has_changed().unwrap());
     assert!(removed(&store));
-    assert_eq!(audited(&store), [gone.clone(), back, gone]);
+    assert_eq!(audited(&store), [gone, back, gone]);
 
     let recovery_key = RecoveryKey::new([67; 32]);
     store

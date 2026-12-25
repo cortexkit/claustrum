@@ -79,9 +79,14 @@ async fn a_bots_permission_counts_only_while_the_computer_is_in_the_account() {
         own[0]
     );
     assert_eq!(f.store.fleet_held_record(&key).unwrap(), held);
-    assert_eq!(*f.reports.sent(), reports, "the signed record's answer stays");
+    assert_eq!(
+        *f.reports.sent(),
+        reports,
+        "the signed record's answer stays"
+    );
 
-    // Waiting for other computers would not help, so the removal is named, not the pause.
+    // If the fleet is paused too, the refusal and the list still give the removal as the
+    // reason: the pause ends by itself, and the permission would not count then either.
     f.intent_db()
         .execute(
             "INSERT INTO fleet_paused_fleets (fleet_id, paused) VALUES (?1, 1)",

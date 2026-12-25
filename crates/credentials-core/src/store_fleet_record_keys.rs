@@ -9,8 +9,7 @@ use crate::{
     audit::{AuditOp, AuditRecord},
     store::{
         append_audit_tx, approver_key::end_tap_key_tx, federation_store::write_setting_tx,
-        grant_revoke::finalize_before_recovery,
-        store_agent_secrets::secret_home_role_conn,
+        grant_revoke::finalize_before_recovery, store_agent_secrets::secret_home_role_conn,
     },
 };
 
@@ -153,16 +152,19 @@ impl EncryptedStore {
             .map_err(|_| SecretError::StoreError.body())?
     }
 
-    /// Store what Connected Devices' watch says about this computer's place in the account.
-    /// A change is a commit, and a commit wakes the fleet record carrier, so it counts at
-    /// once and records are evaluated anew without waiting for the next read.
+    /// Store what a notice of `callosum.paired_devices_watch` says about this computer's place
+    /// in the account. Every use of a permission reads the stored state, so a change counts at
+    /// once. The commit also wakes the task that reads Connected Devices and evaluates the
+    /// signed records again.
     pub fn record_removal_from_account(&self, removed: bool) -> Result<(), StoreOpError> {
         self.with_fleet_record_transaction(|tx| tx.set_removed_from_account(removed))
     }
 
     #[cfg(any(test, feature = "test-support"))]
     pub fn removed_from_account(&self) -> Result<bool, StoreOpError> {
-        self.store.with_conn(computer_was_removed).map_err(Into::into)
+        self.store
+            .with_conn(computer_was_removed)
+            .map_err(Into::into)
     }
 
     /// Do not even enter a write transaction on a failed or invalid read.

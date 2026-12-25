@@ -1217,7 +1217,11 @@ async fn a_join_card_waits_with_its_whole_list_while_the_computer_is_out_of_the_
 
     // An open card is taken back, because a yes would not count, and comes again later.
     rig.store.record_removal_from_account(true).unwrap();
-    assert!(rig.store.claim_fleet_join_card(JOIN + 3, true).unwrap().is_none());
+    assert!(rig
+        .store
+        .claim_fleet_join_card(JOIN + 3, true)
+        .unwrap()
+        .is_none());
     assert!(rig
         .guard
         .end_outdated_join_card(&rig.store, JOIN + 3)
@@ -1262,9 +1266,15 @@ async fn a_removed_computer_asks_for_no_bot_permission_and_takes_the_group_card_
     rig.give_bot(1, AGENT, "101", &["example-org/a"]).await;
     let installations = std::collections::BTreeMap::from([(
         101,
-        ["actions", "contents", "issues", "pull_requests", "workflows"]
-            .map(|name| (name.to_owned(), "write".to_owned()))
-            .into(),
+        [
+            "actions",
+            "contents",
+            "issues",
+            "pull_requests",
+            "workflows",
+        ]
+        .map(|name| (name.to_owned(), "write".to_owned()))
+        .into(),
     )]);
     let groups = |at| {
         rig.store

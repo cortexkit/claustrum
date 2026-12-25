@@ -63,8 +63,8 @@ pub mod transfer;
 
 pub use ingress::{
     callosum_lookup, carries_bearer, decode_paired_devices, decode_removed_from_account,
-    decode_self_member, is_federation_op, map_route_caller, member_id_for_static_key, HomeAnswer, HomeVault, Lookup, MappingGate,
-    RouteCaller,
+    decode_self_member, is_federation_op, map_route_caller, member_id_for_static_key, HomeAnswer,
+    HomeVault, Lookup, MappingGate, RouteCaller,
 };
 pub use outbound::{
     bind_identity, management_surface, OutboundClient, OutboundError, RouteCall, ADMIN_OP_BUDGET,

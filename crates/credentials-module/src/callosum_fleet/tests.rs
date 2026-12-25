@@ -3207,7 +3207,13 @@ fn a_devices_reply_says_whether_this_computer_was_removed_from_the_account() {
     assert_eq!(read(json!({"devices":[]})), Some(false));
     assert_eq!(read(own_devices(false)), Some(false));
     assert_eq!(read(own_devices(true)), Some(true));
-    for other in [json!(false), json!("true"), json!(1), json!({}), Value::Null] {
+    for other in [
+        json!(false),
+        json!("true"),
+        json!(1),
+        json!({}),
+        Value::Null,
+    ] {
         let mut body = own_devices(true);
         body["self"]["removed_from_account"] = other;
         assert_eq!(read(body.clone()), None, "{body}");
@@ -3247,7 +3253,7 @@ async fn a_notice_of_the_removal_counts_at_once_and_a_failed_read_keeps_it() {
     assert!(store.removed_from_account().unwrap());
 
     // Any other read that gets an answer brings the state up to date too.
-    store.record_fleet_caught_up(None, 1).unwrap();
+    store.fleet_name_current(FLEET).unwrap();
     keybook.read().await.send(Some(own_devices(false))).unwrap();
     while let Ok(Some(again)) = tokio::time::timeout(quiet, keybook.reads.recv()).await {
         again.send(Some(own_devices(false))).unwrap();

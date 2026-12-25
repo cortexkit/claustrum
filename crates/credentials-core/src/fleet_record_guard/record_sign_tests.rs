@@ -663,7 +663,11 @@ fn a_removed_computer_signs_no_record_of_any_kind() {
             .map(|_| ())
             .map_err(|refusal| (refusal.code, refusal.class))
     };
-    let usual = || records.each_ref().map(|record| sign(Some(&guard), &record_sign_input(record)));
+    let usual = || {
+        records
+            .each_ref()
+            .map(|record| sign(Some(&guard), &record_sign_input(record)))
+    };
     let before = usual();
     assert_eq!(before[1..3], [Ok(()), Ok(())]);
 

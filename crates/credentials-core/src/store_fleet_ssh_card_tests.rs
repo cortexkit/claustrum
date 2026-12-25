@@ -2296,3 +2296,20 @@ fn a_thousand_closed_requests_are_deleted_in_steps_and_what_recovery_needs_stays
     );
     assert_eq!(rows(&store, "secret_decline_cooldowns"), 0);
 }
+
+/// The callers of SSH signing never get a reason beside `not_found`.
+#[test]
+fn a_removed_computer_files_no_ssh_card_and_refuses_without_a_reason() {
+    let (_root, store) = setup("ssh-computer-removed", SSH_MACHINE);
+    let call = ssh_call();
+    let cards = || count(&store, "SELECT count(*) FROM secret_agent_cards");
+    store.record_removal_from_account(true).unwrap();
+    assert_eq!(
+        sign_at(&store, &call, NOW),
+        Err(SecretError::NotFound.into())
+    );
+    assert_eq!(cards(), 0);
+    store.record_removal_from_account(false).unwrap();
+    assert_eq!(sign_at(&store, &call, NOW), Ok(approval_required()));
+    assert_eq!(cards(), 1);
+}

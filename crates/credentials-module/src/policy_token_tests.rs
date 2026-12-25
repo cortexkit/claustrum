@@ -2810,7 +2810,10 @@ async fn policy_token_is_refused_on_a_removed_computer_and_given_again_after_its
         grants_refusal("grant_not_in_effect", "permanent")
     );
     rig.store.record_removal_from_account(false).unwrap();
-    assert_eq!(ask(&mut rig).await, grants_refusal("grant_paused", "transient"));
+    assert_eq!(
+        ask(&mut rig).await,
+        grants_refusal("grant_paused", "transient")
+    );
     rig.store.fleet_records_caught_up(GRANT_FLEET, 21).unwrap();
     assert_eq!(ask(&mut rig).await["token"], token);
     github.counts(1, 1);

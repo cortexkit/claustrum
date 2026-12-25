@@ -1502,7 +1502,7 @@ async fn approver_signs_a_card_and_the_second_key_after_one_question() {
     verified(&reply, &statement, &public_key);
     assert_eq!(
         rig.asked()[0]["summary"],
-        "Say yes to everyday things on your computers with one press, without this check."
+        "From now on, everyday permissions need only a press, without this check."
     );
 
     // A statement for a key that the vault no longer holds is refused before any question.

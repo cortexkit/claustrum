@@ -11600,7 +11600,7 @@ exactly the two keys that the vault holds now. Everything else is `text_not_sign
 before anybody is asked. There are two ways:
 
 - **Alone,** as `input_b64url` and as the only entry of `statements_b64url`. The question is
-  "Say yes to everyday things on your computers with one press, without this check."
+  "From now on, everyday permissions need only a press, without this check."
 - **Together with a card,** as `tap_statement_b64url`. `input` must then be a
   `fleet-signature/v1` or a `signature-list/v1`; with any other kind the call is
   `text_not_signable`. The person answers one question for both. It ends with "From then on,
@@ -11647,7 +11647,7 @@ of `input`.
 
 Recorded calls:
 [`approver-tap-key-v1`](../crates/credentials-module/tests/fixtures/approver-tap-key-v1/).
-The SHA-256 of its `SHA256SUMS` is `046b677f17c71e5cc02cf1b24f41c16939c6c011250f1cf34addf6489dccdc9e`.
+The SHA-256 of its `SHA256SUMS` is `247c33c14635d73d996e4df452c4c370936bf9278603fd51e9454fedf4ff74ef`.
 
 ### Fleet record guard (`fleet-guard/v1`)
 

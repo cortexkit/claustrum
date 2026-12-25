@@ -466,7 +466,7 @@ fn approver_tap_statement_is_signed_alone_for_the_two_held_keys_only() {
     let text = rig.read(&alone(statement.clone())).unwrap();
     assert_eq!(
         text.question(),
-        "Say yes to everyday things on your computers with one press, without this check."
+        "From now on, everyday permissions need only a press, without this check."
     );
     let signed = rig
         .store
@@ -645,6 +645,15 @@ fn approver_tap_sentence_always_ends_the_question_whole() {
     );
     let bot = ask(texts::permission(fp, texts::one_bot()));
     assert!(bot.contains(" Allowed: Change, Read"), "{bot}");
+
+    // No text runs into the sentence.
+    for (kind, text) in texts::every_kind(fp) {
+        if kind.starts_with("permission-") || kind.starts_with("card-") {
+            let question = ask(text);
+            let before = question.strip_suffix(SENTENCE).unwrap();
+            assert!(before.ends_with('.'), "{kind}: {question}");
+        }
+    }
 
     // A long card: 32 permissions with long names, for a Fonso and its workers.
     let long = (0..32)

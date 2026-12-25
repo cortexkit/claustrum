@@ -166,7 +166,7 @@ pub fn tap_key_statement(fingerprint: &str, tap_public_key: &[u8]) -> Vec<u8> {
 
 const TAP_KEY_STATEMENT: &str = "ck-tap-key/v1";
 const TAP_KEY_QUESTION: &str =
-    "Say yes to everyday things on your computers with one press, without this check.";
+    "From now on, everyday permissions need only a press, without this check.";
 /// Ends the question about a card when the second key is approved with it.
 const TAP_KEY_ENDING: &str = " From then on, everyday permissions need only a press.";
 
@@ -605,6 +605,9 @@ fn permission_card(
                 .collect();
             parts.push(words(" Allowed: "));
             parts.push(Detail(labels.join(", ")));
+            if with_tap_key {
+                parts.push(words("."));
+            }
         }
         return Ok(card_question(first, rows.len(), parts, with_tap_key)?);
     }

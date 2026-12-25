@@ -343,7 +343,7 @@ another (`deposit` and `account_token` are described in sections 11 and 12):
 | `open` | `credential.open` with a KEM key; the row (without identity) in `list_scoped` | the token, `sign` |
 | `list` | the row in `list_scoped` WITH its identity (`account_id`, `person_id`, `org_id`, `email`, `org_name` where present) and `refresh_adapter` | every other operation: no token, no status, no key use, no report |
 | `seal` | `credential.seal` with a KEM key; the row (without identity) in `list_scoped`. **Exact selector only** | the token, `public_key`, `sign`, `open` |
-| `policy_token` | [`credential.policy_token`](#policy-narrowed-github-token) limited by signed policy or fleet grants according to mode and `credential.installation_repositories` for discovery, on one GitHub App credential. Each method enforces its partner allowlist. **Exact selector only** | `get_scoped` or any other `read` authority |
+| `policy_token` | [`credential.policy_token`](#policy-narrowed-github-token) limited by approved fleet grants and `credential.installation_repositories` for discovery, on one GitHub App credential. Each method enforces its partner allowlist. **Exact selector only** | `get_scoped` or any other `read` authority |
 | `installation_token` | `credential.installation_token` for `reserved:entorhinal` on `opaque:cortexkit-github` (§ 16b). **Exact selector only** | `get_scoped`, `policy_token`, or the GitHub picker reads |
 | `account_identity` | [`account.identity`](#121-account-identity-accountidentity) with audience `cortexkit-account` | token issuance, signing, or any credential read |
 
@@ -1261,12 +1261,9 @@ A local `github_app:<slug>` row covered by `read` or `list` carries
 refresh has recorded these values from the matched installation. A vault-created
 App carries the pair from creation, plus `created_by: "vault"`, an integer
 `created_at_ms` (Unix epoch milliseconds), and `agent` (the Fonso's registry id).
-A hand-added App carries the same three members once the operator records its owner
-from the active signed bot permission policy (`admin.github_app_record_fonsos`).
-`created_by: "vault"` therefore means that the vault attests the owner, either from
-creating the App or from the signed policy; it does not say that the vault created
-the App. `created_at_ms` is when the vault recorded the owner: at creation, or when
-the operator recorded it.
+An App whose owner was recorded by an earlier release also keeps its attestation.
+`created_by: "vault"` means the vault attests the owner; it does not specify how
+the App was made. `created_at_ms` is when the owner was recorded.
 The three attestation members are either all present or all absent; the Rust
 client rejects partial or ill-typed attestations. `app_id` is the App's ID, not
 the installation's ID, and is a canonical decimal string (`[1-9][0-9]*`).
@@ -2621,8 +2618,7 @@ While it is locked, the vault:
   in the shape that operation's refusals already have: `result.error.{code, class}`; one
   `results[i].error` for each item of `credential.get_many`; also `message` for
   `operator.op`, `sync.resolve`, `login.*`, `gateway.create`, `apikey.create` and
-  `key.create`; an `Error` frame with `detail.class` for `federation.manifest_watch`. A
-  subscription is refused once and not held;
+  `key.create`. A subscription is refused once and not held;
 - refuses `admin.challenge` and `admin.op` with an `admin_refused` `Error` frame whose
   message is `vault_locked/transient`;
 - refuses its agent-data service with that role's own code, `unavailable`;
@@ -3525,11 +3521,8 @@ answer uniform `not_found`. Only a federation member channel can invoke these op
 | `federation.secret_revoke_flow_grants` | Mutate | Revoke a member vault's flow grants for one flow install. |
 | `federation.secret_grant_states` | Query | Report whether this computer serves the grants a member vault keeps copies of; writes nothing and holds no material. |
 
-The manifest read and watch in §17 also use these channels. Other unlisted methods
-on member channels answer `not_found`, except for the retired `federation.remote_watch`
-and `federation.manifest_report_active`: those answer classless `unknown_method`
-on mapped member and ordinary routes and are no longer declared. Refused channels
-still answer uniform `not_found` for every method. `handle` or
+An unknown method on a mapped member or ordinary route answers classless
+`unknown_method`. Refused channels still answer uniform `not_found` for every method. `handle` or
 `enrollment_token` params are `invalid_params`, never resolved. Federation ops
 on any non-federation channel (including `callosum-self`, a granted reserved module, or
 any channel with the gate off) are `not_found`. `secret.home` is declared beside the
@@ -4814,10 +4807,10 @@ with the caller, the gates or the stored state.
 
 The paired-device operations include `secret.phone_keys_register`, `secret.deposit_keys`,
 `secret.deposit`, `key.deposit`, `connect.describe`, `secret.approve`,
-`manifest.approve`, `secret.list`, `secret.delete` and `secret.revoke_grant`.
+`secret.list`, `secret.delete` and `secret.revoke_grant`.
 `secret.deposit` and `key.deposit` remain phone-only; an app route gets NF on those
 two writes, even with both keys registered. `secret.deposit_keys` is a shared read.
-For `secret.approve`, `manifest.approve`, `secret.list`, `secret.delete`, `secret.home`,
+For `secret.approve`, `secret.list`, `secret.delete`, `secret.home`,
 `access.approve` and `connect.describe`, a non-approver route
 without the trusted desktop stamp gets the operator-carrier refusal (OCR) instead
 of uniform `not_found` (NF). Phone-gate refusals stay as shown.
@@ -5357,7 +5350,6 @@ itself. It skips the role check for them, so `secret_home_elsewhere`,
 
 On a remote-role vault the other operations still refuse with the role refusal in fleet
 mode: `secret.approve` (phone and confirmed desktop),
-`manifest.approve`,
 `recovery.passkey_seal_phone` and `admin.secret_put`. Each operation reads the mode in
 the same transaction as its work. A vault still in forwarded mode answers exactly as the
 table above says.
@@ -5473,9 +5465,9 @@ is unmarked; an invalid present value also produces one warning at bind.
 
 Before request grammar, pairing lookup or signed-envelope parsing, an unmarked
 phone route receives permanent `phone_not_attested` for
-`secret.phone_keys_register`, `secret.approve` (Fonso and flow),
-`secret.delete` (both the statement request and signed commit), and
-`manifest.approve`. These refusals write nothing, including pairing observations,
+`secret.phone_keys_register`, `secret.approve` (Fonso and flow), and
+`secret.delete` (both the statement request and signed commit). These refusals
+write nothing, including pairing observations,
 diagnostics and audit rows. A valid signature from an already registered key does
 not replace the route mark, and a second route from the same fingerprint needs
 its own mark.
@@ -6067,7 +6059,7 @@ as before. All other checks, their order and the replies are the same for both f
 | a signature over the envelope alone sent with `digests`, or a signature over a list sent without them | whole-envelope `approval_invalid` |
 | the vault has not switched to fleet permissions | whole-envelope `approval_invalid` |
 
-Only `secret.approve` takes `digests`. `secret.approve_batch`, `manifest.approve`,
+Only `secret.approve` takes `digests`. `secret.approve_batch`,
 `access.approve` and the `secret.delete` commit refuse the member with
 `invalid_params`. An answer that comes to the vault through the Approvals feed has no place for
 the list either: it has one signed thing, and an envelope signed in a list there is a void
@@ -7308,15 +7300,8 @@ the message is fixed text and never echoes the request.
 | `secret_basic_auth_disabled` | `permanent` | result error | creating a Basic sign-in secret while `secret.basic_auth` is off or unreadable |
 | `secret_local_programs_disabled` | `permanent` | result error or refused `secret.approve` item | creating or depositing a local-program secret, or approving a local-program item, while `secret.local_programs` is off or unreadable |
 | `pairing_unavailable` | `transient` | result error | callosum did not answer the pairing lookup within the 1,500 ms budget |
-| `manifest_setup_incomplete` | `permanent` | result error | `manifest.approve` only (§17): the home lacks an active configured policy root, a stored manifest version or its own federation member id |
-| `superseded` | `permanent` | result error | `manifest.approve` only (§17): a newer manifest version was stored after the proposal was made |
-| `expired` | `permanent` | result error | `manifest.approve` only (§17): the proposal, or the envelope's `issued_at_ms`, reached `expires_at_ms` |
+| `expired` | `permanent` | result error | `access.approve`: the request expired |
 | `already_decided` | `permanent` | result error | `access.approve`: the request was declined or a different envelope already decided it |
-| `policy_too_large` | `permanent` | result error | `manifest.approve` only (§17): the successor policy exceeds the signing input limit or the policy document limit |
-| `policy_binding_conflict` | `permanent` | result error | `manifest.approve` only (§17): a conflicting GitHub App identity, invalid successor policy, or disagreement with the proposed manifest's bindings |
-| `policy_identity_agent_mismatch` | `permanent` | result error | `manifest.approve` only (§17): a GitHub App in the successor policy is attested for a different Fonso |
-| `policy_frozen` | `permanent` | result error | `manifest.approve` is disabled while bot permissions are moving to grants; finish or cancel the move first |
-| `grants_mode` | `permanent` | result error | `manifest.approve` is unavailable after the switch to grants |
 | `pending_limit` | `transient` | result error | too many live approval requests (8 per mapped scope, 64 in total), or in fleet mode the person declined this Fonso and secret less than 60 seconds ago (then with `reason: "declined"` for AFT and Cerebellum) |
 | `grant_revocations_pending` | `transient` | result error | the vault is applying delayed removals after startup, account change or a recovery; nothing was released |
 | `store_error` | `transient` | result error | a store or audit-commit failure; nothing changed and nothing was released |
@@ -8243,223 +8228,13 @@ Producer-generated vault replies for these picker reads are pinned in `crates/cr
 The adjacent `SOURCE` records the upstream commit and SHA-256. Synthetic cases cover
 local admission and scope checks as well as relay refusals not in the recording.
 
-## 17. GitHub manifest bindings and activation
+## 17. GitHub bot approval cards
 
-This section publishes the contract before its implementation and generated samples.
-It adds no golden blocks or vectors. Consumers call these operations by method name
-over the ManagementSurface; `packages/client/src/index.ts` remains unextended.
-
-### Admission, kinds and wire forms
-
-| Operation | Kind | Admitted caller | Exact params |
-|---|---|---|---|
-| `manifest.propose_binding` | Mutate | `reserved:plexus` | `{agent_id, app_id, app_slug, repo}` |
-| `manifest.propose_bindings` | Mutate | `reserved:plexus` | `{agent_id, app_id, app_slug, repos}` |
-| `manifest.propose_groups` | Mutate | `reserved:plexus` | `{}` |
-| `manifest.approve` | Mutate | paired approver route, through the paired-device pipeline | `{envelope_b64url, signature_b64url}` |
-| `manifest.latest` | Query | `reserved:aft` | `{}` |
-| `manifest.watch` | Query, held subscription (`WATCH` delivery) | `reserved:aft`, `reserved:plexus` | `{}` |
-| `manifest.report_active` | Mutate | `reserved:aft` | `{version, payload_sha256, verdict, reason}` |
-| `manifest.active_status` | Query | `reserved:plexus` | `{version}` |
-
-Callers outside an operation's admitted principal receive the uniform `not_found`,
-indistinguishable from an unknown id. Admission precedes parameter decoding. Params
-are closed objects: an unknown field, wrong type or invalid grammar is a transport
-`Error` frame with `code: "invalid_params"` and **no class**, not a domain refusal.
-Every other refusal is a `Response` with `result.error.{code, class}`; additional
-fields, such as `remedy_member`, sit beside `code` and `class`. Successes are
-`Response` results. The domain-refusal table below does not replace this transport
-distinction (§ 1a).
-
-The manifest home is the home for Fonso secrets, not a separate setting. A `Single` or
-`Home` vault serves all eight operations locally. A `Remote` vault serves report_active
-locally and forwards latest and watch. It refuses the three propose operations and active_status with `not_found`, and
-gives approve the phone pipeline's `secret_home_elsewhere` with `remedy_member`
-naming the home, before checking phone registration. `RemoteSetupIncomplete`
-refuses latest, watch and report_active with `remote_setup_incomplete`/`permanent`
-and `remedy_member`, refuses the three propose operations and active_status with `not_found`, and gives
-approve the phone pipeline's `remote_setup_incomplete` (with `remedy_member` when
-the self id is set). An unreadable role gives `store_error`/`transient`.
-
-For forwarding, the member calls the home's `fed:<fp>:claustrum` surface using
-`federation.manifest_latest` (Query, unary) and `federation.manifest_watch` (Query,
-held subscription with `WATCH` delivery). The home admits these under the same pairing and `secret_use`
-member-grant checks as forwarded secret operations. A caller without membership
-or the grant receives uniform `not_found`; for the federation watch this is a
-terminal `Error` frame with `detail.class: "permanent"`. An unreachable home gives
-`home_unavailable`/`transient`. `CANCEL` ends a live watch, including an open still
-checking its pairing, with the same terminal `ERROR` as `auth.watch_scoped`.
-Both operations are declared in the peer-sharing `vault` share.
-
-`manifest.one_tap` applies only to `policy` mode, where it decides whether one
-approval on a phone may replace the signing ceremony. In `grants` mode nothing is
-signed with the policy root, so the setting has no effect and turning it on is
-refused `grants_mode`:
-see [Proposing a repository in grants mode](#proposing-a-repository-in-grants-mode).
-It is **off by default**. Missing means off; a malformed setting
-is unreadable and treated as off. After the principal check, while the setting is
-off in `policy` mode, `manifest.propose_binding` refuses `one_tap_disabled`/`transient` before any
-outbound call, emitting no statement and writing no row. Every other manifest
-operation works regardless, including approval of an already-pending proposal,
-latest, watch, report_active, active_status, import and sign. The operator controls
-the setting with `ck auth manifest one-tap on|off|status`; a real change writes
-one audit row and repeating the current value writes none.
-
-### Proposing one repository
-
-`manifest.propose_binding` accepts exactly:
-
-- `agent_id`: 1–128 bytes from `[A-Za-z0-9_-]`.
-- `app_id`: a positive integer.
-- `app_slug`: 1–100 bytes from `[a-z0-9-]`, GitHub's App slug alphabet.
-- `repo`: `owner/name`, each part 1–100 characters from `[A-Za-z0-9._-]`, neither
-  `.` nor `..`.
-
-Grammar is checked before any outbound call. In `policy` mode the home needs an
-active configured policy root (`policy_root_credential`; legacy
-`signing:gh-manifest-root:1` on migrated installs), a stored manifest version and
-its own federation member id. Otherwise propose or approve refuses
-`manifest_setup_incomplete`/`permanent`. If the one-tap setting is also off,
-propose refuses `one_tap_disabled`. In `grants` mode propose needs none of these.
-
-A proposal has a 60 s deadline. Exhaustion during the identity check gives
-`identity_unavailable`; later exhaustion gives `github_unavailable`, with nothing
-written. The final write transaction checks the deadline once it holds the writer:
-if not admitted it refuses `github_unavailable` without writing; once admitted it
-commits and returns its reply even if the deadline passes. The caller awaits that
-transaction without a timeout. Checks run in this order, comparing repository
-names ASCII-case-insensitively:
-
-1. **Identity.** Call Entorhinal's `agent.github_identity` with `{agent_id}`.
-   Only an `app` identity with equal `app_id` and `app_slug` and
-   `credential_ref == "github_app:" + app_slug` passes. A null identity,
-   `user_token`, mismatched fields, or Entorhinal's `unknown_agent`, `gone` or
-   `invalid_request` gives `identity_mismatch`; an unreachable Entorhinal gives
-   `identity_unavailable`. The identity reply's per-process `incarnation` is
-   decoded, never refused. The vault also refuses `identity_mismatch` if the App
-   record is attested to a different Fonso.
-2. **Installation.** Read the active `github_app:<app_slug>` record, mint an
-   installation token and read that installation's GitHub `permissions` map from
-   the same `/app/installations` record. The token stays in memory; this check
-   changes no credential or audit row. Read installation repository pages of 100,
-   beginning at page 1. On page 1, selection `all` gives `installation_all` and
-   `total_count > 1,000` gives `installation_too_large`, before further pages.
-   Stop when the repository is found or the accumulated count equals page 1's
-   `total_count`. Only a complete listing establishes absence (`not_installed`),
-   as does the adapter's `NotInstalled` outcome. Several installations, a
-   mismatched installation or a suspended installation gives
-   `installation_unusable`. A present but unusable local App record also gives
-   `installation_unusable`. An empty page before completion, a changed
-   `total_count`, more entries than that count, repeated repository names that
-   prevent proving completeness, or ten pages without either a
-   match or completion gives `github_unavailable`. So does any other request,
-   transport, timeout or decoding failure, including 401, 403, 404, 429 and 5xx.
-   The matched repository's GitHub `full_name` casing is the binding key from
-   here on.
-3. **Existing binding.** If the newest manifest already binds that repository to
-   the same Fonso, refuse `already_bound` with `{version, manifest_sha256}` of
-   that newest version; a binding to another Fonso gives `bound_to_other_agent`.
-4. **Base freshness.** Any non-retired activation reporting a version greater
-   than the newest stored version gives `stale_base`.
-5. **Reproducibility.** If re-serializing the newest version does not reproduce
-   its bytes exactly, refuse `not_reproducible`.
-
-Build N+1 from the newest stored version N by incrementing `manifest_version`,
-setting `issued_at_unix_secs` to now and appending `"<full_name>": "<agent_id>"`
-as the last key in `bindings`, using the same serialization. No other manifest
-content changes. The write transaction rechecks that this vault is still the home.
-It refuses `stale_base` without writing if N is no longer newest or an activation
-is ahead of N. Return an unexpired pending proposal for the same `(agent_id, repo)`
-if the App id, slug and installation permissions are unchanged. If those inputs
-changed, supersede the pending proposal and insert a new one. If it reached its
-expiry, mark it expired and insert a replacement in the same transaction. Storing any new
-manifest version supersedes all pending proposals whose base is older, including
-after import or operator signing.
-
-The success result is exactly
-`{status: "approval_required", proposal_id, statement_b64url, manifest_version, manifest_sha256, expires_at_ms}`.
-`proposal_id` is a ULID. The proposal expires 24 h after creation.
-
-#### Proposing a repository in grants mode
-
-The modes differ in what authorizes a repository. In `policy` mode it is a
-manifest signed by the policy root; the one-tap setting lets an approval on a phone
-start that signing. In `grants` mode it is the grant card a person approves, and no
-root key signs anything. So in `grants` mode the one-tap setting, a policy
-root, a manifest, a policy and the vault's own federation member id have no effect
-on proposing, filing, approving, listing or serving a bot permission. A vault that
-has none of them takes a proposal through to an issued token, and never refuses
-`one_tap_disabled` or `manifest_setup_incomplete`.
-
-`manifest.propose_binding` keeps the same parameters and its home, identity and
-installation checks. It builds neither a manifest nor a manifest
-binding statement, and does not check the newest manifest for a binding,
-`stale_base` or `not_reproducible`.
-
-The write transaction reads the mode again and decides. An insertion prepared in
-policy mode but serialized after the switch writes no manifest proposal; the vault
-continues it once through the grants-mode path, whatever the one-tap setting or
-root is by then. If the transaction finds `policy` mode after an earlier check found
-`grants`, it writes nothing and gives policy mode's refusals in their usual order:
-`one_tap_disabled`, then `manifest_setup_incomplete`. If neither applies it gives
-`store_error`/`transient`, and a retry runs in policy mode. One-tap or
-manual approval of a pre-switch proposal is refused `grants_mode`/`permanent`
-after the switch.
-
-The recorded bot holder must be non-null and equal `agent_id`, else
-`holder_not_bound`/`permanent`. The vault's current fleet must have an id, else
-`fleet_unnamed`/`transient`, with nothing written: a grant belongs to one fleet, and
-a retry works once Agents and Projects has named it. A computer that was
-[removed from the account](#a-computer-that-was-removed-from-the-account) gets the same refusal
-until it is back. If the holder's pause-independent inventory
-covers every pair in Read, Change and Send for this repository, even across
-multiple grants, the success result is `{status:"already_bound"}`. A repository that
-permission cards can't name gives `repository_unsupported`/`permanent`; owners that a
-company manages (`anna_acme`) can be named since `cingulate-grant` 0.4.1. Another
-holder's winning inventory (including paused rows) gives
-`bound_to_other_agent`/`permanent`. A `pending` or `filed` proposal of another
-holder that asks for this repository gives
-`repository_pending_other_agent`/`permanent`.
-
-Otherwise the repository joins the bot's [one open card](#one-card-for-each-bot).
-If that card already asks for it, the answer is that card. If not, the vault files
-a new card for the open card's repositories and this one, and withdraws the card it
-replaces. Two open cards stay as they are, and the answer names them although the
-repository is not on them: a card that the person has answered but whose signed
-record has not arrived, and a card that already has 64 repositories. A later call
-asks for the repository. This operation never takes a repository off the open card.
-It ignores the declined repositories of the newer operation, so a declined
-repository is asked for again, and it never clears them.
-
-A card is a `grant-payload/v2` grant with one row for each repository, in name
-order. A row names the holder, bot and repository, the groups Read, Change and Send, and
-each group that GitHub vocabulary v1.5 adds (Cancel and repeat test runs, Start test runs
-and releases) if the App's installation has the GitHub permissions that the group needs:
-`actions: write`. A repository whose card was approved without an added group is
-`already_bound` all the same. The grant has
-`decision:"use"`, no replacements, and no grant expiry. The card and delivery window
-last 24 hours from creation and the record targets only this computer. The Result is exactly
-`{status:"pending", proposal_id, grant_id, card_id}`, with `card_id:null` until
-known. Neither success contains manifest fields. The CLI prints the same fields.
-
-A proposal is `pending`, then `filed`, then ends `applied`, `declined`, `expired`,
-`failed`, `withdrawn` or `superseded`. It can end from `pending` when the guard
-accepts its signed grant or the answer feed arrives before the filing reply. A
-permanent filing or delivery refusal can end it `failed`. After the delivery deadline
-it expires. `withdrawn` means that the vault took the card back; if its signed grant
-still arrives, the grant applies and the proposal becomes `applied`. `superseded`
-means that the bot's App or its Fonso was replaced; a late signed grant is refused.
-Only `pending` or `filed` proposals are reused for the same Fonso
-and App. After an end state the vault checks coverage again; if it is not
-already bound, the next proposal gets a new `proposal_id` and `grant_id`, even
-if the feed for a subsequently revoked grant has not caught up.
-
-Filing claims the attempt in a transaction only while the matching proposal is
-open and within its window; a late reply cannot update an ended proposal. If
-the Cingulate capability is unavailable or the filing reply is lost, the
-proposal stays open and the next call for the same card retries with the same
-deduplication key. There is no timer for filing retries.
-See the [proposal replies and filing sample](../crates/credentials-module/tests/fixtures/bot-grants-switch-v1/#cases).
+`manifest.propose_bindings` and `manifest.propose_groups` are Mutations for
+`reserved:plexus`, on the vault that holds the Fonso secrets. Admission precedes
+parameter decoding. Invalid parameters are a transport `Error` with code
+`invalid_params` and no class. Other refusals are `Response` frames with
+`result.error.{code, class}`. A non-admitted call receives uniform `not_found`.
 
 #### One card for each bot
 
@@ -8470,18 +8245,20 @@ with an empty list and without a change. It does not
 call when it could not read the installation or when the Fonso lives on another
 computer, so an empty list always means that there are none.
 
-The operation exists only in `grants` mode on the vault that holds the Fonso secrets.
-In `policy` mode and on any other vault it answers `not_found`/`permanent`. Its params
-are exactly:
+The parameters are exactly:
 
-- `agent_id`, `app_id`, `app_slug`: as for `manifest.propose_binding`.
+- `agent_id`: 1–128 bytes from `[A-Za-z0-9_-]`.
+- `app_id`: a positive integer.
+- `app_slug`: 1–100 bytes from `[a-z0-9-]`.
 - `repos`: the complete list of `owner/name`, each time: every repository that the App
   can see and that has no permission yet, without archived ones. 0 to 64 names. Two
   names that differ only in case are the same name, and a repeated name is
   `invalid_params`, as is a 65th.
 
-The vault checks the identity and the recorded holder as `manifest.propose_binding`
-does. If `repos` is not empty, it then reads the App's installation from GitHub once.
+The vault checks Entorhinal’s `agent.github_identity` for the supplied Fonso. The
+reply must be an App identity with the same id, slug and `github_app:<app_slug>`
+credential reference, and the vault’s recorded App holder must be that Fonso.
+If `repos` is not empty, the vault reads the App’s installation from GitHub once.
 Both selections, `selected` and `all`, are accepted, because a person approves every
 repository on the card. An empty list asks nothing of GitHub, so the card of an App
 that is gone from GitHub can still be taken back. `fleet_unnamed` also applies only to
@@ -8531,10 +8308,9 @@ The result is exactly:
 name as requested. `status` is `pending`, or `none` when no card is open; with `none` the
 three ids are absent. `card_id` is `null` until the vault knows the card's id.
 
-A refusal of the whole call changes nothing, and an open card stays as it is. The codes are
-those of `manifest.propose_binding`, listed under
-[domain refusals](#domain-refusals). `not_installed` for the whole call means that the App
-has no installation at all.
+A refusal of the whole call changes nothing, and an open card stays as it is. See
+[domain refusals](#domain-refusals). `not_installed` for the whole call means that
+the App has no installation at all.
 
 The vault takes a card back with `consent.withdraw` on the route that files cards, and the
 card disappears on every device. If the person answered it first, the answer counts: an
@@ -8551,9 +8327,8 @@ See the [recorded replies](../crates/credentials-module/tests/fixtures/manifest-
 got their permissions. In GitHub vocabulary v1.5 these are Cancel and repeat test runs, and
 Start test runs and releases. Service Connections calls it at its regular look, after its
 calls of `manifest.propose_bindings`. A vault that serves it advertises
-`bot-group-proposals/v1`. Admission is as for `manifest.propose_bindings`: only
-`reserved:plexus`, only in `grants` mode, and only on the vault that holds the Fonso secrets.
-The params are an empty object; anything else is `invalid_params`.
+`bot-group-proposals/v1`. Admission is as for `manifest.propose_bindings`. The
+parameters are an empty object; anything else is `invalid_params`.
 
 The vault takes every live permission of a bot in a repository that lacks one of these
 groups, and drops:
@@ -8610,214 +8385,6 @@ leaves the open card as it is.
 
 See the [recorded replies](../crates/credentials-module/tests/fixtures/manifest-propose-groups-v1/).
 
-### Statement and proposer-filed consent card
-
-The decoded `statement_b64url` is RFC 8785 JCS (JSON Canonicalization Scheme)
-UTF-8 bytes with fields **exactly**
-`{v, proposal_id, agent_id, app_slug, repo, installation_permissions, manifest_version, manifest_sha256, prior_version, prior_sha256, expires_at_ms}`.
-`v` is `ck-manifest-binding-statement/v1`. `repo` uses GitHub `full_name` casing;
-`prior_version` and `prior_sha256` identify the base. `installation_permissions`
-is the bot installation's GitHub permission map exactly as returned for that
-installation at proposal time. It has **1 to 64 entries**, every name matches
-`^[a-z][a-z0-9_]{0,63}$` (1 to 64 ASCII bytes), and every level is exactly `read`,
-`write` or `admin`. Keys are sorted as JCS sorts every object. The phone refuses
-statements outside these bounds, and the vault refuses to build them. An invalid
-map reaching `manifest.propose_binding` is refused before any proposal or audit
-row is written. The map is stored with the proposal so the phone
-never signs without seeing what the bot may do. The statement has no display
-names; the card renders the Fonso's name from `agent_id`.
-The statement and envelope use unpadded base64url; SHA-256 fields are lowercase
-hex digests of the exact bytes they name.
-
-The proposer, Plexus, files a Cingulate consent card from the propose reply:
-consent kind `manifest_binding`, answer field `manifest_binding_answer`, **one
-repository per card**, expiring at the statement's `expires_at_ms` (24 h).
-Plexus passes the statement through unchanged. Nothing in the vault calls
-Cingulate; the phone's signed envelope commits the vault-built statement and is
-the authority.
-
-### Approving the binding
-
-`manifest.approve` takes exactly `{envelope_b64url, signature_b64url}`: base64url
-encodings of the envelope bytes and the [paired approval signature](#secretphone_keys_register)
-over those bytes. The envelope is JCS with fields **exactly**
-`{v, proposal_id, statement_sha256, decision, device_fingerprint, issued_at_ms}`.
-`v` is `ck-manifest-binding-envelope/v1`; `decision` is `allow` only. A decline
-sends nothing to the vault. `statement_sha256` commits the exact statement bytes.
-
-The phone route must carry the recorded `peer_build: "production"` mark. Otherwise
-`phone_not_attested` is returned before parsing the envelope, with no store or
-audit changes, even for a valid signature from a registered phone.
-An app route instead checks the registered approval key against the current Callosum proof;
-a phone whose row says `attested_by: "android_key"` needs both.
-
-Domain separation runs both ways. `manifest.approve` refuses a non-manifest `v`
-with `approval_invalid` **before signature verification**.
-`secret.approve` refuses a manifest envelope at its strict parse, before its
-signature check, using its ordinary parse-failure refusal. Neither operation
-accepts the other's envelope even when a signature would otherwise verify.
-
-Approval runs inside the phone pipeline's single serializing write transaction.
-Pairing admission, the home-role refusal and the phone-registration check come
-first. Once the phone pipeline records when it last saw this phone, it keeps that
-record even for an exact replay or a refusal. A replay or refusal does not write proposals,
-manifests, policies or audit rows. Next comes `manifest_setup_incomplete`, then
-these checks in order:
-
-1. Strictly parse the envelope (including its `v`); require canonical bytes equal
-   to the received bytes, `device_fingerprint` equal to the route's fingerprint,
-   and a valid signature over the received bytes using the current pairing's
-   registered `approval_pub`. Any failure gives `approval_invalid`.
-2. Require a known `proposal_id`, the stored `statement_sha256`, and
-   `issued_at_ms >= created_at_ms − 120,000` (the approving device's clock may be up to
-   120 seconds behind). Re-derive the proposal commitments: the
-   statement hash matches its bytes; its proposal id, Fonso id, app slug, repo,
-   installation permissions and expiry match the stored proposal; its prior
-   version/hash identify the stored base; its new version is base + 1 and matches
-   the manifest bytes; and its manifest hash matches both the row and those
-   bytes. Require the manifest bytes to equal the build rule applied to the
-   stored base, using the proposal's repo and Fonso id and the new manifest's
-   `issued_at_unix_secs`. Even mutually consistent rewritten hashes, statement
-   and manifest must not authorize a second binding or any other change. Any
-   failure gives `approval_invalid`, before superseded/expired checks.
-3. For an already-approved proposal, only the stored envelope SHA-256 and device
-   fingerprint pair is an exact resend. Until the proposal's `expires_at_ms`, and at
-   least while `now <= issued_at_ms + 120,000`, return the first reply, including
-   after a restart. Any other envelope, or a later resend, gives `approval_invalid`.
-   For any other proposal, require `issued_at_ms` within 120,000 ms of now; outside
-   that window the answer is `approval_invalid`. So on a resend of the same bytes
-   before the proposal expires, `approval_invalid` means that this envelope was never
-   accepted.
-4. A superseded proposal, or a base version that is no longer newest, gives
-   `superseded`.
-5. An expired proposal, `now >= expires_at_ms`, or
-   `issued_at_ms >= expires_at_ms` gives `expired`.
-6. If a policy is stored, build the successor of the newest stored policy. If it
-   exceeds the signing input limit or the policy document limit, return
-   `policy_too_large`. Otherwise, a conflicting GitHub App identity, an invalid
-   successor policy or a mismatch with the proposed manifest's bindings gives
-   `policy_binding_conflict`. Both refusals leave the proposal pending.
-
-On success, the transaction signs the manifest with the configured policy root,
-writes the approval, signing and storage audit rows, stores the version with
-source `one_tap` and signed time now, marks the proposal approved with the envelope
-hash/fingerprint pair, and supersedes older-base pending proposals. The result
-is exactly `{status: "approved", proposal_id, version, manifest_sha256}`. A failed
-commit gives `store_error`; no signature is returned from approve. The root key
-signs only through this path or `ck auth manifest sign`; `credential.sign` refuses
-the root id in every address mode with uniform `not_found`, while
-`credential.public_key` still works. An exact Sign grant naming the root id cannot
-be created.
-
-### Reading and watching the newest version
-
-`manifest.latest {}` returns exactly
-`{version, envelope: {key_id, manifest_bytes, signature}}` for the newest stored
-version. These are the existing hand-off encodings: `key_id` is 16 lowercase hex
-digits, `manifest_bytes` is the manifest's UTF-8 text as a JSON string (not
-base64), and `signature` is standard base64 Ed25519 over those manifest bytes.
-Nothing stored gives `not_found`/`permanent`.
-
-`manifest.watch {}` holds a subscription. Its notices are exactly
-`{kind: "changed", epoch, seq, version, manifest_sha256}`. It sends `seq: 1`
-immediately with the newest version; `version` and `manifest_sha256` are both
-null when nothing is stored. Later notices occur only when a new version is
-stored. Epochs, sequence numbers, endings, one watch per route and the 64-watch
-cap follow `auth.watch_scoped` above: a process restart changes the epoch,
-sequence gaps require a fresh read, and normal held-stream endings use
-`STREAM_END`.
-
-A member holds one upstream `federation.manifest_watch` per home, opening it on
-the first local watch. It answers local `seq: 1` from the upstream's current
-notice and relays later notices under its own epoch and sequence numbers. If
-the upstream cannot be opened, the local watch ends with a terminal `Response`
-`home_unavailable`/`transient`. If the upstream is lost later, local watches end
-with `STREAM_END`; AFT then re-subscribes and reads `manifest.latest`. Older
-vaults answer `unknown_method` for manifest operations.
-
-### Reporting activation and checking readiness
-
-`manifest.report_active` takes exactly `{version, payload_sha256, verdict, reason}`:
-
-- `version`: a positive integer.
-- `payload_sha256`: 64 lowercase hex digits.
-- `verdict`: `valid` or `invalid`.
-- `reason`: a string of at most 512 characters for `invalid`, otherwise `null`.
-
-The reporting computer is the local vault's own federation member id, **never a
-param**. With no self member id, the report gives `secret_setup_incomplete`/`permanent`.
-The report commits both the vault's latest local report and its own activation row
-with `reported_at_ms`, without waiting for a hub connection. A lower
-version than its current one is still recorded and logs a tracing warning.
-Retired computers' reports are recorded without clearing `retired_at_ms`.
-
-Only the first `(member_id, version, verdict)` for a **stored** version writes
-an activation audit row, together with its deduplication row in the same
-transaction. Changes to reason or hash, repeats, and reports of unstored versions
-update the activation table only. There are at most two activation audit rows per
-member per stored version. The success result is exactly
-`{status: "recorded", member_id, version}`. Hub publication is separate from that
-reply. Retrying the same report writes no additional activation audit.
-
-#### Signed hub activation reports
-
-Each vault publishes its latest local report to `vault-manifest-active`, key
-`{computer_box}` (history 1, maximum value 16 KiB). The outer JSON is exactly
-`{v, body, signature_b64, key_id}` with `v: 1`. The `body` is a JSON string with
-exactly `box`, `member`, `version`, `manifest_sha256`, `verdict`, `reason`, and `seq`.
-The `manifest_sha256` and `verdict` fields come from `payload_sha256` and `verdict`
-in the local `manifest.report_active` request. Vault readers require `reason` to
-be `null` for `valid` and accept any string of 1 to 128 printable ASCII bytes
-(`0x20` through `0x7e`) for `invalid`. Writers publish `null` for `valid`. For
-`invalid`, they publish the reason from the Agent Foundational Toolkit (AFT)'s
-local `manifest.report_active` request if it meets that bound, or
-`"reported_invalid"` if the stored reason is missing or does not meet the bound.
-Writers do not publish the local timestamp. `seq` is a JSON integer token in
-`1..=9007199254740991`, with no sign, fraction, or exponent. The sequence is durable
-and increases for each new signed publication. The envelope and body reject
-unknown, missing or duplicate fields.
-
-The vault signs the UTF-8 bytes of `ck-vault-hub/manifest-active/v1`, followed by
-one `0x00` byte and the exact UTF-8 bytes of the `body` string, with the current
-`signing:fleet-record:1` Ed25519 key. The signature uses strict padded standard
-base64. A verifier uses the writer's announced `fleet_record_ed25519` only: the
-outer `key_id` must match that raw 32-byte public key, the KV key must equal
-`body.box`, and `body.member` must be the member currently bound to that box.
-Caller-directed `credential.sign` cannot sign decoded inputs starting with
-`ck-vault-hub/` on a fleet-record key.
-
-The Home records an authenticated report only for a currently paired, non-retired
-computer with a `secret_use` grant, and only for a `seq` newer than the last it
-accepted for that member and box under the current pairing. Losing admission,
-a confirmed delete or purge, or definite verification failure clears the derived
-report fields. A bucket reset clears the other computers' fields, and the same watch then
-reads every report in the bucket again. When the vault moves to a different hub, the
-Home also forgets the bucket's key-value revision numbers it has seen, but keeps accepted
-reports and their signed sequence high-water marks. A failed hub read or a watch with no
-value on open is not evidence of absence. The Home's own slot is never cleared
-by the hub collector. See the signed report and Node verifier in the
-[test samples](../crates/credentials-module/tests/fixtures/hub-wire-v1/).
-
-`manifest.active_status` takes exactly `{version}`. A version that is not stored
-refuses `unknown_version`/`transient`. Its success result has the following members:
-`{version, manifest_sha256, ready, computers: [{member_id, version, payload_sha256, verdict, reason, reported_at_ms}]}`.
-Once any Fonso policy has been stored, the result also includes `policy`: the
-policy paired with the requested manifest version as `{version, policy_sha256}`,
-or `null` if that manifest has no pair. The pair is reported whether or not the
-queried manifest is ready. While no policies are stored, `policy` is omitted.
-There is one entry per expected computer sorted by `member_id` bytes. A computer
-without a report has null report fields, not a missing entry. The expected set
-is the home's own member id, all members holding a `secret_use` grant and all
-members with an activation row, minus retired members. `ready` is true only for
-a non-empty set whose every entry reports exactly the requested version, its
-stored SHA-256 and `valid`. A non-self report counts only while the computer
-holds `secret_use`; a grant revoke makes its entry not ready at commit.
-
-Operator retirement removes a computer from this readiness population and is
-final; reporting never un-retires it. Retirement does not revoke delivery: a
-retired computer retaining `secret_use` can still read and watch. It may still
-record its own report locally, but the Home ignores it. Revoke the grant to stop delivery.
-
 ### Domain refusals
 
 All codes below are `Response` `result.error` refusals with the indicated class.
@@ -8827,692 +8394,10 @@ In addition, callers outside each operation's admitted principal receive uniform
 
 | Operation | Class | Codes and conditions |
 |---|---|---|
-| `manifest.propose_binding` | `permanent` | `not_found` (not the home); `manifest_setup_incomplete` (`policy` mode only); `identity_mismatch`; `not_installed`; `installation_all`; `installation_unusable`; `installation_too_large`; `installation_permissions_invalid` (permission map outside the statement grammar or bounds); `already_bound` with `{version, manifest_sha256}`; `bound_to_other_agent`; `not_reproducible` (`policy` mode only); `holder_not_bound`, `repository_unsupported` and `repository_pending_other_agent` (`grants` mode only) |
-| `manifest.propose_binding` | `transient` | `one_tap_disabled` (`policy` mode only); `fleet_unnamed` (`grants` mode only); `identity_unavailable`; `github_unavailable`; `stale_base`; `store_error` |
-| `manifest.propose_bindings` | `permanent` | `not_found` (not the home, or `policy` mode); `identity_mismatch`; `holder_not_bound`; `not_installed` (the App has no installation); `installation_unusable`; `installation_too_large`; `installation_permissions_invalid` |
+| `manifest.propose_bindings` | `permanent` | `not_found` (not the home); `identity_mismatch`; `holder_not_bound`; `not_installed` (the App has no installation); `installation_unusable`; `installation_too_large`; `installation_permissions_invalid` |
 | `manifest.propose_bindings` | `transient` | `fleet_unnamed`; `identity_unavailable`; `github_unavailable`; `store_error` |
-| `manifest.propose_groups` | `permanent` | `not_found` (not the home, or `policy` mode) |
+| `manifest.propose_groups` | `permanent` | `not_found` (not the home) |
 | `manifest.propose_groups` | `transient` | `grant_revocations_pending`; `github_unavailable` (the 60 s ran out before anything was written); `store_error` |
-| `manifest.approve` — phone preflight | `permanent` | `phone_not_registered`; `secret_home_elsewhere` with `remedy_member`; `remote_setup_incomplete` (with `remedy_member` when known), exactly as `secret.approve` |
-| `manifest.approve` — phone preflight | `transient` | `pairing_unavailable`; `store_error`, exactly as `secret.approve` |
-| `manifest.approve` — after preflight | `permanent` | `manifest_setup_incomplete`; `approval_invalid`; `superseded`; `expired`; `policy_too_large`; `policy_binding_conflict`; `policy_identity_agent_mismatch` |
-| `manifest.approve` — after preflight | `transient` | `store_error` |
-| `manifest.latest` | `permanent` | `not_found` (nothing stored, or forwarded without a grant at the home); `remote_setup_incomplete` |
-| `manifest.latest` | `transient` | `home_unavailable`; `store_error` |
-| `manifest.watch` — terminal `Response` | `permanent` | `not_found`; `remote_setup_incomplete` |
-| `manifest.watch` — terminal `Response` | `transient` | `home_unavailable` (a member's upstream could not be opened) |
-| `manifest.report_active` | `permanent` | `secret_setup_incomplete`; `remote_setup_incomplete` |
-| `manifest.report_active` | `transient` | `store_error` |
-| `manifest.active_status` | `permanent` | `not_found` (not the home) |
-| `manifest.active_status` | `transient` | `unknown_version` (version not stored); `store_error` |
-
-A refusal decided by the answering vault leaves `gh_manifests`,
-`gh_manifest_proposals`, `gh_manifest_activations`,
-`gh_manifest_activation_audits` and `audit_log` unchanged. Shared paths may still
-write the phone pipeline's pairing observation before a phone-op refusal, or the
-home's diagnostic row for a forwarded `not_found`; neither is a manifest state
-change.
-
-### Audit rows
-
-Every manifest state change writes its audit row in the same transaction. The
-subject is recorded in `credential_id`; `payload_hash` is lowercase SHA-256.
-Except for signing, the commitment frames each field in the listed order with
-its UTF-8 byte length as a little-endian u64 followed by its bytes (`push_field`);
-integers use decimal text.
-
-| Audit op | Records and subject | `payload_hash` commits |
-|---|---|---|
-| `gh_manifest_propose` | Proposal insertion; `gh-manifest-proposal\|<proposal_id>` | Framed `agent_id, repo, base_version, manifest_sha256, statement_sha256` |
-| `gh_manifest_proposal_state` | A proposal leaving pending; same proposal subject | Framed `from, to` |
-| `gh_manifest_sign` | One root-key signature; the configured policy root id | Plain manifest SHA-256, without field framing |
-| `gh_manifest_store` | Stored version; `gh-manifest\|<version>` | Framed `source, manifest_sha256` |
-| `agent_policy_sign` | One root-key signature; the configured policy root id | Plain policy SHA-256, without field framing |
-| `agent_policy_store` | Stored policy version; `gh-manifest\|<manifest_version>` | Framed `version, manifest_version, source, policy_sha256` |
-| `agent_policy_switch` | Switched to grants mode; `agent-policy-migration\|<policy_version>\|<grant_id>\|<row_count>` | Framed `policy_version, grant_id, row_count` |
-| `agent_policy_switch` | A vault that never held signed bot permissions began in grants mode; `authorization-mode\|grants\|new-vault` | Framed `grants, new-vault` |
-| `broker_action_withdraw` | Historical only: an older vault withdrew a pending bot action request at the switch; `broker-action\|<request_id>` | Plain statement SHA-256, without field framing |
-| `secret_permission_switch` | This vault's secret permissions moved from `forwarded` to `fleet`; `secret-permissions\|operator\|<run_id>` (actor `route-admin`) after `ck auth secret switch start`, `secret-permissions\|automatic\|<run_id>` (actor `vault`) when the vault moved by itself | Framed `fleet`, then `operator` or `automatic`, then the run id |
-| `gh_manifest_activation` | First audited report of a stored `(version, verdict)` per member; `gh-manifest-activation\|<member_id>` | Framed `version, verdict` |
-| `gh_manifest_retire` | Operator retirement; same activation subject | Framed `retired_at_ms` |
-| `gh_manifest_one_tap_set` | A real change to `manifest.one_tap`; no subject | Framed `true` or `false` |
-
-Older vaults also wrote `broker_action_request`, `broker_action_approve` and
-`broker_action_issue` for the GitHub App credential when they recorded a one-time
-request, its approval, or a token release for one approved leg. Those rows remain
-readable and verifiable after the old approval table is removed.
-
-### Producer-generated manifest samples
-
-These TEST-ONLY samples use fixed Ed25519 and P-256 keys, a fixed clock and
-proposal ULID. Process epochs and report timestamps are normalized to fixed
-values after validating their wire types. Regenerate only with
-`CK_EMIT_MANIFEST_VECTORS=1 cargo test --locked -p credentials-module
---features credentials-core/test-support --bin ck-claustrum
-manifest_binding_vectors_and_wire_goldens_are_producer_pinned`.
-The writer also updates `tests/vectors/manifest-binding-v1.json` and its
-`SHA256SUMS` entry. No sample key is trusted outside tests.
-
-<!-- manifest-binding-generated:start -->
-
-<!-- golden:manifest.active_status.not_ready -->
-```json
-{
-  "result": {
-    "computers": [
-      {
-        "member_id": "fed-computer:22222222222222222222222222222222",
-        "payload_sha256": "94cf894e17462cec09c737b042e3f2c42dbdd95ffdcae107b7b00bc7d9e6c8f3",
-        "reason": null,
-        "reported_at_ms": 1794355300123,
-        "verdict": "valid",
-        "version": 29
-      },
-      {
-        "member_id": "fed-computer:33333333333333333333333333333333",
-        "payload_sha256": null,
-        "reason": null,
-        "reported_at_ms": null,
-        "verdict": null,
-        "version": null
-      }
-    ],
-    "manifest_sha256": "94cf894e17462cec09c737b042e3f2c42dbdd95ffdcae107b7b00bc7d9e6c8f3",
-    "ready": false,
-    "version": 29
-  }
-}
-```
-
-<!-- golden:manifest.active_status.ready -->
-```json
-{
-  "result": {
-    "computers": [
-      {
-        "member_id": "fed-computer:22222222222222222222222222222222",
-        "payload_sha256": "94cf894e17462cec09c737b042e3f2c42dbdd95ffdcae107b7b00bc7d9e6c8f3",
-        "reason": null,
-        "reported_at_ms": 1794355300123,
-        "verdict": "valid",
-        "version": 29
-      },
-      {
-        "member_id": "fed-computer:33333333333333333333333333333333",
-        "payload_sha256": "94cf894e17462cec09c737b042e3f2c42dbdd95ffdcae107b7b00bc7d9e6c8f3",
-        "reason": null,
-        "reported_at_ms": 1794355300123,
-        "verdict": "valid",
-        "version": 29
-      }
-    ],
-    "manifest_sha256": "94cf894e17462cec09c737b042e3f2c42dbdd95ffdcae107b7b00bc7d9e6c8f3",
-    "ready": true,
-    "version": 29
-  }
-}
-```
-
-<!-- golden:manifest.approve.reply -->
-```json
-{
-  "result": {
-    "manifest_sha256": "94cf894e17462cec09c737b042e3f2c42dbdd95ffdcae107b7b00bc7d9e6c8f3",
-    "proposal_id": "01HF7YAT000000000000000001",
-    "status": "approved",
-    "version": 29
-  }
-}
-```
-
-<!-- golden:manifest.approve.request -->
-```json
-{
-  "method": "manifest.approve",
-  "params": {
-    "envelope_b64url": "eyJkZWNpc2lvbiI6ImFsbG93IiwiZGV2aWNlX2ZpbmdlcnByaW50IjoiMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTEiLCJpc3N1ZWRfYXRfbXMiOjE3OTQzNTUzMDAxMjMsInByb3Bvc2FsX2lkIjoiMDFIRjdZQVQwMDAwMDAwMDAwMDAwMDAwMDEiLCJzdGF0ZW1lbnRfc2hhMjU2IjoiZWFmNjA4ZmU2YWM5NDBkOTNmMjg5Yjg2YWUwNTE3YTM2ODM4YTVkOWQ4NGVlMTE5YmUxNDk1Y2YwZjViMTRlNiIsInYiOiJjay1tYW5pZmVzdC1iaW5kaW5nLWVudmVsb3BlL3YxIn0",
-    "signature_b64url": "MEQCIAZF7e1xy2QYfTHt43uKDjXtDfmdhMM9IVUPQ8Dw3H1pAiBZvyBy94PV9_AjDd9k8yMkXO9wuJQUo7G9FeqE63JWXg"
-  }
-}
-```
-
-<!-- golden:manifest.approve.resend -->
-```json
-{
-  "result": {
-    "manifest_sha256": "94cf894e17462cec09c737b042e3f2c42dbdd95ffdcae107b7b00bc7d9e6c8f3",
-    "proposal_id": "01HF7YAT000000000000000001",
-    "status": "approved",
-    "version": 29
-  }
-}
-```
-
-<!-- golden:manifest.cross.manifest_to_secret -->
-```json
-{
-  "reply": {
-    "result": {
-      "error": {
-        "class": "permanent",
-        "code": "approval_invalid"
-      }
-    }
-  },
-  "request": {
-    "method": "secret.approve",
-    "params": {
-      "envelope_b64url": "eyJkZWNpc2lvbiI6ImFsbG93IiwiZGV2aWNlX2ZpbmdlcnByaW50IjoiMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTEiLCJpc3N1ZWRfYXRfbXMiOjE3OTQzNTUzMDAxMjMsInByb3Bvc2FsX2lkIjoiMDFIRjdZQVQwMDAwMDAwMDAwMDAwMDAwMDEiLCJzdGF0ZW1lbnRfc2hhMjU2IjoiZWFmNjA4ZmU2YWM5NDBkOTNmMjg5Yjg2YWUwNTE3YTM2ODM4YTVkOWQ4NGVlMTE5YmUxNDk1Y2YwZjViMTRlNiIsInYiOiJjay1tYW5pZmVzdC1iaW5kaW5nLWVudmVsb3BlL3YxIn0",
-      "signature_b64url": "MEQCIAZF7e1xy2QYfTHt43uKDjXtDfmdhMM9IVUPQ8Dw3H1pAiBZvyBy94PV9_AjDd9k8yMkXO9wuJQUo7G9FeqE63JWXg"
-    }
-  }
-}
-```
-
-<!-- golden:manifest.cross.secret_to_manifest -->
-```json
-{
-  "reply": {
-    "result": {
-      "error": {
-        "class": "permanent",
-        "code": "approval_invalid"
-      }
-    }
-  },
-  "request": {
-    "method": "manifest.approve",
-    "params": {
-      "envelope_b64url": "eyJkZWNpc2lvbiI6ImFsbG93IiwiZGV2aWNlX2ZpbmdlcnByaW50IjoiMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTEiLCJkdXJhdGlvbiI6Im9uY2UiLCJncmFudF9leHBpcmVzX2F0X21zIjowLCJpc3N1ZWRfYXRfbXMiOjE3OTQzNTUzMDAxMjMsIml0ZW1zIjpbeyJyZXF1ZXN0X2lkIjoiMDFIRjdZQVQwMDAwMDAwMDAwMDAwMDAwMDEiLCJzdGF0ZW1lbnRfc2hhMjU2IjoiZWFmNjA4ZmU2YWM5NDBkOTNmMjg5Yjg2YWUwNTE3YTM2ODM4YTVkOWQ4NGVlMTE5YmUxNDk1Y2YwZjViMTRlNiJ9XSwidiI6ImNrLXNlY3JldC11c2UtZW52ZWxvcGUvdjEifQ",
-      "signature_b64url": "MEYCIQDDDWb9MS6QQpePnL-LikCFsRQyD3aE2G8vX648DUMsAQIhAO2etZbnlxx-zUkWJhkm8noT5mGSGLtQd48RtMKwVFG9"
-    }
-  }
-}
-```
-
-<!-- golden:manifest.envelope -->
-```json
-{
-  "approval_public_key_sec1_hex": "041e18532fd4754c02f3041d9c75ceb33b83ffd81ac7ce4fe882ccb1c98bc5896ea46c311c4e2ff40dd96a3653e6e45445d32dfe486eced75c7a90c6a18881c0a3",
-  "envelope": {
-    "decision": "allow",
-    "device_fingerprint": "11111111111111111111111111111111",
-    "issued_at_ms": 1794355300123,
-    "proposal_id": "01HF7YAT000000000000000001",
-    "statement_sha256": "eaf608fe6ac940d93f289b86ae0517a36838a5d9d84ee119be1495cf0f5b14e6",
-    "v": "ck-manifest-binding-envelope/v1"
-  },
-  "envelope_b64url": "eyJkZWNpc2lvbiI6ImFsbG93IiwiZGV2aWNlX2ZpbmdlcnByaW50IjoiMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTEiLCJpc3N1ZWRfYXRfbXMiOjE3OTQzNTUzMDAxMjMsInByb3Bvc2FsX2lkIjoiMDFIRjdZQVQwMDAwMDAwMDAwMDAwMDAwMDEiLCJzdGF0ZW1lbnRfc2hhMjU2IjoiZWFmNjA4ZmU2YWM5NDBkOTNmMjg5Yjg2YWUwNTE3YTM2ODM4YTVkOWQ4NGVlMTE5YmUxNDk1Y2YwZjViMTRlNiIsInYiOiJjay1tYW5pZmVzdC1iaW5kaW5nLWVudmVsb3BlL3YxIn0",
-  "envelope_utf8": "{\"decision\":\"allow\",\"device_fingerprint\":\"11111111111111111111111111111111\",\"issued_at_ms\":1794355300123,\"proposal_id\":\"01HF7YAT000000000000000001\",\"statement_sha256\":\"eaf608fe6ac940d93f289b86ae0517a36838a5d9d84ee119be1495cf0f5b14e6\",\"v\":\"ck-manifest-binding-envelope/v1\"}",
-  "signature_b64url": "MEQCIAZF7e1xy2QYfTHt43uKDjXtDfmdhMM9IVUPQ8Dw3H1pAiBZvyBy94PV9_AjDd9k8yMkXO9wuJQUo7G9FeqE63JWXg",
-  "test_only_private_scalar_hex": "0707070707070707070707070707070707070707070707070707070707070707"
-}
-```
-
-<!-- golden:manifest.latest.reply -->
-```json
-{
-  "result": {
-    "envelope": {
-      "key_id": "56fae12f77164627",
-      "manifest_bytes": "{\n  \"artifact_id\": \"gh-routing-manifest\",\n  \"manifest_version\": 29,\n  \"schema_floor\": 1,\n  \"issued_at_unix_secs\": 1794355300,\n  \"detectors\": [\n    {\n      \"name\": \"café 🦀\",\n      \"enabled\": true,\n      \"fallback\": null,\n      \"weight\": 1.5\n    }\n  ],\n  \"tiers\": {\n    \"write\": [\n      \"push\"\n    ],\n    \"read\": []\n  },\n  \"api_rules\": [],\n  \"canonicalization\": {\n    \"z_last\": false,\n    \"a_first\": \"line\\nfeed\"\n  },\n  \"repository_sections\": [],\n  \"bindings\": {\n    \"Zulu/Existing\": \"agent_1111111111111111\",\n    \"Alpha/Other\": \"agent_2222222222222222\",\n    \"cortexkit/opencode-sidebar\": \"agent_3333333333333333\",\n    \"Octo-Owner/New-Repo\": \"agent_4444444444444444\"\n  },\n  \"worker_reads\": []\n}\n",
-      "signature": "iAD7y8ZFicBY9GkwqxcjiPE4QcROuTZ3Cc7NR5vILApdY5BR6jUEMCOzNTaZ5gCXuhWodNffXAUm8rAGa15dAQ=="
-    },
-    "version": 29
-  }
-}
-```
-
-<!-- golden:manifest.propose.reply -->
-```json
-{
-  "result": {
-    "expires_at_ms": 1794441700123,
-    "manifest_sha256": "94cf894e17462cec09c737b042e3f2c42dbdd95ffdcae107b7b00bc7d9e6c8f3",
-    "manifest_version": 29,
-    "proposal_id": "01HF7YAT000000000000000001",
-    "statement_b64url": "eyJhZ2VudF9pZCI6ImFnZW50XzQ0NDQ0NDQ0NDQ0NDQ0NDQiLCJhcHBfc2x1ZyI6InBsZXgtYWxmb25zbyIsImV4cGlyZXNfYXRfbXMiOjE3OTQ0NDE3MDAxMjMsImluc3RhbGxhdGlvbl9wZXJtaXNzaW9ucyI6eyJjb250ZW50cyI6InJlYWQiLCJpc3N1ZXMiOiJ3cml0ZSIsIm1ldGFkYXRhIjoicmVhZCIsInB1bGxfcmVxdWVzdHMiOiJ3cml0ZSJ9LCJtYW5pZmVzdF9zaGEyNTYiOiI5NGNmODk0ZTE3NDYyY2VjMDljNzM3YjA0MmUzZjJjNDJkYmRkOTVmZmRjYWUxMDdiN2IwMGJjN2Q5ZTZjOGYzIiwibWFuaWZlc3RfdmVyc2lvbiI6MjksInByaW9yX3NoYTI1NiI6IjkxMjQ0ODkxYzQ5OGIzZTUxOTk3NjA0ZTllZGYzMGY3NWI2YmYxMGVkZmQyMDIxYzVmZWZlZWY1MTgzODRiYjUiLCJwcmlvcl92ZXJzaW9uIjoyOCwicHJvcG9zYWxfaWQiOiIwMUhGN1lBVDAwMDAwMDAwMDAwMDAwMDAwMSIsInJlcG8iOiJPY3RvLU93bmVyL05ldy1SZXBvIiwidiI6ImNrLW1hbmlmZXN0LWJpbmRpbmctc3RhdGVtZW50L3YxIn0",
-    "status": "approval_required"
-  }
-}
-```
-
-<!-- golden:manifest.propose.request -->
-```json
-{
-  "method": "manifest.propose_binding",
-  "params": {
-    "agent_id": "agent_4444444444444444",
-    "app_id": 4617236,
-    "app_slug": "plex-alfonso",
-    "repo": "octo-owner/new-repo"
-  }
-}
-```
-
-<!-- golden:manifest.refusal.already_bound -->
-```json
-{
-  "result": {
-    "error": {
-      "class": "permanent",
-      "code": "already_bound",
-      "manifest_sha256": "3551b398de3c6bd38903c49abc3d7b975b716b9f6b69fb4f8ce5316caa50cdf4",
-      "version": 30
-    }
-  }
-}
-```
-
-<!-- golden:manifest.refusal.approval_invalid -->
-```json
-{
-  "result": {
-    "error": {
-      "class": "permanent",
-      "code": "approval_invalid"
-    }
-  }
-}
-```
-
-<!-- golden:manifest.refusal.bound_to_other_agent -->
-```json
-{
-  "result": {
-    "error": {
-      "class": "permanent",
-      "code": "bound_to_other_agent"
-    }
-  }
-}
-```
-
-<!-- golden:manifest.refusal.expired -->
-```json
-{
-  "result": {
-    "error": {
-      "class": "permanent",
-      "code": "expired"
-    }
-  }
-}
-```
-
-<!-- golden:manifest.refusal.github_unavailable -->
-```json
-{
-  "result": {
-    "error": {
-      "class": "transient",
-      "code": "github_unavailable"
-    }
-  }
-}
-```
-
-<!-- golden:manifest.refusal.home_unavailable -->
-```json
-{
-  "result": {
-    "error": {
-      "class": "transient",
-      "code": "home_unavailable"
-    }
-  }
-}
-```
-
-<!-- golden:manifest.refusal.identity_mismatch -->
-```json
-{
-  "result": {
-    "error": {
-      "class": "permanent",
-      "code": "identity_mismatch"
-    }
-  }
-}
-```
-
-<!-- golden:manifest.refusal.identity_unavailable -->
-```json
-{
-  "result": {
-    "error": {
-      "class": "transient",
-      "code": "identity_unavailable"
-    }
-  }
-}
-```
-
-<!-- golden:manifest.refusal.installation_all -->
-```json
-{
-  "result": {
-    "error": {
-      "class": "permanent",
-      "code": "installation_all"
-    }
-  }
-}
-```
-
-<!-- golden:manifest.refusal.installation_too_large -->
-```json
-{
-  "result": {
-    "error": {
-      "class": "permanent",
-      "code": "installation_too_large"
-    }
-  }
-}
-```
-
-<!-- golden:manifest.refusal.installation_unusable -->
-```json
-{
-  "result": {
-    "error": {
-      "class": "permanent",
-      "code": "installation_unusable"
-    }
-  }
-}
-```
-
-<!-- golden:manifest.refusal.invalid_params -->
-```json
-{
-  "code": "invalid_params",
-  "message": "params not decodable: invalid manifest proposal parameters"
-}
-```
-
-<!-- golden:manifest.refusal.manifest_setup_incomplete -->
-```json
-{
-  "result": {
-    "error": {
-      "class": "permanent",
-      "code": "manifest_setup_incomplete"
-    }
-  }
-}
-```
-
-<!-- golden:manifest.refusal.not_found -->
-```json
-{
-  "result": {
-    "error": {
-      "class": "permanent",
-      "code": "not_found"
-    }
-  }
-}
-```
-
-<!-- golden:manifest.refusal.not_installed -->
-```json
-{
-  "result": {
-    "error": {
-      "class": "permanent",
-      "code": "not_installed"
-    }
-  }
-}
-```
-
-<!-- golden:manifest.refusal.not_reproducible -->
-```json
-{
-  "result": {
-    "error": {
-      "class": "permanent",
-      "code": "not_reproducible"
-    }
-  }
-}
-```
-
-<!-- golden:manifest.refusal.one_tap_disabled -->
-```json
-{
-  "result": {
-    "error": {
-      "class": "transient",
-      "code": "one_tap_disabled"
-    }
-  }
-}
-```
-
-<!-- golden:manifest.refusal.pairing_unavailable -->
-```json
-{
-  "result": {
-    "error": {
-      "class": "transient",
-      "code": "pairing_unavailable"
-    }
-  }
-}
-```
-
-<!-- golden:manifest.refusal.phone_not_registered -->
-```json
-{
-  "result": {
-    "error": {
-      "class": "permanent",
-      "code": "phone_not_registered"
-    }
-  }
-}
-```
-
-<!-- golden:manifest.refusal.remote_setup_incomplete -->
-```json
-{
-  "result": {
-    "error": {
-      "class": "permanent",
-      "code": "remote_setup_incomplete"
-    }
-  }
-}
-```
-
-<!-- golden:manifest.refusal.remote_setup_incomplete.forwarded -->
-```json
-{
-  "result": {
-    "error": {
-      "class": "permanent",
-      "code": "remote_setup_incomplete"
-    }
-  }
-}
-```
-
-<!-- golden:manifest.refusal.remote_setup_incomplete.forwarded_with_remedy -->
-```json
-{
-  "result": {
-    "error": {
-      "class": "permanent",
-      "code": "remote_setup_incomplete",
-      "remedy_member": "fed-computer:33333333333333333333333333333333"
-    }
-  }
-}
-```
-
-<!-- golden:manifest.refusal.remote_setup_incomplete.with_remedy -->
-```json
-{
-  "result": {
-    "error": {
-      "class": "permanent",
-      "code": "remote_setup_incomplete",
-      "remedy_member": "fed-computer:33333333333333333333333333333333"
-    }
-  }
-}
-```
-
-<!-- golden:manifest.refusal.secret_home_elsewhere -->
-```json
-{
-  "result": {
-    "error": {
-      "class": "permanent",
-      "code": "secret_home_elsewhere",
-      "remedy_member": "fed-computer:33333333333333333333333333333333"
-    }
-  }
-}
-```
-
-<!-- golden:manifest.refusal.secret_setup_incomplete -->
-```json
-{
-  "result": {
-    "error": {
-      "class": "permanent",
-      "code": "secret_setup_incomplete"
-    }
-  }
-}
-```
-
-<!-- golden:manifest.refusal.stale_base -->
-```json
-{
-  "result": {
-    "error": {
-      "class": "transient",
-      "code": "stale_base"
-    }
-  }
-}
-```
-
-<!-- golden:manifest.refusal.store_error -->
-```json
-{
-  "result": {
-    "error": {
-      "class": "transient",
-      "code": "store_error"
-    }
-  }
-}
-```
-
-<!-- golden:manifest.refusal.superseded -->
-```json
-{
-  "result": {
-    "error": {
-      "class": "permanent",
-      "code": "superseded"
-    }
-  }
-}
-```
-
-<!-- golden:manifest.refusal.unknown_version -->
-```json
-{
-  "result": {
-    "error": {
-      "class": "transient",
-      "code": "unknown_version"
-    }
-  }
-}
-```
-
-<!-- golden:manifest.report.reply -->
-```json
-{
-  "result": {
-    "member_id": "fed-computer:22222222222222222222222222222222",
-    "status": "recorded",
-    "version": 29
-  }
-}
-```
-
-<!-- golden:manifest.report.request -->
-```json
-{
-  "method": "manifest.report_active",
-  "params": {
-    "payload_sha256": "94cf894e17462cec09c737b042e3f2c42dbdd95ffdcae107b7b00bc7d9e6c8f3",
-    "reason": null,
-    "verdict": "valid",
-    "version": 29
-  }
-}
-```
-
-<!-- golden:manifest.statement -->
-```json
-{
-  "statement": {
-    "agent_id": "agent_4444444444444444",
-    "app_slug": "plex-alfonso",
-    "expires_at_ms": 1794441700123,
-    "installation_permissions": {
-      "contents": "read",
-      "issues": "write",
-      "metadata": "read",
-      "pull_requests": "write"
-    },
-    "manifest_sha256": "94cf894e17462cec09c737b042e3f2c42dbdd95ffdcae107b7b00bc7d9e6c8f3",
-    "manifest_version": 29,
-    "prior_sha256": "91244891c498b3e51997604e9edf30f75b6bf10edfd2021c5fefeef518384bb5",
-    "prior_version": 28,
-    "proposal_id": "01HF7YAT000000000000000001",
-    "repo": "Octo-Owner/New-Repo",
-    "v": "ck-manifest-binding-statement/v1"
-  },
-  "statement_b64url": "eyJhZ2VudF9pZCI6ImFnZW50XzQ0NDQ0NDQ0NDQ0NDQ0NDQiLCJhcHBfc2x1ZyI6InBsZXgtYWxmb25zbyIsImV4cGlyZXNfYXRfbXMiOjE3OTQ0NDE3MDAxMjMsImluc3RhbGxhdGlvbl9wZXJtaXNzaW9ucyI6eyJjb250ZW50cyI6InJlYWQiLCJpc3N1ZXMiOiJ3cml0ZSIsIm1ldGFkYXRhIjoicmVhZCIsInB1bGxfcmVxdWVzdHMiOiJ3cml0ZSJ9LCJtYW5pZmVzdF9zaGEyNTYiOiI5NGNmODk0ZTE3NDYyY2VjMDljNzM3YjA0MmUzZjJjNDJkYmRkOTVmZmRjYWUxMDdiN2IwMGJjN2Q5ZTZjOGYzIiwibWFuaWZlc3RfdmVyc2lvbiI6MjksInByaW9yX3NoYTI1NiI6IjkxMjQ0ODkxYzQ5OGIzZTUxOTk3NjA0ZTllZGYzMGY3NWI2YmYxMGVkZmQyMDIxYzVmZWZlZWY1MTgzODRiYjUiLCJwcmlvcl92ZXJzaW9uIjoyOCwicHJvcG9zYWxfaWQiOiIwMUhGN1lBVDAwMDAwMDAwMDAwMDAwMDAwMSIsInJlcG8iOiJPY3RvLU93bmVyL05ldy1SZXBvIiwidiI6ImNrLW1hbmlmZXN0LWJpbmRpbmctc3RhdGVtZW50L3YxIn0",
-  "statement_sha256": "eaf608fe6ac940d93f289b86ae0517a36838a5d9d84ee119be1495cf0f5b14e6",
-  "statement_utf8": "{\"agent_id\":\"agent_4444444444444444\",\"app_slug\":\"plex-alfonso\",\"expires_at_ms\":1794441700123,\"installation_permissions\":{\"contents\":\"read\",\"issues\":\"write\",\"metadata\":\"read\",\"pull_requests\":\"write\"},\"manifest_sha256\":\"94cf894e17462cec09c737b042e3f2c42dbdd95ffdcae107b7b00bc7d9e6c8f3\",\"manifest_version\":29,\"prior_sha256\":\"91244891c498b3e51997604e9edf30f75b6bf10edfd2021c5fefeef518384bb5\",\"prior_version\":28,\"proposal_id\":\"01HF7YAT000000000000000001\",\"repo\":\"Octo-Owner/New-Repo\",\"v\":\"ck-manifest-binding-statement/v1\"}"
-}
-```
-
-<!-- golden:manifest.watch.empty -->
-```json
-{
-  "epoch": "00112233445566778899aabbccddeeff",
-  "kind": "changed",
-  "manifest_sha256": null,
-  "seq": 1,
-  "version": null
-}
-```
-
-<!-- golden:manifest.watch.stored -->
-```json
-{
-  "epoch": "00112233445566778899aabbccddeeff",
-  "kind": "changed",
-  "manifest_sha256": "94cf894e17462cec09c737b042e3f2c42dbdd95ffdcae107b7b00bc7d9e6c8f3",
-  "seq": 1,
-  "version": 29
-}
-```
-<!-- manifest-binding-generated:end -->
-
 ### Fonso SSH enrollment admin operations
 
 `admin.ssh_key_agent_allow` takes `{v: 2, id, targets}`; `id` names a local
@@ -9541,92 +8426,29 @@ envelope can be decoded. Receipts for its incarnation remain until expiry with
 `aad_sha256 = "invalidated"` and empty `enc` and `ciphertext`, keeping the old
 requester/nonce occupied. Re-enrollment never restores old authority.
 
-## 17a. Signed Fonso policies
-
-### Reading and watching the active policy
-
-`policy.active {}` and `policy.watch {}` admit only `reserved:plexus` and
-`reserved:aft`. Both serve on Single and Home vaults only and never relay. Other
-callers, and admitted callers on Remote or RemoteSetupIncomplete vaults, receive
-`not_found`/`permanent`. A role or store read failure is `store_error`/`transient`
-for an admitted caller. Parameters must be an empty object.
-
-`policy.active` returns `{version, policy_sha256, manifest_version, policy_text}`.
-In policy mode, the vault checks every non-retired expected computer's current
-report for a valid verdict and the exact digest of its stored manifest. The
-lowest such reported manifest version is the fleet floor. The active (ready)
-policy is the one paired with the newest stored manifest at or below that
-floor. No reports, a missing or invalid report, or a mismatched digest
-establishes no floor. The serving role and selection are read in one snapshot.
-`manifest_version` is the paired manifest
-version; `policy_text` is the exact UTF-8 JSON string from the signed policy
-envelope. When there is no ready pair, all four members are null. This selection
-does not change what `manifest.active_status` reports for each specific version.
-
-During a rollout, `policy.active` also returns
-`"rollout": {"manifest_version": <u64>, "policy_version": <u64>}`, naming the
-newest stored **paired** manifest and policy. The member is absent when that
-pair is ready or no stored pair exists. An unpaired newest manifest is not a
-rollout pair. If a stored pair exists but none is ready, the four ready members
-are null and `rollout` still names the newest stored pair.
-
-In grants mode, `policy.active` serves the policy version frozen by the switch,
-including its paired manifest version and exact policy text, with no `rollout`
-member. The vault reads the mode and policy in the same snapshot. `policy.watch`
-reports the frozen version and digest. Computer reports do not affect either
-value; the switch commit wakes the watch, which sends a notice if the served
-value or rollout changes. A missing or unreadable frozen policy is
-`store_error`/`transient`, not an empty policy. Only a vault in grants mode that
-has never stored a policy or started a migration has nothing to serve: there all four
-`policy.active` members are null, as are both policy members of `policy.watch`.
-
-`policy.watch` uses WATCH delivery and the shared local inventory watch contract:
-one subscription per route, a shared maximum of 64, `STREAM_END` on replacement or
-drain, a terminal `cancelled` `ERROR` on `CANCEL`, and silent route close. An open
-that fails caller or parameter validation does not replace an existing watch.
-An admitted open with valid parameters registers before its first snapshot; a
-subsequent role refusal ends that new watch with one `RESPONSE`, not `STREAM_DATA`
-or `STREAM_END`.
-
-Each `STREAM_DATA` body is exactly
-`{"version": <int|null>, "policy_sha256": <hex|null>, "kind": "changed", "epoch": "<32 lowercase hex>", "seq": <int>}`.
-Sequence 1 is the snapshot at open, with both policy members null when none is
-active. Later notices are sent when the ready pair or the pair named by `rollout`
-changes. A rollout-only notice can repeat the previous ready metadata; use
-its new sequence number to re-read `policy.active`. Notices never carry a
-`rollout` member. Commits that can affect policy pairing, readiness, reporter
-admission or the serving role wake the watch.
-Writes coalesce over approximately 250 ms; intermediate changes may not be observed.
-A later non-serving role ends the subscription with one `RESPONSE`
-`not_found`/`permanent`. A transient snapshot failure after sequence 1 retains the
-last sent value and retries on the next commit. Notices are sheddable; to confirm
-the current value, read `policy.active` or reopen for a fresh sequence 1.
-`manifest.watch` retains its existing new-versions-only behavior.
+## 17a. GitHub bot permission reads
 
 ### Reading and watching bot grants
 
 `bot_grants.active {}` and `bot_grants.watch {}` admit only `reserved:plexus`,
 before decoding parameters, and are served only on Single and Home vaults.
-They do not relay. They share the `policy.active` / `policy.watch` refusal and
-watch contract above: one watch per route, a shared limit of 64, `STREAM_END`
-on replacement, terminal `cancelled` on `CANCEL`, approximately 250 ms coalescing,
-and sheddable notices.
+They do not relay. A non-serving role receives `not_found`/`permanent`. A watch uses
+one subscription per route and the shared limit of 64, `STREAM_END` on replacement,
+terminal `cancelled` on `CANCEL`, approximately 250 ms coalescing and sheddable notices.
 
-`bot_grants.active` returns exactly `{mode, generation, bindings}`. In `policy`
-mode, `generation` and `bindings` are `null`. In `grants` mode, bindings are
-`[{service: "github", agent, identity: "github_app:<slug>", resources}]` with
+`bot_grants.active` returns exactly `{mode, generation, bindings}` with `mode: "grants"`.
+Bindings are `[{service: "github", agent, identity: "github_app:<slug>", resources}]` with
 sorted lowercase `owner/name` resources. `agent` is the recorded bot holder.
 The view uses the inventory after the grants-mode holder rule and ignores the
 fleet pause. A binding includes a repository while any of its rows survives;
 removed and expired rows do not contribute.
 
-Every commit that changes this view advances `generation`, including the switch
-itself. An apply followed by a revoke advances it twice even if a watch
-coalesces both writes and the bindings are back to their original values. A read
-or watch also advances the generation if expiry changes the view without a
-write; expiry of one contributing row does not change it if another still
-covers the same binding and repository. Two snapshots at the same grants-mode
-generation have the same bindings.
+Every commit that changes this view advances `generation`. An apply followed by a
+revoke advances it twice even if a watch coalesces both writes and the bindings
+are back to their starting value. A read or watch also advances the generation if
+expiry changes the view without a write. Expiry of one contributing row does not
+change it if another still covers the same binding and repository. Two snapshots
+at the same generation have the same bindings.
 
 After a start, and after a change of the bus account, the vault doesn't know yet which
 permissions were removed in the meantime. While that would leave out a grant,
@@ -9637,78 +8459,26 @@ Changes made in that time advance the generation together, at most once.
 
 A watch body is exactly `{mode, generation, kind: "changed", epoch, seq}`.
 Sequence 1 is the opening snapshot. Re-read `bot_grants.active` to get bindings;
-later notices carry no bindings. In grants mode Service Connections routes bot
-calls from this view, and the AFT shim uses the vocabulary and grants, not
-manifest bindings.
+later notices carry no bindings. Service Connections routes bot calls from this view,
+and the AFT shim uses the embedded vocabulary and grants.
 See the [snapshot and watch samples](../crates/credentials-module/tests/fixtures/bot-grants-switch-v1/#cases).
 
-### Policy read samples
+### Historical GitHub bot audit rows
 
-These examples use a test-only signed policy. The watch epoch is fixed for the
-examples; a running daemon chooses its own epoch.
+Earlier vaults wrote these operation names. The audit reader and chain verifier
+still recognize them; approvals and token use do not write them now.
 
-The exact `policy.active` reply bytes in both modes are pinned under
-[`tests/vectors/agent-policy-v1/`](../crates/credentials-module/tests/vectors/agent-policy-v1/)
-with `SHA256SUMS`. They come from the real query handler. Regenerate with
-`CK_EMIT_SECRET_VECTORS=1 cargo test --locked -p credentials-module --features credentials-core/test-support --bin ck-claustrum policy_active_rollout_samples_and_watch_changes`.
-
-<!-- golden:policy.active.none -->
-```json
-{
-  "result": {
-    "version": null,
-    "policy_sha256": null,
-    "manifest_version": null,
-    "policy_text": null
-  }
-}
-```
-
-<!-- golden:policy.active.ready -->
-```json
-{
-  "result": {
-    "version": 1,
-    "policy_sha256": "85f93cc525185d7b40916c2800c0baccf00602262d0766c15f208c5b9e4c1df8",
-    "manifest_version": 41,
-    "policy_text": "{\"bindings\":[{\"agent\":\"agent\",\"identity\":\"github_app:agent\",\"resources\":[\"org/r\"],\"service\":\"github\"}],\"issued_at_unix_secs\":1,\"root_key_id\":\"56fae12f77164627\",\"rule_sets\":{},\"schema\":\"ck-agent-policy/v1\",\"version\":1}"
-  }
-}
-```
-
-<!-- golden:policy.active.grants -->
-```json
-{
-  "result": {
-    "version": 3,
-    "policy_sha256": "1faf022a9fca16aaef2ada0dad49bc60d1b877095120a983ed73b727c624571a",
-    "manifest_version": 43,
-    "policy_text": "{\"bindings\":[{\"agent\":\"agent\",\"identity\":\"github_app:agent\",\"resources\":[\"org/r\"],\"service\":\"github\"}],\"issued_at_unix_secs\":1,\"root_key_id\":\"56fae12f77164627\",\"rule_sets\":{},\"schema\":\"ck-agent-policy/v1\",\"version\":3}"
-  }
-}
-```
-
-<!-- golden:policy.watch.initial -->
-```json
-{
-  "version": null,
-  "policy_sha256": null,
-  "kind": "changed",
-  "epoch": "00112233445566778899aabbccddeeff",
-  "seq": 1
-}
-```
-
-<!-- golden:policy.watch.changed -->
-```json
-{
-  "version": 1,
-  "policy_sha256": "85f93cc525185d7b40916c2800c0baccf00602262d0766c15f208c5b9e4c1df8",
-  "kind": "changed",
-  "epoch": "00112233445566778899aabbccddeeff",
-  "seq": 2
-}
-```
+| Audit operation | What the row recorded |
+|---|---|
+| `gh_manifest_propose`, `gh_manifest_proposal_state` | Creation and settlement of a signed GitHub command-list proposal. |
+| `gh_manifest_sign`, `gh_manifest_store` | Signing and storing a GitHub command list. |
+| `gh_manifest_activation`, `gh_manifest_retire` | Recording a computer's active command list or taking it out of service. |
+| `gh_manifest_one_tap_set` | Changing whether one-tap approval was enabled. |
+| `agent_policy_sign`, `agent_policy_store` | Signing and storing a bot policy. |
+| `agent_policy_switch` | Switching from signed policy to approval cards. |
+| `gh_binding_change`, `github_app.owner_record` | Changing a signed repository binding or recording an existing App's owner from policy. |
+| `broker_action_request`, `broker_action_approve`, `broker_action_issue` | Requesting, approving and releasing a token under the signed policy. |
+| `broker_action_withdraw` | Withdrawing a pending action request. |
 
 ### Policy-narrowed GitHub token
 
@@ -9720,35 +8490,15 @@ an action. `policy_version`, if present, must be a signed 64-bit integer;
 Only `reserved:plexus` and `reserved:aft` may call it; other callers get
 `not_found`/`permanent` before parameter decoding. The Query is never relayed.
 
-The vault advertises `policy-token-mode/v1` in its manifest. The vault selects
-the mode from its `authorization.mode` setting, not from the request. An absent
-setting means `policy`. An unknown mode or a failed mode read gives transient
-`store_error` and no GitHub call; the vault does not fall back to `policy`.
-Two transactions write `mode = grants`, and nothing writes another mode or removes
-it. No operation, CLI verb or environment variable sets the mode by itself:
-
-- The migration switch, for a vault that holds a signed policy.
-- The start of a vault that never held signed bot permissions. At every start,
-  before any route is served, the vault writes the mode in one transaction if all
-  of these are true: no mode is stored (a damaged value counts as stored); no
-  manifest, policy, binding proposal or migration batch was ever stored, in any
-  state; the vault holds no policy root, active or not; the CortexKit service
-  answers `policy_root.get` with no pin, or names its operations in the handshake
-  without that one (it no longer knows policy roots); and every stored GitHub App has
-  a recorded Fonso. If the service names no operations at all, refuses the request or
-  gives no valid answer in time, nothing is written and the next start asks again. An empty pin is
-  not proof that no root was ever pinned: the service gives the same answer when it
-  cannot use the pin it holds.
-
-After either write, `bot_grants.active` answers `mode: "grants"` and a new
-generation; a new vault has no bindings yet.
+The vault advertises `policy-token-mode/v1`. Bot permissions come only from
+approved cards. At startup the vault writes `grants` in `authorization.mode`
+for compatibility with the previous version; it does not consult the setting.
 
 The manifest also advertises action-pair support as `policy-token-action/v1`.
 `action` names an action ID in the published GitHub vocabulary;
 `action_digest` is the action's exact `definition_digest` string from that vocabulary.
 
-Before using the cache or making any GitHub request, the vault reads the mode
-in its preparation transaction, then applies these checks in both modes:
+Before using a cache entry or making a GitHub request, the vault checks:
 
 1. The vault must serve as Single or Home, or have completed the secrets switch
    to fleet mode. Forwarding vaults get `not_found`/`permanent`.
@@ -9765,41 +8515,10 @@ in its preparation transaction, then applies these checks in both modes:
    version's definition. A v1 digest does not cover pre-reads added in v1.1. Any
    mismatch gets `action_digest_unsupported`/`permanent`.
 
-#### `policy` mode
+#### Grant and scope checks
 
-Both action fields may be omitted. A valid pair does not change the reply or
-replace the signed policy's authorization. If `policy_version` is absent, the
-vault returns `policy_version_not_active`/`permanent`, the same code as for an
-inactive version. With a supplied version, the policy checks continue in order:
-
-1. `policy_version` equals the ready policy version from `policy.active`. If the
-   newest stored manifest or any currently reported manifest has no paired policy,
-   minting refuses with `policy_version_not_active`, even with a ready pair.
-2. The ready policy, every distinct currently reported pair, and the newest stored
-   pair bind that service and App identity to the same Fonso.
-3. Each pair's rule set contains `kind`, with identity `agent`, a credential, and a
-   class other than `denied`. The permission map keeps only names that all pairs
-   allow, at the lowest allowed level (`read`, `write`, `admin`); an empty map
-   refuses with `policy_token_scope_unavailable`.
-4. `resource` exactly matches a canonical lowercase repository in every binding.
-   Only `node_repository` may instead use `"binding"`. It selects the intersection
-   of the bindings' repository sets, which must contain 1–500 repositories.
-5. The local App credential exists and is active, and any attested Fonso matches
-   the binding. A remote copy does not count.
-6. If any pair requires `approval: once`, the vault returns `approval_required`.
-
-An offline computer with a valid older report delays new bindings, not tokens
-for unchanged ones. A removal, move or App identity change stops issuing tokens
-for the old binding immediately; the new binding waits for reports. An
-intermediate report that removed a repository still excludes it even if the
-newest pair adds it back. A manual manifest ceremony pauses token issuance if
-it stores a manifest without a policy; complete it with `ck auth policy sign`.
-
-#### `grants` mode
-
-The vault ignores `policy_version` whether omitted or supplied as an integer.
-It reads no signed policy, policy roots or policy versions, and a non-matching
-grant never falls back to signed policy.
+The vault ignores `policy_version` whether omitted or supplied as an integer. It
+never falls back to historic signed policy.
 
 After the common checks (role, exact caller grant and service, action pair shape,
 then the carried vocabulary), the vault checks in order:
@@ -9836,11 +8555,9 @@ then the carried vocabulary), the vault checks in order:
 
 Success is `{token, expires_at_ms, repositories, permissions, mode}`. `token`
 is a GitHub installation bearer token, `expires_at_ms` is a Unix timestamp in
-milliseconds, and `repositories` is the sorted lowercase selected set. In
-`policy` mode, `permissions` is the intersection of the kind's
-`credential.github_permissions` maps (the same map if all pairs agree). In
-`grants` mode it is the requested kind's release-rule permission map. The vault
-checks the exchange reply against the requested repositories and permissions;
+milliseconds, `repositories` is the sorted lowercase selected set, and `permissions`
+is the requested kind’s release-rule map. The vault checks the exchange reply
+against the requested repositories and permissions;
 unrequested `metadata: read` is allowed and omitted from the returned map. The
 token does not enforce the kind's individual request matcher; the caller does.
 The vault never falls back to a broad token.
@@ -9853,11 +8570,8 @@ and can reuse the result until five minutes before expiry.
 The shared mint has 30 seconds for installation discovery and token exchange
 together. It returns `github_unavailable` if the deadline passes.
 No writer transaction is held during the GitHub call. Before handing out any
-token, the vault reads the mode again in a writer transaction (`handoff`). It
-rechecks its role, the caller's exact grant, authorization and scope under that
-mode, the credential row and token expiry. In `policy` mode this includes the
-ready version, the scope intersection and the signed policy's approval requirement;
-in `grants` mode it repeats the fleet grant check. The handoff commit decides
+token, the writer transaction rechecks the role, the caller’s exact grant, the
+fleet grant and scope, credential row and token expiry. The handoff commit decides
 whether to release the token. A signed or local grant removal or a fleet pause
 that commits before handoff and makes the request ineligible prevents both
 release and caching of the candidate. A removal committed after handoff does
@@ -9872,36 +8586,31 @@ the new row once; an unusable row or a failed authorization is not retried.
 
 | Class | Code | Meaning |
 |---|---|---|
-| `permanent` | `not_found` | Caller, role, caller grant, or service refused, or `policy` mode refused a binding, kind, or resource |
+| `permanent` | `not_found` | Caller, role, caller grant, or service refused |
 | `permanent` | `action_digest_unsupported` | No carried vocabulary version has the action with that exact definition digest and the requested kind in its definition |
 | `permanent` | `action_required` | `grants` mode requires both action fields, but neither was supplied |
 | `permanent` | `grant_not_in_effect` | No matching fleet grant would authorize this request, even ignoring pause |
 | `transient` | `grant_paused` | The current fleet is paused and a grant would otherwise authorize this request |
-| `permanent` | `approval_required` | An otherwise eligible local request names a kind that requires `approval: once` in a covering signed policy |
-| `permanent` | `policy_version_not_active` | `policy` mode: no version was supplied, no policy is ready, the supplied version is not ready, or a reported/newest manifest is unpaired |
 | `permanent` | `not_installed` | No local App credential |
 | `auth_required` | `needs_reauth` | Credential needs reauthentication or is retired |
 | `permanent` | `corrupt` | Credential is corrupt or its material cannot be decoded |
 | `transient` | `vault_locked` | Credential was sealed under a different master key |
 | `permanent` | `installation_unusable` | App material or the installation does not support the mint |
 | `permanent` | `installation_suspended` | GitHub marks the installation as suspended |
-| `permanent` | `policy_token_scope_unavailable` | Empty intersection, selected set exceeds the binding limit, the prepared scope no longer matches, or GitHub cannot issue the requested scope |
+| `permanent` | `policy_token_scope_unavailable` | The prepared scope no longer matches, or GitHub cannot issue the requested scope |
 | `permanent` | `policy_token_scope_mismatch` | The GitHub reply does not confirm the exact scope |
 | `transient` | `github_unavailable` | GitHub is unavailable, the reply is unusable or expired, or the row changed again |
-| `transient` | `store_error` | The mode could not be read or was unknown, or a later store check or release commit failed |
+| `transient` | `store_error` | A store check or release commit failed |
 
-`mode` is `"policy"` or `"grants"`. It appears in `result` on success and in
-`result.error` alongside `code` and `class` on application refusals after a
-successful mode read. If preparation and handoff read different modes, the
-handoff mode decides the outcome and is the one reported. Every `not_found`
-omits `mode`, even after a successful read. Transport errors (including
-`invalid_params`) and a `store_error` from an unknown mode or failed mode read
-also omit it. No refusal returns a token, the caller's action digest, or a
-provider response body. An unreadable credential is not quarantined by this
-method, and mint failures do not change its state.
+`mode` is `"grants"`. It appears in `result` on success and in `result.error`
+for application refusals after entering the preparation or handoff transaction,
+except `not_found` and `grant_revocations_pending`. Transport errors omit it.
+No refusal returns a token, the caller’s action digest, or a provider response
+body. An unreadable credential is not quarantined, and mint failures do not
+change its state.
 
 See the pinned [policy-token-mode-v1 samples](../crates/credentials-module/tests/vectors/policy-token-mode-v1/)
-for mints and refusals in both modes.
+for grants-based mints and refusals.
 
 ### GitHub App presence
 
@@ -9967,47 +8676,8 @@ record, or timeout). GitHub mint 401 and 404 are transient and do not latch
 request from an admitted caller on a serving vault is a transport
 `invalid_params` error.
 
-### Document and signature
-
-A Fonso policy defines which service identity belongs to each Fonso, the repositories
-bound to that identity, and the request kinds and actions available on the service. A
-version is immutable. The top-level members, all required, are:
-
-| Member | Value |
-|---|---|
-| `schema` | `"ck-agent-policy/v1"` |
-| `version` | A positive integer |
-| `issued_at_unix_secs` | An integer Unix timestamp in seconds |
-| `root_key_id` | 16 lowercase hexadecimal digits |
-| `rule_sets` | Object mapping service names to rule sets; only `github` is supported |
-| `bindings` | Array of binding objects, in the order specified below |
-
-The document is UTF-8 RFC 8785 JSON Canonicalization Scheme (JCS) JSON. Object keys
-sort by UTF-16 code units; array order is preserved. There is no trailing newline.
-Duplicate object members, unknown members, and positional arrays in place of objects
-are refused. Every JSON number is an integer in ±(2^53−1); fractions and exponents
-are refused, including `1.0` and `1e0`. The document limit is 1 MiB.
-
-The signature envelope is:
-
-```json
-{"v":1,"policy":"<exact canonical JSON text>","key_id":"<16 lowercase hex digits>","signature_b64":"<base64 Ed25519 signature>"}
-```
-
-`policy` is a JSON string, not a nested object or base64. The Ed25519 signature is
-over the ASCII bytes `ck-agent-policy/v1`, one zero byte, and the exact UTF-8 bytes of
-the decoded `policy` string, with no additional framing. `signature_b64` encodes the
-64-byte signature in standard padded base64. `key_id` and `root_key_id` must both
-match the signing root's id: the first eight bytes of SHA-256 over the raw 32-byte
-public key, in lowercase hex. A verifier checks the signature on the received bytes
-under its trusted root and then parses the document; it never verifies a rewritten
-document.
-
-Signing refuses `policy_too_large` if the 19-byte separator plus the policy exceeds
-1 MiB, even when the document alone fits the model limit. This check precedes
-parsing and writing. The limit on the serialized online admin operation is separate.
-General `credential.sign` refuses any payload beginning with the complete 19-byte
-separator, even for a key that otherwise signs arbitrary bytes.
+General signing still refuses payloads beginning with `ck-agent-policy/v1`
+and a zero byte, even for an otherwise unrestricted key.
 
 ### Rule sets, kinds and actions
 
@@ -10017,14 +8687,9 @@ A GitHub rule set has `rule_set: "github"`, an integer `revision`, `source`,
 rule set, not the version of the policy that contains it. `source` is an object
 containing `release` (1–64 ASCII characters from `[a-z0-9._-]`) and `sha256`
 (64 lowercase hex digits).
-The model validates the shape. To check narrowing, the signer finds the service's
-default rule set embedded in the vault release named by `source.release` and checks
-its identity against `source.sha256`. The identity is the SHA-256 of the default's
-RFC 8785 JSON Canonicalization Scheme bytes with the `source` member omitted.
-The vault embeds the release artifacts from `crates/credentials-core/policy-defaults/`
-at build time and adds `source` when loading one. A narrowed rule set keeps the
-default's revision, release name, and digest. The digest is never recomputed from
-the narrowed rules.
+The vault embeds the rule-set releases from `crates/credentials-core/policy-defaults/`
+at build time. Their identity is the SHA-256 of the canonical JSON bytes with the
+`source` member omitted.
 
 | Revision | Release | Artifact | SHA-256 | Kinds |
 |---|---|---|---|---|
@@ -10150,17 +8815,9 @@ and `consent`, and a credential whose permissions are all `read`. Its `requests`
 exactly one entry: a REST `GET` at `api.github.com` without `body`, whose path starts
 with `/repos/{owner}/{repo}/` and ends in a tail parameter.
 
-The enforcer tries the ordinary kinds first. If a request's path fits an ordinary
-kind but its query does not, the fallback takes the request. There is one exception:
-if the method, host and path fit an ordinary kind that the policy denies, or one
-whose approval is not `none`, the enforcer refuses the request and must not use the
-fallback, whatever the query is. The signer already refuses policies that would need
-this exception, so it is a second line of defense. The vault itself never matches a
-request to a kind: its callers name the kind. A request whose method, host and path
-fit a `denied` kind is refused before sending, whatever the query is, also when the
-fallback would fit it.
-
-In `grants` mode the vault applies the same principle to actions. An action whose
+The caller matches the outgoing request to a kind and must refuse requests that
+match the method, host and path of a denied kind, whatever the query is. The
+vault checks the requested kind and the exact action definition. An action whose
 definition contains a fallback kind is in effect on a row only while every other
 action with effect `read` in the same vocabulary version is in effect on that row.
 The vault takes the union of all grants for the row key, after cancellations,
@@ -10266,144 +8923,6 @@ tries the fallback kind, if the policy has one. No match, or multiple matches am
 ordinary kinds that are not equivalent, is a denial at enforcement time. Equivalent matches do not
 change the partner call's resource rules for a named kind.
 
-### Bindings and signing-time checks
-
-Each binding is an object with `service: "github"`, a non-empty Fonso name in `agent`,
-`identity: "github_app:<slug>"` and `resources`. The slug is 1–100 lowercase ASCII
-letters, digits or hyphens. Each pair of service and Fonso appears at most once,
-and no two Fonsos share an identity. `resources` is a non-empty, sorted array of
-unique lowercase `owner/repo` strings, using the `owner` and `repo` types above.
-No repository appears in two bindings. Resources sort by byte comparison and
-bindings by (`service`, `agent`) in ascending byte order; JCS doesn't reorder them.
-
-For a policy paired to a GitHub manifest, the two repository-to-Fonso maps must
-agree after ASCII-lowercasing the manifest's repository names. A manifest with
-keys that collide after lowercasing cannot be paired. Signing checks the canonical
-document, its root id and version, the pairing and the binding projection before
-committing a version. The minting service checks which version, binding and kind
-permit a credential; the enforcer still checks the request match, ownership and
-consent. A token is not bound to a single HTTP request.
-
-### Policy administration
-
-The master-key admin surface provides four operations with `v: 2`, except when
-derive explicitly selects a rules release:
-
-| Operation | Parameters besides `v` | Result |
-|---|---|---|
-| `admin.agent_policy_sign` | `policy_bytes` (canonical JSON text), `manifest_version`, `approver` | `{version, policy_sha256, envelope}` |
-| `admin.agent_policy_list` | None | `{policies, head, active}` from one store snapshot |
-| `admin.agent_policy_export` | `version` | Retained envelope for that version, or `not_found` |
-| `admin.agent_policy_derive` | `manifest_version`, `identities`; `rules_release` (string, required for `v: 3`, omitted for `v: 2`) | Canonical policy text (unsigned) |
-
-#### Policy migration admin operations
-
-`ck auth policy migrate dry-run`, `start`, `status` and `cancel` correspond to
-`admin.agent_policy_migrate_dry_run`, `admin.agent_policy_migrate_start`,
-`admin.agent_policy_migrate_status` and `admin.agent_policy_migrate_cancel`.
-Each takes only `v: 2` after the admin operation name. These are not consumer
-route methods. All require master-key admission, and `start` and `cancel` also
-require operator approval.
-
-The dry run writes nothing. It reports the policy version and SHA-256, row
-count, canonical byte size, preview digest (from a fixed preview grant id),
-excluded groups with the kinds that exclude them, and all differences. Byte
-size and preview digest are `null` if the batch cannot be encoded. It checks
-that the ready policy equals the newest and every currently reported pair and
-that the newest and reported manifests are paired. Unreported historical
-manifests do not count. A kind is allowed for a binding if it has identity `agent`,
-a credential, a non-denied class and no once approval. An action is allowed
-only if every kind it needs is allowed; a group is included only if all its
-members are allowed. A difference is an allowed kind **or** allowed v1.2 member
-action on a repository not covered by an included group. A denied kind does
-not itself introduce a difference.
-
-The report lists failures. The first failing check in the following order sets
-the code; `start` reruns the same checks in its writer transaction and refuses
-without freezing if one fails. A completed dry run with diagnostics returns a
-Result with `ready:false`, `code`, `class`, structured `reason`, and `failures`.
-An admin operation refused by the running vault instead sends the existing
-`admin_refused` Error with a `<code>/<class>` message prefix and, when there is
-a structured reason, its JSON after `: `.
-
-| Code | Class | Structured reason and condition, in order |
-|---|---|---|
-| `policy_rollout_pending` | permanent | `policy_rollout_pending`: a newest signed pair is still rolling out and is not the ready pair |
-| `policy_not_converged` | permanent | `policy_not_converged`: newest or currently reported pairs do not match the ready pair, or a required pair is absent |
-| `policy_not_representable` | permanent | `once_kind`: group member requires a once kind; `permission_map`: allowed kind's permission map differs from the release map |
-| `policy_not_representable` | permanent | `bot_missing`; `no_holder`; `holder_mismatch`; `bot_not_active`: no bot, no recorded holder, wrong holder, or bot not the single active credential for its App id |
-| `policy_not_representable` | permanent | `no_current_fleet`; `no_machine_id`; `inventory_not_empty`: no current fleet or a removed computer, no local machine id, or pause-independent bot inventory already contains rows (each named by grant id and row key) |
-| `policy_not_representable` | permanent | `difference`; `no_group`; `rows_zero`; `rows_over_limit`; `row_duplicate`; `bytes_over_limit`; `payload_undecodable`: uncovered kind/action, a row with no group, zero rows, more than 64 rows, duplicate row key, more than 65,536 canonical bytes, or payload decoder rejection |
-
-Other migration refusals and their classes:
-
-| Code | Class | Condition |
-|---|---|---|
-| `grant_cards_unavailable` | transient | Cingulate does not advertise `grant-payload-v2/v1`; also used when the card service cannot complete a filing or safely check an earlier attempt |
-| `migration_batch_closed` | permanent | Batch past delivery, its expected record finally refused, its card declined, expired or withdrawn, or less than one hour left for a needed re-file; cancel before starting a new batch |
-| `not_frozen` | permanent | `cancel` with no active frozen batch |
-| `already_switched` | permanent | `start` or `cancel` after the switch |
-| `policy_frozen` | permanent | Policy sign or derive, manifest storage, recording GitHub App owners, bot proposal approval or a binding move during the freeze |
-| `grants_mode` | permanent | Policy sign or derive, migration dry run or start, manifest storage, turning on one-tap approval, recording GitHub App owners, binding moves or legacy proposal approval for a bot on a vault in grants mode. A `start` after a switch keeps `already_switched` |
-
-`start` checks the card capability before freezing. It stores a 24-hour batch
-for this computer in the current fleet, with `issuer:"claustrum"`,
-`decision:"keep_existing"`, no replacements or grant expiry, and rows sorted by
-row key. It reports the grant id, payload digest, frozen policy version and
-hash, filing and card states. A retry files the same bytes and id, not a new
-batch. An open filed card or an answered card is not re-filed. Policy list and
-export remain available during the freeze. Token decisions continue to use live policy,
-so a lower activation report can narrow minting and prevent the switch.
-
-The verified batch switches mode and phase in one transaction. That transaction
-sets the card to `answered`, writes one switch audit row and supersedes the pending
-pre-switch bot proposals with separate transition audit rows. A cancelled batch cannot
-switch; cancel serialized after the switch refuses `already_switched`. After switching
-there is no policy `node_repository` with `resource:"binding"`, binding move, or new
-`gh_manifests` version. GitHub command list 38 is the final pre-switch list;
-`manifest.latest` and `manifest.watch` continue serving the frozen manifest.
-
-#### Policy migration status
-
-`admin.agent_policy_migrate_status` takes only `v: 2`. The running vault requires
-a direct bind and the master-key challenge and MAC; no separate approval is
-needed. `ck auth policy migrate status` can also read the store offline, with
-the master key and offline lease.
-
-The result, also printed by `ck auth policy migrate status --json`, has exactly
-`phase` (`none`, `frozen` or `switched`), `policy_version`, `policy_sha256`,
-`grant_id`, `filing`, `card_state`, `delivery_state`, `withdrawals`, and
-`other_digests`. With no active batch, the six scalar fields after `phase` are
-`null`; lists are empty when there are no entries. Three tested samples are in
-[`policy_migration_status.json`](../crates/credentials-module/tests/fixtures/policy_migration_status.json).
-
-Delivery status follows the expected digest of the stored unsigned record.
-A final refusal is `received, refused: <code>`; a held record is
-`received, held: <reason>`. For `migration_held`, use that digest's stored
-migration reason; otherwise use the current guard code. An applied answer is
-`received, applied`. If none applies, an answered card reads
-`answered, waiting for the signed record`; otherwise it reads `not received`.
-Other digests under the active grant ID are listed by digest as
-`{digest, delivery_state}`, using their own held reasons or final codes.
-
-Each withdrawal is `{grant_id, card_id, drop_after_ms, retry_result}`. Only known
-card IDs are retried, within the live operation's best-effort budget. A retry
-failure does not fail the read. `retry_result` is `null` if not attempted
-(including offline reads or an unknown `card_id`), `withdrawn` if acknowledged
-and cleared, or `retry_failed` otherwise. The reply includes attempts made by
-that call even when they cleared a pending withdrawal.
-
-`cancel` drops the batch and returns to phase `none`. Only a batch with a
-committed filing claim leaves a withdrawal entry, which retains that batch's
-delivery deadline. Live `status` and `start` retry only known card ids. An
-unknown id is learned only from a matching feed record; the vault never files a
-card to discover it. Entries end when the feed shows the card ended or their
-deadline passes. A late filing reply or cancelled batch delivery cannot recreate
-the batch.
-
-See the [tagged bot-grants switch producer set](../crates/credentials-module/tests/fixtures/bot-grants-switch-v1/)
-for dry-run reports, migration status, filing, and signed delivery results.
-
 #### Secrets switch admin operations
 
 `ck auth secret switch dry-run`, `status` and `start` correspond to
@@ -10438,7 +8957,6 @@ order; the first one that fails names the refusal:
 | `store_error` | | This vault's state, secret-home role or bot permission mode cannot be read |
 | `remote_setup_incomplete` | | The secret-home setting names another vault but this vault's self id is unset |
 | `home_not_switched` | `home_member` | On a vault that does not hold the secrets, the holder's last verified sync key entry does not state `secrets_mode: "fleet"` (absent, `forwarded`, not exactly one bound stream, or a sync status older than five minutes) |
-| `bot_switch_not_run` | | The bot permission switch has not run on this vault |
 | `secrets_sync_disabled` | | The applied `secrets_sync` setting is off |
 | `approvals_capability_missing` | `capability` | Approvals does not declare `flow-install-grants/v1`, `grant-card-alternatives/v1`, `grant-card-batch/v1`, `secret-use-envelope/v1`, `secret-use-statement-fleet/v1` or `consent-app-features/v1` (the first missing one is named) |
 | `sender_capability_missing` | `module`, `capability` | A module that sends secret calls for a Fonso does not declare `secret-use-fleet/v1`, so it could not wait for a card the vault files itself: `aft` (Code Tools), which must be installed, then `cerebellum` (Browser and Computer Use), if the catalog lists it (the first missing one is named). An installed module that is stopped or disabled counts by what it declared last. While the catalog says that it is not complete, a `cerebellum` it does not list counts as missing. An unreadable catalog names `aft` |
@@ -10556,58 +9074,18 @@ follow the same rule. A vault with a lasting old permission stays in `forwarded`
 somebody runs `start`. The mode never goes back, and a restored vault keeps the mode in
 its backup.
 
-The `secret_permission_switch` audit row names who started the switch: `operator` or
-`automatic`.
+| Audit operation | What the row records |
+|---|---|
+| `secret_permission_switch` | The switch was started by `operator` or `automatic`. |
 
-In policy mode, only the operator's `ck auth github bindings` ceremony can remove or move a
-repository or change a Fonso's App identity. It uses the same master-key admin
-challenge and MAC, or the same offline lease, as manifest and policy signing:
+### Inspecting a stored policy root
 
-| Operation (`v: 2`) | Parameters besides `v` | Result |
-|---|---|---|
-| `admin.github_binding_preview` | `change` | `{base, old, new}`; no writes |
-| `admin.github_binding_commit` | `change`, `base` | `{change, manifest, policy}` |
-
-`change` is one of `{action:"remove", repo}`, `{action:"move", repo, to}` or
-`{action:"app", agent, slug}`. `repo` names `owner/name` (case-insensitive), `to`
-and `agent` name Fonsos with existing GitHub bindings, and `slug` names an active
-`github_app:<slug>` record. Preview returns the full changed bindings in `old`
-and `new` (arrays of policy bindings) and the exact signed base pair as
-`base: {manifest_version, policy_version}`. An emptied binding is dropped.
-
-The CLI shows the preview and sends the commit only after confirmation. The
-commit recomputes the exact change under the store's writer transaction and
-refuses `stale_base` if either base version changed. It signs and stores the
-manifest and policy successors together with both ceremonies' approval, sign
-and store audit rows and one `gh_binding_change` row. The result's `change`
-is the committed preview. `manifest` and `policy` have the same result shapes
-as their respective sign operations. Neither document nor any audit row from
-the change is retained on refusal. The CLI writes both derived envelope files
-only after commit.
-
-These operations use `admin_refused` messages in `<code>/permanent: <why>` form:
-`not_found` for a missing pair, repo or Fonso, `stale_base` for a concurrent
-change, `policy_binding_conflict` for a no-op, duplicate App, cross-owner move
-or unpaired newest manifest, `policy_identity_not_active_github_app` for an
-unusable App record, and `policy_identity_agent_mismatch` for an App attested to
-a different Fonso. The ordinary signing paths still require unchanged
-bindings. One-tap approval can only add a repository.
-
-Two master-key operations with `v: 1` manage the install's signing root:
-
-| Operation | Parameters besides `v` | Result |
-|---|---|---|
-| `admin.policy_root_init` | None | `{credential_id, key_id, public_key_hex, fingerprint}` |
-| `admin.policy_root_show` | None | Same public identity, without any write |
-
-Init mints the first unused `signing:policy-root:<n>` (starting at 1 and skipping
-both local and remote rows). It refuses `policy_root_exists` if the setting is
-already present or `policy_root_established` if any signed manifest or policy
-version exists. Show refuses `policy_root_absent` if there is no usable configured
-root. These refusals have class `permanent`. The public key is 64 lowercase hex
-characters. The key id is the first eight bytes of the SHA-256 of the raw public
-key, in lowercase hex; the fingerprint is the first 16 bytes of the same digest
-in eight space-separated groups of four lowercase hex characters.
+The master-key operation `admin.policy_root_show {v:1}` returns
+`{credential_id, key_id, public_key_hex, fingerprint}` without a write. It refuses
+`policy_root_absent`/`permanent` if there is no usable configured root. The public
+key is 64 lowercase hex characters. The key id is the first eight bytes of the SHA-256
+of the raw public key, in lowercase hex; the fingerprint is the first 16 bytes of the same
+digest in eight space-separated groups of four lowercase hex characters.
 
 The `signing:policy-root:` namespace and the legacy `signing:gh-manifest-root:1`
 do not admit exact `Sign` grants, and `credential.sign` refuses them by handle
@@ -10618,7 +9096,7 @@ refuse the same permanent code for the reserved namespace and for the legacy id
 when it is the configured root.
 
 These `admin_op` operations use the master-key challenge and MAC above. They
-use `v: 1` and create a Fonso's GitHub App, record its owner or manage its webhook relay:
+use `v: 1` and create a Fonso’s GitHub App or manage its webhook relay:
 
 | Operation | Parameters besides `v` | Result |
 |---|---|---|
@@ -10628,19 +9106,14 @@ use `v: 1` and create a Fonso's GitHub App, record its owner or manage its webho
 | `admin.github_app_install_check` | `agent` | `{status: "pending" \| "retry"}` or `{status: "installed", identity_error}` |
 | `admin.github_app_relay_retry` | `slug` | `{slug}` |
 | `admin.github_app_webhook_rotate` | `slug` | `{slug, repeated_put}` |
-| `admin.github_app_record_fonsos` | `dry_run` (boolean) | `{dry_run, policy_version, policy_sha256, recorded, already_recorded, refused, apps}` (below) |
 
 Prepare writes nothing. It refuses `agent_invalid` unless `agent` is `agent_`
 followed by 8 or 16 lowercase hexadecimal digits, and `policy_unavailable` if it
-cannot read the governing policy. In grants mode, for a Fonso without an App, it
-also refuses what an approval card could not be written without:
+cannot load the embedded vocabulary. For a Fonso without an App, it also refuses
 `machine_id_missing` if this computer has no machine id, and `fleet_unnamed` if the
-vault knows no current fleet. For a Fonso without an App, it uses the
-[current default GitHub rules](#rule-sets-kinds-and-actions) only when no active
-policy exists. The CLI checks that the Fonso is live before using its display
-name or the operator's `--name` override. `default_permissions` always asks for
-`actions: write`, also when the governing rules only read Actions, because a permission
-card can offer to cancel, repeat and start test runs. Prepare's `installed` state indicates
+vault knows no current fleet. It takes the highest permission level for each key
+from the embedded vocabulary’s kinds. The CLI checks that the Fonso is live before
+using its display name or the operator’s `--name` override. Prepare’s `installed` state indicates
 the App is already visible to consumers, not a fresh check of GitHub.
 
 For a Fonso without an App here, the running vault also reads the Fonso's GitHub
@@ -10663,38 +9136,6 @@ of a computer that does not share its Fonsos. Otherwise prepare refuses:
 | `gone` | permanent | Agents and Projects knows no live Fonso with this id |
 | `caller_forbidden` | permanent | Agents and Projects did not allow the read |
 | `identity_unavailable` | transient | Agents and Projects or the daemon did not answer in time |
-
-Record Fonsos fills in the owner of each GitHub App that was saved by hand. For
-every `github` binding of the active policy it writes the binding's `agent` as the
-owner of the App named by `identity`, with the current time as `created_at_ms`. All
-of them, and one `github_app.owner_record` audit row for each, commit in one
-transaction. It never replaces an owner and never sets a relay slot. The policy
-is the ready pair that the policy migration dry run checks, and its digest and
-signature are verified again against the current policy root. `recorded`,
-`already_recorded` and `refused` are counts. `apps` has one entry per binding:
-`{credential_id, agent, outcome}`, where `outcome` is `recorded`, `already_recorded`
-or `refused`. A refused entry adds `reason` and, for the two reasons that name another
-record, `conflicts_with`. With `dry_run: true` the reply is the same, but nothing is
-written, and `recorded` means that a real run would record it. It also runs under
-the offline lease.
-
-| `reason` | Condition |
-|---|---|
-| `owner_differs` | Another Fonso is recorded; `conflicts_with` is its id |
-| `agent_has_other_app` | The Fonso already owns another App; `conflicts_with` is its credential id |
-| `app_missing` | This vault has no such credential |
-| `app_not_active` | The credential is not `active` |
-| `app_identity_missing` | No refresh has recorded the App's id and slug yet |
-| `app_install_pending` | GitHub has not confirmed the installation |
-| `app_key_unusable` | The record has no usable private key and client id |
-| `agent_invalid` | The policy names the Fonso by something other than its registry id |
-| `agent_move_in_progress` | The Fonso or the App is frozen for a move to another computer |
-| `agent_held_elsewhere` | The Fonso was moved to another computer |
-| `policy_app_has_two_agents`, `policy_agent_has_two_apps` | The policy pairs one App with two Fonsos, or one Fonso with two Apps |
-
-The whole operation refuses, with class `permanent` and nothing written, with
-`policy_not_converged` if no policy is active, `policy_unavailable` if the active one
-does not verify, `policy_frozen` during a policy migration, and `grants_mode` after it.
 
 Slot open requires the serving daemon, which makes the relay request after
 admin admission. It only confirms a `201` reply that supplies a valid slot,
@@ -10934,34 +9375,6 @@ stands. After no answer, a passing failure or a `stale` reply, the vault asks
 again after 10 seconds and then with doubling pauses of up to 5 minutes. It asks
 about all other moves again only at its next start.
 
-Sign and derive require the newest manifest to have no paired policy. Sign requires
-the next policy version and, if a policy is stored, the same bindings as the head,
-including identities. Derive copies the head policy's rules if one exists;
-otherwise it uses the [current embedded GitHub rule set](#rule-sets-kinds-and-actions)
-(`cortexkit-defaults-2026.12.6`). To override that choice,
-`ck auth policy derive --rules-release <release>` requests a named embedded release.
-The returned rule set contains all rules from that release and cites its name and
-SHA-256 in `source`. Derive still requires its `identities` object to map exactly
-the manifest's Fonsos to distinct active GitHub App credentials, and preserves the
-head's bindings and identities when a head exists.
-
-Derive uses `v: 2` without `rules_release` and requires `v: 3` with it. The vault
-refuses either version with the wrong shape. Older daemons refuse derive `v: 3`
-as an unsupported version; use matching `ck auth` and daemon builds to select a
-release. An unknown release returns `rules_release_unknown` (`permanent`) and
-lists the known release names.
-
-Sign and derive refuse `policy_identity_agent_mismatch` (permanent) when a
-binding names a vault-created App attested for a different Fonso.
-After the first policy, manifest import is refused and manifest ceremony signing
-must keep the head policy's repository-to-Fonso map.
-
-List orders rows by ascending `version`. Each row contains `version`,
-`policy_sha256`, `key_id`, `signed_at_ms`, `source`, `approval_seq` and
-`manifest_version` only. `head` and `active` are version numbers or `null`.
-The active version is the newest policy whose manifest is ready. List, export and
-derive never write a policy or an audit row.
-
 ## 18. Fleet epoch operations
 
 These fourteen management operations use the attested caller identity, never a
@@ -11107,7 +9520,7 @@ provides `grant-payload-v2/v1`, `grant-card-alternatives/v1` and `grant-card-bat
 Without them the vault tries again every minute, and single cards work as usual.
 
 **One card for each permission.** While the card is open, and after a yes until the signed
-record has arrived, `manifest.propose_bindings` and `manifest.propose_binding` answer
+record has arrived, `manifest.propose_bindings` answers
 `pending` with this card's ids for a bot on it, and `secret.use` answers
 `approval_required` with this card's `request_id` for a Fonso and key on it. Between the join
 and the end of the pause, a bot on the list gets `pending` with `card_id: null`. Cards that
@@ -11465,7 +9878,7 @@ once after the answer. It accepts:
 | `signature-list/v1`: a card with 2 to 64 signed things | the card's records, in its order | one payload for each record, in the same order | the card's `ck-secret-use-envelope/v1`, if it has one |
 | `fleet-signature/v1`: the signing input of one `fleet-deny-lift/v1` record, with the same signer | the lift's canonical bytes | absent; [`denies`](#taking-back-a-lasting-dont-allow) stands beside it | absent |
 | `ck-secret-use-envelope/v1` | one statement for each item, in the order of the items | absent | absent |
-| `ck-manifest-binding-envelope/v1`, `ck-vault-access-envelope/v1`, `ck-vault-recovery-passkey-envelope/v1` | the one statement | absent | absent |
+| `ck-vault-access-envelope/v1`, `ck-vault-recovery-passkey-envelope/v1` | the one statement | absent | absent |
 | `ck-tap-key/v1`: the statement about [the key for everyday permissions](#the-key-for-everyday-permissions) | the same bytes as `input` | absent | absent |
 
 **One card, one check.** For a card with several signed things the person answers
@@ -11826,7 +10239,6 @@ and action support checks, in that order.
 | `keybook_unavailable` | re-evaluated | `waiting`, `guard_unavailable` |
 | `signer_unknown` | re-evaluated | `waiting`, `signer_unknown` |
 | `vocabulary_unknown` (including an unresolved group) | re-evaluated | `waiting`, `guard_unavailable` |
-| `migration_held` | re-evaluated | `waiting`, `guard_unavailable`; only migration status exposes the check's reason |
 | `subject_unknown` | re-evaluated | `refused`, `subject_unknown` |
 | `holder_not_bound` | re-evaluated | `refused`, `holder_not_bound` |
 | `bound_to_other_agent` (incoming grant conflicts with another holder's inventory) | final for the signed record | `refused`, `bound_to_other_agent` |
@@ -11868,40 +10280,13 @@ by grant id. All eligible rows for the winning holder can take effect. Rows for
 other holders are `bound_to_other_agent` until the winner has no surviving
 rows. Both rules apply to v1 and v2 rows alike.
 
-Three kinds of card use `decision:"keep_existing"`: the bot migration card, the
-re-approval card of the secrets switch and the card
-[after a join](#keeping-permissions-after-a-join). All other cards that the vault files use
-`decision:"use"`. Stage one only passes a `keep_existing` grant for bots when its
-record id matches the active batch in phase `frozen`, and one for secrets or saved
-keys only when this vault prepared that record id in one of its own secrets switch
-runs. The ids of a committed run stay stored, so the rule gives the same answer
-after a restart and after the switch is complete. For the card after a join, the record id
-and digest must be those of a record that the vault made for its list. A foreign issuer still fails `issuer_invalid`
+The re-approval card for the Secrets switch and the card
+[after a join](#keeping-permissions-after-a-join) use `decision:"keep_existing"`.
+A Secrets switch record must match an id that this vault prepared; the ids stay
+stored after the switch. A record for a join must match both the id and digest
+that the vault prepared for its list. A foreign issuer fails `issuer_invalid`
 first. A verified delivery past its deadline ends `window_ended` without
-reserving the id. For a verified, not-late batch the guard checks the following
-conditions in its writer transaction, in order; the first failure sets the
-reason for that digest in migration status:
-
-| Status reason | Check that failed |
-|---|---|
-| `card_closed` | The card was declined or withdrawn. Feed expiry alone does not block a verified, not-late delivery. |
-| `payload_bytes` | The payload must be byte-identical to the frozen payload. This precedes unsigned record and group checks. |
-| `record_bytes` | The unsigned record body must be byte-identical to the frozen record. |
-| `policy_changed` | The policy must still converge to the frozen version and hash with no pending rollout. |
-| `bot_changed` | The frozen credential id, incarnation, App id and holder must still name the same single active credential for each App. |
-| `drift` | Rebuilding the rows must reproduce the frozen rows with no differences, and all stored groups must resolve. |
-| `paused` | The fleet must not be paused. |
-| `inventory` | After tentative acceptance, the pause-independent bot inventory must come only from the batch grant id and match its full `(row_key, action, digest)` expansion. |
-
-On a check failure the answer is stored locally as `{state:"waiting",
-reason:"migration_held"}` and reported as `waiting` / `guard_unavailable`.
-The failed check is exposed only in the status for that digest. The guard
-rolls back tentative acceptance, reservation and inventory changes and stays
-in policy mode. Recheck settles the active batch after other held rows so the
-inventory check includes grants settled in the same transaction. On success it
-reports `applied` and commits the switch; delivery still replies `{}`. Once the
-batch grant id is reserved, a different digest is a conflict, and a settled
-replay does not re-run the migration checks.
+reserving the id.
 
 For verification, startup, a key change and a retry, the vault calls
 `callosum.paired_devices_read {}` and `callosum.peer_keys_read {}` locally. The
@@ -11988,9 +10373,9 @@ row, `fleet_computer_removed` or `fleet_computer_returned`.
   `not_found`. A permission for once or for the session that was given on this computer goes on
   until its end.
 - What prepares or files a fleet permission refuses as it does while the current fleet has no
-  name: `manifest.propose_binding` and `manifest.propose_bindings` with `fleet_unnamed`,
-  `secret.request_flow_approval` with `invalid_params`, the secrets switch and the bot migration
-  with `no_current_fleet`. A vault doesn't move to fleet mode by itself. A card that was
+  name: `manifest.propose_bindings` with `fleet_unnamed` for a non-empty list,
+  `secret.request_flow_approval` with `invalid_params`, and the secrets switch with
+  `no_current_fleet`. A vault does not switch secret permissions by itself. A card that was
   prepared before and not sent yet waits until the computer is back.
 - `fleet.record_sign` refuses every record with `computer_removed`.
 - `permissions.list` keeps showing the `fleet:` rows, each with a `problem`.
@@ -12031,9 +10416,7 @@ caught-up, Connected Devices waits for this guard process to answer the
 revokes and settings addressed to this computer through the bucket sequence
 named by `through`. Recovery runs with the vault stopped, so this barrier
 follows redelivery to the restarted guard. A carrier that still omits
-`fleet_id` leaves a paused fleet paused; adding the field on the carrier side
-is a prerequisite for enabling grants mode, not for deploying this vault in
-policy mode.
+`fleet_id` leaves a paused fleet paused.
 
 **Recovery limits:**
 
@@ -13642,9 +12025,8 @@ These rules apply:
   state gives the same names. If an App has a new slug, Approvals sees changed
   content for the same `dedup_key`, withdraws the open card and files a new card.
 
-The member applies to the migration card, a bot's card for new repositories
-(`manifest.propose_bindings`, and `manifest.propose_binding` in grants mode), the card
-of the secrets switch and the card after a join.
+The member applies to a bot’s card for new repositories (`manifest.propose_bindings`),
+the card of the Secrets switch and the card after a join.
 See the [recorded requests](../crates/credentials-module/tests/fixtures/grant-subject-names-v1/).
 
 | Source | Pinned revision | Vendored sample set | SHA-256 of `SHA256SUMS` |
@@ -14168,7 +12550,7 @@ same session ends the first with `StreamEnd`. A transport `CANCEL` ends a live
 watch with the same terminal `ERROR` as `auth.watch_scoped`, without cancelling
 the login session. Login watches do not count toward the vault's one inventory
 watch per route (shared by `auth.watch_scoped`, `connectors.watch`,
-`manifest.watch` and `policy.watch`). `done` always includes `identity` and
+and `bot_grants.watch`). `done` always includes `identity` and
 `notes` (possibly `{}` and `[]`);
 absent identity fields are omitted. Identity comes from the deposited record.
 The closed list of notes is ordered as follows:
@@ -14441,7 +12823,7 @@ through `login.watch` and `apikey.create`.
 Every approval from the trusted desktop asks "Verify it's you"
 ([Desktop-confirmed answers](#desktop-confirmed-answers)). A paired desktop signs with
 its device key. The vault takes no approval without one of the two: with
-`secret.desktop_confirm` off, `secret.approve`, `manifest.approve`, `access.approve` and
+`secret.desktop_confirm` off, `secret.approve`, `access.approve` and
 the `secret.delete` commit answer the uniform `not_found` on the trusted desktop route,
 before any write or parameter diagnosis.
 
@@ -14478,7 +12860,7 @@ current value writes nothing.
 
 With the switch on, the vault admits a desktop answer only on the trusted desktop
 route (§ 20), captured when the frame arrives.
-Only `secret.approve`, `manifest.approve`, `access.approve` and the `secret.delete`
+Only `secret.approve`, `access.approve` and the `secret.delete`
 commit can submit a single envelope on this path. Use the same canonical envelope
 and fields as the phone, except omit `signature_b64url`: params are exactly
 `{envelope_b64url}`, with an
@@ -14506,8 +12888,8 @@ allows the vault to proceed. It rechecks admission and the requests in the
 shared approval transaction; for example, a request consumed or expired while
 waiting gets the normal refusal, with no writes. An exact single-envelope resend returns
 the stored reply without another prompt: for [`secret.approve`](#secretapprove) and the
-`secret.delete` commit as long as that section says, for `manifest.approve` as long as on the
-phone, and for `access.approve` within the 120 s issue-time window.
+`secret.delete` commit as long as that section says, and for `access.approve` within
+the 120 s issue-time window.
 
 The prompt is a single line of 1–200 Unicode scalars, without leading or trailing
 whitespace, control, zero-width or bidi characters. It is built from the stored
@@ -14522,7 +12904,6 @@ delete items, list names in envelope order without duplicates. The prompts are:
 | Batch of secret-use requests | `Approve {n} requests from {who} to use {k} secrets {duration}: {name}, {name}, …` For one secret, `one secret`. `{who}` is as above, or `the automation {flow id}`. Requests from several say `from {m} different askers`, followed by `and their workers` if all of them include workers, or `, some with their workers,` if only some do. `{duration}` is `once`, `for an hour`, `for a day` or `until you revoke them`; it is left out for automations. The number of secrets counts each name once, also when the list of names is shortened. |
 | Single flow | `Allow the automation {flow id} to use the secret {name}.` |
 | Connect a key to a flow | `Allow the automation {flow} to use the {provider} key you connect to it.` |
-| Bot binding | `Apply the bot repository changes for {n} bots.` |
 | Plugin approval | `Approve the plugin {display name} with {n} permissions.` If no display name was stored, use the stored final name. |
 | Added access | `Give {principal's plain name} {operation} access to {selector}.` |
 | Single delete | `Delete the secret {name} and its {n} grants.` Count live grants. |

@@ -93,7 +93,6 @@ On networks that inspect connections, CortexKit uses the certificates your compu
 - [Operator runbook](docs/operator-runbook.md): install, master key, logins, grants and
   enrollments, backups and restore, key rotation, deploy and rollback.
 - [Wire contract](docs/wire-contract-v1.md): the consumer-facing read surface.
-- [Manifest signing](docs/gh-manifest-signing.md): the `gh` routing-manifest signing ceremony.
 - [Security policy](SECURITY.md): how to report a vulnerability, and the threat model.
 
 ## Connect OpenCode or Pi

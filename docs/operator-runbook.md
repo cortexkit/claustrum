@@ -872,18 +872,11 @@ Fonso never come on the card.
 Earlier versions filed one card for each repository. When a vault with such open cards is
 updated, each bot keeps its newest card and its other cards disappear.
 
-The vault chooses this way by itself at its first start. An older vault also gets
-approval cards at its next start, if it never held a signed command list, a signed bot
-policy, a proposal for one, a policy root (in the vault or pinned at the CortexKit
-service) or a GitHub App without a recorded Fonso. If the service does not answer
-whether a root is pinned, nothing changes and the next start asks again. The audit log
-shows the choice as `agent_policy_switch` with `authorization-mode|grants|new-vault`.
-A vault never goes back from approval cards to signed lists.
-
-On a vault with approval cards, `ck auth manifest sign`, `manifest import`,
-`manifest one-tap on`, `policy sign`, `policy derive`, `policy migrate dry-run` and
-`policy migrate start` answer: "This computer uses approval cards for bot permissions.
-There is nothing to sign." `list`, `status` and `export` go on working.
+Bot permissions come only from approved cards. An older vault that still has
+signed bot permissions does not use them: approve a card for every bot and
+repository that should keep access. If an App was saved by hand and has no
+recorded Fonso, create an App for the Fonso with `ck auth github-app create`.
+Remove a bot’s permission on the Permissions page.
 
 ### Create a GitHub App for a Fonso
 
@@ -939,200 +932,6 @@ webhook secret on the relay and then on GitHub. If interrupted, rerun rotation
 instead of relay retry: it resumes with the same candidate. The old secret's
 10-minute grace period starts when the relay first accepts the candidate. A
 repeated `PUT` is not guaranteed to preserve that grace period.
-
-### Record which Fonso a hand-saved App belongs to
-
-Only for vaults that began before approval cards: the command reads the signed policy.
-
-An App made with `ck auth github-app create` records its Fonso. An App saved with
-`ck auth put` does not, although the signed bot permission policy already pairs it
-with one. On the vault computer, run:
-
-```text
-ck auth github-app record-fonsos --dry-run
-ck auth github-app record-fonsos
-```
-
-The first command shows what would be recorded and writes nothing. The second asks,
-then records; pass `--yes` without a terminal. Both work through the running vault
-or under the offline lease, and `--json` prints the report as JSON. The owner comes
-only from the active policy, whose signature the vault checks again. A recorded
-Fonso is never replaced, so a repeated run changes nothing. An App that cannot be
-recorded is listed with its reason, the others are still recorded, and the command
-exits 1.
-
-Once its Fonso is recorded, a hand-saved App behaves like a created one:
-
-- Its app id and slug stay fixed; a refresh no longer updates them.
-- The signed policy cannot bind it to a different Fonso while one is recorded.
-- Replacing its key clears the recorded Fonso, app id and slug. After the next
-  refresh, run `record-fonsos` again.
-- It moves with its Fonso to another computer. Service Connections gets a
-  `policy_token` grant for it there, as it does for a created App, even if it had
-  none here. The move carries no other grants of the App.
-
-### Change signed GitHub bindings
-
-Only for vaults that began before approval cards and still use signed lists. On a new
-computer, allow a repository on its card and remove it in Permissions instead.
-
-In policy mode, on the vault computer, run one of:
-
-```text
-ck auth github bindings remove --repo <owner/name>
-ck auth github bindings move   --repo <owner/name> --to <agent>
-ck auth github bindings app    --agent <agent> --app <slug>
-```
-
-Review the complete old and new bindings, then confirm. The default is No.
-A move destination must already have a GitHub binding; give it its first
-repository through the usual one-tap approval, then move. Removing or moving a
-Fonso's last repository drops that binding. For an App change, install and
-store the replacement under `github_app:<slug>` first. It must not be bound or
-attested to another Fonso. Moves cannot make a binding span GitHub owners.
-
-The CLI signs the next manifest and policy using the signing root and commits
-both, or neither, through the running vault or under the offline lease. If the
-preview becomes stale, start again and review the new preview. If the newest
-manifest is unpaired, finish it with `ck auth policy sign` first. The CLI writes
-the derived envelope files after commit; recover missing files using
-`ck auth manifest export --version <N>` and `ck auth policy export --version <P>`.
-
-During a rollout, unchanged bindings can still obtain narrowed tokens while an
-expected computer is offline with a valid older report. Tokens cover only the
-repositories and permissions allowed by the ready pair, every currently reported
-pair, and the newest pair. A removal stops further token issues immediately; a
-new binding must wait for all computers to report. An unpaired newest or
-reported manifest pauses minting: pair the newest with `ck auth policy sign`
-and have computers report the paired version. Use `ck auth manifest list` to
-check computer reports and `ck auth policy list` to see ready and stored versions.
-
-### Move existing bot permissions to fleet grants
-
-Only for vaults that began before approval cards and hold signed lists. A new computer
-has nothing to move.
-
-Plan to finish this in one sitting on the vault computer. This is a one-way
-switch in the running vault, not a mode toggle. It preserves permissions on
-concrete repositories. After the switch there is no policy-mode
-`node_repository` with `resource: "binding"` or binding move. The switch supersedes
-pending bot repository proposals. The stored GitHub command manifest (`gh_manifests`)
-stays frozen, with no version after 38. `manifest.latest` and `manifest.watch` still
-serve the frozen manifest.
-`policy.active` and `policy.watch` serve the policy frozen by the switch even
-when computer reports are missing or mismatched.
-New repository proposals use grant cards, and Service Connections reads the
-resulting bindings through `bot_grants`.
-
-The two modes need different things to add a repository. Policy mode signs a new
-manifest, so it needs the policy root, a stored manifest and, for approval on a
-phone, `ck auth manifest one-tap on`. Grants mode signs nothing with that root: the
-card you approve is the permission. There, neither the one-tap setting nor a policy
-root, manifest or policy has any effect on proposing, approving, listing or using a
-bot permission. A proposal in grants mode does need a current fleet: if it reports
-`fleet_unnamed`, Agents and Projects has not named the fleet yet. Service Connections
-tries again by itself.
-
-Bots that got their permissions before GitHub vocabulary v1.5 can't cancel, repeat or start
-test runs. Give each GitHub App "Actions: Read and write" at GitHub and accept it for the
-installation. Within about an hour one card asks for all these bots. If you said no to it, or
-removed "Start test runs and releases" on the Permissions page, and want it after all, remove
-the bot's row for the repository there and approve the card for that repository that follows.
-
-1. **Snapshot.** Take and verify a restorable vault backup using
-   [Backups and restore](#10-backups-and-restore) before starting. Confirm that
-   you also have the Service Connections recovery procedure in case you must
-   roll back after a switch.
-2. **Check the readers before placing a build that can file group cards.** On
-   this Mac, verify that Cingulate's `grant-payload/v2` reader is running and
-   marked ready to keep (`KEEP`) in the rollout. Verify
-   that the phone and Desktop read group rows; that Service Connections and
-   AFT's `gh` shim send an exact v1.2 `(action, action_digest)` pair on every bot call;
-   that Service Connections routes from `bot_grants.active` and
-   `bot_grants.watch` in grants mode; that the AFT shim uses the vocabulary and
-   grants rather than manifest bindings; and that Plexus reads the grants-mode
-   `manifest.propose_binding` or `manifest.propose_bindings` replies. At filing time the
-   vault also requires
-   Cingulate to advertise `grant-payload-v2/v1`.
-3. **Record the Fonso of older Apps.** Run
-   `ck auth github-app record-fonsos --dry-run`, then the same command without
-   `--dry-run`. Apps saved by hand need this once, or the next step refuses them
-   with `no_holder`. Resolve every refused App before going on.
-   Also check that the signed policy uses the GitHub rules release
-   `cortexkit-defaults-2026.12.7` or later. An older policy lacks the kind
-   `github.repo.read_other`, so the dry run excludes the group Read and reports
-   differences. Derive and sign a policy with
-   `--rules-release cortexkit-defaults-2026.12.7` first.
-4. **Dry run.** Run `ck auth policy migrate dry-run`. Review the policy version
-   and hash, row count, byte size, excluded groups and differences. Do not start
-   unless the store converges and there are zero differences. An excluded group
-   alone is not a failure if every allowed kind and allowed group-member action
-   still has coverage and every row retains a group. Fix refusals as described
-   below, then rerun the dry run.
-5. **Freeze and file.** Run `ck auth policy migrate start` and confirm. `start`
-   checks again under the writer and freezes the version it actually read, not
-   necessarily the dry-run version. Confirm the frozen version and hash with
-   `ck auth policy migrate status --json` and note the grant id and payload
-   digest. One card covers the batch, on this computer only, with a 24-hour
-   delivery window. If Cingulate does not advertise group cards, nothing freezes;
-   bring the reader up and retry. A lost filing reply can be retried with `start`
-   while at least one hour remains; it sends the same bytes and grant id. An open
-   filed card or an answered card is not filed again.
-6. **Approve and verify.** Review the grant card in Cingulate and approve it on
-   an eligible device. `answered, waiting for the signed record` means the feed
-   saw approval but the signed delivery has not arrived: check Connected Devices
-   and do not file again. `received, held: <reason>` means the record arrived but
-   has not applied. For `keybook_unavailable`, restore the Connected Devices key
-   reads; for `paused`, unpause the fleet; for `inventory`, revoke newly present
-   bot rows as below. The guard rechecks held records. For `policy_changed`,
-   `bot_changed`, `drift`, or unexpected byte differences, inspect the frozen
-   inputs and the other digests in status; a different digest cannot substitute
-   for the batch. If the expected record cannot settle, cancel and repeat the
-   checks with a fresh batch. `received, refused: window_ended` is final for
-   that batch. Verify `phase: switched` and `received, applied` before leaving,
-   then verify the Service Connections bindings and a bot call.
-7. **Cancel or restore.** Before the switch, run `ck auth policy migrate cancel`
-   and confirm to unfreeze policy. Use this after a decline, expiry, or
-   `migration_batch_closed`; rerun the dry run before starting a new batch.
-   `status` and `start` retry withdrawals only for known card IDs. An unknown
-   card id may remain listed until the feed supplies its end or its delivery
-   deadline passes; no new filing is made to learn the id. After the switch,
-   `cancel` refuses `already_switched`. To undo the switch, restore the pre-start
-   snapshot. **Restoring the snapshot restores only the vault.** A Service
-   Connections instance that has observed grants mode must be recovered using
-   its own documented procedure before policy-mode tokens work again.
-
-Dry-run remedies:
-
-| Refusal or reason | What to check before trying again |
-|---|---|
-| `policy_not_converged`, `policy_rollout_pending` | Pair the newest manifest and finish rollout. Check `ck auth manifest list` and `ck auth policy list` for the ready, newest, and currently reported pairs; have computers report the paired version. |
-| `once_kind`, `permission_map`, `difference`, `no_group` | Review the named kind, action, permission maps or excluded group. Resolve the mismatch in policy before migration; do not broaden permissions just to get a passing dry run. |
-| `no_holder` | The App was saved by hand and its Fonso is not recorded. Run `ck auth github-app record-fonsos`, then rerun the dry run. |
-| `bot_missing`, `holder_mismatch`, `bot_not_active` | Check that the bound GitHub App is installed and stored as the only active credential for its app id, with the binding's Fonso as its recorded holder. |
-| `no_current_fleet`, `no_machine_id` | Set up the current fleet in Connected Devices. If the local machine id is missing, restart the vault module and check again. |
-| `inventory_not_empty` | Revoke every named `grant_id` and `row_key` **on this computer** in Permissions, then rerun the dry run. Paused rows also count; pausing is not removal. |
-| `rows_zero`, `rows_over_limit`, `row_duplicate`, `bytes_over_limit`, `payload_undecodable` | Verify there are distinct concrete repository bindings and that the batch fits 64 rows and 65,536 canonical bytes. The switch does not support splitting the batch. |
-
-During the freeze, policy list and export still work. Policy changes, moves and
-proposal approval are refused, but the live token decision still reacts to
-activation reports; another computer reporting an older pair can narrow minting
-and invalidate the batch. After the switch, keep the exact GitHub vocabulary
-v1.3 groups and their member digests carried by the vault. Changing or withdrawing
-v1.3 would take **every migrated row** out of effect at once. New vocabulary
-must ship as a new version, not an edit to v1.3.
-
-The [bot-grants switch producer samples](../crates/credentials-module/tests/fixtures/bot-grants-switch-v1/)
-show dry-run, status and grant delivery replies from a test vault, without
-requiring a live migration to inspect their shapes.
-
-**After this computer joins another group.** Its bots can't write until you answer one card,
-"Keep these permissions?", which the vault files by itself shortly after the join. One yes
-gives the bots back exactly what they had. If the card doesn't appear, look for
-`the card for the permissions from before the join changed` in the vault's log: a line with
-`code=filed` says that Approvals has it. Without such a line, update Approvals and check that
-Connected Devices is running; the vault tries again every minute. After a no, a bot isn't
-asked about again for the same repository. An unanswered card comes again for 14 days.
 
 ### Fonso secrets: keys a Fonso uses without seeing them
 
@@ -1307,23 +1106,20 @@ not moved and what to run.
 you approve them again. Decide when that suits you, then switch each such computer with
 one command, in one sitting, at that computer:
 
-1. **Bot permissions first.** Finish
-   [Move existing bot permissions to fleet grants](#move-existing-bot-permissions-to-fleet-grants)
-   on this vault; the switch refuses `bot_switch_not_run` until then.
-2. **The vault holding the secrets first** (role `single` or `home` in
+1. **The vault holding the secrets first** (role `single` or `home` in
    `ck auth secret home show`). Each other computer refuses `home_not_switched`
    until the holder reports `fleet`: check with
    `ck auth secret switch status`, which lists each paired vault's mode from
    its verified sync key entry.
-3. **Dry run.** `ck auth secret switch dry-run` runs the readiness checks and
+2. **Dry run.** `ck auth secret switch dry-run` runs the readiness checks and
    lists each permission the switch re-approves or retires, and the one card it
    leaves. It writes nothing.
-4. **Confirm the readers.** The vault cannot see these installed readers, so
+3. **Confirm the readers.** The vault cannot see these installed readers, so
    you confirm each one after checking it is in place, by passing
    `--confirm-reader <id>` once per id; `ck auth help secret switch dry-run`
    lists them. A missing one refuses `readers_unconfirmed` and names it with
    what to check.
-5. **Start.** `ck auth secret switch start --confirm-reader <id>...` shows the
+4. **Start.** `ck auth secret switch start --confirm-reader <id>...` shows the
    dry-run plan and asks before anything changes. Without a terminal it
    refuses unless `--yes` is given, after you have read the dry run.
 
@@ -1679,10 +1475,10 @@ an SSH key only.
 
 | When an admin operation widens | Operations |
 |---|---|
-| Never | Reads, status and previews; invalidating, logging out, removing credentials or remote copies, revoking handles or grants, denying or revoking enrollments, denying SSH use, deleting secrets, retiring a manifest machine and rejecting a transfer. Also enrollment labels, setting identity or plan, clearing conditions, operator signing, initializing the policy root, setting the federation self id, sending/resuming/receiving a transfer, preparing a GitHub App manifest, opening/retrying a relay slot and rotating the App webhook. Old prefix-grant create/revoke requests are refused before approval. |
-| Always | Creating a grant, approving or reissuing enrollment, minting a handle, importing or signing a manifest, signing a Fonso policy, pushing a signing approval, completing GitHub App creation, accepting a transfer, recovering the transfer key, adding a remote credential, granting member access and moving module secrets. |
-| When a switch changes | Turning on one-tap approvals, multi-host secrets, Basic sign-in, local-program secrets or desktop confirmation. Changing the phone gate or federation gate widens in **either** direction. Turning on the federation gate can activate stored member grants; the summary lists them as `may activate`. |
-| When the operation meets a condition | Reactivating a record that is not active; initializing a transfer key when none exists; adding an SSH target; committing a GitHub binding change other than removal; putting a secret under a new name; setting secret home to a target other than this vault or unset. An invalid secret put or one using an existing name is refused without a confirmation. |
+| Never | Reads, status and previews; invalidating, logging out, removing credentials or remote copies, revoking handles or grants, denying or revoking enrollments, denying SSH use, deleting secrets and rejecting a transfer. Also enrollment labels, setting identity or plan, clearing conditions, operator signing, setting the federation self id, sending/resuming/receiving a transfer, preparing a GitHub App manifest, opening/retrying a relay slot and rotating the App webhook. Old prefix-grant create/revoke requests are refused before approval. |
+| Always | Creating a grant, approving or reissuing enrollment, minting a handle, completing GitHub App creation, accepting a transfer, recovering the transfer key, adding a remote credential, granting member access and moving module secrets. |
+| When a switch changes | Turning on multi-host secrets, Basic sign-in, local-program secrets or desktop confirmation. Changing the phone gate or federation gate widens in **either** direction. Turning on the federation gate can activate stored member grants; the summary lists them as `may activate`. |
+| When the operation meets a condition | Reactivating a record that is not active; initializing a transfer key when none exists; adding an SSH target; putting a secret under a new name; setting secret home to a target other than this vault or unset. An invalid secret put or one using an existing name is refused without a confirmation. |
 | When a provider descriptor changes for a service with an active or needs-reauth key | Editing `auth_header`, `auth_scheme` or `fusiform_provider_id` (including clearing one), adding or replacing hosts, clearing all hosts, or removing a registration that has a descriptor. Removing hosts while leaving a nonempty subset, editing only category or route defaults, and removing a registration without a descriptor do not widen. |
 | When new reach is added | Storing or replacing a credential (including explicit category, media choice and identity-policy variants), creating a gateway, setting categories or provider ids, and reclassifying. A replacement that revives a retired or corrupt record also widens, even without a grant. |
 
@@ -2568,10 +2364,10 @@ remain visible in history and can still be verified; no new rows use this value.
 | `github_app.create_complete` | Record a committed GitHub App creation, including its attestation and any webhook companion; the payload holds a keyed digest. The initial relay PUT adds no row. |
 | `github_app.installed` | Publish an App after GitHub confirms installation. The visibility change commits with this audit row; repeated checks don't add a row. |
 | `github_app.relay_retry` | Record a confirmed retry of the existing relay slot; the payload holds a keyed digest. |
-| `github_app.owner_record` | Record which Fonso a hand-saved GitHub App belongs to, from the active signed bot permission policy. The target is the App and the actor ends in `/owner:<Fonso id>`; the payload holds a keyed digest of the App, the Fonso and the policy. |
+| `github_app.owner_record` | Historical only. An earlier vault recorded a hand-saved GitHub App's owner from signed bot policy. The target is the App and the actor ends in `/owner:<Fonso id>`. |
 | `account.backup_enable_token` | Issue a backup-enable token after the person confirms. Records the reserved principal and audience, not the name or token. |
 | `github_app.webhook_rotate` | Record a committed rotation step (stage the candidate, record relay confirmation, or promote after the GitHub update); the payload holds a keyed digest. |
-| `gh_binding_change` | Record the operator's atomic GitHub binding change after the two usual signing ceremonies. The subject is `gh-binding\|remove\|<repo>`, `gh-binding\|move\|<repo>`, or `gh-binding\|app\|<agent>`; `payload_hash` is SHA-256 of the serialized preview. |
+| `gh_binding_change` | Historical only. An earlier vault recorded the operator's signed GitHub binding change. The subject is `gh-binding\|remove\|<repo>`, `gh-binding\|move\|<repo>`, or `gh-binding\|app\|<agent>`. |
 | `report_auth_failure` | Record a consumer report that changes credential state. |
 | `report_condition` | Set or replace a provider login condition without changing credential state. |
 | `clear_condition` | Remove a provider login condition on consumer or operator request. |
@@ -3352,9 +3148,6 @@ SubjectPublicKeyInfo (SPKI), the public-key identity that callosum announces;
 coordinate the new announcement with the hub rollout. Rotating
 `signing:bus-leaf:1` requires a new leaf JWT issued by the hub for the new public key.
 
-The `gh` routing-manifest root follows its own ceremony: see
-[manifest signing](gh-manifest-signing.md).
-
 ### Bus-seal KEM key
 
 Startup also creates `kem:bus-seal:1` if absent. During setup, grant exact `read`
@@ -3368,26 +3161,6 @@ When using a new generation, repeat the exact grants for the new id.
 ---
 
 ## 12. Deploy and roll back
-
-### Manifest-binding rollout
-
-Upgrade manifest homes **before members**. The manifest home is also the home for Fonso
-secrets. An older home answers forwarded manifest calls with uniform `not_found`,
-which a member's AFT cannot distinguish from an empty manifest store.
-
-After deploy, read Callosum's effective operations for the test Mac and confirm
-that `federation.manifest_latest` and `federation.manifest_watch` are present.
-Active reports are committed locally and published through the hub, not forwarded
-to the home through Callosum. Existing vault shares use
-`all_declared`, so newly declared operations are exposed on the next catalog read.
-
-In policy mode, keep `manifest.one_tap` off (its default) until the phone has the app
-build that reads the binding statement. This setting gates proposing only; the other
-manifest operations, including approving an already-pending proposal, work while it is
-off. It has no effect in grants mode, where a repository is approved on a grant card and
-no manifest is signed.
-The wire forms and admission rules are in
-[the manifest-binding contract](wire-contract-v1.md#17-github-manifest-bindings-and-activation).
 
 ### Build
 

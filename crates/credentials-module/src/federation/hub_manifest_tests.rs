@@ -7,7 +7,8 @@ use std::{
     time::Duration,
 };
 
-use cortexkit_store::{open_sqlite, Isolation, StorageBackend, StorageDescriptor};
+use cortexkit_store::{Isolation, StorageBackend, StorageDescriptor};
+use credentials_core::test_support::open_ready_sqlite;
 use credentials_core::{
     audit::{AuditCtx, AuditOp},
     federation::{MemberGrantOperation, MemberGrantSelector},
@@ -78,7 +79,7 @@ impl Vault {
             NEXT.fetch_add(1, Ordering::Relaxed)
         ));
         let path = root.join("store.db");
-        let db = open_sqlite(&StorageDescriptor {
+        let db = open_ready_sqlite(&StorageDescriptor {
             module_id: credentials_core::contract::MODULE_ID.into(),
             storage_namespace: credentials_core::contract::STORAGE_NAMESPACE.into(),
             isolation: Isolation::Module,

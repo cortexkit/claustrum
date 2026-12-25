@@ -480,9 +480,10 @@ mod tests {
     use super::*;
     use crate::recovery::status_lines;
     use crate::store::{verify_audit_chain_read_only, EncryptedStore, AUDIT_KEY_SECRET_NAME};
+    use crate::test_support::open_ready_sqlite;
     use crate::test_support::TestTempDir;
     use crate::usable::{open_store_read_only, read_db_key_id_read_only};
-    use cortexkit_store::{open_sqlite, Isolation, SqliteStore, StorageBackend, StorageDescriptor};
+    use cortexkit_store::{Isolation, SqliteStore, StorageBackend, StorageDescriptor};
     use std::path::PathBuf;
 
     struct Fixture {
@@ -507,7 +508,7 @@ mod tests {
         }
 
         fn open_sqlite(&self) -> SqliteStore {
-            open_sqlite(&StorageDescriptor {
+            open_ready_sqlite(&StorageDescriptor {
                 module_id: crate::contract::MODULE_ID.into(),
                 storage_namespace: crate::contract::STORAGE_NAMESPACE.into(),
                 isolation: Isolation::Module,

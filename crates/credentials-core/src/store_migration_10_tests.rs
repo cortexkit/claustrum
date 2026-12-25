@@ -2,7 +2,7 @@
 //! and the grant generation.
 
 use super::*;
-use crate::store::taxonomy_tests::{api_record, rig, sqlite};
+use crate::store::taxonomy_tests::{api_record, ready_sqlite, rig, sqlite};
 use cortexkit_store::{open_sqlite, Isolation, StorageBackend, StorageDescriptor};
 use rusqlite::params;
 
@@ -2551,8 +2551,7 @@ fn enrollment_display_names_survive_rotation_but_not_revocation_or_reuse() {
 
 #[test]
 fn open_grants_round_trip_and_unknown_operations_are_refused_by_the_reader() {
-    let (root, store) = sqlite("open-grant", 118);
-    EncryptedStore::migrate(&store).expect("migrate");
+    let (root, store) = ready_sqlite("open-grant", 118);
     assert!(GrantOperation::Read < GrantOperation::Sign);
     assert!(GrantOperation::Sign < GrantOperation::Open);
     assert!(GrantOperation::Open < GrantOperation::List);
@@ -3861,8 +3860,7 @@ fn table_dump(store: &SqliteStore) -> Vec<String> {
 
 #[test]
 fn a_name_is_unique_among_live_rows_and_free_among_terminal_ones() {
-    let (_root, store) = sqlite("live-names", 109);
-    EncryptedStore::migrate(&store).expect("migrate");
+    let (_root, store) = ready_sqlite("live-names", 109);
 
     let enrollment = |id: &str, name: &str, revoked: Option<i64>| {
         store.with_conn(|conn| {

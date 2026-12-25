@@ -6,7 +6,8 @@ use crate::federation::{
 };
 use crate::hub_tasks;
 use base64::{engine::general_purpose::STANDARD, Engine as _};
-use cortexkit_store::{open_sqlite, Isolation, StorageBackend, StorageDescriptor};
+use cortexkit_store::{Isolation, StorageBackend, StorageDescriptor};
+use credentials_core::test_support::open_ready_sqlite;
 use credentials_core::{
     audit::{AuditCtx, AuditOp},
     federation::{MemberGrantOperation, MemberGrantSelector, VAULT_TRANSFER_ID},
@@ -318,7 +319,7 @@ impl Rig {
 }
 
 fn open_vault(path: &std::path::Path) -> Arc<EncryptedStore> {
-    let sqlite = open_sqlite(&StorageDescriptor {
+    let sqlite = open_ready_sqlite(&StorageDescriptor {
         module_id: credentials_core::contract::MODULE_ID.into(),
         storage_namespace: credentials_core::contract::STORAGE_NAMESPACE.into(),
         isolation: Isolation::Module,

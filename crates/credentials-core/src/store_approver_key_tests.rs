@@ -57,7 +57,7 @@ impl Rig {
     fn with_scalar(name: &str, scalar: &[u8; 32]) -> Self {
         let root = TestTempDir::new(name);
         let path = root.canonicalize().unwrap().join("store.db");
-        let sqlite = open_sqlite(&descriptor(&path)).unwrap();
+        let sqlite = crate::test_support::open_ready_sqlite(&descriptor(&path)).unwrap();
         EncryptedStore::migrate_with_key(&sqlite, &master()).unwrap();
         let store = EncryptedStore::open(sqlite, master()).unwrap();
         store

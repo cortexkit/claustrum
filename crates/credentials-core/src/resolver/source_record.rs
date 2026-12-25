@@ -451,6 +451,7 @@ mod tests {
         MasterKeyStore,
     };
     use crate::store::EncryptedStore;
+    use crate::test_support::open_ready_sqlite;
     use crate::test_support::TestTempDir;
     use cortexkit_store::{open_sqlite, Isolation, SqliteStore, StorageBackend, StorageDescriptor};
 
@@ -468,20 +469,19 @@ mod tests {
         (root, config)
     }
 
-    fn open_store(data_dir: &Path) -> SqliteStore {
-        open_sqlite(&StorageDescriptor {
+    fn descriptor(data_dir: &Path) -> StorageDescriptor {
+        StorageDescriptor {
             module_id: crate::contract::MODULE_ID.into(),
             storage_namespace: crate::contract::STORAGE_NAMESPACE.into(),
             isolation: Isolation::Module,
             backend: StorageBackend::Sqlite {
                 path: data_dir.join("store.db").to_string_lossy().into_owned(),
             },
-        })
-        .unwrap()
+        }
     }
 
     fn migrated_store(data_dir: &Path) -> SqliteStore {
-        let store = open_store(data_dir);
+        let store = open_ready_sqlite(&descriptor(data_dir)).unwrap();
         EncryptedStore::migrate(&store).unwrap();
         store
     }
@@ -513,7 +513,7 @@ mod tests {
     #[test]
     fn recorded_never_keyed_vault_can_resume_initial_bootstrap() {
         let (_root, config) = fixture("resume-first-bootstrap");
-        let store = open_store(&config.data_dir);
+        let store = open_sqlite(&descriptor(&config.data_dir)).unwrap();
         record_source(&config.data_dir, &config.source).unwrap();
         let db_key_id = EncryptedStore::read_db_key_id(&store).unwrap();
         assert!(db_key_id.is_none());

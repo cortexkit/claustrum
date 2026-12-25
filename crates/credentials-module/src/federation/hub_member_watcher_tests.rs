@@ -142,7 +142,7 @@ fn open_store() -> (TestTempDir, Arc<EncryptedStore>, rusqlite::Connection) {
         SEQ.fetch_add(1, Ordering::Relaxed)
     ));
     let path = root.join("store.db");
-    let db = open_sqlite(&StorageDescriptor {
+    let db = credentials_core::test_support::open_ready_sqlite(&StorageDescriptor {
         module_id: credentials_core::contract::MODULE_ID.into(),
         storage_namespace: credentials_core::contract::STORAGE_NAMESPACE.into(),
         isolation: Isolation::Module,

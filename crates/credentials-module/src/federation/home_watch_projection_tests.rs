@@ -1,11 +1,12 @@
 use super::*;
-use cortexkit_store::{open_sqlite, Isolation, StorageBackend, StorageDescriptor};
+use cortexkit_store::{Isolation, StorageBackend, StorageDescriptor};
 use credentials_core::federation::{MemberGrantSource, VAULT_TRANSFER_ID};
 use credentials_core::key::MasterKey;
 use credentials_core::oauth::OAuthCredential;
 use credentials_core::record::CredentialKind;
 use credentials_core::refresh_adapters::{HttpResponse, HttpTransport};
 use credentials_core::store::SetCategoryMode;
+use credentials_core::test_support::open_ready_sqlite;
 use credentials_core::test_support::TestTempDir;
 
 const MEMBER: &str = "fed-computer:aa11bb22cc33dd44ee55ff6600112233";
@@ -44,7 +45,7 @@ pub(super) fn rig() -> (TestTempDir, HomeVault, rusqlite::Connection) {
             path: path.to_string_lossy().into_owned(),
         },
     };
-    let sqlite = open_sqlite(&descriptor).unwrap();
+    let sqlite = open_ready_sqlite(&descriptor).unwrap();
     EncryptedStore::migrate(&sqlite).unwrap();
     let store = EncryptedStore::open(sqlite, MasterKey::from_bytes([196; 32])).unwrap();
     let engine = RefreshEngine::new(Arc::new(store), vec![], Arc::new(NoHttp));

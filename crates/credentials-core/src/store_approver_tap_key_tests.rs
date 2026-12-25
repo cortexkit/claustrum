@@ -87,7 +87,7 @@ fn verifies(input: &[u8], signature: &[u8], public_key: &[u8]) -> bool {
 fn approver_tap_key_is_made_once_without_a_first_key_and_audited() {
     let root = TestTempDir::new("approver-tap-once");
     let path = root.canonicalize().unwrap().join("store.db");
-    let sqlite = open_sqlite(&descriptor(&path)).unwrap();
+    let sqlite = crate::test_support::open_ready_sqlite(&descriptor(&path)).unwrap();
     EncryptedStore::migrate_with_key(&sqlite, &master()).unwrap();
     let store = EncryptedStore::open(sqlite, master()).unwrap();
     assert_eq!(store.approver_tap_key(MACHINE).unwrap(), None);

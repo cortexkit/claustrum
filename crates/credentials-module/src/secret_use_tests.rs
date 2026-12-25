@@ -13,7 +13,7 @@ fn rig(tag: &str) -> (TestTempDir, Arc<EncryptedStore>) {
             path: root.join("store.db").to_string_lossy().into_owned(),
         },
     };
-    let sqlite = cortexkit_store::open_sqlite(&descriptor).unwrap();
+    let sqlite = credentials_core::test_support::open_ready_sqlite(&descriptor).unwrap();
     EncryptedStore::migrate(&sqlite).unwrap();
     (
         root,

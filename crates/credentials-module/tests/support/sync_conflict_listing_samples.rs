@@ -14,7 +14,7 @@ use super::*;
 fn empty_rig(case: &str) -> Rig {
     let root = TestTempDir::new(format!("ck-sync-listing-{case}-{}", std::process::id()));
     let db_path = root.join("store.db");
-    let sqlite = open_sqlite(&StorageDescriptor {
+    let sqlite = credentials_core::test_support::open_ready_sqlite(&StorageDescriptor {
         module_id: credentials_core::contract::MODULE_ID.into(),
         storage_namespace: credentials_core::contract::STORAGE_NAMESPACE.into(),
         isolation: cortexkit_store::Isolation::Module,

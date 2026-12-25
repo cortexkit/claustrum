@@ -7,7 +7,8 @@ use std::{
     sync::Arc,
 };
 
-use cortexkit_store::{open_sqlite, Isolation, StorageBackend, StorageDescriptor};
+use cortexkit_store::{Isolation, StorageBackend, StorageDescriptor};
+use credentials_core::test_support::open_ready_sqlite;
 use credentials_core::{
     admin_approval::ApprovalContext,
     admin_ops::{self, AdminOpBody, ADMIN_OP_SCHEMA_V1, ADMIN_OP_SCHEMA_V2},
@@ -32,7 +33,7 @@ use crate::federation::{
 const NAMES: [&str; 3] = ["opaque:one", "opaque:two", "opaque:three"];
 
 fn open(path: &Path) -> Arc<EncryptedStore> {
-    let sqlite = open_sqlite(&StorageDescriptor {
+    let sqlite = open_ready_sqlite(&StorageDescriptor {
         module_id: MODULE_ID.into(),
         storage_namespace: STORAGE_NAMESPACE.into(),
         isolation: Isolation::Module,

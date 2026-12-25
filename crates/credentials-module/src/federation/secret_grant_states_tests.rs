@@ -3,11 +3,12 @@
 //! the answering vault serves.
 
 use super::*;
-use cortexkit_store::{open_sqlite, Isolation, StorageBackend, StorageDescriptor};
+use cortexkit_store::{Isolation, StorageBackend, StorageDescriptor};
 use credentials_core::agent_secret::SecretScope;
 use credentials_core::engine::RefreshEngine;
 use credentials_core::key::MasterKey;
 use credentials_core::refresh_adapters::{HttpResponse, HttpTransport, RefreshError};
+use credentials_core::test_support::open_ready_sqlite;
 use credentials_core::test_support::{secret_page as seed, TestTempDir};
 
 use crate::federation::{HomeAnswer, HomeVault};
@@ -50,7 +51,7 @@ fn store() -> (TestTempDir, Arc<EncryptedStore>) {
             path: root.join("store.db").to_string_lossy().into_owned(),
         },
     };
-    let sqlite = open_sqlite(&descriptor).unwrap();
+    let sqlite = open_ready_sqlite(&descriptor).unwrap();
     EncryptedStore::migrate(&sqlite).unwrap();
     let store = Arc::new(EncryptedStore::open(sqlite, MasterKey::from_bytes([5; 32])).unwrap());
     (root, store)

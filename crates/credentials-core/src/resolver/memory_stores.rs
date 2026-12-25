@@ -2,7 +2,8 @@
 
 use super::{KeyId, KeySlot, KeySource, MasterKey, MasterKeyError, MasterKeyStore};
 use crate::store::EncryptedStore;
-use cortexkit_store::{open_sqlite, Isolation, StorageBackend, StorageDescriptor};
+use crate::test_support::open_ready_sqlite;
+use cortexkit_store::{Isolation, StorageBackend, StorageDescriptor};
 use std::{
     cell::RefCell,
     collections::HashMap,
@@ -144,7 +145,7 @@ pub(super) fn descriptor(data_dir: &Path) -> StorageDescriptor {
 }
 
 pub(super) fn seal(data_dir: &Path, byte: u8) {
-    let store = open_sqlite(&descriptor(data_dir)).unwrap();
+    let store = open_ready_sqlite(&descriptor(data_dir)).unwrap();
     EncryptedStore::migrate(&store).unwrap();
     EncryptedStore::open(store, MasterKey::from_bytes([byte; 32])).unwrap();
 }

@@ -611,7 +611,8 @@ pub(super) async fn next_notice(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use cortexkit_store::{open_sqlite, Isolation, StorageBackend, StorageDescriptor};
+    use cortexkit_store::{Isolation, StorageBackend, StorageDescriptor};
+    use credentials_core::test_support::open_ready_sqlite;
     use credentials_core::{key::MasterKey, test_support::TestTempDir};
     use rusqlite::{Connection, OptionalExtension};
 
@@ -621,7 +622,7 @@ mod tests {
     fn removal_store(label: &str) -> (TestTempDir, EncryptedStore, Connection) {
         let root = TestTempDir::new(format!("sharing-removals-{label}"));
         let path = root.join("store.db");
-        let sqlite = open_sqlite(&StorageDescriptor {
+        let sqlite = open_ready_sqlite(&StorageDescriptor {
             module_id: credentials_core::contract::MODULE_ID.into(),
             storage_namespace: credentials_core::contract::STORAGE_NAMESPACE.into(),
             isolation: Isolation::Module,

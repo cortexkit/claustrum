@@ -1,7 +1,7 @@
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
-use cortexkit_store::{open_sqlite, Isolation, SqliteStore, StorageBackend, StorageDescriptor};
+use cortexkit_store::{Isolation, SqliteStore, StorageBackend, StorageDescriptor};
 use credentials_core::key::MasterKey;
 use credentials_core::store::{EncryptedStore, AUDIT_KEY_SECRET_NAME};
 use credentials_core::test_support::TestTempDir;
@@ -140,7 +140,7 @@ impl Vault {
     }
 
     pub fn sqlite(&self) -> SqliteStore {
-        open_sqlite(&StorageDescriptor {
+        credentials_core::test_support::open_ready_sqlite(&StorageDescriptor {
             module_id: credentials_core::contract::MODULE_ID.into(),
             storage_namespace: credentials_core::contract::STORAGE_NAMESPACE.into(),
             isolation: Isolation::Module,

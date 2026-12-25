@@ -2194,7 +2194,8 @@ impl HomeStore {
                 path: data_dir.join("store.db").to_string_lossy().into_owned(),
             },
         };
-        let sqlite = cortexkit_store::open_sqlite(&descriptor).expect("open sqlite");
+        let sqlite =
+            credentials_core::test_support::open_ready_sqlite(&descriptor).expect("open sqlite");
         credentials_core::store::EncryptedStore::migrate(&sqlite).expect("migrate");
         let store = Arc::new(
             credentials_core::store::EncryptedStore::open(

@@ -85,13 +85,14 @@ impl EncryptedStore {
 mod tests {
     use super::*;
     use crate::audit::{AuditCtx, AuditOp};
+    use crate::test_support::open_ready_sqlite;
     use crate::{key::MasterKey, test_support::TestTempDir};
-    use cortexkit_store::{open_sqlite, Isolation, StorageBackend, StorageDescriptor};
+    use cortexkit_store::{Isolation, StorageBackend, StorageDescriptor};
 
     #[test]
     fn cached_home_watch_matches_the_decoder_and_only_opens_changed_rows() {
         let root = TestTempDir::new(format!("home-watch-cache-{}", std::process::id()));
-        let raw = open_sqlite(&StorageDescriptor {
+        let raw = open_ready_sqlite(&StorageDescriptor {
             module_id: crate::contract::MODULE_ID.into(),
             storage_namespace: crate::contract::STORAGE_NAMESPACE.into(),
             isolation: Isolation::Module,

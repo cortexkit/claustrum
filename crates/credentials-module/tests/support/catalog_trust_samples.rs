@@ -455,7 +455,7 @@ impl RestartedVault {
                 path: self.root.join("claustrum/store.db").to_string_lossy().into_owned(),
             },
         };
-        let store = open_sqlite(&descriptor).unwrap();
+        let store = credentials_core::test_support::open_ready_sqlite(&descriptor).unwrap();
         EncryptedStore::migrate(&store).unwrap();
         let store = EncryptedStore::open(store, MasterKey::from_bytes([151; MASTER_KEY_LEN])).unwrap();
         store.catalog_trust().set_vault_dir(&self.root.join("claustrum"));

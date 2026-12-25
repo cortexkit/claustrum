@@ -1,5 +1,5 @@
 use super::*;
-use crate::test_support::TestTempDir;
+use crate::test_support::{open_ready_sqlite, TestTempDir};
 use cortexkit_store::{open_sqlite, Isolation, StorageBackend, StorageDescriptor};
 
 struct Vault(TestTempDir);
@@ -9,20 +9,19 @@ impl Vault {
         Self(TestTempDir::new(format!("unused-{tag}")))
     }
 
-    fn sqlite(&self) -> cortexkit_store::SqliteStore {
-        open_sqlite(&StorageDescriptor {
+    fn descriptor(&self) -> StorageDescriptor {
+        StorageDescriptor {
             module_id: crate::contract::MODULE_ID.into(),
             storage_namespace: crate::contract::STORAGE_NAMESPACE.into(),
             isolation: Isolation::Module,
             backend: StorageBackend::Sqlite {
                 path: self.0.join("store.db").to_string_lossy().into_owned(),
             },
-        })
-        .unwrap()
+        }
     }
 
     fn open(&self) -> EncryptedStore {
-        let sqlite = self.sqlite();
+        let sqlite = open_ready_sqlite(&self.descriptor()).unwrap();
         let key = || MasterKey::from_bytes([1; 32]);
         EncryptedStore::migrate_with_key(&sqlite, &key()).unwrap();
         EncryptedStore::open(sqlite, key()).unwrap()
@@ -79,7 +78,7 @@ fn a_vault_that_only_started_never_held_anything() {
     assert!(started.unused());
 
     let bootstrapped = Vault::new("bootstrapped");
-    drop(bootstrapped.sqlite());
+    drop(open_sqlite(&bootstrapped.descriptor()).unwrap());
     assert!(bootstrapped.unused());
 }
 

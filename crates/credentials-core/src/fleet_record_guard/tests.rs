@@ -51,12 +51,19 @@ fn rig_at_schema(version: Option<u32>) -> (TestTempDir, StorageDescriptor, Encry
                 .into(),
         },
     };
-    let sqlite = open_sqlite(&storage).unwrap();
     let master = MasterKey::from_bytes([61; 32]);
-    match version {
-        Some(version) => crate::store::migrate_through_for_test(&sqlite, version).unwrap(),
-        None => EncryptedStore::migrate_with_key(&sqlite, &master).unwrap(),
-    }
+    let sqlite = match version {
+        Some(version) => {
+            let sqlite = open_sqlite(&storage).unwrap();
+            crate::store::migrate_through_for_test(&sqlite, version).unwrap();
+            sqlite
+        }
+        None => {
+            let sqlite = crate::test_support::open_ready_sqlite(&storage).unwrap();
+            EncryptedStore::migrate_with_key(&sqlite, &master).unwrap();
+            sqlite
+        }
+    };
     let store = EncryptedStore::open(sqlite, master).unwrap();
     (dir, storage, store)
 }

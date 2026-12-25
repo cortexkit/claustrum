@@ -23,7 +23,7 @@ import zipfile
 
 ROOT = Path(__file__).resolve().parents[2]
 RELEASE_RUNNERS = {
-    'darwin-arm64': 'macos-latest',
+    'darwin-arm64': 'macos-15',
     'linux-x64': 'ubuntu-latest',
     'linux-arm64': 'ubuntu-24.04-arm',
     'windows-x64': 'windows-latest',

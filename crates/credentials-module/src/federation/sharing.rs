@@ -775,10 +775,12 @@ mod tests {
         };
         pending.record(&store, vec![item(member, "100:1:1")]);
         fail_removal_writes(&conn);
+        // An older one waits as well. Nothing but the queue itself knows it.
+        pending.record(&store, vec![item(member, "150:1:1")]);
         pending.record(&store, vec![item(member, "200:2:1")]);
         let other = "fed-computer:22222222222222222222222222222222";
         pending.record(&store, vec![item(other, "50:1:1")]);
-        assert_eq!(pending.items.blocking_lock().len(), 2);
+        assert_eq!(pending.items.blocking_lock().len(), 3);
 
         pending.end(&store, &[item(member, "200:2:1")]).unwrap();
         assert_eq!(recorded_fleet(&conn, "100:1:1"), None);
@@ -787,6 +789,7 @@ mod tests {
         // The removal that waited doesn't come back with the retry, also not as a repeat.
         pending.record(&store, vec![item(member, "200:2:1")]);
         assert_eq!(recorded_fleet(&conn, "200:2:1"), None);
+        assert_eq!(recorded_fleet(&conn, "150:1:1"), None);
         assert_eq!(
             recorded_fleet(&conn, "50:1:1").as_deref(),
             Some(FLEET_BEFORE),

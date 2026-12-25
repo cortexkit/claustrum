@@ -8,8 +8,8 @@ use super::{form_urlencode, HttpTransport, RefreshAdapter, RefreshError, Refresh
 use crate::granted_scopes::{parse_grant, MoreAccess, ReportedScope};
 use crate::oauth::OAuthCredential;
 use crate::oauth_login::{
-    exchange_form_response, login_id_is_valid, relative_expiry_ms, states_equal, Callback,
-    FormClientAuth, LoginError, LoginTokens,
+    build_authorize_url, exchange_form_response, generate_pkce, generate_state, login_id_is_valid,
+    relative_expiry_ms, states_equal, Callback, FormClientAuth, LoginError, LoginTokens,
 };
 use crate::secret::SecretString;
 
@@ -487,20 +487,40 @@ pub async fn prepare_generic(
     }
     let address = resource.as_str().into();
     match client {
-        discovery::ClientSelection::Document => {
+        discovery::ClientSelection::Document { register } => {
             verify_client_document(http).await?;
-            Ok(Registration {
-                issuer: endpoints.issuer,
-                authorize_url: endpoints.authorize,
-                token_url: endpoints.token,
+            let document = Registration {
+                issuer: endpoints.issuer.clone(),
+                authorize_url: endpoints.authorize.clone(),
+                token_url: endpoints.token.clone(),
                 client_id: CLIENT_DOCUMENT_URL.into(),
-                redirect_uri,
+                redirect_uri: redirect_uri.clone(),
                 client_auth: ClientAuth::Public,
                 client_secret: None,
                 address,
-                service_resource: endpoints.service_resource,
-                scope: endpoints.scope,
-            })
+                service_resource: endpoints.service_resource.clone(),
+                scope: endpoints.scope.clone(),
+            };
+            if let Some(register) = register {
+                if sign_in_page_refuses(&document, http).await {
+                    let address = document.address.clone();
+                    let public = ClientAuth::Public;
+                    if let Ok(registered) = register_client(
+                        endpoints,
+                        &register,
+                        address,
+                        public,
+                        true,
+                        redirect_uri,
+                        http,
+                    )
+                    .await
+                    {
+                        return Ok(registered);
+                    }
+                }
+            }
+            Ok(document)
         }
         discovery::ClientSelection::Dynamic(register) => register_client(
             endpoints,
@@ -513,6 +533,40 @@ pub async fn prepare_generic(
         )
         .await
         .map_err(GenericLoginError::Registration),
+    }
+}
+
+/// Whether the server turns this sign-in away before it shows a page.
+///
+/// The client document names the loopback callback without a port, because the port changes
+/// with each sign-in and RFC 8252 section 7.3 tells servers to ignore it. Some servers
+/// compare the callback literally and answer 400. The person would see only that error in
+/// the browser, so the vault asks first. This request has its own state and challenge, which
+/// nobody uses afterwards. Without a clear answer the document stays the choice.
+async fn sign_in_page_refuses(document: &Registration, http: &dyn HttpTransport) -> bool {
+    let (Ok(pkce), Ok(state)) = (generate_pkce(), generate_state()) else {
+        return false;
+    };
+    let scope: Vec<_> = document.scope().into_iter().collect();
+    let Ok(url) = build_authorize_url(
+        &document.authorize_url,
+        &document.client_id,
+        &document.redirect_uri,
+        &scope,
+        &pkce.challenge,
+        &state,
+        &[("resource", document.resource())],
+    ) else {
+        return false;
+    };
+    // Naming a header keeps the transport from reading the page itself.
+    match http
+        .probe_get(&url, &[("Accept", "text/html")], Some("location"))
+        .await
+    {
+        // 408 and 429 speak about this moment, not about the client.
+        Ok(reply) => matches!(reply.status, 400..=499) && !matches!(reply.status, 408 | 429),
+        Err(_) => false,
     }
 }
 
@@ -891,6 +945,182 @@ mod tests {
             verify_client_document(&http).await,
             Err(GenericLoginError::DocumentUnavailable)
         ));
+    }
+
+    /// Answers the look at the sign-in page with `page`, everything else from `replies`.
+    struct SignInPage {
+        page: Result<u16, ()>,
+        asked: std::sync::Mutex<Vec<String>>,
+        replies: FixtureTransport,
+    }
+
+    #[async_trait]
+    impl HttpTransport for SignInPage {
+        async fn get(
+            &self,
+            url: &str,
+            headers: &[(&str, &str)],
+        ) -> Result<HttpResponse, RefreshError> {
+            self.replies.get(url, headers).await
+        }
+
+        async fn post(
+            &self,
+            url: &str,
+            headers: &[(&str, &str)],
+            content_type: &str,
+            body: Vec<u8>,
+        ) -> Result<HttpResponse, RefreshError> {
+            self.replies.post(url, headers, content_type, body).await
+        }
+
+        async fn probe_get(
+            &self,
+            url: &str,
+            _headers: &[(&str, &str)],
+            _response_header: Option<&str>,
+        ) -> Result<crate::refresh_adapters::HttpProbeResponse, RefreshError> {
+            self.asked.lock().unwrap().push(url.into());
+            match self.page {
+                Ok(status) => Ok(crate::refresh_adapters::HttpProbeResponse {
+                    status,
+                    header: None,
+                }),
+                Err(()) => Err(RefreshError::Transport("no answer".into())),
+            }
+        }
+    }
+
+    /// Prepare a sign-in at a server that takes the client document. Returns the chosen
+    /// client's id, what the sign-in page was asked, and the body of a registration.
+    async fn prepare_with_document(
+        page: Result<u16, ()>,
+        offers_registration: bool,
+        registration: HttpResponse,
+    ) -> (String, Vec<String>, Option<Value>) {
+        let reply = |status, body: Value| {
+            Ok(HttpResponse {
+                status,
+                body: body.to_string().into_bytes(),
+            })
+        };
+        let mut metadata = json!({
+            "issuer": "https://mcp.literal.test",
+            "authorization_endpoint": "https://mcp.literal.test/oauth/authorize",
+            "token_endpoint": "https://mcp.literal.test/oauth/token",
+            "code_challenge_methods_supported": ["S256"],
+            "client_id_metadata_document_supported": true,
+        });
+        if offers_registration {
+            metadata["registration_endpoint"] = json!("https://mcp.literal.test/oauth/register");
+        }
+        let http = SignInPage {
+            page,
+            asked: Default::default(),
+            replies: FixtureTransport::new(vec![
+                reply(401, json!(null)),
+                reply(
+                    200,
+                    json!({
+                        "resource": "https://mcp.literal.test/mcp",
+                        "authorization_servers": ["https://mcp.literal.test"],
+                        "scopes_supported": ["files", "offline_access"],
+                    }),
+                ),
+                reply(200, metadata),
+                Ok(HttpResponse {
+                    status: 200,
+                    body: include_bytes!("../../tests/fixtures/mcp-client-v1.json").to_vec(),
+                }),
+                Ok(registration),
+            ]),
+        };
+        let resource = Resource::parse("https://mcp.literal.test/mcp".into()).unwrap();
+        let chosen = prepare_generic(
+            &resource,
+            None,
+            "http://127.0.0.1:51234/callback".into(),
+            &http,
+        )
+        .await
+        .unwrap();
+        assert_eq!(chosen.redirect_uri, "http://127.0.0.1:51234/callback");
+        assert_eq!(chosen.issuer(), "https://mcp.literal.test");
+        assert_eq!(chosen.address(), "https://mcp.literal.test/mcp");
+        assert_eq!(chosen.token_url, "https://mcp.literal.test/oauth/token");
+        assert_eq!(chosen.scope(), Some("files offline_access"));
+        let sent = http.replies.requests();
+        assert_eq!(sent[3].url, CLIENT_DOCUMENT_URL);
+        let registered = sent.get(4).map(|request| {
+            assert_eq!(request.url, "https://mcp.literal.test/oauth/register");
+            serde_json::from_slice(&request.body).unwrap()
+        });
+        let asked = http.asked.into_inner().unwrap();
+        (chosen.client_id, asked, registered)
+    }
+
+    fn registered() -> HttpResponse {
+        HttpResponse {
+            status: 201,
+            body: br#"{"client_id":"registered-here"}"#.to_vec(),
+        }
+    }
+
+    #[tokio::test]
+    async fn a_server_that_compares_the_callback_literally_gets_a_registered_client() {
+        let (client, asked, registration) =
+            prepare_with_document(Ok(400), true, registered()).await;
+        assert_eq!(client, "registered-here");
+        assert_eq!(
+            registration.unwrap()["redirect_uris"],
+            json!(["http://127.0.0.1:51234/callback"]),
+            "the port of this sign-in"
+        );
+        let [asked] = asked.as_slice() else {
+            panic!("the sign-in page is asked once: {asked:?}");
+        };
+        let asked = url::Url::parse(asked).unwrap();
+        assert_eq!(asked.path(), "/oauth/authorize");
+        let query: std::collections::BTreeMap<_, _> = asked.query_pairs().collect();
+        for (name, value) in [
+            ("client_id", CLIENT_DOCUMENT_URL),
+            ("redirect_uri", "http://127.0.0.1:51234/callback"),
+            ("resource", "https://mcp.literal.test/mcp"),
+            ("scope", "files offline_access"),
+            ("response_type", "code"),
+        ] {
+            assert_eq!(query[name], value, "{name}");
+        }
+    }
+
+    #[tokio::test]
+    async fn the_document_stays_unless_the_sign_in_page_clearly_refuses_it() {
+        for page in [
+            Ok(200),
+            Ok(302),
+            Ok(408),
+            Ok(429),
+            Ok(500),
+            Ok(503),
+            Err(()),
+        ] {
+            let (client, asked, registration) =
+                prepare_with_document(page, true, registered()).await;
+            assert_eq!(client, CLIENT_DOCUMENT_URL, "{page:?}");
+            assert_eq!(asked.len(), 1);
+            assert_eq!(registration, None, "{page:?} registers nothing");
+        }
+        // Nothing to fall back on, so nothing to ask.
+        let (client, asked, _) = prepare_with_document(Ok(400), false, registered()).await;
+        assert_eq!((client.as_str(), asked.len()), (CLIENT_DOCUMENT_URL, 0));
+        // A server that registers nobody leaves the way that was there before.
+        let refused = HttpResponse {
+            status: 403,
+            body: b"{}".to_vec(),
+        };
+        let (client, _, registration) = prepare_with_document(Ok(400), true, refused).await;
+        assert_eq!(client, CLIENT_DOCUMENT_URL);
+        assert!(registration.is_some());
     }
 
     #[tokio::test]

@@ -193,6 +193,7 @@ struct AuthorizationServer {
     authorization_response_iss_parameter_supported: bool,
 }
 
+#[derive(Clone)]
 pub(super) struct AuthorizationEndpoints {
     pub issuer: Issuer,
     pub authorize: String,
@@ -214,7 +215,11 @@ pub(super) struct Issuer {
 
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum ClientSelection {
-    Document,
+    /// The published client document. `register` is the server's registration address,
+    /// if it offers that way, too.
+    Document {
+        register: Option<String>,
+    },
     Dynamic(String),
 }
 
@@ -289,7 +294,9 @@ pub(super) async fn discover(
         metadata.client_id_metadata_document_supported,
         metadata.registration_endpoint,
     ) {
-        (true, _) => ClientSelection::Document,
+        (true, register) => ClientSelection::Document {
+            register: register.filter(|register| resource.endpoint(register).is_ok()),
+        },
         (false, Some(register)) => ClientSelection::Dynamic(register),
         (false, None) => return Err(DiscoveryError::RegistrationUnsupported),
     };

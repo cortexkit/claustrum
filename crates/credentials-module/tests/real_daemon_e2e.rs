@@ -224,7 +224,7 @@ fn build_subc_core() -> Option<PathBuf> {
         let Some(root) = subconscious_root() else {
             return Ok(None);
         };
-        let status = std::process::Command::new(env!("CARGO"))
+        let status = common::nested_cargo()
             .current_dir(&root)
             .args(["build", "--bin", "ck-subc"])
             .status()

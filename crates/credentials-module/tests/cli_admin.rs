@@ -5308,7 +5308,7 @@ fn test_escape_hatches_are_absent_from_a_release_build() {
         .parent()
         .and_then(|p| p.parent())
         .expect("workspace root");
-    let built = Command::new(env!("CARGO"))
+    let built = common::nested_cargo()
         .args([
             "build",
             "--locked",
@@ -5379,6 +5379,22 @@ fn test_escape_hatches_are_absent_from_a_release_build() {
             "test hatch {hatch} is present in the release ck-auth binary; it must be \
              compiled out under #[cfg(debug_assertions)] rather than gated at runtime"
         );
+    }
+}
+
+/// A build that a test starts must not carry this test's package: ring's build script
+/// watches these variables, and a changed one compiles ring and everything above it again.
+#[test]
+fn a_nested_cargo_build_does_not_carry_the_running_tests_package() {
+    let cargo = common::nested_cargo();
+    let removed: Vec<_> = cargo
+        .get_envs()
+        .filter(|(_, value)| value.is_none())
+        .map(|(name, _)| name)
+        .collect();
+    for name in ["OUT_DIR", "CARGO_MANIFEST_DIR", "CARGO_PKG_NAME"] {
+        assert!(std::env::var_os(name).is_some(), "Cargo sets {name}");
+        assert!(removed.iter().any(|gone| *gone == name), "{name}");
     }
 }
 

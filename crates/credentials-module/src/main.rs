@@ -19438,14 +19438,16 @@ mod tests {
             aad_b64: String::new(),
             enrollment_token: None,
         };
-        for field in 0..4 {
+        for (field, malformed) in
+            (0..4).flat_map(|field| NON_CANONICAL_BASE64.map(|text| (field, text)))
+        {
             let fields = [
                 &mut params.enc_b64,
                 &mut params.ciphertext_b64,
                 &mut params.info_b64,
                 &mut params.aad_b64,
             ];
-            *fields.into_iter().nth(field).unwrap() = "!".into();
+            *fields.into_iter().nth(field).unwrap() = malformed.into();
             let code = surface
                 .open(
                     95,
@@ -19461,7 +19463,7 @@ mod tests {
                 serde_json::json!({"result": {"error": {
                     "code": "malformed_encoding", "class": "permanent"
                 }}}),
-                "malformed field index {field}"
+                "malformed field index {field}: {malformed}"
             );
             let fields = [
                 &mut params.enc_b64,
@@ -20024,10 +20026,12 @@ mod tests {
             "aad_b64",
             "plaintext_b64",
         ] {
-            let mut params = seal_params("kem:unknown", &recipient, b"push");
-            params[field] = json!("!");
-            let reply = scoped_route_request(&surface, &admin, 194, OP_SEAL, params).await;
-            assert_eq!(code(&reply), "malformed_encoding", "{field}");
+            for malformed in NON_CANONICAL_BASE64 {
+                let mut params = seal_params("kem:unknown", &recipient, b"push");
+                params[field] = json!(malformed);
+                let reply = scoped_route_request(&surface, &admin, 194, OP_SEAL, params).await;
+                assert_eq!(code(&reply), "malformed_encoding", "{field}: {malformed}");
+            }
         }
         assert_eq!(store.read_audit(None).unwrap().len(), audit_before);
         // Unknown fields, `handle` included, are a transport refusal like `open`'s.

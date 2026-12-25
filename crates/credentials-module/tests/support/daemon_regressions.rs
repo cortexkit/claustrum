@@ -139,6 +139,19 @@ async fn unknown_and_revoked_status_handles_have_identical_reply_bytes() {
     );
 }
 
+/// The letter `a` in strict standard base64.
+const CANONICAL_BASE64: &str = "YQ==";
+
+/// Spellings that a lenient decoder would take. A second spelling of the same bytes lets
+/// what a caller checked differ from what the vault used.
+const NON_CANONICAL_BASE64: [&str; 5] = [
+    "!!!",  // no base64 at all
+    "YQ",   // without padding
+    "YQ===", // with too much padding
+    "Y_==", // from the URL-safe alphabet
+    "YR==", // with set bits after the last byte
+];
+
 #[tokio::test]
 async fn malformed_sign_base64_is_a_permanent_encoding_error() {
     let (surface, store, _db, _root) = tmp_surface_with_store(206);
@@ -162,23 +175,22 @@ async fn malformed_sign_base64_is_a_permanent_encoding_error() {
             AuditCtx::admin(AuditOp::MintHandle),
         )
         .unwrap();
-    let reply = regression_reply(
-        &surface,
-        &admin,
-        regression_frame(
-            1,
-            0,
-            OP_SIGN,
-            json!({"handle":handle.raw,"payload_b64":"!!!"}),
-        ),
-        None,
-    )
-    .await;
-    assert_eq!(reply.header.ty, FrameType::Response);
-    assert_eq!(
-        serde_json::from_slice::<serde_json::Value>(&reply.body).unwrap(),
-        json!({"result":{"error":{"code":"malformed_encoding","class":"permanent"}}})
-    );
+    let sign = async |payload_b64: &str| {
+        let params = json!({"handle":handle.raw,"payload_b64":payload_b64});
+        let frame = regression_frame(1, 0, OP_SIGN, params);
+        let reply = regression_reply(&surface, &admin, frame, None).await;
+        assert_eq!(reply.header.ty, FrameType::Response);
+        serde_json::from_slice::<serde_json::Value>(&reply.body).unwrap()
+    };
+    let signed = sign(CANONICAL_BASE64).await;
+    assert!(signed["result"]["signature_b64"].is_string(), "{signed}");
+    for payload_b64 in NON_CANONICAL_BASE64 {
+        assert_eq!(
+            sign(payload_b64).await,
+            json!({"result":{"error":{"code":"malformed_encoding","class":"permanent"}}}),
+            "{payload_b64}"
+        );
+    }
 }
 
 #[tokio::test]

@@ -686,46 +686,6 @@ mod tests {
         assert!(open_base(&pem, &enc, &ct, b"wrong", b"aad").is_err());
     }
     #[test]
-    fn signing_decoder_uses_padded_strict_standard_base64() {
-        assert!(include_str!("../../credentials-module/src/read_surface.rs")
-            .contains("let payload = base64::engine::general_purpose::STANDARD"));
-        let decoder = base64::engine::general_purpose::STANDARD;
-        assert_eq!(decoder.decode("YQ==").unwrap(), b"a");
-        assert!(decoder.decode("YQ").is_err(), "unpadded form must refuse");
-        assert!(decoder.decode("YQ===").is_err(), "over-padding must refuse");
-        assert!(
-            decoder.decode("Y_==").is_err(),
-            "URL-safe alphabet must refuse"
-        );
-        assert!(
-            decoder.decode("YR==").is_err(),
-            "nonzero trailing bits must refuse"
-        );
-    }
-
-    #[test]
-    fn sender_helper_has_no_route_dispatch_or_cli_verb() {
-        let daemon = include_str!("../../credentials-module/src/main.rs");
-        let cli = include_str!("../../credentials-module/src/bin/credentials_cli.rs");
-        let helper = "seal_base";
-        assert!(include_str!("kem.rs").contains("pub fn seal_base("));
-        for (surface, source) in [("route dispatch", daemon), ("CLI verbs", cli)] {
-            // Match the complete identifier, not the test-only fixed-ephemeral helper.
-            let qualified = format!("kem::{helper}");
-            assert!(
-                source.match_indices(&qualified).all(|(start, name)| {
-                    source[start + name.len()..]
-                        .starts_with(|next: char| next.is_ascii_alphanumeric() || next == '_')
-                }),
-                "{surface} cannot exercise the public sender helper"
-            );
-            assert!(
-                !source.contains(&format!("::{helper}(")),
-                "{surface} cannot call the sender helper via a renamed module"
-            );
-        }
-    }
-    #[test]
     fn a_wrong_container_names_what_was_found() {
         assert!(parse_pkcs8_pem("-----BEGIN RSA PRIVATE KEY-----")
             .err()

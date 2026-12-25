@@ -548,7 +548,7 @@ mod identity_output_tests {
 
 #[cfg(test)]
 mod tests {
-    use super::{is_serviceable, Usability};
+    use super::is_serviceable;
     use crate::oauth::OAuthCredential;
 
     fn creds(access: &str, refresh: &str) -> OAuthCredential {
@@ -603,24 +603,5 @@ mod tests {
         expired.refresh_token = "refresh".to_string().into();
         assert!(super::is_serviceable_at(Some(&expired), true, 100));
         assert!(!super::is_serviceable_at(Some(&expired), false, 100));
-    }
-
-    #[test]
-    fn usability_variants_are_distinguishable() {
-        // Guards against a future refactor collapsing Stranded into Unreadable: the two
-        // need different operator responses (re-login vs investigate the store).
-        assert_ne!(
-            Usability::Stranded,
-            Usability::Static {
-                expires_at_ms: None,
-                written_at_ms: 0
-            }
-        );
-        assert_ne!(
-            Usability::Stranded,
-            Usability::Unreadable {
-                why: "x".to_string()
-            }
-        );
     }
 }

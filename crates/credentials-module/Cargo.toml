@@ -100,7 +100,7 @@ async-trait = { workspace = true }
 # The daemon's own log lines. The CLI does not initialise a logger: its output is
 # the operator's terminal, not a fleet segment.
 cortexkit-log = { workspace = true }
-cortexkit-doctor = "=0.6.0"
+cortexkit-doctor = "=0.7.2"
 tracing = { workspace = true }
 rusqlite = { workspace = true, features = ["hooks"] }
 # The CLI's `login` command stamps the minted token's expiry from wall-clock time.
@@ -124,11 +124,11 @@ cortexkit-role-llm-runner = { workspace = true }
 credentials-module = { path = ".", features = ["test-support"] }
 subc-os = { workspace = true, features = ["test-support"] }
 cortexkit-test-support = { workspace = true }
-cortexkit-doctor-conformance = "=0.6.0"
+cortexkit-doctor-conformance = "=0.7.2"
 # Regenerates `doctor-manifest.json` from the daemon's log call sites, so a test can
 # refuse a committed manifest that no longer matches the source. Keep this pin equal
 # to the generator version named in that test's regenerate command.
-cortexkit-log-manifest = "=0.3.4"
+cortexkit-log-manifest = "=0.3.5"
 credentials-core = { path = "../credentials-core", features = ["test-support"] }
 # `test-util` gives the federation tests a paused clock, so a deadline is checked in
 # virtual time rather than against the build machine's load.

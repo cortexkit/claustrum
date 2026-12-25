@@ -1,15 +1,27 @@
 use cortexkit_doctor::{runner, CheckOutput, EvidenceValue, Finding, FixClass, Mode, Severity};
 use cortexkit_doctor_conformance::{Adapter, Outcome};
-use credentials_core::{store::newest_migration_version, test_support::TestTempDir};
+use cortexkit_store::{
+    acquire_store_lease, open_sqlite, Isolation, StorageBackend, StorageDescriptor,
+};
+use credentials_core::{
+    contract::{MODULE_ID, STORAGE_NAMESPACE},
+    key::MasterKey,
+    record::{CredentialKind, VaultRecord},
+    store::{newest_migration_version, EncryptedStore},
+    test_support::TestTempDir,
+};
 use rusqlite::Connection;
 use std::ffi::OsString;
 use std::fs;
 use std::io::{self, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::time::SystemTime;
 
 mod common;
 
 const PROGRAM: &str = env!("CARGO_BIN_EXE_ck-claustrum");
+const CRASH_FIXTURE_DIR: &str = "CLAUSTRUM_DOCTOR_CRASH_FIXTURE_DIR";
 
 struct Vault {
     root: TestTempDir,
@@ -34,6 +46,34 @@ impl Vault {
         seed(&self.data).unwrap()
     }
 
+    fn seed_encrypted(&self) {
+        let dir = self.dir();
+        fs::create_dir_all(dir.parent().unwrap()).unwrap();
+        cortexkit_lease::create_private_dir(&dir).unwrap();
+        let raw = open_sqlite(&descriptor(&dir)).unwrap();
+        let key = fixture_key();
+        EncryptedStore::migrate_with_key(&raw, &key).unwrap();
+        drop(EncryptedStore::open(raw, key).unwrap());
+    }
+
+    fn commit_wal_then_crash(&self) {
+        let db = self.dir().join("store.db");
+        let before = fs::read(&db).unwrap();
+        assert!(!self.dir().join("store.db-wal").exists());
+        assert!(Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "crash_fixture_writer"])
+            .env(CRASH_FIXTURE_DIR, self.dir())
+            .status()
+            .unwrap()
+            .success());
+        assert!(
+            before == fs::read(db).unwrap(),
+            "committed row must be WAL-only"
+        );
+        assert!(fs::metadata(self.dir().join("store.db-wal")).unwrap().len() > 0);
+        assert!(self.dir().join("store.db-shm").is_file());
+    }
+
     fn check(&self, mode: Mode) -> CheckOutput {
         let config = self.root.join("config");
         fs::create_dir_all(&config).unwrap();
@@ -46,6 +86,47 @@ impl Vault {
         )
         .unwrap()
     }
+}
+
+fn descriptor(dir: &Path) -> StorageDescriptor {
+    StorageDescriptor {
+        module_id: MODULE_ID.into(),
+        storage_namespace: STORAGE_NAMESPACE.into(),
+        isolation: Isolation::Module,
+        backend: StorageBackend::Sqlite {
+            path: dir.join("store.db").to_str().unwrap().into(),
+        },
+    }
+}
+
+fn fixture_key() -> MasterKey {
+    MasterKey::from_bytes([23; 32])
+}
+
+fn writer(dir: &Path) -> EncryptedStore {
+    EncryptedStore::open(open_sqlite(&descriptor(dir)).unwrap(), fixture_key()).unwrap()
+}
+
+fn write_login(store: &EncryptedStore) {
+    let id = "apikey:openai:wal-test";
+    store
+        .create(
+            id,
+            &VaultRecord::new_static(CredentialKind::ApiKey, "openai", b"fixture".to_vec(), None),
+        )
+        .unwrap();
+    store.mark_needs_reauth_retaining_intent(id).unwrap();
+}
+
+#[test]
+fn crash_fixture_writer() {
+    let Some(dir) = std::env::var_os(CRASH_FIXTURE_DIR) else {
+        return;
+    };
+    let store = writer(Path::new(&dir));
+    write_login(&store);
+    // Exit without dropping SQLite so its last close doesn't checkpoint the WAL.
+    std::process::exit(0);
 }
 
 fn vault_dir(home: &Path) -> PathBuf {
@@ -160,6 +241,7 @@ fn key_source_unreadable_only_reports_records_that_startup_refuses() {
     let output = vault.check(Mode::Quick);
     let finding = get(&output, "key_source.unreadable", Severity::Error);
     assert_eq!(finding.summary(), "The Credential Vault can't read its record of where the master key is kept, so it won't start. Send a doctor report so it can be repaired.");
+    assert_eq!(finding.commands(), ["ck auth key status"]);
     assert!(!serde_json::to_string(&output).unwrap().contains(canary));
 
     fs::remove_file(&path).unwrap();
@@ -204,32 +286,33 @@ fn store_newer_than_program_uses_namespace_and_not_header_version() {
 }
 
 #[test]
-fn store_in_use_skips_sqlite_if_either_sidecar_is_present() {
+fn store_in_use_skips_a_running_vault_even_if_only_its_writer_lease_is_held() {
     let vault = Vault::new();
-    let conn = vault.seed();
-    conn.execute(
-        "INSERT INTO credentials VALUES ('oauth:anthropic:work', 'needs_reauth')",
-        [],
-    )
-    .unwrap();
-    drop(conn);
-    for name in ["store.db-wal", "store.db-shm"] {
-        let marker = vault.dir().join(name);
-        fs::write(&marker, "sidecar-canary").unwrap();
+    vault.seed_encrypted();
+    let assert_skipped = || {
         for mode in [Mode::Quick, Mode::Full] {
             let output = vault.check(mode);
             let finding = get(&output, "store.in_use", Severity::Info);
-            assert_eq!(finding.summary(), "The Credential Vault's store is in use, so this check skipped it. Run `ck health claustrum` to see its live state.");
+            assert_eq!(
+                finding.summary(),
+                "The store is in use, so it wasn't checked."
+            );
             assert_eq!(output.findings().len(), 1);
         }
-        assert_eq!(fs::read_to_string(&marker).unwrap(), "sidecar-canary");
-        fs::remove_file(marker).unwrap();
-    }
-    get(
-        &vault.check(Mode::Quick),
-        "login.needs_reauth",
-        Severity::Warning,
-    );
+    };
+
+    let store = writer(&vault.dir());
+    write_login(&store);
+    assert_skipped();
+    drop(store);
+
+    // At startup the writer can hold its lease before SQLite opens the database.
+    assert!(!vault.dir().join("store.db-wal").exists());
+    assert!(!vault.dir().join("store.db-shm").exists());
+    let lease = acquire_store_lease(&descriptor(&vault.dir())).unwrap();
+    assert_skipped();
+    drop(lease);
+    assert_affected_login(&vault.check(Mode::Quick));
 }
 
 #[test]
@@ -371,9 +454,10 @@ fn data_home_behind_a_linked_folder_is_read() {
 }
 
 #[test]
-fn store_quick_check_reports_a_damaged_page_only_in_full_mode() {
+fn store_quick_check_reports_a_damaged_page_with_leftover_wal_only_in_full_mode() {
     let vault = Vault::new();
-    let conn = vault.seed();
+    vault.seed_encrypted();
+    let conn = Connection::open(vault.dir().join("store.db")).unwrap();
     conn.execute_batch("CREATE TABLE damaged_page (value TEXT)")
         .unwrap();
     let page: u32 = conn
@@ -388,7 +472,9 @@ fn store_quick_check_reports_a_damaged_page_only_in_full_mode() {
         .unwrap();
     drop(conn);
     assert!(vault.check(Mode::Full).findings().is_empty());
+    vault.commit_wal_then_crash();
 
+    // Damage a page the WAL-only credential write did not touch.
     let mut store = fs::OpenOptions::new()
         .write(true)
         .open(vault.dir().join("store.db"))
@@ -398,9 +484,60 @@ fn store_quick_check_reports_a_damaged_page_only_in_full_mode() {
         .unwrap();
     store.write_all(&[0]).unwrap();
     drop(store);
-    assert!(vault.check(Mode::Quick).findings().is_empty());
+    let quick = vault.check(Mode::Quick);
+    assert_affected_login(&quick);
+    assert_eq!(quick.findings().len(), 1);
     let output = vault.check(Mode::Full);
-    assert_eq!(get(&output, "store.corrupt", Severity::Error).summary(), "The Credential Vault's store failed its integrity check. Send a doctor report before changing anything, so no key is lost.");
+    assert_affected_login(&output);
+    let finding = get(&output, "store.corrupt", Severity::Error);
+    assert_eq!(finding.summary(), "The Credential Vault's store failed its integrity check. Send a doctor report before changing anything, so no key is lost.");
+    assert_eq!(
+        finding.commands(),
+        ["ck module stop claustrum", "ck auth recover"]
+    );
+    assert!(finding
+        .detail()
+        .unwrap()
+        .contains("does not repair damaged data"));
+}
+
+fn assert_affected_login(output: &CheckOutput) {
+    let finding = get(output, "login.needs_reauth", Severity::Warning);
+    assert_eq!(
+        finding.evidence()[0].value(),
+        &EvidenceValue::Ref(
+            "ck auth login --provider openai --id apikey:openai:wal-test --replace".into()
+        )
+    );
+}
+
+#[test]
+fn stopped_vault_with_both_leftover_sidecars_reads_the_wal_only_login() {
+    let vault = Vault::new();
+    vault.seed_encrypted();
+    vault.commit_wal_then_crash();
+    for mode in [Mode::Quick, Mode::Full] {
+        let output = vault.check(mode);
+        assert_affected_login(&output);
+        assert_eq!(output.findings().len(), 1);
+    }
+}
+
+#[test]
+fn stopped_vault_with_wal_but_no_shm_reports_why_it_was_not_checked() {
+    let vault = Vault::new();
+    vault.seed_encrypted();
+    vault.commit_wal_then_crash();
+    fs::remove_file(vault.dir().join("store.db-shm")).unwrap();
+    let before = snapshot(&vault.dir());
+    let output = vault.check(Mode::Full);
+    let finding = get(&output, "store.not_checked", Severity::Info);
+    assert_eq!(finding.summary(), "The store's newest changes can't be read without changing its files, so it wasn't checked.");
+    assert_eq!(output.findings().len(), 1);
+    assert!(
+        snapshot(&vault.dir()) == before,
+        "doctor changed files beside the store"
+    );
 }
 
 fn filenames(path: &Path) -> Vec<OsString> {
@@ -410,6 +547,46 @@ fn filenames(path: &Path) -> Vec<OsString> {
         .collect();
     files.sort();
     files
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct Snapshot {
+    folder_modified: SystemTime,
+    files: Vec<(OsString, SystemTime, Vec<u8>)>,
+}
+
+fn snapshot(dir: &Path) -> Snapshot {
+    Snapshot {
+        // A temporary file that is created and then removed changes the folder too.
+        folder_modified: fs::metadata(dir).unwrap().modified().unwrap(),
+        files: filenames(dir)
+            .into_iter()
+            .map(|name| {
+                let path = dir.join(&name);
+                (
+                    name,
+                    fs::metadata(&path).unwrap().modified().unwrap(),
+                    fs::read(&path).unwrap(),
+                )
+            })
+            .collect(),
+    }
+}
+
+#[test]
+fn doctor_check_leaves_files_unchanged_with_leftover_wal_and_shm() {
+    let vault = Vault::new();
+    vault.seed_encrypted();
+    vault.commit_wal_then_crash();
+    let before = snapshot(&vault.dir());
+    for mode in [Mode::Quick, Mode::Full] {
+        let output = vault.check(mode);
+        assert_affected_login(&output);
+        assert!(
+            snapshot(&vault.dir()) == before,
+            "doctor changed files beside the store"
+        );
+    }
 }
 
 #[test]
@@ -434,7 +611,7 @@ fn doctor_check_creates_no_files_in_stopped_wal_store() {
 
 /// The command that writes `doctor-manifest.json`, printed when the committed file is stale.
 const REGENERATE_MANIFEST: &str =
-    "cargo install cortexkit-log-manifest --version 0.3.4 --locked && \
+    "cargo install cortexkit-log-manifest --version 0.3.5 --locked && \
     cortexkit-log-manifest --crate crates/credentials-module --module-id claustrum \
     --repository https://github.com/cortexkit/claustrum --log-glob 'logs/claustrum.*.log'";
 

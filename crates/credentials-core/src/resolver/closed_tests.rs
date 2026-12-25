@@ -338,6 +338,20 @@ fn a_key_file_closes_the_vault_only_while_it_is_missing_or_another_vaults() {
             vault.look_at_file(),
             Err(MasterKeyError::KeyPathUnsafe(_))
         ));
+        // Something else stands where the folder was. No drive that comes back mends that.
+        let broken = Vault::new("file-folder");
+        seal(&broken.dir, OWN);
+        let place = broken.dir.with_file_name("drive");
+        let source = KeySource::OperatorPath {
+            path: place.join("keys").join("master.key"),
+        };
+        source_record::record_source(&broken.dir, &source).unwrap();
+        assert_eq!(closed(broken.look_at_file()).state, ClosedState::KeyMissing);
+        fs::write(&place, b"").unwrap();
+        assert!(matches!(
+            broken.look_at_file(),
+            Err(MasterKeyError::KeyPathInvalid(_))
+        ));
     }
     let named = look(
         &vault.dir,

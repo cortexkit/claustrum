@@ -747,15 +747,6 @@ async fn an_unused_vault_without_its_key_is_replaced_beside_its_module() {
     assert!(daemon.health().await["metrics"].get("locked").is_none());
     daemon.stop().await;
 
-    // The first start also stored the default of login sharing, as a change that came from the
-    // settings file. An unused vault has no such change, so take it back.
-    rusqlite::Connection::open(data_dir.join("store.db"))
-        .unwrap()
-        .execute_batch(
-            "DELETE FROM audit_log WHERE op = 'login_sharing_set';
-             DELETE FROM settings WHERE name = 'federation.login_sharing';",
-        )
-        .unwrap();
     fs::remove_dir_all(path.join("vault-key")).unwrap();
     let mut daemon = RunningVault::start(&path, &descriptor, &envs).await;
     let pid = daemon.child.id();

@@ -20,7 +20,18 @@
                   "location": "authorization_bearer",
                   "name": "team-key",
                   "path_prefix": "/v1",
-                  "state": "active"
+                  "state": "active",
+                  "sync": {
+                    "items": [
+                      {
+                        "created_at_ms": 1765999940000,
+                        "in_use": true,
+                        "item_id": "1a970000000000000000000000000011",
+                        "owner": "1a970000000000000000000000000002",
+                        "version": 1
+                      }
+                    ]
+                  }
                 }
               ]
             }
@@ -110,7 +121,25 @@
                   "location": "authorization_bearer",
                   "name": "team-key",
                   "path_prefix": "/v1",
-                  "state": "active"
+                  "state": "active",
+                  "sync": {
+                    "items": [
+                      {
+                        "created_at_ms": 1765999940000,
+                        "in_use": true,
+                        "item_id": "1a970000000000000000000000000011",
+                        "owner": "1a970000000000000000000000000002",
+                        "version": 1
+                      },
+                      {
+                        "created_at_ms": 1765999940000,
+                        "in_use": false,
+                        "item_id": "57d10000000000000000000000000011",
+                        "owner": "57d10000000000000000000000000003",
+                        "version": 1
+                      }
+                    ]
+                  }
                 }
               ]
             }
@@ -200,7 +229,18 @@
                   "location": "authorization_bearer",
                   "name": "team-key",
                   "path_prefix": "/v1",
-                  "state": "active"
+                  "state": "active",
+                  "sync": {
+                    "items": [
+                      {
+                        "created_at_ms": 1765999940000,
+                        "in_use": true,
+                        "item_id": "1a970000000000000000000000000011",
+                        "owner": "1a970000000000000000000000000002",
+                        "version": 1
+                      }
+                    ]
+                  }
                 }
               ]
             }
@@ -379,7 +419,42 @@
                   "location": "authorization_bearer",
                   "name": "team-key",
                   "path_prefix": "/v1",
-                  "state": "active"
+                  "state": "active",
+                  "sync": {
+                    "items": [
+                      {
+                        "created_at_ms": 1765999940000,
+                        "in_use": true,
+                        "item_id": "1a970000000000000000000000000011",
+                        "owner": "1a970000000000000000000000000002",
+                        "version": 1
+                      },
+                      {
+                        "created_at_ms": 1765999940000,
+                        "in_use": false,
+                        "item_id": "57d10000000000000000000000000011",
+                        "owner": "57d10000000000000000000000000003",
+                        "version": 1
+                      }
+                    ]
+                  },
+                  "sync_conflict": {
+                    "candidates": [
+                      {
+                        "created_at_ms": 1765999940000,
+                        "in_use": true,
+                        "item_id": "1a970000000000000000000000000011",
+                        "owner": "1a970000000000000000000000000002",
+                        "version": 1
+                      },
+                      {
+                        "created_at_ms": 1765999940000,
+                        "item_id": "57d10000000000000000000000000011",
+                        "owner": "57d10000000000000000000000000003",
+                        "version": 1
+                      }
+                    ]
+                  }
                 }
               ]
             }

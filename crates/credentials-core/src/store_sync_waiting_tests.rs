@@ -495,11 +495,17 @@ fn a_name_with_a_waiting_item_cannot_be_changed_here() {
         ),
         (
             "keep on this computer",
-            store.keep_on_this_computer_only_approved(KEY, None, Some(&reviewed), "t", exempt),
+            store.keep_on_this_computer_only_approved(
+                KEY,
+                ReviewedRow::default(),
+                Some(&reviewed),
+                "t",
+                exempt,
+            ),
         ),
         (
             "mark for this computer",
-            store.set_this_computer_only_approved(KEY, None, true, "t", exempt),
+            store.set_this_computer_only_approved(KEY, ReviewedRow::default(), true, "t", exempt),
         ),
         (
             "replace and mark",

@@ -892,6 +892,17 @@ pub(in crate::store) fn inventory_from_snapshot(
     Ok(inventory)
 }
 
+/// What keeping a name on this computer only does on the person's other computers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum KeepHereReach {
+    /// The name has no live sync item, so no other computer has it.
+    NothingSynced,
+    /// The other computers delete their copies.
+    DeletesCopies,
+    /// The live values differ, so the other computers keep the values they have.
+    OthersKeepTheirs,
+}
+
 impl EncryptedStore {
     /// Check a reviewed set before collecting key material or asking for approval.
     /// The applying transaction checks the set again before writing.
@@ -1212,6 +1223,31 @@ impl EncryptedStore {
         self.store.with_read(|conn| {
             let name = Domain::from_db(domain)?.name(id);
             self.check_keep_here_sync_change_tx(conn, name, items)
+        })?
+    }
+
+    /// [`Self::check_keep_here_sync_change`], and what the change would do on the
+    /// person's other computers. Both come from one read, so a summary built from the
+    /// answer describes exactly the reviewed set.
+    pub fn review_keep_here_sync_change(
+        &self,
+        domain: &str,
+        id: &str,
+        items: Option<&[SyncResolveCandidate]>,
+    ) -> Result<KeepHereReach, StoreOpError> {
+        self.store.with_read(|conn| {
+            let name = Domain::from_db(domain)?.name(id);
+            let mut reach = KeepHereReach::NothingSynced;
+            let checked =
+                self.review_person_sync_change(conn, name, items, true, |candidates, differ| {
+                    if differ {
+                        reach = KeepHereReach::OthersKeepTheirs;
+                    } else if !candidates.is_empty() {
+                        reach = KeepHereReach::DeletesCopies;
+                    }
+                    Ok(())
+                })?;
+            Ok(checked.map(|()| reach))
         })?
     }
 

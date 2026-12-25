@@ -1016,7 +1016,7 @@ mod tests {
     fn mark_local(store: &EncryptedStore) -> Result<(), StoreOpError> {
         store.set_this_computer_only_approved(
             LOCAL_MARK_ID,
-            None,
+            ReviewedRow::default(),
             true,
             "fixture",
             crate::admin_approval::ApprovalGuard::EXEMPT,

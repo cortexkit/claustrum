@@ -267,7 +267,6 @@ pub(super) fn help_text(verb: &str) -> &'static str {
             ck auth recover --from-backup --account-file <file> [--computer <32 hex>]\n\
             \x20               [--recovery-file <file> [--passkey-secret-stdin]]\n\
             \x20               [--set-aside]\n\n\
-            \x20 --data-dir <folder>   a vault you restored to another folder than the usual\n\
             \x20 --from-backup         recover a vault from Backup and Restore\n\
             \x20 --account-file <file> read the private account token for --from-backup\n\
             \x20 --computer <32 hex>   select the computer whose backup to restore\n\
@@ -277,7 +276,8 @@ pub(super) fn help_text(verb: &str) -> &'static str {
             NOTES\n\
             Stop the vault module before running either form. Without --data-dir, this\n\
             is the usual vault of this computer, for example after a lost password. If\n\
-            that vault opens with its own key, it is left as it is.\n\n\
+            that vault opens with its own key, it is left as it is. With --data-dir, it\n\
+            is a vault that you restored to another folder.\n\n\
             --from-backup needs Backup and Restore with private restore support. It puts the\n\
             vault into --data-dir or the default vault directory. A vault there that\n\
             never held anything moves aside by itself. One that holds something stays,\n\

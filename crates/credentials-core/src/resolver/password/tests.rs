@@ -593,8 +593,11 @@ fn a_locked_vault_set_aside_takes_its_sealed_file_along_and_opens_under_its_old_
     let aside_key = vault.root.join("claustrum.aside-2026-12-24-key");
     assert_eq!(std::fs::read(aside_key.join(FILE_NAME)).unwrap(), sealed);
 
-    std::fs::rename(aside, &vault.dir).unwrap();
-    std::fs::rename(aside_key, vault.file().parent().unwrap()).unwrap();
+    let file = vault.file();
+    let key_folder = file.parent().unwrap();
+    for (from, to) in [(aside, vault.dir.as_path()), (aside_key, key_folder)] {
+        std::fs::rename(from, to).unwrap();
+    }
     let store = PasswordStore::system();
     store
         .unlock(&vault.dir, &password(FIRST), Some(key.key_id()))

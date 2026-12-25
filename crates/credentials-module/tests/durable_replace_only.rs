@@ -51,6 +51,10 @@ const ALLOWED: &[(&str, &str)] = &[
         "fs::rename(from, to).unwrap();",
     ),
     (
+        "crates/credentials-core/src/resolver/password/tests.rs",
+        "std::fs::rename(from, to).unwrap();",
+    ),
+    (
         "crates/credentials-core/src/resolver/native/system_credential_tests.rs",
         "fs::rename(from, to).unwrap();",
     ),

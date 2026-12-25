@@ -1049,12 +1049,7 @@ fn verb_flags(command: &str, subcommand: &str) -> FlagSpec {
             "--grant-requested",
             "--no-grants",
         ],
-        "bootstrap" => &[
-            "--check",
-            "--json",
-            "--password-stdin",
-            keys_cli::REPLACE_EMPTY_FLAG,
-        ],
+        "bootstrap" => &["--check", "--json", "--password-stdin", "--replace-empty"],
         "recover" => &["--passkey-secret-stdin", "--from-backup", "--set-aside"],
         _ => &[],
     };

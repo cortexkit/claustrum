@@ -12537,8 +12537,16 @@ without registration if the authorization server advertises
 vault fetches it without redirects and checks its exact bytes against a pinned
 digest. Otherwise, the vault registers a public client if `registration_endpoint`
 is advertised, or refuses with `registration_unsupported` if neither is offered.
-A refusal at authorize or token exchange does not trigger a retry with dynamic
-registration. Existing records keep their client until replaced.
+
+Some servers that offer both ways compare the callback address literally and refuse the
+document, because its loopback callback names no port (RFC 8252 section 7.3 tells them to
+ignore the port). If a server offers both, the vault therefore asks its authorization
+address once before the browser opens, with a state and challenge that it doesn't use
+again, no cookies and no redirect followed. After a 4xx answer other than 408 and 429 it
+registers a public client with this sign-in's exact callback; if that fails, too, it goes
+on with the document. Any other answer, or none, keeps the document. A refusal in the
+browser or at token exchange does not trigger a retry with dynamic registration. Existing
+records keep their client until replaced.
 
 <a id="registration-refused"></a>
 Some services register only programs they have approved. If the registration endpoint

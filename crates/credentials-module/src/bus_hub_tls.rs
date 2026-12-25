@@ -4,7 +4,6 @@ use credentials_core::store::StoreOpError;
 use read_surface::{ErrorBody, ReadError};
 use subc_protocol::Principal;
 
-pub(crate) const OP: &str = "bus.hub_tls_rotate";
 pub(crate) const CAPABILITY: &str = "bus-hub-tls-rotate/v1";
 
 #[cfg(test)]
@@ -115,6 +114,7 @@ pub(crate) async fn serve(
 mod tests {
     use super::*;
     use crate::tests::{routed_reply, scoped_rig_with_db};
+    use crate::OP_BUS_HUB_TLS_ROTATE as OP;
     use base64::{engine::general_purpose::STANDARD, Engine as _};
     use credentials_core::audit::AuditCtx;
     use credentials_core::{
@@ -218,6 +218,13 @@ mod tests {
         ring::signature::UnparsedPublicKey::new(&ring::signature::ED25519, public_key)
             .verify(payload, &signature)
             .is_ok()
+    }
+
+    #[test]
+    fn bus_hub_tls_rotate_catalogue_declares_a_mutation() {
+        use crate::tests::federation_fixture_support::{catalogue_kind, OpKind};
+
+        assert!(matches!(catalogue_kind(OP), Some(OpKind::Mutate)));
     }
 
     #[test]

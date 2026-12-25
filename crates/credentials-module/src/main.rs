@@ -225,6 +225,7 @@ const OP_REPORT_AUTH_FAILURE: &str = "credential.report_auth_failure";
 const OP_REPORT_CONDITION: &str = "credential.report_condition";
 const OP_CLEAR_CONDITION: &str = "credential.clear_condition";
 const OP_SIGN: &str = "credential.sign";
+const OP_BUS_HUB_TLS_ROTATE: &str = "bus.hub_tls_rotate";
 const OP_PUBLIC_KEY: &str = "credential.public_key";
 const OP_OPEN: &str = "credential.open";
 const OP_SEAL: &str = "credential.seal";
@@ -2151,7 +2152,7 @@ impl RouteRequest {
         // duplicate parameter names instead of seeing a last-value-wins JSON map.
         let bus_hub_tls_body = body
             .as_ref()
-            .is_ok_and(|request| request.method == bus_hub_tls::OP)
+            .is_ok_and(|request| request.method == OP_BUS_HUB_TLS_ROTATE)
             .then(|| frame.body.into_boxed_slice());
         Self {
             header: frame.header,
@@ -4739,7 +4740,7 @@ fn manifest(module_id: &str, launch_nonce_source: Option<LaunchNonceSource>) -> 
                 kind: ManagementOperationKind::Query,
             },
             ManagementOperation {
-                name: bus_hub_tls::OP.to_string(),
+                name: OP_BUS_HUB_TLS_ROTATE.to_string(),
                 description: Some("Replace the Message Bus hub's TLS identity after a hub move.".to_string()),
                 kind: ManagementOperationKind::Mutate,
             },

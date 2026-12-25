@@ -30,5 +30,5 @@ Verify with `sha256sum -c SHA256SUMS` from this directory. The
 bytes and digests. To regenerate intentionally:
 
 ```sh
-CK_EMIT_RECOVERY_STATUS_FIXTURES=1 cargo test --locked -p credentials-module --features test-support --bin ck-claustrum desktop_recovery_status_samples_match_the_handlers
+CK_EMIT_RECOVERY_STATUS_FIXTURES=1 cargo test --locked -p claustrum-daemon --features test-support --lib desktop_recovery_status_samples_match_the_handlers
 ```

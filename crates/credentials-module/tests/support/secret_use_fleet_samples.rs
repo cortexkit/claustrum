@@ -468,7 +468,11 @@ async fn other_callers_and_forwarded_calls_learn_neither_the_card_nor_the_no() {
 }
 
 fn pin(samples: &[Value]) {
-    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(SAMPLES);
+    let dir = std::path::Path::new(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../credentials-module"
+    ))
+    .join(SAMPLES);
     let bytes = format!("{}\n", serde_json::to_string_pretty(samples).unwrap());
     let readme = std::fs::read(dir.join("README.md")).unwrap();
     let sums = format!(

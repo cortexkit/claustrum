@@ -1,4 +1,4 @@
-use claustrum_module_probe::admin_surface::{AdminOutcome, AdminSurface};
+use claustrum_daemon::test_access::admin_surface::{AdminOutcome, AdminSurface};
 use cortexkit_store::{open_sqlite, Isolation, StorageBackend, StorageDescriptor};
 use credentials_core::{
     admin_approval::ApprovalContext,

@@ -18,8 +18,8 @@ maximum login `generation`.
 Regenerate from the Rust wire producers when the contract changes:
 
 ```sh
-CK_EMIT_HUB_WIRE_SAMPLES=1 cargo test --locked -p credentials-module \
-  --features credentials-core/test-support --bin ck-claustrum hub_wire_samples_preserve_producer_bytes
+CK_EMIT_HUB_WIRE_SAMPLES=1 cargo test --locked -p claustrum-daemon \
+  --features credentials-core/test-support --lib hub_wire_samples_preserve_producer_bytes
 ```
 
 A new login seal uses a fresh ephemeral key, so its ciphertext and encapsulated

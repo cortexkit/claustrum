@@ -27,5 +27,5 @@ expiry and card reference. `active: false` is the local closure; `settled_card_i
 claim marker. Only `key_b64url` is omitted from the released reply. The test fixes the clock,
 keys and the ids that appear in the recording before the handlers exchange them.
 
-Regenerate with `CK_EMIT_DESKTOP_FLEET_LOCAL_SAMPLES=1 cargo test --locked -p credentials-module --features credentials-core/test-support --bin ck-claustrum desktop_fleet_local_samples_are_pinned`.
+Regenerate with `CK_EMIT_DESKTOP_FLEET_LOCAL_SAMPLES=1 cargo test --locked -p claustrum-daemon --features credentials-core/test-support --lib desktop_fleet_local_samples_are_pinned`.
 Without the variable the same test compares `cases.json` and `SHA256SUMS` byte for byte.

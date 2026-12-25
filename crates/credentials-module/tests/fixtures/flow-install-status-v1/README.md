@@ -20,5 +20,5 @@ These are status replies from the real handlers on a fleet vault:
 byte for byte. To regenerate from the handlers:
 
 ```sh
-CK_EMIT_SECRET_VECTORS=1 cargo test --locked -p credentials-module --features credentials-core/test-support --bin ck-claustrum flow_install_status_samples_are_pinned
+CK_EMIT_SECRET_VECTORS=1 cargo test --locked -p claustrum-daemon --features credentials-core/test-support --lib flow_install_status_samples_are_pinned
 ```

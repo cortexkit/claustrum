@@ -13,7 +13,7 @@ mod federation_read_fixture {
 
     #[tokio::test]
     async fn remote_client_fixtures_match_the_read_surface_producer() {
-        use claustrum_module_probe::federation::{HomeAnswer, HomeVault};
+        use claustrum_daemon::test_access::federation::{HomeAnswer, HomeVault};
         use credentials_core::federation::{
             MemberGrantOperation, MemberGrantSelector, VAULT_TRANSFER_ID,
         };

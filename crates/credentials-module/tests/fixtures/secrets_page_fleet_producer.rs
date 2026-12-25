@@ -557,7 +557,11 @@ fn sha256_hex(bytes: &[u8]) -> String {
 }
 
 fn pin(cases: &Map<String, Value>) {
-    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/secrets-page-fleet-v1");
+    let dir = Path::new(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../credentials-module"
+    ))
+    .join("tests/fixtures/secrets-page-fleet-v1");
     let bytes = format!("{}\n", serde_json::to_string_pretty(cases).unwrap());
     let sums = format!("{}  cases.json\n", sha256_hex(bytes.as_bytes()));
     for (name, expected) in [("cases.json", bytes), ("SHA256SUMS", sums)] {
@@ -613,8 +617,11 @@ fn secrets_page_fleet_samples_list_only_local_uses_the_vault_parses() {
             _ => {}
         }
     }
-    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/fixtures/secrets-page-fleet-v1/cases.json");
+    let path = Path::new(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../credentials-module"
+    ))
+    .join("tests/fixtures/secrets-page-fleet-v1/cases.json");
     let cases: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
     let mut found = Vec::new();
     walk(&cases, &mut found);

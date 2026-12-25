@@ -492,8 +492,11 @@ async fn workspace_desktop_wire_samples_and_read_scope_parity() {
     let cases = json!({"first_sign_in":first.sample,"reconsent_added_calendar":reconsent.sample,
         "refusals":refusals,"list_scoped":listed,"get_scoped":get,"connectors_list_after_reconsent":connector});
     let bytes = format!("{}\n", serde_json::to_string_pretty(&cases).unwrap());
-    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/fixtures/google-workspace-signin-v1/desktop.json");
+    let path = std::path::Path::new(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../credentials-module"
+    ))
+    .join("tests/fixtures/google-workspace-signin-v1/desktop.json");
     if std::env::var("CK_EMIT_SECRET_VECTORS").as_deref() == Ok("1") {
         std::fs::write(path, bytes).unwrap();
     } else {

@@ -25,5 +25,5 @@ any other reply code keeps its meaning. No released vault sends this answer yet.
 `SHA256SUMS` byte for byte. To re-record the samples from the handler:
 
 ```sh
-CK_EMIT_SECRET_VECTORS=1 cargo test --locked -p credentials-module --features credentials-core/test-support --bin ck-claustrum grant_revocations_pending_samples_are_pinned
+CK_EMIT_SECRET_VECTORS=1 cargo test --locked -p claustrum-daemon --features credentials-core/test-support --lib grant_revocations_pending_samples_are_pinned
 ```

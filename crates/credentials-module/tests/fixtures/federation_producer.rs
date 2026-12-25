@@ -3,11 +3,11 @@
 use std::sync::Arc;
 
 use base64::Engine as _;
-use claustrum_module_probe::federation::ingress::{
+use claustrum_daemon::test_access::federation::ingress::{
     OP_REMOTE_TOKEN, OP_REPORT_AUTH_FAILURE, OP_TRANSFER_DELIVER, REMOTE_TOKEN_INFO,
 };
-use claustrum_module_probe::federation::transfer::{TransferAad, Transfers, TRANSFER_INFO};
-use claustrum_module_probe::federation::{HomeAnswer, HomeVault};
+use claustrum_daemon::test_access::federation::transfer::{TransferAad, Transfers, TRANSFER_INFO};
+use claustrum_daemon::test_access::federation::{HomeAnswer, HomeVault};
 use credentials_core::audit::{AuditCtx, AuditOp};
 use credentials_core::federation::{MemberGrantOperation, MemberGrantSelector, VAULT_TRANSFER_ID};
 use credentials_core::oauth::OAuthCredential;
@@ -252,7 +252,7 @@ async fn federation_token_and_report_fixtures_match_the_home_producer() {
 
 #[tokio::test]
 async fn federation_transfer_fixture_matches_the_sender_and_receiver() {
-    use claustrum_module_probe::federation::transfer::{DeliveryReply, TransferRefusal};
+    use claustrum_daemon::test_access::federation::transfer::{DeliveryReply, TransferRefusal};
     use credentials_core::federation::IncomingTransferState;
     let root = crate::support::temp_root("transfer-wire-producer");
     let vaults = TwoVaults::new(&root).await;

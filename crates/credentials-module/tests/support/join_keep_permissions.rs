@@ -677,8 +677,11 @@ async fn join_keep_permissions_samples_are_pinned() {
         &Value::Array(cases),
         &[KEY_VALUE],
     );
-    assert!(Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join(SAMPLES)
-        .join("README.md")
-        .exists());
+    assert!(Path::new(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../credentials-module"
+    ))
+    .join(SAMPLES)
+    .join("README.md")
+    .exists());
 }

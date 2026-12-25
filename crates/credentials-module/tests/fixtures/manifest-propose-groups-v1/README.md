@@ -34,8 +34,8 @@ Each entry has:
 ## Verify or regenerate
 
 ```sh
-cargo test --locked -p credentials-module --features credentials-core/test-support \
-  --bin ck-claustrum manifest_propose_groups_pins_producer_samples
+cargo test --locked -p claustrum-daemon --features credentials-core/test-support \
+  --lib manifest_propose_groups_pins_producer_samples
 ```
 
 Set `CK_EMIT_SECRET_VECTORS=1` for the same command to write `samples.json` and

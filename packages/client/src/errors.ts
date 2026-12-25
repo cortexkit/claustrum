@@ -59,7 +59,7 @@ export function asCredentialError(
   const error = result && isRecord(result.error) ? result.error : undefined
   const rawClass = error?.class
   const rawCode = error?.code
-  // The wire contract in `crates/credentials-module/src/read_surface.rs` carries BOTH
+  // The wire contract in `crates/claustrum-daemon/src/read_surface.rs` carries BOTH
   // `class` and `code` on every error envelope. A frame missing `code` is therefore
   // malformed: even when `class` is itself in the wire set, the half-formed envelope
   // is not a valid permanent reason — preserving `class` would let a malicious or

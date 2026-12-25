@@ -1,5 +1,5 @@
 mod charge_basis_fixture {
-    include!(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/support/charge_basis_samples.rs"));
+    include!(concat!(concat!(env!("CARGO_MANIFEST_DIR"), "/../credentials-module"), "/tests/support/charge_basis_samples.rs"));
 }
 
 #[tokio::test]

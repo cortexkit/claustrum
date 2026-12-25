@@ -23,7 +23,7 @@ No recorded request or reply is rewritten for comparison.
 From the repository root, regenerate `cases.json` and `SHA256SUMS` with:
 
 ```sh
-CK_EMIT_FLEET_REVOKE_VECTORS=1 cargo test --locked -p credentials-module --bin ck-claustrum --features credentials-core/test-support fleet_revoke_producer_samples_are_pinned
+CK_EMIT_FLEET_REVOKE_VECTORS=1 cargo test --locked -p claustrum-daemon --lib --features credentials-core/test-support fleet_revoke_producer_samples_are_pinned
 ```
 
 Without the environment variable, the same test compares both files byte for byte.

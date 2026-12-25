@@ -629,8 +629,11 @@ async fn permissions_secret_fleet_samples_are_pinned() {
 }
 
 fn pin_cases(cases: &Cases) {
-    let dir =
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/permissions-secret-fleet-v1");
+    let dir = Path::new(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../credentials-module"
+    ))
+    .join("tests/fixtures/permissions-secret-fleet-v1");
     let bytes = format!("{}\n", serde_json::to_string_pretty(cases).unwrap());
     assert!(
         !bytes.contains(std::str::from_utf8(MATERIAL).unwrap()) && !bytes.contains(SUDO_PASSWORD),
@@ -654,9 +657,12 @@ fn pin_cases(cases: &Cases) {
 }
 
 fn vendored(name: &str) -> Value {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/vectors/permissions-v1")
-        .join(name);
+    let path = Path::new(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../credentials-module"
+    ))
+    .join("tests/vectors/permissions-v1")
+    .join(name);
     serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap()
 }
 

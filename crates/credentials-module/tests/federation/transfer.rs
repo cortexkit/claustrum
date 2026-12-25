@@ -23,11 +23,11 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use base64::Engine as _;
-use claustrum_module_probe::federation::ingress::OP_TRANSFER_DELIVER;
-use claustrum_module_probe::federation::transfer::{
+use claustrum_daemon::test_access::federation::ingress::OP_TRANSFER_DELIVER;
+use claustrum_daemon::test_access::federation::transfer::{
     AcceptReport, DeliveryReply, TransferAad, Transfers, TRANSFER_INFO,
 };
-use claustrum_module_probe::federation::{HomeAnswer, HomeVault};
+use claustrum_daemon::test_access::federation::{HomeAnswer, HomeVault};
 use credentials_core::audit::{AuditCtx, AuditOp};
 use credentials_core::federation::{
     IncomingTransferState, MemberGrantOperation, MemberGrantSelector, OutgoingTransferState,
@@ -1519,7 +1519,7 @@ async fn hand_sealed_ineligible_and_malformed_bodies_are_refused_at_accept() {
 #[tokio::test]
 async fn invalid_transfer_is_rejected_even_if_approval_rises_during_its_lookup() {
     use super::admin::{authenticated_surface, peer_keys_reply, run_on};
-    use claustrum_module_probe::admin_surface::AdminOutcome;
+    use claustrum_daemon::test_access::admin_surface::AdminOutcome;
     use credentials_core::{AdminOpBody, ADMIN_OP_SCHEMA_V2};
     let rig = Rig::new("transfer-invalid-after-approval-raise").await;
     let transfer = tid(700);
@@ -1613,7 +1613,7 @@ async fn an_envelope_sealed_for_another_purpose_does_not_open() {
         &tid(1),
         API_ID,
         &body(API_ID, "api_key", b"sk"),
-        claustrum_module_probe::federation::ingress::REMOTE_TOKEN_INFO,
+        claustrum_daemon::test_access::federation::ingress::REMOTE_TOKEN_INFO,
     );
     assert_eq!(
         rig.serve_b(&rig.a.member, &params).await,

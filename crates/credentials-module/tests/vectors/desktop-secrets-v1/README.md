@@ -31,12 +31,12 @@ The unstamped requests receive the `operator_carrier_required` route Error.
 | `SHA256SUMS` | SHA-256 of the eighteen JSON files. |
 
 All nineteen are written by the `desktop_secrets_*` tests in
-`crates/credentials-module/src/secret_home_vectors_tests.rs`, which fail when a
+`crates/claustrum-daemon/src/secret_home_vectors_tests.rs`, which fail when a
 file differs from what the handlers produce. Never edit them by hand;
 regenerate with:
 
 ```sh
-CK_EMIT_SECRET_VECTORS=1 cargo test --locked -p credentials-module --features test-support --bin ck-claustrum desktop_secrets
+CK_EMIT_SECRET_VECTORS=1 cargo test --locked -p claustrum-daemon --features test-support --lib desktop_secrets
 ```
 
 - The clock is fixed at 1700000000000 (2023-11-14T22:13:20Z) so the bytes

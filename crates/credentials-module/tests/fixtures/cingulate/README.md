@@ -25,5 +25,5 @@ vault's own form.
 vault replays its calls and Approvals' replies in
 `crates/credentials-module/tests/support/access_cingulate_late_answers.rs`.
 `consent-app-features-v1` shows what Approvals tells the vault about the person's apps. The
-vault reads each recorded reply in `crates/credentials-module/src/secret_switch_preflight_tests.rs`.
+vault reads each recorded reply in `crates/claustrum-daemon/src/secret_switch_preflight_tests.rs`.
 `served-revoke-this-computer.json` is a single recorded reply, not a sample set.

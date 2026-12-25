@@ -32,6 +32,6 @@ samples (with a fresh success file nonce) and check them from the workspace
 root:
 
 ```sh
-CK_EMIT_RECOVERY_PASSKEY_LOCAL_DESKTOP_FIXTURES=1 cargo test --locked -p credentials-module --features test-support --bin ck-claustrum recovery_passkey_local_desktop_samples_match_the_live_handlers
+CK_EMIT_RECOVERY_PASSKEY_LOCAL_DESKTOP_FIXTURES=1 cargo test --locked -p claustrum-daemon --features test-support --lib recovery_passkey_local_desktop_samples_match_the_live_handlers
 cargo test --locked -p credentials-module --features test-support --test recovery_passkey_phone_wire
 ```

@@ -14,8 +14,8 @@ not include keys, enrollment tokens, signed envelopes or credential material.
 Regenerate on the Linux build server:
 
 ```sh
-CK_EMIT_CHARGE_ALLOWANCE_V1=1 cargo test --locked -p credentials-module \
-  --features test-support --bin ck-claustrum charge_allowance_sample_ -- --test-threads=1
+CK_EMIT_CHARGE_ALLOWANCE_V1=1 cargo test --locked -p claustrum-daemon \
+  --features test-support --lib charge_allowance_sample_ -- --test-threads=1
 ```
 
 Run the same command without `CK_EMIT_CHARGE_ALLOWANCE_V1` to verify the pinned

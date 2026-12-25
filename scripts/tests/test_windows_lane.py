@@ -164,12 +164,14 @@ windows_ci
         self.assertEqual(full.count(full_test), 1)
         core = self.windows_rows(github="true", forced="", shard="core")
         core_test = ["expect", "1", "Test", "cargo", "test", "--locked", "--no-fail-fast", "--workspace",
-                     "--exclude", "credentials-module", "--features", "credentials-core/test-support", "--all-targets"]
+                     "--exclude", "credentials-module", "--exclude", "claustrum-daemon",
+                     "--exclude", "claustrum-cli", "--exclude", "claustrum-outbound", "--features", "credentials-core/test-support", "--all-targets"]
         self.assertEqual(core, [core_test if row == full_test else row for row in full])
         module = self.windows_rows(github="true", forced="", shard="module")
         self.assertEqual(module, [
             ["check", "Windows setup", "python3", "scripts/windows-setup.py"],
-            ["expect", "1", "Test", "cargo", "test", "--locked", "--no-fail-fast", "-p", "credentials-module", "--all-targets"],
+            ["expect", "1", "Test", "cargo", "test", "--locked", "--no-fail-fast", "-p", "credentials-module",
+             "-p", "claustrum-daemon", "-p", "claustrum-cli", "-p", "claustrum-outbound", "--all-targets"],
         ])
 
     def test_windows_ci_refuses_invalid_or_offline_shards_before_running_checks(self):

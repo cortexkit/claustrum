@@ -27,7 +27,7 @@ wire envelope identifies the statement by hash and does not transmit the body.
 Regenerate both files with:
 
 ```sh
-CK_EMIT_SECRET_VECTORS=1 cargo test --locked -p credentials-module --features credentials-core/test-support --bin ck-claustrum connect_flow_v2_samples_are_pinned
+CK_EMIT_SECRET_VECTORS=1 cargo test --locked -p claustrum-daemon --features credentials-core/test-support --lib connect_flow_v2_samples_are_pinned
 ```
 
 Without `CK_EMIT_SECRET_VECTORS`, the same test compares both files byte for byte.

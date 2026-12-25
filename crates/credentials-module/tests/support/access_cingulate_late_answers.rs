@@ -492,8 +492,11 @@ fn the_vendored_late_answer_samples_are_the_reviewed_ones() {
         sha256_hex(SAMPLE_SUMS.as_bytes()),
         "fdb65375895d945412c3a3a711ab3624bc5d0c9831aeca17e33d18addf004ead"
     );
-    let set = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/fixtures/cingulate/vault-late-answers-v1");
+    let set = std::path::Path::new(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../credentials-module"
+    ))
+    .join("tests/fixtures/cingulate/vault-late-answers-v1");
     for line in SAMPLE_SUMS.lines() {
         let (expected, name) = line.split_once("  ").unwrap();
         assert_eq!(

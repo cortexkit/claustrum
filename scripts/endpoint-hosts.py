@@ -38,6 +38,9 @@ ROOT = Path(__file__).resolve().parent.parent
 SOURCE_DIRS = [
     ROOT / "crates" / "credentials-core" / "src",
     ROOT / "crates" / "credentials-module" / "src",
+    ROOT / "crates" / "claustrum-daemon" / "src",
+    ROOT / "crates" / "claustrum-cli" / "src",
+    ROOT / "crates" / "claustrum-outbound" / "src",
     ROOT / "crates" / "claustrum-model" / "src",
     ROOT / "crates" / "claustrum-providers" / "src",
     ROOT / "crates" / "recovery-file" / "src",

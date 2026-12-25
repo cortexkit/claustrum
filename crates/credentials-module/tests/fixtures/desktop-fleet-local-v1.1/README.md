@@ -8,7 +8,7 @@ from `secret.home` and the unsigned Desktop approvals still use the member suffi
 Regenerate `cases.json` and `SHA256SUMS` with:
 
 ```sh
-CK_EMIT_DESKTOP_FLEET_LOCAL_SAMPLES=1 cargo test --locked -p credentials-module --features credentials-core/test-support --bin ck-claustrum desktop_fleet_local_samples_are_pinned
+CK_EMIT_DESKTOP_FLEET_LOCAL_SAMPLES=1 cargo test --locked -p claustrum-daemon --features credentials-core/test-support --lib desktop_fleet_local_samples_are_pinned
 ```
 
 Without the environment variable, the test compares both files byte for byte.

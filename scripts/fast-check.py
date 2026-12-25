@@ -25,6 +25,10 @@ DAEMON_FILTERS = [
     "every_daemon_output_site_is_enumerated",
     "no_shipped_source_reads_the_launch_nonce_directly",
 ]
+# The two programs, their libraries and what those share. The integration tests start the
+# programs, and the libraries' unit tests read test files and samples of the module, so a
+# change in one of these crates runs the tests of all four.
+VAULT_CRATES = {"credentials-module", "claustrum-daemon", "claustrum-cli", "claustrum-outbound"}
 # Pin critical names as well as broad groups, so a removed test cannot hide among
 # other matches for a broad filter such as "wire" or "scoped".
 REQUIRED_DAEMON_TESTS = [
@@ -92,6 +96,9 @@ def scope(base, metadata):
     # credentials-core/test-support and credentials-core/migration-tools.
     if {"claustrum-model", "claustrum-providers"} & set(crates) and "credentials-core" not in crates:
         crates.append("credentials-core")
+    if VAULT_CRATES & set(crates):
+        members_named = {package["name"] for package in members}
+        crates = [*set(crates) | (VAULT_CRATES & members_named)]
     return sorted(crates), paths, members
 
 
@@ -126,17 +133,20 @@ def linux_checks(crates):
         packages = [arg for crate in crates for arg in ("-p", crate)]
         features = ["--features", FEATURES] if {"credentials-core", "credentials-module"} & set(crates) else []
         run("changed-crate clippy", ["cargo", "clippy", "--locked", *packages, *features, "--all-targets", "--", "-D", "warnings"])
-    # Test targets activate the self dev-dependency's test-support feature.
-    run("vault release warnings (default features)", ["cargo", "clippy", "--locked", "--release", "-p",
-        "credentials-module", "--lib", "--bins", "--no-deps", "--", "-D", "warnings"])
+    # Test targets activate the test-support feature through dev-dependencies.
+    run("vault release warnings (default features)", ["cargo", "clippy", "--locked", "--release",
+        *[arg for crate in sorted(VAULT_CRATES) for arg in ("-p", crate)], "--lib", "--bins", "--no-deps", "--", "-D", "warnings"])
     if crates:
         run("changed-crate tests", ["cargo", "test", "--locked", *packages, *features], tests=True)
     cargo = ["cargo", "test", "--locked", "--workspace", "--features", FEATURES]
-    listed = run("cross-seat test registration", cargo + ["--bin", "ck-claustrum", "--", "--list"])
+    # The workspace run above it enables the same features, so nothing is built twice.
+    daemon = ["cargo", "test", "--locked", "-p", "claustrum-daemon", "--lib",
+              "--features", FEATURES + ",claustrum-daemon/test-support"]
+    listed = run("cross-seat test registration", daemon + ["--", "--list"])
     names = [line.removesuffix(": test") for line in listed.splitlines() if line.endswith(": test")]
     verify_registration(names)
     run("cross-seat wire, authorization, uniform refusal, anti-enumeration and source scans",
-        cargo + ["--bin", "ck-claustrum", "--", *DAEMON_FILTERS, "--nocapture"], tests=True)
+        daemon + ["--", *DAEMON_FILTERS, "--nocapture"], tests=True)
     run("migration safety (store::tests:: OR migration)", cargo + ["--lib", "--", "store::tests::", "migration", "--nocapture"], tests=True)
     run("migration tools", cargo + ["--test", "key_verify_takes_nothing", "--", "--nocapture"], tests=True)
     run("released v0.1.2 migration compatibility", cargo + ["--test", "v012_release_compat", "--", "--ignored", "--nocapture"], tests=True)

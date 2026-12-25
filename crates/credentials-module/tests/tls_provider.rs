@@ -1,6 +1,6 @@
 const INSTALL: &str = "ensure_tls_provider();";
-const DAEMON: &str = include_str!("../src/main.rs");
-const CLI: &str = include_str!("../src/bin/credentials_cli.rs");
+const DAEMON: &str = include_str!("../../claustrum-daemon/src/lib.rs");
+const CLI: &str = include_str!("../../claustrum-cli/src/lib.rs");
 const APNS: &str = include_str!("../examples/apns_hand_send.rs");
 const VAULT_PROBE: &str = include_str!("../examples/vault_read_probe.rs");
 const PROTOCOL_PROBE: &str = include_str!("../../credentials-core/examples/negotiated_protocol.rs");
@@ -30,7 +30,7 @@ fn https_entry_points_install_aws_lc_before_other_work() {
             "{name} must install the AWS-LC provider as the first statement of {entry}",
         );
     }
-    let doctor = include_str!("../src/doctor.rs");
+    let doctor = include_str!("../../claustrum-daemon/src/doctor.rs");
     assert!(
         !doctor.contains("reqwest") && !doctor.contains("ensure_tls_provider"),
         "the doctor path must stay offline"

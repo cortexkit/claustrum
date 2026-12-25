@@ -528,7 +528,7 @@ fn signing_pem(seed: u8) -> String {
 
 #[tokio::test]
 async fn secret_rule_port_samples_are_recorded_from_the_real_handlers() {
-    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(SAMPLES);
+    let dir = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../credentials-module")).join(SAMPLES);
     let mut files: BTreeMap<String, Vec<u8>> = record()
         .await
         .into_iter()

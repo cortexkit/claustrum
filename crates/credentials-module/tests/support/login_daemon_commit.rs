@@ -88,8 +88,11 @@ async fn sync_change_sets_login_checks_versions_again_when_completing() {
     );
 
     let case = json!({"start":{"method":"login.start","params":params},"terminal":terminal});
-    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/fixtures/sync-change-sets-v1/login.json");
+    let path = std::path::Path::new(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../credentials-module"
+    ))
+    .join("tests/fixtures/sync-change-sets-v1/login.json");
     let bytes = format!("{}\n", serde_json::to_string_pretty(&case).unwrap());
     if std::env::var_os("CK_EMIT_SYNC_CHANGE_SET_FIXTURES").is_some() {
         std::fs::write(path, bytes).unwrap();

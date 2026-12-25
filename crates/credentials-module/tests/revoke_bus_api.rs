@@ -7,15 +7,14 @@ use credentials_core::{
 use rusqlite::Connection as SqliteConnection;
 use serde_json::{json, Value};
 
-#[path = "../src/grant_revoke_consumer.rs"]
+#[path = "../../claustrum-daemon/src/grant_revoke_consumer.rs"]
 mod grant_revoke_consumer;
 #[path = "fixtures/grant_revoke_producer.rs"]
 mod grant_revoke_producer;
 #[path = "support/revoke_harness.rs"]
 mod revoke_harness;
-#[path = "../src/supervisor_catalog.rs"]
-mod supervisor_catalog;
 
+use claustrum_outbound::supervisor_catalog;
 use cortexkit_test_support::{ckdev_binary, dev_command};
 use grant_revoke_consumer::{Consumer, Delivery, Invalid, InvalidCounts};
 use revoke_harness::{Command, Durable, Peer, A, B, SUBJECT};

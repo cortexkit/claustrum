@@ -322,8 +322,11 @@ async fn slack_desktop_wire_samples_and_refresh() {
         assert!(!audit.contains(forbidden));
         assert!(!request_debug.contains(forbidden));
     }
-    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/fixtures/slack-signin-v1/desktop.json");
+    let path = std::path::Path::new(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../credentials-module"
+    ))
+    .join("tests/fixtures/slack-signin-v1/desktop.json");
     if std::env::var("CK_EMIT_SECRET_VECTORS").as_deref() == Ok("1") {
         std::fs::write(path, bytes).unwrap();
     } else {

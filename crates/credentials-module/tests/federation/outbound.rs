@@ -10,7 +10,7 @@ use crate::support::{
     poll_once, resolved_after_advance, resolved_before_deadline, wait_for_signal, wait_until, Held,
     Reply, TwoVaults,
 };
-use claustrum_module_probe::federation as fed;
+use claustrum_daemon::test_access::federation as fed;
 
 fn consumer_get() -> serde_json::Value {
     json!({

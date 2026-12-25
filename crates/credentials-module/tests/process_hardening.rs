@@ -118,11 +118,15 @@ fn main_body<'a>(source: &'a str, signature: &str) -> &'a str {
 }
 
 fn claustrum_daemon_body(source: &str) -> &str {
-    let entry = main_body(source, "fn main() -> std::process::ExitCode {");
+    let entry = main_body(
+        source,
+        "pub fn main(version: &'static str) -> std::process::ExitCode {",
+    );
     let (entry, _) = entry.split_once("\n}\n").expect("main ends");
     assert_eq!(
         entry.lines().map(str::trim).collect::<Vec<_>>(),
         [
+            "PROGRAM_VERSION.get_or_init(|| version);",
             "let args: Vec<_> = std::env::args_os().skip(1).collect();",
             "if let Some((verb, args)) = args.split_first() {",
             "if verb == \"doctor\" {",
@@ -139,12 +143,42 @@ fn claustrum_daemon_body(source: &str) -> &str {
     )
 }
 
+/// The entry functions scanned below lead only if the programs do nothing before them.
+#[test]
+fn both_programs_only_call_the_entry_function_of_their_library() {
+    for (program, call) in [
+        (
+            include_str!("../src/bin/ck-claustrum/main.rs"),
+            "claustrum_daemon::main(env!(\"CARGO_PKG_VERSION\"))",
+        ),
+        (
+            include_str!("../src/bin/ck-auth/main.rs"),
+            "claustrum_cli::main(env!(\"CARGO_PKG_VERSION\"))",
+        ),
+    ] {
+        let code: Vec<_> = program
+            .lines()
+            .map(str::trim)
+            .filter(|line| !line.is_empty() && !line.starts_with("//"))
+            .collect();
+        assert_eq!(
+            code,
+            [
+                "#![forbid(unsafe_code)]",
+                "fn main() -> std::process::ExitCode {",
+                call,
+                "}",
+            ]
+        );
+    }
+}
+
 #[test]
 fn ck_auth_hardens_immediately_after_tls_setup() {
     assert!(
         main_body(
-            include_str!("../src/bin/credentials_cli.rs"),
-            "fn main() -> ExitCode {",
+            include_str!("../../claustrum-cli/src/lib.rs"),
+            "pub fn main(version: &'static str) -> ExitCode {",
         )
         .strip_prefix("ensure_tls_provider();")
         .expect("ck-auth must install the TLS provider first")
@@ -156,7 +190,7 @@ fn ck_auth_hardens_immediately_after_tls_setup() {
 
 #[test]
 fn ck_claustrum_protects_main_thread_and_process_before_building_tokio() {
-    let source = include_str!("../src/main.rs").replace("\r\n", "\n");
+    let source = include_str!("../../claustrum-daemon/src/lib.rs").replace("\r\n", "\n");
     let main = claustrum_daemon_body(&source);
     let main = main
         .strip_prefix("ensure_tls_provider();")
@@ -182,7 +216,7 @@ fn ck_claustrum_protects_main_thread_and_process_before_building_tokio() {
 
 #[test]
 fn ck_claustrum_protects_tokio_threads_and_exits_if_protection_fails() {
-    let source = include_str!("../src/main.rs").replace("\r\n", "\n");
+    let source = include_str!("../../claustrum-daemon/src/lib.rs").replace("\r\n", "\n");
     let main = claustrum_daemon_body(&source);
     let (main, _) = main.split_once("\n}\n").expect("main ends");
     let (_, hook) = main

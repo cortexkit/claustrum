@@ -609,8 +609,11 @@ async fn this_computer_only_desktop_samples_are_recorded_from_real_handlers() {
 /// Write the files and `SHA256SUMS` with `CK_EMIT_SECRET_VECTORS=1`; otherwise check
 /// that each file and its checksum line match the recording byte for byte.
 fn pin_samples(files: &[(&str, &[u8])]) {
-    let directory =
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/this-computer-only-desktop-v1");
+    let directory = Path::new(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../credentials-module"
+    ))
+    .join("tests/fixtures/this-computer-only-desktop-v1");
     let emit = std::env::var("CK_EMIT_SECRET_VECTORS").as_deref() == Ok("1");
     let mut sums = String::new();
     for (filename, bytes) in files {

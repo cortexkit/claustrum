@@ -11,6 +11,6 @@ fleet fingerprint and when no daemon answers, respectively.
 repository root, run these commands in order and return the generated files:
 
 ```sh
-CK_EMIT_SECRET_VECTORS=1 cargo test --locked -p credentials-module --all-features --bin ck-claustrum publishes_the_confirmed_fingerprint_at_start_and_reseeds_a_new_hub
+CK_EMIT_SECRET_VECTORS=1 cargo test --locked -p claustrum-daemon --all-features --lib publishes_the_confirmed_fingerprint_at_start_and_reseeds_a_new_hub
 CK_EMIT_SECRET_VECTORS=1 cargo test --locked -p credentials-module --all-features --test status_json fleet_status_json_samples_are_recorded_online_and_offline
 ```

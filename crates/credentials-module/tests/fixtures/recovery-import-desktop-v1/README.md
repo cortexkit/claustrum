@@ -42,5 +42,5 @@ captures and compares the sample bytes and the digest list on normal runs. To
 regenerate intentionally, run from the repository root:
 
 ```sh
-CK_EMIT_RECOVERY_IMPORT_FIXTURES=1 cargo test --locked -p credentials-module --features test-support --bin ck-claustrum desktop_recovery_import_samples_match_the_handler
+CK_EMIT_RECOVERY_IMPORT_FIXTURES=1 cargo test --locked -p claustrum-daemon --features test-support --lib desktop_recovery_import_samples_match_the_handler
 ```

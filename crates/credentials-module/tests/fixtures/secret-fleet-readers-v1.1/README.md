@@ -19,7 +19,7 @@ for the same Fonso and secret.
 Regenerate the samples and pin their checksums:
 
 ```sh
-CK_EMIT_SECRET_VECTORS=1 cargo test --locked -p credentials-module --features credentials-core/test-support --bin ck-claustrum reader_samples
+CK_EMIT_SECRET_VECTORS=1 cargo test --locked -p claustrum-daemon --features credentials-core/test-support --lib reader_samples
 (cd crates/credentials-module/tests/fixtures/secret-fleet-readers-v1.1 &&
   sha256sum approve-envelopes.json card-answers.json flow-requests.json removals.json switch-cards.json > SHA256SUMS)
 ```

@@ -15,8 +15,8 @@
 //!   one side not answering. Set `CK_EMIT_SECRET_VECTORS=1` to rewrite them.
 
 use super::*;
-use claustrum_module_probe::federation::ingress::OP_SECRET_SSH_SIGN;
-use claustrum_module_probe::secret_use::{sender_call, serve_flow_approval, UseAnswer};
+use claustrum_daemon::test_access::federation::ingress::OP_SECRET_SSH_SIGN;
+use claustrum_daemon::test_access::secret_use::{sender_call, serve_flow_approval, UseAnswer};
 use credentials_core::store::{DesktopApprovalCheck, DesktopApprovalOp};
 use std::path::Path;
 

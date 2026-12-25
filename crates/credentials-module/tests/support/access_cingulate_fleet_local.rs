@@ -529,8 +529,11 @@ async fn fleet_local_statement_samples_from_real_handlers() {
         cases.push(sample(case, &bytes, Some(&answer)));
     }
 
-    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/fixtures/fleet-local-statements-v1.json");
+    let path = std::path::Path::new(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../credentials-module"
+    ))
+    .join("tests/fixtures/fleet-local-statements-v1.json");
     if std::env::var_os("CK_EMIT_SECRET_VECTORS").is_some() {
         std::fs::write(path, serde_json::to_string_pretty(&cases).unwrap() + "\n").unwrap();
     } else {

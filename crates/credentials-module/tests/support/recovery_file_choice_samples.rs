@@ -281,7 +281,7 @@ async fn record_kept_samples(files: &mut FixtureFiles) {
 }
 
 fn pin(files: FixtureFiles) {
-    let pinned_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/recovery-file-choice-v1");
+    let pinned_dir = PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../credentials-module")).join("tests/fixtures/recovery-file-choice-v1");
     let output = std::env::var_os("CK_EMIT_RECOVERY_FILE_CHOICE_FIXTURES").map(PathBuf::from);
     let mut sums = String::new();
     for (name, bytes) in &files {

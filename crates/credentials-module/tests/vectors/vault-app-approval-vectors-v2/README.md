@@ -13,7 +13,7 @@ statements in this sample. The test signs the unchanged canonical envelopes
 using a synthetic RSA 2048 key and PKCS#1 v1.5 with SHA-256. A P-256 answer over
 the same secret envelope is refused before a valid RSA answer consumes it.
 
-Regenerate with `CK_EMIT_SECRET_VECTORS=1 cargo test --locked -p credentials-module
+Regenerate with `CK_EMIT_SECRET_VECTORS=1 cargo test --locked -p claustrum-daemon
 --features credentials-core/test-support app_approval_samples_rsa_v2_regenerate_byte_for_byte`.
 Without the environment variable, the same test checks `cases.json` and
 `SHA256SUMS` byte for byte.

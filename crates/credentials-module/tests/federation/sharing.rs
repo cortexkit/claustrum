@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use claustrum_module_probe::federation::sharing::{decode_snapshot, run};
+use claustrum_daemon::test_access::federation::sharing::{decode_snapshot, run};
 use credentials_core::audit::{AuditCtx, AuditOp};
 use credentials_core::federation::{
     MemberGrantOperation, MemberGrantSelector, MemberGrantSource, VAULT_TRANSFER_ID,
@@ -35,12 +35,14 @@ async fn hub_binding_feed_joins_live_callosum_watches_and_invalidates_on_end() {
         }]})),
     );
     let (observed_tx, mut observed) = tokio::sync::watch::channel(None);
-    let task = tokio::spawn(claustrum_module_probe::observe_hub_bindings_for_test(
-        Arc::clone(&rig.home.store),
-        rig.vault.outbound.clone(),
-        "00000000000000000000000000000001",
-        observed_tx,
-    ));
+    let task = tokio::spawn(
+        claustrum_daemon::test_access::observe_hub_bindings_for_test(
+            Arc::clone(&rig.home.store),
+            rig.vault.outbound.clone(),
+            "00000000000000000000000000000001",
+            observed_tx,
+        ),
+    );
     wait_for_signal(observed.changed()).await.unwrap();
     assert_eq!(
         observed.borrow_and_update().as_deref(),
@@ -370,7 +372,7 @@ async fn second_grant_audit_failure_rolls_back_the_daemon_snapshot() {
 
 #[tokio::test(start_paused = true)]
 async fn watch_reopen_rereads_on_stream_end_route_close_and_daemon_loss() {
-    use claustrum_module_probe::federation::sharing::{
+    use claustrum_daemon::test_access::federation::sharing::{
         run_with_retry_timing_for_test, RetryTimingForTest,
     };
 
@@ -749,7 +751,7 @@ async fn fleet_removal_write_failure_does_not_block_sharing_and_retries_on_next_
 
 #[tokio::test(start_paused = true)]
 async fn login_sharing_invalid_startup_edits_warn_once_and_poll_on_tokio_clock() {
-    use claustrum_module_probe::federation::login_sharing::ConfigPoll;
+    use claustrum_daemon::test_access::federation::login_sharing::ConfigPoll;
     use std::{sync::Mutex, time::Duration};
     struct Capture(Arc<Mutex<Vec<String>>>);
     struct Fields(String);
@@ -882,11 +884,13 @@ type Published = Arc<std::sync::Mutex<Vec<Option<Vec<String>>>>>;
 
 fn record_published(rig: &Rig) -> (Published, tokio::task::JoinHandle<()>) {
     let published = Published::default();
-    let task = tokio::spawn(claustrum_module_probe::record_pairing_snapshots_for_test(
-        Arc::clone(&rig.home.store),
-        rig.vault.outbound.clone(),
-        Arc::clone(&published),
-    ));
+    let task = tokio::spawn(
+        claustrum_daemon::test_access::record_pairing_snapshots_for_test(
+            Arc::clone(&rig.home.store),
+            rig.vault.outbound.clone(),
+            Arc::clone(&published),
+        ),
+    );
     (published, task)
 }
 
@@ -900,7 +904,7 @@ fn method_count(rig: &Rig, method: &str) -> usize {
 
 #[tokio::test(start_paused = true)]
 async fn roster_learns_self_once_and_warns_once_without_overwriting() {
-    use claustrum_module_probe::federation::sharing::{
+    use claustrum_daemon::test_access::federation::sharing::{
         run_with_retry_timing_for_test, RetryTimingForTest,
     };
     use tracing::instrument::WithSubscriber;
@@ -958,7 +962,7 @@ async fn roster_learns_self_once_and_warns_once_without_overwriting() {
 
 #[tokio::test(start_paused = true)]
 async fn roster_does_not_learn_an_absent_or_unavailable_self() {
-    use claustrum_module_probe::federation::sharing::{
+    use claustrum_daemon::test_access::federation::sharing::{
         run_with_retry_timing_for_test, RetryTimingForTest,
     };
 
@@ -1002,7 +1006,7 @@ async fn roster_does_not_learn_an_absent_or_unavailable_self() {
 }
 
 async fn paired_device_read_warning(reply: Reply) -> String {
-    use claustrum_module_probe::federation::sharing::{
+    use claustrum_daemon::test_access::federation::sharing::{
         run_with_retry_timing_for_test, RetryTimingForTest,
     };
     use tracing::instrument::WithSubscriber;
@@ -1068,7 +1072,7 @@ async fn a_malformed_paired_device_body_warns_with_top_level_keys_only() {
 
 #[tokio::test(start_paused = true)]
 async fn a_refused_watch_backs_off_and_warns_once_with_its_code() {
-    use claustrum_module_probe::federation::sharing::{
+    use claustrum_daemon::test_access::federation::sharing::{
         run_with_retry_timing_for_test, RetryTimingForTest,
     };
     use std::time::Duration;
@@ -1131,7 +1135,7 @@ async fn a_refused_watch_backs_off_and_warns_once_with_its_code() {
 
 #[tokio::test(start_paused = true)]
 async fn stalled_first_notices_reopen_both_local_feeds_after_the_setup_budget() {
-    use claustrum_module_probe::federation::ADMIN_OP_BUDGET;
+    use claustrum_daemon::test_access::federation::ADMIN_OP_BUDGET;
     const PEER_KEYS_WATCH: &str = "callosum.peer_keys_watch";
     let rig = Rig::new("sharing-first-notice", snapshot("all_classes")).await;
     // Both watches are accepted and never send a notice.
@@ -1140,12 +1144,14 @@ async fn stalled_first_notices_reopen_both_local_feeds_after_the_setup_budget() 
     rig.callosum
         .answer(TARGET_MODULE, PEER_KEYS_WATCH, Reply::SilentWatch);
     let (observed, _bindings) = tokio::sync::watch::channel(None);
-    let task = tokio::spawn(claustrum_module_probe::observe_hub_bindings_for_test(
-        Arc::clone(&rig.home.store),
-        rig.vault.outbound.clone(),
-        "00000000000000000000000000000001",
-        observed,
-    ));
+    let task = tokio::spawn(
+        claustrum_daemon::test_access::observe_hub_bindings_for_test(
+            Arc::clone(&rig.home.store),
+            rig.vault.outbound.clone(),
+            "00000000000000000000000000000001",
+            observed,
+        ),
+    );
     wait_until(|| method_count(&rig, WATCH) == 1 && method_count(&rig, PEER_KEYS_WATCH) == 1).await;
     tokio::time::advance(ADMIN_OP_BUDGET).await;
     // Both accepted-but-silent watches are given up and cancelled.
@@ -1268,7 +1274,7 @@ async fn a_roster_reaches_hub_workers_only_after_it_validates_and_its_grants_com
 
 #[tokio::test]
 async fn login_sharing_apply_failures_warn_once_per_error_and_recover() {
-    use claustrum_module_probe::federation::login_sharing::ConfigPoll;
+    use claustrum_daemon::test_access::federation::login_sharing::ConfigPoll;
     let warnings = Arc::new(std::sync::Mutex::new(Vec::new()));
     let _capture = tracing::subscriber::set_default(WarnCapture {
         logs: Arc::clone(&warnings),

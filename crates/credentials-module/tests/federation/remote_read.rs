@@ -24,11 +24,11 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use base64::Engine as _;
-use claustrum_module_probe::federation::ingress::{
+use claustrum_daemon::test_access::federation::ingress::{
     OP_REMOTE_TOKEN, OP_REPORT_AUTH_FAILURE, REMOTE_TOKEN_INFO,
 };
-use claustrum_module_probe::federation::remote_read::{fed_provider_module, status_body};
-use claustrum_module_probe::federation::{
+use claustrum_daemon::test_access::federation::remote_read::{fed_provider_module, status_body};
+use claustrum_daemon::test_access::federation::{
     HomeAnswer, HomeVault, RemoteAnswer, RemoteGet, RemoteReader, RemoteRefusal,
 };
 use credentials_core::audit::{AuditCtx, AuditOp};
@@ -521,7 +521,8 @@ impl Rig {
         held.arrived_before(&mut read).await;
         match resolved_after_advance(
             read,
-            claustrum_module_probe::federation::CONSUMER_FACING_DEADLINE + Duration::from_millis(1),
+            claustrum_daemon::test_access::federation::CONSUMER_FACING_DEADLINE
+                + Duration::from_millis(1),
         )
         .await
         {
@@ -1323,12 +1324,14 @@ async fn remote_token_uses_the_live_peer_watch_and_reads_again_after_it_ends() {
         }]})),
     );
     let (observed_tx, mut observed) = tokio::sync::watch::channel(None);
-    let feed = tokio::spawn(claustrum_module_probe::observe_hub_bindings_for_test(
-        Arc::clone(&rig.b.store),
-        rig.vaults.b.outbound.clone(),
-        "00000000000000000000000000000001",
-        observed_tx,
-    ));
+    let feed = tokio::spawn(
+        claustrum_daemon::test_access::observe_hub_bindings_for_test(
+            Arc::clone(&rig.b.store),
+            rig.vaults.b.outbound.clone(),
+            "00000000000000000000000000000001",
+            observed_tx,
+        ),
+    );
     wait_for_signal(observed.changed()).await.unwrap();
     assert_eq!(
         observed.borrow_and_update().as_deref(),
@@ -1458,7 +1461,8 @@ async fn a_cold_read_with_stalled_discovery_is_a_structured_transient_inside_the
     assert!(poll_once(&mut read).await.is_none());
     let answer = resolved_after_advance(
         read,
-        claustrum_module_probe::federation::CONSUMER_FACING_DEADLINE + Duration::from_millis(1),
+        claustrum_daemon::test_access::federation::CONSUMER_FACING_DEADLINE
+            + Duration::from_millis(1),
     )
     .await;
     let RemoteAnswer::Refused(refusal) = answer else {
@@ -2222,7 +2226,8 @@ async fn report_reply_classes_and_a_non_credential_status_refused_before_forward
     assert!(poll_once(&mut report).await.is_none());
     let refusal = resolved_after_advance(
         report,
-        claustrum_module_probe::federation::CONSUMER_FACING_DEADLINE + Duration::from_millis(1),
+        claustrum_daemon::test_access::federation::CONSUMER_FACING_DEADLINE
+            + Duration::from_millis(1),
     )
     .await
     .unwrap_err();
@@ -2243,7 +2248,7 @@ async fn report_reply_classes_and_a_non_credential_status_refused_before_forward
 
 #[tokio::test(start_paused = true)]
 async fn a_condition_module_refusal_is_not_retried_or_taken_as_a_verdict() {
-    use claustrum_module_probe::federation::ingress::OP_CLEAR_CONDITION;
+    use claustrum_daemon::test_access::federation::ingress::OP_CLEAR_CONDITION;
 
     let rig = Rig::new("remote-condition-refusal").await;
     rig.login(

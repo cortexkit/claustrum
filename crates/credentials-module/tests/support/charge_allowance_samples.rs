@@ -1,7 +1,7 @@
 use std::path::Path;
 
 fn pin_allowance_sample(name: &str, cases: &serde_json::Value) {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/charge-allowance-v1");
+    let root = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../credentials-module")).join("tests/fixtures/charge-allowance-v1");
     let mut bytes = serde_json::to_vec_pretty(cases).unwrap();
     bytes.push(b'\n');
     let digest: String = ring::digest::digest(&ring::digest::SHA256, &bytes)

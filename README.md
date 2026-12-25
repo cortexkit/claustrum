@@ -15,7 +15,10 @@ key and recorded in a tamper-evident audit chain.
 | crate or package | what it is |
 |---|---|
 | [`crates/credentials-core`](crates/credentials-core) | Custody logic: records, encryption envelope, master-key resolution, encrypted store, refresh adapters, audit chain, signing. |
-| [`crates/credentials-module`](crates/credentials-module) | The daemon `ck-claustrum` and the operator CLI `ck-auth` (`ck auth <verb>`). |
+| [`crates/claustrum-daemon`](crates/claustrum-daemon) | The vault's daemon, as a library. |
+| [`crates/claustrum-cli`](crates/claustrum-cli) | The operator CLI `ck auth <verb>`, as a library. |
+| [`crates/claustrum-outbound`](crates/claustrum-outbound) | What the daemon and the CLI share: the client that calls other modules, and the sign-in exchanges. |
+| [`crates/credentials-module`](crates/credentials-module) | The programs `ck-claustrum` and `ck-auth`, a few lines each, and the integration tests that need both. |
 | [`crates/claustrum-client`](crates/claustrum-client) | `cortexkit-claustrum-client`, the Rust client for supervised modules. |
 | [`crates/recovery-file`](crates/recovery-file) | `cortexkit-recovery-file`, the recovery key, its words and the file a passkey opens. The vault and the apps both build on it. |
 | [`packages/client`](packages/client) | `@cortexkit/claustrum-client`, the TypeScript client. |

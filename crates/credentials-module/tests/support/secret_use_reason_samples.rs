@@ -339,7 +339,7 @@ async fn secret_use_reason_is_never_sent_to_a_third_caller() {
 }
 
 fn pin(samples: &[Value]) {
-    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(SAMPLES);
+    let dir = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../credentials-module")).join(SAMPLES);
     let bytes = format!("{}\n", serde_json::to_string_pretty(samples).unwrap());
     let readme = std::fs::read(dir.join("README.md")).unwrap();
     let sums = format!(

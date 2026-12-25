@@ -31,9 +31,9 @@ brief.
   changes are otherwise discarded. Don't format on the Mac.
 - Before you deliver, also run: `cargo fmt --all -- --check`; clippy with
   `--all-targets -- -D warnings` for every crate you touched, adding
-  `--features credentials-core/test-support` for the two vault crates (`credentials-core`,
-  `credentials-module`). The Rust client (`cortexkit-claustrum-client`) does not depend on
-  them: run its clippy once as is and once with `--no-default-features`.
+  `--features credentials-core/test-support` for the vault crates (`credentials-core`,
+  `credentials-module`, `claustrum-daemon`, `claustrum-cli`, `claustrum-outbound`). The Rust client (`cortexkit-claustrum-client`) does
+  not depend on them: run its clippy once as is and once with `--no-default-features`.
   Also run `python3 scripts/endpoint-hosts.py`; the script tests in
   `scripts/tests` for any script you touched; and `bun test` on the test files you changed
   plus `bun run typecheck` if you touched `packages/`. Report which checks ran and their
@@ -69,13 +69,14 @@ brief.
 - **Limits.** A new numeric limit needs a test on both sides of its boundary (the last
   accepted value and the first refused one), registered in `docs/threshold-controls.txt`,
   which `scripts/threshold-controls.py` checks.
-- **New daemon source files.** A new file under `crates/credentials-module/src/` must be
+- **New daemon source files.** A new file under `crates/claustrum-daemon/src/` must be
   classified in the source list of `the_manifest_shows_no_read_surface_op_can_trigger_a_send`
   (`crates/credentials-module/tests/federation/admin.rs`): may or may not name the transfer
   sender. Filtered test runs skip that test, so a missing entry otherwise surfaces only in
   the fast check. Run it by name when you add a file.
-- **Log lines.** If you add, change or remove a log line in `crates/credentials-module`,
-  regenerate `crates/credentials-module/doctor-manifest.json`. The test
+- **Log lines.** If you add, change or remove a log line in `crates/claustrum-daemon`,
+  give it an explicit `target:` and regenerate
+  `crates/credentials-module/doctor-manifest.json`. The test
   `doctor_manifest_matches_the_log_templates_in_source` prints the command. Also run
   `every_daemon_output_site` by name.
 - **Text a person reads.** Recorded terminal output and refusals are compared byte for byte.

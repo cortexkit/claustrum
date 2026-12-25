@@ -7,7 +7,7 @@ mod scope;
 mod support;
 
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
-use claustrum_module_probe::fleet_ops::{self, Answer};
+use claustrum_daemon::test_access::fleet_ops::{self, Answer};
 use credentials_core::audit::{AuditCtx, AuditOp};
 use credentials_core::fleet::{FleetPeer, FleetRemoval, FleetWrap, WRAP_DOMAIN, WRAP_KEY_ID};
 use credentials_core::record::{CredentialKind, VaultRecord};

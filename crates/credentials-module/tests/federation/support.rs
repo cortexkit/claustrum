@@ -24,7 +24,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use claustrum_module_probe::federation::{OutboundClient, RouteCall, CONSUMER_FACING_DEADLINE};
+use claustrum_daemon::test_access::federation::{
+    OutboundClient, RouteCall, CONSUMER_FACING_DEADLINE,
+};
 use credentials_core::test_support::TestTempDir;
 use serde_json::{json, Value};
 use subc_protocol::{Flags, Frame, FrameType, Priority};
@@ -258,16 +260,17 @@ pub struct RoutedReply {
 /// The vault's production management catalogue: every operation its manifest declares,
 /// with its kind, in declaration order.
 ///
-/// The catalogue is built in the daemon binary (`fn manifest` in `src/main.rs`), which a
-/// test cannot link, so it is read from that source: each `ManagementOperation { .. }`
+/// The catalogue is built by the daemon's private `fn manifest` in its `src/lib.rs`, so it
+/// is read from that source: each `ManagementOperation { .. }`
 /// between the manifest's `operations: vec![` and its `config_schema:`. A name written
-/// as a constant is resolved from `main.rs`'s own `const` lines, from
+/// as a constant is resolved from that file's own `const` lines, from
 /// `src/callosum_fleet.rs` for `callosum_fleet::` constants, or, for the
 /// `federation::ingress::` constants, from the library this test links. Anything the
 /// reader cannot resolve fails the test rather than being guessed.
 /// Resolve a `callosum_fleet::NAME` operation constant from that module's source.
 fn callosum_fleet_constant(name: &str) -> String {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/callosum_fleet.rs");
+    let path =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../claustrum-daemon/src/callosum_fleet.rs");
     let source = std::fs::read_to_string(&path).expect("read src/callosum_fleet.rs");
     let marker = format!("const {name}: &str = \"");
     let at = source
@@ -281,8 +284,8 @@ fn callosum_fleet_constant(name: &str) -> String {
 pub fn production_catalogue() -> &'static [(String, OpKind)] {
     static CATALOGUE: std::sync::OnceLock<Vec<(String, OpKind)>> = std::sync::OnceLock::new();
     CATALOGUE.get_or_init(|| {
-        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/main.rs");
-        let source = std::fs::read_to_string(&path).expect("read src/main.rs");
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../claustrum-daemon/src/lib.rs");
+        let source = std::fs::read_to_string(&path).expect("read claustrum-daemon/src/lib.rs");
         parse_catalogue(&source)
     })
 }
@@ -296,7 +299,7 @@ pub fn catalogue_kind(method: &str) -> Option<OpKind> {
 }
 
 fn parse_catalogue(source: &str) -> Vec<(String, OpKind)> {
-    use claustrum_module_probe::federation::ingress;
+    use claustrum_daemon::test_access::federation::ingress;
     let start = source
         .find("operations: manage_phone::with_operations(vec![")
         .or_else(|| source.find("operations: vec!["))
@@ -382,7 +385,8 @@ fn parse_catalogue(source: &str) -> Vec<(String, OpKind)> {
     // `manage_phone::with_operations` appends the phone's `manage.*` mutations, each
     // named by a `manage.` constant in that file.
     if region.starts_with("operations: manage_phone::with_operations(") {
-        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/manage_phone.rs");
+        let path =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../claustrum-daemon/src/manage_phone.rs");
         let manage = std::fs::read_to_string(&path).expect("read src/manage_phone.rs");
         for line in manage.lines() {
             let name = line
@@ -1865,7 +1869,7 @@ pub struct VaultFixture {
     pub data_dir: PathBuf,
     pub connection_file: PathBuf,
     pub clock: FakeClock,
-    pub outbound: claustrum_module_probe::federation::OutboundClient,
+    pub outbound: claustrum_daemon::test_access::federation::OutboundClient,
 }
 
 impl VaultFixture {
@@ -1889,7 +1893,7 @@ impl VaultFixture {
             data_dir,
             connection_file: connection_file.clone(),
             clock: FakeClock::at(1_760_000_000_000),
-            outbound: claustrum_module_probe::federation::OutboundClient::for_daemon(
+            outbound: claustrum_daemon::test_access::federation::OutboundClient::for_daemon(
                 connection_file,
                 "claustrum",
                 Some("harness-launch-nonce"),
@@ -1945,8 +1949,8 @@ impl TwoVaults {
 pub fn computer_identity(index: usize) -> (String, String) {
     let key = format!("{:064x}", index + 1);
     let body = serde_json::json!({"self": {"static_public_key_hex": key}, "devices": []});
-    let claustrum_module_probe::federation::Lookup::Found(member) =
-        claustrum_module_probe::federation::decode_self_member(&body)
+    let claustrum_daemon::test_access::federation::Lookup::Found(member) =
+        claustrum_daemon::test_access::federation::decode_self_member(&body)
     else {
         panic!("a stand-in static key has a member id");
     };

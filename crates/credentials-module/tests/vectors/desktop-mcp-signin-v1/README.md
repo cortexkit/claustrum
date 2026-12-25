@@ -41,7 +41,7 @@ emitted. The URLs are examples, not links for starting a sign-in.
 Generate the files on the build server with:
 
 ```sh
-CK_EMIT_SECRET_VECTORS=1 cargo test --locked -p credentials-module --bin ck-claustrum desktop_mcp_signin_samples_regenerate_byte_for_byte
+CK_EMIT_SECRET_VECTORS=1 cargo test --locked -p claustrum-daemon --lib desktop_mcp_signin_samples_regenerate_byte_for_byte
 ```
 
 Return `cases.json` and `SHA256SUMS` from the build. Without the environment

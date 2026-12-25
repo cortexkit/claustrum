@@ -42,5 +42,5 @@ the trusted desktop app on the vault's own computer (a P-256 key).
 Record the files again from the handler:
 
 ```sh
-CK_EMIT_SECRET_VECTORS=1 cargo test --locked -p credentials-module --features credentials-core/test-support --bin ck-claustrum secret_approve_digests_samples_are_recorded_from_the_real_routes
+CK_EMIT_SECRET_VECTORS=1 cargo test --locked -p claustrum-daemon --features credentials-core/test-support --lib secret_approve_digests_samples_are_recorded_from_the_real_routes
 ```

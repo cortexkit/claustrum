@@ -629,6 +629,74 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e0921b3876b3a1df8a1c9f912e7f94342458022c2e84288015893d83c4d62a79"
 
 [[package]]
+name = "claustrum-cli"
+version = "0.6.0"
+dependencies = [
+ "async-trait",
+ "base64 0.22.1",
+ "chrono",
+ "claustrum-outbound",
+ "console",
+ "cortexkit-lease",
+ "cortexkit-store",
+ "credentials-core",
+ "dialoguer",
+ "ring",
+ "rusqlite",
+ "rustix",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "subc-client-rs",
+ "subc-control",
+ "subc-os",
+ "subc-protocol",
+ "subc-transport",
+ "tokio",
+]
+
+[[package]]
+name = "claustrum-daemon"
+version = "0.6.0"
+dependencies = [
+ "async-nats",
+ "async-trait",
+ "aws-lc-rs",
+ "base64 0.22.1",
+ "chacha20poly1305 0.10.1",
+ "chrono",
+ "claustrum-outbound",
+ "cortexkit-bus-client",
+ "cortexkit-bus-naming",
+ "cortexkit-bus-trait",
+ "cortexkit-doctor",
+ "cortexkit-lease",
+ "cortexkit-log",
+ "cortexkit-role-agent-data",
+ "cortexkit-role-llm-runner",
+ "cortexkit-store",
+ "credentials-core",
+ "fusiform-protocol",
+ "ml-kem",
+ "p256",
+ "reqwest",
+ "ring",
+ "rusqlite",
+ "rustix",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "subc-client-rs",
+ "subc-config",
+ "subc-control",
+ "subc-os",
+ "subc-protocol",
+ "subc-transport",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
 name = "claustrum-model"
 version = "0.6.0"
 dependencies = [
@@ -647,6 +715,22 @@ dependencies = [
  "sha2 0.10.9",
  "url",
  "zeroize",
+]
+
+[[package]]
+name = "claustrum-outbound"
+version = "0.6.0"
+dependencies = [
+ "async-trait",
+ "credentials-core",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "subc-client-rs",
+ "subc-control",
+ "subc-protocol",
+ "subc-transport",
+ "tokio",
 ]
 
 [[package]]
@@ -1158,26 +1242,22 @@ dependencies = [
  "base64 0.22.1",
  "chacha20poly1305 0.10.1",
  "chrono",
- "console",
+ "claustrum-cli",
+ "claustrum-daemon",
+ "claustrum-outbound",
  "cortexkit-bus-client",
  "cortexkit-bus-naming",
  "cortexkit-bus-nats",
- "cortexkit-bus-trait",
  "cortexkit-claustrum-client",
  "cortexkit-doctor",
  "cortexkit-doctor-conformance",
  "cortexkit-lease",
- "cortexkit-log",
  "cortexkit-log-manifest",
- "cortexkit-role-agent-data",
- "cortexkit-role-llm-runner",
  "cortexkit-store",
  "cortexkit-test-support",
  "cortexkit-windows-program-info",
  "credentials-core",
- "credentials-module",
  "dialoguer",
- "fusiform-protocol",
  "libc",
  "ml-kem",
  "p256",
@@ -1190,7 +1270,6 @@ dependencies = [
  "serde_json",
  "sha2 0.10.9",
  "subc-client-rs",
- "subc-config",
  "subc-control",
  "subc-os",
  "subc-protocol",

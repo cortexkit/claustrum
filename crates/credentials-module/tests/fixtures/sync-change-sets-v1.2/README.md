@@ -6,5 +6,5 @@ The test checks the same refusals on authenticated `admin.op` requests.
 bytes. To regenerate this version only:
 
 ```sh
-CK_EMIT_SYNC_CHANGE_SET_FIXTURES=1 cargo test --locked -p credentials-module --features credentials-core/test-support --bin ck-claustrum synced_billing_metadata_requires_review_on_both_admin_carriers
+CK_EMIT_SYNC_CHANGE_SET_FIXTURES=1 cargo test --locked -p claustrum-daemon --features credentials-core/test-support --lib synced_billing_metadata_requires_review_on_both_admin_carriers
 ```

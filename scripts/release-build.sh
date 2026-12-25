@@ -384,7 +384,7 @@ fi
 #                              tests/cli_key_way.rs always runs the Cargo-built debug
 #                              CLI, never the staged artifact
 #   4  Windows-only seams      store_metadata.rs, test_support.rs, keys_cli.rs and
-#                              credentials_cli.rs; never compiled into this macOS build
+#                              claustrum-cli/src/lib.rs; never compiled into this macOS build
 #
 # The resolver's explicit keychain file is restricted to macOS unit tests (cfg(test)),
 # not a debug-assertions seam. Its pseudo-terminal test runs the unit test executable,

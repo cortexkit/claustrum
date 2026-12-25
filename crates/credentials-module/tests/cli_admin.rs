@@ -30,10 +30,10 @@ mod sync_conflict_fixture;
 mod sync_conflict_listing_cli;
 
 #[allow(dead_code)]
-#[path = "../src/bin/cli_support/credential_client.rs"]
+#[path = "../../claustrum-cli/src/cli_support/credential_client.rs"]
 mod credential_client;
 #[allow(dead_code)]
-#[path = "../src/bin/cli_support/route_client.rs"]
+#[path = "../../claustrum-cli/src/cli_support/route_client.rs"]
 mod route_client;
 
 /// Point this suite at a specific `ck-auth` instead of the one cargo just built.
@@ -2037,7 +2037,7 @@ fn verbs_with_positional_subcommands_accept_them_before_dispatch() {
 /// verbs and fails rather than passing on an empty set.
 #[test]
 fn every_dispatchable_verb_appears_in_the_top_level_verb_table() {
-    let src = include_str!("../src/bin/credentials_cli.rs");
+    let src = include_str!("../../claustrum-cli/src/lib.rs");
     // Anchored on the dispatcher, whose arms ARE the dispatchable set. Reading the
     // source rather than a list is the point: a hand-kept list is what let `enroll` ship
     // undiscoverable while every help check stayed green.
@@ -2111,14 +2111,14 @@ fn accepted_help_flags(verb: &str) -> Vec<String> {
         .strip_prefix("recovery-key ")
         .map(|subcommand| {
             (
-                include_str!("../src/bin/cli_support/recovery_cli.rs"),
+                include_str!("../../claustrum-cli/src/cli_support/recovery_cli.rs"),
                 subcommand,
             )
         })
         .or_else(|| {
             verb.strip_prefix("sync ").map(|subcommand| {
                 (
-                    include_str!("../src/bin/cli_support/sync_cli.rs"),
+                    include_str!("../../claustrum-cli/src/cli_support/sync_cli.rs"),
                     subcommand,
                 )
             })
@@ -2139,7 +2139,7 @@ fn accepted_help_flags(verb: &str) -> Vec<String> {
             .collect();
     }
     if verb == "ssh-key" {
-        return include_str!("../src/bin/credentials_cli.rs")
+        return include_str!("../../claustrum-cli/src/lib.rs")
             .split_once("fn parse_ssh_key_op(")
             .unwrap()
             .1
@@ -2155,7 +2155,7 @@ fn accepted_help_flags(verb: &str) -> Vec<String> {
     // the sub-verb name rather than by the whole two-word verb, so they are read there:
     // `put_flags` and `REVOKE_FLAGS` are exactly the set its page must document.
     if verb == "secret" {
-        let src = include_str!("../src/bin/cli_support/secret_cli.rs");
+        let src = include_str!("../../claustrum-cli/src/cli_support/secret_cli.rs");
         // `put_flags` is a function whose body is the table; `REVOKE_FLAGS` is a constant
         // whose literal is closed by the `]` at the end of its own line. Reading each up
         // to its closing `]` therefore gives exactly the entries, with no prose and no
@@ -2191,7 +2191,7 @@ fn accepted_help_flags(verb: &str) -> Vec<String> {
         }
         return out;
     }
-    let src = include_str!("../src/bin/credentials_cli.rs");
+    let src = include_str!("../../claustrum-cli/src/lib.rs");
     let mut out: Vec<String> = Vec::new();
     for (idx, _) in src.match_indices("=> &[") {
         // The arm pattern is everything from the previous newline up to the fat arrow.
@@ -5409,7 +5409,9 @@ fn shipped_test_hatch_env_names() -> Vec<String> {
         .expect("workspace root")
         .to_path_buf();
     let mut out = Vec::new();
-    walk(&workspace.join("crates/credentials-module/src"), &mut out);
+    walk(&workspace.join("crates/claustrum-daemon/src"), &mut out);
+    walk(&workspace.join("crates/claustrum-cli/src"), &mut out);
+    walk(&workspace.join("crates/claustrum-outbound/src"), &mut out);
     walk(&workspace.join("crates/credentials-core/src"), &mut out);
     walk(&workspace.join("crates/claustrum-model/src"), &mut out);
     walk(&workspace.join("crates/claustrum-providers/src"), &mut out);
@@ -7006,7 +7008,7 @@ fn every_verb_help_uses_a_flags_table_and_notes_layout() {
     let mut violations = Vec::new();
     // Derive the value-taking globals from the hoister, where the parser defines
     // which flags may precede the verb. Version exits before that parser runs.
-    let src = include_str!("../src/bin/credentials_cli.rs");
+    let src = include_str!("../../claustrum-cli/src/lib.rs");
     let hoisted = src
         .split_once("const GLOBAL_FLAGS:")
         .expect("global hoist definition")

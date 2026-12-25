@@ -35,7 +35,7 @@ a copy of this set, and a test compares the two. To re-record the samples (with 
 fresh success file nonce) and check them from the workspace root:
 
 ```sh
-CK_EMIT_RECOVERY_PASSKEY_ANDROID_FIXTURES=1 cargo test --locked -p credentials-module --features test-support --bin ck-claustrum recovery_passkey_android_samples_match_the_live_handlers
+CK_EMIT_RECOVERY_PASSKEY_ANDROID_FIXTURES=1 cargo test --locked -p claustrum-daemon --features test-support --lib recovery_passkey_android_samples_match_the_live_handlers
 cp crates/credentials-module/tests/fixtures/recovery-passkey-phone-android-v1/{*.json,README.md,SHA256SUMS} crates/recovery-file/tests/vectors/recovery-passkey-phone-android-v1/
 cargo test --locked -p credentials-module --features test-support --test recovery_passkey_phone_wire
 ```

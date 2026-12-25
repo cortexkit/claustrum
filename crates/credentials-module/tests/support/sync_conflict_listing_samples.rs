@@ -406,9 +406,12 @@ fn exchange(method: &str, params: Value, response: Value) -> Value {
 }
 
 fn pin_samples(versioned_dir: &str, cases: &Value) {
-    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/fixtures")
-        .join(versioned_dir);
+    let dir = PathBuf::from(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../credentials-module"
+    ))
+    .join("tests/fixtures")
+    .join(versioned_dir);
     let bytes = format!("{}\n", serde_json::to_string_pretty(cases).unwrap());
     let sums = format!("{:x}  cases.json\n", Sha256::digest(bytes.as_bytes()));
     for (name, contents) in [("cases.json", bytes), ("SHA256SUMS", sums)] {
@@ -785,8 +788,11 @@ async fn synced_billing_metadata_requires_review_on_both_admin_carriers() {
             serde_json::to_string_pretty(&cases).unwrap()
         ))
     );
-    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/fixtures/sync-change-sets-v1.2/SHA256SUMS");
+    let path = PathBuf::from(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../credentials-module"
+    ))
+    .join("tests/fixtures/sync-change-sets-v1.2/SHA256SUMS");
     if std::env::var_os("CK_EMIT_SYNC_CHANGE_SET_FIXTURES").is_some() {
         fs::write(path, sums).unwrap();
     } else {
@@ -832,10 +838,13 @@ async fn sync_change_sets_real_handlers_refuse_stale_sets_and_emit_samples() {
 /// `CK_EMIT_SYNC_CHANGE_SET_FIXTURES` rewrite it; published legacy folders are
 /// compare-only so a recording run cannot change them.
 pub(super) fn pin_change_set_sample(folder: &str, name: &str, cases: &Value, emit: bool) {
-    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/fixtures")
-        .join(folder)
-        .join(name);
+    let path = PathBuf::from(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../credentials-module"
+    ))
+    .join("tests/fixtures")
+    .join(folder)
+    .join(name);
     let bytes = format!("{}\n", serde_json::to_string_pretty(cases).unwrap());
     if emit && std::env::var_os("CK_EMIT_SYNC_CHANGE_SET_FIXTURES").is_some() {
         fs::write(path, bytes).unwrap();

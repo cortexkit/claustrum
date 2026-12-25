@@ -9,7 +9,7 @@ There are two programs:
 - **`ck-claustrum`**, the daemon. The CortexKit supervisor (`subc`) runs it; it serves the
   read surface (`credential.get`, `get_many`, `status`, `report_auth_failure` and the
   scoped operations) over the route channel, and the authenticated admin surface. It is
-  built from the `credentials-module` crate, and its module id is `claustrum`.
+  shipped by the `credentials-module` package, and its module id is `claustrum`.
 - **`ck-auth`**, the operator CLI, invoked as `ck auth <verb>`. It is the only write
   surface an operator uses. Most verbs commit through the **running** daemon with no
   downtime; some are offline-only (see [the single-writer rule](#the-single-writer-rule)).
@@ -2673,7 +2673,7 @@ Rules that keep these reads honest:
 The store is enrolled with engram, the fleet's backup module, and captured whole through an
 online backup over a `mode=ro` connection, so committed WAL frames are included. The daemon
 writes the backup descriptor, `<data_dir>/engram-catalog.json`, at every start from the
-constant `ENGRAM_CATALOG_JSON` in `crates/credentials-module/src/main.rs`; it covers
+constant `ENGRAM_CATALOG_JSON` in `crates/claustrum-daemon/src/lib.rs`; it covers
 `store.db`, `signed-payloads/`, `signed-envelopes/` and `recovery/`. A new directory kept
 in the data directory needs an entry there, or it is not backed up and nothing warns.
 
@@ -3303,8 +3303,8 @@ name the commit a running binary came from, ask `--version`.
 ### When to cut a build
 
 At the behavioural boundary, not on a timer. CLI-only commits accumulate freely. The moment a
-commit touches daemon-linked source (`credentials-core/src`, or anything under
-`credentials-module/src` outside `bin/`), that is the cut point and the pair ships together.
+commit touches daemon-linked source (anything the crate `claustrum-daemon` is built from,
+so every crate's `src` except `claustrum-cli/src` and `claustrum-client/src`), that is the cut point and the pair ships together.
 
 ### KEM open probe
 

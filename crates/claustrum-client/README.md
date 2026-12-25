@@ -370,7 +370,7 @@ The tests for keys for phone alerts read `push-secret-v1/` in the same directory
 Installation-token tests replay the producer-generated
 `../credentials-module/tests/vectors/installation-token-v1.json` and verify its checksum.
 Regenerate that sample and its `SHA256SUMS` row with
-`CK_EMIT_SECRET_VECTORS=1 cargo test --locked -p credentials-module --features test-support --bin ck-claustrum every_cloud_recorded_relay_case_replays_through_the_vault`.
+`CK_EMIT_SECRET_VECTORS=1 cargo test --locked -p claustrum-daemon --features test-support --lib every_cloud_recorded_relay_case_replays_through_the_vault`.
 
 ## Changes
 

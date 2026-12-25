@@ -49,7 +49,11 @@ pub(crate) fn seed_inventory(store: &EncryptedStore, db_path: &Path) {
 }
 
 pub(crate) fn pin_sample(filename: &str, bytes: &[u8]) {
-    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/vectors/claude-token-v1");
+    let dir = Path::new(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../credentials-module"
+    ))
+    .join("tests/vectors/claude-token-v1");
     let path = dir.join(filename);
     for secret in ["fixture-private-access", "fixture-private-refresh"] {
         assert!(

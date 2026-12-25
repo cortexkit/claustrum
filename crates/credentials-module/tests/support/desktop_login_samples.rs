@@ -533,7 +533,11 @@ pub(super) fn pin_samples(version: &str, files: &[(&str, &[u8])]) {
 }
 
 fn pin_sample_directory(relative: &Path, files: &[(&str, &[u8])]) {
-    let directory = Path::new(env!("CARGO_MANIFEST_DIR")).join(relative);
+    let directory = Path::new(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../credentials-module"
+    ))
+    .join(relative);
     let emit = std::env::var("CK_EMIT_SECRET_VECTORS").as_deref() == Ok("1");
     if emit {
         fs::create_dir_all(&directory).unwrap();

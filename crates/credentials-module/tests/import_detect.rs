@@ -1,7 +1,7 @@
 #![forbid(unsafe_code)]
 
 #[allow(dead_code)]
-#[path = "../src/bin/cli_support/import_detect.rs"]
+#[path = "../../claustrum-cli/src/cli_support/import_detect.rs"]
 mod import_detect;
 
 use std::collections::BTreeMap;

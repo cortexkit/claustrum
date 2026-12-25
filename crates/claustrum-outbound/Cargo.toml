@@ -1,0 +1,27 @@
+[package]
+name = "claustrum-outbound"
+version = "0.6.0"
+edition = "2021"
+publish = false
+license = "MIT"
+description = "What the vault's daemon and the `ck auth` command both use: the client that calls other modules, the sign-in exchanges, and small shared values."
+
+[features]
+# Lets the tests of other crates look inside the client. Never enabled in a release build.
+test-support = []
+
+[dependencies]
+credentials-core = { path = "../credentials-core" }
+subc-protocol = { workspace = true }
+subc-transport = { workspace = true }
+subc-control = { workspace = true }
+subc-client-rs = "0.52.20"
+serde = { workspace = true }
+serde_json = { workspace = true }
+tokio = { workspace = true }
+reqwest = { workspace = true }
+async-trait = { workspace = true }
+
+[dev-dependencies]
+credentials-core = { path = "../credentials-core", features = ["test-support"] }
+tokio = { workspace = true, features = ["test-util"] }

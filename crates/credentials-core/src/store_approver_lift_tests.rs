@@ -81,6 +81,17 @@ fn approver_lift_question_names_who_what_and_where() {
                 .into(),
         ),
         (
+            texts::deny_row(
+                DenyHolder::Project {
+                    project_root: r"C:\work\garden".into(),
+                },
+                GMAIL,
+                None,
+                &[],
+            ),
+            r"every Fonso in the project C:\work\garden may use the connection gmail".into(),
+        ),
+        (
             texts::deny_row(agent(), GMAIL, email("exact:press@example.com"), &[]),
             format!("{cedar} may use the connection gmail for press@example.com"),
         ),

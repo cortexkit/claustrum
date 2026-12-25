@@ -1,8 +1,8 @@
 repository=https://github.com/cortexkit/commons
-tag=cortexkit-fleet-records-v0.2.3
-commit=cd17fa91dd782ff787bb9fc788680e19c4685ef8
+tag=cortexkit-fleet-records-v0.2.4
+commit=497728736088ab56c4bf6018924f2a807612e3b4
 path=crates/cortexkit-fleet-records/test-vectors/fleet-records-v1
 crate=cortexkit-fleet-records
-version=0.2.3
-crate_sha256=3d6ca9e45ae8d9a56b2378f61fe914a3de1c6e8017714a0b1353527f5382424a
-sha256=c2839ba0d818a95ddac954fb26a1d34ae27083d8e2ac491d22f30645fe69f7a6  SHA256SUMS
+version=0.2.4
+crate_sha256=4cd918b7097985d00ce6b15f500e1b55988eddf646fb747926b431cb3dc1d61e
+sha256=e268d07d41f8a256429970fe67bd47b1973b4614f27088c391516df11529bc3c  SHA256SUMS

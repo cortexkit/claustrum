@@ -11834,7 +11834,7 @@ and action support checks, in that order.
 | `replaced` | ended | `superseded`, no reason; `superseded_by` names the replacing grant |
 | `cancelled` | ended | `removed`, no reason |
 | `expired` | ended | `expired`, no reason |
-| `issued_in_future` | final | `refused`, `issued_in_future` |
+| `issued_in_future` (a grant dated more than five minutes ahead, a revoke more than 48 hours ahead) | final | `refused`, `issued_in_future` |
 | `window_too_long` | final | `refused`, `window_too_long` |
 
 #### Evaluating group grants and the migration batch

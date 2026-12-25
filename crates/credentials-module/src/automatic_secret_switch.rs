@@ -1,8 +1,9 @@
 //! Moves a vault without old secret permissions to `fleet` by itself.
 //!
-//! Every vault begins in `forwarded`, where a secret permission holds on one computer only.
-//! `ck auth secret switch start` moves it to `fleet`, where a device signs the permission and
-//! it holds on all of the person's computers. Somebody who never learns that command would
+//! Every vault begins in `forwarded`, where only its own computer knows its secret permissions.
+//! `ck auth secret switch start` moves it to `fleet`, where any of the person's devices can
+//! approve one with its signature, and every computer can show and remove it. The permission
+//! still counts on one computer, the one that asked. Somebody who never learns that command would
 //! stay in the old mode for ever. The command asks first because it takes the old
 //! permissions away until the person answers a card. A vault without any has nothing to ask
 //! about, so this task moves it with the command's own checks and commit.
@@ -137,7 +138,7 @@ fn log_when_changed(logged: &mut Option<String>, refusal: Option<Refusal>) {
         tracing::info!(
             target: "claustrum",
             %reason,
-            "secret permissions hold on this computer only; the vault moves them when nothing is missing"
+            "other computers can't see or remove this vault's secret permissions yet; the vault changes that when nothing is missing"
         );
         *logged = Some(reason);
     }
@@ -204,7 +205,7 @@ pub(crate) async fn attempt(surface: &Arc<ReadSurface>, admin: &AdminSurface) ->
             tracing::info!(
                 target: "claustrum",
                 run_id,
-                "secret permissions now hold on all of the person's computers"
+                "other computers can see, approve and remove this vault's secret permissions now"
             );
             Attempt::Moved
         }

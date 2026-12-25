@@ -1456,6 +1456,43 @@ async fn device_revoke_issued_before_removal_cancels_an_applied_grant() {
     );
 }
 
+/// The clock of the phone that took the permission away may be wrong.
+#[tokio::test]
+async fn a_removal_counts_at_once_when_it_is_dated_up_to_48_hours_ahead() {
+    const HOURS_48: u64 = 48 * 60 * 60 * 1000;
+    for (ahead, counts) in [(HOURS_48, true), (HOURS_48 + 1, false)] {
+        let (_dir, _, store) = rig();
+        fleet(&store, FLEET);
+        app(&store, "demo", "20418", Some(AGENT));
+        let guard = FleetRecordGuard::new(MACHINE.into());
+        let reports = Reports::default();
+        let secret = key(3);
+        let signer = device(&secret);
+        let book = Book {
+            keys: vec![public(&secret, None)],
+            calls: &Cell::new(0),
+        };
+        let (allowed, payload) = grant(grant_input(1), 10, 100);
+        let bytes = signed(&allowed, Some(&payload), &signer, &secret);
+        assert_eq!(
+            deliver(&guard, &store, &bytes, 20, &book, &reports).await,
+            applied()
+        );
+        let removal = revoke(2, 20 + ahead, vec![cancel(1)]);
+        let removal = signed(&removal, None, &signer, &secret);
+        let answered = deliver(&guard, &store, &removal, 20, &book, &reports).await;
+        let held = store.fleet_held_record(&record_key(&allowed)).unwrap();
+        let allowed_now = held.unwrap().answer;
+        if counts {
+            assert_eq!(answered, applied());
+            assert_eq!(allowed_now, answer("cancelled"));
+        } else {
+            assert_eq!(answered.reason, reason("issued_in_future"));
+            assert_eq!(allowed_now, applied());
+        }
+    }
+}
+
 #[tokio::test]
 async fn fleet_scoped_grant_is_refused_even_for_an_uninstalled_app() {
     let (_dir, _, store) = rig();

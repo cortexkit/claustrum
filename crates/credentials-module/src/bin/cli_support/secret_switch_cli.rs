@@ -548,7 +548,7 @@ fn explain_automatic(state: AutomaticSwitchState, refusal: Option<&Value>) -> Op
         if let Hold::PermissionsHeld { count } = hold {
             // The person's command would refuse now, so what is missing comes first.
             return Some(format!(
-                "secret permissions hold on this computer only, and they can't move yet: {} \
+                "your other computers can't see or remove this computer's secret permissions yet, and this is still missing: {} \
                  After that, {count} old permission{} your approval again.",
                 sentence(refusal),
                 if count == 1 { " needs" } else { "s need" },
@@ -556,7 +556,7 @@ fn explain_automatic(state: AutomaticSwitchState, refusal: Option<&Value>) -> Op
         }
         if let Some(first) = ends_first(hold, refusal) {
             return Some(format!(
-                "secret permissions hold on this computer only, because {first}, and then this \
+                "your other computers can't see or remove this computer's secret permissions yet, because {first}, and then this \
                  is still missing: {}",
                 sentence(refusal)
             ));
@@ -566,60 +566,60 @@ fn explain_automatic(state: AutomaticSwitchState, refusal: Option<&Value>) -> Op
         AutomaticSwitchState::Switched => return None,
         AutomaticSwitchState::Clear => match refusal {
             Some(refusal) => sentence(refusal),
-            None => "the vault moves them by itself when Approvals, Connected Devices and your \
+            None => "the vault changes that by itself when Approvals, Connected Devices and your \
                  paired computers are ready; ck auth secret switch dry-run shows what is missing"
                 .to_owned(),
         },
         AutomaticSwitchState::Held(hold) => match hold {
             Hold::PermissionsHeld { count } => format!(
-                "the vault did not move them by itself, because {count} old permission{} would \
-                 stop until you approve {} again; to move them, run \
+                "the vault did not change that by itself, because {count} old permission{} would \
+                 stop until you approve {} again; to change it, run \
                  ck auth secret switch dry-run and then ck auth secret switch start",
                 if count == 1 { "" } else { "s" },
                 if count == 1 { "it" } else { "them" },
             ),
             Hold::PermissionsEnding { .. } => {
-                "the vault moves them by itself when the last temporary permission has ended; \
-                 to move them now, run ck auth secret switch start"
+                "the vault changes that by itself when the last temporary permission has ended; \
+                 to change it now, run ck auth secret switch start"
                     .to_owned()
             }
             Hold::RunInProgress => "a switch was started and is not finished; if this stays, run \
                  ck auth secret switch start again"
                 .to_owned(),
             Hold::RequestOpen { .. } => {
-                "the vault moves them by itself when the open secret requests are answered or \
-                 have ended; to move them now, run ck auth secret switch start"
+                "the vault changes that by itself when the open secret requests are answered or \
+                 have ended; to change it now, run ck auth secret switch start"
                     .to_owned()
             }
             Hold::SecretHomeUnusable => {
-                "the vault cannot move them, because the secret home setting is not complete; \
+                "the vault cannot change that, because the secret home setting is not complete; \
                  run ck auth secret home show"
                     .to_owned()
             }
             Hold::BotPermissionsNotMoved => {
-                "the vault cannot move them while GitHub bots use a signed list; run \
+                "the vault cannot change that while GitHub bots use a signed list; run \
                  ck auth policy migrate start"
                     .to_owned()
             }
             Hold::SecretsSyncOff => {
-                "the vault cannot move them while secrets_sync is false; set it to true in the \
+                "the vault cannot change that while secrets_sync is false; set it to true in the \
                  vault's settings"
                     .to_owned()
             }
             Hold::FleetUnnamed => {
-                "the vault moves them by itself after Agents and Projects has named your group \
+                "the vault changes that by itself after Agents and Projects has named your group \
                  of computers; on a first computer, ck projects log enable starts that"
                     .to_owned()
             }
             Hold::NothingDelivered => {
-                "the vault moves them by itself after Connected Devices has delivered your \
+                "the vault changes that by itself after Connected Devices has delivered your \
                  computers' records here once; if this stays, restart Connected Devices"
                     .to_owned()
             }
         },
     };
     Some(format!(
-        "secret permissions hold on this computer only: {reason}"
+        "your other computers can't see or remove this computer's secret permissions yet: {reason}"
     ))
 }
 
@@ -836,7 +836,7 @@ mod tests {
             );
             assert_eq!(
                 explain_automatic(AutomaticSwitchState::Clear, Some(&refusal)).unwrap(),
-                format!("secret permissions hold on this computer only: {sentence}")
+                format!("your other computers can't see or remove this computer's secret permissions yet: {sentence}")
             );
         }
         for code in [
@@ -886,7 +886,7 @@ mod tests {
             assert_eq!(
                 explain_automatic(state, Some(&approvals)).unwrap(),
                 format!(
-                    "secret permissions hold on this computer only, because {first}, and then \
+                    "your other computers can't see or remove this computer's secret permissions yet, because {first}, and then \
                      this is still missing: Approvals does not declare consent-app-features/v1. \
                      Update Approvals."
                 )
@@ -917,7 +917,7 @@ mod tests {
             assert_eq!(
                 explain_automatic(held, Some(&refusal)).unwrap(),
                 format!(
-                    "secret permissions hold on this computer only, and they can't move yet: \
+                    "your other computers can't see or remove this computer's secret permissions yet, and this is still missing: \
                      Browser and Computer Use on this computer can't wait for the vault's \
                      approval card yet. Update CortexKit, then try again. After that, {again} \
                      your approval again."

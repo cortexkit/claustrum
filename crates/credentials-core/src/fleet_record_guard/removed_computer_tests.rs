@@ -35,7 +35,7 @@ fn removal_request<'a>(
 }
 
 async fn assert_gone(f: &Fixture, now: i64) {
-    assert_eq!(f.list(None, now), [] as [Value; 0]);
+    assert_eq!(f.list(Some(AGENT), now), [] as [Value; 0]);
     assert!(f.effective(now as u64).await.0.is_empty());
     assert_token_refused(f, &demo_request(), now, GrantNotInEffect);
 }
@@ -46,7 +46,7 @@ async fn a_bots_permission_counts_only_while_the_computer_is_in_the_account() {
     let key = f.accept(grant_input(1), 20).await;
     let request = demo_request();
     let plan = assert_token_allowed(&f, &request, 21);
-    let listed = f.list(None, 21);
+    let listed = f.list(Some(AGENT), 21);
     assert_eq!(listed, [applied_row(&key, 20, None)]);
     assert!(f.effective(21).await.0.contains_key(ROW_KEY));
     let held = f.store.fleet_held_record(&key).unwrap();
@@ -70,7 +70,14 @@ async fn a_bots_permission_counts_only_while_the_computer_is_in_the_account() {
         })
     );
     assert!(f.effective(22).await.0.is_empty());
-    assert_eq!(f.list(None, 22), [not_counting(listed[0].clone())]);
+    assert_eq!(f.list(Some(AGENT), 22), [not_counting(listed[0].clone())]);
+    let own = f.list(None, 22);
+    assert_eq!(own.len(), 2);
+    assert!(
+        own[0].get("problem").is_none(),
+        "a permission given on this computer alone goes on: {}",
+        own[0]
+    );
     assert_eq!(f.store.fleet_held_record(&key).unwrap(), held);
     assert_eq!(*f.reports.sent(), reports, "the signed record's answer stays");
 
@@ -82,15 +89,15 @@ async fn a_bots_permission_counts_only_while_the_computer_is_in_the_account() {
         )
         .unwrap();
     assert_token_refused(&f, &request, 23, GrantNotInEffect);
-    assert_eq!(f.list(None, 23), [not_counting(listed[0].clone())]);
+    assert_eq!(f.list(Some(AGENT), 23), [not_counting(listed[0].clone())]);
     f.store.record_removal_from_account(false).unwrap();
     assert_token_refused(&f, &request, 24, GrantPaused);
-    assert_eq!(f.list(None, 24), [catching_up(listed[0].clone())]);
+    assert_eq!(f.list(Some(AGENT), 24), [catching_up(listed[0].clone())]);
 
     f.store.fleet_records_caught_up(FLEET, 42).unwrap();
     assert_token_allowed(&f, &request, 25);
     assert!(f.effective(25).await.0.contains_key(ROW_KEY));
-    assert_eq!(f.list(None, 25), listed);
+    assert_eq!(f.list(Some(AGENT), 25), listed);
     assert_eq!(f.store.fleet_held_record(&key).unwrap(), held);
 }
 
@@ -187,9 +194,15 @@ async fn a_reviewed_removal_waits_for_its_signature_until_the_computer_returns()
 
     f.store.record_removal_from_account(false).unwrap();
     assert_gone(&f, 32).await;
-    let container = f.sign_local_revoke(&Record::decode(&queued.record).unwrap(), 33);
+    let record = Record::decode(&queued.record).unwrap();
+    let Record::Revoke(Revoke { issued_at_ms, .. }) = &record else {
+        panic!("a removal is a revoke")
+    };
+    let container = f.sign_local_revoke(&record, *issued_at_ms);
     assert_eq!(
-        f.deliver_local_revoke(&container, 33).await.unwrap(),
+        f.deliver_local_revoke(&container, *issued_at_ms)
+            .await
+            .unwrap(),
         applied()
     );
     f.store.finalize_pending_grant_revokes().unwrap();
@@ -197,7 +210,7 @@ async fn a_reviewed_removal_waits_for_its_signature_until_the_computer_returns()
         f.store.apply_grant_revoke(&request, Some(MACHINE)).unwrap(),
         GrantRevokeApplication::Confirmed(_)
     ));
-    assert_gone(&f, 34).await;
+    assert_gone(&f, issued_at_ms.cast_signed() + 1).await;
 }
 
 #[tokio::test]

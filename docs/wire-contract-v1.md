@@ -4978,7 +4978,11 @@ cancellations and local removals. The inventory ignores the fleet pause, during 
 fleet grant is in effect, for example after a restore until Connected Devices has delivered
 everything again. Then every `fleet:` row, a secret's too, has the member
 `"problem": {"reason": "catching_up", "text": "Doesn't count yet: this computer is still
-catching up with your other computers. Until then, requests wait."}`. It can still be removed. Listing writes
+catching up with your other computers. Until then, requests wait."}`. On a computer that was
+[removed from the account](#a-computer-that-was-removed-from-the-account) it is instead
+`"problem": {"reason": "computer_removed", "text": "Doesn't count: it was given for a
+CortexKit account that this computer isn't in any more."}`, also while the fleet is paused.
+A row with a `problem` can still be removed. Listing writes
 no record answer or report state and sends no reports.
 
 When several grants contribute to a row, the latest accepted grant is primary;
@@ -6190,8 +6194,9 @@ flow-grant methods, `local_use` a local-program grant's `{program, use, target}`
 `last_use_ms` appears on this computer's own grants after their first served call.
 
 On this computer's own grants `state` is `live` (it serves), `held` (accepted but
-waiting: the secret changed incarnation or destination, or the fleet is
-[paused](#pause-after-recovery-and-adoption)) or `removed` (removal started
+waiting: the secret changed incarnation or destination, the fleet is
+[paused](#pause-after-recovery-and-adoption), or this computer was
+[removed from the account](#a-computer-that-was-removed-from-the-account)) or `removed` (removal started
 here and the signed revoke hasn't come back). On another computer's grant it is `live` or
 `held` only when that computer said so in a
 [`federation.secret_grant_states`](#grant-states-federationsecret_grant_states) answer
@@ -6526,6 +6531,7 @@ that ignores `reason` already handles. The list is closed:
 | `unknown_name` | No saved secret with that name can be used by this caller: there is none, it is a kind this caller never receives (AFT a login, Cerebellum a key), or its record is damaged; the three answer alike, so the caller never learns that such a secret exists. |
 | `other_destination` | The secret exists and is a kind this caller receives, but its approved host, path, origin or local-program target does not cover the target, including a scheme or port that can never match. |
 | `no_fonso` | The stamp cannot be mapped to an asking scope, or in fleet mode names no Fonso. |
+| `computer_removed` | Fleet mode only. No permission covers this use here, and this computer was [removed from the account](#a-computer-that-was-removed-from-the-account). No card asks for one, because a lasting yes would not count here. Repeating the call doesn't help until the computer is back. |
 
 <!-- golden:use.result.not_found.other_destination -->
 ```json
@@ -6561,6 +6567,7 @@ one case per reason for each of the two callers.
 | 4 | unknown name, `corrupt` record, sealed-scope mismatch, or kind not released to this sender | `not_found`, reason `unknown_name` |
 | 4 | target mismatch | `not_found`, reason `other_destination` |
 | 5 | a live grant covers the call | `released` |
+| 6 (fleet) | this computer was [removed from the account](#a-computer-that-was-removed-from-the-account) | `not_found`, reason `computer_removed`; no card is filed |
 | 6 | this vault's member id is unset | `secret_setup_incomplete` (`permanent`) |
 | 6 | otherwise | `approval_required`, or `pending_limit` (`transient`) past 8 live requests per mapped scope or 64 in total, or in fleet mode within 60 seconds of a decline (reason `declined`) |
 | any | a store failure or failed release-audit commit | `store_error` (`transient`); nothing is released and no `once` grant is consumed |
@@ -8378,7 +8385,9 @@ after the switch.
 The recorded bot holder must be non-null and equal `agent_id`, else
 `holder_not_bound`/`permanent`. The vault's current fleet must have an id, else
 `fleet_unnamed`/`transient`, with nothing written: a grant belongs to one fleet, and
-a retry works once Agents and Projects has named it. If the holder's pause-independent inventory
+a retry works once Agents and Projects has named it. A computer that was
+[removed from the account](#a-computer-that-was-removed-from-the-account) gets the same refusal
+until it is back. If the holder's pause-independent inventory
 covers every pair in Read, Change and Send for this repository, even across
 multiple grants, the success result is `{status:"already_bound"}`. A repository that
 permission cards can't name gives `repository_unsupported`/`permanent`; owners that a
@@ -8452,7 +8461,7 @@ does. If `repos` is not empty, it then reads the App's installation from GitHub 
 Both selections, `selected` and `all`, are accepted, because a person approves every
 repository on the card. An empty list asks nothing of GitHub, so the card of an App
 that is gone from GitHub can still be taken back. `fleet_unnamed` also applies only to
-a list with repositories.
+a list with repositories, on a removed computer too.
 
 Each repository gets the first status that fits:
 
@@ -8543,6 +8552,11 @@ At most one such card is open:
 - No rows: the open card is withdrawn.
 - A card that the person has answered but whose signed record has not arrived is neither
   replaced nor withdrawn.
+
+A computer that was [removed from the account](#a-computer-that-was-removed-from-the-account)
+answers like one whose group has no name yet: `{"status":"none","rows":0}`. It files no new
+card and withdraws an open one that nobody has answered, because a yes would not count. After
+the computer is back, the next look asks again.
 
 A yes adds a second grant beside the bot's first. Nothing is replaced, so a no or a lost
 record takes nothing away. The bot's repository is `already_bound` for
@@ -9784,6 +9798,8 @@ then the carried vocabulary), the vault checks in order:
    A paused fleet has no in-effect grants: return `grant_paused`/`transient`
    only if ignoring the pause alone would allow the request. Otherwise a
    non-match returns `grant_not_in_effect`/`permanent`, even while paused.
+   On a computer that was [removed from the account](#a-computer-that-was-removed-from-the-account)
+   no grant is in effect: the answer is `grant_not_in_effect`/`permanent`, also while paused.
 3. Check the scope. It contains exactly `[request.resource]` and the request
    kind's `credential.github_permissions` from the newest release rule set used to
    build a carried vocabulary version. Other repositories or actions in the grant
@@ -10292,7 +10308,7 @@ a structured reason, its JSON after `: `.
 | `policy_not_converged` | permanent | `policy_not_converged`: newest or currently reported pairs do not match the ready pair, or a required pair is absent |
 | `policy_not_representable` | permanent | `once_kind`: group member requires a once kind; `permission_map`: allowed kind's permission map differs from the release map |
 | `policy_not_representable` | permanent | `bot_missing`; `no_holder`; `holder_mismatch`; `bot_not_active`: no bot, no recorded holder, wrong holder, or bot not the single active credential for its App id |
-| `policy_not_representable` | permanent | `no_current_fleet`; `no_machine_id`; `inventory_not_empty`: no current fleet, no local machine id, or pause-independent bot inventory already contains rows (each named by grant id and row key) |
+| `policy_not_representable` | permanent | `no_current_fleet`; `no_machine_id`; `inventory_not_empty`: no current fleet or a removed computer, no local machine id, or pause-independent bot inventory already contains rows (each named by grant id and row key) |
 | `policy_not_representable` | permanent | `difference`; `no_group`; `rows_zero`; `rows_over_limit`; `row_duplicate`; `bytes_over_limit`; `payload_undecodable`: uncovered kind/action, a row with no group, zero rows, more than 64 rows, duplicate row key, more than 65,536 canonical bytes, or payload decoder rejection |
 
 Other migration refusals and their classes:
@@ -10427,7 +10443,7 @@ same mapping. Their own refusals:
 | `machine_id_unavailable` | permanent | This computer has no fleet machine id |
 | `agent_heads_unavailable` | transient | Agents and Projects cannot list the live heads |
 | `batch_too_large` | permanent | More than 32 permissions map (`mappable=<n>`) |
-| `no_current_fleet` | permanent | Permissions map but there is no current fleet |
+| `no_current_fleet` | permanent | Permissions map but there is no current fleet, or this computer was [removed from the account](#a-computer-that-was-removed-from-the-account) |
 | `inventory_changed` | permanent | Between preparation and commit a grant, role, fleet or prepared record changed (`grant_ids=<ids>` or `role_changed`) |
 
 The dry run never refuses a check: it returns `ready`, `switched`,
@@ -11084,6 +11100,13 @@ again and the card is withdrawn; a late yes gets `keep_existing_not_covered`. On
 third fleet before the answer, the unanswered rows stay on the list, together with what is in
 effect in the second one, and the 14 days begin again.
 
+**On a removed computer.** While a computer is
+[removed from the account](#a-computer-that-was-removed-from-the-account), the vault makes no such card
+and takes back an open one. The list stays as it is, so that the card can follow when the
+computer is back. If the computer joins another fleet while it is still removed, it belongs to
+another account now. The list is then empty, also of rows from earlier joins, and nobody is
+asked to keep the former owner's permissions.
+
 See the [recorded samples](../crates/credentials-module/tests/fixtures/join-keep-permissions-v1/).
 
 Both batch operations require 1 through 256 items. Each item obeys the single
@@ -11244,7 +11267,9 @@ encoded as unpadded base64url.
 Refusals are `{"error":{"code":code,"class":class}}`. While fleet adoption is
 in progress, signing refuses with transient `store_error` before decoding the
 record. Otherwise the vault decodes and validates the canonical record first
-(`record_invalid`, permanent, on failure). Only `fleet-record-result/v1`,
+(`record_invalid`, permanent, on failure). On a computer that was
+[removed from the account](#a-computer-that-was-removed-from-the-account) it then refuses every
+kind of record with permanent `computer_removed`, before any other check below. Only `fleet-record-result/v1`,
 `fleet-revoke/v1` and `fleet-deny/v1` are signable; any other decoded kind returns permanent
 `record_kind_not_signable`. That includes `fleet-deny-lift/v1`: only one of the person's
 devices lifts a deny. A vault that signs denies advertises `fleet-deny-sign/v1`.
@@ -11861,6 +11886,12 @@ first supplies `devices` rows identified by `class`, `fingerprint` and
 `approval_key_source`, `fleet_records`, `fleet_since_ms` and optional
 `vouched_by`. The vault accepts paired-devices v7 (and older replies). `attested_by`
 on a `phone` row does not change which keys count for fleet verification.
+The object `self` names this computer: `{"static_public_key_hex": "…"}`. While the account
+service says that this computer was removed from the person's account, `self` also has
+`"removed_from_account": true` (see
+[below](#a-computer-that-was-removed-from-the-account)). The member is never `false`: without
+it, or without `self`, the computer was not removed. Any other value, or a `self` that is no
+object, refuses the whole reply.
 A `phone` row with approval metadata may carry `approval_public_key_b64url`,
 the Connected Devices consent key as strict unpadded base64url of a 65-byte,
 uncompressed, on-curve SEC1 P-256 point. If `approval_key_form` is present on
@@ -11905,6 +11936,47 @@ marks that removal finished. If its canonical bytes match an `unsent` or `accept
 sets that intent `signed` and drops the corresponding local removal in the same
 transaction. The verified revoke keeps the row removed. A matching `refused`
 intent is not advanced to `signed` on delivery.
+
+#### A computer that was removed from the account
+
+A person can remove a computer from their CortexKit account, for example because somebody
+else gets it. From then on, the permissions that the person gave for their computers don't
+count on it: neither for bots nor for saved secrets and keys. Nothing is deleted. When the
+computer is back in the account, everything counts again.
+
+**How the vault learns it.** From `self.removed_from_account` in the replies of
+`callosum.paired_devices_read` and in the notices of `callosum.paired_devices_watch`.
+Connected Devices keeps the member until the computer is signed in to the same account again,
+or until `fleet.list` names another fleet in `current` than at the removal. The vault goes by
+the member alone. It stores the state with the devices of a read, and at once for a notice; it
+doesn't wait for a next read. A failed read, a refused call and a malformed reply say nothing,
+so the stored state stays. It survives a restart. A recovery forgets it, because the backup may
+come from another computer, and the next read brings it again. Each change writes one audit
+row, `fleet_computer_removed` or `fleet_computer_returned`.
+
+**What changes on a removed computer:**
+
+- No fleet grant is in effect. `credential.policy_token` refuses `grant_not_in_effect`, a use of
+  a secret or saved key finds no grant, and `secret.list` shows the grant as `held`. The stored
+  answers to signed records and the reports about them stay as they are.
+- Nobody is asked for a new permission. `secret.use` for a Fonso answers `not_found` with the
+  reason `computer_removed`, `secret.ssh_sign` and every other caller get the plain
+  `not_found`. A permission for once or for the session that was given on this computer goes on
+  until its end.
+- What prepares or files a fleet permission refuses as it does while the current fleet has no
+  name: `manifest.propose_binding` and `manifest.propose_bindings` with `fleet_unnamed`,
+  `secret.request_flow_approval` with `invalid_params`, the secrets switch and the bot migration
+  with `no_current_fleet`. A vault doesn't move to fleet mode by itself. A card that was
+  prepared before and not sent yet waits until the computer is back.
+- `fleet.record_sign` refuses every record with `computer_removed`.
+- `permissions.list` keeps showing the `fleet:` rows, each with a `problem`.
+
+**What stays the same.** `fleet.current`, sealing, opening, epochs, `fleet.list` and
+`fleet.adopt` don't look at the removal. Neither does taking a permission away: a removal in a
+list, a signed revoke and a `grant.revoke` event work as always, for the current fleet. A
+permission that was taken away in the meantime doesn't come back with the computer.
+
+If a computer is removed and its fleet is paused, the removal is what the vault answers.
 
 #### Pause after recovery and adoption
 

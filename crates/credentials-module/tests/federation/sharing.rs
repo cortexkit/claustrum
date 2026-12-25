@@ -1296,3 +1296,42 @@ async fn login_sharing_apply_failures_warn_once_per_error_and_recover() {
     assert!(rig.home.store.login_sharing().unwrap());
     assert_eq!(warnings.lock().unwrap().len(), 1);
 }
+
+#[tokio::test]
+async fn a_notice_that_this_computer_was_removed_from_the_account_is_stored_at_once() {
+    let with = |name: &str, member: Option<Value>| {
+        let mut body = snapshot(name);
+        if let Some(member) = member {
+            body["self"]["removed_from_account"] = member;
+        }
+        body
+    };
+    let removed = Some(json!(true));
+    let mut rig = Rig::new(
+        "sharing-computer-removed",
+        with("all_classes", removed.clone()),
+    )
+    .await;
+    rig.start().await;
+    rig.grants(4).await;
+    let store = Arc::clone(&rig.home.store);
+    let state = || store.removed_from_account().unwrap();
+    assert!(state(), "the first read already says so");
+
+    rig.callosum
+        .watch_snapshot(Some(with("all_classes", None)))
+        .await;
+    wait_until(|| !state()).await;
+    rig.callosum
+        .watch_snapshot(Some(with("all_classes", removed)))
+        .await;
+    wait_until(state).await;
+
+    // A member that nobody can read says nothing, and sharing doesn't depend on it.
+    rig.callosum
+        .watch_snapshot(Some(with("empty", Some(json!(false)))))
+        .await;
+    rig.grants(0).await;
+    assert!(state());
+    rig.stop().await;
+}

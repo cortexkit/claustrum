@@ -661,7 +661,7 @@ async fn a_removed_computer_releases_no_shared_secret_and_asks_for_none() {
         target: flow_call().target,
     };
     let named = by_target.with_name("sample".into());
-    let mut from_worker = named.clone();
+    let mut from_worker = by_target.with_name("sample".into());
     from_worker.scope = working.clone();
     from_worker.worker_parent = Some(asking.clone());
     let built = guard

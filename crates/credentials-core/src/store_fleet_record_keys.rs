@@ -160,6 +160,11 @@ impl EncryptedStore {
         self.with_fleet_record_transaction(|tx| tx.set_removed_from_account(removed))
     }
 
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn removed_from_account(&self) -> Result<bool, StoreOpError> {
+        self.store.with_conn(computer_was_removed).map_err(Into::into)
+    }
+
     /// Do not even enter a write transaction on a failed or invalid read.
     pub fn reconcile_fleet_devices(
         &self,

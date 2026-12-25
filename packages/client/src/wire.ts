@@ -12,7 +12,7 @@ import {
 } from './errors.js'
 import { storeIdentity } from './identity.js'
 import {
-  isLowerHex, openPolicyWatch, openScopedWatch, type PolicyWatch, type PolicyWatchNotice,
+  openScopedWatch,
   type ScopedWatch, type ScopedWatchNotice, type ScopedWatchOptions,
 } from './watch.js'
 
@@ -149,13 +149,6 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
 
-export interface ActivePolicy {
-  readonly version: number
-  readonly policySha256: string
-  readonly policyText: string
-  readonly manifestVersion: number
-}
-
 export interface PolicyTokenRequest {
   readonly identity: string
   readonly service: string
@@ -171,18 +164,6 @@ export interface PolicyToken {
   readonly expiresAtMs: number
   readonly repositories: readonly string[]
   readonly permissions: Readonly<Record<string, string>>
-}
-
-function decodeActivePolicy(response: unknown, log: (errorClass: string) => void): ActivePolicy | null {
-  const result = policyResult(response, log)
-  const { version, policy_sha256, policy_text, manifest_version } = result
-  if (version === null && policy_sha256 === null && policy_text === null && manifest_version === null) return null
-  if (typeof version !== 'number' || !Number.isSafeInteger(version) || version <= 0 ||
-    !isLowerHex(policy_sha256, 64) || typeof policy_text !== 'string' || policy_text.length === 0 ||
-    typeof manifest_version !== 'number' || !Number.isSafeInteger(manifest_version) || manifest_version <= 0) {
-    throw asCredentialError(response, 'invalid_response', log)
-  }
-  return { version, policySha256: policy_sha256, policyText: policy_text, manifestVersion: manifest_version }
 }
 
 function policyResult(response: unknown, log: (errorClass: string) => void): Record<string, unknown> {
@@ -475,20 +456,6 @@ export class ClaustrumClient {
         options.enrollmentToken === undefined ? {} : { enrollment_token: options.enrollmentToken },
         { identity: this.#identity, consumerIdentity: null })
       return decodeScopedInventory(response, this.#logger)
-    })
-  }
-
-  /** Read the active policy, or null if no policy is active. Policy text is preserved verbatim. */
-  async policyActive(): Promise<ActivePolicy | null> {
-    return decodeActivePolicy(await this.#call('policy.active', {}), this.#logger)
-  }
-
-  /** Open one policy watch on a dedicated route. The caller owns reconnecting and rereading. */
-  policyWatch(onNotice: (notice: PolicyWatchNotice) => void): PolicyWatch {
-    const client = this.#client
-    return openPolicyWatch(client, this.#identity, onNotice, async () => {
-      const response = await this.#send(client, 'policy.active', {})
-      return decodeActivePolicy(response, this.#logger)
     })
   }
 

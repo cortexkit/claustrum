@@ -424,8 +424,8 @@ async fn a_change_that_does_not_match_the_row_is_refused_before_the_phone_is_ask
 /// refuses inside its transaction and the newer state stays.
 #[tokio::test]
 async fn a_row_that_changes_during_the_question_is_left_alone() {
-    type Meanwhile = fn(Kind, &EncryptedStore);
-    let cases: [(&str, fn(Kind, &EncryptedStore), Meanwhile, &str); 3] = [
+    type Step = fn(Kind, &EncryptedStore);
+    let cases: [(&str, Step, Step, &str); 3] = [
         (
             "replaced",
             |kind, store| kind.save(store),

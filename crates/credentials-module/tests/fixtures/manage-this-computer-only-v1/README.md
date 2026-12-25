@@ -75,9 +75,8 @@ vault answers success without asking and changes nothing.
 | `not_found.caller` | `not_found` | the caller is paired but isn't a phone |
 | `pairing_unavailable`, `phone_not_registered`, `phone_not_attested` | as named | the phone's pairing can't be read, is missing, or its app isn't a released build |
 
-Two refusals of the terminal's operation never come here, so there is no sample:
-`this_computer_only_synced` and `this_computer_only_busy` belong to its first version,
-which these two operations don't use.
+These two operations never answer `this_computer_only_synced` or `this_computer_only_busy`,
+so there are no samples of those two refusals.
 
 ## Values
 

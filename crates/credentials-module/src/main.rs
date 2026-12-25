@@ -5173,6 +5173,7 @@ mod tests {
                 "signature-list/v1",
                 "secret-rule-port/v1",
                 "push-psk/v1",
+                "manage-this-computer-only/v1",
                 "agent-data/v1",
             ]
         );

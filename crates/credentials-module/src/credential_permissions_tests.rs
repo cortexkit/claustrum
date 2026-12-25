@@ -255,7 +255,7 @@ async fn permissions_list_shows_the_policy_token_scope_and_label() {
     assert_eq!(rows[0]["subject_label"], selector);
     assert_eq!(
         rows[0]["scope_label"],
-        "can get GitHub tokens limited by the signed policy for this credential"
+        "can get GitHub tokens limited to what you allowed this bot"
     );
 }
 

@@ -311,13 +311,12 @@ fn every_admin_variant_matches_the_widening_table() {
         .unwrap();
     put_secret(&store, MARKED_SECRET, true);
     let rows = [
-        (WideningClass::Never, "status approval_preview signing_public_key manifest_export manifest_list manifest_one_tap_status policy_root_show agent_policy_list agent_policy_export agent_policy_derive github_binding_preview module_secret_list remote_list member_list invalidate logout remove revoke_handle revoke_handle_by_hash revoke_all_handles grant_revoke_v2 enroll_deny enroll_revoke ssh_key_agent_deny secret_delete module_secret_delete secret_revoke_grant remote_remove member_revoke manifest_retire_machine transfer_reject enroll_label set_identity set_plan clear_condition operator_sign policy_root_init federation_self_set transfer_send transfer_resume transfer_receive github_app_manifest_prepare github_app_install_check github_app_relay_slot_open github_app_relay_retry github_app_webhook_rotate github_app_record_fonsos grant_create grant_revoke"),
-        (WideningClass::Always, "grant_create_v2 enroll_approve enroll_reissue mint_handle manifest_import manifest_sign agent_policy_sign approval github_app_create_complete transfer_accept transfer_recover remote_add member_grant module_secret_move set_charge_basis"),
-        (WideningClass::Conditional, "reactivate manifest_one_tap_set secret_multi_host_set secret_basic_auth_set secret_local_programs_set secret_desktop_confirm_set secret_phone_gate_set federation_gate_set transfer_init provider_set provider_remove ssh_key_agent_allow github_binding_commit secret_put secret_home_set secret_set_this_computer_only"),
+        (WideningClass::Never, "status approval_preview signing_public_key policy_root_show module_secret_list remote_list member_list invalidate logout remove revoke_handle revoke_handle_by_hash revoke_all_handles grant_revoke_v2 enroll_deny enroll_revoke ssh_key_agent_deny secret_delete module_secret_delete secret_revoke_grant remote_remove member_revoke transfer_reject enroll_label set_identity set_plan clear_condition operator_sign federation_self_set transfer_send transfer_resume transfer_receive github_app_manifest_prepare github_app_install_check github_app_relay_slot_open github_app_relay_retry github_app_webhook_rotate grant_create grant_revoke"),
+        (WideningClass::Always, "grant_create_v2 enroll_approve enroll_reissue mint_handle approval github_app_create_complete transfer_accept transfer_recover remote_add member_grant module_secret_move set_charge_basis"),
+        (WideningClass::Conditional, "reactivate secret_multi_host_set secret_basic_auth_set secret_local_programs_set secret_desktop_confirm_set secret_phone_gate_set federation_gate_set transfer_init provider_set provider_remove ssh_key_agent_allow secret_put secret_home_set secret_set_this_computer_only"),
         (WideningClass::Reach, "store store_with_categories store_with_media_choice store_with_identity_policy gateway_create set_category set_providers reclassify"),
         (WideningClass::Never, "recovery.passkey_phone_request recovery.passkey_phone_status"),
         (WideningClass::Never, "recovery.key_create_prepare recovery.password_file_create recovery.key_create_confirm"),
-        (WideningClass::Never, "agent_policy_migrate_dry_run agent_policy_migrate_status agent_policy_migrate_start agent_policy_migrate_cancel"),
         (WideningClass::Never, "secret_switch_dry_run secret_switch_status secret_switch_start"),
         (WideningClass::Never, "sync_resolve sync_clear_condition"),
         (WideningClass::Never, "set_this_computer_only"),
@@ -331,19 +330,15 @@ fn every_admin_variant_matches_the_widening_table() {
                 "kind": "api_key", "name": "fixture", "material_b64url": "", "module": "fixture",
                 "grant_id": "fixture", "request_id": "fixture", "final_name": "fixture",
                 "approver": "fixture", "agent": "fixture", "slug": "fixture", "code": "",
-                "envelope": {"key_id": "fixture", "manifest_bytes": "", "signature": ""},
-                "manifest_bytes": "", "manifest_version": 1, "policy_bytes": "", "version": 1, "identities": {},
                 "artifact_sha256": "", "payload_b64": "", "identity": {}, "targets": []
             });
             let extra = json!({
                 "transfer_id": "fixture", "replace": false, "enabled": true, "force": true, "media": true,
                 "service": "custom-work", "categories": [], "provider_ids": [], "base_url": "",
                 "auth_header": "", "auth_scheme": "", "headers": [], "clear_identity": false,
-                "dry_run": true, "record": api_record(), "audit_op": "put", "handle_hash": "fixture", "handle": "",
+                "record": api_record(), "audit_op": "put", "handle_hash": "fixture", "handle": "",
                 "principal_id": "fixture", "principal_kind": "reserved", "selector_kind": "exact",
                 "selector": KEY, "operation": "read", "credential_prefix": KEY,
-                "change": {"action": "remove", "repo": "fixture/repo"},
-                "base": {"manifest_version": 1, "policy_version": 1}
             });
             fields
                 .as_object_mut()
@@ -351,11 +346,7 @@ fn every_admin_variant_matches_the_widening_table() {
                 .extend(extra.as_object().unwrap().clone());
             match name {
                 "approval_preview" => fields["body"] = json!({"op":"admin.status", "v":1}),
-                "agent_policy_migrate_dry_run"
-                | "agent_policy_migrate_status"
-                | "agent_policy_migrate_start"
-                | "agent_policy_migrate_cancel"
-                | "secret_switch_status" => fields = json!({"v": 2}),
+                "secret_switch_status" => fields = json!({"v": 2}),
                 "secret_switch_dry_run" | "secret_switch_start" => {
                     fields = json!({"v": 2, "confirmed_readers": []});
                 }
@@ -566,28 +557,12 @@ fn assert_unapproved_widening_is_refused(
             fields["artifact_sha256"] = json!("0".repeat(64));
             fields["credential_id"] = json!(signing_id);
         }
-        "admin.agent_policy_sign" => {
-            let policy = crate::agent_policy::AgentPolicy {
-                schema: crate::agent_policy::AGENT_POLICY_SCHEMA_V1.into(),
-                version: 1,
-                issued_at_unix_secs: 42,
-                root_key_id: crate::signing::key_id_for_public(&[0; 32]),
-                rule_sets: Default::default(),
-                bindings: vec![],
-            };
-            fields["policy_bytes"] =
-                json!(String::from_utf8(policy.canonical_bytes().unwrap()).unwrap());
-        }
         "admin.provider_set" => {
             fields = serde_json::to_value(provider_set(&["first", "second"], None, &[])).unwrap()
         }
         "admin.ssh_key_agent_allow" => {
             fields["id"] = json!(signing_id);
             fields["targets"] = json!([{"host":"first"}]);
-        }
-        "admin.github_binding_commit" => {
-            fields["change"] =
-                json!({"action":"move", "repo":"fixture/repo", "to":"agent_0000000000000000"})
         }
         "admin.secret_put" => {
             fields.as_object_mut().unwrap().remove("targets");

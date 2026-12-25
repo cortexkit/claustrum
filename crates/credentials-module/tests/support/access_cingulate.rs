@@ -4,6 +4,41 @@ use std::{
 };
 
 use super::*;
+
+#[test]
+fn grant_cards_require_the_exact_cingulate_catalog_advertisement() {
+    let catalog = |module, cap| {
+        serde_json::json!({"modules":[
+            {"module_id":module, "capabilities":{"provides":[cap]}}
+        ]})
+    };
+    assert!(grant_cards_advertised(&catalog(
+        "cingulate",
+        "grant-payload-v2/v1"
+    )));
+    assert!(!grant_cards_advertised(&catalog(
+        "cingulate",
+        "grant-card/v1"
+    )));
+    assert!(!grant_cards_advertised(&catalog(
+        "other-module",
+        "grant-payload-v2/v1"
+    )));
+    assert!(!grant_cards_advertised(&serde_json::json!({"modules":[]})));
+
+    assert!(subject_names_advertised(&catalog(
+        "cingulate",
+        "grant-subject-names/v1"
+    )));
+    for unusable in [
+        catalog("cingulate", "grant-payload-v2/v1"),
+        catalog("other-module", "grant-subject-names/v1"),
+        serde_json::json!({"modules":[{"module_id":"cingulate"}]}),
+        serde_json::Value::Null,
+    ] {
+        assert!(!subject_names_advertised(&unusable), "{unusable}");
+    }
+}
 use crate::{
     operator_op_tests::Rig,
     recovery_passkey_phone::{tests as phone_test, Filing, Refusal, Request, Status},
@@ -17,7 +52,7 @@ use credentials_core::{
     admin_ops::ADMIN_OP_SCHEMA_V2,
     audit::{AuditCtx, AuditOp},
     recovery::passkey_phone::Statement as PhoneStatement,
-    store::{AccessRequestOutcome, SecretHomeRole, MIGRATION_DELIVERY_WINDOW_MS},
+    store::{AccessRequestOutcome, SecretHomeRole},
 };
 use tokio::sync::Barrier;
 
@@ -811,434 +846,9 @@ async fn fleet_agent_card_local_identities_and_destination_revert_stay_independe
     assert_eq!(active("review-key").unwrap(), 1);
 }
 
-use crate::switch_samples;
-
-#[tokio::test]
-async fn migration_grant_filing_pins_cingulate_v23_lifetime_and_refresh() {
-    let vectors: Value = serde_json::from_str(include_str!(
-        "../fixtures/cingulate/grant-card-v2.3/cases.json"
-    ))
-    .unwrap();
-    let find = |name| {
-        vectors["cases"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|case| case["case"] == name)
-            .unwrap()
-    };
-    let first = find("lifetime-omitted");
-    let refresh = find("refresh-omitted");
-    let too_late = find("refresh-past-delivery");
-    let params = &first["file"]["params"];
-    let decode = |key| {
-        BASE64_URL_SAFE_NO_PAD
-            .decode(params["grant"][key].as_str().unwrap())
-            .unwrap()
-    };
-    let record: Value = serde_json::from_slice(&decode("record_b64url")).unwrap();
-    let deadline = record["deliver_until_ms"].as_i64().unwrap();
-    let card = &first["get"]["reply"]["result"];
-    assert_eq!(card["expiresAtMs"], deadline);
-    assert_eq!(refresh["get"]["reply"]["result"], *card);
-    assert_eq!(too_late["get"]["reply"]["result"], *card);
-    assert_eq!(
-        too_late["now_ms"].as_i64().unwrap()
-            + too_late["file"]["params"]["expires_in_ms"]
-                .as_i64()
-                .unwrap(),
-        deadline + 1
-    );
-    assert_eq!(
-        too_late["file"]["reply"]["error"]["code"],
-        "elicitation_invalid_request"
-    );
-
-    let fixture = Fixture::new().await;
-    let client = fixture.client();
-    let cingulate = Cingulate::new(&client);
-    for (index, case) in [first, refresh].into_iter().enumerate() {
-        fixture.answer(FILINGS, Reply::Ok(case["file"]["reply"]["result"].clone()));
-        let previous = crate::secret_phone::APPROVAL_TEST_CLOCK_MS.replace(case["now_ms"].as_i64());
-        let result = cingulate
-            .file_migration(
-                params["dedup_key"].as_str().unwrap(),
-                MigrationFiling {
-                    record_bytes: decode("record_b64url"),
-                    payload_bytes: decode("payload_b64url"),
-                    deliver_until_ms: deadline,
-                    retry: index != 0,
-                },
-                None,
-            )
-            .await;
-        crate::secret_phone::APPROVAL_TEST_CLOCK_MS.set(previous);
-        assert!(matches!(result, GrantFilingReply::Filed(id) if card["elicitationId"] == id));
-        let request = &fixture.requests(FILINGS)[index];
-        assert_eq!(*request, case["file"]["params"]);
-        assert_ne!(*request, too_late["file"]["params"]);
-    }
-}
-
-#[tokio::test]
-async fn migration_grant_filing_records_producer_params() {
-    let fixture = Fixture::new().await;
-    let client = fixture.client();
-    let vectors: Value = serde_json::from_str(include_str!(
-        "../fixtures/cingulate/grant-card-v2.3/cases.json"
-    ))
-    .unwrap();
-    let grant = &vectors["cases"][0]["file"]["params"]["grant"];
-    let decode = |key| {
-        BASE64_URL_SAFE_NO_PAD
-            .decode(grant[key].as_str().unwrap())
-            .unwrap()
-    };
-    let record_bytes = decode("record_b64url");
-    let record: Value = serde_json::from_slice(&record_bytes).unwrap();
-    assert_eq!(vectors["cases"][0]["case"], "keep-existing-37-rows");
-    fixture.answer(
-        FILINGS,
-        Reply::Ok(json!({"elicitation_id":"example-migration"})),
-    );
-    assert!(matches!(
-        Cingulate::new(&client)
-            .file_migration(
-                record["id"].as_str().unwrap(),
-                MigrationFiling {
-                    record_bytes,
-                    payload_bytes: decode("payload_b64url"),
-                    deliver_until_ms: record["deliver_until_ms"].as_i64().unwrap(),
-                    retry: false,
-                },
-                None,
-            )
-            .await,
-        GrantFilingReply::Filed(_)
-    ));
-    let requests = fixture.requests(FILINGS);
-    assert_eq!(requests.len(), 1);
-    switch_samples::pin("migration-consent-request", &requests[0]);
-}
-
-fn seed_migration(f: &Fixture, n: u8, now: i64) -> (String, Value) {
-    use credentials_core::test_support::fleet_records::{grant, grant_input};
-
-    let id = format!("{n:032x}");
-    let until = now + MIGRATION_DELIVERY_WINDOW_MS;
-    let (record, payload) = grant(
-        grant_input(id.clone(), MIGRATION_MACHINE),
-        MIGRATION_FLEET,
-        now as u64,
-        until as u64,
-    );
-    let record = record.canonical_bytes().unwrap();
-    f.rig
-        .db()
-        .execute(
-            "INSERT INTO agent_policy_migration
-         (singleton, phase, policy_version, policy_sha256, grant_id, record_bytes,
-          payload_bytes, deliver_until_ms, filing, card_state, frozen_at_ms)
-         VALUES (1, 'frozen', 1, ?1, ?2, ?3, ?4, ?5, 'pending', 'none', ?6)",
-            rusqlite::params!["a".repeat(64), id, record, payload, until, now],
-        )
-        .unwrap();
-    (
-        id,
-        json!({"record_b64url":BASE64_URL_SAFE_NO_PAD.encode(record),
-                "payload_b64url":BASE64_URL_SAFE_NO_PAD.encode(payload)}),
-    )
-}
-
-#[tokio::test(start_paused = true)]
-async fn migration_retry_drains_mixed_feed_before_filing_and_restart_reacks_committed_cursor() {
-    let f = Fixture::new().await;
-    let now = wall_now_ms();
-    let (id, grant) = seed_migration(&f, 1, now);
-    f.rig
-        .store
-        .claim_migration_filing(&id, || now)
-        .unwrap()
-        .unwrap();
-    f.rig
-        .store
-        .record_migration_filing(&id, MigrationFilingOutcome::Unknown, || now)
-        .unwrap();
-    let access = f.seed(KEY, "api:tracked", now);
-    f.answer(
-        ANSWERS,
-        page(
-            7,
-            vec![
-                settled("access-card", &access.statement_b64url, "decline"),
-                json!({"elicitation_id":"grant-card", "kind":"grant", "state":"answered",
-               "answered_choice_id":"decline", "grant":grant}),
-            ],
-        ),
-    );
-    let rig = Arc::clone(&f.rig);
-    let batch_id = id.clone();
-    f.answer(
-        ACK,
-        Reply::Handler(Responder(Arc::new(move |params| {
-            let rig = Arc::clone(&rig);
-            let id = batch_id.clone();
-            Box::pin(async move {
-                assert_eq!(params, json!({"cursor":7}));
-                assert_eq!(rig.store.access_answers_cursor().unwrap(), 7);
-                assert_eq!(
-                    card(&rig, KEY),
-                    card_state("refused", "closed", Some("access-card"))
-                );
-                assert_eq!(
-                    rig.store
-                        .migration_start_result(&id)
-                        .unwrap()
-                        .unwrap()
-                        .card_state,
-                    "declined"
-                );
-                Reply::RouteRefusal("ack_unavailable".into())
-            })
-        }))),
-    );
-    let outbound = f.client();
-    let cingulate = Cingulate::new(&outbound);
-    let phone = f.rig.routes.phone_requests();
-    let error = wait_for_signal(start_batch(
-        &f.rig.store,
-        &cingulate,
-        phone,
-        Some(MIGRATION_MACHINE),
-        false,
-    ))
-    .await
-    .unwrap_err();
-    assert_eq!(error.wire_code(), Some("migration_batch_closed"));
-    assert!(f.requests(FILINGS).is_empty());
-
-    f.answer(ACK, Reply::Ok(json!({"ok":true})));
-    f.answer(ANSWERS, page(7, Vec::new()));
-    let restarted = f.client();
-    assert_eq!(
-        wait_for_signal(read_feed(
-            &Cingulate::new(&restarted),
-            &f.rig.store,
-            phone,
-            &mut Some(0)
-        ))
-        .await,
-        Some(true)
-    );
-    assert_eq!(f.requests(ACK), vec![json!({"cursor":7}); 3]);
-    assert_eq!(
-        f.requests(ANSWERS),
-        [json!({"since":0}), json!({"since":7})]
-    );
-    assert_eq!(
-        f.rig
-            .store
-            .migration_start_result(&id)
-            .unwrap()
-            .unwrap()
-            .card_state,
-        "declined"
-    );
-}
-
-#[tokio::test(start_paused = true)]
-async fn migration_retry_claim_is_durable_during_cingulate_call_and_cancel_ignores_reply() {
-    let f = Fixture::new().await;
-    let now = wall_now_ms();
-    let (id, grant) = seed_migration(&f, 2, now);
-    f.rig
-        .store
-        .claim_migration_filing(&id, || now - 1)
-        .unwrap()
-        .unwrap();
-    f.rig
-        .store
-        .record_migration_filing(&id, MigrationFilingOutcome::Unknown, || now - 1)
-        .unwrap();
-    f.answer(ANSWERS, page(0, Vec::new()));
-    let held = Held::new();
-    f.answer(FILINGS, Reply::Hold(held.clone()));
-    let rig = Arc::clone(&f.rig);
-    let outbound = f.client();
-    let start = tokio::spawn(async move {
-        start_batch(
-            &rig.store,
-            &Cingulate::new(&outbound),
-            rig.routes.phone_requests(),
-            Some(MIGRATION_MACHINE),
-            false,
-        )
-        .await
-    });
-    wait_for_signal(held.arrived()).await;
-    let filed = f.requests(FILINGS);
-    assert_eq!(filed.len(), 1);
-    assert_eq!(filed[0]["grant"], grant);
-    assert_eq!(filed[0]["dedup_key"], id);
-    assert_eq!(filed[0]["kind"], "grant");
-    assert!(filed[0].get("expires_in_ms").is_none());
-    let claimed: i64 = f
-        .rig
-        .db()
-        .query_row(
-            "SELECT last_attempt_ms FROM agent_policy_migration",
-            [],
-            |row| row.get(0),
-        )
-        .unwrap();
-    assert!(claimed >= now);
-    assert_eq!(f.rig.store.cancel_policy_migration().unwrap(), id);
-    held.release(card_reply("late-card"));
-    assert_eq!(
-        wait_for_signal(start)
-            .await
-            .unwrap()
-            .unwrap_err()
-            .wire_code(),
-        Some("migration_batch_closed")
-    );
-    let debts = f.rig.store.migration_withdrawals(now).unwrap();
-    assert_eq!(debts.len(), 1);
-    assert_eq!(debts[0].grant_id, id);
-    assert!(debts[0].card_id.is_none());
-    assert!(f.rig.store.migration_start_result(&id).unwrap().is_none());
-}
-
-#[tokio::test(start_paused = true)]
-async fn migration_start_retries_only_known_withdrawals_without_refiling_open_batch() {
-    let f = Fixture::new().await;
-    let now = wall_now_ms();
-    for (n, outcome) in [
-        (1, MigrationFilingOutcome::Unknown),
-        (2, MigrationFilingOutcome::Filed("old-card")),
-    ] {
-        let (id, _) = seed_migration(&f, n, now);
-        f.rig
-            .store
-            .claim_migration_filing(&id, || now)
-            .unwrap()
-            .unwrap();
-        f.rig
-            .store
-            .record_migration_filing(&id, outcome, || now)
-            .unwrap();
-        f.rig.store.cancel_policy_migration().unwrap();
-    }
-    let (active, grant) = seed_migration(&f, 3, now);
-    let outbound = f.client();
-    let phone = f.rig.routes.phone_requests();
-    f.answer(FILINGS, card_reply("new-card"));
-    f.answer(WITHDRAW, Reply::RouteRefusal("withdraw_unavailable".into()));
-    let first = wait_for_signal(start_policy_migration(
-        &f.rig.store,
-        &outbound,
-        phone,
-        Some(MIGRATION_MACHINE),
-        false,
-    ))
-    .await
-    .unwrap();
-    assert_eq!(first["filing"], "filed");
-    assert_eq!(first["card_state"], "open");
-    assert_eq!(
-        f.requests(FILINGS),
-        [json!({"kind":"grant","grant":grant,"dedup_key":active})]
-    );
-    assert_eq!(f.requests(WITHDRAW), [json!({"elicitation_id":"old-card"})]);
-    assert_eq!(f.rig.store.migration_withdrawals(now).unwrap().len(), 2);
-
-    f.answer(WITHDRAW, card_reply("old-card"));
-    let second = wait_for_signal(start_policy_migration(
-        &f.rig.store,
-        &outbound,
-        phone,
-        Some(MIGRATION_MACHINE),
-        false,
-    ))
-    .await
-    .unwrap();
-    assert_eq!(first, second);
-    assert_eq!(f.requests(FILINGS).len(), 1);
-    assert_eq!(
-        f.requests(WITHDRAW),
-        vec![json!({"elicitation_id":"old-card"}); 2]
-    );
-    let withdrawals = f.rig.store.migration_withdrawals(now).unwrap();
-    assert_eq!(withdrawals.len(), 1);
-    assert_eq!(withdrawals[0].grant_id, format!("{:032x}", 1));
-    assert_eq!(withdrawals[0].card_id, None);
-}
-
 fn settled(id: &str, statement: &str, choice: &str) -> Value {
     json!({"elicitation_id":id, "kind":"vault_access", "state":"answered",
         "answered_choice_id":choice, "vault_access":{"statement_b64url":statement}})
-}
-
-#[tokio::test(start_paused = true)]
-async fn policy_migration_status_retries_only_known_cards_and_reports_each_outcome() {
-    let f = Fixture::new().await;
-    assert!(f
-        .rig
-        .admin
-        .attach_phone_requests(f.rig.routes.phone_requests().clone()));
-    let now = wall_now_ms();
-    for (n, outcome) in [
-        (1, MigrationFilingOutcome::Unknown),
-        (2, MigrationFilingOutcome::Filed("old-card")),
-    ] {
-        let (id, _) = seed_migration(&f, n, now);
-        f.rig
-            .store
-            .claim_migration_filing(&id, || now)
-            .unwrap()
-            .unwrap();
-        f.rig
-            .store
-            .record_migration_filing(&id, outcome, || now)
-            .unwrap();
-        f.rig.store.cancel_policy_migration().unwrap();
-    }
-    let op = json!({"op":"admin.agent_policy_migrate_status","v":2});
-    let status = || async {
-        let params = f.rig.signed_admin_params(&op).await;
-        let response = f.rig.request("admin.op", params).await;
-        let body = serde_json::from_slice::<Value>(&response.body).unwrap();
-        assert_eq!(
-            response.header.ty,
-            subc_protocol::FrameType::Response,
-            "{body}"
-        );
-        body["result"].clone()
-    };
-    let drop_after_ms = now + MIGRATION_DELIVERY_WINDOW_MS;
-    let unknown = json!({"grant_id":format!("{:032x}", 1),"card_id":null,"drop_after_ms":drop_after_ms,"retry_result":null});
-    f.answer(WITHDRAW, Reply::RouteRefusal("withdraw_unavailable".into()));
-    let mut known = json!({"grant_id":format!("{:032x}", 2),"card_id":"old-card","drop_after_ms":drop_after_ms,"retry_result":"retry_failed"});
-    let first = wait_for_signal(status()).await;
-    assert_eq!(first["phase"], "none");
-    assert_eq!(first["withdrawals"], json!([unknown, known]));
-    assert_eq!(f.rig.store.migration_withdrawals(now).unwrap().len(), 2);
-
-    f.answer(WITHDRAW, card_reply("old-card"));
-    known["retry_result"] = json!("withdrawn");
-    assert_eq!(
-        wait_for_signal(status()).await["withdrawals"],
-        json!([unknown, known])
-    );
-    assert_eq!(
-        wait_for_signal(status()).await["withdrawals"],
-        json!([unknown])
-    );
-    assert_eq!(
-        f.requests(WITHDRAW),
-        vec![json!({"elicitation_id":"old-card"}); 2]
-    );
-    assert!(f.requests(FILINGS).is_empty());
 }
 
 #[tokio::test(start_paused = true)]

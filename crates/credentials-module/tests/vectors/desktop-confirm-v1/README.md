@@ -1,7 +1,7 @@
 # desktop-confirm-v1
 
 Samples for desktop-confirmed answers: `secret.approve`, `secret.delete`,
-`access.approve` and `manifest.approve` on a direct route the daemon stamped `alfonso-desktop`,
+`access.approve` on a direct route the daemon stamped `alfonso-desktop`,
 answered by the daemon's `operator.confirm` stand-in. The contract is
 `docs/wire-contract-v1.md`, "Desktop-confirmed answers".
 
@@ -16,10 +16,7 @@ answered by the daemon's `operator.confirm` stand-in. The contract is
 | `allow.unstamped.json` | `operator_carrier_required` route Error: no desktop stamp, no prompt. |
 | `delete.confirmed.json` | A secret delete the person confirmed. |
 | `flow-allow.confirmed.json` | A flow-install secret grant the person confirmed. |
-| `manifest.card-ref.json` | A manifest binding refused before prompting because the request included `card_ref`. |
-| `manifest.confirmed.json` | A manifest binding the person confirmed. |
-| `manifest.declined.json` | A manifest binding the person declined; nothing is written. |
-| `SHA256SUMS` | SHA-256 of the twelve JSON files. |
+| `SHA256SUMS` | SHA-256 of the nine JSON files. |
 
 The JSON files and `SHA256SUMS` are written by the `desktop_confirm_*` tests in
 `crates/credentials-module/src/desktop_confirm_tests.rs` (included into
@@ -32,14 +29,11 @@ CK_EMIT_SECRET_VECTORS=1 cargo test --locked -p credentials-module --features te
 
 Each sample uses the `secret-home-desktop-v1` shape with one extra field,
 `summary`: the single-line prompt the vault sent the person, `null` when the
-vault sent no prompt (the `not-home`, `switch-off`, `unstamped` and `card-ref` refusals).
+vault sent no prompt (the `not-home`, `switch-off` and `unstamped` refusals).
 
 | Sample | Desktop method and exact parameter members | Vault reply |
 |---|---|---|
 | `flow-allow.confirmed.json` | `secret.approve` with `envelope_b64url` (a secret-use allow envelope with `duration: "version"` for `daily-import`) and `card_ref: "flow-card"`. | Response with one `result.results` entry containing the request ID and `outcome: "granted"`. |
-| `manifest.card-ref.json` | `manifest.approve` with `envelope_b64url` (the same manifest-binding allow envelope as the confirmed sample) and `card_ref: "manifest-card"`. | Error frame with `code: "invalid_params"` and `message: "params not decodable: invalid secret params"`. |
-| `manifest.confirmed.json` | `manifest.approve` with only `envelope_b64url` (a manifest-binding allow envelope for adding `Octo/New` to `repo-bot`). | Response with `result` containing `status: "approved"`, `version: 29`, `proposal_id` and `manifest_sha256`. |
-| `manifest.declined.json` | `manifest.approve` with only `envelope_b64url` (the same envelope as the confirmed sample). | Response with `result.error` containing `code: "approval_declined"`, `class: "permanent"` and `reason: "person"`. |
 
 The JSON samples give the literal `envelope_b64url` values. None of these
 requests includes a signature. The flow sample uses a home-local

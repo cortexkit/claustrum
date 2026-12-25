@@ -89,7 +89,7 @@ impl StandIn {
     pub(crate) fn new() -> Self {
         Self(Arc::new(Mutex::new(State {
             online: true,
-            buckets: [SHARED_LOGINS, MANIFEST_ACTIVE, RECOVERY_KEY, SYNC_BUCKET]
+            buckets: [SHARED_LOGINS, RECOVERY_KEY, SYNC_BUCKET]
                 .into_iter()
                 .map(|name| (name.into(), Bucket::default()))
                 .collect(),

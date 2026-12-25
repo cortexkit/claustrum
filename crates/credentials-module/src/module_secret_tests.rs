@@ -25,7 +25,7 @@ async fn frame(
         PROTOCOL_VERSION, FrameType::Request, Flags::new(false, Priority::Interactive, false),
         51, 1, 1, serde_json::to_vec(&json!({"method":method,"params":params})).unwrap(),
     ).unwrap();
-    dispatch_route_request(request, &writer, surface, admin, caller, None).await.unwrap();
+    dispatch_route_request(request, &writer, surface, admin, caller).await.unwrap();
     responses.recv().await.unwrap()
 }
 

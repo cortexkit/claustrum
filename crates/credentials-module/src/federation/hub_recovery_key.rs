@@ -21,7 +21,7 @@ use tokio::{sync::watch, time::sleep};
 use super::{
     hub::{Backoff, Hub, HubEntry, HubError, HubEvent, HubOperation, RECOVERY_KEY},
     hub_binding::HubBindings,
-    hub_manifest_reporter::{pem, store_work, SigningKeyCache},
+    hub_work::{pem, store_work, SigningKeyCache},
 };
 
 const RECOVERY_KEY_DOMAIN: &[u8] = b"ck-vault-hub/recovery-key/v1\0";

@@ -6,8 +6,8 @@ use crate::store::fleet_records::{
     JoinCounts, JoinEvent, JoinStep, VerifiedHead, MAX_JOIN_KEEP_AGE_MS, MIN_JOIN_CARD_PAUSE_MS,
 };
 use crate::store::{
-    BotGrantList, BotGrantListInput, BotGrantRepositoryStatus, InstallationRepository,
-    MigrationCardAnswer, MigrationFilingOutcome,
+    BotGrantList, BotGrantListInput, BotGrantRepositoryStatus, GrantCardAnswer,
+    GrantCardFilingOutcome, InstallationRepository,
 };
 use base64::prelude::BASE64_URL_SAFE_NO_PAD;
 use cingulate_grant::{GrantPayload, RecordFacts};
@@ -142,7 +142,7 @@ impl Rig {
             .unwrap()
             .expect("a card to send");
         self.store
-            .record_fleet_join_card(&attempt.card_key, MigrationFilingOutcome::Filed(id), at)
+            .record_fleet_join_card(&attempt.card_key, GrantCardFilingOutcome::Filed(id), at)
             .unwrap();
         Card::read(attempt.card_key, attempt.body)
     }
@@ -164,7 +164,7 @@ impl Rig {
                 since,
                 since + 1,
                 true,
-                (&[], &[] as &[MigrationCardAnswer<'_>]),
+                (&[], &[] as &[GrantCardAnswer<'_>]),
                 &[record],
                 || at,
             )
@@ -185,7 +185,6 @@ impl Rig {
             .bot_grants_snapshot(|| at as u64)
             .unwrap()
             .bindings
-            .unwrap()
             .into_iter()
             .map(|b| (b.agent, b.identity, b.resources))
             .collect()
@@ -852,7 +851,7 @@ async fn a_join_ends_the_bots_cards_that_name_the_former_fleet() {
             .unwrap()
             .unwrap();
         rig.store
-            .record_bot_grant_filing(&card.grant_id, MigrationFilingOutcome::Filed(id), || at)
+            .record_bot_grant_filing(&card.grant_id, GrantCardFilingOutcome::Filed(id), || at)
             .unwrap();
         card.grant_id
     };
@@ -904,7 +903,7 @@ async fn one_card_at_a_time_asks_for_a_bot() {
     rig.store
         .record_bot_grant_filing(
             &single.grant_id,
-            MigrationFilingOutcome::Filed("single"),
+            GrantCardFilingOutcome::Filed("single"),
             || JOIN + 2,
         )
         .unwrap();
@@ -1121,10 +1120,6 @@ async fn an_agents_widest_permission_stands_for_its_others_on_the_card() {
 #[tokio::test]
 async fn a_kind_that_is_not_held_in_fleet_records_is_not_written_down() {
     let rig = full_rig().await;
-    rig.store.set_authorization_mode_for_test("policy").unwrap();
-    assert_eq!(rig.join(FLEET_B, JOIN), counts(0, 2));
-
-    let rig = full_rig().await;
     rig.sql("UPDATE secret_permission_state SET mode = 'forwarded'", []);
     assert_eq!(rig.join(FLEET_B, JOIN), counts(3, 0));
 }
@@ -1173,7 +1168,7 @@ async fn an_automation_uninstalled_after_the_join_is_not_asked_for() {
         rig.store
             .record_fleet_join_card(
                 &attempt.card_key,
-                MigrationFilingOutcome::Filed("card"),
+                GrantCardFilingOutcome::Filed("card"),
                 JOIN + 2,
             )
             .unwrap();
@@ -1260,7 +1255,7 @@ async fn a_new_owner_is_not_asked_to_keep_the_former_owners_permissions() {
 
 #[tokio::test]
 async fn a_removed_computer_asks_for_no_bot_permission_and_takes_the_group_card_back() {
-    use crate::store::GhManifestProposalError;
+    use crate::store::BotGrantProposalError;
 
     let rig = Rig::new();
     rig.give_bot(1, AGENT, "101", &["example-org/a"]).await;
@@ -1305,7 +1300,7 @@ async fn a_removed_computer_asks_for_no_bot_permission_and_takes_the_group_card_
     assert_eq!(taken_back.ended_grant_ids, [open.grant_id]);
     assert!(matches!(
         repos(new.clone(), JOIN + 1),
-        Err(GhManifestProposalError::FleetUnnamed)
+        Err(BotGrantProposalError::FleetUnnamed)
     ));
     assert!(
         repos(Vec::new(), JOIN + 1).unwrap().card.is_none(),

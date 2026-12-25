@@ -2,7 +2,7 @@ use super::*;
 
 use crate::fleet_record_guard::{SecretSwitchPreparation, SwitchCard, MAX_SWITCH_CARD_RECORDS};
 use crate::store::fleet_records::{SecretSwitchRefusal, SwitchOutcome, VerifiedHead};
-use crate::store::MigrationFilingOutcome;
+use crate::store::GrantCardFilingOutcome;
 use serde_json::json;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -879,7 +879,7 @@ fn switch_card_filing_waits_for_commit_retries_after_the_feed_and_reads_settleme
     assert_eq!(attempt.run_id, run);
     assert_eq!(Some(attempt.body.clone()), card_body(&store, &run).0);
     store
-        .record_secret_switch_card_filing(&run, MigrationFilingOutcome::Unknown)
+        .record_secret_switch_card_filing(&run, GrantCardFilingOutcome::Unknown)
         .unwrap();
     assert!(
         store
@@ -913,7 +913,7 @@ fn switch_card_filing_waits_for_commit_retries_after_the_feed_and_reads_settleme
         .unwrap()
         .unwrap();
     store
-        .record_secret_switch_card_filing(&run, MigrationFilingOutcome::Filed("card-2"))
+        .record_secret_switch_card_filing(&run, GrantCardFilingOutcome::Filed("card-2"))
         .unwrap();
     let status = store.secret_switch_card_status().unwrap().unwrap();
     assert_eq!(
@@ -1017,7 +1017,7 @@ fn a_switch_with_permissions_to_ask_for_waits_until_a_removed_computer_returns()
         .is_some());
     // Approvals may already show a card whose filing reply was lost, so it is followed.
     store
-        .record_secret_switch_card_filing(&run, MigrationFilingOutcome::Unknown)
+        .record_secret_switch_card_filing(&run, GrantCardFilingOutcome::Unknown)
         .unwrap();
     store.record_removal_from_account(true).unwrap();
     assert!(store

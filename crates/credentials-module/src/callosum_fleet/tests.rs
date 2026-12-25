@@ -29,7 +29,6 @@ mod deny_producer;
 mod producer;
 #[path = "../../tests/fixtures/permissions_secret_fleet_producer.rs"]
 mod secret_producer;
-use crate::switch_samples;
 
 const MACHINE: &str = "0000000000000000000000000000000a";
 const PEER: &str = "0000000000000000000000000000000b";
@@ -2372,105 +2371,6 @@ async fn fleet_guard_caught_up_keeps_the_pause_until_an_earlier_delivery_commits
     assert_eq!(store.fleet_held_record(&key).unwrap(), Some(held));
     assert!(!paused());
     assert_eq!(store.fleet_last_caught_up(FLEET).unwrap(), Some(u64::MAX));
-}
-
-#[tokio::test(start_paused = true)]
-async fn migration_signed_delivery_records_route_reply_and_result_reports() {
-    use credentials_core::agent_policy::{
-        github_rule_set_for_test, policy_sha256, AgentPolicy, Binding, AGENT_POLICY_SCHEMA_V1,
-    };
-    use credentials_core::federation::SELF_MEMBER_SETTING;
-    use std::sync::atomic::AtomicU64;
-
-    let (surface, admin, store, db, _root) = scoped_rig_with_db(237);
-    let surface = ready_surface(surface);
-    admin.record_bind_at(
-        82,
-        1,
-        Principal::Reserved {
-            module_id: "callosum".into(),
-        },
-        "",
-    );
-    store.fleet_name_current(FLEET).unwrap();
-    install_bot(&store, &db);
-    let root_id = "0123456789abcdef";
-    let policy = AgentPolicy {
-        schema: AGENT_POLICY_SCHEMA_V1.into(),
-        version: 8,
-        issued_at_unix_secs: 1,
-        root_key_id: root_id.into(),
-        rule_sets: [(
-            "github".into(),
-            github_rule_set_for_test("cortexkit-defaults-2026.12.7"),
-        )]
-        .into(),
-        bindings: vec![Binding {
-            service: "github".into(),
-            agent: "agent_example_a".into(),
-            identity: BOT_CREDENTIAL.into(),
-            resources: vec!["example-org/demo".into()],
-        }],
-    };
-    let manifest_hash = "a".repeat(64);
-    let member = format!("fed-computer:{MACHINE}");
-    let conn = rusqlite::Connection::open(&db).unwrap();
-    conn.execute(
-        "INSERT INTO settings (name, value, updated_at_ms) VALUES (?1, ?2, 0)",
-        rusqlite::params![SELF_MEMBER_SETTING, member],
-    )
-    .unwrap();
-    conn.execute(
-        "INSERT INTO gh_manifests VALUES (8, X'01', ?1, ?2, zeroblob(64), 1, 'import', NULL)",
-        rusqlite::params![manifest_hash, root_id],
-    )
-    .unwrap();
-    conn.execute("INSERT INTO gh_manifest_activations
-        (member_id, version, payload_sha256, verdict, reported_at_ms) VALUES (?1, 8, ?2, 'valid', 1)",
-        rusqlite::params![member, manifest_hash]).unwrap();
-    let policy_bytes = policy.canonical_bytes().unwrap();
-    conn.execute(
-        "INSERT INTO agent_policies VALUES (8, ?1, ?2, ?3, zeroblob(64), 1, 'ceremony', 1, 8)",
-        rusqlite::params![policy_bytes, policy_sha256(&policy_bytes), root_id],
-    )
-    .unwrap();
-    drop(conn);
-
-    let phone = SigningKey::from_bytes((&[5; 32]).into()).unwrap();
-    let mut carrier = CarrierStub::attach(
-        &surface,
-        json!({"devices":[phone_row(&db, 1, &phone)]}),
-        json!({"peers":[]}),
-        false,
-    );
-    let clock = Arc::new(AtomicU64::new(20));
-    TEST_NOW_MS.scope(clock, async {
-        let batch = store.start_policy_migration(true, Some(MACHINE), || 10).unwrap();
-        let filing = store.claim_migration_filing(&batch.grant_id, || 11).unwrap().unwrap();
-        let signed = fixtures::sign_filed_grant(&filing.record_bytes, &filing.payload_bytes, &phone);
-        let mut drifted: Value = serde_json::from_slice(&filing.record_bytes).unwrap();
-        drifted["issued_at_ms"] = json!(11);
-        let drifted = serde_json::to_vec(&drifted).unwrap();
-        let signed_drifted = fixtures::sign_filed_grant(&drifted, &filing.payload_bytes, &phone);
-
-        for (bytes, unsigned, seq, state, reason, tag) in [
-            (&signed_drifted, &drifted, 1, "waiting", Some("guard_unavailable"), "report-migration-held"),
-            (&signed, &filing.record_bytes, 2, "applied", None, "report-migration-applied"),
-        ] {
-            let (ty, body) = routed_reply(&surface, &admin, 82, "fleet.record_deliver", params(bytes)).await;
-            assert_eq!(ty, FrameType::Response);
-            let response: Value = serde_json::from_slice(&body).unwrap();
-            assert_eq!(response, wrap_result(json!({})));
-            let mut report = tokio::time::timeout(Duration::from_secs(8), carrier.reports.recv()).await.unwrap().unwrap();
-            let mut expected = json!({"record_id":batch.grant_id,"record_digest":fingerprint(unsigned),"state":state,"seq":seq});
-            if let Some(reason) = reason { expected["reason"] = json!(reason); }
-            assert_eq!(report, expected);
-            report["record_id"] = json!("0".repeat(32));
-            report["record_digest"] = json!(format!("{seq:064x}"));
-            switch_samples::pin(tag, &json!({"response":response,"result_report":report}));
-        }
-        assert_eq!(store.migration_status(20).unwrap().phase, "switched");
-    }).await;
 }
 
 #[tokio::test(start_paused = true)]

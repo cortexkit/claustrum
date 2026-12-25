@@ -1805,15 +1805,8 @@ secret_error_golden! {
     SecretBasicAuthDisabled => "secret_basic_auth_disabled", "permanent", "result error";
     SecretLocalProgramsDisabled => "secret_local_programs_disabled", "permanent", "result error or refused `secret.approve` item";
     ApprovalInvalid => "approval_invalid", "permanent", "result error, or the `code` of a refused `results` item";
-    ManifestSetupIncomplete => "manifest_setup_incomplete", "permanent", "result error";
-    Superseded => "superseded", "permanent", "result error";
     Expired => "expired", "permanent", "result error";
     AlreadyDecided => "already_decided", "permanent", "result error";
-    PolicyTooLarge => "policy_too_large", "permanent", "result error";
-    PolicyBindingConflict => "policy_binding_conflict", "permanent", "result error";
-    PolicyIdentityAgentMismatch => "policy_identity_agent_mismatch", "permanent", "result error";
-    PolicyFrozen => "policy_frozen", "permanent", "result error";
-    GrantsMode => "grants_mode", "permanent", "result error";
     PendingLimit => "pending_limit", "transient", "result error";
     GrantRevocationsPending => "grant_revocations_pending", "transient", "result error";
     StoreError => "store_error", "transient", "result error";
@@ -1866,10 +1859,7 @@ async fn secret_error_codes_are_golden_and_match_the_doc_table() {
             continue;
         }
         assert_eq!(error.class(), class, "{error:?} changed its class");
-        let expected = if error == credentials_core::agent_secret::SecretError::PolicyFrozen {
-            json!({"error":{"code":code,"class":class,
-                "message":"bot permissions are moving to grants; finish or cancel the move first"}})
-        } else if error == credentials_core::agent_secret::SecretError::StatementOutdated {
+        let expected = if error == credentials_core::agent_secret::SecretError::StatementOutdated {
             json!({"error":{"code":code,"class":class,
                 "message":"This change predates reviewed sync sets and cannot change a synced name. Nothing changed; update the app and review the name again."}})
         } else if error == credentials_core::agent_secret::SecretError::SyncUpdateNeeded {
@@ -2140,7 +2130,6 @@ async fn secret_caller_gate_and_op_matrix_matches_the_wire_contract() {
                         && matches!(
                             op,
                             "secret.approve"
-                                | "manifest.approve"
                                 | secret_phone::OP_ACCESS_APPROVE
                                 | secret_phone::OP_PASSKEY_SEAL_PHONE
                                 | secret_phone::LIST_OP
@@ -2319,7 +2308,7 @@ async fn sc_dispatch(
         serde_json::to_vec(&json!({ "method": method, "params": params })).expect("request"),
     )
     .expect("build request");
-    dispatch_route_request(frame, &writer, surface, admin, caller, None)
+    dispatch_route_request(frame, &writer, surface, admin, caller)
         .await
         .expect("serve request");
     let reply = responses.recv().await.expect("route response");
@@ -2586,7 +2575,7 @@ async fn every_method_that_needs_an_approval_wakes_the_card_sender() {
         let request = RouteRequest::decode(frame);
         let caller = admin.route_caller(92);
         let carrier = secret_carrier(&request, &admin, &caller);
-        dispatch_request(request, &writer, &flow.surface, &admin, caller, None, carrier, &routes)
+        dispatch_request(request, &writer, &flow.surface, &admin, caller, carrier, &routes)
             .await
             .unwrap();
         let reply: serde_json::Value =
@@ -2607,13 +2596,10 @@ fn local_ops_preserve_every_legacy_golden_byte() {
         let (id, rest) = part.split_once(" -->\n```json\n").expect("golden fence");
         // The attestation refusal was added after the legacy byte pin; its own
         // golden is checked by secret_error_codes_are_golden_and_match_the_doc_table.
-        // Policy read goldens were added after the pin too; policy_reads_tests.rs
-        // checks them against the dispatcher's output.
         if SC_LOCAL_GOLDENS.contains(&id)
             || SC_BASIC_AUTH_GOLDENS.contains(&id)
             || id == "error.phone_not_attested"
             || id == "use.result.not_found.other_destination"
-            || id.starts_with("policy.")
         {
             continue;
         }
@@ -2624,10 +2610,10 @@ fn local_ops_preserve_every_legacy_golden_byte() {
         pinned.push('\n');
         count += 1;
     }
-    assert_eq!(count, 104);
+    assert_eq!(count, 59);
     assert_eq!(
         sc_sha256_hex(pinned.as_bytes()),
-        "09ec6ee3dbb43828e8fdd7259c60a47986b8563ff92ca64fff595933551a362f"
+        "168970dede91ff67e9402a18a77cbf89b48cd52850cfaa1502eb9f17c5d39a73"
     );
 }
 
@@ -3383,6 +3369,9 @@ async fn unsigned_desktop_approvals_get_the_published_refusals_and_write_nothing
     for case in published {
         let label = case["case"].as_str().unwrap();
         let method = case["request"]["method"].as_str().unwrap();
+        if method == "manifest.approve" {
+            continue;
+        }
         if label != "switch-off" {
             rusqlite::Connection::open(flow._root.join("store.db")).unwrap().execute(
                 "INSERT OR REPLACE INTO settings (name, value, updated_at_ms) VALUES ('secret.dev_desktop_approvals', 'true', 0)", [],

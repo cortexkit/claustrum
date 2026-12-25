@@ -560,7 +560,7 @@ fn credential_scope_label(
         "sign" => "can sign with this credential",
         "open" => "can decrypt messages with this credential",
         "seal" => "can encrypt messages with this credential",
-        "policy_token" => "can get GitHub tokens limited by the signed policy for this credential",
+        "policy_token" => "can get GitHub tokens limited to what you allowed this bot",
         "installation_token" => "can get a read-only token to clone one GitHub repository",
         _ => "can get account tokens with this credential",
     }
@@ -911,7 +911,7 @@ mod tests {
         }
         assert_eq!(
             credential_scope_label("exact", "github_app:sample", "policy_token", 1),
-            "can get GitHub tokens limited by the signed policy for this credential"
+            "can get GitHub tokens limited to what you allowed this bot"
         );
     }
 }

@@ -227,19 +227,6 @@ async fn cards_of_bots_automations_and_plugins_are_never_detached() {
     store
         .record_access_filing(&plugin.request_id, "plugin-card", wall_now_ms)
         .unwrap();
-    // The permissions of all bots, and of one bot.
-    let (all_bots, _) = seed_migration(&t.f, 1, t.now);
-    store
-        .claim_migration_filing(&all_bots, || t.now)
-        .unwrap()
-        .unwrap();
-    store
-        .record_migration_filing(
-            &all_bots,
-            MigrationFilingOutcome::Filed("bots-card"),
-            || t.now,
-        )
-        .unwrap();
     t.f.rig
         .db()
         .execute(
@@ -279,7 +266,6 @@ async fn cards_of_bots_automations_and_plugins_are_never_detached() {
     assert_eq!(detach_calls(&t.f), [card]);
     let open = |sql: &str| t.count(&format!("SELECT count(*) FROM {sql}"));
     assert_eq!(open("access_requests WHERE card_state = 'open'"), 1);
-    assert_eq!(open("agent_policy_migration WHERE card_state = 'open'"), 1);
     assert_eq!(open("bot_grant_proposals WHERE card_state = 'open'"), 1);
 }
 

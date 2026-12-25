@@ -210,20 +210,14 @@ pub(super) fn read_signing_public_key_offline(
 
 pub(super) fn guard_policy_root_args(args: &[String]) -> Result<(), CliError> {
     match args {
-        [verb] if matches!(verb.as_str(), "init" | "show") => Ok(()),
-        _ => Err(CliError::Usage("ck auth policy-root init|show".into())),
+        [verb] if verb == "show" => Ok(()),
+        _ => Err(CliError::Usage("ck auth policy-root show".into())),
     }
 }
 
-pub(super) fn cmd_policy_root(global: &GlobalArgs, args: &[String]) -> Result<(), CliError> {
-    let op = if args[0] == "init" {
-        AdminOpBody::PolicyRootInit {
-            v: ADMIN_OP_SCHEMA_V1,
-        }
-    } else {
-        AdminOpBody::PolicyRootShow {
-            v: ADMIN_OP_SCHEMA_V1,
-        }
+pub(super) fn cmd_policy_root(global: &GlobalArgs, _: &[String]) -> Result<(), CliError> {
+    let op = AdminOpBody::PolicyRootShow {
+        v: ADMIN_OP_SCHEMA_V1,
     };
     let result = commit_admin(global, op)?;
     let fields = ["credential_id", "key_id", "public_key_hex", "fingerprint"];
@@ -238,9 +232,8 @@ pub(super) fn cmd_policy_root(global: &GlobalArgs, args: &[String]) -> Result<()
 
 pub(super) fn policy_root_help(verb: &str) -> &'static str {
     match verb {
-        "policy-root init" => "ck auth policy-root init\n\nMint this vault's first policy and manifest signing root.\nRefuses if a root is configured or signed versions already exist.",
         "policy-root show" => "ck auth policy-root show\n\nShow the configured root's credential id, key id, public key and fingerprint.",
-        _ => "ck auth policy-root <init|show>\n\nManage this vault's policy and manifest signing root.\n\n  init  mint the first policy and manifest signing root\n  show  display its public identity and fingerprint",
+        _ => "ck auth policy-root <show>\n\nShow the public identity of an existing policy signing root.",
     }
 }
 

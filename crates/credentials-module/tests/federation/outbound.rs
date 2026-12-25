@@ -108,14 +108,14 @@ async fn subscription_events_distinguish_data_and_clean_end() {
     let snapshot = json!({ "kind": "changed", "seq": 1, "version": 28 });
     vaults.callosum.answer(
         "claustrum",
-        fed::ingress::OP_MANIFEST_WATCH,
+        "fixture.watch",
         Reply::Watch(json!({ "result": snapshot })),
     );
     let mut subscription = wait_for_signal(vaults.b.outbound.subscribe(
         "subscription-data",
         route(
             "claustrum",
-            json!({ "method": fed::ingress::OP_MANIFEST_WATCH, "params": {} }),
+            json!({ "method": "fixture.watch", "params": {} }),
         ),
         fed::HOME_OP_DEADLINE,
     ))
@@ -151,11 +151,9 @@ async fn subscription_events_keep_direct_responses_but_federation_relays_them_as
     let root = crate::support::temp_root("outbound-subscription-response");
     let vaults = TwoVaults::new(&root).await;
     let refusal = json!({ "error": { "code": "not_found", "class": "permanent" } });
-    vaults.callosum.answer(
-        "claustrum",
-        fed::ingress::OP_MANIFEST_WATCH,
-        Reply::Ok(refusal.clone()),
-    );
+    vaults
+        .callosum
+        .answer("claustrum", "fixture.watch", Reply::Ok(refusal.clone()));
     for (target, expected) in [
         ("claustrum", SubscriptionEvent::Response(refusal)),
         (
@@ -165,10 +163,7 @@ async fn subscription_events_keep_direct_responses_but_federation_relays_them_as
     ] {
         let mut subscription = wait_for_signal(vaults.b.outbound.subscribe(
             target,
-            route(
-                target,
-                json!({ "method": fed::ingress::OP_MANIFEST_WATCH, "params": {} }),
-            ),
+            route(target, json!({ "method": "fixture.watch", "params": {} })),
             fed::HOME_OP_DEADLINE,
         ))
         .await
@@ -239,17 +234,17 @@ async fn subscription_events_keep_error_details_on_routes_and_channel_zero() {
         ] {
             vaults.callosum.answer(
                 "claustrum",
-                fed::ingress::OP_MANIFEST_WATCH,
+                "fixture.watch",
                 Reply::SubscriptionError { channel_zero, body },
             );
             vaults
                 .callosum
-                .stray_error_before(fed::ingress::OP_MANIFEST_WATCH, "unrelated-error");
+                .stray_error_before("fixture.watch", "unrelated-error");
             let mut subscription = wait_for_signal(vaults.b.outbound.subscribe(
                 "subscription-error",
                 route(
                     "claustrum",
-                    json!({ "method": fed::ingress::OP_MANIFEST_WATCH, "params": {} }),
+                    json!({ "method": "fixture.watch", "params": {} }),
                 ),
                 fed::HOME_OP_DEADLINE,
             ))
@@ -282,14 +277,12 @@ async fn subscription_events_report_dropped_links_and_routes_as_errors() {
         ("dropped-link", Reply::Drop),
         ("dropped-route", Reply::Watch(json!({}))),
     ] {
-        vaults
-            .callosum
-            .answer("claustrum", fed::ingress::OP_MANIFEST_WATCH, reply);
+        vaults.callosum.answer("claustrum", "fixture.watch", reply);
         let mut subscription = wait_for_signal(vaults.b.outbound.subscribe(
             key,
             route(
                 "claustrum",
-                json!({ "method": fed::ingress::OP_MANIFEST_WATCH, "params": {} }),
+                json!({ "method": "fixture.watch", "params": {} }),
             ),
             fed::HOME_OP_DEADLINE,
         ))
@@ -320,14 +313,12 @@ async fn subscription_next_keeps_the_data_and_terminal_mapping() {
         Reply::Permanent("fed_not_exposed".into()),
     ] {
         let data = matches!(reply, Reply::Watch(_));
-        vaults
-            .callosum
-            .answer("claustrum", fed::ingress::OP_MANIFEST_WATCH, reply);
+        vaults.callosum.answer("claustrum", "fixture.watch", reply);
         let mut subscription = wait_for_signal(vaults.b.outbound.subscribe(
             "subscription-next",
             route(
                 "claustrum",
-                json!({ "method": fed::ingress::OP_MANIFEST_WATCH, "params": {} }),
+                json!({ "method": "fixture.watch", "params": {} }),
             ),
             fed::HOME_OP_DEADLINE,
         ))
@@ -1202,7 +1193,7 @@ async fn a_route_goodbye_fails_that_routes_call_and_leaves_another_routes_call_a
 }
 
 #[test]
-fn manifest_watch_relay_matches_callosum_error_and_completion_contract() {
+fn reexported_watch_preserves_errors_and_completion() {
     use crate::support::reexport_manifest_watch_frame;
     use serde_json::Value;
     use subc_protocol::{Flags, Frame, FrameType, Priority};

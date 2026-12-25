@@ -646,26 +646,6 @@ pub fn envelope(fingerprint: &str, tag: &str, id_member: &str, statement: Vec<u8
     }
 }
 
-pub fn manifest_statement() -> Value {
-    json!({
-        "v":"ck-manifest-binding-statement/v1", "proposal_id":request_id(1), "agent_id":AGENT,
-        "app_slug":"example-bot", "repo":"example-org/demo",
-        "installation_permissions":{"contents":"write","metadata":"read"},
-        "manifest_version":29, "manifest_sha256":"1a".repeat(32), "prior_version":28,
-        "prior_sha256":"2b".repeat(32), "expires_at_ms":EXPIRY,
-    })
-}
-
-pub fn manifest(fingerprint: &str, statement: &Value) -> ApproverText {
-    envelope(
-        fingerprint,
-        "ck-manifest-binding-envelope/v1",
-        "proposal_id",
-        jcs(statement),
-    )
-}
-
-/// A plugin to connect, with two permissions.
 pub fn plugin_statement() -> Value {
     json!({
         "v":"ck-vault-access-statement/v1", "request_id":"3c".repeat(32), "computer":MEMBER,
@@ -832,10 +812,6 @@ pub fn every_kind(fingerprint: &str) -> Vec<(&'static str, ApproverText)> {
                 "delete",
                 "none",
             ),
-        ),
-        (
-            "bot-repository",
-            manifest(fingerprint, &manifest_statement()),
         ),
         ("plugin-connect", access(fingerprint, &plugin_statement())),
         (

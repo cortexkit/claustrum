@@ -5,7 +5,7 @@ use claustrum_module_probe::{
         ingress::OP_REMOTE_TOKEN, transfer::ensure_transfer_key, HomeAnswer, HomeVault,
         OutboundClient, RemoteAnswer, RemoteReader,
     },
-    hub_test_support::{record_manifest_report, HubFixture, RunningVault},
+    hub_test_support::{HubFixture, RunningVault},
 };
 use credentials_core::{
     audit::{AuditCtx, AuditOp},
@@ -19,8 +19,8 @@ use credentials_core::{
         mcp::{GenericMcpAdapter, GENERIC_ADAPTER_NAME},
     },
     store::{
-        DeclaredGrantSet, EncryptedStore, GhManifestSource, GhManifestVersion, GrantOperation,
-        HubLoginKind, ScopedInventoryCaller, SelectorKind, SetCategoryMode, SetProvidersMode,
+        DeclaredGrantSet, EncryptedStore, GrantOperation, HubLoginKind, ScopedInventoryCaller,
+        SelectorKind, SetCategoryMode, SetProvidersMode,
     },
     test_support::TestTempDir,
 };
@@ -42,7 +42,6 @@ const MANUAL: &str = "oauth:hub-lifecycle-manual";
 const READ: &str = "callosum.paired_devices_read";
 const WATCH: &str = "callosum.paired_devices_watch";
 const KEYS: &str = "callosum.peer_keys_watch";
-const MANIFEST_HASH: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 
 struct Rig {
     home_tasks: RunningVault,
@@ -628,55 +627,6 @@ async fn re_pair_replaces_the_previous_automatic_copy_steps() {
     let replacement = rig.wait_for_login("original", REPAIR).await;
     assert_ne!(replacement.incarnation, original.incarnation);
     assert_eq!(rig.member.list_remote_records().unwrap(), [replacement]);
-}
-
-#[test]
-fn signed_member_manifest_report_becomes_readiness_on_the_home() {
-    within_hang_guard(
-        stringify!(signed_member_manifest_report_becomes_readiness_on_the_home),
-        signed_member_manifest_report_becomes_readiness_on_the_home_steps,
-    );
-}
-
-async fn signed_member_manifest_report_becomes_readiness_on_the_home_steps() {
-    let rig = Rig::new("hub-entries-manifest").await;
-    rig.wait_for_login("original", PAIR).await;
-    rig.home
-        .store_gh_manifest(
-            &GhManifestVersion {
-                version: 28,
-                manifest_bytes: b"{}",
-                manifest_sha256: MANIFEST_HASH,
-                key_id: "test",
-                signature: &[7; 64],
-                signed_at_ms: 1,
-                source: GhManifestSource::Import,
-                approval_audit_seq: None,
-            },
-            AuditCtx::admin(AuditOp::GhManifestStore),
-        )
-        .unwrap();
-    let report =
-        json!({"version": 28, "payload_sha256": MANIFEST_HASH, "verdict": "valid", "reason": null});
-    assert_eq!(
-        record_manifest_report(&rig.home, &member_id(HOME_FP), &report)["status"],
-        "recorded"
-    );
-    let status = || rig.home.gh_manifest_active_status(28).unwrap().unwrap();
-    assert!(!status().ready);
-    assert_eq!(
-        record_manifest_report(&rig.member, &member_id(MEMBER_FP), &report)["status"],
-        "recorded"
-    );
-    wait_for_store(&rig.home, || status().ready.then_some(()))
-        .await
-        .expect("home did not record the member's manifest report");
-    let member = status()
-        .computers
-        .into_iter()
-        .find(|row| row.member_id == member_id(MEMBER_FP))
-        .unwrap();
-    assert_eq!(member.version, Some(28));
 }
 
 #[test]

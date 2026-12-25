@@ -45,7 +45,7 @@ use credentials_core::secret::Secret;
 use credentials_core::settings::TerminalWidening;
 use credentials_core::store::{
     flow_entries::FlowPinCarryPlan, parse_declared_grants, DeclaredGrantSet, EncryptedStore,
-    IncarnationFence, MigrationWithdrawalStatus, SettingsRefSet, StoreOpError,
+    IncarnationFence, SettingsRefSet, StoreOpError,
 };
 use subc_protocol::session::OperatorConfirmRequest;
 use subc_protocol::Principal;
@@ -84,22 +84,6 @@ pub trait PhoneRecoveryAdmin: Send + Sync {
     ) -> AdminOutcome;
 
     fn request_status(&self, request_id: &str) -> AdminOutcome;
-
-    async fn start_policy_migration(
-        self: Arc<Self>,
-        store: &Arc<EncryptedStore>,
-        outbound: &crate::federation::OutboundClient,
-        machine: Option<&str>,
-        subject_names: bool,
-    ) -> Result<serde_json::Value, StoreOpError>;
-
-    async fn withdraw_migration_cards(
-        &self,
-        store: &Arc<EncryptedStore>,
-        outbound: Option<&crate::federation::OutboundClient>,
-        only_grant_id: Option<&str>,
-        deadline: Option<tokio::time::Instant>,
-    ) -> Vec<MigrationWithdrawalStatus>;
 
     /// Start the Approvals card pass now, so a card a commit just left pending is filed
     /// without waiting for the next request to wake the pass.
@@ -147,7 +131,6 @@ pub(crate) fn validate_op(op: &AdminOpBody) -> Result<(), AdminApplyError> {
         return Err(AdminApplyError::UnsupportedSchemaVersion {
             version: op.schema_version(),
             supported: match op {
-                AdminOpBody::AgentPolicyDerive { .. } => "AgentPolicyDerive requires v2 without rules_release or v3 with rules_release",
                 AdminOpBody::SetChargeBasis { .. } => "SetChargeBasis accepts v2 and v3",
                 AdminOpBody::Store { .. } => "admin.store accepts v1 to v3; this_computer_only requires v2 or v3",
                 AdminOpBody::StoreWithCategories { .. } => "credential write accepts v1 and v2; this_computer_only requires v2",
@@ -1529,7 +1512,6 @@ impl AdminSurface {
         let binds = Arc::clone(&self.binds);
         let plan = tokio::task::spawn_blocking(move || {
             op.validate_before_approval()?;
-            store.check_bot_signing_op(&op)?;
             if let AdminOpBody::SetThisComputerOnly {
                 credential_id,
                 incarnation,
@@ -1667,17 +1649,6 @@ impl AdminSurface {
         if op.saves_port_or_address() {
             crate::secret_ports::refresh(self.engine.store(), self.home.outbound()).await;
         }
-        if matches!(op, AdminOpBody::AgentPolicyMigrateStatus(_)) {
-            if let AdminAdmission::Direct(approval) = admission {
-                if self
-                    .while_direct(approval.channel, approval.epoch, || ())
-                    .is_none()
-                {
-                    return AdminDispatch::Daemon(approval_unavailable("route_closed"));
-                }
-            }
-            return AdminDispatch::Daemon(self.policy_migration_status().await);
-        }
         // Daemon-only ops never reach the synchronous `apply` path.
         if op.requires_daemon() {
             let started = tokio::time::Instant::now();
@@ -1765,8 +1736,6 @@ impl AdminSurface {
                 AdminOpBody::SecretSwitchStart(args) => {
                     self.secret_switch_start(args.confirmed_readers).await
                 }
-                AdminOpBody::AgentPolicyMigrateStart(_) => self.start_policy_migration().await,
-                AdminOpBody::AgentPolicyMigrateCancel(_) => self.cancel_policy_migration().await,
                 AdminOpBody::GitHubAppRelaySlotOpen { .. } => {
                     self.github_apps.relay_slot_open(&self.engine).await
                 }
@@ -1835,11 +1804,7 @@ impl AdminSurface {
         let store = Arc::clone(self.engine.store());
         let binds = Arc::clone(&self.binds);
         let machine = match (&op, &self.fleet_machine) {
-            (
-                AdminOpBody::AgentPolicyMigrateDryRun(_)
-                | AdminOpBody::GitHubAppManifestPrepare { .. },
-                Some(machine),
-            ) => Some(machine.clone()),
+            (AdminOpBody::GitHubAppManifestPrepare { .. }, Some(machine)) => Some(machine.clone()),
             _ => None,
         };
         let new_app_agent = match &op {
@@ -2046,83 +2011,6 @@ impl AdminSurface {
     /// record, then an outbound post-step (a send's delivery, only after its commit). A
     /// send has all three; a resume only redelivers. Every outbound call of one op
     /// shares the budget started at admission, including waits for the record lock.
-    async fn start_policy_migration(&self) -> AdminOutcome {
-        let unavailable = || refused("grant_cards_unavailable", "transient", None);
-        let (Some(outbound), Some(cards)) = (self.home.outbound(), self.phone_requests.get())
-        else {
-            return unavailable();
-        };
-        let catalog = outbound
-            .control_request(
-                &serde_json::json!({"op":"catalog.list"}),
-                self.federation_budget,
-            )
-            .await;
-        if !catalog.as_ref().is_ok_and(grant_cards_advertised) {
-            return unavailable();
-        }
-        let subject_names = catalog.as_ref().is_ok_and(subject_names_advertised);
-        let machine = self.fleet_machine.as_deref();
-        match Arc::clone(cards)
-            .start_policy_migration(self.engine.store(), outbound, machine, subject_names)
-            .await
-        {
-            Ok(result) => AdminOutcome::Ok(result),
-            Err(error) => store_err(error),
-        }
-    }
-
-    async fn policy_migration_status(&self) -> AdminOutcome {
-        let store = self.engine.store();
-        let attempts = match self.phone_requests.get() {
-            Some(cards) => {
-                cards
-                    .withdraw_migration_cards(
-                        store,
-                        self.home.outbound(),
-                        None,
-                        Some(tokio::time::Instant::now() + self.federation_budget),
-                    )
-                    .await
-            }
-            None => Vec::new(),
-        };
-        let store = Arc::clone(store);
-        match tokio::task::spawn_blocking(move || {
-            store.migration_status(crate::secret_phone::wall_now_ms())
-        })
-        .await
-        {
-            Ok(Ok(mut status)) => {
-                status.record_withdrawal_attempts(attempts);
-                AdminOutcome::Ok(serde_json::json!(status))
-            }
-            Ok(Err(error)) => store_err(error),
-            Err(_) => store_err(StoreOpError::PolicyMigrationStoreUnavailable),
-        }
-    }
-
-    async fn cancel_policy_migration(&self) -> AdminOutcome {
-        let store = Arc::clone(self.engine.store());
-        let grant_id =
-            match tokio::task::spawn_blocking(move || store.cancel_policy_migration()).await {
-                Ok(Ok(grant_id)) => grant_id,
-                Ok(Err(error)) => return store_err(error),
-                Err(_) => return store_err(StoreOpError::PolicyMigrationStoreUnavailable),
-            };
-        if let Some(cards) = self.phone_requests.get() {
-            cards
-                .withdraw_migration_cards(
-                    self.engine.store(),
-                    self.home.outbound(),
-                    Some(&grant_id),
-                    None,
-                )
-                .await;
-        }
-        AdminOutcome::Ok(serde_json::json!({"phase": "none"}))
-    }
-
     async fn dispatch_federation(
         &self,
         op: AdminOpBody,
@@ -2485,31 +2373,6 @@ fn member_grant_shape(
     }
 }
 
-pub(crate) fn grant_cards_advertised(catalog: &serde_json::Value) -> bool {
-    cingulate_provides(catalog, "grant-payload-v2/v1")
-}
-
-/// Whether this computer's Approvals accepts `grant.subject_names` on a grant card. An
-/// Approvals without the capability refuses a filing that carries the member.
-pub(crate) fn subject_names_advertised(catalog: &serde_json::Value) -> bool {
-    cingulate_provides(catalog, "grant-subject-names/v1")
-}
-
-fn cingulate_provides(catalog: &serde_json::Value, capability: &str) -> bool {
-    catalog
-        .get("modules")
-        .and_then(serde_json::Value::as_array)
-        .is_some_and(|modules| {
-            modules.iter().any(|entry| {
-                entry["module_id"] == "cingulate"
-                    && entry
-                        .pointer("/capabilities/provides")
-                        .and_then(serde_json::Value::as_array)
-                        .is_some_and(|provides| provides.iter().any(|c| c == capability))
-            })
-        })
-}
-
 /// A refusal in the `code/class` shape the admin route answers with, naming the member
 /// whose operator must fix it when there is one.
 pub(crate) fn refused(code: &str, class: &str, remedy_member: Option<&str>) -> AdminOutcome {
@@ -2636,10 +2499,7 @@ fn store_err(e: StoreOpError) -> AdminOutcome {
     if matches!(e, StoreOpError::MemberGrantSharingSwitch { .. }) {
         return AdminOutcome::Refused(format!("member_grant_sharing_switch/permanent: {e}"));
     }
-    if matches!(
-        e,
-        StoreOpError::RemoteRecordHomeWatch { .. } | StoreOpError::PolicyMigrationRefused { .. }
-    ) {
+    if matches!(e, StoreOpError::RemoteRecordHomeWatch { .. }) {
         return AdminOutcome::Refused(e.to_string());
     }
     // Refusals `apply` names with their own code (`<code>: <why>`) keep it in front,
@@ -2671,8 +2531,6 @@ fn store_err(e: StoreOpError) -> AdminOutcome {
             | StoreOpError::SecretKeyUnusable(_)
             | StoreOpError::PolicyRootProtected
             | StoreOpError::GitHubAppCompanionProtected
-            | StoreOpError::PolicyRootExists
-            | StoreOpError::PolicyRootEstablished
             | StoreOpError::PolicyRootAbsent
             | StoreOpError::SigningKeyNotFound
             | StoreOpError::NotSigningKey
@@ -2814,7 +2672,7 @@ mod tests {
         assert!(message
             .contains("ck callosum share 648aa5c579fb30f38af744d97d6ec840 claustrum/vault off"));
     }
-    use cortexkit_store::{open_sqlite, Isolation, StorageBackend, StorageDescriptor};
+    use cortexkit_store::{Isolation, StorageBackend, StorageDescriptor};
     use credentials_core::audit::{AuditCtx, AuditOp};
     use credentials_core::key::{MasterKey, MASTER_KEY_LEN};
     use credentials_core::record::{CredentialKind, RecordIdentity, VaultRecord};
@@ -3123,7 +2981,8 @@ mod tests {
             if let Some(reply) = reply {
                 StandIn::attach(&r.admin, reply, None);
             }
-            let body = json!({"op":"admin.manifest_one_tap_set","v":2,"enabled":true}).to_string();
+            let body =
+                json!({"op":"admin.secret_desktop_confirm_set","v":2,"enabled":true}).to_string();
             let (tag, _) = challenge_and_sign(&r, 5, &body);
             let before = r.store.audit_tip().unwrap();
             assert_eq!(
@@ -3214,7 +3073,7 @@ mod tests {
             },
         );
         let tip = r.store.audit_tip().unwrap();
-        for op in ["admin.policy_root_init", "admin.policy_root_show"] {
+        for op in ["admin.policy_root_show"] {
             let body = serde_json::json!({"op":op,"v":1}).to_string();
             let (tag, _) = challenge_and_sign(&r, 5, &body);
             let scoped = r.admin.execute(6, body.as_bytes(), &tag).await;
@@ -3234,22 +3093,6 @@ mod tests {
         assert!(
             matches!(absent, AdminOutcome::Refused(message) if message.starts_with("policy_root_absent/permanent: "))
         );
-        let init = r#"{"op":"admin.policy_root_init","v":1}"#;
-        let (tag, _) = challenge_and_sign(&r, 5, init);
-        let AdminOutcome::Ok(initialized) = r.admin.execute(5, init.as_bytes(), &tag).await else {
-            panic!("authenticated init must succeed");
-        };
-        assert_eq!(initialized["credential_id"], "signing:policy-root:1");
-        let tip = r.store.audit_tip().unwrap();
-        let (tag, _) = challenge_and_sign(&r, 5, show);
-        let shown = r.admin.execute(5, show.as_bytes(), &tag).await;
-        assert!(matches!(shown, AdminOutcome::Ok(result) if result == initialized));
-        let (tag, _) = challenge_and_sign(&r, 5, init);
-        let exists = r.admin.execute(5, init.as_bytes(), &tag).await;
-        assert!(
-            matches!(exists, AdminOutcome::Refused(message) if message.starts_with("policy_root_exists/permanent: "))
-        );
-        assert_eq!(r.store.audit_tip().unwrap(), tip);
     }
 
     #[tokio::test]
@@ -3262,9 +3105,19 @@ mod tests {
                 module_id: "test".into(),
             },
         );
+        let record = VaultRecord::new_static(
+            CredentialKind::SigningKey,
+            "test",
+            crate::tests::test_ed25519_pem().into_bytes(),
+            None,
+        );
+        let id = credentials_core::store::GH_MANIFEST_ROOT_KEY_ID;
+        r.store
+            .put_policy_root_for_tests(id, &record, AuditCtx::admin(AuditOp::Put))
+            .unwrap();
         let root = credentials_core::admin_ops::apply(
             &r.store,
-            AdminOpBody::PolicyRootInit { v: 1 },
+            AdminOpBody::PolicyRootShow { v: 1 },
             "test",
             credentials_core::admin_approval::ApprovalContext::Exempt,
         )
@@ -4833,200 +4686,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn policy_migration_dry_run_uses_both_admin_gates_and_accepts_no_machine_argument() {
-        let r = rig(229);
-        r.admin.record_bind(5, Principal::Direct);
-        r.admin.record_bind(
-            6,
-            Principal::Reserved {
-                module_id: "test".into(),
-            },
-        );
-        let body = br#"{"op":"admin.agent_policy_migrate_dry_run","v":2}"#;
-        let extra = r#"{"op":"admin.agent_policy_migrate_dry_run","v":2,"machine_id":"not-from-the-daemon"}"#;
-        let tip = r.store.audit_tip().unwrap();
-        let (tag, _) = challenge_and_sign(&r, 5, extra);
-        assert!(matches!(r.admin.execute(6, extra.as_bytes(), &tag).await,
-            AdminOutcome::Refused(message) if message == "admin ops require a direct bind"));
-        assert!(
-            matches!(r.admin.execute(5, extra.as_bytes(), &"00".repeat(tag.len() / 2)).await,
-            AdminOutcome::Refused(message) if message == "auth failed")
-        );
-        let (tag, _) = challenge_and_sign(&r, 5, extra);
-        assert!(matches!(r.admin.execute(5, extra.as_bytes(), &tag).await,
-            AdminOutcome::Refused(message) if message.contains("admin op body not decodable")));
-        let (tag, _) = challenge_and_sign(&r, 5, std::str::from_utf8(body).unwrap());
-        assert!(matches!(r.admin.execute(5, body, &tag).await,
-            AdminOutcome::Refused(message) if message == "policy_not_converged/permanent: no stored Fonso policy"));
-        assert_eq!(r.store.audit_tip().unwrap(), tip);
-    }
-
-    #[tokio::test]
-    async fn policy_migration_status_requires_both_admin_gates_and_closed_v2_body() {
-        let r = rig(231);
-        r.admin.record_bind(5, Principal::Direct);
-        r.admin.record_bind(
-            6,
-            Principal::Reserved {
-                module_id: "test".into(),
-            },
-        );
-        let body = r#"{"op":"admin.agent_policy_migrate_status","v":2}"#;
-        let tip = r.store.audit_tip().unwrap();
-        let (tag, _) = challenge_and_sign(&r, 5, body);
-        assert!(matches!(r.admin.execute(6, body.as_bytes(), &tag).await,
-            AdminOutcome::Refused(message) if message == "admin ops require a direct bind"));
-        assert!(
-            matches!(r.admin.execute(5, body.as_bytes(), &"00".repeat(tag.len() / 2)).await,
-            AdminOutcome::Refused(message) if message == "auth failed")
-        );
-        let extra = r#"{"op":"admin.agent_policy_migrate_status","v":2,"retry":false}"#;
-        let (tag, _) = challenge_and_sign(&r, 5, extra);
-        assert!(matches!(r.admin.execute(5, extra.as_bytes(), &tag).await,
-            AdminOutcome::Refused(message) if message.contains("admin op body not decodable")));
-        let (tag, _) = challenge_and_sign(&r, 5, body);
-        let first = serde_json::from_str::<serde_json::Value>(include_str!(
-            "../tests/fixtures/policy_migration_status.json"
-        ))
-        .unwrap()[0]
-            .clone();
-        assert!(matches!(r.admin.execute(5, body.as_bytes(), &tag).await,
-            AdminOutcome::Ok(status) if status == first));
-        assert_eq!(r.store.audit_tip().unwrap(), tip);
-    }
-
-    #[tokio::test]
-    async fn policy_migration_start_and_cancel_require_gates_and_closed_v2_bodies() {
-        let r = rig(230);
-        r.admin.record_bind(5, Principal::Direct);
-        r.admin.record_bind(
-            6,
-            Principal::Reserved {
-                module_id: "test".into(),
-            },
-        );
-        let tip = r.store.audit_tip().unwrap();
-        for (verb, expected) in [
-            ("start", "grant_cards_unavailable/transient"),
-            ("cancel", "not_frozen/permanent"),
-        ] {
-            let op = format!("admin.agent_policy_migrate_{verb}");
-            let extra = serde_json::json!({"op":op,"v":2,"advertised":true}).to_string();
-            let (tag, _) = challenge_and_sign(&r, 5, &extra);
-            assert!(matches!(r.admin.execute(6, extra.as_bytes(), &tag).await,
-                AdminOutcome::Refused(message) if message == "admin ops require a direct bind"));
-            assert!(
-                matches!(r.admin.execute(5, extra.as_bytes(), &"00".repeat(tag.len() / 2)).await,
-                AdminOutcome::Refused(message) if message == "auth failed")
-            );
-            let (tag, _) = challenge_and_sign(&r, 5, &extra);
-            assert!(matches!(r.admin.execute(5, extra.as_bytes(), &tag).await,
-                AdminOutcome::Refused(message) if message.contains("admin op body not decodable")));
-            let body = serde_json::json!({"op":op,"v":2}).to_string();
-            let (tag, _) = challenge_and_sign(&r, 5, &body);
-            assert!(matches!(r.admin.execute(5, body.as_bytes(), &tag).await,
-                AdminOutcome::Refused(message) if message == expected));
-        }
-        assert_eq!(r.store.audit_tip().unwrap(), tip);
-    }
-
-    #[tokio::test]
-    async fn signing_operations_refuse_before_any_confirmation_on_a_vault_with_cards() {
-        let r = rig(232);
-        r.admin.record_bind(5, Principal::Direct);
-        r.store.set_authorization_mode_for_test("grants").unwrap();
-        let tip = r.store.audit_tip().unwrap();
-        for body in [
-            serde_json::json!({"op":"admin.manifest_import","v":2,
-                "envelope":{"key_id":"k","manifest_bytes":"{}","signature":"s"}}),
-            serde_json::json!({"op":"admin.manifest_sign","v":2,"manifest_bytes":"{}","approver":"a"}),
-            serde_json::json!({"op":"admin.manifest_one_tap_set","v":2,"enabled":true}),
-            serde_json::json!({"op":"admin.agent_policy_sign","v":2,"policy_bytes":"{}",
-                "manifest_version":1,"approver":"a"}),
-            serde_json::json!({"op":"admin.agent_policy_derive","v":2,"manifest_version":1,
-                "identities":{}}),
-            serde_json::json!({"op":"admin.agent_policy_migrate_dry_run","v":2}),
-            serde_json::json!({"op":"admin.agent_policy_migrate_start","v":2}),
-        ] {
-            let text = body.to_string();
-            let (tag, _) = challenge_and_sign(&r, 5, &text);
-            assert!(
-                matches!(r.admin.execute(5, text.as_bytes(), &tag).await,
-                    AdminOutcome::Refused(message) if message == "grants_mode/permanent"),
-                "{text}"
-            );
-        }
-        assert_eq!(r.store.audit_tip().unwrap(), tip);
-    }
-
-    #[test]
-    fn policy_migration_requires_the_exact_cingulate_catalog_advertisement() {
-        let catalog = |module, cap| {
-            serde_json::json!({"modules":[
-                {"module_id":module, "capabilities":{"provides":[cap]}}
-            ]})
-        };
-        assert!(grant_cards_advertised(&catalog(
-            "cingulate",
-            "grant-payload-v2/v1"
-        )));
-        assert!(!grant_cards_advertised(&catalog(
-            "cingulate",
-            "grant-card/v1"
-        )));
-        assert!(!grant_cards_advertised(&catalog(
-            "other-module",
-            "grant-payload-v2/v1"
-        )));
-        assert!(!grant_cards_advertised(&serde_json::json!({"modules":[]})));
-
-        assert!(subject_names_advertised(&catalog(
-            "cingulate",
-            "grant-subject-names/v1"
-        )));
-        for unusable in [
-            catalog("cingulate", "grant-payload-v2/v1"),
-            catalog("other-module", "grant-subject-names/v1"),
-            serde_json::json!({"modules":[{"module_id":"cingulate"}]}),
-            serde_json::Value::Null,
-        ] {
-            assert!(!subject_names_advertised(&unusable), "{unusable}");
-        }
-    }
-
-    #[tokio::test]
-    async fn agent_policy_derive_refuses_mismatched_rules_release_schema() {
-        use serde_json::{json, Value};
-
-        let r = rig(50);
-        r.admin.record_bind(5, Principal::Direct);
-        let tip = r.store.audit_tip().unwrap();
-        let mut body = json!({
-            "op": "admin.agent_policy_derive", "v": 3, "manifest_version": 42, "identities": {},
-        });
-        for (version, release) in [(3, None), (2, Some("cortexkit-defaults-2026.11.2"))] {
-            body["v"] = json!(version);
-            if let Some(release) = release {
-                body["rules_release"] = json!(release);
-            }
-            let raw = body.to_string();
-            let (tag, _) = challenge_and_sign(&r, 5, &raw);
-            assert!(matches!(
-                r.admin.execute(5, raw.as_bytes(), &tag).await,
-                AdminOutcome::Refused(message) if message.contains("unsupported admin op schema")
-            ));
-        }
-        body["rules_release"] = Value::Null;
-        let raw = body.to_string();
-        let (tag, _) = challenge_and_sign(&r, 5, &raw);
-        assert!(matches!(
-            r.admin.execute(5, raw.as_bytes(), &tag).await,
-            AdminOutcome::Refused(message) if message.contains("admin op body not decodable")
-        ));
-        assert_eq!(r.store.audit_tip().unwrap(), tip);
-    }
-
-    #[tokio::test]
     async fn oversize_body_is_refused_before_mac_work() {
         let r = rig(9);
         r.admin.record_bind(5, Principal::Direct);
@@ -5067,234 +4726,6 @@ mod tests {
             "a body one byte over the cap must be refused for its size"
         );
         assert!(r.store.get("apikey:over-cap").is_err());
-    }
-
-    #[tokio::test]
-    async fn github_binding_admin_authenticates_preview_and_fences_the_confirmed_base() {
-        use credentials_core::admin_ops::{
-            apply, GitHubBindingBase, GitHubBindingChange, ADMIN_OP_SCHEMA_V1, ADMIN_OP_SCHEMA_V2,
-        };
-        use serde_json::json;
-
-        let r = rig(49);
-        r.admin.record_bind(5, Principal::Direct);
-        let v = ADMIN_OP_SCHEMA_V2;
-        let root = apply(
-            &r.store,
-            AdminOpBody::PolicyRootInit {
-                v: ADMIN_OP_SCHEMA_V1,
-            },
-            "test",
-            credentials_core::admin_approval::ApprovalContext::Exempt,
-        )
-        .unwrap();
-        let manifest_bytes = serde_json::to_string_pretty(&json!({
-            "manifest_version":41,"issued_at_unix_secs":1,"bindings":{"Org/R":"worker"}
-        }))
-        .unwrap()
-            + "\n";
-        apply(
-            &r.store,
-            AdminOpBody::ManifestSign {
-                v,
-                manifest_bytes,
-                approver: "tester".into(),
-            },
-            "test",
-            credentials_core::admin_approval::ApprovalContext::Exempt,
-        )
-        .unwrap();
-        let policy_bytes = json!({
-            "bindings":[{"agent":"worker","identity":"github_app:worker","resources":["org/r"],"service":"github"}],
-            "issued_at_unix_secs":1,"root_key_id":root["key_id"],"rule_sets":{},"schema":"ck-agent-policy/v1","version":1
-        }).to_string();
-        apply(
-            &r.store,
-            AdminOpBody::AgentPolicySign {
-                v,
-                policy_bytes,
-                manifest_version: 41,
-                approver: "tester".into(),
-            },
-            "test",
-            credentials_core::admin_approval::ApprovalContext::Exempt,
-        )
-        .unwrap();
-
-        let invoke = |op: AdminOpBody| {
-            let r = &r;
-            async move {
-                let bytes = String::from_utf8(op.to_bytes().unwrap()).unwrap();
-                let (tag, _) = challenge_and_sign(r, 5, &bytes);
-                r.admin.execute(5, bytes.as_bytes(), &tag).await
-            }
-        };
-        let change = GitHubBindingChange::Remove {
-            repo: "org/r".into(),
-        };
-        let preview = AdminOpBody::GitHubBindingPreview {
-            v,
-            change: change.clone(),
-        };
-        let bytes = preview.to_bytes().unwrap();
-        let _ = r.admin.challenge(5);
-        assert!(matches!(r.admin.execute(5, &bytes, &"00".repeat(32)).await,
-            AdminOutcome::Refused(reason) if reason == "auth failed"));
-        let before = r.store.audit_tip().unwrap();
-        let AdminOutcome::Ok(preview) = invoke(preview).await else {
-            panic!("authenticated preview refused")
-        };
-        assert_eq!(r.store.audit_tip().unwrap(), before);
-        let base: GitHubBindingBase = serde_json::from_value(preview["base"].clone()).unwrap();
-        let wrong = GitHubBindingBase {
-            policy_version: 100,
-            ..base
-        };
-        assert!(
-            matches!(invoke(AdminOpBody::GitHubBindingCommit { v, change: change.clone(), base: wrong }).await,
-            AdminOutcome::Refused(reason) if reason.starts_with("stale_base/permanent:"))
-        );
-        assert_eq!(r.store.audit_tip().unwrap(), before);
-        let AdminOutcome::Ok(result) =
-            invoke(AdminOpBody::GitHubBindingCommit { v, change, base }).await
-        else {
-            panic!("authenticated commit refused")
-        };
-        assert_eq!(result["change"], preview);
-        assert_eq!(result["manifest"]["version"], 42);
-        assert_eq!(result["policy"]["version"], 2);
-    }
-
-    #[tokio::test]
-    async fn agent_policy_admin_size_layers_online_and_under_the_offline_lease() {
-        use credentials_core::admin_ops::{apply, ADMIN_OP_SCHEMA_V2};
-        use credentials_core::agent_policy::{AgentPolicy, MAX_POLICY_DOCUMENT_BYTES};
-        use credentials_core::signing::{public_key_ed25519, MAX_SIGN_PAYLOAD};
-        use serde_json::json;
-
-        let seed = 12;
-        let r = rig(seed);
-        r.admin.record_bind(5, Principal::Direct);
-        let pem = crate::tests::test_ed25519_pem();
-        let key_id = public_key_ed25519(&pem).unwrap().key_id;
-        r.store
-            .put_legacy_manifest_root_for_tests(
-                &VaultRecord::new_static(
-                    CredentialKind::SigningKey,
-                    "operator",
-                    pem.into_bytes(),
-                    None,
-                ),
-                credentials_core::audit::AuditCtx::admin(credentials_core::audit::AuditOp::Put),
-            )
-            .unwrap();
-
-        let policy = |agent: &str| {
-            json!({
-            "schema": "ck-agent-policy/v1", "version": 1, "issued_at_unix_secs": 1,
-            "root_key_id": key_id, "rule_sets": {},
-            "bindings": [{"service": "github", "agent": agent, "identity": "github_app:size", "resources": ["org/r"]}],
-        }).to_string()
-        };
-        let mut agent = "\"".repeat((MAX_SIGN_PAYLOAD - 1024) / 2);
-        let at_limit = MAX_SIGN_PAYLOAD - 19;
-        agent.extend(std::iter::repeat_n('x', at_limit - policy(&agent).len()));
-        let text = policy(&agent);
-        let too_large = policy(&format!("{agent}x"));
-        assert_eq!(text.len(), at_limit);
-        assert_eq!(too_large.len(), at_limit + 1);
-        assert!(AgentPolicy::parse_canonical(text.as_bytes()).is_ok());
-        assert!(AgentPolicy::parse_canonical(too_large.as_bytes()).is_ok());
-
-        let manifest = serde_json::to_string_pretty(&json!({
-            "manifest_version": 42, "issued_at_unix_secs": 1, "bindings": { "Org/R": agent },
-        }))
-        .unwrap()
-            + "\n";
-        apply(
-            &r.store,
-            AdminOpBody::ManifestSign {
-                v: ADMIN_OP_SCHEMA_V2,
-                manifest_bytes: manifest,
-                approver: "owner".into(),
-            },
-            "test",
-            credentials_core::admin_approval::ApprovalContext::Exempt,
-        )
-        .unwrap();
-        let sign = |policy_bytes| AdminOpBody::AgentPolicySign {
-            v: ADMIN_OP_SCHEMA_V2,
-            policy_bytes,
-            manifest_version: 42,
-            approver: "owner".into(),
-        };
-        let op = sign(text.clone());
-        let body = serde_json::to_string(&op).unwrap();
-        assert!(
-            body.len() > MAX_OP_BODY_LEN,
-            "the escaped policy must exceed the online cap"
-        );
-        let tip = r.store.audit_tip().unwrap();
-        let (tag, _) = challenge_and_sign(&r, 5, &body);
-        assert!(matches!(r.admin.execute(5, body.as_bytes(), &tag).await,
-            AdminOutcome::Refused(reason) if reason == "admin op body too large"));
-        assert_eq!(r.store.audit_tip().unwrap(), tip);
-
-        let Rig {
-            _root: root,
-            admin,
-            store,
-            ..
-        } = r;
-        drop(admin);
-        drop(store);
-        let descriptor = StorageDescriptor {
-            module_id: credentials_core::contract::MODULE_ID.into(),
-            storage_namespace: credentials_core::contract::STORAGE_NAMESPACE.into(),
-            isolation: Isolation::Module,
-            backend: StorageBackend::Sqlite {
-                path: root.join("store.db").to_string_lossy().into_owned(),
-            },
-        };
-        let offline = EncryptedStore::open(
-            open_sqlite(&descriptor).unwrap(),
-            MasterKey::from_bytes([seed; MASTER_KEY_LEN]),
-        )
-        .unwrap();
-        let model_overflow = policy(&format!(
-            "{agent}{}",
-            "x".repeat(MAX_POLICY_DOCUMENT_BYTES - at_limit + 1)
-        ));
-        assert_eq!(model_overflow.len(), MAX_POLICY_DOCUMENT_BYTES + 1);
-        for refused in [too_large, model_overflow] {
-            assert!(
-                matches!(apply(&offline, sign(refused), "offline-cli", credentials_core::admin_approval::ApprovalContext::Offline),
-                Err(StoreOpError::Encode(reason)) if reason == "policy_too_large")
-            );
-        }
-        assert_eq!(
-            apply(
-                &offline,
-                AdminOpBody::AgentPolicyList {
-                    v: ADMIN_OP_SCHEMA_V2
-                },
-                "offline-cli",
-                credentials_core::admin_approval::ApprovalContext::Offline
-            )
-            .unwrap()["policies"],
-            json!([])
-        );
-        assert_eq!(offline.audit_tip().unwrap(), tip);
-        assert_eq!(
-            apply(
-                &offline,
-                op,
-                "offline-cli",
-                credentials_core::admin_approval::ApprovalContext::Offline
-            )
-            .unwrap()["envelope"]["policy"],
-            text
-        );
     }
 
     #[tokio::test]

@@ -76,15 +76,6 @@ impl FleetRecordTransaction<'_, '_> {
         Ok(true)
     }
 
-    pub(crate) fn accept_policy_migration_grant(
-        &self,
-        grant: &AcceptedGrant,
-        hash: &str,
-        answer: &RecordAnswer,
-    ) -> rusqlite::Result<bool> {
-        self.accept_bot_grant(grant, hash, answer, GrantProvenance::Card)
-    }
-
     fn accept_bot_grant(
         &self,
         grant: &AcceptedGrant,

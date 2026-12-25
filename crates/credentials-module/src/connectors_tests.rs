@@ -1108,7 +1108,6 @@ mod connectors_contract {
             &surface,
             &admin,
             admin.route_caller(77),
-            None,
         )
         .await
         .unwrap();
@@ -1173,7 +1172,6 @@ mod connectors_contract {
             &surface,
             &admin,
             admin.route_caller(77),
-            None,
         )
         .await
         .unwrap();
@@ -1213,7 +1211,6 @@ mod connectors_contract {
                     &surface,
                     &admin,
                     admin.route_caller(77),
-                    None,
                 )
                 .await
                 .unwrap();
@@ -1302,6 +1299,36 @@ mod connectors_contract {
         }
     }
 
+    #[tokio::test]
+    async fn former_signed_bot_operations_are_indistinguishable_from_unknown() {
+        let (surface, admin, _store) = scoped_rig(244);
+        admin.record_bind_at(99, 1, subc_protocol::Principal::Direct, "");
+        let manifest = manifest("claustrum", None);
+        for method in [
+            "policy.active",
+            "policy.watch",
+            "manifest.watch",
+            "manifest.latest",
+            "manifest.report_active",
+            "manifest.active_status",
+            "manifest.propose_binding",
+            "manifest.approve",
+        ] {
+            assert!(!manifest.operation_delivery.contains_key(method), "{method}");
+            for role in &manifest.provides {
+                if let ProviderRole::ManagementSurface { operations, .. } = role {
+                    assert!(!operations.iter().any(|op| op.name == method), "{method}");
+                }
+            }
+            let (kind, body) = routed_reply(&surface, &admin, 99, method, json!({})).await;
+            assert_eq!(kind, FrameType::Error, "{method}");
+            assert_eq!(
+                serde_json::from_slice::<serde_json::Value>(&body).unwrap(),
+                json!({"code":"unknown_method","message":format!("unknown method '{method}'")})
+            );
+        }
+    }
+
     #[test]
     fn declared_manifest_classifies_every_operation_and_addressing_form() {
         let manifest = manifest("claustrum", None);
@@ -1360,7 +1387,6 @@ mod connectors_contract {
                 | "connect.describe"
                 | "secret.approve"
                 | "secret.approve_batch"
-                | "manifest.approve"
                 | "secret.list"
                 | "secret.delete"
                 | "secret.revoke_grant"
@@ -1368,19 +1394,10 @@ mod connectors_contract {
                 | "secret.use"
                 | "secret.targets"
                 | "secret.ssh_sign"
-                | "manifest.propose_binding"
                 | "manifest.propose_bindings"
                 | "manifest.propose_groups"
-                | "manifest.latest"
-                | "manifest.watch"
-                | "manifest.report_active"
-                | "manifest.active_status"
-                | "policy.active"
-                | "policy.watch"
                 | "bot_grants.active"
                 | "bot_grants.watch"
-                | "federation.manifest_latest"
-                | "federation.manifest_watch"
                 | "secret.request_flow_approval"
                 | "secret.revoke_flow_grants"
                 | "secret.flow_install_status"
@@ -2791,7 +2808,7 @@ mod connectors_contract {
             serde_json::to_vec(&json!({"method":"connectors.watch","params":{}})).unwrap(),
         )
         .unwrap();
-        dispatch_route_request(frame, &tx, &surface, &admin, admin.route_caller(77), None)
+        dispatch_route_request(frame, &tx, &surface, &admin, admin.route_caller(77))
             .await
             .unwrap();
         let first: serde_json::Value =
@@ -3341,7 +3358,7 @@ mod connectors_contract {
             serde_json::to_vec(&json!({"method":"connectors.watch","params":{}})).unwrap(),
         )
         .unwrap();
-        dispatch_route_request(frame, &tx, &surface, &admin, admin.route_caller(77), None)
+        dispatch_route_request(frame, &tx, &surface, &admin, admin.route_caller(77))
             .await
             .unwrap();
         assert_eq!(rx.recv().await.unwrap().header.ty, FrameType::StreamData);

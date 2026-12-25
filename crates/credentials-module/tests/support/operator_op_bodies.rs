@@ -10,7 +10,6 @@ pub(super) fn bodies() -> Vec<(Value, bool)> {
         VaultRecord::new_static(CredentialKind::ApiKey, "fixture", b"inert".to_vec(), None);
     let grant = json!({"principal_id":"fixture","credential_prefix":id,"operation":"read"});
     let grant_v2 = json!({"principal_kind":"reserved","principal_id":"fixture","selector_kind":"exact","selector":id,"operation":"read"});
-    let binding = json!({"action":"remove","repo":"fixture/repo"});
     let member = "fed-computer:00000000000000000000000000000001";
     let member_grant = json!({"member":member,"operation":"remote_read","selector":{"kind":"exact","selector":id}});
     let allowed = [
@@ -63,25 +62,6 @@ pub(super) fn bodies() -> Vec<(Value, bool)> {
         ("signing_public_key", json!({"id":id})),
         ("ssh_key_agent_allow", json!({"id":id,"targets":[]})),
         ("ssh_key_agent_deny", json!({"id":id})),
-        (
-            "manifest_import",
-            json!({"envelope":{"key_id":"fixture","manifest_bytes":"","signature":""}}),
-        ),
-        (
-            "manifest_sign",
-            json!({"manifest_bytes":"","approver":"fixture"}),
-        ),
-        ("manifest_export", json!({"version":1})),
-        ("manifest_list", json!({})),
-        ("manifest_retire_machine", json!({"member_id":member})),
-        ("manifest_one_tap_set", json!({"enabled":true})),
-        ("manifest_one_tap_status", json!({})),
-        ("github_binding_preview", json!({"change":binding})),
-        (
-            "github_binding_commit",
-            json!({"change":binding,"base":{"manifest_version":1,"policy_version":1}}),
-        ),
-        ("policy_root_init", json!({})),
         ("policy_root_show", json!({})),
         ("github_app_manifest_prepare", json!({"agent":"fixture"})),
         ("github_app_install_check", json!({"agent":"fixture"})),
@@ -92,24 +72,9 @@ pub(super) fn bodies() -> Vec<(Value, bool)> {
         ),
         ("github_app_relay_retry", json!({"slug":"fixture"})),
         ("github_app_webhook_rotate", json!({"slug":"fixture"})),
-        ("github_app_record_fonsos", json!({"dry_run":true})),
-        (
-            "agent_policy_sign",
-            json!({"policy_bytes":"","manifest_version":1,"approver":"fixture"}),
-        ),
-        ("agent_policy_list", json!({})),
-        ("agent_policy_migrate_dry_run", json!({})),
-        ("agent_policy_migrate_status", json!({})),
-        ("agent_policy_migrate_start", json!({})),
-        ("agent_policy_migrate_cancel", json!({})),
         ("secret_switch_dry_run", json!({"confirmed_readers":[]})),
         ("secret_switch_status", json!({})),
         ("secret_switch_start", json!({"confirmed_readers":[]})),
-        ("agent_policy_export", json!({"version":1})),
-        (
-            "agent_policy_derive",
-            json!({"manifest_version":1,"identities":{}}),
-        ),
         (
             "store",
             json!({"id":id,"record":record,"audit_op":"put","mode":{"kind":"create"}}),

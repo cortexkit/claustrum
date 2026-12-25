@@ -1,6 +1,6 @@
 //! Real starts of the frame loop on one home directory, with the test as the service.
 
-use std::{path::PathBuf, time::Duration};
+use std::path::PathBuf;
 
 use cortexkit_store::{open_sqlite, Isolation, StorageBackend, StorageDescriptor};
 use credentials_core::{
@@ -17,8 +17,6 @@ use super::*;
 use crate::{
     tests::federation_fixture_support as transport_support, Egress, ModuleConfig, ModuleError,
 };
-
-const ASKS: &[&str] = &["policy_root.get"];
 
 /// A computer's vault directory. It outlives the starts, as on a real computer.
 pub(crate) struct Home {
@@ -103,17 +101,6 @@ impl Home {
             .unwrap()
     }
 
-    fn switches(&self) -> i64 {
-        rusqlite::Connection::open(self.path())
-            .unwrap()
-            .query_row(
-                "SELECT count(*) FROM audit_log WHERE op = 'agent_policy_switch'",
-                [],
-                |row| row.get(0),
-            )
-            .unwrap()
-    }
-
     async fn start(&self, ops: &[&str], gated: bool) -> Start {
         let nobody = self.root.join("no-outbound-daemon");
         self.start_on(ops, gated, None, nobody).await
@@ -172,15 +159,6 @@ impl Home {
         start.send(FrameType::HelloAck, 1, ack).await;
         start
     }
-
-    /// One start that is told that no root is pinned, then a clean stop.
-    pub(crate) async fn start_once_without_a_root(&self) {
-        let mut start = self.start(ASKS, false).await;
-        let ask = start.asked().await;
-        start.answer(&ask, no_root()).await;
-        start.serves_routes().await;
-        start.stop().await;
-    }
 }
 
 pub(crate) struct Start {
@@ -205,20 +183,6 @@ impl Start {
         };
         let frame = Frame::build(ty, crate::control_flags(), 0, 0, corr, body).unwrap();
         write_frame(&mut self.wire, &frame).await.unwrap();
-    }
-
-    async fn asked(&mut self) -> Frame {
-        let ask = self.recv().await;
-        assert_eq!(ask.header.ty, FrameType::Request);
-        assert_eq!(
-            serde_json::from_slice::<Value>(&ask.body).unwrap(),
-            json!({"op": "policy_root.get"})
-        );
-        ask
-    }
-
-    async fn answer(&mut self, ask: &Frame, (ty, body): (FrameType, Value)) {
-        self.send(ty, ask.header.corr, body).await;
     }
 
     async fn bind(&mut self) {
@@ -246,7 +210,7 @@ impl Start {
         );
     }
 
-    /// The next frame after the bind is its answer, so the start asked nothing (more).
+    /// The next frame after the bind is its answer; startup asks no service question.
     pub(crate) async fn serves_routes(&mut self) {
         self.bind().await;
         self.bound().await;
@@ -263,152 +227,18 @@ impl Start {
     }
 }
 
-fn no_root() -> (FrameType, Value) {
-    let body = json!({"op": "policy_root.get", "pin": null, "generation": 0});
-    (FrameType::Response, body)
-}
-
 #[tokio::test(start_paused = true)]
-async fn a_fresh_home_has_cards_before_the_first_route_is_served() {
+async fn startup_records_grants_before_serving_the_first_route_without_asking_for_a_root() {
     let home = Home::new();
-    let mut start = home.start(ASKS, false).await;
-    let ask = start.asked().await;
-    // While the question is open the vault answers probes, but binds no route. The frame
-    // loop would finish the bind before the health check that follows it.
-    start.bind().await;
-    start
-        .send(FrameType::Request, 900, json!({"op": "health.check"}))
-        .await;
-    let health = start.recv().await;
-    assert_eq!(
-        (health.header.ty, health.header.corr),
-        (FrameType::Response, 900)
-    );
-    assert_eq!(home.mode(), None);
-    start.answer(&ask, no_root()).await;
-    start.bound().await;
-    assert_eq!(home.mode().as_deref(), Some("grants"));
-    start.stop().await;
-
-    let mut second = home.start(ASKS, false).await;
-    second.serves_routes().await;
-    second.stop().await;
-    assert_eq!(home.switches(), 1);
-}
-
-#[tokio::test(start_paused = true)]
-async fn a_start_with_the_config_gate_asks_after_the_first_delivery() {
-    let home = Home::new();
-    let mut start = home.start(ASKS, true).await;
-    let declare = start.recv().await;
-    let refusal = json!(subc_protocol::ErrorBody::new("test_refusal", "test"));
-    start.answer(&declare, (FrameType::Error, refusal)).await;
-    let ask = start.asked().await;
-    start.answer(&ask, no_root()).await;
-    start.serves_routes().await;
-    assert_eq!(home.mode().as_deref(), Some("grants"));
-    start.stop().await;
-}
-
-#[tokio::test(start_paused = true)]
-async fn a_pinned_root_or_no_clean_answer_keeps_the_mode_and_the_next_start_asks_again() {
-    let home = Home::new();
-    let pin = json!({"key_id": "0123456789abcdef", "public_key_hex": "00".repeat(32),
-        "retired_key_ids": []});
-    let response = |body| (FrameType::Response, body);
-    for (why, reply) in [
-        (
-            "a pinned root",
-            response(json!({"op": "policy_root.get", "pin": pin, "generation": 3})),
-        ),
-        (
-            "a refusal",
-            (
-                FrameType::Error,
-                json!(subc_protocol::ErrorBody::new("config_unavailable", "test")),
-            ),
-        ),
-        ("another reply", response(json!({"op": "catalog.update"}))),
-        (
-            "a reply without the pin",
-            response(json!({"op": "policy_root.get", "generation": "0"})),
-        ),
-    ] {
-        let mut start = home.start(ASKS, false).await;
-        let ask = start.asked().await;
-        start.answer(&ask, reply).await;
+    for previous in [None, Some("policy"), Some("unknown")] {
+        drop(home.open().await);
+        home.sql("DELETE FROM settings WHERE name = 'authorization.mode'");
+        if let Some(previous) = previous {
+            home.sql(&format!("INSERT INTO settings (name, value, updated_at_ms) VALUES ('authorization.mode', '{previous}', 1)"));
+        }
+        let mut start = home.start(&["policy_root.get"], false).await;
         start.serves_routes().await;
+        assert_eq!(home.mode().as_deref(), Some("grants"));
         start.stop().await;
-        assert_eq!((home.mode(), home.switches()), (None, 0), "{why}");
     }
-
-    let mut silent = home.start(ASKS, false).await;
-    let ask = silent.asked().await;
-    tokio::time::advance(crate::federation::ADMIN_OP_BUDGET + Duration::from_millis(1)).await;
-    silent.serves_routes().await;
-    // An answer that comes too late changes nothing.
-    silent.answer(&ask, no_root()).await;
-    silent.send(FrameType::Ping, 901, Value::Null).await;
-    assert_eq!(silent.recv().await.header.ty, FrameType::Pong);
-    silent.stop().await;
-    assert_eq!(home.mode(), None);
-
-    let mut names_nothing = home.start(&[], false).await;
-    names_nothing.serves_routes().await;
-    names_nothing.stop().await;
-    assert_eq!(home.mode(), None);
-
-    home.start_once_without_a_root().await;
-    assert_eq!(
-        (home.mode().as_deref(), home.switches()),
-        (Some("grants"), 1)
-    );
-}
-
-/// Otherwise a new computer with such a service would keep waiting for a signed policy that
-/// nobody can make any more, and its bots would never get a permission.
-#[tokio::test(start_paused = true)]
-async fn a_service_without_policy_roots_gives_a_new_vault_approval_cards_without_a_question() {
-    let home = Home::new();
-    let mut start = home.start(&["operator.confirm"], false).await;
-    start.serves_routes().await;
-    start.stop().await;
-    assert_eq!(
-        (home.mode().as_deref(), home.switches()),
-        (Some("grants"), 1)
-    );
-}
-
-#[tokio::test(start_paused = true)]
-async fn a_vault_with_an_app_without_a_fonso_does_not_ask_and_keeps_its_mode() {
-    let home = Home::new();
-    let record = credentials_core::record::VaultRecord::new_static(
-        credentials_core::record::CredentialKind::ApiKey,
-        "test",
-        b"key".to_vec(),
-        None,
-    );
-    home.open()
-        .await
-        .create("github_app:by-hand", &record)
-        .unwrap();
-    let mut start = home.start(ASKS, false).await;
-    start.serves_routes().await;
-    start.stop().await;
-    assert_eq!((home.mode(), home.switches()), (None, 0));
-}
-
-#[tokio::test(start_paused = true)]
-async fn a_failed_write_does_not_stop_the_start() {
-    let home = Home::new();
-    drop(home.open().await);
-    home.sql(
-        "CREATE TRIGGER refuse_mode BEFORE INSERT ON settings WHEN NEW.name = 'authorization.mode'
-         BEGIN SELECT RAISE(ABORT, 'test write failure'); END;",
-    );
-    home.start_once_without_a_root().await;
-    assert_eq!((home.mode(), home.switches()), (None, 0));
-    home.sql("DROP TRIGGER refuse_mode;");
-    home.start_once_without_a_root().await;
-    assert_eq!(home.mode().as_deref(), Some("grants"));
 }

@@ -147,10 +147,9 @@ async fn accepted_group_reserves_repository_under_vocabulary_withdrawal() {
 
 #[tokio::test]
 async fn holder_conflict_is_final_for_v1_and_mixed_records_even_while_paused() {
-    for mode in ["policy", "grants"] {
+    {
         for paused in [false, true] {
             let (_dir, descriptor, store) = rig();
-            store.set_authorization_mode_for_test(mode).unwrap();
             fleet(&store, FLEET);
             if paused {
                 pause(&store);
@@ -187,11 +186,7 @@ async fn holder_conflict_is_final_for_v1_and_mixed_records_even_while_paused() {
             );
             mixed.rows.push(independent);
             let (mixed_key, b_mixed) = fixtures::device_grant(mixed, FLEET, 10, 100, &secret);
-            let expected = if mode == "grants" {
-                answer(CONFLICT)
-            } else {
-                applied()
-            };
+            let expected = answer(CONFLICT);
             for bytes in [&b_v1, &b_mixed] {
                 assert_eq!(
                     deliver(&guard, &store, bytes, 10, &book, &reports).await,
@@ -206,10 +201,6 @@ async fn holder_conflict_is_final_for_v1_and_mixed_records_even_while_paused() {
                 applied()
             );
 
-            if mode == "policy" {
-                assert_eq!(grant_ids(&store, 10), [id(1), id(2), id(2), id(3), id(9)]);
-                continue;
-            }
             assert_eq!(grant_ids(&store, 10), [id(3), id(9)]);
             let refused = store.fleet_held_record(&mixed_key).unwrap().unwrap();
             assert_eq!(refused.phase, RecordPhase::Final);

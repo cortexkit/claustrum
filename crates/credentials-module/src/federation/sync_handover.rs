@@ -7,7 +7,7 @@ use credentials_core::store::{EncryptedStore, SyncRemovalTarget, SyncTransportCo
 use super::{
     hub::Hub,
     hub_binding::{HubBindings, HubMember},
-    hub_manifest_reporter::{pem, store_work},
+    hub_work::{pem, store_work},
     sync_reader::{outgoing_generation, seal_to},
     sync_writer::{write_entry, Identity, RunAgain, SyncError, Views, SYNC_BUCKET},
 };

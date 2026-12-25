@@ -13,10 +13,7 @@ use super::super::{
     computer_was_removed, secret_catch_up::caught_up_in, secrets, FleetRecordTransaction,
 };
 use crate::store::{
-    fleet_store::CURRENT_FLEET_SETTING,
-    get_sql_uint,
-    policy_token::{authorization_mode, AuthorizationMode},
-    store_agent_secrets::secret_home_role_conn,
+    fleet_store::CURRENT_FLEET_SETTING, get_sql_uint, store_agent_secrets::secret_home_role_conn,
     EncryptedStore, SecretHomeRole, SecretSwitchLocalState, SyncStatus,
 };
 
@@ -40,8 +37,6 @@ pub enum AutomaticSwitchHold {
     },
     /// The secret-home setting is incomplete or cannot be read.
     SecretHomeUnusable,
-    /// GitHub bots still get their permissions from a signed list, or the mode is unknown.
-    BotPermissionsNotMoved,
     SecretsSyncOff,
     /// Agents and Projects has not named the person's group of computers here yet, or this
     /// computer was removed from the person's account.
@@ -60,10 +55,7 @@ impl AutomaticSwitchHold {
             | Self::RequestOpen { .. }
             | Self::FleetUnnamed
             | Self::NothingDelivered => true,
-            Self::PermissionsHeld { .. }
-            | Self::SecretHomeUnusable
-            | Self::BotPermissionsNotMoved
-            | Self::SecretsSyncOff => false,
+            Self::PermissionsHeld { .. } | Self::SecretHomeUnusable | Self::SecretsSyncOff => false,
         }
     }
 }
@@ -118,9 +110,6 @@ fn hold(conn: &Connection, now_ms: i64) -> rusqlite::Result<Option<AutomaticSwit
         SecretHomeRole::RemoteSetupIncomplete { .. } | SecretHomeRole::StoreError
     ) {
         return Ok(Some(AutomaticSwitchHold::SecretHomeUnusable));
-    }
-    if authorization_mode(conn)? != Some(AuthorizationMode::Grants) {
-        return Ok(Some(AutomaticSwitchHold::BotPermissionsNotMoved));
     }
     if !EncryptedStore::secrets_sync_read_only(conn)? {
         return Ok(Some(AutomaticSwitchHold::SecretsSyncOff));

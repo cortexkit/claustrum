@@ -157,48 +157,14 @@ async fn cingulate_grant_card_v23_containers_replay_without_issuer_rewrites() {
         assert_eq!(issuer, "claustrum", "{name}");
         issuers.1 += 1;
 
-        let observed = if name == "keep-existing-37-rows" {
+        if name == "keep-existing-37-rows" {
             assert_eq!(
                 deliver(&guard, &store, &bytes, issued_at_ms + 1, &book, &reports).await,
                 answer("keep_existing_not_covered")
             );
-            // Admit the publisher's exact batch id without claiming that the
-            // publisher's 37 rows came from this vault's local policy.
-            let filed = &case["file"]["params"]["grant"];
-            store
-                .with_fleet_record_transaction(|tx| {
-                    tx.test_execute(
-                        "INSERT INTO agent_policy_migration
-                     (singleton, phase, policy_version, policy_sha256, grant_id, record_bytes,
-                      payload_bytes, deliver_until_ms, filing, card_state, frozen_at_ms)
-                     VALUES (1, 'frozen', 1, ?1, ?2, ?3, ?4, ?5, 'filed', 'open', ?6)",
-                        rusqlite::params![
-                            "00".repeat(32),
-                            text(&record["id"]),
-                            URL_SAFE_NO_PAD
-                                .decode(text(&filed["record_b64url"]))
-                                .unwrap(),
-                            URL_SAFE_NO_PAD
-                                .decode(text(&filed["payload_b64url"]))
-                                .unwrap(),
-                            record["deliver_until_ms"].as_i64().unwrap(),
-                            record["issued_at_ms"].as_i64().unwrap(),
-                        ],
-                    )
-                })
-                .unwrap();
-            let result = deliver(&guard, &store, &bytes, issued_at_ms + 1, &book, &reports).await;
-            assert_eq!(result.reason.as_deref(), Some("migration_held"), "{name}");
-            assert_eq!(
-                store
-                    .migration_status((issued_at_ms + 1) as i64)
-                    .unwrap()
-                    .delivery_state
-                    .as_deref(),
-                Some("received, held: policy_changed")
-            );
-            result
-        } else {
+            continue;
+        }
+        let observed = {
             app(&store, "demo", "20418", Some("agent-example"));
             let result = deliver(&guard, &store, &bytes, issued_at_ms + 1, &book, &reports).await;
             assert_eq!(result.state, ResultState::Applied, "{name}: {result:?}");

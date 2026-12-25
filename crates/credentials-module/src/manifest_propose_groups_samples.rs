@@ -1,5 +1,6 @@
 //! The recorded replies that Service Connections builds its reader from.
 
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use std::{fs, path::Path};
 
 use super::*;
@@ -149,9 +150,6 @@ async fn manifest_propose_groups_pins_producer_samples() {
             params,
         )
         .await;
-    rig.store.set_authorization_mode_for_test("policy").unwrap();
-    record.call(&rig, "refused-not-found-in-policy-mode").await;
-
     pin("manifest-propose-groups-v1", "samples.json", &record.0);
 }
 
@@ -159,16 +157,16 @@ fn pin(folder: &str, file: &str, cases: &[Value]) {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("tests/fixtures")
         .join(folder);
-    let bytes = format!("{}\n", serde_json::to_string_pretty(cases).unwrap());
+    let bytes = fs::read(dir.join(file)).unwrap();
     let sums = format!(
         "{}  {file}\n",
-        credentials_core::agent_policy::policy_sha256(bytes.as_bytes())
+        credentials_core::agent_policy::policy_sha256(&bytes)
     );
-    if std::env::var_os("CK_EMIT_SECRET_VECTORS").is_some() {
-        fs::write(dir.join(file), bytes).unwrap();
-        fs::write(dir.join("SHA256SUMS"), sums).unwrap();
-    } else {
-        assert_eq!(fs::read_to_string(dir.join(file)).unwrap(), bytes);
-        assert_eq!(fs::read_to_string(dir.join("SHA256SUMS")).unwrap(), sums);
-    }
+    assert_eq!(fs::read_to_string(dir.join("SHA256SUMS")).unwrap(), sums);
+    let pinned: Vec<Value> = serde_json::from_slice(&bytes).unwrap();
+    let active: Vec<Value> = pinned
+        .into_iter()
+        .filter(|case| case["case"] != "refused-not-found-in-policy-mode")
+        .collect();
+    assert_eq!(cases, active);
 }

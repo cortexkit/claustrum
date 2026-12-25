@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 use cingulate_grant::{Decision, GrantPayload, RecordFacts, ResourceKind, SubjectKind};
@@ -176,16 +176,10 @@ impl<'a> Delivery<'a> {
         {
             return Err("resource_invalid");
         }
-        // Keeping existing permissions is only for what this vault itself asked to keep: its
-        // frozen bot migration, the records of its own secrets switch, or exactly the
-        // records it made for the permissions in effect before a join. A record accepted
-        // before a recovery was covered then.
+        // Keeping permissions is only for cards this vault prepared for its secrets switch
+        // or a fleet join. A grant accepted before recovery was covered then.
         let covered = env.join_records.get(&grant.id) == Some(&self.header.key.digest)
-            || if is_secret {
-                env.secret_switch_records.contains(&grant.id)
-            } else {
-                env.migration_id == Some(grant.id.as_str())
-            };
+            || (is_secret && env.secret_switch_records.contains(&grant.id));
         if payload.decision() == Decision::KeepExisting
             && !covered
             && !env.accepted_before(&self.header.key)
@@ -402,44 +396,6 @@ pub(super) fn settle_held(
         }));
     }
     let current = if let Some((hash, header, raw, verified, payload, late)) = verified_candidate {
-        if header.kind == Kind::Grant && env.migration_id == Some(key.id.as_str()) {
-            let (Record::Grant(g), Some(payload)) = (verified.record, payload) else {
-                return Err(rusqlite::Error::InvalidQuery);
-            };
-            // The frozen batch never replaces a grant, so ending its window needs
-            // no reservation, even if a different body was delivered under its id.
-            let settled = if late {
-                let settled = answer("window_ended");
-                if !tx.finalize(key, hash, &settled)? {
-                    return Err(rusqlite::Error::InvalidQuery);
-                }
-                settled
-            } else {
-                let refusal =
-                    tx.check_migration_batch(key, raw, &payload, env.machine, env.vocabulary)?;
-                let refusal = if refusal.is_some() {
-                    refusal
-                } else if tx.fleet_is_paused(env.fleet)? {
-                    Some("paused")
-                } else {
-                    let grant = accepted_grant(&header, g, &payload, env)?;
-                    (!accept_migration(tx, env, &grant, hash)?).then_some("inventory")
-                };
-                if let Some(reason) = refusal {
-                    let waiting = answer("migration_held");
-                    tx.update_answer(key, &waiting)?;
-                    tx.record_migration_refusal(key, reason, env.now, delivered.is_some())?;
-                    waiting
-                } else {
-                    applied()
-                }
-            };
-            return Ok(Some(if bad_delivery {
-                answer("signature_invalid")
-            } else {
-                settled
-            }));
-        }
         let unresolved_group = payload.as_ref().is_some_and(|payload| {
             payload
                 .rows()
@@ -472,8 +428,7 @@ pub(super) fn settle_held(
                 if late {
                     tx.refuse_proposal_record(key, env.now)?;
                     tx.end_grant_window(&grant, hash, &verified.signer)?
-                } else if let Some(reason) = grants_mode_refusal(tx, env, &grant, accepted_before)?
-                {
+                } else if let Some(reason) = bot_grant_refusal(tx, env, &grant, accepted_before)? {
                     settled = answer(reason);
                     if reason == "bound_to_other_agent" {
                         tx.refuse_proposal_record(key, env.now)?;
@@ -521,66 +476,12 @@ pub(super) fn settle_held(
     })
 }
 
-fn accept_migration(
-    tx: &FleetRecordTransaction<'_, '_>,
-    env: &Evaluation<'_>,
-    grant: &AcceptedGrant,
-    hash: &str,
-) -> rusqlite::Result<bool> {
-    let mut expanded = grant.clone();
-    if !effect::expand_groups(&mut expanded, env.vocabulary) {
-        return Err(rusqlite::Error::InvalidQuery);
-    }
-    let expected = expanded
-        .rows
-        .iter()
-        .flat_map(|row| {
-            row.actions
-                .iter()
-                .map(|action| (&row.row_key, &action.id, &action.definition_digest))
-        })
-        .collect::<BTreeSet<_>>();
-
-    if !tx.try_migration_inventory(|| {
-        if !tx.accept_policy_migration_grant(grant, hash, &applied())? {
-            return Err(rusqlite::Error::InvalidQuery);
-        }
-        let inventory =
-            super::inventory::inventory_with_vocabulary(tx, env.fleet, env.now, env.vocabulary)?;
-        let mut actual = BTreeSet::new();
-        for pair in inventory
-            .iter()
-            .filter(|pair| pair.row.subject["kind"] == "bot")
-        {
-            if pair.key.id != grant.key.id {
-                return Ok(false);
-            }
-            actual.extend(
-                pair.row
-                    .actions
-                    .iter()
-                    .map(|action| (&pair.row.row_key, &action.id, &action.definition_digest)),
-            );
-        }
-        Ok(expected == actual)
-    })? {
-        return Ok(false);
-    }
-    tx.switch_migration_batch(grant)?;
-    // Compare the frozen expansion before hiding any of this batch's accepted rows.
-    tx.suppress_accepted_grant(grant)?;
-    Ok(true)
-}
-
-fn grants_mode_refusal(
+fn bot_grant_refusal(
     tx: &FleetRecordTransaction<'_, '_>,
     env: &Evaluation<'_>,
     grant: &AcceptedGrant,
     accepted_before: bool,
 ) -> rusqlite::Result<Option<&'static str>> {
-    if !tx.grants_mode()? {
-        return Ok(None);
-    }
     // Reserve nothing until every row can participate in the holder check.
     // Otherwise a row that is inactive now could become active after a conflicting grant.
     for row in &grant.rows {

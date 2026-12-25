@@ -10,26 +10,9 @@ pub fn children(path: &str) -> &'static [&'static str] {
         "federation" => &["self", "mapping", "sharing"],
         "federation mapping" => &["on", "off"],
         "federation sharing" => &["status"],
-        "github" => &["bindings"],
-        "github bindings" => &["remove", "move", "app"],
-        "github-app" => &[
-            "create",
-            "relay-retry",
-            "rotate-webhook-secret",
-            "record-fonsos",
-        ],
-        "manifest" => &[
-            "import",
-            "sign",
-            "export",
-            "list",
-            "retire-machine",
-            "one-tap",
-        ],
-        "policy" => &["derive", "sign", "list", "export", "migrate"],
-        "policy migrate" => &["dry-run", "start", "status", "cancel"],
+        "github-app" => &["create", "relay-retry", "rotate-webhook-secret"],
         "key" => &["password", "status"],
-        "policy-root" => &["init", "show"],
+        "policy-root" => &["show"],
         "ssh-key" => &["allow", "deny"],
         "module-secret" => &["list", "delete", "move"],
         "recovery-key" => &["create", "export", "import", "passkey-file"],
@@ -51,8 +34,7 @@ pub fn children(path: &str) -> &'static [&'static str] {
         ],
         "secret home" => &["show", "set", "unset"],
         "secret switch" => &["dry-run", "status", "start"],
-        "manifest one-tap"
-        | "secret phone-gate"
+        "secret phone-gate"
         | "secret multi-host"
         | "secret basic-auth"
         | "secret local-programs"

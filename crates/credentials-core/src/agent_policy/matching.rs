@@ -1,4 +1,4 @@
-//! Signing-time match domains for the GitHub extractor. No HTTP is performed here.
+//! Match domains for the GitHub extractor. No HTTP is performed here.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -101,13 +101,6 @@ fn normalized_segment(s: &str) -> bool {
         && !s
             .bytes()
             .any(|b| b.is_ascii_control() || matches!(b, b'/' | b'\\'))
-}
-
-pub(crate) fn valid_resource(resource: &str) -> bool {
-    !resource.bytes().any(|b| b.is_ascii_uppercase())
-        && resource.split_once('/').is_some_and(|(owner, repo)| {
-            Parameter::Owner.matches(owner) && Parameter::Repo.matches(repo)
-        })
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -320,38 +313,6 @@ pub(super) fn is_fallback_request(request: &RestRequest) -> bool {
         && request.body.is_none()
         && request.path.starts_with(FALLBACK_PATH_PREFIX)
         && Path::parse(&request.path).is_ok_and(|path| path.tail)
-}
-
-/// The ordinary kinds with a path that the rule set's fallback kind also fits.
-/// Query and body rules are ignored: a request that breaks an ordinary kind's
-/// query rules can still be sent through the fallback.
-pub(super) fn kinds_within_fallback(rules: &RuleSet) -> Result<Vec<&Kind>, PolicyError> {
-    let Some(fallback) = rules.kinds.iter().find(|kind| kind.fallback) else {
-        return Ok(Vec::new());
-    };
-    let mut within = Vec::new();
-    for kind in rules.kinds.iter().filter(|kind| !kind.fallback) {
-        if shares_rest_path(kind, fallback)? {
-            within.push(kind);
-        }
-    }
-    Ok(within)
-}
-
-fn shares_rest_path(a: &Kind, b: &Kind) -> Result<bool, PolicyError> {
-    for left in &a.requests {
-        for right in &b.requests {
-            if let (Request::Rest(left), Request::Rest(right)) = (left, right) {
-                if left.method == right.method
-                    && left.host == right.host
-                    && Path::parse(&left.path)?.overlaps(&Path::parse(&right.path)?)
-                {
-                    return Ok(true);
-                }
-            }
-        }
-    }
-    Ok(false)
 }
 
 pub(super) fn graphql_signature(request: &GraphqlRequest) -> (Operation, BTreeSet<&str>) {

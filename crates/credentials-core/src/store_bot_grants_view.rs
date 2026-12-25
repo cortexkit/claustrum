@@ -4,18 +4,25 @@ use rusqlite::{params, Transaction};
 use serde::Serialize;
 
 use super::{
-    fleet_records::FleetRecordTransaction, get_sql_uint, grant_revoke_barrier,
-    policy_token::authorization_mode, read_schema_version, sha256_hex_of_bytes,
-    store_agent_secrets::secret_home_role_conn, AuthorizationMode, EncryptedStore, SecretHomeRole,
-    StoreOpError,
+    fleet_records::FleetRecordTransaction, get_sql_uint, grant_revoke_barrier, read_schema_version,
+    sha256_hex_of_bytes, store_agent_secrets::secret_home_role_conn, EncryptedStore,
+    SecretHomeRole, StoreOpError,
 };
-use crate::{agent_policy::Binding, fleet_record_guard::fleet_inventory};
+use crate::fleet_record_guard::fleet_inventory;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct BotGrantBinding {
+    pub service: String,
+    pub agent: String,
+    pub identity: String,
+    pub resources: Vec<String>,
+}
 
 #[derive(Debug, Serialize)]
 pub struct BotGrantsSnapshot {
-    pub mode: AuthorizationMode,
-    pub generation: Option<u64>,
-    pub bindings: Option<Vec<Binding>>,
+    pub mode: &'static str,
+    pub generation: u64,
+    pub bindings: Vec<BotGrantBinding>,
     #[serde(skip)]
     pub next_expiry_ms: Option<u64>,
 }
@@ -55,9 +62,8 @@ impl Recorded {
     }
 }
 
-#[derive(Default)]
 struct Projection {
-    bindings: Option<Vec<Binding>>,
+    bindings: Vec<BotGrantBinding>,
     next_expiry_ms: Option<u64>,
 }
 
@@ -72,13 +78,9 @@ impl Projection {
     fn read(
         tx: &Transaction<'_>,
         store: &EncryptedStore,
-        mode: Option<AuthorizationMode>,
         now: u64,
         closed_at_snapshot: bool,
     ) -> rusqlite::Result<Reading> {
-        if mode != Some(AuthorizationMode::Grants) {
-            return Ok(Reading::Whole(Self::default()));
-        }
         let records = FleetRecordTransaction::for_read(tx, store);
         let mut pairs = BTreeMap::<(String, String), BTreeSet<String>>::new();
         let mut next_expiry_ms = None;
@@ -117,7 +119,7 @@ impl Projection {
         let mut bindings = pairs
             .into_iter()
             .map(|((agent, app_id), resources)| {
-                Ok(Binding {
+                Ok(BotGrantBinding {
                     service: "github".into(),
                     agent,
                     identity: app.query_row([app_id], |row| row.get(0))?,
@@ -127,27 +129,21 @@ impl Projection {
             .collect::<rusqlite::Result<Vec<_>>>()?;
         bindings.sort_unstable_by(|a, b| (&a.agent, &a.identity).cmp(&(&b.agent, &b.identity)));
         Ok(Reading::Whole(Self {
-            bindings: Some(bindings),
+            bindings,
             next_expiry_ms,
         }))
     }
 
     fn digest(&self) -> rusqlite::Result<Option<String>> {
-        // NULL represents policy mode. An empty grants view hashes [] and is distinct.
-        self.bindings
-            .as_ref()
-            .map(|bindings| {
-                serde_json::to_vec(bindings)
-                    .map(|bytes| sha256_hex_of_bytes(&bytes))
-                    .map_err(|error| rusqlite::Error::ToSqlConversionFailure(Box::new(error)))
-            })
-            .transpose()
+        serde_json::to_vec(&self.bindings)
+            .map(|bytes| Some(sha256_hex_of_bytes(&bytes)))
+            .map_err(|error| rusqlite::Error::ToSqlConversionFailure(Box::new(error)))
     }
 
-    fn snapshot(self, mode: AuthorizationMode, generation: u64) -> BotGrantsSnapshot {
+    fn snapshot(self, generation: u64) -> BotGrantsSnapshot {
         BotGrantsSnapshot {
-            mode,
-            generation: (mode == AuthorizationMode::Grants).then_some(generation),
+            mode: "grants",
+            generation,
             bindings: self.bindings,
             next_expiry_ms: self.next_expiry_ms,
         }
@@ -172,9 +168,7 @@ impl EncryptedStore {
         if recorded.dirty {
             // While removals are pending the view stays dirty; the first whole read after
             // them records it.
-            if let Reading::Whole(view) =
-                Projection::read(tx, self, authorization_mode(tx)?, clock(), false)?
-            {
+            if let Reading::Whole(view) = Projection::read(tx, self, clock(), false)? {
                 recorded.record(tx, view.digest()?)?;
             }
         }
@@ -198,14 +192,7 @@ impl EncryptedStore {
                 }
                 SecretHomeRole::StoreError => return Err(rusqlite::Error::InvalidQuery),
             }
-            let mode = authorization_mode(tx)?.ok_or(rusqlite::Error::InvalidQuery)?;
-            let view = match Projection::read(
-                tx,
-                self,
-                Some(mode),
-                clock(),
-                !write && closed_at_snapshot,
-            )? {
+            let view = match Projection::read(tx, self, clock(), !write && closed_at_snapshot)? {
                 Reading::Whole(view) => view,
                 Reading::RevocationsPending => {
                     return Ok(Err(StoreOpError::GrantRevocationsPending));
@@ -220,7 +207,7 @@ impl EncryptedStore {
             } else {
                 recorded.generation
             };
-            Ok(Ok(Some(view.snapshot(mode, generation))))
+            Ok(Ok(Some(view.snapshot(generation))))
         };
         let read = self.store.with_conn(|conn| {
             let tx = conn.unchecked_transaction()?;

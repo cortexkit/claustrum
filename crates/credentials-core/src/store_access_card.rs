@@ -3,9 +3,9 @@
 use rusqlite::{params, Connection, OptionalExtension, Transaction};
 
 use super::access_request::{live_access_request, AccessRequestFiling};
-use super::agent_policy_migration::{migration_card_answer, prune_migration_cards};
 use super::bot_grant_proposals::expire_bot_grant_proposals;
-use super::{rusqlite_err, store_agent_secrets, EncryptedStore, MigrationCardAnswer};
+use super::grant_cards::{grant_card_answer, prune_grant_cards};
+use super::{rusqlite_err, store_agent_secrets, EncryptedStore, GrantCardAnswer};
 use crate::agent_secret::SecretError;
 use crate::gh_manifest::sha256_hex;
 
@@ -233,9 +233,8 @@ impl EncryptedStore {
                         " OR card_state IN ('unfiled', 'open', 'withdraw_owed')) ",
                         "OR EXISTS(SELECT 1 FROM access_request_extra_cards ",
                         "WHERE card_state = 'withdraw_owed') ",
-                        "OR EXISTS(SELECT 1 FROM agent_policy_migration ",
-                        "WHERE phase = 'frozen' OR card_state IN ('none', 'open')) ",
-                        "OR EXISTS(SELECT 1 FROM agent_policy_migration_withdrawals) ",
+                        "OR EXISTS(SELECT 1 FROM agent_policy_migration_withdrawals AS w ",
+                        "JOIN bot_grant_proposals AS p ON p.grant_id = w.grant_id) ",
                         "OR EXISTS(SELECT 1 FROM bot_grant_proposals ",
                         "WHERE state IN ('pending', 'filed') AND deliver_until_ms >= ?1)",
                     ),
@@ -274,7 +273,7 @@ impl EncryptedStore {
         cursor: i64,
         is_final: bool,
         records: &[AccessAnswer<'_>],
-        grant_cards: &[MigrationCardAnswer<'_>],
+        grant_cards: &[GrantCardAnswer<'_>],
         clock: impl FnOnce() -> i64,
     ) -> Result<(), SecretError> {
         self.apply_consent_answers_page_with_agent_cards(
@@ -292,7 +291,7 @@ impl EncryptedStore {
         since: i64,
         cursor: i64,
         is_final: bool,
-        (records, grant_cards): (&[AccessAnswer<'_>], &[MigrationCardAnswer<'_>]),
+        (records, grant_cards): (&[AccessAnswer<'_>], &[GrantCardAnswer<'_>]),
         agent_cards: &[serde_json::Value],
         clock: impl FnOnce() -> i64,
     ) -> Result<(), SecretError> {
@@ -314,7 +313,7 @@ impl EncryptedStore {
                 record_answer(tx, record, now)?;
             }
             for answer in grant_cards {
-                migration_card_answer(tx, answer, now)?;
+                grant_card_answer(tx, answer, now)?;
             }
             for record in agent_cards {
                 super::store_agent_secrets::fleet_agent_cards::observe_feed_record(
@@ -342,7 +341,7 @@ impl EncryptedStore {
     pub fn sweep_access_requests(&self, clock: impl FnOnce() -> i64) -> Result<(), SecretError> {
         self.fenced_write(|tx| {
             let now = clock();
-            prune_migration_cards(tx, now)?;
+            prune_grant_cards(tx, now)?;
             expire_bot_grant_proposals(tx, now)?;
             tx.execute(
                 concat!(

@@ -21,7 +21,6 @@ export {
 } from './errors.js'
 export {
   ClaustrumClient,
-  type ActivePolicy,
   type AuthDescriptor,
   type AuthScheme,
   type ClaustrumClientOptions,
@@ -39,8 +38,6 @@ export {
 } from './wire.js'
 export {
   ScopedWatchError,
-  type PolicyWatch,
-  type PolicyWatchNotice,
   type ScopedWatch,
   type ScopedWatchNotice,
   type ScopedWatchOptions,

@@ -699,7 +699,13 @@ fn route_reply(
                     }
                 }
                 AdminOpBody::Status { .. } | AdminOpBody::SetProviders { .. } => {}
-                _ => panic!("unexpected admin op"),
+                AdminOpBody::SecretSwitchDryRun(_) => {
+                    return (
+                        FrameType::Response,
+                        json!({"result":{"refusal":{"code":"fleet_unnamed"}}}),
+                    );
+                }
+                _ => panic!("unexpected admin op: {}", op.op_name()),
             }
             match admin_ops::apply(
                 store,

@@ -1,6 +1,7 @@
 use std::{collections::BTreeMap, sync::Mutex};
 
 use async_trait::async_trait;
+use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 use credentials_core::{
     admin_auth::AdminMacKey,
     engine::RefreshEngine,
@@ -483,7 +484,6 @@ impl Rig {
             &self.surface,
             &self.admin,
             caller,
-            None,
             crate::SecretCarrier::NotRequired,
             &self.routes,
         )))
@@ -1059,10 +1059,4 @@ async fn only_service_connections_reaches_the_operation_and_only_in_grants_mode(
             unknown
         );
     }
-
-    rig.store.set_authorization_mode_for_test("policy").unwrap();
-    assert_eq!(
-        rig.look(ONE, &[ALPHA]).await,
-        json!({"error":{"code":"not_found", "class":"permanent"}})
-    );
 }

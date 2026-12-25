@@ -75,13 +75,6 @@ mod gateway_list_cli;
 
 #[path = "support/declared_grants_cli.rs"]
 mod declared_grants_cli;
-
-#[path = "support/manifest_cli.rs"]
-mod manifest_cli;
-
-#[path = "support/github_app_record_fonsos_cli.rs"]
-mod github_app_record_fonsos_cli;
-
 #[path = "support/remote_grant_reach_cli.rs"]
 mod remote_grant_reach_cli;
 
@@ -2153,25 +2146,6 @@ fn accepted_help_flags(verb: &str) -> Vec<String> {
             .split_once("fn parse_ssh_key_target(")
             .unwrap()
             .0
-            .split('"')
-            .filter(|token| token.starts_with("--"))
-            .map(str::to_string)
-            .collect();
-    }
-    if matches!(verb, "manifest" | "policy") {
-        let source = if verb == "manifest" {
-            include_str!("../src/bin/cli_support/manifest_cli.rs")
-        } else {
-            include_str!("../src/bin/cli_support/policy_cli.rs")
-        };
-        let table = source
-            .split_once("fn value_flags(")
-            .unwrap()
-            .1
-            .split_once("pub fn guard_args(")
-            .unwrap()
-            .0;
-        return table
             .split('"')
             .filter(|token| token.starts_with("--"))
             .map(str::to_string)
@@ -7020,7 +6994,7 @@ fn every_verb_help_uses_a_flags_table_and_notes_layout() {
     // budget for verbs: it equals the number of verbs `ck auth help` lists.
     assert_eq!(
         verbs.len(),
-        56,
+        53,
         "the rendered verb-table scan must include every verb"
     );
     assert!(verbs.contains(&"public-key"));
@@ -8848,6 +8822,15 @@ impl ProviderRoutePeer {
         .unwrap();
         EncryptedStore::migrate_with_key(&sqlite, &key).unwrap();
         let store = EncryptedStore::open(sqlite, key).unwrap();
+        if drop_create_reply {
+            rusqlite::Connection::open(vault.data_dir.join("store.db"))
+                .unwrap()
+                .execute(
+                    "INSERT OR IGNORE INTO settings (name, value, updated_at_ms) VALUES ('fleet.current', ?1, 0)",
+                    ["11111111111111111111111111111111"],
+                )
+                .unwrap();
+        }
         let listener = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).unwrap();
         listener.set_nonblocking(true).unwrap();
         let connection = vault.root.join("provider-route.json");
@@ -8938,7 +8921,7 @@ impl ProviderRoutePeer {
                                     (FrameType::Error, serde_json::json!({"message":"unsupported admin.gateway_create"}))
                                 } else {
                                     let is_gateway_create = matches!(op, AdminOpBody::GatewayCreate { .. });
-                                    match credentials_core::admin_ops::apply(&store, op, "route-cli-test", credentials_core::admin_approval::ApprovalContext::Exempt) {
+                                    match credentials_core::admin_ops::apply_on_machine(&store, op, "route-cli-test", credentials_core::admin_approval::ApprovalContext::Exempt, "22222222222222222222222222222222") {
                                         Ok(mut result) => {
                                             if is_gateway_create {
                                                 if let (Some(object), Some(extra)) = (
@@ -11903,144 +11886,6 @@ fn login_sharing_status_help_and_verb_table_explain_file_only_live_setting() {
     }
 }
 
-#[test]
-fn github_bindings_cli_help_and_bad_flags_do_not_open_the_vault() {
-    let vault = GrantCliVault::new("github-binding-help");
-    for (action, flags) in [
-        ("remove", &["--repo"][..]),
-        ("move", &["--repo", "--to"]),
-        ("app", &["--agent", "--app"]),
-    ] {
-        let output = vault.run(&["help", "github", "bindings", action]);
-        assert!(output.status.success());
-        let page = String::from_utf8(output.stdout).unwrap();
-        assert!(page.starts_with(&format!("ck auth github bindings {action}")));
-        assert!(page.lines().all(|line| line.chars().count() <= 80));
-        for flag in flags {
-            assert!(page
-                .lines()
-                .any(|line| line.starts_with(&format!("  {flag} "))));
-        }
-        let direct = vault.run(&["github", "bindings", action, "--help"]);
-        assert!(direct.status.success());
-        assert_eq!(direct.stdout, page.as_bytes());
-    }
-    for args in [
-        &[
-            "github", "bindings", "remove", "--repo", "org/r", "--repo", "org/s",
-        ][..],
-        &["github", "bindings", "move", "--repo", "org/r"],
-        &[
-            "github",
-            "bindings",
-            "app",
-            "--to",
-            "worker",
-            "--app",
-            "replacement",
-        ],
-    ] {
-        assert!(!vault.run(args).status.success());
-        assert!(!vault.data_dir.join("store.db").exists());
-    }
-}
-
 #[cfg(unix)]
 #[path = "support/terminal_cli.rs"]
 mod terminal_cli;
-
-#[cfg(unix)]
-#[test]
-fn github_bindings_cli_previews_and_confirms_before_writing_offline() {
-    use serde_json::json;
-    let vault = GrantCliVault::new("github-binding-offline");
-    vault.bootstrap();
-    let run = |args: &[&str]| {
-        let output = vault.run(args);
-        assert!(
-            output.status.success(),
-            "{args:?}: {}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-        String::from_utf8(output.stdout).unwrap()
-    };
-    let root = run(&["policy-root", "init"]);
-    let key_id = root
-        .lines()
-        .find_map(|line| line.strip_prefix("key_id "))
-        .unwrap();
-    let manifest = vault.root.join("manifest.json");
-    let draft = vault.root.join("policy.json");
-    std::fs::write(
-        &manifest,
-        serde_json::to_string_pretty(&json!({
-            "manifest_version":41,"issued_at_unix_secs":1,"bindings":{"Org/R":"worker"}
-        }))
-        .unwrap()
-            + "\n",
-    )
-    .unwrap();
-    std::fs::write(&draft, json!({
-        "bindings":[{"agent":"worker","identity":"github_app:worker","resources":["org/r"],"service":"github"}],
-        "issued_at_unix_secs":1,"root_key_id":key_id,"rule_sets":{},"schema":"ck-agent-policy/v1","version":1
-    }).to_string()).unwrap();
-    run(&[
-        "manifest",
-        "sign",
-        "--file",
-        manifest.to_str().unwrap(),
-        "--approver",
-        "tester",
-    ]);
-    run(&[
-        "policy",
-        "sign",
-        "--file",
-        draft.to_str().unwrap(),
-        "--manifest-version",
-        "41",
-        "--approver",
-        "tester",
-    ]);
-    let manifest_out = vault.data_dir.join("signed-envelopes/v42-envelope.json");
-    let policy_out = vault.data_dir.join("signed-policies/v2-envelope.json");
-    let confirm = |answer: &[u8]| {
-        let mut command = cli();
-        command
-            .args([
-                "github",
-                "bindings",
-                "remove",
-                "--repo",
-                "org/r",
-                "--data-dir",
-            ])
-            .arg(&vault.data_dir)
-            .arg("--key-path")
-            .arg(&vault.key_path);
-        let (status, screen) = terminal_cli::run(
-            command,
-            &[("Sign and store both documents?", answer, false)],
-        );
-        assert!(status.success(), "{screen}");
-        assert!(
-            screen.contains("\"identity\": \"github_app:worker\""),
-            "{screen}"
-        );
-        assert!(screen.contains("\"new\": []"), "{screen}");
-    };
-    let before = run(&["audit"]);
-    confirm(b"n\n");
-    assert_eq!(run(&["audit"]), before);
-    assert!(!manifest_out.exists());
-    assert!(!policy_out.exists());
-    confirm(b"y\n");
-    use std::os::unix::fs::PermissionsExt as _;
-    for file in [manifest_out, policy_out] {
-        assert_eq!(
-            std::fs::metadata(file).unwrap().permissions().mode() & 0o777,
-            0o600
-        );
-    }
-    assert!(run(&["audit"]).contains("gh_binding_change"));
-}

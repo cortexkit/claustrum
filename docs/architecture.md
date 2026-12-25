@@ -107,6 +107,11 @@ Principals reach credentials through grants. A grant names a principal, a select
 No operation implies another. `seal`, `policy_token`, and `installation_token`
 take exact selectors only.
 
+For GitHub bot tokens the exact caller grant is necessary but not sufficient. The
+vault also checks the approved fleet permission for the stored App, its Fonso,
+the repository and the action’s published vocabulary digest. It repeats that
+check in the transaction that releases a fresh or cached token.
+
 ### Refreshing a credential
 
 Refresh is owned by the vault; consumers never refresh or write back. The refresh

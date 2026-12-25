@@ -334,7 +334,6 @@ async fn phone_attestation_is_normalized_per_route_and_captured_before_rebind() 
             "secret.phone_keys_register",
             "secret.approve",
             "secret.delete",
-            "manifest.approve",
         ] {
             let (ty, bytes) =
                 sc_dispatch(&surface, &admin, caller.clone(), method, json!(null)).await;

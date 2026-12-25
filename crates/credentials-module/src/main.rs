@@ -84,7 +84,6 @@ mod login_shared;
 mod long_lived_plan;
 mod manage_phone;
 mod manifest;
-mod manifest_active_report;
 mod manifest_identity;
 mod manifest_propose;
 mod module_secret;
@@ -646,16 +645,13 @@ impl RouteEpochs {
         }
     }
 
-    fn start_watch_drain(&self, surface: &ReadSurface, admin: &Arc<admin_surface::AdminSurface>) {
+    fn start_watch_drain(&self, surface: &ReadSurface) {
         let mut drain = self.2.lock().unwrap_or_else(|p| p.into_inner());
         drain.get_or_insert_with(|| {
             let local_endings = surface.watches.begin_finish();
-            admin.home().manifest_watches.begin_drain();
-            let admin = Arc::clone(admin);
             tokio::spawn(async move {
-                let (remote, ()) =
-                    tokio::join!(admin.home().manifest_watches.finish_all(), local_endings);
-                remote.map_err(ModuleError::Message)
+                local_endings.await;
+                Ok(())
             })
         });
     }
@@ -992,7 +988,7 @@ where
         (None, AbortOnDrop(tokio::spawn(login_sharing.run())))
     };
     let _login_sharing_guard = login_sharing_task;
-    // Before any route is served and before the fleet carrier reads the mode.
+    // Record the rollback-compatible setting before serving routes.
     let mut startup = startup_frames::StartupFrames {
         ingress: &mut ingress,
         deferred: &mut deferred,
@@ -1003,7 +999,7 @@ where
         admin: &admin,
         routes: &routes,
     };
-    let settled = new_vault_mode::settle(surface.store(), &daemon_control, &ack.subc_ops);
+    let settled = new_vault_mode::settle(surface.store());
     if startup.serve_until(settled).await?.is_none() {
         return Ok(());
     }
@@ -1088,7 +1084,6 @@ where
                 None
             }
         },
-        Some(Arc::clone(&admin.home().manifest_watches)),
         admin.fleet_recovery(),
         admin.sync_outgoing(),
     );
@@ -1747,7 +1742,7 @@ async fn handle_frame(
         }
         FrameType::Goodbye if frame.header.channel == 0 => {
             routes.close_login_routes();
-            routes.start_watch_drain(surface, admin);
+            routes.start_watch_drain(surface);
             routes.finish_watch_drain().await?;
             Ok(false)
         }
@@ -1756,7 +1751,7 @@ async fn handle_frame(
                 serde_json::from_slice::<subc_protocol::session::ModuleControlCommand>(&frame.body),
                 Ok(subc_protocol::session::ModuleControlCommand::Draining { .. })
             ) {
-                routes.start_watch_drain(surface, admin);
+                routes.start_watch_drain(surface);
             }
             Ok(true)
         }
@@ -1765,7 +1760,6 @@ async fn handle_frame(
             // limiter state, AND its admin bind state (principal + nonce).
             routes.remove(frame.header.channel);
             surface.watches.close(frame.header.channel);
-            admin.home().manifest_watches.close(frame.header.channel);
             surface
                 .drop_connection(route_connection_id(
                     frame.header.channel,
@@ -1855,16 +1849,6 @@ async fn handle_frame(
                 request.fleet_ticket = Some(surface.fleet_carrier.ticket());
             }
             let secret_carrier = secret_carrier(&request, &admin, &caller);
-            let remote_watch = if matches!(&caller, federation::RouteCaller::Member(_))
-                && request
-                    .body
-                    .as_ref()
-                    .is_ok_and(|request| request.method == federation::ingress::OP_MANIFEST_WATCH)
-            {
-                Some(admin.home().manifest_watches.register(request.header))
-            } else {
-                None
-            };
             // Register subscriptions before reading the next ingress frame, so a
             // following CANCEL or route close cannot race ahead of registration.
             // Opening only spawns the SQLite work; it never waits on the reactor.
@@ -1887,12 +1871,8 @@ async fn handle_frame(
             if let federation::RouteCaller::Principal(principal) = &caller {
                 if request.body.as_ref().is_ok_and(|request| {
                     request.method == OP_WATCH_SCOPED
-                        || (matches!(
-                            request.method.as_str(),
-                            manifest::OP_WATCH
-                                | manifest::OP_POLICY_WATCH
-                                | manifest::OP_BOT_GRANTS_WATCH
-                        ) && manifest::admitted(&request.method, principal.as_ref())
+                        || (request.method == manifest::OP_BOT_GRANTS_WATCH
+                            && manifest::admitted(&request.method, principal.as_ref())
                             && request.params.as_object().is_some_and(|p| p.is_empty()))
                 }) {
                     let principal = principal.clone();
@@ -1912,7 +1892,6 @@ async fn handle_frame(
                     &surface,
                     &admin,
                     caller,
-                    remote_watch,
                     secret_carrier,
                     &routes,
                 )
@@ -1925,18 +1904,6 @@ async fn handle_frame(
             routes.3.cancel_watch(header);
             routes.confirmed_tokens().cancel(header);
             surface.watches.cancel(header.channel, header.corr);
-            if admin
-                .home()
-                .manifest_watches
-                .cancel(header.channel, header.corr)
-            {
-                let terminal = cancelled_watch_frame(header)?;
-                let writer = egress.route.clone();
-                let routes = Arc::clone(routes);
-                tokio::spawn(async move {
-                    send_live_operator_frame(&writer, header, &routes, terminal).await
-                });
-            }
             Ok(true)
         }
         _ => Ok(true),
@@ -2015,7 +1982,6 @@ async fn handle_control_request(
             routes.remove(route_channel);
             surface.drop_channel(route_channel).await;
             surface.watches.close(route_channel);
-            admin.home().manifest_watches.close(route_channel);
             // Record the bind's daemon-stamped principal (Gate 1 provenance) against
             // the route channel, under the newly installed wire epoch. An absent principal stamp
             // records as `Unverified` — never `direct` — so admin ops fail closed on
@@ -2211,22 +2177,11 @@ async fn dispatch_route_request(
     surface: &Arc<ReadSurface>,
     admin: &Arc<admin_surface::AdminSurface>,
     caller: federation::RouteCaller,
-    remote_watch: Option<federation::manifest_watch_ingress::PendingOpen>,
 ) -> Result<(), ModuleError> {
     let request = RouteRequest::decode(frame);
     let carrier = secret_carrier(&request, admin, &caller);
     let routes = Arc::new(RouteEpochs::default());
-    dispatch_request(
-        request,
-        writer,
-        surface,
-        admin,
-        caller,
-        remote_watch,
-        carrier,
-        &routes,
-    )
-    .await
+    dispatch_request(request, writer, surface, admin, caller, carrier, &routes).await
 }
 
 enum SecretCarrier {
@@ -2252,7 +2207,6 @@ fn secret_carrier(
                     | "secret.approve"
                     | desktop_confirm::BATCH_OP
                     | connect_describe::OP
-                    | "manifest.approve"
                     | secret_phone::OP_ACCESS_APPROVE
                     | secret_phone::OP_PASSKEY_SEAL_PHONE
             )
@@ -2284,7 +2238,6 @@ async fn dispatch_request(
     surface: &Arc<ReadSurface>,
     admin: &Arc<admin_surface::AdminSurface>,
     caller: federation::RouteCaller,
-    remote_watch: Option<federation::manifest_watch_ingress::PendingOpen>,
     secret_carrier: SecretCarrier,
     routes: &Arc<RouteEpochs>,
 ) -> Result<(), ModuleError> {
@@ -2372,10 +2325,8 @@ async fn dispatch_request(
     }
     let trusted_desktop_secrets = matches!(secret_carrier, SecretCarrier::Desktop(_));
     if let Some(retired) = method.filter(|request| {
-        matches!(
-            request.method.as_str(),
-            "federation.remote_watch" | "federation.manifest_report_active"
-        ) && !matches!(caller, federation::RouteCaller::Refused)
+        request.method == "federation.remote_watch"
+            && !matches!(caller, federation::RouteCaller::Refused)
     }) {
         // Old members keep their login copies on an unknown method. A not_found
         // stream refusal would tell them that the home revoked access.
@@ -2431,9 +2382,7 @@ async fn dispatch_request(
     if method.as_ref().is_some_and(|request| {
         matches!(
             request.method.as_str(),
-            manifest_propose::OP_PROPOSE_BINDING
-                | manifest_propose::bindings::OP
-                | manifest_propose::groups::OP
+            manifest_propose::bindings::OP | manifest_propose::groups::OP
         )
     }) && !matches!(&caller, federation::RouteCaller::Principal(context) if matches!(context.as_ref(), Some(subc_protocol::Principal::Reserved { module_id }) if module_id == "plexus"))
     {
@@ -2491,21 +2440,6 @@ async fn dispatch_request(
     }) && !matches!(caller, federation::RouteCaller::Principal(_))
     {
         return send_route_result(writer, header, uniform_not_found()).await;
-    }
-    if method.is_some_and(|request| request.method == federation::ingress::OP_MANIFEST_WATCH)
-        && !matches!(caller, federation::RouteCaller::Member(_))
-    {
-        let refusal = federation::manifest_watch_ingress::refusal(
-            header,
-            federation::HomeAnswer::Reply(
-                json!({"error":{"code":"not_found","class":"permanent"}}),
-            ),
-        )
-        .map_err(ModuleError::Message)?;
-        return writer
-            .send(refusal)
-            .await
-            .map_err(|_| ModuleError::Message("egress channel closed".into()));
     }
     match caller {
         federation::RouteCaller::Principal(principal) => {
@@ -2571,17 +2505,6 @@ async fn dispatch_request(
                 )
                 .await;
             };
-            if request.method == federation::ingress::OP_MANIFEST_WATCH {
-                let Some(pending) = remote_watch else {
-                    return Ok(());
-                };
-                let home = admin.home();
-                return home
-                    .manifest_watches
-                    .open(home, pending, writer, header, &member, &request.params)
-                    .await
-                    .map_err(ModuleError::Message);
-            }
             match admin
                 .home()
                 .serve(&member, &request.method, &request.params)
@@ -3064,31 +2987,6 @@ async fn serve_read_request_inner(
                 &request.params,
             )
             .await;
-        }
-        manifest_propose::OP_PROPOSE_BINDING => {
-            match manifest_propose::serve(
-                Arc::clone(surface.store()),
-                admin.home().outbound(),
-                routes.phone_requests(),
-                surface.fleet_record_guard().map(|guard| guard.machine_id()),
-                principal.as_ref(),
-                &request.params,
-            )
-            .await
-            {
-                manifest_propose::ProposeAnswer::Reply(reply) => wrap_result(reply),
-                manifest_propose::ProposeAnswer::InvalidParams => {
-                    return invalid_params(
-                        writer,
-                        ver,
-                        channel,
-                        epoch,
-                        corr,
-                        "invalid manifest proposal parameters",
-                    )
-                    .await
-                }
-            }
         }
         manifest_propose::bindings::OP => {
             match manifest_propose::bindings::serve(
@@ -4273,8 +4171,6 @@ fn manifest(module_id: &str, launch_nonce_source: Option<LaunchNonceSource>) -> 
                 federation::ingress::OP_SECRET_REQUEST_FLOW_APPROVAL,
                 federation::ingress::OP_SECRET_REVOKE_FLOW_GRANTS,
                 federation::ingress::OP_SECRET_GRANT_STATES,
-                federation::ingress::OP_MANIFEST_LATEST,
-                federation::ingress::OP_MANIFEST_WATCH,
             ],
             "peer_classes": ["computer"],
         }]))]),
@@ -4284,10 +4180,7 @@ fn manifest(module_id: &str, launch_nonce_source: Option<LaunchNonceSource>) -> 
     )]))
     .operation_delivery(BTreeMap::from([
         ("connectors.watch".to_owned(), OperationDelivery::WATCH),
-        (manifest::OP_WATCH.to_owned(), OperationDelivery::WATCH),
-        (manifest::OP_POLICY_WATCH.to_owned(), OperationDelivery::WATCH),
         (manifest::OP_BOT_GRANTS_WATCH.to_owned(), OperationDelivery::WATCH),
-        (federation::ingress::OP_MANIFEST_WATCH.to_owned(), OperationDelivery::WATCH),
     ]))
     // `provenance` carries the ONE fact this build actually knows about itself.
     //
@@ -4457,7 +4350,6 @@ fn manifest(module_id: &str, launch_nonce_source: Option<LaunchNonceSource>) -> 
             ManagementOperation { name: "secret.approve_batch".into(), description: Some("Approve several vault permissions with one desktop confirmation.".into()), kind: ManagementOperationKind::Mutate },
             ManagementOperation { name: "access.approve".into(), description: Some("Allow a plugin to use the requested sign-in or key.".into()), kind: ManagementOperationKind::Mutate },
             ManagementOperation { name: "recovery.passkey_seal_phone".into(), description: Some("Make a passkey recovery file after approval on the phone or a Desktop.".into()), kind: ManagementOperationKind::Mutate },
-            ManagementOperation { name: "manifest.approve".into(), description: Some("Approve the GitHub commands and repositories Fonsos' bots may use.".into()), kind: ManagementOperationKind::Mutate },
             ManagementOperation { name: "secret.list".into(), description: Some("List saved secrets and their approval status.".into()), kind: ManagementOperationKind::Query },
             ManagementOperation { name: "secret.delete".into(), description: Some("Delete a saved secret after approval.".into()), kind: ManagementOperationKind::Mutate },
             ManagementOperation { name: "secret.revoke_grant".into(), description: Some("Remove a Fonso's permission to use a saved secret.".into()), kind: ManagementOperationKind::Mutate },
@@ -4467,23 +4359,14 @@ fn manifest(module_id: &str, launch_nonce_source: Option<LaunchNonceSource>) -> 
             ManagementOperation { name: "secret.use".into(), description: Some("Release a saved secret for use by an approved Fonso.".into()), kind: ManagementOperationKind::Mutate },
             ManagementOperation { name: "secret.targets".into(), description: Some("Name the services on other ports that some saved keys belong to.".into()), kind: ManagementOperationKind::Query },
             ManagementOperation { name: "secret.ssh_sign".into(), description: Some("Sign a Fonso's SSH request with a saved key that never leaves the vault.".into()), kind: ManagementOperationKind::Mutate },
-            ManagementOperation { name: "manifest.propose_binding".into(), description: Some("Ask for approval of which repositories Fonsos' bots may use.".into()), kind: ManagementOperationKind::Mutate },
             ManagementOperation { name: "manifest.propose_bindings".into(), description: Some("Keep one approval card for each Fonso's bot, with every repository it needs.".into()), kind: ManagementOperationKind::Mutate },
             ManagementOperation { name: "manifest.propose_groups".into(), description: Some("Keep one approval card for the new permissions that Fonsos' bots lack.".into()), kind: ManagementOperationKind::Mutate },
-            ManagementOperation { name: "manifest.latest".into(), description: Some("Show the newest signed list of GitHub commands bots may run.".into()), kind: ManagementOperationKind::Query },
-            ManagementOperation { name: "manifest.watch".into(), description: Some("Follow changes to the signed list of GitHub commands bots may run.".into()), kind: ManagementOperationKind::Query },
-            ManagementOperation { name: "manifest.report_active".into(), description: Some("Record which signed command list this computer's GitHub filter uses.".into()), kind: ManagementOperationKind::Mutate },
-            ManagementOperation { name: "manifest.active_status".into(), description: Some("Show whether every computer uses the expected signed command list.".into()), kind: ManagementOperationKind::Query },
-            ManagementOperation { name: "policy.active".into(), description: Some("Show the signed GitHub permissions currently in effect for Fonsos' bots.".into()), kind: ManagementOperationKind::Query },
-            ManagementOperation { name: "policy.watch".into(), description: Some("Follow changes to the signed GitHub permissions for Fonsos' bots.".into()), kind: ManagementOperationKind::Query },
             ManagementOperation { name: "bot_grants.active".into(), description: Some("Show the GitHub repository grants for Fonsos' bots.".into()), kind: ManagementOperationKind::Query },
             ManagementOperation { name: "bot_grants.watch".into(), description: Some("Follow changes to the GitHub repository grants for Fonsos' bots.".into()), kind: ManagementOperationKind::Query },
             ManagementOperation { name: "credential.policy_token".into(), description: Some("Create a short-lived GitHub token limited to the approved repositories and permissions.".into()), kind: ManagementOperationKind::Query },
             ManagementOperation { name: "credential.installation_repositories".into(), description: Some("List the repositories a GitHub App installation can access without returning a token.".into()), kind: ManagementOperationKind::Query },
             ManagementOperation { name: "github_app.present".into(), description: Some("Check whether this vault holds a GitHub App for a Fonso.".into()), kind: ManagementOperationKind::Query },
             ManagementOperation { name: "credential.installation_token".into(), description: Some("Create a short-lived token that clones one GitHub repository.".into()), kind: ManagementOperationKind::Query },
-            ManagementOperation { name: "federation.manifest_latest".into(), description: Some("Show the newest bot command list a paired computer has.".into()), kind: ManagementOperationKind::Query },
-            ManagementOperation { name: "federation.manifest_watch".into(), description: Some("Follow changes to a paired computer's bot command list.".into()), kind: ManagementOperationKind::Query },
             ManagementOperation { name: "secret.request_flow_approval".into(), description: Some("Ask a person to approve an automation's use of a saved secret.".into()), kind: ManagementOperationKind::Mutate },
             ManagementOperation { name: "secret.revoke_flow_grants".into(), description: Some("Remove an automation's permission to use saved secrets.".into()), kind: ManagementOperationKind::Mutate },
             ManagementOperation { name: "secret.flow_install_status".into(), description: Some("Check which secret approvals an automation has received on this vault.".into()), kind: ManagementOperationKind::Query },
@@ -4943,7 +4826,6 @@ mod tests {
     }
     include!("watch_scoped_tests.rs");
     include!("connectors_tests.rs");
-    include!("federation/home_watch_route_tests.rs");
     include!("secret_contract_tests.rs");
     include!("grant_revocations_pending_samples.rs");
     include!("credential_permissions_tests.rs");
@@ -5257,22 +5139,13 @@ mod tests {
             "secret.use",
             "secret.targets",
             "secret.ssh_sign",
-            manifest_propose::OP_PROPOSE_BINDING,
             manifest_propose::bindings::OP,
             manifest_propose::groups::OP,
-            "manifest.latest",
-            "manifest.watch",
-            "manifest.report_active",
-            "manifest.active_status",
-            "policy.active",
-            "policy.watch",
             manifest::OP_BOT_GRANTS_ACTIVE,
             manifest::OP_BOT_GRANTS_WATCH,
             policy_token::OP_POLICY_TOKEN,
             policy_token::OP_INSTALLATION_REPOSITORIES,
             github_app_present::OP,
-            "federation.manifest_latest",
-            "federation.manifest_watch",
             "secret.request_flow_approval",
             "secret.revoke_flow_grants",
             "secret.flow_install_status",
@@ -5301,18 +5174,11 @@ mod tests {
                     | "secret.targets"
                     | "secret.flow_install_status"
                     | "permissions.list"
-                    | "manifest.latest"
-                    | "manifest.watch"
-                    | "manifest.active_status"
-                    | "policy.active"
-                    | "policy.watch"
                     | manifest::OP_BOT_GRANTS_ACTIVE
                     | manifest::OP_BOT_GRANTS_WATCH
                     | policy_token::OP_POLICY_TOKEN
                     | policy_token::OP_INSTALLATION_REPOSITORIES
                     | github_app_present::OP
-                    | "federation.manifest_latest"
-                    | "federation.manifest_watch"
                     | push_keys::SECRETS_READ
                     | push_keys::SENDER_KEYS_READ
             ) {
@@ -5322,15 +5188,6 @@ mod tests {
             };
             assert_eq!(matches[0].kind, kind, "wrong relay kind for {name}");
         }
-        assert_eq!(
-            m.operation_delivery.get("manifest.watch"),
-            Some(&OperationDelivery::WATCH)
-        );
-        assert_eq!(
-            m.operation_delivery.get("policy.watch"),
-            Some(&OperationDelivery::WATCH)
-        );
-        assert!(!m.operation_delivery.contains_key("policy.active"));
         assert_eq!(
             m.operation_delivery.get(manifest::OP_BOT_GRANTS_WATCH),
             Some(&OperationDelivery::WATCH)
@@ -5428,7 +5285,6 @@ mod tests {
                 "Approve a batch of vault permissions",
             ),
             ("access.approve", "Approve a plugin's access"),
-            ("manifest.approve", "Approve bot permissions"),
             ("secret.list", "List secrets"),
             ("secret.delete", "Delete a secret"),
             ("secret.revoke_grant", "Stop a Fonso from using a secret"),
@@ -5436,21 +5292,11 @@ mod tests {
             ("secret.use", "Use a secret"),
             ("secret.targets", "Find a secret's service"),
             ("secret.ssh_sign", "Sign with an SSH key"),
-            ("manifest.propose_binding", "Propose bot repository changes"),
             (
                 "manifest.propose_bindings",
                 "Ask to approve a bot's repositories",
             ),
             ("manifest.propose_groups", "Ask for new bot permissions"),
-            ("manifest.latest", "Show the bot command list"),
-            ("manifest.watch", "Watch the bot command list"),
-            (
-                "manifest.report_active",
-                "Report the active bot command list",
-            ),
-            ("manifest.active_status", "Show the active bot command list"),
-            ("policy.active", "Show bot GitHub permissions"),
-            ("policy.watch", "Watch bot GitHub permissions"),
             ("bot_grants.active", "Show bot GitHub repository access"),
             ("bot_grants.watch", "Watch bot GitHub repository access"),
             ("credential.policy_token", "Create a GitHub access token"),
@@ -5462,14 +5308,6 @@ mod tests {
             (
                 "credential.installation_token",
                 "Create a GitHub clone token",
-            ),
-            (
-                "federation.manifest_latest",
-                "Show another computer's command list",
-            ),
-            (
-                "federation.manifest_watch",
-                "Watch another computer's command list",
             ),
             (
                 "secret.request_flow_approval",
@@ -5806,8 +5644,6 @@ mod tests {
                 "federation.secret_grant_states",
                 ManagementOperationKind::Query,
             ),
-            ("federation.manifest_latest", ManagementOperationKind::Query),
-            ("federation.manifest_watch", ManagementOperationKind::Query),
         ] {
             assert!(federation::is_federation_op(op), "{op} must be allowlisted");
             assert!(
@@ -5816,10 +5652,6 @@ mod tests {
                  declared ops. Declared: {declared:?}"
             );
         }
-        assert_eq!(
-            manifest.operation_delivery.get("federation.manifest_watch"),
-            Some(&OperationDelivery::WATCH)
-        );
         for op in ["connectors.list", "connectors.watch"] {
             assert!(declared
                 .iter()
@@ -8625,10 +8457,7 @@ mod tests {
         )
         .expect("build request");
         let caller = admin.route_caller(channel);
-        let pending = (method == federation::ingress::OP_MANIFEST_WATCH
-            && matches!(&caller, federation::RouteCaller::Member(_)))
-        .then(|| admin.home().manifest_watches.register(frame.header));
-        dispatch_route_request(frame, &writer, surface, admin, caller, pending)
+        dispatch_route_request(frame, &writer, surface, admin, caller)
             .await
             .expect("serve request");
         let reply = responses.recv().await.expect("route response");
@@ -8668,7 +8497,6 @@ mod tests {
             &surface,
             &admin,
             admin.route_caller(5),
-            None,
             SecretCarrier::NotRequired,
             &routes,
         );
@@ -8889,7 +8717,6 @@ mod tests {
                     let direct = routed_reply(&surface, &admin, 91, op, json!({})).await;
                     match op {
                         "secret.approve"
-                        | "manifest.approve"
                         | secret_phone::OP_ACCESS_APPROVE
                         | secret_phone::OP_PASSKEY_SEAL_PHONE
                         | secret_phone::LIST_OP
@@ -8952,15 +8779,6 @@ mod tests {
                         "{home}"
                     );
                     assert_eq!(home, list);
-                    let approve = routed_json(
-                        &surface,
-                        &admin,
-                        90,
-                        "manifest.approve",
-                        json!({"envelope_b64url":"AA","signature_b64url":"AA"}),
-                    )
-                    .await;
-                    assert_eq!(approve, list);
                 }
             }
         }
@@ -9920,10 +9738,6 @@ mod tests {
             (connect_describe::OP, json!({"providers":["openai"]})),
             (
                 "secret.approve",
-                json!({"envelope_b64url":sc_b64(b"envelope"),"signature_b64url":sc_b64(b"signature")}),
-            ),
-            (
-                "manifest.approve",
                 json!({"envelope_b64url":sc_b64(b"envelope"),"signature_b64url":sc_b64(b"signature")}),
             ),
             (
@@ -11346,17 +11160,12 @@ mod tests {
         );
     }
 
-    /// The federation ops answer the uniform not_found code and class on every
-    /// non-federation channel. Watches use Error so Callosum relays the refusal.
+    /// Federation operations answer uniform not-found on non-federation channels.
     #[tokio::test]
     async fn the_federation_ops_are_not_found_everywhere_else() {
         let (surface, admin, store, routes) = granted_scoped_rig(193, "callosum");
         let not_found = serde_json::to_vec(&uniform_not_found()).unwrap();
         let ops = federation::ingress::FEDERATION_OPS;
-        let watch_not_found = serde_json::to_vec(
-            &json!({"code":"not_found","message":"not found","detail":{"class":"permanent"}}),
-        )
-        .unwrap();
         // Gate off: callosum's own route, a forwarded route, another module, direct.
         bind_reserved_route(
             &surface,
@@ -11374,11 +11183,7 @@ mod tests {
         for channel in [91, 92, 93, 94] {
             for op in ops {
                 let reply = routed_reply(&surface, &admin, channel, op, json!({})).await;
-                let expected = if matches!(op, federation::ingress::OP_MANIFEST_WATCH) {
-                    (FrameType::Error, watch_not_found.clone())
-                } else {
-                    (FrameType::Response, not_found.clone())
-                };
+                let expected = (FrameType::Response, not_found.clone());
                 assert_eq!(reply, expected, "gate off, channel {channel}, {op}");
             }
         }
@@ -11388,11 +11193,7 @@ mod tests {
         for op in ops {
             let params = json!({ "credential_id": FORWARDED_TEST_ID });
             let reply = routed_reply(&surface, &admin, 91, op, params).await;
-            let expected = if matches!(op, federation::ingress::OP_MANIFEST_WATCH) {
-                (FrameType::Error, watch_not_found.clone())
-            } else {
-                (FrameType::Response, not_found.clone())
-            };
+            let expected = (FrameType::Response, not_found.clone());
             assert_eq!(reply, expected, "gate on, callosum-self, {op}");
         }
     }
@@ -11429,14 +11230,16 @@ mod tests {
         for method in [
             "federation.remote_watch",
             "federation.manifest_report_active",
+            "federation.manifest_latest",
+            "federation.manifest_watch",
         ] {
             assert!(!federation::is_federation_op(method));
             for channel in [97, 98, 99] {
                 let reply = routed_reply(&surface, &admin, channel, method, json!({})).await;
-                if channel == 99 {
+                if channel == 99 || (channel == 97 && method != "federation.remote_watch") {
                     assert_eq!(reply, (FrameType::Response, not_found.clone()));
                 } else {
-                    assert_eq!(reply.0, FrameType::Error);
+                    assert_eq!(reply.0, FrameType::Error, "{method}");
                     assert_eq!(
                         serde_json::from_slice::<serde_json::Value>(&reply.1).unwrap(),
                         json!({"code":"unknown_method","message":format!("unknown method '{method}'")})
@@ -16451,73 +16254,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn rebinding_a_channel_cancels_its_pending_manifest_watch() {
-        let (surface, _surface_root) = tmp_surface(171);
-        let (admin, _admin_store, _admin_root) = tmp_admin(171);
-        let routes = Arc::new(RouteEpochs::default());
-        let (tx, mut rx) = mpsc::channel::<Frame>(4);
-        let watch = Frame::build_with_version(
-            PROTOCOL_VERSION,
-            FrameType::Request,
-            control_flags(),
-            7,
-            1,
-            42,
-            Vec::new(),
-        )
-        .unwrap();
-        routes.install(7, 1);
-        let pending = admin.home().manifest_watches.register(watch.header);
-        let request = ModuleControlRequest::RouteBind {
-            route_channel: 7,
-            epoch: 2,
-            target: subc_protocol::RouteTarget::ManagementSurface {
-                module_id: "claustrum".into(),
-            },
-            identity: subc_protocol::BindIdentity::new("h", "s"),
-            principal: Some(subc_protocol::Principal::Direct),
-            consumer_capabilities: None,
-            role_versions: None,
-            admission_facts: None,
-            scope: None,
-            call_mode: None,
-        };
-        let bind = Frame::build_with_version(
-            PROTOCOL_VERSION,
-            FrameType::Request,
-            control_flags(),
-            0,
-            0,
-            1,
-            serde_json::to_vec(&request).unwrap(),
-        )
-        .unwrap();
-        handle_control_request(bind, &tx, &surface, &admin, &routes)
-            .await
-            .unwrap();
-        assert_eq!(rx.try_recv().unwrap().header.ty, FrameType::Response);
-        assert_eq!(routes.expected(7), Some(2));
-
-        admin
-            .home()
-            .manifest_watches
-            .open(
-                admin.home(),
-                pending,
-                &tx,
-                watch.header,
-                "old-member",
-                &json!({}),
-            )
-            .await
-            .unwrap();
-        assert!(
-            rx.try_recv().is_err(),
-            "old watch emitted a frame after rebind"
-        );
-    }
-
-    #[tokio::test]
     async fn slow_declaration_bind_answers_ping_before_commit_and_preserves_ingress_order() {
         let (surface, admin, store, db_path, _root) = scoped_rig_with_db(172);
         let routes = Arc::new(RouteEpochs::default());
@@ -20991,21 +20727,21 @@ mod tests {
         record.audit_each_signature = true;
         let root_id = if legacy {
             store
-                .put_legacy_manifest_root_for_tests(&record, AuditCtx::admin(AuditOp::Put))
+                .put_policy_root_for_tests(
+                    GH_MANIFEST_ROOT_KEY_ID,
+                    &record,
+                    AuditCtx::admin(AuditOp::Put),
+                )
                 .unwrap();
             GH_MANIFEST_ROOT_KEY_ID
         } else {
-            use credentials_core::admin_ops::{apply, AdminOpBody, ADMIN_OP_SCHEMA_V1};
-            let result = apply(
-                &store,
-                AdminOpBody::PolicyRootInit {
-                    v: ADMIN_OP_SCHEMA_V1,
-                },
-                "operator",
-                credentials_core::admin_approval::ApprovalContext::Exempt,
-            )
-            .unwrap();
-            assert_eq!(result["credential_id"], "signing:policy-root:1");
+            store
+                .put_policy_root_for_tests(
+                    "signing:policy-root:1",
+                    &record,
+                    AuditCtx::admin(AuditOp::Put),
+                )
+                .unwrap();
             "signing:policy-root:1"
         };
         store
@@ -24700,17 +24436,17 @@ mod tests {
     ///   info!     hub sharing off on the legacy launch path: fixed text only
     ///   warn/info! hub connection: missing ck-bus grant, or hub unavailable and
     ///             retrying; fixed text only, never credential or connection details
-    ///   info!     hub change queued publication of login lists and the local report:
+    ///   info!     hub change queued publication of login lists:
     ///             fixed text and hub generation only
     ///   warn!     hub login value over its size or generation limit, or unsealable:
     ///             fixed text, member id and a limit boolean; never the value
-    ///   warn!     hub manifest report persistence, admission reconcile or activation
-    ///             write failure: fixed text and member id only; never report bytes
+    ///   warn!     startup could not write the bot permission rollback setting:
+    ///             fixed text only
     ///   warn!     unverified recovery key fingerprint: a validated box id, if available,
     ///             and a fixed reason; never the fingerprint or the signed bytes
-    ///   warn!     hub value older than the one already accepted, or newer than the
-    ///             local store (login list or manifest report): fixed text, member or
-    ///             home id and generation/sequence integers only; never the value
+    ///   warn!     hub login value older than the one already accepted, or newer than the
+    ///             local store: fixed text, member or home id and generation only;
+    ///             never the value
     ///   warn!     hub login pairing removal failed: fixed retry text only
     ///   warn!     shared login listed without its unusable server address: home member
     ///             id and validated credential id, once per login; never the address
@@ -24728,9 +24464,6 @@ mod tests {
     ///             only; never item names, keys, values or peer ids
     ///   debug!    vault sync features entry not written: fixed text and the hub error
     ///             kind only
-    ///   debug!    building a paired computer's GitHub-manifest change notice timed
-    ///             out or failed: fixed text and member id only, never the notice or
-    ///             its error
     ///
     ///   warn/info/debug! the account's warnings can't be read, can be again, aren't read
     ///             without a sign-in, or hold notices this vault can't use: fixed text,
@@ -24792,10 +24525,6 @@ mod tests {
                 env!("CARGO_MANIFEST_DIR"),
                 "/src/federation/hub_member_watcher.rs"
             )),
-            include_str!(concat!(
-                env!("CARGO_MANIFEST_DIR"),
-                "/src/manifest_active_report.rs"
-            )),
             include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/manifest.rs")),
             include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/plan_warnings.rs")),
             include_str!(concat!(
@@ -24820,14 +24549,7 @@ mod tests {
                 env!("CARGO_MANIFEST_DIR"),
                 "/src/federation/sync_writer.rs"
             )),
-            include_str!(concat!(
-                env!("CARGO_MANIFEST_DIR"),
-                "/src/federation/hub_manifest_reporter.rs"
-            )),
-            include_str!(concat!(
-                env!("CARGO_MANIFEST_DIR"),
-                "/src/federation/hub_manifest_collector.rs"
-            )),
+            include_str!("federation/hub_work.rs"),
             include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/account_token.rs")),
             include_str!(concat!(
                 env!("CARGO_MANIFEST_DIR"),
@@ -24854,6 +24576,7 @@ mod tests {
             access_switches,
             join_card,
             include_str!("startup_frames.rs"),
+            include_str!("new_vault_mode.rs"),
         ];
         let count = |shape: &str| -> usize {
             let pattern = format!("{shape}{}", "!(");
@@ -24871,7 +24594,7 @@ mod tests {
         let observed = (println, eprintln, writeln, tracing, other);
         assert_eq!(
             observed,
-            (3, 4, 1, 81, 0),
+            (3, 4, 1, 77, 0),
             "the daemon's output sites changed (println, eprintln, writeln, tracing, other). Before \
              updating this count, confirm the new site logs no secret and bounds any \
              request field -- then add it to the list in \
@@ -24994,19 +24717,19 @@ mod tests {
         assert!(policy_token.contains("\"credential.policy_token\""));
         assert!(output_site_arguments(policy_token, &shapes).is_empty());
         assert_eq!(
-            one_line_sites(sources[14]),
+            one_line_sites(include_str!("fleet_ops.rs")),
             [
                 "info target: \"claustrum\", bots = kept.bots, keys = kept.keys, \"wrote down which permissions counted before this computer joined another fleet\"",
                 "warn target: \"fleet\", %op, %code, class = %error.class(), \"{message}\"",
             ]
         );
-        assert_eq!(output_site_arguments(sources[15], &shapes), vec![
+        assert_eq!(output_site_arguments(include_str!("federation/sharing.rs"), &shapes), vec![
             ("info".into(), "target: \"federation\", \"vault sharing snapshot reconciliation recovered\"".into()),
             ("warn".into(), "target: \"federation\", \"Callosum self member differs from the vault setting; keeping the stored member\"".into()),
             ("warn".into(), "target: \"federation\", \"fleet removals not recorded; retrying\"".into()),
             ("warn".into(), "target: \"federation\", %error, \"vault sharing unchanged until Callosum supplies a valid snapshot\"".into()),
         ]);
-        assert_eq!(output_site_arguments(sources[13], &shapes).into_iter().map(|(level, args)| (level, args.split_whitespace().collect::<Vec<_>>().join(" "))).collect::<Vec<_>>(), vec![
+        assert_eq!(output_site_arguments(include_str!("federation/login_sharing.rs"), &shapes).into_iter().map(|(level, args)| (level, args.split_whitespace().collect::<Vec<_>>().join(" "))).collect::<Vec<_>>(), vec![
             ("info".into(), "target: \"federation\", path = %self.path.display(), \"login sharing configuration apply recovered\"".into()),
             ("warn".into(), "target: \"federation\", path = %self.path.display(), %reason, \"invalid login sharing configuration; applied value retained or off at startup\"".into()),
             ("warn".into(), "target: \"federation\", path = %self.path.display(), \"login sharing configuration apply failed; retrying\"".into()),
@@ -25053,12 +24776,15 @@ mod tests {
         );
         // Pin every argument, not just secret reads: a token field must fail even
         // when its value was prepared outside the logging macro.
-        let plan_sites: Vec<_> = output_site_arguments(sources[12], &shapes)
+        let plan_sites: Vec<_> = output_site_arguments(include_str!("plan_warnings.rs"), &shapes)
             .into_iter()
             .map(|(level, args)| (level, args.split_whitespace().collect::<Vec<_>>().join(" ")))
             .collect();
         assert_eq!(plan_sites, vec![("warn".into(), "target: \"claustrum.plan\", credential_id = %credential_id, provider = observation.provider, raw = %raw, \"provider reported a plan the vault cannot map\"".into())]);
-        assert_eq!(output_site_arguments(sources[10], &shapes).into_iter().map(|(level, args)| (level, args.split_whitespace().collect::<Vec<_>>().join(" "))).collect::<Vec<_>>(), vec![("warn".into(), "member_id, reported = lower.reported, active = lower.active, \"lower manifest version reported\"".into())]);
+        assert_eq!(output_site_arguments(include_str!("new_vault_mode.rs"), &shapes).into_iter().map(|(level, args)| (level, args.split_whitespace().collect::<Vec<_>>().join(" "))).collect::<Vec<_>>(), vec![
+            ("warn".into(), "target: \"claustrum.bots\", \"could not write the bot permission setting for older vault versions\"".into()),
+            ("warn".into(), "target: \"claustrum.bots\", \"bot permission setting store task stopped\"".into()),
+        ]);
         assert_eq!(output_site_arguments(sources[9], &shapes), vec![
             ("debug".into(), "target: \"federation\", home = %aad.home, %id, \"hub login row rejected; existing row unchanged\"".into()),
             ("warn".into(), "target: \"federation\", \"hub login pairing removal failed; retrying\"".into()),
@@ -25123,9 +24849,9 @@ mod tests {
                 "hub_member_watcher.rs",
                 "//! Apply authenticated login inventories",
             ),
-            (14, "fleet_ops.rs", "//! Fleet boundary:"),
+            (13, "fleet_ops.rs", "//! Fleet boundary:"),
             (
-                16,
+                15,
                 "module_secret.rs",
                 "//! Private, attested module-owned secret operations.",
             ),

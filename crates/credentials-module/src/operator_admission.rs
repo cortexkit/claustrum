@@ -339,9 +339,7 @@ pub(crate) fn store_refusal(error: &StoreOpError) -> Value {
             Some((code, _)) => (code, "permanent"),
             None => ("store_error", "transient"),
         },
-        E::Store(_) | E::CorruptVault(_) | E::PolicyMigrationStoreUnavailable => {
-            ("store_error", "transient")
-        }
+        E::Store(_) | E::CorruptVault(_) => ("store_error", "transient"),
         E::NotFound => ("not_found", "permanent"),
         E::GrantRevocationsPending => ("grant_revocations_pending", "transient"),
         E::SyncChangeStale
@@ -384,7 +382,6 @@ pub(crate) fn store_refusal(error: &StoreOpError) -> Value {
         // Refuse safely if that mapping is missing; listing the variants here makes
         // a new variant require an explicit mapping decision.
         E::ModuleSecret(_)
-        | E::PolicyMigrationRefused { .. }
         | E::ApprovalStale
         | E::ApprovalRequiresVault
         | E::InvalidAgentSsh
@@ -421,8 +418,6 @@ pub(crate) fn store_refusal(error: &StoreOpError) -> Value {
         | E::TransferKeyProtected
         | E::PolicyRootProtected
         | E::GitHubAppCompanionProtected
-        | E::PolicyRootExists
-        | E::PolicyRootEstablished
         | E::PolicyRootAbsent
         | E::SecretSetupIncomplete
         | E::SecretMultiHostDisabled
@@ -784,13 +779,6 @@ mod tests {
                 P,
                 "The GitHub App companion cannot be changed by this operation.",
             ),
-            (E::PolicyRootExists, "policy_root_exists", P, GENERIC),
-            (
-                E::PolicyRootEstablished,
-                "policy_root_established",
-                P,
-                GENERIC,
-            ),
             (E::PolicyRootAbsent, "policy_root_absent", P, GENERIC),
             (
                 E::SecretSetupIncomplete,
@@ -877,7 +865,6 @@ mod tests {
             ),
             (E::Encode(detail()), "store_error", T, STORE),
             (E::CorruptVault(detail()), "store_error", T, STORE),
-            (E::PolicyMigrationStoreUnavailable, "store_error", T, STORE),
             (E::Store(detail()), "store_error", T, STORE),
         ];
         for (error, code, class, message) in cases {

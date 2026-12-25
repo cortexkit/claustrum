@@ -10,10 +10,9 @@ use base64::prelude::{Engine, BASE64_URL_SAFE_NO_PAD};
 use credentials_core::{
     agent_secret::SecretError,
     store::{
-        grant_card_record_id, AccessAnswer, AccessRequestFiling, BotGrantProposal, EncryptedStore,
-        GhManifestProposalError, MigrationCardAnswer, MigrationFiling, MigrationFilingOutcome,
-        MigrationStart, MigrationWithdrawalRetry, MigrationWithdrawalStatus, StoreOpError,
-        MAX_SUBJECT_NAME_SCALARS,
+        grant_card_record_id, AccessAnswer, AccessRequestFiling, BotGrantProposal,
+        BotGrantProposalError, EncryptedStore, GrantCardAnswer, GrantCardFilingOutcome,
+        StoreOpError, MAX_SUBJECT_NAME_SCALARS,
     },
 };
 use serde::{de::DeserializeOwned, Deserialize};
@@ -22,7 +21,6 @@ use subc_protocol::manifest::is_display_safe_char;
 use tokio::{task::JoinHandle, time::Instant};
 
 use crate::{
-    admin_surface::{grant_cards_advertised, subject_names_advertised},
     federation::{management_surface, OutboundClient, OutboundError, RouteCall},
     recovery_passkey_phone::{self, PhoneRequests, Settlement},
     secret_phone::approval_clock,
@@ -69,21 +67,6 @@ impl<'a> Cingulate<'a> {
             return None;
         }
         serde_json::from_value(body).ok()
-    }
-
-    async fn file_migration(
-        &self,
-        id: &str,
-        filing: MigrationFiling,
-        names: Option<&Arc<EncryptedStore>>,
-    ) -> GrantFilingReply {
-        if filing.retry && filing.deliver_until_ms <= approval_clock()() {
-            return GrantFilingReply::Failed;
-        }
-        GrantFilingReply::from_result(
-            self.request_grant(id, filing.record_bytes, filing.payload_bytes, names)
-                .await,
-        )
     }
 
     /// `names` is the store to read the subjects' names from, given only when Approvals
@@ -203,7 +186,7 @@ impl<'a> Cingulate<'a> {
 /// payload bytes stay as they are. A card is filed without the member rather than not at all.
 async fn attach_subject_names(store: &Arc<EncryptedStore>, params: &mut Value) {
     let grant = params["grant"].clone();
-    let names = migration_store_call(store, move |store| subject_names(store, &grant)).await;
+    let names = card_store_call(store, move |store| subject_names(store, &grant)).await;
     if let Ok(Some(names)) = names {
         params["grant"]["subject_names"] = json!(names);
     }
@@ -284,11 +267,11 @@ impl GrantFilingReply {
         }
     }
 
-    fn outcome(&self) -> MigrationFilingOutcome<'_> {
+    fn outcome(&self) -> GrantCardFilingOutcome<'_> {
         match self {
-            Self::Filed(id) => MigrationFilingOutcome::Filed(id),
-            Self::Unknown => MigrationFilingOutcome::Unknown,
-            Self::Failed => MigrationFilingOutcome::Failed,
+            Self::Filed(id) => GrantCardFilingOutcome::Filed(id),
+            Self::Unknown => GrantCardFilingOutcome::Unknown,
+            Self::Failed => GrantCardFilingOutcome::Failed,
         }
     }
 }
@@ -299,7 +282,7 @@ pub(crate) async fn file_bot_grant_proposal(
     phone: &Arc<PhoneRequests>,
     proposal: &mut BotGrantProposal,
     deadline: Instant,
-) -> Result<(), GhManifestProposalError> {
+) -> Result<(), BotGrantProposalError> {
     phone.wake().notify_one();
     // Serialize attempts so a retry reads the feed after, not during, the previous request.
     let Ok(_filing) = tokio::time::timeout_at(deadline, phone.proposal_filing_lock.lock()).await
@@ -457,8 +440,8 @@ async fn withdraw_bot_cards(
             continue;
         }
         let grant_id = entry.grant_id;
-        let _ = migration_store_call(store, move |store| {
-            store.confirm_migration_withdrawal(&grant_id, &card_id)
+        let _ = proposal_store_call(store, move |store| {
+            store.confirm_bot_card_withdrawal(&grant_id, &card_id)
         })
         .await;
     }
@@ -499,12 +482,12 @@ async fn find_lost_bot_card(
 
 async fn proposal_store_call<T: Send + 'static>(
     store: &Arc<EncryptedStore>,
-    operation: impl FnOnce(&EncryptedStore) -> Result<T, GhManifestProposalError> + Send + 'static,
-) -> Result<T, GhManifestProposalError> {
+    operation: impl FnOnce(&EncryptedStore) -> Result<T, BotGrantProposalError> + Send + 'static,
+) -> Result<T, BotGrantProposalError> {
     let store = Arc::clone(store);
     tokio::task::spawn_blocking(move || operation(&store))
         .await
-        .map_err(|_| GhManifestProposalError::StoreError)?
+        .map_err(|_| BotGrantProposalError::StoreError)?
 }
 
 #[derive(Deserialize)]
@@ -600,24 +583,22 @@ impl AnswerRecord {
     fn as_grant_answer<'a>(
         &'a self,
         statement: &'a DecodedStatement,
-    ) -> Option<MigrationCardAnswer<'a>> {
+    ) -> Option<GrantCardAnswer<'a>> {
         let card_id = &self.elicitation_id;
         let DecodedStatement::Grant(grant_id) = statement else {
             return self
                 .tombstone()
-                .then_some(MigrationCardAnswer::Tombstone { card_id });
+                .then_some(GrantCardAnswer::Tombstone { card_id });
         };
         let grant_id = grant_id.as_deref();
         match (self.state.as_str(), self.answered_choice_id.as_deref()) {
-            ("answered", Some(choice @ ("allow" | "decline"))) => {
-                Some(MigrationCardAnswer::Answered {
-                    card_id,
-                    grant_id,
-                    declined: choice == "decline",
-                })
-            }
-            ("expired", _) => Some(MigrationCardAnswer::Expired { card_id, grant_id }),
-            ("withdrawn", _) => Some(MigrationCardAnswer::Withdrawn { card_id, grant_id }),
+            ("answered", Some(choice @ ("allow" | "decline"))) => Some(GrantCardAnswer::Answered {
+                card_id,
+                grant_id,
+                declined: choice == "decline",
+            }),
+            ("expired", _) => Some(GrantCardAnswer::Expired { card_id, grant_id }),
+            ("withdrawn", _) => Some(GrantCardAnswer::Withdrawn { card_id, grant_id }),
             _ => None,
         }
     }
@@ -658,147 +639,16 @@ async fn store_call<T: Send + 'static>(
         .map_err(|_| SecretError::StoreError)?
 }
 
-async fn migration_store_call<T: Send + 'static>(
+async fn card_store_call<T: Send + 'static>(
     store: &Arc<EncryptedStore>,
     operation: impl FnOnce(&EncryptedStore) -> Result<T, StoreOpError> + Send + 'static,
 ) -> Result<T, StoreOpError> {
     let store = Arc::clone(store);
     tokio::task::spawn_blocking(move || operation(&store))
         .await
-        .map_err(|_| StoreOpError::PolicyMigrationStoreUnavailable)?
+        .map_err(|error| StoreOpError::Store(error.to_string()))?
 }
 
-pub(crate) async fn start_policy_migration(
-    store: &Arc<EncryptedStore>,
-    outbound: &OutboundClient,
-    phone: &Arc<PhoneRequests>,
-    machine: Option<&str>,
-    subject_names: bool,
-) -> Result<Value, StoreOpError> {
-    let cingulate = Cingulate::new(outbound);
-    let result = {
-        // Only starts serialize with each other. Cancel can commit while a claim's
-        // request is in flight, and the reply then cannot restore the retired batch.
-        let _start = phone.migration_start_lock.lock().await;
-        start_batch(store, &cingulate, phone, machine, subject_names).await
-    };
-    withdraw_migration_cards(store, Some(outbound), None, None).await;
-    result.map(|summary| json!(summary))
-}
-
-async fn start_batch(
-    store: &Arc<EncryptedStore>,
-    cingulate: &Cingulate<'_>,
-    phone: &Arc<PhoneRequests>,
-    machine: Option<&str>,
-    subject_names: bool,
-) -> Result<MigrationStart, StoreOpError> {
-    let machine = machine.map(str::to_owned);
-    let wake = Arc::clone(phone.wake());
-    let clock = approval_clock();
-    let batch = migration_store_call(store, move |store| {
-        let batch = store.start_policy_migration(true, machine.as_deref(), clock)?;
-        wake.notify_one();
-        Ok(batch)
-    })
-    .await?;
-    if !batch.needs_filing {
-        return Ok(batch);
-    }
-    if batch.attempted
-        && read_feed(cingulate, store, phone, &mut Some(0))
-            .await
-            .is_none()
-    {
-        // Deduplication only covers pending cards. Do not retry blindly when the
-        // existing card could have settled since the last durable cursor.
-        return Err(StoreOpError::PolicyMigrationRefused {
-            code: "grant_cards_unavailable",
-            reason: None,
-        });
-    }
-    let id = batch.grant_id.clone();
-    let clock = approval_clock();
-    let claim =
-        migration_store_call(store, move |store| store.claim_migration_filing(&id, clock)).await?;
-    let id = batch.grant_id;
-    let updated = if let Some(claim) = claim {
-        let names = subject_names.then_some(store);
-        let outcome = cingulate.file_migration(&id, claim, names).await;
-        let clock = approval_clock();
-        migration_store_call(store, move |store| {
-            store.record_migration_filing(&id, outcome.outcome(), clock)
-        })
-        .await?
-    } else {
-        migration_store_call(store, move |store| store.migration_start_result(&id)).await?
-    };
-    updated.ok_or(StoreOpError::PolicyMigrationRefused {
-        code: "migration_batch_closed",
-        reason: None,
-    })
-}
-
-pub(crate) async fn withdraw_migration_cards(
-    store: &Arc<EncryptedStore>,
-    outbound: Option<&OutboundClient>,
-    only_grant_id: Option<&str>,
-    deadline: Option<Instant>,
-) -> Vec<MigrationWithdrawalStatus> {
-    let Some(outbound) = outbound else {
-        return Vec::new();
-    };
-    let clock = approval_clock();
-    let Ok(entries) =
-        migration_store_call(store, move |store| store.migration_withdrawals(clock())).await
-    else {
-        return Vec::new();
-    };
-    let cingulate = Cingulate::new(outbound);
-    let mut attempts = Vec::new();
-    for withdrawal in entries {
-        if only_grant_id.is_some_and(|id| id != withdrawal.grant_id) {
-            continue;
-        }
-        let Some(card_id) = withdrawal.card_id.as_deref() else {
-            continue;
-        };
-        if deadline.is_some_and(|deadline| Instant::now() >= deadline) {
-            break;
-        }
-        let retry = async {
-            if !cingulate.withdraw(card_id).await {
-                return false;
-            }
-            let grant_id = withdrawal.grant_id.clone();
-            let card_id = card_id.to_owned();
-            migration_store_call(store, move |store| {
-                store.confirm_migration_withdrawal(&grant_id, &card_id)
-            })
-            .await
-            .is_ok()
-        };
-        let withdrawn = match deadline {
-            Some(deadline) => tokio::time::timeout_at(deadline, retry)
-                .await
-                .unwrap_or(false),
-            None => retry.await,
-        };
-        let retry_result = if withdrawn {
-            MigrationWithdrawalRetry::Withdrawn
-        } else {
-            MigrationWithdrawalRetry::RetryFailed
-        };
-        attempts.push(MigrationWithdrawalStatus {
-            withdrawal,
-            retry_result: Some(retry_result),
-        });
-    }
-    attempts
-}
-
-// Only the store cursor is durable. A restarted task re-acks a nonzero stored
-// cursor before polling, in case the prior task stopped between commit and ack.
 async fn read_feed(
     cingulate: &Cingulate<'_>,
     store: &Arc<EncryptedStore>,
@@ -1068,6 +918,31 @@ async fn run(
             phone.wake().notified().await;
         }
     }
+}
+
+fn grant_cards_advertised(catalog: &serde_json::Value) -> bool {
+    cingulate_provides(catalog, "grant-payload-v2/v1")
+}
+
+/// Whether this computer's Approvals accepts `grant.subject_names` on a grant card. An
+/// Approvals without the capability refuses a filing that carries the member.
+fn subject_names_advertised(catalog: &serde_json::Value) -> bool {
+    cingulate_provides(catalog, "grant-subject-names/v1")
+}
+
+fn cingulate_provides(catalog: &serde_json::Value, capability: &str) -> bool {
+    catalog
+        .get("modules")
+        .and_then(serde_json::Value::as_array)
+        .is_some_and(|modules| {
+            modules.iter().any(|entry| {
+                entry["module_id"] == "cingulate"
+                    && entry
+                        .pointer("/capabilities/provides")
+                        .and_then(serde_json::Value::as_array)
+                        .is_some_and(|provides| provides.iter().any(|c| c == capability))
+            })
+        })
 }
 
 #[cfg(test)]

@@ -204,7 +204,6 @@ fn log_outcome(method: &str, confirmed: bool) {
 pub(crate) fn operation(method: &str, params: &Value) -> Option<DesktopApprovalOp> {
     match method {
         "secret.approve" => Some(DesktopApprovalOp::Secret),
-        "manifest.approve" => Some(DesktopApprovalOp::Manifest),
         secret_phone::OP_ACCESS_APPROVE => Some(DesktopApprovalOp::Access),
         "secret.delete" if params.get("envelope_b64url").is_some() => {
             Some(DesktopApprovalOp::Delete)

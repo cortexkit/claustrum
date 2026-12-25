@@ -62,7 +62,7 @@ struct World {
 impl World {
     /// Agents and Projects names the old App, the Fonso lives here and the swap is supported.
     async fn new(steps: Vec<Step>) -> Self {
-        let rig = Rig::new(steps, false);
+        let rig = Rig::ready_to_prepare(steps, false);
         let root = support::temp_root("github-app-replace");
         let peer = SharedCallosumStandIn::start(&root).await;
         assert!(rig.admin.home().attach_outbound(OutboundClient::for_daemon(
@@ -315,7 +315,7 @@ async fn github_app_prepare_refuses_an_identity_it_may_not_replace() {
         .refuses_a_new_app("identity_unavailable/transient", "no answer")
         .await;
     // Without a connection to the daemon the identity can't be read, either.
-    let alone = Rig::new(vec![], false);
+    let alone = Rig::ready_to_prepare(vec![], false);
     assert_refused(alone.call(PREPARE).await, "identity_unavailable/transient");
 }
 

@@ -8,14 +8,11 @@ use cortexkit_fleet_records::{self as records, Computers, Grant, Record};
 use rusqlite::{params, Connection, OptionalExtension, Transaction};
 
 use super::{
-    agent_policy_migration::{
-        MigrationFilingOutcome, MigrationWithdrawal, MIGRATION_DELIVERY_WINDOW_MS,
-    },
     fleet_records::{join, FleetRecordTransaction, GrantRow, RecordKey},
-    gh_proposals::policy_mode_refusal,
-    policy_token::{authorization_mode, bot_grant_row_key, AuthorizationMode},
+    grant_cards::{GrantCardFilingOutcome, GrantCardWithdrawal, GRANT_CARD_DELIVERY_WINDOW_MS},
+    policy_token::bot_grant_row_key,
     store_agent_secrets::secret_home_role_conn,
-    EncryptedStore, GhManifestProposalError as Error, GhManifestProposalInput, SecretHomeRole,
+    EncryptedStore, SecretHomeRole,
 };
 use crate::{
     agent_policy::github_vocabulary::{DEFAULT_GITHUB_VOCABULARY, START_RUNS_GROUP},
@@ -26,14 +23,21 @@ use crate::{
 mod groups;
 pub use groups::{BotGroupCard, BotLackingGroups, InstallationPermissions};
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BotGrantProposalError {
+    NotFound,
+    AppNotInstalled,
+    InstallationUnusable,
+    HolderNotBound,
+    FleetUnnamed,
+    GithubUnavailable,
+    GrantRevocationsPending,
+    StoreError,
+}
+use BotGrantProposalError as Error;
+
 /// A card is one signed grant, and a grant holds at most this many rows.
 pub const MAX_BOT_GRANT_REPOSITORIES: usize = 64;
-
-#[derive(Debug)]
-pub enum BotGrantProposalOutcome {
-    AlreadyBound,
-    Pending(BotGrantProposal),
-}
 
 #[derive(Debug)]
 pub struct BotGrantProposal {
@@ -97,111 +101,38 @@ pub struct BotGrantCard {
 }
 
 impl EncryptedStore {
-    /// Insert or reuse an open proposal after the caller has checked identity and installation.
-    /// A person's approved card authorizes the grant and no root signs it, so grants mode
-    /// needs neither the one-tap switch nor a policy root, manifest or policy.
-    pub fn propose_bot_grant(
+    /// Read App material without quarantining a damaged record: a refused proposal
+    /// must leave the credential and audit chain unchanged.
+    pub fn github_app_oauth_for_bot_proposal(
         &self,
-        input: &GhManifestProposalInput,
-        machine: Option<&str>,
-        before_deadline: impl FnOnce() -> bool,
-        clock: impl FnOnce() -> i64,
-    ) -> Result<BotGrantProposalOutcome, Error> {
-        self.fenced_write(|tx| {
-            if !before_deadline() {
-                return Ok(Err(Error::GithubUnavailable));
-            }
-            match secret_home_role_conn(tx) {
-                SecretHomeRole::Single | SecretHomeRole::Home { .. } => {}
-                SecretHomeRole::Remote { .. } | SecretHomeRole::RemoteSetupIncomplete { .. } => {
-                    return Ok(Err(Error::NotFound));
-                }
-                SecretHomeRole::StoreError => return Ok(Err(Error::StoreError)),
-            }
-            match authorization_mode(tx)? {
-                Some(AuthorizationMode::Grants) => {}
-                // The caller saw grants mode earlier. Give policy mode's own refusals;
-                // if none applies, a retry starts over on the policy-mode path.
-                Some(AuthorizationMode::Policy) => {
-                    return Ok(Err(policy_mode_refusal(tx)?.unwrap_or(Error::StoreError)));
-                }
-                None => return Ok(Err(Error::StoreError)),
-            }
-            self.propose_bot_grant_tx(tx, input, machine, clock())
-        })
-        .map_err(|_| Error::StoreError)?
-    }
-
-    fn propose_bot_grant_tx(
-        &self,
-        tx: &Transaction<'_>,
-        input: &GhManifestProposalInput,
-        machine: Option<&str>,
-        now: i64,
-    ) -> rusqlite::Result<Result<BotGrantProposalOutcome, Error>> {
-        let bot = Bot {
-            agent_id: &input.agent_id,
-            app_id: input.app_id,
-            app_slug: &input.app_slug,
+        record_id: &str,
+        agent: &str,
+    ) -> Result<crate::oauth::OAuthCredential, BotGrantProposalError> {
+        if !record_id
+            .strip_prefix("github_app:")
+            .is_some_and(crate::agent_policy::valid_app_slug)
+        {
+            return Err(Error::AppNotInstalled);
+        }
+        let row = self.store.with_conn(|conn| {
+            conn.query_row(
+                "SELECT state, record_version, envelope, github_app_agent FROM credentials WHERE credential_id=?1",
+                [record_id],
+                |row| Ok((row.get::<_, String>(0)?, super::get_sql_uint::<u64>(row, 1)?, row.get::<_, Vec<u8>>(2)?, row.get::<_, Option<String>>(3)?)),
+            ).optional()
+        }).map_err(|_| Error::StoreError)?;
+        let Some((state, version, blob, attested_agent)) = row else {
+            return Err(Error::AppNotInstalled);
         };
-        if !bot.is_recorded(tx)? {
-            return Ok(Err(Error::HolderNotBound));
+        if attested_agent.as_deref() != Some(agent) {
+            return Err(Error::HolderNotBound);
         }
-        let records = FleetRecordTransaction::for_read(tx, self);
-        let fleet = records.current_fleet()?;
-        if fleet.is_empty() || records.computer_was_removed()? {
-            return Ok(Err(Error::FleetUnnamed));
+        if state != super::RecordState::Active.as_str() {
+            return Err(Error::InstallationUnusable);
         }
-        let repo = input.repo.to_ascii_lowercase();
-        let inventory =
-            fleet_inventory_for(&records, &fleet, now.try_into().map_err(|_| invalid())?)?;
-        match bot.binding(&inventory, &repo)? {
-            Binding::Covered => return Ok(Ok(BotGrantProposalOutcome::AlreadyBound)),
-            _ if !card_can_name(&repo) => return Ok(Err(Error::RepositoryUnsupported)),
-            Binding::OtherAgent => return Ok(Err(Error::BoundToOtherAgent)),
-            Binding::None => {}
-        }
-
-        expire_bot_grant_proposals(tx, now)?;
-        if let Some(card) = join::asked_bot(tx, bot.app_id, bot.agent_id, now)? {
-            return Ok(Ok(BotGrantProposalOutcome::Pending(join_proposal(card))));
-        }
-        if bot.asked_for_another(tx, &repo, now)? {
-            return Ok(Err(Error::RepositoryPendingOtherAgent));
-        }
-        let mut repos = BTreeSet::from([repo.clone()]);
-        let open = open_card(tx, &bot)?;
-        if let Some(open) = &open {
-            // An answered card can't change any more, and a full one can't grow. The
-            // repository is asked about at a later look.
-            if open.repos.contains(&repo)
-                || open.answered
-                || open.repos.len() >= MAX_BOT_GRANT_REPOSITORIES
-            {
-                return Ok(Ok(BotGrantProposalOutcome::Pending(
-                    open.clone().into_proposal(),
-                )));
-            }
-            repos.extend(open.repos.iter().cloned());
-        }
-        let Some(machine) = machine else {
-            return Ok(Err(Error::StoreError));
-        };
-        let mut ended = end_replaced_app_cards(tx, &bot)?;
-        if let Some(open) = open {
-            ended.push(end_card(tx, open.grant_id, EndedState::Withdrawn)?);
-        }
-        let mut proposal = insert_card(
-            tx,
-            &bot,
-            &repos,
-            &input.installation_permissions,
-            fleet,
-            machine,
-            now,
-        )?;
-        proposal.ended_grant_ids = ended;
-        Ok(Ok(BotGrantProposalOutcome::Pending(proposal)))
+        self.open_github_app_material(record_id, version, &blob)
+            .map_err(|_| Error::StoreError)?
+            .ok_or(Error::InstallationUnusable)
     }
 
     /// Make the bot's one open card ask for exactly the repositories of this list that
@@ -399,7 +330,7 @@ impl EncryptedStore {
     pub fn record_bot_grant_filing(
         &self,
         grant_id: &str,
-        outcome: MigrationFilingOutcome<'_>,
+        outcome: GrantCardFilingOutcome<'_>,
         clock: impl FnOnce() -> i64,
     ) -> Result<Option<String>, Error> {
         self.fenced_write(|tx| {
@@ -408,18 +339,18 @@ impl EncryptedStore {
             // The feed may report an ended card, or the guard may accept the signed grant,
             // before the filing reply arrives.
             let (filing, card_id, state, card_state) = match outcome {
-                MigrationFilingOutcome::Filed(id) => {
+                GrantCardFilingOutcome::Filed(id) => {
                     let expired = tx.query_row(
                         "SELECT EXISTS(SELECT 1 FROM grant_card_tombstones WHERE card_id = ?1
                          AND seen_at_ms >= ?2 - ?3)",
-                        params![id, now, super::agent_policy_migration::TOMBSTONE_RETENTION_MS],
+                        params![id, now, super::grant_cards::TOMBSTONE_RETENTION_MS],
                         |row| row.get::<_, bool>(0),
                     )?;
                     if expired { ("filed", Some(id), "expired", "expired") }
                     else { ("filed", Some(id), "filed", "open") }
                 }
-                MigrationFilingOutcome::Unknown => ("unknown", None, "pending", "none"),
-                MigrationFilingOutcome::Failed => ("failed", None, "failed", "none"),
+                GrantCardFilingOutcome::Unknown => ("unknown", None, "pending", "none"),
+                GrantCardFilingOutcome::Failed => ("failed", None, "failed", "none"),
             };
             let changed = tx.execute(
                 "UPDATE bot_grant_proposals SET filing = ?2, card_id = ?3, state = ?4, card_state = ?5
@@ -442,7 +373,7 @@ impl EncryptedStore {
     }
 
     /// Cards of bots that the vault still owes a withdrawal, until each card's own deadline.
-    pub fn bot_card_withdrawals(&self, now: i64) -> Result<Vec<MigrationWithdrawal>, Error> {
+    pub fn bot_card_withdrawals(&self, now: i64) -> Result<Vec<GrantCardWithdrawal>, Error> {
         self.store
             .with_conn(|conn| {
                 conn.prepare(
@@ -452,7 +383,7 @@ impl EncryptedStore {
                      WHERE w.drop_after_ms >= ?1 ORDER BY w.drop_after_ms, w.grant_id",
                 )?
                 .query_map([now], |row| {
-                    Ok(MigrationWithdrawal {
+                    Ok(GrantCardWithdrawal {
                         grant_id: row.get(0)?,
                         card_id: row.get(1)?,
                         drop_after_ms: row.get(2)?,
@@ -461,6 +392,17 @@ impl EncryptedStore {
                 .collect()
             })
             .map_err(|_| Error::StoreError)
+    }
+
+    pub fn confirm_bot_card_withdrawal(&self, grant_id: &str, card_id: &str) -> Result<(), Error> {
+        self.fenced_write(|tx| {
+            tx.execute(
+                "DELETE FROM agent_policy_migration_withdrawals WHERE grant_id = ?1 AND card_id = ?2",
+                params![grant_id, card_id],
+            )?;
+            Ok(())
+        })
+        .map_err(|_| Error::StoreError)
     }
 
     /// The bytes of a card that must be taken back but whose filing reply was lost.
@@ -873,7 +815,7 @@ fn insert_proposal(
     now: i64,
 ) -> rusqlite::Result<BotGrantProposal> {
     let deliver_until_ms = now
-        .checked_add(MIGRATION_DELIVERY_WINDOW_MS)
+        .checked_add(GRANT_CARD_DELIVERY_WINDOW_MS)
         .ok_or_else(invalid)?;
     let mut random = [0; 16];
     getrandom::getrandom(&mut random).map_err(|_| invalid())?;
@@ -958,19 +900,14 @@ fn record_ended_card_filing(
     Ok(())
 }
 
-/// Fonso bots get their permissions from cards only on the vault that holds the secrets and
-/// only in grants mode. Elsewhere the operation doesn't exist.
+/// Bot approval cards are filed only on the secret home. Elsewhere the operation doesn't exist.
 fn bot_grant_list_admitted(conn: &Connection) -> rusqlite::Result<Result<(), Error>> {
     Ok(match secret_home_role_conn(conn) {
         SecretHomeRole::Remote { .. } | SecretHomeRole::RemoteSetupIncomplete { .. } => {
             Err(Error::NotFound)
         }
         SecretHomeRole::StoreError => Err(Error::StoreError),
-        SecretHomeRole::Single | SecretHomeRole::Home { .. } => match authorization_mode(conn)? {
-            Some(AuthorizationMode::Grants) => Ok(()),
-            Some(AuthorizationMode::Policy) => Err(Error::NotFound),
-            None => Err(Error::StoreError),
-        },
+        SecretHomeRole::Single | SecretHomeRole::Home { .. } => Ok(()),
     })
 }
 

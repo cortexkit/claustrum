@@ -34,7 +34,6 @@ use crate::enrollment::{
     is_lower_hex_32, valid_enrollment_name, RequestedGrant, RequestedGrantSelector,
 };
 use crate::federation::{ApproverClass, SELF_MEMBER_SETTING};
-use crate::gh_manifest::{ManifestBindingEnvelope, MANIFEST_BINDING_ENVELOPE_V1_TAG};
 use crate::store::access_approval::{parse_desktop_access_envelope, AccessApprovalEnvelope};
 use crate::store::access_request::AccessTarget;
 use crate::store::{
@@ -711,10 +710,9 @@ fn vault_statement_reader(store: &EncryptedStore, bytes: &[u8]) -> Result<(), St
 enum VaultEnvelope {
     Secret(ApprovalEnvelope),
     Access(AccessApprovalEnvelope),
-    Manifest(ManifestBindingEnvelope),
 }
 
-/// The envelope readers used by the live secret, access and manifest approval routes.
+/// The envelope readers used by the live secret and access approval routes.
 fn vault_envelope_reader(
     bytes: &[u8],
     fingerprint: &str,
@@ -730,10 +728,6 @@ fn vault_envelope_reader(
     }
     if tag == b"ck-vault-access-envelope/v1" {
         return parse_desktop_access_envelope(bytes, fingerprint).map(VaultEnvelope::Access);
-    }
-    if tag == MANIFEST_BINDING_ENVELOPE_V1_TAG {
-        return ManifestBindingEnvelope::parse_canonical(bytes, fingerprint)
-            .map(VaultEnvelope::Manifest);
     }
     Err(agent_secret::SecretError::ApprovalInvalid)
 }
@@ -1086,12 +1080,6 @@ fn envelopes_replay_through_vault_readers_and_bind_statement_items() {
                 assert!(
                     issued < statement["expires_at_ms"].as_i64().unwrap(),
                     "{name}"
-                );
-            }
-            VaultEnvelope::Manifest(envelope) => {
-                panic!(
-                    "{name}: unexpected manifest envelope in corpus: {}",
-                    envelope.proposal_id
                 );
             }
         }

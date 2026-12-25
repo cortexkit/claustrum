@@ -26,7 +26,6 @@ fn local(role: SecretHomeRole) -> SecretSwitchLocalState {
     SecretSwitchLocalState {
         catch_up: SecretCatchUpStatus::Forwarded,
         role,
-        bot_switch_run: Some(true),
         secrets_sync: true,
         fleet_records_arrive: true,
     }
@@ -134,7 +133,6 @@ fn a_switched_vault_reports_complete_with_its_catch_up_before_any_other_check() 
             local: Some(SecretSwitchLocalState {
                 catch_up,
                 role: SecretHomeRole::StoreError,
-                bot_switch_run: Some(false),
                 secrets_sync: false,
                 fleet_records_arrive: false,
             }),
@@ -164,7 +162,6 @@ fn an_unusable_role_or_state_refuses_before_every_other_check() {
         local: Some(SecretSwitchLocalState {
             catch_up: SecretCatchUpStatus::Forwarded,
             role: SecretHomeRole::RemoteSetupIncomplete { self_member: None },
-            bot_switch_run: Some(false),
             secrets_sync: false,
             fleet_records_arrive: false,
         }),
@@ -193,8 +190,7 @@ fn a_non_holder_waits_for_the_holder_to_state_fleet_in_its_verified_key_entry() 
     local.role = SecretHomeRole::Remote {
         home_member: member(PEER),
     };
-    // Every later check fails too, so the order is visible.
-    local.bot_switch_run = Some(false);
+    local.secrets_sync = false;
     let not_switched = Refusal::HomeNotSwitched {
         home_member: member(PEER),
     };
@@ -224,25 +220,18 @@ fn a_non_holder_waits_for_the_holder_to_state_fleet_in_its_verified_key_entry() 
         assert_eq!(refusal(&readiness).code(), "home_not_switched");
     }
     readiness.sync = now(sync_status(vec![fleet()]));
-    assert_eq!(refusal(&readiness), Refusal::BotSwitchNotRun);
+    assert_eq!(refusal(&readiness), Refusal::SecretsSyncDisabled);
 }
 
 #[test]
-fn the_bot_switch_then_secrets_sync_refuse_in_order() {
+fn secrets_sync_refuses_before_checking_the_approvals_capabilities() {
     let outgoing = OutgoingObservations::default();
     let mut readiness = passing(&outgoing);
     readiness.approvals_capabilities = None;
     let local = readiness.local.as_mut().unwrap();
-    local.bot_switch_run = Some(false);
     local.secrets_sync = false;
-    assert_eq!(refusal(&readiness), Refusal::BotSwitchNotRun);
-    assert_eq!(refusal(&readiness).code(), "bot_switch_not_run");
-    readiness.local.as_mut().unwrap().bot_switch_run = Some(true);
     assert_eq!(refusal(&readiness), Refusal::SecretsSyncDisabled);
     assert_eq!(refusal(&readiness).code(), "secrets_sync_disabled");
-    // An unknown stored bot permission mode is a store fault, not a switched vault.
-    readiness.local.as_mut().unwrap().bot_switch_run = None;
-    assert_eq!(refusal(&readiness), Refusal::StoreError);
 }
 
 #[test]
@@ -697,7 +686,7 @@ fn preflight_reports_each_other_vaults_mode_from_its_verified_key_entry() {
         stating(fourth, Some(SecretsMode::Fleet)),
     ]));
     // A refused run reports the modes too.
-    readiness.local.as_mut().unwrap().bot_switch_run = Some(false);
+    readiness.local.as_mut().unwrap().secrets_sync = false;
     let modes = |readiness: &Readiness<'_>| {
         let Preflight::Refused { peers, .. } = check(readiness) else {
             panic!("expected a refusal");
@@ -849,9 +838,6 @@ async fn gathering_reads_this_vault_in_check_order_and_writes_nothing() {
         other => panic!("expected a refusal, got {other:?}"),
     };
 
-    // A new vault is single, forwarded, still on bot policies, with sync on.
-    assert_eq!(refused(run().await), Refusal::BotSwitchNotRun);
-    store.set_authorization_mode_for_test("grants").unwrap();
     store.record_secrets_sync(false).unwrap();
     assert_eq!(refused(run().await), Refusal::SecretsSyncDisabled);
     store.record_secrets_sync(true).unwrap();
@@ -880,8 +866,6 @@ async fn gathering_reads_this_vault_in_check_order_and_writes_nothing() {
         [],
     )
     .unwrap();
-    store.set_authorization_mode_for_test("unknown").unwrap();
-    assert_eq!(refused(run().await), Refusal::StoreError);
 
     db.execute("UPDATE secret_permission_state SET mode = 'fleet'", [])
         .unwrap();

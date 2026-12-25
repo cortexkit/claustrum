@@ -66,7 +66,7 @@ async fn a_bots_permission_counts_only_while_the_computer_is_in_the_account() {
             .err(),
         Some(PolicyTokenFailure {
             error: GrantNotInEffect,
-            mode: Some(AuthorizationMode::Grants),
+            mode: Some("grants"),
         })
     );
     assert!(f.effective(22).await.0.is_empty());

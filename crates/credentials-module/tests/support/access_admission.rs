@@ -424,7 +424,6 @@ fn access_approve_queued_on_remote_rechecks_the_confirm_switch_before_role() {
             &rig.surface,
             &rig.admin,
             rig.admin.route_caller(7),
-            None,
         );
         tokio::pin!(approve);
         // Poll until the check of the switch waits for the occupied blocking pool.

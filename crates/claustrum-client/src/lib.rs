@@ -57,7 +57,7 @@ mod consumer;
 mod fleet_epoch;
 mod installation_token;
 mod module_secret;
-mod policy;
+mod policy_token;
 mod push_keys;
 #[cfg(any(feature = "transport", test))]
 mod sensitive_wire;
@@ -74,20 +74,16 @@ pub use module_secret::{
     ModuleSecret, ModuleSecretError, ModuleSecretState, ModuleSecretSummary, ModuleSecretWritten,
     Secret,
 };
-pub use policy::{
-    decode_policy_active_reply, decode_policy_token_reply, ActivePolicy, PolicyToken,
-    PolicyTokenRequest,
-};
+pub use policy_token::{decode_policy_token_reply, PolicyToken, PolicyTokenRequest};
 pub use push_keys::{
     decode_push_sender_key_next_reply, decode_push_sender_key_retire_reply,
     decode_push_sender_keys_reply, NextPushSenderKey, PushSenderKey, SealPhone,
     SenderKeyRetirement,
 };
 #[cfg(feature = "transport")]
-pub use watch::{PolicyWatch, ScopedWatch};
+pub use watch::ScopedWatch;
 pub use watch::{
-    PolicyWatchNotice, ScopedWatchKind, ScopedWatchNotice, ScopedWatchOutcome, WatchAction,
-    WatchNotice, WatchTracker,
+    ScopedWatchKind, ScopedWatchNotice, ScopedWatchOutcome, WatchAction, WatchNotice, WatchTracker,
 };
 
 #[cfg(feature = "transport")]
@@ -1313,12 +1309,6 @@ trait CredentialConsumerConnection: Send {
         Box::pin(async { Err(CredentialResolverError::unavailable()) })
     }
 
-    fn into_policy_watch(
-        self: Box<Self>,
-    ) -> CredentialResolverFuture<'static, Result<PolicyWatch, CredentialResolverError>> {
-        Box::pin(async { Err(CredentialResolverError::unavailable()) })
-    }
-
     fn credential_get<'a>(
         &'a mut self,
         raw_handle: &'a str,
@@ -1440,15 +1430,6 @@ trait CredentialConsumerConnector: Send + Sync {
         'a,
         Result<Box<dyn CredentialConsumerConnection>, CredentialResolverError>,
     >;
-
-    fn connect_policy_watch(
-        &self,
-    ) -> CredentialResolverFuture<
-        '_,
-        Result<Box<dyn CredentialConsumerConnection>, CredentialResolverError>,
-    > {
-        self.connect()
-    }
 }
 
 #[cfg(feature = "transport")]
@@ -2019,12 +2000,6 @@ impl CredentialConsumerConnection for ClaustrumConsumer {
         enrollment_token: Option<String>,
     ) -> CredentialResolverFuture<'static, Result<ScopedWatch, CredentialResolverError>> {
         Box::pin(async move { (*self).start_scoped_watch(enrollment_token).await })
-    }
-
-    fn into_policy_watch(
-        self: Box<Self>,
-    ) -> CredentialResolverFuture<'static, Result<PolicyWatch, CredentialResolverError>> {
-        Box::pin(watch::start_policy_watch(*self))
     }
 
     fn credential_request<'a>(

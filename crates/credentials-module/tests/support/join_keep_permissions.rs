@@ -3,6 +3,7 @@
 //! Projects, Service Connections' callers and GitHub. The last test records the samples
 //! in `tests/fixtures/join-keep-permissions-v1`.
 
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use std::path::Path;
 
 use super::*;

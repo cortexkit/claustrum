@@ -207,10 +207,10 @@ pub(super) fn frozen_error(cut: &str) -> StoreOpError {
 }
 
 pub(super) fn check_agent_mutation(conn: &Connection, agent: &str) -> Result<(), StoreOpError> {
-    if super::read_schema_version(conn).map_err(super::gh_admin::sql)? < SCHEMA_VERSION {
+    if super::read_schema_version(conn).map_err(super::store_sql_error)? < SCHEMA_VERSION {
         return Ok(());
     }
-    if let Some(cut) = checkpoint::frozen_agent(conn, agent).map_err(super::gh_admin::sql)? {
+    if let Some(cut) = checkpoint::frozen_agent(conn, agent).map_err(super::store_sql_error)? {
         return Err(frozen_error(&cut));
     }
     let target: Option<(Option<String>, Option<String>)> = conn
@@ -220,7 +220,7 @@ pub(super) fn check_agent_mutation(conn: &Connection, agent: &str) -> Result<(),
             |r| Ok((r.get(0)?, r.get(1)?)),
         )
         .optional()
-        .map_err(super::gh_admin::sql)?;
+        .map_err(super::store_sql_error)?;
     if let Some((holder, archive)) = target {
         let detail = match (holder, archive) {
             (_, Some(archive)) => format!("This Fonso is archived in {archive}; restore it before creating or binding its GitHub App"),
@@ -244,10 +244,10 @@ pub(super) fn check_app_mutation(conn: &Connection, id: &str) -> Result<(), Stor
     } else {
         return Ok(());
     };
-    if super::read_schema_version(conn).map_err(super::gh_admin::sql)? < SCHEMA_VERSION {
+    if super::read_schema_version(conn).map_err(super::store_sql_error)? < SCHEMA_VERSION {
         return Ok(());
     }
-    match checkpoint::frozen_app_except(conn, id, None).map_err(super::gh_admin::sql)? {
+    match checkpoint::frozen_app_except(conn, id, None).map_err(super::store_sql_error)? {
         Some(cut) => Err(frozen_error(&cut)),
         None => Ok(()),
     }
@@ -255,10 +255,10 @@ pub(super) fn check_app_mutation(conn: &Connection, id: &str) -> Result<(), Stor
 
 pub(super) fn check_conversion(conn: &Connection, agent: &str) -> Result<(), StoreOpError> {
     check_agent_mutation(conn, agent)?;
-    if super::read_schema_version(conn).map_err(super::gh_admin::sql)? < SCHEMA_VERSION {
+    if super::read_schema_version(conn).map_err(super::store_sql_error)? < SCHEMA_VERSION {
         return Ok(());
     }
-    if let Some(cut) = checkpoint::incoming_with_slug(conn).map_err(super::gh_admin::sql)? {
+    if let Some(cut) = checkpoint::incoming_with_slug(conn).map_err(super::store_sql_error)? {
         return Err(frozen_error(&cut));
     }
     Ok(())

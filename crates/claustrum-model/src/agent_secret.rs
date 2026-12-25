@@ -83,15 +83,8 @@ pub enum SecretError {
     SecretBasicAuthDisabled,
     SecretLocalProgramsDisabled,
     ApprovalInvalid,
-    ManifestSetupIncomplete,
-    Superseded,
     Expired,
     AlreadyDecided,
-    PolicyTooLarge,
-    PolicyBindingConflict,
-    PolicyIdentityAgentMismatch,
-    PolicyFrozen,
-    GrantsMode,
     PendingLimit,
     GrantRevocationsPending,
     StoreError,
@@ -121,15 +114,8 @@ impl SecretError {
             Self::SecretBasicAuthDisabled => "secret_basic_auth_disabled",
             Self::SecretLocalProgramsDisabled => "secret_local_programs_disabled",
             Self::ApprovalInvalid => "approval_invalid",
-            Self::ManifestSetupIncomplete => "manifest_setup_incomplete",
-            Self::Superseded => "superseded",
             Self::Expired => "expired",
             Self::AlreadyDecided => "already_decided",
-            Self::PolicyTooLarge => "policy_too_large",
-            Self::PolicyBindingConflict => "policy_binding_conflict",
-            Self::PolicyIdentityAgentMismatch => "policy_identity_agent_mismatch",
-            Self::PolicyFrozen => "policy_frozen",
-            Self::GrantsMode => "grants_mode",
             Self::PendingLimit => "pending_limit",
             Self::GrantRevocationsPending => "grant_revocations_pending",
             Self::StoreError => "store_error",
@@ -155,10 +141,6 @@ impl SecretError {
                 error["min_length"] = serde_json::json!(min_length);
             }
             return serde_json::json!({"error":error});
-        }
-        if self == Self::PolicyFrozen {
-            return serde_json::json!({"error":{"code":self.code(),"class":self.class(),
-                "message":"bot permissions are moving to grants; finish or cancel the move first"}});
         }
         if self == Self::StatementOutdated {
             return serde_json::json!({"error":{"code":self.code(),"class":self.class(),

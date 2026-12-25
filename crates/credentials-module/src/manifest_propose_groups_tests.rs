@@ -347,8 +347,6 @@ async fn only_service_connections_reaches_manifest_propose_groups() {
             (FrameType::Error, &json!("invalid_params"))
         );
     }
-    rig.store.set_authorization_mode_for_test("policy").unwrap();
-    assert_eq!(rig.groups().await, unknown["result"]);
 }
 
 /// A yes must not outlive a permission that was removed while the vault was off.

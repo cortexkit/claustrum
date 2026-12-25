@@ -2,16 +2,12 @@ use super::*;
 use crate::policy_token::OP_POLICY_TOKEN;
 use async_trait::async_trait;
 use credentials_core::{
-    admin_ops::GitHubBindingChange,
-    agent_policy::{
-        github_default_rule_set, github_rule_set_for_test, policy_sha256, AgentPolicy, Approval,
-        Class, Identity, Kind,
-    },
-    federation::NewRemoteRecord,
+    agent_policy::{canonical_legacy_policy_for_test, github_default_rule_set, policy_sha256},
     fleet_record_guard::{
         FleetKeyBook, FleetRecordGuard, KeyBookSnapshot, ReportSink, ResultState,
     },
     oauth::OAuthCredential,
+    record::VaultRecord,
     refresh_adapters::{github_app::INSTALLATIONS_URL, HttpResponse, HttpTransport, RefreshError},
     store::{
         fleet_records::{DeviceObservation, DeviceSnapshot},
@@ -142,69 +138,88 @@ fn app_record(client_id: Option<&str>) -> VaultRecord {
     )
 }
 
-fn setup_with_resources(resources: Vec<String>) -> (Rig, Arc<Github>, String) {
-    setup_for_agent(resources, "agent")
-}
-
-fn setup_for_agent(resources: Vec<String>, agent: &str) -> (Rig, Arc<Github>, String) {
-    setup_with_rules(resources, agent, |_| {})
-}
-
-fn setup_with_rules(
-    resources: Vec<String>,
-    agent: &str,
-    edit_rules: impl FnOnce(&mut credentials_core::agent_policy::RuleSet),
-) -> (Rig, Arc<Github>, String) {
+fn setup_app() -> (Rig, Arc<Github>) {
     let rig = Rig::new();
-    let key = root(&rig);
-    rig.self_member();
-    let manifest_bindings = resources
-        .iter()
-        .map(|resource| (resource.clone(), json!(agent)))
-        .collect::<serde_json::Map<_, _>>();
-    let digest = manifest_with_bindings(&rig, 41, Value::Object(manifest_bindings));
-    let mut rules = github_default_rule_set().unwrap();
-    edit_rules(&mut rules);
-    let policy_text = json!({
-        "schema":"ck-agent-policy/v1", "version":1, "issued_at_unix_secs":1,
-        "root_key_id":key, "rule_sets":{"github":rules},
-        "bindings":[{"service":"github","agent":agent,"identity":APP,"resources":resources}],
-    })
-    .to_string();
-    apply(
-        &rig.store,
-        AdminOpBody::AgentPolicySign {
-            v: ADMIN_OP_SCHEMA_V2,
-            policy_bytes: policy_text,
-            manifest_version: 41,
-            approver: "operator".into(),
-        },
-        "test",
-        credentials_core::admin_approval::ApprovalContext::Exempt,
-    )
-    .unwrap();
-    ready(&rig, SELF, 41, &digest);
     rig.store.create(APP, &app_record(None)).unwrap();
     grant(&rig, "aft", APP, GrantOperation::PolicyToken);
     let github = Arc::new(Github::default());
     *rig.surface.policy_tokens.http.lock().unwrap() = Some(github.clone());
-    (rig, github, digest)
+    *rig.surface.policy_tokens.clock.lock().unwrap() = Some(Arc::new(|| 20));
+    (rig, github)
 }
 
-fn setup() -> (Rig, Arc<Github>, String) {
-    setup_with_resources(vec!["org/r".into(), "org/s".into()])
+fn seed_signed_legacy_policy(rig: &Rig) {
+    use base64::{engine::general_purpose::STANDARD, Engine as _};
+    use credentials_core::signing::{public_key_ed25519, sign_ed25519};
+
+    rig.self_member();
+    let key =
+        ring::signature::Ed25519KeyPair::generate_pkcs8(&ring::rand::SystemRandom::new()).unwrap();
+    let pem = format!(
+        "-----BEGIN PRIVATE KEY-----\n{}\n-----END PRIVATE KEY-----\n",
+        STANDARD.encode(key.as_ref())
+    );
+    let identity = public_key_ed25519(&pem).unwrap();
+    rig.store
+        .put_policy_root_for_tests(
+            credentials_core::store::GH_MANIFEST_ROOT_KEY_ID,
+            &VaultRecord::new_static(
+                credentials_core::record::CredentialKind::SigningKey,
+                "test",
+                pem.as_bytes().to_vec(),
+                None,
+            ),
+            AuditCtx::admin(AuditOp::Put),
+        )
+        .unwrap();
+
+    let manifest = b"{\n  \"manifest_version\": 41,\n  \"issued_at_unix_secs\": 1,\n  \"bindings\": {\n    \"org/r\": \"agent_example_a\"\n  }\n}\n";
+    let manifest_digest = policy_sha256(manifest);
+    let manifest_signature = STANDARD
+        .decode(sign_ed25519(&pem, manifest).unwrap().signature_b64)
+        .unwrap();
+    let policy = canonical_legacy_policy_for_test(&json!({
+        "schema":"ck-agent-policy/v1", "version":1, "issued_at_unix_secs":1,
+        "root_key_id":identity.key_id, "rule_sets":{"github":github_default_rule_set().unwrap()},
+        "bindings":[{"service":"github","agent":"agent_example_a","identity":APP,"resources":["org/r"]}]
+    }));
+    let input = [b"ck-agent-policy/v1\0".as_slice(), &policy].concat();
+    let policy_signature = STANDARD
+        .decode(sign_ed25519(&pem, &input).unwrap().signature_b64)
+        .unwrap();
+    let mut conn = Connection::open(&rig.path).unwrap();
+    let tx = conn.transaction().unwrap();
+    tx.execute(
+        "INSERT INTO gh_manifests VALUES (41, ?1, ?2, ?3, ?4, 10, 'import', NULL)",
+        rusqlite::params![
+            manifest,
+            manifest_digest,
+            identity.key_id,
+            manifest_signature
+        ],
+    )
+    .unwrap();
+    tx.execute(
+        "INSERT INTO agent_policies VALUES (1, ?1, ?2, ?3, ?4, 10, 'ceremony', 1, 41)",
+        rusqlite::params![
+            policy,
+            policy_sha256(&policy),
+            identity.key_id,
+            policy_signature
+        ],
+    )
+    .unwrap();
+    tx.execute(
+        "INSERT INTO gh_manifest_activations (member_id, version, payload_sha256, verdict, reported_at_ms)
+         VALUES (?1, 41, ?2, 'valid', 10)",
+        rusqlite::params![SELF, manifest_digest],
+    )
+    .unwrap();
+    tx.commit().unwrap();
 }
 
 fn params() -> Value {
     json!({"identity":APP,"service":"github","kind":"add_issue_comment","resource":"org/r","policy_version":1})
-}
-
-fn policy_refusal(code: &str, class: &str) -> Value {
-    let mut result = refusal(code, class);
-    if code != "not_found" {
-        result["error"]["mode"] = json!("policy");
-    }
-    result
 }
 
 fn grants_refusal(code: &str, class: &str) -> Value {
@@ -264,82 +279,42 @@ fn first_uses(rig: &Rig) -> Vec<String> {
     ).unwrap().query_map([APP], |row| row.get(0)).unwrap().collect::<Result<_, _>>().unwrap()
 }
 
-fn policy_grant_provenance(rig: &Rig, module: &str, provenance: &str) {
-    let rows = Connection::open(&rig.path).unwrap().execute(
-        "UPDATE read_grants SET provenance=?1 WHERE principal_id=?2 AND selector=?3 AND operation='policy_token'",
-        rusqlite::params![provenance, module, APP],
-    ).unwrap();
-    assert_eq!(rows, 1);
-}
-
 #[tokio::test(start_paused = true)]
 async fn grant_revoke_barrier_policy_token_checks_both_authorities_on_mint_and_cache_hit() {
-    for in_grants_mode in [false, true] {
-        let (mut rig, github) = if in_grants_mode {
-            let (rig, github, _) = setup_grants().await;
-            (rig, github)
-        } else {
-            let (rig, github, _) = setup();
-            (rig, github)
-        };
-        let request = if in_grants_mode {
-            params_with_action()
-        } else {
-            params()
-        };
-        if in_grants_mode {
-            assert_eq!(
-                Connection::open(&rig.path)
-                    .unwrap()
-                    .execute("UPDATE fleet_accepted_grants SET provenance='card'", [],)
-                    .unwrap(),
-                1
-            );
-        } else {
-            policy_grant_provenance(&rig, "aft", "card");
-        }
-        rig.store.grant_revoke_barrier().arm();
-        let binding = rig.store.grant_revoke_barrier().bind("box_first").unwrap();
-        let audit = rig.store.audit_tip().unwrap();
-        assert_eq!(
-            rig.call("aft", OP_POLICY_TOKEN, request.clone()).await,
-            refusal("grant_revocations_pending", "transient")
-        );
-        assert_eq!(rig.store.audit_tip().unwrap(), audit);
-        assert!(first_uses(&rig).is_empty());
-        github.counts(0, 0);
+    let (mut rig, github, _) = setup_grants().await;
+    let request = params_with_action();
+    rig.sql("UPDATE fleet_accepted_grants SET provenance='card'");
+    rig.store.grant_revoke_barrier().arm();
+    let binding = rig.store.grant_revoke_barrier().bind("box_first").unwrap();
+    let audit = rig.store.audit_tip().unwrap();
+    assert_eq!(
+        rig.call("aft", OP_POLICY_TOKEN, request.clone()).await,
+        refusal("grant_revocations_pending", "transient")
+    );
+    assert_eq!(rig.store.audit_tip().unwrap(), audit);
+    assert!(first_uses(&rig).is_empty());
+    github.counts(0, 0);
 
-        rig.store.grant_revoke_barrier().drained(&binding);
-        let minted = rig.call("aft", OP_POLICY_TOKEN, request.clone()).await;
-        assert!(minted["token"].is_string());
-        github.counts(1, 1);
-        assert_eq!(first_uses(&rig), ["aft"]);
-        let audit = rig.store.audit_tip().unwrap();
+    rig.store.grant_revoke_barrier().drained(&binding);
+    let minted = rig.call("aft", OP_POLICY_TOKEN, request.clone()).await;
+    assert!(minted["token"].is_string());
+    github.counts(1, 1);
+    assert_eq!(first_uses(&rig), ["aft"]);
+    let audit = rig.store.audit_tip().unwrap();
 
-        rig.store.grant_revoke_barrier().bind("box_second").unwrap();
-        assert_eq!(
-            rig.call("aft", OP_POLICY_TOKEN, request.clone()).await,
-            refusal("grant_revocations_pending", "transient")
-        );
-        github.counts(1, 1);
-        assert_eq!(rig.store.audit_tip().unwrap(), audit);
+    rig.store.grant_revoke_barrier().bind("box_second").unwrap();
+    assert_eq!(
+        rig.call("aft", OP_POLICY_TOKEN, request.clone()).await,
+        refusal("grant_revocations_pending", "transient")
+    );
+    github.counts(1, 1);
+    assert_eq!(rig.store.audit_tip().unwrap(), audit);
 
-        if in_grants_mode {
-            assert_eq!(
-                Connection::open(&rig.path)
-                    .unwrap()
-                    .execute("UPDATE fleet_accepted_grants SET provenance='operator'", [],)
-                    .unwrap(),
-                1
-            );
-        } else {
-            policy_grant_provenance(&rig, "aft", "operator");
-        }
-        let started = tokio::time::Instant::now();
-        assert_eq!(rig.call("aft", OP_POLICY_TOKEN, request).await, minted);
-        assert_eq!(tokio::time::Instant::now(), started);
-        github.counts(1, 1);
-    }
+    rig.sql("UPDATE fleet_accepted_grants SET provenance='operator'");
+    let started = tokio::time::Instant::now();
+    assert_eq!(rig.call("aft", OP_POLICY_TOKEN, request).await, minted);
+    assert_eq!(tokio::time::Instant::now(), started);
+    github.counts(1, 1);
 }
 
 /// After a start the vault doesn't know yet which permissions were removed while it was
@@ -456,289 +431,8 @@ async fn signal(signal: oneshot::Receiver<()>) {
 }
 
 #[tokio::test]
-async fn policy_token_action_pair_and_legacy_requests_have_the_same_reply_bytes() {
-    let (mut rig, github, _) = setup();
-    let expected = br#"{"result":{"expires_at_ms":4102444800000,"mode":"policy","permissions":{"issues":"write","pull_requests":"write"},"repositories":["org/r"],"token":"fixture-token-1"}}"#;
-    for (corr, request) in [(1, params_with_action()), (2, params())] {
-        rig.request(caller("aft"), OP_POLICY_TOKEN, request, 1, corr)
-            .await;
-        let response = frame(&mut rig).await;
-        assert_eq!(
-            (response.header.ty, response.header.corr),
-            (FrameType::Response, corr)
-        );
-        assert_eq!(response.body.as_slice(), expected);
-    }
-    let mut unbound = params_with_action();
-    unbound["resource"] = json!("org/unbound");
-    assert_eq!(
-        rig.call("aft", OP_POLICY_TOKEN, unbound).await,
-        refusal("not_found", "permanent")
-    );
-    github.counts(1, 1);
-}
-
-async fn assert_action_refused(request: Value) {
-    let (mut rig, github, _) = setup();
-    assert_eq!(
-        rig.call("aft", OP_POLICY_TOKEN, request).await,
-        policy_refusal("action_digest_unsupported", "permanent")
-    );
-    assert!(first_uses(&rig).is_empty());
-    github.counts(0, 0);
-}
-
-#[tokio::test]
-async fn policy_token_action_refuses_wrong_digest_before_policy_evaluation() {
-    let mut request = params_with_action();
-    request["action_digest"] = json!("synthetic-wrong-action-digest");
-    request["policy_version"] = json!(2);
-    assert_action_refused(request).await;
-}
-
-#[tokio::test]
-async fn policy_token_action_refuses_kind_outside_action() {
-    let mut request = params_with_action();
-    request["kind"] = json!("update_issue_comment");
-    assert_action_refused(request).await;
-}
-
-#[tokio::test]
-async fn policy_token_action_refuses_unknown_action() {
-    let mut request = params_with_action();
-    request["action"] = json!("synthetic-unknown-action");
-    assert_action_refused(request).await;
-}
-
-#[tokio::test]
-async fn policy_token_action_refuses_incomplete_or_nonstring_pairs_as_invalid_params() {
-    let (mut rig, github, _) = setup();
-    let mut corr = 1;
-    for field in ["action", "action_digest"] {
-        let mut missing = params_with_action();
-        missing.as_object_mut().unwrap().remove(field);
-        let mut null = params_with_action();
-        null[field] = Value::Null;
-        let mut number = params_with_action();
-        number[field] = json!(7);
-        for request in [missing, null, number] {
-            rig.request(caller("aft"), OP_POLICY_TOKEN, request, 1, corr)
-                .await;
-            let response = frame(&mut rig).await;
-            assert_eq!(
-                (response.header.ty, response.header.corr),
-                (FrameType::Error, corr)
-            );
-            assert_eq!(body(&response)["code"], "invalid_params");
-            assert!(body(&response).get("mode").is_none());
-            corr += 1;
-        }
-    }
-    assert!(first_uses(&rig).is_empty());
-    github.counts(0, 0);
-}
-
-#[tokio::test]
-async fn policy_token_action_preserves_caller_grant_and_service_refusals() {
-    let (mut rig, github, _) = setup();
-    grant(&rig, "other", APP, GrantOperation::PolicyToken);
-    let mut request = params_with_action();
-    request["action_digest"] = json!("synthetic-wrong-action-digest");
-    for module in ["other", "plexus"] {
-        assert_eq!(
-            rig.call(module, OP_POLICY_TOKEN, request.clone()).await,
-            refusal("not_found", "permanent")
-        );
-    }
-    request["service"] = json!("other");
-    assert_eq!(
-        rig.call("aft", OP_POLICY_TOKEN, request).await,
-        refusal("not_found", "permanent")
-    );
-    assert!(first_uses(&rig).is_empty());
-    github.counts(0, 0);
-}
-
-#[tokio::test]
-async fn policy_token_local_refusals_do_not_call_github_or_record_first_use() {
-    let (mut rig, github, digest) = setup();
-    grant(&rig, "plexus", APP, GrantOperation::Read);
-    grant(&rig, "other", APP, GrantOperation::PolicyToken);
-    assert_eq!(
-        rig.call("other", OP_POLICY_TOKEN, params()).await,
-        refusal("not_found", "permanent")
-    );
-    assert_eq!(
-        rig.call("plexus", OP_POLICY_TOKEN, params()).await,
-        refusal("not_found", "permanent")
-    );
-    grant(
-        &rig,
-        "aft",
-        "github_app:unbound",
-        GrantOperation::PolicyToken,
-    );
-    for (field, value, code) in [
-        ("service", json!("other"), "not_found"),
-        ("policy_version", json!(2), "policy_version_not_active"),
-        ("identity", json!("github_app:unbound"), "not_found"),
-        ("kind", json!("absent"), "not_found"),
-        ("resource", json!("Org/R"), "not_found"),
-        ("resource", json!("org/unbound"), "not_found"),
-        ("resource", json!("binding"), "not_found"),
-    ] {
-        let mut request = params();
-        request[field] = value;
-        assert_eq!(
-            rig.call("aft", OP_POLICY_TOKEN, request).await,
-            policy_refusal(code, "permanent")
-        );
-    }
-    report_version(&rig, SELF, 41, &digest, GhManifestVerdict::Invalid);
-    assert_eq!(
-        rig.call("aft", OP_POLICY_TOKEN, params()).await,
-        policy_refusal("policy_version_not_active", "permanent")
-    );
-    ready(&rig, SELF, 41, &digest);
-    rig.sql("ALTER TABLE read_grants RENAME TO unavailable_grants");
-    assert_eq!(
-        rig.call("aft", OP_POLICY_TOKEN, params()).await,
-        policy_refusal("store_error", "transient")
-    );
-    rig.sql("ALTER TABLE unavailable_grants RENAME TO read_grants");
-    assert_eq!(
-        rig.call("aft", crate::OP_GET_SCOPED, json!({"credential_id": APP}))
-            .await,
-        refusal("not_found", "permanent")
-    );
-    for (state, code, class) in [
-        ("needs_reauth", "needs_reauth", "auth_required"),
-        ("retired", "needs_reauth", "auth_required"),
-        ("corrupt", "corrupt", "permanent"),
-    ] {
-        rig.sql(&format!(
-            "UPDATE credentials SET state = '{state}' WHERE credential_id = '{APP}'"
-        ));
-        let expected = refusal(code, class);
-        assert_eq!(
-            rig.call("aft", OP_POLICY_TOKEN, params()).await,
-            policy_refusal(code, class)
-        );
-        assert_eq!(
-            rig.call(
-                "plexus",
-                crate::OP_GET_SCOPED,
-                json!({"credential_id": APP})
-            )
-            .await,
-            expected
-        );
-    }
-    rig.sql(&format!(
-        "DELETE FROM credentials WHERE credential_id = '{APP}'"
-    ));
-    assert_eq!(
-        rig.call("aft", OP_POLICY_TOKEN, params()).await,
-        policy_refusal("not_installed", "permanent")
-    );
-    rig.store
-        .remote_add_audited(&NewRemoteRecord {
-            provider_ids: Vec::new(),
-            credential_id: APP.into(),
-            home_member: OTHER.into(),
-            refresh_adapter: Some("github_app".into()),
-            detected_plan: None,
-            identity: Default::default(),
-            home_version: 1,
-            categories: vec![],
-        })
-        .unwrap();
-    assert_eq!(
-        rig.call("aft", OP_POLICY_TOKEN, params()).await,
-        policy_refusal("not_installed", "permanent")
-    );
-    rig.store.remote_remove_audited(APP).unwrap();
-    rig.store.create(APP, &app_record(Some(""))).unwrap();
-    assert_eq!(
-        rig.call("aft", OP_POLICY_TOKEN, params()).await,
-        policy_refusal("installation_unusable", "permanent")
-    );
-    rig.sql(&format!(
-        "DELETE FROM credentials WHERE credential_id = '{APP}'"
-    ));
-    rig.store
-        .create(
-            APP,
-            &VaultRecord::new_static(CredentialKind::ApiKey, "test", b"not-an-app".to_vec(), None),
-        )
-        .unwrap();
-    assert_eq!(
-        rig.call("aft", OP_POLICY_TOKEN, params()).await,
-        policy_refusal("installation_unusable", "permanent")
-    );
-    assert!(first_uses(&rig).is_empty());
-    github.counts(0, 0);
-}
-
-#[tokio::test]
-async fn policy_token_missing_version_is_inactive_but_wrong_types_are_invalid() {
-    let (mut rig, github, _) = setup();
-    rig.store.set_authorization_mode_for_test("policy").unwrap();
-    let mut missing = params();
-    missing.as_object_mut().unwrap().remove("policy_version");
-    assert_eq!(
-        rig.call("aft", OP_POLICY_TOKEN, missing).await,
-        policy_refusal("policy_version_not_active", "permanent")
-    );
-    for (corr, field, value) in [
-        (2, "policy_version", json!("1")),
-        (3, "policy_version", Value::Null),
-        (4, "unknown_field", json!(1)),
-    ] {
-        let mut malformed = params();
-        malformed[field] = value;
-        rig.request(caller("aft"), OP_POLICY_TOKEN, malformed, 1, corr)
-            .await;
-        let response = frame(&mut rig).await;
-        assert_eq!(
-            (response.header.ty, response.header.corr),
-            (FrameType::Error, corr)
-        );
-        assert_eq!(body(&response)["code"], "invalid_params");
-        assert!(body(&response).get("mode").is_none());
-    }
-    github.counts(0, 0);
-}
-
-#[tokio::test]
-async fn policy_token_bad_mode_read_has_no_mode_or_github_call() {
-    let (mut rig, github, _) = setup();
-    rig.store
-        .set_authorization_mode_for_test("unknown")
-        .unwrap();
-    assert_eq!(
-        rig.call("aft", OP_POLICY_TOKEN, params()).await,
-        refusal("store_error", "transient")
-    );
-    assert_eq!(
-        rig.call("other", OP_POLICY_TOKEN, json!({"bad": true}))
-            .await,
-        refusal("not_found", "permanent")
-    );
-    rig.store.set_authorization_mode_for_test("policy").unwrap();
-    rig.sql("ALTER TABLE settings RENAME COLUMN value TO unavailable_value");
-    assert_eq!(
-        rig.call("aft", OP_POLICY_TOKEN, params()).await,
-        refusal("store_error", "transient")
-    );
-    assert!(first_uses(&rig).is_empty());
-    github.counts(0, 0);
-}
-
-#[tokio::test]
 async fn policy_token_grants_ignores_policy_version() {
-    let (mut rig, github, _) = setup();
-    rig.store.set_authorization_mode_for_test("grants").unwrap();
+    let (mut rig, github) = setup_app();
     for (mut request, expected) in [
         (params(), grants_refusal("action_required", "permanent")),
         (
@@ -849,6 +543,9 @@ impl FleetGrantFixture {
 
     async fn allow_repo(&self, rig: &Rig, id: &str, repo: &str, expires_at_ms: Option<i64>) {
         let mut input = fixtures::grant_input(id.repeat(16), GRANT_MACHINE);
+        input.rows[0]
+            .actions
+            .push(fixtures::action("comment", "v1"));
         input.expires_at_ms = expires_at_ms;
         let resource = input.rows[0].resource.as_mut().unwrap();
         resource.key = format!("github:{repo}");
@@ -859,15 +556,9 @@ impl FleetGrantFixture {
 }
 
 async fn setup_grants() -> (Rig, Arc<Github>, FleetGrantFixture) {
-    let rig = Rig::new();
-    rig.store.set_authorization_mode_for_test("grants").unwrap();
-    rig.store.create(APP, &app_record(None)).unwrap();
-    grant(&rig, "aft", APP, GrantOperation::PolicyToken);
+    let (rig, github) = setup_app();
     let fleet = FleetGrantFixture::new(&rig);
     fleet.allow(&rig, "01").await;
-    let github = Arc::new(Github::default());
-    *rig.surface.policy_tokens.http.lock().unwrap() = Some(github.clone());
-    *rig.surface.policy_tokens.clock.lock().unwrap() = Some(Arc::new(|| 20));
     (rig, github, fleet)
 }
 
@@ -882,33 +573,45 @@ fn pause_grants(rig: &Rig) {
 }
 
 #[tokio::test]
-async fn bot_grants_proposal_visible_while_paused_and_mints_a_plexus_token() {
-    use credentials_core::store::{BotGrantProposalOutcome, GhManifestProposalInput};
+async fn signed_policy_with_matching_rules_never_mints_without_an_approved_card() {
+    use credentials_core::store::{BotGrantListInput, InstallationRepository};
 
-    let (mut rig, github, _) = setup_for_agent(vec!["org/s".into()], "agent_example_a");
+    let (mut rig, github) = setup_app();
+    seed_signed_legacy_policy(&rig);
     let fleet = FleetGrantFixture::new(&rig);
-    rig.store
-        .set_manifest_one_tap_audited(true, AuditCtx::admin(AuditOp::GhManifestOneTapSet))
-        .unwrap();
-    rig.store.set_authorization_mode_for_test("grants").unwrap();
-    let BotGrantProposalOutcome::Pending(proposal) = rig
+    rig.store.set_authorization_mode_for_test("policy").unwrap();
+    *rig.surface.policy_tokens.clock.lock().unwrap() = Some(Arc::new(|| 20));
+
+    assert_eq!(
+        rig.call("aft", OP_POLICY_TOKEN, params_with_action()).await,
+        grants_refusal("grant_not_in_effect", "permanent")
+    );
+    github.counts(0, 0);
+    assert!(first_uses(&rig).is_empty());
+    let before = rig.call("plexus", OP_BOT_GRANTS_ACTIVE, json!({})).await;
+    assert_eq!(before["mode"], "grants");
+    assert_eq!(before["bindings"], json!([]));
+
+    let proposal = rig
         .store
-        .propose_bot_grant(
-            &GhManifestProposalInput {
+        .propose_bot_grants(
+            &BotGrantListInput {
                 agent_id: "agent_example_a".into(),
                 app_id: 20418,
                 app_slug: "plex-alfonso".into(),
-                repo: "Org/R".into(),
-                installation_permissions: BTreeMap::new(),
+                repos: vec![("org/r".into(), InstallationRepository::Usable)],
+                installation_permissions: BTreeMap::from([
+                    ("issues".into(), "write".into()),
+                    ("pull_requests".into(), "write".into()),
+                ]),
             },
             Some(GRANT_MACHINE),
             || true,
             || 10,
         )
         .unwrap()
-    else {
-        panic!("expected a grants-mode proposal")
-    };
+        .card
+        .expect("a card for the repository");
     let filing = rig
         .store
         .claim_bot_grant_filing(&proposal.grant_id, || 11)
@@ -917,6 +620,23 @@ async fn bot_grants_proposal_visible_while_paused_and_mints_a_plexus_token() {
     let signed =
         fixtures::sign_filed_grant(&filing.record_bytes, &filing.payload_bytes, &fleet.key);
     fleet.deliver(&rig, &signed).await;
+
+    let after = rig.call("plexus", OP_BOT_GRANTS_ACTIVE, json!({})).await;
+    assert_eq!(
+        after["bindings"],
+        json!([{"service":"github","agent":"agent_example_a","identity":APP,"resources":["org/r"]}])
+    );
+    let minted = rig.call("aft", OP_POLICY_TOKEN, params_with_action()).await;
+    assert_eq!(minted["mode"], "grants");
+    assert_eq!(minted["token"], "fixture-token-1");
+    github.counts(1, 1);
+}
+
+#[tokio::test]
+async fn bot_grants_proposal_visible_while_paused_and_mints_a_plexus_token() {
+    let (mut rig, github) = setup_app();
+    let fleet = FleetGrantFixture::new(&rig);
+    fleet.allow_repo(&rig, "01", "org/r", None).await;
     pause_grants(&rig);
     assert_eq!(
         rig.call("plexus", OP_BOT_GRANTS_ACTIVE, json!({})).await,
@@ -944,80 +664,18 @@ async fn bot_grants_proposal_visible_while_paused_and_mints_a_plexus_token() {
     );
 }
 
-#[tokio::test]
-async fn policy_watch_notices_when_the_signed_switch_commit_changes_the_served_pair() {
-    let (mut rig, _, digest) = setup_with_rules(vec!["org/r".into()], "agent_example_a", |rules| {
-        *rules = github_rule_set_for_test("cortexkit-defaults-2026.12.7");
-    });
-    let fleet = FleetGrantFixture::new(&rig);
-    let keys = fleet.keys.reconcile(&rig.store, &fleet.guard).unwrap();
-    let start = rig
-        .store
-        .start_policy_migration(true, Some(GRANT_MACHINE), || 10)
-        .unwrap();
-    let filing = rig
-        .store
-        .claim_migration_filing(&start.grant_id, || 11)
-        .unwrap()
-        .unwrap();
-    let signed =
-        fixtures::sign_filed_grant(&filing.record_bytes, &filing.payload_bytes, &fleet.key);
-
-    let report_conn = Connection::open(&rig.path).unwrap();
-    let set_digest = |digest: &str| {
-        assert_eq!(
-            report_conn
-                .execute(
-                    "UPDATE gh_manifest_activations SET payload_sha256 = ?1 WHERE member_id = ?2",
-                    rusqlite::params![digest, SELF],
-                )
-                .unwrap(),
-            1
-        );
-    };
-    let ingress = Ingress::new(&rig);
-    ingress.bind(&rig, 1, "plexus");
-    let mut completed = rig.surface.watches.completed.subscribe();
-    set_digest(&"0".repeat(64));
-    ingress.open(&rig, 1, 41).await;
-    policy_notice(&mut rig, 41, 1, ABSENT, &ABSENT).await;
-    wait_count(&mut completed, 1).await;
-
-    // Restore convergence without a store wake so signed delivery can pass its checks.
-    // The test-only drop_report_on_switch trigger removes that report inside the switch
-    // transaction. Only the switch commit wakes the watch; report selection would still
-    // see no ready pair, while grants mode serves the frozen pair.
-    set_digest(&digest);
-    rig.sql(&format!(
-        "CREATE TRIGGER drop_report_on_switch AFTER UPDATE OF phase ON agent_policy_migration
-         WHEN NEW.phase = 'switched' BEGIN
-             DELETE FROM gh_manifest_activations WHERE member_id = '{SELF}';
-         END;"
-    ));
-    fleet.deliver_with_keys(&rig, &signed, keys).await;
-    assert_eq!(rig.store.migration_status(20).unwrap().phase, "switched");
-    policy_notice(
-        &mut rig,
-        41,
-        2,
-        json!(start.policy_version),
-        &json!(start.policy_sha256),
-    )
-    .await;
-}
-
 #[tokio::test(start_paused = true)]
 async fn bot_grants_switch_view_samples_follow_signed_apply_and_revoke() {
-    let (mut rig, _, _) = setup_with_rules(vec!["org/r".into()], "agent_example_a", |rules| {
-        *rules = github_rule_set_for_test("cortexkit-defaults-2026.12.7");
-    });
+    let (mut rig, _) = setup_app();
     let fleet = FleetGrantFixture::new(&rig);
-    let active = rig.call("plexus", OP_BOT_GRANTS_ACTIVE, json!({})).await;
-    assert_eq!(
-        active,
-        json!({"mode":"policy", "generation":null, "bindings":null})
-    );
-    switch_samples::pin("bot-grants-active-policy", &crate::wrap_result(active));
+    // The sample follows a vault that switched from policy at generation zero.
+    Connection::open(&rig.path)
+        .unwrap()
+        .execute(
+            "UPDATE bot_grants_view SET generation = 0, digest = ?1, dirty = 0",
+            [policy_sha256(b"[]")],
+        )
+        .unwrap();
 
     let ingress = Ingress::new(&rig);
     ingress.bind(&rig, 1, "plexus");
@@ -1035,18 +693,7 @@ async fn bot_grants_switch_view_samples_follow_signed_apply_and_revoke() {
         switch_samples::pin(tag, &notice);
     };
 
-    let start = rig
-        .store
-        .start_policy_migration(true, Some(GRANT_MACHINE), || 10)
-        .unwrap();
-    let filing = rig
-        .store
-        .claim_migration_filing(&start.grant_id, || 11)
-        .unwrap()
-        .unwrap();
-    let signed =
-        fixtures::sign_filed_grant(&filing.record_bytes, &filing.payload_bytes, &fleet.key);
-    fleet.deliver(&rig, &signed).await;
+    fleet.allow_repo(&rig, "10", "org/r", None).await;
     pin_notice("bot-grants-watch-switch", rig.notice(1, 41, 2).await, 2, 1);
     let active = rig.call("plexus", OP_BOT_GRANTS_ACTIVE, json!({})).await;
     assert_eq!(
@@ -1072,10 +719,12 @@ async fn bot_grants_switch_view_samples_follow_signed_apply_and_revoke() {
 
 #[tokio::test(start_paused = true)]
 async fn bot_grants_watch_wakes_at_expiry_only_noticing_loss_of_last_cover() {
+    async fn wait_count(completed: &mut tokio::sync::watch::Receiver<u64>, count: u64) {
+        completed.wait_for(|done| *done >= count).await.unwrap();
+    }
     let mut rig = Rig::new();
     rig.store.create(APP, &app_record(None)).unwrap();
     let fleet = FleetGrantFixture::new(&rig);
-    rig.store.set_authorization_mode_for_test("grants").unwrap();
     fleet.allow_repo(&rig, "01", "org/r", Some(1_020)).await;
     fleet.allow_repo(&rig, "02", "org/r", Some(2_020)).await;
 
@@ -1130,7 +779,6 @@ async fn bot_grants_generation_counts_apply_and_revoke_with_or_without_a_watch()
     let mut rig = Rig::new();
     rig.store.create(APP, &app_record(None)).unwrap();
     let fleet = FleetGrantFixture::new(&rig);
-    rig.store.set_authorization_mode_for_test("grants").unwrap();
     let baseline = rig.call("plexus", OP_BOT_GRANTS_ACTIVE, json!({})).await;
     assert_eq!(
         baseline,
@@ -1180,7 +828,6 @@ async fn bot_grants_active_persists_expiry_without_a_watch() {
     let mut rig = Rig::new();
     rig.store.create(APP, &app_record(None)).unwrap();
     let fleet = FleetGrantFixture::new(&rig);
-    rig.store.set_authorization_mode_for_test("grants").unwrap();
     fleet.allow_repo(&rig, "01", "org/r", Some(80)).await;
     let clock = Arc::new(AtomicUsize::new(79));
     let read_clock = Arc::clone(&clock);
@@ -1263,7 +910,6 @@ async fn policy_token_grants_workflow_writes_need_their_group_and_rerun_mints_on
     };
 
     let mut rig = Rig::new();
-    rig.store.set_authorization_mode_for_test("grants").unwrap();
     rig.store.create(APP, &app_record(None)).unwrap();
     grant(&rig, "aft", APP, GrantOperation::PolicyToken);
     let fleet = FleetGrantFixture::new(&rig);
@@ -1337,8 +983,7 @@ async fn policy_token_grants_workflow_writes_need_their_group_and_rerun_mints_on
 
 #[tokio::test]
 async fn policy_token_grants_preserves_common_check_order() {
-    let (mut rig, github, _) = setup();
-    rig.store.set_authorization_mode_for_test("grants").unwrap();
+    let (mut rig, github) = setup_app();
     let request = params_with_action();
     let mut unsupported = request.clone();
     unsupported["action_digest"] = json!("0".repeat(64));
@@ -1385,46 +1030,45 @@ async fn policy_token_grants_preserves_common_check_order() {
 
 #[tokio::test]
 async fn policy_token_treats_retired_proof_members_as_unknown() {
-    let (mut rig, github, _) = setup();
-    for mode in ["policy", "grants"] {
-        rig.store.set_authorization_mode_for_test(mode).unwrap();
+    let (mut rig, github) = setup_app();
+    let mut request = params_with_action();
+    request["unknown_member"] = json!(true);
+    rig.request(caller("aft"), OP_POLICY_TOKEN, request, 1, 1)
+        .await;
+    let unknown = frame(&mut rig).await;
+    assert_eq!(unknown.header.ty, FrameType::Error);
+    assert_eq!(body(&unknown)["code"], "invalid_params");
+    for (field, value) in [
+        ("approval_request_id", json!("01ARZ3NDEKTSV4RRFFQ69G5FAV")),
+        ("request_sha256", json!("a".repeat(64))),
+    ] {
         let mut request = params_with_action();
-        request["unknown_member"] = json!(true);
-        rig.request(caller("aft"), OP_POLICY_TOKEN, request, 1, 1)
+        request[field] = value;
+        rig.request(caller("aft"), OP_POLICY_TOKEN, request, 1, 2)
             .await;
-        let unknown = frame(&mut rig).await;
-        assert_eq!(unknown.header.ty, FrameType::Error);
-        assert_eq!(body(&unknown)["code"], "invalid_params");
-        for (field, value) in [
-            ("approval_request_id", json!("01ARZ3NDEKTSV4RRFFQ69G5FAV")),
-            ("request_sha256", json!("a".repeat(64))),
-        ] {
-            let mut request = params_with_action();
-            request[field] = value;
-            rig.request(caller("aft"), OP_POLICY_TOKEN, request, 1, 2)
-                .await;
-            let reply = frame(&mut rig).await;
-            assert_eq!(reply.header.ty, unknown.header.ty, "{mode} {field}");
-            assert_eq!(reply.body, unknown.body, "{mode} {field}");
-        }
+        let reply = frame(&mut rig).await;
+        assert_eq!(reply.header.ty, unknown.header.ty, "{field}");
+        assert_eq!(reply.body, unknown.body, "{field}");
     }
     github.counts(0, 0);
 }
 
 #[tokio::test]
 async fn policy_token_mints_for_a_local_app_on_a_non_home_fleet_vault() {
-    let (mut rig, github, _) = setup();
+    let (mut rig, github, _) = setup_grants().await;
     grant(&rig, "plexus", APP, GrantOperation::PolicyToken);
     use_remote_home(&rig);
     assert_eq!(
-        rig.call("plexus", OP_POLICY_TOKEN, params()).await,
+        rig.call("plexus", OP_POLICY_TOKEN, params_with_action())
+            .await,
         refusal("not_found", "permanent")
     );
     github.counts(0, 0);
 
     rig.sql("UPDATE secret_permission_state SET mode = 'fleet' WHERE singleton = 1");
     assert_eq!(
-        rig.call("plexus", OP_POLICY_TOKEN, params()).await["token"],
+        rig.call("plexus", OP_POLICY_TOKEN, params_with_action())
+            .await["token"],
         "fixture-token-1"
     );
     github.counts(1, 1);
@@ -1432,14 +1076,17 @@ async fn policy_token_mints_for_a_local_app_on_a_non_home_fleet_vault() {
 
 #[tokio::test]
 async fn policy_token_routes_hide_role_failures_and_never_relay() {
-    let (mut rig, github, _) = setup();
+    let (mut rig, github) = setup_app();
     let ingress = Ingress::new(&rig);
     let not_found = refusal("not_found", "permanent");
     use_remote_home(&rig);
     for corr in [2, 3] {
         ingress.bind(&rig, 1, "aft");
         ingress
-            .dispatch(&rig, request(OP_POLICY_TOKEN, params(), 1, corr))
+            .dispatch(
+                &rig,
+                request(OP_POLICY_TOKEN, params_with_action(), 1, corr),
+            )
             .await;
         assert_eq!(reply(&mut rig, corr).await, not_found);
         if corr == 2 {
@@ -1455,7 +1102,7 @@ async fn policy_token_routes_hide_role_failures_and_never_relay() {
     ));
     for (corr, module, expected) in [
         (4, "other", not_found),
-        (5, "aft", policy_refusal("store_error", "transient")),
+        (5, "aft", grants_refusal("store_error", "transient")),
     ] {
         ingress.bind(&rig, 1, module);
         ingress
@@ -1468,187 +1115,8 @@ async fn policy_token_routes_hide_role_failures_and_never_relay() {
 }
 
 #[tokio::test]
-async fn policy_token_returns_exact_scope_and_a_cache_hit_still_needs_a_grant() {
-    let (mut rig, github, _) = setup();
-    let expected_permissions = json!({"issues":"write", "pull_requests":"write"});
-    rig.request(caller("aft"), OP_POLICY_TOKEN, params(), 1, 1)
-        .await;
-    let response = frame(&mut rig).await;
-    assert_eq!(response.header.ty, FrameType::Response);
-    assert_eq!(response.body.as_slice(), br#"{"result":{"expires_at_ms":4102444800000,"mode":"policy","permissions":{"issues":"write","pull_requests":"write"},"repositories":["org/r"],"token":"fixture-token-1"}}"#);
-    let first = body(&response)["result"].clone();
-    assert_eq!(
-        first,
-        json!({"token":"fixture-token-1","expires_at_ms":EXPIRY_MS,"mode":"policy","repositories":["org/r"],"permissions":expected_permissions})
-    );
-    assert_eq!(
-        github.posts.lock().unwrap()[0],
-        json!({"repositories":["r"],"permissions":expected_permissions})
-    );
-    assert_eq!(rig.call("aft", OP_POLICY_TOKEN, params()).await, first);
-    let mut same_scope = params();
-    same_scope["kind"] = json!("update_issue_comment");
-    assert_eq!(rig.call("aft", OP_POLICY_TOKEN, same_scope).await, first);
-    grant(&rig, "other", APP, GrantOperation::PolicyToken);
-    for module in ["plexus", "other"] {
-        assert_eq!(
-            rig.call(module, OP_POLICY_TOKEN, params()).await,
-            refusal("not_found", "permanent")
-        );
-    }
-    let mut stale = params();
-    stale["policy_version"] = json!(2);
-    assert_eq!(
-        rig.call("aft", OP_POLICY_TOKEN, stale).await,
-        policy_refusal("policy_version_not_active", "permanent")
-    );
-    assert_eq!(first_uses(&rig), ["aft"]);
-    github.counts(1, 1);
-
-    let mut whole = params();
-    whole["kind"] = json!("node_repository");
-    whole["resource"] = json!("binding");
-    let result = rig.call("aft", OP_POLICY_TOKEN, whole).await;
-    assert_eq!(result["repositories"], json!(["org/r", "org/s"]));
-    assert_eq!(
-        github.posts.lock().unwrap()[1]["repositories"],
-        json!(["r", "s"])
-    );
-    assert_ne!(result["permissions"], expected_permissions);
-    let mut other_repo = params();
-    other_repo["resource"] = json!("org/s");
-    let result = rig.call("aft", OP_POLICY_TOKEN, other_repo).await;
-    assert_eq!(result["repositories"], json!(["org/s"]));
-    assert_eq!(result["permissions"], expected_permissions);
-    assert_eq!(
-        github.posts.lock().unwrap()[2]["repositories"],
-        json!(["s"])
-    );
-    let mut other_permissions = params();
-    other_permissions["kind"] = json!("node_repository");
-    let result = rig.call("aft", OP_POLICY_TOKEN, other_permissions).await;
-    assert_eq!(result["repositories"], json!(["org/r"]));
-    assert_ne!(result["permissions"], expected_permissions);
-    assert_eq!(first_uses(&rig), ["aft"]);
-    github.counts(4, 4);
-}
-
-#[tokio::test]
-async fn policy_token_narrows_create_pull_request_to_repository_and_ref_permissions() {
-    let (mut rig, github, _) = setup();
-    let mut request = params();
-    request["kind"] = json!("create_pull_request");
-    let result = rig.call("aft", OP_POLICY_TOKEN, request).await;
-    let permissions = json!({"contents":"read", "pull_requests":"write"});
-    assert_eq!(result["repositories"], json!(["org/r"]));
-    assert_eq!(result["permissions"], permissions);
-    assert_eq!(
-        github.posts.lock().unwrap().as_slice(),
-        &[json!({"repositories":["r"],"permissions":permissions})]
-    );
-}
-
-#[tokio::test]
-async fn policy_token_narrows_workflow_runs_to_one_repository_and_actions_read() {
-    let (mut rig, github, _) = setup();
-    let mut request = params();
-    request["kind"] = json!("github.actions.workflow.runs");
-    let result = rig.call("aft", OP_POLICY_TOKEN, request).await;
-    let permissions = json!({"actions":"read"});
-    assert_eq!(result["repositories"], json!(["org/r"]));
-    assert_eq!(result["permissions"], permissions);
-    assert_eq!(
-        github.posts.lock().unwrap().as_slice(),
-        &[json!({"repositories":["r"],"permissions":permissions})]
-    );
-}
-
-#[tokio::test]
-async fn policy_token_narrows_pull_request_files_to_one_repository_and_read_permissions() {
-    let (mut rig, github, _) = setup();
-    let mut request = params();
-    request["kind"] = json!("github.pull_request.files");
-    let result = rig.call("aft", OP_POLICY_TOKEN, request).await;
-    let permissions = json!({"contents":"read","pull_requests":"read"});
-    assert_eq!(result["repositories"], json!(["org/r"]));
-    assert_eq!(result["permissions"], permissions);
-    assert_eq!(
-        github.posts.lock().unwrap().as_slice(),
-        &[json!({"repositories":["r"],"permissions":permissions})]
-    );
-}
-
-#[tokio::test]
-async fn policy_token_fallback_read_gets_exactly_the_seven_read_permissions() {
-    let (mut rig, github, _) = setup_with_rules(vec!["org/r".into()], "agent", |rules| {
-        *rules = github_rule_set_for_test("cortexkit-defaults-2026.12.7");
-    });
-    // The caller may also name the published action. It doesn't change the scope.
-    let mut request = params_with_published_action(
-        include_bytes!("../../../test-vectors/github-vocabulary-v1.3/github-vocabulary.json"),
-        "github.repo.read_other",
-    );
-    request["kind"] = json!("github.repo.read_other");
-    let result = rig.call("aft", OP_POLICY_TOKEN, request).await;
-    let permissions = json!({
-        "actions":"read", "checks":"read", "contents":"read", "issues":"read",
-        "metadata":"read", "pull_requests":"read", "statuses":"read",
-    });
-    assert_eq!(result["repositories"], json!(["org/r"]));
-    assert_eq!(result["permissions"], permissions);
-    assert_eq!(
-        github.posts.lock().unwrap().as_slice(),
-        &[json!({"repositories":["r"],"permissions":permissions})]
-    );
-}
-
-#[tokio::test]
-async fn policy_token_fallback_read_is_refused_under_a_policy_without_the_kind() {
-    let (mut rig, github, _) = setup();
-    let mut request = params();
-    request["kind"] = json!("github.repo.read_other");
-    assert_eq!(
-        rig.call("aft", OP_POLICY_TOKEN, request).await,
-        refusal("not_found", "permanent")
-    );
-    github.counts(0, 0);
-}
-
-#[tokio::test]
 async fn credential_policy_token_refuses_every_v1_4_denied_kind_without_minting() {
-    // Signed through the real policy sign admin operation: release 2026.12.8 is accepted.
-    let (mut rig, github, _) = setup_with_rules(vec!["org/r".into()], "agent", |rules| {
-        *rules = github_rule_set_for_test("cortexkit-defaults-2026.12.8");
-    });
-    for kind in [
-        "github.denied.access",
-        "github.denied.hooks",
-        "github.denied.runners",
-        "github.denied.secrets",
-        "github.denied.security_findings",
-        "github.denied.traffic",
-    ] {
-        let mut request = params();
-        request["kind"] = json!(kind);
-        assert_eq!(
-            rig.call("aft", OP_POLICY_TOKEN, request).await,
-            refusal("not_found", "permanent"),
-            "{kind} by name"
-        );
-
-        let mut with_action = params_with_published_action(
-            include_bytes!("../../../test-vectors/github-vocabulary-v1.4/github-vocabulary.json"),
-            "github.repo.read_other",
-        );
-        with_action["kind"] = json!(kind);
-        assert_eq!(
-            rig.call("aft", OP_POLICY_TOKEN, with_action).await,
-            policy_refusal("action_digest_unsupported", "permanent"),
-            "{kind} cannot ride an action"
-        );
-    }
-
-    rig.store.set_authorization_mode_for_test("grants").unwrap();
+    let (mut rig, github) = setup_app();
     for kind in [
         "github.denied.access",
         "github.denied.hooks",
@@ -1681,79 +1149,21 @@ async fn credential_policy_token_refuses_every_v1_4_denied_kind_without_minting(
 }
 
 #[tokio::test]
-async fn policy_token_refuses_anonymous_and_denied_kinds_without_github() {
-    let (mut rig, github, _) = setup();
-    let active = rig.store.active_agent_policy().unwrap().1.unwrap();
-    let mut policy = AgentPolicy::parse_canonical(active.policy_text.as_bytes()).unwrap();
-    policy.version = 2;
-    let rules = policy.rule_sets.get_mut("github").unwrap();
-    let requests = serde_json::from_value(
-        json!([{"rest":{"method":"GET","host":rules.hosts[0],"path":"/test-public-only"}}]),
-    )
-    .unwrap();
-    let kinds = &mut rules.kinds;
-    kinds.push(Kind {
-        kind: "anonymous_read".into(),
-        class: Class::Read,
-        approval: Approval::None,
-        identity: Identity::Anonymous,
-        credential: None,
-        ownership: None,
-        requests,
-        consent: None,
-        fallback: false,
-    });
-    kinds.push(Kind {
-        kind: "denied_read".into(),
-        class: Class::Denied,
-        approval: Approval::None,
-        identity: Identity::Agent,
-        credential: None,
-        ownership: None,
-        requests: vec![],
-        consent: None,
-        fallback: false,
-    });
-    let bytes = policy.canonical_bytes().unwrap();
-    AgentPolicy::parse_canonical(&bytes).unwrap();
-    let digest = manifest_with_bindings(&rig, 42, json!({"org/r":"agent", "org/s":"agent"}));
-    // The policy signer only accepts kinds in the installed default. Insert the
-    // model-valid fixture directly to exercise the read gates for these other kinds.
-    Connection::open(&rig.path).unwrap().execute(
-        "INSERT INTO agent_policies (version, policy_bytes, policy_sha256, key_id, signature, signed_at_ms, source, approval_seq, manifest_version) \
-         SELECT 2, ?1, ?2, key_id, signature, signed_at_ms, source, approval_seq, 42 FROM agent_policies WHERE version = 1",
-        rusqlite::params![bytes, credentials_core::agent_policy::policy_sha256(&bytes)],
-    ).unwrap();
-    ready(&rig, SELF, 42, &digest);
-    for kind in ["anonymous_read", "denied_read"] {
-        let mut request = params();
-        request["policy_version"] = json!(2);
-        request["kind"] = json!(kind);
-        assert_eq!(
-            rig.call("aft", OP_POLICY_TOKEN, request).await,
-            refusal("not_found", "permanent")
-        );
-    }
-    github.counts(0, 0);
-    assert!(first_uses(&rig).is_empty());
-}
-
-#[tokio::test]
 async fn policy_token_shared_mint_checks_each_recipient_and_uses_the_accepted_principal() {
-    let (mut rig, github, _) = setup();
+    let (mut rig, github, _) = setup_grants().await;
     grant(&rig, "plexus", APP, GrantOperation::PolicyToken);
     let ingress = Ingress::new(&rig);
     ingress.bind(&rig, 1, "aft");
     ingress.bind(&rig, 2, "plexus");
     let (posted, release) = github.stall_next_post();
     ingress
-        .dispatch(&rig, request(OP_POLICY_TOKEN, params(), 1, 10))
+        .dispatch(&rig, request(OP_POLICY_TOKEN, params_with_action(), 1, 10))
         .await;
     signal(posted).await;
     let (joined, waiting) = oneshot::channel();
     *rig.surface.policy_tokens.joined.lock().unwrap() = Some(joined);
     ingress
-        .dispatch(&rig, request(OP_POLICY_TOKEN, params(), 2, 11))
+        .dispatch(&rig, request(OP_POLICY_TOKEN, params_with_action(), 2, 11))
         .await;
     signal(waiting).await;
     revoke(&rig, "aft");
@@ -1773,13 +1183,13 @@ async fn policy_token_shared_mint_checks_each_recipient_and_uses_the_accepted_pr
 
 #[tokio::test]
 async fn policy_token_rebind_does_not_lend_a_grant_or_record_first_use() {
-    let (mut rig, github, _) = setup();
+    let (mut rig, github, _) = setup_grants().await;
     grant(&rig, "plexus", APP, GrantOperation::PolicyToken);
     let ingress = Ingress::new(&rig);
     ingress.bind(&rig, 1, "aft");
     let (posted, release) = github.stall_next_post();
     ingress
-        .dispatch(&rig, request(OP_POLICY_TOKEN, params(), 1, 10))
+        .dispatch(&rig, request(OP_POLICY_TOKEN, params_with_action(), 1, 10))
         .await;
     signal(posted).await;
     revoke(&rig, "aft");
@@ -1793,7 +1203,8 @@ async fn policy_token_rebind_does_not_lend_a_grant_or_record_first_use() {
 #[tokio::test]
 async fn policy_token_handoff_rechecks_the_home_role_and_reports_grant_query_failure() {
     for role_changed in [false, true] {
-        let (mut rig, github, _) = setup();
+        let (mut rig, github, _) = setup_grants().await;
+        rig.self_member();
         rig.store
             .set_secret_home_audited(Some("self"), AuditCtx::admin(AuditOp::SecretHomeSet))
             .unwrap();
@@ -1801,7 +1212,7 @@ async fn policy_token_handoff_rechecks_the_home_role_and_reports_grant_query_fai
         ingress.bind(&rig, 1, "aft");
         let (posted, release) = github.stall_next_post();
         ingress
-            .dispatch(&rig, request(OP_POLICY_TOKEN, params(), 1, 10))
+            .dispatch(&rig, request(OP_POLICY_TOKEN, params_with_action(), 1, 10))
             .await;
         signal(posted).await;
         let expected = if role_changed {
@@ -1809,61 +1220,11 @@ async fn policy_token_handoff_rechecks_the_home_role_and_reports_grant_query_fai
             refusal("not_found", "permanent")
         } else {
             rig.sql("ALTER TABLE read_grants RENAME TO unavailable_grants");
-            policy_refusal("store_error", "transient")
+            grants_refusal("store_error", "transient")
         };
         release.send(()).unwrap();
         assert_eq!(reply(&mut rig, 10).await, expected);
         assert!(first_uses(&rig).is_empty());
-        github.counts(1, 1);
-    }
-}
-
-#[tokio::test]
-async fn policy_token_uses_handoff_mode_after_a_switch_during_mint() {
-    let (mut rig, github, _) = setup();
-    let ingress = Ingress::new(&rig);
-    ingress.bind(&rig, 1, "aft");
-    let (posted, release) = github.stall_next_post();
-    ingress
-        .dispatch(&rig, request(OP_POLICY_TOKEN, params(), 1, 10))
-        .await;
-    signal(posted).await;
-    rig.store.set_authorization_mode_for_test("grants").unwrap();
-    release.send(()).unwrap();
-    assert_eq!(
-        reply(&mut rig, 10).await,
-        grants_refusal("action_required", "permanent")
-    );
-    assert!(first_uses(&rig).is_empty());
-    github.counts(1, 1);
-    rig.store.set_authorization_mode_for_test("policy").unwrap();
-    assert_eq!(
-        rig.call("aft", OP_POLICY_TOKEN, params()).await["token"],
-        "fixture-token-2"
-    );
-    github.counts(2, 2);
-}
-
-#[tokio::test]
-async fn policy_token_success_uses_the_committed_handoff_mode() {
-    for (before, after) in [("policy", "grants"), ("grants", "policy")] {
-        let (mut rig, github, _) = setup_for_agent(vec!["org/r".into()], "agent_example_a");
-        FleetGrantFixture::new(&rig).allow(&rig, "01").await;
-        *rig.surface.policy_tokens.clock.lock().unwrap() = Some(Arc::new(|| 20));
-        rig.store.set_authorization_mode_for_test(before).unwrap();
-        let ingress = Ingress::new(&rig);
-        ingress.bind(&rig, 1, "aft");
-        let (posted, release) = github.stall_next_post();
-        ingress
-            .dispatch(&rig, request(OP_POLICY_TOKEN, params_with_action(), 1, 10))
-            .await;
-        signal(posted).await;
-        rig.store.set_authorization_mode_for_test(after).unwrap();
-        release.send(()).unwrap();
-        let result = reply(&mut rig, 10).await;
-        assert_eq!(result["token"], "fixture-token-1");
-        assert_eq!(result["mode"], after);
-        assert_eq!(first_uses(&rig), ["aft"]);
         github.counts(1, 1);
     }
 }
@@ -1964,22 +1325,24 @@ async fn policy_token_grants_removal_after_handoff_does_not_withhold_the_reply()
 
 #[tokio::test]
 async fn policy_token_failed_first_use_commit_withholds_fresh_and_cached_tokens() {
-    let (mut rig, github, _) = setup();
+    let (mut rig, github, _) = setup_grants().await;
     grant(&rig, "plexus", APP, GrantOperation::PolicyToken);
     rig.sql("CREATE TRIGGER fail_policy_first_use BEFORE INSERT ON auth_events WHEN NEW.kind = 'scoped_first_use' AND NEW.detail = 'policy_token' AND NEW.principal_id = 'plexus' BEGIN SELECT RAISE(ABORT, 'audit write failed'); END");
-    let expected = policy_refusal("store_error", "transient");
+    let expected = grants_refusal("store_error", "transient");
     assert_eq!(
-        rig.call("plexus", OP_POLICY_TOKEN, params()).await,
+        rig.call("plexus", OP_POLICY_TOKEN, params_with_action())
+            .await,
         expected
     );
     assert!(first_uses(&rig).is_empty());
     github.counts(1, 1);
     assert_eq!(
-        rig.call("aft", OP_POLICY_TOKEN, params()).await["token"],
+        rig.call("aft", OP_POLICY_TOKEN, params_with_action()).await["token"],
         "fixture-token-2"
     );
     assert_eq!(
-        rig.call("plexus", OP_POLICY_TOKEN, params()).await,
+        rig.call("plexus", OP_POLICY_TOKEN, params_with_action())
+            .await,
         expected
     );
     assert_eq!(first_uses(&rig), ["aft"]);
@@ -1988,7 +1351,7 @@ async fn policy_token_failed_first_use_commit_withholds_fresh_and_cached_tokens(
 
 #[tokio::test]
 async fn policy_token_mint_failures_are_opaque_and_never_cached() {
-    let (mut rig, github, _) = setup();
+    let (mut rig, github, _) = setup_grants().await;
     let invalid_scope = json!({"token":"must-not-leak", "expires_at":"2100-01-01T00:00:00Z", "repositories":[{"full_name":"org/other"}], "permissions":{"issues":"write","pull_requests":"write"}});
     let provider_error = json!({"message":"must-not-leak suspended"});
     for (status, body, code, class) in [
@@ -2012,14 +1375,14 @@ async fn policy_token_mint_failures_are_opaque_and_never_cached() {
             .unwrap()
             .push_back((status, body));
         assert_eq!(
-            rig.call("aft", OP_POLICY_TOKEN, params()).await,
-            policy_refusal(code, class)
+            rig.call("aft", OP_POLICY_TOKEN, params_with_action()).await,
+            grants_refusal(code, class)
         );
     }
     github.counts(3, 3);
     assert!(first_uses(&rig).is_empty());
     assert_eq!(
-        rig.call("aft", OP_POLICY_TOKEN, params()).await["token"],
+        rig.call("aft", OP_POLICY_TOKEN, params_with_action()).await["token"],
         "fixture-token-4"
     );
     assert_eq!(first_uses(&rig), ["aft"]);
@@ -2027,22 +1390,25 @@ async fn policy_token_mint_failures_are_opaque_and_never_cached() {
 
 #[tokio::test]
 async fn policy_token_cache_uses_strict_five_minute_margin_and_handoff_checks_expiry() {
-    let (mut rig, github, _) = setup();
+    let (mut rig, github, _) = setup_grants().await;
     let clock = Arc::new(AtomicI64::new(EXPIRY_MS - 300_001));
     let now = Arc::clone(&clock);
     *rig.surface.policy_tokens.clock.lock().unwrap() =
         Some(Arc::new(move || now.load(Ordering::SeqCst)));
-    let first = rig.call("aft", OP_POLICY_TOKEN, params()).await;
+    let first = rig.call("aft", OP_POLICY_TOKEN, params_with_action()).await;
     assert_eq!(first["token"], "fixture-token-1");
-    assert_eq!(rig.call("aft", OP_POLICY_TOKEN, params()).await, first);
+    assert_eq!(
+        rig.call("aft", OP_POLICY_TOKEN, params_with_action()).await,
+        first
+    );
     github.counts(1, 1);
     clock.store(EXPIRY_MS - 300_000, Ordering::SeqCst);
     assert_eq!(
-        rig.call("aft", OP_POLICY_TOKEN, params()).await["token"],
+        rig.call("aft", OP_POLICY_TOKEN, params_with_action()).await["token"],
         "fixture-token-2"
     );
     assert_eq!(
-        rig.call("aft", OP_POLICY_TOKEN, params()).await["token"],
+        rig.call("aft", OP_POLICY_TOKEN, params_with_action()).await["token"],
         "fixture-token-3"
     );
     github.counts(3, 3);
@@ -2052,14 +1418,14 @@ async fn policy_token_cache_uses_strict_five_minute_margin_and_handoff_checks_ex
     ingress.bind(&rig, 1, "plexus");
     let (posted, release) = github.stall_next_post();
     ingress
-        .dispatch(&rig, request(OP_POLICY_TOKEN, params(), 1, 10))
+        .dispatch(&rig, request(OP_POLICY_TOKEN, params_with_action(), 1, 10))
         .await;
     signal(posted).await;
     clock.store(EXPIRY_MS, Ordering::SeqCst);
     release.send(()).unwrap();
     assert_eq!(
         reply(&mut rig, 10).await,
-        policy_refusal("github_unavailable", "transient")
+        grants_refusal("github_unavailable", "transient")
     );
     assert_eq!(first_uses(&rig), ["aft"]);
     github.counts(4, 4);
@@ -2076,61 +1442,13 @@ fn replace_record(rig: &Rig, recreate: bool) {
             .overwrite_unconditional_audited(APP, &app_record(None), AuditCtx::admin(AuditOp::Put))
             .unwrap();
     }
-}
-
-#[tokio::test]
-async fn policy_token_mints_for_a_vault_created_app_before_any_ordinary_refresh() {
-    let agent = "agent_ab64ea0873bbee0c";
-    let (mut rig, github, _) = setup_for_agent(vec!["org/r".into()], agent);
-    let oauth = app_record(None).oauth.unwrap();
-    rig.store
-        .remove_audited(APP, AuditCtx::admin(AuditOp::Remove))
-        .unwrap();
-    let absent = rig.call("aft", OP_POLICY_TOKEN, params()).await;
-    rig.store
-        .create_github_app_audited(
-            GitHubAppCreation {
-                slug: "plex-alfonso",
-                agent,
-                app_id: 20,
-                pem: &oauth.refresh_token,
-                client_id: oauth.client_id.as_deref().unwrap(),
-                relay: None,
-            },
-            "test",
-        )
-        .unwrap();
-    assert_eq!(rig.call("aft", OP_POLICY_TOKEN, params()).await, absent);
-    github.counts(0, 0);
-    assert_eq!(
-        rig.store.meta(APP).unwrap().state,
-        credentials_core::record::RecordState::Active
-    );
-    let app = rig.store.github_app_install_material(APP, agent).unwrap();
-    rig.store
-        .publish_github_app_installation(&app, agent, "test")
-        .unwrap();
-    let before = rig.store.get(APP).unwrap();
-    assert!(before.payload.expose().is_empty());
-    let result = rig.call("aft", OP_POLICY_TOKEN, params()).await;
-    assert!(
-        result["token"] == "fixture-token-1",
-        "first narrowed mint failed"
-    );
-    github.counts(1, 1);
-    assert_eq!(
-        github.posts.lock().unwrap()[0]["repositories"],
-        json!(["r"])
-    );
-    let after = rig.store.get(APP).unwrap();
-    assert_eq!(before.record_version, after.record_version);
-    assert!(after.payload.expose().is_empty());
+    rig.sql(&format!("UPDATE credentials SET github_app_id = '20418', github_app_agent = 'agent_example_a', github_app_slug = 'plex-alfonso', github_app_created_at_ms = 0 WHERE credential_id = '{APP}'"));
 }
 
 #[tokio::test]
 async fn policy_token_retries_a_failed_mint_only_for_an_authorized_replacement() {
     for (replaced, revoked) in [(true, false), (false, false), (true, true)] {
-        let (mut rig, github, _) = setup();
+        let (mut rig, github, _) = setup_grants().await;
         let ingress = Ingress::new(&rig);
         ingress.bind(&rig, 1, "aft");
         let (posted, release) = github.stall_next_post();
@@ -2140,7 +1458,7 @@ async fn policy_token_retries_a_failed_mint_only_for_an_authorized_replacement()
             .unwrap()
             .push_back((503, json!({})));
         ingress
-            .dispatch(&rig, request(OP_POLICY_TOKEN, params(), 1, 10))
+            .dispatch(&rig, request(OP_POLICY_TOKEN, params_with_action(), 1, 10))
             .await;
         signal(posted).await;
         if replaced {
@@ -2170,12 +1488,12 @@ async fn policy_token_retries_a_failed_mint_only_for_an_authorized_replacement()
 #[tokio::test(start_paused = true)]
 async fn policy_token_shared_mint_accepts_29999_ms_and_times_out_at_30000_ms() {
     for timed_out in [false, true] {
-        let (mut rig, github, _) = setup();
+        let (mut rig, github, _) = setup_grants().await;
         let ingress = Ingress::new(&rig);
         ingress.bind(&rig, 1, "aft");
         let (posted, release) = github.stall_next_post();
         ingress
-            .dispatch(&rig, request(OP_POLICY_TOKEN, params(), 1, 10))
+            .dispatch(&rig, request(OP_POLICY_TOKEN, params_with_action(), 1, 10))
             .await;
         posted.await.unwrap();
         tokio::time::advance(std::time::Duration::from_millis(if timed_out {
@@ -2202,31 +1520,34 @@ async fn policy_token_shared_mint_accepts_29999_ms_and_times_out_at_30000_ms() {
 #[tokio::test]
 async fn policy_token_record_replacement_invalidates_warm_cache_and_held_mints() {
     for recreate in [false, true] {
-        let (mut rig, github, _) = setup();
+        let (mut rig, github, _) = setup_grants().await;
         assert_eq!(
-            rig.call("aft", OP_POLICY_TOKEN, params()).await["token"],
+            rig.call("aft", OP_POLICY_TOKEN, params_with_action()).await["token"],
             "fixture-token-1"
         );
         replace_record(&rig, recreate);
         assert_eq!(
-            rig.call("aft", OP_POLICY_TOKEN, params()).await["token"],
+            rig.call("aft", OP_POLICY_TOKEN, params_with_action()).await["token"],
             "fixture-token-2"
         );
         github.counts(2, 2);
 
-        let (mut rig, github, _) = setup();
+        let (mut rig, github, _) = setup_grants().await;
         let ingress = Ingress::new(&rig);
         ingress.bind(&rig, 1, "aft");
         let (posted, release) = github.stall_next_post();
         ingress
-            .dispatch(&rig, request(OP_POLICY_TOKEN, params(), 1, 10))
+            .dispatch(&rig, request(OP_POLICY_TOKEN, params_with_action(), 1, 10))
             .await;
         signal(posted).await;
         replace_record(&rig, recreate);
         release.send(()).unwrap();
         let current = reply(&mut rig, 10).await;
         assert_eq!(current["token"], "fixture-token-2");
-        assert_eq!(rig.call("aft", OP_POLICY_TOKEN, params()).await, current);
+        assert_eq!(
+            rig.call("aft", OP_POLICY_TOKEN, params_with_action()).await,
+            current
+        );
         github.counts(2, 2);
     }
 }
@@ -2269,22 +1590,16 @@ fn reuse_slug_for_another_agent(rig: &Rig) {
 
 #[tokio::test]
 async fn policy_token_slug_reuse_for_another_agent_hides_mismatch_even_with_warm_cache() {
-    let (mut rig, github, _) = setup();
+    let (mut rig, github, _) = setup_grants().await;
     assert_eq!(
-        rig.call("aft", OP_POLICY_TOKEN, params()).await["token"],
+        rig.call("aft", OP_POLICY_TOKEN, params_with_action()).await["token"],
         "fixture-token-1"
     );
     reuse_slug_for_another_agent(&rig);
-    let mut wrong_version = params();
-    wrong_version["policy_version"] = json!(2);
-    assert_eq!(
-        rig.call("aft", OP_POLICY_TOKEN, wrong_version).await,
-        policy_refusal("policy_version_not_active", "permanent")
-    );
     let before = first_uses(&rig);
     assert_eq!(
-        rig.call("aft", OP_POLICY_TOKEN, params()).await,
-        refusal("not_found", "permanent")
+        rig.call("aft", OP_POLICY_TOKEN, params_with_action()).await,
+        grants_refusal("grant_not_in_effect", "permanent")
     );
     assert_eq!(first_uses(&rig), before);
     github.counts(1, 1);
@@ -2292,30 +1607,33 @@ async fn policy_token_slug_reuse_for_another_agent_hides_mismatch_even_with_warm
 
 #[tokio::test]
 async fn policy_token_slug_reuse_for_another_agent_does_not_retry_an_inflight_mint() {
-    let (mut rig, github, _) = setup();
+    let (mut rig, github, _) = setup_grants().await;
     let ingress = Ingress::new(&rig);
     ingress.bind(&rig, 1, "aft");
     let (posted, release) = github.stall_next_post();
     ingress
-        .dispatch(&rig, request(OP_POLICY_TOKEN, params(), 1, 10))
+        .dispatch(&rig, request(OP_POLICY_TOKEN, params_with_action(), 1, 10))
         .await;
     signal(posted).await;
     reuse_slug_for_another_agent(&rig);
     release.send(()).unwrap();
-    assert_eq!(reply(&mut rig, 10).await, refusal("not_found", "permanent"));
+    assert_eq!(
+        reply(&mut rig, 10).await,
+        grants_refusal("grant_not_in_effect", "permanent")
+    );
     assert!(first_uses(&rig).is_empty());
     github.counts(1, 1);
 }
 
 #[tokio::test]
 async fn policy_token_retries_a_changed_record_only_once() {
-    let (mut rig, github, _) = setup();
+    let (mut rig, github, _) = setup_grants().await;
     let ingress = Ingress::new(&rig);
     ingress.bind(&rig, 1, "aft");
     let (posted, release) = github.stall_next_post();
     let (posted_again, release_again) = github.stall_next_post();
     ingress
-        .dispatch(&rig, request(OP_POLICY_TOKEN, params(), 1, 10))
+        .dispatch(&rig, request(OP_POLICY_TOKEN, params_with_action(), 1, 10))
         .await;
     signal(posted).await;
     replace_record(&rig, false);
@@ -2325,7 +1643,7 @@ async fn policy_token_retries_a_changed_record_only_once() {
     release_again.send(()).unwrap();
     assert_eq!(
         reply(&mut rig, 10).await,
-        policy_refusal("github_unavailable", "transient")
+        grants_refusal("github_unavailable", "transient")
     );
     assert!(first_uses(&rig).is_empty());
     github.counts(2, 2);
@@ -2335,32 +1653,34 @@ async fn policy_token_retries_a_changed_record_only_once() {
 async fn policy_token_cache_checks_current_state_and_exact_sealed_bytes() {
     use credentials_core::envelope::{seal, RecordBinding};
 
-    let (mut rig, github, _) = setup();
-    let original = rig.call("aft", OP_POLICY_TOKEN, params()).await;
+    let (mut rig, github, _) = setup_grants().await;
+    let original = rig.call("aft", OP_POLICY_TOKEN, params_with_action()).await;
     assert_eq!(original["token"], "fixture-token-1");
     grant(&rig, "plexus", APP, GrantOperation::PolicyToken);
-    for (state, code, class) in [
-        ("needs_reauth", "needs_reauth", "auth_required"),
-        ("corrupt", "corrupt", "permanent"),
-    ] {
+    for state in ["needs_reauth", "corrupt"] {
         rig.sql(&format!(
             "UPDATE credentials SET state = '{state}' WHERE credential_id = '{APP}'"
         ));
         assert_eq!(
-            rig.call("plexus", OP_POLICY_TOKEN, params()).await,
-            policy_refusal(code, class)
+            rig.call("plexus", OP_POLICY_TOKEN, params_with_action())
+                .await,
+            grants_refusal("grant_not_in_effect", "permanent")
         );
     }
     rig.sql(&format!(
         "UPDATE credentials SET state = 'active' WHERE credential_id = '{APP}'"
     ));
-    assert_eq!(rig.call("aft", OP_POLICY_TOKEN, params()).await, original);
+    assert_eq!(
+        rig.call("aft", OP_POLICY_TOKEN, params_with_action()).await,
+        original
+    );
     rig.sql(&format!(
         "UPDATE credentials SET envelope = X'0011' WHERE credential_id = '{APP}'"
     ));
     assert_eq!(
-        rig.call("plexus", OP_POLICY_TOKEN, params()).await,
-        policy_refusal("corrupt", "permanent")
+        rig.call("plexus", OP_POLICY_TOKEN, params_with_action())
+            .await,
+        grants_refusal("corrupt", "permanent")
     );
     let conn = Connection::open(&rig.path).unwrap();
     let (state, version): (String, i64) = conn
@@ -2387,411 +1707,12 @@ async fn policy_token_cache_checks_current_state_and_exact_sealed_bytes() {
     )
     .unwrap();
     assert_eq!(
-        rig.call("plexus", OP_POLICY_TOKEN, params()).await,
-        policy_refusal("vault_locked", "transient")
+        rig.call("plexus", OP_POLICY_TOKEN, params_with_action())
+            .await,
+        grants_refusal("vault_locked", "transient")
     );
     assert_eq!(first_uses(&rig), ["aft"]);
     github.counts(1, 1);
-}
-
-#[tokio::test]
-async fn policy_token_oversized_binding_refuses_before_github() {
-    let resources = (0..501).map(|i| format!("org/r{i:03}")).collect();
-    let (mut rig, github, _) = setup_with_resources(resources);
-    let mut request = params();
-    request["kind"] = json!("node_repository");
-    request["resource"] = json!("binding");
-    assert_eq!(
-        rig.call("aft", OP_POLICY_TOKEN, request).await,
-        policy_refusal("policy_token_scope_unavailable", "permanent")
-    );
-    assert!(first_uses(&rig).is_empty());
-    github.counts(0, 0);
-}
-
-fn sign_rollout(rig: &Rig, manifest_version: i64, policy: &AgentPolicy) {
-    apply(
-        &rig.store,
-        AdminOpBody::AgentPolicySign {
-            v: ADMIN_OP_SCHEMA_V2,
-            policy_bytes: String::from_utf8(policy.canonical_bytes().unwrap()).unwrap(),
-            manifest_version,
-            approver: "operator".into(),
-        },
-        "test",
-        credentials_core::admin_approval::ApprovalContext::Exempt,
-    )
-    .unwrap();
-}
-
-fn rollout_policy(rig: &Rig) -> AgentPolicy {
-    let ready = rig.store.active_agent_policy().unwrap().1.unwrap();
-    let mut policy = AgentPolicy::parse_canonical(ready.policy_text.as_bytes()).unwrap();
-    policy.version += 1;
-    policy
-}
-
-fn change_comment_permissions(
-    rules: &mut credentials_core::agent_policy::RuleSet,
-    values: &[(&str, &str)],
-) {
-    rules
-        .kinds
-        .iter_mut()
-        .find(|entry| entry.kind == "add_issue_comment")
-        .unwrap()
-        .credential
-        .as_mut()
-        .unwrap()
-        .github_permissions = values
-        .iter()
-        .map(|(key, value)| ((*key).into(), (*value).into()))
-        .collect();
-}
-
-fn remove_rollout_binding(rig: &Rig, repo: &str) -> (i64, String) {
-    commit_rollout_binding(rig, GitHubBindingChange::Remove { repo: repo.into() })
-}
-
-fn commit_rollout_binding(rig: &Rig, change: GitHubBindingChange) -> (i64, String) {
-    let v = ADMIN_OP_SCHEMA_V2;
-    let preview = apply(
-        &rig.store,
-        AdminOpBody::GitHubBindingPreview {
-            v,
-            change: change.clone(),
-        },
-        "test",
-        credentials_core::admin_approval::ApprovalContext::Exempt,
-    )
-    .unwrap();
-    let result = apply(
-        &rig.store,
-        AdminOpBody::GitHubBindingCommit {
-            v,
-            change,
-            base: serde_json::from_value(preview["base"].clone()).unwrap(),
-        },
-        "test",
-        credentials_core::admin_approval::ApprovalContext::Exempt,
-    )
-    .unwrap();
-    (
-        result["manifest"]["version"].as_i64().unwrap(),
-        result["manifest"]["manifest_sha256"]
-            .as_str()
-            .unwrap()
-            .into(),
-    )
-}
-
-const ROLLOUT_AGENT: &str = "agent_1b2869a7c0239401";
-
-fn approve_added_rollout_binding(rig: &Rig, repo: &str) -> (i64, String) {
-    use credentials_core::{
-        gh_manifest::{ManifestBindingEnvelope, MANIFEST_BINDING_ENVELOPE_V1_TAG},
-        store::{DesktopApprovalCheck, DesktopApprovalOp, GhManifestProposalInput},
-    };
-    rig.store
-        .set_manifest_one_tap_audited(true, AuditCtx::admin(AuditOp::GhManifestOneTapSet))
-        .unwrap();
-    rig.store
-        .set_secret_desktop_confirm_audited(true, AuditCtx::admin(AuditOp::SecretDesktopConfirmSet))
-        .unwrap();
-    let prepared = rig
-        .store
-        .prepare_gh_manifest_proposal(GhManifestProposalInput {
-            agent_id: ROLLOUT_AGENT.into(),
-            app_id: 42,
-            app_slug: APP.strip_prefix("github_app:").unwrap().into(),
-            repo: repo.into(),
-            installation_permissions: [("issues".into(), "write".into())].into(),
-        })
-        .unwrap();
-    let now = crate::read_surface::now_ms();
-    let proposal = rig
-        .store
-        .propose_gh_manifest_binding(&prepared, "reserved:plexus", || true, || now)
-        .unwrap();
-    let envelope = ManifestBindingEnvelope {
-        v: String::from_utf8(MANIFEST_BINDING_ENVELOPE_V1_TAG.to_vec()).unwrap(),
-        proposal_id: proposal.proposal_id,
-        statement_sha256: proposal.statement_sha256,
-        decision: "allow".into(),
-        device_fingerprint: SELF.strip_prefix("fed-computer:").unwrap().into(),
-        issued_at_ms: now as u64,
-    }
-    .canonical_bytes()
-    .unwrap();
-    let DesktopApprovalCheck::Confirm(checked) = rig
-        .store
-        .check_desktop_approval(DesktopApprovalOp::Manifest, envelope, None, now)
-        .unwrap()
-    else {
-        panic!("a pending proposal must ask for confirmation");
-    };
-    let approved = rig.store.commit_desktop_approval(checked, || now).unwrap();
-    (
-        approved["version"].as_i64().unwrap(),
-        approved["manifest_sha256"].as_str().unwrap().into(),
-    )
-}
-
-#[tokio::test]
-async fn policy_token_rollout_allows_unchanged_and_delays_one_tap_addition_until_every_report() {
-    let (mut rig, github, old) =
-        setup_for_agent(vec!["org/r".into(), "org/s".into()], ROLLOUT_AGENT);
-    admit_peer(&rig);
-    ready(&rig, OTHER, 41, &old);
-    rig.request(caller("aft"), OP_POLICY_TOKEN, params(), 1, 1)
-        .await;
-    let original = frame(&mut rig).await.body;
-    let (next, digest) = approve_added_rollout_binding(&rig, "Org/New");
-    ready(&rig, SELF, next, &digest);
-    rig.request(caller("aft"), OP_POLICY_TOKEN, params(), 1, 2)
-        .await;
-    assert_eq!(
-        frame(&mut rig).await.body,
-        original,
-        "an offline computer cannot block an unchanged binding"
-    );
-    let mut new = params();
-    new["resource"] = json!("org/new");
-    assert_eq!(
-        rig.call("aft", OP_POLICY_TOKEN, new.clone()).await,
-        refusal("not_found", "permanent")
-    );
-    new["policy_version"] = json!(2);
-    assert_eq!(
-        rig.call("aft", OP_POLICY_TOKEN, new.clone()).await,
-        policy_refusal("policy_version_not_active", "permanent")
-    );
-    github.counts(1, 1);
-    ready(&rig, OTHER, next, &digest);
-    assert_eq!(
-        rig.call("aft", OP_POLICY_TOKEN, new).await["repositories"],
-        json!(["org/new"])
-    );
-    github.counts(2, 2);
-}
-
-#[tokio::test]
-async fn policy_token_rollout_removal_stops_cached_tokens_and_intermediate_removal_blocks_readdition(
-) {
-    let (mut rig, github, old) =
-        setup_for_agent(vec!["org/r".into(), "org/s".into()], ROLLOUT_AGENT);
-    admit_peer(&rig);
-    ready(&rig, OTHER, 41, &old);
-    assert_eq!(
-        rig.call("aft", OP_POLICY_TOKEN, params()).await["token"],
-        "fixture-token-1"
-    );
-    let (removed, removal_digest) = remove_rollout_binding(&rig, "Org/R");
-    assert_eq!(
-        rig.call("aft", OP_POLICY_TOKEN, params()).await,
-        refusal("not_found", "permanent")
-    );
-    ready(&rig, SELF, removed, &removal_digest);
-    let (new, newest_digest) = approve_added_rollout_binding(&rig, "Org/R");
-    assert_eq!(
-        rig.call("aft", OP_POLICY_TOKEN, params()).await,
-        refusal("not_found", "permanent")
-    );
-    github.counts(1, 1);
-    let mut whole = params();
-    whole["kind"] = json!("node_repository");
-    whole["resource"] = json!("binding");
-    assert_eq!(
-        rig.call("aft", OP_POLICY_TOKEN, whole).await["repositories"],
-        json!(["org/s"])
-    );
-    ready(&rig, SELF, new, &newest_digest);
-    assert_eq!(
-        rig.call("aft", OP_POLICY_TOKEN, params()).await["token"],
-        "fixture-token-1"
-    );
-    github.counts(2, 2);
-}
-
-#[tokio::test]
-async fn policy_token_rollout_refuses_unpaired_newest_or_reported_manifest() {
-    let (mut rig, github, old) = setup();
-    admit_peer(&rig);
-    ready(&rig, OTHER, 41, &old);
-    let policy = rollout_policy(&rig);
-    let manifest =
-        |rig: &Rig, v| manifest_with_bindings(rig, v, json!({"org/r":"agent", "org/s":"agent"}));
-    let unpaired = manifest(&rig, 42);
-    assert_eq!(
-        rig.call("aft", OP_POLICY_TOKEN, params()).await,
-        policy_refusal("policy_version_not_active", "permanent")
-    );
-    let paired = manifest(&rig, 43);
-    sign_rollout(&rig, 43, &policy);
-    ready(&rig, SELF, 42, &unpaired);
-    assert_eq!(
-        rig.call("aft", OP_POLICY_TOKEN, params()).await,
-        policy_refusal("policy_version_not_active", "permanent")
-    );
-    github.counts(0, 0);
-    ready(&rig, SELF, 43, &paired);
-    assert_eq!(
-        rig.call("aft", OP_POLICY_TOKEN, params()).await["token"],
-        "fixture-token-1"
-    );
-}
-
-async fn check_rollout_permissions(
-    from: &[(&str, &str)],
-    to: &[(&str, &str)],
-    want: Option<Value>,
-) {
-    let (mut rig, github, old) = setup_with_rules(vec!["org/r".into()], "agent", |rules| {
-        change_comment_permissions(rules, from)
-    });
-    admit_peer(&rig);
-    ready(&rig, OTHER, 41, &old);
-    let mut policy = rollout_policy(&rig);
-    change_comment_permissions(policy.rule_sets.get_mut("github").unwrap(), to);
-    let next = manifest(&rig, 42);
-    sign_rollout(&rig, 42, &policy);
-    ready(&rig, SELF, 42, &next);
-    let result = rig.call("aft", OP_POLICY_TOKEN, params()).await;
-    if let Some(want) = want {
-        assert_eq!(result["permissions"], want);
-        assert_eq!(github.posts.lock().unwrap()[0]["permissions"], want);
-    } else {
-        assert_eq!(
-            result,
-            policy_refusal("policy_token_scope_unavailable", "permanent")
-        );
-        github.counts(0, 0);
-    }
-}
-
-#[tokio::test]
-async fn policy_token_rollout_widening_keeps_the_ready_permission() {
-    check_rollout_permissions(
-        &[("issues", "read")],
-        &[("issues", "write")],
-        Some(json!({"issues":"read"})),
-    )
-    .await;
-}
-
-#[tokio::test]
-async fn policy_token_rollout_narrowing_uses_the_newer_lower_permission() {
-    check_rollout_permissions(
-        &[("issues", "write")],
-        &[("issues", "read")],
-        Some(json!({"issues":"read"})),
-    )
-    .await;
-}
-
-#[tokio::test]
-async fn policy_token_rollout_refuses_an_empty_permission_intersection() {
-    check_rollout_permissions(&[("issues", "write")], &[("pull_requests", "write")], None).await;
-}
-
-#[tokio::test]
-async fn policy_token_rollout_refuses_an_empty_whole_binding_intersection() {
-    let (mut rig, github, _) = setup_for_agent(vec!["org/r".into()], ROLLOUT_AGENT);
-    remove_rollout_binding(&rig, "Org/R");
-    approve_added_rollout_binding(&rig, "Org/S");
-    let mut whole = params();
-    whole["kind"] = json!("node_repository");
-    whole["resource"] = json!("binding");
-    assert_eq!(
-        rig.call("aft", OP_POLICY_TOKEN, whole).await,
-        policy_refusal("policy_token_scope_unavailable", "permanent")
-    );
-    github.counts(0, 0);
-}
-
-#[tokio::test]
-async fn policy_token_rollout_requires_the_same_app_in_both_pairs() {
-    let (mut rig, github, _) = setup();
-    let alternate = "github_app:replacement";
-    rig.store.create(alternate, &app_record(None)).unwrap();
-    grant(&rig, "aft", alternate, GrantOperation::PolicyToken);
-    let (version, digest) = commit_rollout_binding(
-        &rig,
-        GitHubBindingChange::App {
-            agent: "agent".into(),
-            slug: "replacement".into(),
-        },
-    );
-    assert_eq!(
-        rig.call("aft", OP_POLICY_TOKEN, params()).await,
-        refusal("not_found", "permanent")
-    );
-    let mut request = params();
-    request["identity"] = json!(alternate);
-    assert_eq!(
-        rig.call("aft", OP_POLICY_TOKEN, request.clone()).await,
-        refusal("not_found", "permanent")
-    );
-    github.counts(0, 0);
-    ready(&rig, SELF, version, &digest);
-    request["policy_version"] = json!(2);
-    let request = serde_json::from_value(request).unwrap();
-    let (plan, _) = rig
-        .store
-        .prepare_policy_token("aft", Some(&request), crate::read_surface::now_ms)
-        .unwrap();
-    assert_eq!(plan.repositories, ["org/r"]);
-}
-
-#[tokio::test]
-async fn policy_token_rollout_rechecks_provider_and_cached_scope_at_the_writer_fence() {
-    let (mut rig, github, _) = setup();
-    let ingress = Ingress::new(&rig);
-    ingress.bind(&rig, 1, "aft");
-    let (arrived, release) = github.stall_next_post();
-    ingress
-        .dispatch(&rig, request(OP_POLICY_TOKEN, params(), 1, 1))
-        .await;
-    signal(arrived).await;
-    let mut policy = rollout_policy(&rig);
-    change_comment_permissions(
-        policy.rule_sets.get_mut("github").unwrap(),
-        &[("issues", "read")],
-    );
-    manifest_with_bindings(&rig, 42, json!({"org/r":"agent","org/s":"agent"}));
-    sign_rollout(&rig, 42, &policy);
-    release.send(()).unwrap();
-    assert_eq!(
-        reply(&mut rig, 1).await,
-        policy_refusal("policy_token_scope_unavailable", "permanent")
-    );
-    assert!(first_uses(&rig).is_empty());
-    let narrow = rig.call("aft", OP_POLICY_TOKEN, params()).await;
-    assert_eq!(narrow["permissions"], json!({"issues":"read"}));
-    assert_eq!(rig.call("aft", OP_POLICY_TOKEN, params()).await, narrow);
-    github.counts(2, 2);
-}
-
-#[tokio::test]
-async fn policy_token_rollout_requires_newer_approval_even_before_it_is_ready() {
-    let (mut rig, github, _) = setup();
-    let mut policy = rollout_policy(&rig);
-    policy
-        .rule_sets
-        .get_mut("github")
-        .unwrap()
-        .kinds
-        .iter_mut()
-        .find(|kind| kind.kind == "add_issue_comment")
-        .unwrap()
-        .approval = Approval::Once;
-    manifest_with_bindings(&rig, 42, json!({"org/r":"agent","org/s":"agent"}));
-    sign_rollout(&rig, 42, &policy);
-    assert_eq!(
-        rig.call("aft", OP_POLICY_TOKEN, params()).await,
-        policy_refusal("approval_required", "permanent")
-    );
-    github.counts(0, 0);
 }
 
 async fn ask(rig: &mut Rig) -> Value {

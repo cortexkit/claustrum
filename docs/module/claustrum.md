@@ -184,6 +184,8 @@ The vault's commands are `ck auth <verb>`; `ck auth help <verb>` shows each one'
 
 **`ck doctor`** checks that the vault's program is installed and that it runs healthy. When logins need signing in again, it names up to three of them and ends with the `ck auth login … --replace` command to run. Fill in any `<provider>` or `<id>` from `ck auth list`. Credentials it says can't be read must be added again.
 
+Doctor can check a stopped vault's saved data, including changes saved just before a crash. It doesn't change your files. `ck doctor --full` also checks the database for damage. If the vault is using the database, Doctor skips it instead of waiting; use `ck health claustrum` to check the running vault.
+
 **Common problems:**
 
 - *A login keeps needing sign-in.* `ck auth events` shows why. If a module reported a refusal but the vault's own refreshes were fine, try `ck auth reactivate --id <id>`; if it fails again soon, sign in again with `--replace`.

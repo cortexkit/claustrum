@@ -2369,19 +2369,21 @@ Connect key keeps failing, check the computer's clock before you replace the key
 
 `ck doctor` checks the default vault directory without opening the master key or talking
 to the daemon. The vault reports on-disk findings; use `ck health claustrum` for live state.
-`ck doctor --full` adds a SQLite quick check when neither of the store's sidecar files exists.
-These findings do not apply changes automatically.
+It can read a stopped vault, including committed changes left in its write-ahead log
+after a crash, without changing any files. `ck doctor --full` adds a SQLite quick check
+when the store can be read. Neither mode waits for a running vault or applies repairs.
 
 | Finding | What it means and what to do |
 |---|---|
 | `data.permissions` | The vault folder or one of its files is not owner-only. On macOS and Linux, run `chmod -R go-rwx` on the folder shown. On Windows, use Security / Advanced to ensure only the owner has access and disable inheritance. |
-| `key_source.unreadable` | The `key-source` record exists but is unreadable or malformed. Send a doctor report. An absent record alone is not a finding: startup can infer the source for an older vault. |
-| `store.in_use` | `store.db-wal` or `store.db-shm` exists. Doctor does not open the store; use `ck health claustrum` for live state. |
+| `key_source.unreadable` | The `key-source` record exists but is unreadable or malformed. Run `ck auth key status` and send a doctor report. An absent record alone is not a finding: startup can infer the source for an older vault. |
+| `store.in_use` | The store is or may be in use, for example by the running vault or an offline `ck auth` command holding its writer lease. Doctor skips it; use `ck health claustrum` for live state, or stop the vault and check again. |
+| `store.not_checked` | Doctor could not safely read the store without changing files, or could not tell whether the store was in use. The finding says why; it is not an integrity result. |
 | `store.newer_than_program` | The store was migrated past this build's newest migration. Run `ck upgrade` to install the newest release. |
 | `login.needs_reauth` | The listed sign-ins need replacement. Run each `ck auth login --provider … --id … --replace` command shown in the evidence. |
 | `refresh.intent_left` | The vault stopped during a refresh. On the next start it reconciles the intent and may require signing in again. Use the login command shown for the interrupted refresh. |
 | `store.corrupt_rows` | Some credential records are quarantined. Replace a key with `ck auth put --replace` or sign in again with `ck auth login --replace`, keeping the existing credential id and handles. |
-| `store.corrupt` | A full check found that SQLite could not verify the stopped store. Send a doctor report before changing anything. |
+| `store.corrupt` | A full check found that SQLite could not verify the stopped store. Send a doctor report before changing anything. Keep the vault stopped when restoring a known-good copy; see [Restore the vault](#restore-the-vault) if the copy needs its master key recovered. |
 
 ### Verify the audit chain
 

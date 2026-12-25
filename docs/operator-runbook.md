@@ -155,7 +155,7 @@ General exit codes (recovery-specific codes are in [section 10](#recovery-exit-s
 |-----:|---------|------------|
 | 0 | success | — |
 | 3 | the daemon holds the lease and this verb needs it, or recovery-key create or export has no connection file | stop the daemon and retry, or supply `--subc` for online create or export |
-| 4 | master key could not be resolved (key store shut, password not entered since the last restart, key absent, or wrong) | run `ck auth unlock` if the message says `Locked`; if it says the command isn't allowed to read the vault's folder, run it in your own terminal and not in a sandbox; otherwise `ck auth key status` shows where the key is and why it can't be read; see [section 2](#2-bootstrap-the-master-key) |
+| 4 | master key could not be resolved (key store shut, password not entered since the last restart, key absent, or wrong) | run `ck auth unlock` if the message says `Locked`, or `ck auth recover` if it says that the vault's key can't be found; if it says the command isn't allowed to read the vault's folder, run it in your own terminal and not in a sandbox; otherwise `ck auth key status` shows where the key is and why it can't be read; see [section 2](#2-bootstrap-the-master-key) |
 | 5 | **indeterminate**: the op reached the daemon but the reply was lost | see below |
 | 6 | `revoke-handle` matched no live handle | check the handle or stored `handle_hash`; accept 6 only if an already-revoked handle is expected |
 | 51 | the new password for the vault is shorter than 12 characters | choose a longer one |
@@ -322,7 +322,7 @@ someone answers it. Over SSH or a VM tool, the read is refused at once as locked
 
 **A Linux vault whose key is in the keyring opens only after somebody signs in at the
 computer's desktop.** A login over SSH doesn't open the keyring, whatever password you use
-there. Sign in at the desktop, then start the module again. A new vault on a server needs
+there. Sign in at the desktop; a running vault then opens by itself. A new vault on a server needs
 no keyring: `bootstrap` finds one of the other ways. Once a vault has a key, a missing bus,
 an absent default collection or refused Credential Manager access is a refusal, not
 permission to choose another store.
@@ -365,6 +365,34 @@ ck auth key password                                # change the password
 opens no file of the store, so `ck auth unlock` works beside it. Within a second after the
 password, the running vault starts to serve. You don't need to restart it.
 
+**A vault whose key is missing stays up, too.** It answers every request with "locked, try
+again later", and `ck health`, `ck auth status` and `ck doctor` say what brings the key back.
+**Don't stop the module for this:** the closed vault holds neither its store nor its lease, so
+`ck auth recover` works beside it. The vault looks for its key every 5 seconds, on macOS every
+30. When the key is there and the command has finished, the vault starts to serve in the same
+process. `metrics.locked` in its health says what is wrong:
+
+- `key_missing`: there is no key on this computer that opens the vault. Windows, for example,
+  can't read what it had saved after an administrator reset the account's password. Run
+  `ck auth recover`. Without a recovery key, restore the key from a backup of the computer, or
+  start again if the vault was never used (below). If the vault has a key file, put it back or
+  connect its drive. If you did and the vault stays closed, `ck auth key status` says why the
+  file isn't accepted.
+- `key_store_unavailable`: the Linux keyring or Windows Credential Manager is locked or
+  doesn't answer. Sign in at the desktop.
+
+The log has one warning with the precise error when the vault closes, and one line when it
+opens.
+
+On macOS the vault stays up like this only while the login keychain has no entry for it at all.
+If the keychain is locked, or its entry belongs to another vault, the module ends with an
+error as before. Opening such an entry can make macOS show a window, and a vault that looks
+again and again would bring that window back every half minute. While it waits, the vault only
+asks whether there is an entry, which shows no window, and opens a new entry once.
+
+A vault that was never set up also ends with an error, and so does one whose key file is unsafe
+or whose `key-source` can't be read.
+
 **Move an existing vault behind a password.** Stop the vault (`ck module stop claustrum`),
 run `ck auth key password`, and start it again. The key is sealed, read back and compared
 before the old key is deleted. If the command is stopped halfway, the vault still opens;
@@ -373,7 +401,7 @@ yourself. Remove any `--key-path` or `CK_MASTER_KEY_PATH` that named the old key
 
 #### A forgotten password
 
-Nobody can recover the password. Stop the vault and run `ck auth recover` with your
+Nobody can recover the password. While the vault is locked, run `ck auth recover` with your
 recovery words or file, in a terminal. If the computer has no other place for the key, it
 asks for a new password. The old sealed file is then kept beside the new one as
 `sealed-key.replaced.json`. Delete it once the vault opens.
@@ -395,7 +423,8 @@ with `-key` at the end, and a new vault takes its place. One line says where the
 now. You can delete both of these folders. A vault that holds anything, or that can't be read,
 stays as it is, and the command exits 53. A password that is too short, a running vault or a
 computer that can't keep a key is noticed before anything moves. If the command is stopped
-halfway, run it again.
+halfway, run it again. A vault that is closed because its key or password is missing needn't be
+stopped, except on Windows: there its open log file keeps the folder from being moved.
 
 **Operator key file:** for a computer that gets the key from a secret store of its own, for
 example from a deployment tool. The file holds the key in plain text, so use it only if
@@ -2368,8 +2397,8 @@ Connect key keeps failing, check the computer's clock before you replace the key
 
 ### `ck doctor`
 
-`ck doctor` checks the default vault directory without opening the master key or talking
-to the daemon. The vault reports on-disk findings; use `ck health claustrum` for live state.
+`ck doctor` checks the default vault directory without talking to the daemon. Unless a vault
+is running and open, it also looks whether the vault could get its key now. The vault reports on-disk findings; use `ck health claustrum` for live state.
 It can read a stopped vault, including committed changes left in its write-ahead log
 after a crash, without changing any files. `ck doctor --full` adds a SQLite quick check
 when the store can be read. Neither mode waits for a running vault or applies repairs.
@@ -2378,6 +2407,8 @@ when the store can be read. Neither mode waits for a running vault or applies re
 |---|---|
 | `data.permissions` | The vault folder or one of its files is not owner-only. On macOS and Linux, run `chmod -R go-rwx` on the folder shown. On Windows, use Security / Advanced to ensure only the owner has access and disable inheritance. |
 | `key_source.unreadable` | The `key-source` record exists but is unreadable or malformed. Run `ck auth key status` and send a doctor report. An absent record alone is not a finding: startup can infer the source for an older vault. |
+| `key.missing` | The vault can't find a key that opens it, also while its module runs and waits for the key. The finding says the same as the vault's health: usually `ck auth recover`, or put the key file back. The module needn't be stopped. |
+| `key.store_unavailable` | The Linux keyring or Windows Credential Manager is locked or doesn't answer. Unlock it; a running vault then opens by itself. |
 | `store.in_use` | The store is or may be in use, for example by the running vault or an offline `ck auth` command holding its writer lease. Doctor skips it; use `ck health claustrum` for live state, or stop the vault and check again. |
 | `store.not_checked` | Doctor could not safely read the store without changing files, or could not tell whether the store was in use. The finding says why; it is not an integrity result. |
 | `store.newer_than_program` | The store was migrated past this build's newest migration. Run `ck upgrade` to install the newest release. |
@@ -3023,8 +3054,9 @@ one of these recovery paths:
 
 Without `--data-dir`, `recover` uses the vault's usual folder. If that vault opens with the
 key it has, it prints `already_recovered` and leaves the vault as it is. For a vault that you
-restored to another folder, add `--data-dir <folder>`. The vault must be stopped
-(`ck module stop claustrum`).
+restored to another folder, add `--data-dir <folder>`. A vault that serves must be stopped
+(`ck module stop claustrum`). One that is closed because its key or password is missing stays
+running, and opens by itself once `recover` has finished.
 
 `recover` puts the key where `bootstrap` would put a new one on this computer, ignoring the
 restored `key-source`. On a Linux server where only a password is left, it asks for a new

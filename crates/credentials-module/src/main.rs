@@ -24621,6 +24621,9 @@ mod tests {
     ///   warn!     engram-catalog.json could not be written: fixed text and the io error
     ///             KIND only (never its message, which can carry a path)
     ///   warn/info! the vault waits for its password, and no longer does: fixed text only
+    ///   warn!     the vault waits for its key: the resolver's error, raised before any request
+    ///             is read. It can name key ids, the key file or what the key store answered,
+    ///             never key bytes
     ///   info!     switches for the person's own devices turned on at start: a count only
     ///   warn!     those switches could not be stored at start: the store's own error text,
     ///             raised before any connection is served, so it can carry no request bytes
@@ -24828,6 +24831,7 @@ mod tests {
             include_str!("recovery_passkey_route.rs"),
             access_switches,
             join_card,
+            include_str!("startup_frames.rs"),
         ];
         let count = |shape: &str| -> usize {
             let pattern = format!("{shape}{}", "!(");
@@ -24845,7 +24849,7 @@ mod tests {
         let observed = (println, eprintln, writeln, tracing, other);
         assert_eq!(
             observed,
-            (3, 4, 1, 78, 0),
+            (3, 4, 1, 79, 0),
             "the daemon's output sites changed (println, eprintln, writeln, tracing, other). Before \
              updating this count, confirm the new site logs no secret and bounds any \
              request field -- then add it to the list in \

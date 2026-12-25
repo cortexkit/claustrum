@@ -1,10 +1,13 @@
 use super::*;
 use crate::{
     key::MasterKey,
+    record::{CredentialKind, VaultRecord},
+    recovery::{RecoveryChange, RecoveryChangeActor, RecoveryKey},
     resolver::{
         memory_stores::{descriptor, names, seal, Fails, Stores},
         MasterKeyStore,
     },
+    store::EncryptedStore,
     test_support::{open_ready_sqlite, TestTempDir},
 };
 use cortexkit_store::{acquire_store_lease, open_sqlite};
@@ -13,6 +16,13 @@ use std::fs;
 /// The byte that the test vault's own key is made of.
 const OWN: u8 = 1;
 const OTHER: u8 = 2;
+
+#[derive(Clone, Copy)]
+enum Holds {
+    Nothing,
+    Credential,
+    RecoveryKey,
+}
 
 struct Vault {
     root: TestTempDir,
@@ -64,9 +74,28 @@ impl Vault {
         files
     }
 
-    fn sql(&self, sql: &str) {
-        let conn = Connection::open(self.dir.join("store.db")).unwrap();
-        conn.execute_batch(sql).unwrap();
+    /// Leave something in the vault that only a person puts there.
+    fn hold(&self, what: Holds) {
+        let sqlite = open_ready_sqlite(&descriptor(&self.dir)).unwrap();
+        let store = EncryptedStore::open(sqlite, MasterKey::from_bytes([OWN; 32])).unwrap();
+        match what {
+            Holds::Nothing => {}
+            Holds::Credential => {
+                let kind = CredentialKind::ApiKey;
+                let record = VaultRecord::new_static(kind, "operator", b"x".to_vec(), None);
+                store.create("apikey:one", &record).unwrap();
+            }
+            Holds::RecoveryKey => {
+                let key = RecoveryKey::new([5; 32]);
+                store
+                    .stage_recovery_key(RecoveryChange::Created, &key)
+                    .unwrap();
+                store.publish_recovery_wrap(&self.dir, &key).unwrap();
+                store
+                    .confirm_recovery_key(RecoveryChangeActor::OfflineCli)
+                    .unwrap();
+            }
+        }
     }
 }
 
@@ -361,12 +390,9 @@ fn other_faults_are_left_to_the_start() {
 
 #[test]
 fn a_closed_vault_says_what_brings_its_key_back() {
-    const ROW: &str = "INSERT INTO vault_secrets (name, key_id, envelope) \
-                       VALUES ('recovery_key', 'x', x'00')";
-    let used = "INSERT INTO settings (name, value, updated_at_ms) VALUES ('new', 'true', 1)";
-    let sentence = |source: &KeySource, sql: &str| {
+    let sentence = |source: &KeySource, what: Holds| {
         let vault = Vault::sealed("words", source);
-        vault.sql(sql);
+        vault.hold(what);
         let platform = match source {
             KeySource::CredentialManager => "windows",
             _ => "linux",
@@ -382,10 +408,13 @@ fn a_closed_vault_says_what_brings_its_key_back() {
          computer."
     );
     for source in [KeySource::SecretService, KeySource::Password] {
-        assert_eq!(sentence(&source, ROW), format!("{missing}. {recover}"));
-        assert_eq!(sentence(&source, used), no_key);
         assert_eq!(
-            sentence(&source, ""),
+            sentence(&source, Holds::RecoveryKey),
+            format!("{missing}. {recover}")
+        );
+        assert_eq!(sentence(&source, Holds::Credential), no_key);
+        assert_eq!(
+            sentence(&source, Holds::Nothing),
             format!(
                 "{missing}. Nothing is saved in this vault yet: run `ck auth bootstrap \
                  --replace-empty`."
@@ -394,12 +423,12 @@ fn a_closed_vault_says_what_brings_its_key_back() {
     }
     let windows = KeySource::CredentialManager;
     assert_eq!(
-        sentence(&windows, ROW),
+        sentence(&windows, Holds::RecoveryKey),
         format!("{missing}. Windows forgets it when somebody else resets your password. {recover}")
     );
-    assert_eq!(sentence(&windows, used), no_key);
+    assert_eq!(sentence(&windows, Holds::Credential), no_key);
     // An empty vault can't be replaced there while its module runs.
-    assert_eq!(sentence(&windows, ""), no_key);
+    assert_eq!(sentence(&windows, Holds::Nothing), no_key);
 
     let file = Vault::new("words-file");
     seal(&file.dir, OWN);
@@ -409,11 +438,14 @@ fn a_closed_vault_says_what_brings_its_key_back() {
         unreachable!()
     };
     let shown = path.display();
-    for (sql, way) in [
-        ("", ""),
-        (ROW, ", or run `ck auth recover` with your recovery key"),
+    for (what, way) in [
+        (Holds::Nothing, ""),
+        (
+            Holds::RecoveryKey,
+            ", or run `ck auth recover` with your recovery key",
+        ),
     ] {
-        file.sql(sql);
+        file.hold(what);
         let vault = closed(file.look_at_file());
         let rest = format!("can't be found or doesn't fit this vault. Put it back{way}.");
         assert_eq!(

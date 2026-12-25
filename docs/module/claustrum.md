@@ -176,6 +176,8 @@ The vault's commands are `ck auth <verb>`; `ck auth help <verb>` shows each one'
 | What you see | What to do |
 |---|---|
 | "Locked" | The computer was restarted. Run `ck auth unlock` and enter the vault's password. |
+| "The vault's key can't be found on this computer" | Run `ck auth recover` and enter your recovery key. You don't need to stop the vault: it opens a few seconds later. See below. |
+| "This computer's password store is locked or doesn't answer" | Unlock your keyring, on Linux by signing in at the desktop. The vault then opens by itself. |
 | A login needs signing in again | `ck auth login --provider <provider> --id <id> --replace` |
 | A login couldn't be renewed for more than a day | Check the internet connection. `ck auth events` shows the provider's answer. |
 | `bus_unreachable (hub)` | Your computers can't share right now. Everything on this computer works. If it stays, run `ck doctor`. |
@@ -190,6 +192,12 @@ Doctor can check a stopped vault's saved data, including changes saved just befo
 
 - *A login keeps needing sign-in.* `ck auth events` shows why. If a module reported a refusal but the vault's own refreshes were fine, try `ck auth reactivate --id <id>`; if it fails again soon, sign in again with `--replace`.
 - *"Locked. Enter the vault's password with `ck auth unlock`."* The computer was restarted. Run the command there once. Modules and Fonsos that need the vault wait until then and go on by themselves.
+- *"The vault's key can't be found on this computer."* Your saved logins and keys are still there, but the key that opens them is gone.
+  - On Windows this happens when somebody else, such as an administrator, resets your Windows password: Windows then can't read what it had saved for you. Changing the password yourself doesn't do this.
+  - On a Mac it happens with a new login keychain, and on Linux with a new or emptied keyring.
+  - If you have a recovery key, run `ck auth recover` and enter it. The vault notices the key by itself and opens within half a minute, without a restart.
+  - If the vault keeps its key in a file, put that file back, for example by connecting the drive it is on.
+  - Without a recovery key, only a backup of this computer that contains the key helps. Make a recovery key once the vault is open again: `ck auth recovery-key create`.
 - *The master key can't be found (exit code 4).* `ck auth key status` shows where the key should be and why it can't be read. On a Mac, unlock your login keychain. On Windows, sign in as the vault's owner. On a Linux desktop, sign in at the computer itself: a login over SSH doesn't open the keyring. After a new installation of the system, get the vault back with your recovery key: `ck auth recover`. Never create a new master key: the store can't be read without the original.
 - *Your network inspects connections or needs a proxy.* The vault reaches providers through the proxy in `HTTPS_PROXY`, or else the one in the macOS or Windows network settings, and it accepts the certificates your computer trusts. It never goes around a proxy that doesn't answer; `ck auth login` then says that it was the proxy. On Linux, set `HTTPS_PROXY` for the service, not only in your shell.
 - *A plugin can't see a credential.* Check `ck auth enroll list` and `ck auth grants`. A category grant reaches only credentials in that category.

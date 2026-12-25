@@ -1,13 +1,21 @@
-//! A vault that waits for its password, run as the whole module loop over a test
-//! connection. The clock is stopped, so the checks for the password take no time.
+//! A vault that waits for its password or its key, run as the whole module loop over a test
+//! connection. The clock is stopped, so the looks for the key take no time.
 
-use std::path::{Path, PathBuf};
+use std::{
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex},
+    time::Duration,
+};
 
 use cortexkit_store::{Isolation, StorageBackend, StorageDescriptor};
 use credentials_core::{
-    resolver::{PasswordStore, VaultPassword},
+    resolver::{
+        self, KeySource, MasterKeyStore, OperatorPathStore, PasswordStore, ResolverConfig,
+        VaultPassword,
+    },
     secret::Secret,
     test_support::TestTempDir,
+    EncryptedStore, MasterKey,
 };
 use serde_json::{json, Value};
 use subc_protocol::{
@@ -36,20 +44,15 @@ fn password() -> VaultPassword {
 
 impl LockedVault {
     async fn start(tag: &str) -> Self {
-        let root = TestTempDir::new(format!("locked-vault-{tag}-{}", std::process::id()));
-        let dir = root.canonicalize().unwrap().join("claustrum");
-        std::fs::create_dir(&dir).unwrap();
+        let (root, dir) = folder(tag);
         let store = PasswordStore::system();
         store.bootstrap(&dir, &password()).unwrap();
         store.restart_computer_for_test(&dir);
-        let descriptor = StorageDescriptor {
-            module_id: credentials_core::MODULE_ID.into(),
-            storage_namespace: credentials_core::STORAGE_NAMESPACE.into(),
-            isolation: Isolation::Module,
-            backend: StorageBackend::Sqlite {
-                path: dir.join("store.db").to_string_lossy().into_owned(),
-            },
-        };
+        Self::run(root, dir).await
+    }
+
+    async fn run(root: TestTempDir, dir: PathBuf) -> Self {
+        let descriptor = descriptor(&dir);
         let (module, wire) = tokio::io::duplex(1 << 16);
         let (reader, writer) = tokio::io::split(module);
         let (control, control_rx) = mpsc::channel(crate::CONTROL_EGRESS_BUFFER);
@@ -105,10 +108,7 @@ impl LockedVault {
     async fn recv(&mut self) -> Frame {
         // A frame that never comes must fail the test, not hang it. The clock is paused, so
         // these ten minutes pass at once when nothing else is left to run.
-        let frame = tokio::time::timeout(
-            std::time::Duration::from_secs(600),
-            read_frame(&mut self.wire),
-        );
+        let frame = tokio::time::timeout(Duration::from_secs(600), read_frame(&mut self.wire));
         let frame = frame.await.expect("the vault sent no frame");
         frame.unwrap().unwrap()
     }
@@ -168,6 +168,12 @@ impl LockedVault {
         (reply.header.ty, decode(&reply))
     }
 
+    async fn health(&mut self) -> Value {
+        let (ty, health) = self.control(3, json!({"op": "health.check"})).await;
+        assert_eq!(ty, FrameType::Response);
+        health
+    }
+
     fn files(&self) -> Vec<String> {
         let mut names: Vec<_> = std::fs::read_dir(&self.dir)
             .unwrap()
@@ -177,6 +183,113 @@ impl LockedVault {
             .collect();
         names.sort();
         names
+    }
+}
+
+fn folder(tag: &str) -> (TestTempDir, PathBuf) {
+    let root = TestTempDir::new(format!("locked-vault-{tag}-{}", std::process::id()));
+    let dir = root.canonicalize().unwrap().join("claustrum");
+    std::fs::create_dir(&dir).unwrap();
+    (root, dir)
+}
+
+fn descriptor(dir: &Path) -> StorageDescriptor {
+    StorageDescriptor {
+        module_id: credentials_core::MODULE_ID.into(),
+        storage_namespace: credentials_core::STORAGE_NAMESPACE.into(),
+        isolation: Isolation::Module,
+        backend: StorageBackend::Sqlite {
+            path: dir.join("store.db").to_string_lossy().into_owned(),
+        },
+    }
+}
+
+/// A vault that was in use with a key file. The file is taken away.
+struct KeyFile {
+    dir: PathBuf,
+    path: PathBuf,
+    key: MasterKey,
+}
+
+impl KeyFile {
+    fn new(dir: &Path) -> Self {
+        let path = dir.with_file_name("master.key");
+        let config = ResolverConfig {
+            data_dir: dir.into(),
+            source: KeySource::OperatorPath { path: path.clone() },
+        };
+        let key = resolver::bootstrap(&config).unwrap();
+        let sqlite = cortexkit_store::open_sqlite(&descriptor(dir)).unwrap();
+        EncryptedStore::migrate_with_key(&sqlite, &key).unwrap();
+        drop(EncryptedStore::open(sqlite, copy(&key)).unwrap());
+        std::fs::remove_file(&path).unwrap();
+        Self {
+            dir: dir.into(),
+            path,
+            key,
+        }
+    }
+
+    fn put(&self, key: &MasterKey) {
+        let store = OperatorPathStore {
+            path: self.path.clone(),
+        };
+        store
+            .store_slot(&self.dir, resolver::KeySlot::Current, key)
+            .unwrap();
+    }
+
+    fn sentence(&self) -> String {
+        format!(
+            "The vault's key file `{}` can't be found or doesn't fit this vault. Put it back.",
+            self.path.display()
+        )
+    }
+}
+
+fn copy(key: &MasterKey) -> MasterKey {
+    MasterKey::from_bytes(*key.as_bytes())
+}
+
+/// The lines that the vault logs under its own name.
+#[derive(Clone, Default)]
+struct Log(Arc<Mutex<Vec<String>>>);
+
+impl Log {
+    fn capture() -> (Self, tracing::subscriber::DefaultGuard) {
+        let log = Self::default();
+        let guard = tracing::subscriber::set_default(log.clone());
+        // Another test may have reached a log line first, while nobody listened.
+        tracing::callsite::rebuild_interest_cache();
+        (log, guard)
+    }
+
+    fn lines(&self) -> Vec<String> {
+        self.0.lock().unwrap().clone()
+    }
+}
+
+impl tracing::Subscriber for Log {
+    fn enabled(&self, metadata: &tracing::Metadata<'_>) -> bool {
+        metadata.target() == "claustrum"
+    }
+    fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+        tracing::span::Id::from_u64(1)
+    }
+    fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
+    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
+    fn enter(&self, _: &tracing::span::Id) {}
+    fn exit(&self, _: &tracing::span::Id) {}
+    fn event(&self, event: &tracing::Event<'_>) {
+        struct Fields(String);
+        impl tracing::field::Visit for Fields {
+            fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+                self.0 += &format!(" {field}={value:?}");
+            }
+        }
+        let mut fields = Fields(event.metadata().level().to_string());
+        event.record(&mut fields);
+        self.0.lock().unwrap().push(fields.0);
     }
 }
 
@@ -343,7 +456,7 @@ async fn unlocking_closes_the_open_routes_and_the_same_process_starts_to_serve()
     assert!(store.unlock(&vault.dir, &wrong, None).is_err());
     // Let the vault look for its key many times. It stays locked and opens nothing: there
     // is no store file yet, and another process can still take the store's lease.
-    tokio::time::sleep(std::time::Duration::from_secs(60)).await;
+    tokio::time::sleep(Duration::from_secs(60)).await;
     let (_, health) = vault.control(20, json!({"op": "health.check"})).await;
     assert_eq!(health["metrics"]["locked"], "password_needed");
     assert_eq!(vault.files(), ["key-source"]);
@@ -376,21 +489,142 @@ async fn unlocking_closes_the_open_routes_and_the_same_process_starts_to_serve()
     assert_eq!(answer["result"]["error"]["code"], "not_found");
 }
 
-#[test]
-fn only_the_password_store_waits_for_a_missing_key() {
-    let root = TestTempDir::new(format!("locked-sources-{}", std::process::id()));
-    let key_file = root.canonicalize().unwrap().join("absent.key");
-    for source in [
-        "keychain".to_owned(),
-        "credential-manager".to_owned(),
-        "secret-service".to_owned(),
-        format!("file:{}", key_file.display()),
-        // Here the sealed file itself is missing, and no password brings it back.
-        "password".to_owned(),
+#[tokio::test(start_paused = true)]
+async fn a_vault_without_its_key_says_what_to_do_and_opens_when_the_key_is_back() {
+    let (log, _guard) = Log::capture();
+    let (root, dir) = folder("key-file");
+    let key_file = KeyFile::new(&dir);
+    let sentence = key_file.sentence();
+    let mut vault = LockedVault::run(root, dir).await;
+    let files = vault.files();
+    let closed_health = json!({
+        "op": "health.check",
+        "status": "degraded",
+        "detail": sentence,
+        "summary": sentence,
+        "metrics": {"locked": "key_missing"},
+    });
+    assert_eq!(vault.health().await, closed_health);
+
+    // The same refusals as while a vault waits for its password, with these words.
+    vault.bind(5, 1, surface()).await;
+    let error = json!({"code": "vault_locked", "class": "transient"});
+    let mut in_words = error.clone();
+    in_words["message"] = sentence.clone().into();
+    for (method, expected) in [
+        ("credential.get", error),
+        ("operator.op", in_words.clone()),
+        ("login.start", in_words),
     ] {
-        std::fs::write(root.join("key-source"), format!("version:1\n{source}\n")).unwrap();
-        assert!(super::locked(&root).is_none(), "{source}");
+        let (ty, answer) = vault
+            .ask(5, 1, 10, json!({"method": method, "params": {}}))
+            .await;
+        assert_eq!(ty, FrameType::Response);
+        assert_eq!(answer, json!({"result": {"error": expected}}), "{method}");
     }
-    std::fs::remove_file(root.join("key-source")).unwrap();
-    assert!(super::locked(&root).is_none());
+    let (_, refused) = vault
+        .ask(5, 1, 11, json!({"method": "admin.challenge", "params": {}}))
+        .await;
+    assert_eq!(refused["message"], "vault_locked/transient");
+    vault
+        .bind(
+            6,
+            1,
+            RouteTarget::InternalService {
+                module_id: credentials_core::MODULE_ID.into(),
+                service_id: cortexkit_role_agent_data::SERVICE_ID.into(),
+            },
+        )
+        .await;
+    let (_, refused) = vault
+        .ask(6, 1, 12, json!({"method": "x", "params": {}}))
+        .await;
+    assert_eq!(refused["message"], *sentence);
+    vault.send(FrameType::Goodbye, 6, 1, 0, &Value::Null).await;
+
+    // Many looks change nothing: not the vault's files, not the log, and not the lease,
+    // which a command such as `ck auth recover` needs.
+    tokio::time::sleep(Duration::from_secs(120)).await;
+    assert_eq!(vault.health().await, closed_health);
+    assert_eq!(vault.files(), files);
+    let lease = cortexkit_store::acquire_store_lease(&vault.descriptor).expect("a free lease");
+
+    // Neither another vault's key nor half a key opens it.
+    key_file.put(&MasterKey::from_bytes([9; 32]));
+    tokio::time::sleep(Duration::from_secs(60)).await;
+    assert_eq!(vault.health().await, closed_health);
+    std::fs::write(&key_file.path, b"0909").unwrap();
+    tokio::time::sleep(Duration::from_secs(60)).await;
+    assert_eq!(vault.health().await, closed_health);
+
+    // The right key is there, but whoever put it back still works on the vault.
+    std::fs::remove_file(&key_file.path).unwrap();
+    key_file.put(&key_file.key);
+    tokio::time::sleep(Duration::from_secs(60)).await;
+    assert_eq!(vault.health().await, closed_health);
+    let lines = log.lines();
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert!(
+        lines[0].starts_with("WARN ") && lines[0].contains("NoKeyVisible"),
+        "{lines:?}"
+    );
+
+    drop(lease);
+    let closed = vault.recv().await;
+    assert_eq!(
+        (closed.header.ty, closed.header.channel, closed.header.epoch),
+        (FrameType::Goodbye, 5, 1)
+    );
+    assert!(vault.health().await["metrics"].get("locked").is_none());
+    vault.bind(5, 2, surface()).await;
+    let request = json!({"method": "credential.get", "params": {"handle": "ckh_x"}});
+    let (_, answer) = vault.ask(5, 2, 22, request).await;
+    assert_eq!(answer["result"]["error"]["code"], "not_found");
+    let lines = log.lines();
+    let count = |level: &str, text: &str| {
+        lines
+            .iter()
+            .filter(|line| line.starts_with(level) && line.contains(text))
+            .count()
+    };
+    assert_eq!(count("WARN", "waits for its key"), 1, "{lines:?}");
+    assert_eq!(count("INFO", "is unlocked and starts"), 1, "{lines:?}");
+}
+
+/// The key's place can change while the vault is closed: `ck auth recover` may put the key
+/// into another store than the lost one.
+#[tokio::test(start_paused = true)]
+async fn a_closed_vault_follows_its_record_to_another_place_of_the_key() {
+    let (root, dir) = folder("moved-key");
+    let key_file = KeyFile::new(&dir);
+    let mut vault = LockedVault::run(root, dir).await;
+    assert_eq!(vault.health().await["summary"], *key_file.sentence());
+    let moved = KeyFile {
+        dir: key_file.dir.clone(),
+        path: key_file.path.with_file_name("other.key"),
+        key: copy(&key_file.key),
+    };
+    std::fs::write(
+        vault.dir.join("key-source"),
+        format!("version:1\nfile:{}\n", moved.path.display()),
+    )
+    .unwrap();
+    tokio::time::sleep(Duration::from_secs(60)).await;
+    assert_eq!(vault.health().await["summary"], *moved.sentence());
+    moved.put(&moved.key);
+    tokio::time::sleep(Duration::from_secs(60)).await;
+    assert!(vault.health().await["metrics"].get("locked").is_none());
+}
+
+#[tokio::test]
+async fn a_vault_that_was_never_set_up_does_not_wait_for_a_key() {
+    let (_root, dir) = folder("never-set-up");
+    assert!(super::closed(&dir).await.is_none());
+    let key_file = dir.with_file_name("absent.key");
+    // A setup that stopped before it wrote the key. `password` stands for a sealed key file
+    // that was never written either.
+    for source in [format!("file:{}", key_file.display()), "password".into()] {
+        std::fs::write(dir.join("key-source"), format!("version:1\n{source}\n")).unwrap();
+        assert!(super::closed(&dir).await.is_none(), "{source}");
+    }
 }

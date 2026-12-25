@@ -7,6 +7,7 @@ use credentials_core::{
     contract::{MODULE_ID, STORAGE_NAMESPACE},
     key::MasterKey,
     record::{CredentialKind, VaultRecord},
+    resolver::{self, KeySlot, KeySource, MasterKeyStore, OperatorPathStore, ResolverConfig},
     store::{newest_migration_version, EncryptedStore},
     test_support::TestTempDir,
 };
@@ -54,6 +55,24 @@ impl Vault {
         let key = fixture_key();
         EncryptedStore::migrate_with_key(&raw, &key).unwrap();
         drop(EncryptedStore::open(raw, key).unwrap());
+        // Its key is there, so that the vault could start.
+        let path = self.key_file();
+        let store = OperatorPathStore { path: path.clone() };
+        store
+            .store_slot(&dir, KeySlot::Current, &fixture_key())
+            .unwrap();
+        resolver::record_resolved_key_source(&ResolverConfig {
+            data_dir: dir,
+            source: KeySource::OperatorPath { path },
+        })
+        .unwrap();
+    }
+
+    fn key_file(&self) -> PathBuf {
+        // Windows checks that the folder of a key file is private.
+        let folder = self.root.canonicalize().unwrap().join("keys");
+        cortexkit_lease::create_private_dir(&folder).unwrap();
+        folder.join("master.key")
     }
 
     fn commit_wal_then_crash(&self) {
@@ -251,6 +270,35 @@ fn key_source_unreadable_only_reports_records_that_startup_refuses() {
         "key_source.unreadable",
         Severity::Error,
     );
+}
+
+#[test]
+fn a_missing_key_names_the_same_way_back_as_the_vaults_health() {
+    let vault = Vault::new();
+    vault.seed_encrypted();
+    assert!(vault.check(Mode::Quick).findings().is_empty());
+    let key_file = vault.key_file();
+    fs::remove_file(&key_file).unwrap();
+    let before = snapshot(&vault.dir());
+    for mode in [Mode::Quick, Mode::Full] {
+        let output = vault.check(mode);
+        let finding = get(&output, "key.missing", Severity::Error);
+        // The report may be sent away, so the file is named as a path, which can be hidden.
+        assert_eq!(
+            finding.summary(),
+            "The vault's key file can't be found or doesn't fit this vault. Put it back."
+        );
+        assert!(matches!(finding.evidence()[0].value(),
+            EvidenceValue::Path { path, .. } if Path::new(path) == key_file));
+        assert_eq!(output.findings().len(), 1);
+    }
+    assert!(snapshot(&vault.dir()) == before, "doctor changed the vault");
+
+    // A vault that holds its lease has its key, whatever this session can see.
+    let _lease = acquire_store_lease(&descriptor(&vault.dir())).unwrap();
+    let output = vault.check(Mode::Quick);
+    get(&output, "store.in_use", Severity::Info);
+    assert_eq!(output.findings().len(), 1);
 }
 
 #[test]

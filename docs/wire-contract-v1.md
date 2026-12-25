@@ -63,7 +63,7 @@ cannot be met; retrying unchanged buys another one against the provider's mint b
 | `refresh_unsupported` | permanent | an operation that requires a refresh cannot run for this record |
 | `needs_reauth` | auth_required | the provider refused the stored login for good (for example `invalid_grant`, or a GitHub App that is no longer installed) and it stays refused until a new login, the credential was deliberately retired, or it has an unresolved refresh intent |
 | `refresh_failed` | transient | the provider refused or the exchange failed |
-| `vault_locked` | transient | the master key could not be resolved, or the vault waits for its password (§ 6) |
+| `vault_locked` | transient | the master key could not be resolved, or the vault is closed and waits for its password or its key (§ 6) |
 | `store_error` | transient | a scoped grant lookup failed or `credential.list_scoped` could not read one complete snapshot |
 | `grant_revocations_pending` | transient | the vault is applying delayed removals after startup, account change or a recovery; nothing was released |
 | `invalid_category_name` | permanent | a category is outside `^[a-z][a-z0-9-]{1,31}$` |
@@ -2594,6 +2594,26 @@ and answers, but it has no key. Its health is `degraded`, never `failing`:
   "metrics": { "locked": "password_needed" } }
 ```
 
+**A vault whose key is gone** is closed in the same way, on every system. `summary` and
+`detail` are one sentence that says what brings the key back, and `metrics.locked` has the
+reason:
+
+| `metrics.locked` | When | Sentence |
+|---|---|---|
+| `password_needed` | nobody has entered the password since the computer started | as above |
+| `key_missing` | no key on this computer opens the vault, and it has a recovery key | "The vault's key can't be found on this computer. Bring it back with your recovery key: run `ck auth recover`." With Windows Credential Manager, "Windows forgets it when somebody else resets your password." stands between the two. |
+| `key_missing` | the same, without a recovery key | "The vault's key can't be found on this computer, and this vault has no recovery key. Restore the key from a backup of this computer." |
+| `key_missing` | the same, and the vault never held anything (not on Windows) | "The vault's key can't be found on this computer. Nothing is saved in this vault yet: run `ck auth bootstrap --replace-empty`." |
+| `key_missing` | the vault uses a key file | "The vault's key file `<path>` can't be found or doesn't fit this vault. Put it back, or run `ck auth recover` with your recovery key." Without a recovery key it ends after "Put it back." |
+| `key_store_unavailable` | the Linux keyring or Windows Credential Manager is locked or doesn't answer | "This computer's password store is locked or doesn't answer. Unlock it, then the vault opens by itself." |
+
+Read `metrics.locked`, not the sentence, to tell the reasons apart, and treat an unknown value
+as a closed vault. The value can change while the vault is closed. A vault that was never set
+up isn't closed in this sense: it still ends with an error. So does a macOS vault whose login
+keychain is locked or has another vault's key. On the wire the reason is only in the health.
+Every refusal below has the same code and class for all of them, and where a refusal has a
+`message`, it is the sentence of the present reason.
+
 `metrics.locked` is absent in every other state, and no other metric is present in this one.
 While it is locked, the vault:
 
@@ -2608,7 +2628,8 @@ While it is locked, the vault:
 - refuses its agent-data service with that role's own code, `unavailable`;
 - checks nothing about the caller, so an unknown handle or operation gets the same answer.
 
-Once the password is entered, the vault closes its open routes with a Goodbye and starts to
+The closed state ends by itself. Once the password is entered, or a look finds the right key
+(every 5 seconds, on macOS every 30), the vault closes its open routes with a Goodbye and starts to
 serve in the same process. A consumer sees what it sees when the vault is updated: open the
 route again. Retry `vault_locked` with backoff, as before; it can take until a person comes.
 (`locked_frames_tests.rs` checks each shape.)

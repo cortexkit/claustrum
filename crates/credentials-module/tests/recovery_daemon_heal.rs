@@ -1,9 +1,12 @@
 #![cfg(unix)]
-#![forbid(unsafe_code)]
+#![deny(unsafe_code)]
 
 mod common;
 #[path = "support/isolated_cli.rs"]
 mod isolated_cli;
+#[path = "support/terminal_cli.rs"]
+#[allow(unsafe_code)] // Opening a terminal needs system calls.
+mod terminal_cli;
 
 use common::{control_rpc, credential_get, read_frame_timeout, tmp_root, Route, SETUP_TIMEOUT};
 use cortexkit_store::{open_sqlite, Isolation, StorageBackend, StorageDescriptor};
@@ -182,15 +185,84 @@ impl Vault {
     }
 
     async fn start(&self) -> RunningVault {
+        RunningVault::start(&self.root, &self.descriptor, &[]).await
+    }
+
+    async fn assert_serves_with_health(&self, expected_detail: Option<&str>) {
+        let mut daemon = self.start().await;
+        daemon.assert_health(expected_detail).await;
+        self.assert_serves(&mut daemon).await;
+        daemon.stop().await;
+    }
+
+    async fn assert_serves(&self, daemon: &mut RunningVault) {
+        let route = Route {
+            channel: 7,
+            epoch: 1,
+        };
+        daemon.bind(route).await;
+        let reply = credential_get(&mut daemon.peer, route, 4, self.handle.expose()).await;
+        assert!(
+            reply["result"]["payload"] == json!(PAYLOAD),
+            "stored credential did not read back"
+        );
+    }
+
+    /// Run `ck auth` with `args` beside the running vault.
+    async fn cli_beside(&self, daemon: &mut RunningVault, args: &[&str]) -> Output {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+        let connection_path = self.root.join("closed-connection.json");
+        let connection = write_connection(&listener, &connection_path);
+        let mut command = self.cli();
+        command.args(args).arg("--subc").arg(&connection_path);
+        let mut command = Command::from(command);
+        command.kill_on_drop(true);
+        let (output, ()) = tokio::join!(
+            timeout(SETUP_TIMEOUT, command.output()),
+            daemon.relay(
+                &listener,
+                &connection,
+                &["admin.challenge"],
+                FrameType::Error
+            ),
+        );
+        output.expect("ck-auth did not exit").unwrap()
+    }
+
+    fn assert_logged_once(&self, detail: &str) {
+        let count: usize = fs::read_dir(self.config.data_dir.join("logs"))
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .filter(|path| path.extension().is_some_and(|ext| ext == "log"))
+            .map(|path| fs::read_to_string(path).unwrap().matches(detail).count())
+            .sum();
+        assert_eq!(count, 1, "heal must log its advice once per startup");
+    }
+}
+
+struct RunningVault {
+    _supervisor_listener: TcpListener,
+    peer: TcpStream,
+    child: Child,
+    next_status_channel: u16,
+}
+
+impl RunningVault {
+    async fn start(
+        root: &std::path::Path,
+        descriptor: &StorageDescriptor,
+        envs: &[(&str, &std::ffi::OsStr)],
+    ) -> Self {
         // Stand in for the supervisor so the built module runs its real HELLO,
         // store open, health probe and credential route without a second daemon.
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
-        let connection_path = self.root.join("connection.json");
+        let connection_path = root.join("connection.json");
         let connection = write_connection(&listener, &connection_path);
         let mut command = dev_command(ckdev_binary(env!("CARGO_BIN_EXE_ck-claustrum")));
         command
             .env_clear()
-            .env("HOME", self.root.canonicalize().unwrap())
+            .env("HOME", root.canonicalize().unwrap())
+            .envs(envs.iter().copied())
             .arg("--subc")
             .arg(&connection_path);
         let mut child = Command::from(command).kill_on_drop(true).spawn().unwrap();
@@ -213,7 +285,7 @@ impl Vault {
             "negotiated_ver": PROTOCOL_VERSION,
             "subc_ops": [],
             "subc_capabilities": [],
-            "storage": self.descriptor,
+            "storage": descriptor,
         });
         write_frame(
             &mut peer,
@@ -225,7 +297,7 @@ impl Vault {
         )
         .await
         .unwrap();
-        RunningVault {
+        Self {
             _supervisor_listener: listener,
             peer,
             child,
@@ -233,42 +305,30 @@ impl Vault {
         }
     }
 
-    async fn assert_serves_with_health(&self, expected_detail: Option<&str>) {
-        let mut daemon = self.start().await;
-        daemon.assert_health(expected_detail).await;
-        let route = Route {
-            channel: 7,
-            epoch: 1,
-        };
-        daemon.bind(route).await;
-        let reply = credential_get(&mut daemon.peer, route, 4, self.handle.expose()).await;
-        assert!(
-            reply["result"]["payload"] == json!(PAYLOAD),
-            "stored credential did not read back"
-        );
-        daemon.stop().await;
+    /// Wait until the vault has noticed its key. Until its next look it answers as closed.
+    async fn opened(&mut self) {
+        let opened = timeout(SETUP_TIMEOUT, async {
+            while self.health().await["metrics"].get("locked").is_some() {
+                tokio::task::yield_now().await;
+            }
+        });
+        opened.await.expect("the vault did not open");
     }
 
-    fn assert_logged_once(&self, detail: &str) {
-        let count: usize = fs::read_dir(self.config.data_dir.join("logs"))
-            .unwrap()
-            .map(|entry| entry.unwrap().path())
-            .filter(|path| path.extension().is_some_and(|ext| ext == "log"))
-            .map(|path| fs::read_to_string(path).unwrap().matches(detail).count())
-            .sum();
-        assert_eq!(count, 1, "heal must log its advice once per startup");
-    }
-}
-
-struct RunningVault {
-    _supervisor_listener: TcpListener,
-    peer: TcpStream,
-    child: Child,
-    next_status_channel: u16,
-}
-
-impl RunningVault {
     async fn relay_status(&mut self, listener: &TcpListener, connection: &ConnectionInfo) {
+        let methods = ["admin.challenge", "admin.op"];
+        self.relay(listener, connection, &methods, FrameType::Response)
+            .await;
+    }
+
+    /// Carry the requests of one command to the vault, and expect these answers.
+    async fn relay(
+        &mut self,
+        listener: &TcpListener,
+        connection: &ConnectionInfo,
+        methods: &[&str],
+        answer: FrameType,
+    ) {
         // The supervisor stub answers discovery and binds the route. The real vault
         // issues the challenge and authenticates the CLI's signed status request.
         let (mut client, _) = timeout(SETUP_TIMEOUT, listener.accept())
@@ -319,14 +379,14 @@ impl RunningVault {
         )
         .await
         .unwrap();
-        for method in ["admin.challenge", "admin.op"] {
+        for method in methods {
             let request = read_frame_timeout(&mut client).await;
             let body: serde_json::Value = serde_json::from_slice(&request.body).unwrap();
-            assert_eq!(body["method"], method);
+            assert_eq!(body["method"], *method);
             write_frame(&mut self.peer, &request).await.unwrap();
             let reply = read_frame_timeout(&mut self.peer).await;
             assert_eq!(reply.header.corr, request.header.corr);
-            assert_eq!(reply.header.ty, FrameType::Response, "{method}");
+            assert_eq!(reply.header.ty, answer, "{method}");
             write_frame(&mut client, &reply).await.unwrap();
         }
     }
@@ -341,6 +401,11 @@ impl RunningVault {
         };
         assert_eq!(status, HealthStatus::Ok);
         assert_eq!(detail.as_deref(), expected_detail, "recovery health detail");
+    }
+
+    async fn health(&mut self) -> serde_json::Value {
+        let response = control_rpc(&mut self.peer, 2, json!({"op":"health.check"})).await;
+        serde_json::from_slice(&response.body).unwrap()
     }
 
     async fn bind(&mut self, route: Route) {
@@ -561,5 +626,146 @@ async fn live_and_lease_free_status_emit_the_same_recovery_lines() {
         )
         .unwrap();
     assert!(envelope == [0], "status changed the unopenable pending row");
+    daemon.stop().await;
+}
+
+/// The key file of a running vault is gone. The vault stays, its commands say what to do,
+/// and `ck auth recover` brings it back without anybody stopping or starting it.
+#[tokio::test(flavor = "multi_thread")]
+async fn recover_beside_a_closed_vault_opens_the_same_process() {
+    let vault = Vault::new("closed-recover", false, keep_recovery);
+    let KeySource::OperatorPath { path } = &vault.config.source else {
+        unreachable!()
+    };
+    fs::remove_file(path).unwrap();
+    let mut daemon = vault.start().await;
+    let pid = daemon.child.id();
+    let sentence = format!(
+        "The vault's key file `{}` can't be found or doesn't fit this vault. Put it back, or \
+         run `ck auth recover` with your recovery key.",
+        path.display()
+    );
+    let health = daemon.health().await;
+    assert_eq!(health["status"], "degraded");
+    assert_eq!(health["metrics"], json!({"locked": "key_missing"}));
+    assert_eq!(
+        (&health["summary"], &health["detail"]),
+        (&json!(sentence), &json!(sentence))
+    );
+
+    // `status` needs no key: it reports the same as for a stopped vault, and why the vault
+    // serves nothing.
+    let stopped = vault.cli().args(["status", "--json"]).output().unwrap();
+    let closed = vault.cli_beside(&mut daemon, &["status", "--json"]).await;
+    let stderr = String::from_utf8(closed.stderr).unwrap();
+    assert!(closed.status.success(), "{stderr}");
+    assert!(stopped.status.success());
+    assert_eq!(closed.stdout, stopped.stdout);
+    assert_eq!(
+        stderr,
+        format!("{sentence}\n(reading plaintext metadata directly)\n")
+    );
+    // A change needs the vault, and says the same with the exit code of a missing key.
+    let refused = vault
+        .cli_beside(&mut daemon, &["invalidate", "--id", RECORD_ID])
+        .await;
+    assert_eq!(refused.status.code(), Some(4));
+    assert_eq!(
+        String::from_utf8(refused.stderr).unwrap(),
+        format!("error: {sentence}\n")
+    );
+
+    let words = credentials_core::recovery::encode_words(&RecoveryKey::new([0x52; 32]));
+    let answer = Secret::new(format!("{}\n", words.expose()));
+    let mut recover = vault.cli();
+    recover.arg("recover");
+    let (exit, screen) = tokio::task::block_in_place(|| {
+        terminal_cli::run(
+            recover,
+            &[(
+                "Recovery words (hidden): ",
+                answer.expose().as_bytes(),
+                true,
+            )],
+        )
+    });
+    assert!(exit.success() && !screen.contains(words.expose()));
+    assert!(screen.contains("recovered "));
+
+    daemon.opened().await;
+    assert_eq!(daemon.child.id(), pid);
+    vault.assert_serves(&mut daemon).await;
+    daemon.stop().await;
+    vault.assert_logged_once("the vault is closed and waits for its key");
+    vault.assert_logged_once("the vault is unlocked and starts");
+}
+
+/// An empty vault whose key is gone can start again beside its running module. The command
+/// moves the vault's folder away and puts a new vault in its place.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn an_unused_vault_without_its_key_is_replaced_beside_its_module() {
+    let root = tmp_root("closed-unused");
+    let path = root.canonicalize().unwrap();
+    let data_dir = path.join("vault");
+    // A stand-in for systemd, which encrypts the key of a vault on a server.
+    let systemd = path.join("systemd-creds");
+    let stand_in = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../credentials-core/tests/fixtures/systemd-creds-stand-in.sh"
+    );
+    std::os::unix::fs::symlink(stand_in, &systemd).unwrap();
+    let bootstrap = |args: &[&str]| {
+        let mut command = dev_command(ckdev_binary(env!("CARGO_BIN_EXE_ck-auth")));
+        isolated_cli::isolate(&mut command);
+        let output = command
+            .env(isolated_cli::SYSTEMD_CREDS, &systemd)
+            .arg("bootstrap")
+            .args(args)
+            .arg("--data-dir")
+            .arg(&data_dir)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+    };
+    bootstrap(&[]);
+    let descriptor = StorageDescriptor {
+        module_id: MODULE_ID.into(),
+        storage_namespace: STORAGE_NAMESPACE.into(),
+        isolation: Isolation::Module,
+        backend: StorageBackend::Sqlite {
+            path: data_dir.join("store.db").to_string_lossy().into_owned(),
+        },
+    };
+    let bus = isolated_cli::unreachable_session_bus();
+    let envs = [
+        (isolated_cli::SYSTEMD_CREDS, systemd.as_os_str()),
+        ("DBUS_SESSION_BUS_ADDRESS", bus.as_ref()),
+    ];
+    // Its first start seals the store under the key.
+    let mut daemon = RunningVault::start(&path, &descriptor, &envs).await;
+    assert!(daemon.health().await["metrics"].get("locked").is_none());
+    daemon.stop().await;
+
+    // The first start also stored the default of login sharing, as a change that came from the
+    // settings file. An unused vault has no such change, so take it back.
+    rusqlite::Connection::open(data_dir.join("store.db"))
+        .unwrap()
+        .execute_batch(
+            "DELETE FROM audit_log WHERE op = 'login_sharing_set';
+             DELETE FROM settings WHERE name = 'federation.login_sharing';",
+        )
+        .unwrap();
+    fs::remove_dir_all(path.join("vault-key")).unwrap();
+    let mut daemon = RunningVault::start(&path, &descriptor, &envs).await;
+    let pid = daemon.child.id();
+    assert_eq!(
+        daemon.health().await["summary"],
+        "The vault's key can't be found on this computer. Nothing is saved in this vault yet: \
+         run `ck auth bootstrap --replace-empty`."
+    );
+    bootstrap(&["--replace-empty"]);
+    daemon.opened().await;
+    assert_eq!(daemon.child.id(), pid);
     daemon.stop().await;
 }

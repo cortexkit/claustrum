@@ -65,8 +65,8 @@ fn request_inventory_report(
             admin_client::RouteCommit::VaultRestarting(m) => {
                 eprintln!("({m}; reading plaintext metadata directly)");
             }
-            // The same report as for a stopped vault. It needs no key, and the sentence says
-            // why the vault serves nothing.
+            // The report below needs neither the key nor the running vault. The sentence says
+            // why the vault serves nothing now.
             admin_client::RouteCommit::VaultClosed(m) => {
                 eprintln!("{m}\n(reading plaintext metadata directly)");
             }

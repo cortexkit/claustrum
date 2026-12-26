@@ -298,6 +298,7 @@ async fn workspace_desktop_wire_samples_and_read_scope_parity() {
         entropy: Some(Arc::new(move || {
             Some([entropy.fetch_add(1, Ordering::SeqCst) as u8; 16])
         })),
+        deposited: Some(log_from_the_commit()),
         ..Default::default()
     });
     let mut refusals = serde_json::Map::new();
@@ -452,6 +453,7 @@ async fn workspace_desktop_wire_samples_and_read_scope_parity() {
         assert!(!encoded.contains(text));
     }
     log_a_failed_refresh(&rig.store, workspace::DEFAULT_ID).await;
+    logs.assert_never_logged(COMMITTED, forbidden);
     logs.assert_never_logged(workspace::DEFAULT_ID, forbidden);
     let debug = format!(
         "{:?}",

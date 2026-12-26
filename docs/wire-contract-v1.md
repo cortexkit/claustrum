@@ -2514,8 +2514,11 @@ The supervisor's health probe reports a cached snapshot recomputed every 5 s off
 probe path, so it never contends with serving. Worst-case staleness is ~35 s when
 combined with the prober's own cadence.
 
-A ping or a `health.check` that arrives while a `route.bind` waits for its commit is
-answered at once, so these two may overtake the bind. All other frames keep their order.
+A `route.bind` and the Goodbye of a route can wait for a write to reach the disk. A ping or
+a `health.check` that arrives meanwhile is answered without waiting, so these two may
+overtake the bind or the Goodbye. All other frames keep their order and wait behind it. Once
+64 of them wait, the vault reads no further frame until the bind or the Goodbye is done, so a
+ping or a `health.check` that comes after those 64 frames waits, too.
 
 If the vault has been unable to connect to the federation hub continuously for at least
 60 s, health is `degraded` and `detail` includes `bus_unreachable (hub)`. The timer starts
@@ -3655,17 +3658,28 @@ ids and operator tier. No capability handle is available for a remote id.
 
 B forwards caller `min_ttl_ms` (negative or absent means zero) plus 62,500 ms, saturating at
 `i64::MAX`. A cached token must have conservative lifetime
-`expires_in_ms - 60,000 - monotonic_elapsed_since_fetch_start` positive and at least the
+`expires_in_ms - 60,000 - time_elapsed_on_B_since_fetch_start` positive and at least the
 caller's demand. The time origin is fetch-task start, before setup, peer-key lookup and
 request transmission; using that earlier origin errs on the side of shorter validity.
 Cache residence is at most 300 s from that origin, shortened by
 `recheck_in_ms` when present. There is no cross-machine wall-clock comparison; consumer
 `expires_at_ms` is B's wall clock at that origin plus `expires_in_ms`. A fresh but insufficient
-reply is `ttl_unsatisfiable` without another question to the home. A still-servable cached
+reply is `ttl_unsatisfiable` without another question to the home. Reads at the same time share
+one question only when they forward the same `min_ttl_ms`, so a lifetime that the home can't
+give is refused to the reads that asked for it and to no other. A still-servable cached
 token works during a partition; no-expiry tokens are still bounded by the 300 s residence cap.
 
-B's forwarded read/report has a 2.5 s end-to-end budget including route open and flight
-wait; the home has 1.5 s including lookups/refresh. A timed-out refresh continues detached
+Both limits count real time, also while B's computer sleeps. B measures the elapsed time on its
+own wall clock and on its own running time, which stands still during sleep on Linux and
+macOS, and takes the longer one. When the two differ by more than 5 s, the computer slept or a
+person set its clock, forward or back. Then B drops the cached token and asks the home again
+at the next read, so `expires_at_ms` fits the clock as it is now. If the home can't be reached
+then, the read is refused, although the old token might still work. A read that was waiting for
+the home at that moment is answered `home_unreachable`. Small corrections of the clock change
+nothing. If the clock was set back by about as long as the computer slept, B can't notice it.
+
+B's forwarded read/report has a 2.5 s end-to-end budget including route open, flight wait
+and a read's two lookups of its own copy; the home has 1.5 s including lookups/refresh. A timed-out refresh continues detached
 and persists rotated material; the next read can use it. Route failure/deadline drops the
 binding so the next call can reconnect. Outbound admin work shares one 10 s budget per op.
 
@@ -3673,23 +3687,35 @@ binding so the next call can reconnect. Outbound admin work shares one 10 s budg
 refusal `home_unavailable`, B sends the same request (same `aad` bytes) once more after
 100 ms, inside the budget it already has. A home whose provider needed a little longer than
 1.5 s has stored the new token by then. If the second question gets no answer in time, B's
-result is the first answer, `home_unavailable`. B never repeats a token question after
-anything else: another refusal, an Error frame, a route failure or a missing answer. Both
-questions are one fetch: one `last_fetch_outcome`, at most one diagnostic row, and one result
-for every read that joined it. `ck auth remote add` repeats its question the same way.
-Forwarded reports are never repeated.
+result is the first answer, `home_unavailable`. A read whose own time ends before that result
+is stored hears `home_unavailable`, too, once the home has given that first answer. B never
+repeats a token question after anything else: another refusal, an Error frame, a route failure
+or a missing answer. Both questions are one fetch: one `last_fetch_outcome`, at most one
+diagnostic row, and one result for every read that joined it. `ck auth remote add` repeats its
+question the same way. Forwarded reports are never repeated.
 
 **Early renewal at the home.** After the home has answered `federation.remote_token` with a
-token that has less than 7 minutes left, it renews the login in the background, so B's next
+token that has less than 10 minutes left, it renews the login in the background, so B's next
 question finds the new token stored (B asks again within 5 minutes while the login is in
-use). The answer never waits for this, and its failure doesn't change the answer: the stored
-token stays in service, and a later question starts another try. The home starts no early
-renewal for a token it stored less than 7 minutes ago, for a login it can't renew (a
-long-lived Claude login, for example), or while one is already running for the login. The
-renewal uses the login's ordinary lock and durable intent, so one refresh token is never
-sent twice at the same time. While it runs, reads at the home and from other computers keep
-getting the old token at once; only a read that itself needs a new token (`force_refresh`, a
-larger `min_ttl_ms`, or a token reported as refused) waits for it and shares its result.
+use, and then for 62.5 s more than its consumer's `min_ttl_ms`, so this holds for consumers
+that ask for up to 237.5 s). The answer never waits for this, and a failure doesn't change the
+answer that was already given. What comes after a failure depends on its kind:
+
+- If the provider can't be reached or gives no usable answer, the stored token stays in
+  service, and a later question starts another try.
+- If the provider refuses the login for good (`invalid_grant`, or a missing subscription), or
+  if the home can't save the new token, the login needs a new sign-in from that moment, up to
+  10 minutes before its old token would have ended. The home answers the next question with
+  `needs_reauth`. B serves the token it has in its cache until that runs out, at most 5
+  minutes, and then passes on `needs_reauth` with the home as `remedy_member`.
+
+The home starts no early renewal for a token it stored less than 10 minutes ago (so never for a
+provider whose tokens live 10 minutes or less), for a login it can't renew (a long-lived
+Claude login, for example), or while one is already running for the login. The renewal uses
+the login's ordinary lock and durable intent, so one refresh token is never sent twice at the
+same time. While it runs, reads at the home and from other computers keep getting the old
+token at once; only a read that itself needs a new token (`force_refresh`, a larger
+`min_ttl_ms`, or a token reported as refused) waits for it and shares its result.
 Some providers end the old access token at that moment. A consumer then sees a 401 and
 reports it with the old `record_version`, which doesn't mark the new token.
 

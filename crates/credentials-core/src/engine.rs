@@ -560,9 +560,14 @@ impl RefreshEngine {
     ///
     /// Does nothing unless the token ends within [`EARLY_RENEWAL_LIMIT_MS`] and was stored
     /// at least that long ago, nor while another early renewal of the login is under way,
-    /// nor once the vault is stopping. A failure is recorded as any renewal's is and leaves
-    /// the stored token in service. Returns a plan the renewal reported that the vault
+    /// nor once the vault is stopping. Returns a plan the renewal reported that the vault
     /// doesn't know, which the caller logs as after a read.
+    ///
+    /// A failure is recorded as any renewal's is, and has the same consequences. If the
+    /// provider couldn't be reached or gave no usable answer, the stored token stays in
+    /// service. But if the provider refuses the login for good, or if the new token can't be
+    /// saved, the login needs a new sign-in from then on, although its old token still had
+    /// minutes left.
     pub async fn renew_ahead(
         &self,
         credential_id: &str,

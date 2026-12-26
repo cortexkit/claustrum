@@ -1639,7 +1639,7 @@ async fn start(
                     Some(tokio::select! {
                         biased;
                         _ = abort.changed() => return Err(Refusal::Retired),
-                        result = tokio::task::spawn_blocking(move || store.own_client_login_client(&id, provider)) => {
+                        result = crate::blocking_task(move || store.own_client_login_client(&id, provider)) => {
                             result.map_err(|_| Refusal::StartFailed)?.map_err(|error| match error {
                                 StoreOpError::OwnClientIdInUse => Refusal::IdInUse,
                                 _ => Refusal::StartFailed,
@@ -2272,7 +2272,7 @@ async fn commit(
     let (record, flow_pins) = if target.replace && record.key {
         let store = Arc::clone(engine.store());
         let id = target.id.clone();
-        let Ok(Ok((record, plan))) = tokio::task::spawn_blocking(move || {
+        let Ok(Ok((record, plan))) = crate::blocking_task(move || {
             let plan = store.plan_flow_pin_carry(&id, Some(&record.record))?;
             Ok::<_, StoreOpError>((record, plan))
         })
@@ -2307,7 +2307,7 @@ async fn commit(
     let store = Arc::clone(engine.store());
     #[cfg(all(debug_assertions, any(test, feature = "test-support")))]
     let deposited = sessions.hooks.deposited.clone();
-    tokio::task::spawn_blocking(move || {
+    crate::blocking_task(move || {
         let _guard = guard;
         commit_locked(
             &store,

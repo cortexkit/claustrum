@@ -29,7 +29,7 @@ struct Rig {
 }
 
 impl Rig {
-    /// A login with six minutes left whose token was stored seven minutes ago, so an early
+    /// A login with six minutes left whose token was stored ten minutes ago, so an early
     /// renewal is due.
     fn new(adapter: StubAdapter) -> Self {
         let (root, descriptor) = tmp_descriptor();
@@ -122,7 +122,7 @@ async fn a_token_ending_in_six_minutes_is_renewed_before_a_read_needs_it() {
 }
 
 #[tokio::test]
-async fn a_token_stored_less_than_seven_minutes_ago_is_not_renewed_early() {
+async fn a_token_stored_less_than_ten_minutes_ago_is_not_renewed_early() {
     let rig = Rig::new(StubAdapter::new("stub"));
     // A negative age is a clock that was set back after the token was stored.
     for age_ms in [-1, 0, 60_000, EARLY_RENEWAL_LIMIT_MS - 1] {
@@ -365,22 +365,79 @@ async fn an_early_renewal_that_could_not_be_saved_ends_the_login() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_stopping_vault_finishes_an_early_renewal_and_starts_no_other() {
+async fn a_stopping_vault_waits_until_an_early_renewal_is_saved() {
     let (rig, gate) = Rig::paused(None);
     let renewal = rig.renewing(&gate).await;
-    assert_eq!(
-        rig.engine.finish_renewals(Duration::from_secs(1)).await,
-        1,
-        "the vault waits for a running early renewal"
-    );
+    let mut stopping = std::pin::pin!(rig.engine.finish_renewals(Duration::from_secs(20)));
+    tokio::select! {
+        biased;
+        left = &mut stopping => panic!("it stopped with {left} renewals running"),
+        () = std::future::ready(()) => {}
+    }
+    gate.release.notify_one();
+    assert_eq!(stopping.await, 0);
+    // Read before the renewal's own task is waited for: the vault would end here.
+    let saved = rig.engine.store().get(ID).unwrap();
+    assert_eq!(saved.payload.expose(), b"refreshed-access");
+    assert_eq!(saved.record_version, 2);
+    assert!(rig.engine.store().read_intent(ID).unwrap().is_none());
+    renewal.await.unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_stopping_vault_says_when_its_time_ends_before_an_early_renewal() {
+    let (rig, gate) = Rig::paused(None);
+    let renewal = rig.renewing(&gate).await;
+    assert_eq!(rig.engine.finish_renewals(Duration::from_secs(1)).await, 1);
+    // The renewal isn't cut off. If the vault still runs when it ends, it is saved.
     gate.release.notify_one();
     renewal.await.unwrap();
     assert_eq!(rig.engine.store().get(ID).unwrap().record_version, 2);
+}
 
-    let other = "oauth:other";
-    rig.engine.store().create(other, &six_minutes_left()).unwrap();
-    let incarnation = rig.engine.store().credential_incarnation(other).unwrap();
-    rig.engine.renew_ahead(other, &incarnation).await;
-    assert_eq!(rig.calls(), 1);
-    assert!(rig.engine.store().read_intent(other).unwrap().is_none());
+/// The same login would be renewed by a vault that isn't stopping, as the second engine shows.
+#[tokio::test]
+async fn a_stopping_vault_starts_no_early_renewal_that_is_due() {
+    let rig = Rig::new(StubAdapter::new("stub"));
+    assert_eq!(rig.engine.finish_renewals(Duration::from_secs(20)).await, 0);
+    rig.renew_ahead().await;
+    assert_eq!(rig.calls(), 0);
+    rig.assert_untouched("the vault is stopping");
+
+    let adapter = StubAdapter::new("stub");
+    let calls = Arc::clone(&adapter.calls);
+    let started_again = RefreshEngine::new(
+        Arc::clone(rig.engine.store()),
+        vec![Arc::new(adapter)],
+        Arc::new(NoHttp),
+    )
+    .with_clock(pinned_clock(&rig.clock));
+    let incarnation = started_again.store().credential_incarnation(ID).unwrap();
+    started_again.renew_ahead(ID, &incarnation).await;
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    assert_eq!(started_again.store().get(ID).unwrap().record_version, 2);
+}
+
+/// An early renewal can wait for another change of the login. When the vault stops during
+/// that wait, it doesn't wait for this renewal, and the renewal must not start afterwards.
+#[tokio::test]
+async fn an_early_renewal_that_waits_for_its_turn_does_not_start_once_the_vault_stops() {
+    let rig = Rig::new(StubAdapter::new("stub"));
+    let busy = rig.engine.acquire_admin_lock(ID).await;
+    let (queued, waiting) = tokio::sync::oneshot::channel();
+    rig.engine
+        .set_before_flight_wait_hook_for_test(move || queued.send(()).unwrap());
+    let renewal = {
+        let engine = rig.engine.clone();
+        let incarnation = engine.store().credential_incarnation(ID).unwrap();
+        tokio::spawn(async move {
+            engine.renew_ahead(ID, &incarnation).await;
+        })
+    };
+    waiting.await.unwrap();
+    assert_eq!(rig.engine.finish_renewals(Duration::from_secs(20)).await, 0);
+    drop(busy);
+    renewal.await.unwrap();
+    assert_eq!(rig.calls(), 0);
+    rig.assert_untouched("its turn came after the end");
 }

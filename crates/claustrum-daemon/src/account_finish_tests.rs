@@ -33,8 +33,9 @@ struct Script {
     missing: bool,
     /// The step writes this file while it runs.
     writes: Option<PathBuf>,
-    /// Another program writes this file once, just after the step has ended.
-    replaced: Option<PathBuf>,
+    /// Another program writes this file once, just after the step's run of this number has
+    /// ended, counted from 1.
+    replaced: Option<(usize, PathBuf)>,
 }
 
 struct Fake(Arc<Mutex<Script>>);
@@ -62,7 +63,8 @@ impl Step for Fake {
         sleep(takes).await;
         let mut script = self.0.lock().unwrap();
         script.active -= 1;
-        if let Some(path) = script.replaced.take() {
+        let runs = script.runs.len();
+        if let Some((_, path)) = script.replaced.take_if(|(run, _)| *run == runs) {
             touch(&path);
         }
         Some(Outcome {
@@ -285,21 +287,61 @@ async fn none_finished_and_cancelled_are_final_until_the_file_changes() {
     }
 }
 
+/// The watcher can't tell a file that the step wrote from a new request, so it never stops
+/// looking. But it looks less and less often.
 #[tokio::test(start_paused = true)]
-async fn a_file_that_the_step_writes_itself_is_looked_at_once_more_and_then_left() {
+async fn a_file_that_the_step_always_writes_itself_is_soon_looked_at_only_once_an_hour() {
     let rig = Rig::new([Answer::Cancelled]);
     rig.script.lock().unwrap().writes = Some(rig.request());
     let _task = rig.start();
-    sleep(HOUR).await;
-    assert_waits(&rig.runs(), &[LOOK_INTERVAL]);
+    sleep(5 * HOUR).await;
+    let waits = [
+        LOOK_INTERVAL,
+        10 * MINUTE,
+        20 * MINUTE,
+        HOUR,
+        HOUR,
+        HOUR,
+        HOUR,
+    ];
+    assert_waits(&rig.runs(), &waits);
     assert_eq!(rig.states(), ["cancelled"]);
+
+    // Once it leaves the file alone, it comes to rest.
+    rig.script.lock().unwrap().writes = None;
+    sleep(72 * HOUR).await;
+    assert_eq!(rig.runs().len(), waits.len() + 2);
+}
+
+/// The first run of the step writes the file while it ends a request, so the watcher runs the
+/// step once more. Just after that second run a person starts a new request.
+#[tokio::test(start_paused = true)]
+async fn a_request_written_just_after_the_second_look_is_finished_too() {
+    for answer in [Answer::None, Answer::Finished, Answer::Cancelled] {
+        let rig = Rig::new([answer, answer, WAITING]);
+        {
+            let mut script = rig.script.lock().unwrap();
+            script.writes = Some(rig.request());
+            script.replaced = Some((2, rig.request()));
+        }
+        let _task = rig.start();
+        // The step stops writing the file before its second run.
+        sleep(LOOK_INTERVAL / 2).await;
+        rig.script.lock().unwrap().writes = None;
+        sleep(35 * MINUTE).await;
+        assert_waits(
+            &rig.runs(),
+            &[LOOK_INTERVAL, 10 * MINUTE, 10 * MINUTE, 10 * MINUTE],
+        );
+        assert_eq!(rig.states(), [answer.name(), "waiting"]);
+    }
 }
 
 #[tokio::test(start_paused = true)]
 async fn a_request_written_just_after_the_step_ended_the_old_one_is_finished_too() {
     for answer in [Answer::None, Answer::Finished, Answer::Cancelled] {
         let rig = Rig::new([answer, WAITING]);
-        rig.script.lock().unwrap().replaced = Some(rig.request());
+        rig.script.lock().unwrap().replaced = Some((1, rig.request()));
         let _task = rig.start();
         sleep(25 * MINUTE).await;
         assert_waits(&rig.runs(), &[LOOK_INTERVAL, 10 * MINUTE, 10 * MINUTE]);

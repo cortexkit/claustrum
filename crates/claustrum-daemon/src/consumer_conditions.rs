@@ -94,7 +94,7 @@ impl ReadSurface {
         let caller = caller.clone();
         let credential_id = id.to_owned();
         let token = enrollment_token.map(str::to_owned);
-        let (copy, incarnation, authorization) = match tokio::task::spawn_blocking(move || {
+        let (copy, incarnation, authorization) = match crate::blocking_task(move || {
             let copy = surface.remote.remote_record(&credential_id);
             let incarnation = surface.store().credential_incarnation(&credential_id);
             let authorization = surface.authorize_scoped_as(
@@ -172,7 +172,7 @@ impl ReadSurface {
             )),
             Mutation::Clear => None,
         };
-        let result = tokio::task::spawn_blocking(move || {
+        let result = crate::blocking_task(move || {
             let store = surface.store();
             let (actor, principal) = if kind == "enrolled" {
                 (
@@ -213,6 +213,8 @@ impl ReadSurface {
                     principal,
                 ),
             };
+            #[cfg(test)]
+            surface.run_incarnation_hook("condition-written");
             if let Some(pin) = settings_read {
                 surface.require_settings_record(&id, &pin)?;
             }

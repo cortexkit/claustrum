@@ -1612,7 +1612,7 @@ impl HomeVault {
     ///
     /// Some providers take longer to renew than this home has for an answer. The other
     /// computer asks again within minutes; by then the new token is stored. A failure
-    /// shows only in the vault's own records, as for any renewal.
+    /// never reaches the answer just given. If it ends the login, the next question hears it.
     fn renew_ahead(&self, credential_id: &str, served: &GetWithRefreshStatus) {
         if !self.engine.ends_soon(&served.record) {
             return;

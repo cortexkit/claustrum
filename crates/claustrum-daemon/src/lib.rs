@@ -1674,9 +1674,11 @@ where
     }
 }
 
-/// A bind may wait for a durable commit. Ingress stays ordered across that wait,
-/// except that a ping and a health check on channel 0 are answered at once. Both come from
-/// memory, and nothing in them depends on the bind.
+/// A bind may wait for a durable commit, and so may the end of one when a route closes.
+/// Ingress stays ordered across that wait, except that a ping and a health check on channel 0
+/// are answered meanwhile. Both come from memory, and nothing in them depends on the bind.
+/// That holds until [`EGRESS_BUFFER`] other frames wait: then nothing more is read, a ping
+/// included, before the wait is over.
 async fn handle_ingress_frame(
     frame: Frame,
     egress: &Egress,
@@ -1686,9 +1688,13 @@ async fn handle_ingress_frame(
     ingress: &mut mpsc::Receiver<Result<Frame, ModuleError>>,
     deferred: &mut std::collections::VecDeque<Result<Frame, ModuleError>>,
 ) -> Result<bool, ModuleError> {
-    let control_request = frame.header.channel == 0 && frame.header.ty == FrameType::Request;
+    let may_wait = match frame.header.ty {
+        FrameType::Request => frame.header.channel == 0,
+        FrameType::Goodbye => frame.header.channel != 0,
+        _ => false,
+    };
     let handling = handle_frame(frame, egress, surface, admin, routes);
-    if !control_request {
+    if !may_wait {
         return handling.await;
     }
     tokio::pin!(handling);
@@ -1697,7 +1703,7 @@ async fn handle_ingress_frame(
             biased;
             result = &mut handling => return result,
             next = ingress.recv() => match next {
-                Some(Ok(frame)) if passes_a_waiting_bind(&frame) => {
+                Some(Ok(frame)) if passes_a_waiting_change(&frame) => {
                     handle_frame(frame, egress, surface, admin, routes).await?;
                 }
                 Some(frame) => deferred.push_back(frame),
@@ -1709,7 +1715,7 @@ async fn handle_ingress_frame(
     handling.await
 }
 
-fn passes_a_waiting_bind(frame: &Frame) -> bool {
+fn passes_a_waiting_change(frame: &Frame) -> bool {
     frame.header.channel == 0
         && match frame.header.ty {
             FrameType::Ping => true,
@@ -1719,6 +1725,20 @@ fn passes_a_waiting_bind(frame: &Frame) -> bool {
             ),
             _ => false,
         }
+}
+
+/// Forget the bind that `channel` has now, off the frame loop's thread, because this can wait
+/// for a write of another caller. The epoch is taken before the wait, so even a late removal
+/// never ends the channel's next bind.
+async fn forget_bind(
+    admin: &Arc<admin_surface::AdminSurface>,
+    channel: u16,
+) -> Result<(), ModuleError> {
+    let Some(epoch) = admin.bound_epoch(channel) else {
+        return Ok(());
+    };
+    let admin = Arc::clone(admin);
+    blocking_task(move || admin.drop_bind_at(channel, epoch)).await
 }
 
 /// Returns `Ok(false)` to stop the loop (graceful goodbye / EOF). Channel-0 control
@@ -1802,7 +1822,7 @@ async fn handle_frame(
                     frame.header.epoch,
                 ))
                 .await;
-            admin.drop_bind(frame.header.channel);
+            forget_bind(admin, frame.header.channel).await?;
             Ok(true)
         }
         FrameType::Request if frame.header.channel == 0 => {
@@ -2041,7 +2061,7 @@ async fn handle_control_request(
             let peer = match peer {
                 Ok(peer) => peer,
                 Err(_) => {
-                    admin.drop_bind(route_channel);
+                    forget_bind(admin, route_channel).await?;
                     return send_route_error(
                         writer,
                         frame.header.ver,
@@ -16808,7 +16828,10 @@ mod tests {
 
     /// The probe answers while another operation holds the store, both with a fresh
     /// snapshot and with one that is too old, which it reports as a stalled refresher.
-    #[tokio::test]
+    ///
+    /// The probe runs on its own task and thread: if it waited for the store, this test would
+    /// notice, give the store free and fail, instead of waiting with it.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_health_check_is_answered_while_the_store_is_held() {
         let (surface, store, db, _root) = tmp_surface_with_store(7);
         let (admin, _admin_store, _admin_root) = tmp_admin(7);
@@ -16828,17 +16851,34 @@ mod tests {
         surface.refresh_health();
         surface.pin_fresh_refresher_for_test();
 
+        let events = Arc::new(std::sync::Mutex::new(Vec::new()));
         let (held, holding) = std::sync::mpsc::channel();
         let (release, released) = std::sync::mpsc::channel::<()>();
-        let holder = std::thread::spawn(move || {
-            store.record_sync_status_bindings(Vec::new(), || {
-                held.send(()).unwrap();
-                // Dropping the sender releases the store too, so a failed check can't hang.
-                let _ = released.recv();
-                false
-            })
+        let holder = std::thread::spawn({
+            let (store, events) = (Arc::clone(&store), Arc::clone(&events));
+            move || {
+                store.record_sync_status_bindings(Vec::new(), || {
+                    held.send(()).unwrap();
+                    // Dropping the sender releases the store too, so a failed check can't hang.
+                    let _ = released.recv();
+                    events.lock().unwrap().push("released");
+                    false
+                })
+            }
         });
         holding.recv().unwrap();
+        // This reads what the probe once read from the store itself. It has to wait.
+        let (asking, asked) = std::sync::mpsc::channel();
+        let reader = std::thread::spawn({
+            let events = Arc::clone(&events);
+            move || {
+                asking.send(()).unwrap();
+                let degraded = store.sync_degraded();
+                events.lock().unwrap().push("read");
+                degraded
+            }
+        });
+        asked.recv().unwrap();
 
         let probe = || async {
             let (tx, mut rx) = mpsc::channel::<Frame>(1);
@@ -16852,11 +16892,18 @@ mod tests {
                 serde_json::to_vec(&ModuleControlRequest::HealthCheck {}).unwrap(),
             )
             .unwrap();
-            federation_fixture_support::wait_for_signal(handle_control_request(
-                frame, &tx, &surface, &admin, &routes,
-            ))
-            .await
-            .unwrap();
+            let handled = tokio::spawn({
+                let (surface, admin, routes) = (
+                    Arc::clone(&surface),
+                    Arc::clone(&admin),
+                    Arc::clone(&routes),
+                );
+                async move { handle_control_request(frame, &tx, &surface, &admin, &routes).await }
+            });
+            federation_fixture_support::wait_for_signal(handled)
+                .await
+                .unwrap()
+                .unwrap();
             let response = rx.try_recv().expect("health response");
             let ModuleControlResponse::HealthCheck {
                 status,
@@ -16882,9 +16929,14 @@ mod tests {
             "a stale snapshot must say so: {detail}"
         );
 
-        assert!(!holder.is_finished(), "the store was free during a probe");
         release.send(()).unwrap();
         holder.join().unwrap().unwrap();
+        assert!(reader.join().unwrap().unwrap());
+        assert_eq!(
+            *events.lock().unwrap(),
+            ["released", "read"],
+            "the store was free during a probe"
+        );
     }
 
     /// The first cached snapshot must expose exactly the same tip pair as the store.

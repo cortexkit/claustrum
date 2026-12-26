@@ -13,11 +13,16 @@ use crate::record::VaultRecord;
 /// How early a token served to another computer is renewed: when less than this is left
 /// of it, and only if the vault stored it at least this long ago.
 ///
-/// The other computer keeps a token for up to five minutes and then asks for one that
-/// lives a minute longer, so a login in use is asked for again inside this time and finds
-/// the new token ready. The second condition is for providers whose tokens live only a
-/// few minutes: without it every read would renew.
-pub const EARLY_RENEWAL_LIMIT_MS: i64 = 420_000;
+/// The other computer keeps a token for up to 300 seconds. Then it asks for one that lives
+/// 62.5 seconds longer than its program wants, and some programs want 120 seconds. So a
+/// token that is served without a renewal must have at least 300 + 62.5 + 120 = 482.5
+/// seconds left, or the next question has to wait for the provider. Ten minutes covers
+/// programs that want up to 237.5 seconds.
+///
+/// The second condition is for providers whose tokens live only a few minutes: without it
+/// every read would renew. A token that lives ten minutes or less is therefore never
+/// renewed early. It has ended before it is old enough.
+pub const EARLY_RENEWAL_LIMIT_MS: i64 = 600_000;
 
 /// Whether the token of a login that the vault can renew ends inside
 /// [`EARLY_RENEWAL_LIMIT_MS`].
@@ -210,7 +215,7 @@ mod tests {
     }
 
     #[test]
-    fn a_renewal_is_early_below_seven_minutes_left_and_from_seven_minutes_of_age() {
+    fn a_renewal_is_early_below_ten_minutes_left_and_from_ten_minutes_of_age() {
         let record = |expires_at_ms: Option<i64>| {
             VaultRecord::new_oauth(
                 "test",
@@ -229,7 +234,7 @@ mod tests {
             )
         };
         let now = 1_000_000;
-        assert_eq!(EARLY_RENEWAL_LIMIT_MS, 7 * 60 * 1_000);
+        assert_eq!(EARLY_RENEWAL_LIMIT_MS, 10 * 60 * 1_000);
         assert!(ends_soon(
             &record(Some(now + EARLY_RENEWAL_LIMIT_MS - 1)),
             now

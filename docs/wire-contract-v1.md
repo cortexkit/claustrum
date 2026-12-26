@@ -2612,7 +2612,7 @@ them last only hours or a month; when its end has passed, it counts as
 `active`: the clock may be wrong. Health doesn't open the record. It goes by the
 name of the record's renewal adapter, which the vault keeps beside it in the open, and not by
 the id, so a name of the operator's own changes nothing. A login whose id names another
-provider than its own counts as well. No answer shows its end date, because a program would
+provider than its own counts as well. Its end date is left out of every reply, because a program would
 send the person to the provider that the id names, and the advice names no provider for it. Shortly after
 an update the vault notes the adapter of every stored record once; until then no login counts
 by its date. Ending soon raises `ok` to `degraded` and never lowers `failing`.

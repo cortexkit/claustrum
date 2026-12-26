@@ -257,32 +257,50 @@ function memberPaths(value: unknown, path = ''): string[] {
     memberPaths(member, parent === '' ? name : `${parent}.${name}`))
 }
 
-function withoutMember(result: Json, path: string): Json {
-  const copy = structuredClone(result)
-  const steps = path.split('.')
+/** Where the value that `path` names is kept. `[]` stands for the first entry of a list. */
+function locate(root: unknown, path: string): { parent: Json; name: string } {
+  const steps = path.replaceAll('[]', '.0').split('.')
   const name = steps.pop()!
-  let parent: Json = copy
-  for (const step of steps) {
-    parent = (step.endsWith('[]') ? (parent[step.slice(0, -2)] as Json[])[0] : parent[step]) as Json
-  }
+  const parent = steps.reduce((value, step) => value[step] as Json, root as Json)
+  return { parent, name }
+}
+
+function withValue<T>(root: T, path: string, value: unknown): T {
+  const copy = structuredClone(root)
+  const { parent, name } = locate(copy, path)
   expect(Object.hasOwn(parent, name)).toBe(true)
-  delete parent[name]
+  parent[name] = value
   return copy
+}
+
+/** The public name of a wire member: `credentials[].plan_tier` is `rows[].planTier`. */
+function publicPath(path: string): string {
+  if (path === 'credentials[].type') return 'rows[].credentialType'
+  return path.replace(/^credentials/, 'rows').replace(/_([a-z])/g, (_, letter: string) => letter.toUpperCase())
+}
+
+/** Members for which the client accepts only certain values, or where the spelling matters. */
+const OTHER_VALUES: Record<string, string> = {
+  'credentials[].auth_method': 'apikey',
+  'credentials[].plan_tier': 'pro_200',
+  'credentials[].plan_tier_source': 'detected',
+  'credentials[].charge_basis': 'subscription_included',
+  'credentials[].charge_basis_source': 'plan',
+  'credentials[].charge_allowance.amount': '2500.00',
+}
+
+function otherValue(path: string, value: unknown): unknown {
+  if (typeof value === 'number') return value + 1
+  return OTHER_VALUES[path] ?? (Array.isArray(value) ? ['another-value'] : 'another-value')
 }
 
 // A watch wakes its reader when one of these members changes. A member that this client
 // drops must say so, or the reader finds nothing changed and cannot learn why.
-test('every list_scoped member is shown, or left out with a reason', () => {
+test('every list_scoped member is shown with its value, or left out with a reason', () => {
   const { result, typescript } = LIST_SCOPED_MEMBERS
-  const decode = (reply: Json) => {
-    try {
-      return decodeScopedInventory({ result: reply }, () => {})
-    } catch {
-      return undefined
-    }
-  }
+  const decode = (reply: Json) => decodeScopedInventory({ result: reply }, () => {})
   const whole = decode(result)
-  expect(whole?.rows).toHaveLength(1)
+  expect(whole.rows).toHaveLength(1)
 
   const paths = memberPaths(result)
   // Each member must be in exactly one list for this client in list_scoped_members.json:
@@ -290,10 +308,20 @@ test('every list_scoped member is shown, or left out with a reason', () => {
   const leftOut = Object.entries(typescript.left_out_because)
   expect(leftOut.filter(([, reason]) => reason === '')).toEqual([])
   expect([...typescript.shown, ...leftOut.map(([path]) => path)].sort()).toEqual([...paths].sort())
-  // The lists must tell the truth: only a member that this client reads makes a difference
-  // when it is missing.
-  const read = paths.filter((path) => !Bun.deepEquals(decode(withoutMember(result, path)), whole))
-  expect(read.sort()).toEqual([...typescript.shown].sort())
+  // The lists must tell the truth: another valid value of a shown member appears in its
+  // public field and changes nothing else. One of a member that is left out changes nothing.
+  for (const path of paths) {
+    const { parent, name } = locate(result, path)
+    const other = otherValue(path, parent[name])
+    const changed = decode(withValue(result, path, other))
+    if (typescript.shown.includes(path)) {
+      const shown = locate(whole, publicPath(path))
+      expect(shown.parent[shown.name]).toEqual(parent[name])
+      expect(changed).toEqual(withValue(whole, publicPath(path), other))
+    } else {
+      expect(changed).toEqual(whole)
+    }
+  }
 })
 
 describe('the monthly allowance of a listed key', () => {

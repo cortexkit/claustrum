@@ -2570,6 +2570,79 @@ async fn a_switched_vault_asks_for_a_caught_up_notice_until_one_arrives() {
     );
 }
 
+/// An earlier version deleted a saved key and left its permission. After the update that ends,
+/// but not while this computer waits for the fleet's records, and only once.
+#[tokio::test(start_paused = true)]
+async fn the_permission_of_a_key_deleted_earlier_ends_once_the_records_are_here() {
+    use credentials_core::{agent_secret::SecretScope, test_support::secret_page};
+
+    let (surface, _, store, db, _root) = scoped_rig_with_db(239);
+    let surface = ready_surface(surface);
+    let _stub = CarrierStub::attach(&surface, json!({"devices":[]}), json!({"peers":[]}), false);
+    secret_page::switched(&store, FLEET, true);
+    let scope = SecretScope::ApiKey {
+        host: "x.test".into(),
+        path_prefix: None,
+        location: "authorization_bearer".into(),
+    };
+    let grant = secret_page::agent_grant_input(
+        &format!("{:032x}", 1),
+        MACHINE,
+        "deleted-key",
+        &scope,
+        "agent-a",
+        false,
+        None,
+    );
+    secret_page::accept_secret_grant(&store, FLEET, grant, 1, &format!("{:032x}", 2));
+    let conn = rusqlite::Connection::open(db).unwrap();
+    conn.execute(
+        "INSERT INTO fleet_paused_fleets (fleet_id, paused) VALUES (?1, 1)",
+        [FLEET],
+    )
+    .unwrap();
+    let listed = || {
+        let list = store.secret_permissions_list(None, now_ms() as i64);
+        list.unwrap()["grants"].as_array().unwrap().len()
+    };
+    let queued = || {
+        conn.query_row(
+            "SELECT count(*) FROM fleet_local_revoke_intents WHERE state = 'unsent'",
+            [],
+            |row| row.get::<_, i64>(0),
+        )
+        .unwrap()
+    };
+    let quiet = Duration::from_secs(3600);
+
+    let (writes, timer) = carrier_timer(&surface, Duration::from_secs(5));
+    assert!(
+        tokio::time::timeout(quiet, store.local_fleet_revoke_ready())
+            .await
+            .is_err(),
+        "nothing ends while the records are on their way"
+    );
+    assert_eq!((listed(), queued()), (1, 0));
+
+    store.record_fleet_caught_up(Some(FLEET), 7).unwrap();
+    writes.send(()).unwrap();
+    tokio::time::timeout(quiet, store.local_fleet_revoke_ready())
+        .await
+        .expect("the sender of revokes is woken");
+    assert_eq!((listed(), queued()), (0, 1));
+
+    // The next start finds nothing more to end.
+    drop(timer);
+    let (_writes, _timer) = carrier_timer(&surface, Duration::from_secs(5));
+    assert!(
+        tokio::time::timeout(quiet, store.local_fleet_revoke_ready())
+            .await
+            .is_err(),
+        "a permission ends only once"
+    );
+    assert_eq!((listed(), queued()), (0, 1));
+}
+
 #[tokio::test(start_paused = true)]
 async fn fleet_guard_carrier_timer_reports_expiry_and_end_of_delivery_window() {
     use std::sync::atomic::AtomicU64;

@@ -635,7 +635,7 @@ impl EncryptedStore {
 
     pub(super) fn secret_desktop_preview(
         &self,
-        conn: &rusqlite::Connection,
+        conn: &rusqlite::Transaction<'_>,
         fingerprint: &str,
         authority: desktop::ApprovalAuthority<'_>,
         bytes: &[u8],
@@ -765,7 +765,7 @@ impl EncryptedStore {
     #[allow(clippy::too_many_arguments)]
     fn secret_approval_item_tx(
         &self,
-        conn: &rusqlite::Connection,
+        conn: &rusqlite::Transaction<'_>,
         mode: ItemMode<'_, '_>,
         item: &ApprovalItem,
         e: &ApprovalEnvelope,
@@ -913,11 +913,19 @@ impl EncryptedStore {
                 Err(_) => return Err(rusqlite_err("unexpected sync change refusal")),
             }
             let Some(tx) = mode.writer(|| {
-                let grants = conn.query_row(
+                let local: i64 = conn.query_row(
                     "SELECT (SELECT COUNT(*) FROM secret_grants WHERE incarnation=?1 AND (duration='permanent' OR expires_at_ms>?2)) + (SELECT COUNT(*) FROM secret_flow_grants WHERE incarnation=?1)",
                     rusqlite::params![p.incarnation, now],
                     |row| row.get(0),
                 )?;
+                // Those of this computer only: every other one ends its own when the deletion
+                // gets there.
+                let fleet = crate::fleet_record_guard::grants_ended_with_secret(
+                    &crate::store::fleet_records::FleetRecordTransaction::for_read(conn, self),
+                    &p.incarnation,
+                    u64::try_from(now).unwrap_or_default(),
+                )?;
+                let grants = local.saturating_add(i64::try_from(fleet.len()).unwrap_or(i64::MAX));
                 Ok(DesktopSecretItem::Delete { name: p.name.clone(), grants, all_computers: items.is_some() })
             })? else {
                 return Ok(true);

@@ -14,7 +14,7 @@ use super::{
     list_inert_secret_copies,
     secret_preparation::{action_survives, is_checked_use},
 };
-use crate::store::fleet_records::{AcceptedGrant, FleetRecordTransaction};
+use crate::store::fleet_records::{AcceptedGrant, FleetRecordTransaction, SecretCatchUpStatus};
 
 /// What a removal by grant id did.
 #[derive(Debug, Eq, PartialEq)]
@@ -179,30 +179,88 @@ pub(crate) fn remove_flow_install_grants(
     Ok(removed)
 }
 
+/// This computer's live grants that deleting the saved secret with this `incarnation` ends. A
+/// grant for another secret, for an earlier one of the same name or for a credential isn't
+/// among them. Empty outside fleet permission mode.
+pub(crate) fn grants_ended_with_secret(
+    tx: &FleetRecordTransaction<'_, '_>,
+    incarnation: &str,
+    now: u64,
+) -> rusqlite::Result<Vec<(AcceptedGrant, Vec<String>)>> {
+    let fleet = tx.current_fleet()?;
+    if fleet.is_empty() || !tx.permission_mode_is_fleet()? {
+        return Ok(Vec::new());
+    }
+    live_among(tx, &fleet, &tx.grants_of_secret(incarnation)?, now)
+}
+
 /// Remove every accepted fleet grant this computer holds for a saved secret that is being
 /// deleted, the same way as [`remove_secret_grant`]. No later secret gets this `incarnation`,
 /// so such a grant could never be used again and would stay listed until a person removes it.
-/// Other computers do the same for their own grants when the deletion reaches them. A grant
-/// for another secret, for an earlier one of the same name or for a credential is left alone.
+/// Other computers do the same for their own grants when the deletion reaches them.
 pub(crate) fn remove_deleted_secret_grants(
     tx: &FleetRecordTransaction<'_, '_>,
     incarnation: &str,
     machine: Option<&str>,
     now: u64,
 ) -> rusqlite::Result<()> {
+    let ended = grants_ended_with_secret(tx, incarnation, now)?;
+    end_grants(tx, ended, machine, now)
+}
+
+/// Whether the switch to fleet permissions is done and the fleet's records are here.
+pub(super) fn leftovers_can_end(tx: &FleetRecordTransaction<'_, '_>) -> rusqlite::Result<bool> {
     let fleet = tx.current_fleet()?;
-    if fleet.is_empty() || !tx.permission_mode_is_fleet()? {
+    Ok(!fleet.is_empty()
+        && tx.secret_catch_up_status()? == SecretCatchUpStatus::Complete
+        && !tx.fleet_is_paused(&fleet)?)
+}
+
+/// Remove, in the same way, the grants of secrets that an earlier version of the vault deleted
+/// without ending them. Returns `false`, with nothing changed, while this computer still waits
+/// for the fleet's records: a signed revoke among them may end such a grant already.
+pub(super) fn remove_leftover_secret_grants(
+    tx: &FleetRecordTransaction<'_, '_>,
+    machine: Option<&str>,
+    now: u64,
+) -> rusqlite::Result<bool> {
+    if !leftovers_can_end(tx)? {
+        return Ok(false);
+    }
+    let fleet = tx.current_fleet()?;
+    let left = live_among(tx, &fleet, &tx.grants_of_missing_secrets()?, now)?;
+    end_grants(tx, left, machine, now)?;
+    Ok(true)
+}
+
+fn live_among(
+    tx: &FleetRecordTransaction<'_, '_>,
+    fleet: &str,
+    ids: &BTreeSet<String>,
+    now: u64,
+) -> rusqlite::Result<Vec<(AcceptedGrant, Vec<String>)>> {
+    if ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut live = live_own_grants(tx, fleet, now)?;
+    live.retain(|(grant, _)| ids.contains(&grant.key.id));
+    Ok(live)
+}
+
+/// Queue one whole-grant revoke for each of these grants of the current fleet. An accepted
+/// secret grant has exactly one row, so no row for another secret goes with it.
+fn end_grants(
+    tx: &FleetRecordTransaction<'_, '_>,
+    grants: Vec<(AcceptedGrant, Vec<String>)>,
+    machine: Option<&str>,
+    now: u64,
+) -> rusqlite::Result<()> {
+    if grants.is_empty() {
         return Ok(());
     }
-    let pinned = tx.grants_of_secret(incarnation)?;
-    if pinned.is_empty() {
-        return Ok(());
-    }
-    // An accepted secret grant has exactly one row, so no row for another secret goes with it.
-    for (grant, rows) in live_own_grants(tx, &fleet, now)? {
-        if pinned.contains(&grant.key.id) {
-            tx.queue_local_grant_revoke(&fleet, &grant.key.id, &rows, new_id()?, machine, now)?;
-        }
+    let fleet = tx.current_fleet()?;
+    for (grant, rows) in grants {
+        tx.queue_local_grant_revoke(&fleet, &grant.key.id, &rows, new_id()?, machine, now)?;
     }
     Ok(())
 }

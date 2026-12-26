@@ -73,8 +73,8 @@ pub use secret_permission::{
 pub(crate) use secret_permission_rows::fleet_secret_permission_rows;
 pub(crate) use secret_release::{flow_matches as fleet_flow_holder_matches, signed_scope};
 pub(crate) use secret_removal::{
-    remove_deleted_secret_grants, remove_flow_install_grants, remove_secret_grant,
-    remove_secret_row, SecretRemoval,
+    grants_ended_with_secret, remove_deleted_secret_grants, remove_flow_install_grants,
+    remove_secret_grant, remove_secret_row, SecretRemoval,
 };
 pub use secret_switch::{
     SecretSwitchPlan, SecretSwitchPreparation, SwitchCard, MAX_SWITCH_CARD_RECORDS,
@@ -181,6 +181,26 @@ impl FleetRecordGuard {
         self.dispatch
             .lock()
             .map_err(|_| StoreOpError::Store("fleet record report lock poisoned".into()))
+    }
+
+    /// End this computer's permissions for saved secrets that an earlier version of the vault
+    /// deleted without ending them. Returns whether that was done: `false` before the switch to
+    /// fleet permissions, and while this computer waits for the fleet's records after it joined
+    /// or was restored. The caller tries again then. A permission ends only once, so repeating
+    /// this changes nothing.
+    pub fn end_leftover_secret_permissions(
+        &self,
+        store: &EncryptedStore,
+        now_ms: impl FnOnce() -> u64,
+    ) -> Result<bool, StoreOpError> {
+        // A vault that has to wait asks after every change of its store, so the look alone must
+        // not take the store's write lock.
+        if !store.with_fleet_record_read(secret_removal::leftovers_can_end)? {
+            return Ok(false);
+        }
+        store.with_fleet_record_transaction_at(now_ms, |tx, now| {
+            secret_removal::remove_leftover_secret_grants(tx, Some(&self.machine), now)
+        })
     }
 
     /// The `read_keys` future is polled only if a container passes the cheap checks.

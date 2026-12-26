@@ -59,8 +59,35 @@ async fn record_label(record: &mut Recorder) {
     }
 }
 
-/// Signing out of a login whose copies other computers hold, and the refusals a desktop gets
-/// for it when its person can't be asked.
+/// The reply reports the override, not the effective plan. Read the latter from the list
+/// just as the app does after the person returns to automatic detection.
+async fn record_automatic_plan(record: &mut Recorder, rig: &Rig, incarnation: &str) {
+    let plan = || {
+        let (listing, _) = crate::connectors::list(&rig.store, FIXED_MS as u64).unwrap();
+        let rows = listing["rows"].as_array().unwrap();
+        rows.iter().find(|row| row["id"] == LOGIN).unwrap()["plan"].clone()
+    };
+    rig.store
+        .set_plan_audited(LOGIN, Some("max_20x"), AuditCtx::admin(AuditOp::SetPlan))
+        .unwrap();
+    assert_eq!(plan()["source"], "operator");
+    assert_eq!(plan()["tier"], "max_20x");
+    let body = json!({"credential_id":LOGIN,"incarnation":incarnation,"plan_tier":null});
+    let named = (
+        "set_plan.desktop.automatic",
+        "The desktop clears a manual Max plan. The next listing shows the detected Pro plan.",
+    );
+    let case = record_from(record, rig, &desktop(), named, (SET_PLAN, body)).await;
+    assert!(case["confirm"].is_object(), "{case}");
+    assert_eq!(case["reply"]["body"]["result"], json!({"plan_tier":null}));
+    assert_eq!(
+        plan(),
+        json!({"tier":"pro","source":"detected","name":"Pro"})
+    );
+}
+
+/// Restore the detected plan on a shared login, then sign out. Also record the refusals a
+/// desktop gets when its person can't be asked.
 async fn record_login(record: &mut Recorder) {
     let rig = rig(182);
     let login = credentials_core::OAuthCredential {
@@ -73,9 +100,15 @@ async fn record_login(record: &mut Recorder) {
         service_resource: None,
         scopes: Vec::new(),
     };
-    let login = VaultRecord::new_oauth("login", "anthropic", login, KEY_CANARY.to_vec());
+    let mut login = VaultRecord::new_oauth("login", "anthropic", login, KEY_CANARY.to_vec());
+    login.detected_plan = Some(credentials_core::plan_detection::DetectedPlan {
+        tier: Some("pro".into()),
+        raw: None,
+        observed_at_ms: 1,
+    });
     rig.store.create(LOGIN, &login).unwrap();
     let incarnation = record.remember(&local_incarnation(&rig.store, LOGIN));
+    record_automatic_plan(record, &rig, &incarnation).await;
     let body = row_body(LOGOUT, LOGIN, &incarnation);
     let before = audit_len(&rig.store);
     for (reason, given) in [

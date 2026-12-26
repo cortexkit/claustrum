@@ -76,6 +76,35 @@
       "confirm": {
         "kind": "operation",
         "op": "operator.confirm",
+        "operation": "manage.set_plan",
+        "route_channel": 9,
+        "route_epoch": 3,
+        "summary": "Clear the plan for Claude (manage-login) on Work MacBook."
+      },
+      "given": "The desktop clears a manual Max plan. The next listing shows the detected Pro plan.",
+      "name": "set_plan.desktop.automatic",
+      "reply": {
+        "body": {
+          "result": {
+            "plan_tier": null
+          }
+        },
+        "frame": "Response"
+      },
+      "request": {
+        "method": "manage.set_plan",
+        "params": {
+          "credential_id": "oauth:anthropic:manage-login",
+          "incarnation": "<incarnation>",
+          "plan_tier": null
+        }
+      },
+      "route": "fed-app:22222222222222222222222222222222"
+    },
+    {
+      "confirm": {
+        "kind": "operation",
+        "op": "operator.confirm",
         "operation": "manage.logout",
         "route_channel": 9,
         "route_epoch": 3,

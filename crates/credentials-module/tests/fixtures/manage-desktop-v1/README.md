@@ -45,6 +45,7 @@ The phone's names stay in some codes: a desktop that isn't paired gets
 | `set_plan.phone` | The phone sets a plan without a question. |
 | `set_plan.desktop` | The desktop sends the same request and its person is asked. The reply is the same. |
 | `set_plan.desktop.already_set` | The desktop's request again. The row has that plan, so nobody is asked. |
+| `set_plan.desktop.automatic` | Send `plan_tier: null` without `since_ms` to clear the override and its date. The result is `plan_tier: null`. Read `connectors.list` again for the effective plan, here `{"tier":"pro","source":"detected","name":"Pro"}`. |
 | `approval_unavailable.no_key` | This computer has no approval key of that desktop app yet. Nothing changed. |
 | `approval_unavailable.not_connected` | Alfonso isn't connected on that desktop, so nobody could be asked. Nothing changed. |
 | `not_found.fed_computer` | The vault of a paired computer (`fed-computer:`) sends the same request. It is refused like an unknown name. |

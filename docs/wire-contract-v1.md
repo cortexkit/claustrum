@@ -7110,9 +7110,9 @@ requests of plugins and the re-approval card of the secrets switch. Cards for au
 and connections are filed by other modules. See the [samples from
 Approvals](../crates/credentials-module/tests/fixtures/cingulate/vault-late-answers-v1/README.md).
 
-<a id="cards-that-approvals-has-lost"></a>**When Approvals has lost a card.** After
-`ck upgrade --undo` or a restore, Approvals works with an earlier copy of its store and no
-longer knows the cards that were filed after that copy. The vault then files them again. This
+<a id="cards-that-approvals-has-lost"></a>**When Approvals has lost a card.** If Approvals
+returns to an earlier copy of its store, it no longer knows the cards filed after that copy.
+The vault then files them again. This
 covers every card it keeps in its store: the cards of this section, access requests of plugins,
 permissions for bots, the card after a join and the re-approval card of the secrets switch.
 

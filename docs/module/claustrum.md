@@ -99,7 +99,7 @@ What you turn off stays off, also after an update. Run the same command with `on
 - **Linux without a screen:** "Verify it's you" asks for your account's password in the terminal where you run `ck auth`. The `polkit` package must be installed and the account needs a password.
 - **Supported systems:** Apple Silicon Macs, and Linux and Windows on x64 and ARM64. Intel Macs aren't supported.
 
-**Warnings about your account.** When this computer is signed in to a CortexKit account, the vault looks about once an hour whether somebody asked to add or remove a device, link another account or delete the account. `ck status`, `ck doctor` and the computer's page in Alfonso then show it, with what to do if it wasn't you. The vault itself neither approves nor stops such a request.
+**Warnings about your account.** When this computer is signed in to a CortexKit account, the vault checks about once an hour for requests to add or remove a device, link another account or delete the account. `ck health`, `ck doctor` and the computer's page in Alfonso show the request and what to do if it wasn't you. The vault itself neither approves nor stops a request.
 
 **A new computer that nobody could approve** finishes joining your account by itself while the vault runs.
 
@@ -141,7 +141,7 @@ If two computers have different values for the same key or secret, each goes on 
 
 The vault has two settings. They are in the file `claustrum.jsonc` in the CortexKit config folder: `~/.config/cortexkit/` on macOS and Linux, and `%APPDATA%\cortexkit\` on Windows. Edit it with any text editor. A change applies without a restart.
 
-If CortexKit asks you to approve changed settings (settings approval is on), run `ck config plan` to see the change and `ck config apply <digest>` to approve it.
+If [Settings protection](https://docs.cortexkit.io/how-it-works/settings) is on, approve the change in Alfonso under **Settings → Settings protection**. In a terminal, run `ck config plan` to review the change and see the command to approve it.
 
 ### `/login_sharing`
 

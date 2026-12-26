@@ -186,6 +186,13 @@ fn printed_commands_parse_without_running_them() {
         let markdown = path.extension().is_some_and(|ext| ext == "md");
         let file = path.strip_prefix(root).unwrap().display();
         let source = fs::read_to_string(&path).unwrap().replace("\r\n", "\n");
+        // The vault's parser can't check commands that belong to the core. Keep the
+        // known incomplete examples and the support-only rollback out of public pages.
+        if markdown {
+            for command in ["`ck status`", "`ck module status`", "ck upgrade --undo"] {
+                assert!(!source.contains(command), "{file}: {command}");
+            }
+        }
         let found = examples(&source, markdown);
         if markdown || !found.is_empty() {
             eprintln!("{file}: {}", found.len());

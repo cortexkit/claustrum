@@ -1980,7 +1980,7 @@ card shows the computer, the plugin's names and display name, and every grant th
 change writes. The wire details are in
 [the wire contract](wire-contract-v1.md#20a-desktop-access-approvals-operatorrequest-operatorrequest_status-accessapprove).
 
-If Approvals goes back to an earlier copy of its store (`ck upgrade --undo` or a restored backup), the vault sends its open approval cards again by itself once Approvals runs; you need to do nothing.
+If Approvals goes back to an earlier copy of its store, the vault sends its open approval cards again when Approvals starts. You need to do nothing.
 
 Limits to know:
 
@@ -2062,7 +2062,7 @@ unknown or revoked handle is a uniform `not_found`.
 On Linux, both `ck-claustrum` and `ck-auth` make themselves non-dumpable before processing
 arguments or loading credentials, and refuse to start if that fails. This also makes
 `/proc/<pid>/exe`, `fd/`, `environ` and `maps` unreadable to same-user processes, so
-`ck module status` reports the running image as `not readable (non-dumpable)`; that is
+`ck module status claustrum` reports the running image as `not readable (non-dumpable)`; that is
 expected, not a failed deployment. On Windows both binaries replace their process DACL at
 the same point. On macOS the hardened-runtime signature does this job.
 
@@ -3228,8 +3228,8 @@ open the wrap for the database's master key and adopts them as the vault's kept 
 key if they differ from the database's confirmed key. Those words then protect future
 copies too. In contrast, if you restore in place and open with the existing master key
 without running `recover`, the vault can rewrite the wrap from the restored database's
-confirmed key. The same happens when `ck upgrade --undo` puts the store back that was there
-before the update. From v0.7.0 on the vault says so then: `ck auth status` and the detail of its health read
+confirmed key. The same happens if you restore the store from before an update.
+From v0.7.0 on, `ck auth status` and the health details say
 "The recovery key with the ID … counts again, because an earlier state of the vault was put
 back", with `earlier_recovery_key_counts: true` in `ck auth status --json`, until you make a new
 key. The note is the file `recovery/earlier-key-counts`, and the log has one warning. If you
@@ -3768,11 +3768,11 @@ schema (for example a non-boolean `login_sharing`) are invalid.
 
 When the subc daemon offers its config gate, the vault declares the schema and user
 file path on each connection. The daemon validates edits against that schema and
-delivers configuration before the vault starts federation. Until someone stamps the
-daemon's configuration (`ck config stamp`, approved on the desktop), the gate
-serves the file as it is on disk. After stamping, a file edit is only a proposal.
-Run `ck config plan`, review the proposed change, then use `ck config apply <digest>`
-and approve it on the desktop. The vault applies the file bytes delivered by the
+delivers configuration before the vault starts federation. With Settings protection off,
+the gate serves the file as it is on disk. Turn protection on with `ck config protect on`.
+From then on, a file edit is only a proposal. Review and approve it in Alfonso under
+**Settings → Settings protection**, or run `ck config plan` and follow its instructions.
+The vault applies the file bytes delivered by the
 gate, not the daemon's computed effective value. If the gate refuses delivery, the
 vault retains its last applied setting rather than reading the file.
 

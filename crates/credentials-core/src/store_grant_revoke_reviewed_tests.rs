@@ -748,8 +748,9 @@ fn a_named_pair_is_removed_although_it_was_accepted_after_the_request() {
         }
         let request = reviewed_request("newer", GRANT);
         assert_eq!(
-            outcome(&confirmed(run(&store, &request, Some(MACHINE), NOW))),
-            if narrowed { "not_found" } else { "revoked" }
+            run(&store, &request, Some(MACHINE), NOW),
+            GrantRevokeApplication::AwaitingProof,
+            "a signed removal goes to the other computers"
         );
         assert_eq!(effective_grants(&store), Vec::<String>::new());
         assert_eq!(

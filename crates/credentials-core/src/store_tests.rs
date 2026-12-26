@@ -621,9 +621,8 @@ fn a_store_ahead_of_this_binary_refuses_to_migrate() {
              cannot tell which of ck-auth and ck-claustrum is behind: {rendered}"
     );
     assert!(
-        rendered.contains("ck-auth") && rendered.contains("ck-claustrum"),
-        "the refusal must name both artifacts, since the fix is to rebuild them \
-             from one revision: {rendered}"
+        rendered.contains("ck upgrade"),
+        "the refusal must say what to do: {rendered}"
     );
     let _ = std::fs::remove_dir_all(root);
 }
@@ -2180,12 +2179,13 @@ fn held_detected_plans_keep_first_observation_and_clear_atomically_on_refresh() 
 #[test]
 fn held_detected_plans_are_removed_with_replacement_and_removal() {
     let (_root, store) = tmp_store(203);
-    store.create("oauth:anthropic", &oauth_record()).unwrap();
+    let mut login = oauth_record();
+    login.identity.account_id = Some("the-account".into());
+    store.create("oauth:anthropic", &login).unwrap();
     let record = store.get("oauth:anthropic").unwrap();
     hold_test_plan(&store, &record);
     assert_eq!(held_plan_rows(&store), 1);
-    let mut replacement = record.clone();
-    replacement.identity.account_id = Some("another-account".into());
+    let replacement = record.clone();
     store
         .overwrite_unconditional_audited(
             "oauth:anthropic",

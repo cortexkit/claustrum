@@ -3459,7 +3459,15 @@ mod connectors_contract {
                 json!({"provider":"anthropic"}),
             ),
             ("oauth:cursor", "cursor", json!(null)),
-            ("oauth:google", "google", json!(null)),
+            (
+                "oauth:google",
+                "google",
+                if credentials_core::catalog::new_sign_in_offered("oauth:google") {
+                    json!({"provider":"google"})
+                } else {
+                    json!(null)
+                },
+            ),
             // The vault knows the address of a hosted server, and `login.start` takes none.
             (
                 "oauth:linear",

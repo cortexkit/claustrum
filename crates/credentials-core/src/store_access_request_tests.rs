@@ -151,7 +151,8 @@ fn access_request_canonicalizes_op_defaults_and_commits_statement_hold_and_audit
     assert_eq!(first.expires_at_ms, expires);
     assert_eq!(
         enrollment_expiry(&store, &pending),
-        ("pending".to_owned(), expires)
+        ("pending".to_owned(), expires + 3_600_000),
+        "the plugin's request outlives the card by an hour"
     );
     store.with_raw_conn(|conn| {
         conn.query_row("SELECT state, card_state, elicitation_id, op_bytes, op_sha256, statement_bytes, statement_sha256, enrollment_request_id, requester_actor FROM access_requests WHERE request_key = ?1", [KEY], |row| {

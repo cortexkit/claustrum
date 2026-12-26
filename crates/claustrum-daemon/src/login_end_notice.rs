@@ -244,7 +244,7 @@ mod tests {
         let root = support::temp_root("login-end-notice");
         let stand_in = SharedCallosumStandIn::start(&root).await;
         for method in ["notice.post", "notice.resolve"] {
-            stand_in.answer("prefrontal", method, Reply::Ok(json!({"id": 1})));
+            stand_in.answer(support::TARGET_MODULE, method, Reply::Ok(json!({"id": 1})));
         }
         let client =
             OutboundClient::for_daemon(stand_in.connection_file(), "claustrum", Some("nonce"));

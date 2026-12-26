@@ -659,7 +659,7 @@ mod tests {
     }
 
     #[test]
-    fn token_end_health_names_the_reason_when_no_summary_fits() {
+    fn token_end_health_still_says_what_is_wrong_when_the_id_does_not_fit() {
         let id = "a".repeat(HEALTH_SUMMARY_MAX_CHARS);
         let ModuleControlResponse::HealthCheck {
             detail, summary, ..
@@ -667,7 +667,10 @@ mod tests {
         else {
             panic!("expected a health report");
         };
-        assert!(summary.is_none());
+        assert_eq!(
+            summary.as_deref(),
+            Some("A Claude login ends soon. To see which one, run `ck auth status`")
+        );
         assert_eq!(
             detail.as_deref(),
             Some("1 Claude login token(s) ending soon")

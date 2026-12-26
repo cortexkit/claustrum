@@ -261,9 +261,13 @@ mod tests {
             .as_deref(),
             Some("oauth:anthropic:account2")
         );
-        // Snowflake ids name the account, and Google's Gemini CLI takes no new sign-in.
+        // Snowflake ids name the account, so there is no other name for one.
         assert_eq!(free("oauth:snowflake:acme", "snowflake", &[]), None);
-        assert_eq!(free("oauth:google", "google", &[]), None);
+        // Gemini CLI's login gets one only while a new sign-in with it is offered.
+        assert_eq!(
+            free("oauth:google", "google", &[]).is_some(),
+            crate::catalog::new_sign_in_offered("oauth:google")
+        );
     }
 
     #[test]

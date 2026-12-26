@@ -30,6 +30,8 @@
 //! - `mcp_granted_scopes` (plaintext) — a copy of the sealed grant of an MCP sign-in,
 //!   for a terminal without the master key.
 //! - `signed_in_at_ms` — when a person's OAuth sign-in was saved; NULL if unknown.
+//! - `refresh_adapter` (plaintext) — a copy of the renewal adapter's name in the sealed
+//!   record, which says whose login it is; empty without one, NULL until it was noted.
 //!
 //! ## Fail-closed, never-panic
 //!

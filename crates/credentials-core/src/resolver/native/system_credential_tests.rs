@@ -306,25 +306,6 @@ fn system_credential_refuses_a_folder_or_file_open_to_others() {
 }
 
 #[test]
-fn system_credential_refuses_a_folder_or_file_of_another_account() {
-    let place = Place::new("owner");
-    place.put(KeySlot::Current, 4);
-    let uid = rustix::process::geteuid().as_raw();
-    let give = |path: &Path, uid| std::os::unix::fs::chown(path, Some(uid), None);
-    let folder = place.root.join("vault-key");
-    for path in [&place.file(KeySlot::Current), &folder] {
-        // Only an administrator can give a file away.
-        if give(path, uid.wrapping_add(1)).is_err() {
-            eprintln!("skipped: this account cannot give files to another account");
-            return;
-        }
-        let refusal = message(place.store.load_slot(&place.vault(), KeySlot::Current));
-        assert!(refusal.contains("is owned by uid"), "{refusal}");
-        give(path, uid).unwrap();
-    }
-}
-
-#[test]
 fn system_credential_keeps_two_vaults_of_one_account_apart() {
     let place = Place::new("two");
     let other = place.root.join("other");

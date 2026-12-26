@@ -86,6 +86,8 @@ samples the supplied clock **inside** the fenced write. The daemon supplies
 `callosum_fleet::now_ms`. If the guard needs keys, it loads keys outside the
 transaction and samples anew when entering the transaction that can accept. A
 batch of re-evaluations in one transaction shares that transaction's sample.
+The delivery window is not judged by that sample but by the container's first arrival
+(`fleet_record_arrivals`), so a held grant can be accepted after its window.
 
 | Acceptance path into `fleet_accepted_grants` | Held result and what re-evaluates it |
 | --- | --- |

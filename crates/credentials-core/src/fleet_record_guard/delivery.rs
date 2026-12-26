@@ -234,12 +234,25 @@ pub(super) fn app_id(subject: &str) -> Option<&str> {
     (!id.is_empty() && !id.starts_with('0') && id.bytes().all(|c| c.is_ascii_digit())).then_some(id)
 }
 
+/// The container that a delivery has just brought.
+#[derive(Clone, Copy)]
+pub(super) struct Delivered<'a> {
+    pub hash: &'a str,
+    /// When these bytes first arrived here.
+    pub arrived_at: u64,
+    /// Whether the record wasn't held before.
+    pub first: bool,
+}
+
+/// Evaluate a held record again with what the vault knows now.
+///
+/// Whether a grant came in time is decided by the first arrival of its container, not by the
+/// time of this look: the vault may have needed until now to be able to check it.
 pub(super) fn settle_held(
     tx: &FleetRecordTransaction<'_, '_>,
     key: &RecordKey,
     env: &super::Evaluation<'_>,
-    delivered: Option<&str>,
-    first_late: bool,
+    delivered: Option<Delivered<'_>>,
 ) -> rusqlite::Result<Option<RecordAnswer>> {
     let mut earliest = None;
     let mut bad_delivery = false;
@@ -247,6 +260,9 @@ pub(super) fn settle_held(
     let mut final_candidate = None;
     let mut secret = secret_delivery::Candidates::default();
     let accepted_before = env.accepted_before(key);
+    let first = delivered.is_some_and(|delivered| delivered.first);
+    let seen_at = delivered.map_or(env.now, |delivered| delivered.arrived_at);
+    let delivered = delivered.map(|delivered| delivered.hash);
     let containers = tx.containers(key)?;
     for container in &containers {
         let record =
@@ -262,18 +278,31 @@ pub(super) fn settle_held(
         };
         let is_secret = payload.as_ref().is_some_and(secret_delivery::is_secret);
         if is_secret {
-            secret.deadline = record.header.deliver_until_ms;
+            secret.any = true;
         }
+        let late = match &record.record {
+            Record::Grant(grant) => {
+                let arrived = tx.note_record_arrival(&container.hash, grant, seen_at)?;
+                !accepted_before && arrived > grant.deliver_until_ms
+            }
+            _ => false,
+        };
+        // A permission that has ended by itself meanwhile isn't given any more.
+        let ended = !accepted_before
+            && payload
+                .as_ref()
+                .and_then(GrantPayload::expires_at_ms)
+                .is_some_and(|end| i64::try_from(env.now).map_or(true, |now| now > end));
         let waiting = if env.fleet.is_empty() {
             "no_current_fleet"
         } else if record.header.fleet_id != env.fleet {
             "fleet_mismatch"
         } else if let Some(keys) = env.keys {
+            // The verifier only knows the time of this look. Lateness is judged here instead.
             let past_deadline = record
                 .header
                 .deliver_until_ms
                 .is_some_and(|end| env.now > end);
-            let late = past_deadline && !accepted_before;
             let result = records::verify(
                 &container.bytes,
                 &records::Context {
@@ -301,6 +330,7 @@ pub(super) fn settle_held(
                         verified,
                         payload,
                         late,
+                        ended,
                     ));
                     continue;
                 }
@@ -334,59 +364,56 @@ pub(super) fn settle_held(
             "keybook_unavailable"
         };
         if is_secret {
-            secret.waiting.get_or_insert(container);
+            secret.waiting.get_or_insert((container, late || ended));
         }
         earliest.get_or_insert_with(|| answer(waiting));
     }
-    if let Some(deadline) = secret.deadline {
+    if secret.any {
         for hash in &secret.rejected {
             tx.invalidate_rejected_secret_answer(key, hash)?;
         }
-        let current = if let Some((hash, header, raw, verified, payload, late)) = verified_candidate
-        {
-            let (Record::Grant(grant), Some(payload), Some(payload_bytes)) =
-                (verified.record, payload, verified.payload)
-            else {
-                return Err(rusqlite::Error::InvalidQuery);
-            };
-            if late || first_late {
-                let reason = if first_late {
-                    "window_ended"
-                } else {
-                    "expired"
+        let current =
+            if let Some((hash, header, raw, verified, payload, late, ended)) = verified_candidate {
+                let (Record::Grant(grant), Some(payload), Some(payload_bytes)) =
+                    (verified.record, payload, verified.payload)
+                else {
+                    return Err(rusqlite::Error::InvalidQuery);
                 };
-                secret_delivery::finalize(tx, key, hash, reason)?
+                if late || ended {
+                    let reason = if first && late {
+                        "window_ended"
+                    } else {
+                        "expired"
+                    };
+                    secret_delivery::finalize(tx, key, hash, reason)?
+                } else {
+                    secret_delivery::settle_verified(
+                        tx,
+                        env,
+                        &secret,
+                        secret_delivery::VerifiedSecret {
+                            header: &header,
+                            record_bytes: raw,
+                            grant,
+                            payload,
+                            payload_bytes,
+                            hash,
+                        },
+                    )?
+                }
+            } else if let Some((waiting, _)) = secret.waiting.filter(|(_, over)| *over) {
+                secret_delivery::finalize(tx, key, &waiting.hash, "expired")?
+            } else if let Some((hash, refusal)) = final_candidate {
+                tx.finalize(key, hash, &refusal)?;
+                refusal
+            } else if let Some(current) =
+                earliest.or_else(|| secret.removed.then(|| answer("signer_removed")))
+            {
+                tx.update_answer(key, &current)?;
+                current
             } else {
-                secret_delivery::settle_verified(
-                    tx,
-                    env,
-                    &secret,
-                    secret_delivery::VerifiedSecret {
-                        header: &header,
-                        record_bytes: raw,
-                        grant,
-                        payload,
-                        payload_bytes,
-                        hash,
-                    },
-                )?
-            }
-        } else if let Some(waiting) = secret
-            .waiting
-            .filter(|_| first_late || (env.now > deadline && !accepted_before))
-        {
-            secret_delivery::finalize(tx, key, &waiting.hash, "expired")?
-        } else if let Some((hash, refusal)) = final_candidate {
-            tx.finalize(key, hash, &refusal)?;
-            refusal
-        } else if let Some(current) =
-            earliest.or_else(|| secret.removed.then(|| answer("signer_removed")))
-        {
-            tx.update_answer(key, &current)?;
-            current
-        } else {
-            return Ok(bad_delivery.then(|| answer("signature_invalid")));
-        };
+                return Ok(bad_delivery.then(|| answer("signature_invalid")));
+            };
         return Ok(Some(if bad_delivery {
             answer("signature_invalid")
         } else if secret.removed_delivery {
@@ -395,7 +422,8 @@ pub(super) fn settle_held(
             current
         }));
     }
-    let current = if let Some((hash, header, raw, verified, payload, late)) = verified_candidate {
+    let current = if let Some((hash, header, raw, verified, payload, late, _)) = verified_candidate
+    {
         let unresolved_group = payload.as_ref().is_some_and(|payload| {
             payload
                 .rows()
@@ -403,8 +431,8 @@ pub(super) fn settle_held(
                 .flat_map(|row| row.groups())
                 .any(|g| env.vocabulary.find_group(&g.id, &g.digest).is_none())
         });
-        // For a late grant the verifier ran without its early window check,
-        // so signature, time sanity and detached payload all passed first.
+        // After the deadline the verifier runs without its window check, so for a late grant
+        // the signature, the issue time and the detached payload have all passed.
         let superseded = header.kind == Kind::Grant && tx.proposal_record_superseded(key)?;
         let mut settled = if superseded {
             answer("record_conflict")

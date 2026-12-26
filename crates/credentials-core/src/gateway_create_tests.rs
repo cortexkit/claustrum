@@ -768,6 +768,7 @@ fn store_at_descriptor_schema_upgrades_to_gateway_settings_and_conserves_every_r
             "fleet_own_key_history",
             "fleet_paused_fleets",
             "fleet_peer_key_versions",
+            "fleet_record_arrivals",
             "fleet_record_containers",
             "fleet_record_removals",
             "fleet_removal_receipts",

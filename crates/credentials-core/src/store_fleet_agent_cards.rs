@@ -512,16 +512,19 @@ fn store_error(_: impl std::error::Error) -> SecretError {
 }
 
 impl EncryptedStore {
-    /// Close cards past their deadline, note a finished feed read and, when it is due, delete
+    /// Close cards past their deadline whose answer isn't held for its check, note a finished feed read and, when it is due, delete
     /// one step of long closed cards.
     pub fn sweep_agent_card_filings(&self, now: i64, feed_read: bool) -> Result<(), SecretError> {
         let clean = self.closed_card_step_due(now);
         let finished = self
             .fenced_write(|tx| {
                 tx.execute(
-                    "UPDATE secret_agent_cards SET active=0 WHERE active=1 AND
-                    (COALESCE(answer_until_ms,expires_at_ms)<=?1 OR
-                     fleet_id IS NOT (SELECT value FROM settings WHERE name=?2))",
+                    concat!(
+                        "UPDATE secret_agent_cards SET active=0 WHERE active=1 AND
+                        ((COALESCE(answer_until_ms,expires_at_ms)<=?1 AND NOT ",
+                        answers::answer_is_held!("secret_agent_cards"),
+                        ") OR fleet_id IS NOT (SELECT value FROM settings WHERE name=?2))"
+                    ),
                     params![now, CURRENT_FLEET_SETTING],
                 )?;
                 answers::close_ended_answers(tx, now)?;

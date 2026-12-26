@@ -9,7 +9,9 @@ use credentials_core::{
     },
     federation::{is_lower_hex_16_bytes, is_lower_hex_sha256},
     fleet_record_guard::{FleetKeyBook, FleetRecordGuard, KeyBookSnapshot},
-    store::fleet_records::{DeviceObservation, DeviceSnapshot, LocalDeviceObservation, PeerKey},
+    store::fleet_records::{
+        DeviceObservation, DeviceSnapshot, LeftOut, LocalDeviceObservation, PeerKey,
+    },
     EncryptedStore,
 };
 use ring::digest::{digest, SHA256};
@@ -53,8 +55,8 @@ pub(super) fn reconcile(
 }
 
 fn decode_snapshot(devices: &Value, peers: &Value, observed_at_ms: u64) -> Option<KeyBookSnapshot> {
-    let devices = decode_devices(devices)?;
-    let (paired_boxes, peer_versions) = decode_peers(peers, observed_at_ms)?;
+    let mut devices = decode_devices(devices)?;
+    let (paired_boxes, peer_versions) = decode_peers(peers, observed_at_ms, &mut devices.left_out)?;
     Some(KeyBookSnapshot {
         devices,
         paired_boxes,
@@ -95,6 +97,15 @@ impl Approval {
         self.approval_key_source == Source::Vouched
     }
 }
+
+/// Whether this version knows what a device of this class may sign. Connected Devices can list a
+/// class that is newer than this vault. Only that device is left out then: its signatures don't
+/// count, and the other rows do. `LeftOut` says what else follows.
+fn known_class(class: &str) -> bool {
+    matches!(class, "computer" | "phone" | "app" | "sim" | "unknown")
+}
+
+const APPROVAL_KEY_FINGERPRINT: &str = "approval_key_fingerprint";
 
 fn refuse_or_list<'a>(body: &'a Value, list: &str) -> Option<&'a Vec<Value>> {
     if body.get("code").is_some() || body.get("error").is_some() {
@@ -166,6 +177,7 @@ pub(super) fn decode_devices(body: &Value) -> Option<DeviceSnapshot> {
     let removed_from_account = decode_removed_from_account(body)?;
     let mut identities = BTreeSet::new();
     let mut devices = Vec::new();
+    let mut left_out = LeftOut::default();
     for row in rows {
         let fingerprint = row.get("fingerprint")?.as_str()?;
         let pairing = row.get("pairing_id")?.as_str()?;
@@ -173,12 +185,11 @@ pub(super) fn decode_devices(body: &Value) -> Option<DeviceSnapshot> {
         if !is_lower_hex_16_bytes(fingerprint)
             || !identities.insert(fingerprint)
             || pairing.is_empty()
-            || !matches!(class, "computer" | "phone" | "app" | "sim" | "unknown")
         {
             return None;
         }
         if [
-            "approval_key_fingerprint",
+            APPROVAL_KEY_FINGERPRINT,
             "approval_key_source",
             "vouched_by",
             "fleet_records",
@@ -189,6 +200,13 @@ pub(super) fn decode_devices(body: &Value) -> Option<DeviceSnapshot> {
         .iter()
         .all(|member| row.get(member).is_none())
         {
+            continue;
+        }
+        if !known_class(class) {
+            let key = row.get(APPROVAL_KEY_FINGERPRINT).and_then(Value::as_str);
+            left_out
+                .approval_keys
+                .insert(key.filter(|key| is_lower_hex_sha256(key)).map(Into::into));
             continue;
         }
         let approval = Approval::deserialize(row).ok()?;
@@ -245,6 +263,7 @@ pub(super) fn decode_devices(body: &Value) -> Option<DeviceSnapshot> {
         devices,
         self_app,
         removed_from_account,
+        left_out,
     })
 }
 
@@ -255,7 +274,11 @@ struct FleetRecordKey {
     version: String,
 }
 
-fn decode_peers(body: &Value, observed_at: u64) -> Option<(BTreeSet<String>, Vec<PeerKey>)> {
+fn decode_peers(
+    body: &Value,
+    observed_at: u64,
+    left_out: &mut LeftOut,
+) -> Option<(BTreeSet<String>, Vec<PeerKey>)> {
     let mut fingerprints = BTreeSet::new();
     let mut boxes = BTreeSet::new();
     let mut versions = Vec::new();
@@ -268,13 +291,15 @@ fn decode_peers(body: &Value, observed_at: u64) -> Option<(BTreeSet<String>, Vec
             .get("class")
             .map(Value::as_str)
             .unwrap_or(Some("unknown"))?;
-        if !matches!(class, "computer" | "phone" | "app" | "sim" | "unknown") {
-            return None;
-        }
         let Some(box_id) = row.get("machine_id") else {
             continue;
         };
-        let box_id = box_id.as_str().filter(|id| is_lower_hex_16_bytes(id))?;
+        let box_id = box_id.as_str().filter(|id| is_lower_hex_16_bytes(id));
+        if !known_class(class) {
+            left_out.computers.insert(box_id.map(Into::into));
+            continue;
+        }
+        let box_id = box_id?;
         if class != "computer" {
             continue;
         }
@@ -308,4 +333,95 @@ fn decode_peers(body: &Value, observed_at: u64) -> Option<(BTreeSet<String>, Vec
         }
     }
     Some((boxes, versions))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    const FIRST: &str = "0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a";
+    const SECOND: &str = "0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b";
+    const THIRD: &str = "0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c";
+
+    fn device(fingerprint: &str, class: &str, key: &str) -> Value {
+        json!({"fingerprint": fingerprint, "pairing_id": "pairing", "class": class,
+            "approval_key_fingerprint": key, "approval_key_source": "self",
+            "fleet_records": true, "fleet_since_ms": 5})
+    }
+
+    fn peer(fingerprint: &str, class: &str, machine: Value) -> Value {
+        json!({"fingerprint": fingerprint, "class": class, "machine_id": machine,
+            "key_record": {"keys": {"fleet_record_ed25519":
+                {"pub": "0d".repeat(32), "version": "1"}}}})
+    }
+
+    /// Connected Devices lists a class that is newer than this vault. The rest of the key book
+    /// stays usable, and the vault knows who is missing from it.
+    #[test]
+    fn a_device_of_an_unknown_class_is_left_out_alone() {
+        let key = "0e".repeat(32);
+        let devices = json!({"devices": [
+            device(FIRST, "phone", &"0f".repeat(32)),
+            device(SECOND, "tablet", &key),
+            // It has members that this version can't read.
+            {"fingerprint": THIRD, "pairing_id": "pairing", "class": "watch",
+             "approval_key_fingerprint": {"new": "form"}, "vouched_by": 7},
+        ]});
+        let peers = json!({"peers": [
+            peer(FIRST, "computer", json!(FIRST)),
+            peer(SECOND, "server", json!(SECOND)),
+            peer(THIRD, "server", json!({"new": "form"})),
+        ]});
+        let book = decode_snapshot(&devices, &peers, 9).unwrap();
+        assert_eq!(book.devices.devices.len(), 1);
+        assert_eq!(book.devices.devices[0].device_fingerprint, FIRST);
+        assert_eq!(book.paired_boxes, BTreeSet::from([FIRST.to_owned()]));
+        assert_eq!(book.peer_versions.len(), 1);
+        assert_eq!(book.peer_versions[0].box_id, FIRST);
+        assert_eq!(
+            book.devices.left_out,
+            LeftOut {
+                computers: BTreeSet::from([None, Some(SECOND.to_owned())]),
+                approval_keys: BTreeSet::from([None, Some(key)]),
+            }
+        );
+    }
+
+    /// Without a key and without a machine id it can't have signed anything.
+    #[test]
+    fn an_unknown_class_without_a_key_isnt_noted() {
+        let devices = json!({"devices": [
+            {"fingerprint": FIRST, "pairing_id": "pairing", "class": "tablet"}]});
+        let peers = json!({"peers": [{"fingerprint": FIRST, "class": "tablet"}]});
+        let book = decode_snapshot(&devices, &peers, 9).unwrap();
+        assert_eq!(book.devices.left_out, LeftOut::default());
+    }
+
+    /// Only a class is allowed to be new. What a row of a known class says must be right, and
+    /// every row must name its device and pairing.
+    #[test]
+    fn a_wrong_row_still_refuses_the_whole_reply() {
+        let key = "0e".repeat(32);
+        let good = device(FIRST, "phone", &key);
+        let none = json!({"peers": []});
+        for bad in [
+            device(FIRST, "tablet", &key),
+            device("short", "tablet", &key),
+            device(SECOND, "computer", &key),
+            json!({"fingerprint": SECOND, "class": "tablet"}),
+            json!({"fingerprint": SECOND, "pairing_id": "pairing", "class": 3}),
+        ] {
+            let devices = json!({"devices": [good, bad]});
+            assert!(decode_snapshot(&devices, &none, 9).is_none(), "{bad}");
+        }
+        let devices = json!({"devices": [good]});
+        for bad in [
+            peer(FIRST, "server", json!(SECOND)),
+            peer(SECOND, "computer", json!("short")),
+        ] {
+            let peers = json!({"peers": [peer(FIRST, "computer", json!(FIRST)), bad]});
+            assert!(decode_snapshot(&devices, &peers, 9).is_none(), "{bad}");
+        }
+    }
 }

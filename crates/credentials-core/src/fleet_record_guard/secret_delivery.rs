@@ -51,10 +51,12 @@ pub(crate) fn is_secret_row(row: &GrantRow) -> bool {
 
 #[derive(Default)]
 pub(super) struct Candidates<'a> {
-    pub deadline: Option<u64>,
+    /// Whether the record asks for a secret at all.
+    pub any: bool,
     pub verified: BTreeSet<&'a str>,
     pub rejected: BTreeSet<&'a str>,
-    pub waiting: Option<&'a HeldContainer>,
+    /// The first container that can't be checked yet, and whether it is already too late for it.
+    pub waiting: Option<(&'a HeldContainer, bool)>,
     pub removed: bool,
     pub removed_delivery: bool,
 }
@@ -161,7 +163,8 @@ pub(super) fn settle_verified(
         record_bytes,
         &grant.payload_digest,
         &payload_bytes,
-        env.now,
+        // The record came in time, and its preparation has the same deadline.
+        env.now.min(grant.deliver_until_ms),
         accepted_before,
     )?
     else {
@@ -213,9 +216,11 @@ pub(super) fn settle_verified(
         }
     }
     let hash = if let Some(request) = prepared.answer_request_id {
-        let hashes = tx.pending_secret_answer_hashes(&request, env.now)?;
+        let hashes = tx.pending_secret_answer_hashes(&request)?;
         match hashes.as_slice() {
             [exact] if candidates.verified.contains(exact.as_str()) => exact.clone(),
+            // The card is over and Approvals has passed on no answer to it.
+            [] if env.now > grant.deliver_until_ms => return finalize(tx, key, hash, "expired"),
             _ => return wait(tx, key, "answer_pending"),
         }
     } else {

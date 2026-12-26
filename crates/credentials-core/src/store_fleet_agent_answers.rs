@@ -441,9 +441,29 @@ fn local_answer(
     Ok(Some(card.expires_at_ms))
 }
 
+/// Whether the signed answer to a card has reached the guard and waits there for its check. The
+/// guard judges it by its arrival, so the card's deadline ends neither the answer nor the card.
+macro_rules! answer_is_held {
+    ($table:literal) => {
+        concat!(
+            "EXISTS (SELECT 1 FROM secret_pending_answers held
+               JOIN secret_prepared_records p ON p.request_id = held.request_id AND p.active = 1
+               JOIN fleet_held_records h ON h.record_id = p.record_id
+                AND h.record_digest = p.record_digest AND h.phase = 'held'
+               JOIN fleet_record_containers c ON c.record_id = p.record_id
+                AND c.record_digest = p.record_digest AND c.container_hash = held.container_hash
+              WHERE held.request_id = ",
+            $table,
+            ".request_id)"
+        )
+    };
+}
+pub(super) use answer_is_held;
+
 /// Close each card whose chosen record ended without being Applied, so the next call files
 /// the next generation without the pause a decline starts. Cards whose answer can no longer be
-/// verified are closed when their answer deadline passes, and expired answers are dropped.
+/// verified are closed when their answer deadline passes, and expired answers are dropped. An
+/// answer that the guard holds stays with its card.
 pub(super) fn close_ended_answers(tx: &Transaction<'_>, now: i64) -> rusqlite::Result<()> {
     tx.execute(
         "UPDATE secret_agent_cards SET active = 0 WHERE active = 1 AND request_id IN (
@@ -456,7 +476,10 @@ pub(super) fn close_ended_answers(tx: &Transaction<'_>, now: i64) -> rusqlite::R
         [],
     )?;
     tx.execute(
-        "DELETE FROM secret_pending_answers WHERE expires_at_ms <= ?1",
+        concat!(
+            "DELETE FROM secret_pending_answers WHERE expires_at_ms <= ?1 AND NOT ",
+            answer_is_held!("secret_pending_answers")
+        ),
         [now],
     )?;
     Ok(())

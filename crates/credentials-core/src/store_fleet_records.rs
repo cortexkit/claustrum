@@ -12,6 +12,22 @@ use super::{
     get_sql_optional_uint, get_sql_uint, sha256_hex_of_bytes, sql_i64, EncryptedStore, StoreOpError,
 };
 
+/// Whether the record of this prepared one has arrived in time and still waits for its check,
+/// maybe long after its delivery window: a secret's record that came late is judged at once.
+macro_rules! prepared_record_waits {
+    ($table:literal) => {
+        concat!(
+            "EXISTS (SELECT 1 FROM fleet_held_records h WHERE h.record_id = ",
+            $table,
+            ".record_id AND h.record_digest = ",
+            $table,
+            ".record_digest AND h.phase = 'held')"
+        )
+    };
+}
+
+#[path = "store_fleet_record_arrivals.rs"]
+mod arrivals;
 #[path = "store_fleet_flow_bindings.rs"]
 pub(crate) mod flow_bindings;
 #[path = "store_flow_install_status.rs"]
@@ -22,6 +38,8 @@ mod grants;
 pub(crate) mod join;
 #[path = "store_fleet_record_keys.rs"]
 mod keys;
+#[path = "store_fleet_left_out.rs"]
+mod left_out;
 #[path = "store_fleet_local_revokes.rs"]
 mod local_revokes;
 pub(super) use local_revokes::{more_grants, Intent};
@@ -52,6 +70,7 @@ pub use keys::{
     DesktopKeyChange, DeviceObservation, DeviceSnapshot, LocalDeviceObservation, PeerKey,
     RemovedKey,
 };
+pub use left_out::LeftOut;
 pub use local_revokes::{LocalRevokeSubmission, PendingLocalRevoke};
 pub use off_target::InertSecretListing;
 pub use secret_catch_up::SecretCatchUpStatus;

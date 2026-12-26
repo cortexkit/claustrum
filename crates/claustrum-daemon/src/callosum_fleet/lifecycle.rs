@@ -8,7 +8,9 @@ use std::{
 };
 
 use credentials_core::{
-    fleet_record_guard::{FleetKeyBook, FleetReport, Recheck, ReportSink, ResultState},
+    fleet_record_guard::{
+        note_early_arrival, FleetKeyBook, FleetReport, Recheck, ReportSink, ResultState,
+    },
     store::fleet_records::{DesktopKeyChange, LocalRevokeSubmission, PendingLocalRevoke},
     EncryptedStore, StoreOpError,
 };
@@ -251,10 +253,13 @@ impl Carrier {
         bytes: &[u8],
     ) -> Value {
         let _serial = self.serial.lock().await;
-        let Some(guard) = surface.fleet_record_guard() else {
-            return transient("machine_id_unavailable");
-        };
         let store = surface.store();
+        let Some(guard) = surface.fleet_record_guard() else {
+            return transient(match note_early_arrival(store, bytes, now_ms()) {
+                Ok(()) => "machine_id_unavailable",
+                Err(_) => "store_error",
+            });
+        };
         let sink = Sink {
             callosum: self.callosum(client),
             surface,

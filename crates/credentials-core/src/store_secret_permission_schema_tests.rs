@@ -270,6 +270,7 @@ fn migration_77_pins_new_table_columns_and_retired_row_shapes() {
                 "fleet_join_card_records",
                 "fleet_join_cards",
                 "fleet_join_keep",
+                "fleet_record_arrivals",
                 "fleet_local_action_removals",
                 "grant_revoke_applications",
                 "grant_revoke_confirmations",

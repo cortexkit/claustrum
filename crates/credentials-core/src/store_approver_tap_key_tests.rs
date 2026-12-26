@@ -24,6 +24,7 @@ fn snapshot(listed: Option<&[u8]>) -> DeviceSnapshot {
             fleet_since_ms: 10,
         }),
         removed_from_account: false,
+        left_out: Default::default(),
     }
 }
 
@@ -436,8 +437,10 @@ fn approver_migration_90_keeps_the_first_key_and_a_second_run_changes_nothing() 
             Blob(envelope),
         ]]
     );
-    // A later migration adds this empty table.
-    assert_eq!(after.remove("login_moves"), Some(vec![]));
+    // Later migrations add these empty tables.
+    for table in ["fleet_record_arrivals", "login_moves"] {
+        assert_eq!(after.remove(table), Some(vec![]));
+    }
     assert_eq!(after, before);
 
     let sqlite = open_sqlite(&descriptor(&path)).unwrap();

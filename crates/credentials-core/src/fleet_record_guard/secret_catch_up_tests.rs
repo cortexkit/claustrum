@@ -27,8 +27,7 @@ async fn forwarded_secret_holds_settle_after_first_current_fleet_receipt_even_ac
     );
 
     let (destination, prepared, payload) = known_secret(7);
-    let mut late = secret_input(8);
-    late.replaces = vec![bot_key.id.clone()];
+    let late = secret_input(8);
     let (late, late_payload) = grant(late, 1, 10);
     let (unprepared, credential_payload) = grant(credential_input(9), 1, UNTIL);
     prepare(&store, &prepared, &payload, None, &destination);
@@ -106,9 +105,9 @@ async fn forwarded_secret_holds_settle_after_first_current_fleet_receipt_even_ac
         ResultState::Refused,
         "not_prepared",
     );
-    assert_answer(held_answer(&store, &late), ResultState::Expired, "expired");
+    // Its window ended while the vault waited for the switch, but it had come in time.
+    assert_eq!(held_answer(&store, &late), applied());
     assert_no_effect(&store, &unprepared);
-    assert_no_effect(&store, &late);
     assert_eq!(
         store.fleet_held_record(&bot_key).unwrap().unwrap().answer,
         applied()

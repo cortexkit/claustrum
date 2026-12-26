@@ -45,6 +45,7 @@ fn verify_published_wire(vectors: &Value) {
                 fleet_since_ms: registered_at,
             }),
             removed_from_account: false,
+            left_out: Default::default(),
         },
         paired_boxes: [machine.to_owned()].into(),
         peer_versions: vectors["keys"]["computers"][machine]

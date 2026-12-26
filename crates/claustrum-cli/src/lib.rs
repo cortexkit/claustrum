@@ -52,7 +52,7 @@
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use claustrum_outbound::{data_home, engram_catalog, login_shared};
+use claustrum_outbound::{admin_refusal::AdminRefusal, data_home, engram_catalog, login_shared};
 #[path = "cli_support/module_secret_cli.rs"]
 mod module_secret_cli;
 #[path = "cli_support/provider_cli.rs"]
@@ -474,12 +474,19 @@ impl CliError {
         }
     }
 
-    fn is_already_exists(&self) -> bool {
+    /// Why the admin op was refused, the same whether the running vault or this command
+    /// itself applied it. `None` when nothing refused the op, or when no reader singles
+    /// this store error out.
+    fn admin_refusal(&self) -> Option<AdminRefusal> {
         match self {
-            Self::Store(StoreOpError::AlreadyExists) => true,
-            Self::RouteRefused(message) => *message == StoreOpError::AlreadyExists.to_string(),
-            _ => false,
+            Self::Store(error) => AdminRefusal::of_store(error),
+            Self::RouteRefused(message) => Some(AdminRefusal::read(message)),
+            _ => None,
         }
+    }
+
+    fn is_already_exists(&self) -> bool {
+        self.admin_refusal() == Some(AdminRefusal::AlreadyExists)
     }
 
     fn exit_code(&self) -> ExitCode {
@@ -4324,9 +4331,13 @@ mod tests {
     #[test]
     fn deposit_already_exists_requires_the_exact_store_error() {
         assert!(CliError::Store(StoreOpError::AlreadyExists).is_already_exists());
-        let message = StoreOpError::AlreadyExists.to_string();
-        assert!(CliError::RouteRefused(message.clone()).is_already_exists());
-        assert!(!CliError::RouteRefused(format!("invalid label: {message}")).is_already_exists());
+        // The body of the error frame a running vault sends for a create that lost to
+        // another one.
+        let frame = br#"{"code":"admin_refused","message":"credential already exists"}"#;
+        let message = route_client::error_reason(frame);
+        assert!(CliError::route_refused(message.clone()).is_already_exists());
+        assert!(!CliError::route_refused(format!("invalid label: {message}")).is_already_exists());
+        assert!(!CliError::RouteIndeterminate(message).is_already_exists());
     }
 
     fn v(args: &[&str]) -> Vec<String> {

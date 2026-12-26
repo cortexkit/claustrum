@@ -18,11 +18,11 @@ use crate::{
     GlobalArgs,
 };
 use base64::Engine;
+use claustrum_outbound::admin_refusal::AdminRefusal;
 use credentials_core::admin_ops::{
     AdminOpBody, SecretHomeTarget, ADMIN_OP_SCHEMA_V1, ADMIN_OP_SCHEMA_V2, ADMIN_OP_SCHEMA_V3,
 };
 use credentials_core::agent_secret::{self, UnusableKeyReason, ValidationError};
-use credentials_core::store::StoreOpError;
 
 const BEARER: &str = "authorization_bearer";
 const NO_TABLES: &str = "no Fonso secret tables yet";
@@ -663,29 +663,21 @@ fn put(global: &GlobalArgs, args: &[String]) -> Result<(), CliError> {
 }
 
 fn explain_put_refusal(error: CliError) -> CliError {
-    let unsupported = StoreOpError::SecretPortUnsupported;
-    if matches!(&error, CliError::Store(StoreOpError::SecretPortUnsupported))
-        || matches!(&error, CliError::RouteRefused(message) if *message == unsupported.to_string())
-    {
-        return CliError::Usage(agent_secret::SECRET_PORT_UNSUPPORTED_MESSAGE.into());
-    }
     use UnusableKeyReason::{PlaceholderText, TooShort, UnsendableCharacter};
-    let reason = match &error {
-        CliError::Store(StoreOpError::SecretKeyUnusable(reason)) => Some(*reason),
-        // The live admin route carries the store refusal in its existing message field.
-        CliError::RouteRefused(message) => [TooShort, PlaceholderText, UnsendableCharacter]
-            .into_iter()
-            .find(|reason| *message == StoreOpError::SecretKeyUnusable(*reason).to_string()),
-        _ => None,
+    let reason = match error.admin_refusal() {
+        Some(AdminRefusal::SecretPortUnsupported) => {
+            return CliError::Usage(agent_secret::SECRET_PORT_UNSUPPORTED_MESSAGE.into());
+        }
+        Some(AdminRefusal::SecretKeyUnusable(reason)) => reason,
+        _ => return error,
     };
     let message = match reason {
-        Some(TooShort) => format!(
+        TooShort => format!(
             "This key is too short. A Fonso can only use service keys with at least {} characters. Nothing was saved. Did you paste the whole key?",
             TooShort.min_length().expect("minimum for a short key")
         ),
-        Some(PlaceholderText) => "This is a placeholder, not a key. Nothing was saved.".into(),
-        Some(UnsendableCharacter) => "This key has a character that can't be sent in a web request, for example a line break or an accent. Nothing was saved.".into(),
-        None => return error,
+        PlaceholderText => "This is a placeholder, not a key. Nothing was saved.".into(),
+        UnsendableCharacter => "This key has a character that can't be sent in a web request, for example a line break or an accent. Nothing was saved.".into(),
     };
     CliError::Usage(message)
 }
@@ -1395,6 +1387,7 @@ fn home_show(global: &GlobalArgs) -> Result<(), CliError> {
 #[cfg(test)]
 mod address_tests {
     use super::*;
+    use credentials_core::store::StoreOpError;
 
     #[test]
     fn an_address_splits_into_the_host_as_data_carries_it_and_the_port() {
@@ -1433,12 +1426,45 @@ mod address_tests {
 
     #[test]
     fn an_approvals_without_ports_is_explained_in_plain_words_on_both_paths() {
-        let refusal = StoreOpError::SecretPortUnsupported;
-        let online = CliError::RouteRefused(refusal.to_string());
-        for error in [CliError::Store(refusal), online] {
+        let online = CliError::RouteRefused("secret_port_unsupported/permanent".into());
+        for error in [CliError::Store(StoreOpError::SecretPortUnsupported), online] {
             assert!(explain_put_refusal(error).to_string().contains(
                 "Approvals on this computer can't show a port yet. Update CortexKit, then try again. Nothing was saved."
             ));
         }
+    }
+
+    #[test]
+    fn a_key_that_can_never_work_is_explained_in_plain_words_on_both_paths() {
+        for (reason, refusal, shown) in [
+            (
+                UnusableKeyReason::TooShort,
+                "secret_key_unusable/permanent: reason=too_short min_length=16",
+                "This key is too short. A Fonso can only use service keys with at least 16 characters.",
+            ),
+            (
+                UnusableKeyReason::PlaceholderText,
+                "secret_key_unusable/permanent: reason=placeholder_text",
+                "This is a placeholder, not a key.",
+            ),
+            (
+                UnusableKeyReason::UnsendableCharacter,
+                "secret_key_unusable/permanent: reason=unsendable_character",
+                "This key has a character that can't be sent in a web request",
+            ),
+        ] {
+            for error in [
+                CliError::Store(StoreOpError::SecretKeyUnusable(reason)),
+                CliError::RouteRefused(refusal.into()),
+            ] {
+                let error = explain_put_refusal(error).to_string();
+                assert!(error.contains(shown), "{error}");
+            }
+        }
+        let unrelated = "store error: secret_port_unsupported/permanent".to_owned();
+        assert!(matches!(
+            explain_put_refusal(CliError::RouteRefused(unrelated.clone())),
+            CliError::RouteRefused(message) if message == unrelated
+        ));
     }
 }

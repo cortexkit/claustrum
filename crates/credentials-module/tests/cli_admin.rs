@@ -67,6 +67,10 @@ mod charge_basis_note_cli;
 #[path = "support/generate_hex_put_cli.rs"]
 mod generate_hex_put_cli;
 
+#[cfg(all(unix, debug_assertions))]
+#[path = "support/create_collision_cli.rs"]
+mod create_collision_cli;
+
 #[path = "support/flow_pin_replace_cli.rs"]
 mod flow_pin_replace_cli;
 
@@ -8937,7 +8941,7 @@ impl ProviderRoutePeer {
                                             }
                                             (FrameType::Response, serde_json::json!({"result":result}))
                                         }
-                                        Err(error) => (FrameType::Error, serde_json::json!({"message":error.to_string()})),
+                                        Err(error) => (FrameType::Error, serde_json::json!({"code":"admin_refused","message":claustrum_daemon::test_access::admin_refusal_message(error)})),
                                     }
                                 }
                             }

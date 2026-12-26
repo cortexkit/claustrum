@@ -1042,12 +1042,10 @@ async fn confirm(
 /// reasons that ordinary use brings up. Another reason has no text.
 fn not_asked_text(reason: &str) -> Option<&'static str> {
     match reason {
-        "no_key" => Some(
-            "The other computer doesn't have this app's approval key yet.",
-        ),
-        "not_connected" => Some(
-            "Alfonso is disconnected on this computer. Try again when it reconnects.",
-        ),
+        "no_key" => Some("The other computer doesn't have this app's approval key yet."),
+        "not_connected" => {
+            Some("Alfonso is disconnected on this computer. Try again when it reconnects.")
+        }
         _ => None,
     }
 }

@@ -66,7 +66,9 @@ pub(crate) async fn next_key() -> io::Result<Key> {
 }
 
 /// The console that shows the line break after a hidden line.
-fn output() -> io::Result<Term> {
+///
+/// Without one, not even a key can be read here, so a sign-in must not wait for a paste.
+pub(crate) fn output() -> io::Result<Term> {
     [Term::stdout(), Term::stderr()]
         .into_iter()
         .find(Term::is_term)

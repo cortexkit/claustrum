@@ -553,14 +553,9 @@ fn browser_callback_wins_without_waiting_for_stdin_to_close() {
     assert_eq!(server.join().unwrap()["code"], "from-browser");
 }
 
-/// After the browser has answered, the operating system can ask for the person's
-/// password in the same terminal. The sign-in must not still be reading there.
-#[test]
-fn a_browser_sign_in_lets_go_of_the_terminal() {
-    use std::fs::File;
-    use std::os::fd::{AsRawFd, FromRawFd};
-
-    let fixture = Fixture::new();
+/// The two ends of a new terminal: the keyboard and the program's input.
+fn terminal_pair() -> (std::fs::File, std::fs::File) {
+    use std::os::fd::FromRawFd;
     let (mut master_fd, mut slave_fd) = (-1, -1);
     // SAFETY: both output pointers are valid; optional arguments request defaults.
     assert_eq!(
@@ -576,8 +571,33 @@ fn a_browser_sign_in_lets_go_of_the_terminal() {
         0
     );
     // SAFETY: openpty returned two distinct owned descriptors.
-    let (mut master, mut terminal) =
-        unsafe { (File::from_raw_fd(master_fd), File::from_raw_fd(slave_fd)) };
+    unsafe {
+        (
+            std::fs::File::from_raw_fd(master_fd),
+            std::fs::File::from_raw_fd(slave_fd),
+        )
+    }
+}
+
+/// Whether `fd` can be read at once, or gets that far within `limit`.
+fn readable(fd: &impl std::os::fd::AsRawFd, limit: Duration) -> bool {
+    let mut poll = libc::pollfd {
+        fd: fd.as_raw_fd(),
+        events: libc::POLLIN,
+        revents: 0,
+    };
+    // SAFETY: poll points to one initialized descriptor.
+    unsafe { libc::poll(&mut poll, 1, limit.as_millis() as i32) == 1 }
+}
+
+/// After the browser has answered, the operating system can ask for the person's
+/// password in the same terminal. The sign-in must not still be reading there.
+#[test]
+fn a_browser_sign_in_lets_go_of_the_terminal() {
+    use std::os::fd::AsRawFd;
+
+    let fixture = Fixture::new();
+    let (mut master, mut terminal) = terminal_pair();
     // It stays an ordinary input, not the child's controlling terminal, whose input
     // would be thrown away when the child exits.
     let command = fixture.command("xai", &["--approve-on", "this", "--browser", "show"]);
@@ -592,17 +612,8 @@ fn a_browser_sign_in_lets_go_of_the_terminal() {
     )
     .unwrap();
 
-    let readable = |fd| {
-        let mut poll = libc::pollfd {
-            fd,
-            events: libc::POLLIN,
-            revents: 0,
-        };
-        // SAFETY: poll points to one initialized descriptor.
-        unsafe { libc::poll(&mut poll, 1, HANG_GUARD.as_millis() as i32) == 1 }
-    };
     // The CLI connects here only after it has taken the browser's answer.
-    assert!(readable(fixture.token_server.as_raw_fd()));
+    assert!(readable(&fixture.token_server, HANG_GUARD));
     master.write_all(b"the next question's answer\n").unwrap();
     fixture.exchange(true).join().unwrap();
     login.finish(true);
@@ -615,6 +626,44 @@ fn a_browser_sign_in_lets_go_of_the_terminal() {
     let mut line = [0; 64];
     let read = terminal.read(&mut line).unwrap();
     assert_eq!(&line[..read], b"the next question's answer\n");
+}
+
+/// Ctrl-D hands over an unfinished line. The sign-in must not wait for the rest of it.
+#[test]
+fn a_browser_sign_in_ends_after_an_unfinished_line_in_the_terminal() {
+    use rustix::termios::{tcgetattr, LocalModes};
+
+    let fixture = Fixture::new();
+    let (mut master, terminal) = terminal_pair();
+    // Typed ahead, so that the test sees it arrive before the CLI can take it.
+    master.write_all(b"half a code\x04").unwrap();
+    assert!(readable(&terminal, HANG_GUARD));
+    let command = fixture.command("xai", &["--approve-on", "this", "--browser", "show"]);
+    let mut login = Login::start_on(command, Stdio::from(terminal.try_clone().unwrap()));
+    let url = login.authorize_url();
+    login.until("then Enter:");
+    let deadline = Instant::now() + HANG_GUARD;
+    while readable(&terminal, Duration::ZERO) {
+        assert!(Instant::now() < deadline, "the unfinished line was not read");
+        thread::sleep(Duration::from_millis(10));
+    }
+    let mut browser = TcpStream::connect(callback_address(&url)).unwrap();
+    write!(
+        browser,
+        "GET /callback?code=from-browser&state={} HTTP/1.1\r\nHost: localhost\r\n\r\n",
+        param(&url, "state")
+    )
+    .unwrap();
+    // The CLI connects here only after it has let go of the terminal.
+    assert!(
+        readable(&fixture.token_server, HANG_GUARD),
+        "the sign-in still waits for the rest of the line"
+    );
+    let server = fixture.exchange(true);
+    login.finish(true);
+    assert_eq!(server.join().unwrap()["code"], "from-browser");
+    let modes = tcgetattr(&terminal).unwrap().local_modes;
+    assert!(modes.contains(LocalModes::ECHO), "typing must show again");
 }
 
 /// The person said no in the browser, so waiting for another answer can't help.
@@ -650,6 +699,64 @@ fn provider_denial_ends_the_sign_in_from_the_browser_or_a_paste() {
             let output = login.finish(false);
             assert!(output.contains(DECLINED), "{provider} {paste}: {output}");
         }
+    }
+}
+
+/// Devin and Snowflake have their own drivers. `--approve-on` decides there too, also on
+/// a computer without a display.
+#[test]
+fn providers_with_their_own_driver_follow_the_chosen_computer() {
+    let account = ["--account", "org-account"];
+    for (provider, account, location) in [
+        ("snowflake", &account[..], "other"),
+        ("snowflake", &account[..], "this"),
+        // Devin's callback port is fixed, so another program can hold it. That's why its
+        // sign-in on this computer isn't tried here.
+        ("devin", &[][..], "other"),
+    ] {
+        let fixture = Fixture::new();
+        let flags = [account, &["--approve-on", location, "--browser", "show"]].concat();
+        let mut command = fixture.command(provider, &flags);
+        if location == "this" {
+            command.env_remove("DISPLAY");
+        }
+        let mut login = Login::start(command);
+        let url = login.authorize_url();
+        login.paste(&format!(
+            "error=access_denied&state={}",
+            param(&url, "state")
+        ));
+        let output = login.finish(false);
+        assert_eq!(
+            output.contains("Approve in the browser on this computer"),
+            location == "this",
+            "{provider} {location}: {output}"
+        );
+        assert_eq!(
+            output.contains("copy the full callback URL from the browser"),
+            location == "other",
+            "{provider} {location}: {output}"
+        );
+    }
+}
+
+#[test]
+fn opening_a_browser_for_another_computer_is_refused_before_anything_opens() {
+    for provider in ["cursor", "devin", "snowflake", "digitalocean", "xai"] {
+        let fixture = Fixture::new();
+        let mut flags = vec!["--approve-on", "other", "--browser", "open"];
+        if provider == "snowflake" {
+            flags.extend(["--account", "org-account"]);
+        }
+        let mut command = fixture.command(provider, &flags);
+        let helpers = fixture.helper_tools(&mut command, false);
+        let output = Login::start(command).finish(false);
+        assert!(
+            output.contains("--browser open requires --approve-on this"),
+            "{provider}: {output}"
+        );
+        assert!(!output.contains("Use this URL"), "{provider}: {output}");
+        assert!(!helpers.exists(), "{provider} started a helper");
     }
 }
 

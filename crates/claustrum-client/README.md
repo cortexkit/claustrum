@@ -122,6 +122,8 @@ transport failures, not classified vault refusals. Signing, public-key reads and
 list of keys for phone alerts also retry transient vault refusals. Retries are bounded, with a 100 ms backoff
 between attempts. Scoped reads return the first error. Each unary attempt has one
 deadline for waiting in the queue, opening the route, and receiving the reply.
+Calls through one `with_consumer` resolver overlap as far as the route's credit allows.
+A resolver made with `new` sends one call at a time.
 Listing failures are row-local: callers should check `undecodable_credentials` and
 `undecodable_grants`, because the library does not log them. A grant tuple with
 a missing, empty or non-string field is skipped and reported there, never turned

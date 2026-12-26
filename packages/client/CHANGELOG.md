@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.27.4
+
+- A watch that ends without a notice is confirmed with the `enrollmentToken` it was opened
+  with, also when the caller has changed its options object since.
+
 ## 0.27.3
 
 - `listScoped` rows carry optional `signedInAtMs`: when a person's sign-in was last

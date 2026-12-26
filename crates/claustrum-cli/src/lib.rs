@@ -2415,19 +2415,19 @@ fn help_verb(verb: &str) -> String {
              payload hash when the row carries one (sign rows carry the plain\n\
              SHA-256 of the signed bytes). Rows without a hash print as before.\n\
              \n\
-             This is where a SUCCESSFUL refresh appears, as refresh_commit. 'ck auth events'\n\
-             records failures only, so read the chain to answer whether a credential is being\n\
-             refreshed at all."
+             This is where a refresh that worked appears, as refresh_commit. 'ck auth events'\n\
+             doesn't show those, so look here to see whether a credential is refreshed."
         }
         "events" => {
             "ck auth events [--limit <N>]\n\
              \n\
-             \x20 --limit <N>  maximum recent events to print; defaults to 20\n\
+             \x20 --limit <N>  print at most this many events, at least 1; defaults to 20\n\
              \n\
              NOTES\n\
              Print recent authentication events: why a credential stopped working. Records a\n\
              consumer's reported provider status (401 vs 403) and refresh failures, neither\n\
-             of which the audit chain can carry.\n\
+             of which the audit chain can carry. A scoped_first_use row is a success: the\n\
+             first time that a program used a credential with its permission.\n\
              \n\
              `applied` says whether the event changed the credential. A report naming a\n\
              record_version the vault had already replaced is a deliberate no-op -- shown\n\

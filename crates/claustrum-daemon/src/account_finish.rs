@@ -259,6 +259,8 @@ struct Watch<S, C> {
     /// By the computer's clock, when the request was new.
     since_ms: Option<i64>,
     due: Due,
+    /// The run that is due looks once more at a file that changed during the last run.
+    once_more: bool,
     /// Answers in a row that said unfinished.
     unfinished: usize,
     /// Answers in a row that said unreachable or failed.
@@ -277,6 +279,7 @@ impl<S: Step, C: Fn() -> i64 + Send> Watch<S, C> {
             seen: None,
             since_ms: None,
             due: Due::default(),
+            once_more: false,
             unfinished: 0,
             failures: 0,
             logged: None,
@@ -304,6 +307,7 @@ impl<S: Step, C: Fn() -> i64 + Send> Watch<S, C> {
         if !self.due.reached(started_ms) {
             return;
         }
+        let once_more = std::mem::take(&mut self.once_more);
         let Some(outcome) = self.step.run().await else {
             if !std::mem::replace(&mut self.missing_logged, true) {
                 tracing::info!(target: "claustrum.account", "the ck account program isn't installed, so a waiting request to join an account isn't finished by itself");
@@ -311,10 +315,17 @@ impl<S: Step, C: Fn() -> i64 + Send> Watch<S, C> {
             return;
         };
         self.note(&outcome, started_ms);
-        // The step itself may write the file, and that is no new request. It can't be the
-        // work of a `ck account login` that a person runs meanwhile: beside one, the step
-        // answers `busy` and is asked again anyway.
+        // The step itself may write the file, and that is no new request. But after an
+        // answer that ends a request, the file can also hold a new one that the step didn't
+        // see: `ck account login` can write it just after the step let go of the old one.
+        // Nothing tells the two apart without reading the file, so the step looks once more.
+        // Only once, because a step that always writes the file would never come to rest.
         if let Ok(modified) = self::modified(&self.request) {
+            if !once_more && self.due.never() && modified.is_some() && modified != self.seen {
+                self.once_more = true;
+                self.since_ms = modified.map(epoch_ms);
+                self.due.at = Some(Instant::now());
+            }
             self.seen = modified;
         }
     }
@@ -334,6 +345,7 @@ impl<S: Step, C: Fn() -> i64 + Send> Watch<S, C> {
             at: modified.map(|_| Instant::now()),
             wall_ms: None,
         };
+        self.once_more = false;
         self.unfinished = 0;
         self.failures = 0;
     }

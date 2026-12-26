@@ -2332,8 +2332,11 @@ ck auth events --limit 100
 WHEN                 CREDENTIAL      KIND                   PRINCIPAL DETAIL     VER  APPLIED
 2026-01-01 07:58:09  apikey:openai   consumer_report_latch  -         401        v3   applied=yes
 2026-01-01 07:57:50  chatgpt:openai  consumer_report_stale  -         401        v5   applied=no
-2026-01-01 06:12:03  oauth:xai       refresh_failed         -         503 status v2   applied=no (62 times, 2026-01-01 06:12:03 to 2026-01-01 07:25:00)
+2026-01-01 07:25:00  oauth:xai       refresh_failed         -         503 status v2   applied=no (62 times, 2026-01-01 06:12:03 to 2026-01-01 07:25:00)
 ```
+
+`WHEN` is the last time that the event was seen, and the newest comes first. A repeated event
+stays in one row, which also gives the count and the first time.
 
 Column widths are measured from the rows, so the header is the only stable way to read a
 column. `PRINCIPAL` is `-` on consumer reports because the read surface does not record one.

@@ -295,7 +295,7 @@ struct InteractiveChoice {
     replace: bool,
 }
 
-/// Best-effort credential inventory for the picker's "logged in" indicators and the
+/// Best-effort credential inventory for the picker's state indicators and the
 /// add-vs-replace prompt: the authenticated `admin.status` read (running daemon or
 /// offline lease). `None` when unavailable (unbootstrapped vault, locked keychain) —
 /// the picker then simply shows no indicators; login itself will surface real errors.
@@ -321,13 +321,30 @@ fn inventory_for_picker(global: &GlobalArgs) -> Option<Vec<(String, String)>> {
     )
 }
 
-/// The ids belonging to one login provider: the default id and its labeled accounts.
-fn provider_ids<'a>(inventory: &'a [(String, String)], default_id: &str) -> Vec<&'a str> {
+/// The ids and states belonging to one login provider: the default id and its labeled
+/// accounts, also those that no longer work, because a new login can replace them.
+fn provider_logins<'a>(
+    inventory: &'a [(String, String)],
+    default_id: &str,
+) -> Vec<(&'a str, &'a str)> {
     inventory
         .iter()
-        .map(|(id, _)| id.as_str())
-        .filter(|id| *id == default_id || id.starts_with(&format!("{default_id}:")))
+        .map(|(id, state)| (id.as_str(), state.as_str()))
+        .filter(|(id, _)| *id == default_id || id.starts_with(&format!("{default_id}:")))
         .collect()
+}
+
+/// A provider's line in the picker, with what is already saved for it.
+fn picker_line(name: &str, logins: &[(&str, &str)]) -> String {
+    let badge = match logins {
+        [] => return name.to_owned(),
+        [(_, "active")] => "logged in",
+        [(_, "retired")] => "signed out",
+        [(_, "needs_reauth")] => "needs signing in again",
+        [_] => "can't be read",
+        more => return format!("{name}  ● {} accounts", more.len()),
+    };
+    format!("{name}  ● {badge}")
 }
 
 pub(super) fn sign_in_warning_text(warning: &SignInWarning) -> String {
@@ -430,12 +447,7 @@ fn pick_login_interactively(
     let items: Vec<String> = combined_rows
         .iter()
         .map(|(_key, name, default_id)| {
-            let ids = provider_ids(&inventory, default_id);
-            match ids.len() {
-                0 => name.to_string(),
-                1 => format!("{name}  ● logged in"),
-                n => format!("{name}  ● {n} accounts"),
-            }
+            picker_line(name, &provider_logins(&inventory, default_id))
         })
         .collect();
 
@@ -461,7 +473,10 @@ fn pick_login_interactively(
     }
     google_login::validate_client_flags(args, provider)?;
     let default_id = default_id.as_str();
-    let existing = provider_ids(&inventory, default_id);
+    let existing: Vec<&str> = provider_logins(&inventory, default_id)
+        .into_iter()
+        .map(|(id, _)| id)
+        .collect();
 
     if existing.is_empty() {
         // Carry the picked row's default id so the dispatch keys on the credential
@@ -1698,6 +1713,73 @@ fn logout_id(global: &GlobalArgs, id: &str) -> Result<(), CliError> {
 #[cfg(test)]
 mod login_regressions {
     use super::*;
+
+    #[test]
+    fn the_picker_says_logged_in_only_for_a_login_that_works() {
+        use credentials_core::{
+            record::CredentialKind, resolver::KeySource, test_support::TestTempDir, VaultRecord,
+        };
+
+        let root = TestTempDir::new("login-picker-states");
+        let global = GlobalArgs {
+            data_dir: root.join("vault"),
+            key_source: KeySource::OperatorPath {
+                path: root.join("master.key"),
+            },
+            subc_conn: None,
+        };
+        crate::run_args(
+            vec![
+                "bootstrap".into(),
+                "--data-dir".into(),
+                global.data_dir.display().to_string(),
+                "--key-path".into(),
+                root.join("master.key").display().to_string(),
+            ],
+            "test",
+        )
+        .unwrap();
+        let store = crate::open_for_admin(&global, false).unwrap();
+        for id in [
+            "apikey:zai",
+            "apikey:deepseek",
+            "apikey:openai",
+            "apikey:xai",
+            "apikey:xai:work",
+        ] {
+            let record =
+                VaultRecord::new_static(CredentialKind::ApiKey, "test", b"k".to_vec(), None);
+            store.create(id, &record).unwrap();
+        }
+        store.invalidate("apikey:openai").unwrap();
+        drop(store);
+        logout_id(&global, "apikey:deepseek").unwrap();
+        logout_id(&global, "apikey:xai").unwrap();
+
+        let inventory = inventory_for_picker(&global).unwrap();
+        for (id, line) in [
+            ("apikey:zai", "Name  ● logged in"),
+            ("apikey:deepseek", "Name  ● signed out"),
+            ("apikey:openai", "Name  ● needs signing in again"),
+            ("apikey:xai", "Name  ● 2 accounts"),
+            ("apikey:groq", "Name"),
+        ] {
+            assert_eq!(
+                picker_line("Name", &provider_logins(&inventory, id)),
+                line,
+                "{id}"
+            );
+        }
+        // The menu still offers to replace an account that is signed out.
+        assert_eq!(
+            provider_logins(&inventory, "apikey:deepseek"),
+            [("apikey:deepseek", "retired")]
+        );
+        assert_eq!(
+            picker_line("Name", &[("apikey:zai", "corrupt")]),
+            "Name  ● can't be read"
+        );
+    }
 
     #[test]
     fn typed_device_outcomes_keep_legacy_cli_diagnostics() {

@@ -10,6 +10,7 @@ use credentials_core::record::VaultRecord;
 use credentials_core::refresh_adapters::{cursor, devin, digitalocean, snowflake};
 use credentials_core::ReqwestTransport;
 
+use super::browser_login::{self, ApproveOn};
 use super::{has_flag, login_id_is_valid, login_listener, optional, CliError};
 
 pub(crate) struct SpecialLogin {
@@ -37,28 +38,40 @@ pub(crate) fn run(
     selected_replace: bool,
     preflight: &mut dyn FnMut(&str, bool) -> Result<(), CliError>,
 ) -> Result<Option<SpecialLogin>, CliError> {
-    let result = match provider {
-        "cursor" => Some(run_cursor(args, selected_id, selected_replace, preflight)?),
-        "devin" => Some(run_devin(args, selected_id, selected_replace, preflight)?),
-        "snowflake" => Some(run_snowflake(
-            args,
-            selected_id,
-            selected_replace,
-            preflight,
-        )?),
-        "digitalocean" => Some(run_digitalocean(
-            args,
-            selected_id,
-            selected_replace,
-            preflight,
-        )?),
-        _ => None,
+    let driver: Driver = match provider {
+        "cursor" => run_cursor,
+        "devin" => run_devin,
+        "snowflake" => run_snowflake,
+        "digitalocean" => run_digitalocean,
+        _ => return Ok(None),
     };
-    Ok(result)
+    // Before the driver touches the vault, a port or a browser.
+    let location = browser_login::checked_location(args)?;
+    driver(args, location, selected_id, selected_replace, preflight).map(Some)
+}
+
+/// The arguments of [`run`] without the provider, and what `--approve-on` says.
+type Driver = fn(
+    &[String],
+    Option<ApproveOn>,
+    Option<&str>,
+    bool,
+    &mut dyn FnMut(&str, bool) -> Result<(), CliError>,
+) -> Result<SpecialLogin, CliError>;
+
+/// Whether the login gets its answer only from a paste. An explicit location wins over
+/// the guess that a computer without a display has no browser.
+fn paste_only(args: &[String], location: Option<ApproveOn>) -> bool {
+    match location {
+        Some(ApproveOn::Other) => true,
+        Some(ApproveOn::This) => has_flag(args, "--no-listener"),
+        None => super::paste_only(args),
+    }
 }
 
 fn run_cursor(
     args: &[String],
+    location: Option<ApproveOn>,
     selected_id: Option<&str>,
     selected_replace: bool,
     preflight: &mut dyn FnMut(&str, bool) -> Result<(), CliError>,
@@ -76,9 +89,9 @@ fn run_cursor(
     let pkce = generate_pkce().map_err(|e| CliError::Io(format!("csprng: {e}")))?;
     let start = cursor::start_login(&pkce)
         .map_err(|e| CliError::Io(format!("building Cursor login URL: {e}")))?;
-    super::browser_login::choose_and_present(
+    browser_login::choose_and_present(
         args,
-        super::browser_login::ApproveOn::This,
+        location.unwrap_or(ApproveOn::This),
         &start.authorize_url,
         Some("the Cursor account"),
     )?;
@@ -115,6 +128,7 @@ fn run_cursor(
 
 fn run_devin(
     args: &[String],
+    location: Option<ApproveOn>,
     selected_id: Option<&str>,
     selected_replace: bool,
     preflight: &mut dyn FnMut(&str, bool) -> Result<(), CliError>,
@@ -133,7 +147,7 @@ fn run_devin(
     let state = generate_state().map_err(|e| CliError::Io(format!("csprng: {e}")))?;
     let authorize_url = devin::authorize_url(devin::LOGIN_REDIRECT_URI, &state, &pkce.challenge)
         .map_err(|e| CliError::Io(format!("building Devin login URL: {e}")))?;
-    let listener = if super::paste_only(args) {
+    let listener = if paste_only(args, location) {
         None
     } else {
         login_listener::loopback_bind_addr(devin::LOGIN_REDIRECT_URI)
@@ -141,6 +155,7 @@ fn run_devin(
     };
     let callback = open_and_read_callback(
         args,
+        location,
         &authorize_url,
         listener,
         devin::LOGIN_REDIRECT_URI,
@@ -180,6 +195,7 @@ fn run_devin(
 
 fn run_snowflake(
     args: &[String],
+    location: Option<ApproveOn>,
     selected_id: Option<&str>,
     selected_replace: bool,
     preflight: &mut dyn FnMut(&str, bool) -> Result<(), CliError>,
@@ -224,9 +240,9 @@ fn run_snowflake(
     let state = generate_state().map_err(|e| CliError::Io(format!("csprng: {e}")))?;
     let authorize_url = snowflake::authorize_url(&account, &redirect_uri, &state, &pkce.challenge)
         .map_err(CliError::Io)?;
-    let listener = if super::paste_only(args) {
+    let listener = if paste_only(args, location) {
         // Keep the dynamically selected port in the URL, but intentionally release
-        // the socket so this flag has the same paste-only behavior as other providers.
+        // the socket, so that this is a paste-only login as with other providers.
         drop(reserved);
         None
     } else {
@@ -234,6 +250,7 @@ fn run_snowflake(
     };
     let callback = open_and_read_callback(
         args,
+        location,
         &authorize_url,
         listener,
         &redirect_uri,
@@ -276,6 +293,7 @@ fn run_snowflake(
 
 fn run_digitalocean(
     args: &[String],
+    location: Option<ApproveOn>,
     selected_id: Option<&str>,
     selected_replace: bool,
     preflight: &mut dyn FnMut(&str, bool) -> Result<(), CliError>,
@@ -290,12 +308,10 @@ fn run_digitalocean(
         )));
     }
     preflight(&id, has_flag(args, "--replace") || selected_replace)?;
-    let approve_on = super::browser_login::approve_on(args)?;
+    let approve_on = location.map_or_else(|| browser_login::approve_on(args), Ok)?;
     let state = generate_state().map_err(|e| CliError::Io(format!("csprng: {e}")))?;
     let authorize_url = digitalocean::authorize_url(&state);
-    let listener = if approve_on == super::browser_login::ApproveOn::Other
-        || has_flag(args, "--no-listener")
-    {
+    let listener = if approve_on == ApproveOn::Other || has_flag(args, "--no-listener") {
         None
     } else {
         Some(
@@ -308,8 +324,8 @@ fn run_digitalocean(
                 })?,
         )
     };
-    super::browser_login::choose_and_present(args, approve_on, &authorize_url, None)?;
-    let tokens = block_on(super::browser_login::read_fragment(
+    browser_login::choose_and_present(args, approve_on, &authorize_url, None)?;
+    let tokens = block_on(browser_login::read_fragment(
         listener,
         digitalocean::REDIRECT_URI,
         "After approving DigitalOcean, copy the full callback URL (including the #fragment) and paste it here:",
@@ -342,15 +358,16 @@ fn run_digitalocean(
 
 fn open_and_read_callback(
     args: &[String],
+    location: Option<ApproveOn>,
     authorize_url: &str,
     listener: Option<login_listener::CallbackListener>,
     redirect_uri: &str,
     expected_state: &str,
     paste_prompt: &str,
 ) -> Result<Callback, CliError> {
-    let approve_on = super::browser_login::ApproveOn::This;
-    super::browser_login::choose_and_present(args, approve_on, authorize_url, None)?;
-    block_on(super::browser_login::read_callback(
+    let approve_on = location.unwrap_or(ApproveOn::This);
+    browser_login::choose_and_present(args, approve_on, authorize_url, None)?;
+    block_on(browser_login::read_callback(
         listener,
         redirect_uri,
         paste_prompt,

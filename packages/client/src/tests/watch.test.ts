@@ -202,6 +202,16 @@ test('watch immediate refusal confirms listScoped once and never reopens', async
   expect(daemon.opens).toHaveLength(1)
 })
 
+test('watch confirms with the enrollment it was opened with after the caller changed its options', async () => {
+  const daemon = new WatchDaemon(); daemon.scripts = [{ notices: [] }]
+  const options = { enrollmentToken: 'first' }
+  const watch = (await clientWith(daemon)).watchScoped(() => {}, options)
+  options.enrollmentToken = 'second'
+  expect(await watch.closed).toEqual({ kind: 'not_accepting' })
+  expect(daemon.requests).toEqual([{ method: 'auth.watch_scoped', params: { enrollment_token: 'first' } }])
+  expect(daemon.reads.map((read) => read[2])).toEqual([{ enrollment_token: 'first' }])
+})
+
 test('watch mid-stream revocation is terminal after the caller reopens once', async () => {
   const daemon = new WatchDaemon(); daemon.reply = refusal
   daemon.scripts = [{ notices: [encode(notice())] }, { notices: [] }]

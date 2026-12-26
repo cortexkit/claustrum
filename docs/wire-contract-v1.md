@@ -2510,6 +2510,9 @@ The supervisor's health probe reports a cached snapshot recomputed every 5 s off
 probe path, so it never contends with serving. Worst-case staleness is ~35 s when
 combined with the prober's own cadence.
 
+A ping or a `health.check` that arrives while a `route.bind` waits for its commit is
+answered at once, so these two may overtake the bind. All other frames keep their order.
+
 If the vault has been unable to connect to the federation hub continuously for at least
 60 s, health is `degraded` and `detail` includes `bus_unreachable (hub)`. The timer starts
 on the first failed initial connection attempt or the first poll that sees an established

@@ -421,7 +421,9 @@ impl Rig {
     }
 
     fn set_vault_health(&self, health: VaultHealth) {
-        *self.surface.health.lock().unwrap() = (health, None);
+        let mut snapshot = self.surface.health.lock().unwrap();
+        snapshot.vault = health;
+        snapshot.hub = None;
     }
 }
 

@@ -58,6 +58,9 @@ mod secret_multi_host_cli;
 #[path = "support/secret_desktop_cli.rs"]
 mod secret_desktop_cli;
 
+#[path = "support/events_cli.rs"]
+mod events_cli;
+
 #[path = "support/gateway_put_cli.rs"]
 mod gateway_put_cli;
 

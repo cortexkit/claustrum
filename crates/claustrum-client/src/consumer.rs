@@ -188,6 +188,16 @@ impl ConsumerConnection {
 }
 
 impl CredentialConsumerConnection for ConsumerConnection {
+    /// The SDK keeps the answers of one route apart and holds a request back until the route
+    /// has credit for it.
+    fn share(&self) -> Option<Box<dyn CredentialConsumerConnection>> {
+        Some(Box::new(Self {
+            consumer: Arc::clone(&self.consumer),
+            handle: self.handle,
+            subscription: None,
+        }))
+    }
+
     fn sensitive_request(
         &mut self,
         request: Secret<Vec<u8>>,

@@ -193,8 +193,8 @@ use audit_store::{
     trim_auth_events_tx,
 };
 pub use audit_store::{
-    auth_events_at_cap_read_only, read_audit_read_only, read_auth_events_read_only,
-    verify_audit_chain_read_only, verify_store_snapshot, StoreAuditCheckError, StoreDatabaseCheck,
+    auth_events_at_cap_read_only, read_audit_read_only, read_auth_events_by_last_seen_read_only,
+    read_auth_events_read_only, verify_audit_chain_read_only, verify_store_snapshot, StoreAuditCheckError, StoreDatabaseCheck,
     StoreVerification,
 };
 pub(crate) use credentials::LoginReplacement;

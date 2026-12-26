@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.26.0
+
+- Calls through one `with_consumer` resolver no longer wait for each other's answers. They
+  overlap as far as the route's credit allows. A resolver made with `new` still sends one
+  call at a time. No call is repeated that wasn't repeated before.
+- A call that its caller drops in the middle of a reply no longer spoils the next call of a
+  resolver made with `new`: the next call opens a new connection.
+- Decoding a reply no longer copies its result.
+
 ## 0.25.0
 
 For Agent Coordination, which seals phone alerts. The new operations need a vault that

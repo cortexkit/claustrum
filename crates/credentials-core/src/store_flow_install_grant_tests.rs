@@ -588,3 +588,77 @@ fn a_fleet_row_signs_no_port_and_no_address_the_automation_did_not_ask_for() {
         "secret_port_unsupported"
     );
 }
+
+/// The signed row is what the person approves, so the vault never prepares one that sends a
+/// provider's key anywhere but to that provider over https. The request is checked first when
+/// the automation asks and again when the row is prepared; both must refuse by themselves,
+/// because the preparation is also open to callers that resolved the key on their own.
+#[test]
+fn a_fleet_row_never_sends_a_providers_key_to_another_address() {
+    use crate::fleet_record_guard::{FleetRecordGuard, SecretPreparation};
+
+    let (_root, store) = fleet_setup("fleet-flow-other-address");
+    let provider = row("openai");
+    store
+        .create(
+            provider.default_id,
+            &record(CredentialKind::ApiKey, b"fixture"),
+        )
+        .unwrap();
+    let to = |scheme: &str, host: &str, port: u16| {
+        let mut call = call("openai", "/v1");
+        call.target = UseTarget::ApiKey {
+            scheme: scheme.into(),
+            query: None,
+            port,
+            host: host.into(),
+            path: "/v1".into(),
+        };
+        call
+    };
+    let ask = |call: &SecretFlowApproval| {
+        store
+            .request_entry_flow_approval_on_machine(
+                Some(MACHINE),
+                call,
+                &EntryApprovalSelector::Credential(provider.default_id.into()),
+                true,
+                PROVIDER_CATALOG,
+                || NOW,
+            )
+            .map(drop)
+    };
+    let prepare = |call: &SecretFlowApproval| {
+        FleetRecordGuard::new(MACHINE.into())
+            .prepare_flow_install_grant(
+                &store,
+                NOW,
+                SecretPreparation::FlowCredential {
+                    call,
+                    credential_id: provider.default_id,
+                    provider: provider.key,
+                },
+            )
+            .map(drop)
+    };
+    let host = provider.hosts[0];
+    for (scheme, other, port) in [
+        ("https", "evil.test", 443),
+        ("http", host, 443),
+        ("https", host, 8443),
+    ] {
+        let call = to(scheme, other, port);
+        for (door, answer) in [("request", ask(&call)), ("preparation", prepare(&call))] {
+            assert_eq!(
+                answer,
+                Err(EntryFlowError::HostNotAllowed),
+                "{door}: {scheme}://{other}:{port}"
+            );
+        }
+    }
+    assert_eq!(
+        count(&store, "SELECT COUNT(*) FROM secret_prepared_records"),
+        0
+    );
+    assert_eq!(prepare(&to("https", host, 443)), Ok(()));
+}

@@ -848,23 +848,31 @@ async fn policy_token_grants_handoff_checks_scope_and_fences_writers() {
         permissions: &plan.permissions,
     };
     let wider = [request.resource.clone(), "example-org/sibling".into()];
-    assert_eq!(
-        f.store
-            .handoff_policy_token(
-                "aft",
-                &request,
-                PolicyTokenCandidate {
-                    repositories: &wider,
-                    ..candidate()
-                },
-                || 21
-            )
-            .err(),
-        Some(PolicyTokenFailure {
-            error: PolicyTokenError::ScopeUnavailable,
-            mode: Some("grants"),
-        })
-    );
+    let mut stronger = plan.permissions.clone();
+    stronger.insert("administration".into(), "write".into());
+    let more_repositories = PolicyTokenCandidate {
+        repositories: &wider,
+        ..candidate()
+    };
+    let more_permissions = PolicyTokenCandidate {
+        permissions: &stronger,
+        ..candidate()
+    };
+    for (label, more) in [
+        ("repositories", more_repositories),
+        ("permissions", more_permissions),
+    ] {
+        assert_eq!(
+            f.store
+                .handoff_policy_token("aft", &request, more, || 21)
+                .err(),
+            Some(PolicyTokenFailure {
+                error: PolicyTokenError::ScopeUnavailable,
+                mode: Some("grants"),
+            }),
+            "{label}"
+        );
+    }
 
     let mut writer = f.intent_db();
     writer.busy_timeout(std::time::Duration::ZERO).unwrap();

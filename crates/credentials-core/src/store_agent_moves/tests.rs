@@ -199,6 +199,48 @@ fn agent_move_capsule_is_not_openable_in_any_module_epoch_domain() {
         .unwrap());
 }
 
+/// A computer that was removed keeps every epoch key it was given, so it could open an agent
+/// that leaves under one of them. The move has to wait until no removed computer holds the
+/// current key.
+#[test]
+fn agent_move_does_not_leave_under_a_key_that_a_removed_computer_holds() {
+    let (_dir, source) = rig("agent-move-removed-holder", 5);
+    source.seed_agent_move_epoch_for_tests(BOX).unwrap();
+    source
+        .with_raw_writer_mut(|conn| {
+            conn.execute(
+                "UPDATE fleet_epochs SET members_json = ?1",
+                [json!([BOX, HOME]).to_string()],
+            )
+        })
+        .unwrap();
+    provision(&source, "agent-move", AGENT, 20);
+    let removal = crate::fleet::FleetRemoval {
+        member_id: HOME.into(),
+        removal_id: "removal-one".into(),
+    };
+    source
+        .fleet_record_removals(std::slice::from_ref(&removal), 5)
+        .unwrap();
+
+    let prepare = regular(Op::Prepare);
+    let refused = source.agent_move_begin_prepare(&prepare).err();
+    assert_eq!(
+        refused
+            .expect("the agent was sealed for a removed computer")
+            .code,
+        RefusalCode::Unavailable
+    );
+
+    // The same move goes out once the computer is back. So the removal stopped it, not one of
+    // the other faults that share this refusal.
+    source.fleet_end_removals(&[removal]).unwrap();
+    let Ok(SourceWork::Items(items)) = source.agent_move_begin_prepare(&prepare) else {
+        panic!("a move with no removed holder was refused");
+    };
+    assert_eq!(items.len(), 1);
+}
+
 fn remote(store: &EncryptedStore) {
     store
         .with_raw_writer_mut(|conn| {

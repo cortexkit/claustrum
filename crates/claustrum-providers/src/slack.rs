@@ -242,3 +242,60 @@ impl RefreshAdapter for SlackAdapter {
         })
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::refresh_adapters::{fixture::FixtureTransport, HttpResponse};
+
+    /// A person signs in for `search:read` and Slack answers that it granted `scope`.
+    async fn sign_in_granted(scope: &str) -> Result<VaultRecord, Error> {
+        let http = FixtureTransport::new(vec![Ok(HttpResponse {
+            status: 200,
+            body: serde_json::json!({
+                "ok": true, "access_token": "inert-access", "scope": scope,
+                "user_id": "UFIXTURE", "team": {"id": "TFIXTURE", "name": "Example"},
+            })
+            .to_string()
+            .into_bytes(),
+        })]);
+        let callback = Callback {
+            code: "code".into(),
+            state: "state".into(),
+            iss: None,
+        };
+        SignIn::new(
+            Provider::Slack,
+            Some(("client".to_owned(), "secret".to_owned().into())),
+            &["search:read".to_owned()],
+            None,
+            None,
+        )
+        .unwrap()
+        .exchange(
+            &http,
+            TOKEN_URL,
+            "https://unused.test/userinfo",
+            REDIRECT_URI,
+            &callback,
+            "state",
+            "verifier",
+            0,
+        )
+        .await
+    }
+
+    /// The granted scopes are stored and asked for again at the next sign-in, so one that a
+    /// sign-in may not ask for ends this one without a record.
+    #[tokio::test]
+    async fn slack_sign_in_refuses_a_granted_scope_that_it_could_not_have_asked_for() {
+        let too_long = "s".repeat(129);
+        for extra in ["Admin", "chat write", "files*", too_long.as_str()] {
+            let refused = sign_in_granted(&format!("search:read,{extra}")).await;
+            assert!(matches!(refused, Err(Error::Provider)), "{extra}");
+        }
+        // Without the extra scope the same reply signs the person in.
+        let record = sign_in_granted("search:read").await.unwrap();
+        assert_eq!(record.oauth.unwrap().scopes, ["search:read"]);
+    }
+}

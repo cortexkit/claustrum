@@ -574,6 +574,163 @@ async fn consumer_read_leaves_unproven_route_busy_unclassified() {
     }
 }
 
+fn served(payload: &[u8]) -> Value {
+    json!({"result":{"payload":payload,"record_version":4}})
+}
+
+#[tokio::test]
+async fn a_second_call_is_answered_while_the_first_one_still_waits() {
+    let mut rig = Rig::new().await;
+    rig.request_window = Some(2);
+    let resolver = ClaustrumCredentialResolver::with_consumer(Arc::clone(&rig.consumer));
+    let (fast_done, fast_answered) = tokio::sync::oneshot::channel();
+    let slow = resolver.get_scoped("slow");
+    let fast = async {
+        let served = resolver.get_scoped("fast").await.unwrap();
+        fast_done.send(()).unwrap();
+        served
+    };
+    let server = async {
+        let (slow, body) = rig.next().await;
+        assert_eq!(body, credential_get_scoped_request("slow", None));
+        let (fast, body) = rig.next().await;
+        assert_eq!(body, credential_get_scoped_request("fast", None));
+        rig.reply(&fast, FrameType::Response, served(b"fast")).await;
+        fast_answered.await.unwrap();
+        rig.reply(&slow, FrameType::Response, served(b"slow")).await;
+    };
+    let (slow, fast, ()) = tokio::join!(slow, fast, server);
+    assert_eq!(slow.unwrap().expose(), b"slow");
+    assert_eq!(fast.expose(), b"fast");
+    assert_eq!(rig.route_opens.len(), 1);
+    rig.consumer.close().await;
+}
+
+#[tokio::test]
+async fn with_one_credit_the_second_call_waits_for_the_first_answer() {
+    let mut rig = Rig::new().await;
+    rig.request_window = Some(1);
+    let resolver = ClaustrumCredentialResolver::with_consumer(Arc::clone(&rig.consumer));
+    let server = async {
+        let (first, body) = rig.next().await;
+        assert_eq!(body, credential_get_scoped_request("first", None));
+        // Every task gets many turns, so a second request would have been written by now.
+        for _ in 0..1_000 {
+            tokio::task::yield_now().await;
+        }
+        let mut byte = [0];
+        let arrived = std::future::poll_fn(|cx| {
+            let mut read = tokio::io::ReadBuf::new(&mut byte);
+            std::task::Poll::Ready(rig.stream.poll_peek(cx, &mut read).is_ready())
+        })
+        .await;
+        assert!(!arrived, "the route has no credit for a second request");
+        rig.reply(&first, FrameType::Response, served(b"first")).await;
+        let (second, body) = rig.next().await;
+        assert_eq!(body, credential_get_scoped_request("second", None));
+        rig.reply(&second, FrameType::Response, served(b"second")).await;
+    };
+    let (first, second, ()) = tokio::join!(
+        resolver.get_scoped("first"),
+        resolver.get_scoped("second"),
+        server
+    );
+    assert_eq!(first.unwrap().expose(), b"first");
+    assert_eq!(second.unwrap().expose(), b"second");
+    assert_eq!(rig.route_opens.len(), 1);
+    rig.consumer.close().await;
+}
+
+/// Both calls end when their route dies. Only the handle read, which always retries, is sent
+/// again, and one new route serves everything that follows.
+#[tokio::test]
+async fn a_dead_route_with_two_calls_is_replaced_once_and_nothing_else_is_sent_again() {
+    let mut rig = Rig::new().await;
+    rig.request_window = Some(2);
+    let resolver = ClaustrumCredentialResolver::with_consumer(Arc::clone(&rig.consumer));
+    let read = resolver.resolve("handle", None, false);
+    let seal = async {
+        let error = resolver
+            .seal(SealRequest {
+                credential_id: "key",
+                recipient_public_key: &[1; 32],
+                info: b"info",
+                aad: b"aad",
+                plaintext: b"test-only",
+                phone: None,
+            })
+            .await
+            .unwrap_err();
+        assert_eq!(error.class, CredentialErrorClass::Transport);
+    };
+    let server = async {
+        let (read, body) = rig.next().await;
+        assert_eq!(body, credential_get_request("handle", None, false));
+        let (seal, body) = rig.next().await;
+        assert_eq!(body["method"], "credential.seal");
+        assert_eq!(seal.header.channel, read.header.channel);
+        rig.reply(
+            &read,
+            FrameType::Error,
+            json!({"code":"unknown_channel","message":"route no longer exists"}),
+        )
+        .await;
+        let (again, body) = rig.next().await;
+        assert_eq!(body, credential_get_request("handle", None, false));
+        assert_ne!(again.header.channel, read.header.channel);
+        rig.reply(&again, FrameType::Response, served(b"read")).await;
+        again.header.channel
+    };
+    let (read, (), channel) = tokio::join!(read, seal, server);
+    assert_eq!(read.unwrap().expose(), b"read");
+    let (barrier, ()) = tokio::join!(resolver.get_scoped("barrier"), async {
+        let (frame, body) = rig.next().await;
+        assert_eq!(
+            body,
+            credential_get_scoped_request("barrier", None),
+            "the seal must not be sent again"
+        );
+        assert_eq!(frame.header.channel, channel);
+        rig.reply(&frame, FrameType::Response, served(b"barrier")).await;
+    });
+    assert_eq!(barrier.unwrap().expose(), b"barrier");
+    assert_eq!(rig.route_opens.len(), 2, "exactly one replacement route");
+    rig.consumer.close().await;
+}
+
+#[tokio::test]
+async fn a_cancelled_call_leaves_the_other_call_and_the_route_alone() {
+    let mut rig = Rig::new().await;
+    rig.request_window = Some(3);
+    let resolver = ClaustrumCredentialResolver::with_consumer(Arc::clone(&rig.consumer));
+    let (cancel, cancelled) = tokio::sync::oneshot::channel::<()>();
+    let dropped = async {
+        tokio::select! {
+            _ = resolver.get_scoped("dropped") => panic!("nobody answers this call"),
+            result = cancelled => result.unwrap(),
+        }
+    };
+    let kept = resolver.get_scoped("kept");
+    let server = async {
+        let (_, body) = rig.next().await;
+        assert_eq!(body, credential_get_scoped_request("dropped", None));
+        let (kept, body) = rig.next().await;
+        assert_eq!(body, credential_get_scoped_request("kept", None));
+        cancel.send(()).unwrap();
+        rig.reply(&kept, FrameType::Response, served(b"kept")).await;
+    };
+    let ((), kept, ()) = tokio::join!(dropped, kept, server);
+    assert_eq!(kept.unwrap().expose(), b"kept");
+    let (next, ()) = tokio::join!(resolver.get_scoped("next"), async {
+        let (frame, body) = rig.next().await;
+        assert_eq!(body, credential_get_scoped_request("next", None));
+        rig.reply(&frame, FrameType::Response, served(b"next")).await;
+    });
+    assert_eq!(next.unwrap().expose(), b"next");
+    assert_eq!(rig.route_opens.len(), 1);
+    rig.consumer.close().await;
+}
+
 #[tokio::test]
 async fn consumer_seal_returns_route_busy_without_replaying() {
     let mut rig = Rig::new().await;

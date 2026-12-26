@@ -29,7 +29,10 @@ use std::path::Path;
 use std::path::PathBuf;
 use std::pin::Pin;
 #[cfg(feature = "transport")]
-use std::sync::Arc;
+use std::sync::{
+    atomic::{AtomicU64, Ordering},
+    Arc,
+};
 #[cfg(all(test, feature = "transport"))]
 use std::sync::Mutex;
 #[cfg(feature = "transport")]
@@ -1318,6 +1321,12 @@ impl CredentialResolver for ClaustrumCredentialResolver {
 
 #[cfg(feature = "transport")]
 trait CredentialConsumerConnection: Send {
+    /// Another handle to the same route, so that a second call can start before the first
+    /// one has its answer. `None` for a transport that takes one call at a time.
+    fn share(&self) -> Option<Box<dyn CredentialConsumerConnection>> {
+        None
+    }
+
     fn sensitive_request(
         &mut self,
         _request: Secret<Vec<u8>>,
@@ -1481,6 +1490,11 @@ struct LiveCredentialGetTarget {
     connector: Arc<dyn CredentialConsumerConnector>,
     call_deadline: Duration,
     consumer: AsyncMutex<Option<Box<dyn CredentialConsumerConnection>>>,
+    /// Counts the opened connections. It changes only while `consumer` is locked, so then
+    /// it is the number of the cached one.
+    generation: AtomicU64,
+    /// A cached connection with a lower number has failed.
+    usable_from: AtomicU64,
 }
 
 #[cfg(feature = "transport")]
@@ -1490,6 +1504,8 @@ impl LiveCredentialGetTarget {
             connector,
             call_deadline,
             consumer: AsyncMutex::new(None),
+            generation: AtomicU64::new(0),
+            usable_from: AtomicU64::new(0),
         }
     }
 
@@ -1512,31 +1528,65 @@ impl LiveCredentialGetTarget {
         if Instant::now() >= deadline {
             return Err(Self::deadline_error(operation));
         }
-        tokio::time::timeout_at(deadline, async {
-            // The connection stays out of the cache while a call uses it. A caller can drop
-            // this future when part of a reply is already read, and the rest would then
-            // spoil the next call. So it goes back only after a complete answer.
+        let mut shared_generation = None;
+        let result = tokio::time::timeout_at(deadline, async {
+            if self.generation.load(Ordering::SeqCst) < self.usable_from.load(Ordering::SeqCst) {
+                *consumer = None;
+            }
             let mut connection = match consumer.take() {
                 Some(connection) => connection,
-                None => self.connector.connect().await?,
+                None => {
+                    let connection = self.connector.connect().await?;
+                    self.generation.fetch_add(1, Ordering::SeqCst);
+                    connection
+                }
             };
             if Instant::now() >= deadline {
                 return Err(Self::deadline_error(operation));
             }
-            let result = send(connection.as_mut(), &params).await;
-            if Instant::now() >= deadline {
-                return Err(Self::deadline_error(operation));
+            if let Some(mut shared) = connection.share() {
+                // Unlock before sending, so that other calls don't wait for this answer.
+                *consumer = Some(connection);
+                shared_generation = Some(self.generation.load(Ordering::SeqCst));
+                drop(consumer);
+                let result = send(shared.as_mut(), &params).await;
+                return Self::in_time(deadline, operation, result);
             }
-            if !result
-                .as_ref()
-                .is_err_and(CredentialResolverError::is_transport)
-            {
+            // This connection stays out of the cache while the call uses it. A caller can
+            // drop this future when part of a reply is already read, and the rest would then
+            // spoil the next call. So it goes back only after a complete answer.
+            let result = send(connection.as_mut(), &params).await;
+            let result = Self::in_time(deadline, operation, result);
+            if !Self::transport_failed(&result) {
                 *consumer = Some(connection);
             }
             result
         })
         .await
-        .unwrap_or_else(|_| Err(Self::deadline_error(operation)))
+        .unwrap_or_else(|_| Err(Self::deadline_error(operation)));
+        if let Some(generation) = shared_generation.filter(|_| Self::transport_failed(&result)) {
+            // Only up to the connection that this call used. A newer one, which another call
+            // has opened since, stays.
+            self.usable_from.fetch_max(generation + 1, Ordering::SeqCst);
+        }
+        result
+    }
+
+    fn in_time<T>(
+        deadline: Instant,
+        operation: &str,
+        result: Result<T, CredentialResolverError>,
+    ) -> Result<T, CredentialResolverError> {
+        if Instant::now() >= deadline {
+            return Err(Self::deadline_error(operation));
+        }
+        result
+    }
+
+    fn transport_failed<T>(result: &Result<T, CredentialResolverError>) -> bool {
+        result
+            .as_ref()
+            .is_err_and(CredentialResolverError::is_transport)
     }
 
     async fn get_scoped(
@@ -3114,7 +3164,7 @@ mod tests {
     }
 
     #[cfg(feature = "transport")]
-    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::atomic::AtomicUsize;
 
     use super::*;
 
@@ -3409,6 +3459,96 @@ mod tests {
             target.consumer.lock().await.is_some(),
             "a complete answer keeps the connection"
         );
+    }
+
+    /// Two calls share the first route and both fail. The second failure comes after a third
+    /// call has opened a new route, and must not throw that one away.
+    #[cfg(feature = "transport")]
+    #[tokio::test]
+    async fn a_late_failure_on_a_replaced_route_keeps_the_new_one() {
+        use tokio::sync::{mpsc, oneshot};
+
+        type Answer = oneshot::Sender<Result<Value, CredentialResolverError>>;
+
+        /// Hands each call to the test, with the number of its route.
+        #[derive(Clone)]
+        struct SharedRoute {
+            number: usize,
+            calls: mpsc::UnboundedSender<(usize, Answer)>,
+        }
+        impl CredentialConsumerConnection for SharedRoute {
+            fn share(&self) -> Option<Box<dyn CredentialConsumerConnection>> {
+                Some(Box::new(self.clone()))
+            }
+            fn credential_request<'a>(
+                &'a mut self,
+                _request: Value,
+                _operation: &'a str,
+            ) -> CredentialResolverFuture<'a, Result<Value, CredentialResolverError>> {
+                Box::pin(async move {
+                    let (answer, answered) = oneshot::channel();
+                    self.calls.send((self.number, answer)).unwrap();
+                    answered.await.unwrap()
+                })
+            }
+        }
+        struct Routes {
+            dials: AtomicUsize,
+            calls: mpsc::UnboundedSender<(usize, Answer)>,
+        }
+        impl CredentialConsumerConnector for Routes {
+            fn connect(
+                &self,
+            ) -> CredentialResolverFuture<
+                '_,
+                Result<Box<dyn CredentialConsumerConnection>, CredentialResolverError>,
+            > {
+                let number = self.dials.fetch_add(1, Ordering::SeqCst) + 1;
+                let calls = self.calls.clone();
+                Box::pin(async move {
+                    Ok(Box::new(SharedRoute { number, calls })
+                        as Box<dyn CredentialConsumerConnection>)
+                })
+            }
+        }
+
+        let (calls, mut called) = mpsc::unbounded_channel();
+        let routes = Routes {
+            dials: AtomicUsize::new(0),
+            calls,
+        };
+        let target = Arc::new(LiveCredentialGetTarget::new(
+            Arc::new(routes),
+            CREDENTIAL_CALL_DEADLINE,
+        ));
+        let start = || {
+            let target = Arc::clone(&target);
+            tokio::spawn(async move { target.credential_list_scoped().await })
+        };
+        let lost = || Err(CredentialResolverError::transport("route lost"));
+
+        let first = start();
+        let (route, answer_first) = called.recv().await.unwrap();
+        assert_eq!(route, 1);
+        let second = start();
+        let (route, answer_second) = called.recv().await.unwrap();
+        assert_eq!(route, 1, "the second call starts while the first one waits");
+        answer_first.send(lost()).unwrap();
+        assert!(first.await.unwrap().unwrap_err().is_transport());
+
+        let third = start();
+        let (route, answer_third) = called.recv().await.unwrap();
+        assert_eq!(route, 2, "a failed route is replaced");
+        answer_second.send(lost()).unwrap();
+        assert!(second.await.unwrap().unwrap_err().is_transport());
+
+        let fourth = start();
+        let (route, answer_fourth) = called.recv().await.unwrap();
+        assert_eq!(route, 2, "the late failure belongs to the first route");
+        for (answer, call) in [(answer_fourth, fourth), (answer_third, third)] {
+            answer.send(Ok(json!({"ok": true}))).unwrap();
+            assert_eq!(call.await.unwrap().unwrap(), json!({"ok": true}));
+        }
     }
 
     #[cfg(feature = "transport")]

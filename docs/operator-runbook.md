@@ -2574,7 +2574,7 @@ The active outage survives daemon restarts and does not depend on diagnostic ret
 | --- | --- |
 | `refresh_failed` | A provider refresh attempt failed without producing a committed replacement. |
 | `stale_nonrefreshable_latch` | A login that can't be renewed was latched as `needs_reauth`: after a stale report, or, with the detail `token_ended`, because its token reached its known end. |
-| `consumer_report_stale` | A consumer report marked a refreshable credential stale for its next read. |
+| `consumer_report_stale` | A consumer report marked a refreshable credential stale for its next read. For a login from another of your computers, the detail is `forwarded_to_home` when the report went on to that computer, and `stored_not_sent` when it stayed here because the time was over or there was no connection. |
 | `consumer_report_latch` | A consumer report immediately latched a non-refreshable credential. |
 | `consumer_report_condition` | An admitted consumer condition report with its applied or unapplied outcome. No detail. |
 | `consumer_clear_condition` | An admitted consumer condition clear with its applied or unapplied outcome. No detail. |

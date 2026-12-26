@@ -2295,11 +2295,40 @@ async fn a_report_that_waits_for_bs_store_ends_on_time_and_is_still_stored() {
 
     stop.release.send(()).unwrap();
     wait_until(|| rig.record(TOKEN_ID).reported_version == Some(1)).await;
+    // Its event doesn't claim that the home heard of it.
+    let reports = || {
+        let mut events = rig.b_events(TOKEN_ID);
+        events.retain(|event| event.starts_with("consumer_report_stale/"));
+        events
+    };
+    wait_until(|| !reports().is_empty()).await;
+    assert_eq!(reports(), ["consumer_report_stale/stored_not_sent"]);
     assert!(rig.requests(OP_REPORT_AUTH_FAILURE).is_empty());
     // That read ran out of time, too, but its token came into the cache before the report.
     wait_for_signal(read).await.unwrap();
     assert_eq!(rig.served(TOKEN_ID, None).await.payload, b"access-0");
     assert_eq!(rig.fetches(), 2, "the report dropped the cached token");
+}
+
+/// A fetch whose task breaks off never gives a result. It must not stay in the list, or every
+/// later read would join it and be refused, too.
+#[tokio::test(start_paused = true)]
+async fn a_fetch_that_breaks_off_does_not_block_the_next_read() {
+    let rig = Rig::new("remote-broken-fetch").await;
+    rig.login(
+        TOKEN_ID,
+        oauth_record("anthropic", "access-0", "refresh-0", Some(HOUR_MS)),
+    );
+    let calls = AtomicUsize::new(0);
+    assert!(rig.reader.before_apply_for_test(Arc::new(move |_: &str| {
+        assert!(calls.fetch_add(1, Ordering::SeqCst) > 0, "the fetch breaks off here");
+    })));
+
+    let refusal = rig.refused(TOKEN_ID, None).await;
+    assert_eq!(code(&refusal), ("home_unreachable", "transient", None));
+    assert_eq!(rig.fetches(), 1);
+    assert_eq!(rig.served(TOKEN_ID, None).await.payload, b"access-0");
+    assert_eq!(rig.fetches(), 2);
 }
 
 /// A condition call looks at B's copy of the login before it asks the home. Both share the
@@ -2521,7 +2550,8 @@ async fn a_program_that_reads_every_five_minutes_never_waits_for_the_provider() 
                 let left_ms = got.expires_at_ms.unwrap() - clock.wall_ms();
                 assert!(left_ms >= WANTED_MS, "{why}");
 
-                // A begins an early renewal before B gets the answer.
+                // An early renewal counts as begun before B gets the answer, so none is left
+                // for later once this one has ended.
                 wait_until(|| !rig.a.engine.renews_ahead_for_test(&id)).await;
                 let now_stored = rig.a.store.get(&id).unwrap().record_version;
                 // Vaults before this rule renewed every login under these two conditions.

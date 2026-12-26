@@ -1617,12 +1617,9 @@ impl HomeVault {
         if !self.engine.ends_soon(&served.record) {
             return;
         }
-        let engine = Arc::clone(&self.engine);
-        let id = credential_id.to_string();
-        let incarnation = served.incarnation.clone();
+        let renewal = self.engine.renew_ahead(credential_id, &served.incarnation);
         tokio::spawn(async move {
-            let unmapped_plan = engine.renew_ahead(&id, &incarnation).await;
-            crate::plan_warnings::report(unmapped_plan.as_ref());
+            crate::plan_warnings::report(renewal.await.as_ref());
         });
     }
 

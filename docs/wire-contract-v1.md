@@ -3702,7 +3702,8 @@ B has admitted the call and covers everything after that: opening the route, the
 home (also when another read has already asked), the lookups of B's own copy, and the wait
 until B has stored a report. If the time ends during that last wait, the caller is answered
 `home_unreachable` (`transient`). B stores the report all the same, but doesn't send it to the
-home. The home has 1.5 s including lookups/refresh. A timed-out refresh
+home. B's own diagnostic row (`ck auth events`) then has the detail `stored_not_sent` instead of
+`forwarded_to_home`. The home has 1.5 s including lookups/refresh. A timed-out refresh
 continues detached and persists rotated material; the next read can use it. Route
 failure/deadline drops the binding so the next call can reconnect. Outbound admin work shares
 one 10 s budget per op.

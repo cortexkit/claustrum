@@ -707,6 +707,13 @@ impl IdState {
         self.cache.is_none() && self.flights.is_empty()
     }
 
+    /// Forget fetches whose task ended without a result. A finished fetch leaves the list
+    /// before it gives out its result, so one still here whose sender is gone never will.
+    fn drop_dead_flights(&mut self) {
+        self.flights
+            .retain(|flight| flight.done.has_changed().is_ok());
+    }
+
     fn new(incarnation: &str) -> Self {
         Self {
             incarnation: incarnation.to_string(),
@@ -977,6 +984,7 @@ impl RemoteReader {
             let Ok(mut state) = slot.try_lock() else {
                 return true;
             };
+            state.drop_dead_flights();
             if state
                 .cache
                 .as_ref()
@@ -1014,6 +1022,7 @@ impl RemoteReader {
             // Only after the wait for the slot: the computer can sleep during it.
             let now = self.now();
             Self::reset_incarnation(&mut state, &record.incarnation);
+            state.drop_dead_flights();
             if let Some(entry) = state.cache.as_ref() {
                 if entry.usable(now, min_ttl) {
                     return RemoteAnswer::Served(served(&entry.reply, entry.t0.wall));
@@ -1693,7 +1702,7 @@ impl RemoteReader {
     /// raised to the reported version, never lowered. Only then is the report sent.
     ///
     /// The caller's time also covers the wait for this. If it ends first, the report is
-    /// still stored here, but it isn't sent.
+    /// still stored here, but it isn't sent, and its event says so.
     pub async fn report(
         self: &Arc<Self>,
         record: &RemoteRecord,
@@ -1716,15 +1725,19 @@ impl RemoteReader {
         // Once admitted, the local report must finish even if the caller goes away or runs
         // out of time while another fetch is still applying its outcome for this id. So the
         // time limit is on the wait for this task, which goes on without it.
-        let stored = tokio::spawn(Self::persist_report(
+        let (stored, on_stored) = tokio::sync::oneshot::channel();
+        let (sending, on_sending) = tokio::sync::oneshot::channel();
+        let noted = tokio::spawn(Self::persist_report(
             lease,
             incarnation,
             record_version,
             provider_status,
             source,
             principal,
+            stored,
+            on_sending,
         ));
-        tokio::time::timeout_at(budget, stored)
+        tokio::time::timeout_at(budget, on_stored)
             .await
             .map_err(|_| Failure::home_unreachable().refusal)?
             .map_err(|_| Failure::store_error().refusal)??;
@@ -1743,6 +1756,7 @@ impl RemoteReader {
             params["reporter_source"] = json!(source);
         }
         let home = record.home_member.as_str();
+        let _ = sending.send(());
         let reply = client
             .call(
                 &home_route_key(home),
@@ -1753,11 +1767,16 @@ impl RemoteReader {
                 },
                 left,
             )
-            .await
-            .map_err(|error| map_outbound_error(error).refusal)?;
+            .await;
+        // The caller finds the event once it has its answer, unless the store is slow.
+        let _ = tokio::time::timeout_at(budget, noted).await;
+        let reply = reply.map_err(|error| map_outbound_error(error).refusal)?;
         map_report_reply(&reply, home)
     }
 
+    /// Store a report here, say so on `stored`, and then note its event. The caller answers
+    /// on `sending` when it asks the home, or drops that if it no longer can.
+    #[allow(clippy::too_many_arguments)]
     async fn persist_report(
         lease: IdLease,
         incarnation: String,
@@ -1765,9 +1784,11 @@ impl RemoteReader {
         provider_status: u16,
         source: Option<ReporterSource>,
         principal: Option<OwnedPrincipal>,
-    ) -> Result<(), RemoteRefusal> {
+        stored: tokio::sync::oneshot::Sender<Result<(), RemoteRefusal>>,
+        sending: tokio::sync::oneshot::Receiver<()>,
+    ) {
         let state = Arc::clone(lease.slot()).lock_owned().await;
-        tokio::task::spawn_blocking(move || {
+        let written = tokio::task::spawn_blocking(move || {
             let mut state = state;
             Self::reset_incarnation(&mut state, &incarnation);
             if state
@@ -1778,35 +1799,50 @@ impl RemoteReader {
                 state.cache = None;
             }
             state.generation += 1;
-            let store = &lease.reader.store;
-            let id = lease.credential_id.as_str();
-            let write =
-                store.remote_record_raise_reported_version(id, &incarnation, record_version);
+            let write = lease.reader.store.remote_record_raise_reported_version(
+                &lease.credential_id,
+                &incarnation,
+                record_version,
+            );
             drop(state);
             match write {
-                Ok(RemoteRecordWrite::Changed | RemoteRecordWrite::Unchanged) => {}
+                Ok(RemoteRecordWrite::Changed | RemoteRecordWrite::Unchanged) => Ok(lease),
                 Ok(RemoteRecordWrite::StaleIncarnation) => {
-                    return Err(RemoteRefusal::new("not_found", "permanent"))
+                    Err(RemoteRefusal::new("not_found", "permanent"))
                 }
-                Err(_) => return Err(Failure::store_error().refusal),
+                Err(_) => Err(Failure::store_error().refusal),
             }
+        })
+        .await
+        .unwrap_or_else(|_| Err(Failure::store_error().refusal));
+        let lease = match written {
+            Ok(lease) => lease,
+            Err(refusal) => {
+                let _ = stored.send(Err(refusal));
+                return;
+            }
+        };
+        let _ = stored.send(Ok(()));
+        let detail = match sending.await {
+            Ok(()) => "forwarded_to_home",
+            Err(_) => "stored_not_sent",
+        };
+        let _ = tokio::task::spawn_blocking(move || {
             // The requester records only a diagnostic. The home appends the audit
             // chain entry when it marks the credential stale.
-            let _ = store.record_auth_event(
-                id,
+            let _ = lease.reader.store.record_auth_event(
+                &lease.credential_id,
                 AuthObservation {
                     kind: AuthEventKind::ConsumerReportStale.as_str(),
                     provider_status: Some(provider_status),
-                    detail: Some("forwarded_to_home"),
+                    detail: Some(detail),
                     reporter_source: source,
                     principal: principal.as_ref().map(OwnedPrincipal::borrow),
                 },
                 Some(record_version),
             );
-            Ok(())
         })
-        .await
-        .map_err(|_| Failure::store_error().refusal)?
+        .await;
     }
 }
 

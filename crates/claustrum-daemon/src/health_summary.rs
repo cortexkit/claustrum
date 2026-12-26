@@ -130,7 +130,8 @@ fn token_end_remedy(id: &str, ended: bool, trailing_span: bool) -> String {
             format!("{prompt}: run {command}")
         }
     } else {
-        format!("Sign in to a new login with ck auth login --provider anthropic --id {default_id}:<label>, then remove the old one with ck auth remove --id {command_arg}")
+        // The id doesn't say which provider it is, so no command can name one.
+        format!("Sign in to a new login with ck auth login, then remove the old one with ck auth remove --id {command_arg}")
     }
 }
 
@@ -467,7 +468,7 @@ mod tests {
             health.active = 2;
             assert_summary(
                 &health,
-                &format!("1 Claude login's token ends on 2031-01-01: {shown}. Sign in to a new login with ck auth login --provider anthropic --id oauth:anthropic:<label>, then remove the old one with ck auth remove --id {arg}"),
+                &format!("1 Claude login's token ends on 2031-01-01: {shown}. Sign in to a new login with ck auth login, then remove the old one with ck auth remove --id {arg}"),
                 None,
             );
         }

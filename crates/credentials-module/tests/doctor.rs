@@ -202,12 +202,19 @@ fn data_permissions_lists_directory_and_each_file_with_its_mode() {
     drop(vault.seed());
     let lease = vault.dir().join("fixture.lease");
     drop(cortexkit_lease::create_private_file(&lease).unwrap());
+    let recovery = vault.dir().join("recovery");
+    cortexkit_lease::create_private_dir(&recovery).unwrap();
+    let copy = recovery.join("master-key.0011223344556677.wrapped");
+    drop(cortexkit_lease::create_private_file(&copy).unwrap());
     assert!(vault.check(Mode::Quick).findings().is_empty());
     for (path, loose, owner_only) in [
         (vault.dir(), 0o750, 0o700),
         (vault.dir().join("store.db"), 0o640, 0o600),
         (vault.dir().join("key-source"), 0o604, 0o600),
         (lease, 0o640, 0o600),
+        // As a backup puts it back.
+        (recovery, 0o755, 0o700),
+        (copy, 0o644, 0o600),
     ] {
         fs::set_permissions(&path, fs::Permissions::from_mode(loose)).unwrap();
         let output = vault.check(Mode::Quick);
@@ -226,6 +233,45 @@ fn data_permissions_lists_directory_and_each_file_with_its_mode() {
         );
         fs::set_permissions(&path, fs::Permissions::from_mode(owner_only)).unwrap();
     }
+}
+
+/// A person moved the data to a bigger disk and left a link. It can stand at the vault's own
+/// folder, at CortexKit's, or above both.
+#[cfg(unix)]
+#[test]
+fn a_vault_behind_a_link_is_checked_like_any_other() {
+    use std::os::unix::fs::PermissionsExt;
+    for linked in ["", "cortexkit", "cortexkit/claustrum"] {
+        let vault = Vault::new();
+        vault.seed_encrypted();
+        vault.commit_wal_then_crash();
+        let place = if linked.is_empty() {
+            vault.data.clone()
+        } else {
+            vault.data.join(linked)
+        };
+        let disk = vault.root.canonicalize().unwrap().join("bigger-disk");
+        fs::rename(&place, &disk).unwrap();
+        std::os::unix::fs::symlink(&disk, &place).unwrap();
+        for mode in [Mode::Quick, Mode::Full] {
+            // The store behind the link was really read.
+            assert_affected_login(&vault.check(mode));
+        }
+        fs::set_permissions(vault.dir(), fs::Permissions::from_mode(0o755)).unwrap();
+        let output = vault.check(Mode::Quick);
+        get(&output, "data.permissions", Severity::Warning);
+    }
+
+    // The link leads nowhere: the disk isn't there, so nothing can be said.
+    let vault = Vault::new();
+    fs::create_dir_all(&vault.data).unwrap();
+    std::os::unix::fs::symlink(vault.root.join("absent"), vault.data.join("cortexkit")).unwrap();
+    let config = vault.root.join("config");
+    fs::create_dir_all(&config).unwrap();
+    let options = runner::Options::new()
+        .with_data_home(&vault.data)
+        .with_config_home(config);
+    assert!(runner::check(PROGRAM, Mode::Quick, &options).is_err());
 }
 
 #[cfg(windows)]

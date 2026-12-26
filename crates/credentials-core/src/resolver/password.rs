@@ -8,7 +8,7 @@
 //! key memory, so a stop at any point leaves a file and a key that belong together.
 
 use super::{source_record, RecoveryCustody, RecoveryCustodyError, ResolverConfig};
-use super::{KeySlot, KeySource, KeychainCli, MasterKeyError, MasterKeyStore};
+use super::{KeySlot, KeySource, KeychainCli, MadeFor, MasterKeyError, MasterKeyStore};
 use crate::key::{KeyId, MasterKey};
 use crate::secret::Secret;
 use std::path::{Path, PathBuf};
@@ -125,6 +125,11 @@ fn read_bytes(data_dir: &Path) -> Result<Option<Vec<u8>>, MasterKeyError> {
     KeyFolder::for_vault(data_dir)?.read(FILE_NAME, MAX_FILE_BYTES)
 }
 
+fn wrong_password(data_dir: &Path) -> MasterKeyError {
+    let folder = KeyFolder::for_vault(data_dir);
+    MasterKeyError::WrongPassword(folder.map_or(MadeFor::Unknown, |f| f.made_for(FILE_NAME)))
+}
+
 /// Copy the sealed file of the vault in `from` for the folder `to`, and read it back. The
 /// file is copied as it is, also while it is locked. It names the vault's folder in what it
 /// seals, so it opens only after the vault has its old folder name back.
@@ -142,7 +147,7 @@ pub(super) fn copy_sealed_file(
     let Some(bytes) = lock.folder.read(FILE_NAME, MAX_FILE_BYTES)? else {
         return Ok(None);
     };
-    KeyFolder::for_vault(to)?.replace(FILE_NAME, &bytes)?;
+    KeyFolder::for_vault(to)?.copy_from(&lock.folder, FILE_NAME, FILE_NAME, &bytes)?;
     if read_bytes(to)?.as_ref() != Some(&bytes) {
         return Err(MasterKeyError::KeyStoreUnwritable(
             "the copied sealed key could not be read back".into(),
@@ -205,6 +210,18 @@ mod no_key_folder {
         }
         pub(super) fn replace(&self, _: &str, _: &[u8]) -> Result<(), MasterKeyError> {
             unsupported()
+        }
+        pub(super) fn copy_from(
+            &self,
+            _: &Self,
+            _: &str,
+            _: &str,
+            _: &[u8],
+        ) -> Result<(), MasterKeyError> {
+            unsupported()
+        }
+        pub(super) fn made_for(&self, _: &str) -> MadeFor {
+            MadeFor::Unknown
         }
         pub(super) fn lock(&self) -> Result<std::fs::File, MasterKeyError> {
             unsupported()
@@ -269,7 +286,7 @@ impl PasswordStore {
             .filter_map(|slot| file.open(&service, slot, &wrapping))
             .collect();
         if keys.is_empty() {
-            return Err(MasterKeyError::WrongPassword);
+            return Err(wrong_password(data_dir));
         }
         if let Some(expected) = expected.filter(|id| keys.iter().all(|key| key.key_id() != *id)) {
             return Err(MasterKeyError::NoSlotMatchesDb { expected });
@@ -370,7 +387,7 @@ impl PasswordStore {
         let wrapping = file.kdf.derive(old)?;
         let keys = SLOTS.map(|slot| file.open(&service, slot, &wrapping));
         if keys.iter().all(Option::is_none) {
-            return Err(MasterKeyError::WrongPassword);
+            return Err(wrong_password(data_dir));
         }
         // A slot that doesn't open would be lost by the rewrite.
         if SLOTS
@@ -415,7 +432,7 @@ impl PasswordStore {
             // nothing yet: use it if this password opens it, otherwise start over.
             match self.unlock(data_dir, password, None) {
                 Ok(()) => return Err(already_provisioned()),
-                Err(MasterKeyError::WrongPassword) => {}
+                Err(MasterKeyError::WrongPassword(_)) => {}
                 Err(error) => return Err(error),
             }
         }
@@ -552,9 +569,28 @@ fn unrecorded_file(data_dir: &Path) -> Result<bool, MasterKeyError> {
     }
     let state = source_record::store_key_state(data_dir)?;
     if state != source_record::StoreKeyState::NeverKeyed {
+        let keyed = state == source_record::StoreKeyState::Keyed;
+        if keyed && existing && may_have_the_key(data_dir)? {
+            // A backup never has the record, so a vault that came back from one lacks it.
+            return Err(already_provisioned());
+        }
         return Err(super::choice::sealed_elsewhere(data_dir, state));
     }
     Ok(existing)
+}
+
+/// Whether the sealed file has the key that the vault's records are sealed under. While it
+/// is locked nobody can tell, and the password decides.
+fn may_have_the_key(data_dir: &Path) -> Result<bool, MasterKeyError> {
+    let key_id = source_record::store_key_id(data_dir)?;
+    let store = PasswordStore::system();
+    Ok(SLOTS
+        .into_iter()
+        .any(|slot| match store.load_slot(data_dir, slot) {
+            Ok(Some(key)) => Some(key.key_id()) == key_id,
+            Err(MasterKeyError::PasswordNeeded) => true,
+            _ => false,
+        }))
 }
 
 /// What a move to a password left behind.
@@ -680,7 +716,8 @@ pub(crate) fn install_recovered(
     let install = || {
         let lock = FolderLock::take(data_dir)?;
         if let Some(bytes) = lock.folder.read(FILE_NAME, MAX_FILE_BYTES)? {
-            lock.folder.replace(REPLACED_FILE_NAME, &bytes)?;
+            lock.folder
+                .copy_from(&lock.folder, FILE_NAME, REPLACED_FILE_NAME, &bytes)?;
         }
         PasswordStore::system().publish(data_dir, &lock, new, [Some(key), None], &mut |_| {})
     };

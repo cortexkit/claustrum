@@ -1507,6 +1507,7 @@ async fn build_surface(
         .with_fleet_record_machine(ack.machine_id.as_deref())
         .with_refresh_adapter_names(adapter_names)
         .with_recovery_health_details(recovery_health_details);
+    surface.note_earlier_recovery_key(&resolver_config.data_dir);
     let admin = admin_surface::AdminSurface::new(
         Arc::clone(&engine),
         admin_mac_key,

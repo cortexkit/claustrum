@@ -9,9 +9,11 @@
 //! as `ck auth recover` work beside a closed vault.
 
 use super::{
-    choice::Backends, key_source_is_supported, resolve_for_db_with, resolve_read_only_with,
-    source_record, KeyId, KeySlot, KeySource, MasterKeyError, PasswordStore, ResolverConfig,
-    LOCKED_SENTENCE,
+    choice::{unrecorded, Backends, Unrecorded},
+    key_source_is_supported, moved_sentence,
+    native::system_credential_made_for,
+    native_source_for, resolve_for_db_with, resolve_read_only_with, source_record, KeyId, KeySlot,
+    KeySource, MadeFor, MasterKeyError, PasswordStore, ResolverConfig, LOCKED_SENTENCE,
 };
 use crate::recovery::{has_recovery_key, wrap_file_key_id, RecoveryRowError};
 use rusqlite::{Connection, OpenFlags};
@@ -35,6 +37,8 @@ pub struct ClosedVault {
     pub source: KeySource,
     has_recovery_key: bool,
     never_used: bool,
+    /// Which folder the key file was made for, if the system encrypted it and it doesn't open.
+    made_for: MadeFor,
 }
 
 /// The answer to whether the normal start can go on.
@@ -62,20 +66,18 @@ impl ClosedVault {
     /// What is wrong and what to do about it, for a person. Health, commands and refusals
     /// all use these words.
     pub fn sentence(&self) -> String {
-        match &self.source {
-            KeySource::OperatorPath { path } => {
-                self.words(&format!("The vault's key file `{}`", path.display()))
-            }
-            _ => self.sentence_without_path(),
-        }
+        self.words(true)
     }
 
-    /// The same without the key file's path, for a report that a person may send away.
+    /// The same without any path, for a report that a person may send away, or where a long
+    /// path would leave no room for the sentence.
     pub fn sentence_without_path(&self) -> String {
-        self.words("The vault's key file")
+        self.words(false)
     }
 
-    fn words(&self, key_file: &str) -> String {
+    /// Without a path, a sentence stays within the 200 characters that the vault's health
+    /// summary and a finding of `ck doctor` may have.
+    fn words(&self, with_path: bool) -> String {
         const MISSING: &str = "The vault's key can't be found on this computer";
         match self.state {
             ClosedState::PasswordNeeded => return LOCKED_SENTENCE.into(),
@@ -86,7 +88,12 @@ impl ClosedVault {
             }
             ClosedState::KeyMissing => {}
         }
-        if matches!(self.source, KeySource::OperatorPath { .. }) {
+        if let KeySource::OperatorPath { path } = &self.source {
+            let key_file = if with_path {
+                format!("The vault's key file `{}`", path.display())
+            } else {
+                "The vault's key file".into()
+            };
             let recover = if self.has_recovery_key {
                 ", or run `ck auth recover` with your recovery key"
             } else {
@@ -99,26 +106,44 @@ impl ClosedVault {
         // An open log file keeps Windows from renaming the vault's folder, so there
         // `--replace-empty` doesn't work while the module runs.
         let can_replace = self.source != KeySource::CredentialManager;
-        if self.has_recovery_key {
-            let why = if self.source == KeySource::CredentialManager {
-                " Windows forgets it when somebody else resets your password."
-            } else {
-                ""
-            };
-            format!("{MISSING}.{why} Bring it back with your recovery key: run `ck auth recover`.")
-        } else if self.never_used && can_replace {
-            format!(
+        if self.never_used && can_replace && !self.has_recovery_key {
+            return format!(
                 "{MISSING}. Nothing is saved in this vault yet: run `ck auth bootstrap \
                  --replace-empty`."
-            )
-        } else {
-            format!(
-                "{MISSING}, and this vault has no recovery key. Restore the key from a backup \
-                 of this computer."
-            )
+            );
         }
+        if let MadeFor::Elsewhere(from) = &self.made_for {
+            return moved_sentence(with_path.then_some(from.as_path()), self.has_recovery_key);
+        }
+        if self.has_recovery_key {
+            let why = match self.source {
+                KeySource::CredentialManager => WINDOWS_RESET,
+                KeySource::SystemCredential => FIRMWARE,
+                _ => "",
+            };
+            return format!(
+                "{MISSING}.{why} Bring it back with your recovery key: run `ck auth recover`."
+            );
+        }
+        // No command makes a new vault in the place of one that holds something. All that a
+        // person can still do is to bring the key itself back, where a backup has it. After
+        // a reset on Windows, a backup has only what Windows can't open any more.
+        let rest = match self.source {
+            KeySource::SystemCredential => FIRMWARE,
+            KeySource::CredentialManager => WINDOWS_RESET,
+            _ => " If a backup of this computer has the key, restore it.",
+        };
+        format!(
+            "{MISSING}, and this vault has no recovery key.{rest} Without the key, nothing in it \
+             can be opened."
+        )
     }
 }
+
+const WINDOWS_RESET: &str = " Windows forgets it when somebody else resets your password.";
+/// With systemd 256 and 257, a key that the system encrypts on a computer with a TPM also
+/// depends on the state of Secure Boot.
+const FIRMWARE: &str = " An update of this computer's firmware or of Secure Boot can do this.";
 
 /// Look whether the vault in `data_dir` can get its key now. `flag_path` is the start's own
 /// `--key-path`. An error is a fault that no key brought back would mend, or one that can't
@@ -162,6 +187,7 @@ fn look(
             source: KeySource::Password,
             has_recovery_key: false,
             never_used: false,
+            made_for: MadeFor::Unknown,
         };
         return Ok(StartLook::Closed(vault, MasterKeyError::PasswordNeeded));
     }
@@ -170,9 +196,50 @@ fn look(
     if recorded.is_none() && store.sealed_under.is_none() {
         return Ok(StartLook::NotSetUp);
     }
-    let source = source_record::recorded_or_requested_source(data_dir, flag_path, env_path)?
-        // Only a macOS vault from before the record can be sealed without having one.
-        .unwrap_or(KeySource::Keychain);
+    let closed = |state, source: KeySource, error| {
+        let made_for = match source {
+            KeySource::SystemCredential => system_credential_made_for(data_dir),
+            _ => MadeFor::Unknown,
+        };
+        let vault = ClosedVault {
+            state,
+            source,
+            // If the store can't tell, name the way back that most vaults have.
+            has_recovery_key: store.recovery_key.unwrap_or(true),
+            never_used: store.never_used,
+            made_for,
+        };
+        StartLook::Closed(vault, error)
+    };
+    let requested = source_record::recorded_or_requested_source(data_dir, flag_path, env_path)?;
+    let source = match (requested, store.sealed_under) {
+        (Some(source), _) => source,
+        (None, None) => return Ok(StartLook::NotSetUp),
+        // Only macOS has vaults from before the record.
+        (None, Some(_)) if native_source_for(platform) == KeySource::Keychain => {
+            KeySource::Keychain
+        }
+        (None, Some(expected)) => {
+            return Ok(
+                match unrecorded(data_dir, Some(expected), platform, backends) {
+                    Unrecorded::Found(_) => StartLook::KeyFound,
+                    Unrecorded::Locked => closed(
+                        ClosedState::PasswordNeeded,
+                        KeySource::Password,
+                        MasterKeyError::PasswordNeeded,
+                    ),
+                    Unrecorded::Missing(source) => closed(
+                        ClosedState::KeyMissing,
+                        source,
+                        MasterKeyError::NoKeyVisible {
+                            expected,
+                            keychain: false,
+                        },
+                    ),
+                },
+            );
+        }
+    };
     let config = ResolverConfig {
         data_dir: data_dir.into(),
         source,
@@ -185,8 +252,9 @@ fn look(
         // whether there is an entry, which needs no permission. The normal start then opens
         // the entry once. If it can't be opened or doesn't fit, the start fails.
         let there = |slot| {
+            // The folder of a Mac's vault can come here with its record. Its key can't.
             // An error is for the start to report.
-            backend.has_entry(data_dir, slot).unwrap_or(true)
+            platform == "macos" && backend.has_entry(data_dir, slot).unwrap_or(true)
         };
         match store.sealed_under {
             _ if there(KeySlot::Current) || there(KeySlot::Next) => Ok(()),
@@ -211,14 +279,7 @@ fn look(
     let Some(state) = closed_state(&error, &config.source, sealed, platform) else {
         return Err(error);
     };
-    let vault = ClosedVault {
-        state,
-        source: config.source,
-        // If the store can't tell, name the way back that most vaults have.
-        has_recovery_key: store.recovery_key.unwrap_or(true),
-        never_used: store.never_used,
-    };
-    Ok(StartLook::Closed(vault, error))
+    Ok(closed(state, config.source, error))
 }
 
 /// Whether the vault stays closed because of this error, or fails to start.

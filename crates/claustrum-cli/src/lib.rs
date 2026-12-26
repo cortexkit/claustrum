@@ -174,6 +174,7 @@ mod recovery_cli;
 #[path = "cli_support/route_client.rs"]
 mod route_client;
 
+use cortexkit_lease::LeaseError;
 use cortexkit_store::{open_sqlite, Isolation, StorageBackend, StorageDescriptor, StoreError};
 use credentials_core::admin_ops::{
     AdminAuditOp, AdminOpBody, StoreMode, ADMIN_OP_SCHEMA_V1, ADMIN_OP_SCHEMA_V2,
@@ -297,6 +298,9 @@ enum CliError {
     DaemonRunning {
         route_path_exists: bool,
     },
+    /// The vault's writer lock can't be taken because its folder can't be written to: the disk
+    /// is full or read-only. It holds the system's reason.
+    FolderNotWritable(String),
     /// The vault module is restarting or starting. Exit 3, like DaemonRunning:
     /// the daemon is up and still holds the lease, so scripts already key off
     /// that code — only the message changes, from "stop the daemon" to the
@@ -390,6 +394,32 @@ fn cli_error_hint_follows_the_original_refusal_and_preserves_its_exit_code() {
 
 #[cfg(test)]
 #[test]
+fn only_a_held_lock_says_that_the_vault_is_running() {
+    let held = || LeaseError::Held {
+        key: cortexkit_lease::LeaseKey::new("claustrum", "sqlite", "default"),
+    };
+    for route in [false, true] {
+        assert!(matches!(
+            CliError::opening(StoreError::Lease(held()), route),
+            CliError::DaemonRunning { route_path_exists } if route_path_exists == route
+        ));
+        // Taking the lock writes a counter, which a full disk refuses.
+        let full = std::io::Error::from(std::io::ErrorKind::StorageFull);
+        let reason = full.to_string();
+        let error = CliError::opening(StoreError::Lease(LeaseError::Io(full)), route);
+        assert_eq!(
+            error.to_string(),
+            format!(
+                "The vault's folder can't be written to: {reason}. Check that the disk isn't \
+                 full or read-only, and run the command again."
+            )
+        );
+        assert_eq!(error.exit_code(), ExitCode::FAILURE);
+    }
+}
+
+#[cfg(test)]
+#[test]
 fn cli_approval_unavailable_does_not_render_malformed_reason_details() {
     for (reason, shown) in [
         ("a".repeat(32), "a".repeat(32)),
@@ -438,6 +468,17 @@ fn vault_restarting_refuses_with_the_try_again_message_and_the_stopped_daemon_ex
 }
 
 impl CliError {
+    /// Why the vault couldn't be opened for writing. Only a held lease means that it runs.
+    fn opening(error: StoreError, route_path_exists: bool) -> Self {
+        match error {
+            StoreError::Lease(LeaseError::Held { .. }) => Self::DaemonRunning { route_path_exists },
+            StoreError::Lease(LeaseError::Io(reason)) => {
+                Self::FolderNotWritable(reason.to_string())
+            }
+            other => Self::StoreOpen(other),
+        }
+    }
+
     fn with_hint(self, hint: String) -> Self {
         Self::WithHint {
             error: Box::new(self),
@@ -508,7 +549,7 @@ impl CliError {
             // code stays 3 — only the message changes to "try again".
             CliError::VaultRestarting(_) | CliError::RecoverWhileRunning(_) => ExitCode::from(3),
             CliError::MasterKey(MasterKeyError::PasswordTooShort) => ExitCode::from(51),
-            CliError::MasterKey(MasterKeyError::WrongPassword) => ExitCode::from(52),
+            CliError::MasterKey(MasterKeyError::WrongPassword(_)) => ExitCode::from(52),
             CliError::MasterKey(_) | CliError::VaultClosed(_) => ExitCode::from(4),
             CliError::PasswordNeeded => ExitCode::from(50),
             CliError::VaultNotEmpty => ExitCode::from(53),
@@ -564,6 +605,11 @@ impl std::fmt::Display for CliError {
                  (ck module stop claustrum), run it, then start the daemon again. \
                  --subc will NOT help here.",
             ),
+            CliError::FolderNotWritable(reason) => write!(
+                f,
+                "The vault's folder can't be written to: {reason}. Check that the disk isn't \
+                 full or read-only, and run the command again."
+            ),
             // A restarting vault holds the lease too, but "stop the daemon" is the
             // wrong remedy for a daemon that is already on its way back.
             CliError::VaultRestarting(m) | CliError::VaultClosed(m) => f.write_str(m),
@@ -584,7 +630,7 @@ impl std::fmt::Display for CliError {
             CliError::MasterKey(
                 e @ (MasterKeyError::PasswordNeeded
                 | MasterKeyError::PasswordTooShort
-                | MasterKeyError::WrongPassword),
+                | MasterKeyError::WrongPassword(_)),
             ) => write!(f, "{e}"),
             // Also how a sandbox that closes the vault's folder shows itself.
             CliError::MasterKey(MasterKeyError::Io(e))
@@ -3211,11 +3257,9 @@ fn open_admin_store(
         None if store_was_missing => Some(resolve_store_key(global)?),
         key => key,
     };
-    let store = open_sqlite(&descriptor(global)).map_err(|e| match e {
-        // A held lease means the daemon is up — the structural "while stopped" gate.
-        StoreError::Lease(_) => CliError::DaemonRunning { route_path_exists },
-        other => CliError::StoreOpen(other),
-    })?;
+    // A held lease means the daemon is up — the structural "while stopped" gate.
+    let store = open_sqlite(&descriptor(global))
+        .map_err(|error| CliError::opening(error, route_path_exists))?;
     // Crash-safe resolve happens before migration because migration 10 must decrypt
     // the existing audit-chain key before it writes category assignments.
     let db_key_id = EncryptedStore::read_db_key_id(&store).map_err(CliError::StoreOpen)?;

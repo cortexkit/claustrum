@@ -5,14 +5,21 @@ use super::{
     non_empty_env, open_admin_store, open_sqlite, parse_credential_id, recovery_cli, required,
     resolve_data_dir, resolve_store_key, resolver, resolver_config, store_op, store_path,
     AdminAuditOp, AdminOpBody, AuthMethod, CliError, Ed25519KeyPair, EncryptedStore, GlobalArgs,
-    KeySource, MasterKey, MasterKeyError, ParsedOptions, ResolverConfig, StoreError, StoreMode,
-    StoreOpError, SystemRandom, VaultRecord, ADMIN_OP_SCHEMA_V1, ADMIN_OP_SCHEMA_V2,
+    KeySource, MasterKey, MasterKeyError, ParsedOptions, ResolverConfig, StoreMode, StoreOpError,
+    SystemRandom, VaultRecord, ADMIN_OP_SCHEMA_V1, ADMIN_OP_SCHEMA_V2,
 };
 use base64::Engine;
 use credentials_core::signing::PublicKey;
 use std::path::PathBuf;
 
 pub(super) const REPLACE_EMPTY_FLAG: &str = "--replace-empty";
+
+/// Nothing asks for anything while this way works, so nobody would expect it to end. With
+/// systemd 256 and 257 and a TPM, the key also depends on the state of Secure Boot.
+const SYSTEM_KEY_CAN_BE_LOST: &str = "\
+The system encrypted this key for this computer and your account. A new installation can't open
+it, and an update of the computer's firmware or of Secure Boot can end it, too. Then only a
+recovery key brings the vault back. Make one now: ck auth recovery-key create";
 
 /// The vault that `--replace-empty` replaces, if the flag is given and a vault is there.
 pub(super) fn vault_to_replace(
@@ -62,13 +69,9 @@ pub(super) fn cmd_bootstrap(
     let config = ResolverConfig { data_dir, source };
     // Bootstrap must also take the lease (the daemon must be stopped) and must not
     // clobber an existing key.
-    let _store = open_sqlite(&descriptor_for(&config.data_dir)).map_err(|e| match e {
-        // No admin op bootstraps a vault: there is no daemon to ask yet.
-        StoreError::Lease(_) => CliError::DaemonRunning {
-            route_path_exists: false,
-        },
-        other => CliError::StoreOpen(other),
-    })?;
+    // No admin op bootstraps a vault: there is no daemon to ask yet.
+    let _store = open_sqlite(&descriptor_for(&config.data_dir))
+        .map_err(|error| CliError::opening(error, false))?;
     // IDEMPOTENT ON PURPOSE: an already-provisioned vault is bootstrap's POSTCONDITION,
     // not a failure. Returning an error for a state that satisfies the goal is what made
     // this dangerous -- `CliError::MasterKey(_)` maps every one of MasterKeyError's 13
@@ -90,6 +93,9 @@ pub(super) fn cmd_bootstrap(
                 "provisioned a new master key (key_id {})",
                 key.key_id().to_hex()
             );
+            if config.source == KeySource::SystemCredential {
+                println!("{SYSTEM_KEY_CAN_BE_LOST}");
+            }
             Ok(())
         }
         Err(MasterKeyError::KeyAlreadyProvisioned(_)) => {

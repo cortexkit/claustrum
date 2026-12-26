@@ -106,9 +106,21 @@ fn a_newer_linux_without_a_keyring_encrypts_the_key_by_itself() {
 
     let output = computer.ck(&["bootstrap"]);
     assert!(output.status.success(), "{}", stderr(&output));
+    let said = String::from_utf8_lossy(&output.stdout).into_owned();
+    assert!(said.starts_with("provisioned a new master key"), "{said}");
+    assert!(
+        said.contains("firmware or of Secure Boot can end it"),
+        "{said}"
+    );
+    assert!(said.ends_with("ck auth recovery-key create\n"), "{said}");
     let cortexkit = computer.data_home().join("cortexkit");
     assert_eq!(names(&cortexkit), ["claustrum", "claustrum-key"]);
-    assert_eq!(names(&cortexkit.join("claustrum-key")), ["master-key.cred"]);
+    let key_files = ["master-key.cred", "master-key.cred.folder"];
+    assert_eq!(names(&cortexkit.join("claustrum-key")), key_files);
+    // In the open: a person whose folder moved needs to know where the key still opens.
+    let made_for = fs::read_to_string(cortexkit.join("claustrum-key/master-key.cred.folder"));
+    let vault = computer.vault().canonicalize().unwrap();
+    assert_eq!(made_for.unwrap(), format!("{}\n", vault.display()));
     let mode = fs::metadata(cortexkit.join("claustrum-key"))
         .unwrap()
         .permissions()
@@ -178,6 +190,7 @@ fn a_named_key_file_is_still_used_as_it_is() {
     assert!(!Path::new(file).exists());
     let output = computer.ck(&["bootstrap", "--key-path", file]);
     assert!(output.status.success(), "{}", stderr(&output));
+    assert_eq!(String::from_utf8_lossy(&output.stdout).lines().count(), 1);
     assert_eq!(
         computer.json(CHECK),
         json!({"key_source": "file", "existing": true})
@@ -202,7 +215,7 @@ fn the_vault_works_with_a_key_that_the_system_encrypted() {
     assert!(String::from_utf8_lossy(&list.stdout).contains("operator:one"));
     assert_eq!(
         names(&computer.data_home().join("cortexkit/claustrum-key")),
-        ["master-key.cred"]
+        ["master-key.cred", "master-key.cred.folder"]
     );
 }
 

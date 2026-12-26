@@ -504,12 +504,35 @@ fn recover_preflight_refuses_bad_words_stale_wrap_and_unopenable_audit_key() {
     for words in [bad_checksum, extra_word, unknown_word] {
         vault
             .terminal(&[], &[(WORDS_PROMPT, words.expose().as_bytes(), true)])
-            .refused(13, "recovery_input_invalid");
+            .refused_with(
+                13,
+                "recovery_input_invalid",
+                "These aren't 24 valid recovery words. Check the spelling and the order of the \
+                 words.",
+            );
     }
-    vault
-        .words(&RecoveryKey::new([0x44; 32]))
-        .refused(13, "recovery_input_invalid");
+    let kept_id = recovery::recovery_key_id(&recovery_key());
+    let another = RecoveryKey::new([0x44; 32]);
+    vault.words(&another).refused_with(
+        13,
+        "recovery_input_invalid",
+        &format!(
+            "These words belong to another recovery key. This vault needs the one with the ID \
+             {kept_id}, which stands on your paper as Key ID."
+        ),
+    );
     vault.snapshot().assert_unchanged(&before);
+
+    // An older store was put back and the vault hasn't started since: the store lists the
+    // entered key, but only the newer one opens the vault.
+    let kept_wrap = fs::read(vault.wrap()).unwrap();
+    recovery::write_wrap_file(&vault.data, &another, &master_key()).unwrap();
+    vault.words(&recovery_key()).refused_with(
+        13,
+        "recovery_input_invalid",
+        "If you made a newer recovery key, use that one.",
+    );
+    fs::write(vault.wrap(), kept_wrap).unwrap();
 
     let original_wrap = fs::read(vault.wrap()).unwrap();
     let other = MasterKey::from_bytes([0x62; 32]);
@@ -628,7 +651,11 @@ fn recover_preflight_checks_export_structure_before_prompt_and_authenticates_the
     let bad = Secret::new(b"wrong passphrase\n".to_vec());
     vault
         .terminal(&flags, &[(FILE_PROMPT, bad.expose(), true)])
-        .refused(13, "recovery_input_invalid");
+        .refused_with(
+            13,
+            "recovery_input_invalid",
+            "This isn't the password of the recovery file, or the file is damaged.",
+        );
     vault.snapshot().assert_unchanged(&before);
 
     let answer = Secret::new(format!("{}\n", password.expose()));
@@ -640,9 +667,20 @@ fn recover_preflight_checks_export_structure_before_prompt_and_authenticates_the
         fs::write(&export, modified).unwrap();
         vault
             .terminal(&flags, &[(FILE_PROMPT, answer.expose().as_bytes(), true)])
-            .refused(13, "recovery_input_invalid");
+            .refused_with(13, "recovery_input_invalid", "or the file is damaged");
         vault.snapshot().assert_unchanged(&before);
     }
+    let another = RecoveryKey::new([0x45; 32]);
+    let of_another = recovery::seal_export_file(&another, &password).unwrap();
+    fs::write(&export, of_another).unwrap();
+    vault
+        .terminal(&flags, &[(FILE_PROMPT, answer.expose().as_bytes(), true)])
+        .refused_with(
+            13,
+            "recovery_input_invalid",
+            "This file belongs to another recovery key. This vault needs the one with the ID ",
+        );
+    vault.snapshot().assert_unchanged(&before);
     fs::write(&export, valid).unwrap();
     vault
         .terminal(&flags, &[(FILE_PROMPT, answer.expose().as_bytes(), true)])

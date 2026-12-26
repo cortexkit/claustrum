@@ -120,6 +120,36 @@ pub struct ResolverConfig {
     pub source: KeySource,
 }
 
+/// Whether a key file was made for the folder that the vault is in now. A key that the
+/// system or a password seals opens only while the vault's folder has the real path that it
+/// had when the key was written.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum MadeFor {
+    Here,
+    /// The vault's folder had this path then.
+    Elsewhere(PathBuf),
+    /// Nobody wrote it down: there is no such file, or an earlier version made it.
+    Unknown,
+}
+
+/// What a person whose vault has moved needs to know. Without `from`, for a report that a
+/// person may send away, it leaves out the path.
+fn moved_sentence(from: Option<&Path>, has_recovery_key: bool) -> String {
+    let (was, there) = match from {
+        Some(from) => (format!(": it was at {}", from.display()), "there"),
+        None => (String::new(), "at its old path"),
+    };
+    let recover = if has_recovery_key {
+        ", or use your recovery key: ck auth recover"
+    } else {
+        ""
+    };
+    format!(
+        "CortexKit's folder has moved{was}. The key opens only {there}. Give the folder its old \
+         path back (a mount, not a link){recover}."
+    )
+}
+
 /// A master-key resolution failure. Every variant is fail-closed and typed — the
 /// resolver never panics and never surfaces key bytes.
 #[derive(Debug)]
@@ -131,8 +161,9 @@ pub enum MasterKeyError {
     /// started. Only the `password` source has this state, and only a person ends it.
     /// Maps to the wire `vault_locked`.
     PasswordNeeded,
-    /// The entered password doesn't open the sealed master key. Nothing was changed.
-    WrongPassword,
+    /// The entered password doesn't open the sealed master key. Nothing was changed. After
+    /// a move of the vault's folder no password opens it, so this says where it belongs.
+    WrongPassword(MadeFor),
     /// A new password is shorter than [`MIN_PASSWORD_CHARS`].
     PasswordTooShort,
     /// The kernel's key memory refuses to keep or return the wrapping key.
@@ -258,9 +289,19 @@ impl std::fmt::Display for MasterKeyError {
                  for a new vault, but cannot redirect a recorded keychain vault",
             ),
             MasterKeyError::PasswordNeeded => f.write_str(LOCKED_SENTENCE),
-            MasterKeyError::WrongPassword => {
+            MasterKeyError::WrongPassword(MadeFor::Here) => {
                 f.write_str("the password is wrong; nothing was changed")
             }
+            MasterKeyError::WrongPassword(MadeFor::Elsewhere(from)) => write!(
+                f,
+                "the key didn't open; nothing was changed. {}",
+                moved_sentence(Some(from), true)
+            ),
+            MasterKeyError::WrongPassword(MadeFor::Unknown) => f.write_str(
+                "the password is wrong; nothing was changed\n  if CortexKit's folder has moved \
+                 since you set the password, the key opens only at the folder's old path: give the \
+                 folder that path back (a mount, not a link)",
+            ),
             MasterKeyError::PasswordTooShort => write!(
                 f,
                 "the password is too short; use at least {MIN_PASSWORD_CHARS} characters"
@@ -389,9 +430,12 @@ impl std::fmt::Display for MasterKeyError {
             } => write!(
                 f,
                 "system-credential: the system can't encrypt or open the vault's key: {reason}\n  \
-                 such a key opens only on the computer and under the account that made it\n  \
-                 if this is another computer or a new installation, bring the vault back with \
-                 its recovery key: `ck auth recover --data-dir <vault folder>`",
+                 such a key opens only on the computer and under the account that made it, and \
+                 while CortexKit's folder has the path it had then\n  an update of this \
+                 computer's firmware or of Secure Boot can also keep it from opening\n  \
+                 if the folder has moved, give it its old path back (a mount, not a link); \
+                 otherwise bring the vault back with its recovery key: \
+                 `ck auth recover --data-dir <vault folder>`",
             ),
             MasterKeyError::NativeStoreUnavailable { backend, reason } => write!(
                 f,
@@ -885,11 +929,6 @@ fn refuse_unsupported_bootstrap(
     platform: &str,
 ) -> Result<(), MasterKeyError> {
     if !recorded && !key_source_is_supported(source, platform) {
-        if matches!(source, KeySource::Keychain) && matches!(platform, "linux" | "windows") {
-            return Err(MasterKeyError::KeySourceInvalid(
-                "this vault predates the key-source record; start it with --key-path <its key file> or CK_MASTER_KEY_PATH=<its key file> (no new key was generated)".into(),
-            ));
-        }
         return Err(MasterKeyError::KeySourceInvalid(
             "the selected native master-key backend is not supported on this platform; pass --key-path <file> or CK_MASTER_KEY_PATH=<file> to bootstrap a new vault (no fallback)".into(),
         ));

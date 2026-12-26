@@ -4,10 +4,10 @@ use cortexkit_store::{Isolation, StorageBackend, StorageDescriptor};
 use credentials_core::{
     contract::{MODULE_ID, STORAGE_NAMESPACE},
     recovery::{
-        heal_recovery, inject_wrap_file_fault, read_recovery_key, read_status, read_wrap_file,
-        recovery_key_id, seal_wrap_file, write_wrap_file, RecoveryChange, RecoveryChangeActor,
-        RecoveryFileKind, RecoveryHealError, RecoveryKey, RecoveryRowError, WrapFileFault,
-        WrapRead,
+        earlier_key_health_detail, heal_recovery, inject_wrap_file_fault, read_recovery_key,
+        read_status, read_wrap_file, recovery_key_id, seal_wrap_file, write_wrap_file,
+        RecoveryChange, RecoveryChangeActor, RecoveryFileKind, RecoveryHealError, RecoveryKey,
+        RecoveryRowError, WrapFileFault, WrapRead,
     },
     store::EncryptedStore,
     test_support::TestTempDir,
@@ -329,6 +329,84 @@ fn absent_or_failing_wrap_discards_pending_then_rewrites_from_confirmed() {
         assert_eq!(vault.row(KEPT), kept);
         assert_eq!(vault.store.read_audit(None).unwrap(), audit);
     }
+}
+
+/// An older store put back beside today's folder brings an earlier recovery key back. The
+/// person learns that until a new key is made.
+#[test]
+fn an_earlier_recovery_key_that_counts_again_is_named_until_a_new_one_is_made() {
+    let vault = Vault::new("earlier-key");
+    let old = RecoveryKey::new([1; 32]);
+    let new = RecoveryKey::new([2; 32]);
+    let noted = || read_status(&vault.dir).unwrap().earlier_key_counts;
+    vault.keep(&old);
+    let id = recovery_key_id(&old);
+    // A repair of a lost or damaged wrap isn't that.
+    for damaged in [None, Some(&b"half a wrap"[..])] {
+        match damaged {
+            None => fs::remove_file(vault.wrap_path()).unwrap(),
+            Some(bytes) => fs::write(vault.wrap_path(), bytes).unwrap(),
+        }
+        vault.heal().unwrap();
+        vault.assert_wrap_opens(&old);
+        assert!(!noted());
+        assert_eq!(earlier_key_health_detail(&vault.dir), None);
+    }
+
+    // The store that was put back lists the old key; the folder has the new key's wrap.
+    vault.publish(&new);
+    vault.heal().unwrap();
+    vault.assert_wrap_opens(&old);
+    let sentence = format!(
+        "The recovery key with the ID {id} counts again, because an earlier state of the vault \
+         was put back. If you made a newer one, it no longer opens this vault: make a new one \
+         with ck auth recovery-key create --replace."
+    );
+    // It stays over the next starts.
+    for _ in 0..2 {
+        assert!(noted());
+        assert_eq!(
+            read_status(&vault.dir).unwrap().lines(),
+            [format!("recovery key id {id}"), sentence.clone()]
+        );
+        assert_eq!(
+            earlier_key_health_detail(&vault.dir),
+            Some(sentence.clone())
+        );
+        vault.heal().unwrap();
+    }
+
+    let next = RecoveryKey::new([3; 32]);
+    vault.stage(RecoveryChange::Replaced, &next);
+    vault
+        .store
+        .publish_recovery_wrap(&vault.dir, &next)
+        .unwrap();
+    let confirm = || {
+        vault
+            .store
+            .confirm_recovery_key(RecoveryChangeActor::OfflineCli)
+            .unwrap();
+    };
+    confirm();
+    assert!(!noted());
+    // The note is gone too: the same old key, brought back on purpose, is no surprise.
+    vault.stage(RecoveryChange::Imported, &old);
+    vault.store.publish_recovery_wrap(&vault.dir, &old).unwrap();
+    confirm();
+    assert!(!noted());
+}
+
+/// A version without the note makes a new key and leaves the file.
+#[test]
+fn a_note_about_another_key_says_nothing() {
+    let vault = Vault::new("earlier-key-left");
+    vault.keep(&RecoveryKey::new([1; 32]));
+    vault.publish(&RecoveryKey::new([2; 32]));
+    vault.heal().unwrap();
+    assert!(read_status(&vault.dir).unwrap().earlier_key_counts);
+    vault.keep(&RecoveryKey::new([4; 32]));
+    assert!(!read_status(&vault.dir).unwrap().earlier_key_counts);
 }
 
 #[test]

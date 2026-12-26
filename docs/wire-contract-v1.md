@@ -2659,14 +2659,16 @@ and answers, but it has no key. Its health is `degraded`, never `failing`:
 ```
 
 **A vault whose key is gone** is closed in the same way, on every system. `summary` and
-`detail` are one sentence that says what brings the key back, and `metrics.locked` has the
-reason:
+`detail` say what brings the key back, and `metrics.locked` has the reason. They are the same
+text, except when it names a long path: a summary has at most 200 characters, so it then leaves
+the path out.
 
 | `metrics.locked` | When | Sentence |
 |---|---|---|
 | `password_needed` | nobody has entered the password since the computer started | as above |
-| `key_missing` | no key on this computer opens the vault, and it has a recovery key | "The vault's key can't be found on this computer. Bring it back with your recovery key: run `ck auth recover`." With Windows Credential Manager, "Windows forgets it when somebody else resets your password." stands between the two. |
-| `key_missing` | the same, without a recovery key | "The vault's key can't be found on this computer, and this vault has no recovery key. Restore the key from a backup of this computer." |
+| `key_missing` | no key on this computer opens the vault, and it has a recovery key | "The vault's key can't be found on this computer. Bring it back with your recovery key: run `ck auth recover`." With Windows Credential Manager, "Windows forgets it when somebody else resets your password." stands between the two; with a key that systemd encrypted, "An update of this computer's firmware or of Secure Boot can do this." |
+| `key_missing` | the same, without a recovery key | "The vault's key can't be found on this computer, and this vault has no recovery key. If a backup of this computer has the key, restore it. Without the key, nothing in it can be opened." With Windows Credential Manager and with a key that systemd encrypted, their sentence from the row above stands in the place of the one about the backup. |
+| `key_missing` | the vault's folder has moved, and its key was encrypted by systemd for the old path | "CortexKit's folder has moved: it was at `<old path>`. The key opens only there. Give the folder its old path back (a mount, not a link), or use your recovery key: ck auth recover." Without a recovery key it ends after "(a mount, not a link)." |
 | `key_missing` | the same, and the vault never held anything (not on Windows) | "The vault's key can't be found on this computer. Nothing is saved in this vault yet: run `ck auth bootstrap --replace-empty`." |
 | `key_missing` | the vault uses a key file | "The vault's key file `<path>` can't be found or doesn't fit this vault. Put it back, or run `ck auth recover` with your recovery key." Without a recovery key it ends after "Put it back." |
 | `key_store_unavailable` | the Linux keyring or Windows Credential Manager is locked or doesn't answer | "This computer's password store is locked or doesn't answer. Unlock it, then the vault opens by itself." |

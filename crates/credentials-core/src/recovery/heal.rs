@@ -1,6 +1,7 @@
 use super::{
-    read_pending_recovery_key, read_recovery_key, read_wrap_file, write_wrap_file,
-    RecoveryChangeActor, RecoveryFileKind, RecoveryKey, RecoveryRowError, WrapRead,
+    earlier_key, read_pending_recovery_key, read_recovery_key, read_wrap_file, recovery_key_id,
+    write_wrap_file, RecoveryChangeActor, RecoveryFileKind, RecoveryKey, RecoveryRowError,
+    WrapOpenError, WrapRead,
 };
 use crate::{store::EncryptedStore, usable::open_store_read_only, MasterKey};
 use claustrum_model::key::KeyId;
@@ -74,8 +75,28 @@ pub(crate) fn heal_recovery_with_files(
     else {
         return Ok(());
     };
-    if !wrap_opens(data_dir, master_key.key_id(), &kept).map_err(|_| RecoveryHealError::Io)? {
-        write_wrap_file(data_dir, &kept, master_key).map_err(|_| RecoveryHealError::Io)?;
+    let key_id = master_key.key_id();
+    let made_for_another =
+        match read_wrap_file(data_dir, key_id).map_err(|_| RecoveryHealError::Io)? {
+            WrapRead::Absent | WrapRead::Invalid => false,
+            WrapRead::Present(file) => match file.open(&kept) {
+                Ok(_) => return Ok(()),
+                // A complete wrap of this very master key that another recovery key opens. A
+                // stopped write never leaves one, so the store must have gone back to a time
+                // before that key was made.
+                Err(WrapOpenError::Authentication) => file.header_id() == key_id,
+                Err(WrapOpenError::Stale) => false,
+            },
+        };
+    if made_for_another {
+        earlier_key::write(data_dir, &recovery_key_id(&kept)).map_err(|_| RecoveryHealError::Io)?;
+    }
+    write_wrap_file(data_dir, &kept, master_key).map_err(|_| RecoveryHealError::Io)?;
+    if made_for_another {
+        tracing::warn!(
+            target: "claustrum.recovery",
+            "an earlier recovery key counts again, because an earlier state of the vault was put back"
+        );
     }
     Ok(())
 }

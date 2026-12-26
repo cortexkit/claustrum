@@ -10,7 +10,7 @@ use crate::{
     recovery_cli::RecoveryRefusal, resolver, status_cli::format_ts_ms, store_path_in, CliError,
     ParsedOptions,
 };
-use cortexkit_store::{acquire_store_lease, StoreError, StoreLease};
+use cortexkit_store::{acquire_store_lease, StoreLease};
 use credentials_core::{
     resolver::{KeySlot, KeySource, RecoveryCustodyError},
     store::vault_never_held_anything,
@@ -376,12 +376,7 @@ pub(crate) fn key_store_unavailable(key_path: Option<&Path>) -> CliError {
 
 /// Hold the lease of the vault that is there. A running vault must not lose its folder.
 fn stopped_vault(data_dir: &Path) -> Result<StoreLease, CliError> {
-    acquire_store_lease(&descriptor_for(data_dir)).map_err(|error| match error {
-        StoreError::Lease(_) => CliError::DaemonRunning {
-            route_path_exists: false,
-        },
-        other => CliError::StoreOpen(other),
-    })
+    acquire_store_lease(&descriptor_for(data_dir)).map_err(|error| CliError::opening(error, false))
 }
 
 /// Whether the vault's key is behind a password. Its sealed file names the vault's folder, so

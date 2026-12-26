@@ -605,7 +605,7 @@ mod on_a_server {
                         .write_all(&old)
                         .unwrap();
                 } else {
-                    fs::remove_dir(&keys).unwrap();
+                    fs::remove_dir_all(&keys).unwrap();
                 }
 
                 let (code, stdout, stderr) = run();

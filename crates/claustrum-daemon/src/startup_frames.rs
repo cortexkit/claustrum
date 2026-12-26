@@ -305,11 +305,15 @@ impl LockedFrames<'_> {
 /// Degraded, never failing: restarting the vault doesn't help, only a person does.
 fn locked_health(vault: &ClosedVault) -> ModuleControlResponse {
     let sentence = vault.sentence();
+    // The service drops a summary that is too long, and then a person would read nothing.
+    let summary = Some(sentence.clone())
+        .filter(|sentence| crate::health_summary::fits(sentence))
+        .unwrap_or_else(|| vault.sentence_without_path());
     ModuleControlResponse::HealthCheck {
         status: HealthStatus::Degraded,
-        detail: Some(sentence.clone()),
+        detail: Some(sentence),
         metrics: Some(json!({ "locked": vault.metric() })),
-        summary: Some(sentence),
+        summary: Some(summary),
     }
 }
 

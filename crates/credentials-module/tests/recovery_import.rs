@@ -27,6 +27,8 @@ use std::{
     process::{Command, Output, Stdio},
 };
 
+const NOT_RECOVERY_WORDS: &str =
+    "These aren't 24 valid recovery words. Check the spelling and the order of the words.";
 const WORDS_PROMPT: &str = "Recovery words (hidden): ";
 const FILE_PROMPT: &str = "Recovery file password (hidden): ";
 const IMPORT: &[&str] = &["recovery-key", "import"];
@@ -583,7 +585,9 @@ fn recovery_import_distinguishes_invalid_words_and_mismatched_id_without_writes(
             .screen
             .expose()
             .lines()
-            .all(|line| line == WORDS_PROMPT || line == format!("refused: {code}")));
+            .all(|line| line == WORDS_PROMPT
+                || line == format!("refused: {code}")
+                || (exit == 13 && line == NOT_RECOVERY_WORDS)));
         assert!(vault.snapshot() == before);
         assert!(!vault.data.join("recovery").exists());
     }
@@ -611,11 +615,11 @@ fn recovery_import_reads_the_export_with_the_exact_hidden_password() {
     refused(vault.output(&args), 10, "needs_terminal");
     let wrong = vault.terminal(&args, &[(FILE_PROMPT, b"wrong fixture password\r", true)]);
     wrong.refused(13, "recovery_input_invalid");
-    assert!(wrong
-        .screen
-        .expose()
-        .lines()
-        .eq([FILE_PROMPT, "refused: recovery_input_invalid"]));
+    assert!(wrong.screen.expose().lines().eq([
+        FILE_PROMPT,
+        "refused: recovery_input_invalid",
+        "This isn't the password of the recovery file, or the file is damaged.",
+    ]));
     assert!(vault.snapshot() == before);
     let line = Secret::new(format!("{}\r", password.expose()));
     let result = vault.terminal(&args, &[(FILE_PROMPT, line.expose().as_bytes(), true)]);

@@ -72,7 +72,7 @@ impl Vault {
                 let opened = resolver::resolve_for_db_read_only(&self.config(), key.key_id());
                 same_key(&opened.unwrap(), key)
             }
-            Err(MasterKeyError::WrongPassword) => false,
+            Err(MasterKeyError::WrongPassword(_)) => false,
             Err(error) => panic!("{error}"),
         }
     }
@@ -140,7 +140,7 @@ fn a_vault_with_a_password_is_locked_after_a_restart_until_the_password_is_enter
 
     let before = std::fs::read(vault.file()).unwrap();
     let wrong = store.unlock(&vault.dir, &password(SECOND), Some(key.key_id()));
-    assert!(matches!(wrong, Err(MasterKeyError::WrongPassword)));
+    assert!(matches!(wrong, Err(MasterKeyError::WrongPassword(_))));
     assert!(store.is_locked(&vault.dir).unwrap());
     store
         .unlock(&vault.dir, &password(FIRST), Some(key.key_id()))
@@ -149,6 +149,58 @@ fn a_vault_with_a_password_is_locked_after_a_restart_until_the_password_is_enter
     assert_eq!(std::fs::read(vault.file()).unwrap(), before);
     let opened = resolver::resolve(&vault.config(), None).unwrap();
     assert!(same_key(&opened, &key));
+}
+
+/// After a move of the home folder the right password doesn't open the key either.
+#[test]
+fn a_password_refused_after_a_move_names_the_folder_where_the_key_opens() {
+    let (vault, key) = Vault::bootstrapped("moved");
+    vault.restart_computer();
+    let store = PasswordStore::system();
+    let refusal = |dir: &Path, text| {
+        let error = store.unlock(dir, &password(text), None).unwrap_err();
+        assert!(matches!(error, MasterKeyError::WrongPassword(_)));
+        error.to_string()
+    };
+    let wrong = "the password is wrong; nothing was changed";
+    assert_eq!(refusal(&vault.dir, SECOND), wrong);
+
+    let moved = vault.dir.with_file_name("moved");
+    let key_folder = vault.file().parent().unwrap().to_owned();
+    std::fs::rename(&vault.dir, &moved).unwrap();
+    std::fs::rename(&key_folder, moved.with_file_name("moved-key")).unwrap();
+    let expected = format!(
+        "the key didn't open; nothing was changed. CortexKit's folder has moved: it was at {}. \
+         The key opens only there. Give the folder its old path back (a mount, not a link), or \
+         use your recovery key: ck auth recover.",
+        vault.dir.display()
+    );
+    assert_eq!(refusal(&moved, FIRST), expected);
+    let change = store.change_password_with(
+        &moved,
+        &password(FIRST),
+        &password(SECOND),
+        CHEAP,
+        &mut |_| {},
+    );
+    assert_eq!(change.unwrap_err().to_string(), expected);
+
+    // An earlier version didn't write the folder down, so it is only a possibility.
+    let note = moved
+        .with_file_name("moved-key")
+        .join("sealed-key.json.folder");
+    std::fs::remove_file(note).unwrap();
+    let unknown = refusal(&moved, FIRST);
+    assert!(unknown.starts_with(wrong), "{unknown}");
+    assert!(
+        unknown.contains("if CortexKit's folder has moved"),
+        "{unknown}"
+    );
+
+    // What the sentence says is true.
+    std::fs::rename(&moved, &vault.dir).unwrap();
+    std::fs::rename(moved.with_file_name("moved-key"), &key_folder).unwrap();
+    assert!(vault.opens_with(FIRST, &key));
 }
 
 #[test]
@@ -212,7 +264,7 @@ fn two_vaults_in_one_account_do_not_share_a_file_or_a_key() {
     for text in [FIRST, SECOND] {
         assert!(matches!(
             store.unlock(&second, &password(text), None),
-            Err(MasterKeyError::WrongPassword)
+            Err(MasterKeyError::WrongPassword(_))
         ));
     }
 }
@@ -275,6 +327,16 @@ fn bootstrap_never_replaces_a_key_and_resumes_a_stopped_first_setup() {
     EncryptedStore::migrate(&db).unwrap();
     EncryptedStore::open(db, key).unwrap();
     std::fs::remove_file(vault.dir.join("key-source")).unwrap();
+    // It came back from a backup, which has no record. Its key is still there, also locked.
+    for locked in [false, true] {
+        if locked {
+            vault.restart_computer();
+        }
+        assert!(matches!(
+            again(&vault, SECOND),
+            Err(MasterKeyError::KeyAlreadyProvisioned(_))
+        ));
+    }
     std::fs::remove_file(vault.file()).unwrap();
     assert!(matches!(
         again(&vault, FIRST),
@@ -360,7 +422,7 @@ fn a_finished_password_change_forgets_the_old_key_and_a_wrong_password_changes_n
     };
     assert!(matches!(
         change(SECOND, "another new password"),
-        Err(MasterKeyError::WrongPassword)
+        Err(MasterKeyError::WrongPassword(_))
     ));
     assert_eq!(std::fs::read(vault.file()).unwrap(), before);
     assert!(key_memory::system().get(&old_name).unwrap().is_some());

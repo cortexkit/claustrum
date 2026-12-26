@@ -133,6 +133,10 @@ const FLEET_ACTION_REMOVALS_SCHEMA_VERSION: u32 = 88;
 const FLEET_JOIN_SCHEMA_VERSION: u32 = 89;
 /// A second approval key, which signs everyday permissions without a check of the person.
 const APPROVER_TAP_KEY_SCHEMA_VERSION: u32 = 90;
+/// Which repositories of a bot's card a later list no longer had.
+const BOT_CARD_DROPPED_REPOS_SCHEMA_VERSION: u32 = 91;
+/// The reference of a connection that an automation asks for after it has its key.
+const BOUND_CONNECT_REF_SCHEMA_VERSION: u32 = 92;
 #[path = "store_this_computer_only.rs"]
 mod this_computer_only;
 pub(crate) use this_computer_only::ReviewedRow;
@@ -2204,7 +2208,7 @@ pub(crate) use bot_grant_proposals::bot_grant_row;
 pub use bot_grant_proposals::{
     BotGrantCard, BotGrantList, BotGrantListInput, BotGrantProposal, BotGrantProposalError,
     BotGrantRepositoryStatus, BotGroupCard, BotLackingGroups, InstallationPermissions,
-    InstallationRepository, MAX_BOT_GRANT_REPOSITORIES,
+    InstallationRepository,
 };
 
 #[path = "store_approver_key.rs"]

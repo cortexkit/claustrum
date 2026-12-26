@@ -30,7 +30,7 @@ const SECRET_FLOW_GRANT_COLUMNS: &str = "grant_id, secret_name, incarnation, flo
 const FLOW_ENTRY_GRANT_COLUMNS: &str = "grant_id, provider, name, flow_id, flow_version,
     flow_code_hash, flow_install_id, connect_ref, credential_id, incarnation, fingerprint,
     replaced, host, location, path_prefix, methods, granted_at_ms, envelope_sha256, card_ref,
-    first_released, last_use_ms, provenance";
+    first_released, last_use_ms, provenance, bound_at_request";
 
 /// What the commit's data step changed, for the switch command to report.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]

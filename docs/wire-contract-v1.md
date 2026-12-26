@@ -6811,8 +6811,10 @@ The new refusal codes above are `permanent` Result errors, with `provider` and
 `candidates` inside `error` where present. Store failures remain `store_error`
 (`transient`). Reuse includes the full flow identity, name, selector, host, path
 prefix and sorted methods. For `cred`, the selector includes the id and
-incarnation, and the request also pins the material fingerprint privately. A
-`connect` selector includes the provider and connection reference. Changes to a
+incarnation, and the request also pins the material fingerprint privately. If the
+request came with a `connect_ref` that already has its key, that reference is part of
+the selector too: the vault keeps it with the request, and the statement doesn't show
+it. A `connect` selector includes the provider and connection reference. Changes to a
 signed catalog location require a fresh request.
 See the [pending-request conflict sample](../crates/credentials-module/tests/fixtures/connect-flow-v1.3/README.md).
 
@@ -6820,7 +6822,9 @@ A `cred` statement signs the exact `credential` object `{id,incarnation,name}`;
 a `connect` statement signs `{connect_ref,name,provider}` in `connect` instead.
 Both are canonical JSON, with `durations:["version"]` and
 `use:{host,location,methods,path_prefix}` for the single requested host. The
-fingerprint is not signed. The approval envelope must name the request id and
+fingerprint is not signed. An approved `cred` for a connection leaves the grant with
+its connection reference, so the automation keeps its connected key when it is approved
+again or gets a new version. The approval envelope must name the request id and
 hash of those exact bytes. All four tags below are reserved as flow ids only on
 selector-form requests. At run time, `secret.use` can select an entry grant by
 its pinned credential id, whether the approval request used `provider` or `credential`.
@@ -6835,7 +6839,8 @@ writes `ck-secret-flow-connect-statement/v2` for a new connection and
 `ck-secret-flow-credential-statement/v2` when the `connect_ref` already has a
 live binding. The v2 statements add `"mode":"fleet"` to the corresponding v1
 members. A saved key requested without a live binding comes back as a signed
-grant row on a fleet vault.
+grant row on a fleet vault. An unanswered `cred` item that a fleet vault filed before
+it kept the reference is refused with `approval_invalid`; the automation asks again.
 
 A vault that has not switched verifies an envelope against the device's
 registered approval key and refuses v2 items with `mode_changed`. A fleet vault
@@ -6935,7 +6940,7 @@ checks entry calls in this order:
 
 | Step | Check | Refusal or outcome |
 |---|---|---|
-| 1 | Find the grant matching all four stamped flow attributes and the selector. `provider` matches the grant's catalog key; `credential` matches only its exact pinned id, not its provider or name. | `not_found` if no grant matches |
+| 1 | Find the grant matching all four stamped flow attributes and the selector. On a fleet vault, a local grant counts only if it belongs to a connection; one without a connection reference, which older vaults could leave behind, needs a new approval. `provider` matches the grant's catalog key; `credential` matches only its exact pinned id, not its provider or name. | `not_found` if no grant matches |
 | 2 | Require the signed host, HTTPS on port 443, a signed method and a path equal to the signed prefix or starting with that prefix followed by `/`. Prefix `/` matches every valid path. | `not_found` on mismatch |
 | 3 | Resolve the provider stored in the grant. It must still be listed, allow the signed host, and match the signed `location` and the pinned entry's catalog provider, if pinned. | `provider_not_flow_usable` (permanent) |
 | 4 | Check that the grant is bound and the credential pin still matches. | `needs_connect` for an unbound grant (only reachable by `provider`); `credential_replaced` for a stale pin (both permanent) |
@@ -7029,36 +7034,40 @@ corresponding flow identity fields. Any other shape or value is `invalid_params`
 The result is `{"items":[…]}`, one item per distinct `(kind, name)` the vault still holds
 for that exact install id, version and code hash. An unknown identity returns `{"items":[]}`.
 Each item has `kind`, `name` and `state`. A fleet flow-secret or saved-key record has
-`kind: "grant"` and `record_id`; an entry has `kind: "connect"` or `"credential"` and
-`request_id` if the row deciding its state carries that id. A granted entry has no request id,
-so the member is omitted. An item can also carry `bound: true`, only for `kind: "connect"`.
+`kind: "grant"` and `record_id`; an entry has `kind: "connect"` or `"credential"`, like the
+statement that asks for it, and keeps that kind after the approval. It has `request_id` if the
+row deciding its state carries that id. A granted entry has no request id, so the member is
+omitted. An item can also carry `bound: true`, only for `kind: "connect"`.
 The vault omits `bound` rather than returning `false`. Items sort by kind, then id (no id first),
 then name. If more than 64 distinct pairs match, the vault returns `limit_exceeded`
 (`context_overflow`), not a truncated list.
 
 Each pair gets the first applicable state:
 
-- `granted`: a current fleet record was accepted by the fleet guard, a credential entry
-  grant exists, or a connection grant can use its bound key (see below). A revoked or
-  superseded fleet record does not count as a current grant.
+- `granted`: a current fleet record was accepted by the fleet guard, or an entry grant can
+  use its key now (see below). A revoked or superseded fleet record does not count as a
+  current grant.
 - `pending`: not granted, but an active, uncancelled prepared record is still within
   its delivery window (`now <= deliver_until_ms`), or an entry request is unconsumed and
-  unexpired (`now < request_expires_at_ms`), or a connection grant is pending (see below).
+  unexpired (`now < request_expires_at_ms`), or an entry grant is pending (see below).
   A refused fleet signature does not end an otherwise deliverable preparation: a valid
   answer can still arrive.
 - `ended`: rows remain, but none is granted or pending, for example after expiry, cancellation,
   revocation, or consumption without a grant. Older rows do not override a better state.
 
-For a connection grant, the vault checks the grant's own pin, not the current
-binding for the reference:
+For an entry grant the vault makes the checks of `secret.use`, so a grant that
+`secret.use` refuses for good is never `granted`. It checks the grant's own pin, not the
+current binding for the reference. A `connect` item with a pin has `bound: true` in every
+state:
 
-- No pin: `pending`, with no `bound` member.
-- The pin still names the current key and the key can serve: `granted`, with `bound: true`.
+- No pin: `pending`, with no `bound` member. Only a `connect` item can have none.
+- The pin still names the current key and the key can serve: `granted`.
 - The pin still names the current key but the key cannot currently serve,
-  for example if it needs re-sign-in: `pending`, with `bound: true`.
+  for example if it needs re-sign-in: `pending`.
 - The key was removed, the grant is marked replaced, or the pin no longer
-  matches the current key: `ended`, with `bound: true`. Reusing the reference
-  does not revive that grant or let it release the new key.
+  matches the current key: `ended`. Reusing the reference does not revive that grant or let it release the new key.
+- On a fleet vault, a `credential` grant or request without a connection reference, from
+  before the vault kept it: `ended`. The automation has to ask again.
 
 Only a `connect` item that is `pending` without `bound` can take a new key; add it on this
 vault with the same `provider` and `connect_ref` (phone `key.deposit` with `connect_ref`, or
@@ -8301,10 +8310,9 @@ completed the secrets switch to fleet mode. Admission precedes parameter decodin
 #### One card for each bot
 
 `manifest.propose_bindings` keeps one approval card for each bot and makes it ask for
-exactly the repositories that still need a permission. Service Connections calls it
-for every bot each time it compares the bot's repositories with its permissions, also
-with an empty list and without a change. It does not
-call when it could not read the installation or when the Fonso lives on another
+the repositories that still need a permission, at most 64 at a time. Service Connections
+calls it for every bot each time it compares the bot's repositories with its permissions,
+also with an empty list and without a change. It does not call when it could not read the installation or when the Fonso lives on another
 computer, so an empty list always means that there are none.
 
 The parameters are exactly:
@@ -8313,9 +8321,18 @@ The parameters are exactly:
 - `app_id`: a positive integer.
 - `app_slug`: 1–100 bytes from `[a-z0-9-]`.
 - `repos`: the complete list of `owner/name`, each time: every repository that the App
-  can see and that has no permission yet, without archived ones. 0 to 64 names. Two
-  names that differ only in case are the same name, and a repeated name is
-  `invalid_params`, as is a 65th.
+  can see and that has no permission yet, without archived ones. 0 to 1,000 names, as
+  many as the vault reads of an installation. The list must never be cut to what fits on
+  one card, because a declined repository that is missing from it is forgotten and asked
+  again. Two names that differ only in case are the same name, and a repeated name is
+  `invalid_params`, as is a 1,001st.
+
+A vault that accepts more than 64 names advertises `bot-binding-proposals-1000/v1`. An
+older vault answers `invalid_params` to a 65th.
+
+The operation has no size limit of its own below the frame's. A name has at most 201 bytes,
+so the longest valid list takes about 204 KB; a request frame can carry 64 MiB. The longest
+reply takes about 300 KB of the 4 MiB that a reply frame can have.
 
 The vault checks Entorhinal’s `agent.github_identity` for the supplied Fonso. The
 reply must be an App identity with the same id, slug and `github_app:<app_slug>`
@@ -8337,16 +8354,22 @@ Each repository gets the first status that fits:
 | `refused`, `code: "repository_unsupported"` | Permission cards can't name this repository yet. | no |
 | `refused`, `code: "bound_to_other_agent"` | Another Fonso has it. | no |
 | `refused`, `code: "repository_pending_other_agent"` | The open card of another Fonso's bot asks for it. | no |
-| `pending` | It is asked on the card that the reply names, or by a later call when that card is already answered. | yes |
+| `pending` | It is asked on the card that the reply names, or by a later call when that card is already answered or full. | yes, if it fits |
 
 Every `refused` entry has `class: "permanent"`. A refused repository does not affect the
 others.
 
-For the `pending` repositories the vault keeps at most one open card for each `app_id`:
+For the `pending` repositories the vault keeps at most one open card for each `app_id`. A
+card asks for at most 64 repositories, the first ones in the byte order of their lower-case
+names. The others wait for the next card and are `pending` as well; the reply doesn't say
+which ones wait.
 
-- The same repositories as on the open card: that card, and nothing new.
-- Other repositories: a new card for the new list, and the old card is withdrawn.
-- None: the open card is withdrawn.
+- No `pending` repository: the open card is withdrawn.
+- The open card asks for the same repositories as a new one would: that card, and nothing
+  new.
+- The open card is full and all its repositories are still `pending`: that card, also when
+  a new repository comes before them by name.
+- Otherwise: a new card, and the old card is withdrawn.
 - A card that the person has answered but whose signed record has not arrived is neither
   replaced nor withdrawn. The reply names it, also for an empty list.
 - While a card asks to [keep the permissions from before a join](#keeping-permissions-after-a-join)
@@ -8355,7 +8378,9 @@ For the `pending` repositories the vault keeps at most one open card for each `a
 
 A card the person declines puts its repositories on the bot's declined list. A repository
 leaves that list when a call for this bot comes without it. So taking a repository off the
-App at GitHub and adding it again asks again. An expired card is no decline, and the next
+App at GitHub and adding it again asks again, also when the vault reads the decline only
+after the list without it: a late decline counts for the repositories of the card that
+have been in every list since. An expired card is no decline, and the next
 call asks again.
 
 The result is exactly:
@@ -8376,12 +8401,14 @@ the App has no installation at all.
 
 The vault takes a card back with `consent.withdraw` on the route that files cards, and the
 card disappears on every device. If the person answered it first, the answer counts: an
-approval applies when its signed record arrives, and a decline reaches the declined list.
+approval applies when its signed record arrives, and a decline reaches the declined list
+for the repositories that no list has left out since.
 The vault repeats a withdrawal that did not get through until the card's own delivery
 deadline. If the filing reply of such a card was lost, the vault reads the answer feed and
 sends the same filing again to learn the card's id, and then withdraws it.
 
-See the [recorded replies](../crates/credentials-module/tests/fixtures/manifest-propose-bindings-v1/).
+See the [recorded replies](../crates/credentials-module/tests/fixtures/manifest-propose-bindings-v1/)
+and those [for more than 64 names](../crates/credentials-module/tests/fixtures/manifest-propose-bindings-1000-v1/).
 
 #### One card for new groups
 

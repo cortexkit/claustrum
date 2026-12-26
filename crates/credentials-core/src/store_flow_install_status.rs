@@ -10,7 +10,7 @@ use crate::{
     fleet_record_guard::applied_flow_rows,
     store::{
         flow_entries::{EntryFlowError, EntryPin},
-        flow_entry_release::flow_release_provider,
+        flow_entry_release::{flow_release_provider, local_grant_serves},
     },
 };
 
@@ -139,8 +139,10 @@ fn status(
         }
     }
 
+    let fleet = tx.permission_mode_is_fleet()?;
     let mut entries = tx.tx.prepare(
-        "SELECT name, connect_ref IS NOT NULL, request_id, consumed = 0 AND request_expires_at_ms > ?4
+        "SELECT name, connect_ref IS NOT NULL, request_id, consumed = 0 AND request_expires_at_ms > ?4,
+                connect_ref IS NOT NULL OR bound_connect_ref IS NOT NULL
          FROM flow_entry_requests
          WHERE flow_install_id = ?1 AND flow_version = ?2 AND flow_code_hash = ?3",
     )?;
@@ -153,7 +155,7 @@ fn status(
                 Kind::Credential
             },
             name: row.get(0)?,
-            state: if row.get(3)? {
+            state: if row.get(3)? && local_grant_serves(fleet, row.get(4)?) {
                 State::Pending
             } else {
                 State::Ended
@@ -167,21 +169,29 @@ fn status(
     }
 
     let mut grants = tx.tx.prepare(
-        "SELECT name, connect_ref IS NOT NULL, provider, host, location, credential_id, incarnation, fingerprint, replaced
+        "SELECT name, connect_ref IS NOT NULL, provider, host, location, credential_id, incarnation, fingerprint, replaced,
+                bound_at_request
          FROM flow_entry_grants
          WHERE flow_install_id = ?1 AND flow_version = ?2 AND flow_code_hash = ?3",
     )?;
     let mut rows = grants.query(params![install, version_sql, code_hash])?;
     while let Some(row) = rows.next()? {
-        let (kind, state, bound) = match row.get::<_, bool>(1)? {
-            true => match connect_grant_status(tx, row)? {
-                ConnectStatus::Unbound => (Kind::Connect, State::Pending, None),
-                ConnectStatus::Bound(state) => (Kind::Connect, state, Some(true)),
-            },
-            false => (Kind::Credential, State::Granted, None),
+        let has_reference: bool = row.get(1)?;
+        // The reader waits for the kind of statement that the person approved. A connection
+        // that had its key when it was asked for was approved as a credential.
+        let connect = has_reference && !row.get::<_, bool>(9)?;
+        // The reference can now name a different key. Consent still names this grant's key.
+        let (state, bound) = match EntryPin::read_optional(row, 5)? {
+            _ if !local_grant_serves(fleet, has_reference) => (State::Ended, None),
+            None => (State::Pending, None),
+            Some(pin) => (pinned_grant_state(tx, row, &pin)?, connect.then_some(true)),
         };
         if let Err(error) = items.add(Item {
-            kind,
+            kind: if connect {
+                Kind::Connect
+            } else {
+                Kind::Credential
+            },
             name: row.get(0)?,
             state,
             bound,
@@ -197,36 +207,27 @@ fn status(
     Ok(Ok(serde_json::json!({"items": items})))
 }
 
-enum ConnectStatus {
-    Unbound,
-    Bound(State),
-}
-
-fn connect_grant_status(
+/// The state of a grant that names a key, from the same checks that release makes.
+fn pinned_grant_state(
     tx: &FleetRecordTransaction<'_, '_>,
     grant: &Row<'_>,
-) -> rusqlite::Result<ConnectStatus> {
-    // The reference can now name a different key. Consent still names this grant's key.
-    let Some(pin) = EntryPin::read_optional(grant, 5)? else {
-        return Ok(ConnectStatus::Unbound);
-    };
+    pin: &EntryPin,
+) -> rusqlite::Result<State> {
     let provider_key: String = grant.get(2)?;
-    let Some(provider) = flow_release_provider(PROVIDER_CATALOG, &provider_key, Some(&pin)) else {
+    let Some(provider) = flow_release_provider(PROVIDER_CATALOG, &provider_key, Some(pin)) else {
         // A catalog mismatch still rules out release, but does not by itself end the pin.
-        let state = if tx.store.flow_pin_is_replaced(tx.tx, &pin)? {
+        return Ok(if tx.store.flow_pin_is_replaced(tx.tx, pin)? {
             State::Ended
         } else {
             State::Pending
-        };
-        return Ok(ConnectStatus::Bound(state));
+        });
     };
     let host: String = grant.get(3)?;
     let location: String = grant.get(4)?;
-    let state = match tx.store.flow_release_entry(tx.tx, &pin, provider.kind)? {
+    Ok(match tx.store.flow_release_entry(tx.tx, pin, provider.kind)? {
         Ok(_) if provider.allows_signed_use(&host, &location) => State::Granted,
         Ok(_) | Err(EntryFlowError::CredentialUnavailable) => State::Pending,
         Err(EntryFlowError::CredentialReplaced) => State::Ended,
         Err(_) => return Err(rusqlite::Error::InvalidQuery),
-    };
-    Ok(ConnectStatus::Bound(state))
+    })
 }

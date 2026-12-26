@@ -2753,6 +2753,7 @@ fn the_new_tables_carry_the_columns_defaults_and_nullability_the_schema_declares
                 column("first_released", "INTEGER", true, Some("0"), false),
                 column("last_use_ms", "INTEGER", false, None, false),
                 column("provenance", "TEXT", true, Some("'legacy_unproved'"), false),
+                column("bound_at_request", "INTEGER", true, Some("0"), false),
             ],
         ),
         (
@@ -2778,6 +2779,15 @@ fn the_new_tables_carry_the_columns_defaults_and_nullability_the_schema_declares
                 column("statement_bytes", "BLOB", true, None, false),
                 column("request_expires_at_ms", "INTEGER", true, None, false),
                 column("consumed", "INTEGER", true, Some("0"), false),
+                column("bound_connect_ref", "TEXT", false, None, false),
+            ],
+        ),
+        (
+            "bot_grant_proposal_repos",
+            vec![
+                column("grant_id", "TEXT", true, None, true),
+                column("repo", "TEXT", true, None, true),
+                column("dropped", "INTEGER", true, Some("0"), false),
             ],
         ),
         (

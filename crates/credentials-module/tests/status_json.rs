@@ -4,7 +4,6 @@
 mod isolated_cli;
 #[path = "support/recovery_fleet_fixture.rs"]
 mod recovery_fleet_fixture;
-#[allow(dead_code)] // Only this test target uses the generic server directly.
 #[path = "common/route_daemon.rs"]
 mod route_daemon;
 

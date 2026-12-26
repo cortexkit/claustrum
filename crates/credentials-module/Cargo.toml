@@ -36,8 +36,7 @@ name = "ckdev-claustrum-consumer"
 path = "tests/support/consumer_module.rs"
 required-features = ["consumer-e2e"]
 
-# Sets the environment a supervised module's shell inherits, so it must own its whole
-# process: no libtest worker threads, no other tests. See the file's header.
+# Standalone supervised-shell regression; its summary is counted with the other tests.
 [[test]]
 name = "route_open_identity"
 path = "tests/route_open_identity.rs"

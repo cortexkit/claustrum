@@ -29,13 +29,6 @@ mod sync_conflict_fixture;
 #[path = "support/sync_conflict_listing_cli.rs"]
 mod sync_conflict_listing_cli;
 
-#[allow(dead_code)]
-#[path = "../../claustrum-cli/src/cli_support/credential_client.rs"]
-mod credential_client;
-#[allow(dead_code)]
-#[path = "../../claustrum-cli/src/cli_support/route_client.rs"]
-mod route_client;
-
 /// Point this suite at a specific `ck-auth` instead of the one cargo just built.
 ///
 /// `CARGO_BIN_EXE_*` resolves per-profile and cargo rebuilds before running, so
@@ -1596,62 +1589,6 @@ fn grant_row_fields<'a>(stdout: &'a str, credential_prefix: &str) -> Vec<&'a str
         .unwrap_or_else(|| panic!("grant row for {credential_prefix} missing from:\n{stdout}"))
         .split_whitespace()
         .collect()
-}
-
-mod capability_reads {
-    use super::credential_client;
-    use crate::common::{route_daemon::spawn_route_daemon, tmp_root};
-    use serde_json::json;
-    use std::sync::{Arc, Mutex};
-
-    #[test]
-    fn an_online_get_uses_an_owned_capability_without_an_admin_read() {
-        let root = tmp_root("online-get");
-        let observed = Arc::new(Mutex::new(Vec::new()));
-        let conn = spawn_route_daemon(
-            &root,
-            observed.clone(),
-            json!({
-                "result": {"payload": [115, 101, 99, 114, 101, 116], "record_version": 12, "expires_at_ms": 99}
-            }),
-        );
-
-        let served = credential_client::get_online(&conn, "ckh_owned_capability")
-            .expect("capability read succeeds");
-        assert_eq!(served.payload, b"secret");
-        assert_eq!(served.record_version, 12);
-        assert_eq!(served.expires_at_ms, Some(99));
-        let methods = observed.lock().expect("methods").clone();
-        assert_eq!(methods, vec!["route.open", "credential.get"]);
-        let _ = std::fs::remove_dir_all(root);
-    }
-
-    #[test]
-    fn an_online_get_maps_needs_reauth_without_returning_material() {
-        let root = tmp_root("needs-reauth");
-        let observed = Arc::new(Mutex::new(Vec::new()));
-        let conn = spawn_route_daemon(
-            &root,
-            observed,
-            json!({
-                "result": {"error": {"class":"auth_required", "code":"needs_reauth"}}
-            }),
-        );
-
-        let err = credential_client::get_online(&conn, "ckh_owned_capability")
-            .expect_err("needs reauth is typed");
-        assert!(matches!(
-            err,
-            credential_client::CredentialReadError::NeedsReauth
-        ));
-        let text = format!("{err:?} {err}");
-        assert!(
-            !text.contains("ckh_owned_capability"),
-            "handle leaked: {text}"
-        );
-        assert!(!text.contains("secret"), "payload leaked: {text}");
-        let _ = std::fs::remove_dir_all(root);
-    }
 }
 
 #[test]

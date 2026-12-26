@@ -8,39 +8,28 @@
 //! CLI open its route as the supervised module. `ck auth`'s route client builds the
 //! request itself and never reads them; this proves it with the variables really set.
 //!
-//! WHY THIS IS A `harness = false` BINARY (see Cargo.toml). Setting environment
-//! variables while other threads may read them is a data race, and libtest runs
-//! tests on worker threads. With no harness, `main` sets the variables before this
-//! process starts any thread, and no other test shares the process. Re-running the
-//! test binary as a child process would also work, but this repository's ckdev
-//! execution fence (scripts/check-ckdev-execution.py) refuses `Command::new` on
-//! anything but its approved executables.
+//! The supervised environment is set only on the `ck-auth` child. Mutating the test
+//! process's environment could race threads reading it or affect other tests.
+//! The standalone harness lists and counts this check like a libtest target.
 #![forbid(unsafe_code)]
-// The CLI modules included below carry functions this test does not call, and unit
-// tests whose `#[test]` functions a harness-less binary never runs (their imports and
-// helpers then read as unused).
-#![allow(dead_code, unused_imports)]
 
-#[path = "../../claustrum-cli/src/cli_support/credential_client.rs"]
-mod credential_client;
-#[path = "../../claustrum-cli/src/cli_support/route_client.rs"]
-mod route_client;
+#[path = "support/isolated_cli.rs"]
+mod isolated_cli;
+#[path = "common/route_daemon.rs"]
+mod route_daemon;
 
-mod common;
-
-use std::sync::{Arc, Mutex};
-
-use common::route_daemon::spawn_route_daemon_recording;
-use serde_json::json;
+use cortexkit_test_support::{ckdev_binary, dev_command};
+use credentials_core::{test_support::TestTempDir, MODULE_ID};
+use serde_json::{json, Value};
+use subc_protocol::{Flags, Frame, FrameType, Priority};
+use subc_transport::{read_frame, write_frame};
 
 const TEST_NAME: &str = "ck_auth_route_open_carries_no_consumer_identity_from_a_supervised_shell";
 const SUPERVISOR_NONCE: &str = "nonce-of-the-supervising-module";
+const CHALLENGE_REFUSAL: &str = "test vault did not issue an admin challenge";
 
 fn main() {
-    // Behave like a libtest binary for the things cargo and the gates ask of one:
-    // `--list` names the test, a name filter that excludes it runs nothing, and the
-    // summary line is libtest's exact format. The mutation runner parses that line from
-    // every test binary in the crate, and a shortened one fails each row's baseline.
+    // The test-count gate reads libtest's summary format.
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.iter().any(|arg| arg == "--list") {
         println!("{TEST_NAME}: test");
@@ -53,51 +42,79 @@ fn main() {
     }
 
     let started = std::time::Instant::now();
-    // The variables a supervised module's shell inherits, named by subc's constants.
-    std::env::set_var(subc_protocol::SUBC_MODULE_ID_ENV, "claustrum");
-    std::env::set_var(subc_protocol::SUBC_LAUNCH_NONCE_ENV, SUPERVISOR_NONCE);
-    std::env::set_var(subc_os::LAUNCH_NONCE_FD_ENV, "3");
-    std::env::set_var(subc_os::LAUNCH_NONCE_PIPE_ENV, "1");
-
-    let root = common::tmp_root("route-open-identity");
-    let opened = Arc::new(Mutex::new(None));
-    let conn = spawn_route_daemon_recording(
-        &root,
-        Arc::new(Mutex::new(Vec::new())),
-        opened.clone(),
-        json!({ "result": { "payload": [1], "record_version": 1 } }),
-    );
-    credential_client::get_online(&conn, "ckh_owned_capability").expect("capability read succeeds");
-    drop(conn);
-
-    let open = opened
-        .lock()
-        .expect("opened")
-        .clone()
-        .expect("the fake daemon saw a route.open");
-    let mut keys: Vec<&str> = open
-        .as_object()
-        .expect("route.open body is an object")
-        .keys()
-        .map(String::as_str)
-        .collect();
-    keys.sort_unstable();
-    assert_eq!(
-        keys,
-        ["identity", "op", "target"],
-        "route.open must carry no consumer identity: {open}"
-    );
-    let text = open.to_string();
-    assert!(!text.contains(SUPERVISOR_NONCE), "nonce leaked: {text}");
-    // The call leaves the process environment alone: library code that edits it
-    // races every other thread reading it.
-    assert_eq!(
-        std::env::var(subc_protocol::SUBC_MODULE_ID_ENV).as_deref(),
-        Ok("claustrum")
-    );
+    check_route_open();
     println!("test {TEST_NAME} ... ok");
     println!(
         "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in {:.2}s",
         started.elapsed().as_secs_f64()
     );
+}
+
+fn check_route_open() {
+    let root = TestTempDir::new("route-open-identity");
+    let peer = route_daemon::spawn_route_server(&root, |mut stream| async move {
+        for expected in ["catalog.list", "route.open", "admin.challenge"] {
+            let request = read_frame(&mut stream).await.unwrap().expect(expected);
+            let body: Value = serde_json::from_slice(&request.body).unwrap();
+            let (ty, reply) = match expected {
+                "catalog.list" => {
+                    assert_eq!(body["op"], expected);
+                    (
+                        FrameType::Response,
+                        json!({"modules": [{"module_id": MODULE_ID}]}),
+                    )
+                }
+                "route.open" => {
+                    assert_eq!(body["op"], expected);
+                    let mut keys: Vec<_> =
+                        body.as_object().unwrap().keys().map(String::as_str).collect();
+                    keys.sort_unstable();
+                    assert_eq!(
+                        keys,
+                        ["identity", "op", "target"],
+                        "unexpected route.open fields"
+                    );
+                    assert!(!body.to_string().contains(SUPERVISOR_NONCE), "nonce leaked");
+                    (
+                        FrameType::Response,
+                        json!({"route_channel": 7, "route_epoch": 3}),
+                    )
+                }
+                _ => {
+                    assert_eq!(body["method"], expected);
+                    // Stop the read before it needs a master key or local store.
+                    (FrameType::Error, json!({"message": CHALLENGE_REFUSAL}))
+                }
+            };
+            let response = Frame::build(
+                ty,
+                Flags::new(false, Priority::Passive, false),
+                request.header.channel,
+                request.header.epoch,
+                request.header.corr,
+                serde_json::to_vec(&reply).unwrap(),
+            )
+            .unwrap();
+            write_frame(&mut stream, &response).await.unwrap();
+        }
+    });
+    let mut command = dev_command(ckdev_binary(env!("CARGO_BIN_EXE_ck-auth")));
+    isolated_cli::isolate(&mut command);
+    isolated_cli::assert_isolated(&command);
+    let output = command
+        .env(subc_protocol::SUBC_MODULE_ID_ENV, MODULE_ID)
+        .env(subc_protocol::SUBC_LAUNCH_NONCE_ENV, SUPERVISOR_NONCE)
+        .env(subc_os::LAUNCH_NONCE_FD_ENV, "3")
+        .env(subc_os::LAUNCH_NONCE_PIPE_ENV, "1")
+        .arg("--data-dir")
+        .arg(root.canonicalize().unwrap())
+        .arg("--subc")
+        .arg(&peer.connection)
+        .args(["status", "--json"])
+        .output()
+        .unwrap();
+    drop(peer);
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains(CHALLENGE_REFUSAL), "{stderr}");
 }

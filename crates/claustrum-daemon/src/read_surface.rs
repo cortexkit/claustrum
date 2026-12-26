@@ -6462,11 +6462,9 @@ mod error_class_tests {
     /// contract's code table agrees in both directions.
     ///
     /// The codes come from `serde(rename_all)`, so renaming a variant silently renames
-    /// the wire string -- and consumers branch on that string (`ck auth`'s own
-    /// `credential_client::map_error` matches `refresh_unsupported`, `vault_locked` and
-    /// the rest literally). Renaming `RefreshUnsupported` and `VaultLocked` once left
-    /// the whole suite green. The literals below are the contract; the doc table is
-    /// what consumers read.
+    /// the wire string that consumers branch on. A previous rename of
+    /// `RefreshUnsupported` and `VaultLocked` left the whole suite green. The literals
+    /// below pin those strings, and the doc table is what consumers read.
     #[test]
     fn read_error_wire_codes_are_golden_and_match_the_doc_table() {
         for &(error, code, class) in READ_ERROR_GOLDEN {

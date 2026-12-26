@@ -19,12 +19,13 @@ impl EncryptedStore {
             let schema = read_schema_version(&tx)?;
             let adapter = refresh_adapter_column(schema);
             // Intent diagnostics are optional. Keep state counts even if the intent
-            // table cannot be read, as the credential table may still be serviceable.
+            // table cannot be read, as the credential table may still be serviceable. The
+            // number of intents then stays unknown.
             if let Ok((open, overdue)) = tx.query_row(
                 "SELECT COUNT(*), COUNT(CASE WHEN started_at_ms < ?1 THEN 1 END) FROM refresh_intent",
                 [cutoff], |row| Ok((super::get_sql_uint(row, 0)?, super::get_sql_uint(row, 1)?)),
             ) {
-                summary.health.open_intents = open;
+                summary.health.open_intents = Some(open);
                 summary.health.overdue_intents = overdue;
                 if overdue > 0 {
                     let _ = sample_overdue_intents(&tx, cutoff, &mut summary);
@@ -57,7 +58,8 @@ impl EncryptedStore {
                 let id: Option<String> = row.get(0)?;
                 let mut state = RecordState::from_str(&row.get::<_, String>(1)?);
                 let whose: Option<String> = row.get(3)?;
-                // Such a login needs a new sign-in even if no program has read it since.
+                // The same decision as `RecordMeta::state_at`. The comparison with the clock is in
+                // the query, which sends the id only for a row that is listed.
                 if state == RecordState::Active
                     && row.get::<_, bool>(2)?
                     && crate::health::over_at_its_end(whose.as_deref())
@@ -703,10 +705,21 @@ pub(super) fn detected_plans_from_conn(
     Ok(plans)
 }
 
+/// From when on a login is over at its end, read from the opened record. Readers that have
+/// only the open columns use [`RecordMeta::state_at`].
+pub(super) fn over_from_ms(record: &VaultRecord) -> Option<i64> {
+    use crate::refresh_adapters::{record_renewal, Renewal};
+    match record_renewal(record) {
+        Some(Renewal::SignInAgainAt(end)) => Some(end),
+        _ => None,
+    }
+}
+
 pub(super) fn home_watch_candidates_from_conn(
     conn: &rusqlite::Connection,
     key: &MasterKey,
 ) -> rusqlite::Result<Vec<HomeWatchCandidate>> {
+    let now = now_ms();
     let pending = super::github_app_store::install_pending_column(read_schema_version(conn)?);
     let mut stmt = conn.prepare(&format!(
         "SELECT credential_id, state, record_version, envelope, incarnation FROM credentials \
@@ -741,10 +754,11 @@ pub(super) fn home_watch_candidates_from_conn(
         let condition = super::conditions::local_condition_conn(conn, &id, &incarnation)?;
         let resource =
             crate::refresh_adapters::mcp::generic_record_resource(&record).map(str::to_owned);
+        let state = crate::health::state_by_clock(RecordState::from_str(&state), over_from_ms(&record), now);
         candidates.push(HomeWatchCandidate {
             resource,
             credential_id: id,
-            state: RecordState::from_str(&state),
+            state,
             record_version: version,
             kind: record.kind,
             refresh_adapter: record.refresh_adapter,

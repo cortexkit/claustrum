@@ -12,7 +12,7 @@
 //!    visible to a `get`.
 //!
 //! A crash between step 1 and step 3 leaves a dangling intent that reconciliation
-//! resolves fail-safe. A lease handover that fences step 3 (`StoreError::Fenced`)
+//! resolves at the next start. A lease handover that fences step 3 (`StoreError::Fenced`)
 //! leaves the EXACT same durable state as that crash — a dangling intent + the old
 //! tokens — so a single reconciliation path covers both (the convergence property).
 //! If the store refuses step 3, the engine tries again for a few seconds while it still
@@ -41,6 +41,10 @@
 //! `Status(429, _)` starts a pause. A lost or unreadable reply doesn't, because it leaves
 //! open whether the provider already used up the refresh token.
 //!
+//! A renewal that the vault's own stop interrupted counts as such a pause too, from the time
+//! it began: a vault that is restarted again and again, and stops in every renewal, asks the
+//! provider at most once in that time.
+//!
 //! ## Early renewal
 //!
 //! A token that was just served to another computer and ends within minutes is renewed
@@ -54,7 +58,18 @@
 //! ## Startup reconciliation (boot gate)
 //!
 //! On boot, before the read surface serves any `get`, reconciliation scans the
-//! intent log and resolves every dangling intent. This is safe because the vault's
+//! intent log and resolves every dangling intent. Nobody knows whether the provider had
+//! already replaced the refresh token. If it had, only the lost reply held the new one, so
+//! the login is dead whatever the vault does. Trying the stored token once more therefore
+//! costs nothing, and it keeps a login that the provider never touched. So the intent is
+//! cleared, exactly as after a reply that got lost while the vault was running: the next read
+//! that needs a new token renews once, and only the provider's clear refusal ends the login.
+//! Reconciliation itself never sends a refresh token. Two cases are decided on the spot: an
+//! adapter that can check a login without renewing it says whether it is still good, and a
+//! stored refresh token that isn't the one of the intent needs a new sign-in, because
+//! something wrote the record without clearing the intent.
+//!
+//! This is safe because the vault's
 //! single-writer lease means a replacement instance cannot acquire the database
 //! (and thus cannot serve) until the previous instance has released it — so every
 //! intent a crashed/superseded instance left is on disk before this scan runs, and
@@ -146,6 +161,10 @@ pub const REPORT_REFRESH_COOLDOWN_MS: i64 = 60_000;
 pub const SAVE_RETRY_LIMIT: Duration = Duration::from_secs(10);
 const SAVE_RETRY_PAUSE: Duration = Duration::from_millis(250);
 
+/// What the diagnostics call a renewal that the vault's own stop interrupted, beside the
+/// names of the provider's failures.
+const INTERRUPTED: &str = "interrupted";
+
 /// How a dangling intent was resolved by reconciliation. Returned so the caller
 /// (the module) can drive the audit log / alarms; the resolution itself is already
 /// applied to the store.
@@ -154,18 +173,17 @@ pub enum Reconciliation {
     /// A non-mutating validity check proved the stored refresh state still valid;
     /// the intent was cleared and the record left active.
     ClearedValid { credential_id: String },
-    /// Resolved to `needs_reauth` and the intent cleared (the default for the v1
-    /// adapters, which expose no non-mutating check; also an invalid check result
-    /// or a corruption-guard hash mismatch). Carries why, for the audit alarm.
+    /// Resolved to `needs_reauth` and the intent cleared: a check proved the login invalid,
+    /// or the stored refresh token isn't the one of the intent. Carries why, for the audit
+    /// alarm.
     NeedsReauth {
         credential_id: String,
         reason: ReauthReason,
     },
-    /// A non-mutating check existed but could not be RUN (transient network); the
-    /// record was marked `needs_reauth` to fail closed now, but the intent was
-    /// RETAINED so a later retry can re-check and restore it. Dormant in v1 (no
-    /// adapter has a check).
-    Retained { credential_id: String },
+    /// Nobody could tell whether the interrupted renewal reached the provider. The intent
+    /// was cleared and the record is active, so the next read that needs a new token asks
+    /// the provider, whose answer decides.
+    LeftToNextRead { credential_id: String },
     /// The intent referenced a credential that no longer exists (or was already
     /// resolved); the orphan intent was cleared, nothing else to do.
     OrphanCleared { credential_id: String },
@@ -177,9 +195,6 @@ pub enum ReauthReason {
     // Note for anyone adding a variant: [`ReauthReason::as_str`] is written to a
     // durable diagnostics row, so a name here becomes a stored value an operator
     // reads after an incident. Keep them short and descriptive of the CAUSE.
-    /// No non-mutating validity check exists for this adapter (the v1 default): an
-    /// interrupted rotation is INDETERMINATE, so fail safe to re-login.
-    NoValidityCheck,
     /// A non-mutating check ran and proved the stored refresh state invalid.
     CheckInvalid,
     /// The stored refresh token's hash did not match the intent's — a write
@@ -194,7 +209,6 @@ impl ReauthReason {
     /// must not silently change what past rows meant.
     pub fn as_str(self) -> &'static str {
         match self {
-            ReauthReason::NoValidityCheck => "no_validity_check",
             ReauthReason::CheckInvalid => "check_invalid",
             ReauthReason::HashMismatch => "hash_mismatch",
         }
@@ -871,8 +885,10 @@ impl RefreshEngine {
         if initial.leaving {
             return self.serve_leaving(initial, min_ttl_ms, renew);
         }
-        // An intent surviving the prior holder is unresolved just as it would be
-        // at boot; a fresh access token cannot prove its refresh token survived.
+        // An intent that outlives its renewal means that the new token came and could not be
+        // saved, or that the renewal died. A fresh access token cannot prove that the stored
+        // refresh token survived. The next start clears the intent and lets the provider
+        // decide.
         if initial.has_refresh_intent {
             return Err(StoreOpError::NeedsReauth.into());
         }
@@ -902,12 +918,10 @@ impl RefreshEngine {
         let stale_pending = initial.mark.pending;
         let renewal = self.renewal(&initial.record);
         let can_refresh = renewal == Some(Renewal::Renewable);
-        let ended =
-            matches!(renewal, Some(Renewal::SignInAgainAt(end)) if self.expiry_clock_ms() >= end);
         // An early renewal only ever renews; ending the login is left to a read.
-        if renew != RenewWhen::Early && (ended || (stale_pending && !can_refresh)) {
-            // A stale marker means a consumer already refused this exact token. A
-            // non-refreshable record cannot replace it, so defer to the existing
+        if renew != RenewWhen::Early && stale_pending && !can_refresh {
+            // A stale marker means that the provider already refused this exact token to a
+            // consumer. A non-refreshable record cannot replace it, so defer to the existing
             // version-fenced terminal transition rather than serving it again.
             let id = credential_id.to_owned();
             let admitted = incarnation.clone();
@@ -922,7 +936,7 @@ impl RefreshEngine {
                         Some(AuthObservation {
                             kind: AuthEventKind::StaleNonrefreshableLatch.as_str(),
                             provider_status: None,
-                            detail: ended.then_some("token_ended"),
+                            detail: None,
                             reporter_source: None,
                             principal: None,
                         }),
@@ -942,6 +956,12 @@ impl RefreshEngine {
                 refresh_deferred_until_ms: None,
                 stored_digest_hex: replacement.stored_digest_hex,
             });
+        }
+        // Over by this computer's clock. The read is refused, but nothing is written: the
+        // clock may be wrong, and then the login works again as soon as the clock is right.
+        // Health and the lists compare the end with the clock each time they are asked.
+        if matches!(renewal, Some(Renewal::SignInAgainAt(end)) if self.expiry_clock_ms() >= end) {
+            return Err(StoreOpError::NeedsReauth.into());
         }
         let record_written_at_ms = initial.mark.record_written_at_ms;
         let served = initial;
@@ -987,17 +1007,17 @@ impl RefreshEngine {
             });
         }
 
-        // The same answer as the 429 that started the pause. It opens no intent and adds
+        // The same answer as the failure that started the pause. It opens no intent and adds
         // nothing to the outage record, because no renewal was tried.
         let row = RenewedRow {
             incarnation: incarnation.clone(),
             version: locked_version,
         };
-        if self
+        if let Some(refusal) = self
             .rate_limits
             .holds_back(credential_id, &row, self.clock_ms())
         {
-            return Err(RetryableRefusal::Status(429).into_error());
+            return Err(refusal.into_error());
         }
 
         let result = self
@@ -1430,8 +1450,8 @@ impl RefreshEngine {
     async fn reconcile_one(&self, intent: &RefreshIntent) -> Result<Reconciliation, EngineError> {
         let id = intent.credential_id.as_str();
 
-        // A pending intent on the same needs_reauth version means an earlier
-        // validity check did not complete. It remains eligible for reconciliation.
+        // A pending intent on the same needs_reauth version means that an earlier version of
+        // the vault could not run its check. It remains eligible for reconciliation.
         let candidate = intent.clone();
         let (record, incarnation) = match self
             .blocking_store(move |store| store.get_for_reconciliation(&candidate))
@@ -1487,61 +1507,90 @@ impl RefreshEngine {
         // The resolution NEVER calls the rotating refresh endpoint — recovery has
         // access only to the adapter's optional non-mutating check. A login that can't
         // be renewed has no refresh grant to check, even if an old intent exists.
+        let renewable = self.renewal(&record) == Some(Renewal::Renewable);
         let adapter = record
             .refresh_adapter
             .as_deref()
             .and_then(|n| self.adapters.get(n));
         let check = match (adapter, record.oauth.as_ref()) {
-            (Some(adapter), Some(oauth)) if self.renewal(&record) == Some(Renewal::Renewable) => {
+            (Some(adapter), Some(oauth)) if renewable => {
                 adapter.non_mutating_check(oauth, &*self.http).await
             }
             _ => None,
         };
 
+        if renewable && !matches!(check, Some(Ok(_))) {
+            // Counted from the interrupted attempt, not from this start, so a read after an
+            // ordinary restart seldom has to wait.
+            self.rate_limits.pause_after_stop(
+                id,
+                RenewedRow {
+                    incarnation: incarnation.clone(),
+                    version: record.record_version,
+                },
+                intent.started_at_ms,
+            );
+        }
         let intent = intent.clone();
-        self.blocking_store(move |store| {
+        let now = (self.clock)();
+        let (outcome, onset) = self
+            .blocking_store(move |store| {
             let id = intent.credential_id.as_str();
-            match check {
-                // Without a non-mutating check, treat the result as indeterminate and fail safe.
-                None => {
-                    store.invalidate(id)?;
-                    Ok(Reconciliation::NeedsReauth {
-                        credential_id: id.to_string(),
-                        reason: ReauthReason::NoValidityCheck,
-                    })
-                }
-                // The check proved the stored grant still valid, including if an
-                // earlier check left it in needs_reauth.
-                Some(Ok(ValidityOutcome::Valid)) => {
-                    store.confirm_refresh_intent_valid(
+            let mut onset = None;
+            let outcome = match check {
+                // There is no check, or it could not run. Clear the intent as after a reply
+                // that got lost while the vault was running, and record the failure alike.
+                None | Some(Err(_)) => {
+                    store.settle_refresh_intent(
                         &intent,
                         &incarnation,
                         record.record_version,
                     )?;
-                    Ok(Reconciliation::ClearedValid {
+                    if renewable {
+                        // Diagnostics only: they must not keep the vault from starting.
+                        onset = store
+                            .record_transient_refresh_failure(
+                                id,
+                                &incarnation,
+                                record.record_version,
+                                INTERRUPTED,
+                                None,
+                                now,
+                            )
+                            .ok();
+                    }
+                    Reconciliation::LeftToNextRead {
                         credential_id: id.to_string(),
-                    })
+                    }
+                }
+                // The check proved the stored grant still valid, including if an
+                // earlier check left it in needs_reauth.
+                Some(Ok(ValidityOutcome::Valid)) => {
+                    store.settle_refresh_intent(
+                        &intent,
+                        &incarnation,
+                        record.record_version,
+                    )?;
+                    Reconciliation::ClearedValid {
+                        credential_id: id.to_string(),
+                    }
                 }
                 // The check proved it invalid: needs_reauth.
                 Some(Ok(ValidityOutcome::Invalid)) => {
                     store.invalidate(id)?;
-                    Ok(Reconciliation::NeedsReauth {
+                    Reconciliation::NeedsReauth {
                         credential_id: id.to_string(),
                         reason: ReauthReason::CheckInvalid,
-                    })
+                    }
                 }
-                // The check could not run (transient): mark needs_reauth to fail closed
-                // NOW, but RETAIN the intent so a later retry can re-check and restore.
-                Some(Err(_transient)) => {
-                    store.mark_needs_reauth_retaining_intent(id)?;
-                    Ok(Reconciliation::Retained {
-                        credential_id: id.to_string(),
-                    })
-                }
-            }
+            };
+            Ok((outcome, onset))
         })
-        .await
-        .map_err(EngineError::from)
+        .await?;
+        if let Some(onset) = onset {
+            log_refresh_failure_onset(id, INTERRUPTED, onset);
+        }
+        Ok(outcome)
     }
 
     /// Run an admin mutation for one credential UNDER that credential's single-flight

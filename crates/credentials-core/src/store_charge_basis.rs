@@ -584,6 +584,15 @@ impl EncryptedStore {
             )?;
             Ok(true)
         })?;
+        if saved {
+            // A confirmation from after this fetch was made while the clock was wrong. The
+            // fetch confirms the version by itself.
+            let mut confirmation = self
+                .catalog_copy_confirmation
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            confirmation.take_if(|last| last.confirmed_at_ms > copy.fetched_at_ms);
+        }
         if saved && self.catalog_trust.accept_saved_copy(trust_id, generation) {
             self.wake_catalog_readers();
         }

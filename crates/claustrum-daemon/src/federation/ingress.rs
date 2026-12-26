@@ -329,7 +329,8 @@ pub enum Lookup<T> {
     /// malformed or unexpected answer also lands here, so the home refuses rather
     /// than guesses.
     Absent,
-    /// Callosum could not answer in time or said it was not ready: transient.
+    /// Callosum could not answer in time, said it was not ready, or refused with a code that
+    /// says nothing about the member: transient.
     Unavailable,
 }
 
@@ -366,8 +367,8 @@ fn refusal_code<'a>(body: &'a Value, reply_member: &str) -> Option<&'a str> {
 /// absent. Extra fields are tolerated everywhere.
 ///
 /// Fails closed: anything malformed, a duplicate entry or an empty `pairing_id` reads
-/// as unpaired, and so does any refusal except the two callosum names retryable
-/// (`fed_not_ready`, `fed_target_unavailable`), which are transient.
+/// as unpaired. So does a refusal of the question itself. Every other refusal is transient,
+/// see [`refusal_answers`].
 pub fn decode_paired_devices(body: &Value, member_id: &str) -> Lookup<String> {
     match decode_paired_device(body, member_id) {
         Lookup::Found((_, id)) => Lookup::Found(id.to_owned()),
@@ -378,7 +379,7 @@ pub fn decode_paired_devices(body: &Value, member_id: &str) -> Lookup<String> {
 
 fn decode_paired_device<'a>(body: &'a Value, route_id: &str) -> Lookup<(&'a Value, &'a str)> {
     if let Some(code) = refusal_code(body, "devices") {
-        return paired_devices_refusal(code);
+        return refusal_answers(code);
     }
     let Some(devices) = body.get("devices").and_then(Value::as_array) else {
         return Lookup::Absent;
@@ -428,10 +429,14 @@ pub(crate) fn decode_approver_pairing(
     }
 }
 
-fn paired_devices_refusal<T>(code: &str) -> Lookup<T> {
+/// What a refused discovery read says about a member. Callosum refuses the question itself with
+/// the two codes named here, so asking again changes nothing and the member has nothing for this
+/// vault. Every other code, such as `fed_not_ready`, `fed_internal` or one that this vault
+/// doesn't know, means that nobody could look.
+pub(super) fn refusal_answers<T>(code: &str) -> Lookup<T> {
     match code {
-        "fed_not_ready" | "fed_target_unavailable" => Lookup::Unavailable,
-        _ => Lookup::Absent,
+        "fed_not_authorized" | "fed_bad_request" => Lookup::Absent,
+        _ => Lookup::Unavailable,
     }
 }
 
@@ -455,7 +460,7 @@ fn lookup_roster<T>(
 ) -> Lookup<T> {
     match reply {
         Ok(body) => decode(body),
-        Err(OutboundError::ModuleRefused { code, .. }) => paired_devices_refusal(code),
+        Err(OutboundError::ModuleRefused { code, .. }) => refusal_answers(code),
         Err(_) => Lookup::Unavailable,
     }
 }
@@ -473,11 +478,11 @@ fn lookup_roster<T>(
 ///
 /// Callosum checks only that `pub` is 1 to 256 hex characters, so this refuses
 /// anything but exactly 64 lowercase hex. No key id travels: it is computed here.
-/// Fails closed: malformed, duplicate or absent reads as no key; `fed_not_ready` is
-/// transient.
+/// Fails closed: malformed, duplicate or absent reads as no key. Refusals are read as
+/// [`refusal_answers`] says.
 pub fn decode_peer_transfer_key(body: &Value, member_id: &str) -> Lookup<PeerKey> {
     if let Some(code) = refusal_code(body, "peers") {
-        return peer_keys_refusal(code);
+        return refusal_answers(code);
     }
     let Some(fingerprint) = member_fingerprint(member_id) else {
         return Lookup::Absent;
@@ -509,20 +514,13 @@ pub fn decode_peer_transfer_key(body: &Value, member_id: &str) -> Lookup<PeerKey
     }
 }
 
-pub(super) fn peer_keys_refusal(code: &str) -> Lookup<PeerKey> {
-    match code {
-        "fed_not_ready" => Lookup::Unavailable,
-        _ => Lookup::Absent,
-    }
-}
-
 pub(super) fn lookup_peer_transfer_key(
     reply: &Result<Value, OutboundError>,
     member: &str,
 ) -> Lookup<PeerKey> {
     match reply {
         Ok(body) => decode_peer_transfer_key(body, member),
-        Err(OutboundError::ModuleRefused { code, .. }) => peer_keys_refusal(code),
+        Err(OutboundError::ModuleRefused { code, .. }) => refusal_answers(code),
         Err(_) => Lookup::Unavailable,
     }
 }
@@ -2634,15 +2632,29 @@ mod tests {
     }
 
     #[test]
-    fn paired_devices_refusals_are_transient_only_when_callosum_says_retryable() {
+    fn a_refused_discovery_read_is_transient_unless_the_question_itself_was_refused() {
         for (code, expected) in [
             ("fed_not_ready", Lookup::Unavailable),
             ("fed_target_unavailable", Lookup::Unavailable),
+            ("fed_internal", Lookup::Unavailable),
+            ("a_code_of_a_later_version", Lookup::Unavailable),
             ("fed_not_authorized", Lookup::Absent),
             ("fed_bad_request", Lookup::Absent),
         ] {
             let body = json!({ "code": code, "message": "refused" });
             assert_eq!(decode_paired_devices(&body, MEMBER), expected, "{code}");
+            let refused: Result<Value, _> = Err(OutboundError::ModuleRefused {
+                code: code.into(),
+                message: String::new(),
+            });
+            let no_key = expected == Lookup::Absent;
+            for key in [
+                decode_peer_transfer_key(&body, MEMBER),
+                lookup_peer_transfer_key(&refused, MEMBER),
+            ] {
+                assert_eq!(key == Lookup::Absent, no_key, "{code}");
+                assert_eq!(key == Lookup::Unavailable, !no_key, "{code}");
+            }
         }
     }
 

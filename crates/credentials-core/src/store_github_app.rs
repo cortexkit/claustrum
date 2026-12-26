@@ -367,14 +367,27 @@ impl EncryptedStore {
 
     /// The Apps this vault created whose installation it hasn't seen yet.
     pub fn github_apps_waiting_for_install(&self) -> Result<Vec<WaitingGitHubApp>, StoreOpError> {
+        self.github_apps_by_installation(true)
+    }
+
+    /// The Apps this vault holds for a Fonso whose installation it has seen. Whether Agents and
+    /// Projects also knows them as the Fonso's bot isn't stored here.
+    pub fn github_apps_installed(&self) -> Result<Vec<WaitingGitHubApp>, StoreOpError> {
+        self.github_apps_by_installation(false)
+    }
+
+    fn github_apps_by_installation(
+        &self,
+        pending: bool,
+    ) -> Result<Vec<WaitingGitHubApp>, StoreOpError> {
         Ok(self.store.with_read(|conn| {
             conn.prepare(
                 "SELECT credential_id, github_app_agent, COALESCE(github_app_created_at_ms, 0) \
-                   FROM credentials WHERE github_app_install_pending = 1 \
+                   FROM credentials WHERE github_app_install_pending = ?1 \
                     AND github_app_agent IS NOT NULL AND state IN ('active', 'needs_reauth') \
                   ORDER BY credential_id",
             )?
-            .query_map([], |row| {
+            .query_map([pending], |row| {
                 Ok(WaitingGitHubApp {
                     id: row.get(0)?,
                     agent: row.get(1)?,

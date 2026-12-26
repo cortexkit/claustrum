@@ -1062,12 +1062,12 @@ fn refresh_intent_is_healthy_at_the_age_limit_and_overdue_one_ms_later() {
     let started_at_ms = store.read_intent(id).unwrap().unwrap().started_at_ms;
     let at_limit = store.health_snapshot_at(started_at_ms + MAX_REFRESH_INTENT_AGE_MS);
     assert_eq!(at_limit.status, VaultHealthStatus::Ok);
-    assert_eq!(at_limit.open_intents, 1);
+    assert_eq!(at_limit.open_intents, Some(1));
     assert_eq!(at_limit.overdue_intents, 0);
 
     let past_limit = store.health_snapshot_at(started_at_ms + MAX_REFRESH_INTENT_AGE_MS + 1);
     assert_eq!(past_limit.status, VaultHealthStatus::Degraded);
-    assert_eq!(past_limit.open_intents, 1);
+    assert_eq!(past_limit.open_intents, Some(1));
     assert_eq!(past_limit.overdue_intents, 1);
     assert_eq!(past_limit.overdue_intent_ids, [id]);
 }
@@ -1098,7 +1098,7 @@ fn health_counts_intents_and_states_without_inventory_or_intent_details() {
     let health = store.health_snapshot();
     assert_eq!(health.status, crate::health::VaultHealthStatus::Ok);
     assert_eq!(health.active, 1);
-    assert_eq!(health.open_intents, 1);
+    assert_eq!(health.open_intents, Some(1));
     store.clear_writer_authorizer().unwrap();
 }
 
@@ -3777,7 +3777,7 @@ fn confirming_a_refresh_intent_requires_the_same_marker_and_record() {
         ("record version", current.clone(), incarnation.as_str(), 2),
     ];
     for (guard, checked, incarnation, version) in cases {
-        let result = store.confirm_refresh_intent_valid(&checked, incarnation, version);
+        let result = store.settle_refresh_intent(&checked, incarnation, version);
         assert!(
             matches!(result, Err(StoreOpError::CasMismatch)),
             "{guard}: {result:?}"
@@ -3790,7 +3790,7 @@ fn confirming_a_refresh_intent_requires_the_same_marker_and_record() {
     }
     store.mark_needs_reauth_retaining_intent(id).unwrap();
     store
-        .confirm_refresh_intent_valid(&current, &incarnation, 1)
+        .settle_refresh_intent(&current, &incarnation, 1)
         .unwrap();
     assert_eq!(store.read_intent(id).unwrap(), None);
     assert_eq!(store.meta(id).unwrap().state, RecordState::Active);
@@ -3807,7 +3807,7 @@ fn confirming_a_refresh_intent_refuses_a_retired_record() {
         .unwrap();
     store.open_intent(id, 1, "old-hash").unwrap();
     let checked = store.read_intent(id).unwrap().unwrap();
-    let result = store.confirm_refresh_intent_valid(&checked, &incarnation, 1);
+    let result = store.settle_refresh_intent(&checked, &incarnation, 1);
     assert!(matches!(result, Err(StoreOpError::CasMismatch)));
     assert_eq!(store.read_intent(id).unwrap(), Some(checked));
 }

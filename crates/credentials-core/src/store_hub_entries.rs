@@ -2,7 +2,9 @@
 use super::{EncryptedStore, StoreOpError};
 use crate::federation::{check_member_id, is_lower_hex_16_bytes};
 use crate::hub_counters::HubGeneration;
-use rusqlite::{params, Connection, OptionalExtension, Row};
+use rusqlite::{params, Connection, OptionalExtension, Row, Transaction};
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 
 const LAST_SEEDED_HUB_SETTING: &str = "federation.last_seeded_hub_id";
 
@@ -49,6 +51,72 @@ pub struct HubLoginHomeState {
     pub pairing_id: Option<String>,
     pub skipped_ids: Vec<String>,
     pub reapply: bool,
+    /// Logins of the accepted list that this build, or an earlier one, had to leave out
+    /// because it couldn't read their rows. Once a build reads one of them, the same list is
+    /// applied again.
+    pub unread_ids: Vec<String>,
+}
+
+/// The setting that holds [`HubLoginHomeState::unread_ids`], by home. It is a setting and no
+/// column, as for the waiting items of the sync, because an earlier build needs no change to
+/// leave it alone.
+const UNREAD_LOGINS: &str = "hub_logins.unread";
+
+/// It counts only for the list it was written with: an earlier build accepts a newer list
+/// without knowing this note.
+#[derive(Deserialize, Serialize)]
+struct UnreadLogins {
+    generation: i64,
+    ids: Vec<String>,
+}
+
+fn unread_logins(conn: &Connection) -> rusqlite::Result<BTreeMap<String, UnreadLogins>> {
+    // A damaged note is no reason to stop taking lists. It costs what the note is for.
+    Ok(super::federation_store::read_setting(conn, UNREAD_LOGINS)?
+        .and_then(|stored| serde_json::from_str(&stored).ok())
+        .unwrap_or_default())
+}
+
+/// Note which logins of the list just accepted from `home` couldn't be read, or that none was.
+pub(super) fn note_unread_logins_tx(
+    tx: &Transaction<'_>,
+    home: &str,
+    generation: HubGeneration,
+    ids: &[String],
+) -> rusqlite::Result<()> {
+    let mut unread = unread_logins(tx)?;
+    let removed = unread.remove(home).is_some();
+    if ids.is_empty() && !removed {
+        return Ok(());
+    }
+    if !ids.is_empty() {
+        let note = UnreadLogins {
+            generation: generation.get(),
+            ids: ids.to_vec(),
+        };
+        unread.insert(home.to_owned(), note);
+    }
+    let stored = serde_json::to_string(&unread)
+        .map_err(|error| rusqlite::Error::ToSqlConversionFailure(Box::new(error)))?;
+    super::federation_store::write_setting_tx(tx, UNREAD_LOGINS, &stored)
+}
+
+/// The shared logins that this build couldn't read in the lists it accepted, without the
+/// writer lease. They are missing here, or their copy is out of date.
+pub fn unread_shared_logins_read_only(conn: &Connection) -> rusqlite::Result<Vec<String>> {
+    if super::read_schema_version(conn)? < super::HUB_ENTRIES_SCHEMA_VERSION
+        || !super::federation_store::login_sharing_conn(conn)?
+    {
+        return Ok(Vec::new());
+    }
+    let mut ids: Vec<_> = hub_login_homes_conn(conn)?
+        .into_iter()
+        .filter(|home| home.pairing_id.is_some())
+        .flat_map(|home| home.unread_ids)
+        .collect();
+    ids.sort_unstable();
+    ids.dedup();
+    Ok(ids)
 }
 
 fn generation(row: &Row<'_>, column: usize) -> rusqlite::Result<HubGeneration> {
@@ -70,24 +138,43 @@ fn home_state_from_row(row: &Row<'_>) -> rusqlite::Result<HubLoginHomeState> {
         pairing_id: row.get(2)?,
         skipped_ids,
         reapply: row.get(4)?,
+        unread_ids: Vec::new(),
     })
+}
+
+fn with_unread_ids(
+    mut state: HubLoginHomeState,
+    unread: &mut BTreeMap<String, UnreadLogins>,
+) -> HubLoginHomeState {
+    state.unread_ids = unread
+        .remove(&state.home_member)
+        .filter(|note| note.generation == state.generation.get())
+        .map_or_else(Vec::new, |note| note.ids);
+    state
 }
 
 pub(super) fn hub_login_home_state_conn(
     conn: &Connection,
     home_member: &str,
 ) -> rusqlite::Result<Option<HubLoginHomeState>> {
-    conn.query_row(
-        &format!("{HOME_STATE_SELECT} WHERE home_member = ?1"),
-        [home_member],
-        home_state_from_row,
-    )
-    .optional()
+    let state = conn
+        .query_row(
+            &format!("{HOME_STATE_SELECT} WHERE home_member = ?1"),
+            [home_member],
+            home_state_from_row,
+        )
+        .optional()?;
+    let mut unread = unread_logins(conn)?;
+    Ok(state.map(|state| with_unread_ids(state, &mut unread)))
 }
 
 pub(super) fn hub_login_homes_conn(conn: &Connection) -> rusqlite::Result<Vec<HubLoginHomeState>> {
+    let mut unread = unread_logins(conn)?;
     let mut stmt = conn.prepare(&format!("{HOME_STATE_SELECT} ORDER BY home_member"))?;
-    let rows = stmt.query_map([], home_state_from_row)?.collect();
+    let rows = stmt
+        .query_map([], home_state_from_row)?
+        .map(|state| Ok(with_unread_ids(state?, &mut unread)))
+        .collect();
     rows
 }
 

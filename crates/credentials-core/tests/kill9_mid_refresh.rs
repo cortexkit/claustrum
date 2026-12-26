@@ -3,10 +3,10 @@
 //! Spawns the `kill9_refresh_helper` process, waits until it has durably committed
 //! a refresh intent and staged new tokens (parked at the engine's pre-commit seam),
 //! sends a REAL SIGKILL, confirms it died by signal before committing, then opens
-//! the same database and runs reconciliation. The interrupted refresh must resolve
-//! to `needs_reauth`, and the staged token must NEVER be visible — proving a crash
-//! between the provider response and the commit cannot brick a credential or serve
-//! a token of unknown validity.
+//! the same database and runs reconciliation. It must leave the login to the next read,
+//! whose renewal lets the provider decide, and the staged token must NEVER be visible —
+//! proving a crash between the provider response and the commit cannot brick a credential
+//! or serve a token that was never saved.
 //!
 //! Only built under the `kill9-test-seam` feature (the helper binary and the
 //! engine's pre-commit seam both require it). Unix-only: it relies on SIGKILL and
@@ -21,13 +21,13 @@ use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use cortexkit_store::{open_sqlite, Isolation, StorageBackend, StorageDescriptor};
-use credentials_core::engine::{ReauthReason, Reconciliation, RefreshEngine};
+use credentials_core::engine::{Reconciliation, RefreshEngine};
 use credentials_core::key::{MasterKey, MASTER_KEY_LEN};
 use credentials_core::oauth::OAuthCredential;
 use credentials_core::refresh_adapters::{
     HttpResponse, HttpTransport, RefreshAdapter, RefreshError, RefreshedTokens,
 };
-use credentials_core::store::{EncryptedStore, StoreOpError};
+use credentials_core::store::EncryptedStore;
 use credentials_core::test_support::TestTempDir;
 
 mod common;
@@ -151,24 +151,17 @@ async fn kill9_between_response_and_commit_resolves_to_needs_reauth() {
     let engine = RefreshEngine::new(store, vec![Arc::new(StubAdapter)], Arc::new(NoHttp));
     let outcomes = engine.reconcile().await.expect("reconcile");
 
-    // The interrupted refresh resolves to needs_reauth (no non-mutating check for
-    // anthropic), never a silent dead token, never a re-exec of the rotation.
+    // Nobody can tell whether the provider took the old refresh token, so the next read asks
+    // it. The staged token is gone, and the start itself doesn't repeat the rotation.
     assert_eq!(outcomes.len(), 1, "exactly one dangling intent");
     assert!(
-        matches!(
-            &outcomes[0],
-            Reconciliation::NeedsReauth {
-                reason: ReauthReason::NoValidityCheck,
-                ..
-            }
-        ),
-        "interrupted refresh => needs_reauth, got {:?}",
+        matches!(&outcomes[0], Reconciliation::LeftToNextRead { .. }),
+        "got {:?}",
         outcomes[0]
     );
-    match engine.store().get("anthropic") {
-        Err(StoreOpError::NeedsReauth) => {}
-        other => panic!("expected NeedsReauth after reconcile, got {other:?}"),
-    }
+    let after = engine.store().get("anthropic").expect("still active");
+    assert_eq!(after.record_version, before.record_version);
+    assert_eq!(after.payload.expose(), b"old-access");
     assert!(
         engine.store().read_intent("anthropic").unwrap().is_none(),
         "intent cleared by reconciliation"

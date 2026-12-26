@@ -36,7 +36,7 @@ use crate::{federation::OutboundClient, manifest_identity::GithubIdentity};
 #[path = "github_app_identity.rs"]
 mod identity;
 pub(super) use identity::{clear_after_removal, RemovedApp};
-use identity::{record_entorhinal_identity, replaceable_app};
+use identity::{has_no_identity, record_entorhinal_identity, replaceable_app};
 
 #[path = "github_app_install_watch.rs"]
 mod install_watch;

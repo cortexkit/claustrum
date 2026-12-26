@@ -5604,6 +5604,9 @@ impl ReadSurface {
                 // the record still says `active` until the next start.
                 let lost = meta.state == credentials_core::store::RecordState::Active
                     && self.engine.renewal_lost(&credential_id)?;
+                // Nor does a read serve a login that is over at its end by this clock.
+                let mut meta = meta;
+                meta.state = meta.state_at(self.engine.expiry_clock_ms());
                 Ok((meta, lost))
             } else {
                 Err(StoreOpError::NotFound)
@@ -5755,7 +5758,17 @@ impl ReadSurface {
     /// last-refresh clock on success so the probe can detect a wedged/dead refresher.
     pub(crate) fn refresh_health_with_hub(&self, hub: Option<crate::hub_nats::HubHealthStatus>) {
         let fresh = Self::compute_health(&self.engine, hub);
-        *self.health.lock().unwrap_or_else(|p| p.into_inner()) = fresh;
+        let over_at_end = fresh.vault.over_at_end;
+        let before = std::mem::replace(
+            &mut *self.health.lock().unwrap_or_else(|p| p.into_inner()),
+            fresh,
+        );
+        // Nothing is written when a login reaches its end, or when a wrong clock is set right.
+        // Those who show the state of a login or send it to other computers wait for writes,
+        // so tell them. A write changes the number too, and then this is one wake more.
+        if before.vault.over_at_end != over_at_end {
+            self.engine.store().signal_clock_change();
+        }
         *self.last_refresh.lock().unwrap_or_else(|p| p.into_inner()) = Instant::now();
     }
 

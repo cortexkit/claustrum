@@ -178,6 +178,16 @@ impl RemovedApp {
     }
 }
 
+/// Whether Agents and Projects keeps no GitHub identity at all for this Fonso. Any other one
+/// counts as recorded: a person may have chosen it.
+pub(super) async fn has_no_identity(
+    outbound: &OutboundClient,
+    agent: &str,
+    deadline: Instant,
+) -> Result<bool, &'static str> {
+    Ok(read_identity(outbound, agent, deadline).await?.is_none())
+}
+
 /// Clear the identity of an App after its removal was committed. This runs on its own task,
 /// so it neither delays nor fails the removal. A missed one does no harm: creating the
 /// Fonso's next App replaces the old identity.

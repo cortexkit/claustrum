@@ -652,6 +652,17 @@ pub struct RecordMeta {
     pub mcp_granted_scopes: Option<Vec<String>>,
 }
 
+impl RecordMeta {
+    /// The state to show at `now_ms`. A login that is over at its end needs a new sign-in from
+    /// then on, although [`Self::state`] stays `active` ([`crate::health::state_by_clock`]).
+    pub fn state_at(&self, now_ms: i64) -> RecordState {
+        let over_from_ms = self.token_ends_at_ms.filter(|_| {
+            crate::health::over_at_its_end(self.refresh_adapter.as_deref())
+        });
+        crate::health::state_by_clock(self.state, over_from_ms, now_ms)
+    }
+}
+
 pub type DetectedPlanListing =
     std::collections::BTreeMap<String, (u64, crate::plan_detection::DetectedPlan, Option<i64>)>;
 
@@ -2672,6 +2683,12 @@ impl EncryptedStore {
         if changed {
             self.writes.send_replace(());
         }
+    }
+
+    /// Wake everybody who waits for a write, because the time has changed what the store says:
+    /// a login reached its end, or a wrong clock was set right.
+    pub fn signal_clock_change(&self) {
+        self.signal_commit(true);
     }
 
     pub fn subscribe_writes(&self) -> tokio::sync::watch::Receiver<()> {

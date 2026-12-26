@@ -1,6 +1,10 @@
 use std::collections::HashMap;
 
-use super::{conditions::local_condition_conn, EncryptedStore, HomeWatchCandidate, StoreOpError};
+use super::{
+    conditions::local_condition_conn,
+    metadata::over_from_ms,
+    now_ms, EncryptedStore, HomeWatchCandidate, StoreOpError,
+};
 use crate::{envelope, envelope::RecordBinding, record::RecordState, record::VaultRecord};
 
 /// Non-secret decoded fields from the last scan of this store. State and conditions
@@ -17,6 +21,8 @@ struct Cached {
     incarnation: String,
     version: u64,
     decoded: Option<HomeWatchCandidate>,
+    /// When a login that can't be renewed is over. Compared with the clock at each scan.
+    over_from_ms: Option<i64>,
 }
 
 impl EncryptedStore {
@@ -24,6 +30,7 @@ impl EncryptedStore {
         &self,
         cache: &mut HomeWatchCache,
     ) -> Result<Vec<HomeWatchCandidate>, StoreOpError> {
+        let now = now_ms();
         Ok(self.store.with_read(|conn| {
             let mut stmt = conn.prepare(
                 "SELECT credential_id, state, record_version, envelope, incarnation FROM credentials \
@@ -51,8 +58,9 @@ impl EncryptedStore {
                             &RecordBinding { credential_id: &id, record_version: version },
                         )
                         .ok()
-                        .and_then(|plain| VaultRecord::decode(&plain).ok())
-                        .map(|record| HomeWatchCandidate {
+                        .and_then(|plain| VaultRecord::decode(&plain).ok());
+                        let over_from_ms = decoded.as_ref().and_then(over_from_ms);
+                        let decoded = decoded.map(|record| HomeWatchCandidate {
                             is_refreshable: record.is_refreshable(),
                             identity: crate::provider_identity::shared_login_identity(&id, &record),
                             credential_id: id.clone(),
@@ -65,11 +73,11 @@ impl EncryptedStore {
                             detected_plan: record.detected_plan,
                             condition: None,
                         });
-                        Cached { incarnation, version, decoded }
+                        Cached { incarnation, version, decoded, over_from_ms }
                     }
                 };
                 if let Some(mut candidate) = entry.decoded.clone() {
-                    candidate.state = state;
+                    candidate.state = crate::health::state_by_clock(state, entry.over_from_ms, now);
                     candidate.condition = local_condition_conn(conn, &id, &entry.incarnation)?;
                     candidates.push(candidate);
                 }

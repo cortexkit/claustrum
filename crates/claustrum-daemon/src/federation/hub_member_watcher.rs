@@ -830,7 +830,16 @@ impl MemberWatcher {
         }) else {
             return false;
         };
-        let mode = if accepted.reapply {
+        // An updated vault can read a row that the one before it had to leave out. The home
+        // sends no new list for that.
+        let became_readable = match &value.inventory {
+            Inventory::Snapshot(snapshot) => accepted
+                .unread_ids
+                .iter()
+                .any(|id| !snapshot.retained_ids.contains(id)),
+            Inventory::Ended => false,
+        };
+        let mode = if accepted.reapply || became_readable {
             Apply::Restore
         } else if !accepted.skipped_ids.is_empty()
             && matches!(value.inventory, Inventory::Snapshot(_))
@@ -875,6 +884,14 @@ impl MemberWatcher {
         let home = value.aad.home.clone();
         let pairing = value.pairing.clone();
         let generation = value.aad.generation;
+        let unread_ids = match (mode, &value.inventory) {
+            (Apply::Fill, _) => {
+                let known = self.local.accepted.get(&home);
+                known.map_or_else(Vec::new, |state| state.unread_ids.clone())
+            }
+            (_, Inventory::Snapshot(snapshot)) => snapshot.retained_ids.clone(),
+            (_, Inventory::Ended) => Vec::new(),
+        };
         #[cfg(test)]
         if let Some(gate) = &self.hooks.before_apply {
             gate().await;
@@ -957,6 +974,7 @@ impl MemberWatcher {
                         generation,
                         skipped_ids: result.skipped,
                         reapply: false,
+                        unread_ids,
                     },
                 );
                 true

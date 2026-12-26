@@ -10,7 +10,7 @@
 //! ai-provider-quota crate (form POST to `oauth2.googleapis.com/token`); it is not
 //! invented here. Google exposes no non-mutating refresh-token introspection that
 //! avoids rotation, so [`RefreshAdapter::non_mutating_check`] stays at its `None`
-//! default (an interrupted refresh resolves to `needs_reauth`).
+//! default (after an interrupted refresh the next read asks Google again).
 
 use async_trait::async_trait;
 use serde::Deserialize;

@@ -349,6 +349,15 @@ fn diagnostic_code(code: &str) -> &str {
     }
 }
 
+/// The home's key in an answer to `callosum.peer_keys_read`.
+fn home_key_in(answer: &Value, home: &str) -> Result<super::ingress::PeerKey, Failure> {
+    match decode_peer_transfer_key(answer, home) {
+        Lookup::Found(key) => Ok(key),
+        Lookup::Absent => Err(Failure::home_key_missing(home)),
+        Lookup::Unavailable => Err(Failure::home_unreachable()),
+    }
+}
+
 fn map_outbound_error(error: OutboundError) -> Failure {
     match error {
         OutboundError::Refused { code, .. } => {
@@ -838,6 +847,23 @@ pub struct RemoteReader {
     mono: MonoClock,
     deadline: Duration,
     ids: Mutex<HashMap<String, IdSlot>>,
+    /// The last answer to a direct question about the keys, asked because the watched list
+    /// had none for a home.
+    confirmed_keys: tokio::sync::Mutex<Option<ConfirmedKeys>>,
+}
+
+/// How long the direct answer about the keys stands beside the same watched list.
+///
+/// If Connected Devices can't read its keys, its watch can say that nobody has one, and it says
+/// more only at the next change. A home without a key is therefore checked once by a direct
+/// question. The answer covers every home, so all reads of this time share it.
+const CONFIRMED_KEYS_LIMIT: Duration = Duration::from_secs(60);
+
+struct ConfirmedKeys {
+    /// The watched list that made the vault ask. A new one is believed by itself.
+    watched: Arc<Value>,
+    answer: Value,
+    asked_at: tokio::time::Instant,
 }
 
 impl std::fmt::Debug for RemoteReader {
@@ -868,6 +894,7 @@ impl RemoteReader {
             mono: real_mono(),
             deadline: CONSUMER_FACING_DEADLINE,
             ids: Mutex::new(HashMap::new()),
+            confirmed_keys: tokio::sync::Mutex::default(),
         }
     }
 
@@ -1372,11 +1399,43 @@ impl RemoteReader {
         {
             match decode_peer_transfer_key(&body, home) {
                 Lookup::Found(key) => return Ok(key),
-                Lookup::Absent => return Err(Failure::home_key_missing(home)),
+                Lookup::Absent => return self.confirmed_home_key(body, home, budget).await,
                 Lookup::Unavailable => {}
             }
         }
         self.home_key(home, budget).await
+    }
+
+    /// The key of a home that the watched list doesn't have. See [`CONFIRMED_KEYS_LIMIT`].
+    async fn confirmed_home_key(
+        &self,
+        watched: Arc<Value>,
+        home: &str,
+        budget: tokio::time::Instant,
+    ) -> Result<super::ingress::PeerKey, Failure> {
+        // Held during the question, so that reads which come meanwhile wait for its answer
+        // instead of asking too.
+        let mut confirmed = tokio::time::timeout_at(budget, self.confirmed_keys.lock())
+            .await
+            .map_err(|_| Failure::home_unreachable())?;
+        let known = confirmed.as_ref().filter(|known| {
+            Arc::ptr_eq(&known.watched, &watched) && known.asked_at.elapsed() < CONFIRMED_KEYS_LIMIT
+        });
+        if let Some(known) = known {
+            return home_key_in(&known.answer, home);
+        }
+        let asked_at = tokio::time::Instant::now();
+        // A question without an answer is asked again by the next read.
+        let answer = self.read_peer_keys(budget).await?;
+        let key = home_key_in(&answer, home);
+        if !matches!(&key, Err(failure) if failure.refusal.class == "transient") {
+            *confirmed = Some(ConfirmedKeys {
+                watched,
+                answer,
+                asked_at,
+            });
+        }
+        key
     }
 
     async fn home_key(
@@ -1384,6 +1443,12 @@ impl RemoteReader {
         home: &str,
         budget: tokio::time::Instant,
     ) -> Result<super::ingress::PeerKey, Failure> {
+        home_key_in(&self.read_peer_keys(budget).await?, home)
+    }
+
+    /// Ask Connected Devices for the keys of all paired computers. A refusal by it is an answer
+    /// too, in the form that a bare refusal has.
+    async fn read_peer_keys(&self, budget: tokio::time::Instant) -> Result<Value, Failure> {
         let left = Self::left(budget).ok_or_else(Failure::home_unreachable)?;
         let reply = self
             .call_route(
@@ -1396,17 +1461,10 @@ impl RemoteReader {
                 left,
             )
             .await;
-        let key = match reply {
-            Ok(body) => decode_peer_transfer_key(&body, home),
-            Err(OutboundError::ModuleRefused { code, .. }) => {
-                super::ingress::peer_keys_refusal(&code)
-            }
-            Err(error) => return Err(map_outbound_error(error)),
-        };
-        match key {
-            Lookup::Found(key) => Ok(key),
-            Lookup::Absent => Err(Failure::home_key_missing(home)),
-            Lookup::Unavailable => Err(Failure::home_unreachable()),
+        match reply {
+            Ok(body) => Ok(body),
+            Err(OutboundError::ModuleRefused { code, .. }) => Ok(json!({ "code": code })),
+            Err(error) => Err(map_outbound_error(error)),
         }
     }
 

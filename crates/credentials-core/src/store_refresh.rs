@@ -166,8 +166,9 @@ impl EncryptedStore {
 
     // ---- refresh intent log (crash-safe rotation) -----------------------
 
-    /// Clear a checked intent and restore a credential parked by a prior check.
-    pub(crate) fn confirm_refresh_intent_valid(
+    /// Clear the intent that a stopped vault left, and restore a credential that an earlier
+    /// version of the vault parked as `needs_reauth` because it could not check it.
+    pub(crate) fn settle_refresh_intent(
         &self,
         intent: &RefreshIntent,
         incarnation: &str,

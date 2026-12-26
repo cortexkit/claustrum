@@ -467,14 +467,18 @@ where
     let rates_version = status.rates_version;
     // plan.prices leaves out future claims. Their start does not bump the version,
     // so an unchanged version can only confirm a copy fetched within the last day.
-    // It also can't confirm a copy read under another trust period.
+    // A copy fetched "in the future", while the clock was wrong, counts as too old, or it
+    // would be confirmed until the clock gets there. An unchanged version also can't confirm
+    // a copy read under another trust period.
     let fetched = if store.catalog_trust().needs_fresh_prices(trust_id)
         || was_withdrawn
         || (trust_id.is_none() && trust_seen)
         || saved.is_none_or(|saved| {
             saved.rates_version != rates_version
                 || saved.trust_id.as_deref() != trust_id
-                || now_ms().saturating_sub(saved.fetched_at_ms) > CATALOG_COPY_REFRESH_LIMIT_MS
+                || now_ms()
+                    .checked_sub(saved.fetched_at_ms)
+                    .is_none_or(|age_ms| age_ms > CATALOG_COPY_REFRESH_LIMIT_MS)
         }) {
         let reply = call("plan.prices", json!({})).await.map_err(|error| {
             if was_withdrawn && trust_id.is_some() && !error.withdrawn() {

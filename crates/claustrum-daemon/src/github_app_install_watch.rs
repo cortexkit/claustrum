@@ -3,7 +3,9 @@
 //! The command that creates an App waits only a few minutes for the installation, and only
 //! while its window is open. Until the installation is known, the App stays hidden from
 //! programs and Agents and Projects doesn't know it as the Fonso's bot. The rows of the
-//! waiting Apps and their creation times are the whole schedule, so a restart loses nothing.
+//! waiting Apps and their creation times are the whole schedule. Whether Agents and Projects
+//! took the identity of an installed App isn't in them, so each start asks there once. A
+//! restart therefore loses nothing.
 
 use std::{
     collections::{HashMap, HashSet},
@@ -21,8 +23,11 @@ use credentials_core::{
 };
 use tokio::time::{sleep_until, timeout_at, Instant};
 
-use super::{app_store_task, record_app_identity, GitHubAppAdmin};
-use crate::{admin_surface::AdminSurface, federation::OutboundClient};
+use super::{app_store_task, has_no_identity, record_app_identity, GitHubAppAdmin};
+use crate::{
+    admin_surface::AdminSurface,
+    federation::{OutboundClient, ADMIN_OP_BUDGET},
+};
 
 /// The audit actor for a change that the vault makes by itself.
 const VAULT_ACTOR: &str = "vault";
@@ -55,6 +60,9 @@ pub(super) struct InstallWatch {
     due: HashMap<WaitingGitHubApp, Instant>,
     /// Installed Apps whose Fonso's identity Agents and Projects could not take yet.
     unrecorded: HashSet<WaitingGitHubApp>,
+    /// Apps that were installed already at the start, until Agents and Projects has said
+    /// whether it knows them. A vault that stopped before it could tell left no trace of that.
+    unconfirmed: HashSet<WaitingGitHubApp>,
     started: bool,
 }
 
@@ -62,7 +70,7 @@ enum Look {
     /// Nothing is left to do for this App.
     Done,
     NotInstalled,
-    /// GitHub gave no answer, or another operation is using the App.
+    /// GitHub gave no answer, the store couldn't be read, or another operation is using the App.
     Unknown,
     Unrecorded,
 }
@@ -97,6 +105,22 @@ impl AdminSurface {
     }
 }
 
+/// Whether an installed App's Fonso has no GitHub identity yet. `None` when Agents and
+/// Projects gave no answer.
+async fn identity_missing(
+    outbound: Option<&OutboundClient>,
+    app: &WaitingGitHubApp,
+) -> Option<bool> {
+    let deadline = Instant::now() + ADMIN_OP_BUDGET;
+    let read = has_no_identity(outbound?, &app.agent, deadline);
+    match timeout_at(deadline, read).await {
+        Ok(Ok(missing)) => Some(missing),
+        // The Fonso is gone, or the vault may not ask. Waiting changes neither.
+        Ok(Err("gone" | "caller_forbidden")) => Some(false),
+        Ok(Err(_)) | Err(_) => None,
+    }
+}
+
 impl GitHubAppAdmin {
     /// Look at every App that is due and say when the next one is. `None` means that no App
     /// waits, so there is nothing to do until an App is created or arrives with its Fonso.
@@ -109,15 +133,25 @@ impl GitHubAppAdmin {
         now_ms: i64,
     ) -> Option<Instant> {
         let store = Arc::clone(engine.store());
-        let waiting =
-            tokio::task::spawn_blocking(move || store.github_apps_waiting_for_install()).await;
-        let Ok(Ok(waiting)) = waiting else {
+        // Without Agents and Projects there is nobody to ask.
+        let ask_for_installed = !watch.started && outbound.is_some();
+        let listed = tokio::task::spawn_blocking(move || {
+            let installed = if ask_for_installed {
+                store.github_apps_installed()?
+            } else {
+                Vec::new()
+            };
+            Ok::<_, StoreOpError>((store.github_apps_waiting_for_install()?, installed))
+        });
+        let Ok(Ok((waiting, installed))) = listed.await else {
             return Some(now + 10 * MINUTE);
         };
         let first = !std::mem::replace(&mut watch.started, true);
+        watch.unconfirmed.extend(installed);
         let apps: HashSet<_> = waiting
             .into_iter()
             .chain(watch.unrecorded.iter().cloned())
+            .chain(watch.unconfirmed.iter().cloned())
             .collect();
         let mut next = HashMap::new();
         for app in apps {
@@ -133,6 +167,20 @@ impl GitHubAppAdmin {
             if due > now {
                 next.insert(app, due);
                 continue;
+            }
+            if watch.unconfirmed.contains(&app) {
+                match identity_missing(outbound, &app).await {
+                    Some(missing) => {
+                        watch.unconfirmed.remove(&app);
+                        if !missing {
+                            continue;
+                        }
+                    }
+                    None => {
+                        next.insert(app, now + pause(age).unwrap_or(HOUR));
+                        continue;
+                    }
+                }
             }
             let again = match self.look(engine, outbound, &app).await {
                 Look::Done => {
@@ -171,8 +219,10 @@ impl GitHubAppAdmin {
             tokio::task::spawn_blocking(move || store.github_app_install_material(&id, &agent));
         let material = match read.await {
             Ok(Ok(material)) => material,
+            // A failed read says nothing about the App. All the others mean that it is gone,
+            // belongs to another Fonso now, or can't be used.
+            Ok(Err(StoreOpError::Store(_))) | Err(_) => return Look::Unknown,
             Ok(Err(_)) => return Look::Done,
-            Err(_) => return Look::Unknown,
         };
         let Ok(http) = self.http() else {
             return Look::Unknown;

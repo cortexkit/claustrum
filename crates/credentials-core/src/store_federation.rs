@@ -1355,8 +1355,8 @@ impl EncryptedStore {
         Ok(records)
     }
 
-    /// Apply a newer value, restore an equal generation after re-enabling sharing,
-    /// or fill only persisted collisions. A failed admission check does not advance
+    /// Apply a newer value, restore an equal generation after re-enabling sharing or when a
+    /// row became readable that an earlier build left out, or fill only persisted collisions. A failed admission check does not advance
     /// the generation. The caller holds the current home/box binding stable across
     /// the transaction; `still_current` rechecks it after the store fence is taken.
     pub fn apply_hub_login_audited(
@@ -1395,7 +1395,7 @@ impl EncryptedStore {
             let equal = current.as_ref().filter(|state| state.generation == generation && state.pairing_id.as_deref() == Some(pairing_id));
             let eligible = match mode {
                 HubLoginApplyMode::NewSnapshot { .. } | HubLoginApplyMode::Ended => current.as_ref().is_none_or(|state| state.generation < generation),
-                HubLoginApplyMode::RestoreSnapshot { .. } | HubLoginApplyMode::RestoreEnded => equal.is_some_and(|state| state.reapply),
+                HubLoginApplyMode::RestoreSnapshot { .. } | HubLoginApplyMode::RestoreEnded => equal.is_some_and(|state| state.reapply || !state.unread_ids.is_empty()),
                 HubLoginApplyMode::FillCollisions { .. } => equal.is_some_and(|state| !state.reapply && !state.skipped_ids.is_empty()),
             };
             if !eligible
@@ -1442,6 +1442,10 @@ impl EncryptedStore {
                 VALUES (?1, ?2, ?3, ?4, 0) ON CONFLICT(home_member) DO UPDATE SET generation = excluded.generation, \
                 pairing_id = excluded.pairing_id, skipped_ids_json = excluded.skipped_ids_json, reapply = 0",
                 rusqlite::params![home_member, generation.get(), pairing_id, skipped])?;
+            // Filling in a login says nothing about the rows that couldn't be read.
+            if !matches!(mode, HubLoginApplyMode::FillCollisions { .. }) {
+                hub_entries::note_unread_logins_tx(tx, home_member, generation, retained_ids)?;
+            }
             Ok(Some(result))
         })?)
     }

@@ -1144,6 +1144,7 @@ impl EncryptedStore {
         F: FnOnce() -> rusqlite::Result<()>,
     {
         let closed_at_snapshot = self.grant_revoke_barrier().is_closed();
+        let now = now_ms();
         let mut snapshot = self
             .store
             .with_read(|conn| {
@@ -1348,6 +1349,7 @@ impl EncryptedStore {
                     } else {
                         false
                     };
+                    let mut state = state;
                     let decoded_record = if state != RecordState::Corrupt
                         && (include_keys || disclose_identity)
                     {
@@ -1384,6 +1386,9 @@ impl EncryptedStore {
                         );
                         if include_keys && record.kind.is_vault_held_key() {
                             keys.push((id.clone(), record_version));
+                        }
+                        if disclose_identity {
+                            state = crate::health::state_by_clock(state, metadata::over_from_ms(&record), now);
                         }
                         let resource = crate::refresh_adapters::mcp::record_resource(&id, &record).map(str::to_owned);
                         let scopes = crate::granted_scopes::for_record(&record);

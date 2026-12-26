@@ -202,7 +202,10 @@ pub struct CatalogCopyStatus {
 
 impl CatalogCopyStatus {
     pub fn new(copy: &CatalogCopy, confirmed_at_ms: u64, now_ms: u64) -> Self {
-        let age_ms = now_ms.saturating_sub(confirmed_at_ms);
+        // A time in the future says that a clock was wrong, not that the copy is new. Its age
+        // isn't known, so it counts as too old.
+        let known_age_ms = now_ms.checked_sub(confirmed_at_ms);
+        let age_ms = known_age_ms.unwrap_or(CATALOG_COPY_STALE_LIMIT_MS + 1);
         Self {
             catalog_copy_rates_version: copy.rates_version,
             catalog_copy_fetched_at_ms: copy.fetched_at_ms,

@@ -383,7 +383,13 @@ fn grant_id(grant: &ReadGrant) -> String {
     ])
 }
 
+/// What removing a permission would stop, when the vault knows it: nothing, because the
+/// module has the same one built in.
+const BUILT_IN_TOO: &str = "Nothing stops working: the same permission is built in.";
+
 pub(super) fn permission_rows(conn: &rusqlite::Connection) -> rusqlite::Result<Vec<Value>> {
+    // Only for the text below, so an unreadable inventory must not hide a permission.
+    let declared = crate::store::declared_grants::declared_sets_from_conn(conn).unwrap_or_default();
     visible_grants(conn)?
         .into_iter()
         .map(|grant| {
@@ -411,7 +417,7 @@ pub(super) fn permission_rows(conn: &rusqlite::Connection) -> rusqlite::Result<V
             } else {
                 0
             };
-            Ok(json!({
+            let mut row = json!({
                 "id":grant_id(&grant),
                 "holder":holder,
                 "module":"claustrum",
@@ -423,7 +429,18 @@ pub(super) fn permission_rows(conn: &rusqlite::Connection) -> rusqlite::Result<V
                 "scope":grant.operation.as_str(),
                 "scope_label":credential_scope_label(grant.selector_kind.as_str(), &grant.selector, grant.operation.as_str(), reach),
                 "granted_at_ms":grant.created_at_ms,
-            }))
+            });
+            if grant.principal_kind == "reserved"
+                && declared.covers(
+                    &grant.principal_id,
+                    grant.selector_kind,
+                    &grant.selector,
+                    grant.operation,
+                )
+            {
+                row["if_removed"] = json!(BUILT_IN_TOO);
+            }
+            Ok(row)
         })
         .collect()
 }
@@ -744,6 +761,45 @@ mod tests {
             credential_permission_id(["reserved", "broca", "category", "llm-provider", "read"]),
             credential_permission_id(["reserved", "broca", "category", "llm-provider", "list"])
         );
+    }
+
+    #[test]
+    fn a_permission_that_is_built_in_too_says_that_nothing_stops() {
+        let (_root, store) = rig("permission-built-in-too", 98);
+        let (declared, _) = crate::store::parse_declared_grants(
+            "broca",
+            &json!({"v":1, "grants":[{"category":"llm-gateway", "operation":"read"}]}),
+        );
+        store
+            .record_declared_grants_seen("broca", Some("digest"), None, None, &declared, 0)
+            .unwrap();
+        for (kind, holder, category, operation) in [
+            ("reserved", "broca", "llm-gateway", GrantOperation::Read),
+            ("reserved", "broca", "llm-gateway", GrantOperation::List),
+            ("reserved", "broca", "llm-provider", GrantOperation::Read),
+            ("reserved", "striatum", "llm-gateway", GrantOperation::Read),
+            ("enrolled", "broca", "llm-gateway", GrantOperation::Read),
+        ] {
+            store
+                .create_read_grant_audited(
+                    kind,
+                    holder,
+                    SelectorKind::Category,
+                    category,
+                    operation,
+                    AuditCtx::admin(AuditOp::GrantCreate),
+                )
+                .unwrap();
+        }
+        let list = store.secret_permissions_list(None, 100).unwrap();
+        let rows = list["grants"].as_array().unwrap();
+        assert_eq!(rows.len(), 5);
+        let built_in =
+            credential_permission_id(["reserved", "broca", "category", "llm-gateway", "read"]);
+        for row in rows {
+            let expected = (row["id"] == built_in).then(|| json!(BUILT_IN_TOO));
+            assert_eq!(row.get("if_removed"), expected.as_ref(), "{row}");
+        }
     }
 
     #[test]

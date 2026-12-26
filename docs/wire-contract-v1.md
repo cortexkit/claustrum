@@ -5179,6 +5179,13 @@ The `scope` is the stored operation: `read`, `list`, `sign`, `open`, `seal`,
 `deposit`, `account_token`, `policy_token`, `installation_token`, or `account_identity`. The timestamp is
 the grant's creation time.
 
+A module's row has the member `if_removed` when the module's last presented
+[declared grants](#22-declared-grants-for-first-party-modules) hold the same selector and
+operation: `"if_removed":"Nothing stops working: the same permission is built in."`. An app
+shows the text, unchanged, in the question before it removes the row. Without the member the
+vault doesn't know what stops, and the app uses its own words. The text can change; don't
+compare it.
+
 The `subject_label` describes the selector without a reach count. An exact selector
 uses the credential id. Audience grants for `account_token` use
 `CortexKit account tokens for <audience>`; `account_identity` uses

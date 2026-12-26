@@ -801,7 +801,7 @@ async fn a_consumer_on_b_reads_an_anthropic_token_homed_on_a_and_b_matches_a() {
         .find(|row| row.id == TOKEN_ID)
         .expect("A lists it");
     rig.grant_b_module(TOKEN_ID);
-    assert_eq!(same_but_incarnation(rig.b_row(TOKEN_ID), &a_row), a_row);
+    assert_eq!(same_but_for_the_copy(rig.b_row(TOKEN_ID), &a_row), a_row);
 
     // B's status is A's local status plus the two remote fields.
     assert_eq!(
@@ -928,7 +928,7 @@ async fn antigravity_and_chatgpt_projections_match_the_homes_local_get_and_list(
     for id in ["antigravity:google", "oauth:openai:claim"] {
         let a_row = a_rows.iter().find(|row| row.id == id).expect("A row");
         assert_eq!(
-            &same_but_incarnation(rig.b_row(id), a_row),
+            &same_but_for_the_copy(rig.b_row(id), a_row),
             a_row,
             "{id}: B's row equals A's"
         );
@@ -988,14 +988,17 @@ async fn remote_listing_omits_the_home_vaults_github_app_identity() {
     );
 }
 
-/// B's row with A's incarnation, for comparing the rest field by field. Each vault
-/// mints its own incarnation for the row it stores, so B's remote registration and A's
-/// local record never share one; B's must still be a well-formed identity of its own.
-fn same_but_incarnation(mut b_row: ScopedListRow, a_row: &ScopedListRow) -> ScopedListRow {
+/// B's row with A's incarnation and without the mark of a copy, for comparing the rest field
+/// by field. Each vault mints its own incarnation for the row it stores, so B's remote
+/// registration and A's local record never share one; B's must still be a well-formed identity
+/// of its own. Only B's row says that the login lives on another computer.
+fn same_but_for_the_copy(mut b_row: ScopedListRow, a_row: &ScopedListRow) -> ScopedListRow {
     assert_eq!(b_row.incarnation.len(), 32, "{}", b_row.id);
     assert!(b_row.incarnation.bytes().all(|b| b.is_ascii_hexdigit()));
     assert_ne!(b_row.incarnation, a_row.incarnation, "{}", b_row.id);
     b_row.incarnation = a_row.incarnation.clone();
+    assert!(b_row.shared_copy && !a_row.shared_copy, "{}", b_row.id);
+    b_row.shared_copy = false;
     b_row
 }
 

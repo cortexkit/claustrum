@@ -241,7 +241,29 @@ struct BindState {
     nonce: Option<Nonce>,
 }
 
-type AdminBinds = Mutex<HashMap<u16, BindState>>;
+/// Who is bound to each route channel.
+///
+/// An approved write compares who can use each credential before and after it, so the
+/// declarations must not change until it is on disk. But the loop that takes in every
+/// request reads the binds, too, and must not wait for the disk. So there are two locks,
+/// always taken in this order.
+#[derive(Default)]
+struct AdminBinds {
+    /// Held during a whole approved write, and to add, replace or remove a bind.
+    changes: Mutex<()>,
+    /// Held only for a moment. A nonce can change with this lock alone: no write compares it.
+    state: Mutex<HashMap<u16, BindState>>,
+}
+
+impl AdminBinds {
+    fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<u16, BindState>> {
+        self.state.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    fn lock_changes(&self) -> std::sync::MutexGuard<'_, ()> {
+        self.changes.lock().unwrap_or_else(|p| p.into_inner())
+    }
+}
 
 pub(crate) enum AdminAdmission<'a> {
     Exempt(Option<(&'a OperatorBind, &'a RouteEpochMap)>),
@@ -336,7 +358,7 @@ fn advisory_plan(
     {
         return None;
     }
-    let live = live_declarations(&binds.lock().unwrap_or_else(|p| p.into_inner()));
+    let live = live_declarations(&binds.lock());
     Some(store.plan_admin_widening_with_flow_pins(op, &live, automations))
 }
 
@@ -374,8 +396,8 @@ fn with_approval<T>(
     };
     // Keep live grant declarations stable while the transaction compares who can
     // use each credential before and after the write.
-    let binds = binds.lock().unwrap_or_else(|p| p.into_inner());
-    let live = live_declarations(&binds);
+    let _unchanged = binds.lock_changes();
+    let live = live_declarations(&binds.lock());
     apply(ApprovalContext::Confirmed {
         effects,
         live: &live,
@@ -886,7 +908,8 @@ impl AdminSurface {
         ) {
             refused_callosum_route_warn_once(harness);
         }
-        let mut binds = self.binds.lock().unwrap_or_else(|p| p.into_inner());
+        let _change = self.binds.lock_changes();
+        let mut binds = self.binds.lock();
         if let Some(prev) = binds.get(&channel) {
             // Draining the replaced bind's nonce keeps the global counter honest.
             if prev.nonce.is_some() {
@@ -1021,7 +1044,7 @@ impl AdminSurface {
 
     pub fn connector_admission(&self, channel: u16, epoch: u32) -> ConnectorAdmission {
         use ConnectorAdmission as Admission;
-        let binds = self.binds.lock().unwrap_or_else(|p| p.into_inner());
+        let binds = self.binds.lock();
         let Some(bound) = binds.get(&channel).filter(|bound| bound.epoch == epoch) else {
             return Admission::Denied;
         };
@@ -1052,7 +1075,7 @@ impl AdminSurface {
     /// gate refusal is not a desktop admission failure.
     #[allow(dead_code)] // Only the daemon dispatch uses the carrier classification.
     pub(crate) fn is_phone_bind(&self, channel: u16, epoch: u32) -> bool {
-        let binds = self.binds.lock().unwrap_or_else(|p| p.into_inner());
+        let binds = self.binds.lock();
         binds
             .get(&channel)
             .is_some_and(|bound| bound.epoch == epoch && Self::is_phone_carrier(bound))
@@ -1080,7 +1103,7 @@ impl AdminSurface {
     /// as expired, without sleeping through the real window.
     #[cfg(test)]
     fn backdate_nonce_for_test(&self, channel: u16, by: Duration) {
-        let mut binds = self.binds.lock().unwrap_or_else(|p| p.into_inner());
+        let mut binds = self.binds.lock();
         if let Some(state) = binds.get_mut(&channel) {
             if let Some(nonce) = state.nonce.as_mut() {
                 nonce.issued = Instant::now() - by;
@@ -1090,7 +1113,7 @@ impl AdminSurface {
 
     /// Capture operator authority from the bind that accepted this frame.
     pub fn capture_operator_bind(&self, channel: u16, epoch: u32) -> Option<OperatorBind> {
-        let binds = self.binds.lock().unwrap_or_else(|p| p.into_inner());
+        let binds = self.binds.lock();
         let bound = binds.get(&channel).filter(|bound| bound.epoch == epoch)?;
         OperatorBind::capture(
             channel,
@@ -1115,7 +1138,7 @@ impl AdminSurface {
     /// unbound channel speaks for no one.
     pub fn route_caller(&self, channel: u16) -> crate::federation::RouteCaller {
         let bound = {
-            let binds = self.binds.lock().unwrap_or_else(|p| p.into_inner());
+            let binds = self.binds.lock();
             binds.get(&channel).map(|state| {
                 (
                     state.principal.clone(),
@@ -1235,12 +1258,19 @@ impl AdminSurface {
 
     /// Forget a channel's admin state on route Goodbye. Idempotent.
     pub fn drop_bind(&self, channel: u16) {
-        let mut binds = self.binds.lock().unwrap_or_else(|p| p.into_inner());
+        let _change = self.binds.lock_changes();
+        let mut binds = self.binds.lock();
         if let Some(prev) = binds.remove(&channel) {
             if prev.nonce.is_some() {
                 self.outstanding_nonces.fetch_sub(1, Ordering::SeqCst);
             }
         }
+    }
+
+    /// Call `during` in the middle of an approved write.
+    #[cfg(test)]
+    pub fn approved_write_for_test(&self, during: impl FnOnce()) {
+        with_approval(&self.binds, Some(&WideningEffects::new()), |_| during());
     }
 
     #[cfg(test)]
@@ -1271,7 +1301,7 @@ impl AdminSurface {
             Err(e) => return AdminOutcome::Refused(format!("csprng: {e}")),
         };
 
-        let mut binds = self.binds.lock().unwrap_or_else(|p| p.into_inner());
+        let mut binds = self.binds.lock();
         // Sweep only expired challenges: a quiet peer must not hold a capacity slot
         // forever, and a flood must never evict another peer's live challenge.
         for state in binds.values_mut() {
@@ -1357,7 +1387,7 @@ impl AdminSurface {
         // concurrent replays of the same (nonce, tag) cannot both pass — exactly one
         // claims the nonce; the other sees it already taken.
         let claimed_nonce = {
-            let mut binds = self.binds.lock().unwrap_or_else(|p| p.into_inner());
+            let mut binds = self.binds.lock();
             let Some(state) = binds.get_mut(&channel) else {
                 return AdminOutcome::Refused("admin ops require a direct bind".into());
             };
@@ -1620,7 +1650,7 @@ impl AdminSurface {
         epoch: u32,
         start: impl FnOnce() -> T,
     ) -> Option<T> {
-        let binds = self.binds.lock().unwrap_or_else(|p| p.into_inner());
+        let binds = self.binds.lock();
         if !binds
             .get(&channel)
             .is_some_and(|bind| bind.epoch == epoch && matches!(bind.principal, Principal::Direct))
@@ -4886,7 +4916,7 @@ mod tests {
             r.admin.outstanding_nonces.load(Ordering::SeqCst),
             MAX_OUTSTANDING_NONCES as u64
         );
-        let binds = r.admin.binds.lock().unwrap();
+        let binds = r.admin.binds.lock();
         assert!(binds[&0].nonce.is_none());
         assert!(binds[&1].nonce.is_some());
     }

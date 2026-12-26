@@ -22368,6 +22368,114 @@ mod tests {
         ROUTE_DECODE_COUNT.with(|count| assert_eq!(count.get(), 1));
     }
 
+    /// An approved write can wait for the disk. Requests from other callers and pings still
+    /// get through, and a bind or a close waits until the write is over.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn requests_pass_an_approved_write_and_changes_of_a_bind_wait_for_it() {
+        use federation_fixture_support::wait_for_signal;
+
+        let (surface, admin, _store, routes) = granted_scoped_rig(23, "callosum");
+        bind_reserved_route(&surface, &admin, &routes, 9, 2, "callosum", "local").await;
+        admin.record_bind_at(11, 1, reserved("closing"), "");
+        let events = Arc::new(std::sync::Mutex::new(Vec::new()));
+
+        let (started, writing) = tokio::sync::oneshot::channel();
+        // Dropping the sender ends the write too, so a failed check can't hang.
+        let (finish, finished) = std::sync::mpsc::channel::<()>();
+        let write = std::thread::spawn({
+            let (admin, events) = (Arc::clone(&admin), Arc::clone(&events));
+            move || {
+                admin.approved_write_for_test(|| {
+                    started.send(()).unwrap();
+                    let _ = finished.recv();
+                    events.lock().unwrap().push("written");
+                });
+            }
+        });
+        writing.await.unwrap();
+        let changes = [
+            std::thread::spawn({
+                let (admin, events) = (Arc::clone(&admin), Arc::clone(&events));
+                move || {
+                    admin.record_bind_at(10, 1, reserved("new"), "");
+                    events.lock().unwrap().push("changed");
+                }
+            }),
+            std::thread::spawn({
+                let (admin, events) = (Arc::clone(&admin), Arc::clone(&events));
+                move || {
+                    admin.drop_bind(11);
+                    events.lock().unwrap().push("changed");
+                }
+            }),
+        ];
+
+        let (control, mut pongs) = mpsc::channel(1);
+        let (route, mut replies) = mpsc::channel(1);
+        let egress = Egress { control, route };
+        let serve = |frame: Frame| {
+            let (egress, surface, admin, routes) = (
+                Egress {
+                    control: egress.control.clone(),
+                    route: egress.route.clone(),
+                },
+                Arc::clone(&surface),
+                Arc::clone(&admin),
+                Arc::clone(&routes),
+            );
+            // On its own task: if it blocks its thread, this test can still say so.
+            tokio::spawn(
+                async move { handle_frame(frame, &egress, &surface, &admin, &routes).await },
+            )
+        };
+        let read = Frame::build_with_version(
+            PROTOCOL_VERSION,
+            FrameType::Request,
+            Flags::new(false, Priority::Interactive, false),
+            9,
+            2,
+            52,
+            serde_json::to_vec(
+                &json!({"method":OP_GET_SCOPED, "params":{"credential_id":FORWARDED_TEST_ID}}),
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        assert!(wait_for_signal(serve(read)).await.unwrap().unwrap());
+        let reply = wait_for_signal(replies.recv()).await.unwrap();
+        assert_eq!(reply.header.corr, 52);
+        let reply: serde_json::Value = serde_json::from_slice(&reply.body).unwrap();
+        assert!(reply["result"]["error"].is_null(), "{reply}");
+        let ping = Frame::build_with_version(
+            PROTOCOL_VERSION,
+            FrameType::Ping,
+            control_flags(),
+            0,
+            0,
+            53,
+            Vec::new(),
+        )
+        .unwrap();
+        assert!(wait_for_signal(serve(ping)).await.unwrap().unwrap());
+        let pong = wait_for_signal(pongs.recv()).await.unwrap();
+        assert_eq!((pong.header.ty, pong.header.corr), (FrameType::Pong, 53));
+
+        assert!(admin.principal(10).is_none(), "a bind must wait");
+        assert!(admin.principal(11).is_some(), "a close must wait");
+        finish.send(()).unwrap();
+        write.join().unwrap();
+        for change in changes {
+            change.join().unwrap();
+        }
+        assert_eq!(
+            *events.lock().unwrap(),
+            ["written", "changed", "changed"],
+            "no bind changes before the write is over"
+        );
+        assert!(admin.principal(10).is_some());
+        assert!(admin.principal(11).is_none());
+    }
+
     /// Wire v2 layer-2 validation (spec §3.3): a route frame whose epoch does not
     /// match the locally-installed binding — or whose slot is unknown — is dropped
     /// silently BEFORE dispatch: no Response, no Error (an Error would inject into

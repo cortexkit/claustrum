@@ -3735,19 +3735,24 @@ diagnostic row, and one result for every read that joined it. `ck auth remote ad
 question the same way. Forwarded reports are never repeated.
 
 **Early renewal at the home.** After the home has answered `federation.remote_token` with a
-token that has less than 15 minutes left and that it stored at least 1 minute ago, it renews
-the login in the background, so B's next question finds the new token stored. A consumer on B
-then doesn't wait for the provider, except perhaps at its first read, if all of this holds:
+token that has less than 22 minutes left, it renews the login in the background, so B's next
+question finds the new token stored. It does so only once the token has used up an eighth of
+its life, and not in the first minute after it was stored. So the logins of a provider with
+short-lived tokens aren't renewed at every question, however many computers ask: at most eight
+times in the life of one token. A consumer on B then doesn't wait for the provider, except
+perhaps at its first read, if all of this holds:
 
-- the provider's tokens live 15 minutes or longer;
-- the consumer reads at least every 5 minutes, and asks for a `min_ttl_ms` of at most 170 s;
+- the consumer reads at least every 5 minutes;
+- it asks for a `min_ttl_ms` of at most 600 s, and the provider's tokens live 25 minutes or
+  longer; or of at most 120 s, and they live 15 minutes or longer;
 - the home can be reached, each early renewal succeeds, and it ends before the next question;
 - nobody reports the token as refused.
 
 B's cache is why the home starts so early. A read just before the cached token is 5 minutes
 old is still served from the cache, so B's questions can be up to 10 minutes apart, and each
-asks for 62.5 s more than the consumer's `min_ttl_ms`. For tokens that live less than 15
-minutes the home does the same, but some reads still wait.
+asks for 62.5 s more than the consumer's `min_ttl_ms`. For a consumer that wants 600 s, the
+token it gets must therefore have 600 + 62.5 + 600 = 1262.5 s left. For tokens that live
+shorter than the list says the home does the same, but some reads still wait.
 
 The answer never waits for an early renewal, and a failure doesn't change the answer that was
 already given. What comes after a failure depends on what the provider's adapter in the home
@@ -3756,7 +3761,7 @@ makes of it:
 - If the provider can't be reached, or the adapter takes the answer for a passing failure, the
   stored token stays in service, and a later question starts another try.
 - If the adapter takes the answer for the end of the login, or if the home can't save the new
-  token, the login needs a new sign-in from that moment, up to 15 minutes before its old token
+  token, the login needs a new sign-in from that moment, up to 22 minutes before its old token
   would have ended. Such an answer is, for example, `invalid_grant` or a missing subscription.
   For an MCP server it is also a success without usable tokens, because the old refresh token
   may be used up. The home answers the next question with `needs_reauth`. B serves the token

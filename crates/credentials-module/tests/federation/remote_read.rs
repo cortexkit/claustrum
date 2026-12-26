@@ -2495,40 +2495,52 @@ async fn a_token_with_six_minutes_left_is_served_and_the_next_question_finds_the
     assert_eq!(rig.a.upstream_calls(), 1);
 }
 
-/// A program on B reads a login every five minutes and wants 120 seconds. Whatever the token's
-/// age is at its first read, every read gets a token that A had stored before, so none waits
-/// for the provider.
+/// A program on B reads a login every five minutes and wants 120 seconds, or 600 if the
+/// provider's tokens live 25 minutes or longer. Whatever the token's age is at its first read,
+/// every read gets a token that A had stored before, so none waits for the provider.
 ///
 /// The time goes on at both computers. A read a millisecond before the five minutes still
 /// gets B's cached token, so B then asks A only every ten minutes.
 #[tokio::test(start_paused = true)]
 async fn a_program_that_reads_every_five_minutes_never_waits_for_the_provider() {
-    const WANTED_MS: i64 = 120_000;
     let rig = Rig::new("remote-early-table").await;
     let clock = rig.vaults.b.clock.clone();
     let mut a_now = wall_ms();
     let mut case = 0;
-    // The life of the provider's tokens and what is left of the first one at the first read.
-    for (life_s, left_s) in [
+    // What the program wants, the life of the provider's tokens, and what is left of the first
+    // one at the first read.
+    for (wanted_s, life_s, left_s) in [
         // Just issued, too young for an early renewal, and older.
-        (900, 900),
-        (900, 870),
-        (900, 780),
-        (900, 600),
-        (900, 400),
-        // Around the limit of fifteen minutes, and close to the end.
-        (3_600, 901),
-        (3_600, 700),
-        (3_600, 600),
-        (3_600, 425),
-        (28_800, 900),
-        (28_800, 700),
-        (28_800, 600),
+        (120, 900, 900),
+        (120, 900, 870),
+        (120, 900, 788),
+        (120, 900, 780),
+        (120, 900, 600),
+        (120, 900, 400),
+        // Around the limit of 22 minutes, and close to the end.
+        (120, 3_600, 1_321),
+        (120, 3_600, 700),
+        (120, 3_600, 600),
+        (120, 3_600, 425),
+        (120, 28_800, 900),
+        (120, 28_800, 700),
+        (120, 28_800, 600),
+        // The same for a program that wants ten minutes.
+        (600, 1_500, 1_500),
+        (600, 1_500, 1_313),
+        (600, 1_500, 1_300),
+        (600, 1_500, 700),
+        (600, 3_600, 1_321),
+        (600, 3_600, 1_319),
+        (600, 3_600, 901),
+        (600, 3_600, 664),
+        (600, 28_800, 1_321),
+        (600, 28_800, 901),
     ] {
         for every_ms in [300_000, 299_999] {
             case += 1;
             let id = format!("oauth:anthropic:case-{case}");
-            let life_ms = life_s * 1_000;
+            let (wanted_ms, life_ms) = (wanted_s * 1_000, life_s * 1_000);
             let mut record = oauth_record("anthropic", "access-0", "refresh-0", None);
             record.expires_at_ms = Some(a_now + left_s * 1_000);
             record.oauth.as_mut().unwrap().expires_at_ms = record.expires_at_ms;
@@ -2539,21 +2551,22 @@ async fn a_program_that_reads_every_five_minutes_never_waits_for_the_provider() 
             let (mut stored, mut cached) = (1, 1);
             for read in 1..=4 {
                 let why = format!(
-                    "life {life_s} s, first {left_s} s left, every {every_ms} ms, read {read}"
+                    "wants {wanted_s} s, life {life_s} s, first {left_s} s left, every \
+                     {every_ms} ms, read {read}"
                 );
                 rig.a.pinned_now.store(a_now, Ordering::SeqCst);
                 // A stamps its rows with real time, so this offset is the token's age.
                 rig.engine_offset.store(age_ms, Ordering::SeqCst);
 
                 let questions = rig.fetches();
-                let got = rig.served(&id, Some(WANTED_MS)).await;
+                let got = rig.served(&id, Some(wanted_ms)).await;
                 let asked = rig.fetches() > questions;
                 if asked {
                     cached = stored;
                 }
                 assert_eq!(got.record_version, cached, "it waited for a renewal: {why}");
                 let left_ms = got.expires_at_ms.unwrap() - clock.wall_ms();
-                assert!(left_ms >= WANTED_MS, "{why}");
+                assert!(left_ms >= wanted_ms, "{why}");
 
                 // An early renewal counts as begun before B gets the answer, so none is left
                 // for later once this one has ended.

@@ -100,8 +100,8 @@ enum RenewWhen {
     Needed,
     /// Always, if the login can be renewed.
     Forced,
-    /// The token ends within [`EARLY_RENEWAL_LIMIT_MS`] and isn't new. Nobody waits for
-    /// the answer.
+    /// The token ends within [`EARLY_RENEWAL_LIMIT_MS`] and has used up a part of its life.
+    /// Nobody waits for the answer.
     Early,
 }
 
@@ -591,10 +591,11 @@ impl RefreshEngine {
 
     /// Renew a login whose token ends soon, before a read needs it.
     ///
-    /// Does nothing unless the token ends within [`EARLY_RENEWAL_LIMIT_MS`] and was stored
-    /// at least [`EARLY_RENEWAL_MIN_AGE_MS`] ago, nor while another early renewal of the
-    /// login is under way, nor once the vault is stopping. Returns a plan the renewal
-    /// reported that the vault doesn't know, which the caller logs as after a read.
+    /// Does nothing unless the token ends within [`EARLY_RENEWAL_LIMIT_MS`], was stored at
+    /// least [`EARLY_RENEWAL_MIN_AGE_MS`] ago and has used up an eighth of its life, nor
+    /// while another early renewal of the login is under way, nor once the vault is stopping.
+    /// Returns a plan the renewal reported that the vault doesn't know, which the caller logs
+    /// as after a read.
     ///
     /// A failure is recorded as any renewal's is, and has the same consequences. If the
     /// provider couldn't be reached, or its adapter takes the answer for a passing failure,
@@ -1060,10 +1061,9 @@ impl RefreshEngine {
             RenewWhen::Forced => true,
             RenewWhen::Needed => read.mark.pending || self.is_stale(&read.record, min_ttl_ms),
             RenewWhen::Early => {
+                let age_ms = (self.clock)().saturating_sub(read.mark.record_written_at_ms);
                 self.ends_soon(&read.record)
-                    && renewals::old_enough(
-                        (self.clock)().saturating_sub(read.mark.record_written_at_ms),
-                    )
+                    && renewals::old_enough(&read.record, self.expiry_clock_ms(), age_ms)
             }
         }
     }

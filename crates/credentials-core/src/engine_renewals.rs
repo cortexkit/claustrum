@@ -11,39 +11,55 @@ use tokio::sync::watch;
 use crate::record::VaultRecord;
 
 /// How early a token served to another computer is renewed: when less than this is left
-/// of it, and the vault stored it at least [`EARLY_RENEWAL_MIN_AGE_MS`] ago.
+/// of it, and the vault stored it long enough ago (see [`EARLY_RENEWAL_MIN_AGE_MS`]).
 ///
 /// The next question of that computer can come almost 600 seconds later. It keeps a token
 /// for up to 300 seconds, so a program that reads every five minutes can get the kept token
 /// once more a moment before that, and only its read after that asks here. The question then
-/// is for a token that lives 62.5 seconds longer than the program wants, and some programs
-/// want 120 seconds. So a token that is served without a renewal must have at least
-/// 600 + 62.5 + 120 = 782.5 seconds left, or the next question has to wait for the provider.
-pub const EARLY_RENEWAL_LIMIT_MS: i64 = 900_000;
+/// is for a token that lives 62.5 seconds longer than the program wants, and a program that
+/// starts long runs wants 600 seconds. So a token that is served without a renewal must have
+/// at least 600 + 62.5 + 600 = 1262.5 seconds left, or the next question has to wait for the
+/// provider.
+pub const EARLY_RENEWAL_LIMIT_MS: i64 = 22 * 60 * 1000;
 
-/// How long ago the vault must have stored a token before it renews it early. It bounds how
-/// often a login is renewed when many computers ask for it.
-///
-/// The value must be small, because a token that lives 15 minutes always ends inside
-/// [`EARLY_RENEWAL_LIMIT_MS`]. One that is too young for a renewal at one question must
-/// still have the 182.5 seconds above left at the next one, 600 seconds later. For a token
-/// that lives 900 seconds this allows an age of up to 117.5 seconds.
+/// How long ago the vault must at least have stored a token before it renews it early. A
+/// token must also have used up one part in [`EARLY_RENEWAL_LIFE_PARTS`] of its life. Both
+/// bound how often a login is renewed when many computers ask for it.
 pub const EARLY_RENEWAL_MIN_AGE_MS: i64 = 60_000;
+
+/// A token that lives less than [`EARLY_RENEWAL_LIMIT_MS`] is inside that limit all its life.
+/// Without a wait that grows with its life, every question of another computer could renew
+/// it. With an eighth, a login is renewed early at most eight times in the life of one token,
+/// however many computers ask.
+///
+/// The part must be small. A token that is too young for a renewal at one question must
+/// still be long enough at the next one, 600 seconds later:
+///
+/// - One that lives 900 seconds then has at least 900 - 112.5 - 600 = 187.5 seconds left,
+///   enough for a program that wants 120 seconds (182.5 with the margin).
+/// - One that lives 1500 seconds has at least 1500 - 187.5 - 600 = 712.5 seconds left, enough
+///   for a program that wants 600 (662.5 with the margin). With a life below 1443 seconds
+///   such a program still waits sometimes.
+const EARLY_RENEWAL_LIFE_PARTS: i64 = 8;
+
+/// How long the token of a login still lives. `None` when its end isn't known.
+fn left_ms(record: &VaultRecord, now_ms: i64) -> Option<i64> {
+    let expires_at_ms = record.oauth.as_ref()?.expires_at_ms?;
+    Some(expires_at_ms.saturating_sub(now_ms))
+}
 
 /// Whether the token of a login that the vault can renew ends inside
 /// [`EARLY_RENEWAL_LIMIT_MS`].
 pub(super) fn ends_soon(record: &VaultRecord, now_ms: i64) -> bool {
-    record
-        .oauth
-        .as_ref()
-        .and_then(|oauth| oauth.expires_at_ms)
-        .is_some_and(|at| at.saturating_sub(now_ms) < EARLY_RENEWAL_LIMIT_MS)
+    left_ms(record, now_ms).is_some_and(|left_ms| left_ms < EARLY_RENEWAL_LIMIT_MS)
 }
 
 /// Whether a record written `age_ms` ago is old enough to be renewed early. A negative
 /// age, after the clock was set back, is not: the renewal at the token's end still comes.
-pub(super) fn old_enough(age_ms: i64) -> bool {
-    age_ms >= EARLY_RENEWAL_MIN_AGE_MS
+pub(super) fn old_enough(record: &VaultRecord, now_ms: i64, age_ms: i64) -> bool {
+    let left_ms = left_ms(record, now_ms).unwrap_or(0).max(0);
+    let life_ms = age_ms.saturating_add(left_ms);
+    age_ms >= EARLY_RENEWAL_MIN_AGE_MS.max(life_ms / EARLY_RENEWAL_LIFE_PARTS)
 }
 
 /// The stored row a renewal started from.
@@ -225,31 +241,98 @@ mod tests {
         );
     }
 
+    fn ending_at(expires_at_ms: Option<i64>) -> VaultRecord {
+        VaultRecord::new_oauth(
+            "test",
+            "stub",
+            crate::oauth::OAuthCredential {
+                access_token: "access".to_string().into(),
+                refresh_token: "refresh".to_string().into(),
+                expires_at_ms,
+                token_url: String::new(),
+                client_id: None,
+                client_secret: None,
+                service_resource: None,
+                scopes: vec![],
+            },
+            b"access".to_vec(),
+        )
+    }
+
+    /// The longest time between two questions of one computer, and what it asks for on top of
+    /// what its program wants.
+    const BETWEEN_QUESTIONS_MS: i64 = 600_000;
+    const MARGIN_MS: i64 = 62_500;
+
+    /// Whether a token that lives `life_ms` and was stored `age_ms` ago is renewed when
+    /// another computer gets it.
+    fn is_renewed(life_ms: i64, age_ms: i64) -> bool {
+        let record = ending_at(Some(life_ms));
+        ends_soon(&record, age_ms) && old_enough(&record, age_ms, age_ms)
+    }
+
     #[test]
-    fn a_renewal_is_early_below_fifteen_minutes_left_and_from_one_minute_of_age() {
-        let record = |expires_at_ms: Option<i64>| {
-            VaultRecord::new_oauth(
-                "test",
-                "stub",
-                crate::oauth::OAuthCredential {
-                    access_token: "access".to_string().into(),
-                    refresh_token: "refresh".to_string().into(),
-                    expires_at_ms,
-                    token_url: String::new(),
-                    client_id: None,
-                    client_secret: None,
-                    service_resource: None,
-                    scopes: vec![],
-                },
-                b"access".to_vec(),
-            )
-        };
+    fn a_renewal_is_early_below_22_minutes_left_and_from_one_minute_of_age() {
         let now = 1_000_000;
-        assert!(ends_soon(&record(Some(now + 899_999)), now));
-        assert!(!ends_soon(&record(Some(now + 900_000)), now));
-        assert!(!ends_soon(&record(None), now));
-        assert!(!old_enough(59_999));
-        assert!(old_enough(60_000));
+        assert!(ends_soon(&ending_at(Some(now + 1_319_999)), now));
+        assert!(!ends_soon(&ending_at(Some(now + 1_320_000)), now));
+        assert!(!ends_soon(&ending_at(None), now));
+        let short = ending_at(Some(now + 200_000));
+        assert!(!old_enough(&short, now, 59_999));
+        assert!(old_enough(&short, now, 60_000));
+        assert!(!old_enough(&short, now, -1));
+    }
+
+    #[test]
+    fn a_token_is_renewed_early_from_an_eighth_of_its_life() {
+        for (life_ms, from_ms) in [
+            (300_000, 60_000),
+            (900_000, 112_500),
+            (1_200_000, 150_000),
+            (1_500_000, 187_500),
+        ] {
+            assert!(!is_renewed(life_ms, from_ms - 1), "{life_ms}");
+            assert!(is_renewed(life_ms, from_ms), "{life_ms}");
+        }
+    }
+
+    /// The token that is served without a renewal is still good for the program's next
+    /// question, whatever its age was.
+    #[test]
+    fn a_token_that_is_not_renewed_lasts_until_the_next_question() {
+        for (life_s, wanted_ms) in [
+            (900, 120_000),
+            (1_200, 120_000),
+            (1_500, 600_000),
+            (1_800, 600_000),
+            (3_600, 600_000),
+            (28_800, 600_000),
+        ] {
+            let life_ms = life_s * 1000;
+            for age_ms in (0..life_ms - wanted_ms - MARGIN_MS).step_by(500) {
+                let left_at_next = life_ms - age_ms - BETWEEN_QUESTIONS_MS;
+                assert!(
+                    is_renewed(life_ms, age_ms) || left_at_next >= wanted_ms + MARGIN_MS,
+                    "life {life_s} s, wants {wanted_ms} ms, age {age_ms} ms"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn many_computers_together_renew_a_short_login_eight_times_in_a_life_at_most() {
+        for life_ms in [300_000, 600_000, 900_000, 1_200_000] {
+            let (mut age_ms, mut renewals) = (0, 0);
+            // One question a second, for as long as one token lives.
+            for _ in 0..life_ms / 1000 {
+                age_ms += 1000;
+                if is_renewed(life_ms, age_ms) {
+                    renewals += 1;
+                    age_ms = 0;
+                }
+            }
+            assert!((1..=8).contains(&renewals), "{life_ms}: {renewals}");
+        }
     }
 
     #[test]

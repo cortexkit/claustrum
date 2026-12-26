@@ -349,6 +349,30 @@ async fn a_request_written_just_after_the_step_ended_the_old_one_is_finished_too
     }
 }
 
+/// `ck account` pins this name as well.
+#[tokio::test(start_paused = true)]
+async fn a_request_for_connected_devices_alone_is_finished_too() {
+    let rig = Rig::new([Answer::Finished]);
+    let alone = rig.root.join("connected-devices-request.json");
+    touch(&alone);
+    let _task = rig.start();
+    sleep(5 * MINUTE).await;
+    assert_eq!(
+        rig.runs().len(),
+        1,
+        "one look for the request of the account"
+    );
+    std::fs::remove_file(rig.request()).unwrap();
+    sleep(5 * MINUTE).await;
+    assert_eq!(rig.runs().len(), 2, "the other one is left");
+    std::fs::remove_file(&alone).unwrap();
+    sleep(20 * MINUTE).await;
+    assert_eq!(rig.runs().len(), 2);
+    touch(&alone);
+    sleep(MINUTE).await;
+    assert_eq!(rig.runs().len(), 3, "and it can be the only one");
+}
+
 #[tokio::test(start_paused = true)]
 async fn without_the_file_nothing_runs() {
     let rig = Rig::new([Answer::Failed]);

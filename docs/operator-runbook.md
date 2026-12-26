@@ -2141,7 +2141,7 @@ reason.
 can approve it. The running vault then finishes the sign-in, so nobody has to type
 `ck account login --pair` again. While such a request waits (`enrollment.json` in the account
 folder, `~/.local/state/cortexkit/account/`, or `%LOCALAPPDATA%\cortexkit\account\` on
-Windows), the vault runs `ck-account login --finish` from CortexKit's `bin` folder: when the
+Windows; `connected-devices-request.json` if only Connected Devices is still missing), the vault runs `ck-account login --finish` from CortexKit's `bin` folder: when the
 vault starts or the request changes, then every minute for the first half hour and every
 10 minutes after that, and a minute after the time that the account service announced. After repeated failures it waits up to an hour. A locked vault
 runs nothing until it is unlocked.

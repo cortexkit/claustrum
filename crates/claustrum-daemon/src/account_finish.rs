@@ -7,7 +7,9 @@
 //! vault, because it signs with this computer's key.
 //!
 //! `ck account` keeps the waiting request in `enrollment.json`. That file holds a bearer
-//! token, so only its existence and its modification time are looked at here.
+//! token, so only its existence and its modification time are looked at here. A computer that
+//! is in the account already, but not in Connected Devices, can wait for that alone; the
+//! request is then in `connected-devices-request.json` beside it. The same step finishes both.
 
 use crate::{account_token_mint::machine_state_path, data_home::resolve_data_home_from};
 use serde::Deserialize;
@@ -300,7 +302,7 @@ impl<S: Step, C: Fn() -> i64 + Send> Watch<S, C> {
 
     async fn look(&mut self) {
         // An error says nothing about the request, so what is known stays.
-        let Ok(modified) = modified(&self.request) else {
+        let Ok(modified) = waiting(&self.request) else {
             return;
         };
         if modified.is_none() || modified != self.seen {
@@ -324,7 +326,7 @@ impl<S: Step, C: Fn() -> i64 + Send> Watch<S, C> {
         // once the first time, and then less and less often, down to once an hour. A new
         // request can also come during such a look, so there is always a next one. A step
         // that always writes the file is never at rest, but it doesn't run often either.
-        if let Ok(modified) = self::modified(&self.request) {
+        if let Ok(modified) = waiting(&self.request) {
             if self.due.never() && modified.is_some() && modified != self.seen {
                 let wait = match self.changed {
                     0 => Duration::ZERO,
@@ -402,6 +404,15 @@ impl<S: Step, C: Fn() -> i64 + Send> Watch<S, C> {
         if self.logged.replace(state) != Some(state) {
             tracing::info!(target: "claustrum.account", state, stderr_bytes = outcome.stderr_bytes, "looked after this computer's request to join an account");
         }
+    }
+}
+
+/// The request that the step would look after. It looks at the one for Connected Devices alone
+/// only when there is no other.
+fn waiting(request: &Path) -> Result<Option<SystemTime>, ()> {
+    match modified(request)? {
+        None => modified(&request.with_file_name("connected-devices-request.json")),
+        waits => Ok(waits),
     }
 }
 

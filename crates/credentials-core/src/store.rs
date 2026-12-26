@@ -223,6 +223,11 @@ mod handles;
 #[path = "store_audit.rs"]
 mod audit_store;
 
+#[allow(dead_code)] // Called by the running-restore operation.
+#[path = "store_restore_source.rs"]
+mod restore_source;
+pub use restore_source::RestoreSourceError;
+
 #[path = "store_home_watch.rs"]
 mod home_watch;
 #[path = "store_metadata.rs"]

@@ -156,13 +156,21 @@ fn read_existing_audit_key(conn: &rusqlite::Connection) -> Result<Vec<u8>, Store
     })
 }
 
+/// Open the existing audit-key row without provisioning it or reading the chain.
+pub(super) fn open_existing_audit_key_read_only(
+    conn: &rusqlite::Connection,
+    key: &MasterKey,
+) -> Result<Zeroizing<[u8; 32]>, StoreOpError> {
+    open_audit_key(key, &read_existing_audit_key(conn)?)
+}
+
 impl EncryptedStore {
     /// Authenticate the existing audit-key row without provisioning it or reading the chain.
     pub(crate) fn authenticate_audit_key_read_only(
         conn: &rusqlite::Connection,
         key: &MasterKey,
     ) -> Result<(), StoreOpError> {
-        open_audit_key(key, &read_existing_audit_key(conn)?).map(drop)
+        open_existing_audit_key_read_only(conn, key).map(drop)
     }
 }
 
@@ -813,7 +821,7 @@ pub(super) fn row_to_audit(row: &rusqlite::Row<'_>) -> rusqlite::Result<AuditEnt
     })
 }
 
-fn verify_audit_cursor(
+pub(super) fn verify_audit_cursor(
     conn: &rusqlite::Connection,
     audit_key: &[u8; 32],
 ) -> rusqlite::Result<Option<i64>> {

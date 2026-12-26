@@ -106,7 +106,8 @@ jobs:
       # Every commit of a test store waits until the disk has it, and GitHub's Windows
       # runners have a slow one. Without the wait a computer that loses power could lose
       # data. The tests end processes, never the computer, so they check the same as before.
-      # Only for tests: a contract test keeps this out of release.yml.
+      # Only for tests: a contract test fails when release.yml or a script that builds what
+      # people install names this flag.
       LIBSQLITE3_FLAGS: ${{ matrix.os == 'windows' && '-DSQLITE_NO_SYNC' || '' }}
       # Line tables keep file and line in a backtrace. The rest of the debug info serves an
       # interactive debugger, which no job runs, and made up over a third of the compile time

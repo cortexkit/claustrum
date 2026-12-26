@@ -202,7 +202,7 @@ class TestParts(unittest.TestCase):
     def test_every_job_has_work_and_every_platform_runs_the_checks_once(self):
         for path, name in ((CI, 'test'), (RELEASE, 'assets')):
             described = job(path, name)
-            # Only a rehearsal builds and tests; a release publishes what it made.
+            # Only a rehearsal builds and tests; a release publishes the packages of a rehearsal.
             self.assertEqual(described.get('if'), None if path == CI else 'inputs.rehearse')
             self.assertNotIn('continue-on-error', described)
             entries = entries_of(path, name)
@@ -219,7 +219,8 @@ class TestParts(unittest.TestCase):
             self.assertNotIn('continue-on-error', step)
             self.assertIn(step.get('if'), ("matrix.tests", "matrix.tests && runner.os != 'Windows'"))
             # A hang ends at about twice the usual time, and the log names the test. The script
-            # needs the step's limit to end before it, and `exec` to receive a cancellation.
+            # gets the same limit as the step, so that it can stop and report shortly before
+            # GitHub ends the step. Started with `exec`, it also hears of a cancelled run.
             for step in described['steps']:
                 run = step.get('run', '')
                 if not re.search(r'cargo test|test-parts|test-native-store|windows-ci', run):

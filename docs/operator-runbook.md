@@ -747,7 +747,9 @@ client flags, the CLI prompts for the app credentials on first sign-in.
 Desktop and CLI with the daemon stopped can reuse the sealed app on re-sign-in;
 CLI with the daemon running needs both client flags again. To add scopes, sign in
 to the same id; the vault asks for the new and previously granted scopes together.
-Use `--id oauth:slack:<label>` for a different workspace, user, or app. Slack
+Use `--id oauth:slack:<label>` for a different workspace, user, or app. If another
+credential takes the id while you are in the browser, nothing is saved, and the CLI
+says whether to run the command again or to use a new id. Slack
 token rotation is optional. If Slack revokes a rotating token, sign in again.
 
 ### Import an existing login

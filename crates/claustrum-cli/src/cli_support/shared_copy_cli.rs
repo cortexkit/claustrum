@@ -64,3 +64,22 @@ pub(super) fn print_ended(global: &GlobalArgs) {
         println!("{line}");
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The running vault puts its code before the text, for programs. A person gets the same
+    /// text as from this command itself.
+    #[test]
+    fn the_running_vaults_refusal_reads_like_this_commands_own() {
+        let text = "The login oauth:anthropic lives on Mac Studio.";
+        let refused = CliError::route_refused(format!("credential_id_is_remote/permanent: {text}"));
+        assert_eq!(refused.to_string(), text);
+        let other = CliError::route_refused("credential_id_is_local/permanent: x".into());
+        assert_eq!(
+            other.to_string(),
+            "the running module refused the op: credential_id_is_local/permanent: x"
+        );
+    }
+}

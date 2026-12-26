@@ -1795,7 +1795,11 @@ fn help_verb(verb: &str) -> String {
              \n\
              MULTIPLE ACCOUNTS per provider — give each its own labeled id: ck auth login\n\
              --provider anthropic --id oauth:anthropic:work (label freely chosen; each\n\
-             labeled id is an independent credential with its own refresh chain and handles)."
+             labeled id is an independent credential with its own refresh chain and handles).\n\
+             \n\
+             A login that lives on another of your computers can't be signed in to here.\n\
+             The picker shows it with that computer's name, and login names the command\n\
+             to run there. Another account can be added here under its own labeled id."
         }
         "logout" => {
             "ck auth logout [--provider <p> | --id <id>]\n\
@@ -1834,6 +1838,8 @@ fn help_verb(verb: &str) -> String {
              table says degraded. Shows provider login conditions and links when set.\n\
               Local logins that the vault can't renew show when the token ends (UTC).\n\
               Once it has ended, the row names the command to sign in again.\n\
+              Names a login of another of your computers that needs a new sign-in, and\n\
+              for 30 days the logins that went with a computer you removed.\n\
                Shows the safety settings recorded in the store, not the settings file.\n\
                JSON includes secrets_sync: false when saved keys and secrets sync is off.\n\
                Reads the running daemon when one is up, otherwise the offline store.\n\

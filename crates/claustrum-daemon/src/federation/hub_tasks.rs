@@ -175,3 +175,7 @@ pub(crate) fn start(
     });
     [AbortOnDrop(sharing), AbortOnDrop(tasks)]
 }
+
+#[cfg(test)]
+#[path = "hub_tasks_tests.rs"]
+mod tests;

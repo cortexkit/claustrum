@@ -51,6 +51,9 @@ mod own_client_start_samples;
 #[path = "own_client_rescope_samples.rs"]
 mod own_client_rescope_samples;
 
+#[path = "shared_login_start.rs"]
+mod shared_login_start;
+
 const CHANNEL: u16 = 7;
 const EPOCH: u32 = 1;
 

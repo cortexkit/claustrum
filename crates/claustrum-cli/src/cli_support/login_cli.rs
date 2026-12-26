@@ -1857,6 +1857,26 @@ mod login_regressions {
     }
 
     #[test]
+    fn the_picker_offers_a_shared_login_as_one_that_lives_elsewhere() {
+        let logins = [
+            ("oauth:anthropic", "on Mac Studio, needs signing in again"),
+            ("oauth:anthropic:work", "active"),
+        ];
+        assert_eq!(
+            picker_line("Name", &logins[..1]),
+            "Name  ● on Mac Studio, needs signing in again"
+        );
+        assert_eq!(
+            account_choices("oauth:anthropic", &logins),
+            [
+                "Add another account (a new labeled id like oauth:anthropic:work)",
+                "Sign in to oauth:anthropic again  ● on Mac Studio, needs signing in again",
+                "Replace oauth:anthropic:work  ● logged in (re-login; keeps its handles)",
+            ]
+        );
+    }
+
+    #[test]
     fn the_picker_asks_for_a_new_sign_in_once_a_login_that_cannot_be_renewed_has_ended() {
         const NOW: i64 = 1_924_992_000_000;
         let row = |id: &str, state: &str, ends_at_ms: i64| serde_json::json!({"id": id, "state": state, "token_ends_at_ms": ends_at_ms});

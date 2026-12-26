@@ -192,7 +192,7 @@ fn remote_grant_reach_status_is_additive_and_inventory_reads_without_key_or_leas
     assert_eq!(
         after["remote_credentials"],
         serde_json::json!([
-            { "id": REMOTE_ID, "categories": [CATEGORY] }
+            { "id": REMOTE_ID, "categories": [CATEGORY], "state": "active", "home_computer": HOME }
         ])
     );
     assert_eq!(

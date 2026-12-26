@@ -1214,3 +1214,54 @@ async fn an_upgraded_member_does_not_reapply_a_list_after_a_re_pair_or_with_shar
     assert!(rig.store.list_remote_records().unwrap().is_empty());
     assert_eq!(rig.generation(), Some(5));
 }
+
+/// The people-facing notice depends on why the copies went: a computer that is only paired
+/// anew shares its logins again.
+#[tokio::test]
+async fn only_a_computer_that_is_gone_leaves_a_note_about_its_logins() {
+    for (pairing, gone) in [(Some(REPAIR), false), (None, true)] {
+        let mut rig = Rig::new(true);
+        rig.start();
+        rig.opened(1).await;
+        rig.put_seen(&login(1, vec![row(ID, 1)])).await;
+        assert!(rig.row(ID).is_some());
+        rig.views(pairing, None);
+        until(|| rig.row(ID).is_none()).await;
+        let lost = rig.store.lost_logins(0).unwrap();
+        let ids: Vec<_> = lost
+            .iter()
+            .map(|lost| lost.credential_id.as_str())
+            .collect();
+        assert_eq!(ids, if gone { vec![ID] } else { vec![] }, "{pairing:?}");
+    }
+}
+
+/// The same without a hub, where only the pairing roster tells it.
+#[tokio::test]
+async fn a_computer_that_is_gone_leaves_a_note_without_a_hub() {
+    let (_root, store, _raw) = open_store();
+    store
+        .remote_watch_apply_audited(
+            HOME,
+            PAIR,
+            &[credentials_core::federation::RemoteWatchRow {
+                credential_id: ID.into(),
+                state: RemoteHomeState::Active,
+                refresh_adapter: None,
+                identity: RecordIdentity::default(),
+                categories: Vec::new(),
+                provider_ids: None,
+                detected_plan: None,
+                home_version: 1,
+                condition: None,
+                resource: None,
+            }],
+            credentials_core::federation::RemoteWatchApplyMode::Full,
+            &[],
+        )
+        .unwrap();
+    let (_pairs, view) = watch::channel(Some(paired(None)));
+    let mut remover = PairingLossRemover::new(Arc::clone(&store), view);
+    assert!(wait(remover.remove_lost()).await);
+    assert_eq!(store.lost_logins(0).unwrap()[0].credential_id, ID);
+}

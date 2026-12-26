@@ -43,6 +43,14 @@ pub mod openai;
 pub mod snowflake;
 pub mod xai;
 
+fn now_ms() -> i64 {
+    use std::time::{SystemTime, UNIX_EPOCH};
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_millis() as i64)
+        .unwrap_or(0)
+}
+
 /// The provider registry shared by the daemon and offline diagnostics.
 pub fn registered_refresh_adapters(
     kimi_device_id_file: std::path::PathBuf,

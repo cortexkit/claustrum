@@ -5,9 +5,7 @@ mod isolated_cli;
 #[path = "support/terminal_cli.rs"]
 mod terminal_cli;
 
-use cortexkit_store::{
-    acquire_store_lease, open_sqlite, Isolation, StorageBackend, StorageDescriptor,
-};
+use cortexkit_store::{acquire_store_lease, Isolation, StorageBackend, StorageDescriptor};
 use cortexkit_test_support::{ckdev_binary, dev_command};
 use credentials_core::{
     contract::{MODULE_ID, STORAGE_NAMESPACE},
@@ -53,7 +51,8 @@ impl Vault {
 
     fn initialized(label: &str) -> Self {
         let vault = Self::new(label);
-        let sqlite = open_sqlite(&vault.descriptor()).unwrap();
+        let sqlite =
+            credentials_core::test_support::open_ready_sqlite(&vault.descriptor()).unwrap();
         let master = master_key();
         EncryptedStore::migrate_with_key(&sqlite, &master).unwrap();
         let store = EncryptedStore::open(sqlite, master).unwrap();

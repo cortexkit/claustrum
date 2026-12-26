@@ -987,6 +987,36 @@ async fn flow_entry_release_first_use_and_token_mint_roll_back_together() {
 }
 
 #[test]
+fn a_flow_never_asks_to_send_a_providers_key_to_another_address() {
+    let (_root, store) = setup("flow-entry-other-address");
+    let selector = provider("openai", Some("card"));
+    let asked = |scheme: &str, host: &str, port: u16| {
+        let mut call = call("openai", "/apps");
+        call.target = UseTarget::ApiKey {
+            scheme: scheme.into(),
+            query: None,
+            port,
+            host: host.into(),
+            path: "/apps".into(),
+        };
+        store.request_entry_flow_approval(&call, &selector, PROVIDER_CATALOG, || NOW)
+    };
+    let host = row("openai").hosts[0];
+    for (scheme, other, port) in [
+        ("https", "evil.test", 443),
+        ("http", host, 443),
+        ("https", host, 8443),
+    ] {
+        assert_eq!(
+            asked(scheme, other, port),
+            Err(EntryFlowError::HostNotAllowed),
+            "{scheme}://{other}:{port}"
+        );
+    }
+    assert!(asked("https", host, 443).is_ok());
+}
+
+#[test]
 fn flow_entry_approval_target_boundaries() {
     let (_root, store) = setup("flow-entry-target");
     let key = "appstoreconnect";

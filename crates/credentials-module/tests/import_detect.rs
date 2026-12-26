@@ -9,7 +9,7 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use cortexkit_store::{open_sqlite, Isolation, StorageBackend, StorageDescriptor};
+use cortexkit_store::{Isolation, StorageBackend, StorageDescriptor};
 use credentials_core::admin_ops::{apply, AdminAuditOp, AdminOpBody, ADMIN_OP_SCHEMA_V1};
 use credentials_core::key::{MasterKey, MASTER_KEY_LEN};
 use credentials_core::oauth::{
@@ -108,7 +108,7 @@ fn env(home: &str, data: Option<&str>, config: Option<&str>) -> BTreeMap<String,
 
 fn open_test_store(root: &TempDir) -> EncryptedStore {
     let path = root.path().join("store.db");
-    let sqlite = open_sqlite(&StorageDescriptor {
+    let sqlite = credentials_core::test_support::open_ready_sqlite(&StorageDescriptor {
         module_id: credentials_core::contract::MODULE_ID.into(),
         storage_namespace: credentials_core::contract::STORAGE_NAMESPACE.into(),
         isolation: Isolation::Module,

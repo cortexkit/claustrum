@@ -743,15 +743,24 @@ fn cli_hosted_mcp_sign_in_saves_public_and_confidential_profiles_without_printin
 #[test]
 fn legacy_login_oracle_matches_durable_cli_outputs() {
     let inputs: Inputs = serde_json::from_str(INPUTS).unwrap();
-    let mut actual = Map::new();
-    for case in &inputs.cases {
-        assert!(case
-            .replies
+    // Each device sign-in really waits 5 s before it asks again, so the cases run at once.
+    let actual: Map<String, Value> = std::thread::scope(|scope| {
+        let runs: Vec<_> = inputs
+            .cases
             .iter()
-            .all(|reply| reply["body"].get("expires_in").is_none()));
-        let projection = Vault::new(&case.name, &inputs).capture(case, inputs.wall_ms);
-        assert!(actual.insert(case.name.clone(), projection).is_none());
-    }
+            .map(|case| {
+                assert!(case
+                    .replies
+                    .iter()
+                    .all(|reply| reply["body"].get("expires_in").is_none()));
+                let vault = Vault::new(&case.name, &inputs);
+                let wall_ms = inputs.wall_ms;
+                scope.spawn(move || (case.name.clone(), vault.capture(case, wall_ms)))
+            })
+            .collect();
+        runs.into_iter().map(|run| run.join().unwrap()).collect()
+    });
+    assert_eq!(actual.len(), inputs.cases.len());
     let expected: Map<String, Value> = serde_json::from_str(EXPECTED).unwrap();
     assert_eq!(actual.len(), expected.len());
     for (name, projection) in actual {

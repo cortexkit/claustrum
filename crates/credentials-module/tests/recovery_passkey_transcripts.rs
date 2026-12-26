@@ -46,7 +46,8 @@ impl Vault {
 
     fn initialized(root: &Path) -> Self {
         let vault = Self::new(root);
-        let sqlite = open_sqlite(&vault.descriptor()).unwrap();
+        let sqlite =
+            credentials_core::test_support::open_ready_sqlite(&vault.descriptor()).unwrap();
         EncryptedStore::migrate_with_key(&sqlite, &vault.master).unwrap();
         drop(EncryptedStore::open(sqlite, vault.copy_master()).unwrap());
         vault.set_slot(KeySlot::Current, &vault.master);

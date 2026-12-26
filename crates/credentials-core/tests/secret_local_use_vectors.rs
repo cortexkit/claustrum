@@ -2,7 +2,7 @@
 
 use base64::engine::general_purpose::{STANDARD, STANDARD_NO_PAD, URL_SAFE_NO_PAD};
 use base64::Engine as _;
-use cortexkit_store::{open_sqlite, Isolation, StorageBackend, StorageDescriptor};
+use cortexkit_store::{Isolation, StorageBackend, StorageDescriptor};
 use credentials_core::agent_secret::{
     self, ApprovalEnvelope, ApprovalItem, AskingScope, LocalUse, SecretError, SecretMaterial,
     SecretScope, SecretSender, SecretSshSign, SecretUse, SshUserauth, UseTarget,
@@ -160,7 +160,7 @@ impl Rig {
     fn new() -> Self {
         let root = scratch();
         let path = root.join("store.db");
-        let sqlite = open_sqlite(&StorageDescriptor {
+        let sqlite = credentials_core::test_support::open_ready_sqlite(&StorageDescriptor {
             module_id: credentials_core::contract::MODULE_ID.into(),
             storage_namespace: credentials_core::contract::STORAGE_NAMESPACE.into(),
             isolation: Isolation::Module,

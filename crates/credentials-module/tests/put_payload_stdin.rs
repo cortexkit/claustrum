@@ -35,6 +35,7 @@ impl Fixture {
             "{}",
             String::from_utf8_lossy(&output.stderr)
         );
+        credentials_core::test_support::write_ready_store(&fixture.0.join("vault"));
         fixture
     }
 

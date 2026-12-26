@@ -43,7 +43,7 @@ fn descriptor(root: &std::path::Path) -> StorageDescriptor {
 }
 
 fn open(root: &std::path::Path, seed: u8) -> EncryptedStore {
-    let store = open_sqlite(&descriptor(root)).expect("open");
+    let store = credentials_core::test_support::open_ready_sqlite(&descriptor(root)).expect("open");
     EncryptedStore::migrate(&store).expect("migrate");
     EncryptedStore::open(store, MasterKey::from_bytes([seed; MASTER_KEY_LEN])).expect("open vault")
 }

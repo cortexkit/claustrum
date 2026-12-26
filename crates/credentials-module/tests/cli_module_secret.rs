@@ -97,6 +97,7 @@ impl Vault {
 
     fn bootstrap(&self) {
         success(self.run(&["bootstrap"]));
+        credentials_core::test_support::write_ready_store(&self.data);
     }
 
     fn store(&self) -> TestStore {

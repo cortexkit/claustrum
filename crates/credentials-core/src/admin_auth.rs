@@ -225,23 +225,23 @@ mod tests {
         assert!(!mac_key.verify(&p, b""), "empty tag must fail");
     }
 
-    /// Length-prefix framing: (body "AB", suffix "C") and (body "A", suffix "BC")
-    /// must MAC differently even though the concatenation of all transcript bytes
-    /// after the fixed-width fields could otherwise collide. The u32 length
-    /// prefix is what prevents boundary-shift splices.
+    /// The tag of a fixed op, computed outside this code from the documented transcript:
+    /// domain, vault id, key id, nonce, the body's length in four big-endian bytes, body.
+    /// `ck-auth` and the daemon can come from different releases, and a change on both
+    /// sides, such as leaving out the length, passes every test that signs and verifies
+    /// with the same code.
     #[test]
-    fn length_prefix_prevents_boundary_shift() {
+    fn the_transcript_with_its_length_prefix_gives_the_known_tag() {
         let mk = key(7);
-        let mac_key = AdminMacKey::derive(&mk);
         let vault_id = vault_id_for_canonical_dir(b"/data/vault-a");
         let nonce = [9u8; ADMIN_NONCE_LEN];
 
-        let tag_ab = mac_key.sign(&parts(&vault_id, &mk, &nonce, b"AB"));
-        let tag_a = mac_key.sign(&parts(&vault_id, &mk, &nonce, b"A"));
-        assert_ne!(tag_ab, tag_a);
-        // A tag for body "A" must not verify body "AB" or "" under any framing.
-        assert!(!mac_key.verify(&parts(&vault_id, &mk, &nonce, b"AB"), &tag_a));
-        assert!(!mac_key.verify(&parts(&vault_id, &mk, &nonce, b""), &tag_a));
+        let tag = AdminMacKey::derive(&mk).sign(&parts(&vault_id, &mk, &nonce, br#"{"v":1}"#));
+        let hex: String = tag.iter().map(|byte| format!("{byte:02x}")).collect();
+        assert_eq!(
+            hex,
+            "6f6cdfa37d740cd750bb428450383a51212dbd4ed300419439f8513b5897c3d6"
+        );
     }
 
     #[test]

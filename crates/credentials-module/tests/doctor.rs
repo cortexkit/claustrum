@@ -51,7 +51,7 @@ impl Vault {
         let dir = self.dir();
         fs::create_dir_all(dir.parent().unwrap()).unwrap();
         cortexkit_lease::create_private_dir(&dir).unwrap();
-        let raw = open_sqlite(&descriptor(&dir)).unwrap();
+        let raw = credentials_core::test_support::open_ready_sqlite(&descriptor(&dir)).unwrap();
         let key = fixture_key();
         EncryptedStore::migrate_with_key(&raw, &key).unwrap();
         drop(EncryptedStore::open(raw, key).unwrap());

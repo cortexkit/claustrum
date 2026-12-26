@@ -45,7 +45,8 @@ impl Vault {
     fn provisioned(label: &str) -> Self {
         let vault = Self::new(label);
         let master = resolver::bootstrap(&vault.config()).unwrap();
-        let sqlite = open_sqlite(&vault.descriptor()).unwrap();
+        let sqlite =
+            credentials_core::test_support::open_ready_sqlite(&vault.descriptor()).unwrap();
         EncryptedStore::migrate_with_key(&sqlite, &master).unwrap();
         drop(EncryptedStore::open(sqlite, master).unwrap());
         vault

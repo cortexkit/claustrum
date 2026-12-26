@@ -1,5 +1,5 @@
 use claustrum_daemon::test_access::admin_surface::{AdminOutcome, AdminSurface};
-use cortexkit_store::{open_sqlite, Isolation, StorageBackend, StorageDescriptor};
+use cortexkit_store::{Isolation, StorageBackend, StorageDescriptor};
 use credentials_core::{
     admin_approval::ApprovalContext,
     admin_auth::{AdminMacKey, TranscriptParts},
@@ -21,7 +21,7 @@ mod support;
 fn phone_admin_bodies_require_the_daemon_and_offline_apply_does_not_write() {
     let root = TestTempDir::new(format!("phone-admin-offline-{}", std::process::id()));
     let path = root.join("store.db");
-    let sqlite = open_sqlite(&StorageDescriptor {
+    let sqlite = credentials_core::test_support::open_ready_sqlite(&StorageDescriptor {
         module_id: MODULE_ID.into(),
         storage_namespace: STORAGE_NAMESPACE.into(),
         isolation: Isolation::Module,

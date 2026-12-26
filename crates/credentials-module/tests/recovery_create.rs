@@ -55,6 +55,7 @@ impl Vault {
     fn initialized(label: &str) -> Self {
         let vault = Self::new(label);
         vault.bootstrap();
+        credentials_core::test_support::write_ready_store(&vault.data);
         let sqlite = open_sqlite(&vault.descriptor()).unwrap();
         let key = vault.master();
         EncryptedStore::migrate_with_key(&sqlite, &key).unwrap();

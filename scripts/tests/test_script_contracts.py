@@ -2051,14 +2051,14 @@ printf '{"packages":[{"name":"other","version":"9.9.9"},{"name":"credentials-mod
         matrix = job['strategy']['matrix']
         self.assertEqual(set(matrix), {'include'})
         self.assertCountEqual(matrix['include'], [
-            {'os': 'ubuntu', 'runner': 'ubuntu-latest', 'tests': 'all', 'minutes': '45'},
+            {'os': 'ubuntu', 'runner': 'ubuntu-latest', 'tests': 'all', 'minutes': '30'},
             {'os': 'ubuntu', 'label': 'ubuntu-checks', 'runner': 'ubuntu-latest', 'checks': 'true'},
-            {'os': 'windows', 'runner': 'windows-latest', 'tests': 'rest', 'minutes': '40'},
-            {'os': 'windows', 'label': 'windows-checks', 'runner': 'windows-latest', 'checks': 'true', 'minutes': '40'},
-            {'os': 'windows', 'label': 'windows-module', 'runner': 'windows-latest', 'tests': 'module-unit', 'minutes': '45'},
-            {'os': 'windows', 'label': 'windows-module-cli', 'cache': 'windows-module', 'runner': 'windows-latest', 'tests': 'module-integration', 'minutes': '45'},
-            {'os': 'macos', 'runner': 'macos-15', 'tests': 'rest', 'checks': 'true', 'minutes': '20'},
-            {'os': 'macos', 'label': 'macos-module', 'runner': 'macos-latest', 'tests': 'module', 'minutes': '45'},
+            {'os': 'windows', 'runner': 'windows-latest', 'tests': 'rest', 'minutes': '20'},
+            {'os': 'windows', 'label': 'windows-checks', 'runner': 'windows-latest', 'checks': 'true', 'minutes': '25'},
+            {'os': 'windows', 'label': 'windows-module', 'runner': 'windows-latest', 'tests': 'module-unit', 'minutes': '15'},
+            {'os': 'windows', 'label': 'windows-module-cli', 'cache': 'windows-module', 'runner': 'windows-latest', 'tests': 'module-integration', 'minutes': '20'},
+            {'os': 'macos', 'runner': 'macos-15', 'tests': 'rest', 'checks': 'true', 'minutes': '10'},
+            {'os': 'macos', 'label': 'macos-module', 'runner': 'macos-latest', 'tests': 'module', 'minutes': '25'},
         ])
         steps = {step.get('name'): step for step in job['steps']}
         native = steps['macOS Keychain round trips']

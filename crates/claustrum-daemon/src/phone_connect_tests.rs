@@ -152,6 +152,7 @@ fn phone_connect_sample_checksums_cover_every_published_file() {
         "connect-flow-v1.5",
         "connect-flow-v1.6",
         "connect-flow-v1.7",
+        "connect-flow-v1.8",
         "login-providers-own-client-v1",
         "login-warning-v1",
         "login-provider-note-v1",
@@ -1952,6 +1953,38 @@ async fn login_providers_note_sample_on_both_routes() {
             "phone": record_sample(&params, &phone)
         }
     }));
+}
+
+/// A phone must learn about the media choice before saving. Its deposit receipt has no
+/// room for the choice, even on a vault that can tell the desktop after a save.
+#[tokio::test]
+async fn connect_describe_media_choice_on_both_routes() {
+    let (rig, _) = setup(true, true, confirmed()).await;
+    register(&rig).await;
+    let params = json!({"providers":["elevenlabs","voyage"]});
+    let mut cases = json!({});
+    for (index, setting) in ["automatic", "ask"].into_iter().enumerate() {
+        if setting == "ask" {
+            rig.store.record_safety_raises(credentials_core::settings::SafetySettings::STRICT).unwrap();
+        }
+        let desktop = rig.route_at(DESKTOP_CHANNEL, CONFIRM_EPOCH, DESCRIBE, params.clone()).await;
+        let phone = paired_phone(&rig, DESCRIBE, &params, NOW + index as i64 + 1).await;
+        for frame in [&desktop, &phone] {
+            assert_eq!(frame.header.ty, FrameType::Response);
+            let reply = result(frame);
+            let media = &reply["providers"]["elevenlabs"];
+            let other = &reply["providers"]["voyage"];
+            assert_eq!(media["mode"], "key");
+            assert_eq!(other["mode"], "key");
+            assert_eq!(media.get("media_choice"), (setting == "ask").then_some(&Value::Bool(true)));
+            assert!(other.get("media_choice").is_none());
+        }
+        cases[setting] = json!({
+            "desktop": record_sample(&params, &desktop),
+            "phone": record_sample(&params, &phone),
+        });
+    }
+    pin_sample("connect-flow-v1.8", "connect-describe.json", json!({"method": DESCRIBE, "cases": cases}));
 }
 
 /// `connect.describe` carries `note` beside `key_url` for `google` and for no other provider.

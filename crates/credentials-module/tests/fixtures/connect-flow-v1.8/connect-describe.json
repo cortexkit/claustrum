@@ -1,0 +1,119 @@
+{
+  "cases": {
+    "ask": {
+      "desktop": {
+        "body": {
+          "result": {
+            "providers": {
+              "elevenlabs": {
+                "connected": false,
+                "display_name": "ElevenLabs",
+                "key_url": "https://elevenlabs.io/app/settings/api-keys",
+                "media_choice": true,
+                "mode": "key"
+              },
+              "voyage": {
+                "connected": false,
+                "display_name": "Voyage AI",
+                "key_url": "https://dashboard.voyageai.com/",
+                "mode": "key"
+              }
+            }
+          }
+        },
+        "frame": "Response",
+        "params": {
+          "providers": [
+            "elevenlabs",
+            "voyage"
+          ]
+        }
+      },
+      "phone": {
+        "body": {
+          "result": {
+            "providers": {
+              "elevenlabs": {
+                "connected": false,
+                "display_name": "ElevenLabs",
+                "key_url": "https://elevenlabs.io/app/settings/api-keys",
+                "media_choice": true,
+                "mode": "key"
+              },
+              "voyage": {
+                "connected": false,
+                "display_name": "Voyage AI",
+                "key_url": "https://dashboard.voyageai.com/",
+                "mode": "key"
+              }
+            }
+          }
+        },
+        "frame": "Response",
+        "params": {
+          "providers": [
+            "elevenlabs",
+            "voyage"
+          ]
+        }
+      }
+    },
+    "automatic": {
+      "desktop": {
+        "body": {
+          "result": {
+            "providers": {
+              "elevenlabs": {
+                "connected": false,
+                "display_name": "ElevenLabs",
+                "key_url": "https://elevenlabs.io/app/settings/api-keys",
+                "mode": "key"
+              },
+              "voyage": {
+                "connected": false,
+                "display_name": "Voyage AI",
+                "key_url": "https://dashboard.voyageai.com/",
+                "mode": "key"
+              }
+            }
+          }
+        },
+        "frame": "Response",
+        "params": {
+          "providers": [
+            "elevenlabs",
+            "voyage"
+          ]
+        }
+      },
+      "phone": {
+        "body": {
+          "result": {
+            "providers": {
+              "elevenlabs": {
+                "connected": false,
+                "display_name": "ElevenLabs",
+                "key_url": "https://elevenlabs.io/app/settings/api-keys",
+                "mode": "key"
+              },
+              "voyage": {
+                "connected": false,
+                "display_name": "Voyage AI",
+                "key_url": "https://dashboard.voyageai.com/",
+                "mode": "key"
+              }
+            }
+          }
+        },
+        "frame": "Response",
+        "params": {
+          "providers": [
+            "elevenlabs",
+            "voyage"
+          ]
+        }
+      }
+    }
+  },
+  "method": "connect.describe"
+}

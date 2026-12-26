@@ -19,7 +19,7 @@
 //! that will call them (`transfer init`, `member grant` and `remote add`).
 
 use std::collections::VecDeque;
-use std::sync::atomic::{AtomicI64, Ordering};
+use std::sync::atomic::{AtomicI64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -1956,6 +1956,120 @@ async fn a_renewal_that_never_ends_is_home_unavailable_within_bs_budget() {
         Some("home_unavailable")
     );
     assert_eq!(rig.b_events(TOKEN_ID), Vec::<String>::new());
+}
+
+/// Where a test has stopped B's reader. Dropping this lets the reader go on, too, so a check
+/// that fails can't hang the test.
+struct Stop {
+    reached: Arc<tokio::sync::Notify>,
+    release: std::sync::mpsc::Sender<()>,
+}
+
+/// A hook for B's reader that stops at its `nth` call, counted from 1.
+fn stop_at(nth: usize) -> (Arc<dyn Fn(&str) + Send + Sync>, Stop) {
+    let reached = Arc::new(tokio::sync::Notify::new());
+    let (release, released) = std::sync::mpsc::channel();
+    let (calls, released) = (AtomicUsize::new(0), Mutex::new(released));
+    let hook = {
+        let reached = Arc::clone(&reached);
+        move |_: &str| {
+            if calls.fetch_add(1, Ordering::SeqCst) + 1 == nth {
+                reached.notify_one();
+                let _ = released.lock().unwrap().recv();
+            }
+        }
+    };
+    (Arc::new(hook), Stop { reached, release })
+}
+
+async fn advance_to(moment: tokio::time::Instant) {
+    tokio::time::advance(moment - tokio::time::Instant::now()).await;
+}
+
+/// The home says that it can't finish, and its second answer never comes. Then B's store is
+/// slow, so the first caller's time ends before the fetch's result is out. It must hear what
+/// a caller with more time hears: the home was reached.
+#[tokio::test(start_paused = true)]
+async fn a_read_that_runs_out_of_time_still_hears_that_the_home_was_busy() {
+    let rig = Rig::new("remote-busy-late-store").await;
+    rig.login(
+        TOKEN_ID,
+        oauth_record("anthropic", "access-0", "refresh-0", Some(HOUR_MS)),
+    );
+    let (hook, stop) = stop_at(1);
+    assert!(rig.reader.before_apply_for_test(hook));
+    rig.then(Step::Body(unavailable()));
+    rig.then(Step::Held(Held::new()));
+
+    let started = tokio::time::Instant::now();
+    let first = spawn_get(&rig, TOKEN_ID, None);
+    rig.pass_retry_pause(1).await;
+    wait_until(|| rig.fetches() == 2).await;
+    tokio::time::advance(Duration::from_millis(500)).await;
+    let mut second = spawn_get(&rig, TOKEN_ID, None);
+    wait_until(|| rig.reader.reads_waiting_for_test(TOKEN_ID) == 2).await;
+
+    advance_to(started + CONSUMER_FACING_DEADLINE - Duration::from_millis(10)).await;
+    wait_for_signal(stop.reached.notified()).await;
+    advance_to(started + CONSUMER_FACING_DEADLINE + Duration::from_millis(1)).await;
+    let busy = ("home_unavailable", "transient", None);
+    let RemoteAnswer::Refused(refusal) = wait_for_signal(first).await.unwrap() else {
+        panic!("expected a refusal");
+    };
+    assert_eq!(code(&refusal), busy);
+    assert!(poll_once(&mut second).await.is_none());
+
+    stop.release.send(()).unwrap();
+    let RemoteAnswer::Refused(refusal) = resolved_before_deadline(second).await else {
+        panic!("expected a refusal");
+    };
+    assert_eq!(code(&refusal), busy);
+    assert_eq!(rig.fetches(), 2);
+    assert_eq!(
+        rig.record(TOKEN_ID).last_fetch_outcome.as_deref(),
+        Some("home_unavailable")
+    );
+}
+
+/// A read looks twice whether B still has its copy of the login: before it asks the home and
+/// before it hands out the answer. Both count towards the caller's time, and without the
+/// second look no token is handed out.
+#[tokio::test(start_paused = true)]
+async fn a_slow_look_at_bs_copy_ends_the_read_on_time_and_without_a_token() {
+    for (look, busy, expected) in [
+        (1, false, "home_unreachable"),
+        (2, false, "home_unreachable"),
+        (2, true, "home_unavailable"),
+    ] {
+        let rig = Rig::new(&format!("remote-slow-look-{look}-{busy}")).await;
+        rig.login(
+            TOKEN_ID,
+            oauth_record("anthropic", "access-0", "refresh-0", Some(HOUR_MS)),
+        );
+        let (hook, stop) = stop_at(look);
+        assert!(rig.reader.before_lookup_for_test(hook));
+        if busy {
+            rig.then(Step::Body(unavailable()));
+        }
+        let read = spawn_get(&rig, TOKEN_ID, None);
+        if busy {
+            rig.pass_retry_pause(1).await;
+        }
+        wait_for_signal(stop.reached.notified()).await;
+        let answer =
+            resolved_after_advance(read, CONSUMER_FACING_DEADLINE + Duration::from_millis(1)).await;
+        let RemoteAnswer::Refused(refusal) = answer else {
+            panic!("look {look}: a token was handed out unchecked");
+        };
+        assert_eq!(code(&refusal), (expected, "transient", None), "look {look}");
+        let asked = rig.fetches();
+        assert_eq!(asked, look - 1 + usize::from(busy));
+
+        // The token that arrived in time serves the next read, which can look again.
+        stop.release.send(()).unwrap();
+        assert_eq!(rig.served(TOKEN_ID, None).await.payload, b"access-0");
+        assert_eq!(rig.fetches(), asked.max(1), "look {look}");
+    }
 }
 
 /// The answer to the second question is the fetch's one result, for its caller and for the

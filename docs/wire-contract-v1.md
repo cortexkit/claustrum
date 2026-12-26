@@ -3658,8 +3658,8 @@ Cache residence is at most 300 s from that origin, shortened by
 reply is `ttl_unsatisfiable` without another question to the home. A still-servable cached
 token works during a partition; no-expiry tokens are still bounded by the 300 s residence cap.
 
-B's forwarded read/report has a 2.5 s end-to-end budget including route open and flight
-wait; the home has 1.5 s including lookups/refresh. A timed-out refresh continues detached
+B's forwarded read/report has a 2.5 s end-to-end budget including route open, flight wait
+and a read's two lookups of its own copy; the home has 1.5 s including lookups/refresh. A timed-out refresh continues detached
 and persists rotated material; the next read can use it. Route failure/deadline drops the
 binding so the next call can reconnect. Outbound admin work shares one 10 s budget per op.
 
@@ -3667,7 +3667,8 @@ binding so the next call can reconnect. Outbound admin work shares one 10 s budg
 refusal `home_unavailable`, B sends the same request (same `aad` bytes) once more after
 100 ms, inside the budget it already has. A home whose provider needed a little longer than
 1.5 s has stored the new token by then. If the second question gets no answer in time, B's
-result is the first answer, `home_unavailable`. B never repeats a token question after
+result is the first answer, `home_unavailable`. A read whose own time ends before that result
+is stored hears `home_unavailable`, too, once the home has given that first answer. B never repeats a token question after
 anything else: another refusal, an Error frame, a route failure or a missing answer. Both
 questions are one fetch: one `last_fetch_outcome`, at most one diagnostic row, and one result
 for every read that joined it. `ck auth remote add` repeats its question the same way.

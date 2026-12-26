@@ -37,8 +37,8 @@
 //!
 //! The consumer-facing answers and their stored effects follow the federation spec's
 //! table, one [`Failure`] constructor per row. Every forwarded call finishes inside
-//! [`CONSUMER_FACING_DEADLINE`], because the Rust consumer client waits 3 s for the
-//! reply.
+//! [`CONSUMER_FACING_DEADLINE`], this vault's own lookups included, because the Rust
+//! consumer client waits 3 s for the reply.
 //!
 //! The other surfaces on a remote id (`list_scoped`, `watch_scoped`, `status`) read only
 //! this vault's own storage and never call the home.
@@ -47,6 +47,7 @@
 //! on nothing in the daemon outside `federation`.
 
 use std::collections::{BTreeSet, HashMap};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
@@ -633,6 +634,9 @@ struct Flight {
     generation: u64,
     demand: i64,
     done: watch::Receiver<Option<Arc<FlightResult>>>,
+    /// Set as soon as the home has answered `home_unavailable` once. The result comes only
+    /// after its outcome is stored, so a read that runs out of time first looks here.
+    home_busy: Arc<AtomicBool>,
 }
 
 /// Everything this vault keeps in memory for one remote id. Reset when the stored
@@ -740,7 +744,7 @@ pub type RouteStub = Arc<
 >;
 
 #[cfg(any(test, feature = "test-support"))]
-type BeforeRemoteApply = Arc<dyn Fn(&str) + Send + Sync>;
+type StoreHook = Arc<dyn Fn(&str) + Send + Sync>;
 
 /// This vault in its role as requester: it serves its consumers the remote records
 /// it holds, fetching tokens from their home vaults.
@@ -750,7 +754,9 @@ pub struct RemoteReader {
     #[cfg(any(test, feature = "test-support"))]
     route_stub: OnceLock<RouteStub>,
     #[cfg(any(test, feature = "test-support"))]
-    before_apply: OnceLock<BeforeRemoteApply>,
+    before_apply: OnceLock<StoreHook>,
+    #[cfg(any(test, feature = "test-support"))]
+    before_lookup: OnceLock<StoreHook>,
     /// The refresh adapters this vault itself registers. A home reply naming any other
     /// adapter is refused: this vault would list a protocol it cannot describe.
     adapters: BTreeSet<String>,
@@ -779,6 +785,8 @@ impl RemoteReader {
             route_stub: OnceLock::new(),
             #[cfg(any(test, feature = "test-support"))]
             before_apply: OnceLock::new(),
+            #[cfg(any(test, feature = "test-support"))]
+            before_lookup: OnceLock::new(),
             adapters: adapters.into_iter().collect(),
             wall: real_wall(),
             mono: real_mono(),
@@ -812,8 +820,29 @@ impl RemoteReader {
 
     /// Pause at the store boundary with the id's ordering slot held.
     #[cfg(any(test, feature = "test-support"))]
-    pub fn before_apply_for_test(&self, hook: BeforeRemoteApply) -> bool {
+    pub fn before_apply_for_test(&self, hook: StoreHook) -> bool {
         self.before_apply.set(hook).is_ok()
+    }
+
+    /// Pause each time a read looks whether its copy of the login still exists.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn before_lookup_for_test(&self, hook: StoreHook) -> bool {
+        self.before_lookup.set(hook).is_ok()
+    }
+
+    /// How many reads wait for the newest running fetch of `id`. Each of them holds the
+    /// fetch's `home_busy`, and so do the fetch's own task and its entry in the list.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn reads_waiting_for_test(&self, id: &str) -> usize {
+        let Some(slot) = self.lock().get(id).cloned() else {
+            return 0;
+        };
+        let Ok(state) = slot.try_lock() else {
+            return 0;
+        };
+        state.flights.last().map_or(0, |flight| {
+            Arc::strong_count(&flight.home_busy).saturating_sub(2)
+        })
     }
 
     /// One route call within `left`, through the outbound client or the test stub.
@@ -895,21 +924,23 @@ impl RemoteReader {
     /// Serve a consumer's read of the remote record `record`, already authorized by
     /// the caller's grants. At most one home fetch is made for this call, which asks the
     /// home a second time only after `home_unavailable`, and the call finishes inside the
-    /// consumer-facing deadline.
+    /// consumer-facing deadline, both of its lookups of the copy included.
     pub async fn get(
         self: &Arc<Self>,
         record: &RemoteRecord,
         min_ttl_ms: Option<i64>,
     ) -> RemoteAnswer {
-        if let Err(refusal) = self.check_incarnation(record, false).await {
-            return RemoteAnswer::Refused(refusal);
-        }
         let budget = tokio::time::Instant::now() + self.deadline;
+        match tokio::time::timeout_at(budget, self.check_incarnation(record, false)).await {
+            Ok(Ok(())) => {}
+            Ok(Err(refusal)) => return RemoteAnswer::Refused(refusal),
+            Err(_) => return RemoteAnswer::Refused(Failure::home_unreachable().refusal),
+        }
         let min_ttl = min_ttl_ms.unwrap_or(0).max(0);
         let demand = home_demand(min_ttl_ms);
         self.expire_idle_ids((self.mono)());
         let lease = self.lease(record);
-        let (mut done, joined_at) = {
+        let (mut done, home_busy, joined_at) = {
             let now = (self.mono)();
             let Ok(mut state) = tokio::time::timeout_at(budget, lease.slot().lock()).await else {
                 return RemoteAnswer::Refused(Failure::home_unreachable().refusal);
@@ -925,17 +956,19 @@ impl RemoteReader {
                 .flights
                 .iter()
                 .find(|flight| flight.generation == generation && flight.demand >= demand);
-            let done = match joinable {
-                Some(flight) => flight.done.clone(),
+            let (done, home_busy) = match joinable {
+                Some(flight) => (flight.done.clone(), Arc::clone(&flight.home_busy)),
                 None => {
                     let seq = state.next_seq;
                     state.next_seq += 1;
                     let (publish, done) = watch::channel(None);
+                    let home_busy = Arc::new(AtomicBool::new(false));
                     state.flights.push(Flight {
                         seq,
                         generation,
                         demand,
                         done: done.clone(),
+                        home_busy: Arc::clone(&home_busy),
                     });
                     // The fetch runs on its own task so a caller that goes away does
                     // not cancel it for everyone who joined.
@@ -947,12 +980,22 @@ impl RemoteReader {
                         generation,
                         demand,
                         flight_budget,
+                        Arc::clone(&home_busy),
                         publish,
                     ));
-                    done
+                    (done, home_busy)
                 }
             };
-            (done, state.verdicts)
+            (done, home_busy, state.verdicts)
+        };
+        // What this caller hears when its time is over: that the home was reached and could
+        // not finish, if it said so, even if the fetch's result isn't stored yet.
+        let too_late = || {
+            RemoteAnswer::Refused(if home_busy.load(Ordering::SeqCst) {
+                Failure::home_unavailable().refusal
+            } else {
+                Failure::home_unreachable().refusal
+            })
         };
 
         let result = match tokio::time::timeout_at(budget, done.wait_for(Option::is_some)).await {
@@ -962,16 +1005,19 @@ impl RemoteReader {
             Ok(Err(_)) | Err(_) => None,
         };
         let Some(result) = result else {
-            return RemoteAnswer::Refused(Failure::home_unreachable().refusal);
+            return too_late();
         };
 
         // A removed mapping can leave an old flight and its waiters in memory. The
-        // durable incarnation, not successful cache application, decides delivery.
-        if let Err(refusal) = self.check_incarnation(record, false).await {
-            return RemoteAnswer::Refused(refusal);
+        // durable incarnation, not successful cache application, decides delivery. A token
+        // is never served without this check, however little time is left for it.
+        match tokio::time::timeout_at(budget, self.check_incarnation(record, false)).await {
+            Ok(Ok(())) => {}
+            Ok(Err(refusal)) => return RemoteAnswer::Refused(refusal),
+            Err(_) => return too_late(),
         }
         let Ok(state) = tokio::time::timeout_at(budget, lease.slot().lock()).await else {
-            return RemoteAnswer::Refused(Failure::home_unreachable().refusal);
+            return too_late();
         };
         if state.incarnation != record.incarnation {
             // The record was removed (and perhaps added again) while this call waited.
@@ -1018,15 +1064,23 @@ impl RemoteReader {
     ) -> Result<(), RemoteRefusal> {
         let store = Arc::clone(&self.store);
         let record = record.clone();
-        tokio::task::spawn_blocking(move || match store.remote_record(&record.credential_id) {
-            Ok(Some(current))
-                if current.incarnation == record.incarnation
-                    && (!check_home || current.home_member == record.home_member) =>
-            {
-                Ok(())
+        #[cfg(any(test, feature = "test-support"))]
+        let hook = self.before_lookup.get().cloned();
+        tokio::task::spawn_blocking(move || {
+            #[cfg(any(test, feature = "test-support"))]
+            if let Some(hook) = hook {
+                hook(&record.credential_id);
             }
-            Ok(_) => Err(RemoteRefusal::new("not_found", "permanent")),
-            Err(_) => Err(Failure::store_error().refusal),
+            match store.remote_record(&record.credential_id) {
+                Ok(Some(current))
+                    if current.incarnation == record.incarnation
+                        && (!check_home || current.home_member == record.home_member) =>
+                {
+                    Ok(())
+                }
+                Ok(_) => Err(RemoteRefusal::new("not_found", "permanent")),
+                Err(_) => Err(Failure::store_error().refusal),
+            }
         })
         .await
         .map_err(|_| Failure::store_error().refusal)?
@@ -1034,6 +1088,7 @@ impl RemoteReader {
 
     /// One fetch, start to finish: fetch, write its diagnostic, apply it under the two
     /// watermarks, retire the flight, then publish to every waiter.
+    #[allow(clippy::too_many_arguments)]
     async fn run_flight(
         lease: IdLease,
         record: RemoteRecord,
@@ -1041,12 +1096,13 @@ impl RemoteReader {
         generation: u64,
         demand: i64,
         budget: tokio::time::Instant,
+        home_busy: Arc<AtomicBool>,
         publish: watch::Sender<Option<Arc<FlightResult>>>,
     ) {
         let reader = &lease.reader;
         let t0_mono = (reader.mono)();
         let t0_wall = (reader.wall)();
-        let fetched = reader.fetch(&record, demand, budget).await;
+        let fetched = reader.fetch(&record, demand, budget, &home_busy).await;
         let result = Arc::new(FlightResult {
             fetched,
             t0_mono,
@@ -1255,9 +1311,11 @@ impl RemoteReader {
         record: &RemoteRecord,
         demand: i64,
         budget: tokio::time::Instant,
+        home_busy: &AtomicBool,
     ) -> Fetched {
+        let (id, home) = (&record.credential_id, &record.home_member);
         match self
-            .fetch_inner(&record.credential_id, &record.home_member, demand, budget)
+            .fetch_inner(id, home, demand, budget, home_busy)
             .await
         {
             Ok(reply) => Fetched::Token(Arc::new(reply)),
@@ -1281,7 +1339,13 @@ impl RemoteReader {
             return Err(RemoteRefusal::new("invalid_params", "permanent"));
         }
         let reply = self
-            .fetch_inner(credential_id, home, home_demand(None), budget)
+            .fetch_inner(
+                credential_id,
+                home,
+                home_demand(None),
+                budget,
+                &AtomicBool::new(false),
+            )
             .await
             .map_err(|failure| failure.refusal)?;
         Ok(NewRemoteRecord {
@@ -1298,13 +1362,14 @@ impl RemoteReader {
 
     /// One fetch, ending at `budget` at the latest. A home that answers
     /// `home_unavailable` is asked a second time, with the same request; that is still one
-    /// fetch with one result.
+    /// fetch with one result. `home_busy` is set at that first answer.
     async fn fetch_inner(
         &self,
         credential_id: &str,
         home: &str,
         demand: i64,
         budget: tokio::time::Instant,
+        home_busy: &AtomicBool,
     ) -> Result<TokenReply, Failure> {
         let store = Arc::clone(&self.store);
         let setup = async {
@@ -1329,11 +1394,8 @@ impl RemoteReader {
             "method": OP_REMOTE_TOKEN,
             "params": { "aad": aad, "min_ttl_ms": demand },
         });
-        let mut unavailable = false;
         let asked = self.ask_home(home, &request, budget, |outcome| {
-            let again = !unavailable && home_answered_unavailable(outcome);
-            unavailable |= again;
-            again
+            home_answered_unavailable(outcome) && !home_busy.swap(true, Ordering::SeqCst)
         });
         let outcome = match tokio::time::timeout_at(budget, asked).await {
             Ok(outcome) => outcome.map_err(map_outbound_error),
@@ -1345,7 +1407,10 @@ impl RemoteReader {
         match fetched {
             // The second question got no answer, so the home's first one stands: it was
             // reached, and it said that it could not finish.
-            Err(failure) if unavailable && failure.refusal.code == "home_unreachable" => {
+            Err(failure)
+                if home_busy.load(Ordering::SeqCst)
+                    && failure.refusal.code == "home_unreachable" =>
+            {
                 Err(Failure::home_unavailable())
             }
             fetched => fetched,
@@ -2252,8 +2317,10 @@ impl RemoteReader {
                     left,
                 )
                 .await;
+            // `again` also takes note of the outcome, so it is asked even without room.
+            let wanted = again(&outcome);
             let room = Self::left(budget).is_some_and(|left| left > HOME_RETRY_PAUSE);
-            if !room || !again(&outcome) {
+            if !wanted || !room {
                 return outcome;
             }
             tokio::time::sleep(HOME_RETRY_PAUSE).await;

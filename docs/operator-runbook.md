@@ -53,7 +53,9 @@ omit `consumer_identity` on `route.open` (`consumerIdentity: null` in subc-clien
 spawning a child strips the supervising module's identity.
 **Moving the data directory does not start a fresh vault**: the daemon never bootstraps,
 so a relocated vault finds no key for its new scope and refuses to serve rather than
-coming up empty.
+coming up empty. The scope is the folder's real path, with links followed. So a link at the
+old place doesn't help, but a disk mounted there does. See
+[Move the folder to another disk](#move-the-folder-to-another-disk).
 
 `CK_GOOGLE_OAUTH_CLIENT_ID` / `CK_GOOGLE_OAUTH_CLIENT_SECRET` and the `CK_ANTIGRAVITY_*`
 pair override the embedded public OAuth clients. A wrong value fails loudly at the
@@ -344,7 +346,14 @@ vault, or if that can't be told.
 folder has mode `0700`, its files `0600`, and the vault refuses them if they belong to
 another account or are open to others. The vault runs `/usr/bin/systemd-creds` and hands
 the key over in a pipe, never in the arguments or the environment. The key opens by itself
-after a restart, on this computer and for this account only.
+after a restart, on this computer and for this account only, while the vault's folder keeps
+its path.
+
+- **Make a recovery key when the vault keeps its key this way** (`ck auth recovery-key
+  create`). With systemd 256 and 257 (Debian 13, Fedora 41 and 42) and a security chip in the
+  computer, the key is also bound to the state of Secure Boot. An update of the firmware or of
+  the Secure Boot lists, or switching Secure Boot on or off, can then end it, and only the
+  recovery key brings the vault back. systemd 258 and newer don't bind the key to that.
 
 - With a security chip (TPM) in the computer, a copy of the whole disk is worthless too.
   Without one, systemd's own secret is on the same disk, in `/var/lib/systemd/`. Then a copy
@@ -353,6 +362,8 @@ after a restart, on this computer and for this account only.
 - A new installation of the system, another computer or another account can't open the
   file. Bring the vault back with its recovery key: `ck auth recover`. A key file that
   doesn't open is kept beside the new one, with `.unopened` added.
+- `master-key.cred.folder` beside it holds, in the open, the path of the vault's folder that
+  the key was made for. A vault that was moved can then say where its key still opens.
 - A program that runs as your account can ask systemd for the key, as it can ask an open
   keyring.
 
@@ -395,7 +406,8 @@ ck auth key password                                # change the password
   at the end of its name: `~/.local/share/cortexkit/claustrum-key/`. It must belong to the
   vault's account, with mode `0700`, and the file with mode `0600`. A copy of it is useless
   without the password. Restoring only the vault's folder on another computer needs your
-  recovery key, as with every other way of keeping the key.
+  recovery key, as with every other way of keeping the key. `sealed-key.json.folder` beside it
+  holds the path of the vault's folder that the key was made for, in the open.
 - While the vault is open, the key that opens the file is in the Linux kernel's key memory
   for this account. A program that runs as the same account can ask for it there, as it can
   ask an open keyring.
@@ -416,8 +428,10 @@ process. `metrics.locked` in its health says what is wrong:
 
 - `key_missing`: there is no key on this computer that opens the vault. Windows, for example,
   can't read what it had saved after an administrator reset the account's password. Run
-  `ck auth recover`. Without a recovery key, restore the key from a backup of the computer, or
-  start again if the vault was never used (below). If the vault has a key file, put it back or
+  `ck auth recover`. Without a recovery key, restore the key if a backup of the computer has it,
+  or start again if the vault was never used (below). Otherwise nothing in the vault can be
+  opened any more. If the vault's folder has moved, the sentence names the folder's old path:
+  the key opens only there. If the vault has a key file, put it back or
   connect its drive. If you did and the vault stays closed, `ck auth key status` says why the
   file isn't accepted.
 - `key_store_unavailable`: the Linux keyring or Windows Credential Manager is locked or
@@ -434,6 +448,15 @@ asks whether there is an entry, which shows no window, and opens a new entry onc
 
 A vault that was never set up also ends with an error, and so does one whose key file is unsafe
 or whose `key-source` can't be read.
+
+#### Move the folder to another disk
+
+A key that the system encrypted, or that is behind a password, opens only while the vault's
+folder has the real path that it had when the key was made. If you copy the home folder to a
+bigger disk and leave a link, the vault can't open its key, and the right password is refused.
+Mount the bigger disk at the old path instead. If the folder has moved already, give it its old
+path back the same way, or run `ck auth recover` with your recovery key: it makes a key for the
+new path. Make a recovery key before you move anything.
 
 **Move an existing vault behind a password.** Stop the vault (`ck module stop claustrum`),
 run `ck auth key password`, and start it again. The key is sealed, read back and compared
@@ -528,9 +551,13 @@ recorded choice; a different file, or a file override for a native-store vault, 
 with both choices named. If both override names are set they must name the same file.
 Remove conflicting overrides rather than editing the record to redirect a live vault.
 
-A vault with `store.db` but no `key-source` is migrated on its first successful key
-resolution: an explicit file override records that path, otherwise the existing keychain
-source is recorded. A failed load or fingerprint mismatch writes nothing, and no key
+A vault with `store.db` but no `key-source` gets the record on its first successful key
+resolution: an explicit file override records that path. Without one, macOS takes the
+keychain, where such a vault is older than the record. Linux and Windows look through their
+own ways for a key with the id that the store names, and record the one that has it; a vault
+that came back from Backup and Restore has no record, because the backup leaves it out. If a
+password file is there and locked, the vault waits for its password. If no key fits, it stays
+up, closed as `key_missing`. A failed load or fingerprint mismatch writes nothing, and no key
 material is moved.
 
 ---
@@ -2097,6 +2124,8 @@ the store directly when it is not.
 For scripts, `ck auth status --json` prints one object on stdout: `status`, `serving`,
 `total`, `safety` (with `media_keys_for_new_keys` and `terminal_widening`),
 `recovery_key_id` (32 lowercase hex characters, or `null`),
+`earlier_recovery_key_counts` (`true` while an earlier recovery key counts again because an
+older store was put back, otherwise left out),
 `recovery_change_pending` (a boolean), `recovery_wrap` (`ok`, `missing`,
 or `unreadable` when a recovery key is kept, otherwise `null`),
 `fleet_recovery_key_id`, `fleet_recovery_key_conflict`, and `fleet_recovery_key_known`,
@@ -2319,8 +2348,8 @@ when the store can be read. Neither mode waits for a running vault or applies re
 
 | Finding | What it means and what to do |
 |---|---|
-| `data.permissions` | The vault folder or one of its files is not owner-only. On macOS and Linux, run `chmod -R go-rwx` on the folder shown. On Windows, use Security / Advanced to ensure only the owner has access and disable inheritance. |
-| `key_source.unreadable` | The `key-source` record exists but is unreadable or malformed. Run `ck auth key status` and send a doctor report. An absent record alone is not a finding: startup can infer the source for an older vault. |
+| `data.permissions` | The vault folder, `recovery/` in it, or one of their files is not owner-only. On macOS and Linux, run `chmod -R go-rwx` on the folder shown. On Windows, use Security / Advanced to ensure only the owner has access and disable inheritance. |
+| `key_source.unreadable` | The `key-source` record exists but is unreadable or malformed. Run `ck auth key status` and send a doctor report. An absent record alone is not a finding: startup finds the key without it. |
 | `key.missing` | The vault can't find a key that opens it, also while its module runs and waits for the key. The finding says the same as the vault's health: usually `ck auth recover`, or put the key file back. The module needn't be stopped. |
 | `key.store_unavailable` | The Linux keyring or Windows Credential Manager is locked or doesn't answer. Unlock it; a running vault then opens by itself. |
 | `store.in_use` | The store is or may be in use, for example by the running vault or an offline `ck auth` command holding its writer lease. Doctor skips it; use `ck health claustrum` for live state, or stop the vault and check again. |
@@ -2964,9 +2993,22 @@ if the key is already kept and you specified `--replace`. When the app runs an o
 the backup a complete credential copy, including rotating refresh tokens and federation
 settings; concurrent refreshes can revoke the login on both copies.
 
-Restore the vault folder, including both `store.db` and `recovery/`, with the module
-stopped. If this computer still has the matching master key in its recorded OS store or
-operator key file, it can open the restored store directly. Opening it directly leaves no
+Put the backup's parts into the vault's folder, `~/.local/share/cortexkit/claustrum/`
+(`%LOCALAPPDATA%\cortexkit\claustrum\` on Windows). Backup and Restore writes them as
+`claustrum_store/` and `claustrum_recovery/`:
+
+1. Stop the vault: `ck module stop claustrum`.
+2. Delete `store.db-wal` and `store.db-shm` in the vault's folder. They belong to the store
+   that is there now. If they stay, SQLite puts its changes into the restored one.
+3. Put `store.db` in place, and the files of `claustrum_recovery/` into `recovery/`.
+4. On Linux and macOS, close both folders and their files to others:
+   `chmod -R go-rwx <vault folder>`. That gives the folders mode `0700`.
+5. Start the vault: `ck module start claustrum`.
+
+The backup has no `key-source`, and doesn't need it: on Linux and Windows the vault finds its
+key in this system's own ways, and on macOS in the keychain. If this computer still has the
+matching master key, in one of these ways or in its operator key file, it can open the restored
+store directly. Name a key file with `--key-path` once if `key-source` is gone. Opening it directly leaves no
 record of the restore, so a device that was paired and removed after the backup, then paired
 again, can answer a secret request still waiting in the backup as if it were new. Otherwise use
 one of these recovery paths:
@@ -3053,9 +3095,13 @@ open the wrap for the database's master key and adopts them as the vault's kept 
 key if they differ from the database's confirmed key. Those words then protect future
 copies too. In contrast, if you restore in place and open with the existing master key
 without running `recover`, the vault can rewrite the wrap from the restored database's
-confirmed key. After that open, compare the recovery key id in `ck auth status` with
-the id saved alongside your kept words. If they differ, stop the module and run
-`ck auth recovery-key create --replace`, save the new words and take a fresh backup.
+confirmed key. The same happens when `ck upgrade --undo` puts the store back that was there
+before the update. The vault says so then: `ck auth status` and the detail of its health read
+"The recovery key with the ID … counts again, because an earlier state of the vault was put
+back", with `earlier_recovery_key_counts: true` in `ck auth status --json`, until you make a new
+key. The note is the file `recovery/earlier-key-counts`, and the log has one warning. If you
+don't have the words of the named id, run `ck auth recovery-key create --replace`, save the new
+words and take a fresh backup.
 
 `create --replace` changes the words, not the master key. After `Saved`, the old words
 and old exports no longer open the live folder or a complete backup taken after the
@@ -3132,7 +3178,8 @@ whether one backup entry covers a path, but whether any backup tool reaches it.
 
 Classified recovery refusals print `refused: <code>` to stderr. General exit
 statuses still apply, including 3 for a held writer lease without an online
-path and 4 for a rejected `--key-path`. An online Verify it's you step that is
+path and 4 for a rejected `--key-path`. If the vault's folder can't be written to, for example
+on a full disk, a command says so with the system's reason and exits 1. An online Verify it's you step that is
 declined exits 7; an unavailable check exits 8 and gives the reason and the
 stopped-vault fallback.
 
@@ -3142,7 +3189,7 @@ stopped-vault fallback.
 | 10 | `needs_terminal` | Words-only `create` needs a terminal on stdout. `create --to` and `export --to` need a terminal on stdin, not stdout, as do `import` and `recover` when you enter words or a password. |
 | 11 | `recovery_key_exists` | The vault already keeps a recovery key; no replacement was requested. |
 | 12 | `no_recovery_key` | The vault has no confirmed recovery key to export. |
-| 13 | `recovery_input_invalid` | The words are invalid or don't open the wrap, the passkey input is invalid, or the recovery file didn't open with the password or passkey. |
+| 13 | `recovery_input_invalid` | The words are invalid or don't open the wrap, the passkey input is invalid, or the recovery file didn't open with the password or passkey. At a terminal a second line says which: words with a wrong word or order, words of another recovery key (with the id of the one that the vault needs), or a wrong file password. It never names a word. With input from a pipe there is only the code. |
 | 14 | `recovery_file_invalid` | The recovery file is missing, unreadable or has an invalid format. |
 | 15 | `recovery_key_mismatch` | The imported key id does not match `--expect-id`. |
 | 16 | `recovery_wrap_missing` | The wrap for this database's master key is missing or has the wrong length or format tag. The vault in this folder can't be recovered; to get one from Engram, use `--from-backup`. |

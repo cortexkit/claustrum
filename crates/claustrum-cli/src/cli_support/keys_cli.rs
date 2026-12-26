@@ -14,6 +14,13 @@ use std::path::PathBuf;
 
 pub(super) const REPLACE_EMPTY_FLAG: &str = "--replace-empty";
 
+/// Nothing asks for anything while this way works, so nobody would expect it to end. With
+/// systemd 256 and 257 and a TPM, the key also depends on the state of Secure Boot.
+const SYSTEM_KEY_CAN_BE_LOST: &str = "\
+The system encrypted this key for this computer and your account. A new installation can't open
+it, and an update of the computer's firmware or of Secure Boot can end it, too. Then only a
+recovery key brings the vault back. Make one now: ck auth recovery-key create";
+
 /// The vault that `--replace-empty` replaces, if the flag is given and a vault is there.
 pub(super) fn vault_to_replace(
     globals: &ParsedOptions,
@@ -86,6 +93,9 @@ pub(super) fn cmd_bootstrap(
                 "provisioned a new master key (key_id {})",
                 key.key_id().to_hex()
             );
+            if config.source == KeySource::SystemCredential {
+                println!("{SYSTEM_KEY_CAN_BE_LOST}");
+            }
             Ok(())
         }
         Err(MasterKeyError::KeyAlreadyProvisioned(_)) => {

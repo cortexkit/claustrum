@@ -75,8 +75,8 @@ impl ClosedVault {
         self.words(false)
     }
 
-    /// Without a path, a sentence stays within the 200 characters that a health summary and
-    /// a doctor finding may have.
+    /// Without a path, a sentence stays within the 200 characters that the vault's health
+    /// summary and a finding of `ck doctor` may have.
     fn words(&self, with_path: bool) -> String {
         const MISSING: &str = "The vault's key can't be found on this computer";
         match self.state {

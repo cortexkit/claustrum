@@ -84,7 +84,7 @@ What you turn off stays off, also after an update. Run the same command with `on
   - macOS: in your login Keychain. In a desktop session, a locked keychain shows the system unlock prompt.
   - Windows: in Credential Manager, protected by Windows' own per-user encryption. With a roaming domain profile the key roams too.
   - Linux with a desktop: in your keyring (Secret Service: GNOME Keyring or KWallet). It opens when you sign in at the desktop.
-  - Linux server, newer systems (Ubuntu 26.04, Debian 13, Fedora 41 or newer): in a file that the system encrypted for this computer and your account. It opens by itself after a restart.
+  - Linux server, newer systems (Ubuntu 26.04, Debian 13, Fedora 41 or newer): in a file that the system encrypted for this computer and your account. It opens by itself after a restart. Make a recovery key all the same (`ck auth recovery-key create`): a new installation can't open the file, and on some systems an update of the computer's firmware or of Secure Boot ends it, too.
   - Linux server, older systems: the vault needs a password that you choose, because the system can't encrypt the key for your account. After each restart of the computer the vault is locked until you run `ck auth unlock` once. The password is stored nowhere; if you forget it, only your recovery key helps. A vault that you never used can start again without one: stop it and run `ck auth bootstrap --password-stdin --replace-empty < password.txt`. Run `loginctl enable-linger` once, or the vault asks again after you log out.
 - **Protection while it runs.** On all three systems, other programs can't easily read the vault's memory. This doesn't stop everything: an administrator can get past it, and see [Known limits](#security) for what a program that runs as you can do.
 - **Vault actions in the Alfonso app** (asking for plugin and access approvals, signing out or removing a credential) work on macOS today. On Linux and Windows, use `ck auth`.
@@ -125,7 +125,7 @@ If two computers have different values for the same key or secret, each goes on 
 - Claude sign-ins end. `ck auth login` asks Anthropic for a sign-in that lasts a year. If Anthropic grants one, the vault can't extend it, so you sign in again before it ends; `ck auth list` shows the date. If Anthropic doesn't grant one, the vault says so and renews the login itself, but Anthropic can still end it after about a month.
 - Some MCP servers give no way to renew a sign-in. The vault keeps such a login until its token ends, and then asks you to sign in again.
 - Some providers, Anthropic among them, end the whole login when another tool uses the same refresh token. Sign in with `ck auth login` rather than sharing a login with another tool.
-- Restoring a backup needs the original master key, carried over separately, and brings back access you revoked since. Never run a restored copy next to the live vault: both refresh the same logins and can get them revoked. The same goes for a backup from before you moved a login to another computer: once it reads that computer's list it stops renewing the login, but until then it may. Other backup tools, such as Time Machine, also copy the data folder unless you exclude it.
+- Restoring a backup needs your recovery key, or this computer's own key if it is still there. The backup has the part that the recovery key opens, so nothing else must be carried over. It brings back access you revoked since. Never run a restored copy next to the live vault: both refresh the same logins and can get them revoked. The same goes for a backup from before you moved a login to another computer: once it reads that computer's list it stops renewing the login, but until then it may. Other backup tools, such as Time Machine, also copy the data folder unless you exclude it.
 - If you lose every computer, the vault can't come back from CortexKit's cloud backup yet. Sign in and add your keys again on the new computer.
 
 ## Settings
@@ -188,6 +188,9 @@ The vault's commands are `ck auth <verb>`; `ck auth help <verb>` shows each one'
 |---|---|
 | "Locked" | The computer was restarted. Run `ck auth unlock` and enter the vault's password. |
 | "The vault's key can't be found on this computer" | Run `ck auth recover` and enter your recovery key. You don't need to stop the vault: it opens a few seconds later. See below. |
+| "CortexKit's folder has moved" | The key opens only while the folder has its old path. Mount the new disk there; a link isn't enough. Or run `ck auth recover` with your recovery key. |
+| "The recovery key with the ID … counts again" | You took back an update or restored a backup from before your newest recovery key. If your paper has another Key ID, make a new key: `ck auth recovery-key create --replace`. |
+| "The vault's folder can't be written to" | Check that the disk isn't full or read-only, then run the command again. |
 | "This computer's password store is locked or doesn't answer" | Unlock your keyring, on Linux by signing in at the desktop. The vault then opens by itself. |
 | A login needs signing in again | `ck auth login --provider <provider> --id <id> --replace` |
 | A login couldn't be renewed for more than a day | Check the internet connection. `ck auth events` shows the provider's answer. |
@@ -200,6 +203,13 @@ The vault's commands are `ck auth <verb>`; `ck auth help <verb>` shows each one'
 
 Doctor can check a stopped vault's saved data, including changes saved just before a crash. It doesn't change your files. `ck doctor --full` also checks the database for damage. If the vault is using the database, Doctor skips it instead of waiting; use `ck health claustrum` to check the running vault.
 
+**Check your recovery words without risk.** `ck auth status` shows the ID of the recovery key that counts. It must be the Key ID on your paper. If it is, you can test the words themselves:
+
+1. Run `ck auth key status`. Go on only if it says "It is open now", and if `ck auth status` names no unfinished change of the recovery key.
+2. Stop the vault: `ck module stop claustrum`.
+3. Run `ck auth recover` without `--data-dir` and enter the words. `already_recovered` means that they are right. If they aren't, the command says so. Either way the vault stays as it was.
+4. Start the vault: `ck module start claustrum`.
+
 **Common problems:**
 
 - *A login keeps needing sign-in.* `ck auth events` shows why. If a module reported a refusal but the vault's own refreshes were fine, try `ck auth reactivate --id <id>`; if it fails again soon, sign in again with `--replace`.
@@ -209,7 +219,9 @@ Doctor can check a stopped vault's saved data, including changes saved just befo
   - On a Mac it happens with a new login keychain, and on Linux with a new or emptied keyring.
   - If you have a recovery key, run `ck auth recover` and enter it. The vault notices the key by itself and opens within half a minute, without a restart.
   - If the vault keeps its key in a file, put that file back, for example by connecting the drive it is on.
-  - Without a recovery key, only a backup of this computer that contains the key helps. Make a recovery key once the vault is open again: `ck auth recovery-key create`.
+  - On a Linux server it happens after a new installation, and on some systems after an update of the computer's firmware or of Secure Boot.
+  - Without a recovery key, only a backup of this computer that contains the key helps. If there is none, nothing in the vault can be opened any more. Make a recovery key once the vault is open again: `ck auth recovery-key create`.
+- *The right password is refused, or "CortexKit's folder has moved".* On a Linux server the key opens only while CortexKit's folder has the path that it had when the key was made. If you moved your home folder to a bigger disk and left a link, mount the disk at the old path instead, or use your recovery key: `ck auth recover`.
 - *The master key can't be found (exit code 4).* `ck auth key status` shows where the key should be and why it can't be read. On a Mac, unlock your login keychain. On Windows, sign in as the vault's owner. On a Linux desktop, sign in at the computer itself: a login over SSH doesn't open the keyring. After a new installation of the system, get the vault back with your recovery key: `ck auth recover`. Never create a new master key: the store can't be read without the original.
 - *Your network inspects connections or needs a proxy.* The vault reaches providers through the proxy in `HTTPS_PROXY`, or else the one in the macOS or Windows network settings, and it accepts the certificates your computer trusts. It never goes around a proxy that doesn't answer; `ck auth login` then says that it was the proxy. On Linux, set `HTTPS_PROXY` for the service, not only in your shell.
 - *A plugin can't see a credential.* Check `ck auth enroll list` and `ck auth grants`. A category grant reaches only credentials in that category.

@@ -609,7 +609,7 @@ fn a_closed_vault_says_what_brings_its_key_back() {
     );
 }
 
-/// The service and the doctor drop a longer sentence.
+/// The health summary and `ck doctor` drop a longer sentence.
 #[test]
 fn a_sentence_without_a_path_has_at_most_200_characters() {
     let folder = PathBuf::from("/home/somebody/.local/share/cortexkit/claustrum");

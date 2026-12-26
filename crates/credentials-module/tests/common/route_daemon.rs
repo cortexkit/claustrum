@@ -3,6 +3,10 @@
 use std::future::Future;
 use std::path::{Path, PathBuf};
 
+/// Ends a wait that would never end. It isn't a measurement: a machine that runs two test
+/// programs at once may take seconds to start one more process.
+const HANG_GUARD: std::time::Duration = std::time::Duration::from_secs(60);
+
 /// A running fake daemon. Dropping it stops its thread and surfaces handler failures.
 pub struct TestDaemon {
     pub connection: PathBuf,
@@ -83,15 +87,9 @@ where
                     _ = &mut stopped => return,
                     accepted = listener.accept() => accepted.expect("accept"),
                 };
-                authenticate_server(
-                    &mut stream,
-                    &key,
-                    &daemon_id,
-                    "test",
-                    std::time::Duration::from_secs(3),
-                )
-                .await
-                .expect("handshake");
+                authenticate_server(&mut stream, &key, &daemon_id, "test", HANG_GUARD)
+                    .await
+                    .expect("handshake");
                 handler(stream).await;
             }
         });

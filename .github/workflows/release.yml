@@ -79,6 +79,7 @@ jobs:
     outputs:
       checked_sha: ${{ steps.checked.outputs.sha }}
       asset_matrix: ${{ steps.platforms.outputs.matrix }}
+      rehearsal_matrix: ${{ steps.legs.outputs.matrix }}
       requires_core: ${{ steps.core.outputs.requires_core }}
       store_format: ${{ steps.core.outputs.store_format }}
       version: ${{ steps.version.outputs.version }}
@@ -113,11 +114,11 @@ jobs:
       #
       # NOT the same failure as the staging guard's. Pushing a tag pushes the object, so a
       # released binary is always fetchable and reproducible. What a non-ancestor tag
-      # breaks is the claim that the released code passed the master CI matrix: this
-      # workflow verifies the tag-version match and runs `--version` on the packaged binary,
-      # but it relies on ci.yml, which runs on every commit that lands on master, for the
-      # native workspace suites on linux-x64, windows-x64, and darwin-arm64 (the Apple
-      # Silicon macOS leg).
+      # breaks is the claim that the released code passed the checks: this workflow verifies
+      # the tag-version match and runs `--version` on the packaged binary, but it relies on
+      # ci.yml, which runs for every commit before it lands on master, for the native
+      # workspace suites on linux-x64, windows-x64, and darwin-arm64 (the Apple Silicon
+      # macOS leg).
       #
       # No override. A release is the one act here with no legitimate off-master case: a
       # binary other people install from a commit that is not on the branch is a
@@ -147,6 +148,17 @@ jobs:
           echo "commit $(git rev-parse --short HEAD) is on master"
           echo "sha=$checked_sha" >> "$GITHUB_OUTPUT"
 
+      # Being on master says that somebody put the commit there, not that its tests ran, and
+      # a run whose jobs were skipped is green to GitHub. scripts/green-run.py asks for a run
+      # in which every job of ci.yml succeeded. A rehearsal may start while that run still
+      # goes on; publishing waits for its end.
+      - name: Require a complete green run of the checks
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          CHECKED_SHA: ${{ steps.checked.outputs.sha }}
+          WHILE_RUNNING: ${{ inputs.rehearse && '--running-is-enough' || '' }}
+        run: python3 scripts/green-run.py require "$CHECKED_SHA" ${WHILE_RUNNING:+"$WHILE_RUNNING"}
+
       - name: Require the module documentation page
         run: |
           if [ ! -f docs/module/claustrum.md ]; then
@@ -174,6 +186,29 @@ jobs:
           ]}
           JSON
           )
+          printf 'matrix=%s\n' "$matrix" >> "$GITHUB_OUTPUT"
+
+      # ci.yml has no Arm runners, so the tests of the two Arm platforms run in the
+      # rehearsal. They are legs of their own beside the packages: a package doesn't wait
+      # for the tests in front of it, and what people install comes from a runner that did
+      # nothing but build it. `verify` needs every leg. A test leg has no `platform`, the
+      # name under which packages are built, stored and later released.
+      # `tests` names a part of scripts/test-parts.py, `checks` adds everything else, and
+      # `minutes` limits the tests to about twice what they usually take.
+      - name: Define the legs of a rehearsal
+        id: legs
+        env:
+          ASSET_MATRIX: ${{ steps.platforms.outputs.matrix }}
+        run: |
+          tests=$(jq -c . <<'JSON'
+          [
+            {"os":"linux-arm64","label":"linux-arm64","runner":"ubuntu-24.04-arm","arm64_host":"aarch64-unknown-linux-gnu","tests":"all","checks":true,"minutes":45},
+            {"os":"windows-arm64","label":"windows-arm64","runner":"windows-11-arm","arm64_host":"aarch64-pc-windows-msvc","tests":"rest","checks":true,"minutes":25},
+            {"os":"windows-arm64","label":"windows-arm64-module","runner":"windows-11-arm","arm64_host":"aarch64-pc-windows-msvc","tests":"module","minutes":60}
+          ]
+          JSON
+          )
+          matrix=$(jq -c --argjson tests "$tests" '{include: (.include + $tests)}' <<< "$ASSET_MATRIX")
           printf 'matrix=%s\n' "$matrix" >> "$GITHUB_OUTPUT"
 
       # Development-only features that must not ship carry the phrase below in their
@@ -365,14 +400,14 @@ jobs:
     if: inputs.rehearse
     permissions:
       contents: read
-    name: ${{ matrix.platform }}
+    name: ${{ matrix.platform || format('Test ({0})', matrix.label) }}
     needs: prepare
     runs-on: ${{ matrix.runner }}
     strategy:
       # Let the other platforms finish so their failures are visible in the same run.
       # A release takes its packages only from a run in which every platform succeeded.
       fail-fast: false
-      matrix: ${{ fromJSON(needs.prepare.outputs.asset_matrix) }}
+      matrix: ${{ fromJSON(needs.prepare.outputs.rehearsal_matrix) }}
     env:
       LINUX_RUST_TARGET: ${{ matrix.rust_target }}
       RELEASE_DIR: ${{ matrix.rust_target && format('target/{0}/release', matrix.rust_target) || 'target/release' }}
@@ -381,6 +416,8 @@ jobs:
         uses: actions/checkout@v5
         with:
           ref: ${{ needs.prepare.outputs.checked_sha }}
+          # The tests need no token, so none is left in their checkout for them to find.
+          persist-credentials: ${{ !matrix.tests }}
 
       # A tag can move after prepare checks its ancestry. Always build and stamp
       # the commit prepare checked, whether it came from a tag or the dispatch ref.
@@ -405,14 +442,8 @@ jobs:
         with:
           toolchain: 1.100.1${{ matrix.arm64_host && format('-{0}', matrix.arm64_host) || '' }}
 
-      - uses: oven-sh/setup-bun@v2
-        if: matrix.arm64_host
-        with:
-          bun-version: 1.3.14
-
-      # Windows on Arm can run x64 tools under emulation. Check the tools that
-      # build and run the suites so emulation cannot satisfy the native test gate.
-      - name: Verify native ARM64 test toolchains
+      # Windows on Arm can run x64 tools under emulation. Refuse an emulated compiler.
+      - name: Verify the native ARM64 compiler
         if: matrix.arm64_host
         shell: bash
         env:
@@ -425,10 +456,23 @@ jobs:
             echo "REFUSING: runner architecture $RUNNER_ARCH and Rust host must match $EXPECTED_HOST." >&2
             exit 1
           fi
+
+      - uses: oven-sh/setup-bun@v2
+        if: matrix.tests
+        with:
+          bun-version: 1.3.14
+
+      # An emulated Bun would satisfy the test gate without testing Arm. The line tables are
+      # explained in ci.yml; no other leg gets this setting.
+      - name: Prepare the test tools
+        if: matrix.tests
+        shell: bash
+        run: |
           bun -e 'if (process.arch !== "arm64") throw new Error(`Expected native ARM64 Bun, got ${process.arch}`)'
+          echo 'CARGO_PROFILE_DEV_DEBUG=line-tables-only' >> "$GITHUB_ENV"
 
       - name: Install Linux native store test services
-        if: matrix.arm64_host && runner.os == 'Linux'
+        if: matrix.checks && runner.os == 'Linux'
         run: |
           set -euo pipefail
           sudo apt-get update \
@@ -438,26 +482,26 @@ jobs:
           sudo apt-get install -y --no-install-recommends dbus gnome-keyring
 
       - name: Bun install
-        if: matrix.arm64_host
+        if: matrix.checks
         run: bun install --frozen-lockfile
 
       - name: Bun build (Windows)
-        if: matrix.arm64_host && runner.os == 'Windows'
+        if: matrix.checks && runner.os == 'Windows'
         run: bun run build
 
       - name: Bun typecheck
-        if: matrix.arm64_host
+        if: matrix.checks
         run: bun run typecheck
 
       - name: Bun test packages (Linux)
-        if: matrix.arm64_host && runner.os == 'Linux'
-        timeout-minutes: 20
+        if: matrix.checks && runner.os == 'Linux'
+        timeout-minutes: 5
         shell: bash
         run: bun run test:hermetic
 
       - name: Bun test packages (Windows)
-        if: matrix.arm64_host && runner.os == 'Windows'
-        timeout-minutes: 20
+        if: matrix.checks && runner.os == 'Windows'
+        timeout-minutes: 5
         shell: bash
         env:
           # Keep Git Bash from rewriting the hermetic test environment's paths.
@@ -468,28 +512,39 @@ jobs:
         run: bun test packages/client
 
       - name: Linux Secret Service round trips and locked refusal
-        if: matrix.arm64_host && runner.os == 'Linux'
+        if: matrix.checks && runner.os == 'Linux'
+        timeout-minutes: 8
         env:
           CK_NATIVE_STORE_TESTS: '1'
-        run: bash scripts/test-native-store.sh
+        shell: bash
+        run: exec bash scripts/ci-test-step.sh 8 bash scripts/test-native-store.sh
 
       - name: Windows Credential Manager round trips
-        if: matrix.arm64_host && runner.os == 'Windows'
+        if: matrix.checks && runner.os == 'Windows'
+        timeout-minutes: 10
         env:
           CK_NATIVE_STORE_TESTS: '1'
-        run: cargo test --locked --workspace --test native_store -- --ignored --nocapture --test-threads=1
+          TEST_PART: ${{ matrix.tests }}
+        shell: bash
+        run: |
+          PACKAGES=$(python3 scripts/test-parts.py packages "$TEST_PART")
+          exec bash scripts/ci-test-step.sh 10 cargo test --locked $PACKAGES --test native_store -- --ignored --nocapture --test-threads=1
 
-      - name: Test workspace
-        if: matrix.arm64_host
-        run: cargo test --locked --workspace --all-targets
+      - name: Test
+        if: matrix.tests
+        timeout-minutes: ${{ matrix.minutes }}
+        env:
+          TEST_PART: ${{ matrix.tests }}
+          TEST_MINUTES: ${{ matrix.minutes }}
+        shell: bash
+        run: exec bash scripts/ci-test-step.sh "$TEST_MINUTES" python3 scripts/test-parts.py run "$TEST_PART"
 
       - name: Client without transport
-        if: matrix.arm64_host
+        if: matrix.checks
+        timeout-minutes: 5
         shell: bash
         run: |
           set -euo pipefail
-          cargo build --locked -p cortexkit-claustrum-client --no-default-features
-          cargo test --locked -p cortexkit-claustrum-client --no-default-features
           tree="$(cargo tree --locked -p cortexkit-claustrum-client --no-default-features -e normal --prefix none --color never)"
           if forbidden="$(grep -E '^(subc-transport|subc-os|tokio) v' <<< "$tree")"; then
             echo "client_no_default_features_excludes_transport: FAILED" >&2
@@ -497,13 +552,22 @@ jobs:
             exit 1
           fi
           echo "client_no_default_features_excludes_transport: passed (3 forbidden packages absent)"
+          cargo build --locked -p cortexkit-claustrum-client --no-default-features
+          exec bash scripts/ci-test-step.sh 5 cargo test --locked -p cortexkit-claustrum-client --no-default-features
 
       - name: Security-conformance suite (crash-safety seams)
-        if: matrix.arm64_host
-        run: cargo test --locked --workspace --features credentials-core/test-support,credentials-core/kill9-test-seam,credentials-core/rotate-test-seam,credentials-core/login-test-seam,credentials-core/migration-tools --test kill9_mid_refresh --test rotate_crash_cut --test login_crash_cut --test key_verify_takes_nothing
+        if: matrix.checks
+        timeout-minutes: 6
+        shell: bash
+        # The job's own packages: a second selection would build shared crates again.
+        env:
+          TEST_PART: ${{ matrix.tests }}
+        run: |
+          PACKAGES=$(python3 scripts/test-parts.py packages "$TEST_PART")
+          exec bash scripts/ci-test-step.sh 6 cargo test --locked $PACKAGES --features credentials-core/test-support,credentials-core/kill9-test-seam,credentials-core/rotate-test-seam,credentials-core/login-test-seam,credentials-core/migration-tools --test kill9_mid_refresh --test rotate_crash_cut --test login_crash_cut --test key_verify_takes_nothing --test ck_key_move_lease
 
       - name: Install Zig and cargo-zigbuild
-        if: runner.os == 'Linux'
+        if: matrix.platform && runner.os == 'Linux'
         shell: bash
         env:
           ZIG_VERSION: '0.15.2'
@@ -532,7 +596,7 @@ jobs:
       # side by side in a program, and one that ends in `c:` before `/cargo` looked like
       # `C:/cargo` to the check.
       - name: Give Cargo's folder a short name on Windows
-        if: runner.os == 'Windows'
+        if: matrix.platform && runner.os == 'Windows'
         shell: bash
         run: echo 'CARGO_HOME=C:\ckhome' >> "$GITHUB_ENV"
 
@@ -542,6 +606,7 @@ jobs:
       # every acceptance ladder, and the operator has no way to tell which build they hold.
       # --locked so the published artifact resolves the committed lockfile, never a drifted one.
       - name: Build release binaries
+        if: matrix.platform
         shell: bash
         env:
           CK_BUILD_REV: ${{ steps.rev.outputs.sha }}
@@ -565,13 +630,14 @@ jobs:
           fi
 
       - name: Check that no build folder is in the programs
+        if: matrix.platform
         shell: bash
         run: |
           if [[ "$RUNNER_OS" == Windows ]]; then ext=.exe; else ext=; fi
           python3 scripts/release-paths.py check "$RELEASE_DIR/ck-claustrum$ext" "$RELEASE_DIR/ck-auth$ext"
 
       - name: Check Linux glibc requirements
-        if: runner.os == 'Linux'
+        if: matrix.platform && runner.os == 'Linux'
         run: python3 scripts/check-release-glibc.py "$RELEASE_DIR/ck-claustrum" "$RELEASE_DIR/ck-auth"
 
       # The release keychain exists only for this macOS job. Missing credentials are
@@ -620,6 +686,7 @@ jobs:
       # Every download carries the license texts of the code compiled into it. The step
       # reads crates from Cargo.lock and everything else from licenses/components.json.
       - name: Generate third-party notices
+        if: matrix.platform
         uses: cortexkit/commons/.github/actions/third-party-notices@eab5798f49b5b69b9a16d1ea7dd845980ca7ccf0
         with:
           manifest-paths: crates/credentials-module/Cargo.toml
@@ -692,7 +759,7 @@ jobs:
           fi
 
       - name: Package assets
-        if: runner.os != 'macOS'
+        if: matrix.platform && runner.os != 'macOS'
         shell: bash
         env:
           PLATFORM: ${{ matrix.platform }}
@@ -751,6 +818,7 @@ jobs:
           rm "$out/$notices"
 
       - name: Check the notices in the daemon archive
+        if: matrix.platform
         uses: cortexkit/commons/.github/actions/third-party-notices@eab5798f49b5b69b9a16d1ea7dd845980ca7ccf0
         with:
           manifest-paths: crates/credentials-module/Cargo.toml
@@ -761,6 +829,7 @@ jobs:
           archive: dist/ck-claustrum-${{ matrix.platform }}.zip
 
       - name: Check the notices in the CLI archive
+        if: matrix.platform
         uses: cortexkit/commons/.github/actions/third-party-notices@eab5798f49b5b69b9a16d1ea7dd845980ca7ccf0
         with:
           manifest-paths: crates/credentials-module/Cargo.toml
@@ -778,6 +847,7 @@ jobs:
       # Every runner builds for itself, so every platform can run the packaged binaries
       # and verify their build identity before upload.
       - name: Verify packaged versions and revisions
+        if: matrix.platform
         shell: bash
         env:
           BUILT_REV: ${{ steps.rev.outputs.sha }}
@@ -858,7 +928,7 @@ jobs:
           finished=1
 
       - name: Upload rehearsal archives
-        if: inputs.rehearse
+        if: inputs.rehearse && matrix.platform
         uses: actions/upload-artifact@v4
         with:
           name: rehearsal-${{ matrix.platform }}

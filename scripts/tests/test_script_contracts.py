@@ -16,7 +16,7 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
-from threading import Thread
+from threading import Thread, Timer
 from typing import Any, cast
 import unittest
 import zipfile
@@ -288,6 +288,7 @@ os.write(1, b'test result: ok. 1 passed; 0 failed\n')
                 for expected in ('', '=== probe ===',
                                  '  [test progress] running claustrum-a123.exe',
                                  '  [test progress] claustrum-a123.exe: module::case running for over 60 seconds',
+                                 '  [test progress] claustrum-a123.exe ended',
                                  '  [test progress] running second-a456'):
                     self.assertEqual(lines.get(timeout=10), expected)
                 self.assertIsNone(proc.poll())
@@ -307,10 +308,10 @@ os.write(1, b'test result: ok. 1 passed; 0 failed\n')
             while not lines.empty():
                 remainder.append(lines.get_nowait())
         self.assertEqual(proc.returncode, 0, remainder)
-        self.assertEqual(remainder[:2], ['test result: ok. 1 passed; 0 failed'] * 2)
-        self.assertEqual(len(remainder), 3, remainder)
-        self.assertTrue(remainder[2].startswith('CK_GATE_ARM '), remainder)
-        arm = json.loads(remainder[2].removeprefix('CK_GATE_ARM '))
+        self.assertEqual(remainder[:3], ['  [test progress] second-a456 ended', *['test result: ok. 1 passed; 0 failed'] * 2])
+        self.assertEqual(len(remainder), 4, remainder)
+        self.assertTrue(remainder[3].startswith('CK_GATE_ARM '), remainder)
+        arm = json.loads(remainder[3].removeprefix('CK_GATE_ARM '))
         self.assertEqual((arm['status'], arm['passed'], arm['floor']), ('passed', 2, 1))
 
     def test_windows_cargo_progress_keeps_the_failure_status_and_diagnostics(self):
@@ -332,11 +333,84 @@ sys.exit(101)
         result = self.run_shell(shell, env)
         self.assertEqual(result.returncode, 1, result.stdout)
         self.assertEqual([line for line in result.stdout.splitlines() if '[test progress]' in line], [
-            '  [test progress] running first-a123.exe', '  [test progress] running second-a456.exe'])
+            '  [test progress] running first-a123.exe', '  [test progress] first-a123.exe ended',
+            '  [test progress] running second-a456.exe'])
         for diagnostic in ('---- module::case stdout ----', 'test unrelated::lookalike has been running for over 60 seconds',
                            'test result: FAILED. 0 passed; 1 failed', 'synthetic failure diagnostic without a final newline',
                            'GATE FAILED: probe', '"status": "failed"'):
             self.assertIn(diagnostic, result.stdout)
+
+    def test_windows_cargo_progress_goes_on_after_a_failed_program(self):
+        # Cargo runs the other programs all the same, and one of them may hang.
+        shell, env = self.progressive_cargo_probe(r'''
+import sys
+print("""     Running tests/first.rs (target/debug/deps/first-a123.exe)
+running 2 tests
+test module::case ... FAILED
+
+failures:
+
+---- module::case stdout ----
+     Running tests/lookalike.rs (target/debug/deps/lookalike.exe)
+running 1 test
+test unrelated::lookalike has been running for over 60 seconds
+test result: FAILED. 0 passed; 1 failed
+failures:
+    something else
+test result: FAILED. 0 passed; 1 failed
+     Running tests/lookalike.rs (target/debug/deps/lookalike.exe)
+
+
+failures:
+    module::case
+
+test result: FAILED. 1 passed; 1 failed
+     Running tests/second.rs (target/debug/deps/second-b456.exe)
+running 1 test
+test module::hung has been running for over 60 seconds""", flush=True)
+# Ends only when the progress of the second program has been read.
+if sys.stdin.read(1) != "!": sys.exit(7)
+sys.exit(101)
+''')
+        with subprocess.Popen(['bash', '-c', shell], cwd=ROOT, env=env, stdin=subprocess.PIPE,
+                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True) as proc:
+            # Without the progress the probe would wait for its answer forever.
+            guard = Timer(30, proc.stdin.close)
+            guard.start()
+            seen = []
+            for line in proc.stdout:
+                if '[test progress]' in line:
+                    seen.append(line.rstrip('\n'))
+                    if 'module::hung' in line:
+                        proc.stdin.write('!')
+                        proc.stdin.flush()
+            guard.cancel()
+        self.assertEqual(seen, [
+            '  [test progress] running first-a123.exe', '  [test progress] first-a123.exe ended',
+            '  [test progress] running second-b456.exe',
+            '  [test progress] second-b456.exe: module::hung running for over 60 seconds'])
+        self.assertEqual(proc.returncode, 1)
+
+    def test_windows_cargo_progress_passes_the_runners_own_reports_on(self):
+        # The output of a program that shared the machine comes after its end, so nothing in it
+        # may look like progress. A line that only resembles a report stays in the log.
+        shell, env = self.progressive_cargo_probe(r'''
+print('  [test progress] running first')
+print('  [test progress] first: m::slow running for over 60 seconds')
+print('     Running tests/first.rs (target/debug/deps/first-a123.exe)')
+print('running 1 test')
+print('test m::slow has been running for over 60 seconds')
+print('test m::slow ... ok')
+print('test result: ok. 1 passed; 0 failed')
+print('  [test progress] first: m::slow finished')
+print('  [test progress] first ended')
+print('  [test progress] running $(second)')
+''')
+        result = self.run_shell(shell, env)
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertEqual([line for line in result.stdout.splitlines() if '[test progress]' in line], [
+            '  [test progress] running first', '  [test progress] first: m::slow running for over 60 seconds',
+            '  [test progress] first: m::slow finished', '  [test progress] first ended'])
 
     def test_windows_cargo_progress_keeps_skip_and_count_checks(self):
         for output, failure in (('SKIPPING probe\ntest result: ok. 1 passed', 'probe skipped an arm'),
@@ -553,6 +627,16 @@ sys.exit(101)
         self.assertEqual(result.returncode, 2, result.stdout)
         self.assertIn('CI_SUPERSEDED', result.stdout)
 
+    def test_watch_names_the_failed_job_while_the_run_goes_on_and_after_it_ended(self):
+        self.executable('sleep', ':')
+        for snapshot in ('in_progress||Test (windows-module-cli)|7', 'completed|failure|Test (windows-module-cli)|7'):
+            self.executable('gh', f'case "$*" in *"--json status,conclusion,jobs"*) echo "{snapshot}";; esac')
+            with self.subTest(snapshot=snapshot):
+                result = subprocess.run(['bash', 'scripts/watch-ci.sh', '123'], cwd=ROOT, env=self.env, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=WATCH_HANG_GUARD_SECONDS)
+                self.assertEqual(result.returncode, 1, result.stdout)
+                # train-push.sh reads the name from this form.
+                self.assertRegex(result.stdout, r"job='Test \(windows-module-cli\)'")
+
     def test_default_workflow_is_ci(self):
         for path in ('scripts/watch-ci.sh', 'scripts/train-push.sh'):
             self.assertIn('${WATCH_CI_WORKFLOW:-ci.yml}', text(path))
@@ -737,6 +821,26 @@ sys.exit(101)
         self.assertEqual(key, 'matrix')
         return matrix
 
+    def rehearsal_legs(self):
+        step = self.release_step('Define the legs of a rehearsal')
+        self.assertEqual(step['env'], {'ASSET_MATRIX': '${{ steps.platforms.outputs.matrix }}'})
+        output = self.root / 'legs-output'
+        output.write_text('')
+        result = self.run_shell(step['run'], dict(self.env, ASSET_MATRIX=self.release_matrix(), GITHUB_OUTPUT=os.fspath(output)))
+        self.assertEqual(result.returncode, 0, result.stdout)
+        key, matrix = output.read_text().strip().split('=', 1)
+        self.assertEqual(key, 'matrix')
+        return json.loads(matrix)['include']
+
+    def steps_of_leg(self, leg):
+        """The steps of `assets` that run for one leg of a rehearsal."""
+        from test_tested_run import holds
+        names = {'always()': True, 'runner.os': {'macos': 'macOS', 'ubuntu': 'Linux', 'windows': 'Windows'}[leg['runner'].split('-')[0]],
+                 **{f'matrix.{name}': leg.get(name, '') for name in ('platform', 'tests', 'checks', 'arm64_host')}}
+        steps = module('lib/workflow-gates').parse_workflow(
+            os.fspath(ROOT / '.github/workflows/release.yml'))['jobs']['assets']['steps']
+        return [step for step in steps if holds(step.get('if', 'True'), {'rehearse': True}, names=names)]
+
     def test_release_matrix_matches_installer_platforms(self):
         workflow = module('lib/workflow-gates').parse_workflow(os.fspath(ROOT / '.github/workflows/release.yml'))
         jobs = workflow['jobs']
@@ -748,7 +852,10 @@ sys.exit(101)
             'windows-arm64': 'aarch64-pc-windows-msvc',
         })
         self.assertEqual(jobs['prepare']['outputs']['asset_matrix'], '${{ steps.platforms.outputs.matrix }}')
-        self.assertEqual(jobs['assets']['strategy']['matrix'], '${{ fromJSON(needs.prepare.outputs.asset_matrix) }}')
+        # The legs of the rehearsal are the packages, unchanged, and the tests beside them.
+        self.assertEqual(jobs['prepare']['outputs']['rehearsal_matrix'], '${{ steps.legs.outputs.matrix }}')
+        self.assertEqual(jobs['assets']['strategy']['matrix'], '${{ fromJSON(needs.prepare.outputs.rehearsal_matrix) }}')
+        self.assertEqual([leg for leg in self.rehearsal_legs() if 'platform' in leg], entries)
         self.assertEqual(jobs['assets']['strategy']['fail-fast'], 'false')
         verify = self.release_step('Verify uploaded asset names and checksums')
         self.assertEqual(verify['env']['ASSET_MATRIX'], '${{ needs.prepare.outputs.asset_matrix }}')
@@ -777,7 +884,7 @@ sys.exit(101)
         })
         inputs = {key: value for key, value in generate['with'].items() if key != 'output'}
         for check, binary in zip(checks, ('ck-claustrum', 'ck-auth')):
-            self.assertNotIn('if', check)
+            self.assertEqual(check['if'], 'matrix.platform')
             self.assertEqual(check['uses'], generate['uses'])
             self.assertEqual(check['with'], {
                 **inputs, 'mode': 'check', 'archive': f'dist/{binary}-${{{{ matrix.platform }}}}.zip'})
@@ -816,7 +923,7 @@ sys.exit(101)
                             '5917d5416884cba0f23c2653016f7f2df2ec04e74eb6b259598fecc066f8c429'),
         })
         install = self.release_step('Install Zig and cargo-zigbuild')
-        self.assertEqual(install['if'], "runner.os == 'Linux'")
+        self.assertEqual(install['if'], "matrix.platform && runner.os == 'Linux'")
         self.assertEqual(install['shell'], 'bash')
         self.assertEqual(install['env'], {
             'ZIG_VERSION': '0.15.2', 'CARGO_ZIGBUILD_VERSION': '0.23.0',
@@ -864,7 +971,7 @@ sys.exit(101)
         steps = {step.get('name'): step for step in assets['steps']}
         names = list(steps)
         check = steps['Check Linux glibc requirements']
-        self.assertEqual(check['if'], "runner.os == 'Linux'")
+        self.assertEqual(check['if'], "matrix.platform && runner.os == 'Linux'")
         self.assertNotIn('continue-on-error', check)
         self.assertNotIn('continue-on-error', assets)
         self.assertEqual(check['run'].strip(),
@@ -1148,7 +1255,7 @@ fi
             'notices': 'target/notices/THIRD-PARTY-NOTICES.md',
             'team-id': '5R5846NBPW',
         })
-        self.assertEqual(steps['Package assets']['if'], "runner.os != 'macOS'")
+        self.assertEqual(steps['Package assets']['if'], "matrix.platform && runner.os != 'macOS'")
 
         # An ad hoc package cannot bypass the signing lane through the old
         # cross-platform packing step.
@@ -1222,24 +1329,28 @@ fi
                 self.assertEqual(step['if'], not_rehearsal if reads_only else real_only)
         self.assertEqual(jobs['publish']['needs'], 'verify')
         self.assertEqual(jobs['verify']['needs'], ['prepare', 'assets', 'module_page', 'tested_packages'])
+        self.assertEqual(set(jobs), {*jobs['verify']['needs'], 'verify', 'publish'})
 
         steps = {step.get('name'): step for job in jobs.values() for step in job['steps']}
         for name in ('Generate release manifest', 'Resolve the crate version',
-                     'Build release binaries', 'Verify packaged versions and revisions',
                      'Require the module documentation page', 'Package module page and checksum',
                      'Verify uploaded asset names and checksums',
                      "Write the release's title and text"):
             self.assertNotIn('if', steps[name], name)
+        # These two run on every platform's own leg; the test legs beside them build nothing.
+        for name in ('Build release binaries', 'Verify packaged versions and revisions'):
+            self.assertEqual(steps[name]['if'], 'matrix.platform', name)
         # The shared packager still runs in every non-macOS rehearsal. macOS uses
         # its signing, notarization and packaging lane.
-        self.assertEqual(steps['Package assets']['if'], "runner.os != 'macOS'")
+        self.assertEqual(steps['Package assets']['if'], "matrix.platform && runner.os != 'macOS'")
         self.assertEqual(steps['Refuse a tag that disagrees with the crate version']['if'], not_rehearsal)
         for name, artifact_name, path in (
                 ('Upload rehearsal manifest', 'rehearsal-manifest', 'release-manifest.json'),
                 ('Upload rehearsal release text', 'rehearsal-release-text', 'release-text'),
                 ('Upload rehearsal archives', 'rehearsal-${{ matrix.platform }}', 'dist/')):
             upload = steps[name]
-            self.assertEqual(upload['if'], 'inputs.rehearse')
+            # A test leg beside the packages has no archives.
+            self.assertEqual(upload['if'], 'inputs.rehearse' + (' && matrix.platform' if path == 'dist/' else ''))
             self.assertTrue(upload['uses'].startswith('actions/upload-artifact@'))
             self.assertEqual(upload['with']['name'], artifact_name)
             self.assertEqual(upload['with']['path'], path)
@@ -1264,6 +1375,47 @@ fi
             f'rehearsal-{platform}' for platform in RELEASE_RUNNERS]
         for artifact_name in expected_downloads:
             self.assertTrue(artifact_pattern_matches(pattern, artifact_name), artifact_name)
+
+    def test_every_leg_of_a_rehearsal_only_builds_a_package_or_only_tests(self):
+        assets = module('lib/workflow-gates').parse_workflow(
+            os.fspath(ROOT / '.github/workflows/release.yml'))['jobs']['assets']
+        # One failed or cancelled leg makes the job's result something else than success,
+        # which is what `verify` asks for. A leg that may fail would undo that.
+        self.assertNotIn('continue-on-error', json.dumps(assets))
+        legs = self.rehearsal_legs()
+        labels = [step.get('name') or step['uses'].split('@')[0] for step in assets['steps']]
+        packaging = set(labels[labels.index('Install Zig and cargo-zigbuild'):])
+        for leg in legs:
+            steps = self.steps_of_leg(leg)
+            names = {step.get('name') for step in steps}
+            with self.subTest(leg=leg.get('platform') or leg['label']):
+                self.assertNotEqual('platform' in leg, 'tests' in leg)
+                if 'platform' in leg:
+                    # What people install comes from a runner that did nothing but build it,
+                    # and no other run can have left something in a cache it reads.
+                    for step in steps:
+                        # setup-bun restores Bun itself from GitHub's cache.
+                        self.assertNotRegex(step.get('uses', ''), r'cache|setup-bun|setup-node')
+                        self.assertFalse([key for key in step.get('with', {}) if 'cache' in key])
+                        self.assertNotRegex(step.get('run', ''), r'cargo test|test-parts|sccache|CARGO_PROFILE')
+                    self.assertLessEqual({'Build release binaries', 'Check that no build folder is in the programs',
+                                          'Generate third-party notices', 'Verify packaged versions and revisions',
+                                          'Upload rehearsal archives'}, names)
+                else:
+                    # A test leg must never store something under a package's name, and none
+                    # of its steps sees a secret.
+                    self.assertEqual(names & packaging, set())
+                    self.assertNotIn('secrets.', json.dumps(steps))
+                    self.assertNotIn('upload-artifact', json.dumps(steps))
+                    self.assertLessEqual({'Prepare the test tools', 'Test'}, names)
+        checkout = assets['steps'][0]
+        self.assertEqual(checkout['with'], {'ref': '${{ needs.prepare.outputs.checked_sha }}',
+                                            'persist-credentials': '${{ !matrix.tests }}'})
+        self.assertNotIn('rust-cache', text('.github/workflows/release.yml'))
+        self.assertNotIn('actions/cache', text('.github/workflows/release.yml'))
+        self.assertEqual({leg['os']: (leg['runner'], leg['arm64_host']) for leg in legs if 'tests' in leg}, {
+            'linux-arm64': (RELEASE_RUNNERS['linux-arm64'], 'aarch64-unknown-linux-gnu'),
+            'windows-arm64': (RELEASE_RUNNERS['windows-arm64'], 'aarch64-pc-windows-msvc')})
 
     def test_manual_public_release_still_requires_a_tag(self):
         step = self.release_step('Require a tag for a manual release')
@@ -1899,15 +2051,18 @@ printf '{"packages":[{"name":"other","version":"9.9.9"},{"name":"credentials-mod
         matrix = job['strategy']['matrix']
         self.assertEqual(set(matrix), {'include'})
         self.assertCountEqual(matrix['include'], [
-            {'os': 'ubuntu', 'runner': 'ubuntu-latest'},
-            {'os': 'windows', 'runner': 'windows-latest', 'windows_shard': 'core'},
-            {'os': 'windows', 'runner': 'windows-latest', 'windows_shard': 'module', 'label': 'windows-module'},
-            {'os': 'macos', 'runner': 'macos-15', 'macos_shard': 'core'},
-            {'os': 'macos', 'runner': 'macos-latest', 'macos_shard': 'module', 'label': 'macos-module'},
+            {'os': 'ubuntu', 'runner': 'ubuntu-latest', 'tests': 'all', 'minutes': '45'},
+            {'os': 'ubuntu', 'label': 'ubuntu-checks', 'runner': 'ubuntu-latest', 'checks': 'true'},
+            {'os': 'windows', 'runner': 'windows-latest', 'tests': 'rest', 'minutes': '40'},
+            {'os': 'windows', 'label': 'windows-checks', 'runner': 'windows-latest', 'checks': 'true', 'minutes': '40'},
+            {'os': 'windows', 'label': 'windows-module', 'runner': 'windows-latest', 'tests': 'module-unit', 'minutes': '45'},
+            {'os': 'windows', 'label': 'windows-module-cli', 'cache': 'windows-module', 'runner': 'windows-latest', 'tests': 'module-integration', 'minutes': '45'},
+            {'os': 'macos', 'runner': 'macos-15', 'tests': 'rest', 'checks': 'true', 'minutes': '20'},
+            {'os': 'macos', 'label': 'macos-module', 'runner': 'macos-latest', 'tests': 'module', 'minutes': '45'},
         ])
         steps = {step.get('name'): step for step in job['steps']}
         native = steps['macOS Keychain round trips']
-        self.assertEqual(native['if'], "runner.os == 'macOS' && matrix.macos_shard != 'module'")
+        self.assertEqual(native['if'], "matrix.checks && runner.os == 'macOS'")
         self.assertEqual(native['env']['CK_NATIVE_STORE_TESTS'], '1')
         self.assertEqual(native['timeout-minutes'], '8')
         self.assertIn("perl -e 'alarm 60; exec @ARGV' /usr/bin/security", native['run'])
@@ -1919,22 +2074,77 @@ printf '{"packages":[{"name":"other","version":"9.9.9"},{"name":"credentials-mod
         cleanup = steps['Restore macOS Keychain settings']
         self.assertEqual(cleanup['if'], "always() && runner.os == 'macOS'")
 
-    def test_the_two_macos_jobs_together_run_every_package(self):
-        workflow = module('lib/workflow-gates').parse_workflow(os.fspath(ROOT / '.github/workflows/ci.yml'))
-        step = next(step for step in workflow['jobs']['test']['steps'] if step.get('name') == 'Test')
-        self.assertEqual(step['if'], "runner.os != 'Windows'")
-        self.assertEqual(step['env'], {'MACOS_SHARD': '${{ matrix.macos_shard }}'})
-        self.assertNotIn('continue-on-error', step)
-        for shard, packages in [
-            ('', '--workspace'),
-            ('core', '--workspace --exclude credentials-module --exclude claustrum-daemon --exclude claustrum-cli --exclude claustrum-outbound --features credentials-core/test-support'),
-            ('module', '-p credentials-module -p claustrum-daemon -p claustrum-cli -p claustrum-outbound'),
-        ]:
-            run = self.run_shell('cargo() { echo "cargo $*"; }\n' + step['run'], dict(self.env, MACOS_SHARD=shard))
-            self.assertEqual(run.returncode, 0, run.stdout)
-            self.assertEqual(run.stdout.strip(), f'cargo test --locked --no-fail-fast {packages} --all-targets')
-        unknown = self.run_shell('cargo() { echo "cargo $*"; }\n' + step['run'], dict(self.env, MACOS_SHARD='modul'))
-        self.assertNotEqual(unknown.returncode, 0)
+    def test_rust_caches_are_kept_per_job_and_written_by_master_alone(self):
+        job = module('lib/workflow-gates').parse_workflow(os.fspath(ROOT / '.github/workflows/ci.yml'))['jobs']['test']
+        caches = [step for step in job['steps'] if 'rust-cache' in step.get('uses', '')]
+        self.assertEqual(len(caches), 1)
+        # Older versions delete most crates before saving: see the comment in ci.yml.
+        self.assertIn('rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3', text('.github/workflows/ci.yml'))
+        self.assertEqual(caches[0]['with']['save-if'], "${{ github.ref == 'refs/heads/master' && !matrix.cache }}")
+        self.assertEqual(caches[0]['with']['key'], '${{ matrix.cache || matrix.label || matrix.os }}')
+        # Only the settings count, not the comments around them.
+        profiles, inside = [], False
+        for line in text('Cargo.toml').splitlines():
+            line = line.split('#')[0].strip()
+            if line.startswith('['):
+                inside = line.startswith('[profile')
+            if inside and line:
+                profiles.append(line)
+        digest = hashlib.sha256('\n'.join(profiles).encode()).hexdigest()[:8]
+        self.assertEqual(caches[0]['with']['prefix-key'], f'v0-rust-{digest}',
+                         'the build profiles changed: write this prefix-key into ci.yml')
+        entries = job['strategy']['matrix']['include']
+        labels = [entry.get('label', entry['os']) for entry in entries]
+        self.assertEqual(len(labels), len(set(labels)))
+        for entry in entries:
+            if 'cache' in entry:
+                writer = entries[labels.index(entry['cache'])]
+                self.assertNotIn('cache', writer)
+                self.assertEqual((writer['os'], writer['runner']), (entry['os'], entry['runner']))
+
+    def test_test_builds_carry_line_tables_and_release_builds_are_untouched(self):
+        parse = module('lib/workflow-gates').parse_workflow
+        ci = parse(os.fspath(ROOT / '.github/workflows/ci.yml'))
+        release = parse(os.fspath(ROOT / '.github/workflows/release.yml'))
+        self.assertEqual(ci['jobs']['test']['env']['CARGO_PROFILE_DEV_DEBUG'],
+                         "${{ matrix.os == 'macos' && '0' || 'line-tables-only' }}")
+        tools = self.release_step('Prepare the test tools')
+        self.assertEqual(tools['if'], 'matrix.tests')
+        self.assertIn("echo 'CARGO_PROFILE_DEV_DEBUG=line-tables-only' >> \"$GITHUB_ENV\"", tools['run'])
+        # No profile setting reaches the job that builds what people install.
+        for env in (release['env'], release['jobs']['assets']['env']):
+            self.assertFalse([name for name in env if name.startswith('CARGO_PROFILE')])
+        self.assertNotIn('CARGO_PROFILE_RELEASE', text('.github/workflows/ci.yml'))
+
+    def test_only_the_windows_tests_build_an_sqlite_that_never_waits_for_the_disk(self):
+        parse = module('lib/workflow-gates').parse_workflow
+        job = parse(os.fspath(ROOT / '.github/workflows/ci.yml'))['jobs']['test']
+        self.assertEqual(job['env']['LIBSQLITE3_FLAGS'], "${{ matrix.os == 'windows' && '-DSQLITE_NO_SYNC' || '' }}")
+        cache = next(step for step in job['steps'] if 'rust-cache' in step.get('uses', ''))
+        self.assertEqual(cache['with']['env-vars'], 'LIBSQLITE3_FLAGS')
+        # The programs that ci.yml builds like released ones come from Linux.
+        for step in job['steps']:
+            if '--release' in step.get('run', '') or 'test_escape_hatches' in step.get('run', ''):
+                self.assertIn("runner.os == 'Linux'", step['if'])
+        # A vault that people install must have its data on the disk before it answers.
+        for path in ('.github/workflows/release.yml', 'scripts/release-build.sh', 'scripts/macos-sign-notarize.sh'):
+            for word in ('LIBSQLITE3', 'NO_SYNC'):
+                self.assertNotIn(word, text(path), path)
+        for config in ('.cargo/config.toml', '.cargo/config'):
+            self.assertFalse((ROOT / config).exists(), 'repeat or refuse its LIBSQLITE3_FLAGS here')
+
+    def test_ci_refuses_cheaply_before_it_builds(self):
+        steps = module('lib/workflow-gates').parse_workflow(os.fspath(ROOT / '.github/workflows/ci.yml'))['jobs']['test']['steps']
+        labels = [step.get('name') or step['uses'].split('@')[0] for step in steps]
+        order = ['Endpoint hosts', 'dtolnay/rust-toolchain', 'Format check', 'Bun test packages', 'Script contracts',
+                 'Swatinem/rust-cache', 'Clippy', 'Linux Secret Service round trips and locked refusal', 'Test',
+                 'Build subc binaries (real-daemon e2e)']
+        self.assertEqual(sorted(order, key=labels.index), order)
+        scans = [step['name'] for step in steps if step.get('run', '').startswith(('python3 scripts/check-', 'bash scripts/check-'))]
+        for name in scans:
+            # This one resolves every dependency, so it comes after the cache that holds them.
+            if name != 'Outside path deps':
+                self.assertLess(labels.index(name), labels.index('dtolnay/rust-toolchain'), name)
 
     def test_windows_runtime_workflows_are_a_required_ci_and_gate_arm(self):
         workflow = module('lib/workflow-gates').parse_workflow(os.fspath(ROOT / '.github/workflows/ci.yml'))
@@ -1943,12 +2153,12 @@ printf '{"packages":[{"name":"other","version":"9.9.9"},{"name":"credentials-mod
         self.assertEqual(step.get('if'), "runner.os == 'Windows'")
         self.assertNotIn('continue-on-error', step)
         self.assertEqual(step['shell'], 'bash')
-        self.assertEqual(step['run'], 'bash scripts/gate.sh --lane windows-ci')
+        self.assertTrue(step['run'].endswith(' bash scripts/gate.sh --lane windows-ci'))
         self.assertIn('windows-ci) windows_ci ;;', text('scripts/gate.sh'))
         self.assertIn('source scripts/windows-ci.sh', text('scripts/gate.sh'))
         gate = text('scripts/windows-ci.sh').replace('\\\n', '').splitlines()
         arm = next(line for line in gate if 'run_expect 4 "Windows operator filesystem workflows"' in line)
-        self.assertIn('--features windows-runtime-test-seam', arm)
+        self.assertIn('--features credentials-module/windows-runtime-test-seam', arm)
         self.assertIn('--test windows_runtime -- --nocapture --test-threads=1', arm)
 
     def test_release_tokens_are_scoped_and_build_is_registry_only(self):

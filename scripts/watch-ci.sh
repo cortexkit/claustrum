@@ -2,7 +2,7 @@
 # Operator tooling runs through the real GitHub CLI (gh); the shim is only for AI agent commands.
 # Watch a CI run and FAIL FAST: exit the moment any job concludes 'failure',
 # without waiting for the rest of the run. Exit 0 only when the whole run
-# succeeds. Prints the first failing job's failed-test lines on the way out.
+# succeeds and none of its jobs was skipped. Prints the first failing job's failed-test lines on the way out.
 #
 # WATCH_CI_SETTLE=1: on failure, keep waiting until the RUN completes before
 # exiting nonzero. Chains that intend to `"$OPERATOR_GH" run rerun --failed`
@@ -78,7 +78,8 @@ if [ -n "$ARG" ]; then
   fi
 fi
 
-source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib/operator-gh.sh" || exit 1
+script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+source "$script_dir/lib/operator-gh.sh" || exit 1
 
 if [ -z "$RID" ]; then
   # Grabbing the newest run right after a push races run creation and latches
@@ -118,7 +119,8 @@ poll_failures=0
 while true; do
   if snapshot=$("$OPERATOR_GH" run view "$RID" --repo "$REPO" --json status,conclusion,jobs \
       --jq '.status + "|" + (.conclusion // "") + "|" + ([.jobs[] | select(.conclusion=="failure") | select(.name | contains("Bash permission") | not)][0] | if . == null then "" else .name + "|" + (.databaseId|tostring) end)' 2>/dev/null); then
-    poll_failures=0
+    # A finished run needs one more read below, which counts its own failures.
+    [ "${snapshot%%|*}" = completed ] || poll_failures=0
   else
     poll_failures=$((poll_failures + 1))
     if [ "$poll_failures" -ge 5 ]; then
@@ -133,11 +135,36 @@ while true; do
   CONC="${rest%%|*}"
   FAILED_JOB="${rest#*|}"
   if [ "$STATUS" = "completed" ]; then
+    if [ "$CONC" = success ]; then
+      # GitHub calls a run a success also when some of its jobs were skipped, and master
+      # skips the tests that a train has already run. Such a run proves nothing by itself.
+      lacks=$(OPERATOR_GH="$OPERATOR_GH" GITHUB_REPOSITORY="$REPO" \
+        python3 "$script_dir/green-run.py" complete "$RID" "$WORKFLOW") && complete=0 || complete=$?
+      if [ "$complete" -eq 1 ]; then
+        echo "CI_INCOMPLETE run=$RID: ${lacks//$'\n'/; }"
+        exit 1
+      elif [ "$complete" -eq 3 ]; then
+        # Somebody watches a run by its id, a rehearsal for example. No landing hangs on it.
+        echo "watch-ci: skipped jobs are not looked for, because $lacks"
+      elif [ "$complete" -ne 0 ]; then
+        poll_failures=$((poll_failures + 1))
+        if [ "$poll_failures" -ge 5 ]; then
+          echo "watch-ci: could not tell whether every job of run $RID succeeded" >&2
+          exit 2
+        fi
+        sleep 45
+        continue
+      fi
+    fi
     echo "CI_DONE run=$RID conclusion=$CONC"
     case "$CONC" in
       success) exit 0 ;;
       cancelled) echo "CI_SUPERSEDED run=$RID (cancelled; not a red build)"; exit 2 ;;
-      *) exit 1 ;;
+      *)
+        # A job that fails as the run ends is never seen by the check below.
+        [ -z "$FAILED_JOB" ] || echo "CI_FAILED job='${FAILED_JOB%%|*}' run=$RID"
+        exit 1
+        ;;
     esac
   fi
   if [ -n "$FAILED_JOB" ]; then

@@ -3,9 +3,9 @@
 # green. Operator tooling runs through the real GitHub CLI (gh) via watch-ci.sh;
 # the shim is only for AI agent commands.
 #
-# Lifting this into another repository: carry four files together —
-# scripts/train-push.sh, scripts/watch-ci.sh, scripts/lib/operator-gh.sh,
-# scripts/lib/workflow-gates.py — plus `python3`, `git`, and the real `gh` on
+# Lifting this into another repository: carry five files together —
+# scripts/train-push.sh, scripts/watch-ci.sh, scripts/green-run.py,
+# scripts/lib/operator-gh.sh, scripts/lib/workflow-gates.py — plus `python3`, `git`, and the real `gh` on
 # PATH. Nothing else here assumes this repository's layout: the default branch
 # is read from origin/HEAD, and repo-local preflights run only when their
 # scripts exist (see "Repo-local preflights" below), with the header line
@@ -654,6 +654,9 @@ while true; do
         printf 'train-push: CI red — failing job(s):\n' >&2
         # One name per line, not word-split: job names contain spaces.
         printf '%s\n' "$failing" | sed 's/^/  /' >&2
+      elif grep -q '^CI_INCOMPLETE ' "$watch_log"; then
+        printf 'train-push: not landing — not every job ran and succeeded: %s\n' \
+          "$(sed -n 's/^CI_INCOMPLETE run=[0-9]*: //p' "$watch_log")" >&2
       else
         printf 'train-push: CI red — no job name reported (run conclusion was not success)\n' >&2
       fi

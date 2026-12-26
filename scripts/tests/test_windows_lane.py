@@ -64,18 +64,17 @@ class WindowsLane(unittest.TestCase):
         workflow = module("workflow_gates", "scripts/lib/workflow-gates.py").parse_workflow(
             str(ROOT / ".github/workflows/ci.yml"))
         job = workflow["jobs"]["test"]
-        self.assertNotIn("if", job)
+        # Skipped only on master, when its train has just run the same jobs; see green-run.py.
+        self.assertEqual(job["if"], "${{ !cancelled() && needs.takeover.outputs.run == '' }}")
         self.assertNotIn("continue-on-error", job)
         self.assertEqual(job["strategy"]["fail-fast"], "false")
         steps = job["steps"]
         # Unknown conditions refuse here: adding a new Windows run step must not
         # silently bypass the shared lane that the local gate runs.
-        conditions = {None, "runner.os != 'Windows'", "runner.os == 'Windows'",
-                      "runner.os == 'Linux'", "matrix.os == 'ubuntu'",
+        conditions = {None, "runner.os == 'Windows'",
                       "runner.os == 'macOS'", "always() && runner.os == 'macOS'",
-                      # The second macOS job only runs tests; none of these reach Windows.
-                      "runner.os != 'Windows' && matrix.macos_shard != 'module'",
-                      "runner.os == 'macOS' && matrix.macos_shard != 'module'"}
+                      "matrix.checks && runner.os != 'Windows'", "matrix.tests && runner.os != 'Windows'",
+                      "matrix.checks && runner.os == 'Linux'", "matrix.checks && runner.os == 'macOS'"}
         run_steps = []
         for step in steps:
             if "run" not in step:
@@ -83,12 +82,13 @@ class WindowsLane(unittest.TestCase):
             self.assertIn(step.get("if"), conditions, step)
             if step.get("if") in (None, "runner.os == 'Windows'"):
                 run_steps.append(step)
-        self.assertEqual([step["run"] for step in run_steps], ["bash scripts/gate.sh --lane windows-ci"])
+        self.assertEqual([step["run"] for step in run_steps], [
+            'exec bash scripts/ci-test-step.sh "$TEST_MINUTES" bash scripts/gate.sh --lane windows-ci'])
         self.assertEqual(run_steps[0]["if"], "runner.os == 'Windows'")
         self.assertEqual(run_steps[0]["shell"], "bash")
-        self.assertEqual(run_steps[0]["timeout-minutes"], "100")
         self.assertNotIn("continue-on-error", run_steps[0])
-        self.assertEqual(run_steps[0]["env"], {"CK_WINDOWS_CI_SHARD": "${{ matrix.windows_shard }}"})
+        self.assertEqual(run_steps[0]["env"], {"CK_WINDOWS_CI_SHARD": "${{ matrix.tests || 'checks' }}",
+                                               "TEST_MINUTES": "${{ matrix.minutes }}"})
         driver = (ROOT / "scripts/gate-driver.py").read_text()
         self.assertIn('("Windows CI", remote_command("windows"), "Windows")', driver)
         bun_step = next(step for step in steps if step.get("uses") == "oven-sh/setup-bun@v2")
@@ -123,12 +123,14 @@ windows_ci
         rows = self.windows_rows()
         labels = [row[2] if row[0] == "expect" else row[1] for row in rows]
         self.assertEqual(labels, [
-            "Windows setup", "Bun install", "Bun build", "Bun typecheck", "Bun test packages",
-            "Inbound contract check", "Endpoint hosts", "File size", "Path rendering", "Outside path deps",
+            # Cheap refusals come first: a scan that fails after a build costs the train minutes.
+            "Windows setup", "Inbound contract check", "Endpoint hosts", "File size", "Path rendering",
             "Check development binary execution names", "Design doc status claims",
-            "Windows Credential Manager round trips", "Fixture line endings", "Threshold boundary controls",
-            "Format check", "Clippy", "Clippy (conformance seams)", "Test", "Client without transport",
-            "Windows operator filesystem workflows", "Security-conformance suite (crash-safety seams)"])
+            "Fixture line endings", "Threshold boundary controls", "Format check", "Outside path deps",
+            "Bun install", "Bun build", "Bun typecheck", "Bun test packages",
+            "Clippy", "Clippy (conformance seams)", "Windows Credential Manager round trips",
+            "Windows operator filesystem workflows", "Test", "Client without transport",
+            "Security-conformance suite (crash-safety seams)"])
         commands = {label: row[3:] if row[0] == "expect" else row[2:] for label, row in zip(labels, rows)}
         self.assertEqual([row[1] for row in rows if row[0] == "git-check"], ["File size", "Fixture line endings"])
         self.assertEqual(commands["Bun install"], ["bun", "install", "--frozen-lockfile", "--offline"])
@@ -140,13 +142,14 @@ windows_ci
             "cargo", "clippy", "--locked", "--workspace", "--all-targets", "--features",
             "kill9-test-seam,rotate-test-seam,login-test-seam,migration-tools,import-prompt-seam,windows-runtime-test-seam",
             "--", "-D", "warnings"])
-        self.assertEqual(commands["Test"], ["cargo", "test", "--locked", "--no-fail-fast", "--workspace", "--all-targets"])
+        # The full gate runs one test program after another.
+        self.assertEqual(commands["Test"], ["python3", "scripts/test-parts.py", "run", "all", "--one-at-a-time"])
         self.assertEqual(commands["Windows Credential Manager round trips"], [
-            "env", "CK_NATIVE_STORE_TESTS=1", "cargo", "test", "--locked", "--workspace",
+            "env", "CK_NATIVE_STORE_TESTS=1", "bash", "scripts/ci-test-step.sh", "10", "cargo", "test", "--locked", "--workspace",
             "--test", "native_store", "--", "--ignored", "--nocapture", "--test-threads=1"])
         self.assertEqual(commands["Windows operator filesystem workflows"], [
-            "timeout", "600", "cargo", "test", "--locked", "-p", "credentials-module", "--features",
-            "windows-runtime-test-seam", "--test", "windows_runtime", "--", "--nocapture", "--test-threads=1"])
+            "bash", "scripts/ci-test-step.sh", "10", "cargo", "test", "--locked", "--workspace", "--features",
+            "credentials-module/windows-runtime-test-seam", "--test", "windows_runtime", "--", "--nocapture", "--test-threads=1"])
         bun = commands["Bun test packages"]
         self.assertEqual(bun[:4], ["env", "XDG_RUNTIME_DIR=/nonexistent",
                                    "CLAUSTRUM_SUBC_CONNECTION=/nonexistent/x.json", "timeout"])
@@ -156,31 +159,39 @@ windows_ci
         self.assertGreater(floors["Test"], 0)
         self.assertEqual(floors["Windows Credential Manager round trips"], 1)
         self.assertEqual(floors["Windows operator filesystem workflows"], 4)
-        self.assertEqual(floors["Security-conformance suite (crash-safety seams)"], 3)
+        self.assertEqual(floors["Security-conformance suite (crash-safety seams)"], 5)
 
-    def test_windows_ci_shards_partition_only_the_all_targets_test(self):
+    def test_windows_ci_shards_run_every_command_once(self):
         full = self.windows_rows(github="true", forced="")
-        full_test = ["expect", "1", "Test", "cargo", "test", "--locked", "--no-fail-fast", "--workspace", "--all-targets"]
+        full_test = ["expect", "1", "Test", "python3", "scripts/test-parts.py", "run", "all", "--one-at-a-time"]
         self.assertEqual(full.count(full_test), 1)
-        core = self.windows_rows(github="true", forced="", shard="core")
-        core_test = ["expect", "1", "Test", "cargo", "test", "--locked", "--no-fail-fast", "--workspace",
-                     "--exclude", "credentials-module", "--exclude", "claustrum-daemon",
-                     "--exclude", "claustrum-cli", "--exclude", "claustrum-outbound", "--features", "credentials-core/test-support", "--all-targets"]
-        self.assertEqual(core, [core_test if row == full_test else row for row in full])
-        module = self.windows_rows(github="true", forced="", shard="module")
-        self.assertEqual(module, [
-            ["check", "Windows setup", "python3", "scripts/windows-setup.py"],
-            ["expect", "1", "Test", "cargo", "test", "--locked", "--no-fail-fast", "-p", "credentials-module",
-             "-p", "claustrum-daemon", "-p", "claustrum-cli", "-p", "claustrum-outbound", "--all-targets"],
-        ])
+        setup = ["check", "Windows setup", "python3", "scripts/windows-setup.py"]
+        ran = []
+        for shard in ("checks", "rest", "module-unit", "module-integration"):
+            rows = self.windows_rows(github="true", forced="", shard=shard)
+            self.assertEqual(rows[0], setup)
+            tests = [row for row in rows if row[2:3] == ["Test"]]
+            self.assertEqual(tests, [] if shard == "checks" else [
+                ["expect", "1", "Test", "python3", "scripts/test-parts.py", "run", shard]])
+            ran += [row for row in rows[1:] if row not in tests]
+        # The rest's last command names the packages that its tests were built with, so that
+        # nothing shared is compiled again. The core's tests in it are the same.
+        packages = subprocess.check_output([sys.executable, "scripts/test-parts.py", "packages", "rest"],
+                                           cwd=ROOT, text=True).split()
+        self.assertGreater(len(packages), 1)
+        last = [packages if word == ["--workspace"] else word for word in ([w] for w in full[-1])]
+        expected = [row for row in full[:-1] if row not in (setup, full_test)] + [[w for part in last for w in part]]
+        # test_test_parts.py checks that the three parts together are the whole test.
+        self.assertEqual(ran, expected)
 
     def test_windows_ci_refuses_invalid_or_offline_shards_before_running_checks(self):
-        for shard in ("", "all", "CORE", "core module"):
+        for shard in ("", "all", "REST", "rest module"):
             with self.subTest(shard=shard):
                 result = self.windows_probe(github="true", forced="", shard=shard)
                 self.assertEqual(result.returncode, 1, result.stdout)
-                self.assertEqual(result.stdout.strip(), "Invalid CK_WINDOWS_CI_SHARD: expected core or module")
-        for shard in ("core", "module"):
+                self.assertEqual(result.stdout.strip(), "Invalid CK_WINDOWS_CI_SHARD: expected checks, "
+                                 "rest, module-unit or module-integration")
+        for shard in ("checks", "module-unit"):
             for github, forced, cargo_offline in (("false", "", ""), ("true", "1", ""), ("true", "", "true")):
                 with self.subTest(shard=shard, github=github, forced=forced, cargo_offline=cargo_offline):
                     result = self.windows_probe(github=github, forced=forced, shard=shard,
@@ -296,17 +307,20 @@ windows_git_check() { :; }
 run_expect() { printf '%s:%s\\n' "$2" "${WINDOWS_CARGO_TEST_PROGRESS:-}"; }
 windows_ci
 '''
-        for github, forced, shard, expected in (("true", "", None, "1"), ("false", "", None, "0"),
-                                               ("true", "1", None, "0"), ("true", "", "core", "1"),
-                                               ("true", "", "module", "1")):
+        checks = ["Windows Credential Manager round trips:", "Windows operator filesystem workflows:"]
+        for github, forced, shard, expected in (
+                ("true", "", None, [*checks, "Test:1", "Security-conformance suite (crash-safety seams):"]),
+                ("false", "", None, [*checks, "Test:0", "Security-conformance suite (crash-safety seams):"]),
+                ("true", "1", None, [*checks, "Test:0", "Security-conformance suite (crash-safety seams):"]),
+                ("true", "", "checks", checks),
+                ("true", "", "rest", ["Test:1", "Security-conformance suite (crash-safety seams):"]),
+                ("true", "", "module-unit", ["Test:1"]),
+                ("true", "", "module-integration", ["Test:1"])):
             with self.subTest(github=github, forced=forced, shard=shard):
                 result = subprocess.run(["bash", "-c", shell], cwd=ROOT, text=True, check=True,
                                         env=windows_env(github, forced, shard),
                                         stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
-                full_expectations = [
-                    "Windows Credential Manager round trips:", f"Test:{expected}",
-                    "Windows operator filesystem workflows:", "Security-conformance suite (crash-safety seams):"]
-                self.assertEqual(result.stdout.splitlines(), [f"Test:{expected}"] if shard == "module" else full_expectations)
+                self.assertEqual(result.stdout.splitlines(), expected)
 
     def test_windows_target_junction_treats_paths_as_data(self):
         remote = module("gate_remote", "scripts/gate-remote.py")

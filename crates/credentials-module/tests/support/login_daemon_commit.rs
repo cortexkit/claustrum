@@ -736,6 +736,37 @@ async fn redeeming_a_device_approval_can_be_cancelled_and_has_its_own_limit() {
     }
 }
 
+/// GitHub Copilot needs one more request after the approval. The person was in time, so a
+/// provider that never answers it is the reason, not the end of the code.
+#[tokio::test]
+async fn a_slow_request_after_a_timely_device_approval_is_the_providers_fault() {
+    for cancelled_late in [false, true] {
+        let mut device = DeviceRig::new().await;
+        let started = device.start("github-copilot", auth(6)).await;
+        let session = id(&started);
+        let poll = device.poll(Duration::from_secs(5)).await;
+        respond(
+            poll,
+            200,
+            json!({"access_token":"inert-github", "token_type":"bearer", "scope":"read:user"}),
+        );
+        let mut exchange = device.next_outbound("the Copilot token request").await;
+        device.clock.step(Duration::from_millis(29_999));
+        let mut watched = watch_waiting(&device.rig, session, 66).await;
+        assert!(!exchange.is_closed());
+        device.clock.step(Duration::from_millis(1));
+        if cancelled_late {
+            let cancel = call(&device.rig, "login.cancel", json!({"session":session})).await;
+            assert_eq!(cancel, json!({}));
+        }
+        watch_event(&mut watched, 66, failure("provider_error")).await;
+        watch_end(&mut watched, 66).await;
+        wait_for_event("the Copilot request to be dropped", exchange.closed()).await;
+        assert_eq!(device.count.load(Ordering::SeqCst), 3);
+        assert_eq!(device.rig.routes.3.registry().active, 0);
+    }
+}
+
 #[tokio::test]
 async fn an_openai_device_code_without_an_approval_expires_at_its_end() {
     let mut device = DeviceRig::new().await;

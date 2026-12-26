@@ -235,6 +235,7 @@ fn merge_own_client_login(
     incoming: &mut VaultRecord,
     previous: Option<&VaultRecord>,
     replace_account: bool,
+    check_inherited_token: impl FnOnce(&VaultRecord) -> Result<(), StoreOpError>,
 ) -> Result<(), StoreOpError> {
     let Some(provider) = OwnClientProvider::for_record(incoming) else {
         return Ok(());
@@ -284,6 +285,9 @@ fn merge_own_client_login(
             && !other_account
             && oauth.refresh_token.expose().trim().is_empty()
         {
+            if !old.refresh_token.expose().trim().is_empty() {
+                check_inherited_token(previous)?;
+            }
             oauth.refresh_token = old.refresh_token.clone();
         }
     }
@@ -581,6 +585,9 @@ impl EncryptedStore {
                     Ok(record) => record,
                     Err(error) => return Ok(Err(error)),
                 };
+                if existing_record.is_none() {
+                    self.backfill_replacement_fingerprints_tx(tx, Some(credential_id))?;
+                }
                 let existing_identity = existing_record.as_ref()
                   .map(|record| record.identity.clone()).filter(|identity| identity.validate().is_ok())
                   .map(RecordIdentity::normalized);
@@ -866,7 +873,7 @@ impl EncryptedStore {
             record.identity.person_id = person_id;
         }
         validate_record_identity(&record)?;
-        merge_own_client_login(credential_id, &mut record, None, false)?;
+        merge_own_client_login(credential_id, &mut record, None, false, |_| Ok(()))?;
         retain_detected_plan(&mut record, None);
         Ok(record)
     }
@@ -1009,6 +1016,9 @@ impl EncryptedStore {
             Ok(record) => record,
             Err(error) => return Ok(Err(error)),
         };
+        if let Err(error) = self.check_replacement_login_write_tx(tx, &record, None)? {
+            return Ok(Err(error));
+        }
         self.insert_prepared_record_in_tx(tx, credential_id, &record, now, categories)
             .map(|result| result.map(|()| record.identity))
     }
@@ -1230,8 +1240,6 @@ impl EncryptedStore {
         })? {
             return Err(StoreOpError::PolicyRootProtected);
         }
-        // Read + decrypt the current record to verify the CAS precondition. A
-        // decrypt failure here quarantines the id (handled by `get`).
         if matches!(
             review,
             SyncChangeReview::Person(_) | SyncChangeReview::KeepOnlyHere(_)
@@ -1240,13 +1248,7 @@ impl EncryptedStore {
                 review.check(self, conn, SyncName::Credential(credential_id))
             })??;
         }
-        let current = self.get(credential_id)?;
-        let next_version = current.record_version.saturating_add(1);
-        let mut record = validate_overwrite_identity(credential_id, record)?;
-        retain_detected_plan(&mut record, Some(&current));
-        push_key::keep_root_of_same_key(&mut record, &current);
-        record.record_version = next_version;
-        let blob = self.seal_record(credential_id, &record)?;
+        let incoming = validate_overwrite_identity(credential_id, record)?;
         let key_id_hex = self.key_id.to_hex();
         let now = now_ms();
         let audit_key = self.audit_key.clone();
@@ -1255,9 +1257,8 @@ impl EncryptedStore {
             record.payload.expose(),
         ));
 
-        // The version in the WHERE makes the UPDATE itself a compare-and-set on the
-        // version we read, so a concurrent writer that already bumped it leaves zero
-        // rows changed (no error-string matching). Zero changed => CasMismatch.
+        // Check the expected payload and the fence against the same snapshot used for
+        // the update. A failed open here must not quarantine the row on a refused write.
         let changed = self.fenced_write_or_refuse_approved(approval, |tx| {
             if let Err(error) = super::agent_moves::check_app_mutation(tx, credential_id) {
                 return Ok(Err(error));
@@ -1270,31 +1271,57 @@ impl EncryptedStore {
             if let Err(error) = review.prepare(self, tx, SyncName::Credential(credential_id))? {
                 return Ok(Err(error));
             }
-            if &payload_hash(current.payload.expose()) != expected_payload_hash {
-                return Ok(Err(StoreOpError::CasMismatch));
-            }
             if super::gh_manifests::policy_root_mutation_protected(tx, credential_id)? {
                 return Ok(Err(StoreOpError::PolicyRootProtected));
             }
-            if (record.kind != CredentialKind::ApiKey || record.refresh_adapter.is_some())
+            let pending = github_app_store::install_pending_column(read_schema_version(tx)?);
+            let existing: Option<(i64, String, String, Vec<u8>)> = tx.query_row(
+                &format!("SELECT record_version, incarnation, state, envelope FROM credentials WHERE credential_id = ?1 AND {pending} = 0"),
+                [credential_id],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+            ).optional()?;
+            let Some((current_version, incarnation, state, existing)) = existing else {
+                return Ok(Err(StoreOpError::NotFound));
+            };
+            let state = RecordState::from_str(&state);
+            if state == RecordState::Corrupt {
+                return Ok(Err(StoreOpError::Quarantined));
+            }
+            let existing_record = match open_credential_read_only(&self.key, credential_id, current_version, &existing)
+                .and_then(|bytes| VaultRecord::decode(&bytes).map_err(|error| StoreOpError::Corrupt(error.to_string())))
+            {
+                Ok(record) => record,
+                Err(error) => return Ok(Err(error)),
+            };
+            if state == RecordState::Active && &payload_hash(existing_record.payload.expose()) != expected_payload_hash {
+                return Ok(Err(StoreOpError::CasMismatch));
+            }
+            if (incoming.kind != CredentialKind::ApiKey || incoming.refresh_adapter.is_some())
                 && gateway::has_settings(tx, credential_id)?
             {
                 return Ok(Ok(None));
             }
-            let existing: Option<(String, Vec<u8>)> = tx.query_row(
-                "SELECT incarnation, envelope FROM credentials WHERE credential_id = ?1 AND record_version = ?2",
-                rusqlite::params![credential_id, current.record_version as i64],
-                |row| Ok((row.get(0)?, row.get(1)?)),
-            ).optional()?;
-            let Some((incarnation, existing)) = existing else {
-                return Ok(Err(StoreOpError::CasMismatch));
-            };
+            if existing_record.kind != incoming.kind {
+                return Ok(Err(StoreOpError::KindMismatch {
+                    credential_id: credential_id.to_owned(), stored_kind: existing_record.kind,
+                }));
+            }
+            let mut record = incoming;
+            retain_detected_plan(&mut record, Some(&existing_record));
+            push_key::keep_root_of_same_key(&mut record, &existing_record);
+            let next_version = (current_version as u64).saturating_add(1);
+            record.record_version = next_version;
+            if let Err(error) = self.check_replacement_overwrite_tx(tx, credential_id, Some(&existing_record), &record)? {
+                return Ok(Err(error));
+            }
+            if state != RecordState::Active {
+                return Ok(Err(StoreOpError::NeedsReauth));
+            }
             if mcp_login_id_in_use(tx, credential_id, &record, ctx.op)? {
                 return Ok(Err(StoreOpError::McpIdInUse));
             }
-            let existing_record = match Self::check_replacement_kind(&self.key, credential_id, current.record_version as i64, &existing, record.kind) {
-                Ok(Some(record)) => record,
-                Ok(None) => return Ok(Err(StoreOpError::CasMismatch)),
+            let blob = match self.seal_record(credential_id, &record) {
+                Ok(blob) => blob,
                 Err(error) => return Ok(Err(error)),
             };
             if matches!(review, SyncChangeReview::MarkThisComputerOnly) {
@@ -1317,7 +1344,7 @@ impl EncryptedStore {
                     key_id_hex,
                     blob,
                     now,
-                     current.record_version as i64
+                     current_version
                 ],
             )?;
             let mut pins = FlowPinReplacement::default();
@@ -1351,7 +1378,7 @@ impl EncryptedStore {
                     tx,
                     &audit_key,
                     credential_id,
-                    Some(&current),
+                    Some(&existing_record),
                     &record,
                     ctx,
                 )?;
@@ -1515,7 +1542,14 @@ impl EncryptedStore {
                     return Ok(Err(StoreOpError::OwnClientIdInUse));
                 };
                 if let Err(error) = merge_own_client_login(
-                    credential_id, &mut sealed, Some(previous), login.replace_account,
+                    credential_id, &mut sealed, Some(previous), login.replace_account, |previous| {
+                        if self.can_inherit_replacement_token_tx(tx, credential_id, previous)
+                            .map_err(|error| StoreOpError::Store(error.to_string()))? {
+                            Ok(())
+                        } else {
+                            Err(StoreOpError::NeedsReauth)
+                        }
+                    },
                 ) {
                     return Ok(Err(error));
                 }
@@ -1569,6 +1603,9 @@ impl EncryptedStore {
             retain_detected_plan(&mut sealed, existing_record.as_ref());
             if let Some(stored) = existing_record.as_ref() {
                 push_key::keep_root_of_same_key(&mut sealed, stored);
+            }
+            if let Err(error) = self.check_replacement_overwrite_tx(tx, credential_id, existing_record.as_ref(), &sealed)? {
+                return Ok(Err(error));
             }
             if matches!(review, SyncChangeReview::MarkThisComputerOnly) {
                 if let Err(error) = self.mark_credential_write_tx(tx, credential_id, &sealed, ctx)? {
@@ -1661,6 +1698,31 @@ impl EncryptedStore {
         }
     }
 
+    fn check_replacement_overwrite_tx(
+        &self,
+        tx: &rusqlite::Transaction<'_>,
+        credential_id: &str,
+        previous: Option<&VaultRecord>,
+        next: &VaultRecord,
+    ) -> rusqlite::Result<Result<(), StoreOpError>> {
+        use super::login_moves::{check_movable, retains_sign_in_id};
+
+        if check_movable(next).is_err() {
+            // Even a non-login write can erase the last chance to recover the token
+            // of a row that was unreadable at the transition.
+            if previous.is_none_or(|record| check_movable(record).is_ok()) {
+                self.backfill_replacement_fingerprints_tx(tx, Some(credential_id))?;
+            }
+            return Ok(Ok(()));
+        }
+        let retained_id = if retains_sign_in_id(previous, next) {
+            self.replacement_sign_in_id(tx, credential_id)?
+        } else {
+            None
+        };
+        self.check_replacement_login_write_tx(tx, next, retained_id.as_deref())
+    }
+
     pub fn replace_login_key_reviewed(
         &self,
         id: &str,
@@ -1722,8 +1784,9 @@ impl EncryptedStore {
     /// record's lifecycle state. The envelope must be re-sealed, so `record_version`
     /// advances and lets consumers treat the identity update as fresh record metadata.
     /// This opens the envelope without the normal serving-state gate: identity is safe
-    /// to correct on `needs_reauth` or `retired` records, but an undecryptable record
-    /// cannot be labelled because there is no trustworthy material to preserve.
+    /// to correct on `needs_reauth` or `retired` records unless the sign-in is blocked
+    /// by computer replacement. An undecryptable record cannot be labelled because
+    /// there is no trustworthy material to preserve.
     pub fn set_identity_audited(
         &self,
         credential_id: &str,
@@ -1777,6 +1840,15 @@ impl EncryptedStore {
             let mut updated = record.clone().with_identity(identity.clone());
             retain_detected_plan(&mut updated, Some(&record));
             updated.record_version = next_version;
+            if super::login_moves::check_movable(&updated).is_ok() {
+                let id = self.replacement_sign_in_id(tx, credential_id)?;
+                if let Err(error) =
+                    self.check_replacement_login_write_tx(tx, &updated, id.as_deref())?
+                {
+                    *typed_error.borrow_mut() = Some(error);
+                    return Err(rusqlite::Error::InvalidQuery);
+                }
+            }
             let payload_hash_hex = hex32(&audit::payload_fingerprint(
                 &audit_key,
                 updated.payload.expose(),
@@ -2825,6 +2897,24 @@ pub(super) fn remove_credential_rows_tx(
     tx: &rusqlite::Transaction<'_>,
     credential_id: &str,
 ) -> rusqlite::Result<Option<usize>> {
+    let existing: Option<(i64, Vec<u8>)> = tx
+        .query_row(
+            "SELECT record_version, envelope FROM credentials WHERE credential_id = ?1",
+            [credential_id],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()?;
+    if let Some((version, envelope)) = existing {
+        let record = open_credential_read_only(&store.key, credential_id, version, &envelope)
+            .ok()
+            .and_then(|bytes| VaultRecord::decode(&bytes).ok());
+        if record
+            .as_ref()
+            .is_none_or(|record| super::login_moves::check_movable(record).is_ok())
+        {
+            store.backfill_replacement_fingerprints_tx(tx, Some(credential_id))?;
+        }
+    }
     // Count before deleting the parent: foreign-key cascades may remove the rows.
     let categories: usize = tx.query_row(
         "SELECT COUNT(*) FROM credential_categories WHERE credential_id = ?1",
@@ -3109,6 +3199,28 @@ impl EncryptedStore {
                 TokenKeyFields::Open => true,
                 TokenKeyFields::Unreadable => return Ok(Ok(false)),
             };
+            let row: Option<(i64, Vec<u8>)> = tx
+                .query_row(
+                    "SELECT record_version, envelope FROM credentials WHERE credential_id = ?1",
+                    [credential_id],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )
+                .optional()?;
+            if let Some(record) = row
+                .and_then(|(version, blob)| {
+                    open_credential_read_only(&self.key, credential_id, version, &blob)
+                        .ok()
+                        .and_then(|bytes| VaultRecord::decode(&bytes).ok())
+                })
+                .filter(|record| super::login_moves::check_movable(record).is_ok())
+            {
+                let id = self.replacement_sign_in_id(tx, credential_id)?;
+                if let Err(error) =
+                    self.check_replacement_login_write_tx(tx, &record, id.as_deref())?
+                {
+                    return Ok(Err(error));
+                }
+            }
             // The state predicate is IN the UPDATE, so the guard cannot be defeated by a
             // concurrent writer between a read and a write.
             let n = tx.execute(

@@ -1338,56 +1338,8 @@ fn only_other_tokens_from_outside_give_a_sign_in_a_new_name() {
     }
 }
 
-/// A new statement that puts another record in the place of a stored one fails here, so
-/// that its author decides: does it store a login's tokens from outside? Then it calls
-/// `note_replaced_login_tx`. If not, count it below and say why.
-#[test]
-fn every_statement_that_replaces_a_stored_record_is_known() {
-    let known = [
-        // Seals the same record with another master key.
-        ("store.rs", 1),
-        // The two replacing writers call it. The others change an identity, replace a
-        // deposited cookie, and stand in for a damaged file in tests.
-        ("store_credentials.rs", 5),
-        // Identity and plan that a provider reported.
-        ("store_detected_plan.rs", 1),
-        // A transferred static key, and this vault's own transfer key.
-        ("store_federation.rs", 2),
-        // Keys of the vault, and an App's key material. None is a login that moves.
-        ("store_fleet.rs", 1),
-        ("store_github_app.rs", 1),
-        ("store_token_keys.rs", 1),
-        ("sync_key.rs", 1),
-        // The renewal itself.
-        ("store_refresh.rs", 1),
-        // Synced keys. Logins never sync.
-        ("store_sync_live.rs", 1),
-    ];
-    let mut found = BTreeMap::new();
-    let source = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
-    for entry in std::fs::read_dir(source).unwrap() {
-        let path = entry.unwrap().path();
-        let name = path.file_name().unwrap().to_string_lossy().into_owned();
-        if !name.ends_with(".rs") || name.ends_with("tests.rs") {
-            continue;
-        }
-        let text = std::fs::read_to_string(&path).unwrap().replace("\\\n", " ");
-        let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
-        let count = ["UPDATE credentials SET ", "INSERT INTO credentials ("]
-            .iter()
-            .flat_map(|start| text.split(start).skip(1))
-            .filter(|rest| {
-                let statement = rest.split('"').next().unwrap();
-                statement.contains("envelope = ?") || statement.contains("envelope = excluded")
-            })
-            .count();
-        if count > 0 {
-            found.insert(name, count);
-        }
-    }
-    let known: BTreeMap<String, usize> = known.map(|(name, count)| (name.into(), count)).into();
-    assert_eq!(found, known);
-}
+#[path = "store_credential_writer_inventory_tests.rs"]
+mod writer_inventory;
 
 /// The renewal token that is on its way can't come back into use by storing it again.
 #[test]

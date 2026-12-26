@@ -768,6 +768,9 @@ pub(super) fn cmd_events(global: &GlobalArgs, args: &[String]) -> Result<(), Cli
         .transpose()
         .map_err(|e| CliError::Usage(format!("--limit not an integer: {e}")))?
         .unwrap_or(20);
+    if limit == 0 {
+        return Err(CliError::Usage("--limit must be at least 1".into()));
+    }
 
     let db = store_path(global);
     if !db.exists() {

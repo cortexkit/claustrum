@@ -2422,7 +2422,7 @@ fn help_verb(verb: &str) -> String {
         "events" => {
             "ck auth events [--limit <N>]\n\
              \n\
-             \x20 --limit <N>  maximum recent events to print; defaults to 20\n\
+             \x20 --limit <N>  print at most this many events, at least 1; defaults to 20\n\
              \n\
              NOTES\n\
              Print recent authentication events: why a credential stopped working. Records a\n\

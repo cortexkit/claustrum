@@ -205,7 +205,7 @@ fn filed_after_last_recovery(conn: &Connection, request_id: &str) -> rusqlite::R
 }
 
 /// The millisecond time in the first ten characters of a request id, which is a ULID.
-pub(in crate::store) fn request_time_ms(request_id: &str) -> Option<i64> {
+fn request_time_ms(request_id: &str) -> Option<i64> {
     if !valid_ulid(request_id) {
         return None;
     }

@@ -52,9 +52,9 @@ pub use use_secret::{
 mod operator;
 #[path = "store_secret_ports.rs"]
 mod ports;
-pub(super) use ports::DayCardSenders;
 #[allow(unused_imports)]
 pub use operator::*;
+pub(super) use ports::DayCardSenders;
 
 fn next_secret_grant_id(tx: &rusqlite::Transaction<'_>, now: i64) -> rusqlite::Result<String> {
     let id =

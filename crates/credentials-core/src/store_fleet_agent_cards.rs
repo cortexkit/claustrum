@@ -329,16 +329,13 @@ pub(super) fn prepare(
                     settled_card_id IS NOT NULL
                FROM secret_agent_cards WHERE active=1 ORDER BY request_id",
         )?
-        .query_map(
-            params![asking.owner, asking.scope_ref, asking.kind],
-            |r| {
-                Ok(CountedCard {
-                    request_id: r.get(0)?,
-                    same_scope: r.get(1)?,
-                    answered: r.get(2)?,
-                })
-            },
-        )?
+        .query_map(params![asking.owner, asking.scope_ref, asking.kind], |r| {
+            Ok(CountedCard {
+                request_id: r.get(0)?,
+                same_scope: r.get(1)?,
+                answered: r.get(2)?,
+            })
+        })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     let gives_way = match records.vault().agent_card_asks.room(&open, now) {
         Ok(gives_way) => gives_way,

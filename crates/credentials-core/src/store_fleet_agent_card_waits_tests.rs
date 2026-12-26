@@ -39,7 +39,10 @@ fn feed_at(store: &EncryptedStore, record: Value, now: i64) {
 /// The paired phone's signed `duration` for the card, dated `issued`, as it arrives at `now`.
 fn answer_at(vault: &Vault, card_id: &str, body: &Value, duration: &str, issued: i64, now: i64) {
     let statement = local_statement(body);
-    let id = parsed(&statement)["request_id"].as_str().unwrap().to_owned();
+    let id = parsed(&statement)["request_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
     let signed = envelope_issued(&id, &statement, duration, &approver_fingerprint(), issued);
     let mut record = allow_record(card_id, &signed);
     if body["kind"] == "grant" {
@@ -168,7 +171,10 @@ fn a_use_finds_its_card_until_a_day_has_passed_and_after_a_restart() {
         vault = vault.restarted();
     }
     assert_ne!(waits_for(&vault, NOW + DAY).0, id);
-    assert_eq!(count(&vault.store, "SELECT COUNT(*) FROM secret_agent_cards"), 2);
+    assert_eq!(
+        count(&vault.store, "SELECT COUNT(*) FROM secret_agent_cards"),
+        2
+    );
 }
 
 /// Approvals went back to an earlier copy of its store. The card is sent again as it was.
@@ -377,7 +383,7 @@ async fn the_oldest_card_that_no_call_waited_for_during_30_seconds_gives_way() {
         .enumerate()
     {
         store
-            .claim_agent_card_filing(id, NOW, false, false, false)
+            .claim_agent_card_filing(id, NOW, false, false)
             .unwrap()
             .unwrap();
         store
@@ -391,7 +397,9 @@ async fn the_oldest_card_that_no_call_waited_for_during_30_seconds_gives_way() {
     // Step 0 has just been asked for again, so step 1 is the oldest that nobody waits for.
     assert_eq!(ask(0, 8, 21), open);
     let steps = |expected: &[&str]| assert_eq!(open_steps(&store), expected);
-    steps(&["H1.0", "H0.0", "H0.2", "H0.3", "H0.4", "H0.5", "H0.6", "H0.7", "H0.8"]);
+    steps(&[
+        "H1.0", "H0.0", "H0.2", "H0.3", "H0.4", "H0.5", "H0.6", "H0.7", "H0.8",
+    ]);
     // Approvals gets its card back, as one that is over.
     assert_eq!(store.agent_card_withdrawals(NOW + 21).unwrap(), ["card-2"]);
 
@@ -410,11 +418,15 @@ async fn the_oldest_card_that_no_call_waited_for_during_30_seconds_gives_way() {
     let answer = envelope(&id, &statement, "once", &approver_fingerprint());
     feed(&store, allow_record("card-3", &answer));
     assert_eq!(ask(0, 9, 22), open);
-    steps(&["H1.0", "H0.0", "H0.2", "H0.4", "H0.5", "H0.6", "H0.7", "H0.8", "H0.9"]);
+    steps(&[
+        "H1.0", "H0.0", "H0.2", "H0.4", "H0.5", "H0.6", "H0.7", "H0.8", "H0.9",
+    ]);
 
     // The request that gave way gets a new card when its program asks again.
     assert_eq!(ask(0, 1, 23), open);
-    steps(&["H1.0", "H0.0", "H0.2", "H0.5", "H0.6", "H0.7", "H0.8", "H0.9", "H0.1"]);
+    steps(&[
+        "H1.0", "H0.0", "H0.2", "H0.5", "H0.6", "H0.7", "H0.8", "H0.9", "H0.1",
+    ]);
 }
 
 /// Eight open cards of one scope that nobody asks for again, in a vault that has been running
@@ -472,8 +484,8 @@ async fn no_card_gives_way_during_two_minutes_after_a_start() {
     let now = passes(&vault, NOW, 60_000).await;
     let vault = vault.restarted();
     // The first pass after the start sees the cards, whenever they were filed.
-    vault.store.unasked_agent_cards(now + HOUR).unwrap();
-    let now = passes(&vault, now + HOUR, 119_999).await;
+    vault.store.unasked_agent_cards(now + 3 * MINUTE).unwrap();
+    let now = passes(&vault, now + 3 * MINUTE, 119_999).await;
     assert!(!ninth_gets_a_card(&vault, now));
     let now = passes(&vault, now, 1).await;
     assert!(ninth_gets_a_card(&vault, now));
@@ -487,7 +499,8 @@ async fn no_card_gives_way_during_two_minutes_after_the_computer_woke_up() {
         (60_000, false, false),
         (60_001, false, true),
         (60_001, true, true),
-        (8 * HOUR, false, true),
+        // Longer than the pause, and shorter than the ten minutes of these cards.
+        (5 * MINUTE, false, true),
     ] {
         let vault = eight_cards("card-gives-way-wake", 120_000).await;
         let now = passes(&vault, NOW, 60_000).await + slept;

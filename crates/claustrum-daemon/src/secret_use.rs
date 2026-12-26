@@ -954,10 +954,9 @@ fn parse_value_use(
     let invalid = |error: ValidationError| {
         let (answer, detail) = match error {
             ValidationError::InvalidParams => (UseAnswer::InvalidParams, "grammar"),
-            ValidationError::LimitExceeded => (
-                UseAnswer::Reply(SecretError::LimitExceeded.body()),
-                "limit",
-            ),
+            ValidationError::LimitExceeded => {
+                (UseAnswer::Reply(SecretError::LimitExceeded.body()), "limit")
+            }
         };
         Unparsed {
             refused: answer.into(),

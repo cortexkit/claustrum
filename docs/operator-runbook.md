@@ -1089,6 +1089,18 @@ message or the audit payload.
 tells the sending module where to put the key (`authorization_bearer`, `header:<name>`,
 `query:<name>`, `json_pointer:<pointer>`) and it takes no part in matching the call.
 
+**How long a question waits.** A worker's question about an API key or a login stays open for 24
+hours, and "once" then ends 10 minutes after the yes. A Fonso's own question, which also offers
+to allow the secret for longer, stays open for 10 minutes: the hour of its choice "For an hour"
+begins with the card. Questions for SSH, `sudo` and the deletion of a secret end after 10 minutes
+too. A vault that [hasn't moved to fleet permissions](#switching-secret-permissions) lets Code
+Tools show the card. Its questions stay open for a day only with a Code Tools that declares
+`secret-card-day/v1`.
+
+One conversation can have 8 open questions, and the vault 256. After the move the vault takes
+back the oldest one that no program has asked for during 30 seconds when a new one comes. Before
+the move it refuses the new one with `pending_limit` until one is answered or ends.
+
 Names are 1 to 64 bytes of `A-Z a-z 0-9 . _ -`, starting with a letter or digit, and they
 are **create-only**: a second `put` of a name is refused, whether the existing row is
 active or `corrupt`, because silently replacing a record a Fonso already holds a grant to
@@ -1172,8 +1184,8 @@ computer applies (`fleet`). It is one-way.
 nothing away from anybody, so the running vault moves it without a command and without a
 card. It waits until:
 
-- no secret permission from before the move is left, no secret request is open, and no
-  switch by command is in progress;
+- no secret permission from before the move is left, no secret request is open (one can wait
+  for a day), and no switch by command is in progress;
 - GitHub bots get their permissions from approval cards (a new vault starts that way);
 - `secrets_sync` is on;
 - Agents and Projects has named your group of computers, and Connected Devices has

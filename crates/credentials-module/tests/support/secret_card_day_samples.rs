@@ -99,8 +99,22 @@ async fn late_yes(case: &str, serial: u8, duration: &str, after: i64, lasts: i64
 async fn secret_card_day_samples_are_pinned() {
     let cases = [
         late_yes("once_after_five_hours", 1, "once", 5 * HOUR_MS, 600_000).await,
-        late_yes("for_a_day_after_five_hours", 2, "session", 5 * HOUR_MS, DAY_MS).await,
-        late_yes("once_in_the_last_millisecond", 3, "once", DAY_MS - 1, 600_000).await,
+        late_yes(
+            "for_a_day_after_five_hours",
+            2,
+            "session",
+            5 * HOUR_MS,
+            DAY_MS,
+        )
+        .await,
+        late_yes(
+            "once_in_the_last_millisecond",
+            3,
+            "once",
+            DAY_MS - 1,
+            600_000,
+        )
+        .await,
     ];
     crate::phone_sample_pin::pin(SET, "CK_EMIT_SECRET_VECTORS", &json!({"cases":cases}));
 }
@@ -150,8 +164,7 @@ fn requested_at_ms(reply: &Value) -> i64 {
 /// leaves its card open after its call gets a request for a day.
 #[tokio::test]
 async fn a_request_whose_card_the_module_files_waits_a_day_only_if_the_module_declares_it() {
-    let provides =
-        |module: &str, provides: &[&str]| json!({"module_id":module, "capabilities":{"provides":provides}});
+    let provides = |module: &str, provides: &[&str]| json!({"module_id":module, "capabilities":{"provides":provides}});
     let day = "secret-card-day/v1";
     let ten_minutes = 600_000;
     for (catalog, wait) in [
@@ -159,7 +172,11 @@ async fn a_request_whose_card_the_module_files_waits_a_day_only_if_the_module_de
         (vec![provides("aft", &["other/v1"])], ten_minutes),
         // Another module's word says nothing about this one.
         (
-            vec![provides("aft", &[]), provides("cerebellum", &[day]), provides("cingulate", &[day])],
+            vec![
+                provides("aft", &[]),
+                provides("cerebellum", &[day]),
+                provides("cingulate", &[day]),
+            ],
             ten_minutes,
         ),
         (vec![], ten_minutes),

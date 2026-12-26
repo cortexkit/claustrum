@@ -181,7 +181,10 @@ impl EncryptedStore {
         let now = Instant::now();
         let mut unasked = Vec::new();
         for (request_id, card_id) in open {
-            let ask = asks.cards.entry(request_id.clone()).or_insert_with(Ask::now);
+            let ask = asks
+                .cards
+                .entry(request_id.clone())
+                .or_insert_with(Ask::now);
             if let Some(card_id) = card_id.filter(|_| ask.unasked(now)) {
                 unasked.push(UnaskedAgentCard {
                     request_id,

@@ -13,7 +13,7 @@ use serde_json::{json, Value};
 #[path = "store_secret_approval_fleet.rs"]
 mod fleet;
 pub(super) use fleet::{
-    key_may_answer, record_counting_keys, record_entry_filing, request_time_ms, requested_at_ms,
+    key_may_answer, record_counting_keys, record_entry_filing, requested_at_ms,
 };
 
 /// THRESHOLD: how long a reply that granted something outlives the last request it answered,

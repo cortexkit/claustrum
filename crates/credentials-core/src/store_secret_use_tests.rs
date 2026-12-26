@@ -402,7 +402,11 @@ async fn a_forwarded_request_waits_a_day_only_for_a_module_whose_card_does() {
     // What the module of another computer does with its card isn't known here.
     store.set_day_card_senders(vec![SecretSender::Aft]);
     let forwarded = store
-        .secret_use_from(&call(), "fed-computer:11111111111111111111111111111111", || NOW)
+        .secret_use_from(
+            &call(),
+            "fed-computer:11111111111111111111111111111111",
+            || NOW,
+        )
         .unwrap();
     assert_eq!(ends(&forwarded.reply), SECRET_PENDING_LIFETIME_LIMIT_MS);
 }

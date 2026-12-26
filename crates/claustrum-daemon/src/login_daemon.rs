@@ -1410,14 +1410,7 @@ pub(crate) fn provider_to_start(id: &str, refresh_adapter: &str) -> Option<&'sta
     startable.then_some(provider.key)
 }
 
-/// The `login.providers` reply, sorted by id. Token-key entries use `key.create`;
-/// the other entries can start with their own provider key and default id.
-///
-/// Each login or API-key entry is probed with `resolve`, so the list cannot offer
-/// an entry the start would refuse. An entry is listed only when the probe selects that
-/// entry itself in its own kind of session (a key session for an API-key entry, a
-/// browser or device login for a login entry); a provider key both tables share must
-/// not list one table's entry because the other table's resolved.
+#[cfg(test)]
 pub(crate) fn providers() -> Value {
     providers_with_media_choice(MediaKeysForNewKeys::Automatic)
 }
@@ -1444,7 +1437,14 @@ pub(crate) fn advertise_media_choice(
     row
 }
 
-/// See [`providers`].
+/// The `login.providers` reply, sorted by id. Token-key entries use `key.create`;
+/// the other entries can start with their own provider key and default id.
+///
+/// Each login or API-key entry is probed with `resolve`, so the list cannot offer
+/// an entry the start would refuse. An entry is listed only when the probe selects that
+/// entry itself in its own kind of session (a key session for an API-key entry, a
+/// browser or device login for a login entry); a provider key both tables share must
+/// not list one table's entry because the other table's resolved.
 pub(crate) fn providers_with_media_choice(setting: MediaKeysForNewKeys) -> Value {
     let sessions = LoginSessions::default();
     let probe = |provider: &str, id: &str, account_id: Option<String>| {

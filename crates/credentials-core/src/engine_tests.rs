@@ -5,6 +5,8 @@
 //! visible). The REAL kill-9 SIGKILL harness lives in a separate, feature-gated
 //! integration test; this file proves the logic deterministically in-process.
 
+#[path = "engine_early_renewal_tests.rs"]
+mod early_renewal_tests;
 #[path = "refresh_adapters/meta/engine_tests.rs"]
 mod meta_tests;
 

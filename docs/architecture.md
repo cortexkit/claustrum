@@ -144,8 +144,12 @@ silently dead token.
 The same intent gate applies without a restart: reads first check for an intent
 without taking the per-credential lock. Fresh reads with no intent serve without
 that lock. Reads that observe an intent or need a refresh take the lock, reread the
-record and recheck the intent. If a failed commit leaves an intent after the previous
-holder exits, the credential is unservable (`needs_reauth`), even when its stored
+record and recheck the intent, with one exception. A token served to another computer
+that ends within 7 minutes is renewed early, in the background
+(`RefreshEngine::renew_ahead`). While that renewal runs, its intent is known to be its
+own, and a read that needs no refresh is served the stored token at once
+(`a_read_during_an_early_renewal_gets_the_old_token_at_once`). If a failed commit
+leaves an intent after the previous holder exits, the credential is unservable (`needs_reauth`), even when its stored
 access token is still fresh. The engine does not repeat the rotating exchange or
 overwrite the unresolved intent. Boot reconciliation uses the rules above; an
 operator replacement can also clear the intent by atomically installing new material.

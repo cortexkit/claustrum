@@ -22,6 +22,10 @@
 //!   no larger than the fetch's, keyed on (id, incarnation, cache generation). The
 //!   generation moves on every failure report and every applied verdict that is not
 //!   `active`, so no read joins a fetch started before either.
+//! - **One repeated question.** When the home answers `home_unavailable`, the fetch asks it
+//!   once more inside the same budget: a home whose provider needed longer than the home
+//!   may take has the new token a moment later. No other answer is asked about again, and
+//!   the fetch still has one sequence number and one result.
 //! - **Result ordering.** Each fetch takes a sequence number when it is sent. The last
 //!   fetch outcome moves only forward in sequence; the authoritative fields (the
 //!   home's description, the state, the unresolved report and the cache) move only for
@@ -889,8 +893,9 @@ impl RemoteReader {
     }
 
     /// Serve a consumer's read of the remote record `record`, already authorized by
-    /// the caller's grants. At most one home fetch is made for this call, and the call
-    /// finishes inside the consumer-facing deadline.
+    /// the caller's grants. At most one home fetch is made for this call, which asks the
+    /// home a second time only after `home_unavailable`, and the call finishes inside the
+    /// consumer-facing deadline.
     pub async fn get(
         self: &Arc<Self>,
         record: &RemoteRecord,
@@ -1041,11 +1046,7 @@ impl RemoteReader {
         let reader = &lease.reader;
         let t0_mono = (reader.mono)();
         let t0_wall = (reader.wall)();
-        let fetched =
-            match tokio::time::timeout_at(budget, reader.fetch(&record, demand, budget)).await {
-                Ok(fetched) => fetched,
-                Err(_) => Fetched::Failed(Failure::home_unreachable()),
-            };
+        let fetched = reader.fetch(&record, demand, budget).await;
         let result = Arc::new(FlightResult {
             fetched,
             t0_mono,
@@ -1248,7 +1249,7 @@ impl RemoteReader {
         }
     }
 
-    /// Fetch a token for `record` from its home.
+    /// Fetch a token for `record` from its home, within `budget`.
     async fn fetch(
         &self,
         record: &RemoteRecord,
@@ -1265,10 +1266,11 @@ impl RemoteReader {
     }
 
     /// `remote add`'s one home fetch, for an id this vault does not hold yet: the same
-    /// request, opening and reply validation a read makes, against `home`'s announced
-    /// key, within `budget`. Writes nothing (no record, no outcome, no diagnostic); the
-    /// caller stores the returned description only once it has it. The token in the
-    /// reply is dropped here and never leaves this function.
+    /// request (repeated once after `home_unavailable`), opening and reply validation a
+    /// read makes, against `home`'s announced key, within `budget`. Writes nothing (no
+    /// record, no outcome, no diagnostic); the caller stores the returned description only
+    /// once it has it. The token in the reply is dropped here and never leaves this
+    /// function.
     pub async fn fetch_for_add(
         &self,
         credential_id: &str,
@@ -1294,6 +1296,9 @@ impl RemoteReader {
         })
     }
 
+    /// One fetch, ending at `budget` at the latest. A home that answers
+    /// `home_unavailable` is asked a second time, with the same request; that is still one
+    /// fetch with one result.
     async fn fetch_inner(
         &self,
         credential_id: &str,
@@ -1302,11 +1307,15 @@ impl RemoteReader {
         budget: tokio::time::Instant,
     ) -> Result<TokenReply, Failure> {
         let store = Arc::clone(&self.store);
-        let (self_id, pem, key_id) = tokio::task::spawn_blocking(move || Self::own_setup(&store))
+        let setup = async {
+            let own = tokio::task::spawn_blocking(move || Self::own_setup(&store))
+                .await
+                .map_err(|_| Failure::store_error())??;
+            Ok::<_, Failure>((own, self.home_key_for_token(home, budget).await?))
+        };
+        let ((self_id, pem, key_id), home_key) = tokio::time::timeout_at(budget, setup)
             .await
-            .map_err(|_| Failure::store_error())??;
-        let client = self.outbound.get().ok_or_else(Failure::home_unreachable)?;
-        let home_key = self.home_key_for_token(home, budget).await?;
+            .map_err(|_| Failure::home_unreachable())??;
         let nonce = random_nonce().ok_or_else(Failure::store_error)?;
         let aad = serde_json::to_string(&TokenAad {
             credential_id,
@@ -1316,23 +1325,31 @@ impl RemoteReader {
             recipient_key_id: &key_id,
         })
         .map_err(|_| Failure::store_error())?;
-        let left = Self::left(budget).ok_or_else(Failure::home_unreachable)?;
-        let reply = client
-            .call(
-                &home_route_key(home),
-                RouteCall {
-                    target: management_surface(&fed_provider_module(home)),
-                    prelude: None,
-                    request: json!({
-                        "method": OP_REMOTE_TOKEN,
-                        "params": { "aad": aad, "min_ttl_ms": demand },
-                    }),
-                },
-                left,
-            )
-            .await
-            .map_err(map_outbound_error)?;
-        self.classify_reply(&reply, &aad, pem.expose(), &home_key.public, home, &self_id)
+        let request = json!({
+            "method": OP_REMOTE_TOKEN,
+            "params": { "aad": aad, "min_ttl_ms": demand },
+        });
+        let mut unavailable = false;
+        let asked = self.ask_home(home, &request, budget, |outcome| {
+            let again = !unavailable && home_answered_unavailable(outcome);
+            unavailable |= again;
+            again
+        });
+        let outcome = match tokio::time::timeout_at(budget, asked).await {
+            Ok(outcome) => outcome.map_err(map_outbound_error),
+            Err(_) => Err(Failure::home_unreachable()),
+        };
+        let fetched = outcome.and_then(|reply| {
+            self.classify_reply(&reply, &aad, pem.expose(), &home_key.public, home, &self_id)
+        });
+        match fetched {
+            // The second question got no answer, so the home's first one stands: it was
+            // reached, and it said that it could not finish.
+            Err(failure) if unavailable && failure.refusal.code == "home_unreachable" => {
+                Err(Failure::home_unavailable())
+            }
+            fetched => fetched,
+        }
     }
 
     /// Turn the home's answer into a validated reply or a consumer-table row.
@@ -1655,10 +1672,10 @@ impl RemoteReader {
 const _: () =
     assert!((SECRET_FORWARD_DEADLINE.as_millis() as i64) < SECRET_RELEASE_RECEIPT_LIFETIME_MS);
 
-/// The pause before a forwarded secret call is retried after a transport fault, so a
-/// home that is restarting is not called in a tight loop. A retry is made only while
-/// at least this much of the call's budget is left.
-const SECRET_FORWARD_RETRY_PAUSE: Duration = Duration::from_millis(100);
+/// The pause before the home is asked the same question again, so a home that is
+/// restarting or still renewing is not called in a tight loop. The question is repeated
+/// only while more than this is left of the call's budget.
+pub const HOME_RETRY_PAUSE: Duration = Duration::from_millis(100);
 
 /// A secret call a local sender made on this vault while its secret home is another
 /// member. The sender was admitted by this vault, exactly as for a local call; the
@@ -1858,8 +1875,19 @@ fn classify_secret_refusal(reply: &Value, home: &str, self_id: &str) -> SecretFa
     }
 }
 
-/// Whether a home call's outcome is a transport fault worth one more try with the
-/// same request bytes: the home could not be reached, or it could not finish a lookup.
+/// Whether the home itself answered that it could not finish in its time.
+fn home_answered_unavailable(outcome: &Result<Value, OutboundError>) -> bool {
+    outcome.as_ref().is_ok_and(|reply| {
+        reply
+            .get("error")
+            .and_then(|error| error.get("code"))
+            .and_then(Value::as_str)
+            == Some("home_unavailable")
+    })
+}
+
+/// Whether a forwarded secret call's outcome is a transport fault worth one more try with
+/// the same request bytes: the home could not be reached, or it could not finish a lookup.
 fn retryable(outcome: &Result<Value, OutboundError>) -> bool {
     match outcome {
         Err(OutboundError::Unavailable(_)) => true,
@@ -1867,11 +1895,7 @@ fn retryable(outcome: &Result<Value, OutboundError>) -> bool {
             map_frame_code(code).refusal.code == "home_unreachable"
         }
         Ok(reply) => {
-            reply
-                .get("error")
-                .and_then(|error| error.get("code"))
-                .and_then(Value::as_str)
-                == Some("home_unavailable")
+            home_answered_unavailable(outcome)
                 || reply
                     .get("code")
                     .and_then(Value::as_str)
@@ -2186,16 +2210,37 @@ impl RemoteReader {
         }
     }
 
-    /// Send `request` to the home, retrying a transport fault with the same request
-    /// bytes while `budget` allows. The last outcome is returned as it is.
+    /// Send a forwarded secret call to the home, retrying a transport fault while
+    /// `budget` allows.
     async fn call_home(
         &self,
         home: &str,
         request: &Value,
         budget: tokio::time::Instant,
     ) -> Result<Value, SecretFault> {
+        self.ask_home(home, request, budget, retryable)
+            .await
+            .map_err(|error| match error {
+                OutboundError::ModuleRefused { ref code, .. } if code == "invalid_params" => {
+                    SecretFault::InvalidParams
+                }
+                _ => map_outbound_error(error).into(),
+            })
+    }
+
+    /// Send `request` to the home, and the same request bytes again after
+    /// [`HOME_RETRY_PAUSE`] while `again` says so for the outcome and `budget` has room.
+    /// The last outcome is returned as it is.
+    async fn ask_home(
+        &self,
+        home: &str,
+        request: &Value,
+        budget: tokio::time::Instant,
+        mut again: impl FnMut(&Result<Value, OutboundError>) -> bool + Send,
+    ) -> Result<Value, OutboundError> {
         loop {
-            let left = Self::left(budget).ok_or_else(Failure::home_unreachable)?;
+            let left = Self::left(budget)
+                .ok_or_else(|| OutboundError::Unavailable("no time left for the home".into()))?;
             let outcome = self
                 .call_route(
                     &home_route_key(home),
@@ -2207,16 +2252,11 @@ impl RemoteReader {
                     left,
                 )
                 .await;
-            let room = Self::left(budget).is_some_and(|left| left > SECRET_FORWARD_RETRY_PAUSE);
-            if !retryable(&outcome) || !room {
-                return outcome.map_err(|error| match error {
-                    OutboundError::ModuleRefused { ref code, .. } if code == "invalid_params" => {
-                        SecretFault::InvalidParams
-                    }
-                    _ => map_outbound_error(error).into(),
-                });
+            let room = Self::left(budget).is_some_and(|left| left > HOME_RETRY_PAUSE);
+            if !room || !again(&outcome) {
+                return outcome;
             }
-            tokio::time::sleep(SECRET_FORWARD_RETRY_PAUSE).await;
+            tokio::time::sleep(HOME_RETRY_PAUSE).await;
         }
     }
 }

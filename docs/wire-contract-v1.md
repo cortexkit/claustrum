@@ -3648,13 +3648,37 @@ request transmission; using that earlier origin errs on the side of shorter vali
 Cache residence is at most 300 s from that origin, shortened by
 `recheck_in_ms` when present. There is no cross-machine wall-clock comparison; consumer
 `expires_at_ms` is B's wall clock at that origin plus `expires_in_ms`. A fresh but insufficient
-reply is `ttl_unsatisfiable` after one home fetch. A still-servable cached token works during
-a partition; no-expiry tokens are still bounded by the 300 s residence cap.
+reply is `ttl_unsatisfiable` without another question to the home. A still-servable cached
+token works during a partition; no-expiry tokens are still bounded by the 300 s residence cap.
 
 B's forwarded read/report has a 2.5 s end-to-end budget including route open and flight
 wait; the home has 1.5 s including lookups/refresh. A timed-out refresh continues detached
 and persists rotated material; the next read can use it. Route failure/deadline drops the
 binding so the next call can reconnect. Outbound admin work shares one 10 s budget per op.
+
+**A repeated token question.** When the home answers `federation.remote_token` with the
+refusal `home_unavailable`, B sends the same request (same `aad` bytes) once more after
+100 ms, inside the budget it already has. A home whose provider needed a little longer than
+1.5 s has stored the new token by then. If the second question gets no answer in time, B's
+result is the first answer, `home_unavailable`. B never repeats a token question after
+anything else: another refusal, an Error frame, a route failure or a missing answer. Both
+questions are one fetch: one `last_fetch_outcome`, at most one diagnostic row, and one result
+for every read that joined it. `ck auth remote add` repeats its question the same way.
+Forwarded reports are never repeated.
+
+**Early renewal at the home.** After the home has answered `federation.remote_token` with a
+token that has less than 7 minutes left, it renews the login in the background, so B's next
+question finds the new token stored (B asks again within 5 minutes while the login is in
+use). The answer never waits for this, and its failure doesn't change the answer: the stored
+token stays in service, and a later question starts another try. The home starts no early
+renewal for a token it stored less than 7 minutes ago, for a login it can't renew (a
+long-lived Claude login, for example), or while one is already running for the login. The
+renewal uses the login's ordinary lock and durable intent, so one refresh token is never
+sent twice at the same time. While it runs, reads at the home and from other computers keep
+getting the old token at once; only a read that itself needs a new token (`force_refresh`, a
+larger `min_ttl_ms`, or a token reported as refused) waits for it and shares its result.
+Some providers end the old access token at that moment. A consumer then sees a 401 and
+reports it with the old `record_version`, which doesn't mark the new token.
 
 ### Remote verdicts and recovery
 

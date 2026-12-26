@@ -663,6 +663,35 @@ pub fn listed_auth_read_only(
     listed_auth_from_conn(&conn, key).map_err(map)
 }
 
+/// What `ck auth list --json` adds to a status report from the store itself.
+#[derive(Default)]
+pub struct ListedLocal {
+    pub auth: std::collections::BTreeMap<String, ListedAuth>,
+    /// The credentials that a person keeps on this computer only.
+    pub this_computer_only: std::collections::BTreeSet<String>,
+    pub sync: std::collections::BTreeMap<String, SyncRowInventory>,
+}
+
+/// [`listed_auth_read_only`] with the sync items of each credential and its mark for this
+/// computer only. All of it is read in one transaction: keeping a credential here removes its
+/// sync items without a new record version, so two reads could show it both ways at once.
+pub fn listed_local_read_only(
+    path: &std::path::Path,
+    key: &MasterKey,
+) -> Result<ListedLocal, StoreOpError> {
+    let map = |e: rusqlite::Error| StoreOpError::from(StoreError::Backend(e.to_string()));
+    let conn =
+        rusqlite::Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+            .map_err(map)?;
+    let tx = conn.unchecked_transaction().map_err(map)?;
+    Ok(ListedLocal {
+        auth: listed_auth_from_conn(&tx, key).map_err(map)?,
+        this_computer_only: this_computer_only::ids(&tx).map_err(map)?,
+        sync: sync::inventory_from_snapshot(&tx, key, sync::ConflictDomain::Credential)
+            .map_err(map)?,
+    })
+}
+
 fn listed_auth_from_conn(
     conn: &rusqlite::Connection,
     key: &MasterKey,

@@ -3,7 +3,7 @@
 use super::{
     admin_client, has_flag, optional, print_read_grants, resolve_data_dir, resolve_store_key,
     resolver, resolver_config, store_path, store_path_in, AdminOpBody, CliError, EncryptedStore,
-    GlobalArgs, ParsedOptions, StoreOpError, ADMIN_OP_SCHEMA_V1,
+    GlobalArgs, MasterKey, ParsedOptions, StoreOpError, ADMIN_OP_SCHEMA_V1,
 };
 use credentials_core::store::{StoreAuditCheckError, StoreDatabaseCheck};
 
@@ -898,7 +898,8 @@ pub(super) fn format_ts_ms(ts_ms: i64) -> String {
     format!("{year:04}-{month:02}-{d:02} {h:02}:{m:02}:{s:02}")
 }
 
-/// The report behind `ck auth list`, including which credentials stay on this computer only.
+/// The report behind `ck auth list` for a person, including which credentials stay on this
+/// computer only. With `--json`, [`inventory_json_rows`] reads that itself.
 fn request_list_report(
     global: &GlobalArgs,
 ) -> Result<(serde_json::Value, StoreSchemaVersion, bool), CliError> {
@@ -918,7 +919,7 @@ fn request_list_report(
 pub(super) fn cmd_list(global: &GlobalArgs, args: &[String]) -> Result<(), CliError> {
     if has_flag(args, "--json") {
         let (rows, store_schema) = consistent_json_rows(global, || {
-            let (result, store_schema, _) = request_list_report(global)?;
+            let (result, store_schema, _) = request_inventory_report(global, true)?;
             Ok((result, store_schema))
         })?;
         println!("{}", serde_json::json!({ "v": 1, "credentials": rows }));
@@ -984,7 +985,7 @@ const MAX_LIST_REREADS: usize = 3;
 /// come from the same `admin.status` report the human table renders, plus the
 /// `auth_method` derived below without exposing any payload.
 ///
-/// `read` gets that report. The report and the auth methods are read one after the other,
+/// `read` gets that report. The report and the rest of a row are read one after the other,
 /// so another command can change a row in between. Then everything is read again.
 fn consistent_json_rows(
     global: &GlobalArgs,
@@ -1010,6 +1011,9 @@ fn consistent_json_rows(
 ///
 /// `None` when a row was changed, replaced or removed after the report was made. Its auth
 /// method would then belong to another credential than the rest of the row.
+///
+/// The sync items and the mark for this computer only don't come from the report, but both
+/// from one reading of the store. They can change without a new version of the record.
 fn inventory_json_rows(
     result: &serde_json::Value,
     global: &GlobalArgs,
@@ -1021,11 +1025,12 @@ fn inventory_json_rows(
         credentials_core::store::charge_basis_inventory_read_only(&store_path(global))
             .unwrap_or_default();
     let now_ms = charge_basis_now();
-    let methods = if rows.is_empty() {
-        std::collections::BTreeMap::new()
+    let local = if rows.is_empty() {
+        credentials_core::store::ListedLocal::default()
     } else {
-        inventory_auth(global)?
+        read_inventory(global, credentials_core::store::listed_local_read_only)?
     };
+    let methods = &local.auth;
     let mut report_rows = result["credentials"].as_array().into_iter().flatten();
     let unchanged = report_rows.all(|row| {
         let id = row["id"].as_str();
@@ -1113,18 +1118,18 @@ fn inventory_json_rows(
                  if entry.is_some_and(|entry| entry["waiting_for_install"] == true) {
                      row["waiting_for_install"] = serde_json::json!(true);
                  }
-                 if entry.is_some_and(|entry| entry["this_computer_only"] == true) {
+                 if local.this_computer_only.contains(id) {
                      row["this_computer_only"] = serde_json::json!(true);
                  }
                 if let Some(gateway) = entry.filter(|row| row.get("base_url").is_some()) {
                     row["base_url"] = gateway["base_url"].clone();
                     row["headers"] = gateway["headers"].clone();
                 }
-                if let Some(conflict) = inventory_sync_conflict(entry) {
-                    row["sync_conflict"] = serde_json::json!(conflict);
-                }
-                if let Some(sync) = entry.and_then(|entry| entry.get("sync")) {
-                    row["sync"] = sync.clone();
+                if let Some(sync) = local.sync.get(id) {
+                    if let Some(conflict) = &sync.conflict {
+                        row["sync_conflict"] = serde_json::json!(conflict);
+                    }
+                    row["sync"] = serde_json::json!(sync.live);
                 }
                 row
             },
@@ -1329,6 +1334,13 @@ pub(super) fn print_unknown_charge_basis_note(global: &GlobalArgs, id: &str) {
 fn inventory_auth(
     global: &GlobalArgs,
 ) -> Result<std::collections::BTreeMap<String, credentials_core::store::ListedAuth>, CliError> {
+    read_inventory(global, credentials_core::store::listed_auth_read_only)
+}
+
+fn read_inventory<T>(
+    global: &GlobalArgs,
+    read: fn(&std::path::Path, &MasterKey) -> Result<T, StoreOpError>,
+) -> Result<T, CliError> {
     let db = store_path(global);
     if !db.exists() {
         return Err(CliError::Usage(format!(
@@ -1337,7 +1349,7 @@ fn inventory_auth(
         )));
     }
     let key = resolve_store_key(global)?;
-    credentials_core::store::listed_auth_read_only(&db, &key).map_err(|error| {
+    read(&db, &key).map_err(|error| {
         CliError::Usage(format!(
             "--json could not read auth_method from the store: {error}"
         ))
@@ -1834,7 +1846,7 @@ mod tests {
         let list = |changes: usize, change: &dyn Fn()| {
             let mut reads = 0;
             let rows = consistent_json_rows(&global, || {
-                let report = request_list_report(&global)?;
+                let report = request_inventory_report(&global, true)?;
                 reads += 1;
                 if reads <= changes {
                     change();
@@ -1877,6 +1889,103 @@ mod tests {
             .map(|row| row["id"].clone())
             .collect();
         assert_eq!(left, ["apikey:kept", "apikey:replaced"]);
+    }
+
+    #[test]
+    fn a_json_row_never_mixes_the_mark_for_this_computer_with_sync_items_of_another_moment() {
+        use super::super::{open_for_admin, run_args};
+        use credentials_core::{
+            admin_approval::ApprovalContext,
+            admin_ops::{apply, AdminOpBody, ADMIN_OP_SCHEMA_V2},
+            resolver::KeySource,
+            store::{SyncApplyOutcome, SyncReadContext},
+            test_support::TestTempDir,
+        };
+
+        let root = TestTempDir::new("list-json-kept-here");
+        let data_dir = root.join("vault");
+        let key_path = root.join("master.key");
+        run_args(
+            vec![
+                "bootstrap".into(),
+                "--data-dir".into(),
+                data_dir.display().to_string(),
+                "--key-path".into(),
+                key_path.display().to_string(),
+            ],
+            "test",
+        )
+        .unwrap();
+        let global = GlobalArgs {
+            data_dir,
+            key_source: KeySource::OperatorPath { path: key_path },
+            subc_conn: None,
+        };
+        let store = open_for_admin(&global, false).unwrap();
+        let id = "apikey:sync-listing";
+        let other = "a".repeat(32);
+        let list = serde_json::json!({
+            "kind": "list", "generation": "1", "notes": [],
+            "items": [{
+                "item_id": "1".repeat(32), "owner": other, "version": 1,
+                "name": {"domain": "credential", "id": id}, "created_at_ms": 1_700_000_000_000_i64,
+                "value": {"kind": "api_key", "payload": "Zml4dHVyZQ==", "provider_ids": []}
+            }],
+            "for_you": {"floor": "0", "held": [], "deleted": [], "regressed": [], "notes_done": []}
+        });
+        let context = SyncReadContext {
+            fingerprint: &other,
+            stream_key: "fixture",
+            writer_box: &other,
+            own_box: &"c".repeat(32),
+            generation: 1,
+        };
+        assert_eq!(
+            store
+                .apply_verified_sync_list(&context, &serde_json::to_vec(&list).unwrap())
+                .unwrap(),
+            SyncApplyOutcome::Applied
+        );
+        let set_mark = |this_computer_only: bool| {
+            let items = this_computer_only
+                .then(|| store.sync_items_for("credential", id).unwrap())
+                .flatten();
+            apply(
+                &store,
+                AdminOpBody::SetThisComputerOnly {
+                    v: ADMIN_OP_SCHEMA_V2,
+                    credential_id: id.into(),
+                    this_computer_only,
+                    incarnation: None,
+                    items,
+                },
+                "test",
+                ApprovalContext::Exempt,
+            )
+            .unwrap();
+        };
+        let report = || request_inventory_report(&global, true).unwrap().0;
+        let row = |report: &serde_json::Value| {
+            let mut rows = inventory_json_rows(report, &global).unwrap().unwrap();
+            assert_eq!(rows.len(), 1);
+            rows.remove(0)
+        };
+
+        let synced = report();
+        assert_eq!(synced["credentials"][0]["sync"]["items"][0]["in_use"], true);
+        assert_eq!(row(&synced)["sync"], synced["credentials"][0]["sync"]);
+
+        // The mark changes after the report, without a new version of the record.
+        set_mark(true);
+        let kept = row(&synced);
+        assert_eq!(kept["this_computer_only"], true);
+        assert!(kept.get("sync").is_none(), "{kept}");
+
+        let kept_report = report();
+        set_mark(false);
+        let synced_again = row(&kept_report);
+        assert!(synced_again.get("this_computer_only").is_none());
+        assert_eq!(synced_again["sync"]["items"][0]["in_use"], true);
     }
 
     /// The categories note fires only on a store that lacks categories. A store past the

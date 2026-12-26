@@ -212,8 +212,8 @@ pub use handles::{handle_hash, mint_handle, other_live_handles_read_only};
 pub use metadata::{
     auth_methods_read_only, check_replacement_kind_read_only, count_refresh_intents_read_only,
     credential_inventory_read_only, detected_plans_read_only, list_meta_read_only,
-    list_meta_read_only_with_schema, listed_auth_read_only, restore_resurrection_read_only,
-    ListedAuth, OwnClientMetadata,
+    list_meta_read_only_with_schema, listed_auth_read_only, listed_local_read_only,
+    restore_resurrection_read_only, ListedAuth, ListedLocal, OwnClientMetadata,
 };
 use metadata::{
     delete_token_end_tx, detected_plans_from_conn, home_watch_candidates_from_conn,

@@ -2,9 +2,6 @@
 # Shared by the Windows CI job and the full gate's native Windows runner.
 # gate.sh supplies run_check/run_expect, so both callers apply the same checks and the
 # same minimum test counts.
-# Both build-server Windows hosts pre-fetch bun.lock's packages, so offline Windows
-# jobs run the Bun steps. Set to 0 to mark them unchecked if that cache goes away.
-WINDOWS_MOTOR_HAS_OFFLINE_BUN_CACHE=1
 
 windows_ci() {
   case "$(uname -s)" in
@@ -78,18 +75,11 @@ windows_pre_test_checks() {
   run_check "Threshold boundary controls" python3 scripts/threshold-controls.py
   run_check "Format check" windows_format
   run_check "Outside path deps" python3 scripts/check-outside-path-deps.py
-  if [[ "$offline" = 0 || "$WINDOWS_MOTOR_HAS_OFFLINE_BUN_CACHE" = 1 ]]; then
-    run_check "Bun install" "$BUN" install "${install_args[@]}"
-    run_check "Bun build" "$BUN" run build
-    run_check "Bun typecheck" "$BUN" run typecheck
-    run_check "Bun test packages" env XDG_RUNTIME_DIR=/nonexistent CLAUSTRUM_SUBC_CONNECTION=/nonexistent/x.json \
-      timeout 1200 "$BUN" test packages/client
-  else
-    local label reason="Windows jobs have no offline Bun cache yet; GitHub CI runs these"
-    for label in "Bun install" "Bun build" "Bun typecheck" "Bun test packages"; do
-      windows_unchecked "$label" "$reason"
-    done
-  fi
+  run_check "Bun install" "$BUN" install "${install_args[@]}"
+  run_check "Bun build" "$BUN" run build
+  run_check "Bun typecheck" "$BUN" run typecheck
+  run_check "Bun test packages" env XDG_RUNTIME_DIR=/nonexistent CLAUSTRUM_SUBC_CONNECTION=/nonexistent/x.json \
+    timeout 1200 "$BUN" test packages/client
   run_check "Clippy" cargo clippy --locked --workspace --all-targets -- -D warnings
   run_check "Clippy (conformance seams)" cargo clippy --locked --workspace --all-targets \
     --features kill9-test-seam,rotate-test-seam,login-test-seam,migration-tools,import-prompt-seam,windows-runtime-test-seam -- -D warnings

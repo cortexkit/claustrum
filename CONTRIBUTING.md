@@ -86,12 +86,8 @@ Windows-only native/ACL/filesystem checks run on Windows, not a cross-compilatio
 GitHub supplies its own checkout/tool setup and may populate dependency caches.
 Only the Linux job requests network access. Windows build-server jobs are offline by design:
 Cargo uses the image's registry built from the committed lockfile. Windows Bun uses
-the pre-fetched `bun.lock` packages with `--frozen-lockfile --offline`. The checked-in
-`WINDOWS_MOTOR_HAS_OFFLINE_BUN_CACHE=1` in `scripts/windows-ci.sh` enables all four Bun
-steps. Only a cache-disabled configuration (`WINDOWS_MOTOR_HAS_OFFLINE_BUN_CACHE=0`)
-reports those steps as UNCHECKED on offline Windows jobs; GitHub CI still runs them.
-Missing required tools or cache entries in the enabled configuration fail rather
-than fetching.
+the pre-fetched `bun.lock` packages with `--frozen-lockfile --offline`. Missing
+required tools or cache entries fail the offline job rather than fetching.
 The inbound-contract check reads the sibling document, never a URL.
 Signing/hardened runtime and deployed binary
 acceptance remain separate release-builder/operator checks.

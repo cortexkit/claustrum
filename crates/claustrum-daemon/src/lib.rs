@@ -74,6 +74,7 @@ mod hub_nats;
 mod hub_tasks;
 mod limiter;
 mod login_daemon;
+mod login_end_notice;
 mod long_lived_plan;
 mod manage_phone;
 mod manifest;
@@ -1144,6 +1145,10 @@ where
     ));
     let _account_warnings = AbortOnDrop(tokio::spawn(read_surface::account_warnings::run(
         Arc::clone(&surface),
+    )));
+    let _login_end_guard = AbortOnDrop(tokio::spawn(login_end_notice::run(
+        Arc::clone(surface.store()),
+        outbound.clone(),
     )));
     // Only here, behind the wait for the vault's password: the step that this runs asks the
     // vault to sign.

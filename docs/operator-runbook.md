@@ -659,6 +659,8 @@ a usable refresh token, the vault stores a refreshing login instead. The CLI rep
 Existing refreshing logins are not converted automatically. Use `ck auth list` or
 `ck auth status` to see `token ends YYYY-MM-DD` in UTC on dated rows. The vault warns
 when an active token has 30 days or less left (including when it has already ended).
+Three days before the end it also posts one notice, on the computer and on the phone. That
+needs an Agent Coordination that takes notices from the vault; an older one shows none.
 On the computer that holds the login, sign in again before that date. Replace the ID in
 this example with the one from the inventory and use the same Claude account:
 

@@ -55,6 +55,17 @@ pub fn token_end_date_utc(ends_at_ms: i64) -> String {
     }
 }
 
+/// The end of a login for a sentence: the day alone, and the day with the time. `None` for a
+/// time that no calendar shows.
+pub fn token_end_words_utc(ends_at_ms: i64) -> Option<(String, String)> {
+    let end = DateTime::from_timestamp_millis(ends_at_ms)
+        .filter(|end| (0..=9999).contains(&end.year()))?;
+    Some((
+        end.format("%-d %B").to_string(),
+        end.format("%-d %B %Y at %H:%M UTC").to_string(),
+    ))
+}
+
 /// Cap on how many affected credential ids the snapshot carries per bucket. The
 /// counts (`needs_reauth`/`retired`/`corrupt`) remain the true totals; the id lists are a
 /// bounded sample so the health metrics stay within their size cap.

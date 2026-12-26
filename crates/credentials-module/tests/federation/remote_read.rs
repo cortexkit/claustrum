@@ -2268,6 +2268,81 @@ async fn a_slow_look_at_bs_copy_ends_the_read_on_time_and_without_a_token() {
     }
 }
 
+/// A report waits until a running fetch of the login has stored its result. The program that
+/// reports must get its answer in time all the same, and the report must not be lost.
+#[tokio::test(start_paused = true)]
+async fn a_report_that_waits_for_bs_store_ends_on_time_and_is_still_stored() {
+    let rig = Rig::new("remote-report-late-store").await;
+    rig.login(
+        TOKEN_ID,
+        oauth_record("anthropic", "access-0", "refresh-0", Some(HOUR_MS)),
+    );
+    let (hook, stop) = stop_at(1);
+    assert!(rig.reader.before_apply_for_test(hook));
+    let read = spawn_get(&rig, TOKEN_ID, None);
+    wait_for_signal(stop.reached.notified()).await;
+
+    let record = rig.record(TOKEN_ID);
+    let mut report = Box::pin(rig.reader.report(&record, 1, 401, None, None));
+    assert!(poll_once(&mut report).await.is_none());
+    tokio::time::advance(CONSUMER_FACING_DEADLINE + Duration::from_millis(1)).await;
+    let refusal = poll_once(&mut report)
+        .await
+        .expect("the report waited longer than its time")
+        .unwrap_err();
+    assert_eq!(code(&refusal), ("home_unreachable", "transient", None));
+    assert_eq!(rig.record(TOKEN_ID).reported_version, None);
+
+    stop.release.send(()).unwrap();
+    wait_until(|| rig.record(TOKEN_ID).reported_version == Some(1)).await;
+    assert!(rig.requests(OP_REPORT_AUTH_FAILURE).is_empty());
+    // That read ran out of time, too, but its token came into the cache before the report.
+    wait_for_signal(read).await.unwrap();
+    assert_eq!(rig.served(TOKEN_ID, None).await.payload, b"access-0");
+    assert_eq!(rig.fetches(), 2, "the report dropped the cached token");
+}
+
+/// A condition call looks at B's copy of the login before it asks the home. Both share the
+/// caller's time, whichever of them is slow.
+#[tokio::test(start_paused = true)]
+async fn a_condition_call_ends_on_time_also_after_a_slow_look_at_bs_copy() {
+    use claustrum_daemon::test_access::federation::ingress::OP_CLEAR_CONDITION;
+
+    for look_ends in [false, true] {
+        let rig = Rig::new(&format!("remote-condition-slow-look-{look_ends}")).await;
+        rig.login(
+            TOKEN_ID,
+            oauth_record("anthropic", "access-0", "refresh-0", Some(HOUR_MS)),
+        );
+        let home = Held::new();
+        rig.vaults.callosum.answer(
+            crate::support::TARGET_MODULE,
+            OP_CLEAR_CONDITION,
+            Reply::Hold(home.clone()),
+        );
+        let (hook, stop) = stop_at(1);
+        assert!(rig.reader.before_lookup_for_test(hook));
+
+        let record = rig.record(TOKEN_ID);
+        let end = tokio::time::Instant::now() + CONSUMER_FACING_DEADLINE;
+        let mut call = Box::pin(rig.reader.forward_condition(&record, 1, None));
+        assert!(poll_once(&mut call).await.is_none());
+        wait_for_signal(stop.reached.notified()).await;
+        if look_ends {
+            advance_to(end - Duration::from_millis(500)).await;
+            stop.release.send(()).unwrap();
+            home.arrived_before(&mut call).await;
+        }
+        advance_to(end + Duration::from_millis(1)).await;
+        let refusal = wait_for_signal(call).await.unwrap_err();
+        assert_eq!(code(&refusal), ("home_unreachable", "transient", None));
+        assert_eq!(
+            rig.requests(OP_CLEAR_CONDITION).len(),
+            usize::from(look_ends)
+        );
+    }
+}
+
 /// The answer to the second question is the fetch's one result, for its caller and for the
 /// reads that joined it.
 #[tokio::test(start_paused = true)]

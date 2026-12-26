@@ -3682,12 +3682,18 @@ at the next read, so `expires_at_ms` fits the clock as it is now. If the home ca
 then, the read is refused, although the old token might still work. A read that was waiting for
 the home at that moment is answered `home_unreachable`, and a token that came in for it changes
 nothing on B: not its cache, and not the login's state in lists and status. A read that begins
-after that moment asks the home itself. Small corrections of the clock change nothing. If the clock was set back by about as long as the computer slept, B can't notice it.
+after that moment asks the home itself. Small corrections of the clock change nothing. If the
+clock was set back by about as long as the computer slept, B can't notice it.
 
-B's forwarded read/report has a 2.5 s end-to-end budget including route open, flight wait
-and a read's two lookups of its own copy; the home has 1.5 s including lookups/refresh. A timed-out refresh continues detached
-and persists rotated material; the next read can use it. Route failure/deadline drops the
-binding so the next call can reconnect. Outbound admin work shares one 10 s budget per op.
+B's forwarded read, failure report and condition call each have a 2.5 s budget. It starts once
+B has admitted the call and covers everything after that: opening the route, the wait for the
+home (also when another read has already asked), the lookups of B's own copy, and the wait
+until B has stored a report. If the time ends during that last wait, the caller is answered
+`home_unreachable` (`transient`). B stores the report all the same, but doesn't send it to the
+home. The home has 1.5 s including lookups/refresh. A timed-out refresh
+continues detached and persists rotated material; the next read can use it. Route
+failure/deadline drops the binding so the next call can reconnect. Outbound admin work shares
+one 10 s budget per op.
 
 **A repeated token question.** When the home answers `federation.remote_token` with the
 refusal `home_unavailable`, B sends the same request (same `aad` bytes) once more after

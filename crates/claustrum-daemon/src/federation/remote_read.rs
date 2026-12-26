@@ -1667,14 +1667,17 @@ impl RemoteReader {
             prelude: None,
             request: json!({ "method": method, "params": params }),
         };
+        let budget = tokio::time::Instant::now() + self.deadline;
         // The outgoing request is admitted against this lifetime and home. The
         // connection may wait, but it must never resolve the copy again.
-        self.check_incarnation(record, true).await?;
-        let Some(client) = self.outbound.get() else {
+        tokio::time::timeout_at(budget, self.check_incarnation(record, true))
+            .await
+            .map_err(|_| Failure::home_unreachable().refusal)??;
+        let (Some(client), Some(left)) = (self.outbound.get(), Self::left(budget)) else {
             return Err(Failure::home_unreachable().refusal);
         };
         let reply = client
-            .call(&home_route_key(home), call, self.deadline)
+            .call(&home_route_key(home), call, left)
             .await
             .map_err(|error| map_outbound_error(error).refusal)?;
         map_condition_reply(&reply, field)
@@ -1688,6 +1691,9 @@ impl RemoteReader {
     /// reported version (a newer one is kept), the generation moves so no later read
     /// joins a fetch started before the report, and the stored unresolved report is
     /// raised to the reported version, never lowered. Only then is the report sent.
+    ///
+    /// The caller's time also covers the wait for this. If it ends first, the report is
+    /// still stored here, but it isn't sent.
     pub async fn report(
         self: &Arc<Self>,
         record: &RemoteRecord,
@@ -1707,18 +1713,21 @@ impl RemoteReader {
         let incarnation = record.incarnation.clone();
         let source = reporter_source.map(ReporterSource::from_wire);
         let principal = principal.map(OwnedPrincipal::from);
-        // Once admitted, the local report must finish even if the caller goes away
-        // while another fetch is still applying its outcome for this id.
-        tokio::spawn(Self::persist_report(
+        // Once admitted, the local report must finish even if the caller goes away or runs
+        // out of time while another fetch is still applying its outcome for this id. So the
+        // time limit is on the wait for this task, which goes on without it.
+        let stored = tokio::spawn(Self::persist_report(
             lease,
             incarnation,
             record_version,
             provider_status,
             source,
             principal,
-        ))
-        .await
-        .map_err(|_| Failure::store_error().refusal)??;
+        ));
+        tokio::time::timeout_at(budget, stored)
+            .await
+            .map_err(|_| Failure::home_unreachable().refusal)?
+            .map_err(|_| Failure::store_error().refusal)??;
         let Some(client) = self.outbound.get() else {
             return Err(Failure::home_unreachable().refusal);
         };

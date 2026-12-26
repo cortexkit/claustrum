@@ -203,7 +203,7 @@ fn check_member_grant_shape(
 /// A fetch outcome or home error is a code: 1 to 64 characters of lowercase ASCII,
 /// digits and `_`. Anything else is refused, so a peer's text can never reach a
 /// plaintext column through these writes.
-fn check_outcome_code(code: &str) -> Result<(), StoreOpError> {
+pub(super) fn check_outcome_code(code: &str) -> Result<(), StoreOpError> {
     if code.is_empty()
         || code.len() > MAX_FETCH_OUTCOME_LEN
         || !code

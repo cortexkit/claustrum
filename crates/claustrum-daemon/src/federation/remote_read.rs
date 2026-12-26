@@ -373,6 +373,11 @@ fn map_home_refusal(error: &Value, home: &str, self_id: &str) -> Failure {
         }
         "vault_locked" => Failure::outcome_only(RemoteRefusal::new("vault_locked", "transient")),
         "store_error" => Failure::outcome_only(RemoteRefusal::new("store_error", "transient")),
+        // The login is moving from its home to another computer. Nothing is wrong with it.
+        credentials_core::store::CREDENTIAL_MOVING => Failure::outcome_only(RemoteRefusal::new(
+            credentials_core::store::CREDENTIAL_MOVING,
+            "transient",
+        )),
         "ttl_unsatisfiable" => {
             Failure::outcome_only(RemoteRefusal::new("ttl_unsatisfiable", "context_overflow"))
         }
@@ -1305,7 +1310,6 @@ impl RemoteReader {
         let (self_id, pem, key_id) = tokio::task::spawn_blocking(move || Self::own_setup(&store))
             .await
             .map_err(|_| Failure::store_error())??;
-        let client = self.outbound.get().ok_or_else(Failure::home_unreachable)?;
         let home_key = self.home_key_for_token(home, budget).await?;
         let nonce = random_nonce().ok_or_else(Failure::store_error)?;
         let aad = serde_json::to_string(&TokenAad {
@@ -1317,8 +1321,8 @@ impl RemoteReader {
         })
         .map_err(|_| Failure::store_error())?;
         let left = Self::left(budget).ok_or_else(Failure::home_unreachable)?;
-        let reply = client
-            .call(
+        let reply = self
+            .call_route(
                 &home_route_key(home),
                 RouteCall {
                     target: management_surface(&fed_provider_module(home)),

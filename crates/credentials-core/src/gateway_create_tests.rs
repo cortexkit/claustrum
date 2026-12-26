@@ -800,7 +800,7 @@ fn store_at_descriptor_schema_upgrades_to_gateway_settings_and_conserves_every_r
         match table.as_str() {
             "credentials" => {
                 for row in &mut after {
-                    for column in ["sign-in time", "MCP granted scopes"] {
+                    for column in ["sign-in name", "sign-in time", "MCP granted scopes"] {
                         assert_eq!(row.pop(), Some(rusqlite::types::Value::Null), "{column}");
                     }
                     assert_eq!(

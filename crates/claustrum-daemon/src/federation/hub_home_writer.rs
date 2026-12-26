@@ -1,7 +1,7 @@
 //! One decision and publication task per login-list recipient.
 
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     future::Future,
     pin::Pin,
     sync::{Arc, Mutex},
@@ -15,7 +15,7 @@ use credentials_core::{
     signing::key_id_for_public,
     store::{
         EncryptedStore, HomeWatchCache, HubLoginKind, HubLoginRecipient, HubLoginTarget,
-        StoreOpError,
+        PastHomes, StoreOpError,
     },
 };
 use serde_json::json;
@@ -28,7 +28,7 @@ use tokio::{
 use super::{
     hub::{Backoff, Hub, HubEntry, HubError, HubEvent, HubOperation, SHARED_LOGINS},
     hub_binding::{HubBindings, HubMember},
-    hub_logins::{self, LoginAad, LoginEnvelope},
+    hub_logins::{self, LoginAad, LoginEnvelope, WirePastHome},
     ingress::{
         current_remote_read_grants, remote_watch_lists_equal, remote_watch_logins_wire,
         RemoteWatchProjection,
@@ -205,6 +205,7 @@ struct SharedProjection {
     candidates: HomeWatchCache,
     grants: Option<Vec<MemberGrant>>,
     projection: Option<RemoteWatchProjection>,
+    past_homes: Option<BTreeMap<String, PastHomes>>,
     #[cfg(test)]
     scans: usize,
 }
@@ -216,6 +217,7 @@ impl SharedProjection {
             candidates: HomeWatchCache::default(),
             grants: None,
             projection: None,
+            past_homes: None,
             #[cfg(test)]
             scans: 0,
         }
@@ -226,11 +228,13 @@ impl SharedProjection {
         store: &EncryptedStore,
         member: &str,
         pairing: &str,
+        bindings: &HubBindings,
     ) -> Result<Inventory, StoreOpError> {
         if self.writes.has_changed().unwrap_or(true) {
             self.writes.borrow_and_update();
             self.grants = None;
             self.projection = None;
+            self.past_homes = None;
         }
         if self.grants.is_none() {
             self.grants = Some(store.list_member_grants()?);
@@ -252,23 +256,51 @@ impl SharedProjection {
                 store.home_watch_candidates_cached(&mut self.candidates)?,
             ));
         }
-        self.projection
+        if self.past_homes.is_none() {
+            self.past_homes = Some(store.past_homes_of_logins()?);
+        }
+        let rows = self
+            .projection
             .as_mut()
             .expect("projection loaded")
-            .for_grants(store, &grants)
-            .map(Inventory::Eligible)
+            .for_grants(store, &grants)?;
+        let past_homes = self.past_homes.as_ref().expect("earlier homes loaded");
+        let moved = rows
+            .iter()
+            .filter_map(|row| {
+                let past = past_homes.get(&row.credential_id)?;
+                let homes: Vec<_> = past
+                    .homes
+                    .iter()
+                    .filter_map(|home| match bindings.member(&home.member) {
+                        HubMember::Bound(binding) => Some(WirePastHome {
+                            from_box: binding.box_id.clone(),
+                            move_id: home.move_id.clone(),
+                            sign_in_id: past.sign_in_id.clone(),
+                        }),
+                        // No list of ours reaches a computer without a binding.
+                        HubMember::Unmapped | HubMember::Absent => None,
+                    })
+                    .collect();
+                (!homes.is_empty()).then(|| (row.credential_id.clone(), homes))
+            })
+            .collect();
+        Ok(Inventory::Eligible(rows, moved))
     }
 }
 
+type MovedLogins = BTreeMap<String, Vec<WirePastHome>>;
+
 enum Inventory {
-    Eligible(Vec<RemoteWatchRow>),
+    /// The logins this recipient may read, and the earlier homes of those that moved.
+    Eligible(Vec<RemoteWatchRow>, MovedLogins),
     Ended,
 }
 
 impl Inventory {
     fn kind(&self) -> HubLoginKind {
         match self {
-            Self::Eligible(_) => HubLoginKind::Snapshot,
+            Self::Eligible(..) => HubLoginKind::Snapshot,
             Self::Ended => HubLoginKind::Ended,
         }
     }
@@ -335,7 +367,7 @@ fn decide(
                 projection
                     .lock()
                     .unwrap_or_else(|poisoned| poisoned.into_inner())
-                    .inventory(store, member, &binding.pairing_id)?
+                    .inventory(store, member, &binding.pairing_id, bindings)?
             } else {
                 Inventory::Ended
             };
@@ -362,6 +394,7 @@ struct MemberState {
     absent: bool,
     last_kind: Option<HubLoginKind>,
     last_rows: Vec<RemoteWatchRow>,
+    last_moved: MovedLogins,
     resumed: bool,
     /// The refusal last logged for this recipient. A refusal repeats on every
     /// store write until its cause changes, so it is logged once per change.
@@ -377,6 +410,7 @@ impl Default for MemberState {
             absent: false,
             last_kind: None,
             last_rows: Vec::new(),
+            last_moved: MovedLogins::new(),
             resumed: true,
             refused: None,
             #[cfg(test)]
@@ -436,8 +470,9 @@ impl MemberState {
                     || !matches_sender(row, &sender, home_box)
             })
             || match &inventory {
-                Inventory::Eligible(rows) => {
+                Inventory::Eligible(rows, moved) => {
                     self.starting
+                        || self.last_moved != *moved
                         || target.as_ref().is_some_and(|row| row.stale)
                         || !remote_watch_lists_equal(&self.last_rows, rows)
                 }
@@ -446,8 +481,8 @@ impl MemberState {
         let mut current = target;
         if seal {
             let plaintext = match &inventory {
-                Inventory::Eligible(rows) => serde_json::to_vec(&json!({
-                    "kind": "snapshot", "logins": remote_watch_logins_wire(rows)
+                Inventory::Eligible(rows, moved) => serde_json::to_vec(&json!({
+                    "kind": "snapshot", "logins": logins_wire(rows, moved)
                 }))
                 .map_err(|_| StoreOpError::Encode("hub login plaintext".into()))?,
                 Inventory::Ended => br#"{"kind":"ended"}"#.to_vec(),
@@ -525,8 +560,9 @@ impl MemberState {
                     stale: false,
                     delivered: false,
                 });
-                if let Inventory::Eligible(rows) = inventory {
+                if let Inventory::Eligible(rows, moved) = inventory {
                     self.last_rows = rows;
+                    self.last_moved = moved;
                 }
             }
         }
@@ -534,6 +570,18 @@ impl MemberState {
         self.starting = false;
         Ok(current.filter(|row| !row.stale && row.sealed_bytes.is_some()))
     }
+}
+
+/// The rows of a list. `moved` is left out of a login that never moved, so the list of a
+/// person who doesn't use moves stays as it was.
+fn logins_wire(rows: &[RemoteWatchRow], moved: &MovedLogins) -> Vec<serde_json::Value> {
+    let mut wire = remote_watch_logins_wire(rows);
+    for (row, wire) in rows.iter().zip(&mut wire) {
+        if let Some(homes) = moved.get(&row.credential_id) {
+            wire["moved"] = json!(homes);
+        }
+    }
+    wire
 }
 
 fn matches_sender(row: &HubLoginTarget, sender: &OwnKey, home_box: &str) -> bool {

@@ -427,7 +427,9 @@ pub(crate) fn store_refusal(error: &StoreOpError) -> Value {
         | E::SecretKeyUnusable(_)
         | E::SecretNameExists
         | E::RowChanged
-        | E::ManageHomeElsewhere { .. } => ("store_error", "transient"),
+        | E::ManageHomeElsewhere { .. }
+        | E::CredentialMoving
+        | E::LoginMove(_) => ("store_error", "transient"),
     };
     refusal(code, class)
 }
@@ -449,6 +451,7 @@ pub(crate) fn refusal(code: &str, class: &str) -> Value {
         "fenced" => "Another process took over the vault.",
         "corrupt" => "The vault could not read the credential.",
         "needs_reauth" => "Sign in again to use this credential.",
+        "credential_moving" => "This sign-in is on its way to another computer.",
         "store_error" => "The vault could not complete the operation.",
         "invalid_plan_tier" => "The plan tier is invalid.",
         "charge_basis_override_not_allowed" => {

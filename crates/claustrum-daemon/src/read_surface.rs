@@ -2154,6 +2154,9 @@ pub enum ReadError {
     NeedsReauth,
     RefreshUnsupported,
     RefreshFailed,
+    /// The login is on its way to another of the person's computers. Its access token is
+    /// served while it lasts; the next one comes from there, usually within a minute.
+    CredentialMoving,
     StoreError,
     VaultLocked,
     Corrupt,
@@ -2263,6 +2266,7 @@ impl ReadError {
             // A refresh attempt failed (provider may recover) or the master key is
             // unresolvable right now (keychain/lease may recover).
             ReadError::RefreshFailed
+            | ReadError::CredentialMoving
             | ReadError::GrantRevocationsPending
             | ReadError::StoreError
             | ReadError::VaultLocked
@@ -5926,6 +5930,7 @@ pub(crate) fn map_store_error(e: &StoreOpError) -> ReadError {
     match e {
         StoreOpError::NotFound => ReadError::NotFound,
         StoreOpError::NeedsReauth => ReadError::NeedsReauth,
+        StoreOpError::CredentialMoving => ReadError::CredentialMoving,
         // A key-mismatch decrypt failure means the daemon's loaded master key no
         // longer matches this record — a master-key rotation landed (via the offline
         // CLI) while the daemon was running, so the daemon's key is stale. That is a
@@ -6340,6 +6345,7 @@ mod error_class_tests {
                 StoreOpError::Decrypt(EnvelopeError::Decrypt),
                 StoreOpError::Store("disk went away".into()),
                 StoreOpError::CasMismatch,
+                StoreOpError::CredentialMoving,
             ]
         };
         for error in store_errors() {
@@ -6406,6 +6412,7 @@ mod error_class_tests {
         NeedsReauth => "needs_reauth", "auth_required";
         RefreshUnsupported => "refresh_unsupported", "permanent";
         RefreshFailed => "refresh_failed", "transient";
+        CredentialMoving => "credential_moving", "transient";
         StoreError => "store_error", "transient";
         VaultLocked => "vault_locked", "transient";
         Corrupt => "corrupt", "permanent";

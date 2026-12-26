@@ -1,0 +1,1047 @@
+//! Two or three real vaults and one provider that ends a login when a used renewal token
+//! comes back. The vaults reach each other through a stand-in for Connected Devices that
+//! can lose a call or its answer.
+
+use super::*;
+use std::collections::{BTreeMap, VecDeque};
+use std::sync::Mutex;
+
+use async_trait::async_trait;
+use cortexkit_store::{Isolation, StorageBackend, StorageDescriptor};
+use credentials_core::{
+    audit::{AuditCtx, AuditOp},
+    federation::{
+        RemoteHomeState, RemoteWatchApplyMode, RemoteWatchRow, VaultSharingMember,
+        VAULT_TRANSFER_ID,
+    },
+    key::MasterKey,
+    kem,
+    oauth::OAuthCredential,
+    record::{CredentialKind, RecordIdentity, VaultRecord},
+    refresh_adapters::{
+        fixture::FixtureTransport, HttpTransport, RefreshAdapter, RefreshError, RefreshedTokens,
+    },
+    store::{NewLoginMove, SetCategoryMode},
+    test_support::TestTempDir,
+};
+
+use crate::federation::{
+    hub::stand_in::StandIn, hub_binding::HubBindings, hub_home_writer, hub_member_watcher,
+    HomeAnswer, RemoteAnswer, RemoteReader,
+};
+
+const ID: &str = "oauth:work";
+const PAIR: &str = "pair:1";
+const HOUR_MS: i64 = 3_600_000;
+
+fn budget() -> Instant {
+    Instant::now() + Duration::from_secs(60)
+}
+
+fn wall() -> i64 {
+    crate::federation::transfer::wall_now_ms()
+}
+
+/// Every exchange needs the newest renewal token. An older one ends the login, as the real
+/// providers do.
+#[derive(Default)]
+struct Provider {
+    exchanges: u64,
+    current: String,
+    ended: bool,
+    /// How long new access tokens last.
+    lifetime_ms: i64,
+    pause: Option<(Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>)>,
+}
+
+#[derive(Clone)]
+struct StubAdapter(Arc<Mutex<Provider>>);
+
+#[async_trait]
+impl RefreshAdapter for StubAdapter {
+    fn name(&self) -> &str {
+        "stub"
+    }
+
+    async fn refresh(
+        &self,
+        login: &OAuthCredential,
+        _: &dyn HttpTransport,
+    ) -> Result<RefreshedTokens, RefreshError> {
+        let pause = self.0.lock().unwrap().pause.take();
+        if let Some((entered, release)) = pause {
+            entered.notify_one();
+            release.notified().await;
+        }
+        let mut provider = self.0.lock().unwrap();
+        if provider.ended || provider.current != *login.refresh_token.expose() {
+            provider.ended = true;
+            return Err(RefreshError::InvalidGrant("used token".into()));
+        }
+        provider.exchanges += 1;
+        provider.current = format!("refresh-{}", provider.exchanges);
+        Ok(RefreshedTokens {
+            access_token: format!("access-{}", provider.exchanges).into(),
+            refresh_token: provider.current.clone().into(),
+            expires_at_ms: Some(wall() + provider.lifetime_ms),
+            github_app_permissions: None,
+            scope: Default::default(),
+        })
+    }
+}
+
+/// What happens to the next call of a method.
+#[derive(Clone, Debug)]
+enum Fault {
+    /// The call never arrives.
+    LoseCall,
+    /// The other vault does its work, but the answer is lost.
+    LoseAnswer,
+    /// Connected Devices refuses it before it passes it on.
+    Refuse(&'static str),
+}
+
+struct Vault {
+    member: String,
+    engine: Arc<RefreshEngine>,
+    home: Arc<HomeVault>,
+    moves: Arc<LoginMoves>,
+    reader: Arc<RemoteReader>,
+}
+
+impl Vault {
+    fn store(&self) -> &Arc<EncryptedStore> {
+        self.engine.store()
+    }
+
+    /// A program on this computer asks for the login, wherever it lives now.
+    async fn read(&self) -> Result<String, String> {
+        if let Some(copy) = self.store().remote_record(ID).unwrap() {
+            return match self.reader.get(&copy, None).await {
+                RemoteAnswer::Served(served) => Ok(String::from_utf8(served.payload).unwrap()),
+                RemoteAnswer::Refused(refusal) => Err(refusal.code.to_owned()),
+            };
+        }
+        match self.engine.get(ID, None, false).await {
+            Ok(record) => Ok(String::from_utf8(record.payload.expose().to_vec()).unwrap()),
+            Err(error) => Err(crate::federation::ingress::engine_error_wire(&error).0),
+        }
+    }
+
+    fn state(&self, move_id: &str) -> LoginMoveState {
+        self.store().login_move_out(move_id).unwrap().unwrap().state
+    }
+
+    async fn begin(&self, plan: &LoginMovePlan) -> LoginMoveOut {
+        self.engine
+            .with_admin_lock(&plan.credential_id, |store| {
+                store.begin_login_move_audited(
+                    &NewLoginMove {
+                        move_id: &plan.move_id,
+                        credential_id: &plan.credential_id,
+                        to: &plan.to,
+                        drop_handles: false,
+                    },
+                    "operator",
+                )
+            })
+            .await
+            .unwrap()
+    }
+}
+
+struct Task(tokio::task::JoinHandle<()>);
+
+impl Drop for Task {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
+type Calls = Arc<Mutex<Vec<(String, String, Value)>>>;
+
+struct Net {
+    root: TestTempDir,
+    provider: Arc<Mutex<Provider>>,
+    vaults: Arc<Mutex<BTreeMap<String, Arc<Vault>>>>,
+    /// Pairs of vaults whose switch from the first to the second is off.
+    switched_off: Arc<Mutex<Vec<(String, String)>>>,
+    faults: Arc<Mutex<BTreeMap<String, VecDeque<Fault>>>>,
+    /// Every call that left a vault: receiver, method and parameters.
+    calls: Calls,
+}
+
+fn member(name: char) -> String {
+    format!("fed-computer:{}", String::from(name).repeat(32))
+}
+
+fn box_of(member: &str) -> String {
+    format!("{}0", member.chars().last().unwrap()).repeat(16)
+}
+
+fn public_hex(store: &EncryptedStore) -> String {
+    let key = store.get(VAULT_TRANSFER_ID).unwrap();
+    let pem = std::str::from_utf8(key.payload.expose()).unwrap();
+    let (public, _) = kem::public_half(pem).unwrap();
+    public.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+fn transfer_key() -> VaultRecord {
+    let pem = kem::generate_key().unwrap();
+    VaultRecord::new_static(CredentialKind::KemKey, "test", pem.into_bytes(), None)
+}
+
+impl Net {
+    fn new(names: &[char]) -> Self {
+        static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let root = TestTempDir::new(format!(
+            "login-move-{}-{}",
+            std::process::id(),
+            SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        ));
+        let net = Self {
+            root: root,
+            provider: Arc::new(Mutex::new(Provider {
+                current: "refresh-0".into(),
+                lifetime_ms: HOUR_MS,
+                ..Provider::default()
+            })),
+            vaults: Arc::default(),
+            switched_off: Arc::default(),
+            faults: Arc::default(),
+            calls: Arc::default(),
+        };
+        for (seed, name) in names.iter().enumerate() {
+            net.add(*name, seed as u8 + 60);
+        }
+        for name in names {
+            net.vault(*name)
+                .store()
+                .reconcile_vault_sharing_audited(
+                    &names
+                        .iter()
+                        .filter(|other| *other != name)
+                        .map(|other| VaultSharingMember {
+                            member_id: member(*other),
+                            pairing_id: PAIR.into(),
+                        })
+                        .collect::<Vec<_>>(),
+                )
+                .unwrap();
+        }
+        net
+    }
+
+    /// The first vault has the login, and every other one an automatic copy of it.
+    fn with_login(names: &[char]) -> Self {
+        let net = Self::new(names);
+        let first = net.vault(names[0]);
+        first
+            .store()
+            .create(ID, &login("refresh-0", wall() + HOUR_MS))
+            .unwrap();
+        first
+            .store()
+            .set_categories_audited(
+                ID,
+                SetCategoryMode::Set,
+                &["llm-provider".into()],
+                AuditCtx::vault(AuditOp::SetCategory),
+            )
+            .unwrap();
+        for name in &names[1..] {
+            net.vault(*name)
+                .store()
+                .remote_watch_apply_audited(
+                    &member(names[0]),
+                    PAIR,
+                    &[copy_row(1)],
+                    RemoteWatchApplyMode::InsertOnly,
+                    &[],
+                )
+                .unwrap();
+        }
+        net
+    }
+
+    fn add(&self, name: char, seed: u8) {
+        // The lease of a store covers its folder.
+        let folder = self.root.join(name.to_string());
+        std::fs::create_dir(&folder).unwrap();
+        let db = credentials_core::test_support::open_ready_sqlite(&StorageDescriptor {
+            module_id: credentials_core::contract::MODULE_ID.into(),
+            storage_namespace: credentials_core::contract::STORAGE_NAMESPACE.into(),
+            isolation: Isolation::Module,
+            backend: StorageBackend::Sqlite {
+                path: folder.join("store.db").to_string_lossy().into_owned(),
+            },
+        })
+        .unwrap();
+        EncryptedStore::migrate(&db).unwrap();
+        let store = EncryptedStore::open(db, MasterKey::from_bytes([seed; 32])).unwrap();
+        store
+            .set_federation_self_member_audited(
+                &member(name),
+                AuditCtx::vault(AuditOp::FederationSelfSet),
+            )
+            .unwrap();
+        store
+            .set_federation_member_mapping_audited(
+                true,
+                AuditCtx::vault(AuditOp::FederationGateSet),
+            )
+            .unwrap();
+        store.create(VAULT_TRANSFER_ID, &transfer_key()).unwrap();
+        self.start(name, store);
+    }
+
+    /// Everything of a vault that is only in memory, over a store.
+    fn start(&self, name: char, store: EncryptedStore) {
+        let store = Arc::new(store);
+        let engine = Arc::new(RefreshEngine::new(
+            Arc::clone(&store),
+            vec![Arc::new(StubAdapter(Arc::clone(&self.provider)))],
+            Arc::new(FixtureTransport::new(vec![])),
+        ));
+        let own = member(name);
+        let answers = self.answers(&own);
+        let home = Arc::new(
+            HomeVault::new(Arc::clone(&engine))
+                .with_op_deadline(Duration::from_secs(60))
+                .with_callosum_stub(Arc::new(move |method| Some(answers(method)))),
+        );
+        let moves = Arc::new(LoginMoves::new(Arc::clone(&engine)));
+        assert!(moves.attach_route_stub(self.routes(&own)));
+        let reader = Arc::new(RemoteReader::new(store, ["stub".to_owned()]));
+        assert!(reader.attach_route_stub(self.routes(&own)));
+        self.vaults.lock().unwrap().insert(
+            own.clone(),
+            Arc::new(Vault {
+                member: own,
+                engine,
+                home,
+                moves,
+                reader,
+            }),
+        );
+    }
+
+    /// The vault found its transfer key damaged and made a new one.
+    fn replace_key(&self, vault: &Vault) {
+        let name = vault.member.chars().last().unwrap().to_string();
+        rusqlite::Connection::open(self.root.join(name).join("store.db"))
+            .unwrap()
+            .execute(
+                "UPDATE credentials SET state = 'corrupt' WHERE credential_id = ?1",
+                [VAULT_TRANSFER_ID],
+            )
+            .unwrap();
+        vault
+            .store()
+            .recover_vault_transfer_key_audited(
+                &transfer_key(),
+                AuditCtx::admin(AuditOp::Overwrite),
+            )
+            .unwrap();
+    }
+
+    fn vault(&self, name: char) -> Arc<Vault> {
+        Arc::clone(&self.vaults.lock().unwrap()[&member(name)])
+    }
+
+    /// Connected Devices' two rosters, as `own` reads them.
+    fn answers(&self, own: &str) -> impl Fn(&str) -> Value + Send + Sync + 'static {
+        let vaults = Arc::clone(&self.vaults);
+        let switched_off = Arc::clone(&self.switched_off);
+        let own = own.to_owned();
+        move |method| {
+            let vaults = vaults.lock().unwrap();
+            let others = vaults.values().filter(|vault| vault.member != own);
+            let fingerprint = |vault: &Vault| vault.member.split(':').nth(1).unwrap().to_owned();
+            match method {
+                "callosum.paired_devices_read" => json!({
+                    "self": { "static_public_key_hex": "00".repeat(32) },
+                    "devices": others.map(|vault| {
+                        let off = switched_off
+                            .lock()
+                            .unwrap()
+                            .contains(&(own.clone(), vault.member.clone()));
+                        json!({
+                            "fingerprint": fingerprint(vault), "pairing_id": PAIR,
+                            "class": "computer",
+                            "shares": [{ "share": "vault", "enabled": !off }],
+                        })
+                    }).collect::<Vec<_>>(),
+                }),
+                "callosum.peer_keys_read" => json!({
+                    "peers": others.map(|vault| json!({
+                        "fingerprint": fingerprint(vault),
+                        "class": "computer", "pairing_id": PAIR,
+                        "machine_id": box_of(&vault.member),
+                        "key_record": { "keys": { "vault_transfer_x25519": {
+                            "pub": public_hex(vault.store()),
+                        }}},
+                    })).collect::<Vec<_>>(),
+                }),
+                other => panic!("unexpected lookup {other}"),
+            }
+        }
+    }
+
+    fn routes(&self, own: &str) -> RouteStub {
+        let answers = Arc::new(self.answers(own));
+        let vaults = Arc::clone(&self.vaults);
+        let faults = Arc::clone(&self.faults);
+        let calls = Arc::clone(&self.calls);
+        let own = own.to_owned();
+        Arc::new(move |route, request| {
+            let method = request["method"].as_str().unwrap().to_owned();
+            if route == "callosum" {
+                let answer = answers(&method);
+                return Box::pin(async move { Ok(answer) });
+            }
+            let to = route.strip_prefix("home:").unwrap().to_owned();
+            let params = request["params"].clone();
+            calls
+                .lock()
+                .unwrap()
+                .push((to.clone(), method.clone(), params.clone()));
+            let fault = faults
+                .lock()
+                .unwrap()
+                .get_mut(&method)
+                .and_then(VecDeque::pop_front);
+            let receiver = vaults.lock().unwrap().get(&to).cloned();
+            let own = own.clone();
+            Box::pin(async move {
+                let lost = || Err(OutboundError::Unavailable("lost".into()));
+                match fault {
+                    Some(Fault::LoseCall) => return lost(),
+                    Some(Fault::Refuse(code)) => {
+                        return Err(OutboundError::ModuleRefused {
+                            code: code.into(),
+                            message: String::new(),
+                            refusal: None,
+                        })
+                    }
+                    _ => {}
+                }
+                let Some(receiver) = receiver else {
+                    return lost();
+                };
+                let answer = serve(&receiver, &own, &method, &params).await;
+                if matches!(fault, Some(Fault::LoseAnswer)) {
+                    return lost();
+                }
+                Ok(answer)
+            })
+        })
+    }
+
+    /// Every vault publishes its list and reads the others', as in the daemon.
+    fn connect_hub(&self) -> Vec<Task> {
+        let hub = StandIn::new();
+        let vaults: Vec<_> = self.vaults.lock().unwrap().values().cloned().collect();
+        let mut tasks = Vec::new();
+        for vault in vaults {
+            let answers = self.answers(&vault.member);
+            let own_box = box_of(&vault.member);
+            let pairs = Arc::new(decode_snapshot(&answers("callosum.paired_devices_read")).unwrap());
+            let peers = answers("callosum.peer_keys_read");
+            let bindings = HubBindings::join(&own_box, &pairs, &peers).unwrap();
+            let client = Arc::new(hub.client(&own_box));
+            let (bindings, bindings_seen) = tokio::sync::watch::channel(Some(bindings));
+            let (pairs, pairs_seen) = tokio::sync::watch::channel(Some(pairs));
+            let writer = hub_home_writer::run(
+                Arc::clone(vault.store()),
+                Arc::clone(&client) as _,
+                bindings_seen.clone(),
+            );
+            let watcher = hub_member_watcher::run(
+                Arc::clone(vault.store()),
+                client,
+                bindings_seen,
+                pairs_seen,
+            );
+            tasks.push(Task(tokio::spawn(async move {
+                // The views stay open as long as the tasks that read them.
+                let _views = (bindings, pairs);
+                tokio::join!(writer, watcher);
+            })));
+        }
+        tasks
+    }
+
+    fn homes(&self) -> Vec<String> {
+        let vaults = self.vaults.lock().unwrap();
+        vaults
+            .values()
+            .map(|vault| match vault.store().remote_record(ID).unwrap() {
+                Some(copy) => copy.home_member,
+                None => vault.member.clone(),
+            })
+            .collect()
+    }
+
+    /// Wait until every vault knows `home` as the one that renews the login.
+    async fn all_follow(&self, home: &str) {
+        // Virtual time: the clock of these tests is paused.
+        tokio::time::timeout(Duration::from_secs(600), async {
+            while self.homes().iter().any(|seen| seen != home) {
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+        })
+        .await
+        .unwrap_or_else(|_| panic!("not all follow to {home}: {:?}", self.homes()));
+    }
+
+    fn fail_next(&self, method: &str, faults: impl IntoIterator<Item = Fault>) {
+        self.faults
+            .lock()
+            .unwrap()
+            .entry(method.to_owned())
+            .or_default()
+            .extend(faults);
+    }
+
+    fn count(&self, method: &str) -> usize {
+        self.calls
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(_, called, _)| called == method)
+            .count()
+    }
+
+    fn last_params(&self, method: &str) -> Value {
+        self.calls
+            .lock()
+            .unwrap()
+            .iter()
+            .rev()
+            .find(|(_, called, _)| called == method)
+            .unwrap()
+            .2
+            .clone()
+    }
+
+    fn assert_login_alive(&self) {
+        assert!(
+            !self.provider.lock().unwrap().ended,
+            "a used renewal token came back: the provider ended the login"
+        );
+    }
+}
+
+async fn serve(vault: &Vault, from: &str, method: &str, params: &Value) -> Value {
+    match vault.home.serve(from, method, params).await {
+        HomeAnswer::Reply(body) => body,
+        HomeAnswer::InvalidParams(_) => json!({ "code": "invalid_params" }),
+    }
+}
+
+fn login(refresh: &str, expires_at_ms: i64) -> VaultRecord {
+    VaultRecord::new_oauth(
+        "ck-auth",
+        "stub",
+        OAuthCredential {
+            access_token: "access-0".to_string().into(),
+            refresh_token: refresh.to_string().into(),
+            expires_at_ms: Some(expires_at_ms),
+            token_url: "https://t.test/token".into(),
+            client_id: None,
+            client_secret: None,
+            service_resource: None,
+            scopes: vec![],
+        },
+        b"access-0".to_vec(),
+    )
+}
+
+fn copy_row(version: u64) -> RemoteWatchRow {
+    RemoteWatchRow {
+        credential_id: ID.into(),
+        state: RemoteHomeState::Active,
+        refresh_adapter: Some("stub".into()),
+        identity: RecordIdentity::default(),
+        categories: vec!["llm-provider".into()],
+        provider_ids: None,
+        detected_plan: None,
+        home_version: version,
+        condition: None,
+        resource: None,
+    }
+}
+
+fn code(stop: LoginMoveStop) -> String {
+    match stop {
+        LoginMoveStop::Store(error) => error.wire_code().unwrap_or("untyped").to_owned(),
+        LoginMoveStop::Refused { code, .. } => code,
+    }
+}
+
+fn open(code: &str) -> LoginMoveProgress {
+    LoginMoveProgress::Open { code: code.into() }
+}
+
+#[tokio::test]
+async fn a_login_goes_there_and_back_and_programs_on_both_sides_get_tokens_all_the_time() {
+    let net = Net::with_login(&['a', 'b']);
+    let (a, b) = (net.vault('a'), net.vault('b'));
+    for (from, to) in [(&a, &b), (&b, &a), (&a, &b)] {
+        from.read().await.unwrap();
+        to.read().await.unwrap();
+        let plan = from.moves.prepare(ID, &to.member, budget()).await.unwrap();
+        from.begin(&plan).await;
+        from.read().await.unwrap();
+        to.read().await.unwrap();
+        assert_eq!(
+            from.moves.attempt(&plan.move_id, budget()).await,
+            LoginMoveProgress::Moved
+        );
+        // The new home renews now, and both sides get the token it got.
+        to.engine.get(ID, None, true).await.unwrap();
+        let token = to.read().await.unwrap();
+        assert_eq!(token, format!("access-{}", net.provider.lock().unwrap().exchanges));
+        from.read().await.unwrap();
+        assert!(matches!(from.store().get(ID), Err(StoreOpError::NotFound)));
+        net.assert_login_alive();
+    }
+    assert_eq!(net.provider.lock().unwrap().exchanges, 3);
+}
+
+#[tokio::test]
+async fn a_renewal_that_is_running_ends_before_the_login_leaves() {
+    let net = Net::with_login(&['a', 'b']);
+    let (a, b) = (net.vault('a'), net.vault('b'));
+    let plan = a.moves.prepare(ID, &b.member, budget()).await.unwrap();
+    let (entered, release) = (
+        Arc::new(tokio::sync::Notify::new()),
+        Arc::new(tokio::sync::Notify::new()),
+    );
+    net.provider.lock().unwrap().pause = Some((Arc::clone(&entered), Arc::clone(&release)));
+    let renewal = tokio::spawn({
+        let engine = Arc::clone(&a.engine);
+        async move { engine.get(ID, None, true).await }
+    });
+    entered.notified().await;
+    let begin = tokio::spawn({
+        let (a, plan) = (Arc::clone(&a), plan.clone());
+        async move { a.begin(&plan).await }
+    });
+    tokio::task::yield_now().await;
+    assert!(a.store().open_login_moves().unwrap().is_empty());
+    release.notify_one();
+    renewal.await.unwrap().unwrap();
+    assert_eq!(begin.await.unwrap().version, 2, "the renewed login leaves");
+    a.moves.attempt(&plan.move_id, budget()).await;
+    b.engine.get(ID, None, true).await.unwrap();
+    net.assert_login_alive();
+}
+
+#[tokio::test]
+async fn ten_lost_answers_and_a_new_key_change_nothing_about_who_renews() {
+    let net = Net::with_login(&['a', 'b']);
+    let (a, b) = (net.vault('a'), net.vault('b'));
+    let plan = a.moves.prepare(ID, &b.member, budget()).await.unwrap();
+    a.begin(&plan).await;
+    net.fail_next(OP_LOGIN_MOVE_TAKE, vec![Fault::LoseAnswer; 10]);
+    for lost in 0..10 {
+        assert_eq!(
+            a.moves.attempt(&plan.move_id, budget()).await,
+            open("home_unreachable")
+        );
+        if lost == 4 {
+            // The new home got another key, which the next delivery is sealed to. It has
+            // also renewed the login meanwhile.
+            b.engine.get(ID, None, true).await.unwrap();
+            net.replace_key(&b);
+        }
+        assert!(a.engine.get(ID, None, true).await.is_err());
+        assert_eq!(a.read().await.as_deref(), Ok("access-0"));
+    }
+    assert_eq!(
+        a.moves.attempt(&plan.move_id, budget()).await,
+        LoginMoveProgress::Moved
+    );
+    assert_eq!(b.store().meta(ID).unwrap().record_version, 3);
+    b.engine.get(ID, None, true).await.unwrap();
+    net.assert_login_alive();
+}
+
+/// The key changes before the login has arrived. The first delivery can't be opened then,
+/// and the next one is sealed to the new key.
+#[tokio::test]
+async fn a_delivery_that_the_new_home_cannot_open_is_sealed_again() {
+    let net = Net::with_login(&['a', 'b']);
+    let (a, b) = (net.vault('a'), net.vault('b'));
+    let plan = a.moves.prepare(ID, &b.member, budget()).await.unwrap();
+    a.begin(&plan).await;
+    net.fail_next(OP_LOGIN_MOVE_TAKE, [Fault::LoseCall]);
+    a.moves.attempt(&plan.move_id, budget()).await;
+    net.replace_key(&b);
+    let late = net.last_params(OP_LOGIN_MOVE_TAKE);
+    let answer = serve(&b, &a.member, OP_LOGIN_MOVE_TAKE, &late).await;
+    assert_eq!(answer["error"]["code"], "remote_seal_invalid");
+    assert_eq!(
+        a.moves.attempt(&plan.move_id, budget()).await,
+        LoginMoveProgress::Moved
+    );
+}
+
+#[tokio::test]
+async fn a_late_delivery_after_a_cancel_is_refused_and_the_login_stays() {
+    let net = Net::with_login(&['a', 'b']);
+    let (a, b) = (net.vault('a'), net.vault('b'));
+    let plan = a.moves.prepare(ID, &b.member, budget()).await.unwrap();
+    a.begin(&plan).await;
+    net.fail_next(OP_LOGIN_MOVE_TAKE, [Fault::LoseCall]);
+    a.moves.attempt(&plan.move_id, budget()).await;
+
+    // Without an answer the move stays open, however often the person asks.
+    net.fail_next(OP_LOGIN_MOVE_CANCEL, [Fault::LoseCall, Fault::LoseAnswer]);
+    for _ in 0..2 {
+        let (_, progress) = a.moves.cancel(ID, "operator", budget()).await.unwrap();
+        assert_eq!(progress, open("home_unreachable"));
+        assert!(a.engine.get(ID, None, true).await.is_err());
+    }
+    let (_, progress) = a.moves.cancel(ID, "operator", budget()).await.unwrap();
+    assert_eq!(progress, LoginMoveProgress::Cancelled);
+    a.engine.get(ID, None, true).await.unwrap();
+
+    let late = net.last_params(OP_LOGIN_MOVE_TAKE);
+    let answer = serve(&b, &a.member, OP_LOGIN_MOVE_TAKE, &late).await;
+    assert_eq!(answer["error"]["code"], "login_move_cancelled");
+    assert!(b.store().remote_record(ID).unwrap().is_some());
+    net.assert_login_alive();
+}
+
+#[tokio::test]
+async fn a_cancel_of_a_taken_login_ends_the_move_on_the_other_side() {
+    let net = Net::with_login(&['a', 'b']);
+    let (a, b) = (net.vault('a'), net.vault('b'));
+    let plan = a.moves.prepare(ID, &b.member, budget()).await.unwrap();
+    a.begin(&plan).await;
+    net.fail_next(OP_LOGIN_MOVE_TAKE, [Fault::LoseAnswer]);
+    a.moves.attempt(&plan.move_id, budget()).await;
+    let (_, progress) = a.moves.cancel(ID, "operator", budget()).await.unwrap();
+    assert_eq!(progress, LoginMoveProgress::Moved);
+    b.engine.get(ID, None, true).await.unwrap();
+    a.read().await.unwrap();
+    net.assert_login_alive();
+}
+
+/// The cancel arrived and only its answer was lost. The next delivery then learns that the
+/// other vault will never take this move.
+#[tokio::test]
+async fn a_cancel_whose_answer_was_lost_ends_with_the_next_attempt() {
+    let net = Net::with_login(&['a', 'b']);
+    let (a, b) = (net.vault('a'), net.vault('b'));
+    let plan = a.moves.prepare(ID, &b.member, budget()).await.unwrap();
+    a.begin(&plan).await;
+    net.fail_next(OP_LOGIN_MOVE_TAKE, [Fault::LoseCall]);
+    a.moves.attempt(&plan.move_id, budget()).await;
+    net.fail_next(OP_LOGIN_MOVE_CANCEL, [Fault::LoseAnswer]);
+    a.moves.cancel(ID, "operator", budget()).await.unwrap();
+    assert_eq!(
+        a.moves.attempt(&plan.move_id, budget()).await,
+        LoginMoveProgress::Cancelled
+    );
+    a.engine.get(ID, None, true).await.unwrap();
+    net.assert_login_alive();
+}
+
+/// Only refusals that Connected Devices gives before it passes a call on prove that the
+/// other vault never saw the login.
+#[tokio::test]
+async fn a_move_counts_as_unsent_only_after_a_refusal_that_proves_it() {
+    for (code, unsent) in [
+        ("fed_busy", true),
+        ("fed_not_exposed", true),
+        ("fed_not_ready", true),
+        ("fed_unknown_module", true),
+        ("fed_target_unavailable", true),
+        ("fed_partition", false),
+        ("fed_deadline", false),
+        ("fed_cancelled", false),
+        ("module_restarted", false),
+        ("fed_something_new", false),
+    ] {
+        let net = Net::with_login(&['a', 'b']);
+        let (a, b) = (net.vault('a'), net.vault('b'));
+        let plan = a.moves.prepare(ID, &b.member, budget()).await.unwrap();
+        a.begin(&plan).await;
+        net.fail_next(OP_LOGIN_MOVE_TAKE, [Fault::Refuse(code)]);
+        a.moves.attempt(&plan.move_id, budget()).await;
+        assert_eq!(a.state(&plan.move_id), LoginMoveState::Leaving, "{code}");
+        a.moves.cancel(ID, "operator", budget()).await.unwrap();
+        assert_eq!(a.state(&plan.move_id), LoginMoveState::Cancelled, "{code}");
+        assert_eq!(net.count(OP_LOGIN_MOVE_CANCEL) == 0, unsent, "{code}");
+    }
+    // A delivery before that may have arrived, whatever the last one met.
+    let net = Net::with_login(&['a', 'b']);
+    let (a, b) = (net.vault('a'), net.vault('b'));
+    let plan = a.moves.prepare(ID, &b.member, budget()).await.unwrap();
+    a.begin(&plan).await;
+    net.fail_next(
+        OP_LOGIN_MOVE_TAKE,
+        [Fault::LoseAnswer, Fault::Refuse("fed_busy")],
+    );
+    for _ in 0..2 {
+        a.moves.attempt(&plan.move_id, budget()).await;
+    }
+    let (_, progress) = a.moves.cancel(ID, "operator", budget()).await.unwrap();
+    assert_eq!(progress, LoginMoveProgress::Moved);
+}
+
+#[tokio::test]
+async fn the_command_says_what_is_missing_before_the_login_leaves() {
+    let net = Net::with_login(&['a', 'b']);
+    let (a, b) = (net.vault('a'), net.vault('b'));
+    let refused = async |id: &str, to: &str| {
+        code(a.moves.prepare(id, to, budget()).await.unwrap_err())
+    };
+    assert_eq!(refused(ID, &member('c')).await, "member_not_paired");
+    assert_eq!(refused(ID, "studio").await, "invalid_params");
+    assert_eq!(refused(ID, &a.member).await, "invalid_params");
+    let key = VaultRecord::new_static(CredentialKind::ApiKey, "x", b"k".to_vec(), None);
+    a.store().create("apikey:x", &key).unwrap();
+    assert_eq!(refused("apikey:x", &b.member).await, "login_not_movable");
+    let copy = code(b.moves.prepare(ID, &a.member, budget()).await.unwrap_err());
+    assert_eq!(copy, "manage_home_elsewhere");
+
+    let off = (a.member.clone(), b.member.clone());
+    net.switched_off.lock().unwrap().push(off);
+    assert_eq!(refused(ID, &b.member).await, "login_move_own_sharing_off");
+    net.switched_off.lock().unwrap().clear();
+
+    for (code, shown) in [
+        ("fed_not_exposed", "vault_update_needed"),
+        ("fed_unknown_module", "home_unreachable"),
+        ("fed_partition", "home_unreachable"),
+    ] {
+        net.fail_next(OP_LOGIN_MOVE_READY, [Fault::Refuse(code)]);
+        assert_eq!(refused(ID, &b.member).await, shown);
+    }
+    net.fail_next(OP_LOGIN_MOVE_READY, [Fault::LoseCall]);
+    assert_eq!(refused(ID, &b.member).await, "home_unreachable");
+
+    // The other computer doesn't share back.
+    b.store().set_login_sharing_audited(false, "operator").unwrap();
+    assert_eq!(refused(ID, &b.member).await, "not_found");
+    assert!(a.store().open_login_moves().unwrap().is_empty());
+    assert_eq!(net.count(OP_LOGIN_MOVE_TAKE), 0);
+}
+
+#[tokio::test]
+async fn the_new_home_answers_only_a_paired_vault_with_the_permission_for_transfers() {
+    let net = Net::with_login(&['a', 'b']);
+    let (a, b) = (net.vault('a'), net.vault('b'));
+    let plan = a.moves.prepare(ID, &b.member, budget()).await.unwrap();
+    a.begin(&plan).await;
+    net.fail_next(OP_LOGIN_MOVE_TAKE, [Fault::LoseCall]);
+    a.moves.attempt(&plan.move_id, budget()).await;
+    let ready = json!({ "credential_id": ID, "refresh_adapter": "stub" });
+    let take = net.last_params(OP_LOGIN_MOVE_TAKE);
+    let cancel = json!({ "move_id": "0".repeat(32) });
+    let all = [
+        (OP_LOGIN_MOVE_READY, &ready),
+        (OP_LOGIN_MOVE_TAKE, &take),
+        (OP_LOGIN_MOVE_CANCEL, &cancel),
+    ];
+    for (method, params) in all {
+        let answer = serve(&b, &member('c'), method, params).await;
+        assert_eq!(answer["error"]["code"], "not_found", "{method}: not paired");
+    }
+    b.store().reconcile_vault_sharing_audited(&[]).unwrap();
+    for (method, params) in all {
+        let answer = serve(&b, &a.member, method, params).await;
+        assert_eq!(answer["error"]["code"], "not_found", "{method}: no permission");
+    }
+    assert!(b.store().incoming_login_move(&a.member, &plan.move_id).unwrap().is_none());
+    assert!(b.store().get(ID).is_err());
+}
+
+#[tokio::test]
+async fn a_delivery_is_opened_only_for_the_two_vaults_it_names() {
+    let net = Net::with_login(&['a', 'b', 'c']);
+    let (a, b, c) = (net.vault('a'), net.vault('b'), net.vault('c'));
+    let plan = a.moves.prepare(ID, &b.member, budget()).await.unwrap();
+    a.begin(&plan).await;
+    net.fail_next(OP_LOGIN_MOVE_TAKE, [Fault::LoseCall]);
+    a.moves.attempt(&plan.move_id, budget()).await;
+    let sent = net.last_params(OP_LOGIN_MOVE_TAKE);
+    assert!(!sent.to_string().contains("refresh-0"), "the login is sealed");
+
+    let refused = async |vault: &Vault, from: &str, params: &Value| {
+        serve(vault, from, OP_LOGIN_MOVE_TAKE, params).await["error"]["code"].clone()
+    };
+    // To another vault, from another vault, and with a changed header.
+    assert_eq!(refused(&c, &a.member, &sent).await, "remote_seal_invalid");
+    assert_eq!(refused(&b, &c.member, &sent).await, "remote_seal_invalid");
+    let mut aad: Value = serde_json::from_str(sent["aad"].as_str().unwrap()).unwrap();
+    aad["move_id"] = json!("f".repeat(32));
+    let mut changed = sent.clone();
+    changed["aad"] = json!(aad.to_string());
+    assert_eq!(refused(&b, &a.member, &changed).await, "remote_seal_invalid");
+    let malformed = serve(&b, &a.member, OP_LOGIN_MOVE_TAKE, &json!({ "enc": "!" })).await;
+    assert_eq!(malformed["code"], "invalid_params");
+    let answer = serve(&b, &a.member, OP_LOGIN_MOVE_TAKE, &sent).await;
+    assert_eq!(answer, json!({ "state": "taken" }));
+}
+
+#[tokio::test]
+async fn a_vault_without_the_providers_adapter_refuses_before_the_login_leaves() {
+    let net = Net::with_login(&['a', 'b']);
+    let (a, b) = (net.vault('a'), net.vault('b'));
+    let answer = serve(
+        &b,
+        &a.member,
+        OP_LOGIN_MOVE_READY,
+        &json!({ "credential_id": ID, "refresh_adapter": "unknown" }),
+    )
+    .await;
+    assert_eq!(answer["error"]["code"], "refresh_unsupported");
+}
+
+/// Reads while the login is on its way, and the third computer that still asks its old
+/// home afterwards.
+#[tokio::test]
+async fn readers_are_told_to_wait_once_the_last_token_has_ended() {
+    let net = Net::with_login(&['a', 'b', 'c']);
+    let (a, b, c) = (net.vault('a'), net.vault('b'), net.vault('c'));
+    a.store()
+        .overwrite_unconditional_audited(
+            ID,
+            &login("refresh-0", wall() - 1),
+            AuditCtx::admin(AuditOp::Import),
+        )
+        .unwrap();
+    let plan = a.moves.prepare(ID, &b.member, budget()).await.unwrap();
+    a.begin(&plan).await;
+    for vault in [&a, &b, &c] {
+        assert_eq!(vault.read().await.unwrap_err(), "credential_moving");
+    }
+    a.moves.attempt(&plan.move_id, budget()).await;
+    a.read().await.unwrap();
+    b.read().await.unwrap();
+    assert_eq!(c.read().await.unwrap_err(), "credential_moving");
+    let state = c.store().remote_record(ID).unwrap().unwrap().last_home_state;
+    assert_eq!(state, RemoteHomeState::Active, "nothing is wrong with the login");
+    net.assert_login_alive();
+}
+
+#[tokio::test]
+async fn a_new_sign_in_on_the_old_home_ends_the_move_there() {
+    let net = Net::with_login(&['a', 'b']);
+    let (a, b) = (net.vault('a'), net.vault('b'));
+    let plan = a.moves.prepare(ID, &b.member, budget()).await.unwrap();
+    a.begin(&plan).await;
+    net.fail_next(OP_LOGIN_MOVE_TAKE, [Fault::LoseCall]);
+    a.moves.attempt(&plan.move_id, budget()).await;
+    a.store()
+        .overwrite_unconditional_audited(
+            ID,
+            &login("another-grant", wall() + HOUR_MS),
+            AuditCtx::admin(AuditOp::Login),
+        )
+        .unwrap();
+    assert_eq!(
+        a.moves.attempt(&plan.move_id, budget()).await,
+        LoginMoveProgress::Replaced
+    );
+    assert_eq!(net.count(OP_LOGIN_MOVE_TAKE), 1, "the old login isn't sent again");
+    let kept = a.store().get(ID).unwrap().oauth.unwrap();
+    assert_eq!(kept.refresh_token.expose(), "another-grant");
+}
+
+/// The background task takes up a move that was open when the vault stopped, and tries
+/// again after pauses that grow to a minute.
+#[tokio::test(start_paused = true)]
+async fn an_open_move_is_finished_after_a_restart_with_pauses_of_60_seconds_at_most() {
+    let net = Net::with_login(&['a', 'b']);
+    let (a, b) = (net.vault('a'), net.vault('b'));
+    let plan = a.moves.prepare(ID, &b.member, budget()).await.unwrap();
+    a.begin(&plan).await;
+    net.fail_next(OP_LOGIN_MOVE_TAKE, vec![Fault::LoseCall; 8]);
+    let mut writes = a.store().subscribe_writes();
+    let started = Instant::now();
+    let task = tokio::spawn(Arc::clone(&a.moves).run());
+    let mut at = Vec::new();
+    while a.state(&plan.move_id) == LoginMoveState::Leaving {
+        writes.changed().await.unwrap();
+        let tried = net.count(OP_LOGIN_MOVE_TAKE);
+        if tried > at.len() {
+            at.push(started.elapsed().as_secs());
+        }
+    }
+    let pauses: Vec<_> = at.windows(2).map(|pair| pair[1] - pair[0]).collect();
+    assert_eq!(at[0], 0, "the first attempt comes at once");
+    assert_eq!(pauses, [1, 2, 4, 8, 16, 32, 60, 60]);
+    assert_eq!(a.state(&plan.move_id), LoginMoveState::Moved);
+    assert!(b.store().get(ID).is_ok());
+    task.abort();
+}
+
+/// The third computer has only a copy. It learns the new home from that vault's list,
+/// each time the login goes on, and nobody does anything there.
+#[tokio::test(start_paused = true)]
+async fn a_third_computer_follows_the_login_there_and_back() {
+    let net = Net::with_login(&['a', 'b', 'c']);
+    let _hub = net.connect_hub();
+    net.all_follow(&member('a')).await;
+    for (from, to) in [('a', 'b'), ('b', 'a'), ('a', 'b'), ('b', 'c'), ('c', 'a')] {
+        let (from, to) = (net.vault(from), net.vault(to));
+        let plan = from.moves.prepare(ID, &to.member, budget()).await.unwrap();
+        from.begin(&plan).await;
+        assert_eq!(
+            from.moves.attempt(&plan.move_id, budget()).await,
+            LoginMoveProgress::Moved
+        );
+        net.all_follow(&to.member).await;
+        to.engine.get(ID, None, true).await.unwrap();
+        for name in ['a', 'b', 'c'] {
+            let vault = net.vault(name);
+            vault.read().await.unwrap();
+            assert_eq!(vault.store().get(ID).is_ok(), vault.member == to.member);
+        }
+        net.assert_login_alive();
+    }
+}
+
+/// The new home took the login, and nothing it answered arrived. Its list alone ends the
+/// move at the old home, with no further delivery.
+#[tokio::test(start_paused = true)]
+async fn the_list_of_the_new_home_ends_a_move_whose_answer_was_lost() {
+    let net = Net::with_login(&['a', 'b']);
+    let _hub = net.connect_hub();
+    let (a, b) = (net.vault('a'), net.vault('b'));
+    let plan = a.moves.prepare(ID, &b.member, budget()).await.unwrap();
+    a.begin(&plan).await;
+    net.fail_next(OP_LOGIN_MOVE_TAKE, [Fault::LoseAnswer]);
+    a.moves.attempt(&plan.move_id, budget()).await;
+    net.all_follow(&b.member).await;
+    assert_eq!(a.state(&plan.move_id), LoginMoveState::Moved);
+    assert_eq!(net.count(OP_LOGIN_MOVE_TAKE), 1);
+    b.engine.get(ID, None, true).await.unwrap();
+    a.read().await.unwrap();
+    net.assert_login_alive();
+}
+
+#[test]
+fn nothing_of_a_login_on_its_way_reaches_debug_output() {
+    let body = LoginMoveBody {
+        v: LOGIN_MOVE_BODY_VERSION,
+        version: 1,
+        sign_in_id: "0".repeat(32),
+        record: login("the-secret-refresh", 0),
+        categories: vec![],
+        provider_ids: vec![],
+        plan: None,
+        signed_in_at_ms: None,
+        token_refused: false,
+        past_homes: vec![],
+    };
+    let shown = format!("{body:?}");
+    assert!(!shown.contains("the-secret-refresh") && !shown.contains("access-0"));
+}

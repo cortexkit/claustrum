@@ -44,14 +44,18 @@ fn paired_recipients_share_one_candidate_scan_per_store_wake() {
     rig.setup();
     rig.grant(NEW_MEMBER, NEW_PAIR, ID);
     let mut shared = SharedProjection::new(&rig.store);
+    let bindings = paired(PAIR, MEMBER_SCALAR);
     for expected_scans in [1, 2] {
         for (member, pairing) in [(MEMBER, PAIR), (NEW_MEMBER, NEW_PAIR)] {
-            let Inventory::Eligible(rows) = shared.inventory(&rig.store, member, pairing).unwrap()
+            let Inventory::Eligible(rows, moved) = shared
+                .inventory(&rig.store, member, pairing, &bindings)
+                .unwrap()
             else {
                 panic!("the granted member must receive a projection");
             };
             assert_eq!(rows.len(), 1);
             assert_eq!(rows[0].credential_id, ID);
+            assert!(moved.is_empty());
         }
         assert_eq!(shared.scans, expected_scans);
         rig.overwrite(&login());

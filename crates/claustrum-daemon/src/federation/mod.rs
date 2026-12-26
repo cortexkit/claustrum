@@ -30,6 +30,7 @@ mod hub_wire_tests;
 #[allow(dead_code, reason = "used by the hub federation tasks")]
 mod hub_work;
 pub mod ingress;
+pub mod login_move;
 pub mod login_sharing;
 pub mod remote_read;
 pub mod secret_grant_states;
@@ -52,6 +53,7 @@ pub use ingress::{
     decode_self_member, is_federation_op, map_route_caller, member_id_for_static_key, HomeAnswer,
     HomeVault, Lookup, MappingGate, RouteCaller,
 };
+pub use login_move::LoginMoves;
 pub use outbound::{
     bind_identity, management_surface, OutboundClient, OutboundError, RouteCall, ADMIN_OP_BUDGET,
     CONSUMER_FACING_DEADLINE, HOME_OP_DEADLINE,

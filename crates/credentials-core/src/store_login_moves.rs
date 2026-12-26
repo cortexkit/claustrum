@@ -26,23 +26,26 @@ pub const LOGIN_MOVE_BODY_VERSION: u32 = 1;
 // THRESHOLD: the most earlier homes that travel with a login.
 pub const MAX_PAST_HOMES: usize = 32;
 
-/// The longest answer code kept for `ck auth status`.
-const MAX_CODE_LEN: usize = 64;
-
-/// A vault that held the login before. Its record had `version` when it gave the login
-/// away in the move `move_id`.
+/// A vault that held the login before and gave it away in the move `move_id`.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct PastHome {
     pub member: String,
-    pub version: u64,
     pub move_id: String,
+}
+
+/// The earlier homes of a login that this vault holds now.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PastHomes {
+    /// Which sign-in moved. Every home knows it under the same name.
+    pub sign_in_id: String,
+    pub homes: Vec<PastHome>,
 }
 
 /// What the home's list says about a login that this vault gave away earlier.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MovedFromHere {
-    pub version: u64,
     pub move_id: String,
+    pub sign_in_id: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -131,6 +134,8 @@ pub struct LoginMoveBody {
     pub v: u32,
     /// The record version that leaves. The new home stores the next one.
     pub version: u64,
+    /// The name of the sign-in, which stays the same in every vault.
+    pub sign_in_id: String,
     pub record: VaultRecord,
     pub categories: Vec<String>,
     pub provider_ids: Vec<String>,
@@ -266,20 +271,48 @@ pub(super) fn admit_replacement(
     }
 }
 
-/// A new sign-in was stored. It ends a move away from here, whatever the other vault did
-/// with the old login, and the login has no earlier homes any more.
+/// SQL for the name of the sign-in in a row of `credentials`. Rows that were never
+/// replaced since the column exists are named by their incarnation.
+const SIGN_IN_ID: &str = "COALESCE(credentials.sign_in_id, credentials.incarnation)";
+
+/// Tokens from outside took the place of a login: a sign-in, an import, a pasted login.
+/// Every writer that replaces the tokens of a login other than by renewing them calls
+/// this after it wrote the row. A created row needs no call, since its incarnation is new.
 ///
-/// Call it only after the row was written: a replacement that is turned down without
-/// rolling back must leave the old login unrenewed.
-pub(super) fn note_new_sign_in_tx(
+/// Another renewal token is another sign-in. It gets a new name, ends a move away from
+/// here, whatever the other vault did with the old login, and has no earlier homes. An
+/// old store of an earlier home then keeps the old sign-in. The provider may have ended
+/// that one long ago, so at worst it needs signing in again. No two vaults renew one
+/// sign-in that way.
+///
+/// With the renewal token that was stored already it's still the same sign-in. It keeps
+/// its name, and a leaving login doesn't come back that way.
+pub(super) fn note_replaced_login_tx(
     tx: &rusqlite::Transaction<'_>,
     id: &str,
-    op: AuditOp,
+    previous: Option<&VaultRecord>,
+    next: &VaultRecord,
     now: i64,
-) -> rusqlite::Result<()> {
-    if op != AuditOp::Login || !has_schema(tx)? {
-        return Ok(());
+) -> rusqlite::Result<Result<(), StoreOpError>> {
+    let Some(next) = next.oauth.as_ref() else {
+        return Ok(Ok(()));
+    };
+    if !has_schema(tx)? {
+        return Ok(Ok(()));
     }
+    let same = previous
+        .and_then(|previous| previous.oauth.as_ref())
+        .is_some_and(|previous| {
+            !next.refresh_token.expose().is_empty()
+                && previous.refresh_token.expose() == next.refresh_token.expose()
+        });
+    if same {
+        return check_not_leaving(tx, id);
+    }
+    tx.execute(
+        "UPDATE credentials SET sign_in_id = lower(hex(randomblob(16))) WHERE credential_id = ?1",
+        [id],
+    )?;
     tx.execute(
         "UPDATE login_moves SET state = 'replaced', ended_at_ms = ?2 \
          WHERE credential_id = ?1 AND state = 'leaving'",
@@ -290,7 +323,7 @@ pub(super) fn note_new_sign_in_tx(
          WHERE credential_id = ?1 AND direction = 'in' AND past_homes != '[]'",
         [id],
     )?;
-    Ok(())
+    Ok(Ok(()))
 }
 
 fn out_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<LoginMoveOut> {
@@ -377,6 +410,7 @@ struct LocalLogin {
     record: VaultRecord,
     version: u64,
     incarnation: String,
+    sign_in_id: String,
     state: String,
     stale_pending: bool,
     signed_in_at_ms: Option<i64>,
@@ -388,8 +422,10 @@ impl EncryptedStore {
     fn local_login_conn(&self, conn: &rusqlite::Connection, id: &str) -> InTx<Option<LocalLogin>> {
         let row = conn
             .query_row(
-                "SELECT record_version, incarnation, state, envelope, stale_pending, signed_in_at_ms \
-                 FROM credentials WHERE credential_id = ?1",
+                &format!(
+                    "SELECT record_version, incarnation, state, envelope, stale_pending, \
+                         signed_in_at_ms, {SIGN_IN_ID} FROM credentials WHERE credential_id = ?1"
+                ),
                 [id],
                 |row| {
                     Ok((
@@ -399,11 +435,20 @@ impl EncryptedStore {
                         row.get::<_, Vec<u8>>(3)?,
                         row.get::<_, bool>(4)?,
                         row.get::<_, Option<i64>>(5)?,
+                        row.get::<_, String>(6)?,
                     ))
                 },
             )
             .optional()?;
-        let Some((version, incarnation, state, envelope, stale_pending, signed_in_at_ms)) = row
+        let Some((
+            version,
+            incarnation,
+            state,
+            envelope,
+            stale_pending,
+            signed_in_at_ms,
+            sign_in_id,
+        )) = row
         else {
             return Ok(Ok(None));
         };
@@ -419,6 +464,7 @@ impl EncryptedStore {
                 record,
                 version,
                 incarnation,
+                sign_in_id,
                 state,
                 stale_pending,
                 signed_in_at_ms,
@@ -523,7 +569,6 @@ impl EncryptedStore {
             past_homes.truncate(MAX_PAST_HOMES - 1);
             past_homes.push(PastHome {
                 member: self_member,
-                version: login.version,
                 move_id: new.move_id.to_owned(),
             });
             tx.execute(
@@ -622,15 +667,26 @@ impl EncryptedStore {
         .map_err(StoreOpError::from)
     }
 
+    /// The only delivery so far certainly didn't reach the other vault, so the move counts
+    /// as never sent again and can be cancelled here alone. Call it only when no delivery
+    /// was attempted before that one.
+    pub fn note_login_move_never_sent(&self, move_id: &str) -> Result<(), StoreOpError> {
+        self.fenced_write(|tx| {
+            tx.execute(
+                "UPDATE login_moves SET last_attempt_at_ms = NULL \
+                 WHERE direction = 'out' AND move_id = ?1 AND state = 'leaving'",
+                [move_id],
+            )
+        })
+        .map(|_| ())
+        .map_err(StoreOpError::from)
+    }
+
     /// Keep why the last attempt didn't finish, for `ck auth status`. Writes only a change,
     /// because every write wakes the readers of this store.
     pub fn note_login_move_code(&self, move_id: &str, code: &str) -> Result<(), StoreOpError> {
-        let safe = !code.is_empty()
-            && code.len() <= MAX_CODE_LEN
-            && code
-                .bytes()
-                .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_');
-        let code = if safe { code } else { "unrecognised" };
+        let known = federation_store::check_outcome_code(code).is_ok();
+        let code = if known { code } else { "unrecognised" };
         self.fenced_write(|tx| {
             tx.execute(
                 "UPDATE login_moves SET last_code = ?2 WHERE direction = 'out' AND move_id = ?1 \
@@ -677,6 +733,7 @@ impl EncryptedStore {
             Ok(Ok(Some(LoginMoveBody {
                 v: LOGIN_MOVE_BODY_VERSION,
                 version: open.version,
+                sign_in_id: login.sign_in_id,
                 categories: categories_conn(&tx, id)?,
                 provider_ids: provider_ids_from_conn(&tx, id, read_schema_version(&tx)?)?,
                 plan,
@@ -811,9 +868,15 @@ impl EncryptedStore {
     /// copy of this store that was put back. Both must not be renewed here, so it becomes
     /// a copy.
     ///
-    /// Two cases keep it. A record newer than the one that left is another sign-in. So is
-    /// any record when this store remembers the end of that very move: the login it gave
-    /// away is gone from here, whatever version the present one has.
+    /// Only the very sign-in that moved is given up, and always, even if this vault has
+    /// renewed it since. Two cases keep the login:
+    /// - It is another sign-in, made here after the move.
+    /// - This store remembers how the move ended, as 'moved' or 'replaced'. Then the login
+    ///   has come back since, and the list is from before it did.
+    ///
+    /// A move that this store remembers as 'cancelled' doesn't count. The other vault
+    /// never has the login of a cancelled move. If it lists one, this store was put back
+    /// to a time before the first delivery and cancelled what had in fact arrived.
     pub(super) fn apply_moved_from_here_tx(
         &self,
         tx: &rusqlite::Transaction<'_>,
@@ -824,54 +887,45 @@ impl EncryptedStore {
     ) -> rusqlite::Result<()> {
         let id = row.credential_id.as_str();
         if let Some(known) = out_row(tx, &moved.move_id)? {
-            if known.state == LoginMoveState::Leaving && known.credential_id == id {
-                // The login may have gone on from the vault it was sent to.
-                self.finish_open_move_tx(
-                    tx,
-                    &LoginMoveOut {
+            match known.state {
+                LoginMoveState::Leaving if known.credential_id == id => {
+                    // The login may have gone on from the vault it was sent to.
+                    let known = LoginMoveOut {
                         peer_member: home.to_owned(),
                         ..known
-                    },
-                    pairing_id,
-                )?;
+                    };
+                    return self.finish_open_move_tx(tx, &known, pairing_id);
+                }
+                LoginMoveState::Cancelled => {}
+                _ => return Ok(()),
             }
-            return Ok(());
         }
-        let local: Option<(i64, bool)> = tx
+        let version: Option<i64> = tx
             .query_row(
-                "SELECT record_version, EXISTS(SELECT 1 FROM login_moves \
-                     WHERE credential_id = ?1 AND state = 'leaving') \
-                 FROM credentials WHERE credential_id = ?1",
-                [id],
-                |row| Ok((row.get(0)?, row.get(1)?)),
+                &format!(
+                    "SELECT record_version FROM credentials \
+                     WHERE credential_id = ?1 AND {SIGN_IN_ID} = ?2"
+                ),
+                [id, &moved.sign_in_id],
+                |row| row.get(0),
             )
             .optional()?;
-        let Some((version, leaving)) = local else {
+        let Some(version) = version else {
             return Ok(());
         };
-        if version as u64 > moved.version {
-            return Ok(());
-        }
-        match self.local_login_conn(tx, id)? {
-            Ok(Some(login)) if !movable(&login.record) => return Ok(()),
-            Err(StoreOpError::Quarantined) => return Ok(()),
-            _ => {}
-        }
-        if leaving {
-            // The store was put back to a time when the login was on its way somewhere
-            // else. That way ended long ago.
-            tx.execute(
-                "UPDATE login_moves SET state = 'moved', ended_at_ms = ?2 \
-                 WHERE credential_id = ?1 AND state = 'leaving'",
-                rusqlite::params![id, now_ms()],
-            )?;
-        }
+        // The store may have been put back to a time when the login was on its way
+        // somewhere else. That way ended long ago.
+        tx.execute(
+            "UPDATE login_moves SET state = 'moved', ended_at_ms = ?2 \
+             WHERE credential_id = ?1 AND state = 'leaving'",
+            rusqlite::params![id, now_ms()],
+        )?;
         self.turn_into_copy_tx(tx, id, None, home, pairing_id, row.home_version)?;
         self.audit_login_move_tx(
             tx,
             AuditOp::LoginMoved,
             Some(id),
-            (&moved.move_id, home, moved.version),
+            (&moved.move_id, home, version as u64),
             home,
         )
     }
@@ -969,6 +1023,7 @@ impl EncryptedStore {
         let version = body.version.checked_add(1).ok_or_else(refuse)?;
         let sound = body.v == LOGIN_MOVE_BODY_VERSION
             && is_lower_hex_16_bytes(move_id)
+            && is_lower_hex_16_bytes(&body.sign_in_id)
             && i64::try_from(version).is_ok()
             && movable(&record)
             && refuse_incoming_agent_ssh(&record).is_ok()
@@ -1029,9 +1084,14 @@ impl EncryptedStore {
                 )?;
             }
             tx.execute(
-                "UPDATE credentials SET signed_in_at_ms = ?2, stale_pending = ?3 \
+                "UPDATE credentials SET signed_in_at_ms = ?2, stale_pending = ?3, sign_in_id = ?4 \
                  WHERE credential_id = ?1",
-                rusqlite::params![id, body.signed_in_at_ms, body.token_refused],
+                rusqlite::params![
+                    id,
+                    body.signed_in_at_ms,
+                    body.token_refused,
+                    body.sign_in_id
+                ],
             )?;
             let plan = body
                 .plan
@@ -1062,7 +1122,6 @@ impl EncryptedStore {
             past_homes.truncate(MAX_PAST_HOMES - 1);
             past_homes.push(PastHome {
                 member: sender.to_owned(),
-                version: body.version,
                 move_id: move_id.to_owned(),
             });
             tx.execute(
@@ -1127,21 +1186,24 @@ impl EncryptedStore {
     // ---- what others see --------------------------------------------------------------
 
     /// The earlier homes of every login this vault took and still has, for its list.
-    pub fn past_homes_of_logins(&self) -> Result<BTreeMap<String, Vec<PastHome>>, StoreOpError> {
+    pub fn past_homes_of_logins(&self) -> Result<BTreeMap<String, PastHomes>, StoreOpError> {
         self.store
             .with_conn(|conn| {
                 if !has_schema(conn)? {
                     return Ok(BTreeMap::new());
                 }
-                let mut stmt = conn.prepare(
-                    "SELECT login_moves.credential_id, past_homes FROM login_moves \
+                let mut stmt = conn.prepare(&format!(
+                    "SELECT login_moves.credential_id, past_homes, {SIGN_IN_ID} FROM login_moves \
                      JOIN credentials USING (credential_id, incarnation) \
                      WHERE login_moves.state = 'taken' AND past_homes != '[]'",
-                )?;
+                ))?;
                 let rows = stmt.query_map([], |row| {
                     Ok((
                         row.get::<_, String>(0)?,
-                        decode_past_homes(&row.get::<_, String>(1)?)?,
+                        PastHomes {
+                            homes: decode_past_homes(&row.get::<_, String>(1)?)?,
+                            sign_in_id: row.get(2)?,
+                        },
                     ))
                 })?;
                 rows.collect()

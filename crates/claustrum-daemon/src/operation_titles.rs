@@ -205,6 +205,9 @@ pub(crate) const ALL: &[(&str, &str)] = &[
         "Clear a shared sign-in problem",
     ),
     ("federation.transfer_deliver", "Receive a transferred key"),
+    ("federation.login_move_ready", "Ask before a sign-in moves here"),
+    ("federation.login_move_take", "Take over a sign-in"),
+    ("federation.login_move_cancel", "Stop a sign-in from moving here"),
     ("federation.secret_use", "Share a secret with a computer"),
     (
         "federation.secret_targets",

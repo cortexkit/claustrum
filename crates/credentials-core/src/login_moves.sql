@@ -7,10 +7,11 @@
 -- vault does. Ended rows are never deleted, and they are tiny:
 --   - an 'in' row makes a repeated delivery of the same move answer again without storing
 --     anything, and refuses a delivery that arrives after its cancel;
---   - an ended 'out' row tells a sign-in made after the move from an old copy of this store
---     that was put back: the old copy doesn't have the row.
+--   - an 'out' row that ended as 'moved' or 'replaced' shows that this store knows of the
+--     move. When the login has come back since, a late list of the other vault that still
+--     names the move must not take it away again.
 -- `version` is the record version that left. `past_homes` is JSON, one entry for each vault
--- that held the login before: `[{"member":..,"version":..,"move_id":..}]`.
+-- that held the login before: `[{"member":..,"move_id":..}]`.
 CREATE TABLE login_moves (
     move_id            TEXT NOT NULL CHECK (length(move_id) = 32),
     direction          TEXT NOT NULL CHECK (direction IN ('out', 'in')),
@@ -28,6 +29,11 @@ CREATE TABLE login_moves (
         OR (direction = 'in' AND state IN ('taken', 'cancelled'))),
     PRIMARY KEY (direction, peer_member, move_id)
 );
+-- Names one sign-in. A renewal and every other edit keep the name, a move takes it along, and
+-- a replacement with another renewal token gets a new one. So a vault that was put back from
+-- an old copy recognises the login it gave away, however often it renewed it since. NULL
+-- means the row's incarnation, which is also right for a copy from before this column.
+ALTER TABLE credentials ADD COLUMN sign_in_id TEXT;
 CREATE UNIQUE INDEX login_moves_leaving ON login_moves(credential_id) WHERE state = 'leaving';
 CREATE INDEX login_moves_credential ON login_moves(credential_id);
 -- The renewal intent is written before the provider is called, so refusing it here keeps a

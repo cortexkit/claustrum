@@ -3,18 +3,18 @@
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 use credentials_core::{
     federation::{
-        keep_valid_home_person_id, keep_valid_home_resource, validate_remote_watch_row,
+        is_lower_hex_16_bytes, keep_valid_home_person_id, keep_valid_home_resource, validate_remote_watch_row,
         RemoteHomeState, RemoteWatchRow,
     },
     hub_counters::HubGeneration,
     kem,
     plan_detection::DetectedPlan,
     record::RecordIdentity,
-    store::{Condition, StoreOpError},
+    store::{Condition, MovedFromHere, StoreOpError},
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -103,6 +103,34 @@ pub(super) struct Login {
     /// not the whole list.
     #[serde(default, deserialize_with = "present_value")]
     resource: Option<Value>,
+    /// The computers that renewed this login before. Raw for the same reason.
+    #[serde(default, deserialize_with = "present_value")]
+    moved: Option<Value>,
+}
+
+/// A computer that held the login before, on its row in the present home's list. That
+/// computer may be started from an old copy of its store and find the login there. The
+/// row tells it that the login has gone, so it doesn't renew it.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+pub(super) struct WirePastHome {
+    pub(super) from_box: String,
+    pub(super) move_id: String,
+    /// Which sign-in moved, so that a new one made there under the same id is kept.
+    pub(super) sign_in_id: String,
+}
+
+/// The entry about this very computer. One entry that this build can't read must not hide
+/// the others, so each is decoded alone.
+fn moved_from(own_box: &str, moved: Option<&Value>) -> Option<MovedFromHere> {
+    moved?
+        .as_array()?
+        .iter()
+        .filter_map(|entry| WirePastHome::deserialize(entry).ok())
+        .find(|entry| entry.from_box == own_box && is_lower_hex_16_bytes(&entry.move_id))
+        .map(|entry| MovedFromHere {
+            move_id: entry.move_id,
+            sign_in_id: entry.sign_in_id,
+        })
 }
 
 /// One login of a snapshot, or only its id if a newer vault wrote something in it that this
@@ -156,10 +184,13 @@ pub(super) struct Snapshot {
     /// Applied rows whose server address was unusable and left out. Only ids are kept:
     /// an address can hold a workspace name, so it must not reach a log.
     pub(super) dropped_resources: BTreeSet<String>,
+    /// Applied rows whose login left this computer earlier.
+    pub(super) moved_from_here: BTreeMap<String, MovedFromHere>,
 }
 
 pub(super) fn decode_rows(
     home: &str,
+    own_box: &str,
     logins: Vec<LoginRow>,
     mut rejected: impl FnMut(&str, &StoreOpError),
 ) -> Option<Snapshot> {
@@ -167,6 +198,7 @@ pub(super) fn decode_rows(
     let mut rows = Vec::new();
     let mut retained_ids = Vec::new();
     let mut dropped_resources = BTreeSet::new();
+    let mut moved_from_here = BTreeMap::new();
     for login in logins {
         let login = match login {
             LoginRow::Read(login) => *login,
@@ -198,6 +230,7 @@ pub(super) fn decode_rows(
                 .and_then(Value::as_str)
                 .map(str::to_owned),
         };
+        let moved = moved_from(own_box, login.moved.as_ref());
         keep_valid_home_person_id(&mut row);
         let not_text = login.resource.is_some() && row.resource.is_none();
         let resource_dropped = keep_valid_home_resource(&mut row) || not_text;
@@ -216,6 +249,9 @@ pub(super) fn decode_rows(
             if resource_dropped {
                 dropped_resources.insert(row.credential_id.clone());
             }
+            if let Some(moved) = moved {
+                moved_from_here.insert(row.credential_id.clone(), moved);
+            }
             rows.push(row);
         }
     }
@@ -223,5 +259,6 @@ pub(super) fn decode_rows(
         rows,
         retained_ids,
         dropped_resources,
+        moved_from_here,
     })
 }

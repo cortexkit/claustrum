@@ -85,8 +85,13 @@ pub const OP_SECRET_REQUEST_FLOW_APPROVAL: &str = "federation.secret_request_flo
 pub const OP_SECRET_REVOKE_FLOW_GRANTS: &str = "federation.secret_revoke_flow_grants";
 /// A paired computer asks whether this computer serves the grants it keeps copies of.
 pub const OP_SECRET_GRANT_STATES: &str = "federation.secret_grant_states";
+/// Moving a login to another of the person's computers. Its present home asks whether the
+/// other vault would take it, hands it over, and may ask to stop.
+pub const OP_LOGIN_MOVE_READY: &str = "federation.login_move_ready";
+pub const OP_LOGIN_MOVE_TAKE: &str = "federation.login_move_take";
+pub const OP_LOGIN_MOVE_CANCEL: &str = "federation.login_move_cancel";
 /// The closed allowlist of a federation channel. Nothing else is dispatched there.
-pub const FEDERATION_OPS: [&str; 11] = [
+pub const FEDERATION_OPS: [&str; 14] = [
     OP_REMOTE_TOKEN,
     OP_REPORT_AUTH_FAILURE,
     OP_REPORT_CONDITION,
@@ -98,6 +103,9 @@ pub const FEDERATION_OPS: [&str; 11] = [
     OP_SECRET_REQUEST_FLOW_APPROVAL,
     OP_SECRET_REVOKE_FLOW_GRANTS,
     OP_SECRET_GRANT_STATES,
+    OP_LOGIN_MOVE_READY,
+    OP_LOGIN_MOVE_TAKE,
+    OP_LOGIN_MOVE_CANCEL,
 ];
 
 /// The HPKE `info` of a sealed token reply. A transfer envelope uses a different
@@ -611,7 +619,7 @@ pub(super) fn decode_public_key_hex(value: &str) -> Option<[u8; 32]> {
 /// Why a home-side op refused. Rendered by [`Refusal::body`] in the `{code, class}`
 /// shape every read-surface refusal uses, plus `remedy_member` where the spec names one.
 #[derive(Debug, Clone, PartialEq, Eq)]
-enum Refusal {
+pub(super) enum Refusal {
     /// The uniform refusal: no grant, stale pairing, unknown id, ungranted category,
     /// ineligible or projection-refused record, or a home id that is not this vault.
     NotFound,
@@ -635,11 +643,14 @@ enum Refusal {
 /// The local read surface's classes for the codes a home read can answer, so a member
 /// sees the same code and class a local consumer would.
 const NEEDS_REAUTH: Refusal = Refusal::Local("needs_reauth", "auth_required");
-const REFRESH_UNSUPPORTED: Refusal = Refusal::Local("refresh_unsupported", "permanent");
+pub(super) const REFRESH_UNSUPPORTED: Refusal = Refusal::Local("refresh_unsupported", "permanent");
 const REFRESH_FAILED: Refusal = Refusal::Local("refresh_failed", "transient");
-const STORE_ERROR: Refusal = Refusal::Local("store_error", "transient");
+pub(super) const STORE_ERROR: Refusal = Refusal::Local("store_error", "transient");
 const VAULT_LOCKED: Refusal = Refusal::Local("vault_locked", "transient");
 const CORRUPT: Refusal = Refusal::Local("corrupt", "permanent");
+/// The login is on its way to another vault, and only that one may renew it.
+const CREDENTIAL_MOVING: Refusal =
+    Refusal::Local(credentials_core::store::CREDENTIAL_MOVING, "transient");
 const TTL_UNSATISFIABLE: Refusal = Refusal::Local("ttl_unsatisfiable", "context_overflow");
 /// A forwarded secret op reached a home that has switched to fleet permissions. The mode
 /// only moves forward, so the refusal is permanent for that request.
@@ -688,6 +699,7 @@ fn map_store_error(error: &StoreOpError) -> Refusal {
     match error {
         StoreOpError::NotFound => Refusal::NotFound,
         StoreOpError::NeedsReauth => NEEDS_REAUTH,
+        StoreOpError::CredentialMoving => CREDENTIAL_MOVING,
         StoreOpError::Decrypt(EnvelopeError::KeyMismatch { .. }) => VAULT_LOCKED,
         StoreOpError::Quarantined | StoreOpError::Corrupt(_) | StoreOpError::Decrypt(_) => CORRUPT,
         _ => REFRESH_FAILED,
@@ -1296,7 +1308,7 @@ pub type CallosumStub = Arc<dyn Fn(&str) -> Option<Value> + Send + Sync>;
 
 /// This vault in its role as home: it answers other members' federation ops.
 pub struct HomeVault {
-    engine: Arc<RefreshEngine>,
+    pub(super) engine: Arc<RefreshEngine>,
     /// The outbound client the home uses to ask callosum about pairings and keys. Set
     /// once at startup; until then every lookup is unavailable (transient).
     callosum: OnceLock<OutboundClient>,
@@ -1483,6 +1495,9 @@ impl HomeVault {
                     }
                     OP_SECRET_GRANT_STATES => {
                         self.secret_grant_states(member, params, budget).await
+                    }
+                    OP_LOGIN_MOVE_READY | OP_LOGIN_MOVE_TAKE | OP_LOGIN_MOVE_CANCEL => {
+                        self.login_move(member, method, params, budget).await
                     }
                     _ => Err(Refusal::NotFound),
                 }
@@ -2267,7 +2282,7 @@ impl HomeVault {
     }
 
     /// Step 2: the member's current pairing id from callosum.
-    async fn current_pairing(
+    pub(super) async fn current_pairing(
         &self,
         member: &str,
         subject: &str,
@@ -2287,7 +2302,7 @@ impl HomeVault {
     }
 
     /// Step 9: the member's announced transfer key from callosum.
-    async fn peer_key(
+    pub(super) async fn peer_key(
         &self,
         member: &str,
         budget: tokio::time::Instant,
@@ -2374,7 +2389,18 @@ impl HomeVault {
         let covered = remote_read_grant_covers(store, &grants, member, pairing_id, credential_id)
             .map_err(|_| STORE_ERROR)?;
         if covered {
-            incarnation.map_err(|error| map_store_error(&error))
+            incarnation.map_err(|error| {
+                // The asking vault still has a copy of a login that went to another
+                // computer. It learns the new home from that vault's list, so it is told
+                // to wait and not that the login is gone.
+                let moved = matches!(error, StoreOpError::NotFound)
+                    && store.login_moved_away(credential_id).unwrap_or(false);
+                if moved {
+                    CREDENTIAL_MOVING
+                } else {
+                    map_store_error(&error)
+                }
+            })
         } else {
             self.note_refusal(credential_id, member, "no_grant");
             Err(Refusal::NotFound)
@@ -2505,7 +2531,7 @@ impl HomeVault {
 
     /// One diagnostic row naming the member, never `reserved:callosum`. Best effort: a
     /// diagnostic that could fail the call would be worse than the gap it leaves.
-    fn note_refusal(&self, subject: &str, member: &str, reason: &str) {
+    pub(super) fn note_refusal(&self, subject: &str, member: &str, reason: &str) {
         let _ = self.engine.store().record_auth_event(
             subject,
             AuthObservation {

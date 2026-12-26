@@ -4213,6 +4213,9 @@ fn manifest(module_id: &str, launch_nonce_source: Option<LaunchNonceSource>) -> 
                 federation::ingress::OP_SECRET_REQUEST_FLOW_APPROVAL,
                 federation::ingress::OP_SECRET_REVOKE_FLOW_GRANTS,
                 federation::ingress::OP_SECRET_GRANT_STATES,
+                federation::ingress::OP_LOGIN_MOVE_READY,
+                federation::ingress::OP_LOGIN_MOVE_TAKE,
+                federation::ingress::OP_LOGIN_MOVE_CANCEL,
             ],
             "peer_classes": ["computer"],
         }]))]),
@@ -4739,6 +4742,22 @@ fn manifest(module_id: &str, launch_nonce_source: Option<LaunchNonceSource>) -> 
                 name: federation::ingress::OP_SECRET_GRANT_STATES.to_string(),
                 description: Some("Tell a paired computer which of its copied permissions serve on this computer.".to_string()),
                 kind: ManagementOperationKind::Query,
+            },
+            // A query that writes nothing. The two below change who renews the login.
+            ManagementOperation {
+                name: federation::ingress::OP_LOGIN_MOVE_READY.to_string(),
+                description: Some("Tell a paired computer whether this one could take over a sign-in.".to_string()),
+                kind: ManagementOperationKind::Query,
+            },
+            ManagementOperation {
+                name: federation::ingress::OP_LOGIN_MOVE_TAKE.to_string(),
+                description: Some("Take a sign-in from a paired computer and renew it here from now on.".to_string()),
+                kind: ManagementOperationKind::Mutate,
+            },
+            ManagementOperation {
+                name: federation::ingress::OP_LOGIN_MOVE_CANCEL.to_string(),
+                description: Some("Stop a paired computer's sign-in from moving here, unless it has arrived.".to_string()),
+                kind: ManagementOperationKind::Mutate,
             },
         ]),
         config_schema: json!({ "type": "object" }),
@@ -5514,6 +5533,9 @@ mod tests {
                 "Clear a shared sign-in problem",
             ),
             ("federation.transfer_deliver", "Receive a transferred key"),
+            ("federation.login_move_ready", "Ask before a sign-in moves here"),
+            ("federation.login_move_take", "Take over a sign-in"),
+            ("federation.login_move_cancel", "Stop a sign-in from moving here"),
             ("federation.secret_use", "Share a secret with a computer"),
             (
                 "federation.secret_targets",
@@ -5696,6 +5718,18 @@ mod tests {
             (
                 "federation.secret_grant_states",
                 ManagementOperationKind::Query,
+            ),
+            (
+                "federation.login_move_ready",
+                ManagementOperationKind::Query,
+            ),
+            (
+                "federation.login_move_take",
+                ManagementOperationKind::Mutate,
+            ),
+            (
+                "federation.login_move_cancel",
+                ManagementOperationKind::Mutate,
             ),
         ] {
             assert!(federation::is_federation_op(op), "{op} must be allowlisted");

@@ -2011,6 +2011,9 @@ fn the_manifest_shows_no_read_surface_op_can_trigger_a_send() {
         "federation/sync_status.rs",
         "federation/sync_writer.rs",
         "federation/login_sharing.rs",
+        // It sends only what its own store lists as leaving, never a transfer.
+        "federation/login_move.rs",
+        "federation/login_move_tests.rs",
         "federation/home_watch_projection_tests.rs",
         "federation/long_lived_remote_tests.rs",
     ];

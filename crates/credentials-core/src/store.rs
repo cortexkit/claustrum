@@ -140,7 +140,7 @@ mod login_moves;
 pub use login_moves::{
     leaving_logins_read_only, IncomingLoginMove, LeavingLogin, LoginMoveBody, LoginMoveOut,
     LoginMovePlan, LoginMoveRefusal, LoginMoveState, LoginMoveTake, MovedFromHere, NewLoginMove,
-    PastHome, LOGIN_MOVE_BODY_VERSION, MAX_PAST_HOMES,
+    PastHome, PastHomes, LOGIN_MOVE_BODY_VERSION, MAX_PAST_HOMES,
 };
 #[cfg(test)]
 #[path = "store_login_moves_tests.rs"]

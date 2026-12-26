@@ -1326,7 +1326,11 @@ impl EncryptedStore {
                 write_own_client_metadata(tx, credential_id, &record)?;
                 write_mcp_granted_scopes(tx, credential_id, &record)?;
                 write_signed_in_at(tx, credential_id, &record, ctx.op, now)?;
-                super::login_moves::note_new_sign_in_tx(tx, credential_id, ctx.op, now)?;
+                if let Err(error) = super::login_moves::note_replaced_login_tx(
+                    tx, credential_id, Some(&existing_record), &record, now,
+                )? {
+                    return Ok(Err(error));
+                }
                 self.sync_local_finish_tx(tx, sync)?;
                 if kept {
                     self.discard_kept_peer_items_tx(tx, credential_id)?;
@@ -1592,7 +1596,11 @@ impl EncryptedStore {
                         return Ok(Err(error));
                     }
                 }
-                super::login_moves::note_new_sign_in_tx(tx, credential_id, ctx.op, now)?;
+                if let Err(error) = super::login_moves::note_replaced_login_tx(
+                    tx, credential_id, existing_record.as_ref(), &sealed, now,
+                )? {
+                    return Ok(Err(error));
+                }
                 self.sync_local_finish_tx(tx, sync)?;
                 if kept {
                     self.discard_kept_peer_items_tx(tx, credential_id)?;

@@ -288,7 +288,7 @@ impl Opened {
         let inventory = match envelope.open(pem, binding.vault_transfer_x25519.as_ref()?)? {
             LoginBody::Ended(_) => Inventory::Ended,
             LoginBody::Snapshot { logins } => {
-                Inventory::Snapshot(decode_rows(&aad.home, logins, |id, _| {
+                Inventory::Snapshot(decode_rows(&aad.home, own_box, logins, |id, _| {
                     tracing::debug!(target: "federation", home = %aad.home, %id, "hub login row rejected; existing row unchanged");
                 })?)
             }
@@ -880,7 +880,12 @@ impl MemberWatcher {
             gate().await;
         }
         let result = tokio::task::spawn_blocking(move || {
+            let none = std::collections::BTreeMap::new();
             let apply = HubLoginApply {
+                moved_from_here: match &value.inventory {
+                    Inventory::Snapshot(snapshot) => &snapshot.moved_from_here,
+                    Inventory::Ended => &none,
+                },
                 home_member: &value.aad.home,
                 recipient_member: &value.aad.member,
                 pairing_id: &value.pairing,

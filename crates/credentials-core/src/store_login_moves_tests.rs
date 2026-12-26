@@ -15,7 +15,7 @@ use crate::federation::{
 use crate::hub_counters::HubGeneration;
 use crate::oauth::OAuthCredential;
 use crate::test_support::TestTempDir;
-use cortexkit_store::StorageDescriptor;
+use cortexkit_store::{StorageBackend, StorageDescriptor};
 
 const ID: &str = "oauth:work";
 const OLD: &str = "fed-computer:0123456789abcdef0123456789abcdef";
@@ -24,6 +24,7 @@ const THIRD: &str = "fed-computer:11111111111111112222222222222222";
 const PAIR: &str = "pairing-1";
 const MOVE: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 const SECOND_MOVE: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+const THIRD_MOVE: &str = "cccccccccccccccccccccccccccccccc";
 
 fn login(refresh: &str) -> VaultRecord {
     VaultRecord::new_oauth(
@@ -70,6 +71,68 @@ impl Vault {
     fn restart(&mut self) {
         self.store = None;
         self.store = Some(open_store(&self.descriptor, self.seed));
+    }
+
+    fn file(&self) -> std::path::PathBuf {
+        let StorageBackend::Sqlite { path } = &self.descriptor.backend else {
+            panic!("the vault is a file");
+        };
+        path.into()
+    }
+
+    /// A copy of the whole store as it is now.
+    fn back_up(&mut self) {
+        self.store = None;
+        std::fs::copy(self.file(), self.file().with_extension("backup")).unwrap();
+        self.restart();
+    }
+
+    fn put_back(&mut self) {
+        self.store = None;
+        for rest in ["store.db-wal", "store.db-shm"] {
+            let _ = std::fs::remove_file(self.file().with_file_name(rest));
+        }
+        std::fs::copy(self.file().with_extension("backup"), self.file()).unwrap();
+        self.restart();
+    }
+
+    /// Store the result of a renewal, as the engine does.
+    fn renew(&self, refresh: &str) {
+        let meta = self.meta(ID).unwrap();
+        self.commit_refresh(
+            ID,
+            meta.record_version,
+            &meta.incarnation.unwrap(),
+            &login(refresh),
+            None,
+        )
+        .unwrap();
+    }
+
+    fn sign_in(&self, refresh: &str) {
+        self.overwrite_unconditional_audited(ID, &login(refresh), AuditCtx::admin(AuditOp::Login))
+            .unwrap();
+    }
+
+    fn sign_in_name(&self) -> String {
+        self.store
+            .as_ref()
+            .unwrap()
+            .store
+            .with_conn(|conn| {
+                conn.query_row(
+                    "SELECT COALESCE(sign_in_id, incarnation) FROM credentials \
+                     WHERE credential_id = ?1",
+                    [ID],
+                    |row| row.get(0),
+                )
+            })
+            .unwrap()
+    }
+
+    fn refresh_token(&self) -> String {
+        let login = self.get(ID).unwrap().oauth.unwrap();
+        login.refresh_token.expose().to_string()
     }
 
     fn share_with(&self, member: &str) {
@@ -494,7 +557,10 @@ fn a_body_the_vault_cannot_trust_is_not_taken() {
     begin(&old, MOVE).unwrap();
     let good = || old.login_move_body(MOVE).unwrap().unwrap();
     type Break = fn(&mut LoginMoveBody);
-    let breaks: [(&str, Break); 6] = [
+    let breaks: [(&str, Break); 7] = [
+        ("the name of the sign-in", |body| {
+            body.sign_in_id = "work".into()
+        }),
         ("version of the body", |body| body.v = 2),
         ("a key", |body| {
             body.record = VaultRecord::new_static(CredentialKind::ApiKey, "x", b"k".to_vec(), None)
@@ -768,10 +834,14 @@ fn apply_list(store: &EncryptedStore, home: &str, version: u64, moved: Option<Mo
         .expect("the list is applied");
 }
 
-fn moved(version: u64, move_id: &str) -> Option<MovedFromHere> {
+/// What `home` lists about the login for the vault of `member`.
+fn listed_for(home: &EncryptedStore, member: &str) -> Option<MovedFromHere> {
+    let logins = home.past_homes_of_logins().unwrap();
+    let past = logins.get(ID)?;
+    let entry = past.homes.iter().find(|past| past.member == member)?;
     Some(MovedFromHere {
-        version,
-        move_id: move_id.into(),
+        move_id: entry.move_id.clone(),
+        sign_in_id: past.sign_in_id.clone(),
     })
 }
 
@@ -782,60 +852,113 @@ fn home_of(store: &EncryptedStore) -> Option<String> {
         .map(|record| record.home_member)
 }
 
+/// Move the login from `from` to `to`, with every answer in time.
+fn go(from: &Vault, from_member: &str, to: &Vault, to_member: &str, move_id: &str) {
+    begin_to(from, move_id, to_member).unwrap();
+    from.note_login_move_attempt(move_id).unwrap();
+    let body = from.login_move_body(move_id).unwrap().unwrap();
+    assert_eq!(
+        take(to, from_member, move_id, &body).unwrap(),
+        IncomingLoginMove::Taken
+    );
+    from.finish_login_move_audited(move_id, PAIR).unwrap();
+}
+
+/// The old home's store is put back to a copy from before the move, or from between its
+/// start and the first delivery. Whatever it does before it reads the new home's list, it
+/// ends up without the login, unless the person signed in to it anew.
 #[test]
-fn a_restored_store_gives_its_old_login_up_when_it_meets_the_new_list() {
-    // The backup is from before the move: it has the login and no trace of the move.
-    let (old, _new) = pair();
-    apply_list(&old, NEW, 5, moved(1, MOVE));
-    assert_eq!(home_of(&old).as_deref(), Some(NEW));
-    assert!(matches!(old.get(ID), Err(StoreOpError::NotFound)));
-    assert_eq!(old.may_renew(), None);
-    assert_eq!(old.ops(), ["login_moved"]);
+fn a_store_that_was_put_back_gives_up_the_sign_in_that_moved_however_often_it_renewed_it() {
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum Then {
+        Cancel,
+        Renew,
+        SignIn,
+    }
+    use Then::*;
+    let cases: &[(bool, &[Then], bool)] = &[
+        // Copied before the move, so there is no row of it.
+        (false, &[], false),
+        (false, &[Renew], false),
+        (false, &[Renew, Renew, Renew, Renew], false),
+        (false, &[SignIn], true),
+        (false, &[Renew, SignIn], true),
+        (false, &[SignIn, Renew], true),
+        // Copied while leaving and never sent, so a cancel asks nobody.
+        (true, &[], false),
+        (true, &[Cancel], false),
+        (true, &[Cancel, Renew], false),
+        (true, &[Cancel, Renew, Renew, Renew, Renew], false),
+        (true, &[Cancel, SignIn], true),
+        (true, &[Cancel, Renew, SignIn], true),
+        (true, &[Cancel, SignIn, Renew], true),
+        (true, &[SignIn], true),
+    ];
+    for (leaving, then, kept) in cases {
+        let at = format!("copied while leaving: {leaving}, then {then:?}");
+        let (mut old, new) = pair();
+        if !leaving {
+            old.back_up();
+        }
+        begin(&old, MOVE).unwrap();
+        if *leaving {
+            old.back_up();
+        }
+        go(&old, OLD, &new, NEW, MOVE);
+        // The new home has renewed too, so its version is ahead of a single renewal here.
+        new.renew("new-1");
+        new.renew("new-2");
+        old.put_back();
+        for (index, step) in then.iter().enumerate() {
+            match step {
+                Cancel => assert!(old
+                    .cancel_unsent_login_move_audited(MOVE, "operator")
+                    .unwrap()),
+                Renew => old.renew(&format!("old-{index}")),
+                SignIn => old.sign_in("another-grant"),
+            }
+        }
+        apply_list(&old, NEW, 4, listed_for(&new, OLD));
+        assert_eq!(old.may_renew().is_some(), *kept, "{at}");
+        assert_eq!(home_of(&old).is_none(), *kept, "{at}");
+        assert!(new.may_renew().is_some(), "{at}");
+        old.restart();
+        assert_eq!(old.may_renew().is_some(), *kept, "{at}, restarted");
+    }
 }
 
 #[test]
-fn a_list_without_the_mark_or_an_older_one_leaves_the_own_login_alone() {
+fn a_list_that_names_no_move_leaves_the_own_login_alone() {
     let (old, _new) = pair();
     apply_list(&old, NEW, 5, None);
-    assert!(old.may_renew().is_some());
-    // Version 2 is another sign-in than the one that left with version 1.
-    old.overwrite_unconditional_audited(ID, &login("second"), AuditCtx::admin(AuditOp::Login))
-        .unwrap();
-    apply_list(&old, NEW, 5, moved(1, MOVE));
     assert!(old.may_renew().is_some());
     assert_eq!(home_of(&old), None);
 }
 
 #[test]
 fn a_new_sign_in_after_the_move_is_kept_although_its_version_starts_again() {
-    let (old, _new) = pair();
-    for _ in 0..4 {
-        old.overwrite_unconditional_audited(ID, &login("first"), AuditCtx::admin(AuditOp::Import))
-            .unwrap();
+    let (old, new) = pair();
+    for renewal in 0..4 {
+        old.renew(&format!("first-{renewal}"));
     }
-    begin(&old, MOVE).unwrap();
-    old.finish_login_move_audited(MOVE, PAIR).unwrap();
+    go(&old, OLD, &new, NEW, MOVE);
     old.set_login_sharing_audited(false, "operator").unwrap();
     old.create_audited(ID, &login("fresh"), AuditCtx::admin(AuditOp::Login))
         .unwrap();
     old.set_login_sharing_audited(true, "operator").unwrap();
     assert_eq!(old.meta(ID).unwrap().record_version, 1);
-    apply_list(&old, NEW, 6, moved(5, MOVE));
-    assert_eq!(
-        old.get(ID).unwrap().oauth.unwrap().refresh_token.expose(),
-        "fresh"
-    );
-    // The same login under a move this store never saw: an old store after all.
-    apply_list(&old, NEW, 6, moved(5, SECOND_MOVE));
-    assert_eq!(home_of(&old).as_deref(), Some(NEW));
+    apply_list(&old, NEW, 6, listed_for(&new, OLD));
+    assert_eq!(old.refresh_token(), "fresh");
 }
 
 #[test]
 fn the_list_completes_a_move_whose_answer_was_lost() {
-    let (old, _new) = pair();
+    let (old, new) = pair();
     begin(&old, MOVE).unwrap();
     old.note_login_move_attempt(MOVE).unwrap();
-    apply_list(&old, NEW, 2, moved(1, MOVE));
+    let body = old.login_move_body(MOVE).unwrap().unwrap();
+    take(&new, OLD, MOVE, &body).unwrap();
+    apply_list(&old, NEW, 2, listed_for(&new, OLD));
     assert_eq!(home_of(&old).as_deref(), Some(NEW));
     assert_eq!(
         old.login_move_out(MOVE).unwrap().unwrap().state,
@@ -844,59 +967,258 @@ fn the_list_completes_a_move_whose_answer_was_lost() {
     assert_eq!(old.ops(), ["login_move_out", "login_moved"]);
 }
 
+/// After the way back the other vault's last list still names the first move, and the
+/// sign-in is the very same. Without the ended row the login would be lost on both sides.
+#[test]
+fn a_late_list_does_not_take_a_login_that_came_back() {
+    let (old, new) = pair();
+    let name = old.sign_in_name();
+    go(&old, OLD, &new, NEW, MOVE);
+    let late = listed_for(&new, OLD);
+    assert_eq!(late.as_ref().unwrap().sign_in_id, name);
+    go(&new, NEW, &old, OLD, SECOND_MOVE);
+    assert_eq!(old.sign_in_name(), name);
+    apply_list(&old, NEW, 9, late);
+    assert!(old.may_renew().is_some());
+    assert_eq!(home_of(&old), None);
+
+    // And once more to the other side: a store from before this way gives the login up.
+    let mut old = old;
+    old.back_up();
+    go(&old, OLD, &new, NEW, THIRD_MOVE);
+    assert_eq!(new.sign_in_name(), name);
+    old.put_back();
+    old.renew("old");
+    apply_list(&old, NEW, 10, listed_for(&new, OLD));
+    assert_eq!(old.may_renew(), None);
+    assert_eq!(home_of(&old).as_deref(), Some(NEW));
+}
+
 /// Old home, new home, third computer: the third one's list still tells the first.
 #[test]
 fn every_earlier_home_travels_with_the_login() {
-    let (old, new) = pair();
+    let (mut old, new) = pair();
     let third = Vault::new(44, THIRD);
     third.copy_from(NEW);
     third.share_with(NEW);
-    begin(&old, MOVE).unwrap();
-    take(
-        &new,
-        OLD,
-        MOVE,
-        &old.login_move_body(MOVE).unwrap().unwrap(),
-    )
-    .unwrap();
-    assert_eq!(
-        new.past_homes_of_logins().unwrap()[ID],
-        [PastHome {
-            member: OLD.into(),
-            version: 1,
-            move_id: MOVE.into()
-        }]
-    );
-    begin_to(&new, SECOND_MOVE, THIRD).unwrap();
-    let body = new.login_move_body(SECOND_MOVE).unwrap().unwrap();
-    take(&third, NEW, SECOND_MOVE, &body).unwrap();
+    old.back_up();
+    let name = old.sign_in_name();
+    go(&old, OLD, &new, NEW, MOVE);
+    go(&new, NEW, &third, THIRD, SECOND_MOVE);
     let homes = third.past_homes_of_logins().unwrap();
+    assert_eq!(homes[ID].sign_in_id, name);
     assert_eq!(
         homes[ID]
+            .homes
             .iter()
-            .map(|home| (home.member.as_str(), home.version, home.move_id.as_str()))
+            .map(|home| (home.member.as_str(), home.move_id.as_str()))
             .collect::<Vec<_>>(),
-        [(OLD, 1, MOVE), (NEW, 2, SECOND_MOVE)]
+        [(OLD, MOVE), (NEW, SECOND_MOVE)]
     );
-    // A renewal and an import keep the list, a new sign-in empties it.
-    let meta = third.meta(ID).unwrap();
-    third
-        .commit_refresh(
-            ID,
-            meta.record_version,
-            &meta.incarnation.unwrap(),
-            &login("r"),
-            None,
-        )
-        .unwrap();
-    third
-        .overwrite_unconditional_audited(ID, &login("i"), AuditCtx::admin(AuditOp::Import))
-        .unwrap();
+    old.put_back();
+    old.renew("old");
+    apply_list(&old, THIRD, 5, listed_for(&third, OLD));
+    assert_eq!(old.may_renew(), None);
+    assert_eq!(home_of(&old).as_deref(), Some(THIRD));
+
+    // A renewal keeps the list. Another sign-in has no earlier homes.
+    third.renew("third");
     assert_eq!(third.past_homes_of_logins().unwrap(), homes);
-    third
-        .overwrite_unconditional_audited(ID, &login("s"), AuditCtx::admin(AuditOp::Login))
-        .unwrap();
+    third.sign_in("s");
     assert!(third.past_homes_of_logins().unwrap().is_empty());
+}
+
+/// Tokens that come from outside are another sign-in. Whatever else changes a login, it
+/// stays the same one, or an old store could keep what it gave away.
+#[test]
+fn only_other_tokens_from_outside_give_a_sign_in_a_new_name() {
+    type Change = fn(&mut Vault);
+    let other: [(&str, Change); 5] = [
+        ("a sign-in in the browser, by code or in the app", |vault| {
+            vault.sign_in("other")
+        }),
+        ("an import", |vault| {
+            vault
+                .overwrite_unconditional_audited(
+                    ID,
+                    &login("other"),
+                    AuditCtx::admin(AuditOp::Import),
+                )
+                .unwrap()
+        }),
+        ("a pasted login", |vault| {
+            vault
+                .overwrite_unconditional_audited(
+                    ID,
+                    &login("other"),
+                    AuditCtx::admin(AuditOp::Overwrite),
+                )
+                .unwrap()
+        }),
+        ("a replacement after a comparison", |vault| {
+            let hash = payload_hash(vault.get(ID).unwrap().payload.expose());
+            vault
+                .overwrite_cas_audited(
+                    ID,
+                    &login("other"),
+                    &hash,
+                    AuditCtx::admin(AuditOp::Overwrite),
+                )
+                .unwrap()
+        }),
+        ("removed and signed in again", |vault| {
+            vault
+                .remove_audited(ID, AuditCtx::admin(AuditOp::Remove))
+                .unwrap();
+            vault
+                .create_audited(ID, &login("other"), AuditCtx::admin(AuditOp::Login))
+                .unwrap()
+        }),
+    ];
+    let same: [(&str, Change); 9] = [
+        ("a renewal", |vault| vault.renew("renewed")),
+        ("the same token stored again", |vault| vault.sign_in("first")),
+        ("another master key", |vault| {
+            vault
+                .store
+                .as_mut()
+                .unwrap()
+                .rotate_master_key(MasterKey::from_bytes([77; 32]))
+                .unwrap();
+        }),
+        ("an identity", |vault| {
+            vault
+                .set_identity_audited(
+                    ID,
+                    RecordIdentity {
+                        account_id: Some("someone".into()),
+                        ..RecordIdentity::default()
+                    },
+                    AuditCtx::admin(AuditOp::SetIdentity),
+                )
+                .unwrap()
+        }),
+        ("a plan", |vault| {
+            vault
+                .set_plan_audited(ID, Some("max"), AuditCtx::admin(AuditOp::SetPlan))
+                .unwrap();
+        }),
+        ("a category", |vault| {
+            vault
+                .set_categories_audited(
+                    ID,
+                    SetCategoryMode::Add,
+                    &["connector".into()],
+                    AuditCtx::admin(AuditOp::SetCategory),
+                )
+                .unwrap();
+        }),
+        ("a provider id", |vault| {
+            vault
+                .set_providers_audited(
+                    ID,
+                    SetProvidersMode::Set,
+                    &["another".into()],
+                    AuditCtx::admin(AuditOp::SetProviders),
+                )
+                .unwrap();
+        }),
+        ("logged out and back", |vault| {
+            vault
+                .invalidate_audited(ID, AuditCtx::admin(AuditOp::Invalidate))
+                .unwrap();
+            vault
+                .reactivate_audited(ID, AuditCtx::admin(AuditOp::Reactivate))
+                .unwrap();
+        }),
+        ("a move there and back", |vault| {
+            let new = Vault::new(42, NEW);
+            new.copy_from(OLD);
+            new.share_with(OLD);
+            go(vault, OLD, &new, NEW, MOVE);
+            go(&new, NEW, vault, OLD, SECOND_MOVE);
+        }),
+    ];
+    // From a row that was never replaced, and from one that already has a name.
+    for named in [false, true] {
+        for (changes, keeps) in [(&other[..], false), (&same[..], true)] {
+            for (name, change) in changes {
+                let (mut old, _new) = pair();
+                if named {
+                    old.sign_in("earlier");
+                    old.sign_in("first");
+                }
+                let before = old.sign_in_name();
+                change(&mut old);
+                assert_eq!(old.sign_in_name() == before, keeps, "{name}, named: {named}");
+            }
+        }
+    }
+}
+
+/// A new statement that puts another record in the place of a stored one fails here, so
+/// that its author decides: does it store a login's tokens from outside? Then it calls
+/// `note_replaced_login_tx`. If not, count it below and say why.
+#[test]
+fn every_statement_that_replaces_a_stored_record_is_known() {
+    let known = [
+        // Seals the same record with another master key.
+        ("store.rs", 1),
+        // The two replacing writers call it. The others change an identity, replace a
+        // deposited cookie, and stand in for a damaged file in tests.
+        ("store_credentials.rs", 5),
+        // Identity and plan that a provider reported.
+        ("store_detected_plan.rs", 1),
+        // A transferred static key, and this vault's own transfer key.
+        ("store_federation.rs", 2),
+        // Keys of the vault, and an App's key material. None is a login that moves.
+        ("store_fleet.rs", 1),
+        ("store_github_app.rs", 1),
+        ("store_token_keys.rs", 1),
+        ("sync_key.rs", 1),
+        // The renewal itself.
+        ("store_refresh.rs", 1),
+        // Synced keys. Logins never sync.
+        ("store_sync_live.rs", 1),
+    ];
+    let mut found = BTreeMap::new();
+    let source = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    for entry in std::fs::read_dir(source).unwrap() {
+        let path = entry.unwrap().path();
+        let name = path.file_name().unwrap().to_string_lossy().into_owned();
+        if !name.ends_with(".rs") || name.ends_with("tests.rs") {
+            continue;
+        }
+        let text = std::fs::read_to_string(&path).unwrap().replace("\\\n", " ");
+        let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+        let count = ["UPDATE credentials SET ", "INSERT INTO credentials ("]
+            .iter()
+            .flat_map(|start| text.split(start).skip(1))
+            .filter(|rest| {
+                let statement = rest.split('"').next().unwrap();
+                statement.contains("envelope = ?") || statement.contains("envelope = excluded")
+            })
+            .count();
+        if count > 0 {
+            found.insert(name, count);
+        }
+    }
+    let known: BTreeMap<String, usize> =
+        known.map(|(name, count)| (name.into(), count)).into();
+    assert_eq!(found, known);
+}
+
+/// The renewal token that is on its way can't come back into use by storing it again.
+#[test]
+fn a_leaving_login_is_not_replaced_by_itself() {
+    let (old, _new) = pair();
+    begin(&old, MOVE).unwrap();
+    let error = old
+        .overwrite_unconditional_audited(ID, &login("first"), AuditCtx::admin(AuditOp::Login))
+        .unwrap_err();
+    assert!(matches!(error, StoreOpError::CredentialMoving));
+    assert_eq!(old.may_renew(), None);
+    assert_eq!(old.meta(ID).unwrap().record_version, 1);
 }
 
 #[test]
@@ -923,7 +1245,7 @@ fn a_login_comes_back_the_same_way() {
     assert_eq!(home_of(&new).as_deref(), Some(OLD));
     assert_eq!(old.get(ID).unwrap().record_version, 3);
     // The present home is no earlier home of its own login.
-    assert_eq!(old.past_homes_of_logins().unwrap()[ID].len(), 1);
+    assert_eq!(old.past_homes_of_logins().unwrap()[ID].homes.len(), 1);
 }
 
 /// With sharing off the old home takes no copies. The login must go all the same.

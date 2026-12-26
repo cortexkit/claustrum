@@ -527,7 +527,7 @@ fn chatgpt_login(person: Option<&str>) -> VaultRecord {
 /// rows and the ids of rows it refused.
 fn receive(logins: Value) -> (Vec<RemoteWatchRow>, Vec<String>) {
     let logins = serde_json::from_value(logins).unwrap();
-    let snapshot = crate::federation::hub_logins::decode_rows(HOME, logins, |_, _| {}).unwrap();
+    let snapshot = crate::federation::hub_logins::decode_rows(HOME, "", logins, |_, _| {}).unwrap();
     (snapshot.rows, snapshot.retained_ids)
 }
 
@@ -779,7 +779,7 @@ fn an_unusable_server_address_is_dropped_and_its_row_kept() {
     }
     let total = logins.len();
     let logins = serde_json::from_value(Value::Array(logins)).unwrap();
-    let snapshot = crate::federation::hub_logins::decode_rows(HOME, logins, |id, error| {
+    let snapshot = crate::federation::hub_logins::decode_rows(HOME, "", logins, |id, error| {
         panic!("{id} refused: {error}")
     })
     .unwrap();
@@ -797,5 +797,33 @@ fn an_unusable_server_address_is_dropped_and_its_row_kept() {
             "{}",
             row.credential_id
         );
+    }
+}
+
+/// Only the entry about this computer counts, and one that can't be read hides neither
+/// the others nor the login itself.
+#[test]
+fn a_moved_login_names_the_move_away_from_this_very_computer() {
+    let (own, other) = ("a".repeat(32), "b".repeat(32));
+    let entry = |from: &str, id: char| {
+        json!({"from_box": from, "move_id": id.to_string().repeat(32), "sign_in_id": "5".repeat(32)})
+    };
+    for (moved, found) in [
+        (json!([entry(&other, '1'), entry(&own, '2')]), Some("2".repeat(32))),
+        (json!([entry(&other, '1')]), None),
+        (json!([{"from_box": own}, 7, entry(&own, '2')]), Some("2".repeat(32))),
+        (json!([entry(&own, 'x')]), None),
+        (json!({"from_box": own}), None),
+        (json!(null), None),
+    ] {
+        let login = json!({
+            "credential_id": "oauth:moved", "state": "active", "identity": {},
+            "categories": [], "home_version": 1, "moved": moved,
+        });
+        let rows = vec![serde_json::from_value(login).unwrap()];
+        let snapshot = crate::federation::hub_logins::decode_rows(HOME, &own, rows, |_, error| panic!("{error}")).unwrap();
+        assert_eq!(snapshot.rows.len(), 1, "{moved}");
+        let named = snapshot.moved_from_here.get("oauth:moved");
+        assert_eq!(named.map(|moved| moved.move_id.clone()), found, "{moved}");
     }
 }

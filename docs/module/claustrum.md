@@ -10,7 +10,7 @@ You use it with `ck auth` commands. Run them in a terminal on the computer where
 - **Keeps logins working.** Most logins must be renewed every few hours. Many providers end the whole login if two programs try that at the same time. So only the vault renews them, and it never hands out what is needed for it.
 - **Gives each module only what you allow.** A module or plugin can use a credential only if you gave it that permission, and each permission allows one action, such as reading or signing. The commands call a permission a "grant".
 - **Lets Fonsos use secrets without seeing them.** After you approve, the vault puts the password or API key into the Fonso's request.
-- **Shares with your paired computers.** A login stays in the vault where you signed in, and your other computers get short-lived access from it. Saved keys and secrets are copied, encrypted, to the paired computers you share with.
+- **Shares with your paired computers.** A login stays in the vault where you signed in, and your other computers borrow access from it. Saved keys and secrets are copied, encrypted, to the paired computers you share with.
 
 Modules that use it:
 
@@ -109,7 +109,7 @@ What you turn off stays off, also after an update. Run the same command with `on
 
 **Audit log.** Every change is recorded in a tamper-evident log: an edited, reordered or inserted entry fails `ck auth verify-audit`.
 
-**What your paired computers get.** For a shared login, a paired computer gets only short-lived access tokens; the refresh token stays in the vault that holds the login. It goes to another of your computers only when you move the login there, and then encrypted for that computer alone. Saved API keys, cookies, connection strings and Fonso secrets are copied, encrypted, to the paired computers you share with, and stay in sync. Signing keys and sudo passwords are never copied this way. You can stop this:
+**What your paired computers get.** For a shared login, a paired computer gets only the access token, keeps it in memory and never saves it; the refresh token stays in the vault that holds the login. Most access tokens end within hours. A Claude sign-in is different: its token works for up to a year, so somebody who takes over a paired computer could copy it. It goes to another of your computers only when you move the login there, and then encrypted for that computer alone. Saved API keys, cookies, connection strings and Fonso secrets are copied, encrypted, to the paired computers you share with, and stay in sync. Signing keys and sudo passwords are never copied this way. You can stop this:
 
 - For everything on this computer: set [`login_sharing`](#login_sharing) to `false`.
 - For saved keys and secrets only: set [`secrets_sync`](#secrets_sync) to `false`. Copies that already exist stay.

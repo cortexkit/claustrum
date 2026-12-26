@@ -228,6 +228,10 @@ mod audit_store;
 mod restore_source;
 pub use restore_source::RestoreSourceError;
 
+#[allow(dead_code)] // Called by the running-restore operation.
+#[path = "store_restore_keys.rs"]
+mod restore_keys;
+
 #[path = "store_home_watch.rs"]
 mod home_watch;
 #[path = "store_metadata.rs"]
@@ -2964,6 +2968,21 @@ impl EncryptedStore {
         credential_id: &str,
         record: &VaultRecord,
     ) -> Result<Vec<u8>, StoreOpError> {
+        Self::validate_record_for_sealing(credential_id, record)?;
+        let body = record
+            .encode()
+            .map_err(|e| StoreOpError::Encode(e.to_string()))?;
+        let binding = RecordBinding {
+            credential_id,
+            record_version: record.record_version,
+        };
+        envelope::seal(&self.key, &body, &binding).map_err(StoreOpError::Decrypt)
+    }
+
+    fn validate_record_for_sealing(
+        credential_id: &str,
+        record: &VaultRecord,
+    ) -> Result<(), StoreOpError> {
         if let Some(enrollment) = &record.agent_ssh {
             if !credential_id.starts_with("signing:")
                 || record.kind != CredentialKind::SigningKey
@@ -3057,13 +3076,6 @@ impl EncryptedStore {
                 "cookie credentials must not declare an expiry".into(),
             ));
         }
-        let body = record
-            .encode()
-            .map_err(|e| StoreOpError::Encode(e.to_string()))?;
-        let binding = RecordBinding {
-            credential_id,
-            record_version: record.record_version,
-        };
-        envelope::seal(&self.key, &body, &binding).map_err(StoreOpError::Decrypt)
+        Ok(())
     }
 }

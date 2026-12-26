@@ -70,33 +70,52 @@ fn settings_from_row(
     row: &rusqlite::Row<'_>,
     credential_id: &str,
 ) -> rusqlite::Result<StoredGatewaySettings> {
-    let invalid = || {
-        rusqlite::Error::FromSqlConversionFailure(
-            4,
-            rusqlite::types::Type::Text,
-            Box::new(std::io::Error::new(
-                std::io::ErrorKind::InvalidData,
-                "invalid stored gateway settings",
-            )),
-        )
-    };
-    let settings = GatewaySettings {
-        base_url: row.get(1)?,
-        auth: GatewayAuth {
-            header: row.get(2)?,
-            scheme: row.get(3)?,
-        },
-        headers: serde_json::from_str(&row.get::<_, String>(4)?).map_err(|_| invalid())?,
-    };
+    let settings = decode_settings(row)?;
     let providers = split_provider_ids(row.get(5)?);
-    let validated =
-        validate_gateway_settings(credential_id, &settings, &providers).map_err(|_| invalid())?;
+    let validated = validate_gateway_settings(credential_id, &settings, &providers)
+        .map_err(|_| invalid_settings())?;
     Ok(StoredGatewaySettings {
         incarnation: row.get(0)?,
         settings,
         host: validated.host,
         vendor: validated.vendor,
     })
+}
+
+fn invalid_settings() -> rusqlite::Error {
+    rusqlite::Error::FromSqlConversionFailure(
+        4,
+        rusqlite::types::Type::Text,
+        Box::new(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "invalid stored gateway settings",
+        )),
+    )
+}
+
+fn decode_settings(row: &rusqlite::Row<'_>) -> rusqlite::Result<GatewaySettings> {
+    let headers: Zeroizing<String> = Zeroizing::new(row.get(4)?);
+    Ok(GatewaySettings {
+        base_url: row.get(1)?,
+        auth: GatewayAuth {
+            header: row.get(2)?,
+            scheme: row.get(3)?,
+        },
+        headers: serde_json::from_str(&headers).map_err(|_| invalid_settings())?,
+    })
+}
+
+/// Decode stored settings without applying today's write rules yet.
+pub(super) fn decode_settings_conn(
+    conn: &rusqlite::Connection,
+    id: &str,
+) -> rusqlite::Result<Option<GatewaySettings>> {
+    conn.query_row(
+        &format!("{SETTINGS_COLUMNS} WHERE g.credential_id = ?1"),
+        [id],
+        decode_settings,
+    )
+    .optional()
 }
 
 pub(super) fn has_settings(

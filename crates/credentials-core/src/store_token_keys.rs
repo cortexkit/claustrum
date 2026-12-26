@@ -41,6 +41,10 @@ pub(super) fn refuse_token_key_deposit_wire(
     Ok(())
 }
 
+pub(super) fn token_key_kind_matches_id(id: &str, kind: CredentialKind) -> bool {
+    id.starts_with("tokenkey:") == (kind == CredentialKind::TokenKey)
+}
+
 impl EncryptedStore {
     /// Store the provider-validated field set and report the new incarnation, any
     /// media default that was dropped, and the pin changes. A replacement keeps

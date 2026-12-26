@@ -192,8 +192,7 @@ fn read_value(name: &ItemName, value: &Value) -> Option<SyncValue> {
     match name.domain {
         Domain::Credential => {
             let fields = CredentialFields::deserialize(value).ok()?;
-            let reserved_token_id = id.starts_with("tokenkey:");
-            if reserved_token_id != (fields.kind == CredentialKind::TokenKey)
+            if !token_keys::token_key_kind_matches_id(id, fields.kind)
                 || !sync_local::credential_kind_syncs(id, fields.kind)
                 || fields.refresh_adapter.is_some()
                 || fields.oauth.is_some()

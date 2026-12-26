@@ -20,7 +20,11 @@ impl Drop for TestDaemon {
             let _ = shutdown.send(());
         }
         if let Some(join) = self.join.take() {
-            join.join().expect("fake daemon thread panicked");
+            let ended = join.join();
+            // A second panic while a failed test unwinds would end the whole run.
+            if !std::thread::panicking() {
+                ended.expect("fake daemon thread panicked");
+            }
         }
     }
 }

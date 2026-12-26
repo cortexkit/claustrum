@@ -1333,7 +1333,11 @@ mod gateway_coverage_tests {
         fn drop(&mut self) {
             let _ = self.stop.send(true);
             if let Some(join) = self.join.take() {
-                join.join().unwrap();
+                let ended = join.join();
+                // A second panic while a failed test unwinds would end the whole run.
+                if !std::thread::panicking() {
+                    ended.unwrap();
+                }
             }
         }
     }

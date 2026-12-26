@@ -15,6 +15,10 @@
   free allowance (`amount` and `unit`, both text) of a key that is billed per use. A change
   of it already woke `watchScoped`, but the rows did not show it. Absent when a person set
   none, and from older vaults. The vault doesn't count use or apply the credit.
+- A connection that is lost again shortly after a reconnect is repaired at once. Before, the
+  client reconnected at most once a minute, so calls kept failing although the vault was
+  back. Now only reconnects in a row without an answer from the vault are spaced out, by
+  1 second at first and by at most 60 seconds.
 
 ## 0.27.3
 

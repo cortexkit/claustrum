@@ -17,8 +17,9 @@ import {
 } from './watch.js'
 
 const CLAUSTRUM_MODULE_ID = 'claustrum'
-const RECONNECT_BACKOFF_MS = 60_000
-
+/** The pause after the first reconnect that didn't lead to an answer. It doubles each time. */
+const FIRST_RECONNECT_PAUSE_MS = 1_000
+const MAX_RECONNECT_PAUSE_MS = 60_000
 
 type ClaustrumTransport = Pick<SubcClient, 'call' | 'close' | 'routeOpen' | 'subscribe' | 'closeRoute'>
 
@@ -355,6 +356,8 @@ export class ClaustrumClient {
   readonly #identity: BindIdentity
   readonly #logger: (errorClass: string) => void
   #reconnecting: Promise<void> | null = null
+  /** Reconnects since the vault last answered on the current connection. */
+  #unprovenReconnects = 0
   #nextReconnectAt = 0
   #closed = false
 
@@ -703,11 +706,18 @@ export class ClaustrumClient {
     this.#client.close()
   }
 
-  #send(client: ClaustrumTransport, method: string, params: unknown): Promise<unknown> {
-    return client.call(CLAUSTRUM_MODULE_ID, method, params, {
+  async #send(client: ClaustrumTransport, method: string, params: unknown): Promise<unknown> {
+    const response = await client.call(CLAUSTRUM_MODULE_ID, method, params, {
       identity: this.#identity,
       consumerIdentity: null,
     })
+    // Any answer, a refusal too, proves that this connection works, so the next loss is
+    // repaired at once. A late answer on a replaced connection proves nothing.
+    if (client === this.#client) {
+      this.#unprovenReconnects = 0
+      this.#nextReconnectAt = 0
+    }
+    return response
   }
 
   async #callOnce(method: string, params: unknown): Promise<unknown> {
@@ -775,26 +785,35 @@ export class ClaustrumClient {
       await this.#reconnecting
       return
     }
-    const now = Date.now()
-    if (now < this.#nextReconnectAt) throw new Error('Claustrum client reconnect is backed off')
-    this.#nextReconnectAt = now + RECONNECT_BACKOFF_MS
-    this.#reconnecting = this.#connector({
-      connectionFile: this.#connectionFile,
-      handshakeTimeoutMs: this.#handshakeTimeoutMs,
+    if (Date.now() < this.#nextReconnectAt) throw new Error('Claustrum client reconnect is backed off')
+    this.#reconnecting = this.#replaceConnection().finally(() => {
+      this.#reconnecting = null
     })
-      .then((client) => {
-        if (this.#closed) {
-          client.close()
-          throw new Error('Claustrum client is closed')
-        }
-        const previous = this.#client
-        this.#client = client
-        previous.close()
-      })
-      .finally(() => {
-        this.#reconnecting = null
-      })
     await this.#reconnecting
+  }
+
+  async #replaceConnection(): Promise<void> {
+    try {
+      const client = await this.#connector({
+        connectionFile: this.#connectionFile,
+        handshakeTimeoutMs: this.#handshakeTimeoutMs,
+      })
+      if (this.#closed) {
+        client.close()
+        throw new Error('Claustrum client is closed')
+      }
+      const previous = this.#client
+      this.#client = client
+      previous.close()
+    } finally {
+      // Also after a successful connect: the service can accept connections while the vault
+      // behind it is still away. Only an answer in `#send` ends the pause early.
+      this.#nextReconnectAt = Date.now() + Math.min(
+        FIRST_RECONNECT_PAUSE_MS * 2 ** this.#unprovenReconnects,
+        MAX_RECONNECT_PAUSE_MS,
+      )
+      this.#unprovenReconnects += 1
+    }
   }
 }
 

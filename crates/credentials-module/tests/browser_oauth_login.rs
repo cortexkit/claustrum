@@ -653,6 +653,64 @@ fn provider_denial_ends_the_sign_in_from_the_browser_or_a_paste() {
     }
 }
 
+/// Devin and Snowflake have their own drivers. `--approve-on` decides there too, also on
+/// a computer without a display.
+#[test]
+fn providers_with_their_own_driver_follow_the_chosen_computer() {
+    let account = ["--account", "org-account"];
+    for (provider, account, location) in [
+        ("snowflake", &account[..], "other"),
+        ("snowflake", &account[..], "this"),
+        // Devin's callback port is fixed, so another program can hold it. That's why its
+        // sign-in on this computer isn't tried here.
+        ("devin", &[][..], "other"),
+    ] {
+        let fixture = Fixture::new();
+        let flags = [account, &["--approve-on", location, "--browser", "show"]].concat();
+        let mut command = fixture.command(provider, &flags);
+        if location == "this" {
+            command.env_remove("DISPLAY");
+        }
+        let mut login = Login::start(command);
+        let url = login.authorize_url();
+        login.paste(&format!(
+            "error=access_denied&state={}",
+            param(&url, "state")
+        ));
+        let output = login.finish(false);
+        assert_eq!(
+            output.contains("Approve in the browser on this computer"),
+            location == "this",
+            "{provider} {location}: {output}"
+        );
+        assert_eq!(
+            output.contains("copy the full callback URL from the browser"),
+            location == "other",
+            "{provider} {location}: {output}"
+        );
+    }
+}
+
+#[test]
+fn opening_a_browser_for_another_computer_is_refused_before_anything_opens() {
+    for provider in ["cursor", "devin", "snowflake", "digitalocean", "xai"] {
+        let fixture = Fixture::new();
+        let mut flags = vec!["--approve-on", "other", "--browser", "open"];
+        if provider == "snowflake" {
+            flags.extend(["--account", "org-account"]);
+        }
+        let mut command = fixture.command(provider, &flags);
+        let helpers = fixture.helper_tools(&mut command, false);
+        let output = Login::start(command).finish(false);
+        assert!(
+            output.contains("--browser open requires --approve-on this"),
+            "{provider}: {output}"
+        );
+        assert!(!output.contains("Use this URL"), "{provider}: {output}");
+        assert!(!helpers.exists(), "{provider} started a helper");
+    }
+}
+
 #[test]
 fn new_openai_api_keys_and_chatgpt_sign_in_list_distinct_provider_ids() {
     let fixture = Fixture::new();

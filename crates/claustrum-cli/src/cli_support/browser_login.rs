@@ -100,16 +100,34 @@ fn choice_flag(args: &[String], flag: &str) -> Result<Option<String>, CliError> 
     }
 }
 
+/// Where `--approve-on` says that the login is approved. `None` without the flag.
+fn named_location(args: &[String]) -> Result<Option<ApproveOn>, CliError> {
+    match choice_flag(args, "--approve-on")?.as_deref() {
+        Some("this") => Ok(Some(ApproveOn::This)),
+        Some("other") => Ok(Some(ApproveOn::Other)),
+        Some(_) => Err(CliError::Usage("--approve-on must be this or other".into())),
+        None => Ok(None),
+    }
+}
+
+/// As [`named_location`], and refuses a `--browser` that contradicts it. Nothing is
+/// opened and nobody is asked.
+pub(super) fn checked_location(args: &[String]) -> Result<Option<ApproveOn>, CliError> {
+    let location = named_location(args)?;
+    if let Some(location) = location {
+        named_action(args, location)?;
+    }
+    Ok(location)
+}
+
 pub fn approve_on(args: &[String]) -> Result<ApproveOn, CliError> {
     let default = if no_local_display() {
         ApproveOn::Other
     } else {
         ApproveOn::This
     };
-    match choice_flag(args, "--approve-on")?.as_deref() {
-        Some("this") => Ok(ApproveOn::This),
-        Some("other") => Ok(ApproveOn::Other),
-        Some(_) => Err(CliError::Usage("--approve-on must be this or other".into())),
+    match named_location(args)? {
+        Some(location) => Ok(location),
         None if !std::io::stdin().is_terminal() => Ok(default),
         None => Ok(
             if pick(
@@ -129,7 +147,8 @@ pub fn approve_on(args: &[String]) -> Result<ApproveOn, CliError> {
     }
 }
 
-pub fn browser_action(args: &[String], location: ApproveOn) -> Result<BrowserAction, CliError> {
+/// What the flags say to do with the link. `None` when the person has to be asked.
+fn named_action(args: &[String], location: ApproveOn) -> Result<Option<BrowserAction>, CliError> {
     if has_flag(args, "--no-browser")
         && choice_flag(args, "--browser")?.is_some_and(|value| value != "show")
     {
@@ -149,6 +168,19 @@ pub fn browser_action(args: &[String], location: ApproveOn) -> Result<BrowserAct
         None if has_flag(args, "--no-browser") || !std::io::stdin().is_terminal() => {
             BrowserAction::Show
         }
+        None => return Ok(None),
+    };
+    if location == ApproveOn::Other && action == BrowserAction::Open {
+        return Err(CliError::Usage(
+            "--browser open requires --approve-on this".into(),
+        ));
+    }
+    Ok(Some(action))
+}
+
+pub fn browser_action(args: &[String], location: ApproveOn) -> Result<BrowserAction, CliError> {
+    Ok(match named_action(args, location)? {
+        Some(action) => action,
         None if location == ApproveOn::This => match pick(
             "Open it in your browser, or copy the link?",
             &["Open in browser", "Copy link to clipboard", "Just show it"],
@@ -166,13 +198,7 @@ pub fn browser_action(args: &[String], location: ApproveOn) -> Result<BrowserAct
             0 => BrowserAction::Copy,
             _ => BrowserAction::Show,
         },
-    };
-    if location == ApproveOn::Other && action == BrowserAction::Open {
-        return Err(CliError::Usage(
-            "--browser open requires --approve-on this".into(),
-        ));
-    }
-    Ok(action)
+    })
 }
 
 pub fn choose_and_present(

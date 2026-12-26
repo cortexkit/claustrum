@@ -451,9 +451,12 @@ export class ClaustrumClient {
   /** One watch on a dedicated route. Reopen/reconnect policy belongs to the caller. */
   watchScoped(onNotice: (notice: ScopedWatchNotice) => void, options: ScopedWatchOptions = {}): ScopedWatch {
     const client = this.#client
-    return openScopedWatch(client, this.#identity, onNotice, options, async () => {
+    // A caller may change its options object for the next watch. This watch keeps what it
+    // was opened with, also for the confirming read after its end.
+    const opened = { ...options }
+    return openScopedWatch(client, this.#identity, onNotice, opened, async () => {
       const response = await client.call('claustrum', 'credential.list_scoped',
-        options.enrollmentToken === undefined ? {} : { enrollment_token: options.enrollmentToken },
+        opened.enrollmentToken === undefined ? {} : { enrollment_token: opened.enrollmentToken },
         { identity: this.#identity, consumerIdentity: null })
       return decodeScopedInventory(response, this.#logger)
     })

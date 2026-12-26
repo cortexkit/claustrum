@@ -12,6 +12,7 @@ mod heal;
 mod passkey_file;
 pub mod passkey_phone;
 pub mod recover;
+pub mod restore_context;
 mod rotate;
 mod rows;
 mod status;

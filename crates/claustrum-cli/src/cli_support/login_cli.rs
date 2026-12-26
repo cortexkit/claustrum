@@ -1305,6 +1305,8 @@ pub(super) fn cmd_login(global: &GlobalArgs, args: &[String]) -> Result<Option<S
         return Ok(Some(id));
     }
 
+    let special_exists =
+        |id: &str| format!("'{id}' already holds a credential; use --replace or a labeled id");
     // The proprietary browser-poll / callback flows (Cursor, Devin, Snowflake,
     // DigitalOcean) run their own driver, which returns None for any other provider.
     let mut special_key = None;
@@ -1314,12 +1316,7 @@ pub(super) fn cmd_login(global: &GlobalArgs, args: &[String]) -> Result<Option<S
         interactive.id_override.as_deref(),
         interactive.replace,
         &mut |id, replace| {
-            special_key = Some(preflight_login(
-                global,
-                id,
-                replace,
-                format!("'{id}' already holds a credential; use --replace"),
-            )?);
+            special_key = Some(preflight_login(global, id, replace, special_exists(id))?);
             Ok(())
         },
     )? {
@@ -1329,12 +1326,16 @@ pub(super) fn cmd_login(global: &GlobalArgs, args: &[String]) -> Result<Option<S
             StoreMode::Create
         };
         let receipt = special.receipt();
-        commit_login_admin(
+        let result = commit_login_admin(
             global,
             store_op(&special.id, special.record, AdminAuditOp::Login, mode),
             special_key.expect("special login ran preflight"),
             args,
-        )?;
+        );
+        if result.as_ref().is_err_and(CliError::is_already_exists) {
+            return Err(CliError::Usage(special_exists(&special.id)));
+        }
+        result?;
         println!("logged in and {receipt} {}", special.id);
         return Ok(Some(special.id));
     }

@@ -39,5 +39,5 @@ random end of each `request_id` are replaced by numbers. Everything else is as t
 the real request handlers:
 
 ```sh
-CK_EMIT_SECRET_VECTORS=1 cargo test --locked -p credentials-module --features credentials-core/test-support --bin ck-claustrum secret_sign_in_release_samples
+CK_EMIT_SECRET_VECTORS=1 cargo test --locked -p claustrum-daemon --features credentials-core/test-support --lib secret_sign_in_release_samples
 ```

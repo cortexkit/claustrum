@@ -51,14 +51,14 @@ affected by `reason` or `missing`.
 root, verify both files against a fresh recording from the real handler:
 
 ```sh
-cargo test --locked -p credentials-module --features test-support \
-  --bin ck-claustrum policy_token_scope_reason_samples_match_the_published_cases
+cargo test --locked -p claustrum-daemon --features test-support \
+  --lib policy_token_scope_reason_samples_match_the_published_cases
 ```
 
 Set `CK_EMIT_SECRET_VECTORS=1` for the same command to write `cases.json` and `SHA256SUMS`
 from a fresh recording (never hand-edit `cases.json`):
 
 ```sh
-CK_EMIT_SECRET_VECTORS=1 cargo test --locked -p credentials-module --features test-support \
-  --bin ck-claustrum policy_token_scope_reason_samples_match_the_published_cases
+CK_EMIT_SECRET_VECTORS=1 cargo test --locked -p claustrum-daemon --features test-support \
+  --lib policy_token_scope_reason_samples_match_the_published_cases
 ```

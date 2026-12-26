@@ -1257,10 +1257,28 @@ impl AdminSurface {
         self
     }
 
-    /// Forget a channel's admin state on route Goodbye. Idempotent.
+    /// The epoch of the bind that `channel` has now. Never waits for a write.
+    pub(crate) fn bound_epoch(&self, channel: u16) -> Option<u32> {
+        self.binds.lock().get(&channel).map(|bound| bound.epoch)
+    }
+
+    /// Forget a channel's admin state. Idempotent.
+    #[allow(dead_code)] // Tests have no frame loop. The loop calls `drop_bind_at`.
     pub fn drop_bind(&self, channel: u16) {
+        if let Some(epoch) = self.bound_epoch(channel) {
+            self.drop_bind_at(channel, epoch);
+        }
+    }
+
+    /// Forget the bind that `channel` had at `epoch`, and leave a later one alone. An
+    /// approved write can make this wait for the disk, so the frame loop must not call it on
+    /// its own thread.
+    pub(crate) fn drop_bind_at(&self, channel: u16, epoch: u32) {
         let _change = self.binds.lock_changes();
         let mut binds = self.binds.lock();
+        if binds.get(&channel).map(|bound| bound.epoch) != Some(epoch) {
+            return;
+        }
         if let Some(prev) = binds.remove(&channel) {
             if prev.nonce.is_some() {
                 self.outstanding_nonces.fetch_sub(1, Ordering::SeqCst);

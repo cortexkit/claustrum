@@ -151,14 +151,21 @@ impl Fixture {
         let part = |value: Value| {
             base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(value.to_string())
         };
-        let access_token = format!(
-            "{}.{}.signature",
-            part(json!({ "alg": "none" })),
-            part(json!({ "sub": user }))
-        );
-        let reply =
-            json!({ "access_token": access_token, "refresh_token": "fake", "expires_in": 3600 })
-                .to_string();
+        // The subject distinguishes accounts. The ID token supplies the email address
+        // that the command shows before it replaces a different account's sign-in.
+        let token = |claims| {
+            format!(
+                "{}.{}.signature",
+                part(json!({ "alg": "none" })),
+                part(claims)
+            )
+        };
+        let reply = json!({
+            "access_token": token(json!({ "sub": user })),
+            "id_token": token(json!({ "email": format!("{user}@example.com") })),
+            "refresh_token": "fake", "expires_in": 3600
+        })
+        .to_string();
         let server = self.token_server.try_clone().unwrap();
         thread::spawn(move || {
             let (mut stream, _) = server.accept().unwrap();
@@ -318,7 +325,7 @@ fn after_the_browser_wins_each_question_takes_one_answer() {
     browser(&url, "from-browser", &param(&url, "state"));
     let accounts = console.until(REPLACE);
     assert!(
-        accounts.contains("user-anna") && accounts.contains("user-ben"),
+        accounts.contains("user-anna@example.com") && accounts.contains("user-ben@example.com"),
         "{accounts}"
     );
     console.press("y");

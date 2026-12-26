@@ -202,7 +202,9 @@ any connection, so a retry loop around them only delays the failure. Stop and su
 the code:
 
 - `unknown_method`: the vault does not implement the operation. From a released vault
-  this means **the vault predates that operation**: update the vault. (The one
+  this means **the vault predates that operation**: update the vault. Vault 0.7.0 also
+  answers it for the operations of signed command lists and of the signed bot policy, which
+  it dropped: update the caller. (The one
   exception is `auth.watch_scoped`, where `unknown_method` is the documented signal to
   fall back to polling `credential.list_scoped`.)
 - `invalid_params`, `invalid_request`: the params, or the whole request body, did not

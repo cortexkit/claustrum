@@ -1954,7 +1954,9 @@ pub(super) fn refuse_store_ahead_of_binary(
         })
         .unwrap_or_else(|| "this binary".to_string());
     Err(StoreError::Backend(format!(
-        "{who}: store schema {recorded} is newer than this binary's {binary_newest} -- refusing to serve. This binary predates migrations already applied to this vault; one of them rebuilt a table, so writes would fail later rather than now. Roll {who} forward to a binary at or above {recorded}, or restore the store from the backup that matches it. If ck-auth and ck-claustrum were built separately they can carry different chains -- rebuild both from one revision."
+        "{who} is older than this vault's data, which a newer version has changed (the data is at \
+         schema {recorded}, this program knows {binary_newest}). Nothing was changed. Update with \
+         `ck upgrade`, or put back the copy of the store that belongs to this version."
     )))
 }
 

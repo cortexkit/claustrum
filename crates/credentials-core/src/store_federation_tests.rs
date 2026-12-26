@@ -1851,8 +1851,8 @@ fn a_release_1_binary_refuses_a_release_2_store_naming_both_versions() {
         .expect_err("a release-1 binary must refuse a release-2 store");
     let rendered = error.to_string();
     assert!(
-        rendered.contains(&format!("store schema {recorded}"))
-            && rendered.contains(&format!("this binary's {VAULT_RELEASE_1_SCHEMA_VERSION}")),
+        rendered.contains(&format!("schema {recorded}"))
+            && rendered.contains(&format!("knows {VAULT_RELEASE_1_SCHEMA_VERSION})")),
         "the refusal must name both versions: {rendered}"
     );
     // And this binary opens its own store.

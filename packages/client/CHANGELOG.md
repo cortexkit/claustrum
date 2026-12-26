@@ -2,6 +2,9 @@
 
 ## 0.28.0 (not published yet)
 
+- **Removed:** the readers of the old signed bot policy, `policyActive()`, `ActivePolicy` and
+  `PolicyWatch`. Vault 0.7.0 no longer has the operations behind them and answers
+  `unknown_method`. Bots get their permissions from approval cards.
 - New `scopedWatchNext(outcome)`: what to do after a `watchScoped` watch has ended (`reopen`,
   `reopen_after_pause`, `reconnect`, `poll` or `stop`). It judges a refusal by its class.
   `grant_revocations_pending` is `transient` and may pass without a person, but the README's

@@ -3114,7 +3114,7 @@ key if they differ from the database's confirmed key. Those words then protect f
 copies too. In contrast, if you restore in place and open with the existing master key
 without running `recover`, the vault can rewrite the wrap from the restored database's
 confirmed key. The same happens when `ck upgrade --undo` puts the store back that was there
-before the update. The vault says so then: `ck auth status` and the detail of its health read
+before the update. From v0.7.0 on the vault says so then: `ck auth status` and the detail of its health read
 "The recovery key with the ID … counts again, because an earlier state of the vault was put
 back", with `earlier_recovery_key_counts: true` in `ck auth status --json`, until you make a new
 key. The note is the file `recovery/earlier-key-counts`, and the log has one warning. If you

@@ -714,7 +714,9 @@ impl VaultRecord {
         Self::new_static(CredentialKind::Cookie, source, payload, None)
     }
 
-    /// Whether this record's credential is refreshable (OAuth with an adapter).
+    /// Whether this record is a sign-in with an adapter (OAuth), which makes it eligible to
+    /// be shared with another computer. It doesn't mean that the vault can renew it: the
+    /// adapter decides that for each login (`RefreshAdapter::renewal`).
     pub fn is_refreshable(&self) -> bool {
         self.kind == CredentialKind::Oauth && self.refresh_adapter.is_some() && self.oauth.is_some()
     }
@@ -732,20 +734,6 @@ impl VaultRecord {
                 .oauth
                 .as_ref()
                 .is_some_and(|oauth| oauth.refresh_token.expose().is_empty())
-    }
-
-    /// A login that the vault can't renew and whose end is known: a 1-year Claude token,
-    /// or an MCP login whose server gave no refresh token. The person has to sign in
-    /// again when it ends.
-    pub fn ends_without_renewal(&self) -> bool {
-        self.is_long_lived()
-            || (self.kind == CredentialKind::Oauth
-                && self.refresh_adapter.as_deref() == Some("mcp")
-                && self.expires_at_ms.is_some()
-                && self
-                    .oauth
-                    .as_ref()
-                    .is_some_and(|oauth| oauth.refresh_token.expose().trim().is_empty()))
     }
 
     /// Serialize the record body to the bytes that get encrypted. JSON is used for
@@ -990,7 +978,6 @@ mod tests {
             VaultRecord::new_oauth("opencode", "anthropic", oauth, b"payload".to_vec());
         assert!(long_lived.is_long_lived());
         assert!(long_lived.is_refreshable(), "still eligible for federation");
-        assert!(long_lived.ends_without_renewal());
 
         let other_records = [
             VaultRecord {
@@ -1016,25 +1003,6 @@ mod tests {
         ];
         for record in other_records {
             assert!(!record.is_long_lived(), "{record:?}");
-        }
-    }
-
-    #[test]
-    fn an_mcp_login_ends_without_renewal_only_without_a_refresh_token_and_with_an_end() {
-        for (adapter, refresh_token, end, expected) in [
-            ("mcp", "", Some(123), true),
-            ("mcp", "", None, false),
-            ("mcp", "r", Some(123), false),
-            ("openai", "", Some(123), false),
-        ] {
-            let oauth = OAuthCredential {
-                refresh_token: refresh_token.to_owned().into(),
-                expires_at_ms: end,
-                ..oauth_cred()
-            };
-            let record = VaultRecord::new_oauth("login", adapter, oauth, b"payload".to_vec());
-            assert_eq!(record.ends_without_renewal(), expected, "{adapter} {end:?}");
-            assert!(!record.is_long_lived());
         }
     }
 

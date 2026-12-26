@@ -1087,6 +1087,10 @@ where
     let _automatic_secret_switch = automatic_secret_switch::start(&surface, &admin)
         .await
         .map(|task| AbortOnDrop(tokio::spawn(task)));
+    // The start doesn't wait for this: the first time, it opens many records. If it fails,
+    // the next start tries again.
+    let dates = Arc::clone(surface.store());
+    tokio::task::spawn_blocking(move || drop(dates.fill_in_token_ends()));
     let config_uses_channel = claims.is_some();
     let hub_health = Arc::new(hub_nats::HubHealth::default());
     let hub = start_hub(Arc::clone(&hub_health));

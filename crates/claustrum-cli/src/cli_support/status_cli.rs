@@ -403,10 +403,8 @@ pub(super) fn render_inventory_row(
     let token_end = entry
         .and_then(|row| row["token_ends_at_ms"].as_i64())
         .map(|ends_at_ms| {
-            format!(
-                "  token ends {}",
-                credentials_core::health::token_end_date_utc(ends_at_ms)
-            )
+            let now_ms = chrono::Utc::now().timestamp_millis();
+            format!("  {}", token_end_note(id, state, ends_at_ms, now_ms))
         })
         .unwrap_or_default();
     let install_note = if entry.is_some_and(|row| row["waiting_for_install"] == true) {
@@ -420,6 +418,60 @@ pub(super) fn render_inventory_row(
         ""
     };
     format!("{state:<14} v{version:<4} {id}  {categories}  {providers}{plan}{creator}{gateway}{condition}{token_end}{install_note}{local_note}")
+}
+
+/// When a login's token ends. Once a login that the vault can't renew is over, the note says
+/// so with the command to sign in again. Two kinds keep the plain date: a one-year Claude
+/// token, which is served until Anthropic refuses it, and an MCP login, which often lasts
+/// only hours.
+fn token_end_note(id: &str, state: &str, ends_at_ms: i64, now_ms: i64) -> String {
+    use credentials_core::{catalog, health, refresh_adapters::mcp};
+
+    let date = health::token_end_date_utc(ends_at_ms);
+    let mcp = catalog::login_provider_for_id(id)
+        .is_some_and(|provider| provider.adapter_name == mcp::GENERIC_ADAPTER_NAME);
+    if now_ms >= ends_at_ms
+        && matches!(state, "active" | "needs_reauth")
+        && !mcp
+        && health::stops_at_its_end(Some(id), false)
+    {
+        format!(
+            "token ended {date}, sign in again: {}",
+            sign_in_again_command(id)
+        )
+    } else {
+        format!("token ends {date}")
+    }
+}
+
+/// The command that signs in again to `id`, as a person can paste it.
+fn sign_in_again_command(id: &str) -> String {
+    let Some(provider) = credentials_core::catalog::login_provider_for_id(id) else {
+        return "ck auth login --provider <provider> --id <id> --replace".to_owned();
+    };
+    let plain = |b: u8| b.is_ascii_alphanumeric() || b"._:@+-".contains(&b);
+    let id = if id.bytes().all(plain) {
+        id.to_owned()
+    } else {
+        resolver::shell_quoted(std::path::Path::new(id))
+    };
+    format!("ck auth login --provider {} --id {id} --replace", provider.key)
+}
+
+/// What `ck auth usable` says about a login that the vault can't renew, and whether it still
+/// works.
+fn sign_in_end_note(id: &str, state: &str, ends_at_ms: i64, now_ms: i64) -> (String, bool) {
+    let date = credentials_core::health::token_end_date_utc(ends_at_ms);
+    let command = sign_in_again_command(id);
+    if now_ms >= ends_at_ms {
+        (format!("ended on {date}. Sign in again: {command}"), false)
+    } else if state == "needs_reauth" {
+        // The provider refused the token before its date.
+        (format!("no longer works. Sign in again: {command}"), false)
+    } else {
+        let note = format!("works until {date} and can't be renewed. Then sign in again: {command}");
+        (note, true)
+    }
 }
 
 fn inventory_condition_text(row: &serde_json::Value) -> Option<String> {
@@ -1397,6 +1449,7 @@ pub(super) fn cmd_usable(global: &GlobalArgs) -> Result<(), CliError> {
     let (mut serviceable, mut stranded, mut unreadable, mut bad_identity) = (0, 0, 0, 0);
     let mut declared_expired = 0;
     let mut unsupported_refresh = 0;
+    let mut sign_in_again = 0;
     for row in &rows {
         let id = &row.credential_id;
         let claude_identity = match (&row.person_id, &row.org_id) {
@@ -1414,6 +1467,19 @@ pub(super) fn cmd_usable(global: &GlobalArgs) -> Result<(), CliError> {
             Usability::Unreadable { why } => {
                 println!("  {id:34} UNREADABLE  {why}");
                 unreadable += 1;
+            }
+            Usability::SignInEnds { ends_at_ms } => {
+                let (note, works) = sign_in_end_note(id, &row.state, *ends_at_ms, now);
+                println!(
+                    "  {id:34} oauth   {}  account={}  {note}",
+                    row.state,
+                    row.account_id.as_deref().unwrap_or("none")
+                );
+                if works {
+                    serviceable += 1;
+                } else {
+                    sign_in_again += 1;
+                }
             }
             Usability::Stranded => {
                 println!(
@@ -1524,11 +1590,15 @@ pub(super) fn cmd_usable(global: &GlobalArgs) -> Result<(), CliError> {
         }
     }
 
+    let sign_in_again = match sign_in_again {
+        0 => String::new(),
+        count => format!("   sign in again: {count}"),
+    };
     println!();
     println!(
         "  serviceable: {serviceable}   declared expired: {declared_expired}   \
          stranded: {stranded}   unreadable: {unreadable}   \
-         unservable identity: {bad_identity}   unsupported refresh configuration: {unsupported_refresh}"
+         unservable identity: {bad_identity}   unsupported refresh configuration: {unsupported_refresh}{sign_in_again}"
     );
     println!();
     println!("  Serviceable means the record decrypts under the current master key and");
@@ -1791,6 +1861,76 @@ mod tests {
                 assert!(!display.contains("token ends"));
             }
         }
+    }
+
+    #[test]
+    fn a_login_that_cannot_be_renewed_shows_its_end_and_then_the_command_to_sign_in_again() {
+        const END: i64 = 1_924_992_000_000;
+        for (id, state, now, expected) in [
+            ("oauth:devin", "active", END - 1, "token ends 2031-01-01"),
+            (
+                "oauth:devin",
+                "active",
+                END,
+                "token ended 2031-01-01, sign in again: \
+                 ck auth login --provider devin --id oauth:devin --replace",
+            ),
+            (
+                "oauth:digitalocean:work",
+                "needs_reauth",
+                END + 1,
+                "token ended 2031-01-01, sign in again: \
+                 ck auth login --provider digitalocean --id oauth:digitalocean:work --replace",
+            ),
+            ("oauth:devin", "retired", END + 1, "token ends 2031-01-01"),
+            // These two keep their text.
+            ("oauth:anthropic", "active", END + 1, "token ends 2031-01-01"),
+            (
+                "oauth:mcp:mcp.example.test",
+                "active",
+                END + 1,
+                "token ends 2031-01-01",
+            ),
+        ] {
+            assert_eq!(token_end_note(id, state, END, now), expected, "{id} {state}");
+        }
+    }
+
+    #[test]
+    fn usable_says_until_when_such_a_login_works_and_how_to_sign_in_again() {
+        const END: i64 = 1_924_992_000_000;
+        let command = "ck auth login --provider devin --id oauth:devin --replace";
+        for (state, now, expected) in [
+            (
+                "active",
+                END - 1,
+                (
+                    format!(
+                        "works until 2031-01-01 and can't be renewed. Then sign in again: {command}"
+                    ),
+                    true,
+                ),
+            ),
+            (
+                "active",
+                END,
+                (
+                    format!("ended on 2031-01-01. Sign in again: {command}"),
+                    false,
+                ),
+            ),
+            (
+                "needs_reauth",
+                END - 1,
+                (format!("no longer works. Sign in again: {command}"), false),
+            ),
+        ] {
+            assert_eq!(sign_in_end_note("oauth:devin", state, END, now), expected);
+        }
+        assert_eq!(
+            sign_in_again_command("a name of my own"),
+            "ck auth login --provider <provider> --id <id> --replace"
+        );
     }
 
     #[test]

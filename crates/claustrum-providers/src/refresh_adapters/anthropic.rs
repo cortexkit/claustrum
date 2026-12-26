@@ -141,6 +141,18 @@ impl RefreshAdapter for AnthropicAdapter {
         ADAPTER_NAME
     }
 
+    /// A one-year token has no refresh token and an end date. Anthropic decides when it
+    /// stops working, so the vault warns before the date and serves the token until a
+    /// program reports a refusal.
+    fn renewal(&self, cred: &OAuthCredential) -> super::Renewal {
+        match cred.expires_at_ms {
+            Some(end) if cred.refresh_token.expose().is_empty() => {
+                super::Renewal::UntilReported(Some(end))
+            }
+            _ => super::Renewal::Renewable,
+        }
+    }
+
     async fn refresh(
         &self,
         cred: &OAuthCredential,

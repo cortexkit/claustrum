@@ -1269,13 +1269,16 @@ or whose trust can't be checked, are treated as absent, so both fields are omitt
 unless there is an override. Watches fire when this changes. `credential.get_scoped`
 is unchanged.
 
-`token_ends_at_ms` is the optional end date of a local long-lived Claude token, or of a
-local generic MCP login whose server gave no refresh token, as a signed integer in Unix
-milliseconds. It appears only when the vault has an end-date row matching the credential's incarnation and record version and the caller may `read`
+`token_ends_at_ms` is the optional end date of a local login that the vault can't renew, as
+a signed integer in Unix milliseconds: a long-lived Claude token, a Devin or DigitalOcean
+login, or a generic MCP login whose server gave no refresh token. The vault serves a Claude
+token after that date until Anthropic refuses it. Every other such login is over then: the
+next read answers `needs_reauth`, and the vault's health already counts it as needing a new
+sign-in, while `state` stays `active` until that read. It appears only when the vault has an end-date row matching the credential's incarnation and record version and the caller may `read`
 or `list` the credential. Reduced projections (such as sign/open-only), remote copies,
-and refreshing logins omit the field rather than returning `null`. Migration 59 adds the
-end-date table without a backfill, so pre-existing long-lived records may omit the field
-until the next sealed write. `ck auth list --json` carries the same integer when present
+and refreshing logins omit the field rather than returning `null`. A vault gives logins
+stored by an earlier release their date once, shortly after its first start. The date is
+part of the listing's `view` digest, so a watch gets one notice then. `ck auth list --json` carries the same integer when present
 in the operator inventory. The Rust client exposes `token_ends_at_ms`; TypeScript exposes
 `tokenEndsAtMs` as a number, which may round dates outside JavaScript's safe integer range.
 
@@ -2554,10 +2557,11 @@ before any other advice; without other advice it ends with the sign-in command. 
 the summary bound, the vault may give only their number or leave them out. There is no
 metric for them. `admin.status` reports the same `status`, without naming the logins.
 
-An active local row with a current token end date counts as ending soon when the end is
+An active local Claude token with a current end date counts as ending soon when the end is
 within 30 days (inclusive) or has already passed. A `needs_reauth` row counts only in the
-sign-in-again group. A generic MCP login without a refresh token never counts as ending
-soon, because its token may last only hours; when its end has passed, it counts as
+sign-in-again group. Any other login that can't be renewed (Devin, DigitalOcean, or a
+generic MCP login without a refresh token) never counts as ending soon, because some of
+them last only hours or a month; when its end has passed, it counts as
 `needs_reauth` in the health report and in `admin.status`, even if its row still says
 `active` because nothing has read it since. Ending soon raises `ok` to `degraded` and never lowers `failing`.
 `metrics.tokenEndsSoon` and `metrics.tokenEndsSoonIds` report the count and a bounded
@@ -11637,7 +11641,7 @@ grants unchanged. There is no setting for this check, and it does not apply to
 `ck auth remove` or authenticated `admin.op` requests.
 
 An `admin.status` credential row includes `token_ends_at_ms` only for a local
-long-lived token, or an MCP login without a refresh token, with a current end-date row. The same result carries `token_ends_soon`
+login that the vault can't renew, with a current end-date row. The same result carries `token_ends_soon`
 and `token_ends_soon_ids` alongside the existing health fields when the count is
 positive. The count and bounded ID sample have the supervisor [health](#6-health)
 semantics above. At zero, both keys are omitted from `admin.status` (unlike the

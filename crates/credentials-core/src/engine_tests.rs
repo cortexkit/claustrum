@@ -2631,6 +2631,10 @@ impl RefreshAdapter for NoAnthropicRefresh {
         "anthropic"
     }
 
+    fn renewal(&self, credential: &OAuthCredential) -> crate::refresh_adapters::Renewal {
+        crate::refresh_adapters::anthropic::AnthropicAdapter::new().renewal(credential)
+    }
+
     async fn refresh(
         &self,
         _credential: &OAuthCredential,

@@ -1251,7 +1251,8 @@ fn usable_reports_an_unsupported_refresh_adapter_separately() {
     for (id, adapter) in [
         ("oauth:unknown", "unknown-fixture"),
         ("oauth:known", "anthropic"),
-        ("oauth:static-adapter", "digitalocean"),
+        ("oauth:digitalocean", "digitalocean"),
+        ("oauth:devin", "devin"),
     ] {
         let record = credentials_core::record::VaultRecord::new_oauth(
             "test",
@@ -1283,11 +1284,97 @@ fn usable_reports_an_unsupported_refresh_adapter_separately() {
     assert!(stdout
         .lines()
         .any(|line| line.contains("oauth:known") && line.contains("refreshes on next get")));
-    assert!(stdout
+    // These two providers never renew a login: its end is no fault of the configuration.
+    for (id, provider) in [("oauth:digitalocean", "digitalocean"), ("oauth:devin", "devin")] {
+        let line = stdout.lines().find(|line| line.contains(id)).unwrap();
+        assert!(
+            line.ends_with(&format!(
+                "ended on 1970-01-01. Sign in again: \
+                 ck auth login --provider {provider} --id {id} --replace"
+            )),
+            "{line}"
+        );
+    }
+    let summary = stdout
         .lines()
-        .any(|line| line.contains("oauth:static-adapter")
-            && line.contains("unsupported refresh configuration")));
-    assert!(stdout.contains("serviceable: 1"));
+        .find(|line| line.contains("serviceable: "))
+        .unwrap();
+    assert!(summary.contains("serviceable: 1 "), "{summary}");
+    assert!(summary.contains("stranded: 0 "), "{summary}");
+    assert!(
+        summary.ends_with("unsupported refresh configuration: 1   sign in again: 2"),
+        "{summary}"
+    );
+}
+
+/// The same command shortly before the end of such a login, beside a one-year Claude token
+/// and a login that is about to be renewed, which keep their words.
+#[test]
+fn usable_says_when_a_login_that_cannot_be_renewed_ends() {
+    let vault = GrantCliVault::new("usable-login-ends");
+    vault.bootstrap();
+    let end = chrono::Utc::now().timestamp_millis() + 3_600_000;
+    let store = open_leased_store(&vault.data_dir, &vault.key_path);
+    for (id, adapter, refresh_token) in [
+        ("oauth:anthropic:renewed", "anthropic", "sample"),
+        ("oauth:anthropic:year", "anthropic", ""),
+        ("oauth:devin", "devin", "access"),
+        ("oauth:digitalocean", "digitalocean", ""),
+    ] {
+        let record = credentials_core::record::VaultRecord::new_oauth(
+            "test",
+            adapter,
+            credentials_core::oauth::OAuthCredential {
+                access_token: "access".to_owned().into(),
+                refresh_token: refresh_token.to_owned().into(),
+                expires_at_ms: Some(end),
+                token_url: String::new(),
+                client_id: None,
+                client_secret: None,
+                service_resource: None,
+                scopes: Vec::new(),
+            },
+            b"access".to_vec(),
+        );
+        store.create(id, &record).unwrap();
+    }
+    drop(store);
+    let date = credentials_core::health::token_end_date_utc(end);
+
+    let result = vault.run(&["usable"]);
+    assert!(result.status.success());
+    let usable = String::from_utf8(result.stdout).unwrap();
+    let line = |text: &str, id: &str| {
+        text.lines()
+            .find(|line| line.contains(id))
+            .unwrap()
+            .to_owned()
+    };
+    for provider in ["devin", "digitalocean"] {
+        let line = line(&usable, &format!("oauth:{provider}"));
+        assert!(
+            line.ends_with(&format!(
+                "works until {date} and can't be renewed. Then sign in again: \
+                 ck auth login --provider {provider} --id oauth:{provider} --replace"
+            )),
+            "{line}"
+        );
+    }
+    for id in ["oauth:anthropic:renewed", "oauth:anthropic:year"] {
+        let line = line(&usable, id);
+        assert!(line.contains("access good for "), "{line}");
+    }
+    assert!(usable.contains("serviceable: 4 "), "{usable}");
+    assert!(!usable.contains("sign in again: 0"), "{usable}");
+
+    let result = vault.run(&["status"]);
+    assert!(result.status.success());
+    let status = String::from_utf8(result.stdout).unwrap();
+    for id in ["oauth:anthropic:year", "oauth:devin", "oauth:digitalocean"] {
+        let line = line(&status, id);
+        assert!(line.ends_with(&format!("  token ends {date}")), "{line}");
+    }
+    assert!(!line(&status, "oauth:anthropic:renewed").contains("token ends"));
 }
 
 #[test]

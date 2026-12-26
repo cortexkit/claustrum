@@ -19,16 +19,14 @@ use crate::record::VaultRecord;
 /// few minutes: without it every read would renew.
 pub const EARLY_RENEWAL_LIMIT_MS: i64 = 420_000;
 
-/// Whether the record is a login the vault can renew whose token ends inside
+/// Whether the token of a login that the vault can renew ends inside
 /// [`EARLY_RENEWAL_LIMIT_MS`].
 pub(super) fn ends_soon(record: &VaultRecord, now_ms: i64) -> bool {
-    record.is_refreshable()
-        && !record.is_long_lived()
-        && record
-            .oauth
-            .as_ref()
-            .and_then(|oauth| oauth.expires_at_ms)
-            .is_some_and(|at| at.saturating_sub(now_ms) < EARLY_RENEWAL_LIMIT_MS)
+    record
+        .oauth
+        .as_ref()
+        .and_then(|oauth| oauth.expires_at_ms)
+        .is_some_and(|at| at.saturating_sub(now_ms) < EARLY_RENEWAL_LIMIT_MS)
 }
 
 /// Whether a record written `age_ms` ago is old enough to be renewed early. A negative

@@ -830,7 +830,9 @@ export interface ScopedInventoryRow {
   readonly planTierObservedAtMs?: number
   /** Operator's effective start; fall back to planTierObservedAtMs when absent. */
   readonly planTierSinceMs?: number
-  /** End of a local long-lived token in Unix milliseconds, when known and visible.
+  /** End of a local login that the vault can't renew, in Unix milliseconds, when known and
+   * visible: a one-year Claude token, a Devin or DigitalOcean login, or an MCP login without a
+   * refresh token. After it, only a Claude token may still be served.
    * Values outside JavaScript's safe integer range may be rounded. */
   readonly tokenEndsAtMs?: number
   /** When a person's sign-in was last saved on the vault's computer, in Unix milliseconds.

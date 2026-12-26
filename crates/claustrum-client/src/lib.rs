@@ -470,7 +470,9 @@ pub struct ListedCredential {
     pub plan_tier_observed_at_ms: Option<i64>,
     /// Operator-supplied effective start; fall back to the observation time if absent.
     pub plan_tier_since_ms: Option<u64>,
-    /// End of a local long-lived token, in Unix milliseconds, when known and visible.
+    /// End of a local login that the vault can't renew, in Unix milliseconds, when known and
+    /// visible: a one-year Claude token, a Devin or DigitalOcean login, or an MCP login
+    /// without a refresh token. After it, only a Claude token may still be served.
     pub token_ends_at_ms: Option<i64>,
     /// When a person's sign-in was last saved on the vault's computer, in Unix
     /// milliseconds. A token renewal keeps it, so a changed value means that the person

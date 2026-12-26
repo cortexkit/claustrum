@@ -180,6 +180,9 @@ impl IncomingLoginMove {
 pub enum LoginMoveRefusal {
     /// Not an OAuth login with a renewal of its own: a key, a GitHub App, a copy.
     NotMovable,
+    /// A sign-in whose provider gives no way to renew it, such as a one-year Claude token.
+    /// No vault renews it, so there is nothing to hand over.
+    NotRenewable,
     /// Programs still read this login by handle.
     HandlesExist(usize),
     /// The new home has no automatic copy of this login from this very computer.
@@ -193,11 +196,23 @@ pub enum LoginMoveRefusal {
 impl LoginMoveRefusal {
     pub const fn code(self) -> &'static str {
         match self {
-            Self::NotMovable => "login_not_movable",
+            Self::NotMovable | Self::NotRenewable => "login_not_movable",
             Self::HandlesExist(_) => "login_move_handles_exist",
             Self::NoCopy => "login_move_no_copy",
             Self::SharingOff => "login_move_sharing_off",
             Self::BodyInvalid => "login_move_body_invalid",
+        }
+    }
+}
+
+impl LoginMoveRefusal {
+    /// What a person reads. One code can have several reasons, which only this tells apart.
+    pub fn message(self) -> Option<&'static str> {
+        match self {
+            Self::NotRenewable => Some(
+                "This sign-in can't be renewed, so there is nothing to hand over. Sign in on the other computer instead.",
+            ),
+            _ => login_move_message(self.code()),
         }
     }
 }
@@ -207,6 +222,7 @@ impl std::fmt::Display for LoginMoveRefusal {
         write!(f, "{}/permanent: ", self.code())?;
         match self {
             Self::NotMovable => f.write_str("only a sign-in that this vault renews can move"),
+            Self::NotRenewable => f.write_str("no vault can renew this sign-in"),
             Self::HandlesExist(count) => {
                 write!(
                     f,
@@ -608,8 +624,8 @@ impl EncryptedStore {
                 Ok(None) => return Ok(Err(StoreOpError::NotFound)),
                 Err(error) => return Ok(Err(error)),
             };
-            if !movable(&login.record) {
-                return Ok(Err(StoreOpError::LoginMove(LoginMoveRefusal::NotMovable)));
+            if let Err(refusal) = check_movable(&login.record) {
+                return Ok(Err(StoreOpError::LoginMove(refusal)));
             }
             let unresolved: bool = tx.query_row(
                 "SELECT EXISTS(SELECT 1 FROM refresh_intent WHERE credential_id = ?1)",
@@ -711,6 +727,27 @@ impl EncryptedStore {
                          AND EXISTS(SELECT 1 FROM remote_records \
                              WHERE credential_id = ?1 AND source = 'home_watch')",
                         [id],
+                        |row| row.get(0),
+                    )?)
+            })
+            .map_err(StoreOpError::from)
+    }
+
+    /// Whether the login that this vault had as a copy from `home` went on since: it now
+    /// has it from another home, or took it itself. A read that began with the old copy is
+    /// then told to come back, and not that the login is gone.
+    pub fn copy_went_on(&self, id: &str, home: &str) -> Result<bool, StoreOpError> {
+        self.store
+            .with_read(|conn| {
+                Ok(has_schema(conn)?
+                    && conn.query_row(
+                        "SELECT EXISTS(SELECT 1 FROM remote_records \
+                             WHERE credential_id = ?1 AND source = 'home_watch' \
+                                 AND home_member != ?2) \
+                         OR EXISTS(SELECT 1 FROM login_moves \
+                             JOIN credentials USING (credential_id, incarnation) \
+                             WHERE credential_id = ?1 AND login_moves.state = 'taken')",
+                        [id, home],
                         |row| row.get(0),
                     )?)
             })
@@ -1120,7 +1157,7 @@ impl EncryptedStore {
             && is_lower_hex_16_bytes(move_id)
             && is_lower_hex_16_bytes(&body.sign_in_id)
             && i64::try_from(version).is_ok()
-            && movable(&record)
+            && check_movable(&record).is_ok()
             && refuse_incoming_agent_ssh(&record).is_ok()
             && validate_record_identity(&record).is_ok()
             && body
@@ -1344,11 +1381,23 @@ pub(super) fn leaving_logins_conn(
     rows
 }
 
-/// A login that a vault renews with a token of its own. A GitHub App moves with its Fonso.
-fn movable(record: &VaultRecord) -> bool {
-    record.is_refreshable()
-        && record.refresh_adapter.as_deref()
-            != Some(crate::refresh_adapters::github_app::ADAPTER_NAME)
+/// Whether a vault renews this login with a token of its own, so that another one can take
+/// that over. A GitHub App doesn't move this way: it belongs to one agent and goes to another
+/// computer together with it.
+pub fn check_movable(record: &VaultRecord) -> Result<(), LoginMoveRefusal> {
+    use crate::refresh_adapters::{github_app, record_renewal, Renewal};
+    if !record.is_refreshable()
+        || record.refresh_adapter.as_deref() == Some(github_app::ADAPTER_NAME)
+    {
+        return Err(LoginMoveRefusal::NotMovable);
+    }
+    match record_renewal(record) {
+        // Without an adapter here, the other vault decides whether it knows one.
+        Some(Renewal::Renewable) | None => Ok(()),
+        Some(Renewal::SignInAgainAt(_) | Renewal::UntilReported(_)) => {
+            Err(LoginMoveRefusal::NotRenewable)
+        }
+    }
 }
 
 fn categories_conn(conn: &rusqlite::Connection, id: &str) -> rusqlite::Result<Vec<String>> {

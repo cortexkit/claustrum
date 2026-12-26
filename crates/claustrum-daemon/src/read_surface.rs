@@ -5107,6 +5107,15 @@ impl ReadSurface {
                     scoped_descriptor: descriptor.map(Box::new),
                 })
             }
+            // The login went to another computer after this read had found it here.
+            Err(EngineError::Store(StoreOpError::NotFound))
+                if self
+                    .store()
+                    .login_moved_away(&params.credential_id)
+                    .unwrap_or(false) =>
+            {
+                err(ReadError::CredentialMoving)
+            }
             Err(EngineError::Store(StoreOpError::NotFound)) => {
                 self.record_scoped_refusal(
                     principal,

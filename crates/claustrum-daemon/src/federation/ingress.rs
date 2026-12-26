@@ -2413,9 +2413,7 @@ impl HomeVault {
                 // The asking vault still has a copy of a login that went to another
                 // computer. It learns the new home from that vault's list, so it is told
                 // to wait and not that the login is gone.
-                let moved = matches!(error, StoreOpError::NotFound)
-                    && store.login_moved_away(credential_id).unwrap_or(false);
-                if moved {
+                if matches!(error, StoreOpError::NotFound) && self.moved_away(credential_id) {
                     CREDENTIAL_MOVING
                 } else {
                     map_store_error(&error)
@@ -2425,6 +2423,14 @@ impl HomeVault {
             self.note_refusal(credential_id, member, "no_grant");
             Err(Refusal::NotFound)
         }
+    }
+
+    /// Whether the login left for another computer, also in the middle of a question.
+    fn moved_away(&self, credential_id: &str) -> bool {
+        self.engine
+            .store()
+            .login_moved_away(credential_id)
+            .unwrap_or(false)
     }
 
     /// Remote token reads require a local OAuth login with a refresh adapter, never a
@@ -2445,6 +2451,9 @@ impl HomeVault {
             Ok(_) => {
                 self.note_refusal(credential_id, member, "ineligible");
                 Err(Refusal::NotFound)
+            }
+            Err(StoreOpError::NotFound) if self.moved_away(credential_id) => {
+                Err(CREDENTIAL_MOVING)
             }
             Err(StoreOpError::NotFound) => {
                 self.note_refusal(credential_id, member, "not_found");
@@ -2479,6 +2488,11 @@ impl HomeVault {
         match tokio::time::timeout_at(budget, read).await {
             Err(_) => Err(Refusal::HomeUnavailable),
             Ok(Err(_)) => Err(STORE_ERROR),
+            Ok(Ok(Err(EngineError::Store(StoreOpError::NotFound))))
+                if self.moved_away(credential_id) =>
+            {
+                Err(CREDENTIAL_MOVING)
+            }
             Ok(Ok(Err(error))) => Err(map_engine_error(&error)),
             Ok(Ok(Ok(served))) => Ok(served),
         }

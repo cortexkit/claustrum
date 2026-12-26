@@ -13,7 +13,7 @@
 //!   sealed anew after either vault replaced its key.
 
 use std::collections::HashMap;
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use base64::Engine as _;
@@ -23,11 +23,12 @@ use credentials_core::federation::{
 };
 use credentials_core::secret::Secret;
 use credentials_core::store::{
-    EncryptedStore, IncomingLoginMove, LoginMoveBody, LoginMoveOut, LoginMoveRefusal,
-    LoginMoveState, LoginMoveTake, StoreOpError, LOGIN_MOVE_BODY_VERSION,
+    check_movable, EncryptedStore, IncomingLoginMove, LoginMoveBody, LoginMoveOut,
+    LoginMoveRefusal, LoginMoveState, LoginMoveTake, StoreOpError, LOGIN_MOVE_BODY_VERSION,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use tokio::task::JoinSet;
 use tokio::time::Instant;
 
 use super::hub::Backoff;
@@ -50,6 +51,11 @@ pub const LOGIN_MOVE_INFO: &[u8] = b"cortexkit/claustrum/login-move/v1";
 /// other computer on again sees the move end within this time.
 // THRESHOLD: the longest pause between two attempts of an open login move, in seconds.
 const MAX_LOGIN_MOVE_PAUSE_SECONDS: u64 = 60;
+
+/// How many open moves the background task works on at once. A computer that is switched
+/// off holds one of these places until the attempt's time is over.
+// THRESHOLD: the most login moves attempted at once in the background.
+const MAX_LOGIN_MOVES_AT_ONCE: usize = 4;
 
 /// Room for everything besides the record in the sealed body.
 const BODY_MARGIN: usize = 16 * 1024;
@@ -375,9 +381,10 @@ pub use super::remote_read::RouteStub;
 pub struct LoginMoves {
     engine: Arc<RefreshEngine>,
     outbound: OnceLock<OutboundClient>,
-    /// One attempt or cancel at a time, so that the background task and the person's
-    /// command never act on two answers for one move at once.
-    turn: tokio::sync::Mutex<()>,
+    /// One attempt or cancel at a time for each login, so that the background task and the
+    /// person's command never act on two answers for one move at once. Different logins
+    /// don't wait for each other: one may be on its way to a computer that is switched off.
+    turns: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
     budget: Duration,
     #[cfg(any(test, feature = "test-support"))]
     route_stub: OnceLock<RouteStub>,
@@ -394,7 +401,7 @@ impl LoginMoves {
         Self {
             engine,
             outbound: OnceLock::new(),
-            turn: tokio::sync::Mutex::new(()),
+            turns: Mutex::default(),
             budget: ADMIN_OP_BUDGET,
             #[cfg(any(test, feature = "test-support"))]
             route_stub: OnceLock::new(),
@@ -413,6 +420,24 @@ impl LoginMoves {
 
     fn store(&self) -> &Arc<EncryptedStore> {
         self.engine.store()
+    }
+
+    /// Wait until nothing else works on this login's move. `None` when that takes until
+    /// `budget`: then the other computer isn't answering what is being asked now.
+    async fn turn(
+        &self,
+        credential_id: &str,
+        budget: Instant,
+    ) -> Option<tokio::sync::OwnedMutexGuard<()>> {
+        let lock = {
+            let mut turns = self.turns.lock().unwrap_or_else(|p| p.into_inner());
+            // Nobody holds or awaits a lock that only this map still has.
+            turns.retain(|_, lock| Arc::strong_count(lock) > 1);
+            Arc::clone(turns.entry(credential_id.to_owned()).or_default())
+        };
+        tokio::time::timeout_at(budget, lock.lock_owned())
+            .await
+            .ok()
     }
 
     async fn lookup(&self, method: &str, budget: Instant) -> Result<Value, OutboundError> {
@@ -524,11 +549,8 @@ impl LoginMoves {
         }
         let record = store.get(credential_id)?;
         let not_movable = || StoreOpError::LoginMove(LoginMoveRefusal::NotMovable);
-        let Some(adapter) = record
-            .refresh_adapter
-            .clone()
-            .filter(|_| record.is_refreshable())
-        else {
+        check_movable(&record).map_err(StoreOpError::LoginMove)?;
+        let Some(adapter) = record.refresh_adapter.clone() else {
             return Err(not_movable().into());
         };
         let size = Secret::new(record.encode().map_err(|_| not_movable())?)
@@ -579,13 +601,22 @@ impl LoginMoves {
 
     /// Try once to bring an open move to its end.
     pub async fn attempt(&self, move_id: &str, budget: Instant) -> LoginMoveProgress {
-        let _turn = self.turn.lock().await;
         let open = |code: &str| LoginMoveProgress::Open {
             code: safe_code(code).to_owned(),
         };
-        let row = match self.store().login_move_out(move_id) {
-            Ok(Some(row)) => row,
-            _ => return open("store_error"),
+        let read = || self.store().login_move_out(move_id).ok().flatten();
+        let Some(row) = read() else {
+            return open("store_error");
+        };
+        if let Some(ended) = ended(&row) {
+            return ended;
+        }
+        let Some(_turn) = self.turn(&row.credential_id, budget).await else {
+            return open("home_unreachable");
+        };
+        // The move may have ended while this one waited for its turn.
+        let Some(row) = read() else {
+            return open("store_error");
         };
         if let Some(ended) = ended(&row) {
             return ended;
@@ -713,11 +744,19 @@ impl LoginMoves {
         actor: &str,
         budget: Instant,
     ) -> Result<(LoginMoveOut, LoginMoveProgress), LoginMoveStop> {
-        let _turn = self.turn.lock().await;
         let store = self.store();
         let Some(row) = store.open_login_move_of(credential_id)? else {
             return Err(stop("login_move_not_found", "permanent"));
         };
+        let Some(_turn) = self.turn(credential_id, budget).await else {
+            let code = "home_unreachable".into();
+            return Ok((row, LoginMoveProgress::Open { code }));
+        };
+        // Read again: an attempt that ran until now may have ended the move or sent it.
+        let row = store.login_move_out(&row.move_id)?.unwrap_or(row);
+        if let Some(ended) = ended(&row) {
+            return Ok((row, ended));
+        }
         if store.cancel_unsent_login_move_audited(&row.move_id, actor)? {
             return Ok((row, LoginMoveProgress::Cancelled));
         }
@@ -751,43 +790,68 @@ impl LoginMoves {
     }
 
     /// Finish the moves that are open: all of them at the start, for a login that was on
-    /// its way when this vault stopped, and each again after growing pauses.
+    /// its way when this vault stopped, and each again after growing pauses. At most
+    /// [`MAX_LOGIN_MOVES_AT_ONCE`] are tried at once, the one that has waited longest first,
+    /// so a computer that doesn't answer never holds up a move to another one.
     pub async fn run(self: Arc<Self>) {
         let mut writes = self.store().subscribe_writes();
-        let mut waiting: HashMap<String, (Backoff, Instant)> = HashMap::new();
+        let mut waiting: HashMap<String, Waiting> = HashMap::new();
+        let mut attempts = JoinSet::new();
         let mut starting = true;
         loop {
             writes.borrow_and_update();
             let open = self.store().open_login_moves().unwrap_or_default();
-            waiting.retain(|move_id, _| open.iter().any(|row| row.move_id == *move_id));
-            let now = Instant::now();
+            waiting.retain(|move_id, wait| {
+                wait.attempt.is_some() || open.iter().any(|row| row.move_id == *move_id)
+            });
             for row in &open {
                 waiting.entry(row.move_id.clone()).or_insert_with(|| {
-                    let mut backoff = Backoff::default();
+                    let mut wait = Waiting::now();
                     // The person's command makes the first attempt of a new move itself.
-                    let first = if starting {
-                        Duration::ZERO
-                    } else {
-                        backoff.next_delay_capped(MAX_LOGIN_MOVE_PAUSE_SECONDS)
-                    };
-                    (backoff, now + first)
+                    if !starting {
+                        wait.later();
+                    }
+                    wait
                 });
             }
             starting = false;
-            for row in &open {
-                let Some((backoff, due)) = waiting.get_mut(&row.move_id) else {
-                    continue;
-                };
-                if *due > Instant::now() {
-                    continue;
+
+            let mut idle: Vec<_> = waiting
+                .iter_mut()
+                .filter(|(_, wait)| wait.attempt.is_none())
+                .collect();
+            idle.sort_by_key(|(_, wait)| wait.due);
+            let mut next = None;
+            for (move_id, wait) in idle {
+                if attempts.len() >= MAX_LOGIN_MOVES_AT_ONCE {
+                    // The end of an attempt wakes this loop.
+                    break;
                 }
-                self.attempt(&row.move_id, Instant::now() + self.budget)
-                    .await;
-                *due = Instant::now() + backoff.next_delay_capped(MAX_LOGIN_MOVE_PAUSE_SECONDS);
+                if wait.due > Instant::now() {
+                    next = Some(wait.due);
+                    break;
+                }
+                let (moves, move_id) = (Arc::clone(&self), move_id.clone());
+                let attempt = attempts.spawn(async move {
+                    moves
+                        .attempt(&move_id, Instant::now() + moves.budget)
+                        .await;
+                });
+                wait.attempt = Some(attempt.id());
             }
-            let next = waiting.values().map(|(_, due)| *due).min();
+
             tokio::select! {
                 changed = writes.changed() => if changed.is_err() { return },
+                Some(done) = attempts.join_next_with_id(), if !attempts.is_empty() => {
+                    let id = match done {
+                        Ok((id, ())) => id,
+                        Err(failed) => failed.id(),
+                    };
+                    for wait in waiting.values_mut().filter(|wait| wait.attempt == Some(id)) {
+                        wait.attempt = None;
+                        wait.later();
+                    }
+                }
                 () = async {
                     match next {
                         Some(due) => tokio::time::sleep_until(due).await,
@@ -796,6 +860,28 @@ impl LoginMoves {
                 } => {}
             }
         }
+    }
+}
+
+/// An open move in the background task.
+struct Waiting {
+    backoff: Backoff,
+    due: Instant,
+    /// The attempt that runs now.
+    attempt: Option<tokio::task::Id>,
+}
+
+impl Waiting {
+    fn now() -> Self {
+        Self {
+            backoff: Backoff::default(),
+            due: Instant::now(),
+            attempt: None,
+        }
+    }
+
+    fn later(&mut self) {
+        self.due = Instant::now() + self.backoff.next_delay_capped(MAX_LOGIN_MOVE_PAUSE_SECONDS);
     }
 }
 

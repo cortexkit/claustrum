@@ -62,6 +62,13 @@ fn report(row: &LoginMoveOut, progress: &LoginMoveProgress) -> Value {
 /// A refusal for the signed admin route, whose errors are text.
 pub(super) fn admin_refusal(refusal: LoginMoveStop) -> AdminOutcome {
     match refusal {
+        LoginMoveStop::Store(StoreOpError::LoginMove(refusal)) => {
+            let outcome = refused(refusal.code(), "permanent", None);
+            match refusal.message() {
+                Some(message) => outcome.with_detail(message),
+                None => outcome,
+            }
+        }
         LoginMoveStop::Store(error) => {
             // Some of these have a code and no text of their own yet.
             match error.wire_code().zip(error.wire_class()) {
@@ -94,7 +101,11 @@ pub(crate) fn operator_refusal(refusal: &LoginMoveStop) -> Value {
         },
         LoginMoveStop::Refused { code, class, .. } => (code.as_str(), *class),
     };
-    match login_move_message(code) {
+    let message = match refusal {
+        LoginMoveStop::Store(StoreOpError::LoginMove(refusal)) => refusal.message(),
+        _ => login_move_message(code),
+    };
+    match message {
         Some(message) => {
             json!({ "error": { "code": code, "class": class, "message": message } })
         }

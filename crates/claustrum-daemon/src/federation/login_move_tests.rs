@@ -4,7 +4,6 @@
 
 use super::*;
 use std::collections::{BTreeMap, VecDeque};
-use std::sync::Mutex;
 
 use async_trait::async_trait;
 use cortexkit_store::{Isolation, StorageBackend, StorageDescriptor};
@@ -158,6 +157,22 @@ impl Drop for Task {
     }
 }
 
+/// One call that waits. It ends when the caller gives up.
+struct Hanging(Arc<std::sync::atomic::AtomicUsize>);
+
+impl Hanging {
+    fn new(count: &Arc<std::sync::atomic::AtomicUsize>) -> Self {
+        count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Self(Arc::clone(count))
+    }
+}
+
+impl Drop for Hanging {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
 type Calls = Arc<Mutex<Vec<(String, String, Value)>>>;
 
 pub(crate) struct Net {
@@ -168,6 +183,10 @@ pub(crate) struct Net {
     /// Pairs of vaults whose switch from the first to the second is off.
     pub(crate) switched_off: Arc<Mutex<Vec<(String, String)>>>,
     faults: Arc<Mutex<BTreeMap<String, VecDeque<Fault>>>>,
+    /// Vaults that take every call and never answer.
+    silent: Arc<Mutex<Vec<String>>>,
+    /// How many calls wait for such a vault now.
+    hanging: Arc<std::sync::atomic::AtomicUsize>,
     /// Every call that left a vault: receiver, method and parameters.
     calls: Calls,
 }
@@ -216,6 +235,8 @@ impl Net {
                     .collect(),
             )),
             faults: Arc::default(),
+            silent: Arc::default(),
+            hanging: Arc::default(),
             calls: Arc::default(),
         };
         for (seed, name) in names.iter().enumerate() {
@@ -262,13 +283,49 @@ impl Net {
                 .remote_watch_apply_audited(
                     &member(names[0]),
                     PAIR,
-                    &[copy_row(1)],
+                    &[copy_row(ID, 1)],
                     RemoteWatchApplyMode::InsertOnly,
                     &[],
                 )
                 .unwrap();
         }
         net
+    }
+
+    /// One more login of `a`, with a copy at each of the others.
+    fn add_login(&self, id: &str, others: &[char]) {
+        let a = self.vault('a');
+        a.store()
+            .create(id, &login("another-login", wall() + HOUR_MS))
+            .unwrap();
+        a.store()
+            .set_categories_audited(
+                id,
+                SetCategoryMode::Set,
+                &["llm-provider".into()],
+                AuditCtx::vault(AuditOp::SetCategory),
+            )
+            .unwrap();
+        for name in others {
+            self.vault(*name)
+                .store()
+                .remote_watch_apply_audited(
+                    &a.member,
+                    PAIR,
+                    &[copy_row(id, 1)],
+                    RemoteWatchApplyMode::InsertOnly,
+                    &[],
+                )
+                .unwrap();
+        }
+    }
+
+    fn hanging(&self) -> usize {
+        self.hanging.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    fn silence(&self, name: char) {
+        self.silent.lock().unwrap().push(member(name));
     }
 
     fn add(&self, name: char, seed: u8) {
@@ -413,6 +470,7 @@ impl Net {
         let answers = Arc::new(self.answers(own));
         let vaults = Arc::clone(&self.vaults);
         let faults = Arc::clone(&self.faults);
+        let (silent, hanging) = (Arc::clone(&self.silent), Arc::clone(&self.hanging));
         let calls = Arc::clone(&self.calls);
         let own = own.to_owned();
         Arc::new(move |route, request| {
@@ -427,6 +485,13 @@ impl Net {
                 .lock()
                 .unwrap()
                 .push((to.clone(), method.clone(), params.clone()));
+            if silent.lock().unwrap().contains(&to) {
+                let hanging = Hanging::new(&hanging);
+                return Box::pin(async move {
+                    let _hanging = hanging;
+                    std::future::pending::<Result<Value, OutboundError>>().await
+                });
+            }
             let fault = faults
                 .lock()
                 .unwrap()
@@ -601,9 +666,9 @@ pub(crate) fn login(refresh: &str, expires_at_ms: i64) -> VaultRecord {
     )
 }
 
-fn copy_row(version: u64) -> RemoteWatchRow {
+fn copy_row(id: &str, version: u64) -> RemoteWatchRow {
     RemoteWatchRow {
-        credential_id: ID.into(),
+        credential_id: id.into(),
         state: RemoteHomeState::Active,
         refresh_adapter: Some("stub".into()),
         identity: RecordIdentity::default(),
@@ -1028,6 +1093,132 @@ async fn a_new_sign_in_on_the_old_home_ends_the_move_there() {
     assert_eq!(kept.refresh_token.expose(), "another-grant");
 }
 
+/// The token of `a`'s login ends in five minutes and was stored eleven minutes ago, so
+/// serving it to another computer starts a renewal in the background.
+fn let_the_token_end_soon(net: &Net) {
+    let a = net.vault('a');
+    a.store()
+        .overwrite_unconditional_audited(
+            ID,
+            &login("refresh-0", wall() + 300_000),
+            AuditCtx::admin(AuditOp::Import),
+        )
+        .unwrap();
+    net.sql(
+        'a',
+        &format!(
+            "UPDATE credentials SET updated_at_ms = updated_at_ms - 660000 \
+             WHERE credential_id = '{ID}'"
+        ),
+    );
+}
+
+#[tokio::test]
+async fn a_move_waits_for_a_renewal_in_the_background_and_takes_its_token_along() {
+    let net = Net::with_login(&['a', 'b']);
+    let (a, b) = (net.vault('a'), net.vault('b'));
+    let_the_token_end_soon(&net);
+    let plan = a.moves.prepare(ID, &b.member, budget()).await.unwrap();
+    let (entered, release) = (
+        Arc::new(tokio::sync::Notify::new()),
+        Arc::new(tokio::sync::Notify::new()),
+    );
+    net.provider.lock().unwrap().pause = Some((Arc::clone(&entered), Arc::clone(&release)));
+    // The other computer gets the token that is still good, and the renewal begins.
+    assert_eq!(b.read().await.as_deref(), Ok("access-0"));
+    entered.notified().await;
+
+    let begin = tokio::spawn({
+        let (a, plan) = (Arc::clone(&a), plan.clone());
+        async move { a.begin(&plan).await }
+    });
+    tokio::task::yield_now().await;
+    assert!(a.store().open_login_moves().unwrap().is_empty());
+    release.notify_one();
+    assert_eq!(begin.await.unwrap().version, 3, "the renewed login leaves");
+    assert_eq!(
+        a.moves.attempt(&plan.move_id, budget()).await,
+        LoginMoveProgress::Moved
+    );
+    b.engine.get(ID, None, true).await.unwrap();
+    assert_eq!(net.provider.lock().unwrap().exchanges, 2);
+    net.assert_login_alive();
+}
+
+#[tokio::test]
+async fn a_token_served_while_its_login_leaves_starts_no_renewal() {
+    let net = Net::with_login(&['a', 'b', 'c']);
+    let (a, b, c) = (net.vault('a'), net.vault('b'), net.vault('c'));
+    let_the_token_end_soon(&net);
+    let incarnation = a.store().meta(ID).unwrap().incarnation.unwrap();
+    let plan = a.moves.prepare(ID, &b.member, budget()).await.unwrap();
+    a.begin(&plan).await;
+    assert_eq!(c.read().await.as_deref(), Ok("access-0"));
+    // What serving the token starts, waited for here.
+    a.engine.renew_ahead(ID, &incarnation).await;
+    assert_eq!(net.provider.lock().unwrap().exchanges, 0);
+    a.moves.attempt(&plan.move_id, budget()).await;
+    b.engine.get(ID, None, true).await.unwrap();
+    net.assert_login_alive();
+}
+
+/// "On its way" isn't "busy": the home has said all it can say. It is asked once for each
+/// read, and the answer isn't kept for the next one.
+#[tokio::test]
+async fn a_moving_login_is_asked_for_once_by_each_read() {
+    let net = Net::with_login(&['a', 'b', 'c']);
+    let (a, b, c) = (net.vault('a'), net.vault('b'), net.vault('c'));
+    a.store()
+        .overwrite_unconditional_audited(
+            ID,
+            &login("refresh-0", wall() - 1),
+            AuditCtx::admin(AuditOp::Import),
+        )
+        .unwrap();
+    let plan = a.moves.prepare(ID, &b.member, budget()).await.unwrap();
+    a.begin(&plan).await;
+    for reads in 1..=3 {
+        assert_eq!(c.read().await.unwrap_err(), "credential_moving");
+        assert_eq!(net.count("federation.remote_token"), reads);
+    }
+    // At home again the very next read is served.
+    a.moves.cancel(ID, "operator", budget()).await.unwrap();
+    assert_eq!(c.read().await.as_deref(), Ok("access-1"));
+    assert_eq!(net.count("federation.remote_token"), 4);
+}
+
+/// A program's read waits for the home while this computer learns that the login went on.
+/// The program is told to come back. If the copy is simply gone, it hears that.
+#[tokio::test]
+async fn a_read_that_waits_while_its_copy_goes_on_is_told_to_come_back() {
+    for (change, heard) in [
+        (
+            format!(
+                "UPDATE remote_records SET home_member = '{}', incarnation = '{}'",
+                member('b'),
+                "f".repeat(32)
+            ),
+            "credential_moving",
+        ),
+        ("DELETE FROM remote_records".to_owned(), "not_found"),
+    ] {
+        let net = Net::with_login(&['a', 'b', 'c']);
+        let c = net.vault('c');
+        let store = net.root.join("c").join("store.db");
+        let lookups = std::sync::atomic::AtomicUsize::new(0);
+        // The first lookup comes before the question to the home, the second one after it.
+        assert!(c.reader.before_lookup_for_test(Arc::new(move |_: &str| {
+            if lookups.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 1 {
+                rusqlite::Connection::open(&store)
+                    .unwrap()
+                    .execute_batch(&change)
+                    .unwrap();
+            }
+        })));
+        assert_eq!(c.read().await.unwrap_err(), heard);
+    }
+}
+
 /// The background task takes up a move that was open when the vault stopped, and tries
 /// again after pauses that grow to a minute.
 #[tokio::test(start_paused = true)]
@@ -1099,6 +1290,115 @@ async fn the_list_of_the_new_home_ends_a_move_whose_answer_was_lost() {
     b.engine.get(ID, None, true).await.unwrap();
     a.read().await.unwrap();
     net.assert_login_alive();
+}
+
+/// Wait on the paused clock of these tests.
+async fn until(what: &str, mut done: impl FnMut() -> bool) {
+    tokio::time::timeout(Duration::from_secs(600), async {
+        while !done() {
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("never happened: {what}"));
+}
+
+const OTHER: &str = "oauth:other";
+
+/// One login is on its way to a computer that takes the call and never answers. All that
+/// time a person can move another login, stop that and move it again.
+#[tokio::test(start_paused = true)]
+async fn a_move_that_hangs_does_not_hold_up_what_a_person_does_with_another_login() {
+    let net = Net::with_login(&['a', 'b', 'c']);
+    net.add_login(OTHER, &['b', 'c']);
+    let (a, b, c) = (net.vault('a'), net.vault('b'), net.vault('c'));
+    let stuck = a.moves.prepare(ID, &b.member, budget()).await.unwrap();
+    a.begin(&stuck).await;
+    net.silence('b');
+    let _task = Task(tokio::spawn(Arc::clone(&a.moves).run()));
+    until("the first move hangs", || net.hanging() == 1).await;
+
+    let plan = a.moves.prepare(OTHER, &c.member, budget()).await.unwrap();
+    a.begin(&plan).await;
+    net.fail_next(OP_LOGIN_MOVE_TAKE, [Fault::LoseCall]);
+    assert_eq!(
+        a.moves.attempt(&plan.move_id, budget()).await,
+        open("home_unreachable")
+    );
+    let (_, progress) = a.moves.cancel(OTHER, "operator", budget()).await.unwrap();
+    assert_eq!(progress, LoginMoveProgress::Cancelled);
+    assert_eq!(net.hanging(), 1, "the cancel waited for the other move");
+
+    let plan = a.moves.prepare(OTHER, &c.member, budget()).await.unwrap();
+    a.begin(&plan).await;
+    assert_eq!(
+        a.moves.attempt(&plan.move_id, budget()).await,
+        LoginMoveProgress::Moved
+    );
+    assert_eq!(net.hanging(), 1, "the move waited for the other one");
+    assert_eq!(a.state(&stuck.move_id), LoginMoveState::Leaving);
+}
+
+/// The same for two moves that the background task finds open after a restart.
+#[tokio::test(start_paused = true)]
+async fn the_background_task_finishes_one_move_while_another_one_hangs() {
+    let net = Net::with_login(&['a', 'b', 'c']);
+    net.add_login(OTHER, &['b', 'c']);
+    let (a, b, c) = (net.vault('a'), net.vault('b'), net.vault('c'));
+    let stuck = a.moves.prepare(ID, &b.member, budget()).await.unwrap();
+    a.begin(&stuck).await;
+    let plan = a.moves.prepare(OTHER, &c.member, budget()).await.unwrap();
+    a.begin(&plan).await;
+    // The one that hangs is the older one, so it comes first.
+    net.sql(
+        'a',
+        &format!(
+            "UPDATE login_moves SET created_at_ms = created_at_ms - 1000 \
+             WHERE move_id = '{}'",
+            stuck.move_id
+        ),
+    );
+    net.silence('b');
+    let _task = Task(tokio::spawn(Arc::clone(&a.moves).run()));
+    until("the second move ends", || {
+        a.state(&plan.move_id) == LoginMoveState::Moved
+    })
+    .await;
+    assert_eq!(net.hanging(), 1, "it waited for the first one");
+}
+
+/// Four hang at once. The fifth waits for a free place, and gets it before any of the four
+/// is tried again.
+#[tokio::test(start_paused = true)]
+async fn four_moves_are_tried_at_once_and_the_fifth_gets_the_next_free_place() {
+    let net = Net::with_login(&['a', 'b']);
+    let (a, b) = (net.vault('a'), net.vault('b'));
+    let mut ids = vec![ID.to_owned()];
+    for number in 2..=5 {
+        let id = format!("oauth:number-{number}");
+        net.add_login(&id, &['b']);
+        ids.push(id);
+    }
+    for id in &ids {
+        let plan = a.moves.prepare(id, &b.member, budget()).await.unwrap();
+        a.begin(&plan).await;
+    }
+    net.silence('b');
+    let _task = Task(tokio::spawn(Arc::clone(&a.moves).run()));
+    until("four hang", || net.hanging() == 4).await;
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert_eq!(net.count(OP_LOGIN_MOVE_TAKE), 4);
+
+    until("the fifth is sent", || net.count(OP_LOGIN_MOVE_TAKE) == 5).await;
+    let sent: std::collections::BTreeSet<_> = a
+        .store()
+        .open_login_moves()
+        .unwrap()
+        .into_iter()
+        .filter(|row| row.last_attempt_at_ms.is_some())
+        .map(|row| row.credential_id)
+        .collect();
+    assert_eq!(sent, ids.into_iter().collect());
 }
 
 #[test]

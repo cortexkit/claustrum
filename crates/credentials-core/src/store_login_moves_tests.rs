@@ -4,7 +4,7 @@
 //! writing the renewal intent that has to exist before the provider is called.
 
 use super::*;
-use crate::engine::{EngineError, RefreshEngine};
+use crate::engine::{EngineError, RefreshEngine, EARLY_RENEWAL_LIMIT_MS};
 use crate::engine_tests::{
     engine, open_store, tmp_descriptor, unexpired_oauth_record, StubAdapter,
 };
@@ -1354,4 +1354,121 @@ async fn a_leaving_login_is_served_until_its_token_ends_and_never_renewed() {
     for calls in [calls, more, last] {
         assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 0);
     }
+}
+
+/// A token that ends in minutes and was stored long enough ago is renewed in the
+/// background, but not when the login is on its way: neither when it left before, nor when
+/// it leaves after the background renewal has looked at it and before it has the lock.
+/// Nothing is recorded as a failed renewal.
+#[tokio::test]
+async fn an_early_renewal_leaves_a_login_on_its_way_alone() {
+    for leaves_in_between in [false, true] {
+        let (_root, descriptor) = tmp_descriptor();
+        let store = open_store(&descriptor, 46);
+        store
+            .set_federation_self_member_audited(OLD, AuditCtx::vault(AuditOp::FederationSelfSet))
+            .unwrap();
+        let mut ending = unexpired_oauth_record();
+        ending.oauth.as_mut().unwrap().expires_at_ms = Some(now_ms() + 300_000);
+        store.create(ID, &ending).unwrap();
+        let incarnation = store.meta(ID).unwrap().incarnation.unwrap();
+        let (engine, calls) = engine(store, StubAdapter::new("stub"));
+        let engine =
+            engine.with_clock(std::sync::Arc::new(|| now_ms() + EARLY_RENEWAL_LIMIT_MS));
+        let calls = || calls.load(std::sync::atomic::Ordering::SeqCst);
+        if leaves_in_between {
+            let store = std::sync::Arc::clone(engine.store());
+            engine.set_after_snapshot_hook(move || {
+                begin(&store, MOVE).unwrap();
+            });
+        } else {
+            begin(engine.store(), MOVE).unwrap();
+        }
+
+        assert!(engine.renew_ahead(ID, &incarnation).await.is_none());
+        assert_eq!(calls(), 0, "leaves in between: {leaves_in_between}");
+        let store = engine.store();
+        assert_eq!(store.open_login_moves().unwrap().len(), 1);
+        assert!(store.recent_auth_events(10).unwrap().is_empty());
+        let recorded: i64 = store
+            .store
+            .with_conn(|conn| {
+                conn.query_row(
+                    "SELECT (SELECT COUNT(*) FROM refresh_outages) \
+                         + (SELECT COUNT(*) FROM refresh_intent)",
+                    [],
+                    |row| row.get(0),
+                )
+            })
+            .unwrap();
+        assert_eq!(recorded, 0);
+        let served = engine.get(ID, None, false).await.unwrap();
+        assert_eq!(served.payload.expose(), b"old-access");
+
+        // At home again, the same call renews it, so the calls above weren't idle for
+        // another reason.
+        store
+            .cancel_unsent_login_move_audited(MOVE, "operator")
+            .unwrap();
+        engine.renew_ahead(ID, &incarnation).await;
+        assert_eq!(calls(), 1);
+    }
+}
+
+/// Nothing renews these, so there is nothing to hand over, and the person reads why.
+#[test]
+fn a_sign_in_that_cannot_be_renewed_does_not_move() {
+    let with = |adapter: &str, refresh: &str| {
+        let mut record = login(refresh);
+        record.refresh_adapter = Some(adapter.into());
+        record.expires_at_ms = record.oauth.as_ref().unwrap().expires_at_ms;
+        record
+    };
+    for (adapter, refresh, refusal) in [
+        ("devin", "", Some(LoginMoveRefusal::NotRenewable)),
+        ("digitalocean", "", Some(LoginMoveRefusal::NotRenewable)),
+        // A one-year Claude token, and an MCP server that gives no renewal token.
+        ("anthropic", "", Some(LoginMoveRefusal::NotRenewable)),
+        ("mcp", "", Some(LoginMoveRefusal::NotRenewable)),
+        ("github_app", "key", Some(LoginMoveRefusal::NotMovable)),
+        ("anthropic", "refresh", None),
+        ("mcp", "refresh", None),
+        ("openai", "refresh", None),
+        // An adapter that this version doesn't have. The other vault decides.
+        ("stub", "refresh", None),
+    ] {
+        let found = check_movable(&with(adapter, refresh)).err();
+        assert_eq!(found, refusal, "{adapter}, renewal token {refresh:?}");
+    }
+
+    let old = Vault::new(47, OLD);
+    old.create(ID, &with("devin", "")).unwrap();
+    let error = begin(&old, MOVE).unwrap_err();
+    assert_eq!(error.wire_code(), Some("login_not_movable"));
+    assert!(old.open_login_moves().unwrap().is_empty());
+    let why = |refusal: LoginMoveRefusal| refusal.message().unwrap();
+    assert!(why(LoginMoveRefusal::NotRenewable).contains("can't be renewed"));
+    assert_ne!(
+        why(LoginMoveRefusal::NotRenewable),
+        why(LoginMoveRefusal::NotMovable)
+    );
+}
+
+#[test]
+fn a_copy_that_went_on_is_told_from_one_that_is_gone() {
+    let (old, new) = pair();
+    assert!(!new.copy_went_on(ID, OLD).unwrap(), "still the same copy");
+    go(&old, OLD, &new, NEW, MOVE);
+    assert!(new.copy_went_on(ID, OLD).unwrap(), "taken by this vault");
+
+    let third = Vault::new(44, THIRD);
+    assert!(!third.copy_went_on(ID, OLD).unwrap(), "gone");
+    third.copy_from(NEW);
+    assert!(third.copy_went_on(ID, OLD).unwrap(), "now from another home");
+    assert!(!third.copy_went_on(ID, NEW).unwrap());
+
+    // A sign-in of this vault's own under the same id is another login.
+    let own = Vault::new(48, THIRD);
+    own.create(ID, &login("own")).unwrap();
+    assert!(!own.copy_went_on(ID, OLD).unwrap());
 }

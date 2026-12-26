@@ -9,7 +9,9 @@ use crate::operator_confirmation::{confirmed, refused as declined, StandIn};
 use crate::operator_op_tests::Rig;
 use credentials_core::audit::{AuditCtx, AuditOp};
 use credentials_core::settings::SafetySettings;
-use credentials_core::store::{mint_handle, EncryptedStore, LoginMoveBody};
+use credentials_core::store::{
+    mint_handle, EncryptedStore, GrantOperation, LoginMoveBody, SelectorKind,
+};
 use credentials_core::test_support::TestTempDir;
 
 const READY: &str = "federation.login_move_ready";
@@ -184,6 +186,74 @@ async fn an_impossible_move_is_refused_before_the_question() {
     op["drop_handles"] = json!(true);
     assert_eq!(ask(&rig, op).await["state"], "moved");
     assert_eq!(asked.requests.lock().unwrap().len(), 1);
+}
+
+/// The person learns why, before any question and before the other computer is asked.
+#[tokio::test]
+async fn a_sign_in_that_cannot_be_renewed_is_refused_with_the_reason() {
+    let net = Net::with_login(&['a', 'b']);
+    let rig = desktop(&net).await;
+    careful(&rig.store);
+    let asked = StandIn::attach(&rig.admin, Ok(confirmed()), None);
+    let mut devin = login("", crate::federation::transfer::wall_now_ms() + 86_400_000);
+    devin.refresh_adapter = Some("devin".into());
+    rig.store.create("oauth:devin", &devin).unwrap();
+    let mut op = move_to("Mac Studio");
+    op["credential_id"] = json!("oauth:devin");
+    let why = "This sign-in can't be renewed, so there is nothing to hand over. \
+               Sign in on the other computer instead.";
+    assert_eq!(
+        ask(&rig, op.clone()).await,
+        json!({ "error": {
+            "code": "login_not_movable", "class": "permanent", "message": why,
+        }})
+    );
+    let params = rig.signed_admin_params(&op).await;
+    let frame = rig.request(crate::OP_ADMIN_OP, params).await;
+    let refused = String::from_utf8(frame.body.to_vec()).unwrap();
+    assert!(
+        refused.contains(&format!("login_not_movable/permanent: {why}")),
+        "{refused}"
+    );
+    assert!(asked.requests.lock().unwrap().is_empty());
+    assert_eq!(net.count(READY), 0);
+}
+
+/// The login leaves for good between the moment a program's read found it here and the
+/// moment the token is read. The login isn't gone, and the next read asks its new home.
+#[tokio::test]
+async fn a_local_read_that_the_move_overtakes_is_told_to_come_back() {
+    let net = Net::with_login(&['a', 'b']);
+    let rig = desktop(&net).await;
+    rig.store
+        .create_read_grant_audited(
+            "reserved",
+            "entorhinal",
+            SelectorKind::Exact,
+            ID,
+            GrantOperation::Read,
+            AuditCtx::admin(AuditOp::GrantCreate),
+        )
+        .unwrap();
+    let store = Arc::clone(&rig.store);
+    rig.surface.set_incarnation_hook("admitted", move || {
+        let move_id = "a".repeat(32);
+        let new = NewLoginMove {
+            move_id: &move_id,
+            credential_id: ID,
+            to: &member('b'),
+            drop_handles: false,
+        };
+        store.begin_login_move_audited(&new, "operator").unwrap();
+        assert!(store.finish_login_move_audited(&move_id, "pair:1").unwrap());
+    });
+    let caller = crate::federation::ingress::ScopedCaller::hand_only(Some(Principal::Reserved {
+        module_id: "entorhinal".into(),
+    }));
+    let params = serde_json::from_value(json!({ "credential_id": ID })).unwrap();
+    let answer = serde_json::to_value(rig.surface.get_scoped(&caller, &params).await).unwrap();
+    assert_eq!(answer["error"]["code"], "credential_moving", "{answer}");
+    assert_eq!(answer["error"]["class"], "transient");
 }
 
 #[tokio::test]

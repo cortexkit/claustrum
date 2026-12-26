@@ -173,11 +173,9 @@ pub fn cmd_move(global: &GlobalArgs, args: &[String]) -> Result<(), CliError> {
         let Some((code, class, text)) = refusal(&message) else {
             return Err(CliError::RouteRefused(message));
         };
-        // `--all` means every sign-in that can move.
-        if all && code == "login_not_movable" {
-            continue;
-        }
-        refused = true;
+        // `--all` means every sign-in that can move. One that can't is named, because the
+        // person has to sign in to it on the other computer, but the command worked.
+        refused |= !(all && code == "login_not_movable");
         answers.push(json!({
             "credential_id": id,
             "error": { "code": code, "class": class, "message": text },

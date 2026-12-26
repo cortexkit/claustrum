@@ -65,7 +65,7 @@ ck auth login --provider anthropic --id oauth:anthropic --replace
 ck auth move --all --to "Mac Studio"
 ```
 
-Use the other computer's name from Connected Devices, or `--id <id>` for a single login. You don't sign in again, and your programs go on. To move them back, run the same command on the other computer. Both computers must be on, paired, and share their logins with each other.
+Use the other computer's name from Connected Devices, or `--id <id>` for a single login. You don't sign in again, and your programs go on. To move them back, run the same command on the other computer. Both computers must be on, paired, and share their logins with each other. A login that can't be renewed, such as a one-year Claude token, doesn't move; the command names it, and you sign in to it on the other computer.
 
 **Stop using a credential.** `ck auth logout --id <id>` stops serving it and keeps its history; `ck auth reactivate --id <id>` or signing in again brings it back, but a change made on another computer doesn't. `ck auth remove --id <id>` deletes it for good.
 

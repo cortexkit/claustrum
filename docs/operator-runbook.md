@@ -3452,6 +3452,9 @@ each other. The command says what is missing. If programs read a sign-in with a
 [handle](#capability-handles), it lists the handles and stops. `--drop-handles` goes on and
 ends them. Grants stay on each computer as they are.
 
+A sign-in that can't be renewed doesn't move: a one-year Claude token, Devin, DigitalOcean, and
+some MCP servers. The command names it. Sign in to it on the other computer too.
+
 If the other computer doesn't answer in the middle, the vault keeps trying, also after a
 restart. `ck auth status` names the sign-in and says why it waits (`moving` with `--json`).
 Until it has arrived, this computer serves the access it still has, then `credential_moving`.

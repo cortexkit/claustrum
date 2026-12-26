@@ -1533,4 +1533,5 @@ crates/credentials-core/src/store_tests.rs INLINE_005 server.example.test
 crates/credentials-core/src/store_tests.rs INLINE_006 server.example.test
 crates/credentials-core/src/store_tests.rs INLINE_007 server.example.test
 crates/credentials-core/src/store_tests.rs INLINE_008 www.googleapis.com
+crates/credentials-core/src/store_token_end_tests.rs INLINE_001 mcp.example.test
 crates/credentials-core/src/store_token_serving_tests.rs INLINE_001 api.anthropic.com

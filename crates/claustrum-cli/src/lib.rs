@@ -1982,7 +1982,8 @@ fn help_verb(verb: &str) -> String {
              \n\
              \x20 --to <computer>      its name in Connected Devices, or its member id\n\
              \x20 --id <id>            the sign-in\n\
-             \x20 --all                every sign-in that this computer renews\n\
+             \x20 --all                every sign-in that this computer renews; it names those\n\
+             \x20                      that can't move\n\
              \x20 --drop-handles       go on although programs read it with a handle; those\n\
              \x20                      handles stop working\n\
              \x20 --cancel             stop it, unless the other computer has it already\n\
@@ -1997,7 +1998,9 @@ fn help_verb(verb: &str) -> String {
              when the other computer doesn't answer. ck auth status names a sign-in that is\n\
              on its way. If the other computer is gone for good, sign in again here with\n\
              ck auth login --replace.\n\
-             Only sign-ins move. Saved keys sync, and a GitHub App moves with its Fonso."
+             Only sign-ins that can be renewed move. For a one-year Claude token, Devin or\n\
+             DigitalOcean, sign in on the other computer. Saved keys sync, and a GitHub App\n\
+             moves with its Fonso."
         }
         "remote" => {
             "ck auth remote <add|remove|list> [flags]\n\

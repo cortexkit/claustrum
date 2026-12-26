@@ -4142,7 +4142,13 @@ Replacing, removing, logging out, reactivating and relabelling the login, and mi
 handle for it, are refused with the same code. A new sign-in is allowed. It has a renewal
 token of its own and ends the move on this side, so the two vaults then hold two different
 sign-ins. A third computer that still asks the old home afterwards also gets
-`credential_moving` until it has read the new home's list.
+`credential_moving` until it has read the new home's list. So does a read that was waiting
+when the login went on. `credential_moving` is never cached, and a computer doesn't ask the
+home a second time for it, as it does after `home_unavailable`.
+
+The home renews a login early in the background when it has just served a token that ends
+soon. It doesn't do that for a login that is on its way, and that isn't a failed renewal. A
+move that starts during such a renewal waits for its end.
 
 | Refusal | Class | Meaning |
 |---|---|---|
@@ -11793,7 +11799,7 @@ goes on with the open move. The result is `{move_id, credential_id, to, state, c
 | `login_move_own_sharing_off`, `login_move_sharing_off` | permanent | This computer, or the other one, doesn't share its sign-ins. |
 | `vault_update_needed` | permanent | The other vault is too old. |
 | `home_unreachable`, `callosum_unavailable` | transient | The other computer, or Connected Devices, didn't answer. |
-| `login_not_movable` | permanent | Not a sign-in that this vault renews. |
+| `login_not_movable` | permanent | Not a sign-in that this vault renews: a saved key, a GitHub App, or a sign-in that can't be renewed at all, such as a one-year Claude token, Devin or DigitalOcean. `message` says which. |
 | `manage_home_elsewhere` | permanent | Another computer renews it already. |
 | `credential_moving` | transient | It is on its way to a different computer. |
 | `login_move_handles_exist` | permanent | Program handles read it. `drop_handles: true` ends them with the move. |

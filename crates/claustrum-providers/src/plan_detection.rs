@@ -12,10 +12,6 @@ use crate::refresh_adapters::{HttpTransport, RefreshError};
 pub const PROFILE_URL: &str = "https://api.anthropic.com/api/oauth/profile";
 pub const PROFILE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 
-pub fn anthropic_profile(body: &[u8]) -> Result<DetectedPlan, RefreshError> {
-    Ok(decode_anthropic_profile(body)?.plan)
-}
-
 pub struct AnthropicProfile {
     pub plan: DetectedPlan,
     person: Option<String>,

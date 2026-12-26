@@ -2942,7 +2942,9 @@ same body bytes, including after notices have been sent. Domain refusals do not 
 the transport `ERROR` lane. No account enumeration is disclosed by a refusal.
 
 There is one watch per route: opening another replaces it and ends the old
-correlation with `STREAM_END`. The daemon-wide cap is **64** open watches. Both
+correlation with `STREAM_END`. The daemon-wide cap is **512** open watches. The health
+metric `watchesRefusedForRoom` counts the opens refused at the cap since the start; the
+refused caller can't tell. Both
 `CANCEL` and route close stop the watch and free its slot, but route close is silent.
 For `CANCEL` on a live watch the vault sends one terminal `ERROR` on the same
 channel, route epoch and correlation, with body

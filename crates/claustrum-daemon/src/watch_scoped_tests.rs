@@ -1786,29 +1786,57 @@ mod scoped_watch {
 
     #[tokio::test]
     async fn watch_scoped_cap_cancel_and_route_close() {
+        const LAST: u16 = 512;
+        assert_eq!(crate::watch_scoped::MAX_WATCHES, usize::from(LAST));
         let mut rig = Rig::new();
-        for channel in 1..=65 {
+        // What a caller without any right to watch hears.
+        let unknown = json!({"enrollment_token":"not a token"});
+        rig.bind(1, reserved("watcher"));
+        rig.open(1, 1, unknown).await;
+        let unauthorized = rig.next().await;
+        assert_eq!(unauthorized.header.ty, FrameType::Response);
+        assert_scoped_not_found(&serde_json::from_slice(&unauthorized.body).unwrap());
+        let refused = |rig: &Rig| rig.surface.watches.refused_for_room();
+        assert_eq!(refused(&rig), 0);
+
+        for channel in 1..=LAST {
             rig.bind(channel, reserved("watcher"));
             rig.open(channel, u64::from(channel), json!({})).await;
-            if channel <= 64 {
-                rig.notice(channel, u64::from(channel), 1).await;
-            }
+            rig.notice(channel, u64::from(channel), 1).await;
         }
+        assert_eq!(refused(&rig), 0);
+        let beyond = LAST + 1;
+        let corr = u64::from(beyond);
+        rig.bind(beyond, reserved("watcher"));
+        rig.open(beyond, corr, json!({})).await;
         let refusal = rig.next().await;
         assert_eq!(refusal.header.ty, FrameType::Response);
-        assert_scoped_not_found(&serde_json::from_slice(&refusal.body).unwrap());
-        assert_eq!(refusal.header.channel, 65);
+        assert_eq!(refusal.header.channel, beyond);
+        assert_eq!(refusal.body, unauthorized.body);
+        assert_eq!(refused(&rig), 1);
         rig.dispatch(1, 999, FrameType::Cancel, "", json!({})).await;
-        rig.open(65, 65, json!({})).await;
-        assert_scoped_not_found(&serde_json::from_slice(&rig.next().await.body).unwrap());
+        rig.open(beyond, corr, json!({})).await;
+        assert_eq!(rig.next().await.body, unauthorized.body);
+        assert_eq!(refused(&rig), 2);
+        // A route that has a place can replace its own watch.
+        rig.open(3, 1_003, json!({})).await;
+        let mut frames = [rig.next().await, rig.next().await];
+        frames.sort_by_key(|frame| frame.header.corr);
+        assert_eq!(frames[0].header.ty, FrameType::StreamEnd);
+        assert_eq!(frames[1].header.ty, FrameType::StreamData);
+
         rig.dispatch(1, 1, FrameType::Cancel, "", json!({})).await;
         assert_cancelled_watch(&rig.next().await, 1, 1, 1);
-        rig.open(65, 65, json!({})).await;
-        rig.notice(65, 65, 1).await;
+        rig.open(beyond, corr, json!({})).await;
+        rig.notice(beyond, corr, 1).await;
         rig.dispatch(2, 0, FrameType::Goodbye, "", json!({})).await;
-        rig.bind(66, reserved("watcher"));
-        rig.open(66, 66, json!({})).await;
-        rig.notice(66, 66, 1).await;
+        rig.bind(beyond + 1, reserved("watcher"));
+        rig.open(beyond + 1, corr + 1, json!({})).await;
+        rig.notice(beyond + 1, corr + 1, 1).await;
+
+        // Only the operator's health report says how many found no room.
+        let health = serde_json::to_value(health_report_with_usage(&rig.surface)).unwrap();
+        assert_eq!(health["metrics"]["watchesRefusedForRoom"], 2);
     }
 
     #[tokio::test]

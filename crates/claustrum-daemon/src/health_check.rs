@@ -213,6 +213,10 @@ fn report_for(surface: &ReadSurface, snapshot: &HealthSnapshot) -> ModuleControl
                 .expect("usage metrics object")
                 .clone(),
         );
+        metrics.insert(
+            "watchesRefusedForRoom".to_string(),
+            json!(surface.watches.refused_for_room()),
+        );
         if let Some(open) = requests {
             metrics.insert("accountRequestsOpen".to_string(), json!(open.total()));
         }

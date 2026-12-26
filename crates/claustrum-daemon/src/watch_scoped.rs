@@ -2,6 +2,7 @@
 //! a separate snapshot budget stays occupied until blocking computations finish.
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
@@ -13,7 +14,18 @@ use tokio::sync::{mpsc, oneshot, watch, Semaphore};
 use crate::read_surface::{ErrorBody, ListScopedParams, ReadError, ReadSurface};
 use crate::{send, wrap_result, ModuleError};
 
-pub(crate) const MAX_WATCHES: usize = 64;
+/// How many watches may be open at the same time in the whole vault. A refused program takes
+/// the answer for a lack of permission and may never come back, so the limit only has to
+/// stop a runaway, never a real installation. A program can keep one watch for each of the
+/// three things that can be watched: a hundred plugins come to 300 at most.
+///
+/// An idle watch keeps its task, its last two digests and a few channel ends. That is
+/// estimated at 4 KB from the sizes of those parts, so about 2 MB for all of them.
+pub(crate) const MAX_WATCHES: usize = 512;
+/// How many watches may read the store at the same time. A write wakes all of them at once,
+/// and each read occupies a thread of the pool that all store work shares, so the rest wait
+/// in line.
+const MAX_SNAPSHOTS: usize = 64;
 const COALESCE: Duration = Duration::from_millis(250);
 const MAX_SNAPSHOT_RETRY_SECONDS: u64 = 30;
 
@@ -41,6 +53,7 @@ struct Registry {
 pub(crate) struct WatchHub {
     entries: Arc<Mutex<Registry>>,
     snapshots: Arc<Semaphore>,
+    refused_for_room: AtomicU64,
     #[cfg(test)]
     pub(crate) completed: watch::Sender<u64>,
     #[cfg(test)]
@@ -56,7 +69,8 @@ impl Default for WatchHub {
         process_epoch();
         Self {
             entries: Arc::default(),
-            snapshots: Arc::new(Semaphore::new(MAX_WATCHES)),
+            snapshots: Arc::new(Semaphore::new(MAX_SNAPSHOTS)),
+            refused_for_room: AtomicU64::new(0),
             #[cfg(test)]
             completed: watch::channel(0).0,
             #[cfg(test)]
@@ -96,6 +110,12 @@ fn process_epoch() -> &'static str {
 }
 
 impl WatchHub {
+    /// How many watches were refused since the start because all places were taken. Only the
+    /// health report may show it: the caller hears the same as without a permission.
+    pub(crate) fn refused_for_room(&self) -> u64 {
+        self.refused_for_room.load(Ordering::Relaxed)
+    }
+
     #[cfg(test)]
     pub(crate) fn contains(&self, channel: u16) -> bool {
         self.entries
@@ -233,10 +253,13 @@ impl WatchHub {
         let (finished, done) = oneshot::channel();
         {
             let mut entries = self.entries.lock().expect("watches");
-            if entries.draining
-                || (entries.entries.len() >= MAX_WATCHES
-                    && !entries.entries.contains_key(&header.channel))
+            if entries.draining {
+                return false;
+            }
+            if entries.entries.len() >= MAX_WATCHES
+                && !entries.entries.contains_key(&header.channel)
             {
+                self.refused_for_room.fetch_add(1, Ordering::Relaxed);
                 return false;
             }
             if let Some(old) = entries.entries.insert(
@@ -480,7 +503,7 @@ async fn wait_for_retry(delay: Option<Duration>) {
 mod tests {
     use super::*;
     use std::future::Future;
-    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::atomic::AtomicUsize;
     use std::sync::Condvar;
     use std::task::Poll;
 
@@ -500,7 +523,7 @@ mod tests {
         let gate = Arc::new((Mutex::new(false), Condvar::new()));
         let release = ReleaseOnDrop(Arc::clone(&gate));
         let admitted = Arc::new(AtomicUsize::new(0));
-        for _ in 0..MAX_WATCHES {
+        for _ in 0..MAX_SNAPSHOTS {
             let (started, arrived) = oneshot::channel();
             let gate = Arc::clone(&gate);
             let admitted = Arc::clone(&admitted);

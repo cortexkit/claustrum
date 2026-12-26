@@ -110,22 +110,30 @@ fn named_location(args: &[String]) -> Result<Option<ApproveOn>, CliError> {
     }
 }
 
-/// As [`named_location`], and refuses a `--browser` that contradicts it. Nothing is
-/// opened and nobody is asked.
-pub(super) fn checked_location(args: &[String]) -> Result<Option<ApproveOn>, CliError> {
-    let location = named_location(args)?;
-    if let Some(location) = location {
-        named_action(args, location)?;
+/// Where a login is approved when neither a flag nor a person says so: a computer without a
+/// display has no browser.
+fn default_location() -> ApproveOn {
+    if no_local_display() {
+        ApproveOn::Other
+    } else {
+        ApproveOn::This
     }
+}
+
+/// Where the login is approved. Refuses a `--browser` that contradicts it before anything is
+/// opened. Only a sign-in that `asks` puts the question to a person at a terminal.
+pub(super) fn checked_location(args: &[String], asks: bool) -> Result<ApproveOn, CliError> {
+    let location = if asks {
+        approve_on(args)?
+    } else {
+        named_location(args)?.unwrap_or_else(default_location)
+    };
+    named_action(args, location)?;
     Ok(location)
 }
 
 pub fn approve_on(args: &[String]) -> Result<ApproveOn, CliError> {
-    let default = if no_local_display() {
-        ApproveOn::Other
-    } else {
-        ApproveOn::This
-    };
+    let default = default_location();
     match named_location(args)? {
         Some(location) => Ok(location),
         None if !std::io::stdin().is_terminal() => Ok(default),

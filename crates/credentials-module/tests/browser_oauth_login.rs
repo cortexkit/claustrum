@@ -760,6 +760,51 @@ fn opening_a_browser_for_another_computer_is_refused_before_anything_opens() {
     }
 }
 
+/// Without `--approve-on`, a computer without a display counts as one where nobody can
+/// approve: no sign-in opens a browser there, and none waits for a callback.
+#[cfg(target_os = "linux")]
+#[test]
+fn without_a_display_every_sign_in_expects_the_approval_on_another_computer() {
+    let account = ["--account", "org-account"];
+    for (provider, account) in [
+        ("cursor", &[][..]),
+        ("devin", &[][..]),
+        ("snowflake", &account[..]),
+        ("digitalocean", &[][..]),
+        ("xai", &[][..]),
+    ] {
+        let headless = |browser: &str| {
+            let fixture = Fixture::new();
+            let flags = [account, &["--browser", browser]].concat();
+            let mut command = fixture.command(provider, &flags);
+            command.env_remove("DISPLAY");
+            (fixture, command)
+        };
+        let (fixture, mut command) = headless("open");
+        let helpers = fixture.helper_tools(&mut command, false);
+        let output = Login::start(command).finish(false);
+        assert!(
+            output.contains("--browser open requires --approve-on this"),
+            "{provider}: {output}"
+        );
+        assert!(!output.contains("Use this URL"), "{provider}: {output}");
+        assert!(!helpers.exists(), "{provider} started a helper");
+
+        // Cursor's sign-in asks its real service for the answer and has no paste.
+        if provider != "cursor" {
+            let (_fixture, command) = headless("show");
+            let mut login = Login::start(command);
+            login.stdin = None;
+            let output = login.finish(false);
+            assert!(output.contains("Use this URL"), "{provider}: {output}");
+            assert!(
+                !output.contains("Approve in the browser on this computer"),
+                "{provider}: {output}"
+            );
+        }
+    }
+}
+
 #[test]
 fn new_openai_api_keys_and_chatgpt_sign_in_list_distinct_provider_ids() {
     let fixture = Fixture::new();

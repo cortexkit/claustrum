@@ -4026,8 +4026,7 @@ fn tokio_block_on<F: std::future::Future>(fut: F) -> F::Output {
 /// True on Linux when no graphical session is present (neither `DISPLAY` nor
 /// `WAYLAND_DISPLAY` is set), as on a headless server or a plain SSH login. No
 /// browser is likely to work there, and another device cannot reach this machine's
-/// loopback listener. Auth-code login defaults to approving on another device;
-/// the provider-specific callback drivers use this to disable their listener.
+/// loopback listener. A browser login then defaults to approving on another device.
 fn no_local_display() -> bool {
     no_local_display_from(
         cfg!(target_os = "linux"),
@@ -4043,12 +4042,6 @@ fn no_local_display_from(
 ) -> bool {
     let unset = |v: Option<std::ffi::OsString>| v.is_none_or(|v| v.is_empty());
     linux && unset(display) && unset(wayland)
-}
-
-/// Use only the paste flow: asked for with `--no-listener`, or forced because this
-/// machine has no display.
-fn paste_only(args: &[String]) -> bool {
-    has_flag(args, "--no-listener") || no_local_display()
 }
 
 /// Open only after an explicit browser action has been selected.
@@ -4185,12 +4178,6 @@ mod tests {
         assert!(!headless(true, None, set("wayland-0")));
         // macOS and Windows always have a way to open a browser for the signed-in user.
         assert!(!headless(false, None, None));
-    }
-
-    #[test]
-    fn no_listener_flag_forces_the_paste_flow() {
-        assert!(super::paste_only(&["--no-listener".to_string()]));
-        assert_eq!(super::paste_only(&[]), super::no_local_display());
     }
 
     /// A client-side failure must not speak in the module's voice.

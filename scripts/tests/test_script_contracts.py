@@ -2023,6 +2023,23 @@ printf '{"packages":[{"name":"other","version":"9.9.9"},{"name":"credentials-mod
             self.assertFalse([name for name in env if name.startswith('CARGO_PROFILE')])
         self.assertNotIn('CARGO_PROFILE_RELEASE', text('.github/workflows/ci.yml'))
 
+    def test_only_the_windows_tests_build_an_sqlite_that_never_waits_for_the_disk(self):
+        parse = module('lib/workflow-gates').parse_workflow
+        job = parse(os.fspath(ROOT / '.github/workflows/ci.yml'))['jobs']['test']
+        self.assertEqual(job['env'], {'LIBSQLITE3_FLAGS': "${{ matrix.os == 'windows' && '-DSQLITE_NO_SYNC' || '' }}"})
+        cache = next(step for step in job['steps'] if 'rust-cache' in step.get('uses', ''))
+        self.assertEqual(cache['with']['env-vars'], 'LIBSQLITE3_FLAGS')
+        # The programs that ci.yml builds like released ones come from Linux.
+        for step in job['steps']:
+            if '--release' in step.get('run', '') or 'test_escape_hatches' in step.get('run', ''):
+                self.assertIn("runner.os == 'Linux'", step['if'])
+        # A vault that people install must have its data on the disk before it answers.
+        for path in ('.github/workflows/release.yml', 'scripts/release-build.sh', 'scripts/macos-sign-notarize.sh'):
+            for word in ('LIBSQLITE3', 'NO_SYNC'):
+                self.assertNotIn(word, text(path), path)
+        for config in ('.cargo/config.toml', '.cargo/config'):
+            self.assertFalse((ROOT / config).exists(), 'repeat or refuse its LIBSQLITE3_FLAGS here')
+
     def test_ci_refuses_cheaply_before_it_builds(self):
         steps = module('lib/workflow-gates').parse_workflow(os.fspath(ROOT / '.github/workflows/ci.yml'))['jobs']['test']['steps']
         labels = [step.get('name') or step['uses'].split('@')[0] for step in steps]

@@ -257,6 +257,9 @@ pub(super) fn provider(
     eprintln!(
         "Choose none to keep it private: only a module you grant this key by name can read it."
     );
+    eprintln!(
+        "Without llm-provider, no Fonso runs models with it and Usage Limits can't show its balance."
+    );
     // `llm-gateway` is not offered: gateway keys get it from `admin.gateway_create`,
     // and the registry refuses it as a default for ordinary keys.
     let groups: Vec<_> = credentials_core::catalog::CredentialCategory::ALL

@@ -649,6 +649,7 @@ fn registered_provider_prompt_saves_groups_routes_and_a_second_key_reuses_them()
         ),
         "{screen}"
     );
+    assert!(screen.contains("Without llm-provider, no Fonso runs models with it"));
     assert!(
         screen
             .contains("Groups for this provider (space to select, enter to finish; none is fine)"),

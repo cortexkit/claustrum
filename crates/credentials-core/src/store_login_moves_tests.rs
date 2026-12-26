@@ -487,8 +487,9 @@ fn a_report_that_never_left_the_new_home_goes_along_with_the_login() {
     }
 }
 
-/// Each side notes whose login a record is where health and the lists read it: with the
-/// login, and no longer once it is only a copy, there and back.
+/// The renewal adapter's name, which health and the lists read, is stored in the vault that
+/// has the login and goes when that vault keeps only a copy. The login moves to the new home
+/// here and then back.
 #[test]
 fn whose_login_it_is_follows_the_login_there_and_back() {
     let (old, new) = pair();

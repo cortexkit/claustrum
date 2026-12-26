@@ -3,7 +3,7 @@
 
 use std::{
     path::{Path, PathBuf},
-    sync::{atomic::Ordering, Arc, Mutex},
+    sync::{atomic::Ordering, Arc},
     time::Duration,
 };
 
@@ -14,7 +14,7 @@ use credentials_core::{
         VaultPassword,
     },
     secret::Secret,
-    test_support::TestTempDir,
+    test_support::{log_capture::CapturedLogs, TestTempDir},
     EncryptedStore, MasterKey,
 };
 use serde_json::{json, Value};
@@ -259,44 +259,21 @@ fn copy(key: &MasterKey) -> MasterKey {
 }
 
 /// The lines that the vault logs under its own name.
-#[derive(Clone, Default)]
-struct Log(Arc<Mutex<Vec<String>>>);
+struct Log(CapturedLogs);
 
 impl Log {
     fn capture() -> (Self, tracing::subscriber::DefaultGuard) {
-        let log = Self::default();
-        let guard = tracing::subscriber::set_default(log.clone());
-        // Another test may have reached a log line first, while nobody listened.
-        tracing::callsite::rebuild_interest_cache();
-        (log, guard)
+        let log = CapturedLogs::new();
+        let guard = log.on_this_thread();
+        (Self(log), guard)
     }
 
     fn lines(&self) -> Vec<String> {
-        self.0.lock().unwrap().clone()
-    }
-}
-
-impl tracing::Subscriber for Log {
-    fn enabled(&self, metadata: &tracing::Metadata<'_>) -> bool {
-        metadata.target() == "claustrum"
-    }
-    fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
-        tracing::span::Id::from_u64(1)
-    }
-    fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
-    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
-    fn enter(&self, _: &tracing::span::Id) {}
-    fn exit(&self, _: &tracing::span::Id) {}
-    fn event(&self, event: &tracing::Event<'_>) {
-        struct Fields(String);
-        impl tracing::field::Visit for Fields {
-            fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
-                self.0 += &format!(" {field}={value:?}");
-            }
-        }
-        let mut fields = Fields(event.metadata().level().to_string());
-        event.record(&mut fields);
-        self.0.lock().unwrap().push(fields.0);
+        self.0
+            .lines_where(|line| line.target == "claustrum")
+            .iter()
+            .map(|line| format!("{} {}", line.level, line.fields_text()))
+            .collect()
     }
 }
 

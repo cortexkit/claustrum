@@ -2,6 +2,7 @@ pub use claustrum_providers::test_support::TestTempDir;
 
 pub mod approver_texts;
 pub mod fleet_records;
+pub mod log_capture;
 mod ready_store;
 pub mod secret_page;
 

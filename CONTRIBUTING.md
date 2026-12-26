@@ -131,6 +131,7 @@ bun run build && bun test packages
 | an operator verb | `crates/claustrum-cli/src/lib.rs` and `src/cli_support/`; document it in [`docs/operator-runbook.md`](docs/operator-runbook.md) |
 | a new audit op, alarm reason or auth-event kind | the enum in `crates/credentials-core/src/audit.rs`, and its row in the operator runbook's vocabulary tables (tests enforce this) |
 | the recovery key, its words, the passkey file and the phone answer | `crates/recovery-file/src/`; its sample sets are copies, and tests in the vault crates compare them with the originals |
+| a test that reads what the vault logs | `CapturedLogs` in `crates/credentials-core/src/test_support/log_capture.rs`; a subscriber of the test's own can miss lines, so `scripts/tests/test_log_capture.py` refuses one |
 | client decoders | `crates/claustrum-client` and `packages/client`, tested against the producer's fixtures |
 
 Public docs in `docs/` describe the code as it is now. Design history, measurements and

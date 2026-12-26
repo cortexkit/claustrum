@@ -5,13 +5,12 @@ use credentials_core::{
     record::{CredentialKind, VaultRecord},
     refresh_adapters::{HttpResponse, RefreshError},
     store::EncryptedStore,
-    test_support::TestTempDir,
+    test_support::{log_capture::CapturedLogs, TestTempDir},
 };
 use std::collections::VecDeque;
 use std::sync::{Mutex, OnceLock, Weak};
 use subc_protocol::session::HEALTH_SUMMARY_MAX_CHARS;
 use tokio::task::JoinHandle;
-use tracing::instrument::WithSubscriber;
 
 const SECOND: Duration = Duration::from_secs(1);
 const MINUTE: Duration = Duration::from_secs(60);
@@ -282,48 +281,11 @@ impl HttpTransport for Service {
     }
 }
 
-/// Every log line at every level, with its fields.
-#[derive(Clone, Default)]
-struct Logs(Arc<Mutex<Vec<String>>>);
-
-impl tracing::Subscriber for Logs {
-    fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
-        true
-    }
-    fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
-        tracing::span::Id::from_u64(1)
-    }
-    fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
-    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
-    fn enter(&self, _: &tracing::span::Id) {}
-    fn exit(&self, _: &tracing::span::Id) {}
-    fn event(&self, event: &tracing::Event<'_>) {
-        struct Fields(String);
-        impl tracing::field::Visit for Fields {
-            fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
-                self.0.push_str(&format!(" {}={value:?}", field.name()));
-            }
-        }
-        if event.metadata().target() != "claustrum.account" {
-            return;
-        }
-        let mut fields = Fields(event.metadata().level().to_string());
-        event.record(&mut fields);
-        self.0.lock().unwrap().push(fields.0);
-    }
-}
-
-impl Logs {
-    fn lines(&self) -> Vec<String> {
-        self.0.lock().unwrap().clone()
-    }
-}
-
 struct Rig {
     surface: Arc<ReadSurface>,
     store: Arc<EncryptedStore>,
     service: Arc<Service>,
-    logs: Logs,
+    logs: CapturedLogs,
     root: TestTempDir,
 }
 
@@ -349,7 +311,7 @@ impl Rig {
             surface,
             store,
             service,
-            logs: Logs::default(),
+            logs: CapturedLogs::new(),
             root,
         }
     }
@@ -408,8 +370,23 @@ impl Rig {
     }
 
     fn start(&self) -> Task {
-        let task = run(Arc::clone(&self.surface)).with_subscriber(self.logs.clone());
+        let task = self.logs.follow(run(Arc::clone(&self.surface)));
         Task(tokio::spawn(task))
+    }
+
+    /// The lines about the account, at every level, as the level and the fields.
+    fn lines(&self) -> Vec<String> {
+        self.logs
+            .lines_where(|line| line.target == "claustrum.account")
+            .iter()
+            .map(|line| {
+                line.fields
+                    .iter()
+                    .fold(line.level.to_string(), |text, (name, value)| {
+                        format!("{text} {name}={value}")
+                    })
+            })
+            .collect()
     }
 
     fn health(&self) -> Value {
@@ -465,7 +442,7 @@ async fn without_a_sign_in_nothing_is_sent_and_health_stays_the_same() {
     let _task = rig.start();
     pass(3 * HOUR).await;
     assert_eq!(rig.health(), before);
-    let lines = rig.logs.lines();
+    let lines = rig.lines();
     assert_eq!(lines.len(), 1, "{lines:?}");
     assert!(lines[0].starts_with("DEBUG"), "{lines:?}");
 
@@ -491,7 +468,7 @@ async fn a_sign_in_whose_key_does_not_match_sends_nothing() {
     pass(3 * HOUR).await;
     assert!(rig.service.calls().is_empty());
     assert_eq!(rig.health(), before);
-    let lines = rig.logs.lines();
+    let lines = rig.lines();
     assert!(
         lines.len() == 1 && lines[0].starts_with("DEBUG"),
         "{lines:?}"
@@ -692,7 +669,7 @@ async fn the_recorded_inbox_of_the_service_is_understood() {
         rig.summary(),
         format!("A new device wants to join your account. {STOP}")
     );
-    let lines = rig.logs.lines();
+    let lines = rig.lines();
     assert!(lines.is_empty(), "{lines:?}");
 }
 
@@ -732,7 +709,7 @@ async fn text_that_a_stranger_chose_appears_nowhere() {
         .extend([(0, None), (500, None)]);
     pass(HOUR).await;
 
-    let lines = rig.logs.lines();
+    let lines = rig.lines();
     assert_eq!(lines.len(), 3, "{lines:?}");
     let everything = format!(
         "{health} {} {lines:?} {inbox:?} {:?}",
@@ -740,9 +717,12 @@ async fn text_that_a_stranger_chose_appears_nowhere() {
         rig.surface.open_account_requests()
     );
     assert!(everything.contains("A new device wants to join your account."));
-    for part in ["Zorro", "ck auth remove", "31m", "Fonso", "approve this"] {
+    let parts = ["Zorro", "ck auth remove", "31m", "Fonso", "approve this"];
+    for part in parts {
         assert!(!everything.contains(part), "{part}: {everything}");
     }
+    rig.logs
+        .assert_never_logged("account notices skipped", parts);
 }
 
 #[tokio::test(start_paused = true)]
@@ -778,7 +758,7 @@ async fn a_notice_that_does_not_fit_is_skipped_alone() {
     assert_eq!(rig.health()["metrics"]["accountRequestsOpen"], 2);
     let shown: Vec<_> = rig.service.receipts().into_iter().map(|r| r.0).collect();
     assert_eq!(shown, [ulid("03K", 1), ulid("03K", 12)]);
-    let lines = rig.logs.lines();
+    let lines = rig.lines();
     assert_eq!(lines.len(), 1, "{lines:?}");
     assert!(lines[0].contains("unfit=9 unknown=1"), "{lines:?}");
 }
@@ -824,7 +804,7 @@ async fn failures_wait_longer_each_time_and_change_no_health() {
     let _task = rig.start();
     pass(MINUTE + SECOND).await;
     let shown = rig.health();
-    let healthy = rig.logs.lines().len();
+    let healthy = rig.lines().len();
     rig.service.faults.lock().unwrap().extend([
         (500, None),
         // No connection.
@@ -838,7 +818,7 @@ async fn failures_wait_longer_each_time_and_change_no_health() {
     rig.service.faults.lock().unwrap().push_back((302, None));
     pass(5 * MINUTE + 5 * MINUTE + 10 * MINUTE + 20 * MINUTE + 3 * HOUR - 5 * MINUTE).await;
     assert_eq!(rig.health(), shown);
-    let lines = rig.logs.lines()[healthy..].to_vec();
+    let lines = rig.lines()[healthy..].to_vec();
     assert_eq!(lines.len(), 1, "{lines:?}");
     assert!(
         lines[0].starts_with("WARN") && lines[0].contains("status=500"),
@@ -858,7 +838,7 @@ async fn failures_wait_longer_each_time_and_change_no_health() {
         ],
     );
     assert_eq!(rig.health(), shown);
-    let lines = rig.logs.lines()[healthy..].to_vec();
+    let lines = rig.lines()[healthy..].to_vec();
     assert_eq!(lines.len(), 2, "{lines:?}");
     assert!(lines[1].starts_with("INFO"), "{lines:?}");
 
@@ -980,7 +960,7 @@ async fn a_refusal_because_the_account_or_key_is_gone_clears_the_text() {
                 expected["metrics"][member] = health["metrics"][member].clone();
             }
             assert_eq!(health, expected, "{code}, from a page: {from_page}");
-            let lines = rig.logs.lines();
+            let lines = rig.lines();
             assert_eq!(lines.len(), 1, "{lines:?}");
             let reason = if from_page && !clears {
                 "http_status"

@@ -5,9 +5,10 @@ use credentials_core::engine::{EngineError, RefreshEngine};
 use credentials_core::record::RecordState;
 use credentials_core::refresh_adapters::{fixture::FixtureTransport, registered_refresh_adapters};
 use credentials_core::slack;
+use credentials_core::test_support::log_capture::CapturedLogs;
 use sha2::{Digest, Sha256};
 
-use super::{workspace_samples::Logs, *};
+use super::*;
 use crate::operator_op_tests::desktop_samples::sample;
 
 const CLIENT: &str = "fixture-slack-client";
@@ -136,9 +137,8 @@ fn assert_exchange(http: &FixtureTransport, index: usize, login: &Capture, clien
 
 #[tokio::test]
 async fn slack_desktop_wire_samples_and_refresh() {
-    let logs = Logs::default();
-    let _logs = tracing::subscriber::set_default(logs.clone());
-    tracing::info!("Slack log capture control");
+    let logs = CapturedLogs::new();
+    let _capture = logs.on_this_thread();
     let good = token("TFIXTURE", "UFIXTURE", "search:read,channels:read");
     let mut rejected = good.clone();
     // Include valid-looking tokens and identity so only checking `ok` can reject it.
@@ -298,8 +298,6 @@ async fn slack_desktop_wire_samples_and_refresh() {
 
     let cases = json!({"first_sign_in":first.wire, "reconsent_with_rotation":reconsent.wire, "refusals":refusals, "connectors_list":row});
     let bytes = serde_json::to_string_pretty(&cases).unwrap() + "\n";
-    let captured = logs.0.lock().unwrap().join("\n");
-    assert!(captured.contains("Slack log capture control"));
     let audit = format!("{:?}", rig.store.read_audit(None).unwrap());
     let request_debug = format!(
         "{:?}",
@@ -308,7 +306,7 @@ async fn slack_desktop_wire_samples_and_refresh() {
             params: params(false, &scopes)
         }
     );
-    for forbidden in [
+    let private = [
         SECRET,
         ACCESS,
         REFRESH,
@@ -316,9 +314,11 @@ async fn slack_desktop_wire_samples_and_refresh() {
         CODE,
         "fixture-slack-fresh-access",
         &basic,
-    ] {
+    ];
+    // The refused refresh above has a log line with the sign-in's id.
+    logs.assert_never_logged(ID, private);
+    for forbidden in private {
         assert!(!bytes.contains(forbidden));
-        assert!(!captured.contains(forbidden));
         assert!(!audit.contains(forbidden));
         assert!(!request_debug.contains(forbidden));
     }

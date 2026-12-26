@@ -199,6 +199,82 @@ fn agent_move_capsule_is_not_openable_in_any_module_epoch_domain() {
         .unwrap());
 }
 
+/// A computer that was removed keeps every epoch key it was given, so it could open an agent
+/// that leaves under one of them. The move has to wait until no removed computer holds the
+/// current key.
+#[test]
+fn agent_move_does_not_leave_under_a_key_that_a_removed_computer_holds() {
+    let (_dir, source) = rig("agent-move-removed-holder", 5);
+    source.seed_agent_move_epoch_for_tests(BOX).unwrap();
+    source
+        .with_raw_writer_mut(|conn| {
+            conn.execute(
+                "UPDATE fleet_epochs SET members_json = ?1",
+                [json!([BOX, HOME]).to_string()],
+            )
+        })
+        .unwrap();
+    provision(&source, "agent-move", AGENT, 20);
+    let removal = crate::fleet::FleetRemoval {
+        member_id: HOME.into(),
+        removal_id: "removal-one".into(),
+    };
+    source
+        .fleet_record_removals(std::slice::from_ref(&removal), 5)
+        .unwrap();
+
+    let prepare = regular(Op::Prepare);
+    let refused = source.agent_move_begin_prepare(&prepare).err();
+    assert_eq!(
+        refused
+            .expect("the agent was sealed for a removed computer")
+            .code,
+        RefusalCode::Unavailable
+    );
+
+    // The same move goes out once the computer is back. So the removal stopped it, not one of
+    // the other faults that share this refusal.
+    source.fleet_end_removals(&[removal]).unwrap();
+    let Ok(SourceWork::Items(items)) = source.agent_move_begin_prepare(&prepare) else {
+        panic!("a move with no removed holder was refused");
+    };
+    assert_eq!(items.len(), 1);
+}
+
+/// The bus may hand a vault any stream. Only the one that was sealed for the move and the
+/// agent of this request is taken in; the epoch key alone would open all of them.
+#[test]
+fn agent_move_import_refuses_the_stream_of_another_move_or_agent() {
+    let (_source_dir, source) = rig("agent-move-mixed-source", 6);
+    let (_target_dir, target) = rig("agent-move-mixed-target", 7);
+    source.seed_agent_move_epoch_for_tests(BOX).unwrap();
+    target.seed_agent_move_epoch_for_tests(BOX).unwrap();
+    provision(&source, "agent-move", AGENT, 20);
+    let stream = export(&source, CUT);
+    let for_agent = |agent: &str| {
+        [ItemBytes {
+            agent: agent.into(),
+            bytes: stream[0].bytes.clone(),
+        }]
+    };
+    for (label, cut, agent) in [("move", RETURN, AGENT), ("agent", CUT, OTHER)] {
+        let refused = target
+            .agent_move_import(
+                &request(Op::Import, cut, agent, json!({})),
+                &for_agent(agent),
+            )
+            .err();
+        assert_eq!(
+            refused.map(|error| error.code),
+            Some(RefusalCode::DigestMismatch),
+            "{label}"
+        );
+    }
+    target
+        .agent_move_import(&regular(Op::Import), &for_agent(AGENT))
+        .unwrap();
+}
+
 fn remote(store: &EncryptedStore) {
     store
         .with_raw_writer_mut(|conn| {

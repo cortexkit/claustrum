@@ -1,8 +1,10 @@
 mod connectors_contract {
     use super::*;
-    use credentials_core::{federation::NewRemoteRecord, record::RecordIdentity};
+    use credentials_core::{
+        federation::NewRemoteRecord, record::RecordIdentity,
+        test_support::log_capture::CapturedLogs,
+    };
     use sha2::{Digest, Sha256};
-    use std::sync::Mutex;
 
     fn declaration(entries: serde_json::Value) -> serde_json::Value {
         use subc_protocol::peer::{CallerAttestation, CallerClaim, CallerOrigin};
@@ -283,47 +285,25 @@ mod connectors_contract {
     #[tokio::test]
     async fn settings_refs_malformed_members_leave_the_bind_usable_and_warn_once() {
         use subc_protocol::peer::CallerClaim;
-        struct Capture(Arc<Mutex<Vec<Vec<String>>>>);
-        impl tracing::Subscriber for Capture {
-            fn enabled(&self, _: &tracing::Metadata<'_>) -> bool { true }
-            fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id { tracing::span::Id::from_u64(1) }
-            fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
-            fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
-            fn enter(&self, _: &tracing::span::Id) {}
-            fn exit(&self, _: &tracing::span::Id) {}
-            fn event(&self, event: &tracing::Event<'_>) {
-                if *event.metadata().level() != tracing::Level::WARN { return; }
-                struct Fields(Vec<String>);
-                impl tracing::field::Visit for Fields {
-                    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
-                        self.0.push(format!("{}={value:?}", field.name()));
-                    }
-                }
-                let mut fields = Fields(Vec::new());
-                event.record(&mut fields);
-                self.0.lock().unwrap().push(fields.0);
-            }
-        }
         let (surface, admin, store, _db, _root) = rig(229);
         let id = "apikey:settings-valid";
         store.create(id, &settings_api()).unwrap();
-        let notes = Arc::new(Mutex::new(Vec::new()));
+        let logs = CapturedLogs::new();
         let invalid = [vec![id.to_owned(); 33], vec![id.into(), "invalid ref".into()], vec![id.into(), String::new()], vec![id.into(), "a".repeat(257)]];
-        use tracing::instrument::WithSubscriber;
-        async {
+        logs.follow(async {
             for (offset, refs) in invalid.into_iter().enumerate() {
                 for _ in 0..2 {
                     settings_bind(&surface, &admin, 77 + offset as u16, reserved("settings-warn-test"), "self", CallerClaim::Own, Some((1 + offset as u64, refs.clone()))).await;
                 }
             }
-        }.with_subscriber(Capture(Arc::clone(&notes))).await;
-        let notes = std::mem::take(&mut *notes.lock().unwrap());
+        }).await;
+        let notes = logs.lines_where(|line| line.level == tracing::Level::WARN);
         assert_eq!(notes.len(), 4);
-        for (offset, fields) in notes.into_iter().enumerate() {
-            assert_eq!(fields.len(), 3);
-            assert!(fields.contains(&format!("generation={}", 1 + offset)));
-            assert!(fields.iter().any(|field| field == "module=\"settings-warn-test\""));
-            assert!(!fields.iter().any(|field| field.contains(id)));
+        logs.assert_never_logged("settings credential references ignored", [id]);
+        for (offset, line) in notes.into_iter().enumerate() {
+            assert_eq!(line.fields.len(), 3);
+            assert_eq!(line.field("generation"), (1 + offset).to_string());
+            assert_eq!(line.field("module"), "settings-warn-test");
             let channel = 77 + offset as u16;
             assert!(matches!(admin.route_caller(channel), federation::RouteCaller::Principal(_)));
             let reply = routed_json(&surface, &admin, channel, OP_GET_SCOPED, json!({"credential_id":id})).await;
@@ -1488,7 +1468,7 @@ mod connectors_contract {
         const CHILD: &str = "CK_REFUSED_ROUTE_LOG_CAPTURE_CHILD";
         const TEST: &str = "tests::connectors_contract::a_callosum_route_refused_by_its_name_is_logged_and_callosum_self_delivers";
         if std::env::var(CHILD).as_deref() != Ok("1") {
-            // A child process gives the process-wide warning cache and tracing callsite a clean start.
+            // A child process gives the process-wide warning cache a clean start.
             let output = std::process::Command::new(std::env::current_exe().unwrap())
                 .args(["--exact", TEST, "--nocapture", "--test-threads=1"])
                 .env(CHILD, "1")
@@ -1506,8 +1486,8 @@ mod connectors_contract {
         const FINGERPRINT: &str = "0123456789abcdef0123456789abcdef";
         let (surface, admin, store, routes) = granted_scoped_rig(239, "callosum");
         set_member_mapping(&store, true);
-        let logs = Logs(Arc::default());
-        let _subscriber = tracing::subscriber::set_default(logs.clone());
+        let logs = CapturedLogs::new();
+        let _capture = logs.on_this_thread();
         let unknown_device = format!("fed-toaster:{FINGERPRINT}");
         let member = format!("fed-computer:{FINGERPRINT}");
         for (channel, harness) in [
@@ -1532,19 +1512,16 @@ mod connectors_contract {
         let admitted = routed_json(&surface, &admin, 65, "fleet.record_deliver", params).await;
         assert_ne!(admitted, uniform_not_found());
 
-        let logs = logs.0.lock().unwrap();
-        let refused: Vec<_> = logs
-            .iter()
-            .filter(|line| line.contains("Callosum route refused by its harness name"))
-            .collect();
-        assert_eq!(refused.len(), 3, "{logs:?}");
+        const REFUSED: &str = "Callosum route refused by its harness name";
+        let refused = logs.lines_where(|line| line.message().contains(REFUSED));
+        assert_eq!(refused.len(), 3, "{refused:?}");
         for (line, name) in refused
             .iter()
             .zip(["callosum-fleet", "fed-(other)", "(other)"])
         {
-            assert!(line.contains(name), "{line}");
+            assert!(line.fields_text().contains(name), "{line}");
         }
-        assert!(logs.iter().all(|line| !line.contains(FINGERPRINT)));
+        logs.assert_never_logged(REFUSED, [FINGERPRINT]);
     }
 
     #[tokio::test(flavor = "current_thread")]
@@ -1552,7 +1529,7 @@ mod connectors_contract {
         const CHILD: &str = "CK_DECLARATION_LOG_CAPTURE_CHILD";
         const TEST: &str = "tests::connectors_contract::declared_bind_warns_once_per_digest_with_safe_indices_and_operation_reasons";
         if std::env::var(CHILD).as_deref() != Ok("1") {
-            // A child process gives the process-wide warning cache and tracing callsite a clean start.
+            // A child process gives the process-wide warning cache a clean start.
             let output = std::process::Command::new(std::env::current_exe().unwrap())
                 .args(["--exact", TEST, "--nocapture", "--test-threads=1"])
                 .env(CHILD, "1")
@@ -1568,8 +1545,8 @@ mod connectors_contract {
             return;
         }
         let (surface, admin, _store, _db, _root) = rig(232);
-        let logs = Logs(Arc::default());
-        let _subscriber = tracing::subscriber::set_default(logs.clone());
+        let logs = CapturedLogs::new();
+        let _capture = logs.on_this_thread();
         let caller = declaration(json!([
             {"category":"llm-provider","operation":"read"},
             {"category":"llm-provider","operation":"sign"},
@@ -1589,13 +1566,10 @@ mod connectors_contract {
             .await;
         }
         assert_eq!(declared_set(&admin, 77).grants().len(), 1);
-        let logs = logs.0.lock().unwrap();
-        let warnings: Vec<_> = logs
-            .iter()
-            .filter(|line| line.contains("declaration entries skipped"))
-            .collect();
-        assert_eq!(warnings.len(), 1, "{logs:?}");
-        let warning = warnings[0];
+        const SKIPPED: &str = "declaration entries skipped";
+        let warnings = logs.lines_where(|line| line.message().contains(SKIPPED));
+        assert_eq!(warnings.len(), 1, "{warnings:?}");
+        let warning = warnings[0].fields_text();
         assert!(warning.contains("declared-diagnostics") && warning.contains("digest"));
         for index in 1..=3 {
             assert!(
@@ -1603,7 +1577,7 @@ mod connectors_contract {
                 "{warning}"
             );
         }
-        assert!(!warning.contains("narrowing-canary"));
+        logs.assert_never_logged(SKIPPED, ["narrowing-canary"]);
     }
 
     #[tokio::test(flavor = "current_thread")]
@@ -1612,7 +1586,8 @@ mod connectors_contract {
         const CHILD: &str = "CK_BIND_ATTESTATION_LOG_CAPTURE_CHILD";
         const TEST: &str = "tests::connectors_contract::bind_attestation_logs_each_change_per_module_and_claim_without_the_declaration";
         if std::env::var(CHILD).as_deref() != Ok("1") {
-            // A child process gives the process-wide log memory and tracing callsite a clean start.
+            // A bind is logged only when it differs from the last one that this process saw, so
+            // a child process starts without any.
             let output = std::process::Command::new(std::env::current_exe().unwrap())
                 .args(["--exact", TEST, "--nocapture", "--test-threads=1"])
                 .env(CHILD, "1")
@@ -1626,47 +1601,6 @@ mod connectors_contract {
             );
             assert!(String::from_utf8_lossy(&output.stdout).contains("1 passed;"));
             return;
-        }
-        /// Records each INFO line as its fields in order, `name=value` separated by spaces.
-        #[derive(Clone)]
-        struct InfoLines(Arc<std::sync::Mutex<Vec<String>>>);
-        impl tracing::Subscriber for InfoLines {
-            fn register_callsite(
-                &self,
-                _: &'static tracing::Metadata<'static>,
-            ) -> tracing::subscriber::Interest {
-                tracing::subscriber::Interest::always()
-            }
-            fn max_level_hint(&self) -> Option<tracing::metadata::LevelFilter> {
-                Some(tracing::metadata::LevelFilter::TRACE)
-            }
-            fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
-                true
-            }
-            fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
-                tracing::span::Id::from_u64(1)
-            }
-            fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
-            fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
-            fn enter(&self, _: &tracing::span::Id) {}
-            fn exit(&self, _: &tracing::span::Id) {}
-            fn event(&self, event: &tracing::Event<'_>) {
-                struct Fields(Vec<String>);
-                impl tracing::field::Visit for Fields {
-                    fn record_debug(
-                        &mut self,
-                        field: &tracing::field::Field,
-                        value: &dyn std::fmt::Debug,
-                    ) {
-                        self.0.push(format!("{}={value:?}", field.name()));
-                    }
-                }
-                if *event.metadata().level() == tracing::Level::INFO {
-                    let mut fields = Fields(Vec::new());
-                    event.record(&mut fields);
-                    self.0.lock().unwrap().push(fields.0.join(" "));
-                }
-            }
         }
         // `digest` is None for an attestation without a declaration. An empty digest
         // beside a declaration is a partial attestation, which admission refuses even
@@ -1698,22 +1632,21 @@ mod connectors_contract {
         const PARTIAL: Option<&str> = Some("");
         const ABSENT: Option<&str> = None;
         let (surface, admin, _store, _db, _root) = rig(234);
-        let lines = InfoLines(Arc::default());
-        let _subscriber = tracing::subscriber::set_default(lines.clone());
+        let logs = CapturedLogs::new();
+        let _capture = logs.on_this_thread();
         let take = || {
-            lines
-                .0
-                .lock()
-                .unwrap()
-                .drain(..)
-                .filter(|line| line.starts_with("message=bind attestation "))
+            logs.take_lines()
+                .iter()
+                .filter(|line| line.level == tracing::Level::INFO)
+                .map(|line| line.fields_text())
+                .filter(|line| line.starts_with("message=bind attestation;"))
                 .collect::<Vec<_>>()
         };
         let line = |module: &str, claim: &str, first_party: bool, declaration: &str, admitted: bool| {
             format!(
-                "message=bind attestation module={module} claim={claim} \
-                 first_party={first_party} declaration={declaration} \
-                 admitted={admitted} origin=development"
+                "message=bind attestation;module={module};claim={claim};\
+                 first_party={first_party};declaration={declaration};\
+                 admitted={admitted};origin=development;"
             )
         };
         use CallerClaim::{Brokered, Own};
@@ -2838,42 +2771,6 @@ mod connectors_contract {
         assert_eq!(rx.recv().await.unwrap().header.ty, FrameType::StreamEnd);
         assert!(rx.try_recv().is_err());
     }
-    #[derive(Clone)]
-    struct Logs(Arc<std::sync::Mutex<Vec<String>>>);
-
-    impl tracing::Subscriber for Logs {
-        fn register_callsite(
-            &self,
-            _: &'static tracing::Metadata<'static>,
-        ) -> tracing::subscriber::Interest {
-            tracing::subscriber::Interest::always()
-        }
-        fn max_level_hint(&self) -> Option<tracing::metadata::LevelFilter> {
-            Some(tracing::metadata::LevelFilter::TRACE)
-        }
-        fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
-            true
-        }
-        fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
-            tracing::span::Id::from_u64(1)
-        }
-        fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
-        fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
-        fn enter(&self, _: &tracing::span::Id) {}
-        fn exit(&self, _: &tracing::span::Id) {}
-        fn event(&self, event: &tracing::Event<'_>) {
-            struct Message(String);
-            impl tracing::field::Visit for Message {
-                fn record_debug(&mut self, _: &tracing::field::Field, value: &dyn std::fmt::Debug) {
-                    self.0.push_str(&format!("{value:?}"));
-                }
-            }
-            let mut message = Message(String::new());
-            event.record(&mut message);
-            self.0.lock().unwrap().push(message.0);
-        }
-    }
-
     #[tokio::test]
     async fn connectors_and_plugin_reads_refuse_unstamped_direct_before_params() {
         let (surface, admin, _store, _db, _root) = rig(223);

@@ -2626,39 +2626,12 @@ mod tests {
 
     #[tokio::test]
     async fn declared_inventory_incomplete_warns_once_without_stored_or_request_values() {
-        #[derive(Clone)]
-        struct Capture(Arc<Mutex<Vec<String>>>);
-        struct Fields(String);
-        impl tracing::field::Visit for Fields {
-            fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
-                self.0.push_str(&format!("{}={value:?};", field.name()));
-            }
-        }
-        impl tracing::Subscriber for Capture {
-            fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
-                true
-            }
-            fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
-                tracing::span::Id::from_u64(1)
-            }
-            fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
-            fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
-            fn event(&self, event: &tracing::Event<'_>) {
-                if *event.metadata().level() == tracing::Level::WARN {
-                    let mut fields = Fields(String::new());
-                    event.record(&mut fields);
-                    self.0.lock().unwrap().push(fields.0);
-                }
-            }
-            fn enter(&self, _: &tracing::span::Id) {}
-            fn exit(&self, _: &tracing::span::Id) {}
-        }
         let r = rig(176);
         r.admin.record_bind(1, Principal::Direct);
         let conn = rusqlite::Connection::open(r._root.join("store.db")).unwrap();
         conn.execute("INSERT INTO declared_grant_sets (module_id, declaration_digest, grants_json, skipped_count, first_seen_ms) VALUES ('module-canary', 'digest-canary', 'raw-json-canary', 0, 1)", []).unwrap();
-        let events = Arc::new(Mutex::new(Vec::new()));
-        let _capture = tracing::subscriber::set_default(Capture(events.clone()));
+        let logs = credentials_core::test_support::log_capture::CapturedLogs::new();
+        let _capture = logs.on_this_thread();
         for missing_table in [false, true] {
             if missing_table {
                 conn.execute("DROP TABLE declared_grant_sets", []).unwrap();
@@ -2670,11 +2643,21 @@ mod tests {
             };
             assert_eq!(result["declared_grants_incomplete"], true);
             assert!(result.get("declared_grants").is_none());
+            let warnings: Vec<_> = logs
+                .take_lines()
+                .iter()
+                .filter(|line| line.level == tracing::Level::WARN)
+                .map(|line| line.fields_text())
+                .collect();
             assert_eq!(
-                events.lock().unwrap().drain(..).collect::<Vec<_>>(),
-                vec!["message=declared grants could not be read completely;"]
+                warnings,
+                ["message=declared grants could not be read completely;"]
             );
         }
+        logs.assert_never_logged(
+            "declared grants could not be read completely",
+            ["module-canary", "digest-canary", "raw-json-canary"],
+        );
     }
 
     /// Released commands compare these texts byte by byte, so they are written out here

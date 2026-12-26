@@ -10,7 +10,7 @@ use subc_protocol::peer::RouteBindPeer;
 use super::mcp_tests::{
     client_document_reply, document_discovery_replies, provider_reply, sign_in_replies,
 };
-use super::workspace_samples::Logs;
+use credentials_core::test_support::log_capture::{log_a_failed_refresh, CapturedLogs};
 use super::*;
 use crate::operator_op_tests::desktop_samples::sample;
 
@@ -629,10 +629,8 @@ async fn hosted_mcp_sign_in_serves_the_grant_and_not_the_request() {
 async fn mcp_scopes_reach_no_log_line_and_no_error_text() {
     const ASKED: &str = "needle:asked";
     const GRANTED: &str = "needle:granted";
-    let logs = Logs::default();
-    let _logs = tracing::subscriber::set_default(logs.clone());
-    tracing::callsite::rebuild_interest_cache();
-    tracing::info!("MCP scope log capture control");
+    let logs = CapturedLogs::new();
+    let _capture = logs.on_this_thread();
 
     let case = Case::new(vec![
         sign_in(Some(GRANTED)),
@@ -667,10 +665,9 @@ async fn mcp_scopes_reach_no_log_line_and_no_error_text() {
         params: more(&[ASKED]),
     };
     let audit = case.rig.store.read_audit(None).unwrap();
-    let captured = logs.0.lock().unwrap().join("\n");
-    assert!(captured.contains("MCP scope log capture control"));
+    log_a_failed_refresh(&case.rig.store, ID).await;
+    logs.assert_never_logged(ID, ["needle"]);
     for text in [
-        captured,
         error.to_string(),
         format!("{request:?}"),
         format!("{audit:?}"),

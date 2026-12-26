@@ -488,8 +488,8 @@ async fn clone_token_always_mints_and_audits_without_storing_the_bearer() {
         reply(201, first.clone()),
         reply(200, second.clone()),
     ]));
-    let capture = Capture::default();
-    let _capture = tracing::subscriber::set_default(capture.clone());
+    let logs = CapturedLogs::new();
+    let _capture = logs.on_this_thread();
     first.as_object_mut().unwrap().remove("future_field");
     for expected in [first, second] {
         let (ty, result) = request(&rig, &routes, TOKEN, token_params()).await;
@@ -499,6 +499,16 @@ async fn clone_token_always_mints_and_audits_without_storing_the_bearer() {
             "clone token result differs from the checked relay reply"
         );
     }
+    // A bearer that the vault can't hand on leaves a log line. It shows that the capture sees
+    // what this path logs.
+    let mut unusable = token_reply();
+    unusable["repositories"] = json!(["Owner/Different"]);
+    let (refusing, refusing_routes) = token_rig(script([reply(200, unusable)]));
+    request(&refusing, &refusing_routes, TOKEN, token_params()).await;
+    logs.assert_never_logged(
+        "GitHub relay returned an unusable clone token",
+        [CLONE_TOKEN_MARKER, TOKEN_MARKER],
+    );
     let requests = rig.http.requests.lock().unwrap();
     assert_eq!(requests.len(), 6);
     for index in [2, 5] {
@@ -509,8 +519,6 @@ async fn clone_token_always_mints_and_audits_without_storing_the_bearer() {
     }
     let audit = rig.store.read_audit(None).unwrap();
     assert!(!format!("{audit:?}").contains(CLONE_TOKEN_MARKER));
-    assert!(!capture.0.lock().unwrap().contains(CLONE_TOKEN_MARKER));
-    assert!(!capture.0.lock().unwrap().contains(TOKEN_MARKER));
     assert_eq!(issue_count(&rig), 2);
     for entry in audit
         .iter()
@@ -561,8 +569,8 @@ async fn clone_token_refuses_permissions_expiry_and_duplicate_scope_without_logg
             body: duplicate.into_bytes(),
         }),
     ]));
-    let capture = Capture::default();
-    let _capture = tracing::subscriber::set_default(capture.clone());
+    let logs = CapturedLogs::new();
+    let _capture = logs.on_this_thread();
     for _ in 0..4 {
         let (ty, response) = request(&rig, &routes, TOKEN, token_params()).await;
         assert_eq!(ty, FrameType::Response);
@@ -571,9 +579,9 @@ async fn clone_token_refuses_permissions_expiry_and_duplicate_scope_without_logg
             json!({"result":{"error":{"code":"scope_mismatch","class":"permanent"}}})
         );
     }
-    let logs = capture.0.lock().unwrap();
-    assert!(!logs.contains(CLONE_TOKEN_MARKER));
-    assert!(!logs.contains(TOKEN_MARKER));
+    let private = [CLONE_TOKEN_MARKER, TOKEN_MARKER];
+    logs.assert_never_logged("GitHub relay returned an unusable clone token", private);
+    let logs = logs.text();
     assert_eq!(
         logs.matches("GitHub relay returned an unusable clone token")
             .count(),
@@ -747,8 +755,8 @@ async fn relay_refusals_are_typed_and_retry_delays_are_preserved() {
         })
     });
     let (rig, routes) = token_rig(script(steps));
-    let capture = Capture::default();
-    let _capture = tracing::subscriber::set_default(capture.clone());
+    let logs = CapturedLogs::new();
+    let _capture = logs.on_this_thread();
     for (_, upstream, code, class, header_delay, body_delay) in cases {
         let (_, response) = request(&rig, &routes, TOKEN, token_params()).await;
         let mut expected = json!({"code":code,"class":class});
@@ -761,13 +769,9 @@ async fn relay_refusals_are_typed_and_retry_delays_are_preserved() {
         assert_eq!(response["result"]["error"], expected, "{upstream}");
     }
     assert_eq!(issue_count(&rig), 0);
-    let logs = capture.0.lock().unwrap();
-    assert_eq!(
-        logs.matches("GitHub relay refused the vault's request")
-            .count(),
-        1
-    );
-    assert!(!logs.contains(CLONE_TOKEN_MARKER));
+    let refused = "GitHub relay refused the vault's request";
+    assert_eq!(logs.text().matches(refused).count(), 1);
+    logs.assert_never_logged(refused, [CLONE_TOKEN_MARKER]);
 }
 
 #[tokio::test]

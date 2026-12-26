@@ -1,5 +1,8 @@
 use super::*;
-use credentials_core::test_support::TestTempDir;
+use credentials_core::test_support::{
+    log_capture::{CapturedLogs, LogLine},
+    TestTempDir,
+};
 use std::{
     collections::VecDeque,
     sync::{
@@ -8,7 +11,6 @@ use std::{
     },
 };
 use tokio::task::JoinHandle;
-use tracing::instrument::WithSubscriber;
 
 const SECOND: Duration = Duration::from_secs(1);
 const MINUTE: Duration = Duration::from_secs(60);
@@ -78,38 +80,10 @@ fn touch(path: &Path) {
     file.set_modified(SystemTime::UNIX_EPOCH + age).unwrap();
 }
 
-/// Every log line, with its level and fields.
-#[derive(Clone, Default)]
-struct Logs(Arc<Mutex<Vec<String>>>);
-
-impl tracing::Subscriber for Logs {
-    fn enabled(&self, metadata: &tracing::Metadata<'_>) -> bool {
-        metadata.target().starts_with("claustrum")
-    }
-    fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
-        tracing::span::Id::from_u64(1)
-    }
-    fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
-    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
-    fn enter(&self, _: &tracing::span::Id) {}
-    fn exit(&self, _: &tracing::span::Id) {}
-    fn event(&self, event: &tracing::Event<'_>) {
-        struct Fields(String);
-        impl tracing::field::Visit for Fields {
-            fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
-                self.0.push_str(&format!(" {}={value:?}", field.name()));
-            }
-        }
-        let mut fields = Fields(event.metadata().level().to_string());
-        event.record(&mut fields);
-        self.0.lock().unwrap().push(fields.0);
-    }
-}
-
 struct Rig {
     root: TestTempDir,
     script: Arc<Mutex<Script>>,
-    logs: Logs,
+    logs: CapturedLogs,
     /// How far the computer's clock is ahead of the timers.
     jump_ms: Arc<AtomicI64>,
 }
@@ -123,7 +97,7 @@ impl Rig {
         let rig = Self {
             root: folder("schedule"),
             script: Arc::new(Mutex::new(script)),
-            logs: Logs::default(),
+            logs: CapturedLogs::new(),
             jump_ms: Arc::default(),
         };
         touch(&rig.request());
@@ -139,7 +113,7 @@ impl Rig {
         let clock =
             move || START_MS + start.elapsed().as_millis() as i64 + jump.load(Ordering::Relaxed);
         let watch = Watch::new(self.request(), Fake(Arc::clone(&self.script)), clock);
-        Task(tokio::spawn(watch.run().with_subscriber(self.logs.clone())))
+        Task(tokio::spawn(self.logs.follow(watch.run())))
     }
 
     fn runs(&self) -> Vec<Instant> {
@@ -148,14 +122,16 @@ impl Rig {
 
     /// The states in the log. Every line has to be an INFO line about a state.
     fn states(&self) -> Vec<String> {
-        let state = |line: &String| {
-            let rest = line.strip_prefix("INFO message=").unwrap();
-            let (_, rest) = rest.split_once(" state=\"").unwrap();
-            let (state, rest) = rest.split_once('"').unwrap();
-            assert_eq!(rest, " stderr_bytes=7");
-            state.to_owned()
+        let state = |line: &LogLine| {
+            assert_eq!(line.level, tracing::Level::INFO, "{line}");
+            assert_eq!(line.field("stderr_bytes"), "7", "{line}");
+            line.field("state").to_owned()
         };
-        self.logs.0.lock().unwrap().iter().map(state).collect()
+        self.logs
+            .lines_where(|line| line.target.starts_with("claustrum"))
+            .iter()
+            .map(state)
+            .collect()
     }
 }
 
@@ -374,10 +350,11 @@ async fn a_missing_program_gives_one_line_and_a_later_one_is_used() {
     rig.script.lock().unwrap().missing = true;
     let _task = rig.start();
     sleep(3 * HOUR).await;
-    let lines = rig.logs.0.lock().unwrap().split_off(0);
+    let lines = rig.logs.take_lines();
     assert_eq!(lines.len(), 1, "{lines:?}");
+    assert_eq!(lines[0].level, tracing::Level::INFO);
     assert!(
-        lines[0].starts_with("INFO") && lines[0].contains("isn't installed"),
+        lines[0].message().contains("isn't installed"),
         "{lines:?}"
     );
     rig.script.lock().unwrap().missing = false;

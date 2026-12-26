@@ -13,6 +13,7 @@ use crate::{
 use credentials_core::{
     store::fleet_records::{AutomaticSwitchHold, AutomaticSwitchState, SecretCatchUpStatus},
     sync_seal::SecretsMode,
+    test_support::log_capture::CapturedLogs,
 };
 
 const DEVICES: &str = "callosum.paired_devices_read";
@@ -395,48 +396,19 @@ async fn the_vault_waits_until_every_app_shows_its_new_cards() {
 }
 
 /// The `reason` of each line the automatic move logs.
-#[derive(Clone, Default)]
-struct Reasons(Arc<Mutex<Vec<String>>>);
-
-impl tracing::Subscriber for Reasons {
-    fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
-        true
-    }
-    fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
-        tracing::span::Id::from_u64(1)
-    }
-    fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
-    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
-    fn enter(&self, _: &tracing::span::Id) {}
-    fn exit(&self, _: &tracing::span::Id) {}
-    fn event(&self, event: &tracing::Event<'_>) {
-        struct Reason(Option<String>);
-        impl tracing::field::Visit for Reason {
-            fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
-                if field.name() == "reason" {
-                    self.0 = Some(format!("{value:?}"));
-                }
-            }
-        }
-        if !event
-            .metadata()
-            .module_path()
-            .is_some_and(|path| path.ends_with("::automatic_secret_switch"))
-        {
-            return;
-        }
-        let mut reason = Reason(None);
-        event.record(&mut reason);
-        self.0.lock().unwrap().extend(reason.0);
-    }
+fn reasons(logs: &CapturedLogs) -> Vec<String> {
+    logs.lines_of("::automatic_secret_switch")
+        .iter()
+        .filter(|line| line.fields.iter().any(|(name, _)| name == "reason"))
+        .map(|line| line.field("reason").to_owned())
+        .collect()
 }
 
 #[tokio::test]
 async fn what_is_missing_is_logged_once_until_it_changes() {
-    let reasons = Reasons::default();
-    let _logs = tracing::subscriber::set_default(reasons.clone());
-    tracing::callsite::rebuild_interest_cache();
-    let logged = || reasons.0.lock().unwrap().clone();
+    let logs = CapturedLogs::new();
+    let _capture = logs.on_this_thread();
+    let logged = || reasons(&logs);
     let f = ready_vault().await;
     f.answer(APP_FEATURES, apps(&[]));
     tokio::time::pause();
@@ -462,10 +434,9 @@ async fn what_is_missing_is_logged_once_until_it_changes() {
 
 #[tokio::test]
 async fn what_is_missing_is_logged_also_while_a_temporary_permission_lasts() {
-    let reasons = Reasons::default();
-    let _logs = tracing::subscriber::set_default(reasons.clone());
-    tracing::callsite::rebuild_interest_cache();
-    let logged = || reasons.0.lock().unwrap().clone();
+    let logs = CapturedLogs::new();
+    let _capture = logs.on_this_thread();
+    let logged = || reasons(&logs);
     let f = ready_vault().await;
     approve_old_permission(&f);
     let ends_at_ms = wall_now_ms() + 86_400_000;

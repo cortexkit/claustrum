@@ -3680,8 +3680,9 @@ macOS, and takes the longer one. When the two differ by more than 5 s, the compu
 person set its clock, forward or back. Then B drops the cached token and asks the home again
 at the next read, so `expires_at_ms` fits the clock as it is now. If the home can't be reached
 then, the read is refused, although the old token might still work. A read that was waiting for
-the home at that moment is answered `home_unreachable`. Small corrections of the clock change
-nothing. If the clock was set back by about as long as the computer slept, B can't notice it.
+the home at that moment is answered `home_unreachable`, and a token that came in for it changes
+nothing on B: not its cache, and not the login's state in lists and status. A read that begins
+after that moment asks the home itself. Small corrections of the clock change nothing. If the clock was set back by about as long as the computer slept, B can't notice it.
 
 B's forwarded read/report has a 2.5 s end-to-end budget including route open, flight wait
 and a read's two lookups of its own copy; the home has 1.5 s including lookups/refresh. A timed-out refresh continues detached

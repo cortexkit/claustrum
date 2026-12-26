@@ -1412,6 +1412,75 @@ async fn a_cached_token_ends_when_bs_computer_slept_or_its_clock_was_set() {
     assert_eq!(rig.fetches(), 9);
 }
 
+/// The reader of a token that came in over a sleep is refused. B must not learn anything from
+/// that token either, even if its clock is right again before the next read.
+#[tokio::test(start_paused = true)]
+async fn a_token_that_came_in_over_a_sleep_changes_nothing_on_b() {
+    let rig = Rig::new("remote-sleep-apply").await;
+    rig.login(
+        TOKEN_ID,
+        oauth_record("anthropic", "access-0", "refresh-0", Some(HOUR_MS)),
+    );
+    // A token that counts as a success would end this state.
+    rig.then(Step::Body(
+        json!({ "error": { "code": "needs_reauth", "class": "auth_required" } }),
+    ));
+    rig.refused(TOKEN_ID, None).await;
+    let before = rig.record(TOKEN_ID);
+    assert_eq!(before.last_home_state, RemoteHomeState::NeedsReauth);
+
+    let clock = rig.vaults.b.clock.clone();
+    let held = rig.hold(token(7, "asked-before-the-sleep"));
+    let read = spawn_get(&rig, TOKEN_ID, None);
+    held.arrived().await;
+    clock.set_wall_offset(HOUR_MS);
+    held.release();
+    let RemoteAnswer::Refused(refusal) = resolved_before_deadline(read).await else {
+        panic!("a token that came in over a sleep was served");
+    };
+    assert_eq!(code(&refusal), ("home_unreachable", "transient", None));
+    let after = rig.record(TOKEN_ID);
+    assert_eq!(
+        after.last_fetch_outcome.as_deref(),
+        Some("home_unreachable")
+    );
+    assert_eq!(authoritative(&after), authoritative(&before));
+
+    clock.set_wall_offset(0);
+    assert_eq!(rig.served(TOKEN_ID, None).await.payload, b"access-0");
+    assert_eq!(rig.fetches(), 3, "nothing was kept from the refused token");
+}
+
+/// The answer to a question from before a sleep is refused, so a read after the sleep must
+/// not wait for it.
+#[tokio::test(start_paused = true)]
+async fn a_read_after_a_sleep_asks_its_own_question() {
+    let rig = Rig::new("remote-sleep-join").await;
+    rig.login(
+        TOKEN_ID,
+        oauth_record("anthropic", "access-0", "refresh-0", Some(HOUR_MS)),
+    );
+    let held = rig.hold(token(1, "asked-before-the-sleep"));
+    let read = spawn_get(&rig, TOKEN_ID, None);
+    held.arrived().await;
+    rig.vaults.b.clock.set_wall_offset(HOUR_MS);
+    assert_eq!(rig.served(TOKEN_ID, None).await.payload, b"access-0");
+    assert_eq!(rig.fetches(), 2);
+
+    held.release();
+    let RemoteAnswer::Refused(refusal) = resolved_before_deadline(read).await else {
+        panic!("a token that came in over a sleep was served");
+    };
+    assert_eq!(code(&refusal), ("home_unreachable", "transient", None));
+    // The late answer changes nothing for the token that came after it.
+    assert_eq!(rig.served(TOKEN_ID, None).await.payload, b"access-0");
+    assert_eq!(rig.fetches(), 2);
+    assert_eq!(
+        rig.record(TOKEN_ID).last_fetch_outcome.as_deref(),
+        Some("ok")
+    );
+}
+
 #[tokio::test(start_paused = true)]
 async fn a_read_after_a_report_reaches_the_home_and_an_older_report_keeps_a_newer_token() {
     let rig = Rig::new("remote-report-read").await;

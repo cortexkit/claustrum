@@ -35,9 +35,13 @@ pub(super) fn request_admin_status_with_schema(
 /// nothing, whatever the stored states say.
 const VAULT_CLOSED: &str = "vault_closed";
 
+/// The report, its schema, and whether sync conflicts may exist that need the master key.
+///
+/// `for_list` asks for the last of these. A report read from the store carries no sync items:
+/// a listing reads them later, together with the mark for this computer only.
 fn request_inventory_report(
     global: &GlobalArgs,
-    include_conflicts: bool,
+    for_list: bool,
 ) -> Result<(serde_json::Value, StoreSchemaVersion, bool), CliError> {
     let op = AdminOpBody::Status {
         v: ADMIN_OP_SCHEMA_V1,
@@ -98,16 +102,14 @@ fn request_inventory_report(
     let key = match resolve_store_key(global) {
         Ok(key) => Some(key),
         Err(CliError::MasterKey(_)) => None,
-        Err(_) if !include_conflicts => None,
+        Err(_) if !for_list => None,
         Err(error) => return Err(error),
     };
-    let inventory_key = key.as_ref().filter(|_| include_conflicts);
-    let (metas, sync, meta_schema) =
-        match credentials_core::store::credential_inventory_read_only(&db, inventory_key) {
-            Ok((inventory, schema)) => (inventory.rows, inventory.sync, Some(schema)),
-            Err(StoreOpError::NotFound) => (Vec::new(), Default::default(), None),
-            Err(error) => return Err(CliError::Store(error)),
-        };
+    let (metas, meta_schema) = match credentials_core::store::list_meta_read_only_with_schema(&db) {
+        Ok((metas, schema)) => (metas, Some(schema)),
+        Err(StoreOpError::NotFound) => (Vec::new(), None),
+        Err(error) => return Err(CliError::Store(error)),
+    };
     // A store below the selector migration still holds legacy prefix grants, which the
     // grant reader refuses rather than misreport. `list` and `status` must keep working
     // during the placement window anyway, so they show no grants and let the store-behind
@@ -137,7 +139,6 @@ fn request_inventory_report(
             .and_then(|db| EncryptedStore::failing_renewals_read_only(&db).ok())
             .map_or(0, |failing| failing.len()),
     );
-    credentials_core::admin_ops::attach_sync_inventory(&mut result, &sync);
     let remote = EncryptedStore::remote_inventory_read_only(&db).map_err(CliError::Store)?;
     credentials_core::admin_ops::attach_remote_credentials(&mut result, &remote);
     let read_condition = |id: &str, incarnation: &str| {
@@ -180,7 +181,7 @@ fn request_inventory_report(
     Ok((
         result,
         meta_schema.or(grant_schema),
-        include_conflicts && key.is_none() && sync_conflicts_may_exist(&db),
+        for_list && key.is_none() && sync_conflicts_may_exist(&db),
     ))
 }
 
@@ -998,22 +999,61 @@ pub(super) fn format_ts_ms(ts_ms: i64) -> String {
     format!("{year:04}-{month:02}-{d:02} {h:02}:{m:02}:{s:02}")
 }
 
-/// The report behind `ck auth list` for a person, including which credentials stay on this
-/// computer only. With `--json`, [`inventory_json_rows`] reads that itself.
+/// The report behind `ck auth list` for a person. With `--json`, [`inventory_json_rows`]
+/// reads the sync state itself.
 fn request_list_report(
     global: &GlobalArgs,
 ) -> Result<(serde_json::Value, StoreSchemaVersion, bool), CliError> {
     let (mut result, store_schema, conflicts_without_key) = request_inventory_report(global, true)?;
-    let local_only = credentials_core::store::this_computer_only_ids_read_only(&store_path(global))
-        .map_err(CliError::Store)?;
-    if let Some(rows) = result["credentials"].as_array_mut() {
-        for row in rows {
-            if row["id"].as_str().is_some_and(|id| local_only.contains(id)) {
-                row["this_computer_only"] = serde_json::json!(true);
+    attach_sync_state(global, &mut result)?;
+    Ok((result, store_schema, conflicts_without_key))
+}
+
+/// Say of each row in the report whether it stays on this computer only, or else which
+/// different values it has on several computers. Both facts come from one reading of the
+/// store, so no row is shown both ways when the mark changes meanwhile.
+///
+/// Without the master key the values can't be compared. Then the conflicts stay as a running
+/// vault reported them, except on a row that has the mark by now: its sync items are gone.
+fn attach_sync_state(global: &GlobalArgs, result: &mut serde_json::Value) -> Result<(), CliError> {
+    use credentials_core::store;
+
+    // A new vault has no table to read until something is saved.
+    if result["credentials"].as_array().is_none_or(Vec::is_empty) {
+        return Ok(());
+    }
+    let db = store_path(global);
+    let local = match resolve_store_key(global) {
+        Ok(key) => Some(store::listed_local_read_only(&db, &key).map_err(CliError::Store)?),
+        Err(CliError::MasterKey(_)) => None,
+        Err(error) => return Err(error),
+    };
+    let (sync, this_computer_only) = match local {
+        Some(local) => (Some(local.sync), local.this_computer_only),
+        None => (
+            None,
+            store::this_computer_only_ids_read_only(&db).map_err(CliError::Store)?,
+        ),
+    };
+    for row in result["credentials"].as_array_mut().into_iter().flatten() {
+        let Some(id) = row["id"].as_str().map(str::to_owned) else {
+            continue;
+        };
+        let here_only = this_computer_only.contains(&id);
+        if here_only {
+            row["this_computer_only"] = serde_json::json!(true);
+        }
+        if here_only || sync.is_some() {
+            if let Some(row) = row.as_object_mut() {
+                row.remove("sync");
+                row.remove("sync_conflict");
             }
         }
     }
-    Ok((result, store_schema, conflicts_without_key))
+    if let Some(sync) = &sync {
+        credentials_core::admin_ops::attach_sync_inventory(result, sync);
+    }
+    Ok(())
 }
 
 pub(super) fn cmd_list(global: &GlobalArgs, args: &[String]) -> Result<(), CliError> {
@@ -2365,8 +2405,7 @@ mod tests {
         };
 
         let synced = report();
-        assert_eq!(synced["credentials"][0]["sync"]["items"][0]["in_use"], true);
-        assert_eq!(row(&synced)["sync"], synced["credentials"][0]["sync"]);
+        assert_eq!(row(&synced)["sync"]["items"][0]["in_use"], true);
 
         // The mark changes after the report, without a new version of the record.
         set_mark(true);
@@ -2379,6 +2418,106 @@ mod tests {
         let synced_again = row(&kept_report);
         assert!(synced_again.get("this_computer_only").is_none());
         assert_eq!(synced_again["sync"]["items"][0]["in_use"], true);
+    }
+
+    #[test]
+    fn the_human_list_never_mixes_the_mark_for_this_computer_with_a_conflict_of_another_moment() {
+        use credentials_core::{
+            admin_approval::ApprovalContext,
+            admin_ops::{apply, attach_sync_inventory, AdminOpBody, ADMIN_OP_SCHEMA_V2},
+            store::{listed_local_read_only, SyncApplyOutcome, SyncReadContext},
+        };
+
+        let (_root, global) = test_vault("list-human-kept-here");
+        let store = super::super::open_for_admin(&global, false).unwrap();
+        let id = "apikey:sync-listing";
+        // Two computers have different values for the same key.
+        let copies = [
+            ("a", "1", 1_700_000_000_000_i64, "Zmlyc3Q="),
+            ("b", "2", 1_700_000_001_000, "c2Vjb25k"),
+        ];
+        let receive = |(owner, item, created_at_ms, payload): (&str, &str, i64, &str)| {
+            let (owner, own_box) = (owner.repeat(32), "c".repeat(32));
+            let list = serde_json::json!({
+                "kind": "list", "generation": "1", "notes": [],
+                "items": [{
+                    "item_id": item.repeat(32), "owner": owner, "version": 1,
+                    "name": {"domain": "credential", "id": id}, "created_at_ms": created_at_ms,
+                    "value": {"kind": "api_key", "payload": payload, "provider_ids": []}
+                }],
+                "for_you": {"floor": "0", "held": [], "deleted": [], "regressed": [], "notes_done": []}
+            });
+            let context = SyncReadContext {
+                fingerprint: &owner,
+                stream_key: "fixture",
+                writer_box: &owner,
+                own_box: &own_box,
+                generation: 1,
+            };
+            assert_eq!(
+                store
+                    .apply_verified_sync_list(&context, &serde_json::to_vec(&list).unwrap())
+                    .unwrap(),
+                SyncApplyOutcome::Applied
+            );
+        };
+        let key = resolve_store_key(&global).unwrap();
+        // As a running vault answers it, with the sync state of that moment.
+        let report = || {
+            let mut result = request_inventory_report(&global, true).unwrap().0;
+            let local = listed_local_read_only(&store_path(&global), &key).unwrap();
+            attach_sync_inventory(&mut result, &local.sync);
+            result
+        };
+        let shown = |mut result: serde_json::Value| {
+            attach_sync_state(&global, &mut result).unwrap();
+            let rows = parse_inventory(&result).unwrap();
+            assert_eq!(rows.len(), 1);
+            let conflict = inventory_sync_conflict(Some(&result["credentials"][0]));
+            (
+                render_inventory_row(&rows[0], &result).contains("(this computer only)"),
+                conflict.map(|conflict| conflict.candidates.len()),
+            )
+        };
+
+        receive(copies[0]);
+        let one_value = report();
+        receive(copies[1]);
+        let two_values = report();
+        assert!(two_values["credentials"][0]["sync_conflict"].is_object());
+        assert_eq!(shown(two_values.clone()), (false, Some(2)));
+        assert_eq!(shown(one_value), (false, Some(2)));
+
+        // The mark comes after the report. It ends the conflict on this computer.
+        let items = store.sync_items_for("credential", id).unwrap();
+        apply(
+            &store,
+            AdminOpBody::SetThisComputerOnly {
+                v: ADMIN_OP_SCHEMA_V2,
+                credential_id: id.into(),
+                this_computer_only: true,
+                incarnation: None,
+                items,
+            },
+            "test",
+            ApprovalContext::Exempt,
+        )
+        .unwrap();
+        assert_eq!(shown(two_values.clone()), (true, None));
+
+        // The same without the key, where the conflict can only come from the report.
+        let without_key = GlobalArgs {
+            data_dir: global.data_dir.clone(),
+            key_source: credentials_core::resolver::KeySource::OperatorPath {
+                path: global.data_dir.with_file_name("no-such.key"),
+            },
+            subc_conn: None,
+        };
+        let mut result = two_values;
+        attach_sync_state(&without_key, &mut result).unwrap();
+        let row = &result["credentials"][0];
+        assert_eq!(row["this_computer_only"], true);
+        assert!(row.get("sync_conflict").is_none(), "{row}");
     }
 
     /// The categories note fires only on a store that lacks categories. A store past the

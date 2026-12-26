@@ -6802,7 +6802,10 @@ A damaged one counts as saved.
 
 For a synced name, step 1 issues `ck-secret-delete-statement/v2`: the same
 `request_id`, `member_id`, `secret` and `request_expires_at_ms` as v1, plus
-the exact reviewed `items` and `all_computers: true`. A name whose versions all hold
+the exact reviewed `items` and `all_computers: true`. Compare only `item_id` and `version`
+from each `sync.items` entry, not `owner`, `in_use` or `created_at_ms`. This includes a
+synced `local_program` password in `secrets`: the deletion covers all copies of that
+password, not same-named passwords in `programs_elsewhere`. A name whose versions all hold
 the same value gets a statement naming every version, and its signed answer can be
 `granted`. The v1 statement continues unchanged
 for unsynced names. A v1 commit for a now-synced name is refused, even if it was

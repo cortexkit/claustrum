@@ -344,6 +344,43 @@ fn each_computer_keeps_its_own_password_of_the_same_name() {
     }
 }
 
+/// A password works on one computer, but its copies are synced. The delete statement
+/// names the local password's versions, not the owner or a namesake on another computer.
+#[test]
+fn a_synced_program_password_delete_names_only_the_local_versions() {
+    let (a, b) = pair("prepare-delete");
+    a.put("sudo", "password of a");
+    b.put("sudo", "password of b");
+    a.send(&b).unwrap();
+    b.send(&a).unwrap();
+    for vault in [&a, &b] {
+        let list = vault.list();
+        let own = &list["secrets"][0];
+        let items = own["sync"]["items"].as_array().unwrap();
+        assert_eq!(items.len(), 1);
+        let local = &items[0];
+        assert_eq!(local["owner"], vault.machine);
+        assert_ne!(
+            local["item_id"],
+            vault.copy()["sync"]["items"][0]["item_id"]
+        );
+        let request = vault
+            .store
+            .secret_desktop_delete_request("sudo", || NOW)
+            .unwrap();
+        let bytes = URL_SAFE_NO_PAD
+            .decode(request["statement_b64url"].as_str().unwrap())
+            .unwrap();
+        let statement: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(statement["v"], "ck-secret-delete-statement/v2");
+        assert_eq!(statement["all_computers"], true);
+        assert_eq!(
+            statement["items"],
+            json!([{"item_id":local["item_id"], "version":local["version"]}])
+        );
+    }
+}
+
 /// Released apps draw a card for every computer in `other_computers`, so a password without a
 /// permission must not put one there.
 #[test]

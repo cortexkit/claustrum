@@ -893,7 +893,7 @@ fn prompt_material(kind: &str) -> Result<Material, CliError> {
     let interactive = std::io::stdin().is_terminal();
     let prompt = |label: &str, secret: bool| -> Result<String, CliError> {
         if interactive && secret {
-            return super::browser_login::password(&dialoguer::theme::SimpleTheme, label, true)
+            return crate::browser_login::password(&dialoguer::theme::SimpleTheme, label, true)
                 .map_err(|_| CliError::Usage("cannot read from the terminal".into()));
         }
         eprint!("{label}: ");

@@ -408,21 +408,22 @@ pub(super) fn pasted_lines() -> PastedLines {
         };
     }
     let interruptible = stdin_can_be_polled();
-    let reader = std::thread::spawn(move || loop {
-        if tx.is_closed() {
-            break;
-        }
-        if interruptible && !stdin_has_input(STDIN_POLL_MS) {
-            continue;
-        }
-        let line = match read_pasted_line() {
-            Ok(Some(line)) => Ok(line),
-            Ok(None) => break,
-            Err(error) => Err(error),
-        };
-        let failed = line.is_err();
-        if tx.blocking_send(line).is_err() || failed {
-            break;
+    let reader = std::thread::spawn(move || {
+        let mut typed = Vec::new();
+        while !tx.is_closed() {
+            if interruptible && !stdin_has_input(STDIN_POLL_MS) {
+                continue;
+            }
+            let line = match read_pasted_piece(&mut typed) {
+                Ok(Pasted::Part) => continue,
+                Ok(Pasted::Line(line)) => Ok(line),
+                Ok(Pasted::End) => break,
+                Err(error) => Err(error),
+            };
+            let failed = line.is_err();
+            if tx.blocking_send(line).is_err() || failed {
+                break;
+            }
         }
     });
     PastedLines {
@@ -522,9 +523,42 @@ impl Drop for HiddenPaste {
     }
 }
 
-fn read_pasted_line() -> std::io::Result<Option<String>> {
-    let mut line = String::new();
-    Ok((std::io::stdin().read_line(&mut line)? != 0).then_some(line))
+enum Pasted {
+    /// Not a whole line yet.
+    Part,
+    Line(String),
+    End,
+}
+
+/// Add what stdin has now to `typed`, with at most one read. A terminal can hand over a
+/// line without its end: Ctrl-D does that. A second read would then wait for the person,
+/// and nothing could interrupt it.
+fn read_pasted_piece(typed: &mut Vec<u8>) -> std::io::Result<Pasted> {
+    use std::io::{BufRead, Error, ErrorKind};
+    let mut stdin = std::io::stdin().lock();
+    let piece = match stdin.fill_buf() {
+        Ok(piece) => piece,
+        Err(error) if error.kind() == ErrorKind::Interrupted => return Ok(Pasted::Part),
+        Err(error) => return Err(error),
+    };
+    let whole = if piece.is_empty() {
+        if typed.is_empty() {
+            return Ok(Pasted::End);
+        }
+        true
+    } else {
+        let end = piece.iter().position(|byte| *byte == b'\n');
+        let used = end.map_or(piece.len(), |end| end + 1);
+        typed.extend_from_slice(&piece[..used]);
+        stdin.consume(used);
+        end.is_some()
+    };
+    if !whole {
+        return Ok(Pasted::Part);
+    }
+    String::from_utf8(std::mem::take(typed))
+        .map(Pasted::Line)
+        .map_err(|_| Error::new(ErrorKind::InvalidData, "the input is not valid UTF-8"))
 }
 
 pub async fn read_callback(

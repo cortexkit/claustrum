@@ -2245,7 +2245,7 @@ mod github_app_store;
 pub use github_app_store::{
     check_github_app_companion_id, is_github_app_companion_id, GitHubAppAttestation,
     GitHubAppCreation, GitHubAppForAgent, GitHubAppInstallMaterial, GitHubAppRelay,
-    GitHubAppRelayError, ListedGitHubApp, WebhookRotation,
+    GitHubAppRelayError, ListedGitHubApp, WaitingGitHubApp, WebhookRotation,
 };
 
 #[path = "store_installation_token.rs"]

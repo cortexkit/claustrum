@@ -1567,6 +1567,11 @@ impl RefreshEngine {
         self.inflight_lock(credential_id).lock_owned().await
     }
 
+    /// The same lock for work that can be done later: `None` if anyone has it now.
+    pub fn try_admin_lock(&self, credential_id: &str) -> Option<tokio::sync::OwnedMutexGuard<()>> {
+        self.inflight_lock(credential_id).try_lock_owned().ok()
+    }
+
     /// Look up or create the single-flight lock for a credential.
     fn inflight_lock(&self, credential_id: &str) -> Arc<tokio::sync::Mutex<()>> {
         let mut map = self.inflight.lock().unwrap_or_else(|p| p.into_inner());

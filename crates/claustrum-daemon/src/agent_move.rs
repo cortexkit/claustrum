@@ -132,14 +132,16 @@ pub(super) async fn serve(
     } else {
         let moves = &admin.github_relay().1.agent_app_writes;
         let door = Engram(admin.home().outbound());
-        dispatch(
+        let answer = dispatch(
             &frame.body,
             surface.store(),
             &surface.policy_tokens,
             moves,
             &door,
         )
-        .await
+        .await;
+        moves.announce_move();
+        answer
     };
     let (kind, body) = match answer {
         Ok(reply) => (FrameType::Response, json!({"result":reply})),

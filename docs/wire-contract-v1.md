@@ -9631,6 +9631,12 @@ use `v: 1` and create a Fonso’s GitHub App or manage its webhook relay:
 | `admin.github_app_relay_retry` | `slug` | `{slug}` |
 | `admin.github_app_webhook_rotate` | `slug` | `{slug, repeated_put}` |
 
+The running vault repeats the install check by itself for each App that waits for its
+installation: every minute in the first hour after the creation, every ten minutes in the
+first day, every hour in the first week, and once at each start. It records the same
+`github_app.installed` audit row, with the actor `vault`, and the same identity. A caller
+doesn't have to keep asking.
+
 Prepare writes nothing. It refuses `agent_invalid` unless `agent` is `agent_`
 followed by 8 or 16 lowercase hexadecimal digits, and `policy_unavailable` if it
 cannot load the embedded vocabulary. For a Fonso without an App, it also refuses

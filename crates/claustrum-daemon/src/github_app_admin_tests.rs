@@ -26,6 +26,9 @@ mod installation_tests;
 #[path = "github_app_identity_tests.rs"]
 mod identity_tests;
 
+#[path = "github_app_install_watch_tests.rs"]
+mod install_watch_tests;
+
 const SEED: u8 = 196;
 const ACCOUNT: &str = "01K00000000000000000000080";
 const KEY: &str = "01MCC5RM006NDK01XD1WTB7Z1P";

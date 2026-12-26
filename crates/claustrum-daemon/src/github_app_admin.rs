@@ -38,6 +38,9 @@ mod identity;
 pub(super) use identity::{clear_after_removal, RemovedApp};
 use identity::{record_entorhinal_identity, replaceable_app};
 
+#[path = "github_app_install_watch.rs"]
+mod install_watch;
+
 const RELAY_OPEN_URL: &str = "https://hooks.cortexkit.io/v1/relay/github-apps/slots";
 const RELAY_WEBHOOK_BASE: &str = "https://hooks.cortexkit.io/v1/github/apps";
 const MAX_RELAY_REPLY_BYTES: usize = 8 * 1024;

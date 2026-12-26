@@ -966,10 +966,12 @@ limited GitHub tokens for the bot. After creation, the command opens GitHub's in
 page and waits for GitHub to confirm the installation. `--no-browser` prints
 the creation link and the install link without opening them. Choose **Only select repositories** when
 installing. The App is hidden from other modules until this step finishes;
-`ck auth list` shows it as **waiting for install**. If the command times out or
-is interrupted, re-run the same command for the same Fonso. It won't create a
-second App. It also records (or retries recording) the installed App as the
-Fonso's GitHub identity in Agents and Projects. A failure there does not undo the
+`ck auth list` shows it as **waiting for install**. The command waits five minutes. If you
+install the App later, the running vault notices it by itself: it looks every minute in the
+first hour after the creation, every ten minutes in the first day and every hour in the first
+week. After that it looks once at each start. To check at once, re-run the same command for the same Fonso. It won't create a
+second App. Both the vault and the command also record the installed App as the
+Fonso's GitHub identity in Agents and Projects, and try again if that isn't reachable. A failure there does not undo the
 installation.
 
 A new App can take the place of the Fonso's earlier one, for example after you removed

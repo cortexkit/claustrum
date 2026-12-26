@@ -438,8 +438,9 @@ pub(super) fn prepare(
 ///
 /// The card of a head (`prepared`) has its lasting permissions prepared when it is filed. "For
 /// an hour" is one of them, and that hour begins at the filing. After it, the card would still
-/// offer a choice that gives nothing. Such a card can wait for a day once "for an hour" is a
-/// local choice too, which begins with the yes like "once" and "for a day".
+/// offer a choice that gives nothing. "Once" and "for a day" need no prepared permission: the
+/// person's device signs their time, which begins with the yes. When "for an hour" works like
+/// them, this card can wait for a day too.
 fn card_lifetime_ms(local_program: bool, prepared: bool) -> i64 {
     if local_program || prepared {
         SECRET_PENDING_LIFETIME_LIMIT_MS

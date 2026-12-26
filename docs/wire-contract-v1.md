@@ -6926,8 +6926,8 @@ program such as `sudo`.
 - *Why a card with lasting permissions ends after ten minutes.* The vault prepares the signed
   record of each lasting choice when it files the card, and "For an hour" is one of them. Its
   hour begins at the filing, so an hour later the card would offer a choice that gives nothing.
-  These cards can wait for a day when "For an hour" is a local choice too, which begins with the
-  yes. That isn't built yet.
+  "Once" and "For a day" have no prepared record: the device signs their time with the yes. These
+  cards can wait for a day when "For an hour" works in the same way. That isn't built yet.
 - *`secret-card-day/v1`.* In forwarded mode the calling module files the card. A module declares
   the capability in `capabilities.provides` when that card stays open after the call has ended.
   An older module withdraws its card then. Approvals knows the withdrawn card by the request's

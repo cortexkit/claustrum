@@ -472,7 +472,12 @@ mod tests {
             assert!(stops_at_its_end(Some(id), false), "{id}");
         }
         // An operator may have stored a Claude token under a name of their own.
-        for id in ["oauth:anthropic", "oauth:anthropic:work", "oauth:devinci", "old"] {
+        for id in [
+            "oauth:anthropic",
+            "oauth:anthropic:work",
+            "oauth:devinci",
+            "old",
+        ] {
             assert!(!stops_at_its_end(Some(id), false), "{id}");
         }
         assert!(!stops_at_its_end(None, false));

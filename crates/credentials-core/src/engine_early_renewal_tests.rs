@@ -79,12 +79,9 @@ impl Rig {
 
     /// A read that must be answered without waiting for the provider.
     async fn read_at_once(&self, min_ttl_ms: Option<i64>) -> GetWithRefreshStatus {
-        at_once(
-            self.engine
-                .get_with_refresh_status(ID, min_ttl_ms, false),
-        )
-        .await
-        .unwrap()
+        at_once(self.engine.get_with_refresh_status(ID, min_ttl_ms, false))
+            .await
+            .unwrap()
     }
 
     /// The stored login is exactly as it was: the old token, active, no open intent.

@@ -536,7 +536,9 @@ fn a_login_that_cannot_be_renewed_needs_a_sign_in_from_its_end_and_not_before() 
         ("digitalocean", "oauth:digitalocean:work"),
     ] {
         let (_root, store) = tmp_store(59);
-        store.create(id, &login_without_renewal(adapter, END)).unwrap();
+        store
+            .create(id, &login_without_renewal(adapter, END))
+            .unwrap();
         assert_eq!(store.meta(id).unwrap().token_ends_at_ms, Some(END), "{id}");
 
         let before = store.health_snapshot_at(END - 1);
@@ -584,7 +586,11 @@ fn logins_stored_before_the_vault_kept_end_dates_get_theirs_once() {
     mcp.resource = Some("https://mcp.example.test/mcp".into());
     let logins = [
         ("oauth:anthropic:year", long_lived_record(END), Some(END)),
-        ("oauth:devin", login_without_renewal("devin", END + 1), Some(END + 1)),
+        (
+            "oauth:devin",
+            login_without_renewal("devin", END + 1),
+            Some(END + 1),
+        ),
         (
             "oauth:digitalocean",
             login_without_renewal("digitalocean", END + 2),
@@ -592,7 +598,11 @@ fn logins_stored_before_the_vault_kept_end_dates_get_theirs_once() {
         ),
         ("oauth:mcp:mcp.example.test", mcp, Some(END + 3)),
         ("oauth:anthropic:renewed", oauth_record(), None),
-        ("oauth:devin:damaged", login_without_renewal("devin", END), None),
+        (
+            "oauth:devin:damaged",
+            login_without_renewal("devin", END),
+            None,
+        ),
     ];
     for (id, record, _) in &logins {
         store.create(id, record).unwrap();

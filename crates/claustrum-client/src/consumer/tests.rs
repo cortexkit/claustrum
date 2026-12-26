@@ -625,10 +625,12 @@ async fn with_one_credit_the_second_call_waits_for_the_first_answer() {
         })
         .await;
         assert!(!arrived, "the route has no credit for a second request");
-        rig.reply(&first, FrameType::Response, served(b"first")).await;
+        rig.reply(&first, FrameType::Response, served(b"first"))
+            .await;
         let (second, body) = rig.next().await;
         assert_eq!(body, credential_get_scoped_request("second", None));
-        rig.reply(&second, FrameType::Response, served(b"second")).await;
+        rig.reply(&second, FrameType::Response, served(b"second"))
+            .await;
     };
     let (first, second, ()) = tokio::join!(
         resolver.get_scoped("first"),
@@ -678,7 +680,8 @@ async fn a_dead_route_with_two_calls_is_replaced_once_and_nothing_else_is_sent_a
         let (again, body) = rig.next().await;
         assert_eq!(body, credential_get_request("handle", None, false));
         assert_ne!(again.header.channel, read.header.channel);
-        rig.reply(&again, FrameType::Response, served(b"read")).await;
+        rig.reply(&again, FrameType::Response, served(b"read"))
+            .await;
         again.header.channel
     };
     let (read, (), channel) = tokio::join!(read, seal, server);
@@ -691,7 +694,8 @@ async fn a_dead_route_with_two_calls_is_replaced_once_and_nothing_else_is_sent_a
             "the seal must not be sent again"
         );
         assert_eq!(frame.header.channel, channel);
-        rig.reply(&frame, FrameType::Response, served(b"barrier")).await;
+        rig.reply(&frame, FrameType::Response, served(b"barrier"))
+            .await;
     });
     assert_eq!(barrier.unwrap().expose(), b"barrier");
     assert_eq!(rig.route_opens.len(), 2, "exactly one replacement route");
@@ -724,7 +728,8 @@ async fn a_cancelled_call_leaves_the_other_call_and_the_route_alone() {
     let (next, ()) = tokio::join!(resolver.get_scoped("next"), async {
         let (frame, body) = rig.next().await;
         assert_eq!(body, credential_get_scoped_request("next", None));
-        rig.reply(&frame, FrameType::Response, served(b"next")).await;
+        rig.reply(&frame, FrameType::Response, served(b"next"))
+            .await;
     });
     assert_eq!(next.unwrap().expose(), b"next");
     assert_eq!(rig.route_opens.len(), 1);

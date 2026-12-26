@@ -81,8 +81,8 @@ use crate::store::{
 
 #[path = "engine_renewals.rs"]
 mod renewals;
-use renewals::{RenewedRow, Renewals};
 pub use renewals::EARLY_RENEWAL_LIMIT_MS;
+use renewals::{Renewals, RenewedRow};
 #[path = "engine_rate_limits.rs"]
 mod rate_limits;
 use rate_limits::{RateLimits, RenewalHttp};
@@ -797,14 +797,7 @@ impl RefreshEngine {
         tokio::spawn(async move {
             let _guard = guard;
             engine
-                .get_locked(
-                    &id,
-                    flight,
-                    settings_read,
-                    min_ttl_ms,
-                    renew,
-                    profile,
-                )
+                .get_locked(&id, flight, settings_read, min_ttl_ms, renew, profile)
                 .await
         })
         .await

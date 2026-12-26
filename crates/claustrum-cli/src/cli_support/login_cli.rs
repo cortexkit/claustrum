@@ -464,9 +464,7 @@ fn pick_login_interactively(
     let combined_rows = login_picker_rows();
     let items: Vec<String> = combined_rows
         .iter()
-        .map(|(_key, name, default_id)| {
-            picker_line(name, &provider_logins(&inventory, default_id))
-        })
+        .map(|(_key, name, default_id)| picker_line(name, &provider_logins(&inventory, default_id)))
         .collect();
 
     let theme = ColorfulTheme::default();
@@ -1800,7 +1798,10 @@ mod login_regressions {
         assert_eq!(
             account_choices(
                 "apikey:xai",
-                &[("apikey:xai", "active"), ("apikey:xai:work", "needs_reauth")]
+                &[
+                    ("apikey:xai", "active"),
+                    ("apikey:xai:work", "needs_reauth")
+                ]
             )[1..],
             [
                 "Replace apikey:xai  ● logged in (re-login; keeps its handles)",

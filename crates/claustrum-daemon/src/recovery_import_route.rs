@@ -1885,10 +1885,7 @@ mod daemon_tests {
             let mut hooks = ConfirmHooks::default();
             hooks.after_stage = Some(Box::new(move |_| {
                 PRUNE_SUBSCRIBER.with(|slot| {
-                    assert!(slot
-                        .borrow_mut()
-                        .replace(logs.on_this_thread())
-                        .is_none());
+                    assert!(slot.borrow_mut().replace(logs.on_this_thread()).is_none());
                 })
             }));
             (

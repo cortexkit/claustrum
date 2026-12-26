@@ -28,13 +28,13 @@ use std::path::Path;
 #[cfg(feature = "transport")]
 use std::path::PathBuf;
 use std::pin::Pin;
+#[cfg(all(test, feature = "transport"))]
+use std::sync::Mutex;
 #[cfg(feature = "transport")]
 use std::sync::{
     atomic::{AtomicU64, Ordering},
     Arc,
 };
-#[cfg(all(test, feature = "transport"))]
-use std::sync::Mutex;
 #[cfg(feature = "transport")]
 use std::time::Duration;
 
@@ -2239,9 +2239,8 @@ fn decode_optional_allowance(row: &Value) -> Result<Option<ChargeAllowance>, Str
     let Some(allowance) = row.get("charge_allowance").filter(|value| !value.is_null()) else {
         return Ok(None);
     };
-    let member = |name| {
-        listing_string(allowance, name).map_err(|error| format!("charge_allowance.{error}"))
-    };
+    let member =
+        |name| listing_string(allowance, name).map_err(|error| format!("charge_allowance.{error}"));
     Ok(Some(ChargeAllowance {
         amount: member("amount")?,
         unit: member("unit")?,
@@ -3434,7 +3433,8 @@ mod tests {
                         route_channel: CHANNEL,
                         route_epoch: EPOCH,
                         next_corr: 1,
-                    }) as Box<dyn CredentialConsumerConnection>)
+                    })
+                        as Box<dyn CredentialConsumerConnection>)
                 })
             }
         }
@@ -3473,8 +3473,10 @@ mod tests {
             true
         });
 
-        let target =
-            LiveCredentialGetTarget::new(Arc::new(SocketConnector(address)), CREDENTIAL_CALL_DEADLINE);
+        let target = LiveCredentialGetTarget::new(
+            Arc::new(SocketConnector(address)),
+            CREDENTIAL_CALL_DEADLINE,
+        );
         tokio::select! {
             biased;
             result = target.credential_list_scoped() => panic!("half a reply answered: {result:?}"),

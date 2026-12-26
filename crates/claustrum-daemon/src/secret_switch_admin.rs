@@ -244,11 +244,7 @@ impl AdminSurface {
         self.fleet_machine.clone()
     }
 
-    async fn switch_preflight(
-        &self,
-        confirmed: BTreeSet<String>,
-        deadline: Instant,
-    ) -> Preflight {
+    async fn switch_preflight(&self, confirmed: BTreeSet<String>, deadline: Instant) -> Preflight {
         let readiness = preflight::gather(preflight::Inputs {
             store: Arc::clone(self.engine.store()),
             outbound: self.home.outbound(),

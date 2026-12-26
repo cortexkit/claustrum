@@ -66,8 +66,12 @@ fn check_route_open() {
                 }
                 "route.open" => {
                     assert_eq!(body["op"], expected);
-                    let mut keys: Vec<_> =
-                        body.as_object().unwrap().keys().map(String::as_str).collect();
+                    let mut keys: Vec<_> = body
+                        .as_object()
+                        .unwrap()
+                        .keys()
+                        .map(String::as_str)
+                        .collect();
                     keys.sort_unstable();
                     assert_eq!(
                         keys,

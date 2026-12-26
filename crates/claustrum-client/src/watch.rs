@@ -155,9 +155,8 @@ impl WatchTracker {
         if self.closed && !self.awaiting_list {
             return WatchAction::Stop;
         }
-        let unexplained = !self.closed
-            && !self.notices
-            && error.class == CredentialErrorClass::CredentialAbsent;
+        let unexplained =
+            !self.closed && !self.notices && error.class == CredentialErrorClass::CredentialAbsent;
         self.closed = true;
         self.awaiting_list = unexplained;
         if unexplained {

@@ -132,9 +132,9 @@ impl Renewals {
     /// Claim the one early renewal a login may have at a time, or `None` when it has one
     /// already or the vault is stopping.
     pub(super) fn claim_early(self: &Arc<Self>, credential_id: &str) -> Option<EarlyClaim> {
-        let claimed = self
-            .0
-            .send_if_modified(|state| !state.closed && state.early.insert(credential_id.to_owned()));
+        let claimed = self.0.send_if_modified(|state| {
+            !state.closed && state.early.insert(credential_id.to_owned())
+        });
         claimed.then(|| EarlyClaim {
             renewals: Arc::clone(self),
             credential_id: credential_id.to_owned(),

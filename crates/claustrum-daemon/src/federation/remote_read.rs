@@ -1378,10 +1378,7 @@ impl RemoteReader {
         home_busy: &AtomicBool,
     ) -> Fetched {
         let (id, home) = (&record.credential_id, &record.home_member);
-        match self
-            .fetch_inner(id, home, demand, budget, home_busy)
-            .await
-        {
+        match self.fetch_inner(id, home, demand, budget, home_busy).await {
             Ok(reply) => Fetched::Token(Arc::new(reply)),
             Err(failure) => Fetched::Failed(failure),
         }

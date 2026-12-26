@@ -584,7 +584,10 @@ async fn assert_logs_redacted(logs: &CapturedLogs) {
         true,
     );
     assert_refused(refused.call(OPEN).await, "relay_unavailable/transient");
-    logs.assert_never_logged("account worker exchange refused permanently", private_texts());
+    logs.assert_never_logged(
+        "account worker exchange refused permanently",
+        private_texts(),
+    );
 }
 
 #[tokio::test]

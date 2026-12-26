@@ -815,10 +815,7 @@ fn an_answer_by_a_device_that_the_key_book_lists_as_removed_is_void() {
         let (_root, store, id, statement) = filed_card(&format!("fleet-ssh-book-{label}"));
         let answer = envelope(&id, &statement, "once", &approver_fingerprint());
         feed(&store, allow_record("card-1", &answer));
-        assert!(
-            store.fleet_card_answers_unverified(NOW).unwrap(),
-            "{label}"
-        );
+        assert!(store.fleet_card_answers_unverified(NOW).unwrap(), "{label}");
         assert_eq!(
             count(
                 &store,

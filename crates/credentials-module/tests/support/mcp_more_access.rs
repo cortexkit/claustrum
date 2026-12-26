@@ -10,9 +10,9 @@ use subc_protocol::peer::RouteBindPeer;
 use super::mcp_tests::{
     client_document_reply, document_discovery_replies, provider_reply, sign_in_replies,
 };
-use credentials_core::test_support::log_capture::{log_a_failed_refresh, CapturedLogs};
 use super::*;
 use crate::operator_op_tests::desktop_samples::sample;
+use credentials_core::test_support::log_capture::{log_a_failed_refresh, CapturedLogs};
 
 const RESOURCE: &str = "https://mcp.example.test/team/mcp";
 const ISSUER: &str = "https://issuer.example.test";

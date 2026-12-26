@@ -24,7 +24,9 @@ use tracing::subscriber::Interest;
 use tracing::{Event, Level, Metadata, Subscriber};
 
 use crate::engine::RefreshEngine;
-use crate::refresh_adapters::{fixture::FixtureTransport, registered_refresh_adapters, RefreshError};
+use crate::refresh_adapters::{
+    fixture::FixtureTransport, registered_refresh_adapters, RefreshError,
+};
 use crate::store::EncryptedStore;
 
 /// One logged event. The fields are in the order of the statement, `message` among them.

@@ -717,15 +717,13 @@ pub(crate) async fn gather(inputs: Inputs<'_>) -> Readiness<'_> {
         observed_at_ms: wall_ms(),
     });
     let devices = match inputs.next_read() {
-        Some((outbound, budget)) => {
-            federation::callosum_lookup(
-                Some(outbound),
-                PAIRED_DEVICES_READ,
-                Instant::now() + budget,
-            )
-            .await
-            .ok()
-        }
+        Some((outbound, budget)) => federation::callosum_lookup(
+            Some(outbound),
+            PAIRED_DEVICES_READ,
+            Instant::now() + budget,
+        )
+        .await
+        .ok(),
         None => None,
     }
     .as_ref()

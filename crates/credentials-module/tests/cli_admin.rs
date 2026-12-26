@@ -1285,7 +1285,10 @@ fn usable_reports_an_unsupported_refresh_adapter_separately() {
         .lines()
         .any(|line| line.contains("oauth:known") && line.contains("refreshes on next get")));
     // These two providers never renew a login: its end is no fault of the configuration.
-    for (id, provider) in [("oauth:digitalocean", "digitalocean"), ("oauth:devin", "devin")] {
+    for (id, provider) in [
+        ("oauth:digitalocean", "digitalocean"),
+        ("oauth:devin", "devin"),
+    ] {
         let line = stdout.lines().find(|line| line.contains(id)).unwrap();
         assert!(
             line.ends_with(&format!(

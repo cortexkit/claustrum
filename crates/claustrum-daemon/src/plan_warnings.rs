@@ -92,17 +92,9 @@ mod tests {
         warnings.report(&ultra);
         assert_eq!(warned(&capture).len(), 1);
         warnings.report(&ultra);
-        assert_eq!(
-            warned(&capture).len(),
-            1,
-            "duplicate must log nothing"
-        );
+        assert_eq!(warned(&capture).len(), 1, "duplicate must log nothing");
         warnings.report(&observation("oauth:anthropic:x", "default_claude_future"));
-        assert_eq!(
-            warned(&capture).len(),
-            2,
-            "a different string logs again"
-        );
+        assert_eq!(warned(&capture).len(), 2, "a different string logs again");
         warnings.report(&observation("oauth:anthropic:y", "default_claude_ultra"));
         let events = warned(&capture);
         assert_eq!(

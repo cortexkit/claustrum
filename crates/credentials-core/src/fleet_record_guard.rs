@@ -19,6 +19,7 @@ use crate::store::fleet_records::{
     FleetRecordTransaction, HeldRecord, HoldOutcome, RecordAnswer, RecordKey, RecordPhase,
     SecretCatchUpStatus, StoredAction,
 };
+use crate::store::sha256_hex_of_bytes;
 use crate::{EncryptedStore, StoreOpError};
 
 mod delivery;
@@ -219,15 +220,28 @@ impl FleetRecordGuard {
             Ok(delivery) => delivery,
             Err(code) => return Ok(answer(code)),
         };
+        let container_hash = sha256_hex_of_bytes(bytes);
+        // A lazy KeyBook read can finish after a timely receipt's deadline.
         let mut received_at = None;
         let mut run = |keys| {
             self.transact(store, sink, &now_ms, keys, |tx, env, loaded, dispatch| {
-                if let Some(route) = off_target::classify(&incoming, env.machine) {
-                    return off_target::deliver(tx, env, &incoming, bytes, route, loaded);
-                }
                 let key = &incoming.header.key;
+                if let Some(route) = off_target::classify(&incoming, env.machine) {
+                    let step = off_target::deliver(tx, env, &incoming, bytes, route, loaded)?;
+                    if matches!(step, Step::Done(..)) {
+                        tx.forget_unheld_arrival(key, &container_hash)?;
+                    }
+                    return Ok(step);
+                }
+                let arrived_at = match received_at {
+                    Some(at) => at,
+                    None => {
+                        *received_at.insert(tx.record_arrival(&container_hash)?.unwrap_or(env.now))
+                    }
+                };
                 match delivery::replay(tx, key)? {
                     Some(delivery::Replay::Conflict) => {
+                        tx.forget_unheld_arrival(key, &container_hash)?;
                         return Ok(Step::Done(answer("record_conflict"), None));
                     }
                     Some(delivery::Replay::Settled) => {
@@ -237,13 +251,15 @@ impl FleetRecordGuard {
                             row = tx.held(key)?.ok_or(rusqlite::Error::InvalidQuery)?;
                         }
                         let batch = dispatch.plan_redelivery(tx, env.fleet, &row, bytes)?;
+                        tx.forget_unheld_arrival(key, &container_hash)?;
                         return Ok(Step::Done(row.answer, batch));
                     }
                     None => {}
                 }
-                let payload = match incoming.stage_one(env) {
-                    Ok(payload) => payload,
+                match incoming.stage_one(env) {
+                    Ok(_) => {}
                     Err(code) => {
+                        tx.forget_unheld_arrival(key, &container_hash)?;
                         let reply = answer(code);
                         if code == "display_mismatch" {
                             if let Some(held) = tx.containers(key)?.first() {
@@ -256,24 +272,13 @@ impl FleetRecordGuard {
                         }
                         return Ok(Step::Done(reply, None));
                     }
-                };
-                let first_late = if payload.as_ref().is_some_and(secret_delivery::is_secret) {
-                    // A lazy KeyBook read can finish after a timely receipt's deadline.
-                    let now = *received_at.get_or_insert(env.now);
-                    incoming
-                        .header
-                        .deliver_until_ms
-                        .is_some_and(|end| now > end)
-                        && !env.accepted_before(key)
-                        && tx.held(key)?.is_none()
-                } else {
-                    false
-                };
+                }
                 let gate = effect::fleet_gate(env.fleet, &incoming.header.fleet_id);
                 if gate.is_none() && !loaded {
                     return Ok(Step::NeedKeys);
                 }
-                let HoldOutcome::Held { container_hash } = tx.hold(
+                let first = tx.held(key)?.is_none();
+                let HoldOutcome::Held { .. } = tx.hold(
                     &incoming.header,
                     bytes,
                     &answer(gate.unwrap_or("keybook_unavailable")),
@@ -281,7 +286,12 @@ impl FleetRecordGuard {
                 else {
                     return Err(rusqlite::Error::InvalidQuery);
                 };
-                let reply = delivery::settle_held(tx, key, env, Some(&container_hash), first_late)?
+                let delivered = delivery::Delivered {
+                    hash: &container_hash,
+                    arrived_at,
+                    first,
+                };
+                let reply = delivery::settle_held(tx, key, env, Some(delivered))?
                     .ok_or(rusqlite::Error::InvalidQuery)?;
                 effect::accepted_answers(tx, env)?;
                 let reply = if matches!(
@@ -347,9 +357,10 @@ impl FleetRecordGuard {
                     .filter(|row| row.phase == RecordPhase::Held)
                 {
                     if delivery::replay(tx, &row.header.key)?.is_none() {
-                        delivery::settle_held(tx, &row.header.key, env, None, false)?;
+                        delivery::settle_held(tx, &row.header.key, env, None)?;
                     }
                 }
+                tx.count_kept_back_caught_up()?;
                 let effective = effect::accepted_answers(tx, env)?;
                 Ok(Step::Done(
                     effective,
@@ -492,6 +503,7 @@ impl FleetRecordGuard {
             let catch_up = tx.secret_catch_up_status()?;
             let fleet = tx.current_fleet()?;
             work.awaiting_catch_up = !fleet.is_empty()
+                && !tx.caught_up_is_kept_back(&fleet)?
                 && (catch_up == SecretCatchUpStatus::Pending || tx.join_awaits_records(&fleet)?);
             work.retry |= !fleet.is_empty() && tx.has_off_target_containers(&fleet)?;
             let mut deadline = |time| {
@@ -524,6 +536,35 @@ impl FleetRecordGuard {
             Ok(work)
         })
     }
+}
+
+/// Write down that a grant arrived while this computer has no id yet, so that the vault can't
+/// check it or even tell whether it is meant for this computer. Its delivery window is judged by
+/// this moment when Connected Devices brings it again. Anything else leaves nothing behind.
+pub fn note_early_arrival(
+    store: &EncryptedStore,
+    bytes: &[u8],
+    now_ms: u64,
+) -> Result<(), StoreOpError> {
+    let Ok(delivery::Delivery {
+        record: cortexkit_fleet_records::Record::Grant(grant),
+        ..
+    }) = delivery::Delivery::decode(bytes)
+    else {
+        return Ok(());
+    };
+    if grant.issuer != "claustrum" || now_ms > grant.deliver_until_ms {
+        return Ok(());
+    }
+    let hash = sha256_hex_of_bytes(bytes);
+    // Connected Devices repeats the delivery, and only the first one has something to write.
+    if store
+        .with_fleet_record_read(|tx| tx.record_arrival(&hash))?
+        .is_none()
+    {
+        store.with_fleet_record_transaction(|tx| tx.note_record_arrival(&hash, &grant, now_ms))?;
+    }
+    Ok(())
 }
 
 fn vocabulary_support(vocabulary: &Vocabulary, action: &StoredAction) -> GithubActionSupport {

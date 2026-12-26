@@ -7,6 +7,8 @@ use serde_json::json;
 
 #[path = "approvals_list_replay_tests.rs"]
 mod approvals_list_replay_tests;
+#[path = "arrival_tests.rs"]
+mod arrival_tests;
 #[path = "flow_binding_tests.rs"]
 mod flow_binding_tests;
 #[path = "flow_pin_carry_tests.rs"]
@@ -15,6 +17,8 @@ mod flow_pin_carry_tests;
 mod install_revoke_tests;
 #[path = "join_keep_tests.rs"]
 mod join_keep_tests;
+#[path = "left_out_tests.rs"]
+mod left_out_tests;
 #[path = "off_target_tests.rs"]
 mod off_target_tests;
 #[path = "permission_row_tests.rs"]
@@ -371,7 +375,8 @@ async fn credential_vocabulary_precedes_preparation_and_unknown_actions_never_re
             restarted_guard.secret_action = Some(expanded);
             (5, ResultState::Refused, "not_prepared")
         } else {
-            (UNTIL + 1, ResultState::Expired, "expired")
+            // It came in time, so it waits for a version that knows the action.
+            (UNTIL + 1, ResultState::Waiting, "vocabulary_unknown")
         };
         recheck(&restarted_guard, &store, now, book.keys.clone()).await;
         assert_answer(
@@ -396,7 +401,7 @@ async fn credential_vocabulary_precedes_preparation_and_unknown_actions_never_re
 }
 
 #[tokio::test]
-async fn signer_refusals_are_per_container_and_late_secrets_have_no_effect() {
+async fn signer_refusals_are_per_container_and_late_or_unchecked_secrets_have_no_effect() {
     let (_dir, descriptor, mut store) = secret_rig();
     let signer = key(52);
     let removed = key(53);
@@ -439,10 +444,9 @@ async fn signer_refusals_are_per_container_and_late_secrets_have_no_effect() {
     );
 
     for (n, delivered_at, verifier, expected) in [
-        (91, 2, &empty, (ResultState::Expired, "expired")),
         (92, UNTIL + 1, &book, (ResultState::Refused, "window_ended")),
         (93, UNTIL + 1, &empty, (ResultState::Expired, "expired")),
-        (94, 2, &empty, (ResultState::Expired, "expired")),
+        (94, 2, &empty, (ResultState::Waiting, "signer_unknown")),
     ] {
         let mut input = secret_input(n);
         input.replaces = vec![id(90)];
@@ -453,13 +457,7 @@ async fn signer_refusals_are_per_container_and_late_secrets_have_no_effect() {
         if delivered_at <= UNTIL {
             assert_answer(initial, ResultState::Waiting, "signer_unknown");
             store = restart(store, &descriptor);
-            recheck(
-                &guard,
-                &store,
-                UNTIL + 1,
-                if n == 91 { book.keys.clone() } else { vec![] },
-            )
-            .await;
+            recheck(&guard, &store, UNTIL + 1, vec![]).await;
         } else {
             assert_answer(initial, expected.0, expected.1);
         }
@@ -744,7 +742,7 @@ async fn pinned_decoder_refuses_invalid_secret_shapes_before_loading_keys() {
 }
 
 #[tokio::test]
-async fn secret_received_in_time_expires_if_verification_runs_after_the_deadline() {
+async fn secret_received_in_time_applies_if_verification_runs_after_the_deadline() {
     let (_dir, _, store) = secret_rig();
     let signer = key(52);
     let guard = FleetRecordGuard::new(MACHINE.into());
@@ -769,6 +767,5 @@ async fn secret_received_in_time_expires_if_verification_runs_after_the_deadline
         )
         .await
         .unwrap();
-    assert_answer(result, ResultState::Expired, "expired");
-    assert_no_effect(&store, &record);
+    assert_eq!(result, applied());
 }

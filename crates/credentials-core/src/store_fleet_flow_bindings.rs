@@ -10,7 +10,7 @@ use super::{sql_i64, FleetRecordTransaction};
 use crate::agent_secret::FlowIdentity;
 
 /// A flow preparation that can still be delivered: active, not cancelled, and inside its
-/// delivery window.
+/// delivery window, or delivered in time and still waiting for its check.
 pub(crate) struct ActiveFlowPreparation {
     pub record_id: String,
     pub binding_name: String,
@@ -49,14 +49,16 @@ impl FleetRecordTransaction<'_, '_> {
         install_id: Option<&str>,
         now: u64,
     ) -> rusqlite::Result<Vec<ActiveFlowPreparation>> {
-        let mut stmt = self.tx.prepare(
+        let mut stmt = self.tx.prepare(concat!(
             "SELECT record_id, binding_name, resolved_provider, payload FROM secret_prepared_records p
              WHERE active = 1 AND flow_install_id IS NOT NULL
-               AND (?1 IS NULL OR flow_install_id = ?1) AND deliver_until_ms >= ?2
+               AND (?1 IS NULL OR flow_install_id = ?1) AND (deliver_until_ms >= ?2 OR ",
+            prepared_record_waits!("p"),
+            ")
                AND NOT EXISTS (SELECT 1 FROM secret_prepared_cancellations c
                                WHERE c.record_id = p.record_id)
              ORDER BY record_id",
-        )?;
+        ))?;
         let rows = stmt
             .query_map(params![install_id, sql_i64(now)?], |r| {
                 Ok((

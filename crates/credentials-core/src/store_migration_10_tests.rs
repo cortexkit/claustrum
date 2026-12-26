@@ -1792,6 +1792,7 @@ fn remove_fleet_record_and_charge_basis_additions(tables: &mut TableRows) {
         "fleet_join_cards",
         "fleet_join_keep",
         "fleet_peer_key_versions",
+        "fleet_record_arrivals",
         "fleet_record_containers",
         "fleet_record_removals",
         "fleet_local_revoke_intents",

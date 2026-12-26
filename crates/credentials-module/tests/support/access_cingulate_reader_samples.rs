@@ -193,6 +193,7 @@ impl Answers {
                 ],
                 self_app: None,
                 removed_from_account: false,
+                left_out: Default::default(),
             },
             paired_boxes: Default::default(),
             peer_versions: vec![],

@@ -169,6 +169,7 @@ fn key_snapshot(now: u64) -> KeyBookSnapshot {
             devices: vec![],
             self_app: None,
             removed_from_account: false,
+            left_out: Default::default(),
         },
         paired_boxes: Default::default(),
         peer_versions: vec![],
@@ -303,6 +304,7 @@ fn desktop_key_recounts_after_last_seen_without_verifying_pre_removal_grants() {
                 fleet_since_ms: 10,
             }),
             removed_from_account: false,
+            left_out: Default::default(),
         },
         paired_boxes: Default::default(),
         peer_versions: Vec::new(),
@@ -723,6 +725,7 @@ fn peer_keybook_keeps_only_previously_seen_keys_of_still_listed_computers() {
                 devices: Vec::new(),
                 self_app: None,
                 removed_from_account: false,
+                left_out: Default::default(),
             },
             paired_boxes: boxes.clone(),
             peer_versions: versions.to_vec(),
@@ -1008,6 +1011,7 @@ async fn peer_signed_revoke_replay_uses_a_key_learned_after_delivery() {
             devices: Vec::new(),
             self_app: None,
             removed_from_account: false,
+            left_out: Default::default(),
         },
         paired_boxes: [OTHER.into()].into(),
         peer_versions: Vec::new(),
@@ -1314,6 +1318,7 @@ async fn accepted_grant_replays_after_desktop_key_replacement_without_reverifica
                     fleet_since_ms: when,
                 }),
                 removed_from_account: false,
+                left_out: Default::default(),
             },
             paired_boxes: Default::default(),
             peer_versions: vec![],
@@ -2857,9 +2862,10 @@ async fn app_resolution_uses_active_numeric_id_not_slug_and_rechecks_attestation
 }
 
 #[tokio::test]
-async fn deadline_is_checked_after_the_lazy_snapshot_returns() {
+async fn deadline_is_judged_by_the_arrival_and_not_by_the_end_of_the_lazy_snapshot() {
     let (_dir, _, store) = rig();
     fleet(&store, FLEET);
+    app(&store, "demo", "20418", Some(AGENT));
     let guard = FleetRecordGuard::new(MACHINE.into());
     let reports = Reports::default();
     let secret = key(3);
@@ -2884,7 +2890,7 @@ async fn deadline_is_checked_after_the_lazy_snapshot_returns() {
         )
         .await
         .unwrap();
-    assert_eq!(reply.reason, reason("window_ended"));
+    assert_eq!(reply, applied());
     assert_eq!(calls.get(), 1);
 }
 

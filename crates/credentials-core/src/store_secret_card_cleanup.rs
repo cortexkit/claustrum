@@ -10,6 +10,8 @@
 //! - The generation counters, one for each agent and secret. A counter that restarted would
 //!   give a new card the key of an old one, and Approvals would show the old card.
 //! - The newest head stamps, which refuse calls from an older session.
+//! - The card of a bot whose signed record still waits for its check. It says whether another
+//!   card has replaced it.
 //! - The durable removal queue (`grant_revoke_*`), which answers a repeated removal.
 //!
 //! An answer that arrives after a card is gone grants nothing, as after its deadline.
@@ -87,7 +89,16 @@ pub(super) fn step(tx: &Transaction<'_>, now: i64) -> rusqlite::Result<bool> {
         // Bot permission cards. The refusals a person gave are kept in their own table.
         "DELETE FROM bot_grant_proposals WHERE proposal_id IN (
              SELECT proposal_id FROM bot_grant_proposals
-             WHERE state NOT IN ('pending', 'filed') AND deliver_until_ms <= ?1 LIMIT ?2)",
+             WHERE state NOT IN ('pending', 'filed') AND deliver_until_ms <= ?1
+               AND NOT EXISTS (SELECT 1 FROM fleet_held_records h
+                               WHERE h.record_id = bot_grant_proposals.grant_id AND h.phase = 'held')
+             LIMIT ?2)",
+        // Grants that came before this computer had an id and that nobody brought again.
+        "DELETE FROM fleet_record_arrivals WHERE container_hash IN (
+             SELECT container_hash FROM fleet_record_arrivals a WHERE deliver_until_ms <= ?1
+               AND NOT EXISTS (SELECT 1 FROM fleet_record_containers c
+                               WHERE c.container_hash = a.container_hash)
+             LIMIT ?2)",
     ] {
         finished &= tx.execute(sql, params![before, limit])? < limit as usize;
     }

@@ -16,11 +16,13 @@ use super::{
 };
 use crate::store::{
     federation_store::{read_setting, write_setting_tx},
+    fleet_store::CURRENT_FLEET_SETTING,
     lost_cards::CardTable,
     read_schema_version, GrantCardFilingOutcome, OpenCard, FLEET_JOIN_SCHEMA_VERSION,
 };
 
-/// How long after the join the vault still asks. Then the list is deleted.
+/// How long the vault asks. Then the list is deleted. It counts from the first card that
+/// Approvals took, see [`list_ends_at`].
 pub const MAX_JOIN_KEEP_AGE_MS: i64 = 14 * 24 * 60 * 60 * 1_000;
 /// The pause after a card that ended without an answer.
 pub const MIN_JOIN_CARD_PAUSE_MS: i64 = 60 * 60 * 1_000;
@@ -106,7 +108,7 @@ pub enum JoinEvent {
     /// A card changed to this state: `filed`, `answered`, `declined`, `expired`, `failed` or
     /// `withdrawn`.
     Card { state: String, counts: JoinCounts },
-    /// Fourteen days passed without an answer.
+    /// The time to ask passed without an answer.
     ListDeleted { counts: JoinCounts },
 }
 
@@ -159,6 +161,40 @@ pub(in crate::store) struct AskedBot {
 
 fn schema_present(conn: &Connection) -> rusqlite::Result<bool> {
     Ok(read_schema_version(conn)? >= FLEET_JOIN_SCHEMA_VERSION)
+}
+
+/// When the list of permissions ends, or `None` while nobody can have been asked yet.
+///
+/// The time to ask counts from the first card of this join that Approvals took: before that,
+/// the fleet's records may be missing, removals may be unsettled, or the computer may be out of
+/// the person's account, and the list must not run out unseen. Once this computer isn't in the
+/// joined fleet any more, no card can follow, so the time counts from the join.
+fn list_ends_at(conn: &Connection) -> rusqlite::Result<Option<i64>> {
+    let since: Option<i64> = conn
+        .query_row(
+            "SELECT CASE WHEN fleet_id IS (SELECT value FROM settings WHERE name = ?1)
+                         THEN asked_at_ms ELSE joined_at_ms END FROM fleet_join",
+            [CURRENT_FLEET_SETTING],
+            |r| r.get(0),
+        )
+        .optional()?
+        .flatten();
+    Ok(since.map(|since| since.saturating_add(MAX_JOIN_KEEP_AGE_MS)))
+}
+
+fn list_is_over(conn: &Connection, now: i64) -> rusqlite::Result<bool> {
+    Ok(list_ends_at(conn)?.is_some_and(|end| now >= end))
+}
+
+/// Approvals has taken this card, so the person can be asked from now on. A card that the vault
+/// has already ended has no records left and doesn't count.
+fn note_asked(tx: &Transaction<'_>, card_key: &str, now: i64) -> rusqlite::Result<()> {
+    tx.execute(
+        "UPDATE fleet_join SET asked_at_ms = ?2 WHERE asked_at_ms IS NULL
+           AND EXISTS (SELECT 1 FROM fleet_join_card_records WHERE card_key = ?1)",
+        params![card_key, now],
+    )?;
+    Ok(())
 }
 
 fn sql_count(count: usize) -> rusqlite::Result<i64> {
@@ -388,22 +424,22 @@ impl FleetRecordTransaction<'_, '_> {
     }
 
     /// Whether the vault may make a card now: the join is current, its records have arrived,
-    /// no card is open and no pause runs. On a computer that was removed from the person's
+    /// its list isn't over, no card is open and no pause runs. On a computer that was removed from the person's
     /// account the list waits as it is, so that the card can follow if the computer returns.
     pub(crate) fn join_card_due(&self, fleet: &str, now: i64) -> rusqlite::Result<bool> {
-        if self.computer_was_removed()? {
+        if self.computer_was_removed()? || list_is_over(self.tx, now)? {
             return Ok(false);
         }
         self.tx.query_row(
             concat!(
                 "SELECT EXISTS(SELECT 1 FROM fleet_join WHERE fleet_id = ?1
-                     AND next_card_at_ms <= ?2 AND joined_at_ms > ?3)
+                     AND next_card_at_ms <= ?2)
                  AND NOT EXISTS(SELECT 1 FROM fleet_paused_fleets WHERE fleet_id = ?1 AND paused = 1)
                  AND NOT EXISTS(SELECT 1 FROM fleet_join_cards WHERE state IN ",
                 open_states!(),
                 ")"
             ),
-            params![fleet, now, now.saturating_sub(MAX_JOIN_KEEP_AGE_MS)],
+            params![fleet, now],
             |r| r.get(0),
         )
     }
@@ -565,6 +601,19 @@ impl FleetRecordTransaction<'_, '_> {
     /// Close cards that ended by themselves, forget the rows whose answer has come, and
     /// delete a list that is too old. Returns how many rows the deleted list still had.
     pub(crate) fn sweep_join(&self, now: i64) -> rusqlite::Result<Option<JoinCounts>> {
+        // A signed record of the card is here and waits for its check: the person has answered,
+        // also if the vault hasn't read that yet.
+        self.tx.execute(
+            concat!(
+                "UPDATE fleet_join_cards SET state = 'answered' WHERE deliver_until_ms <= ?1
+                   AND EXISTS (SELECT 1 FROM fleet_join_card_records n JOIN fleet_held_records h
+                                 ON h.record_id = n.record_id AND h.record_digest = n.record_digest
+                                WHERE n.card_key = fleet_join_cards.card_key AND h.phase = 'held')
+                   AND state IN ",
+                open_states!()
+            ),
+            [now],
+        )?;
         let ended: Vec<String> = self
             .tx
             .prepare(concat!(
@@ -590,16 +639,16 @@ impl FleetRecordTransaction<'_, '_> {
                                 AND h.record_digest = n.record_digest AND h.phase = 'final')))",
             [now],
         )?;
-        let over: bool = self.tx.query_row(
-            concat!(
-                "SELECT EXISTS(SELECT 1 FROM fleet_join WHERE joined_at_ms <= ?1)
-                 AND NOT EXISTS(SELECT 1 FROM fleet_join_cards WHERE state IN ",
-                open_states!(),
-                ")"
-            ),
-            [now.saturating_sub(MAX_JOIN_KEEP_AGE_MS)],
-            |r| r.get(0),
-        )?;
+        let over = list_is_over(self.tx, now)?
+            && self.tx.query_row(
+                concat!(
+                    "SELECT NOT EXISTS(SELECT 1 FROM fleet_join_cards WHERE state IN ",
+                    open_states!(),
+                    ")"
+                ),
+                [],
+                |r| r.get(0),
+            )?;
         let left = JoinCounts::of(&self.waiting_join_rows()?);
         if over {
             self.tx
@@ -633,31 +682,30 @@ fn step(conn: &Connection, removals_pending: bool, now: i64) -> rusqlite::Result
     if due {
         return Ok(JoinStep::Due);
     }
-    let join: Option<(i64, i64, bool, bool)> = conn
+    let join: Option<(i64, bool, bool)> = conn
         .query_row(
             concat!(
-                "SELECT joined_at_ms, next_card_at_ms,
+                "SELECT next_card_at_ms,
                     EXISTS(SELECT 1 FROM fleet_paused_fleets p WHERE p.fleet_id = j.fleet_id AND paused = 1),
                     EXISTS(SELECT 1 FROM fleet_join_cards WHERE state IN ",
                 open_states!(),
                 ") FROM fleet_join j"
             ),
             [],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
         )
         .optional()?;
-    let Some((joined, next, paused, open)) = join else {
+    let Some((next, paused, open)) = join else {
         return Ok(JoinStep::Nothing);
     };
-    let over = joined.saturating_add(MAX_JOIN_KEEP_AGE_MS);
     Ok(if open {
         JoinStep::Nothing
-    } else if now >= over {
+    } else if list_is_over(conn, now)? {
         JoinStep::Due
     } else if paused || removals_pending || computer_was_removed(conn)? {
         JoinStep::AwaitingRecords
     } else if now < next {
-        JoinStep::At(next.min(over))
+        JoinStep::At(list_ends_at(conn)?.map_or(next, |end| next.min(end)))
     } else {
         JoinStep::Due
     })
@@ -740,6 +788,7 @@ impl EncryptedStore {
         self.fenced_write(|tx| {
             match outcome {
                 GrantCardFilingOutcome::Filed(card_id) => {
+                    note_asked(tx, card_key, now)?;
                     tx.execute(
                         "UPDATE fleet_join_cards SET card_id = ?2,
                            state = CASE state WHEN 'attempted' THEN 'filed' ELSE state END
@@ -899,6 +948,8 @@ pub(in crate::store) fn observe_feed_record(
         )?;
         return Ok(());
     }
+    // The reply to the filing may have been lost, but Approvals had the card.
+    note_asked(tx, &card_key, now)?;
     match settled {
         // Approvals shows changed names on a new card and withdraws the one before.
         "withdrawn" => {

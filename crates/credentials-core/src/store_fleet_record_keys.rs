@@ -3,7 +3,10 @@ use std::collections::BTreeMap;
 use cortexkit_fleet_records::{fingerprint, DeviceKey};
 use rusqlite::{params, Connection, OptionalExtension, Transaction};
 
-use super::{get_sql_uint, sql_i64, EncryptedStore, FleetRecordTransaction, StoreOpError};
+use super::{
+    arrivals, get_sql_uint, left_out, sql_i64, EncryptedStore, FleetRecordTransaction, LeftOut,
+    StoreOpError,
+};
 use crate::{
     agent_secret::SecretError,
     audit::{AuditOp, AuditRecord},
@@ -38,6 +41,8 @@ pub struct DeviceSnapshot {
     /// The account service has said that this computer was removed from the person's
     /// account. A reply that doesn't mention it means that it was not.
     pub removed_from_account: bool,
+    /// Who is paired but of a class that this version doesn't know.
+    pub left_out: LeftOut,
 }
 
 /// Present, with the value `true`, while Connected Devices says that this computer was
@@ -206,6 +211,8 @@ pub(crate) fn discard_for_recovery(
             [],
         )?;
     }
+    arrivals::discard_for_recovery(tx)?;
+    left_out::discard_for_recovery(tx)?;
     super::super::sync::forget_computer_for_recovery_tx(tx)?;
     // The backup may come from another computer, so its answer says nothing about this one.
     // The next read of Connected Devices gives the right one.
@@ -297,6 +304,17 @@ fn retire(conn: &Connection, key: &CountedKey, removed_at_ms: u64) -> rusqlite::
     conn.execute(
         "UPDATE fleet_counted_device_keys SET state = 'not_counting', restored_at_ms = NULL WHERE fingerprint = ?1",
         [&key.fingerprint],
+    )?;
+    Ok(())
+}
+
+/// Leave a key uncounted, as after a recovery, until a read lists its device again or shows
+/// that it is gone. In the second case it counts as removed since `now_ms`.
+fn stop_counting(conn: &Connection, fingerprint: &str, now_ms: u64) -> rusqlite::Result<()> {
+    conn.execute(
+        "UPDATE fleet_counted_device_keys SET state = 'unreconciled', restored_at_ms = ?2
+         WHERE fingerprint = ?1 AND state = 'counting'",
+        params![fingerprint, sql_i64(now_ms)?],
     )?;
     Ok(())
 }
@@ -425,6 +443,7 @@ impl FleetRecordTransaction<'_, '_> {
         observed_at_ms: u64,
     ) -> rusqlite::Result<BTreeMap<String, DeviceKey>> {
         self.set_removed_from_account(snapshot.removed_from_account)?;
+        self.set_left_out(&snapshot.left_out)?;
         let first = desktop_key(self.tx)?.map(|key| fingerprint(&key));
         let listed = snapshot
             .self_app
@@ -492,6 +511,11 @@ impl FleetRecordTransaction<'_, '_> {
         let mut retired = false;
         for key in previous {
             let listed = candidates.get(&key.fingerprint);
+            if listed.is_none() && snapshot.left_out.may_hold_key(&key.fingerprint) {
+                // The device is still paired. Its key doesn't count now, but nobody removed it.
+                stop_counting(self.tx, &key.fingerprint, observed_at_ms)?;
+                continue;
+            }
             let removal_time = match key.state {
                 CountingState::Counting
                     if !listed.is_some_and(|candidate| {

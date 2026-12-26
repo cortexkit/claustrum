@@ -19,6 +19,8 @@ use base64::Engine as _;
 use p256::ecdsa::{signature::Signer, Signature, SigningKey};
 use serde_json::{json, Value};
 
+#[path = "store_fleet_agent_card_held_tests.rs"]
+mod held_card_tests;
 #[path = "store_fleet_agent_card_sign_in_tests.rs"]
 mod sign_in_card_tests;
 
@@ -248,6 +250,7 @@ fn keys_with_second(
             devices,
             self_app: None,
             removed_from_account: false,
+            left_out: Default::default(),
         },
         paired_boxes: Default::default(),
         peer_versions: vec![],
@@ -678,6 +681,7 @@ fn the_approver_key_kept_in_the_vault_settles_a_saved_secret_card() {
                 fleet_since_ms: 1,
             }),
             removed_from_account: false,
+            left_out: Default::default(),
         },
         paired_boxes: Default::default(),
         peer_versions: vec![],
@@ -1952,6 +1956,7 @@ fn rsa_answer(
             }],
             self_app: None,
             removed_from_account: false,
+            left_out: Default::default(),
         },
         paired_boxes: Default::default(),
         peer_versions: vec![],

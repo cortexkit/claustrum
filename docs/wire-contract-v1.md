@@ -7616,7 +7616,8 @@ Each pair gets the first applicable state:
   current grant. A saved-key record doesn't either once its key was replaced without
   [keeping the automations](#keeping-automations-on-a-replaced-key), or removed.
 - `pending`: not granted, but an active, uncancelled prepared record is still within
-  its delivery window (`now <= deliver_until_ms`), or an entry request is unconsumed,
+  its delivery window (`now <= deliver_until_ms`) or has arrived in time and
+  [waits for its check](#when-a-delivery-is-in-time), or an entry request is unconsumed,
   unexpired (`now < request_expires_at_ms`) and can still be approved, or an entry grant is
   pending (see below).
   A refused fleet signature does not end an otherwise deliverable preparation: a valid
@@ -10334,17 +10335,23 @@ card ends, the vault withdraws the card and files a new one for the rest.
 the bots' declined lists, except those that a [`manifest.propose_bindings`](#one-card-for-each-bot)
 list of their bot has left out since the card was made; a key is asked for at its next use.
 Without an answer, or if Approvals refuses the card, a new card follows an hour later at the
-earliest. Fourteen days after the join its list is deleted.
+earliest.
+
+**How long the vault asks.** For 14 days from the moment when Approvals took the first card of
+this join. Then the list is deleted. Until that moment the list waits, however long it takes:
+while the new fleet's records or removals are still on their way, while the computer is out of
+the person's account, and while Approvals is absent or takes no card. If the computer is no
+longer in the joined fleet, the 14 days count from the join.
 
 **Joining again.** If the computer goes back to the former fleet, its permissions count
 again and the card is withdrawn; a late yes gets `keep_existing_not_covered`. On a join of a
 third fleet before the answer, the unanswered rows stay on the list, together with what is in
-effect in the second one, and the 14 days begin again.
+effect in the second one, and the time to ask begins anew.
 
 **On a removed computer.** While a computer is
 [removed from the account](#a-computer-that-was-removed-from-the-account), the vault makes no such card
 and takes back an open one. The list stays as it is, so that the card can follow when the
-computer is back. If the computer joins another fleet while it is still removed, it belongs to
+computer is back, except that 14 days which have already begun go on. If the computer joins another fleet while it is still removed, it belongs to
 another account now. The list is then empty, also of rows from earlier joins, and nobody is
 asked to keep the former owner's permissions.
 
@@ -10992,7 +10999,8 @@ not passed and all held revokes. The vault returns the exact retained containers
 not re-encoded records. The barrier covers deliveries the vault received earlier,
 in ingress order even across route channels; it neither checks for gaps in the
 bucket sequence nor changes any answer. Delivery can refuse transient
-`machine_id_unavailable` when startup supplied no local machine id. Delivery,
+`machine_id_unavailable` when startup supplied no local machine id. The vault then keeps
+nothing of the record except when it [arrived](#when-a-delivery-is-in-time). Delivery,
 listing and a caught-up with `fleet_id` can refuse transient `store_error` on
 a store failure.
 
@@ -11032,8 +11040,8 @@ particular, the pinned crate accepts only its own `waiting` reasons. A
 Evaluation decodes first, checks for a reserved id with a conflicting digest,
 and replays accepted or final held answers. It then checks kind, issuer, target
 computer and, for grants, signer kind, unsupported fleet scope, payload match,
-subject, resource, decision and display, in that order. Fleet eligibility and
-the KeyBook come next. The pinned verifier checks the container; a grant reaches
+subject, resource, decision and display, in that order. The vault then checks fleet
+membership and looks up the signer's key. The verifier checks the container; a bot's grant reaches
 `window_ended` only after it would otherwise pass verification. An accepted
 grant reports `applied` if an action takes effect. Otherwise display and fleet
 checks take precedence over replacement, cancellation, expiry, subject, holder
@@ -11072,6 +11080,36 @@ and action support checks, in that order.
 | `expired` | ended | `expired`, no reason |
 | `issued_in_future` (a grant dated more than five minutes ahead, a revoke more than 48 hours ahead) | final | `refused`, `issued_in_future` |
 | `window_too_long` | final | `refused`, `window_too_long` |
+
+#### When a delivery is in time
+
+A grant is in time if its container **first arrived** at this vault at or before
+`deliver_until_ms`, by the vault's own clock. The time at which the vault judges it doesn't
+matter. So a grant that came in time and is held under a re-evaluated code stays held, and
+applies whenever the vault can check it, for example after an update that knows its action. A
+grant that first arrives later is refused, also if it was held for a while first.
+
+- The time belongs to the exact container bytes. Bringing them again changes nothing. No
+  member of a delivery says when it arrived. If a record has several containers, one that came
+  in time counts before one that came late, and a late one doesn't end the record while a
+  timely one still waits for its check.
+- An arrival more than ten minutes before the signed `issued_at_ms` shows that the vault's
+  clock was behind. It doesn't count, and the next look sets the time. A clock that was ahead
+  never makes a late grant timely.
+- A delivery that the vault refused with `machine_id_unavailable` counts as the arrival. The
+  vault forgets it when the same bytes come again and are held or judged, or 30 days after
+  `deliver_until_ms`.
+- A grant held by a vault from before schema 96 has no arrival time. It gets the time of the
+  first look after the update.
+- Not a matter of the window, and unchanged: a removal, the permission's own end, a changed or
+  deleted secret, a preparation that another request replaced, and a computer that is out of
+  the account. A secret's record whose card never got an answer through Approvals
+  (`answer_pending`) ends `expired` with the window.
+- After the window, a new card for the same agent and secret replaces the held answer.
+  A request for another secret or from another agent leaves that answer in place.
+- `fleet.records_held` still lists only grants whose window hasn't ended.
+- After a recovery the arrival times are gone with the held records. Only what the vault had
+  [accepted before](#pause-after-recovery-and-adoption) needs no window.
 
 #### Evaluating group grants and the migration batch
 
@@ -11119,6 +11157,19 @@ first supplies `devices` rows identified by `class`, `fingerprint` and
 `approval_key_source`, `fleet_records`, `fleet_since_ms` and optional
 `vouched_by`. The vault accepts paired-devices v9 (and older replies). `attested_by`
 on a `phone` row does not change which keys count for fleet verification.
+
+**A class that the vault doesn't know.** Connected Devices may list a `class` that is newer than
+this vault, in either reply. The vault leaves out that row and uses the others. Every other
+fault in a row still refuses the whole reply. For a device that is left out:
+
+- Its signatures don't count: records it signed stay `signer_unknown`.
+- It isn't removed. Its approval key stops counting without a removal on record, and counts
+  again from the same `fleet_since_ms` when the vault knows the class.
+- While a removal that it signed is held, `fleet.records_caught_up` gets its `{}`, but doesn't
+  end the pause of the fleet or the wait after a secrets switch. Otherwise a permission that the
+  removal ends could come into effect. The vault keeps the notice, asks for no other one, and
+  applies it when the removal counts or its signer isn't listed any more.
+
 The object `self` names this computer: `{"static_public_key_hex": "…"}`. While the account
 service says that this computer was removed from the person's account, `self` also has
 `"removed_from_account": true` (see
@@ -11233,7 +11284,8 @@ the corresponding revokes are redelivered. A call that such a secret or saved-ke
 covers is refused with `grant_revocations_pending` (`transient`) until the pause ends, and
 `secret.list` shows the grant as `held`.
 
-Only `fleet.records_caught_up` naming the current fleet clears its pause. The
+Only `fleet.records_caught_up` naming the current fleet clears its pause, and not while a removal
+waits that was signed by a device of an unknown class (see above). The
 same write records `through` for that fleet without comparing it to earlier
 values. An omitted or different `fleet_id` still gets the delivery barrier and
 does not change fleet state. There is no separate resync call. Before sending

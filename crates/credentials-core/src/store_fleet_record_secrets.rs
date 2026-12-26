@@ -442,16 +442,18 @@ impl FleetRecordTransaction<'_, '_> {
         now: u64,
         catalog: ProviderCatalog<'_>,
     ) -> rusqlite::Result<()> {
-        let mut stmt = self.tx.prepare(
+        let mut stmt = self.tx.prepare(concat!(
             "SELECT record_id, NULL, binding_name, credential_id, incarnation, entry_fingerprint,
                     entry_replaced, destination, resolved_provider, flow_install_id IS NOT NULL
-             FROM secret_prepared_records WHERE active = 1 AND deliver_until_ms >= ?1
+             FROM secret_prepared_records WHERE active = 1 AND (deliver_until_ms >= ?1 OR ",
+            prepared_record_waits!("secret_prepared_records"),
+            ")
              UNION ALL
              SELECT u.grant_id, u.row_key, u.binding_name, u.credential_id, u.incarnation,
                     u.entry_fingerprint, u.entry_replaced, u.destination, u.resolved_provider, 0
              FROM fleet_secret_grant_use u JOIN fleet_accepted_grants g ON g.grant_id = u.grant_id
              WHERE g.fleet_id = ?2 AND u.destination_changed = 0 AND (g.expires_at_ms IS NULL OR g.expires_at_ms > ?1)",
-        )?;
+        ))?;
         let rows = stmt
             .query_map(params![sql_i64(now)?, fleet], |r| {
                 Ok((
@@ -891,16 +893,17 @@ impl FleetRecordTransaction<'_, '_> {
         Ok(())
     }
 
+    /// The containers that this card's answer named. An answer goes at the card's deadline,
+    /// unless its container is held until it can be checked.
     pub(crate) fn pending_secret_answer_hashes(
         &self,
         request_id: &str,
-        now: u64,
     ) -> rusqlite::Result<Vec<String>> {
         let mut stmt = self.tx.prepare(
             "SELECT container_hash FROM secret_pending_answers
-             WHERE request_id = ?1 AND expires_at_ms > ?2 AND container_hash IS NOT NULL",
+             WHERE request_id = ?1 AND container_hash IS NOT NULL",
         )?;
-        let rows = stmt.query_map(params![request_id, sql_i64(now)?], |row| row.get(0))?;
+        let rows = stmt.query_map([request_id], |row| row.get(0))?;
         rows.collect()
     }
 

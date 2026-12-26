@@ -327,6 +327,7 @@ fn local(key: &[u8], since: u64) -> DeviceSnapshot {
             fleet_since_ms: since,
         }),
         removed_from_account: false,
+        left_out: Default::default(),
     }
 }
 
@@ -335,6 +336,7 @@ fn absent() -> DeviceSnapshot {
         devices: vec![],
         self_app: None,
         removed_from_account: false,
+        left_out: Default::default(),
     }
 }
 
@@ -605,6 +607,7 @@ fn restored_phone_and_fed_app_rows_wait_for_vault_registration_without_a_removal
             .collect(),
         self_app: None,
         removed_from_account: false,
+        left_out: Default::default(),
     };
     assert!(observed(&store, &snapshot, 81).is_empty());
     for (key, device) in devices.iter().zip(&snapshot.devices) {
@@ -705,6 +708,7 @@ fn unflagged_registered_device_never_counts_and_retires_a_previously_counted_key
         }],
         self_app: None,
         removed_from_account: false,
+        left_out: Default::default(),
     };
     registered(&store, &key, &snapshot.devices[0]);
     assert!(
@@ -756,6 +760,7 @@ fn a_listed_removed_key_only_counts_after_the_latest_removal_time() {
         }],
         self_app: None,
         removed_from_account: false,
+        left_out: Default::default(),
     };
     registered(&store, &key, &snapshot.devices[0]);
     assert_eq!(observed(&store, &snapshot, 20)[&id].registered_at_ms, 10);
@@ -1174,6 +1179,7 @@ fn a_removal_from_the_account_is_stored_and_audited_once_and_ends_with_a_recover
     let (dir, descriptor, store) = rig("fleet-removed-computer");
     let read = |removed| DeviceSnapshot {
         removed_from_account: removed,
+        left_out: Default::default(),
         ..absent()
     };
     let removed = |store: &EncryptedStore| {

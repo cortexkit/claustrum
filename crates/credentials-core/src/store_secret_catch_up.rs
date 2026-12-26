@@ -1,7 +1,9 @@
 use rusqlite::params;
 use serde_json::{json, Value};
 
-use super::{sql_i64, EncryptedStore, FleetRecordTransaction, StoreOpError};
+use super::{
+    left_out::KeptBackNotice, sql_i64, EncryptedStore, FleetRecordTransaction, StoreOpError,
+};
 use crate::sync_seal::SecretsMode;
 
 /// Shared state for the switch command, its reruns, and the Secrets page.
@@ -96,6 +98,9 @@ impl EncryptedStore {
     /// Record a carrier receipt. A legacy receipt without a fleet id is stored with
     /// an empty fleet id and cannot clear a pause or qualify for catch-up. Returns true
     /// only when the receipt opens the switch's gate and held records should be rechecked.
+    ///
+    /// A notice for the current fleet is kept back while a removal waits because the key book
+    /// left out who signed it. It counts when that has ended (`count_kept_back_caught_up`).
     pub fn record_fleet_caught_up(
         &self,
         fleet_id: Option<&str>,
@@ -118,19 +123,16 @@ impl EncryptedStore {
                     // This is a receipt only; it must not wake the guard or change a pause.
                     return Ok((false, false));
                 }
-                raw_tx.execute(
-                    "INSERT INTO fleet_paused_fleets (fleet_id, paused, last_through)
-                     VALUES (?1, 0, ?2) ON CONFLICT(fleet_id) DO UPDATE
-                     SET paused = 0, last_through = excluded.last_through",
-                    params![fleet_id, through],
-                )?;
-                let opened = tx.permission_mode_is_fleet()?
-                    && raw_tx.execute(
-                        "UPDATE secret_switch_runs SET caught_up_receipt_id = ?1
-                         WHERE committed_at_ms IS NOT NULL AND caught_up_receipt_id IS NULL
-                           AND catch_up_after_receipt_id < ?1",
-                        [receipt_id],
-                    )? > 0;
+                let notice = KeptBackNotice {
+                    fleet_id: fleet_id.into(),
+                    through,
+                    receipt_id,
+                };
+                if tx.removal_awaits_left_out_signer(fleet_id)? {
+                    tx.keep_back_caught_up(&notice)?;
+                    return Ok((false, true));
+                }
+                let opened = tx.count_caught_up(&notice)?;
                 self.refresh_dirty_bot_grants(raw_tx, || now)?;
                 Ok((opened, true))
             },
@@ -150,6 +152,41 @@ pub(super) fn caught_up_in(conn: &rusqlite::Connection, fleet: &str) -> rusqlite
 }
 
 impl FleetRecordTransaction<'_, '_> {
+    /// End the pause of the notice's fleet and, after a secrets switch, the wait for its records.
+    /// Returns whether the second happened.
+    fn count_caught_up(&self, notice: &KeptBackNotice) -> rusqlite::Result<bool> {
+        self.forget_kept_back_caught_up()?;
+        self.tx.execute(
+            "INSERT INTO fleet_paused_fleets (fleet_id, paused, last_through)
+             VALUES (?1, 0, ?2) ON CONFLICT(fleet_id) DO UPDATE
+             SET paused = 0, last_through = excluded.last_through",
+            params![notice.fleet_id, notice.through],
+        )?;
+        Ok(self.permission_mode_is_fleet()?
+            && self.tx.execute(
+                "UPDATE secret_switch_runs SET caught_up_receipt_id = ?1
+                 WHERE committed_at_ms IS NOT NULL AND caught_up_receipt_id IS NULL
+                   AND catch_up_after_receipt_id < ?1",
+                [notice.receipt_id],
+            )? > 0)
+    }
+
+    /// Count the notice that was kept back, once no removal waits for a left out signer. Call it
+    /// after the held records have been evaluated, so that such a removal counts first.
+    pub(crate) fn count_kept_back_caught_up(&self) -> rusqlite::Result<()> {
+        let Some(notice) = self.kept_back_caught_up()? else {
+            return Ok(());
+        };
+        // Another fleet since then: its records have their own notice.
+        if notice.fleet_id != self.current_fleet()? {
+            return self.forget_kept_back_caught_up();
+        }
+        if !self.removal_awaits_left_out_signer(&notice.fleet_id)? {
+            self.count_caught_up(&notice)?;
+        }
+        Ok(())
+    }
+
     /// Call inside the switch commit, after setting the mode to `fleet`. This marks
     /// the specified run committed and captures the receipt watermark in the same
     /// transaction, so neither an older receipt nor a reused timestamp qualifies.

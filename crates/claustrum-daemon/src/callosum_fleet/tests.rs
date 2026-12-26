@@ -2644,7 +2644,7 @@ async fn the_permission_of_a_key_deleted_earlier_ends_once_the_records_are_here(
 }
 
 #[tokio::test(start_paused = true)]
-async fn fleet_guard_carrier_timer_reports_expiry_and_end_of_delivery_window() {
+async fn fleet_guard_carrier_timer_reports_expiry_and_judges_the_window_by_the_arrival() {
     use std::sync::atomic::AtomicU64;
 
     let clock = Arc::new(AtomicU64::new(100));
@@ -2669,31 +2669,30 @@ async fn fleet_guard_carrier_timer_reports_expiry_and_end_of_delivery_window() {
             let (expiring, bytes) = fixtures::device_grant(expiring, FLEET, 90, 150, &first);
             deliver(&surface, &params(&bytes)).await;
             stub.report(&expiring, 1, "applied", None).await;
-            let (late, bytes) = fixtures::device_grant(
-                fixtures::grant_input(format!("{:032x}", 2), MACHINE),
-                FLEET,
-                91,
-                120,
-                &second,
-            );
-            deliver(&surface, &params(&bytes)).await;
-            stub.report(&late, 2, "waiting", Some("signer_unknown"))
-                .await;
+            // One comes in its window and one after it, both signed by a phone that isn't
+            // listed yet.
+            let mut held = Vec::new();
+            for (n, until) in [(2, 120), (3, 99)] {
+                let (key, bytes) = fixtures::device_grant(
+                    fixtures::grant_input(format!("{n:032x}"), MACHINE),
+                    FLEET,
+                    91,
+                    until,
+                    &second,
+                );
+                deliver(&surface, &params(&bytes)).await;
+                stub.report(&key, n, "waiting", Some("signer_unknown"))
+                    .await;
+                held.push(key);
+            }
 
             let (_writes, _timer) = carrier_timer(&surface, Duration::from_secs(60));
             clock.store(110, Ordering::SeqCst);
             tokio::time::advance(Duration::from_millis(10)).await;
-            stub.report(&expiring, 3, "expired", None).await;
-            assert_eq!(
-                store
-                    .fleet_held_record(&late)
-                    .unwrap()
-                    .unwrap()
-                    .answer
-                    .reason
-                    .as_deref(),
-                Some("signer_unknown")
-            );
+            stub.report(&expiring, 4, "expired", None).await;
+            let reason = |key| store.fleet_held_record(key).unwrap().unwrap().answer.reason;
+            assert_eq!(reason(&held[0]).as_deref(), Some("signer_unknown"));
+            assert_eq!(reason(&held[1]).as_deref(), Some("signer_unknown"));
 
             stub.devices.lock().unwrap()["devices"]
                 .as_array_mut()
@@ -2701,19 +2700,58 @@ async fn fleet_guard_carrier_timer_reports_expiry_and_end_of_delivery_window() {
                 .push(second_phone);
             clock.store(121, Ordering::SeqCst);
             tokio::time::advance(Duration::from_millis(11)).await;
-            stub.report(&late, 4, "refused", Some("window_ended")).await;
-            assert_eq!(
-                store
-                    .fleet_held_record(&late)
-                    .unwrap()
-                    .unwrap()
-                    .answer
-                    .reason
-                    .as_deref(),
-                Some("window_ended")
-            );
+            stub.report(&held[0], 5, "applied", None).await;
+            stub.report(&held[1], 6, "refused", Some("window_ended"))
+                .await;
         })
         .await;
+}
+
+/// Without an id of its own the vault refuses a delivery for now, but notes the arrival. After a
+/// restart with an id, Connected Devices brings the grant again, maybe after its window.
+#[tokio::test]
+async fn a_grant_refused_for_a_missing_computer_id_counts_from_its_first_arrival() {
+    use std::sync::atomic::AtomicU64;
+
+    for (seen_early, state) in [(true, "applied"), (false, "refused")] {
+        let clock = Arc::new(AtomicU64::new(100));
+        TEST_NOW_MS
+            .scope(Arc::clone(&clock), async {
+                let (surface, _, store, db, _root) = scoped_rig_with_db(236);
+                store.fleet_name_current(FLEET).unwrap();
+                install_bot(&store, &db);
+                let phone = SigningKey::from_bytes((&[5; 32]).into()).unwrap();
+                let row = phone_row(&db, 1, &phone);
+                let (key, bytes) = fixtures::device_grant(
+                    fixtures::grant_input(format!("{:032x}", 1), MACHINE),
+                    FLEET,
+                    90,
+                    100,
+                    &phone,
+                );
+                if seen_early {
+                    assert_eq!(
+                        GuardOp::Deliver
+                            .run(&surface, None, &params(&bytes))
+                            .await
+                            .unwrap(),
+                        Some(lifecycle::transient("machine_id_unavailable"))
+                    );
+                }
+                clock.store(5_000, Ordering::SeqCst);
+                let surface = ready_surface(surface);
+                let mut stub = CarrierStub::attach(
+                    &surface,
+                    json!({"devices":[row]}),
+                    json!({"peers":[]}),
+                    false,
+                );
+                deliver(&surface, &params(&bytes)).await;
+                let reason = (!seen_early).then_some("window_ended");
+                stub.report(&key, 1, state, reason).await;
+            })
+            .await;
+    }
 }
 
 #[tokio::test(start_paused = true)]

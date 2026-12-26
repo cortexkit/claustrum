@@ -212,12 +212,12 @@ fn encoded_alternatives(alternatives: &[BuiltSecretPermission]) -> Value {
 /// Returns the card the call waits for, new or already open, or `None` when none was saved:
 /// the group of computers has no name yet, or the caller's stamp is older than one already
 /// seen. A pending card for the same request is reused until it expires, also while its
-/// answer is being checked. At the pending limits, the oldest request that no call waits for
-/// any more ends, and its card is taken back. If there is none, and for a minute after the
-/// person declined (with the reason `declined`, whatever else is open), no card is filed and
-/// the answer is `pending_limit`, so an `approval_required` that names a card never stands for
-/// one nobody can see. A computer that was removed from the person's account files no card
-/// either.
+/// answer is being checked. After the deadline a held answer stays until a new card replaces
+/// it for that request. It no longer takes a place among open cards.
+///
+/// At a limit, the oldest unanswered card that nobody waits for gives way. If there is no
+/// such card, the caller gets `pending_limit`. The same refusal carries `declined` for one
+/// minute after a decline. A computer removed from the account files no new card either.
 ///
 /// Keep a pending card's filed bytes intact: direct approval can refuse an old issuer with
 /// `wrong_computer`, while feed settlement still checks the answer against the original
@@ -269,17 +269,22 @@ pub(super) fn prepare(
         return Ok(Ok(None));
     }
     answers::close_ended_answers(tx, now)?;
-    // A head card whose local answer still awaits its signature check stays current.
+    // A head card whose local answer still awaits its signature check stays current. One whose
+    // signed record is held outlives its deadline, like in `sweep_agent_card_filings`.
     tx.execute(
-        "UPDATE secret_agent_cards SET active=0 WHERE active=1 AND (
+        concat!(
+            "UPDATE secret_agent_cards SET active=0 WHERE active=1 AND (
            (asking_owner=?1 AND asking_ref=?2 AND asking_kind=?3 AND asking_epoch<?4)
-           OR COALESCE(answer_until_ms,expires_at_ms)<=?5 OR fleet_id!=?6
+           OR (COALESCE(answer_until_ms,expires_at_ms)<=?5 AND NOT ",
+            answers::answer_is_held!("secret_agent_cards"),
+            ") OR fleet_id!=?6
            OR (head_agent_id IS NOT NULL AND NOT EXISTS (
                 SELECT 1 FROM secret_prepared_records p
                  WHERE p.request_id=secret_agent_cards.request_id AND p.active=1)
                AND NOT EXISTS (
                 SELECT 1 FROM secret_pending_answers a
-                 WHERE a.request_id=secret_agent_cards.request_id AND a.envelope IS NOT NULL)))",
+                 WHERE a.request_id=secret_agent_cards.request_id AND a.envelope IS NOT NULL)))"
+        ),
         params![
             asking.owner,
             asking.scope_ref,
@@ -289,6 +294,7 @@ pub(super) fn prepare(
             fleet
         ],
     )?;
+    let mut replaced = None;
     if let UseTarget::LocalProgram(local) = &call.target {
         let reviewed = subject.stored_local_use(&call.name, local);
         let open = answers::open_local_card(tx, machine, asking, call, incarnation, &reviewed)?;
@@ -315,6 +321,9 @@ pub(super) fn prepare(
             |r| Ok((OpenCard { request_id: r.get(0)?, expires_at_ms: r.get(1)? }, r.get(2)?)),
         ).optional()?;
         match prior {
+            // Its deadline is over and only its held answer keeps it. Nobody can answer it any
+            // more, so it goes, but not before the new card is certain.
+            Some((held, _)) if held.expires_at_ms <= now => replaced = Some(held.request_id),
             Some((open, true)) => return Ok(Ok(Some(open))),
             Some((other, false)) => close(tx, &other.request_id)?,
             None => {}
@@ -327,9 +336,10 @@ pub(super) fn prepare(
         .prepare(
             "SELECT request_id, asking_owner=?1 AND asking_ref=?2 AND asking_kind=?3,
                     settled_card_id IS NOT NULL
-               FROM secret_agent_cards WHERE active=1 ORDER BY request_id",
+               FROM secret_agent_cards WHERE active=1 AND COALESCE(answer_until_ms,expires_at_ms)>?4
+               ORDER BY request_id",
         )?
-        .query_map(params![asking.owner, asking.scope_ref, asking.kind], |r| {
+        .query_map(params![asking.owner, asking.scope_ref, asking.kind, now], |r| {
             Ok(CountedCard {
                 request_id: r.get(0)?,
                 same_scope: r.get(1)?,
@@ -380,6 +390,9 @@ pub(super) fn prepare(
         close(tx, &oldest)?;
     }
     let bytes = encode(&statement)?;
+    if let Some(replaced) = replaced {
+        close(tx, &replaced)?;
+    }
     let statement_b64url = BASE64_URL_SAFE_NO_PAD.encode(&bytes);
     let body = if let Some(head) = head {
         let generation: u64 = tx.query_row(
@@ -541,16 +554,19 @@ fn store_error(_: impl std::error::Error) -> SecretError {
 }
 
 impl EncryptedStore {
-    /// Close cards past their deadline, note a finished feed read and, when it is due, delete
+    /// Close cards past their deadline whose answer isn't held for its check, note a finished feed read and, when it is due, delete
     /// one step of long closed cards.
     pub fn sweep_agent_card_filings(&self, now: i64, feed_read: bool) -> Result<(), SecretError> {
         let clean = self.closed_card_step_due(now);
         let finished = self
             .fenced_write(|tx| {
                 tx.execute(
-                    "UPDATE secret_agent_cards SET active=0 WHERE active=1 AND
-                    (COALESCE(answer_until_ms,expires_at_ms)<=?1 OR
-                     fleet_id IS NOT (SELECT value FROM settings WHERE name=?2))",
+                    concat!(
+                        "UPDATE secret_agent_cards SET active=0 WHERE active=1 AND
+                        ((COALESCE(answer_until_ms,expires_at_ms)<=?1 AND NOT ",
+                        answers::answer_is_held!("secret_agent_cards"),
+                        ") OR fleet_id IS NOT (SELECT value FROM settings WHERE name=?2))"
+                    ),
                     params![now, CURRENT_FLEET_SETTING],
                 )?;
                 answers::close_ended_answers(tx, now)?;

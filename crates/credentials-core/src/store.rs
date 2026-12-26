@@ -148,6 +148,8 @@ const SECRET_GRANT_SIGN_IN_SCHEMA_VERSION: u32 = 93;
 const LOGIN_MOVES_SCHEMA_VERSION: u32 = 94;
 /// A card that Approvals has lost can be filed again.
 const LOST_CARDS_SCHEMA_VERSION: u32 = 95;
+/// When a signed grant first arrived, and when a join's list was first asked about.
+const FLEET_RECORD_ARRIVALS_SCHEMA_VERSION: u32 = 96;
 #[path = "store_login_moves.rs"]
 mod login_moves;
 pub use login_moves::{

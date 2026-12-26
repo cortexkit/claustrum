@@ -96,15 +96,17 @@ fn status(
 ) -> rusqlite::Result<Result<serde_json::Value, SecretError>> {
     let version_sql = sql_i64(version)?;
     let mut items = Items::default();
-    let mut prepared = tx.tx.prepare(
+    let mut prepared = tx.tx.prepare(concat!(
         "SELECT p.record_id, p.binding_name,
-                p.active = 1 AND p.deliver_until_ms >= ?4 AND NOT EXISTS (
+                p.active = 1 AND (p.deliver_until_ms >= ?4 OR ",
+        prepared_record_waits!("p"),
+        ") AND NOT EXISTS (
                     SELECT 1 FROM secret_prepared_cancellations c WHERE c.record_id = p.record_id
                 )
          FROM secret_prepared_records p
          WHERE p.flow_install_id = ?1 AND p.flow_version = ?2
            AND json_extract(CAST(p.payload AS TEXT), '$.rows[0].holder.code_hash') = ?3",
-    )?;
+    ))?;
     let mut rows = prepared.query(params![install, version_sql, code_hash, now])?;
     while let Some(row) = rows.next()? {
         if let Err(error) = items.add(Item {

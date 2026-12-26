@@ -144,6 +144,7 @@ fn list(store: &EncryptedStore, public_key: &[u8]) {
             fleet_since_ms: 10,
         }),
         removed_from_account: false,
+        left_out: Default::default(),
     };
     assert!(store
         .with_fleet_record_transaction(|tx| tx.change_desktop_key(

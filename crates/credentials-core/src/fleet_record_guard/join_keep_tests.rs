@@ -1141,7 +1141,191 @@ async fn a_card_without_an_answer_comes_again_after_an_hour_for_fourteen_days() 
 
     let rig = full_rig().await;
     rig.joined();
+    rig.sql("UPDATE fleet_join SET asked_at_ms = ?1", [JOIN]);
     assert!(!rig.make(over), "fourteen days have passed");
+}
+
+/// The fourteen days don't begin while nobody can be asked: the records are missing, removals
+/// are unsettled, the computer is out of the account, or Approvals takes no card.
+#[tokio::test]
+async fn the_fourteen_days_begin_when_approvals_takes_the_first_card() {
+    let rig = full_rig().await;
+    let listed = || rig.count("SELECT count(*) FROM fleet_join_keep WHERE record_id IS NULL");
+    let waits = |at: i64, step: JoinStep, why: &str| {
+        assert_eq!(rig.store.fleet_join_step(at).unwrap(), step, "{why}");
+        assert!(rig
+            .store
+            .sweep_fleet_join(at)
+            .unwrap()
+            .iter()
+            .all(|event| !matches!(event, JoinEvent::ListDeleted { .. })));
+        assert_eq!(listed(), 5, "{why}");
+    };
+    rig.join(FLEET_B, JOIN);
+    let mut at = JOIN + MAX_JOIN_KEEP_AGE_MS;
+    waits(at, JoinStep::AwaitingRecords, "no records");
+    rig.records_arrive(FLEET_B);
+    at += MAX_JOIN_KEEP_AGE_MS;
+    rig.store.record_removal_from_account(true).unwrap();
+    waits(at, JoinStep::AwaitingRecords, "out of the account");
+    rig.store.record_removal_from_account(false).unwrap();
+    at += MAX_JOIN_KEEP_AGE_MS;
+    let barrier = rig.store.grant_revoke_barrier();
+    barrier.arm();
+    waits(at, JoinStep::AwaitingRecords, "unsettled removals");
+    assert!(!rig.make(at));
+    barrier.open_without_bus();
+    at += MAX_JOIN_KEEP_AGE_MS;
+    waits(at, JoinStep::Due, "Approvals is absent");
+
+    // Approvals refuses a card, and one never gets a reply.
+    assert!(rig.make(at));
+    let refused = rig.store.claim_fleet_join_card(at, true).unwrap().unwrap();
+    rig.store
+        .record_fleet_join_card(&refused.card_key, GrantCardFilingOutcome::Failed, at)
+        .unwrap();
+    rig.store.sweep_fleet_join(at).unwrap();
+    waits(at, JoinStep::At(at + MIN_JOIN_CARD_PAUSE_MS), "refused");
+    at += MAX_JOIN_KEEP_AGE_MS;
+    assert!(rig.make(at));
+    let lost = rig.store.claim_fleet_join_card(at, true).unwrap().unwrap();
+    rig.store
+        .record_fleet_join_card(&lost.card_key, GrantCardFilingOutcome::Unknown, at)
+        .unwrap();
+    at += DAY;
+    rig.store.sweep_fleet_join(at).unwrap();
+    waits(at, JoinStep::At(at + MIN_JOIN_CARD_PAUSE_MS), "no reply");
+
+    // The next one is taken. From then on the person has fourteen days.
+    at += MAX_JOIN_KEEP_AGE_MS;
+    let card = rig.card("card", at);
+    rig.answered(&card, "card", "expired", None, at + 1);
+    let end = at + MAX_JOIN_KEEP_AGE_MS;
+    waits(end - 1, JoinStep::Due, "the last moment");
+    assert!(rig.store.fleet_join_card_due(end - 1).unwrap());
+    assert!(!rig.store.fleet_join_card_due(end).unwrap());
+    assert_eq!(rig.store.fleet_join_step(end).unwrap(), JoinStep::Due);
+    assert_eq!(
+        rig.store.sweep_fleet_join(end).unwrap(),
+        [JoinEvent::ListDeleted {
+            counts: counts(3, 2)
+        }]
+    );
+    assert_eq!(rig.store.fleet_join_step(end).unwrap(), JoinStep::Nothing);
+}
+
+/// The reply to the filing was lost, but the feed shows that Approvals had the card.
+#[tokio::test]
+async fn a_card_known_only_from_the_feed_also_begins_the_fourteen_days() {
+    let rig = full_rig().await;
+    rig.joined();
+    let at = JOIN + 2 * MAX_JOIN_KEEP_AGE_MS;
+    assert!(rig.make(at));
+    let attempt = rig.store.claim_fleet_join_card(at, true).unwrap().unwrap();
+    let card = Card::read(attempt.card_key, attempt.body);
+    rig.answered(&card, "card", "expired", None, at + 5);
+    let end = at + 5 + MAX_JOIN_KEEP_AGE_MS;
+    assert!(rig.store.fleet_join_card_due(end - 1).unwrap());
+    assert!(!rig.store.fleet_join_card_due(end).unwrap());
+}
+
+/// Out of the joined fleet no card can follow, so the list doesn't wait for one.
+#[tokio::test]
+async fn a_list_nobody_was_asked_about_ends_when_the_computer_leaves_the_fleet() {
+    let rig = full_rig().await;
+    rig.joined();
+    let end = JOIN + MAX_JOIN_KEEP_AGE_MS;
+    assert_eq!(rig.store.sweep_fleet_join(end).unwrap(), []);
+    rig.sql(
+        "UPDATE settings SET value = '' WHERE name = 'fleet.current'",
+        [],
+    );
+    assert_eq!(rig.store.sweep_fleet_join(end - 1).unwrap(), []);
+    assert_eq!(rig.store.fleet_join_step(end).unwrap(), JoinStep::Due);
+    assert_eq!(
+        rig.store.sweep_fleet_join(end).unwrap(),
+        [JoinEvent::ListDeleted {
+            counts: counts(3, 2)
+        }]
+    );
+}
+
+/// The person has said yes in time, but the vault can't check the signature until later. The
+/// card's deadline doesn't take that yes back.
+#[tokio::test]
+async fn a_joins_yes_that_waits_for_its_check_outlives_the_card() {
+    let rig = full_rig().await;
+    let (bindings, holders) = (rig.bindings(JOIN), rig.key_holders(JOIN));
+    rig.joined();
+    let card = rig.card("card", JOIN);
+    let stranger = Book {
+        keys: vec![],
+        calls: &Cell::new(0),
+    };
+    for (record, payload) in &card.records {
+        let container = fixtures::sign_filed_grant(record, payload, &rig.device);
+        let reports = Reports::default();
+        let now = JOIN as u64 + 1;
+        assert_eq!(
+            deliver(&rig.guard, &rig.store, &container, now, &stranger, &reports).await,
+            answer("signer_unknown")
+        );
+    }
+    let late = JOIN + 2 * DAY;
+    assert_eq!(
+        rig.store.sweep_fleet_join(late).unwrap(),
+        [card_event("answered", counts(3, 2))]
+    );
+    assert_eq!(rig.store.fleet_join_step(late).unwrap(), JoinStep::Nothing);
+    assert!(!rig.make(late), "the person isn't asked twice");
+    let keys = vec![public(&rig.device, None)];
+    recheck(&rig.guard, &rig.store, late as u64, keys).await;
+    assert_eq!(rig.bindings(late), bindings);
+    assert_eq!(rig.key_holders(late), holders);
+}
+
+/// Another card has replaced a bot's card whose signed record still waits. The clean-up of old
+/// cards must not make the vault forget that.
+#[tokio::test]
+async fn a_replaced_bot_card_still_refuses_its_record_after_the_clean_up() {
+    let rig = Rig::new();
+    let at = JOIN;
+    rig.propose(AGENT, 101, "bot-one", &["example-org/a"], at);
+    let (record, payload): (Vec<u8>, Vec<u8>) = rig
+        .store
+        .with_fleet_record_transaction(|tx| {
+            tx.test_query(
+                "SELECT record_bytes, payload_bytes FROM bot_grant_proposals",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+        })
+        .unwrap();
+    let container = fixtures::sign_filed_grant(&record, &payload, &rig.device);
+    let stranger = Book {
+        keys: vec![],
+        calls: &Cell::new(0),
+    };
+    let reports = Reports::default();
+    let now = at as u64 + 1;
+    deliver(&rig.guard, &rig.store, &container, now, &stranger, &reports).await;
+    rig.sql("UPDATE bot_grant_proposals SET state = 'superseded'", []);
+    let later = at + 60 * DAY;
+    rig.store.sweep_agent_card_filings(later, false).unwrap();
+    assert_eq!(
+        rig.deliver(&container, later as u64).await,
+        answer("record_conflict")
+    );
+    assert!(rig.bindings(later).is_empty());
+    // Judged, it is cleaned up like any other card.
+    let store = restart(rig.store, &rig.descriptor);
+    store.sweep_agent_card_filings(later, false).unwrap();
+    let cards: i64 = store
+        .with_fleet_record_transaction(|tx| {
+            tx.test_query("SELECT count(*) FROM bot_grant_proposals", [], |r| r.get(0))
+        })
+        .unwrap();
+    assert_eq!(cards, 0);
 }
 
 #[tokio::test]

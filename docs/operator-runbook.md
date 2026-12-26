@@ -951,6 +951,8 @@ A bot has at most one open card, and it always shows the current list:
   take the repository off the App on GitHub, wait until Service Connections has looked at
   the bot again, and then add it back.
 - A card ends after 24 hours. That is not a no, and a new card appears.
+- A yes that reaches this computer in time counts, also if the vault can use it only later,
+  for example after an update or when Connected Devices is back.
 
 If the vault can't reach Approvals to take a card back, it tries again every few seconds
 until the card ends. An answer that you gave before the card disappeared still counts.
@@ -1265,7 +1267,9 @@ you answer the card "Keep these permissions?", the same one that is about the bo
 permissions from before the join stay in the vault but don't count in the new group; if the
 computer goes back to its former group before you answer, the card disappears and they count
 again. After a no, a key is asked for again when a Fonso next needs it. An "allow for an hour"
-isn't on the card.
+isn't on the card. You have 14 days from the first card. If no card can appear, because this
+computer isn't connected, isn't in your account or has no Approvals, the vault waits and asks
+later.
 
 ### Operator-terminal signing keys
 

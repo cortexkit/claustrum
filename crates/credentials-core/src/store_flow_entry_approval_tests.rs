@@ -2721,6 +2721,7 @@ fn a_first_time_key_answers_a_flow_entry_filed_before_it_and_a_returned_key_does
                 .collect(),
             self_app: None,
             removed_from_account: false,
+            left_out: Default::default(),
         };
         store.reconcile_fleet_devices(Some(&snapshot), at).unwrap();
     };

@@ -1252,7 +1252,8 @@ Only `subscription_included` means an app may skip its spend check.
 `charge_allowance` is `{ "amount": "1000", "unit": "request" }` when the local
 credential's `metered_api` override has a monthly free allowance. It is omitted
 otherwise, including on rows the caller can neither `read` nor `list`. It is
-never `null`. `ck auth list --json` carries the same member when present. The
+never `null`. `ck auth list --json` carries the same member when present. The Rust
+client has it as `charge_allowance`, the TypeScript client as `chargeAllowance`. The
 vault stores the setting; it does not count usage or apply the credit.
 
 The vault uses the credential override first. Otherwise, it looks up the exact

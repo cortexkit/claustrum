@@ -683,6 +683,7 @@ fn producer_list_scoped_reply_decodes_every_metadata_field_and_grant() {
                     plan_tier_source: None,
                     charge_basis: Default::default(),
                     charge_basis_source: Default::default(),
+                    charge_allowance: None,
                 },
                 ListedCredential {
                     provider: Some("openrouter".into()),
@@ -736,6 +737,7 @@ fn producer_list_scoped_reply_decodes_every_metadata_field_and_grant() {
                     plan_tier_source: None,
                     charge_basis: Default::default(),
                     charge_basis_source: Default::default(),
+                    charge_allowance: None,
                 },
                 ListedCredential {
                     provider: Some("openai".into()),
@@ -769,6 +771,7 @@ fn producer_list_scoped_reply_decodes_every_metadata_field_and_grant() {
                     plan_tier_source: Some("detected".into()),
                     charge_basis: Default::default(),
                     charge_basis_source: Default::default(),
+                    charge_allowance: None,
                 },
                 ListedCredential {
                     provider: None,
@@ -808,6 +811,7 @@ fn producer_list_scoped_reply_decodes_every_metadata_field_and_grant() {
                     plan_tier_source: None,
                     charge_basis: Default::default(),
                     charge_basis_source: Default::default(),
+                    charge_allowance: None,
                 },
                 ListedCredential {
                     provider: Some("anthropic".into()),
@@ -841,6 +845,7 @@ fn producer_list_scoped_reply_decodes_every_metadata_field_and_grant() {
                     plan_tier_source: Some("operator".into()),
                     charge_basis: Default::default(),
                     charge_basis_source: Default::default(),
+                    charge_allowance: None,
                 },
             ],
             grant_tuples: vec![
@@ -1195,6 +1200,7 @@ fn producer_list_only_reply_preserves_list_operation_and_identity() {
                 plan_tier_source: Some("detected".into()),
                 charge_basis: Default::default(),
                 charge_basis_source: Default::default(),
+                charge_allowance: None,
             }],
             grant_tuples: vec![ListedGrant {
                 selector_kind: "category".into(),
@@ -1828,5 +1834,118 @@ fn installation_token_refusal_carries_retry_after_ms_when_present() {
         assert_eq!(error.code(), "rate_limited");
         assert_eq!(error.class, CredentialErrorClass::Transient);
         assert_eq!(error.retry_after_ms(), None, "malformed hint {malformed}");
+    }
+}
+
+const LIST_SCOPED_MEMBERS: &str =
+    include_str!("../../credentials-module/tests/fixtures/list_scoped_members.json");
+
+/// The paths of every member under `value`, as the shared member list names them.
+fn member_paths(value: &Value, path: &str, paths: &mut Vec<String>) {
+    match value {
+        Value::Object(members) => {
+            for (name, member) in members {
+                let path = if path.is_empty() {
+                    name.clone()
+                } else {
+                    format!("{path}.{name}")
+                };
+                member_paths(member, &path, paths);
+            }
+        }
+        Value::Array(entries) if entries.first().is_some_and(Value::is_object) => {
+            member_paths(&entries[0], &format!("{path}[]"), paths);
+        }
+        _ => paths.push(path.to_owned()),
+    }
+}
+
+fn without_member(result: &Value, path: &str) -> Value {
+    let mut reply = json!({ "result": result });
+    let mut parent = &mut reply["result"];
+    let (parents, name) = path.rsplit_once('.').unwrap_or(("", path));
+    for step in parents.split('.').filter(|step| !step.is_empty()) {
+        parent = match step.strip_suffix("[]") {
+            Some(list) => &mut parent[list][0],
+            None => &mut parent[step],
+        };
+    }
+    let removed = parent.as_object_mut().unwrap().remove(name);
+    assert!(removed.is_some(), "{path} is not in the sample");
+    reply
+}
+
+/// A watch wakes its reader when one of these members changes. A member that this client
+/// drops must say so, or the reader finds nothing changed and cannot learn why.
+#[test]
+fn every_list_scoped_member_is_shown_or_left_out_with_a_reason() {
+    let members: Value = serde_json::from_str(LIST_SCOPED_MEMBERS).unwrap();
+    let whole = decode_list_scoped_reply(json!({ "result": members["result"] })).unwrap();
+    assert_eq!(whole.credentials.len(), 1);
+    assert!(whole.undecodable_credentials.is_empty());
+    assert!(whole.undecodable_grants.is_empty());
+    let shown = members["rust"]["shown"].as_array().unwrap();
+    let left_out = members["rust"]["left_out_because"].as_object().unwrap();
+
+    let mut paths = Vec::new();
+    member_paths(&members["result"], "", &mut paths);
+    for path in &paths {
+        let is_shown = shown.iter().any(|shown| shown == path);
+        let reason = left_out.get(path).and_then(Value::as_str);
+        assert!(
+            is_shown != reason.is_some_and(|reason| !reason.is_empty()),
+            "{path} must be in exactly one list for this client in list_scoped_members.json: \
+             `shown`, or `left_out_because` with a reason"
+        );
+        // The lists must tell the truth: only a member that this client reads makes a
+        // difference when it is missing.
+        let missing = decode_list_scoped_reply(without_member(&members["result"], path));
+        assert_eq!(missing.ok().as_ref() != Some(&whole), is_shown, "{path}");
+    }
+    assert_eq!(
+        shown.len() + left_out.len(),
+        paths.len(),
+        "a list names a member that the vault does not send"
+    );
+}
+
+#[test]
+fn a_recorded_monthly_allowance_decodes_and_its_absence_means_none() {
+    let samples: Value = serde_json::from_str(include_str!(
+        "../../credentials-module/tests/fixtures/charge-allowance-v1/scoped.json"
+    ))
+    .unwrap();
+    let listing = |row: &Value| {
+        let view = &samples["watch_changed"]["view"];
+        decode_list_scoped_reply(json!({ "result": { "credentials": [row], "view": view } }))
+            .unwrap()
+    };
+    let row = samples["list_scoped_row"].clone();
+    let with = listing(&row);
+    assert_eq!(
+        with.credentials[0].charge_allowance,
+        Some(ChargeAllowance {
+            amount: "1000".into(),
+            unit: "request".into(),
+        })
+    );
+
+    let mut older = row.clone();
+    older.as_object_mut().unwrap().remove("charge_allowance");
+    let mut expected = with.credentials[0].clone();
+    expected.charge_allowance = None;
+    assert_eq!(listing(&older).credentials, [expected]);
+
+    for malformed in [
+        json!("1000"),
+        json!({"amount": 1000, "unit": "request"}),
+        json!({"amount": "1000"}),
+    ] {
+        let mut row = row.clone();
+        row["charge_allowance"] = malformed;
+        let listing = listing(&row);
+        assert!(listing.credentials.is_empty());
+        assert_eq!(listing.undecodable_credentials.len(), 1);
+        assert!(listing.undecodable_credentials[0].contains("charge_allowance."));
     }
 }

@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.27.4
+
+- `listScoped` rows (`ScopedInventoryRow`) carry optional `chargeAllowance`: the monthly
+  free allowance (`amount` and `unit`, both text) of a key that is billed per use. A change
+  of it already woke `watchScoped`, but the rows did not show it. Absent when a person set
+  none, and from older vaults. The vault doesn't count use or apply the credit.
+
 ## 0.27.3
 
 - `listScoped` rows carry optional `signedInAtMs`: when a person's sign-in was last

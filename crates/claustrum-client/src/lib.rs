@@ -503,8 +503,22 @@ pub struct ListedCredential {
     pub plan_tier_source: Option<String>,
     pub charge_basis: ChargeBasis,
     pub charge_basis_source: ChargeBasisSource,
+    /// The monthly free allowance of a key that is billed per use, when a person set one.
+    /// `None` otherwise, and from older vaults.
+    pub charge_allowance: Option<ChargeAllowance>,
     pub condition: Option<ListedCredentialCondition>,
     pub github_app: Option<ListedGitHubApp>,
+}
+
+/// What a key may use for free each month, exactly as a person entered it. The vault only
+/// keeps the setting: it doesn't count use or apply the credit.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChargeAllowance {
+    /// A decimal number, kept as text so that nothing rounds it.
+    pub amount: String,
+    /// What `amount` counts, for example `request`. Newer vaults may send names that this
+    /// client does not know.
+    pub unit: String,
 }
 
 /// How use of the sign-in is billed. An absent or unfamiliar value is `Unknown`.
@@ -2188,6 +2202,19 @@ fn decode_optional_condition(row: &Value) -> Result<Option<ListedCredentialCondi
     }))
 }
 
+fn decode_optional_allowance(row: &Value) -> Result<Option<ChargeAllowance>, String> {
+    let Some(allowance) = row.get("charge_allowance").filter(|value| !value.is_null()) else {
+        return Ok(None);
+    };
+    let member = |name| {
+        listing_string(allowance, name).map_err(|error| format!("charge_allowance.{error}"))
+    };
+    Ok(Some(ChargeAllowance {
+        amount: member("amount")?,
+        unit: member("unit")?,
+    }))
+}
+
 fn decode_optional_github_app(row: &Value) -> Result<Option<ListedGitHubApp>, String> {
     let app = match row.get("github_app") {
         None | Some(Value::Null) => return Ok(None),
@@ -2334,6 +2361,7 @@ fn decode_listed_credential(row: &Value) -> Result<ListedCredential, String> {
             Some("method") => ChargeBasisSource::Method,
             _ => ChargeBasisSource::Unknown,
         },
+        charge_allowance: decode_optional_allowance(row)?,
         condition: decode_optional_condition(row)?,
         github_app: decode_optional_github_app(row)?,
     })

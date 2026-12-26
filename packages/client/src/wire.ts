@@ -855,6 +855,11 @@ export interface ScopedInventoryRow {
   /** Absent or unrecognised values decode as `unknown`. */
   readonly chargeBasis: 'metered_api' | 'subscription_included' | 'unknown'
   readonly chargeBasisSource: 'override' | 'plan' | 'method' | 'unknown'
+  /** The monthly free allowance of a key that is billed per use, exactly as a person entered
+   * it: a decimal `amount` and what it counts, for example `request`. The vault only keeps
+   * the setting; it doesn't count use or apply the credit. Absent when none is set, and from
+   * older vaults. */
+  readonly chargeAllowance?: { readonly amount: string; readonly unit: string }
   readonly authMethod?: 'apikey' | 'chatgpt' | 'antigravity' | 'oauth' | 'gateway'
   /**
    * Which provider protocol this credential speaks. Absent for static keys.
@@ -1052,6 +1057,15 @@ export function decodeScopedInventory(
       ? rawChargeBasis : 'unknown'
     const chargeBasisSource = rawChargeBasisSource === 'override' || rawChargeBasisSource === 'plan' || rawChargeBasisSource === 'method'
       ? rawChargeBasisSource : 'unknown'
+    const rawAllowance = row.charge_allowance ?? undefined
+    let chargeAllowance: ScopedInventoryRow['chargeAllowance']
+    if (rawAllowance !== undefined) {
+      if (!isRecord(rawAllowance) || typeof rawAllowance.amount !== 'string' || rawAllowance.amount.length === 0 ||
+        typeof rawAllowance.unit !== 'string' || rawAllowance.unit.length === 0) {
+        throw asCredentialError(response, 'invalid_response', logUnknownClass)
+      }
+      chargeAllowance = { amount: rawAllowance.amount, unit: rawAllowance.unit }
+    }
     if (
       authMethod !== undefined &&
       authMethod !== 'apikey' && authMethod !== 'chatgpt' &&
@@ -1102,6 +1116,7 @@ export function decodeScopedInventory(
       planTierSource,
       chargeBasis,
       chargeBasisSource,
+      ...(chargeAllowance === undefined ? {} : { chargeAllowance }),
       state: row.state,
       refreshAdapter: row.refresh_adapter,
       recordVersion,

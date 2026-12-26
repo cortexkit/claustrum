@@ -6981,6 +6981,80 @@ mod list_scoped_tests {
         assert_eq!(result.view, "vGTW0lomfgTvnoZoEYxkS/nUmfm76KhATUyAQCXGpPY=");
     }
 
+    /// The clients test themselves against this list, so that a member which wakes a watch is
+    /// never dropped by accident. A new field does not compile here until it has a value,
+    /// then fails this test until the list has it, and each client's test until the list
+    /// says what that client does with it.
+    #[test]
+    fn list_scoped_members_are_all_in_the_list_the_clients_check() {
+        use credentials_core::charge_basis::{ChargeAllowance, ChargeBasis, ChargeBasisSource};
+        use credentials_core::store::{GitHubAppAttestation, ListedGitHubApp};
+        let result = ListScopedResult {
+            credentials: vec![ListScopedCredential {
+                id: "oauth:example:work".into(),
+                provider: Some("example".into()),
+                incarnation: "0123456789abcdef0123456789abcdef".into(),
+                plan_tier_observed_at_ms: Some(1755000000001),
+                plan_tier_since_ms: Some(1755000000002),
+                condition: Some(ScopedCondition {
+                    reason: "reauth_required".into(),
+                    since_ms: 1755000000003,
+                }),
+                github_app: Some(ListedGitHubApp {
+                    app_id: "321".into(),
+                    slug: "example-app".into(),
+                    attestation: Some(GitHubAppAttestation::Vault {
+                        created_at_ms: 1755000000004,
+                        agent: "agent_0000000000000001".into(),
+                    }),
+                }),
+                categories: vec!["llm-provider".into()],
+                credential_type: "oauth".into(),
+                serves: vec!["anthropic".into()],
+                refresh_adapter: Some("anthropic".into()),
+                state: "active".into(),
+                record_version: 7,
+                operations: vec!["list".into(), "read".into()],
+                account_id: Some("example-account".into()),
+                person_id: Some("example-person".into()),
+                email: Some("consumer@example.invalid".into()),
+                org_name: Some("Example Org".into()),
+                org_id: Some("example-org".into()),
+                provider_ids: vec!["anthropic".into()],
+                plan_tier: Some("max_5x".into()),
+                plan_tier_source: Some("operator".into()),
+                charge_basis: Some(ChargeBasis::MeteredApi),
+                charge_basis_source: Some(ChargeBasisSource::Override),
+                charge_allowance: Some(
+                    ChargeAllowance::new("1000".into(), "request".into()).unwrap(),
+                ),
+                token_ends_at_ms: Some(1755000000005),
+                auth_method: Some("oauth".into()),
+                fusiform_provider_id: Some("anthropic".into()),
+                hosts: Some(vec!["api.example.invalid".into()]),
+                resource: Some("https://server.example.invalid/mcp".into()),
+                scopes: Some(vec!["user:read".into()]),
+                signed_in_at_ms: Some(1755000000006),
+            }],
+            grants: 1,
+            grant_tuples: vec![GrantTuple {
+                selector_kind: "category".into(),
+                selector: "llm-provider".into(),
+                operation: "list".into(),
+            }],
+            view: "example-view".into(),
+        };
+        let members: serde_json::Value = serde_json::from_str(include_str!(
+            "../../credentials-module/tests/fixtures/list_scoped_members.json"
+        ))
+        .unwrap();
+        assert_eq!(
+            serde_json::to_value(&result).unwrap(),
+            members["result"],
+            "add the member to `result` in list_scoped_members.json, and to one list of each client"
+        );
+    }
+
     /// The view bytes for one row, assembled by hand rather than through the production
     /// helpers, so a frame that is skipped, reordered or pushed as `""` for an omitted
     /// value makes the digests differ. `provider_ids` (a u32 count, then each id

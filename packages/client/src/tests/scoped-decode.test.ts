@@ -241,3 +241,85 @@ describe('enrollment poll decoding', () => {
     expect(await throwerOf(client.enrollPoll({ requestId: 'r', requestSecret: 's' }))).toThrow()
   })
 })
+
+type Json = Record<string, unknown>
+
+const LIST_SCOPED_MEMBERS = JSON.parse(readFileSync(join(
+  import.meta.dir, '../../../../crates/credentials-module/tests/fixtures/list_scoped_members.json',
+), 'utf8')) as { result: Json; typescript: { shown: string[]; left_out_because: Record<string, string> } }
+
+/** The paths of every member under `value`, as the shared member list names them. */
+function memberPaths(value: unknown, path = ''): string[] {
+  const nested = Array.isArray(value) ? value[0] : value
+  if (typeof nested !== 'object' || nested === null) return [path]
+  const parent = Array.isArray(value) ? `${path}[]` : path
+  return Object.entries(nested).flatMap(([name, member]) =>
+    memberPaths(member, parent === '' ? name : `${parent}.${name}`))
+}
+
+function withoutMember(result: Json, path: string): Json {
+  const copy = structuredClone(result)
+  const steps = path.split('.')
+  const name = steps.pop()!
+  let parent: Json = copy
+  for (const step of steps) {
+    parent = (step.endsWith('[]') ? (parent[step.slice(0, -2)] as Json[])[0] : parent[step]) as Json
+  }
+  expect(Object.hasOwn(parent, name)).toBe(true)
+  delete parent[name]
+  return copy
+}
+
+// A watch wakes its reader when one of these members changes. A member that this client
+// drops must say so, or the reader finds nothing changed and cannot learn why.
+test('every list_scoped member is shown, or left out with a reason', () => {
+  const { result, typescript } = LIST_SCOPED_MEMBERS
+  const decode = (reply: Json) => {
+    try {
+      return decodeScopedInventory({ result: reply }, () => {})
+    } catch {
+      return undefined
+    }
+  }
+  const whole = decode(result)
+  expect(whole?.rows).toHaveLength(1)
+
+  const paths = memberPaths(result)
+  // Each member must be in exactly one list for this client in list_scoped_members.json:
+  // `shown`, or `left_out_because` with a reason.
+  const leftOut = Object.entries(typescript.left_out_because)
+  expect(leftOut.filter(([, reason]) => reason === '')).toEqual([])
+  expect([...typescript.shown, ...leftOut.map(([path]) => path)].sort()).toEqual([...paths].sort())
+  // The lists must tell the truth: only a member that this client reads makes a difference
+  // when it is missing.
+  const read = paths.filter((path) => !Bun.deepEquals(decode(withoutMember(result, path)), whole))
+  expect(read.sort()).toEqual([...typescript.shown].sort())
+})
+
+describe('the monthly allowance of a listed key', () => {
+  const samples = JSON.parse(readFileSync(join(
+    import.meta.dir, '../../../../crates/credentials-module/tests/fixtures/charge-allowance-v1/scoped.json',
+  ), 'utf8')) as { list_scoped_row: Json; watch_changed: { view: string } }
+  const list = async (row: Json) => {
+    const { client } = await clientWith([{ result: { credentials: [row], view: samples.watch_changed.view } }])
+    return client.listScoped()
+  }
+
+  test('a recorded row carries the amount and the unit, and an older row carries neither', async () => {
+    const { rows } = await list(samples.list_scoped_row)
+    expect(rows[0]?.chargeAllowance).toEqual({ amount: '1000', unit: 'request' })
+
+    const { charge_allowance: _, ...older } = samples.list_scoped_row
+    const legacy = await list(older)
+    expect(legacy.rows[0]).not.toHaveProperty('chargeAllowance')
+    expect({ ...legacy.rows[0], chargeAllowance: rows[0]?.chargeAllowance }).toEqual({ ...rows[0] })
+  })
+
+  test('a malformed allowance costs only its own row', async () => {
+    for (const malformed of ['1000', { amount: 1000, unit: 'request' }, { amount: '1000' }]) {
+      const inventory = await list({ ...samples.list_scoped_row, charge_allowance: malformed })
+      expect(inventory.rows).toEqual([])
+      expect(inventory.undecodableRows).toHaveLength(1)
+    }
+  })
+})

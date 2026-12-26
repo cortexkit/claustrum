@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.26.0
+
+- `ListedCredential` carries `charge_allowance: Option<ChargeAllowance>`: the monthly free
+  allowance (`amount` and `unit`, both text) of a key that is billed per use. A change of it
+  already woke `auth.watch_scoped`, but the listing did not show it. `None` when a person
+  set none, and from older vaults. The vault doesn't count use or apply the credit. Code
+  that builds a `ListedCredential` field by field must now set the member, hence a minor
+  release.
+
 ## 0.25.0
 
 For Agent Coordination, which seals phone alerts. The new operations need a vault that

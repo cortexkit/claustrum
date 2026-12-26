@@ -284,6 +284,7 @@ ASSUMED_KEY_FRESHNESS_LIMIT_MS crates/claustrum-providers/src/refresh_adapters/m
 REPORT_REFRESH_COOLDOWN_MS crates/credentials-core/src/engine.rs report_cooldown_holds_one_ms_before_the_boundary_and_refreshes_at_and_past_it
 # Cache residence has an exclusive cutoff: 299,999 ms is kept; 300,000 and 300,001 ms are not.
 CACHE_RESIDENCE_CAP_MS crates/claustrum-daemon/src/federation/remote_read.rs residence_is_capped_at_300_s_and_by_recheck_in_ms
+CLOCK_GAP_LIMIT_MS crates/claustrum-daemon/src/federation/remote_read.rs the_two_clocks_may_move_5000_ms_apart_and_not_5001
 MAX_DIAGNOSTIC_CODE_LEN crates/claustrum-daemon/src/federation/remote_read.rs diagnostic_codes_keep_48_bytes_and_replace_one_byte_over
 MAX_FETCH_OUTCOME_LEN crates/credentials-core/src/store_federation.rs fetch_outcomes_accept_64_bytes_and_refuse_one_byte_over_without_writes
 MAX_PAIRING_ID_LEN crates/credentials-core/src/federation.rs pairing_ids_accept_128_bytes_and_refuse_one_byte_over_without_writes

@@ -1286,6 +1286,87 @@ async fn the_consumers_expiry_runs_on_bs_clock_whatever_the_wall_offset() {
     }
 }
 
+/// B's running time stands still while its computer sleeps (Linux, macOS), and only its wall
+/// clock goes on. A cached token must not outlive its end or the five minutes for that. A
+/// person who sets the clock looks the same, so then B asks the home again, too.
+#[tokio::test(start_paused = true)]
+async fn a_cached_token_ends_when_bs_computer_slept_or_its_clock_was_set() {
+    let rig = Rig::new("remote-sleep").await;
+    rig.login(
+        TOKEN_ID,
+        oauth_record("anthropic", "access-0", "refresh-0", Some(HOUR_MS)),
+    );
+    let clock = rig.vaults.b.clock.clone();
+    let mut offset = 0;
+    let mut move_only_the_wall_clock = |ms: i64| {
+        offset += ms;
+        clock.set_wall_offset(offset);
+    };
+    let answer = |payload, expires_in_ms| Step::Token {
+        version: 1,
+        payload,
+        expires_in_ms,
+        recheck_in_ms: None,
+    };
+
+    // B sleeps for an hour with a token that had twenty minutes left.
+    rig.then(answer("twenty-minutes", Some(1_200_000)));
+    rig.served(TOKEN_ID, None).await;
+    clock.advance(30_000);
+    assert_eq!(
+        rig.served(TOKEN_ID, None).await.payload,
+        b"twenty-minutes",
+        "awake, the token is still served from the cache"
+    );
+    move_only_the_wall_clock(HOUR_MS);
+    let got = rig.served(TOKEN_ID, None).await;
+    assert_eq!(got.payload, b"access-0");
+    assert!(got.expires_at_ms.unwrap() > clock.wall_ms());
+    assert_eq!(rig.fetches(), 2);
+
+    // A token without an expiry is kept for five minutes, and sleep counts, however short.
+    clock.advance(300_000);
+    rig.then(answer("no-expiry", None));
+    rig.served(TOKEN_ID, None).await;
+    clock.advance(294_000);
+    move_only_the_wall_clock(4_000);
+    clock.advance(1_999);
+    assert_eq!(rig.served(TOKEN_ID, None).await.payload, b"no-expiry");
+    assert_eq!(rig.fetches(), 3);
+    clock.advance(1);
+    assert_eq!(rig.served(TOKEN_ID, None).await.payload, b"access-0");
+    assert_eq!(rig.fetches(), 4);
+
+    // A person sets the clock back. The expiry that goes with the token must fit that clock.
+    move_only_the_wall_clock(-2 * HOUR_MS);
+    let got = rig.served(TOKEN_ID, None).await;
+    assert_eq!(rig.fetches(), 5);
+    let left = got.expires_at_ms.unwrap() - clock.wall_ms();
+    assert!(left > 0 && left <= HOUR_MS, "{left}");
+
+    // The home can't be reached after the next sleep: the old token stays out of use.
+    move_only_the_wall_clock(HOUR_MS);
+    rig.then(Step::Frame("fed_partition"));
+    let refusal = rig.refused(TOKEN_ID, None).await;
+    assert_eq!(code(&refusal), ("home_unreachable", "transient", None));
+    rig.served(TOKEN_ID, None).await;
+    assert_eq!(rig.fetches(), 7);
+
+    // B falls asleep while a read waits for the home.
+    clock.advance(300_000);
+    let held = rig.hold(answer("asked-before-the-sleep", Some(HOUR_MS / 2)));
+    let read = spawn_get(&rig, TOKEN_ID, None);
+    held.arrived().await;
+    move_only_the_wall_clock(HOUR_MS);
+    held.release();
+    let RemoteAnswer::Refused(refusal) = resolved_before_deadline(read).await else {
+        panic!("a token that ended during the sleep was served");
+    };
+    assert_eq!(code(&refusal), ("home_unreachable", "transient", None));
+    assert_eq!(rig.served(TOKEN_ID, None).await.payload, b"access-0");
+    assert_eq!(rig.fetches(), 9);
+}
+
 #[tokio::test(start_paused = true)]
 async fn a_read_after_a_report_reaches_the_home_and_an_older_report_keeps_a_newer_token() {
     let rig = Rig::new("remote-report-read").await;

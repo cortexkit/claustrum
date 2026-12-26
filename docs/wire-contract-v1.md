@@ -3649,7 +3649,7 @@ ids and operator tier. No capability handle is available for a remote id.
 
 B forwards caller `min_ttl_ms` (negative or absent means zero) plus 62,500 ms, saturating at
 `i64::MAX`. A cached token must have conservative lifetime
-`expires_in_ms - 60,000 - monotonic_elapsed_since_fetch_start` positive and at least the
+`expires_in_ms - 60,000 - time_elapsed_on_B_since_fetch_start` positive and at least the
 caller's demand. The time origin is fetch-task start, before setup, peer-key lookup and
 request transmission; using that earlier origin errs on the side of shorter validity.
 Cache residence is at most 300 s from that origin, shortened by
@@ -3657,6 +3657,15 @@ Cache residence is at most 300 s from that origin, shortened by
 `expires_at_ms` is B's wall clock at that origin plus `expires_in_ms`. A fresh but insufficient
 reply is `ttl_unsatisfiable` without another question to the home. A still-servable cached
 token works during a partition; no-expiry tokens are still bounded by the 300 s residence cap.
+
+Both limits count real time, also while B's computer sleeps. B measures the elapsed time on its
+own wall clock and on its own running time, which stands still during sleep on Linux and
+macOS, and takes the longer one. When the two differ by more than 5 s, the computer slept or a
+person set its clock, forward or back. Then B drops the cached token and asks the home again
+at the next read, so `expires_at_ms` fits the clock as it is now. If the home can't be reached
+then, the read is refused, although the old token might still work. A read that was waiting for
+the home at that moment is answered `home_unreachable`. Small corrections of the clock change
+nothing. If the clock was set back by about as long as the computer slept, B can't notice it.
 
 B's forwarded read/report has a 2.5 s end-to-end budget including route open, flight wait
 and a read's two lookups of its own copy; the home has 1.5 s including lookups/refresh. A timed-out refresh continues detached

@@ -1444,7 +1444,8 @@ pub(crate) fn advertise_media_choice(
     row
 }
 
-fn providers_with_media_choice(setting: MediaKeysForNewKeys) -> Value {
+/// See [`providers`].
+pub(crate) fn providers_with_media_choice(setting: MediaKeysForNewKeys) -> Value {
     let sessions = LoginSessions::default();
     let probe = |provider: &str, id: &str, account_id: Option<String>| {
         StartParams {

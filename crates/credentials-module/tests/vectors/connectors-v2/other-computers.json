@@ -1,0 +1,67 @@
+{
+  "result": {
+    "computer": "fed-computer:11111111111111111111111111111111",
+    "hidden_logins": [
+      {
+        "home_computer": "fed-computer:22222222222222222222222222222222",
+        "home_computer_name": "Mac Studio",
+        "id": "oauth:anthropic"
+      }
+    ],
+    "lost_logins": [
+      {
+        "home_computer": "fed-computer:33333333333333333333333333333333",
+        "home_computer_name": "Old desk",
+        "id": "chatgpt:openai",
+        "lost_at_ms": 1767657600000,
+        "sign_in": {
+          "provider": "openai"
+        }
+      },
+      {
+        "home_computer": "fed-computer:33333333333333333333333333333333",
+        "home_computer_name": "Old desk",
+        "id": "oauth:cursor",
+        "lost_at_ms": 1767657600000
+      },
+      {
+        "home_computer": "fed-computer:33333333333333333333333333333333",
+        "home_computer_name": "Old desk",
+        "id": "oauth:mcp:tools",
+        "lost_at_ms": 1767657600000,
+        "sign_in": {
+          "provider": "mcp",
+          "resource": "https://tools.example.test/mcp"
+        }
+      }
+    ],
+    "rows": [
+      {
+        "added_at_ms": 1767571200000,
+        "category": "ai_models",
+        "fusiform_provider_id": "anthropic",
+        "groups": [
+          "anthropic-native",
+          "llm-provider"
+        ],
+        "id": "oauth:anthropic",
+        "incarnation": "00000000000000000000000000000001",
+        "kind": "account",
+        "name": "Claude",
+        "permissions": [],
+        "setup": [
+          {
+            "state": "done",
+            "step": "sign_in",
+            "where": "computer"
+          }
+        ],
+        "status": {
+          "state": "ok"
+        }
+      }
+    ],
+    "version": "5528d8d25e7dfa2439ca19d9a502aadf509aea0f2702eff3e787e48e045f75c2",
+    "watch": true
+  }
+}

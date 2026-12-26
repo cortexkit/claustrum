@@ -59,7 +59,8 @@
         "scopes": [
           "user:read"
         ],
-        "signed_in_at_ms": 1755000000006
+        "signed_in_at_ms": 1755000000006,
+        "shared_copy": true
       }
     ],
     "grants": 1,
@@ -108,6 +109,7 @@
       "credentials[].resource",
       "credentials[].scopes",
       "credentials[].serves",
+      "credentials[].shared_copy",
       "credentials[].signed_in_at_ms",
       "credentials[].state",
       "credentials[].token_ends_at_ms",
@@ -154,6 +156,7 @@
       "credentials[].resource",
       "credentials[].scopes",
       "credentials[].serves",
+      "credentials[].shared_copy",
       "credentials[].signed_in_at_ms",
       "credentials[].state",
       "credentials[].token_ends_at_ms",

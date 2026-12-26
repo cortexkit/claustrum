@@ -866,6 +866,11 @@ export interface ScopedInventoryRow {
    * A token renewal keeps it, so a changed value means that the person signed in again.
    * Absent when unknown, which includes copies, keys and older vaults. */
   readonly signedInAtMs?: number
+  /** `true` on a login that lives on another computer, which renews it. The vault can't get a
+   * new token for it while that computer is off or can't be reached. If a login of this
+   * computer has the same account, prefer that one. Absent on every other row, and from older
+   * vaults. */
+  readonly sharedCopy?: boolean
   /** A provider condition separate from state. Future reasons are open strings. */
   readonly condition?: { readonly reason: string; readonly sinceMs: number }
   /** Recorded GitHub App identity. The decimal App ID stays a string to preserve precision. */
@@ -1051,6 +1056,10 @@ export function decodeScopedInventory(
     if (signedInAtMs !== undefined && (typeof signedInAtMs !== 'number' || !Number.isInteger(signedInAtMs))) {
       throw asCredentialError(response, 'invalid_response', logUnknownClass)
     }
+    const sharedCopy = row.shared_copy
+    if (sharedCopy !== undefined && typeof sharedCopy !== 'boolean') {
+      throw asCredentialError(response, 'invalid_response', logUnknownClass)
+    }
     const rawCondition = row.condition
     let condition: ScopedInventoryRow['condition']
     if (rawCondition !== undefined) {
@@ -1136,6 +1145,7 @@ export function decodeScopedInventory(
       planTierSinceMs,
       ...(tokenEndsAtMs === undefined ? {} : { tokenEndsAtMs }),
       ...(signedInAtMs === undefined ? {} : { signedInAtMs }),
+      ...(sharedCopy === undefined ? {} : { sharedCopy }),
       ...(condition === undefined ? {} : { condition }),
       ...(githubApp === undefined ? {} : { githubApp }),
       categories: strings(row.categories),

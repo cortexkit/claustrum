@@ -915,6 +915,8 @@ pub struct ScopedListRow {
     pub scopes: Option<Vec<String>>,
     /// When a person's OAuth sign-in was last saved here; disclosed like `scopes`.
     pub signed_in_at_ms: Option<i64>,
+    /// Whether the login lives on another computer, which renews it, and is only copied here.
+    pub shared_copy: bool,
     /// App identity disclosed only with read or list coverage.
     pub github_app: Option<ListedGitHubApp>,
     pub incarnation: String,

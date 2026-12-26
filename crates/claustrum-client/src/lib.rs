@@ -484,6 +484,11 @@ pub struct ListedCredential {
     /// milliseconds. A token renewal keeps it, so a changed value means that the person
     /// signed in again. `None` when unknown, which includes copies, keys and older vaults.
     pub signed_in_at_ms: Option<i64>,
+    /// `Some(true)` on a login that lives on another computer, which renews it. The vault
+    /// can't get a new token for it while that computer is off or can't be reached. If a login
+    /// of this computer has the same account, prefer that one. `None` on every other row, and
+    /// from older vaults.
+    pub shared_copy: Option<bool>,
     /// The vault credential ID, returned verbatim (for example `oauth:anthropic:team`).
     pub id: String,
     pub categories: Vec<String>,
@@ -2373,6 +2378,14 @@ fn decode_listed_credential(row: &Value) -> Result<ListedCredential, String> {
                 value
                     .as_i64()
                     .ok_or_else(|| "signed_in_at_ms is not an integer".to_string())
+            })
+            .transpose()?,
+        shared_copy: row
+            .get("shared_copy")
+            .map(|value| {
+                value
+                    .as_bool()
+                    .ok_or_else(|| "shared_copy is not a boolean".to_string())
             })
             .transpose()?,
         id: listing_string(row, "id")?,

@@ -2845,6 +2845,58 @@ mod connectors_contract {
         }
     }
 
+    /// A sign-in here that hides one of the Mac Studio, and three logins that went with an old
+    /// desk computer.
+    async fn other_computers_sample() -> serde_json::Value {
+        const DESK: &str = "fed-computer:33333333333333333333333333333333";
+        let (surface, admin, store, db, _root) = rig(235);
+        store
+            .set_federation_self_member_audited(
+                "fed-computer:11111111111111111111111111111111",
+                AuditCtx::admin(AuditOp::FederationSelfSet),
+            )
+            .unwrap();
+        store
+            .create("oauth:anthropic", &oauth_record_with_adapter("anthropic"))
+            .unwrap();
+        store.force_credential_incarnation_for_test("oauth:anthropic", &format!("{:032x}", 1));
+        rusqlite::Connection::open(db)
+            .unwrap()
+            .execute(
+                "UPDATE credentials SET created_at_ms = 1767571200000 \
+                 WHERE credential_id = 'oauth:anthropic'",
+                [],
+            )
+            .unwrap();
+        computer_lists(
+            &store,
+            STUDIO,
+            1,
+            &[shared_login("oauth:anthropic", "anthropic")],
+        );
+        computer_lists(
+            &store,
+            DESK,
+            1,
+            &[
+                shared_login("chatgpt:openai", "openai"),
+                shared_login("oauth:cursor", "cursor"),
+                shared_login("oauth:mcp:tools", "mcp"),
+            ],
+        );
+        let names = [(STUDIO, "Mac Studio"), (DESK, "Old desk")]
+            .map(|(home, name)| (home.to_owned(), name.to_owned()));
+        store.record_computer_names(&names.into()).unwrap();
+        store.remove_hub_login_home_audited(DESK, None).unwrap();
+        let mut body = reply(&surface, &admin).await;
+        // The vault's clock decides when they went, so use a fixed sample value.
+        for lost in body["lost_logins"].as_array_mut().unwrap() {
+            assert!(lost["lost_at_ms"].as_i64().unwrap() > 0);
+            lost["lost_at_ms"] = json!(1_767_657_600_000i64);
+        }
+        body
+    }
+
     fn assert_v2_groups_rows(body: &serde_json::Value) {
         let rows = body["rows"].as_array().unwrap();
         assert_eq!(
@@ -2956,6 +3008,10 @@ mod connectors_contract {
             [
                 ("inventory.json", json!({"result":body})),
                 ("inventory-groups.json", json!({"result":groups_body})),
+                (
+                    "other-computers.json",
+                    json!({"result":other_computers_sample().await}),
+                ),
             ]
             .into(),
             "connectors-v2",
@@ -3291,9 +3347,10 @@ mod connectors_contract {
         }
     }
 
-    /// Take the login list of the Mac Studio as the vault takes it from the hub.
-    fn studio_lists(
+    /// Take the login list of the computer `home` as the vault takes it from the hub.
+    fn computer_lists(
         store: &EncryptedStore,
+        home: &str,
         generation: i64,
         rows: &[credentials_core::federation::RemoteWatchRow],
     ) {
@@ -3318,7 +3375,7 @@ mod connectors_contract {
         let here = store.federation_self_member().unwrap().unwrap();
         let (moved_from_here, earlier_homes) = Default::default();
         let apply = HubLoginApply {
-            home_member: STUDIO,
+            home_member: home,
             recipient_member: &here,
             pairing_id: "pair",
             generation: HubGeneration::new(generation).unwrap(),
@@ -3352,7 +3409,7 @@ mod connectors_contract {
 
         let mut other = shared_login("oauth:anthropic", "anthropic");
         other.identity.account_id = Some("account-2".into());
-        studio_lists(&store, 1, &[other.clone()]);
+        computer_lists(&store, STUDIO, 1, &[other.clone()]);
         let hidden = reply(&surface, &admin).await;
         assert_eq!(
             hidden["hidden_logins"],
@@ -3369,7 +3426,7 @@ mod connectors_contract {
 
         // The same account on both: nothing is missing while the login here works.
         other.identity.account_id = Some("account-1".into());
-        studio_lists(&store, 2, &[other]);
+        computer_lists(&store, STUDIO, 2, &[other]);
         assert!(reply(&surface, &admin).await.get("hidden_logins").is_none());
         rusqlite::Connection::open(&db)
             .unwrap()
@@ -3402,6 +3459,12 @@ mod connectors_contract {
             ),
             ("oauth:cursor", "cursor", json!(null)),
             ("oauth:google", "google", json!(null)),
+            // The vault knows the address of a hosted server, and `login.start` takes none.
+            (
+                "oauth:linear",
+                "hosted-mcp",
+                json!({"provider":"linear"}),
+            ),
             (
                 "oauth:mcp:tools",
                 "mcp",
@@ -3412,7 +3475,7 @@ mod connectors_contract {
             .iter()
             .map(|(id, adapter, _)| shared_login(id, adapter))
             .collect();
-        studio_lists(&store, 1, &rows);
+        computer_lists(&store, STUDIO, 1, &rows);
         name_the_studio(&store);
         let shared = reply(&surface, &admin).await;
         assert_eq!(shared["rows"].as_array().unwrap().len(), logins.len());
@@ -3452,7 +3515,6 @@ mod connectors_contract {
     }
 
     /// A sign-in is offered for a lost login exactly when the sign-in list has its provider.
-    /// A hosted server's address isn't sent along: `login.start` knows it and refuses one.
     #[test]
     fn a_lost_login_offers_the_sign_ins_that_the_list_offers() {
         let listed: std::collections::BTreeSet<_> = crate::login_daemon::providers()["providers"]

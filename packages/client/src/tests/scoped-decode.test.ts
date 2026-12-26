@@ -299,6 +299,7 @@ const OTHER_VALUES: Record<string, string> = {
 
 function otherValue(path: string, value: unknown): unknown {
   if (typeof value === 'number') return value + 1
+  if (typeof value === 'boolean') return !value
   return OTHER_VALUES[path] ?? (Array.isArray(value) ? ['another-value'] : 'another-value')
 }
 

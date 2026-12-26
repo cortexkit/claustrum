@@ -23,6 +23,10 @@
   free allowance (`amount` and `unit`, both text) of a key that is billed per use. A change
   of it already woke `watchScoped`, but the rows did not show it. Absent when a person set
   none, and from older vaults. The vault doesn't count use or apply the credit.
+- `listScoped` rows carry optional `sharedCopy`: `true` on a login that lives on another
+  computer, which renews it. A program that has the same account on this computer too can
+  prefer that login, which works also while the other computer is off. Absent on every other
+  row, and from older vaults.
 - A connection that is lost again shortly after a reconnect is repaired at once. Before, the
   client reconnected at most once a minute, so calls kept failing although the vault was
   back. Now only reconnects in a row without an answer from the vault are spaced out, by

@@ -1391,6 +1391,18 @@ copies, on keys, and after `ck auth import` or an accepted transfer stored the
 tokens, also when that replaced a sign-in. The Rust client reads it as
 `signed_in_at_ms`, the TypeScript client as `signedInAtMs`.
 
+`credential.list_scoped` marks a shared copy with `shared_copy: true`: the login lives on
+another computer, which renews it, so this vault can't get a new token while that computer is
+off or can't be reached. A consumer that finds a login of this computer for the same account
+should take that one. Absent means a login or key of this computer; the vault never sends
+`false`. Older vaults send the member on no row. It is on every row the caller sees, whatever
+operation its grant allows, and names no computer: `connectors.list` has `home_computer` for
+people. The Rust client reads it as `shared_copy`, the TypeScript client as `sharedCopy`; a
+value that isn't a boolean makes both drop the row as undecodable. The member adds no bytes to
+`view`, because a login that becomes a copy, or stops being one, gets another `incarnation`,
+which does. The [`shared_copy` case](../crates/credentials-module/tests/vectors/list-scoped-v2.json)
+shows a copy beside a login of this computer with the same account.
+
 Provider-id and tier edits do not bump `record_version`: observers use `view`. Its domain stays
 `claustrum.list_scoped.view.v1`. Inside each credential frame, immediately after the
 `org_name` optional-string frame, append a u32 provider-id count and each string-framed id
@@ -8332,7 +8344,7 @@ is active, because nothing is missing then. As soon as the login here isn't acti
 read has the entry. Surely the same means: this vault knows both account ids and they are
 equal, and for ChatGPT, whose account id is the workspace, both person ids too. If the vault
 doesn't know one of them, it lists the login. For a login that was skipped by a vault from
-before this member, that is so until the other computer sends its next list.
+before this member, that is so until this vault has read the other computer's list again.
 
 **`lost_logins`**: the login lived on a computer that is no longer paired, and its copy went
 from here at `lost_at_ms` (Unix milliseconds). An entry stays for 90 days, or until a login
@@ -8402,6 +8414,7 @@ The current inventory recording and its `SHA256SUMS` are in
 key, two individually labeled and dated OpenAI keys, recognized and unlisted
 plan tiers, and a retired key with a Model Catalog name. `inventory-groups.json`
 shows a DeepSeek key in both the models and search groups and a media-only fal key.
+`other-computers.json` shows `hidden_logins` and `lost_logins`.
 
 Remote MCP servers that use static header keys instead of OAuth store
 `apikey:mcp-remote:<label>` in the `connector` group by default, with no default

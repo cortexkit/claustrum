@@ -13737,6 +13737,7 @@ mod tests {
         let unsealed_row = |stored: Stored<'_>, operation: GrantOperation| ScopedListRow {
             scopes: None,
             signed_in_at_ms: None,
+            shared_copy: false,
             resource: None,
             org_id: None,
             token_ends_at_ms: None,

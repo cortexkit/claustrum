@@ -1493,16 +1493,6 @@ impl LiveCredentialGetTarget {
         }
     }
 
-    async fn connect_if_needed(
-        &self,
-        consumer: &mut Option<Box<dyn CredentialConsumerConnection>>,
-    ) -> Result<(), CredentialResolverError> {
-        if consumer.is_none() {
-            *consumer = Some(self.connector.connect().await?);
-        }
-        Ok(())
-    }
-
     async fn unary_call<P, T>(
         &self,
         operation: &str,
@@ -1522,28 +1512,31 @@ impl LiveCredentialGetTarget {
         if Instant::now() >= deadline {
             return Err(Self::deadline_error(operation));
         }
-        let result = tokio::time::timeout_at(deadline, async {
-            self.connect_if_needed(&mut consumer).await?;
+        tokio::time::timeout_at(deadline, async {
+            // The connection stays out of the cache while a call uses it. A caller can drop
+            // this future when part of a reply is already read, and the rest would then
+            // spoil the next call. So it goes back only after a complete answer.
+            let mut connection = match consumer.take() {
+                Some(connection) => connection,
+                None => self.connector.connect().await?,
+            };
             if Instant::now() >= deadline {
                 return Err(Self::deadline_error(operation));
             }
-            let result = send(
-                consumer
-                    .as_deref_mut()
-                    .expect("credential consumer initialized"),
-                &params,
-            )
-            .await;
+            let result = send(connection.as_mut(), &params).await;
             if Instant::now() >= deadline {
-                Err(Self::deadline_error(operation))
-            } else {
-                result
+                return Err(Self::deadline_error(operation));
             }
+            if !result
+                .as_ref()
+                .is_err_and(CredentialResolverError::is_transport)
+            {
+                *consumer = Some(connection);
+            }
+            result
         })
         .await
-        .unwrap_or_else(|_| Err(Self::deadline_error(operation)));
-        Self::clear_failed_transport(&mut consumer, &result);
-        result
+        .unwrap_or_else(|_| Err(Self::deadline_error(operation)))
     }
 
     async fn get_scoped(
@@ -1585,18 +1578,6 @@ impl LiveCredentialGetTarget {
         CredentialResolverError::transport(format!(
             "{operation} timed out waiting for the credential route"
         ))
-    }
-
-    fn clear_failed_transport<T>(
-        consumer: &mut Option<Box<dyn CredentialConsumerConnection>>,
-        result: &Result<T, CredentialResolverError>,
-    ) {
-        if result
-            .as_ref()
-            .is_err_and(CredentialResolverError::is_transport)
-        {
-            *consumer = None;
-        }
     }
 }
 
@@ -3328,6 +3309,87 @@ mod tests {
             dials.load(Ordering::SeqCst),
             2,
             "the deadline must clear the stale cached consumer before the next call"
+        );
+    }
+
+    /// A caller with its own shorter limit drops the call after half a reply arrived. The
+    /// next call must use a new connection: the old one still holds the other half.
+    #[cfg(feature = "transport")]
+    #[tokio::test]
+    async fn a_call_dropped_in_the_middle_of_a_reply_leaves_no_connection_behind() {
+        use tokio::{io::AsyncWriteExt, net::TcpListener};
+
+        const CHANNEL: u16 = 7;
+        const EPOCH: u32 = 3;
+
+        struct SocketConnector(std::net::SocketAddr);
+        impl CredentialConsumerConnector for SocketConnector {
+            fn connect(
+                &self,
+            ) -> CredentialResolverFuture<
+                '_,
+                Result<Box<dyn CredentialConsumerConnection>, CredentialResolverError>,
+            > {
+                Box::pin(async move {
+                    Ok(Box::new(ClaustrumConsumer {
+                        stream: TcpStream::connect(self.0).await.unwrap(),
+                        route_channel: CHANNEL,
+                        route_epoch: EPOCH,
+                        next_corr: 1,
+                    }) as Box<dyn CredentialConsumerConnection>)
+                })
+            }
+        }
+
+        async fn reply_to(stream: &mut TcpStream) -> Vec<u8> {
+            let request = read_frame(stream).await.unwrap().unwrap();
+            let reply = Frame::build(
+                FrameType::Response,
+                Flags::new(false, Priority::Interactive, false),
+                CHANNEL,
+                EPOCH,
+                request.header.corr,
+                serde_json::to_vec(&json!({"result": {"credentials": []}})).unwrap(),
+            )
+            .unwrap();
+            let mut bytes = Vec::new();
+            write_frame(&mut bytes, &reply).await.unwrap();
+            bytes
+        }
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let (half_sent, half_arrived) = tokio::sync::oneshot::channel();
+        let server = tokio::spawn(async move {
+            let (mut first, _) = listener.accept().await.unwrap();
+            let reply = reply_to(&mut first).await;
+            first.write_all(&reply[..reply.len() / 2]).await.unwrap();
+            half_sent.send(()).unwrap();
+            let mut second = tokio::select! {
+                accepted = listener.accept() => accepted.unwrap().0,
+                // Ending here closes the first connection, so a call on it fails at once.
+                Ok(Some(_)) = read_frame(&mut first) => return false,
+            };
+            let reply = reply_to(&mut second).await;
+            second.write_all(&reply).await.unwrap();
+            true
+        });
+
+        let target =
+            LiveCredentialGetTarget::new(Arc::new(SocketConnector(address)), CREDENTIAL_CALL_DEADLINE);
+        tokio::select! {
+            biased;
+            result = target.credential_list_scoped() => panic!("half a reply answered: {result:?}"),
+            arrived = half_arrived => arrived.unwrap(),
+        }
+        assert!(target.consumer.lock().await.is_none());
+
+        let listing = target.credential_list_scoped().await;
+        assert!(server.await.unwrap(), "the old connection was used again");
+        assert_eq!(listing.unwrap(), json!({"result": {"credentials": []}}));
+        assert!(
+            target.consumer.lock().await.is_some(),
+            "a complete answer keeps the connection"
         );
     }
 

@@ -1175,6 +1175,7 @@ fn migration_45_adds_only_an_empty_declaration_inventory_and_preserves_every_row
     let mut after = every_table_row(&store.store);
     remove_grant_revocation_additions(&mut after);
     remove_move_additions(&mut after);
+    remove_replacement_additions(&mut after);
     remove_secret_permission_additions(&mut after);
     remove_sync_additions(&mut after);
     remove_fleet_record_and_charge_basis_additions(&mut after);
@@ -1358,6 +1359,7 @@ fn migration_52_seeds_an_active_legacy_root_and_preserves_step_51_rows_on_a_copy
         let mut after = every_table_row(&copy);
         remove_grant_revocation_additions(&mut after);
         remove_move_additions(&mut after);
+        remove_replacement_additions(&mut after);
         remove_secret_permission_additions(&mut after);
         remove_sync_additions(&mut after);
         remove_fleet_record_and_charge_basis_additions(&mut after);
@@ -1638,6 +1640,7 @@ fn migration_46_preserves_secret_rows_and_adds_only_nullable_local_use() {
     let mut after = every_table_row(&sqlite);
     remove_grant_revocation_additions(&mut after);
     remove_move_additions(&mut after);
+    remove_replacement_additions(&mut after);
     remove_secret_permission_additions(&mut after);
     remove_sync_additions(&mut after);
     remove_fleet_record_and_charge_basis_additions(&mut after);
@@ -1739,6 +1742,16 @@ fn remove_grant_revocation_additions(tables: &mut TableRows) {
 
 fn remove_move_additions(tables: &mut TableRows) {
     for table in ["agent_move_refs", "agent_moves", "login_moves"] {
+        assert_eq!(tables.remove(table), Some(vec![]), "{table}");
+    }
+}
+
+fn remove_replacement_additions(tables: &mut TableRows) {
+    for table in [
+        "replacement_ledger",
+        "replacement_sign_in_fence",
+        "replacement_token_fence",
+    ] {
         assert_eq!(tables.remove(table), Some(vec![]), "{table}");
     }
 }
@@ -3140,6 +3153,26 @@ fn the_new_tables_carry_the_columns_defaults_and_nullability_the_schema_declares
                 column("box_id", "TEXT", true, None, true),
                 column("pairing_id", "TEXT", true, None, false),
                 column("seq", "INTEGER", true, None, false),
+            ],
+        ),
+        (
+            "replacement_ledger",
+            vec![
+                column("id", "TEXT", true, None, true),
+                column("at_ms", "INTEGER", true, None, false),
+                column("original_state", "TEXT", true, None, false),
+                column("state", "TEXT", true, None, false),
+            ],
+        ),
+        (
+            "replacement_sign_in_fence",
+            vec![column("sign_in_id", "TEXT", true, None, true)],
+        ),
+        (
+            "replacement_token_fence",
+            vec![
+                column("sign_in_id", "TEXT", true, None, true),
+                column("fingerprint", "BLOB", true, None, true),
             ],
         ),
     ] {

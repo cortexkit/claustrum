@@ -438,7 +438,13 @@ fn approver_migration_90_keeps_the_first_key_and_a_second_run_changes_nothing() 
         ]]
     );
     // Later migrations add these empty tables.
-    for table in ["fleet_record_arrivals", "login_moves"] {
+    for table in [
+        "fleet_record_arrivals",
+        "login_moves",
+        "replacement_ledger",
+        "replacement_sign_in_fence",
+        "replacement_token_fence",
+    ] {
         assert_eq!(after.remove(table), Some(vec![]));
     }
     assert_eq!(after, before);

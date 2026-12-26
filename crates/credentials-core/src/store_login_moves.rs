@@ -331,7 +331,7 @@ pub(super) fn admit_replacement(
 
 /// SQL for the name of the sign-in in a row of `credentials`. Rows that were never
 /// replaced since the column exists are named by their incarnation.
-const SIGN_IN_ID: &str = "COALESCE(credentials.sign_in_id, credentials.incarnation)";
+pub(super) const SIGN_IN_ID: &str = "COALESCE(credentials.sign_in_id, credentials.incarnation)";
 
 /// Tokens from outside took the place of a login: a sign-in, an import, a pasted login.
 /// Every writer that replaces the tokens of a login other than by renewing them calls

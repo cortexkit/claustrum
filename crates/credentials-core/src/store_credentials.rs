@@ -28,6 +28,41 @@ enum CreateCategories<'a> {
 use crate::record::account_ids_match;
 use crate::refresh_adapters::anthropic::ADAPTER_NAME as ANTHROPIC_ADAPTER;
 
+pub(super) fn mark_active_needs_reauth_tx(
+    tx: &rusqlite::Transaction<'_>,
+    credential_id: &str,
+    version: i64,
+    now: i64,
+) -> rusqlite::Result<bool> {
+    tx.execute(
+        "UPDATE credentials SET state = 'needs_reauth', updated_at_ms = ?3 \
+         WHERE credential_id = ?1 AND record_version = ?2 AND state = 'active'",
+        rusqlite::params![credential_id, version, now],
+    )
+    .map(|n| n != 0)
+}
+
+pub(super) fn finish_invalidation_tx(
+    tx: &rusqlite::Transaction<'_>,
+    credential_id: &str,
+    audit_key: &[u8; 32],
+    ctx: AuditCtx<'_>,
+) -> rusqlite::Result<()> {
+    clear_intent_tx(tx, credential_id)?;
+    append_audit_tx(
+        tx,
+        audit_key,
+        &AuditRecord {
+            op: ctx.op,
+            credential_id: Some(credential_id.to_string()),
+            payload_hash: None,
+            actor: ctx.actor.to_string(),
+            alarm: ctx.alarm,
+        },
+    )
+    .map(|_| ())
+}
+
 struct CredentialSnapshot {
     record: VaultRecord,
     incarnation: String,
@@ -2019,9 +2054,17 @@ impl EncryptedStore {
                 let schema = read_schema_version(c)?;
                 let pending = github_app_store::install_pending_column(schema);
                 let leaving = super::login_moves::leaving_column(schema);
+                // Reconciliation checks the durable hold only after checking the intent's
+                // token hash. It must still be able to open the record if that check fails.
+                let replacement_blocked = if retained_intent_version.is_some() {
+                    "0".into()
+                } else {
+                    super::replacement::blocked_column(schema)
+                };
                 c.query_row(
                     &format!("SELECT record_version, state, stale_pending, envelope, updated_at_ms, incarnation, \
-                            EXISTS(SELECT 1 FROM refresh_intent WHERE credential_id = ?1), {leaving} \
+                            EXISTS(SELECT 1 FROM refresh_intent WHERE credential_id = ?1), {leaving}, \
+                            {replacement_blocked} \
                      FROM credentials WHERE credential_id = ?1 AND {pending} = 0"),
                     rusqlite::params![credential_id],
                     |r| {
@@ -2031,8 +2074,6 @@ impl EncryptedStore {
                         let blob: Vec<u8> = r.get(3)?;
                         let updated_at_ms: i64 = r.get(4)?;
                         let incarnation: String = r.get(5)?;
-                        let has_refresh_intent: bool = r.get(6)?;
-                        let leaving: bool = r.get(7)?;
                         Ok((
                             version,
                             state,
@@ -2040,7 +2081,7 @@ impl EncryptedStore {
                             blob,
                             updated_at_ms,
                             incarnation,
-                            (has_refresh_intent, leaving),
+                            (r.get::<_, bool>(6)?, r.get::<_, bool>(7)?, r.get::<_, bool>(8)?),
                         ))
                     },
                 )
@@ -2059,7 +2100,7 @@ impl EncryptedStore {
             blob,
             updated_at_ms,
             incarnation,
-            (has_refresh_intent, leaving),
+            (has_refresh_intent, leaving, replacement_blocked),
         ) = row.ok_or(StoreOpError::NotFound)?;
         if expected_incarnation.is_some_and(|expected| expected != incarnation)
             || expected_version.is_some_and(|expected| expected != version as u64)
@@ -2083,6 +2124,9 @@ impl EncryptedStore {
             stale_pending,
             &blob,
         )?;
+        if replacement_blocked && super::login_moves::check_movable(&record).is_ok() {
+            return Err(StoreOpError::NeedsReauth);
+        }
         Ok(CredentialSnapshot {
             record,
             incarnation,
@@ -2292,21 +2336,13 @@ impl EncryptedStore {
             // diagnostic record of the repeats is not lost: `auth_events` records
             // every report either way, which is what that table is for, and it is
             // bounded per credential where the chain cannot be.
-            let n = tx.execute(
-                "UPDATE credentials SET state = ?2, updated_at_ms = ?3 \
-                 WHERE credential_id = ?1 AND record_version = ?4 AND state = 'active'",
-                rusqlite::params![
-                    credential_id,
-                    RecordState::NeedsReauth.as_str(),
-                    now,
-                    expected_version as i64
-                ],
-            )?;
+            let changed =
+                mark_active_needs_reauth_tx(tx, credential_id, expected_version as i64, now)?;
             if let Some(obs) = observation {
-                append_auth_event_tx(tx, credential_id, &obs, Some(expected_version), n > 0)?;
+                append_auth_event_tx(tx, credential_id, &obs, Some(expected_version), changed)?;
             }
             let mut opened_outage = false;
-            if n > 0 {
+            if changed {
                 if let Some((error_kind, now)) = refresh_failure {
                     opened_outage = refresh::record_refresh_outage_tx(
                         tx,
@@ -2318,20 +2354,9 @@ impl EncryptedStore {
                 }
                 // Same version still current: this is an authoritative revoke, so clear
                 // any dangling intent and audit it, exactly like invalidate_audited.
-                clear_intent_tx(tx, credential_id)?;
-                append_audit_tx(
-                    tx,
-                    &audit_key,
-                    &AuditRecord {
-                        op: ctx.op,
-                        credential_id: Some(credential_id.to_string()),
-                        payload_hash: None,
-                        actor: ctx.actor.to_string(),
-                        alarm: ctx.alarm,
-                    },
-                )?;
+                finish_invalidation_tx(tx, credential_id, &audit_key, ctx)?;
             }
-            Ok(Ok(Some((n > 0, opened_outage))))
+            Ok(Ok(Some((changed, opened_outage))))
         })??;
         let (changed, opened_outage) = changed.ok_or(StoreOpError::NotFound)?;
         if changed {

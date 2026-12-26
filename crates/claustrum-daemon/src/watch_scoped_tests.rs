@@ -1228,6 +1228,102 @@ mod scoped_watch {
     }
 
     #[tokio::test]
+    async fn watch_scoped_static_replacement_of_api_key_moves_view() {
+        // The stored kind, not the id, identifies an API key.
+        let id = "opaque:scoped-watch-key";
+        let rig = Rig::new();
+        let record =
+            VaultRecord::new_static(CredentialKind::ApiKey, "test", b"old-key".to_vec(), None);
+        rig.store.create(id, &record).unwrap();
+        assert_static_replacements_move_view(rig, id, "apikey", record).await;
+    }
+
+    #[tokio::test]
+    async fn watch_scoped_static_replacement_of_gateway_key_moves_view() {
+        let id = "apikey:anthropic-gw-acme";
+        let rig = Rig::new();
+        let record =
+            VaultRecord::new_static(CredentialKind::ApiKey, "test", b"old-key".to_vec(), None);
+        rig.store
+            .gateway_create_audited(
+                id,
+                &record,
+                &credentials_core::GatewaySettings {
+                    base_url: "http://[::1]:4000/v1".into(),
+                    auth: credentials_core::GatewayAuth {
+                        header: "authorization".into(),
+                        scheme: "bearer".into(),
+                    },
+                    headers: Vec::new(),
+                },
+                &["anthropic-gw-acme".into()],
+                AuditCtx::admin(AuditOp::Put),
+                credentials_core::admin_approval::ApprovalGuard::EXEMPT,
+            )
+            .unwrap();
+        assert_static_replacements_move_view(rig, id, "gateway", record).await;
+    }
+
+    async fn assert_static_replacements_move_view(
+        mut rig: Rig,
+        id: &str,
+        method: &str,
+        mut record: VaultRecord,
+    ) {
+        async fn list(rig: &Rig, channel: u16) -> serde_json::Value {
+            scoped_route_request(&rig.surface, &rig.admin, channel, OP_LIST_SCOPED, json!({}))
+                .await["result"]
+                .clone()
+        }
+        async fn wait_for_snapshots(completed: &mut tokio::sync::watch::Receiver<u64>, count: u64) {
+            tokio::time::timeout(Duration::from_secs(3), completed.wait_for(|done| *done >= count))
+                .await
+                .expect("both watches recompute")
+                .unwrap();
+        }
+
+        rig.grant("watcher", id);
+        rig.grant("other", "apikey:dead");
+        rig.bind(1, reserved("watcher"));
+        rig.bind(2, reserved("other"));
+        let mut completed = rig.surface.watches.completed.subscribe();
+        rig.open(1, 11, json!({})).await;
+        let initial = rig.notice(1, 11, 1).await;
+        rig.open(2, 22, json!({})).await;
+        let other_notice = rig.notice(2, 22, 1).await;
+        wait_for_snapshots(&mut completed, 2).await;
+        let other_before = list(&rig, 2).await;
+        assert_eq!(other_notice["view"], other_before["view"]);
+        assert_eq!(other_before["credentials"][0]["id"], "apikey:dead");
+        let mut expected = list(&rig, 1).await;
+        assert_eq!(expected["view"], initial["view"]);
+        assert_eq!(expected["credentials"].as_array().unwrap().len(), 1);
+        assert_eq!(expected["credentials"][0]["id"], id);
+        assert_eq!(expected["credentials"][0]["auth_method"], method);
+        assert_eq!(expected["credentials"][0]["operations"], json!(["list"]));
+        assert_eq!(expected["credentials"][0]["record_version"], 1);
+
+        // Write the new payload, then write the same record again. The version is the
+        // only listed field that should change, and both writes must wake the watch.
+        record.payload = b"new-key".to_vec().into();
+        for version in 2..=3 {
+            rig.store
+                .overwrite_unconditional_audited(id, &record, AuditCtx::admin(AuditOp::Overwrite))
+                .unwrap();
+            let changed = rig.notice(1, 11, version).await;
+            assert_ne!(expected["view"], changed["view"]);
+            assert_eq!(initial["keys"], changed["keys"]);
+            expected["view"] = changed["view"].clone();
+            expected["credentials"][0]["record_version"] = json!(version);
+            assert_eq!(list(&rig, 1).await, expected);
+
+            wait_for_snapshots(&mut completed, 2 * version).await;
+            assert!(rig.rx.try_recv().is_err(), "unexpected notice for another caller");
+            assert_eq!(list(&rig, 2).await, other_before);
+        }
+    }
+
+    #[tokio::test]
     async fn watch_scoped_token_refresh_is_quiet() {
         let mut rig = Rig::new();
         let record = roster_oauth_record();
@@ -1324,7 +1420,10 @@ mod scoped_watch {
     /// shared-login list moves the caller's view and wakes an open watch.
     #[tokio::test]
     async fn watch_scoped_shared_copy_gaining_a_person_moves_view() {
-        use credentials_core::federation::{RemoteHomeState, RemoteWatchApplyMode, RemoteWatchRow};
+        use credentials_core::federation::{
+            RemoteHomeState, RemoteHomeSuccess, RemoteRecordWrite, RemoteWatchApplyMode,
+            RemoteWatchRow,
+        };
         const PERSON: &str = "person-synthetic-shared-copy";
         let mut rig = Rig::new();
         let home = "fed-computer:aa11bb22cc33dd44ee55ff6600112233";
@@ -1358,6 +1457,7 @@ mod scoped_watch {
         assert_eq!(apply(&row).inserted, 1);
         rig.grant("watcher", &row.credential_id);
         rig.bind(1, reserved("watcher"));
+        let mut completed = rig.surface.watches.completed.subscribe();
         rig.open(1, 11, json!({})).await;
         let initial = rig.notice(1, 11, 1).await;
         let before =
@@ -1373,6 +1473,40 @@ mod scoped_watch {
             scoped_route_request(&rig.surface, &rig.admin, 1, OP_LIST_SCOPED, json!({})).await;
         assert_eq!(after["result"]["credentials"][0]["person_id"], PERSON);
         assert_eq!(after["result"]["view"], changed["view"]);
+
+        // A token reply that only advances the shared login's record version must not
+        // wake the receiving vault's watch.
+        let incarnation = after["result"]["credentials"][0]["incarnation"]
+            .as_str()
+            .unwrap();
+        assert_eq!(
+            store
+                .remote_record_apply_success(
+                    &row.credential_id,
+                    incarnation,
+                    &RemoteHomeSuccess {
+                        home_version: 2,
+                        refresh_adapter: row.refresh_adapter.clone(),
+                        detected_plan: None,
+                        identity: credentials_core::record::RecordIdentity {
+                            person_id: None,
+                            ..row.identity.clone()
+                        },
+                        recheck_pending: false,
+                    },
+                )
+                .unwrap(),
+            RemoteRecordWrite::Changed
+        );
+        tokio::time::timeout(Duration::from_secs(3), completed.wait_for(|count| *count >= 3))
+            .await
+            .expect("watch recomputes after home version update")
+            .unwrap();
+        let newer =
+            scoped_route_request(&rig.surface, &rig.admin, 1, OP_LIST_SCOPED, json!({})).await;
+        assert_eq!(newer["result"]["credentials"][0]["record_version"], 2);
+        assert_eq!(newer["result"]["view"], changed["view"]);
+        assert!(rig.rx.try_recv().is_err(), "home version published a notice");
     }
 
     /// A copy of a login for a server added by address finds its app through that address,

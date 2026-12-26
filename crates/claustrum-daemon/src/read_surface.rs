@@ -2717,6 +2717,19 @@ pub(crate) fn list_scoped_view(
             digest_input.push(15);
             push_string(&mut digest_input, &signed_in_at_ms.to_string());
         }
+        // A corrupt gateway can still advertise its method from settings alone. Only
+        // include the version when the method describes a decoded local record.
+        if credential.shared_copy != Some(true)
+            && credential.state != credentials_core::store::RecordState::Corrupt.as_str()
+            && credential.refresh_adapter.is_none()
+            && matches!(
+                credential.auth_method.as_deref(),
+                Some("apikey" | "gateway")
+            )
+        {
+            digest_input.push(16);
+            push_string(&mut digest_input, &credential.record_version.to_string());
+        }
         // `shared_copy` adds no bytes of its own. A login that becomes a copy, or stops being
         // one, is a new row with another incarnation, which is above.
     }
@@ -7147,8 +7160,7 @@ mod list_scoped_tests {
     /// helpers, so a frame that is skipped, reordered or pushed as `""` for an omitted
     /// value makes the digests differ. `provider_ids` (a u32 count, then each id
     /// string-framed) and then `auth_method` (an optional string) follow `org_name`.
-    /// Every expected byte string below ends that row with absence bytes for the
-    /// unset `plan_tier` and `plan_tier_source`.
+    /// The static-key version extension follows all other row extensions.
     #[test]
     fn list_scoped_view_frames_provider_ids_then_auth_method_after_org_name() {
         fn u32_be(out: &mut Vec<u8>, value: u32) {
@@ -7193,7 +7205,7 @@ mod list_scoped_tests {
             charge_allowance: None,
             auth_method: auth_method.map(str::to_string),
         };
-        let expected = |provider_ids: &[&str], auth_method: Option<&str>| {
+        let expected = |provider_ids: &[&str], auth_method: Option<&str>, extensions: &[u8]| {
             let mut bytes = b"claustrum.list_scoped.view.v1".to_vec();
             bytes.push(1);
             u32_be(&mut bytes, 1);
@@ -7225,6 +7237,7 @@ mod list_scoped_tests {
             bytes.push(0); // tier observation time absent
             bytes.push(0); // Fusiform provider id absent
             bytes.push(0); // hosts absent
+            bytes.extend_from_slice(extensions);
             bytes.push(2);
             u32_be(&mut bytes, 0);
             let digest = ring::digest::digest(&ring::digest::SHA256, &bytes);
@@ -7239,8 +7252,24 @@ mod list_scoped_tests {
         ] {
             assert_eq!(
                 list_scoped_view(&[credential(provider_ids, auth_method)], &[]),
-                expected(provider_ids, auth_method),
+                expected(provider_ids, auth_method, &[]),
                 "provider_ids {provider_ids:?}, auth_method {auth_method:?}"
+            );
+        }
+        for method in [Some("apikey"), Some("gateway")] {
+            let mut key = credential(&[], method);
+            key.refresh_adapter = None;
+            // Exercise the order with both extensions set, even though static keys
+            // normally do not carry a sign-in time.
+            key.signed_in_at_ms = Some(42);
+            key.record_version = 123;
+            assert_eq!(
+                list_scoped_view(std::slice::from_ref(&key), &[]),
+                expected(
+                    &[],
+                    method,
+                    b"\x0f\x00\x00\x00\x0242\x10\x00\x00\x00\x03123"
+                ),
             );
         }
         // A row with no ids, auth method or tier still carries their frames. Compare

@@ -283,6 +283,7 @@ pub(super) async fn run_pass(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::slice;
 
     #[test]
     fn a_card_covers_signing_in_only_when_every_app_seen_can_show_it() {
@@ -290,7 +291,7 @@ mod tests {
         let reply = |apps: &[Value]| json!({"apps":apps});
         let shows = app(json!([]));
         let lacks = app(json!([SIGN_IN_FEATURE]));
-        assert!(every_app_shows_sign_in(&reply(&[shows.clone()])));
+        assert!(every_app_shows_sign_in(&reply(slice::from_ref(&shows))));
         assert!(every_app_shows_sign_in(&reply(&[
             shows.clone(),
             shows.clone()
@@ -300,7 +301,7 @@ mod tests {
         assert!(every_app_shows_sign_in(&reply(&[shows.clone(), other])));
         for no in [
             reply(&[]),
-            reply(&[lacks.clone()]),
+            reply(slice::from_ref(&lacks)),
             reply(&[shows.clone(), lacks.clone()]),
             reply(&[lacks, shows.clone()]),
             reply(&[shows.clone(), app(json!([7]))]),

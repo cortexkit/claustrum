@@ -3195,21 +3195,18 @@ mod tests {
             },
         );
         let tip = r.store.audit_tip().unwrap();
-        for op in ["admin.policy_root_show"] {
-            let body = serde_json::json!({"op":op,"v":1}).to_string();
-            let (tag, _) = challenge_and_sign(&r, 5, &body);
-            let scoped = r.admin.execute(6, body.as_bytes(), &tag).await;
-            assert!(
-                matches!(scoped, AdminOutcome::Refused(message) if message == "admin ops require a direct bind")
-            );
-            let bad = r
-                .admin
-                .execute(5, body.as_bytes(), &"00".repeat(tag.len() / 2))
-                .await;
-            assert!(matches!(bad, AdminOutcome::Refused(message) if message == "auth failed"));
-        }
-        assert_eq!(r.store.audit_tip().unwrap(), tip);
         let show = r#"{"op":"admin.policy_root_show","v":1}"#;
+        let (tag, _) = challenge_and_sign(&r, 5, show);
+        let scoped = r.admin.execute(6, show.as_bytes(), &tag).await;
+        assert!(
+            matches!(scoped, AdminOutcome::Refused(message) if message == "admin ops require a direct bind")
+        );
+        let bad = r
+            .admin
+            .execute(5, show.as_bytes(), &"00".repeat(tag.len() / 2))
+            .await;
+        assert!(matches!(bad, AdminOutcome::Refused(message) if message == "auth failed"));
+        assert_eq!(r.store.audit_tip().unwrap(), tip);
         let (tag, _) = challenge_and_sign(&r, 5, show);
         let absent = r.admin.execute(5, show.as_bytes(), &tag).await;
         assert!(

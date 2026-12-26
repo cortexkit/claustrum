@@ -2,9 +2,15 @@
 use super::{SecretScope, ValidationError};
 use crate::secret::SecretString;
 
+/// How long a request for an SSH signature, for `sudo` or for a deletion waits for its answer,
+/// and a card with prepared permissions.
 pub const SECRET_PENDING_LIFETIME_LIMIT_MS: i64 = 600_000;
+/// How long every other request to use an API key or a site login waits.
+pub const USE_SECRET_PENDING_LIFETIME_LIMIT_MS: i64 = 86_400_000;
+/// How many requests may be open. Uses, SSH signatures and `sudo` count together. In fleet mode
+/// a new one takes the place of the oldest that no call has asked for lately.
 pub const MAX_SECRET_PENDING_PER_SCOPE: usize = 8;
-pub const MAX_SECRET_PENDING_TOTAL: usize = 64;
+pub const MAX_SECRET_PENDING_TOTAL: usize = 256;
 
 /// Flow install cards can wait for the user's phone approval for up to a day.
 pub const FLOW_SECRET_PENDING_LIFETIME_LIMIT_MS: i64 = 86_400_000;

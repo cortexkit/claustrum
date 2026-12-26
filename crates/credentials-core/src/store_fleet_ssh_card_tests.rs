@@ -345,23 +345,28 @@ fn open_card(store: &EncryptedStore) -> (String, Vec<u8>) {
 
 /// Give the vault's only open card the request id Approvals recorded, so the recorded
 /// answer names it, and return the statement bytes the vault filed under that id. The
-/// request id is the only random member of a filed statement.
+/// request id is the only random member of a filed statement. The recorded cards wait for ten
+/// minutes, as every card did then, so the card gets that end too. An update of the vault
+/// finds such cards open in its store and still has to take their answers.
 fn adopt_request_id(store: &EncryptedStore, id: &str) -> Vec<u8> {
     let (filed, bytes) = open_card(store);
     let mut statement: Value = serde_json::from_slice(&bytes).unwrap();
     statement["request_id"] = json!(id);
+    let ends = NOW + agent_secret::SECRET_PENDING_LIFETIME_LIMIT_MS;
+    statement["request_expires_at_ms"] = json!(ends);
     let bytes = serde_json::to_vec(&statement).unwrap();
     store
         .fenced_write(|tx| {
             tx.execute_batch("PRAGMA defer_foreign_keys = ON")?;
             tx.execute(
-                "UPDATE secret_filed_requests SET request_id=?1, statement_bytes=?2, statement_sha256=?3
+                "UPDATE secret_filed_requests SET request_id=?1, statement_bytes=?2, statement_sha256=?3,
+                        request_expires_at_ms=?5
                   WHERE request_id=?4",
-                rusqlite::params![id, bytes, sha256_hex_of_bytes(&bytes), filed],
+                rusqlite::params![id, bytes, sha256_hex_of_bytes(&bytes), filed, ends],
             )?;
             tx.execute(
-                "UPDATE secret_agent_cards SET request_id=?1 WHERE request_id=?2",
-                [id, filed.as_str()],
+                "UPDATE secret_agent_cards SET request_id=?1, expires_at_ms=?3 WHERE request_id=?2",
+                rusqlite::params![id, filed, ends],
             )
         })
         .unwrap();
@@ -1355,7 +1360,8 @@ fn a_pending_fleet_card_keeps_its_statement_until_expiry() {
         open_card(&store)
     };
     let (first, original) = request(NOW);
-    let expiry = NOW + agent_secret::SECRET_PENDING_LIFETIME_LIMIT_MS;
+    // A card without prepared permissions, so it waits a day whatever Approvals can do.
+    let expiry = NOW + agent_secret::USE_SECRET_PENDING_LIFETIME_LIMIT_MS;
     store
         .set_federation_self_member_audited(
             DISTINCT_MEMBER,
@@ -2160,15 +2166,17 @@ fn request_from(scope: usize, use_index: usize) -> SecretSshSign {
     call
 }
 
-#[test]
-fn past_8_open_cards_per_scope_or_64_in_total_the_answer_is_pending_limit() {
+#[tokio::test(start_paused = true)]
+async fn past_8_open_cards_per_scope_or_256_in_total_the_answer_is_pending_limit() {
     // Too many open cards is not a decline, so no reason is given.
     let refused = Err(agent_secret::SecretError::PendingLimit.into());
     let (_root, store) = setup("fleet-card-limits", SSH_MACHINE);
-    for scope in 0..8 {
+    // The vault has been running for a while.
+    tokio::time::advance(std::time::Duration::from_secs(120)).await;
+    for scope in 0..32 {
         for use_index in 0..8 {
             assert_eq!(
-                sign_at(&store, &request_from(scope, use_index), NOW),
+                sign_at(&store, &request_from(scope, use_index), NOW + scope as i64),
                 Ok(approval_required())
             );
         }
@@ -2176,13 +2184,27 @@ fn past_8_open_cards_per_scope_or_64_in_total_the_answer_is_pending_limit() {
         assert_eq!(sign_at(&store, &request_from(scope, 8), NOW), refused);
         assert_eq!(open_cards(&store), 8 * (scope as i64 + 1));
     }
-    // 64 cards are open; a new scope gets none, and an open request still answers as before.
-    assert_eq!(sign_at(&store, &request_from(8, 0), NOW), refused);
+    // 256 cards are open; a new scope gets none, and an open request still answers as before.
+    assert_eq!(sign_at(&store, &request_from(32, 0), NOW), refused);
     assert_eq!(
         sign_at(&store, &request_from(3, 3), NOW),
         Ok(approval_required())
     );
-    assert_eq!(open_cards(&store), 64);
+    assert_eq!(open_cards(&store), 256);
+    // When nobody waits any more, one of the oldest gives way to the new scope.
+    tokio::time::advance(std::time::Duration::from_secs(30)).await;
+    assert_eq!(
+        sign_at(&store, &request_from(32, 0), NOW + 100),
+        Ok(approval_required())
+    );
+    assert_eq!(open_cards(&store), 256);
+    assert_eq!(
+        count(
+            &store,
+            "SELECT COUNT(*) FROM secret_agent_cards WHERE active = 0 AND asking_ref = 'H0'"
+        ),
+        1
+    );
 }
 
 /// A vault holding the agent secret `key`, whose card for a head offers two signed records.

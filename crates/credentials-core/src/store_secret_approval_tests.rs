@@ -217,6 +217,53 @@ fn secret_approval_refuses_future_envelopes_without_caching_them() {
     assert_eq!(phone(&store, &edge, NOW + 1).unwrap(), applied);
 }
 
+/// A request that waits for a day still says when it was made: no answer may be older.
+#[test]
+fn a_forwarded_day_request_takes_a_yes_until_its_end_and_none_from_before_it() {
+    const DAY: i64 = 86_400_000;
+    const HOUR: i64 = 3_600_000;
+    let skew = crate::agent_secret::SECRET_ISSUE_SKEW_LIMIT_MS;
+    for (day, issued, now, counts) in [
+        (true, NOW - skew, NOW, true),
+        (true, NOW - skew - 1, NOW - 1, false),
+        (false, NOW - skew, NOW, true),
+        (false, NOW - skew - 1, NOW - 1, false),
+        (true, NOW + 5 * HOUR, NOW + 5 * HOUR, true),
+        (true, NOW + DAY - 1, NOW + DAY - 1, true),
+        (true, NOW + DAY - 1, NOW + DAY, false),
+        (false, NOW + 5 * HOUR, NOW + 5 * HOUR, false),
+    ] {
+        let (_root, store, _) = approval_setup("approve-day");
+        let card = if day {
+            OwnCardLifetime::Day
+        } else {
+            OwnCardLifetime::TenMinutes
+        };
+        let mut c = call();
+        c.scope.scope_ref = "late".into();
+        let request = own_card_use(&store, &c, card, NOW).unwrap();
+        let yes = signed(&envelope(vec![item(&request)], "once", issued), false);
+        let expected = if counts {
+            granted(&request)
+        } else {
+            refused(&request)
+        };
+        assert_eq!(
+            phone(&store, &yes, now).unwrap(),
+            json!({"results":[expected]}),
+            "day: {day}, issued {}, now {}",
+            issued - NOW,
+            now - NOW
+        );
+        if counts {
+            assert_eq!(
+                count(&store, "SELECT expires_at_ms FROM secret_grants"),
+                issued + 600_000
+            );
+        }
+    }
+}
+
 #[test]
 fn secret_approval_rejects_agent_attribution_that_differs_from_the_card() {
     let (_root, store, request) = approval_setup("approve-attribution");

@@ -12,8 +12,7 @@ use crate::{
     agent_secret::{
         fleet_approval_statement, fleet_local_approval_statement, request_id, AskingScope,
         LocalUse, SecretError, SecretScope, SecretUse, SecretUseRefusal, UseRefusalReason,
-        UseTarget, MAX_SECRET_PENDING_PER_SCOPE, MAX_SECRET_PENDING_TOTAL,
-        SECRET_PENDING_LIFETIME_LIMIT_MS,
+        UseTarget, SECRET_PENDING_LIFETIME_LIMIT_MS, USE_SECRET_PENDING_LIFETIME_LIMIT_MS,
     },
     fleet_record_guard::{
         AgentPermissionDuration, BuiltSecretPermission, FleetRecordGuard, SecretPermissionInput,
@@ -29,7 +28,7 @@ mod answers;
 pub(in crate::store) use answers::CardItem;
 #[path = "store_fleet_agent_card_asks.rs"]
 mod asks;
-pub(in crate::store) use asks::CardAsks;
+pub(in crate::store) use asks::{CardAsks, CountedCard};
 #[path = "store_secret_card_cleanup.rs"]
 mod cleanup;
 pub(in crate::store) use cleanup::NEVER_CLEANED;
@@ -213,10 +212,12 @@ fn encoded_alternatives(alternatives: &[BuiltSecretPermission]) -> Value {
 /// Returns the card the call waits for, new or already open, or `None` when none was saved:
 /// the group of computers has no name yet, or the caller's stamp is older than one already
 /// seen. A pending card for the same request is reused until it expires, also while its
-/// answer is being checked. At the pending limits, and for a minute after the person declined
-/// (with the reason `declined`, whatever else is open), no card is filed and the answer is
-/// `pending_limit`, so an `approval_required` that names a card never stands for one nobody
-/// can see. A computer that was removed from the person's account files no card either.
+/// answer is being checked. At the pending limits, the oldest request that no call waits for
+/// any more ends, and its card is taken back. If there is none, and for a minute after the
+/// person declined (with the reason `declined`, whatever else is open), no card is filed and
+/// the answer is `pending_limit`, so an `approval_required` that names a card never stands for
+/// one nobody can see. A computer that was removed from the person's account files no card
+/// either.
 ///
 /// Keep a pending card's filed bytes intact: direct approval can refuse an old issuer with
 /// `wrong_computer`, while feed settlement still checks the answer against the original
@@ -322,15 +323,24 @@ pub(super) fn prepare(
     if answers::declined_just_now(tx, machine, agent, &call.name, incarnation, now)? {
         return Ok(Err(SecretUseRefusal::declined()));
     }
-    let (total, scope_count): (usize, usize) = tx.query_row(
-        "SELECT COUNT(*), COALESCE(SUM(asking_owner=?1 AND asking_ref=?2 AND asking_kind=?3),0)
-           FROM secret_agent_cards WHERE active=1",
-        params![asking.owner, asking.scope_ref, asking.kind],
-        |r| Ok((get_sql_uint(r, 0)?, get_sql_uint(r, 1)?)),
-    )?;
-    if total >= MAX_SECRET_PENDING_TOTAL || scope_count >= MAX_SECRET_PENDING_PER_SCOPE {
-        return Ok(Err(SecretError::PendingLimit.into()));
-    }
+    let open = tx
+        .prepare(
+            "SELECT request_id, asking_owner=?1 AND asking_ref=?2 AND asking_kind=?3,
+                    settled_card_id IS NOT NULL
+               FROM secret_agent_cards WHERE active=1 ORDER BY request_id",
+        )?
+        .query_map(params![asking.owner, asking.scope_ref, asking.kind], |r| {
+            Ok(CountedCard {
+                request_id: r.get(0)?,
+                same_scope: r.get(1)?,
+                answered: r.get(2)?,
+            })
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    let gives_way = match records.vault().agent_card_asks.room(&open, now) {
+        Ok(gives_way) => gives_way,
+        Err(error) => return Ok(Err(error.into())),
+    };
 
     let member = match phone::self_member(tx) {
         Ok(member) => member,
@@ -338,7 +348,7 @@ pub(super) fn prepare(
         Err(error) => return Ok(Err(error.into())),
     };
     let id = request_id(now).map_err(|_| rusqlite_err("request id generation failed"))?;
-    let Some(mut expiry) = now.checked_add(SECRET_PENDING_LIFETIME_LIMIT_MS) else {
+    let Some(mut expiry) = now.checked_add(card_lifetime_ms(local_program, head.is_some())) else {
         return Ok(Err(SecretError::InvalidParams.into()));
     };
     let mut alternatives = Vec::new();
@@ -366,6 +376,9 @@ pub(super) fn prepare(
         Ok(statement) => statement,
         Err(error) => return Ok(Err(error.into())),
     };
+    if let Some(oldest) = gives_way {
+        close(tx, &oldest)?;
+    }
     let bytes = encode(&statement)?;
     let statement_b64url = BASE64_URL_SAFE_NO_PAD.encode(&bytes);
     let body = if let Some(head) = head {
@@ -418,6 +431,22 @@ pub(super) fn prepare(
         request_id: id,
         expires_at_ms: expiry,
     })))
+}
+
+/// How long a card waits for its answer. A program or an SSH connection waits for a minute or
+/// two at most, so nobody wants its question hours later.
+///
+/// The card of a head (`prepared`) has its lasting permissions prepared when it is filed. "For
+/// an hour" is one of them, and that hour begins at the filing. After it, the card would still
+/// offer a choice that gives nothing. "Once" and "for a day" need no prepared permission: the
+/// person's device signs their time, which begins with the yes. When "for an hour" works like
+/// them, this card can wait for a day too.
+fn card_lifetime_ms(local_program: bool, prepared: bool) -> i64 {
+    if local_program || prepared {
+        SECRET_PENDING_LIFETIME_LIMIT_MS
+    } else {
+        USE_SECRET_PENDING_LIFETIME_LIMIT_MS
+    }
 }
 
 fn encode(value: &Value) -> rusqlite::Result<Vec<u8>> {

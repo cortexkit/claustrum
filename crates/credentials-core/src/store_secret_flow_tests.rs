@@ -303,10 +303,10 @@ fn secret_flow_pending_total_allows_256_and_refuses_257_independently_of_agents(
 }
 
 #[test]
-fn secret_flow_pending_is_not_limited_by_64_live_agent_requests() {
+fn secret_flow_pending_is_not_limited_by_256_live_agent_requests() {
     let (_root, store) = setup("flow-pending-agent-pool-full");
     let mut agent = call();
-    for n in 0..64 {
+    for n in 0..256 {
         agent.scope.scope_ref = format!("H{n}");
         assert_eq!(
             use_reply(&store, &agent, NOW)["status"],
@@ -324,7 +324,7 @@ fn secret_flow_pending_is_not_limited_by_64_live_agent_requests() {
     );
     assert_eq!(
         count(&store, "SELECT COUNT(*) FROM secret_pending_requests"),
-        65
+        257
     );
 }
 

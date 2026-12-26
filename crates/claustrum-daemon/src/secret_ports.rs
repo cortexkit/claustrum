@@ -1,9 +1,16 @@
+//! What the supervisor's list of modules says about saved secrets.
+//!
 //! Whether Approvals and Code Tools on this computer read a rule that names a port or an IP
-//! address. The store refuses to save such a secret, or to file a card for it, until both do.
+//! address: the store refuses to save such a secret, or to file a card for it, until both do.
+//!
+//! And whether a module that files its own approval card leaves it open for a day.
 
 use std::{sync::Arc, time::Duration};
 
-use credentials_core::{agent_secret::PORT_RULE_CAPABILITY, store::EncryptedStore};
+use credentials_core::{
+    agent_secret::PORT_RULE_CAPABILITY,
+    store::{EncryptedStore, OwnCardLifetime},
+};
 use serde_json::{json, Value};
 
 use crate::{federation::OutboundClient, supervisor_catalog::declares};
@@ -46,6 +53,25 @@ pub(crate) async fn refresh(
     let ready = read_catalog(outbound).await.as_ref().is_some_and(declared);
     store.set_port_rules_ready(ready);
     ready
+}
+
+/// What a module declares when the approval card that it files itself stays open after its call
+/// ended. Without it, the module takes the card back, and Approvals would refuse every new card
+/// for the same request until that ends.
+const DAY_CARD_CAPABILITY: &str = "secret-card-day/v1";
+
+/// Ask the supervisor how long the card that `module` files itself may wait. Without an answer
+/// it is ten minutes.
+pub(crate) async fn own_card_lifetime(
+    outbound: Option<&OutboundClient>,
+    module: &str,
+) -> OwnCardLifetime {
+    let catalog = read_catalog(outbound).await;
+    if catalog.is_some_and(|catalog| declares(&catalog, module, &[DAY_CARD_CAPABILITY])) {
+        OwnCardLifetime::Day
+    } else {
+        OwnCardLifetime::TenMinutes
+    }
 }
 
 /// Whether a reply says that a module here can't read the secret's address.

@@ -10,7 +10,6 @@
 use crate::agent_secret::{
     statement_signs_in, verify_approval_signature, ApprovalEnvelope, AskingScope, LocalUse,
     SecretError, SecretUse, RSA_APPROVAL_SIGNATURE_BYTES, SECRET_ISSUE_SKEW_LIMIT_MS,
-    SECRET_PENDING_LIFETIME_LIMIT_MS,
 };
 use crate::fleet_record_guard::MAX_CONTAINER_B64URL;
 use crate::store::{
@@ -23,6 +22,7 @@ use rusqlite::{params, Connection, OptionalExtension, Transaction};
 use serde::Deserialize;
 use serde_json::{value::RawValue, Value};
 
+use super::super::approval::requested_at_ms;
 use super::OpenCard;
 
 #[path = "store_fleet_agent_claims.rs"]
@@ -66,8 +66,8 @@ impl Card {
     /// up to [`SECRET_ISSUE_SKEW_LIMIT_MS`] behind may date its answer before the filing; the
     /// request id and statement digest still bind the answer to this one request.
     fn accepts_issue_time(&self, issued: i64) -> bool {
-        let filed = self.expires_at_ms - SECRET_PENDING_LIFETIME_LIMIT_MS;
-        issued >= filed - SECRET_ISSUE_SKEW_LIMIT_MS && issued < self.expires_at_ms
+        let requested = requested_at_ms(&self.request_id, self.expires_at_ms);
+        issued >= requested - SECRET_ISSUE_SKEW_LIMIT_MS && issued < self.expires_at_ms
     }
 }
 

@@ -111,7 +111,7 @@ What you turn off stays off, also after an update. Run the same command with `on
 
 **Who gets what.** Modules and plugins get only what a grant allows, and no grant implies another. Signing and encryption keys never leave the vault; modules ask it to sign or open instead. A refusal looks the same whether a credential doesn't exist or isn't granted, so it never reveals what you store. Changes need the master key, which `ck auth` uses for you, or your approval.
 
-**Approvals.** Fonso secrets are released only after you approve, in the Alfonso app on this computer or on a paired phone. Both ask you to verify it's you. New plugins and added access for a module or plugin also need your approval, at the terminal, in the Alfonso app or on your phone.
+**Approvals.** Fonso secrets are released only after you approve, in the Alfonso app on this computer or on a paired phone. Both ask you to verify it's you. A question from a Fonso's worker waits up to 24 hours for you, so you can also answer it later; "Once" then counts for 10 minutes from your yes. A question from the Fonso itself, or for SSH, `sudo` or deleting a secret, ends after 10 minutes. The Fonso then asks again when it needs the secret. New plugins and added access for a module or plugin also need your approval, at the terminal, in the Alfonso app or on your phone.
 
 **Approval key.** On a computer without a keyring or Windows Hello, the vault keeps the Alfonso app's approval key. Such a key is weaker than one in a security chip: the vault keeps it in software, so a program that runs as you and can open the vault could copy it.
 

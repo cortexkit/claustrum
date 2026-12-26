@@ -5,12 +5,13 @@ use crate::{
     grant_revoke_wait::{pending_body, Deadline},
     read_surface::ReadSurface,
     secret_ports,
-    secret_use::{sender_call, UseAnswer},
+    secret_use::{sender_call, NeedsCardLifetime, UseAnswer},
     supervisor_catalog::declares,
     ModuleError,
 };
+use credentials_core::store::{EncryptedStore, OwnCardLifetime};
 use serde_json::Value;
-use std::sync::Arc;
+use std::{future::Future, sync::Arc};
 use subc_protocol::Principal;
 
 /// What the browser module declares when it reads `sign_in` in the reply that releases a
@@ -72,30 +73,21 @@ pub(crate) async fn serve_secret_call(
         }
         SecretRoute::Local => {}
     }
-    let pending = |answer: &Result<UseAnswer, ModuleError>| matches!(answer, Ok(UseAnswer::Reply(reply)) if pending_body(reply));
-    let attempt = || {
-        let admin = Arc::clone(admin);
-        let principal = principal.cloned();
-        let method = method.to_owned();
-        let params = params.clone();
-        blocking_task(move || match method.as_str() {
-            "secret.use" => admin.serve_secret_use(principal.as_ref(), &params),
-            "secret.ssh_sign" => admin.serve_secret_ssh_sign(principal.as_ref(), &params),
-            "secret.request_flow_approval" => {
-                admin.serve_flow_approval(principal.as_ref(), &params)
-            }
-            _ => admin.serve_revoke_flow_grants(principal.as_ref(), &params),
-        })
+    let mut call = LocalCall {
+        admin,
+        store: surface.store(),
+        principal,
+        method,
+        params,
+        card: OwnCardLifetime::Unknown,
     };
-    let mut answer = Deadline::current()
-        .recheck(surface.store().grant_revoke_barrier(), attempt, pending)
-        .await;
+    let mut answer = call.serve_when_ready(Deadline::current()).await;
     // Approvals may have been updated since the vault last read what it can show. The
     // refusal changed nothing, so the call is served again if it can show ports now.
     if matches!(&answer, Ok(UseAnswer::Reply(reply)) if secret_ports::unsupported_body(reply))
         && secret_ports::refresh(surface.store(), admin.home().outbound()).await
     {
-        answer = attempt().await;
+        answer = call.serve(false).await;
     }
     // A permission can be older than the browser module, which may have been put back to an
     // earlier version since. Nothing on its route says which version asks, and a list of
@@ -111,15 +103,87 @@ pub(crate) async fn serve_secret_call(
             reply.remove("sign_in");
         }
     }
-    if pending(&answer)
+    if matches!(&answer, Ok(UseAnswer::Reply(reply)) if pending_body(reply))
         && matches!(principal, Some(Principal::Reserved { module_id }) if matches!(module_id.as_str(), "aft" | "cerebellum"))
     {
-        let admin = Arc::clone(admin);
-        let principal = principal.cloned();
-        let params = params.clone();
-        let ssh = method == "secret.ssh_sign";
-        blocking_task(move || admin.serve_fresh_secret_card(principal.as_ref(), &params, ssh)).await
+        call.serve(true).await
     } else {
         answer
+    }
+}
+
+type Attempt = Result<Result<UseAnswer, NeedsCardLifetime>, ModuleError>;
+
+/// A secret call that this vault serves itself. It is attempted again whenever something had to
+/// be found out first, and every attempt repeats every check.
+struct LocalCall<'a> {
+    admin: &'a Arc<AdminSurface>,
+    store: &'a EncryptedStore,
+    principal: Option<&'a Principal>,
+    method: &'a str,
+    params: &'a Value,
+    /// How long the calling module's own card may wait. It is looked up at most once, and only
+    /// for a call that makes a new request. Another call never uses the answer.
+    card: OwnCardLifetime,
+}
+
+impl LocalCall<'_> {
+    /// Make the call. While accepted removals of permissions haven't been applied yet, wait for
+    /// them until `deadline`.
+    async fn serve_when_ready(&mut self, deadline: Deadline) -> Result<UseAnswer, ModuleError> {
+        let pending = |answer: &Attempt| matches!(answer, Ok(Ok(UseAnswer::Reply(reply))) if pending_body(reply));
+        loop {
+            let answer = deadline
+                .recheck(
+                    self.store.grant_revoke_barrier(),
+                    || self.attempt(false),
+                    pending,
+                )
+                .await?;
+            match answer {
+                Ok(answer) => return Ok(answer),
+                Err(NeedsCardLifetime) => self.look_up_card().await,
+            }
+        }
+    }
+
+    /// Make the call without waiting. `fresh_card` asks for a new approval without using any
+    /// permission.
+    async fn serve(&mut self, fresh_card: bool) -> Result<UseAnswer, ModuleError> {
+        loop {
+            match self.attempt(fresh_card).await? {
+                Ok(answer) => return Ok(answer),
+                Err(NeedsCardLifetime) => self.look_up_card().await,
+            }
+        }
+    }
+
+    /// The store isn't held here: the attempt that asked for this has ended without a change.
+    async fn look_up_card(&mut self) {
+        let module = match self.principal {
+            Some(Principal::Reserved { module_id }) => module_id,
+            _ => "",
+        };
+        self.card = secret_ports::own_card_lifetime(self.admin.home().outbound(), module).await;
+    }
+
+    fn attempt(&self, fresh_card: bool) -> impl Future<Output = Attempt> + use<> {
+        let admin = Arc::clone(self.admin);
+        let principal = self.principal.cloned();
+        let method = self.method.to_owned();
+        let params = self.params.clone();
+        let card = self.card;
+        blocking_task(move || {
+            let principal = principal.as_ref();
+            if method == "secret.use" {
+                return admin.serve_secret_use(principal, &params, fresh_card, card);
+            }
+            Ok(match method.as_str() {
+                "secret.ssh_sign" if fresh_card => admin.serve_fresh_ssh_card(principal, &params),
+                "secret.ssh_sign" => admin.serve_secret_ssh_sign(principal, &params),
+                "secret.request_flow_approval" => admin.serve_flow_approval(principal, &params),
+                _ => admin.serve_revoke_flow_grants(principal, &params),
+            })
+        })
     }
 }

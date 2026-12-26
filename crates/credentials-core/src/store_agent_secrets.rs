@@ -45,8 +45,8 @@ pub(super) mod credential_permissions;
 #[path = "store_secret_use.rs"]
 mod use_secret;
 pub use use_secret::{
-    FleetAgentUse, ForwardedUse, ReleaseRequest, SealedRelease, SecretUseOutcome,
-    SECRET_RELEASE_RECEIPT_LIFETIME_MS,
+    FleetAgentUse, ForwardedUse, LocalUseOutcome, OwnCardLifetime, ReleaseRequest, SealedRelease,
+    SecretUseOutcome, SECRET_RELEASE_RECEIPT_LIFETIME_MS,
 };
 #[path = "store_secret_operator.rs"]
 mod operator;

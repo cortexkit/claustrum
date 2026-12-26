@@ -6890,7 +6890,8 @@ statement goes to the approval card, and the sender retries `secret.use` after t
 answers. `approval_required` does not mean any phone can currently approve: it is returned
 whether or not one is registered and paired. An uncovered call matching a live request on
 (incarnation, mapped owner, kind and ref, coverage) gets that request back unchanged,
-whatever its path.
+whatever its path. How long the request waits is under
+[How long a request waits](#how-long-a-request-waits).
 
 <!-- golden:use.result.approval_required -->
 ```json
@@ -6911,6 +6912,42 @@ join](#keeping-permissions-after-a-join) already asks to keep this key for the s
 the two members name that card, and the vault files no other. The same reply answers `secret.ssh_sign` and a local
 program such as `sudo`.
 
+<a id="how-long-a-request-waits"></a>**How long a request waits.** `expires_at_ms` is the
+`request_expires_at_ms` of its statement:
+
+| Request | It ends |
+|---|---|
+| an API key or a site login, on the vault's own card without a permission from a signed record (`secret_use`): a worker's | after 24 hours |
+| an API key or a site login in forwarded mode, whose caller declares `secret-card-day/v1` | after 24 hours |
+| an API key or a site login in forwarded mode, whose caller doesn't declare it, or on another computer | after 10 minutes |
+| an API key or a site login, on a card that also offers lasting permissions (`grant` with `alternatives`): a Fonso's own | after 10 minutes |
+| `secret.ssh_sign`, `sudo`, `secret.prepare_delete` | after 10 minutes |
+| an automation's ([flow secrets](#flow-secrets-install-approval-run-time-use-and-revocation)) | after 24 hours |
+
+- *Why a card with lasting permissions ends after ten minutes.* The vault prepares the signed
+  record of each lasting choice when it files the card, and "For an hour" is one of them. Its
+  hour begins at the filing, so an hour later the card would offer a choice that gives nothing.
+  "Once" and "For a day" have no prepared record: the device signs their time with the yes. These
+  cards can wait for a day when "For an hour" works in the same way. That isn't built yet.
+- *`secret-card-day/v1`.* In forwarded mode the calling module files the card. A module declares
+  the capability in `capabilities.provides` when that card stays open after the call has ended.
+  An older module withdraws its card then. Approvals knows the withdrawn card by the request's
+  id and refuses to file another one, so every repeat of the call would fail until the request
+  ends. The vault reads `catalog.list` once before it makes a new request for `aft` or
+  `cerebellum`, never for a repeat, and waits at most 500 ms. No answer means ten minutes. For
+  a call that another computer forwards it can't know what that computer's module does, and
+  uses ten minutes.
+- A request keeps the end it was made with, also when a module or Approvals is replaced, when
+  the vault restarts, and when Approvals [has lost the card](#cards-that-approvals-has-lost).
+- A permission from a late yes is as long as from an early one: "Once" ends 10 minutes after
+  the yes and "For a day" 24 hours after it. If the secret was changed, deleted or marked
+  corrupt in the meantime, or the caller's scope has a newer epoch, the yes gives nothing.
+- A permission that the person removes between the question and the yes doesn't take the new
+  one with it.
+
+The [recorded card and its late answers](../crates/credentials-module/tests/fixtures/secret-card-day-v1/README.md)
+are for the apps.
+
 Repeating a call while its card is open files no second card and names the same
 `request_id`. For an SSH signature or `sudo`, that means the same use: the same program,
 target, command and working directory, and for SSH the same key.
@@ -6929,13 +6966,25 @@ operations](#secrets-switch-admin-operations)). The [recorded
 calls](../crates/credentials-module/tests/fixtures/secret-use-fleet-v1/README.md) hold each
 of these ends.
 
+<a id="open-request-limits"></a>**Too many open requests.** A scope can have 8 open requests
+and the vault 256. In fleet mode, a new request at a limit takes the place of the oldest open
+one that no call has asked for during the last 30 seconds: of the same scope at the first limit,
+of all at the second. That one ends like a request that ran out, and the vault withdraws its
+card at Approvals. A program that asks for it again gets a new request. A request whose yes is
+still being checked never gives way. During the first two minutes after a start, or after the
+computer woke up, none does, because the programs that wait couldn't ask before.
+
+In forwarded mode no request gives way. The caller filed the card and doesn't repeat its call
+while it waits, so the vault can't tell a card that the person is looking at from a forgotten
+one, and can't withdraw it. A yes would then be lost. The new request is refused instead.
+
 When no card can be filed, the call is refused `pending_limit` instead of answering
-`approval_required`: past the limits in step 6 below, and for 60 seconds after the person
+`approval_required`: when no open request can give way at a limit, and for 60 seconds after the person
 declined a card for the same Fonso and secret (SSH and `sudo` included). After those 60
 seconds a new call files a new card with a new request id; the declined request stays
 declined. The refusal carries no time to wait. Within those 60 seconds it has
 `"reason":"declined"` beside `code` and `class`, for `reserved:aft` and
-`reserved:cerebellum` only, on `secret.use` and `secret.ssh_sign`. Past the limits there is
+`reserved:cerebellum` only, on `secret.use` and `secret.ssh_sign`. At a limit there is
 no `reason`. A vault in forwarded mode and a home that answers another computer never send
 it.
 
@@ -7106,7 +7155,7 @@ one case per reason for each of the two callers.
 | 5 | a live grant covers the call | `released` |
 | 6 (fleet) | this computer was [removed from the account](#a-computer-that-was-removed-from-the-account) | `not_found`, reason `computer_removed`; no card is filed |
 | 6 | this vault's member id is unset | `secret_setup_incomplete` (`permanent`) |
-| 6 | otherwise | `approval_required`, or `pending_limit` (`transient`) past 8 live requests per mapped scope or 64 in total, or in fleet mode within 60 seconds of a decline (reason `declined`) |
+| 6 | otherwise | `approval_required`, or `pending_limit` (`transient`) at [a limit](#open-request-limits) of 8 open requests per mapped scope or 256 in total where none gives way, or in fleet mode within 60 seconds of a decline (reason `declined`) |
 | any | a store failure or failed release-audit commit | `store_error` (`transient`); nothing is released and no `once` grant is consumed |
 
 Steps 1 to 4 create no pending request. Two disclosures to the trusted sender are
@@ -7786,9 +7835,9 @@ on every grant it creates and is the `payload_hash` of its audit rows.
 
 Per item, after the whole-envelope checks: the request must be live (unconsumed and
 before its expiry) and of the envelope's kind (approval or delete); `statement_sha256`
-must equal its stored statement digest; `request_expires_at_ms` − pending lifetime −
-120,000 ≤ `issued_at_ms` < `request_expires_at_ms`, where the pending lifetime is
-86,400,000 ms for flow requests and 600,000 ms for Fonso and delete requests, and the
+must equal its stored statement digest; the time of the request −
+120,000 ≤ `issued_at_ms` < `request_expires_at_ms`, where the time of the request is the one
+in the first ten characters of `request_id`, or for a flow request its end − 86,400,000, and the
 120,000 ms allow for a device whose clock is behind the vault's;
 |vault now − `issued_at_ms`| ≤ 120,000 (an [exact resend](#secretapprove) of an accepted
 envelope is answered before these checks). A device whose own clock may be wrong can take
@@ -7863,7 +7912,7 @@ the message is fixed text and never echoes the request.
 | `pairing_unavailable` | `transient` | result error | callosum did not answer the pairing lookup within the 1,500 ms budget |
 | `expired` | `permanent` | result error | `access.approve`: the request expired |
 | `already_decided` | `permanent` | result error | `access.approve`: the request was declined or a different envelope already decided it |
-| `pending_limit` | `transient` | result error | too many live approval requests (8 per mapped scope, 64 in total), or in fleet mode the person declined this Fonso and secret less than 60 seconds ago (then with `reason: "declined"` for AFT and Cerebellum) |
+| `pending_limit` | `transient` | result error | too many open approval requests ([8 per mapped scope, 256 in total](#open-request-limits)), or in fleet mode the person declined this Fonso and secret less than 60 seconds ago (then with `reason: "declined"` for AFT and Cerebellum) |
 | `grant_revocations_pending` | `transient` | result error | the vault is applying delayed removals after startup, account change or a recovery; nothing was released |
 | `store_error` | `transient` | result error | a store or audit-commit failure; nothing changed and nothing was released |
 | `permissions_operator_required` | none | transport Error | `permissions.list` or `permissions.revoke` from a caller other than `reserved:cingulate` or the MAC-authenticated operator; body per `permissions/v1` |

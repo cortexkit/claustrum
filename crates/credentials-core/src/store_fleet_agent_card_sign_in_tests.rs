@@ -7,6 +7,9 @@ use crate::fleet_record_guard::{FleetReport, ReportSink, ResultState, VerifiedAg
 use crate::store::{FleetAgentUse, FleetPageInputs};
 use crate::test_support::fleet_records::sign_filed_grant;
 
+#[path = "store_fleet_agent_card_waits_tests.rs"]
+mod day_card_tests;
+
 const SAMPLES: &str = "../credentials-module/tests/fixtures/cingulate/secret-sign-in-v1";
 /// The sha256 of the samples' `SHA256SUMS`, as Approvals recorded them.
 const SUMS: &str = "fcb22081a009aaf963c64827fd0d39547a103b49dec90cbee9a6de5eb7e51eea";
@@ -316,6 +319,11 @@ fn the_vault_files_the_recorded_cards_for_signing_in() {
 
         let mut statement = parsed(&local_statement(&body));
         statement["request_id"] = json!(SAMPLE_REQUEST);
+        if asks == Asks::Worker {
+            // Recorded when a worker's card still waited for ten minutes.
+            assert_eq!(statement["request_expires_at_ms"], NOW + 86_400_000);
+            statement["request_expires_at_ms"] = json!(NOW + 600_000);
+        }
         assert_eq!(
             String::from_utf8(serde_json::to_vec(&statement).unwrap()).unwrap(),
             String::from_utf8(local_statement(&recorded)).unwrap(),

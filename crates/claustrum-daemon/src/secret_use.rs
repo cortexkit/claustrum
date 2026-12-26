@@ -4,7 +4,10 @@ use credentials_core::{
     agent_secret::*,
     fleet_record_guard::VerifiedAgentStamp,
     secret::SecretString,
-    store::{EncryptedStore, FleetAgentUse, ForwardedUse, OpenCard, ReleaseRequest, SealedRelease},
+    store::{
+        EncryptedStore, FleetAgentUse, ForwardedUse, LocalUseOutcome, OpenCard, OwnCardLifetime,
+        ReleaseRequest, SealedRelease,
+    },
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -30,6 +33,12 @@ pub enum UseAnswer {
     Reply(Value),
     InvalidParams,
 }
+
+/// The call would make a new request, whose card the calling module files itself, and nobody has
+/// said yet how long that card may wait. The route finds it out and makes the call again. This
+/// never leaves the vault.
+#[derive(Debug)]
+pub(crate) struct NeedsCardLifetime;
 
 /// A call refused before the store decides it. The checks are shared with SSH signing and
 /// with calls another computer forwarded, and neither may answer with a reason, so it
@@ -738,34 +747,50 @@ pub(crate) fn serve_agent_use_attempt(
     fresh_card: bool,
     clock: impl Fn() -> i64,
 ) -> UseAnswer {
+    let card = OwnCardLifetime::TenMinutes;
+    serve_agent_use(store, machine, principal, params, fresh_card, card, clock)
+        .unwrap_or_else(|NeedsCardLifetime| UseAnswer::Reply(SecretError::StoreError.body()))
+}
+
+/// [`serve_agent_use_attempt`] for a caller that can find out how long the module's own card may
+/// wait. With [`OwnCardLifetime::Unknown`], a call that needs it changes nothing.
+pub(crate) fn serve_agent_use(
+    store: &Arc<EncryptedStore>,
+    machine: Option<&str>,
+    principal: Option<&Principal>,
+    params: &Value,
+    fresh_card: bool,
+    card: OwnCardLifetime,
+    clock: impl Fn() -> i64,
+) -> Result<UseAnswer, NeedsCardLifetime> {
     let basal_flow = matches!(principal, Some(Principal::Reserved { module_id }) if module_id == "basal")
         && is_flow_addressed(params);
     if (is_local_use(params) || (is_target_only(params) && !basal_flow)) && !aft(principal) {
-        return UseAnswer::Reply(SecretError::NotFound.body());
+        return Ok(UseAnswer::Reply(SecretError::NotFound.body()));
     }
     let sender = match principal {
         Some(Principal::Reserved { module_id }) if module_id == "basal" => {
-            return flow::serve_use(store, machine, params, clock);
+            return Ok(flow::serve_use(store, machine, params, clock));
         }
         Some(Principal::Reserved { module_id }) if module_id == "aft" => SecretSender::Aft,
         Some(Principal::Reserved { module_id }) if module_id == "cerebellum" => {
             SecretSender::Cerebellum
         }
-        _ => return UseAnswer::Reply(SecretError::NotFound.body()),
+        _ => return Ok(UseAnswer::Reply(SecretError::NotFound.body())),
     };
     let stamp = match admit_agent_stamp(store, params) {
         Ok(stamp) => stamp,
-        Err(refused) => return refused.explained(),
+        Err(refused) => return Ok(refused.explained()),
     };
     // Record admitted local observations even if the target or grant later refuses use.
     if let Some(stamp) = &stamp {
         if let Err(error) = observe_head_stamp(store, stamp) {
-            return UseAnswer::Reply(error.body());
+            return Ok(UseAnswer::Reply(error.body()));
         }
     }
     let call = match parse_use(store, sender, params) {
         Ok(call) => call,
-        Err(refused) => return refused.explained(),
+        Err(refused) => return Ok(refused.explained()),
     };
     let (scope, parent) = match &call {
         ParsedUse::Named(call) => (&call.scope, call.worker_parent.as_ref()),
@@ -793,7 +818,7 @@ pub(crate) fn serve_agent_use_attempt(
             store.fleet_agent_use_by_target_fresh_card(machine, stamp, asking, call, &clock)
         }
         (_, None) if fresh_card => match store.secret_release_mode_is_fleet() {
-            Ok(true) => return UseAnswer::Reply(OpenCard::approval_required(None)),
+            Ok(true) => return Ok(UseAnswer::Reply(OpenCard::approval_required(None))),
             Ok(false) => Ok(FleetAgentUse::ForwardedMode),
             Err(_) => Err(SecretError::StoreError.into()),
         },
@@ -809,22 +834,29 @@ pub(crate) fn serve_agent_use_attempt(
         }
     };
     let result = match fleet {
-        Ok(FleetAgentUse::ForwardedMode) => match call {
-            ParsedUse::Named(call) if fresh_card => store.secret_use_fresh_card(&call, clock()),
-            ParsedUse::ByTarget(call) if fresh_card => {
-                store.secret_use_by_target_fresh_card(&call, clock())
+        Ok(FleetAgentUse::ForwardedMode) => {
+            let used = match call {
+                ParsedUse::Named(call) => {
+                    store.secret_use_with_own_card(&call, fresh_card, card, clock)
+                }
+                ParsedUse::ByTarget(call) => {
+                    store.secret_use_by_target_with_own_card(&call, fresh_card, card, clock)
+                }
+            };
+            match used {
+                Ok(LocalUseOutcome::Done(outcome)) => Ok(outcome),
+                Ok(LocalUseOutcome::NeedsCardLifetime) => return Err(NeedsCardLifetime),
+                Err(refusal) => Err(refusal),
             }
-            ParsedUse::Named(call) => store.secret_use(&call, clock),
-            ParsedUse::ByTarget(call) => store.secret_use_by_target(&call, clock),
-        },
+        }
         Ok(FleetAgentUse::Released(outcome)) => Ok(outcome),
         // The vault files the card itself; the caller learns only which one to wait for.
         Ok(FleetAgentUse::ApprovalRequired { card, .. }) => {
-            return UseAnswer::Reply(OpenCard::approval_required(card.as_ref()));
+            return Ok(UseAnswer::Reply(OpenCard::approval_required(card.as_ref())));
         }
         Err(error) => Err(error),
     };
-    match result {
+    Ok(match result {
         Ok(outcome) => {
             if let Some((id, now)) = outcome.last_use {
                 let store = Arc::clone(store);
@@ -837,7 +869,7 @@ pub(crate) fn serve_agent_use_attempt(
             error => UseAnswer::Reply(with_reason(local_body(error), refusal.reason)),
         },
         Err(refusal) => UseAnswer::Reply(with_reason(refusal.error.body(), refusal.reason)),
-    }
+    })
 }
 
 /// The forwardable form of a secret call from `principal`, or `None` when the caller is

@@ -2,7 +2,7 @@ use super::*;
 use crate::agent_secret::{
     AskingScope, SecretError, SecretMaterial, SecretScope, SecretSender, SecretUse,
     SecretUseRefusal, UseRefusalReason, MAX_SECRET_PENDING_PER_SCOPE, MAX_SECRET_PENDING_TOTAL,
-    SECRET_PENDING_LIFETIME_LIMIT_MS,
+    SECRET_PENDING_LIFETIME_LIMIT_MS, USE_SECRET_PENDING_LIFETIME_LIMIT_MS,
 };
 use crate::store::fleet_records::{
     secrets::{grant_sign_in_column, permission_mode_is_fleet},
@@ -34,6 +34,37 @@ pub struct SecretUseOutcome {
     /// The module schedules `secret_use_last_use` without awaiting it, so updating
     /// `last_use_ms` cannot delay or fail a repeat release.
     pub last_use: Option<(String, i64)>,
+}
+
+/// How long an approval card may wait that a module on this computer files itself. In forwarded
+/// permission mode the calling module files it; in fleet mode the vault does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OwnCardLifetime {
+    /// The module takes its card back when its call ends, or it isn't known whether it does.
+    TenMinutes,
+    /// The module's card stays open after its call ended.
+    Day,
+    /// Not looked up yet. A call that would make a new request then makes none and says so.
+    Unknown,
+}
+
+/// What became of a use that a module on this computer asked for.
+pub enum LocalUseOutcome {
+    Done(SecretUseOutcome),
+    /// Every check has passed and only a new request can help, but its end depends on
+    /// [`OwnCardLifetime`], which was `Unknown`. No request was made. The caller finds it out,
+    /// without holding the store, and makes the same call again, which repeats every check.
+    NeedsCardLifetime,
+}
+
+impl LocalUseOutcome {
+    /// The outcome of a call whose card lifetime was given.
+    fn done(self) -> Result<SecretUseOutcome, SecretUseRefusal> {
+        match self {
+            Self::Done(outcome) => Ok(outcome),
+            Self::NeedsCardLifetime => Err(SecretError::StoreError.into()),
+        }
+    }
 }
 
 pub(super) struct Record {
@@ -114,7 +145,7 @@ enum GrantChoice {
     Absent,
 }
 
-type AgentUseAnswer = Result<Result<SecretUseOutcome, SecretError>, Refusal>;
+type AgentUseAnswer = Result<Result<LocalUseOutcome, SecretError>, Refusal>;
 
 enum BasicSnapshot {
     Selection(SecretError),
@@ -255,12 +286,19 @@ impl EncryptedStore {
         .map_err(|_| SecretError::StoreError)?
     }
 
-    /// File an ordinary approval without using any saved grant.
-    pub fn secret_use_fresh_card(
+    /// [`Self::secret_use`] for a module that files its approval card itself. `fresh_card` asks
+    /// for an ordinary approval without using any saved grant.
+    pub fn secret_use_with_own_card(
         &self,
         call: &SecretUse,
-        now: i64,
-    ) -> Result<SecretUseOutcome, SecretUseRefusal> {
+        fresh_card: bool,
+        card: OwnCardLifetime,
+        clock: impl Fn() -> i64,
+    ) -> Result<LocalUseOutcome, SecretUseRefusal> {
+        if !fresh_card {
+            return self.secret_use_inner(call, LOCAL_ASKING_MEMBER, card, clock);
+        }
+        let now = clock();
         if let agent_secret::UseTarget::LocalProgram(local) = &call.target {
             self.validate_local_use(call, local, now)?;
         }
@@ -268,7 +306,7 @@ impl EncryptedStore {
             return Err(SecretError::NotFound.into());
         }
         let answer = self
-            .fenced_write(|tx| self.secret_use_tx(tx, call, LOCAL_ASKING_MEMBER, now, true))
+            .fenced_write(|tx| self.secret_use_tx(tx, call, LOCAL_ASKING_MEMBER, now, true, card))
             .map_err(|_| SecretError::StoreError)?;
         match answer {
             Ok(answer) => answer.map_err(Into::into),
@@ -276,11 +314,18 @@ impl EncryptedStore {
         }
     }
 
-    pub fn secret_use_by_target_fresh_card(
+    /// [`Self::secret_use_with_own_card`] for a call that names no secret.
+    pub fn secret_use_by_target_with_own_card(
         &self,
         call: &agent_secret::SecretUseByTarget,
-        now: i64,
-    ) -> Result<SecretUseOutcome, SecretUseRefusal> {
+        fresh_card: bool,
+        card: OwnCardLifetime,
+        clock: impl Fn() -> i64,
+    ) -> Result<LocalUseOutcome, SecretUseRefusal> {
+        if !fresh_card {
+            return self.secret_use_by_target_inner(call, card, clock);
+        }
+        let now = clock();
         let mut selected = None;
         let answer = self
             .fenced_write(|tx| {
@@ -288,7 +333,8 @@ impl EncryptedStore {
                     Ok(named) => named,
                     Err(error) => return Ok(Ok(Err(error))),
                 };
-                let answer = self.secret_use_tx(tx, &named, LOCAL_ASKING_MEMBER, now, true)?;
+                let answer =
+                    self.secret_use_tx(tx, &named, LOCAL_ASKING_MEMBER, now, true, card)?;
                 selected = Some(named);
                 Ok(answer)
             })
@@ -345,6 +391,16 @@ impl EncryptedStore {
         call: &agent_secret::SecretUseByTarget,
         clock: impl Fn() -> i64,
     ) -> Result<SecretUseOutcome, SecretUseRefusal> {
+        self.secret_use_by_target_inner(call, OwnCardLifetime::TenMinutes, clock)?
+            .done()
+    }
+
+    fn secret_use_by_target_inner(
+        &self,
+        call: &agent_secret::SecretUseByTarget,
+        card: OwnCardLifetime,
+        clock: impl Fn() -> i64,
+    ) -> Result<LocalUseOutcome, SecretUseRefusal> {
         let now = clock();
         let snapshot = self.store.with_conn(|conn| {
             let named = match self.select_basic_auth(conn, call)? {
@@ -374,10 +430,10 @@ impl EncryptedStore {
             BasicSnapshot::Pending => return Err(SecretError::GrantRevocationsPending.into()),
             BasicSnapshot::Refusal(call, refusal) => return self.use_refused(&call, refusal),
             BasicSnapshot::FastPath(record, grant) => {
-                return Ok(SecretUseOutcome {
+                return Ok(LocalUseOutcome::Done(SecretUseOutcome {
                     reply: release(&record, now)?,
                     last_use: Some((grant.id, now)),
-                });
+                }));
             }
             BasicSnapshot::Write => {}
         }
@@ -388,7 +444,8 @@ impl EncryptedStore {
                     Ok(named) => named,
                     Err(error) => return Ok(Ok(Err(error))),
                 };
-                let answer = self.secret_use_tx(tx, &named, LOCAL_ASKING_MEMBER, clock(), false)?;
+                let answer =
+                    self.secret_use_tx(tx, &named, LOCAL_ASKING_MEMBER, clock(), false, card)?;
                 selected = Some(named);
                 Ok(answer)
             })
@@ -409,6 +466,7 @@ impl EncryptedStore {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn secret_use_tx(
         &self,
         tx: &rusqlite::Transaction<'_>,
@@ -416,6 +474,7 @@ impl EncryptedStore {
         asking_member: &str,
         now: i64,
         fresh_card: bool,
+        card: OwnCardLifetime,
     ) -> rusqlite::Result<AgentUseAnswer> {
         let record = match self.check_secret_use(tx, call)? {
             Ok(record) => record,
@@ -435,10 +494,10 @@ impl EncryptedStore {
         if let Some(grant) = grant {
             let reply = release(&record, now).map_err(|_| rusqlite_err("secret release failed"))?;
             self.commit_agent_release(tx, call, asking_member, &grant, &record, now)?;
-            return Ok(Ok(Ok(SecretUseOutcome {
+            return Ok(Ok(Ok(LocalUseOutcome::Done(SecretUseOutcome {
                 reply,
                 last_use: None,
-            })));
+            }))));
         }
         if self.port_rule_unsupported(tx, &record.scope)? {
             return Ok(Ok(Err(SecretError::SecretPortUnsupported)));
@@ -450,6 +509,7 @@ impl EncryptedStore {
             &record.incarnation,
             Some(&record.scope),
             None,
+            card,
             now,
         )
         .map(Ok)
@@ -736,7 +796,7 @@ impl EncryptedStore {
                 if card.is_some() {
                     return Ok(Forwarded::Answer(Ok(ForwardedUse::Reply(OpenCard::approval_required(card.as_ref())))));
                 }
-                return Ok(Forwarded::Answer(pending(tx, &call, asking_member, &record.incarnation, None, Some(&record.fingerprint), now)?.map(|o| ForwardedUse::Reply(o.reply))));
+                return Ok(Forwarded::Answer(ten_minute_request(tx, &call, asking_member, &record.incarnation, None, Some(&record.fingerprint), now)?.map(|o| ForwardedUse::Reply(o.reply))));
             };
             let pem = std::str::from_utf8(record.record.payload.expose()).map_err(|_| rusqlite_err("invalid signing key"))?;
             let prepared = crate::signing::prepare_ed25519(pem, ssh.data.as_bytes()).map_err(|_| rusqlite_err("invalid signing key"))?;
@@ -933,6 +993,17 @@ impl EncryptedStore {
         asking_member: &str,
         clock: impl Fn() -> i64,
     ) -> Result<SecretUseOutcome, SecretUseRefusal> {
+        self.secret_use_inner(call, asking_member, OwnCardLifetime::TenMinutes, clock)?
+            .done()
+    }
+
+    fn secret_use_inner(
+        &self,
+        call: &SecretUse,
+        asking_member: &str,
+        card: OwnCardLifetime,
+        clock: impl Fn() -> i64,
+    ) -> Result<LocalUseOutcome, SecretUseRefusal> {
         if let agent_secret::UseTarget::LocalProgram(local) = &call.target {
             self.validate_local_use(call, local, clock())?;
             if local.is_ssh() {
@@ -967,10 +1038,10 @@ impl EncryptedStore {
                     && !matches!(call.target, agent_secret::UseTarget::LocalProgram(_)) =>
             {
                 let reply = release(&record, now)?;
-                return Ok(SecretUseOutcome {
+                return Ok(LocalUseOutcome::Done(SecretUseOutcome {
                     reply,
                     last_use: Some((grant.id, now)),
-                });
+                }));
             }
             _ => {}
         }
@@ -978,7 +1049,7 @@ impl EncryptedStore {
         let answer = self
             .fenced_write(|tx| {
                 let now = clock();
-                self.secret_use_tx(tx, call, asking_member, now, false)
+                self.secret_use_tx(tx, call, asking_member, now, false, card)
             })
             .map_err(|_| SecretError::StoreError)?;
         match answer {
@@ -1318,7 +1389,7 @@ impl EncryptedStore {
                 return Ok(Forwarded::Answer(Err(SecretError::SecretPortUnsupported)));
             }
             return Ok(Forwarded::Answer(
-                pending(
+                ten_minute_request(
                     tx,
                     call,
                     request.requester,
@@ -1357,11 +1428,7 @@ impl EncryptedStore {
         Ok(Forwarded::Answer(Ok(ForwardedUse::Sealed(sealed))))
     }
 
-    fn use_refused(
-        &self,
-        call: &SecretUse,
-        refusal: Refusal,
-    ) -> Result<SecretUseOutcome, SecretUseRefusal> {
+    fn use_refused<T>(&self, call: &SecretUse, refusal: Refusal) -> Result<T, SecretUseRefusal> {
         Err(self.explain_refusal(call, refusal))
     }
 
@@ -1761,8 +1828,9 @@ fn approval_reply(id: &str, statement: &[u8], expiry: i64) -> SecretUseOutcome {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-fn pending(
+/// [`pending`] for an SSH signature or a call that another computer forwarded. What the module
+/// of another computer does with its card isn't known here.
+fn ten_minute_request(
     tx: &rusqlite::Transaction<'_>,
     call: &SecretUse,
     asking_member: &str,
@@ -1771,20 +1839,45 @@ fn pending(
     fingerprint: Option<&str>,
     now: i64,
 ) -> rusqlite::Result<Result<SecretUseOutcome, SecretError>> {
+    let card = OwnCardLifetime::TenMinutes;
+    let outcome = pending(
+        tx,
+        call,
+        asking_member,
+        incarnation,
+        scope,
+        fingerprint,
+        card,
+        now,
+    )?;
+    Ok(outcome.and_then(|outcome| outcome.done().map_err(|refusal| refusal.error)))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn pending(
+    tx: &rusqlite::Transaction<'_>,
+    call: &SecretUse,
+    asking_member: &str,
+    incarnation: &str,
+    scope: Option<&SecretScope>,
+    fingerprint: Option<&str>,
+    card: OwnCardLifetime,
+    now: i64,
+) -> rusqlite::Result<Result<LocalUseOutcome, SecretError>> {
     // A fleet vault files its cards on the fleet approval paths; a fleet call that reaches
     // here had no computer to file for, so it gets no card.
     if permission_mode_is_fleet(tx)? {
-        return Ok(Ok(SecretUseOutcome {
+        return Ok(Ok(LocalUseOutcome::Done(SecretUseOutcome {
             reply: OpenCard::approval_required(None),
             last_use: None,
-        }));
+        })));
     }
     let member = match phone::self_member(tx) {
         Ok(member) => member,
         Err(SecretError::StoreError) => return Err(rusqlite_err("member lookup failed")),
         Err(error) => return Ok(Err(error)),
     };
-    let run = || -> rusqlite::Result<Result<SecretUseOutcome, SecretError>> {
+    let run = || -> rusqlite::Result<Result<LocalUseOutcome, SecretError>> {
         let local_use = match &call.target {
             agent_secret::UseTarget::LocalProgram(local) => {
                 let mut members = local.members();
@@ -1805,17 +1898,30 @@ fn pending(
         // the same scope stamp each get their own approval, never a shared one.
         let prior=tx.query_row("SELECT request_id,statement_bytes,request_expires_at_ms FROM secret_pending_requests WHERE request_kind='approve' AND flow_id IS NULL AND incarnation=?1 AND mapped_owner=?2 AND mapped_kind=?3 AND mapped_ref=?4 AND coverage=?5 AND asking_member_id=?6 AND local_use IS ?7",rusqlite::params![incarnation,call.scope.owner,call.scope.kind,call.scope.scope_ref,call.coverage,asking_member,local_use],|r|Ok((r.get::<_,String>(0)?,r.get::<_,Vec<u8>>(1)?,r.get::<_,i64>(2)?))).optional()?;
         if let Some((id, bytes, expiry)) = prior {
-            return Ok(Ok(approval_reply(&id, &bytes, expiry)));
+            return Ok(Ok(LocalUseOutcome::Done(approval_reply(
+                &id, &bytes, expiry,
+            ))));
         }
         // The per-scope limit counts this asker's requests only, so another computer
         // cannot use up the quota of a scope stamp it happens to share.
+        // At a limit no open request gives way, as one does in fleet mode. The caller filed the
+        // card itself and doesn't ask again while it waits, so the vault can't tell a card that
+        // the person is looking at from one that nobody waits for, nor take it back.
         let (total,scope_count):(usize,usize)=tx.query_row("SELECT COUNT(*),COALESCE(SUM(mapped_owner=?1 AND mapped_kind=?2 AND mapped_ref=?3 AND asking_member_id=?4),0) FROM secret_pending_requests WHERE request_kind='approve' AND flow_id IS NULL",rusqlite::params![call.scope.owner,call.scope.kind,call.scope.scope_ref,asking_member],|r|Ok((super::get_sql_uint(r, 0)?,super::get_sql_uint(r, 1)?)))?;
         if total >= MAX_SECRET_PENDING_TOTAL || scope_count >= MAX_SECRET_PENDING_PER_SCOPE {
             return Ok(Err(SecretError::PendingLimit));
         }
+        // The caller files the card, so it decides how long the card can stay open. A program
+        // waits for a minute or two at most, so its request never needs longer.
+        let lifetime = match card {
+            _ if local_use.is_some() => SECRET_PENDING_LIFETIME_LIMIT_MS,
+            OwnCardLifetime::TenMinutes => SECRET_PENDING_LIFETIME_LIMIT_MS,
+            OwnCardLifetime::Day => USE_SECRET_PENDING_LIFETIME_LIMIT_MS,
+            OwnCardLifetime::Unknown => return Ok(Ok(LocalUseOutcome::NeedsCardLifetime)),
+        };
         let id = agent_secret::request_id(now)
             .map_err(|_| rusqlite_err("request id generation failed"))?;
-        let expiry = now + SECRET_PENDING_LIFETIME_LIMIT_MS;
+        let expiry = now + lifetime;
         // The statement has fixed ASCII keys, no floats, and integers in JSON's exact range.
         // Sorted serde_json maps therefore use JCS key ordering; string values such as
         // `agent` and `scope.ref` retain their UTF-8 bytes without normalization.
@@ -1850,7 +1956,9 @@ fn pending(
             .map_err(|_| rusqlite_err("statement encoding failed"))?;
         let digest = phone::hex(&payload_hash(&bytes));
         tx.execute("INSERT INTO secret_pending_requests (request_id,request_kind,secret_name,incarnation,member_id,mapped_owner,mapped_kind,mapped_ref,mapped_epoch,coverage,agent_id,statement_bytes,statement_sha256,request_expires_at_ms,asking_member_id,local_use) VALUES (?1,'approve',?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15)",rusqlite::params![id,call.name,incarnation,member,call.scope.owner,call.scope.kind,call.scope.scope_ref,super::sql_i64(call.scope.epoch)?,call.coverage,call.agent_id,bytes,digest,expiry,asking_member,local_use])?;
-        Ok(Ok(approval_reply(&id, &bytes, expiry)))
+        Ok(Ok(LocalUseOutcome::Done(approval_reply(
+            &id, &bytes, expiry,
+        ))))
     };
     run()
 }

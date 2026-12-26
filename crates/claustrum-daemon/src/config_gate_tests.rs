@@ -884,32 +884,39 @@ async fn gate_applies_secrets_sync_from_fleet_and_user_layers() {
         assert_eq!(rig.value(), Some(true));
         rig.ok(report, ConfigAppliedReply::new()).await;
 
-        rig.send(
-            FrameType::Request,
-            902,
-            serde_json::to_value(ModuleControlRequest::HealthCheck {}).unwrap(),
-        )
+        // The report shows the setting after the next refresh of the health snapshot.
+        tokio::time::advance(crate::HEALTH_REFRESH_INTERVAL).await;
+        let status = transport_support::wait_for_signal(async {
+            loop {
+                rig.send(
+                    FrameType::Request,
+                    902,
+                    serde_json::to_value(ModuleControlRequest::HealthCheck {}).unwrap(),
+                )
+                .await;
+                let frame = rig.recv().await;
+                assert_eq!(
+                    (frame.header.ty, frame.header.corr),
+                    (FrameType::Response, 902)
+                );
+                let ModuleControlResponse::HealthCheck { status, detail, .. } =
+                    serde_json::from_slice(&frame.body).unwrap()
+                else {
+                    panic!("expected a health report");
+                };
+                let off = detail
+                    .as_deref()
+                    .unwrap_or_default()
+                    .split("; ")
+                    .filter(|line| *line == "saved keys and secrets sync is off")
+                    .count();
+                if off == usize::from(!expected) {
+                    break status;
+                }
+            }
+        })
         .await;
-        let frame = rig.recv().await;
-        assert_eq!(
-            (frame.header.ty, frame.header.corr),
-            (FrameType::Response, 902)
-        );
-        let ModuleControlResponse::HealthCheck { status, detail, .. } =
-            serde_json::from_slice(&frame.body).unwrap()
-        else {
-            panic!("expected a health report");
-        };
         assert_eq!(status, subc_protocol::session::HealthStatus::Ok);
-        assert_eq!(
-            detail
-                .as_deref()
-                .unwrap_or_default()
-                .split("; ")
-                .filter(|line| *line == "saved keys and secrets sync is off")
-                .count(),
-            usize::from(!expected)
-        );
     }
     rig.finish().await;
 }

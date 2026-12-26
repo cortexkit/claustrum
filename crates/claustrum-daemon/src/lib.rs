@@ -2063,21 +2063,11 @@ async fn handle_control_request(
             ModuleControlResponse::RouteBindAck {}
         }
         ModuleControlRequest::HealthCheck {} => {
-            // L3 domain health: a cheap no-decrypt metadata scan. `Failing` only
+            // L3 domain health, from the snapshot the background task took. `Failing` only
             // when the store is unreadable (real serving inability); a credential
             // needing re-auth is `degraded` detail, never `failing`, so a healthy
             // vault is never restart-flapped.
-            let store = Arc::clone(surface.store());
-            let (sync_notice, sync_setting) = blocking_task(move || {
-                (
-                    federation::sync_status::health_notice(&store),
-                    federation::sync_status::setting_detail(&store),
-                )
-            })
-            .await?;
-            let mut report = health_report_with_usage(surface);
-            health_check::add_sync_health(&mut report, sync_notice, sync_setting);
-            report
+            health_check::probe_report(surface)
         }
     };
     let body = serde_json::to_vec(&response_body).map_err(ModuleError::Json)?;
@@ -16731,6 +16721,7 @@ mod tests {
                 rusqlite::params![reason, count],
             )
             .unwrap();
+            surface.refresh_health();
         };
 
         let (_, sign_in, _) = probe().await;
@@ -16773,6 +16764,87 @@ mod tests {
             assert!(advice.chars().count() <= HEALTH_SUMMARY_MAX_CHARS);
             assert!(detail.is_none());
         }
+    }
+
+    /// The probe answers while another operation holds the store, both with a fresh
+    /// snapshot and with one that is too old, which it reports as a stalled refresher.
+    #[tokio::test]
+    async fn a_health_check_is_answered_while_the_store_is_held() {
+        let (surface, store, db, _root) = tmp_surface_with_store(7);
+        let (admin, _admin_store, _admin_root) = tmp_admin(7);
+        let routes = Arc::new(RouteEpochs::default());
+        store
+            .remove_audited("apikey:dead", AuditCtx::admin(AuditOp::Remove))
+            .unwrap();
+        rusqlite::Connection::open(db)
+            .unwrap()
+            .execute_batch(
+                "INSERT INTO sync_conditions (fingerprint, stream_key, reason, count, active)
+                 VALUES ('', '', 'update_needed', 1, 1);
+                 INSERT OR REPLACE INTO settings (name, value, updated_at_ms)
+                 VALUES ('secrets_sync', 'false', 0);",
+            )
+            .unwrap();
+        surface.refresh_health();
+        surface.pin_fresh_refresher_for_test();
+
+        let (held, holding) = std::sync::mpsc::channel();
+        let (release, released) = std::sync::mpsc::channel::<()>();
+        let holder = std::thread::spawn(move || {
+            store.record_sync_status_bindings(Vec::new(), || {
+                held.send(()).unwrap();
+                // Dropping the sender releases the store too, so a failed check can't hang.
+                let _ = released.recv();
+                false
+            })
+        });
+        holding.recv().unwrap();
+
+        let probe = || async {
+            let (tx, mut rx) = mpsc::channel::<Frame>(1);
+            let frame = Frame::build_with_version(
+                PROTOCOL_VERSION,
+                FrameType::Request,
+                control_flags(),
+                0,
+                0,
+                42,
+                serde_json::to_vec(&ModuleControlRequest::HealthCheck {}).unwrap(),
+            )
+            .unwrap();
+            federation_fixture_support::wait_for_signal(handle_control_request(
+                frame, &tx, &surface, &admin, &routes,
+            ))
+            .await
+            .unwrap();
+            let response = rx.try_recv().expect("health response");
+            let ModuleControlResponse::HealthCheck {
+                status,
+                summary,
+                detail,
+                ..
+            } = serde_json::from_slice(&response.body).unwrap()
+            else {
+                panic!("expected a HealthCheck response");
+            };
+            (status, summary, detail.unwrap_or_default())
+        };
+        let (status, summary, detail) = probe().await;
+        assert_eq!(status, HealthStatus::Degraded);
+        assert!(summary.unwrap().contains("Update CortexKit here."));
+        assert_eq!(detail, "saved keys and secrets sync is off");
+
+        surface.force_stale_refresher_for_test();
+        let (status, _, detail) = probe().await;
+        assert_eq!(status, HealthStatus::Failing);
+        assert!(
+            detail.starts_with("health refresher stalled"),
+            "a stale snapshot must say so: {detail}"
+        );
+
+        assert!(!holder.is_finished(), "the store was free during a probe");
+        release.send(()).unwrap();
+        holder.join().unwrap().unwrap();
     }
 
     /// The first cached snapshot must expose exactly the same tip pair as the store.

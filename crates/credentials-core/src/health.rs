@@ -132,6 +132,14 @@ pub fn sign_in_saves_under(provider: &crate::LoginProvider, id: &str) -> bool {
         .is_some_and(|account| snowflake::validate_credential_id(account, id).is_ok())
 }
 
+/// The provider whose sign-in saves a login that this adapter renews under `id`. `None` if
+/// there is none: a sign-in at another provider would put that one's login under the id.
+pub fn sign_in_provider(id: &str, refresh_adapter: &str) -> Option<&'static crate::LoginProvider> {
+    crate::LOGIN_PROVIDERS.iter().find(|provider| {
+        provider.adapter_name == refresh_adapter && sign_in_saves_under(provider, id)
+    })
+}
+
 /// The command that signs in to `id`, as a person can paste it, with `--replace` for a login
 /// that is there already. `None` if a sign-in at the record's own provider can't save under
 /// this id: with `--replace` it would put another provider's login in its place.
@@ -143,9 +151,7 @@ pub fn sign_in_command(
 ) -> Option<String> {
     use crate::{refresh_adapters::mcp, resolver::shell_quoted};
 
-    let provider = crate::LOGIN_PROVIDERS.iter().find(|provider| {
-        provider.adapter_name == refresh_adapter && sign_in_saves_under(provider, id)
-    })?;
+    let provider = sign_in_provider(id, refresh_adapter)?;
     let argument = |text: &str| {
         let plain = |b: u8| b.is_ascii_alphanumeric() || b"._:@+-/".contains(&b);
         if text.bytes().all(plain) {

@@ -141,11 +141,17 @@ fn request_inventory_report(
             .map_or(0, |failing| failing.len()),
     );
     let remote = EncryptedStore::remote_inventory_read_only(&db).map_err(CliError::Store)?;
-    let computers = credentials_core::usable::open_store_read_only(&db)
-        .ok()
-        .and_then(|db| credentials_core::store::computer_names_read_only(&db).ok())
+    let read_only = credentials_core::usable::open_store_read_only(&db).ok();
+    let computers = read_only
+        .as_ref()
+        .and_then(|db| credentials_core::store::computer_names_read_only(db).ok())
         .unwrap_or_default();
     credentials_core::admin_ops::attach_remote_credentials(&mut result, &remote, &computers);
+    let hidden = read_only
+        .as_ref()
+        .and_then(|db| credentials_core::store::hidden_logins_read_only(db, key.as_ref()).ok())
+        .unwrap_or_default();
+    credentials_core::admin_ops::attach_hidden_logins(&mut result, &hidden);
     let read_condition = |id: &str, incarnation: &str| {
         credentials_core::store::condition_read_only(&db, id, incarnation)
     };
@@ -634,12 +640,27 @@ struct StatusJson<'a> {
     /// Logins that went from here with a removed computer; absent when there is none.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     lost_logins: Vec<serde_json::Value>,
+    /// Logins of other computers that aren't used here because a login here has their id, as
+    /// the vault reports them; absent when there is none.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    hidden_logins: Vec<serde_json::Value>,
 }
 
 #[derive(serde::Serialize)]
 struct StatusSafetyJson<'a> {
     media_keys_for_new_keys: &'a str,
     terminal_widening: &'a str,
+}
+
+/// The logins of other computers that a login here hides. A vault from before the member
+/// reports none.
+fn hidden_logins(result: &serde_json::Value) -> Vec<credentials_core::store::HiddenLogin> {
+    result["hidden_logins"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|row| serde::Deserialize::deserialize(row).ok())
+        .collect()
 }
 
 /// What `ck auth status --json` says about a login that went with its computer.
@@ -728,6 +749,10 @@ pub(super) fn cmd_status(global: &GlobalArgs, args: &[String]) -> Result<(), Cli
                 .cloned()
                 .unwrap_or_default(),
             lost_logins: lost.iter().map(lost_login_json).collect(),
+            hidden_logins: result["hidden_logins"]
+                .as_array()
+                .cloned()
+                .unwrap_or_default(),
         };
         let json = serde_json::to_string(&report)
             .map_err(|error| CliError::Io(format!("could not serialize status: {error}")))?;
@@ -812,6 +837,13 @@ pub(super) fn cmd_status(global: &GlobalArgs, args: &[String]) -> Result<(), Cli
         println!();
     }
     for line in gone {
+        println!("{line}");
+    }
+    let hidden = credentials_core::store::hidden_login_lines(&hidden_logins(&result));
+    if !hidden.is_empty() {
+        println!();
+    }
+    for line in hidden {
         println!("{line}");
     }
     // A store that has no such table yet lists none.
@@ -3044,6 +3076,28 @@ mod tests {
                 "malformed admin status must fail closed: {malformed}"
             );
         }
+    }
+
+    /// The running vault and this command can be from different versions during an update.
+    #[test]
+    fn a_vault_without_hidden_logins_and_one_that_says_more_about_them_are_both_read() {
+        let older = serde_json::json!({
+            "credentials": [{"id": "apikey:test", "state": "active", "record_version": 7}]
+        });
+        assert!(hidden_logins(&older).is_empty());
+        let mut newer = older.clone();
+        newer["hidden_logins"] = serde_json::json!([
+            {"id": "oauth:anthropic", "home_computer": "fed-computer:0123", "added_later": 1},
+            {"added_later": 2},
+        ]);
+        let hidden = hidden_logins(&newer);
+        assert_eq!(hidden.len(), 1);
+        assert_eq!(hidden[0].credential_id, "oauth:anthropic");
+        // A command from before the member finds everything else where it was.
+        assert_eq!(
+            parse_inventory(&newer).unwrap(),
+            parse_inventory(&older).unwrap()
+        );
     }
 
     #[test]

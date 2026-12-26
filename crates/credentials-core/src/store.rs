@@ -167,6 +167,9 @@ pub use shared_copies::{
     computer_names_read_only, lost_login_lines, lost_logins_read_only, shared_copies_read_only,
     shared_copy_read_only, LostLogin, LOST_LOGIN_NOTICE_LIMIT_MS,
 };
+#[path = "store_hidden_logins.rs"]
+mod hidden_logins;
+pub use hidden_logins::{hidden_login_lines, hidden_logins_read_only, HiddenLogin};
 #[path = "store_manage_fence.rs"]
 mod manage_fence;
 pub use manage_fence::{IncarnationFence, ManageTarget};

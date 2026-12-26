@@ -233,12 +233,12 @@ fn the_logins_of_a_removed_computer_are_named_until_they_are_back() {
 }
 
 #[test]
-fn a_lost_login_is_named_for_just_under_thirty_days() {
+fn a_lost_login_is_named_for_just_under_ninety_days() {
     let (_root, store) = rig("lost-logins-time", 66);
     share(&store, STUDIO, &[row(LOGIN, RemoteHomeState::Active)]);
     store.remove_hub_login_home_audited(STUDIO, None).unwrap();
     let lost_at = store.lost_logins(now_ms()).unwrap()[0].lost_at_ms;
-    let last = lost_at + LOST_LOGIN_NOTICE_LIMIT_MS - 1;
+    let last = lost_at + 90 * 24 * 60 * 60 * 1000 - 1;
     assert_eq!(store.lost_logins(last).unwrap().len(), 1);
     assert!(store.lost_logins(last + 1).unwrap().is_empty());
 }

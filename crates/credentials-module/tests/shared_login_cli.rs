@@ -12,10 +12,15 @@ mod terminal_cli;
 use cortexkit_store::{open_sqlite, Isolation, StorageBackend, StorageDescriptor};
 use cortexkit_test_support::{ckdev_binary, dev_command};
 use credentials_core::{
-    federation::{NewRemoteRecord, RemoteHomeState, RemoteWatchApplyMode, RemoteWatchRow},
+    audit::{AuditCtx, AuditOp},
+    federation::{
+        NewRemoteRecord, RemoteHomeState, RemoteWatchApplyMode, RemoteWatchRow, VAULT_TRANSFER_ID,
+    },
+    hub_counters::HubGeneration,
+    record::{CredentialKind, RecordIdentity, VaultRecord},
     resolver::{self, KeySource, ResolverConfig},
     shared_copy::SharedCopy,
-    store::{shared_copy_read_only, EncryptedStore},
+    store::{shared_copy_read_only, EncryptedStore, HubLoginApply, HubLoginApplyMode},
     test_support::TestTempDir,
 };
 use serde_json::{json, Value};
@@ -429,6 +434,118 @@ fn status_names_the_logins_of_a_removed_computer_until_the_person_signs_in_here(
     assert!(!status.contains("no longer paired"), "{status}");
     let json: Value = serde_json::from_str(&vault.success(&["status", "--json"])).unwrap();
     assert!(json.get("lost_logins").is_none(), "{json}");
+}
+
+const HERE: &str = "fed-computer:11111111111111111111111111111111";
+
+/// Both computers have a login of their own under the default name of the provider.
+#[test]
+fn status_names_a_login_that_one_of_the_same_name_hides() {
+    let vault = Vault::new("hidden");
+    let store = vault.store();
+    store
+        .set_federation_self_member_audited(HERE, AuditCtx::vault(AuditOp::FederationSelfSet))
+        .unwrap();
+    let key = credentials_core::kem::generate_key().unwrap().into_bytes();
+    store
+        .create(
+            VAULT_TRANSFER_ID,
+            &VaultRecord::new_static(CredentialKind::KemKey, "operator", key, None),
+        )
+        .unwrap();
+    let login = VaultRecord::new_oauth(
+        "test",
+        "github-copilot",
+        credentials_core::OAuthCredential {
+            access_token: "access".to_string().into(),
+            refresh_token: "refresh".to_string().into(),
+            expires_at_ms: None,
+            token_url: String::new(),
+            client_id: None,
+            client_secret: None,
+            service_resource: None,
+            scopes: vec![],
+        },
+        b"access".to_vec(),
+    );
+    let identity = |account: &str| RecordIdentity {
+        account_id: Some(account.into()),
+        ..Default::default()
+    };
+    store
+        .create(COPILOT, &login.with_identity(identity("private-account")))
+        .unwrap();
+    drop(store);
+    let studio_has = |generation, account| {
+        let store = vault.store();
+        let key = store.meta(VAULT_TRANSFER_ID).unwrap();
+        let (moved_from_here, earlier_homes) = Default::default();
+        let apply = HubLoginApply {
+            home_member: STUDIO,
+            recipient_member: HERE,
+            pairing_id: "pair",
+            generation: HubGeneration::new(generation).unwrap(),
+            recipient_key_incarnation: key.incarnation.as_deref().unwrap(),
+            recipient_key_record_version: key.record_version,
+            moved_from_here: &moved_from_here,
+            earlier_homes: &earlier_homes,
+        };
+        let rows = [RemoteWatchRow {
+            credential_id: COPILOT.into(),
+            state: RemoteHomeState::Active,
+            refresh_adapter: Some("github-copilot".into()),
+            identity: identity(account),
+            categories: Vec::new(),
+            provider_ids: None,
+            detected_plan: None,
+            home_version: 1,
+            condition: None,
+            resource: None,
+        }];
+        let mode = HubLoginApplyMode::NewSnapshot {
+            rows: &rows,
+            retained_ids: &[],
+        };
+        store
+            .apply_hub_login_audited(&apply, mode, || true)
+            .unwrap()
+            .unwrap();
+        store
+            .record_computer_names(&[(STUDIO.to_owned(), "Mac Studio".to_owned())].into())
+            .unwrap();
+    };
+
+    studio_has(1, "company-account");
+    let line = "copilot:github: a login of this name exists on Mac Studio too and isn't used \
+                here. With the same account on both, nothing is missing. To have both logins, \
+                sign in to one of them under another name.";
+    let status = vault.success(&["status"]);
+    assert!(status.lines().any(|shown| shown == line), "{status}");
+    let json = vault.success(&["status", "--json"]);
+    assert!(!json.contains("-account"), "{json}");
+    let json: Value = serde_json::from_str(&json).unwrap();
+    assert_eq!(json["status"], "ok");
+    assert_eq!(
+        json["hidden_logins"],
+        json!([{"id": COPILOT, "home_computer": STUDIO, "home_computer_name": "Mac Studio"}])
+    );
+
+    // The same account on both computers: nothing is missing, so nothing is said.
+    studio_has(2, "private-account");
+    assert!(!vault.success(&["status"]).contains("a login of this name"));
+    let json: Value = serde_json::from_str(&vault.success(&["status", "--json"])).unwrap();
+    assert!(json.get("hidden_logins").is_none(), "{json}");
+
+    // The login here ended, so the other one would help.
+    rusqlite::Connection::open(vault.data_dir().join("store.db"))
+        .unwrap()
+        .execute(
+            "UPDATE credentials SET state = 'needs_reauth' WHERE credential_id = ?1",
+            [COPILOT],
+        )
+        .unwrap();
+    let status = vault.success(&["status"]);
+    assert!(status.lines().any(|shown| shown == line), "{status}");
 }
 
 const PICKER: &str = "Select provider to login (type to search)";

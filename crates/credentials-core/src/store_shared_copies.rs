@@ -14,8 +14,10 @@ use serde::{Deserialize, Serialize};
 const COMPUTER_NAMES: &str = "federation.computer_names";
 const LOST_LOGINS: &str = "federation.lost_logins";
 
-// THRESHOLD: how long `ck auth status` names a login that went with its computer.
-pub const LOST_LOGIN_NOTICE_LIMIT_MS: i64 = 30 * 24 * 60 * 60 * 1000;
+// THRESHOLD: how long `ck auth status` and `connectors.list` name a login that went with its
+// computer. Long enough that a person still sees it when the next computer comes, or when a
+// login that is seldom used is missed.
+pub const LOST_LOGIN_NOTICE_LIMIT_MS: i64 = 90 * 24 * 60 * 60 * 1000;
 
 /// A login whose shared copy went from here because its computer is no longer paired.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -34,9 +36,22 @@ pub struct LostLogin {
     pub lost_at_ms: i64,
 }
 
+impl LostLogin {
+    /// The adapter that renewed the login, or the one that its id names if its computer sent
+    /// none.
+    pub fn adapter(&self) -> Option<&str> {
+        self.refresh_adapter.as_deref().or_else(|| {
+            crate::health::provider_named_by(&self.credential_id)
+                .map(|provider| provider.adapter_name)
+        })
+    }
+}
+
 /// The computer names by `fed-computer:` id. A name that can't be shown, or that is itself an
 /// id, counts as unknown.
-fn computer_names_conn(conn: &rusqlite::Connection) -> rusqlite::Result<BTreeMap<String, String>> {
+pub(super) fn computer_names_conn(
+    conn: &rusqlite::Connection,
+) -> rusqlite::Result<BTreeMap<String, String>> {
     let stored: BTreeMap<String, String> = read_setting(conn, COMPUTER_NAMES)?
         .and_then(|stored| serde_json::from_str(&stored).ok())
         .unwrap_or_default();
@@ -46,7 +61,7 @@ fn computer_names_conn(conn: &rusqlite::Connection) -> rusqlite::Result<BTreeMap
         .collect())
 }
 
-fn is_name(name: &str) -> bool {
+pub(super) fn is_name(name: &str) -> bool {
     let id = name.to_ascii_lowercase();
     is_displayable(name) && !is_lower_hex_16_bytes(&id) && !valid_member_id(&id)
 }
@@ -155,7 +170,10 @@ pub(super) fn forget_lost_login_tx(
     Ok(())
 }
 
-fn lost_logins_conn(conn: &rusqlite::Connection, now_ms: i64) -> rusqlite::Result<Vec<LostLogin>> {
+pub(super) fn lost_logins_conn(
+    conn: &rusqlite::Connection,
+    now_ms: i64,
+) -> rusqlite::Result<Vec<LostLogin>> {
     let mut shown = Vec::new();
     for lost in read_lost_logins(conn)? {
         if worth_telling(&lost, now_ms) && !id_in_use(conn, &lost.credential_id)? {
@@ -208,11 +226,7 @@ fn sign_in_here(login: &LostLogin) -> Option<String> {
     if named.is_some_and(|provider| !crate::catalog::new_sign_in_offered(provider.default_id)) {
         return None;
     }
-    let adapter = login
-        .refresh_adapter
-        .as_deref()
-        .or(named.map(|provider| provider.adapter_name));
-    let command = adapter.and_then(|adapter| {
+    let command = login.adapter().and_then(|adapter| {
         crate::health::sign_in_command(
             &login.credential_id,
             adapter,
@@ -275,13 +289,14 @@ impl EncryptedStore {
         Ok(self.store.with_read(computer_names_conn)?)
     }
 
-    /// The computers that logins copied here live on.
+    /// The computers whose logins are copied here, or are skipped because their id is taken
+    /// here. A person is told the names of both.
     pub fn shared_copy_homes(&self) -> Result<BTreeSet<String>, StoreOpError> {
         Ok(self.store.with_read(shared_copy_homes_conn)?)
     }
 
     /// Keep the names that Connected Devices gives now. A computer that it no longer names
-    /// keeps its old name while copies of its logins are here: they are removed later than
+    /// keeps its old name while its logins are told of here: the copies are removed later than
     /// the computer, and the notice about them needs the name. Whether anything changed.
     pub fn record_computer_names(
         &self,
@@ -329,7 +344,14 @@ fn shared_copy_homes_conn(conn: &rusqlite::Connection) -> rusqlite::Result<BTree
     if !remote_schema_present(conn)? {
         return Ok(BTreeSet::new());
     }
-    let mut statement = conn.prepare("SELECT DISTINCT home_member FROM remote_records")?;
+    let skipped = if read_schema_version(conn)? >= HUB_ENTRIES_SCHEMA_VERSION {
+        " UNION SELECT home_member FROM hub_login_homes \
+          WHERE pairing_id IS NOT NULL AND skipped_ids_json != '[]'"
+    } else {
+        ""
+    };
+    let mut statement =
+        conn.prepare(&format!("SELECT home_member FROM remote_records{skipped}"))?;
     let homes = statement
         .query_map([], |row| row.get(0))?
         .collect::<rusqlite::Result<_>>()?;

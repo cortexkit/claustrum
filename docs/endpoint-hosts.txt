@@ -20,6 +20,8 @@ crates/claustrum-daemon/src/account_warnings.rs NOTICES_URL account.cortexkit.io
 crates/claustrum-daemon/src/config_gate_tests.rs INLINE_001 json-schema.org
 crates/claustrum-daemon/src/connectors_tests.rs INLINE_001 gateway.example.com
 crates/claustrum-daemon/src/connectors_tests.rs INLINE_002 gateway.example.com
+crates/claustrum-daemon/src/connectors_tests.rs INLINE_003 tools.example.test
+crates/claustrum-daemon/src/connectors_tests.rs INLINE_004 tools.example.test
 crates/claustrum-daemon/src/federation/home_watch_projection_tests.rs INLINE_001 api.openai.com
 crates/claustrum-daemon/src/federation/home_watch_projection_tests.rs INLINE_002 MCP.example.test:443
 crates/claustrum-daemon/src/federation/home_watch_projection_tests.rs INLINE_003 user@server.example.test

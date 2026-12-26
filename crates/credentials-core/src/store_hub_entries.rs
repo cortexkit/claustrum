@@ -85,6 +85,12 @@ pub(super) fn hub_login_home_state_conn(
     .optional()
 }
 
+pub(super) fn hub_login_homes_conn(conn: &Connection) -> rusqlite::Result<Vec<HubLoginHomeState>> {
+    let mut stmt = conn.prepare(&format!("{HOME_STATE_SELECT} ORDER BY home_member"))?;
+    let rows = stmt.query_map([], home_state_from_row)?.collect();
+    rows
+}
+
 const HUB_LOGIN_TARGET_COLUMNS: &str = "member_id, box_id, transfer_public_key, pairing_id, generation, kind, sealed_bytes, stale, delivered";
 
 fn hub_login_target(row: &Row<'_>) -> rusqlite::Result<HubLoginTarget> {
@@ -281,11 +287,7 @@ impl EncryptedStore {
     }
 
     pub fn list_hub_login_homes(&self) -> Result<Vec<HubLoginHomeState>, StoreOpError> {
-        Ok(self.store.with_conn(|conn| {
-            let mut stmt = conn.prepare(&format!("{HOME_STATE_SELECT} ORDER BY home_member"))?;
-            let rows = stmt.query_map([], home_state_from_row)?.collect();
-            rows
-        })?)
+        Ok(self.store.with_conn(hub_login_homes_conn)?)
     }
 }
 

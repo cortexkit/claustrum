@@ -1257,12 +1257,27 @@ the home's login list, within seconds while both are on, that the login ended or
 A program that asks for a token there can learn it earlier. A copy that was added by hand
 learns both only when a program next asks for its token.
 
-When a computer is no longer paired, the shared copies of its logins go. For 30 days,
+When a computer is no longer paired, the shared copies of its logins go. For 90 days,
 `ck auth status` names them, the computer, and the command to sign in to each one here. The
-line goes as soon as the login is back, signed in here or shared by another computer.
+line goes as soon as the login is back, signed in here or shared by another computer. Alfonso
+can offer the same, because `connectors.list` names them too.
+
+Two computers can each have a login of their own under the same name, for example because the
+person signed in on the second one before pairing it. Each keeps its own and doesn't use the
+other's. `ck auth status` says so on both:
+
+```
+oauth:anthropic: a login of this name exists on Mac Studio too and isn't used here. With the same account on both, nothing is missing. To have both logins, sign in to one of them under another name.
+```
+
+To have both on both computers, choose one of the two and sign in to its account again under
+another name, on the computer it is on: `ck auth login --provider anthropic --id
+oauth:anthropic:work`. Then remove the one with the old name there. The line isn't shown when
+the vault knows that both are the same account and the login here works. If it needs a new
+sign-in, the line comes back: the other computer may have a working one.
 
 The vault reads the computers' names from Connected Devices about once an hour while it holds
-a shared copy, and keeps them in its store. A computer whose name it doesn't know is "another
+a shared copy or names a login as above, and keeps them in its store. A computer whose name it doesn't know is "another
 of your computers".
 
 ### Which providers rotate refresh tokens
@@ -2103,7 +2118,10 @@ or `unreadable` when a recovery key is kept, otherwise `null`),
 in that order.
 Logins that live on other computers follow in `remote_credentials`, as in
 [`admin.status`](wire-contract-v1.md#optional-adminop-grant-inventory-fields), and logins
-that went with a removed computer in `lost_logins`; each is left out when there is none.
+that went with a removed computer in `lost_logins`. Logins of other computers that aren't used
+here because their name is taken are in `hidden_logins`, as in
+[`connectors.list`](wire-contract-v1.md#logins-that-have-no-row). Each is left out when there
+is none.
 When saved keys and secrets sync is off, the JSON also includes `"secrets_sync": false`
 after `safety`. Health detail says `saved keys and secrets sync is off` without
 degrading health for that choice alone. Both report the applied setting, not a file edit.

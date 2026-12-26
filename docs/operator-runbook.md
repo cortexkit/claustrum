@@ -2206,6 +2206,10 @@ differs from a key kept locally, or if the verified peers disagree.
 | `degraded` | serving, but a credential needs re-authentication, is corrupt, has a token ending soon, or couldn't be renewed for more than a day | [sign in again before the end date](#claude-sign-in-again-before-the-token-ends) or [repair the named credential](#8-repair-or-retire-a-credential) |
 | `failing` | the store is unreadable, **or** this daemon lost write authority to a newer instance, **or** its background health refresher stalled | check disk and lease; a stalled refresher means restart the module |
 
+For the first ten minutes after its start, the vault stays at `ok` when the only thing to say is
+that logins which can't be renewed have reached their end. It names them all the same. An update
+by `ck upgrade` would fail otherwise on every computer that has such a login.
+
 If a login couldn't be renewed for more than a day, `ck auth status` names it after
 `renewals failing for more than a day:`, with the time of the first failure. The vault
 keeps trying, and the line goes away when a renewal succeeds. The service may be down, or

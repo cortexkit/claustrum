@@ -240,6 +240,9 @@ pub struct VaultHealth {
     pub credentials_total: usize,
     pub active: usize,
     pub needs_reauth: usize,
+    /// How many of `needs_reauth` are only over at their end ([`over_at_its_end`]), without a
+    /// refusal by the provider.
+    pub over_at_end: usize,
     pub retired: usize,
     pub corrupt: usize,
     /// The ids of credentials in `needs_reauth` (capped at [`MAX_LISTED_IDS`]) so
@@ -293,6 +296,7 @@ impl VaultHealth {
             credentials_total: 0,
             active: 0,
             needs_reauth: 0,
+            over_at_end: 0,
             retired: 0,
             corrupt: 0,
             needs_reauth_ids: Vec::new(),
@@ -311,6 +315,17 @@ impl VaultHealth {
             audit_seq: None,
             audit_tip_mac: None,
         }
+    }
+
+    /// Whether nothing is wrong except that logins reached their end.
+    pub fn only_logins_over_at_end(&self) -> bool {
+        self.status == VaultHealthStatus::Degraded
+            && self.over_at_end > 0
+            && self.needs_reauth == self.over_at_end
+            && self.corrupt == 0
+            && self.overdue_intents == 0
+            && self.token_ends_soon == 0
+            && self.failing_renewals == 0
     }
 
     /// Force the snapshot to `Failing` because the background refresher has stalled
@@ -354,6 +369,7 @@ impl VaultHealth {
             let adapter = meta.refresh_adapter.as_deref();
             if over_at_its_end(adapter) && end.is_some_and(|end| end <= now_ms) {
                 accumulator.add_record(Some(id), adapter, RecordState::NeedsReauth);
+                accumulator.health.over_at_end += 1;
                 continue;
             }
             accumulator.add_record(Some(id), adapter, meta.state);

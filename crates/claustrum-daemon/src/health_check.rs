@@ -2,7 +2,7 @@
 //! hub reachability, recovery warnings, open account requests and usage counters mapped onto the subc
 //! health-report wire shape.
 
-use std::sync::Arc;
+use std::{sync::Arc, time::Duration};
 
 use serde_json::json;
 use subc_protocol::session::{HealthStatus, ModuleControlResponse};
@@ -132,6 +132,25 @@ pub(crate) fn health_report(
     }
 }
 
+// THRESHOLD: how long after its start the vault says `ok` although logins are over at their
+// end. `ck upgrade` waits up to 3 minutes for a module that said `ok` before the update, and
+// takes the update back if it doesn't say so again. A version that learns to notice such logins
+// would otherwise fail on every computer that has one, although it serves all the others.
+const OVER_AT_END_QUIET_LIMIT: Duration = Duration::from_secs(10 * 60);
+
+/// Leave the status at `ok` for that time. The report names the logins all the same.
+fn quiet_after_start(
+    report: &mut ModuleControlResponse,
+    health: &credentials_core::health::VaultHealth,
+    uptime: Duration,
+) {
+    if uptime < OVER_AT_END_QUIET_LIMIT && health.only_logins_over_at_end() {
+        if let ModuleControlResponse::HealthCheck { status, .. } = report {
+            *status = HealthStatus::Ok;
+        }
+    }
+}
+
 /// The whole answer to one probe. It is built from the cached snapshot and from counters
 /// in memory; it never opens the store, so a stalled store can't delay it.
 pub(crate) fn probe_report(surface: &ReadSurface) -> ModuleControlResponse {
@@ -170,6 +189,9 @@ fn report_for(surface: &ReadSurface, snapshot: &HealthSnapshot) -> ModuleControl
         &snapshot.vault,
         (!reasons.is_empty()).then(|| reasons.join("; ")).as_deref(),
     );
+    if reasons.is_empty() {
+        quiet_after_start(&mut report, &snapshot.vault, surface.uptime());
+    }
     if let ModuleControlResponse::HealthCheck {
         status,
         detail,
@@ -339,5 +361,46 @@ mod tests {
         assert_eq!(report(), healthy);
         tokio::time::advance(Duration::from_secs(60)).await;
         assert_eq!(report()["detail"], "permission_removals_unread");
+    }
+
+    /// `ck upgrade` takes an update back if a vault that said `ok` before doesn't say so
+    /// within three minutes after it.
+    #[test]
+    fn logins_over_at_their_end_degrade_the_vault_only_ten_minutes_after_its_start() {
+        use credentials_core::health::{VaultHealth, VaultHealthStatus};
+        use subc_protocol::session::{HealthStatus, ModuleControlResponse};
+
+        let mut ended = VaultHealth::summarize(&[], 0, false);
+        ended.status = VaultHealthStatus::Degraded;
+        ended.credentials_total = 1;
+        ended.needs_reauth = 1;
+        ended.over_at_end = 1;
+        ended.needs_reauth_ids = vec!["oauth:digitalocean".into()];
+        let mut refused_too = ended.clone();
+        refused_too.needs_reauth = 2;
+        let mut corrupt_too = ended.clone();
+        corrupt_too.corrupt = 1;
+
+        let report = |health: &VaultHealth, uptime| {
+            let mut report = super::health_report(health, None);
+            super::quiet_after_start(&mut report, health, uptime);
+            let ModuleControlResponse::HealthCheck {
+                status, summary, ..
+            } = report
+            else {
+                panic!("not a health report");
+            };
+            // The login is named from the start.
+            assert!(summary.unwrap().contains("oauth:digitalocean"));
+            status
+        };
+        let last = Duration::from_secs(600) - Duration::from_millis(1);
+        for early in [Duration::ZERO, last] {
+            assert_eq!(report(&ended, early), HealthStatus::Ok);
+            assert_eq!(report(&refused_too, early), HealthStatus::Degraded);
+            assert_eq!(report(&corrupt_too, early), HealthStatus::Degraded);
+        }
+        let after = Duration::from_secs(600);
+        assert_eq!(report(&ended, after), HealthStatus::Degraded);
     }
 }

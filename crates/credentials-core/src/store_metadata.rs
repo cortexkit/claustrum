@@ -63,6 +63,7 @@ impl EncryptedStore {
                     && crate::health::over_at_its_end(whose.as_deref())
                 {
                     state = RecordState::NeedsReauth;
+                    summary.health.over_at_end += 1;
                 }
                 summary.add_record(id.as_deref(), whose.as_deref(), state);
             }

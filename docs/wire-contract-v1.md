@@ -5839,7 +5839,7 @@ reply unchanged.
 | `manage.remove` | `id`, `incarnation`, `items`¹ | `admin.remove` | always |
 | `manage.reactivate` | `id`, `incarnation` | `admin.reactivate` | always |
 | `manage.set_plan` | `credential_id`, `plan_tier`, `since_ms` (optional), `incarnation`, `items`¹ | `admin.set_plan` | never |
-| `manage.set_charge_basis` | `credential_id`, `incarnation`, `charge_basis`, `allowance` (optional), `items`¹ | `admin.set_charge_basis` (v3) | at Careful and Locked only, for `subscription_included`, an allowance added or raised, or a unit changed |
+| `manage.set_charge_basis` | `credential_id`, `incarnation`, `charge_basis`, `allowance` (optional), `items`¹ | `admin.set_charge_basis` (v3) | never. v0.6.0 asked at Careful and Locked when the key could cost more afterwards |
 | `manage.clear_condition` | `credential_id`, `incarnation` | `admin.clear_condition` | always |
 | `manage.revoke_grant` | `grant_id`: a `cg_` id from a row's `permissions` | Approvals' `permissions.revoke` for a non-`fleet:` id; success is `{"outcome":"revoked"}` | always |
 | `manage.sync_resolve` | `id`, `keep`, `candidates` | `admin.sync_resolve` | always |
@@ -5887,8 +5887,8 @@ if the reviewed candidates are still open it applies that choice.
 `manage.set_charge_basis` takes the counterpart's `charge_basis` values:
 `subscription_included`, `metered_api` (optionally with an `allowance`), or `null`,
 which drops the person's choice and its allowance so the catalog's value applies
-again. `null` and `metered_api` without a new or larger allowance never ask the
-phone.
+again. None of them asks the phone, at any safety level. `ck auth set-charge-basis` and the
+desktop app keep their question at Careful and Locked.
 
 On the phone route (`fed-phone:` with `ApproverClass::Phone`), every
 `connectors.list` row also carries `permission_labels`: one `{id, label}` for each
@@ -5989,8 +5989,6 @@ For example:
 | `reactivate` | `Turn on Claude (personal) again on all your computers.` |
 | `clear_condition` | `Clear the problem reported for OpenAI (work) on the computer it was sent to.` |
 | `remove` | `Delete OpenAI (work) on Work MacBook. This can't be undone.` / `Delete OpenAI (work) from all your computers. This can't be undone.` |
-| `set_plan` | `Set the plan for OpenAI (work) to Pro on all your computers.` |
-| `set_charge_basis` | `Count OpenAI (work) as paid per use with 10 usd free each month on Work MacBook.` |
 | `revoke_grant` | `Remove a permission on Work MacBook: Claude sign-in for Pi.` / `Remove a permission on Work MacBook: plexus access to OpenAI (work).` |
 | `sync_resolve` | `Keep the copy of OpenAI (work) saved on Home iMac on 18 Dec 2026 and replace the copy saved on another computer.` / `… and replace 2 other copies.` |
 | `set_this_computer_only`, `secret_set_this_computer_only` with `true` | `Keep OpenAI (work) on Work MacBook only, and delete it from your other computers.` / `Keep OpenAI (work) on Work MacBook only. Your other computers keep their own keys of that name.` / nothing synced yet: `Keep OpenAI (work) on Work MacBook only.` |

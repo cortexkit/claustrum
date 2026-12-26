@@ -529,8 +529,10 @@ impl Change {
         })
     }
 
-    /// Whether this change asks the phone before applying at every safety level.
-    fn always_prompts(&self) -> bool {
+    /// Whether this change asks the phone before applying, at every safety level. The two
+    /// labels never do, also where `ck auth` and the desktop app would ask: the person at
+    /// the phone only says how a key they already have is paid for.
+    fn prompts(&self) -> bool {
         !matches!(self.method, SET_PLAN | SET_CHARGE_BASIS)
     }
 
@@ -693,7 +695,7 @@ impl Change {
         actor: &str,
         names: impl Future<Output = ComputerNames>,
     ) -> Option<Value> {
-        let always_prompts = self.always_prompts();
+        let prompts = self.prompts();
         let method = self.method;
         let ChangeKind::Row {
             op,
@@ -767,7 +769,7 @@ impl Change {
         };
         let effects = plan.map(|plan| plan.effects).unwrap_or_default();
         // Step 11: one prompt, which also covers the widening effects.
-        if always_prompts || !effects.is_empty() {
+        if prompts {
             let described = {
                 let store = std::sync::Arc::clone(admin.manage_store());
                 let (id, tier) = (id.clone(), plan_tier(&op).map(str::to_owned));

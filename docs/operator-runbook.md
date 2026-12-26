@@ -1553,6 +1553,8 @@ There are three ways a consumer reaches a credential. Pick by what the consumer 
 | `media_keys_for_new_keys` | `"automatic"`: keep the provider's default groups. | `"ask"`: a new key joins the default `media-provider` group only with an explicit Yes. |
 | `terminal_widening` | `"allowed"`: `ck auth` applies changes without the widening check. | `"approve"`: a live `ck auth` change that widens access needs you to verify it's you. |
 
+On the phone, a key's plan, "paid by a plan" and a monthly allowance never ask for that check, at any level. In the terminal and the desktop app the last two ask at `"approve"`.
+
 The Safety level picker sets `media_keys_for_new_keys` to "New provider keys can pay for voice and media" at Open, Balanced and Careful and to "Each new provider key asks before it pays for voice and media" at Locked, and sets `terminal_widening` to "Access changes from ck auth apply at once" at Open and Balanced and to "Access changes from ck auth wait until you verify it's you" at Careful and Locked.
 
 Both settings are fleet-wide. Until someone publishes a fleet value for a setting,

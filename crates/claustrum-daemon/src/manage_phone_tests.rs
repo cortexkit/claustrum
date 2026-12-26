@@ -311,10 +311,6 @@ impl Level {
                 .unwrap();
         }
     }
-
-    fn asks(self) -> bool {
-        matches!(self, Level::Careful | Level::Locked)
-    }
 }
 
 fn grant(store: &EncryptedStore) -> String {
@@ -659,45 +655,40 @@ async fn set_plan_never_asks_the_phone() {
     }
 }
 
-/// Only Careful and Locked ask, and only when the change widens what the key may
-/// cost: `subscription_included`, an allowance added or raised, or its unit changed.
+/// How a key is paid for is a label, so the phone changes it without a question at every
+/// level, also where `ck auth` asks because the key may cost more afterwards.
 #[tokio::test]
-async fn set_charge_basis_asks_only_for_its_widening_cases_at_careful_and_locked() {
+async fn set_charge_basis_never_asks_the_phone() {
     let allowance = |amount: &str, unit: &str| json!({"amount":amount,"unit":unit});
     let cases = [
-        ("metered without an allowance", "metered_api", None, false),
+        ("metered without an allowance", "metered_api", None),
         (
             "allowance added",
             "metered_api",
             Some(allowance("10", "usd")),
-            true,
         ),
         (
             "allowance raised",
             "metered_api",
             Some(allowance("20", "usd")),
-            true,
         ),
         (
             "allowance lowered",
             "metered_api",
             Some(allowance("5", "usd")),
-            false,
         ),
         (
             "unit changed",
             "metered_api",
             Some(allowance("5", "request")),
-            true,
         ),
-        ("subscription included", "subscription_included", None, true),
+        ("subscription included", "subscription_included", None),
     ];
     for (index, level) in LEVELS.into_iter().enumerate() {
         let rig = rig(50 + index as u8);
         level.apply(&rig.store);
         let incarnation = key(&rig.store);
-        for (case, basis, allowance, widens) in cases.clone() {
-            let sent = requests(&rig).len();
+        for (case, basis, allowance) in cases.clone() {
             let mut body =
                 json!({"credential_id":ID,"incarnation":incarnation,"charge_basis":basis});
             if let Some(allowance) = allowance.clone() {
@@ -705,15 +696,7 @@ async fn set_charge_basis_asks_only_for_its_widening_cases_at_careful_and_locked
             }
             let reply = call(&rig, SET_CHARGE_BASIS, body).await;
             assert_eq!(reply["charge_basis"], basis, "{case} at {level:?}: {reply}");
-            let asked = requests(&rig).len() - sent;
-            assert_eq!(
-                asked,
-                usize::from(widens && level.asks()),
-                "{case} at {level:?}"
-            );
-            if asked == 1 {
-                assert_one_phone_request(requests(&rig).last().unwrap(), SET_CHARGE_BASIS);
-            }
+            assert!(requests(&rig).is_empty(), "{case} at {level:?}");
         }
     }
 }
@@ -916,7 +899,6 @@ async fn a_guard_gone_stale_during_the_prompt_changes_nothing() {
             REMOVE,
             REACTIVATE,
             CLEAR_CONDITION,
-            SET_CHARGE_BASIS,
             SET_THIS_COMPUTER_ONLY,
         ] {
             seed += 1;
@@ -951,13 +933,9 @@ async fn a_guard_gone_stale_during_the_prompt_changes_nothing() {
             let body = match method {
                 LOGOUT | REMOVE | REACTIVATE => json!({"id":ID,"incarnation":incarnation}),
                 CLEAR_CONDITION => json!({"credential_id":ID,"incarnation":incarnation}),
-                SET_THIS_COMPUTER_ONLY => {
+                _ => {
                     json!({"credential_id":ID,"incarnation":incarnation,"this_computer_only":true})
                 }
-                _ => json!({
-                    "credential_id":ID,"incarnation":incarnation,
-                    "charge_basis":"subscription_included",
-                }),
             };
             let reply = call(&rig, method, body).await;
             let at = format!("{method} {meanwhile:?}");
@@ -1126,34 +1104,25 @@ async fn row_summaries_name_the_row_and_this_computer() {
 }
 
 /// A charge-basis change says the cost setting in words, with its allowance.
-#[tokio::test]
-async fn a_charge_basis_summary_says_the_cost_setting_in_words() {
-    let rig = rig(118);
-    Level::Careful.apply(&rig.store);
-    let incarnation = key(&rig.store);
-    let included = json!({
-        "credential_id":ID,"incarnation":incarnation,"charge_basis":"subscription_included",
-    });
-    call(&rig, SET_CHARGE_BASIS, included).await;
-    let metered = json!({
-        "credential_id":ID,"incarnation":incarnation,"charge_basis":"metered_api",
-        "allowance":{"amount":"10","unit":"usd"},
-    });
-    call(&rig, SET_CHARGE_BASIS, metered).await;
-    let summaries: Vec<Value> = requests(&rig)
-        .iter()
-        .map(|request| request["summary"].clone())
-        .collect();
+#[test]
+fn a_charge_basis_summary_says_the_cost_setting_in_words() {
+    let summary = |setting: Value| {
+        let mut op = json!({"op":"admin.set_charge_basis","v":3,"credential_id":ID});
+        op.as_object_mut()
+            .unwrap()
+            .extend(setting.as_object().unwrap().clone());
+        let op: AdminOpBody = serde_json::from_value(op).unwrap();
+        row_summary(&op, ROW, None, &Reach::Here(Some(THIS_NAME.into())))
+    };
     assert_eq!(
-        summaries,
-        [
-            json!(format!(
-                "Count {ROW} as covered by your plan on {THIS_NAME}."
-            )),
-            json!(format!(
-                "Count {ROW} as paid per use with 10 usd free each month on {THIS_NAME}."
-            )),
-        ]
+        summary(json!({"charge_basis":"subscription_included"})),
+        format!("Count {ROW} as covered by your plan on {THIS_NAME}.")
+    );
+    assert_eq!(
+        summary(json!({
+            "charge_basis":"metered_api", "allowance":{"amount":"10","unit":"usd"},
+        })),
+        format!("Count {ROW} as paid per use with 10 usd free each month on {THIS_NAME}.")
     );
 }
 

@@ -246,7 +246,7 @@ fn row_body(op: &str, id: &str, incarnation: &str) -> Value {
 }
 
 /// A row operation on a key held only on this computer, and on a sign-in copy. The
-/// charge-basis vault is at Careful, where its change asks the phone.
+/// charge-basis vault is at Careful, where `ck auth` would ask for the same change.
 async fn record_row(record: &mut Recorder, op: &'static str, seed: u8) {
     let rig = rig(seed);
     if op == SET_CHARGE_BASIS {
@@ -286,7 +286,7 @@ async fn record_row(record: &mut Recorder, op: &'static str, seed: u8) {
     let given = "The row's incarnation differs from the one in the request.";
     let case = from_phone(&rig, given, op, row_body(op, ID, STALE)).await;
     record.refusal(op, "row_changed", "row_changed", case);
-    if op != SET_PLAN {
+    if !matches!(op, SET_PLAN | SET_CHARGE_BASIS) {
         record_confirm_refusals(record, &rig, op, &body).await;
     }
     assert_eq!(
@@ -297,8 +297,8 @@ async fn record_row(record: &mut Recorder, op: &'static str, seed: u8) {
 
     let (name, given) = if op == SET_CHARGE_BASIS {
         (
-            "success.confirmed",
-            "At Careful, subscription_included asks the phone, which confirms.",
+            "success.careful",
+            "At Careful, subscription_included applies without asking the phone, too.",
         )
     } else if op == SET_PLAN {
         (
@@ -413,9 +413,8 @@ async fn record_charge_basis_without_prompt(record: &mut Recorder, seed: u8) {
     record.success(SET_CHARGE_BASIS, "success", case);
 }
 
-/// The other charge-basis choices, in turn on one vault at Careful: paid per use and
-/// back to the catalog's value apply without asking the phone, and an allowance added
-/// asks it.
+/// The other charge-basis choices, in turn on one vault at Careful: paid per use, an
+/// allowance added, and back to the catalog's value. None asks the phone.
 async fn record_charge_basis_choices(record: &mut Recorder, seed: u8) {
     let rig = rig(seed);
     Level::Careful.apply(&rig.store);
@@ -427,14 +426,12 @@ async fn record_charge_basis_choices(record: &mut Recorder, seed: u8) {
             "At Careful, metered_api without an allowance applies without asking the phone.",
             json!("metered_api"),
             None,
-            false,
         ),
         (
             "success.allowance",
-            "At Careful, metered_api with an allowance added asks the phone, which confirms.",
+            "At Careful, metered_api with an allowance added applies without asking the phone.",
             json!("metered_api"),
             Some(allowance),
-            true,
         ),
         (
             "success.cleared",
@@ -442,16 +439,15 @@ async fn record_charge_basis_choices(record: &mut Recorder, seed: u8) {
              the catalog's value applies again, without asking the phone.",
             Value::Null,
             None,
-            false,
         ),
     ];
-    for (name, given, basis, allowance, asks) in cases {
+    for (name, given, basis, allowance) in cases {
         let mut body = json!({"credential_id":ID, "charge_basis":basis, "incarnation":incarnation});
         if let Some(allowance) = allowance {
             body["allowance"] = allowance;
         }
         let case = from_phone(&rig, given, SET_CHARGE_BASIS, body).await;
-        assert_eq!(case.get("confirm").is_some(), asks, "{name}: {case}");
+        assert!(case.get("confirm").is_none(), "{name}: {case}");
         record.success(SET_CHARGE_BASIS, name, case);
     }
 }

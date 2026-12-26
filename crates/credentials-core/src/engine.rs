@@ -325,6 +325,8 @@ pub struct RefreshEngine {
     pre_commit: Arc<Mutex<Option<PreCommitHook>>>,
     #[cfg(test)]
     after_snapshot: Arc<Mutex<Option<AfterSnapshotHook>>>,
+    #[cfg(test)]
+    before_open_intent: Arc<Mutex<Option<BeforeOpenIntentHook>>>,
     #[cfg(any(test, feature = "test-support"))]
     before_flight_wait: Arc<Mutex<Option<BeforeFlightWaitHook>>>,
     #[cfg(test)]
@@ -337,6 +339,8 @@ pub struct RefreshEngine {
 type PreCommitHook = Box<dyn Fn() + Send + Sync>;
 #[cfg(test)]
 type AfterSnapshotHook = Box<dyn FnOnce() + Send>;
+#[cfg(test)]
+type BeforeOpenIntentHook = Box<dyn FnOnce(&EncryptedStore) + Send>;
 #[cfg(any(test, feature = "test-support"))]
 type BeforeFlightWaitHook = Box<dyn FnOnce() + Send>;
 
@@ -418,6 +422,8 @@ impl RefreshEngine {
             pre_commit: Arc::default(),
             #[cfg(test)]
             after_snapshot: Arc::default(),
+            #[cfg(test)]
+            before_open_intent: Arc::default(),
             #[cfg(any(test, feature = "test-support"))]
             before_flight_wait: Arc::default(),
             #[cfg(test)]
@@ -437,6 +443,14 @@ impl RefreshEngine {
     #[cfg(test)]
     pub(crate) fn set_after_snapshot_hook(&self, hook: impl FnOnce() + Send + 'static) {
         *self.after_snapshot.lock().unwrap() = Some(Box::new(hook));
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_before_open_intent_hook(
+        &self,
+        hook: impl FnOnce(&EncryptedStore) + Send + 'static,
+    ) {
+        *self.before_open_intent.lock().unwrap() = Some(Box::new(hook));
     }
 
     #[cfg(test)]
@@ -1007,9 +1021,7 @@ impl RefreshEngine {
             return Err(RetryableRefusal::Status(429).into_error());
         }
 
-        let result = self
-            .do_refresh(credential_id, &incarnation, &served.record, renew, profile)
-            .await;
+        let result = self.do_refresh(credential_id, served, renew, profile).await;
         self.finish_refresh(credential_id, &incarnation, locked_version, &result);
         let (record, stored_digest_hex) = result?;
         let unmapped_plan = UnmappedPlanObservation::committed(credential_id, &record);
@@ -1167,11 +1179,13 @@ impl RefreshEngine {
     async fn do_refresh(
         &self,
         credential_id: &str,
-        incarnation: &str,
-        record: &VaultRecord,
+        snapshot: crate::store::StoredRead,
         renew: RenewWhen,
         profile: ProfileAfterRefresh,
     ) -> Result<(VaultRecord, String), EngineError> {
+        let snapshot = Arc::new(snapshot);
+        let incarnation = snapshot.incarnation.as_str();
+        let record = &snapshot.record;
         let oauth = record
             .oauth
             .as_ref()
@@ -1200,7 +1214,17 @@ impl RefreshEngine {
         let old_hash = refresh_token_hash(oauth.refresh_token.expose());
         let id = credential_id.to_owned();
         let version = record.record_version;
-        self.blocking_store(move |store| store.open_intent(&id, version, &old_hash))
+        let admission = Arc::clone(&snapshot);
+        #[cfg(test)]
+        let before_open_intent = Arc::clone(&self.before_open_intent);
+        let intent = self
+            .blocking_store(move |store| {
+                #[cfg(test)]
+                if let Some(hook) = before_open_intent.lock().unwrap().take() {
+                    hook(store);
+                }
+                store.open_intent_for_snapshot(&id, &admission, &old_hash)
+            })
             .await?;
 
         // The provider call (rotating). Tokens are staged in memory only.
@@ -1236,8 +1260,8 @@ impl RefreshEngine {
                 let first_try = tokio::time::Instant::now();
                 let (new_record, digest, recovered) = loop {
                     let id = credential_id.to_owned();
-                    let admitted = incarnation.to_owned();
-                    let previous = record.clone();
+                    let snapshot = Arc::clone(&snapshot);
+                    let intent = intent.clone();
                     let new_record = new_record.clone();
                     let github_app = github_app.clone();
                     #[cfg(feature = "kill9-test-seam")]
@@ -1249,7 +1273,12 @@ impl RefreshEngine {
                                 // Profiles survive a restart in a side table, but still ride the
                                 // next token commit: a separate sealed write would invalidate a
                                 // consumer's report_auth_failure version for the just-served token.
-                                match store.held_claude_profile(&id, &previous) {
+                                match store.held_claude_profile(
+                                    &id,
+                                    &snapshot.incarnation,
+                                    &snapshot.sign_in_id,
+                                    &snapshot.record,
+                                ) {
                                     Ok(Some(held)) => {
                                         // The stored binding is checked when reading the held
                                         // profile; check the person again before changing identity.
@@ -1282,10 +1311,8 @@ impl RefreshEngine {
 
                             // A failed fence or version check discards the staged tokens and leaves the current row alone.
                             store.commit_refresh_with_previous(
-                                &id,
-                                version,
-                                &admitted,
-                                Some(&previous),
+                                &snapshot,
+                                &intent,
                                 new_record,
                                 github_app.as_ref().filter(|_| is_github_app),
                             )

@@ -568,6 +568,8 @@ pub struct StoredRead {
     pub record: VaultRecord,
     /// Internal row identity, stable across refresh and replacement but not removal.
     pub incarnation: String,
+    /// Identity of the sign-in, read alongside the opened record.
+    pub(crate) sign_in_id: String,
     pub(crate) mark: StaleMark,
     /// Whether a refresh intent was present in the same snapshot as the record.
     pub(crate) has_refresh_intent: bool,

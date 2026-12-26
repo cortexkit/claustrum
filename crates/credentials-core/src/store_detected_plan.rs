@@ -52,10 +52,14 @@ impl EncryptedStore {
         &self,
         credential_id: &str,
     ) -> Result<Option<ClaudeProfileProbe>, StoreOpError> {
+        // Only provider logins are eligible for a Claude profile probe.
         let row: Option<(String, u64, Vec<u8>)> = self.store.with_read(|conn| {
+            let blocked = super::replacement::blocked_column(read_schema_version(conn)?);
             conn.query_row(
-                "SELECT incarnation, record_version, envelope FROM credentials \
-                 WHERE credential_id = ?1 AND state = 'active'",
+                &format!(
+                    "SELECT incarnation, record_version, envelope FROM credentials \
+                     WHERE credential_id = ?1 AND state = 'active' AND NOT {blocked}"
+                ),
                 [credential_id],
                 |row| Ok((row.get(0)?, get_sql_uint(row, 1)?, row.get(2)?)),
             )

@@ -7,6 +7,9 @@ use cortexkit_store::{StorageBackend, StorageDescriptor};
 use ReplacementOutcome::{Applied, Ignored, Inconsistent};
 use ReplacementState::{Kept, Replaced};
 
+#[path = "store_replacement_refresh_tests.rs"]
+mod refresh_tests;
+
 const A: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 const B: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
 const SEED: u8 = 91;
@@ -520,20 +523,22 @@ fn replacement_write_refuses_reactivation_and_profile_update_by_identity_alone()
     const ID: &str = "oauth:anthropic";
     let (_root, desc) = tmp_descriptor();
     let store = open_store(&desc, SEED);
-    store
-        .create(ID, &login("anthropic", "old-access", ""))
-        .unwrap();
+    let old = login("anthropic", "old-access", "");
+    store.create(ID, &old).unwrap();
+    let probe = store.long_lived_plan_probe(ID).unwrap().unwrap();
+    let sealed_old = saved_bytes(&store, ID);
+    // The test stands in for another computer renewing the login without renaming it.
+    let mut same_identity = login("anthropic", "new-access", "");
+    same_identity.record_version = 1;
+    replace_bytes(&store, ID, &store.seal_record(ID, &same_identity).unwrap());
     assert_eq!(apply(&store, A, 10, Replaced), Applied);
     assert_eq!(apply(&store, A, 10, Kept), Applied);
     let before = fence_rows(&store);
-    let mut same_identity = login("anthropic", "new-access", "");
-    same_identity.record_version = 1;
     assert!(before.iter().all(|(_, fp)| fp.as_deref()
-        != login_fingerprint(&store.audit_key, &same_identity)
+        != login_fingerprint(&store.audit_key, &old)
             .as_ref()
             .map(|fp| fp.as_slice())));
-    // The test stands in for another computer renewing the login without renaming it.
-    replace_bytes(&store, ID, &store.seal_record(ID, &same_identity).unwrap());
+    replace_bytes(&store, ID, &sealed_old);
     assert!(matches!(
         refusal(&store, || store
             .reactivate_audited(ID, AuditCtx::admin(AuditOp::Reactivate))),
@@ -547,7 +552,6 @@ fn replacement_write_refuses_reactivation_and_profile_update_by_identity_alone()
             )
         })
         .unwrap();
-    let probe = store.long_lived_plan_probe(ID).unwrap().unwrap();
     let plan = crate::plan_detection::DetectedPlan {
         tier: Some("pro".into()),
         raw: None,

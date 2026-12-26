@@ -1445,6 +1445,26 @@ async fn a_leaving_login_is_served_until_its_token_ends_and_never_renewed() {
     }
 }
 
+#[tokio::test]
+async fn a_move_that_begins_after_the_locked_read_prevents_intent_admission() {
+    let (_root, descriptor) = tmp_descriptor();
+    let store = open_store(&descriptor, 45);
+    store
+        .set_federation_self_member_audited(OLD, AuditCtx::vault(AuditOp::FederationSelfSet))
+        .unwrap();
+    store.create(ID, &unexpired_oauth_record()).unwrap();
+    let (engine, calls) = engine(store, StubAdapter::new("stub"));
+    engine.set_before_open_intent_hook(|store| {
+        begin(store, MOVE).unwrap();
+    });
+    assert!(matches!(
+        engine.get(ID, None, true).await,
+        Err(EngineError::Store(StoreOpError::CasMismatch))
+    ));
+    assert!(engine.store().read_intent(ID).unwrap().is_none());
+    assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 0);
+}
+
 /// A token that ends in minutes and was stored long enough ago is renewed in the
 /// background, but not when the login is on its way: neither when it left before, nor when
 /// it leaves after the background renewal has looked at it and before it has the lock.

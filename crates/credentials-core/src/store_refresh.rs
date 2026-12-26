@@ -147,6 +147,76 @@ fn row_to_intent(row: &rusqlite::Row<'_>) -> rusqlite::Result<RefreshIntent> {
     })
 }
 
+fn read_intent_from_conn(
+    conn: &rusqlite::Connection,
+    credential_id: &str,
+) -> rusqlite::Result<Option<RefreshIntent>> {
+    conn.query_row(
+        "SELECT credential_id, record_version, old_refresh_hash, lease_epoch, started_at_ms \
+         FROM refresh_intent WHERE credential_id = ?1",
+        [credential_id],
+        row_to_intent,
+    )
+    .optional()
+}
+
+struct RefreshRow {
+    incarnation: String,
+    sign_in_id: String,
+    version: u64,
+    active: bool,
+    blocked: bool,
+}
+
+impl RefreshRow {
+    fn read(tx: &rusqlite::Transaction<'_>, credential_id: &str) -> rusqlite::Result<Option<Self>> {
+        let sign_in_id = super::login_moves::SIGN_IN_ID;
+        let blocked = super::replacement::blocked_column(REPLACEMENT_SCHEMA_VERSION);
+        tx.query_row(
+            &format!(
+                "SELECT incarnation, {sign_in_id}, record_version, state = 'active', {blocked} \
+             FROM credentials WHERE credential_id = ?1"
+            ),
+            [credential_id],
+            |row| {
+                Ok(Self {
+                    incarnation: row.get(0)?,
+                    sign_in_id: row.get(1)?,
+                    version: get_sql_uint(row, 2)?,
+                    active: row.get(3)?,
+                    blocked: row.get(4)?,
+                })
+            },
+        )
+        .optional()
+    }
+
+    fn matches(&self, incarnation: &str, sign_in_id: Option<&str>) -> bool {
+        self.incarnation == incarnation && sign_in_id.is_none_or(|id| self.sign_in_id == id)
+    }
+
+    fn needs_reauth(
+        &self,
+        tx: &rusqlite::Transaction<'_>,
+        audit_key: &[u8; 32],
+        previous: Option<&VaultRecord>,
+    ) -> rusqlite::Result<bool> {
+        let Some(previous) = previous else {
+            // An unreadable row could be either a GitHub App or a blocked provider login.
+            return Ok(self.blocked);
+        };
+        let Some(fingerprint) = super::replacement::login_fingerprint(audit_key, previous) else {
+            return Ok(false);
+        };
+        let fenced_token: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM replacement_token_fence WHERE fingerprint = ?1)",
+            [fingerprint.as_slice()],
+            |row| row.get(0),
+        )?;
+        Ok(self.blocked || fenced_token)
+    }
+}
+
 impl EncryptedStore {
     /// Logins whose renewal has failed for more than a day: see
     /// [`failing_renewals_from_conn`].
@@ -197,14 +267,57 @@ impl EncryptedStore {
     /// Durably open a refresh intent (txn1 of the refresh state machine): the
     /// fsynced marker written BEFORE the provider's rotating endpoint is called.
     ///
-    /// Goes through the fenced path so a superseded writer cannot open an intent,
-    /// and (with `synchronous=FULL`) the row is on disk before this returns —
-    /// guaranteeing a crash during the subsequent network call leaves a recoverable
-    /// intent. `record_version` is the version being refreshed from (the commit's
-    /// CAS guard); `old_refresh_hash` is [`refresh_token_hash`] of the current
-    /// refresh token. The engine must check for an unresolved intent under its
-    /// per-credential lock before calling this method, not overwrite a surviving
-    /// intent after an unsuccessful commit.
+    /// The caller's opened record classifies the login only if its sign-in and
+    /// incarnation still match. An unresolved intent is never overwritten.
+    pub(crate) fn open_intent_for_snapshot(
+        &self,
+        credential_id: &str,
+        snapshot: &StoredRead,
+        old_refresh_hash: &str,
+    ) -> Result<RefreshIntent, StoreOpError> {
+        let intent = RefreshIntent {
+            credential_id: credential_id.to_owned(),
+            record_version: snapshot.record.record_version,
+            old_refresh_hash: old_refresh_hash.to_owned(),
+            lease_epoch: self.store.epoch(),
+            started_at_ms: now_ms(),
+        };
+        self.fenced_write_or_rollback(|tx| {
+            let Some(row) = RefreshRow::read(tx, credential_id)?
+                .filter(|row| row.matches(&snapshot.incarnation, Some(&snapshot.sign_in_id)))
+            else {
+                return Ok(Err(StoreOpError::CasMismatch));
+            };
+            if row.needs_reauth(tx, &self.audit_key, Some(&snapshot.record))? {
+                return Ok(Err(StoreOpError::NeedsReauth));
+            }
+            if !row.active
+                || row.version != intent.record_version
+                || super::login_moves::check_not_leaving(tx, credential_id)?.is_err()
+                || read_intent_from_conn(tx, credential_id)?.is_some()
+            {
+                return Ok(Err(StoreOpError::CasMismatch));
+            }
+            tx.execute(
+                "INSERT INTO refresh_intent \
+                 (credential_id, record_version, old_refresh_hash, lease_epoch, started_at_ms) \
+                 VALUES (?1, ?2, ?3, ?4, ?5)",
+                rusqlite::params![
+                    intent.credential_id,
+                    sql_i64(intent.record_version)?,
+                    intent.old_refresh_hash,
+                    sql_i64(intent.lease_epoch)?,
+                    intent.started_at_ms,
+                ],
+            )?;
+            Ok(Ok(()))
+        })??;
+        Ok(intent)
+    }
+
+    /// Install a synthetic interrupted intent, including bindings that production
+    /// admission would reject, to exercise recovery from inconsistent vaults.
+    #[cfg(any(test, feature = "test-support"))]
     pub fn open_intent(
         &self,
         credential_id: &str,
@@ -255,40 +368,11 @@ impl EncryptedStore {
         new_record: &VaultRecord,
         github_app: Option<&GithubAppIdentity>,
     ) -> Result<u64, StoreOpError> {
-        // The sealed tier of the row this commit replaces decides whether the tier's
-        // first-seen time carries over. Read it without `get`, which refuses
-        // non-active rows and quarantines unreadable ones: this read must neither write
-        // nor change the refusal. Use the same version, incarnation and state as the update
-        // so the tier is retained only from the record being replaced.
-        let previous = self
-            .store
-            .with_conn(|conn| {
-                conn.query_row(
-                    "SELECT envelope FROM credentials \
-                     WHERE credential_id = ?1 AND record_version = ?2 AND state = 'active' \
-                       AND incarnation = ?3",
-                    rusqlite::params![credential_id, expected_version as i64, expected_incarnation],
-                    |row| row.get::<_, Vec<u8>>(0),
-                )
-                .optional()
-            })?
-            .and_then(|sealed| {
-                open_credential_envelope(
-                    &self.key,
-                    &sealed,
-                    &RecordBinding {
-                        credential_id,
-                        record_version: expected_version,
-                    },
-                )
-                .ok()
-            })
-            .and_then(|plain| VaultRecord::decode(&plain).ok());
-        self.commit_refresh_with_previous(
+        self.commit_refresh_from(
             credential_id,
             expected_version,
             expected_incarnation,
-            previous.as_ref(),
+            None,
             new_record.clone(),
             github_app,
         )
@@ -299,17 +383,31 @@ impl EncryptedStore {
     /// committed record, its envelope digest and any outage that this commit ended.
     pub(crate) fn commit_refresh_with_previous(
         &self,
+        snapshot: &StoredRead,
+        intent: &RefreshIntent,
+        new_record: VaultRecord,
+        github_app: Option<&GithubAppIdentity>,
+    ) -> Result<(VaultRecord, String, Option<RefreshOutage>), StoreOpError> {
+        self.commit_refresh_from(
+            &intent.credential_id,
+            snapshot.record.record_version,
+            &snapshot.incarnation,
+            Some((snapshot, intent)),
+            new_record,
+            github_app,
+        )
+    }
+
+    fn commit_refresh_from(
+        &self,
         credential_id: &str,
         expected_version: u64,
         expected_incarnation: &str,
-        previous: Option<&VaultRecord>,
+        flight: Option<(&StoredRead, &RefreshIntent)>,
         mut new_record: VaultRecord,
         github_app: Option<&GithubAppIdentity>,
     ) -> Result<(VaultRecord, String, Option<RefreshOutage>), StoreOpError> {
         let next_version = expected_version.saturating_add(1);
-        retain_detected_plan(&mut new_record, previous);
-        new_record.record_version = next_version;
-        let blob = self.seal_record(credential_id, &new_record)?;
         let key_id_hex = self.key_id.to_hex();
         let now = now_ms();
         let audit_key = self.audit_key.clone();
@@ -321,13 +419,67 @@ impl EncryptedStore {
         let (app_id, app_slug) = github_app.map_or((None, None), |app| {
             (Some(app.app_id.as_str()), Some(app.slug.as_str()))
         });
-        // Ordinary OAuth exchanges cannot affect sync. Use the already opened
-        // previous record to skip the projection entirely in that case.
-        let may_change_sync = !previous.is_some_and(|previous| {
-            !sync_local::credential_syncs(credential_id, previous, false)
-                && !sync_local::credential_syncs(credential_id, &new_record, false)
-        });
-        let (changed, recovered) = self.fenced_write(|tx| {
+        let (blob, recovered) = self.fenced_write_or_rollback(|tx| {
+            let expected_sign_in = flight.map(|(snapshot, _)| snapshot.sign_in_id.as_str());
+            let Some(row) = RefreshRow::read(tx, credential_id)?
+                .filter(|row| row.matches(expected_incarnation, expected_sign_in))
+            else {
+                return Ok(Err(StoreOpError::CasMismatch));
+            };
+            let opened;
+            let previous = if let Some((snapshot, _)) = flight {
+                Some(&snapshot.record)
+            } else {
+                // Public callers have no opened snapshot. Classify the matching row
+                // here, even if it is parked, without quarantining unreadable bytes.
+                let sealed: Vec<u8> = tx.query_row(
+                    "SELECT envelope FROM credentials WHERE credential_id = ?1",
+                    [credential_id],
+                    |row| row.get(0),
+                )?;
+                opened = open_credential_envelope(
+                    &self.key,
+                    &sealed,
+                    &RecordBinding {
+                        credential_id,
+                        record_version: row.version,
+                    },
+                )
+                .ok()
+                .and_then(|plain| VaultRecord::decode(&plain).ok());
+                opened.as_ref()
+            };
+            if row.needs_reauth(tx, &self.audit_key, previous)? {
+                return Ok(Err(StoreOpError::NeedsReauth));
+            }
+            if !row.active || row.version != expected_version {
+                return Ok(Err(StoreOpError::CasMismatch));
+            }
+            if let Some((_, intent)) = flight {
+                // Invalidation followed by reactivation can legitimately leave no
+                // intent at this version. Never clear another flight's intent.
+                if read_intent_from_conn(tx, credential_id)?
+                    .is_some_and(|current| current != *intent)
+                {
+                    return Ok(Err(StoreOpError::CasMismatch));
+                }
+            }
+            retain_detected_plan(&mut new_record, previous);
+            new_record.record_version = next_version;
+            if let Err(error) =
+                self.check_replacement_login_write_tx(tx, &new_record, Some(&row.sign_in_id))?
+            {
+                return Ok(Err(error));
+            }
+            let blob = match self.seal_record(credential_id, &new_record) {
+                Ok(blob) => blob,
+                Err(error) => return Ok(Err(error)),
+            };
+            // Ordinary OAuth exchanges cannot affect sync.
+            let may_change_sync = !previous.is_some_and(|previous| {
+                !sync_local::credential_syncs(credential_id, previous, false)
+                    && !sync_local::credential_syncs(credential_id, &new_record, false)
+            });
             let sync = (may_change_sync && !this_computer_only::marked(tx, credential_id)?)
                 .then(|| self.sync_local_before_tx(tx, SyncName::Credential(credential_id)))
                 .transpose()?;
@@ -387,11 +539,12 @@ impl EncryptedStore {
             } else {
                 None
             };
-            Ok((n, recovered))
-        })?;
-        if changed == 0 {
-            return Err(StoreOpError::CasMismatch);
-        }
+            Ok(if n == 0 {
+                Err(StoreOpError::CasMismatch)
+            } else {
+                Ok((blob, recovered))
+            })
+        })??;
         Ok((new_record, sha256_hex_of_bytes(&blob), recovered))
     }
 
@@ -508,24 +661,39 @@ impl EncryptedStore {
         credential_id: &str,
         record: &VaultRecord,
     ) -> Result<Option<crate::plan_detection::DetectedPlan>, StoreOpError> {
+        let (incarnation, sign_in_id): (String, String) = self.store.with_read(|conn| {
+            let sign_in_id = super::login_moves::SIGN_IN_ID;
+            conn.query_row(
+                &format!(
+                    "SELECT incarnation, {sign_in_id} FROM credentials WHERE credential_id = ?1"
+                ),
+                [credential_id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+        })?;
         Ok(self
-            .held_claude_profile(credential_id, record)?
+            .held_claude_profile(credential_id, &incarnation, &sign_in_id, record)?
             .map(|profile| profile.plan))
     }
 
     pub(crate) fn held_claude_profile(
         &self,
         credential_id: &str,
+        incarnation: &str,
+        sign_in_id: &str,
         record: &VaultRecord,
     ) -> Result<Option<HeldProfile>, StoreOpError> {
         self.store
             .with_conn(|conn| {
                 let tx = conn.unchecked_transaction()?;
+                let identity = super::login_moves::SIGN_IN_ID;
                 let held = tx
                     .query_row(
-                        "SELECT record_version, token_hash, identity, tier, raw, observed_at_ms \
-                         FROM held_detected_plans WHERE credential_id = ?1",
-                        [credential_id],
+                        &format!("SELECT record_version, token_hash, identity, tier, raw, observed_at_ms \
+                         FROM held_detected_plans WHERE credential_id = ?1 AND EXISTS (\
+                             SELECT 1 FROM credentials WHERE credential_id = ?1 \
+                             AND incarnation = ?2 AND {identity} = ?3)"),
+                        rusqlite::params![credential_id, incarnation, sign_in_id],
                         |row| {
                             Ok((
                                 super::get_sql_uint::<u64>(row, 0)?,
@@ -551,9 +719,8 @@ impl EncryptedStore {
                     {
                         result = Some(HeldProfile { plan, identity: identity.observed_claude_org });
                     } else {
-                        // A refresh racing a replacement may still hold the old
-                        // record. Discard invalid bindings for that version, but
-                        // never let a stale reader erase the live version's plan.
+                        // The row still belongs to this sign-in in this transaction.
+                        // Discard an invalid binding without erasing a newer version's plan.
                         tx.execute(
                             "DELETE FROM held_detected_plans WHERE credential_id = ?1 \
                              AND (record_version = ?2 OR NOT EXISTS (\
@@ -643,19 +810,7 @@ impl EncryptedStore {
     /// boot gate's never-serve-dangling check).
     pub fn read_intent(&self, credential_id: &str) -> Result<Option<RefreshIntent>, StoreOpError> {
         self.store
-            .with_conn(|c| {
-                c.query_row(
-                    "SELECT credential_id, record_version, old_refresh_hash, lease_epoch, \
-                            started_at_ms FROM refresh_intent WHERE credential_id = ?1",
-                    rusqlite::params![credential_id],
-                    row_to_intent,
-                )
-                .map(Some)
-                .or_else(|e| match e {
-                    rusqlite::Error::QueryReturnedNoRows => Ok(None),
-                    other => Err(other),
-                })
-            })
+            .with_conn(|conn| read_intent_from_conn(conn, credential_id))
             .map_err(StoreOpError::from)
     }
 

@@ -66,6 +66,7 @@ pub(super) fn finish_invalidation_tx(
 struct CredentialSnapshot {
     record: VaultRecord,
     incarnation: String,
+    sign_in_id: String,
     mark: StaleMark,
     has_refresh_intent: bool,
     leaving: bool,
@@ -96,6 +97,7 @@ impl CredentialSnapshot {
         StoredRead {
             record: self.record,
             incarnation: self.incarnation,
+            sign_in_id: self.sign_in_id,
             mark: self.mark,
             has_refresh_intent: self.has_refresh_intent,
             leaving: self.leaving,
@@ -2126,6 +2128,11 @@ impl EncryptedStore {
                 let schema = read_schema_version(c)?;
                 let pending = github_app_store::install_pending_column(schema);
                 let leaving = super::login_moves::leaving_column(schema);
+                let sign_in_id = if schema >= LOGIN_MOVES_SCHEMA_VERSION {
+                    super::login_moves::SIGN_IN_ID
+                } else {
+                    "incarnation"
+                };
                 // Reconciliation checks the durable hold only after checking the intent's
                 // token hash. It must still be able to open the record if that check fails.
                 let replacement_blocked = if retained_intent_version.is_some() {
@@ -2136,7 +2143,7 @@ impl EncryptedStore {
                 c.query_row(
                     &format!("SELECT record_version, state, stale_pending, envelope, updated_at_ms, incarnation, \
                             EXISTS(SELECT 1 FROM refresh_intent WHERE credential_id = ?1), {leaving}, \
-                            {replacement_blocked} \
+                            {replacement_blocked}, {sign_in_id} \
                      FROM credentials WHERE credential_id = ?1 AND {pending} = 0"),
                     rusqlite::params![credential_id],
                     |r| {
@@ -2153,6 +2160,7 @@ impl EncryptedStore {
                             blob,
                             updated_at_ms,
                             incarnation,
+                            r.get::<_, String>(9)?,
                             (r.get::<_, bool>(6)?, r.get::<_, bool>(7)?, r.get::<_, bool>(8)?),
                         ))
                     },
@@ -2172,6 +2180,7 @@ impl EncryptedStore {
             blob,
             updated_at_ms,
             incarnation,
+            sign_in_id,
             (has_refresh_intent, leaving, replacement_blocked),
         ) = row.ok_or(StoreOpError::NotFound)?;
         if expected_incarnation.is_some_and(|expected| expected != incarnation)
@@ -2202,6 +2211,7 @@ impl EncryptedStore {
         Ok(CredentialSnapshot {
             record,
             incarnation,
+            sign_in_id,
             mark: StaleMark {
                 pending,
                 record_written_at_ms: updated_at_ms,

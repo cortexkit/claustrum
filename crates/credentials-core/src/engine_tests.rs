@@ -51,9 +51,9 @@ pub(super) struct StubAdapter {
 }
 
 #[derive(Clone, Default)]
-struct ProviderGate {
-    entered: Arc<tokio::sync::Notify>,
-    release: Arc<tokio::sync::Notify>,
+pub(crate) struct ProviderGate {
+    pub(crate) entered: Arc<tokio::sync::Notify>,
+    pub(crate) release: Arc<tokio::sync::Notify>,
 }
 
 impl StubAdapter {
@@ -67,6 +67,11 @@ impl StubAdapter {
             rendezvous: None,
             paused: None,
         }
+    }
+
+    pub(crate) fn with_gate(mut self, gate: ProviderGate) -> Self {
+        self.paused = Some(gate);
+        self
     }
 }
 

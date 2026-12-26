@@ -841,6 +841,13 @@ async fn an_unregistered_phone_registers_lists_and_deposits_on_a_remote_vault_af
     });
     let elsewhere =
         json!({"error":{"code":"secret_home_elsewhere","class":"permanent","remedy_member":home}});
+    let phone = format!("fed-phone:{FP}");
+    // A phone that seals a recovery file is checked here, before the file is made.
+    let file_key = || {
+        let device = ApproverDevice::from_harness(&phone).unwrap();
+        store.secret_approver_approval_key(device, Some(&paired()), || true)
+    };
+    assert_eq!(file_key(), Err(elsewhere.clone()));
     for (method, params) in [
         ("secret.phone_keys_register", &register),
         ("secret.list", &json!({})),
@@ -859,6 +866,7 @@ async fn an_unregistered_phone_registers_lists_and_deposits_on_a_remote_vault_af
         phone_reply(&store, "secret.phone_keys_register", &register).await,
         json!({"status":"stored"})
     );
+    assert!(file_key().is_ok());
     // The fleet-mode page: no secrets yet, and catch-up is not complete.
     assert_eq!(
         phone_reply(&store, "secret.list", &json!({})).await,

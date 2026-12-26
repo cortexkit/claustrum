@@ -5637,12 +5637,13 @@ itself. It skips the role check for them, so `secret_home_elsewhere`,
   (single envelopes and batch `access` items), and the
   access request cards behind it (`operator.request` files them, keeps them open and
   resends them on this vault);
+- the phone's part in a passkey recovery file: the request from `ck auth recovery-key` and
+  `recovery.passkey_seal_phone`;
 - deletes and grant removals: the `secret.delete` statement and commit (phone and
   desktop) and `secret.revoke_grant`.
 
 On a remote-role vault the other operations still refuse with the role refusal in fleet
-mode: `secret.approve` (phone and confirmed desktop),
-`recovery.passkey_seal_phone` and `admin.secret_put`. Each operation reads the mode in
+mode: `secret.approve` (phone and confirmed desktop) and `admin.secret_put`. Each operation reads the mode in
 the same transaction as its work. A vault still in forwarded mode answers exactly as the
 table above says.
 

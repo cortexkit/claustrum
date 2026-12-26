@@ -135,7 +135,7 @@ async fn request_phone_file(
         return Err(phone_unavailable());
     }
 
-    match request_store_read(store, deadline, EncryptedStore::secret_home_role).await? {
+    match request_store_read(store, deadline, EncryptedStore::phone_file_role).await? {
         SecretHomeRole::Single | SecretHomeRole::Home { .. } => {}
         SecretHomeRole::Remote { home_member } => {
             return Err(refused(
@@ -1290,7 +1290,12 @@ mod admin_tests {
             &format!("secret_home_elsewhere/permanent: remedy_member={HOME}"),
         );
         assert!(f.stand.methods("callosum").is_empty());
-        set_role(None);
+        // After the switch to permissions for all computers there is no home, so the old
+        // setting stops nothing and the request goes on to the pairings below.
+        f.rig
+            .db()
+            .execute("UPDATE secret_permission_state SET mode='fleet'", [])
+            .unwrap();
 
         for (reply, reason) in [
             (

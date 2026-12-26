@@ -558,7 +558,7 @@ impl EncryptedStore {
                 };
                 let read = conn.unchecked_transaction()?;
                 if let Some(refusal) =
-                    super::operator::secret_home_role_conn(&read).phone_deposit_refusal()
+                    super::operator::phone_file_role_conn(&read)?.phone_deposit_refusal()
                 {
                     return Ok(Err(refusal.unwrap_or_else(SecretError::body)));
                 }

@@ -218,11 +218,29 @@ pub struct SecretHomeChange {
     pub changed: bool,
 }
 
+pub(super) fn phone_file_role_conn(
+    conn: &rusqlite::Connection,
+) -> rusqlite::Result<SecretHomeRole> {
+    if crate::store::fleet_records::secrets::permission_mode_is_fleet(conn)? {
+        return Ok(SecretHomeRole::Single);
+    }
+    Ok(secret_home_role_conn(conn))
+}
+
 impl EncryptedStore {
     /// This vault's role for agent secrets, from one read of the store.
     pub fn secret_home_role(&self) -> SecretHomeRole {
         self.store
             .with_conn(|conn| Ok(secret_home_role_conn(conn)))
+            .unwrap_or(SecretHomeRole::StoreError)
+    }
+
+    /// The role for the phone's part in a passkey recovery file. Each computer has its own
+    /// recovery key, so the vault that holds the secrets decides this only until the switch
+    /// to permissions for all computers, as for plugin access.
+    pub fn phone_file_role(&self) -> SecretHomeRole {
+        self.store
+            .with_conn(phone_file_role_conn)
             .unwrap_or(SecretHomeRole::StoreError)
     }
 

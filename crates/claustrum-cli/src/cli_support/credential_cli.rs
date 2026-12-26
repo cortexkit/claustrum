@@ -874,6 +874,20 @@ pub(super) fn attach_import_identity(
     }
 }
 
+/// What to say after a Claude login was imported. Only a sign-in of the vault's own can last a
+/// year, and nothing else tells the person when the imported one ends.
+pub(super) fn imported_claude_note(id: &str, record: &VaultRecord) -> Option<String> {
+    if !record.is_claude_login() || record.is_long_lived() {
+        return None;
+    }
+    let command = credentials_core::health::sign_in_command(id, "anthropic", None, true)
+        .unwrap_or_else(|| "ck auth login --provider anthropic".into());
+    Some(format!(
+        "Claude ends this sign-in after about four weeks. For one that lasts a year, sign in \
+         again: {command}"
+    ))
+}
+
 pub(super) fn cmd_import(global: &GlobalArgs, args: &[String]) -> Result<(), CliError> {
     if args.is_empty() {
         return import_picker::run(global);
@@ -896,6 +910,7 @@ pub(super) fn cmd_import(global: &GlobalArgs, args: &[String]) -> Result<(), Cli
         optional(args, "--adapter"),
     )?;
     let record = attach_import_identity(record, requested_identity, imported_email);
+    let claude_note = imported_claude_note(&id, &record);
 
     // `--replace` overwrites an existing credential UNCONDITIONALLY (re-seal at
     // version+1, reset to active, keep the handle), for fixing a credential imported
@@ -926,6 +941,9 @@ pub(super) fn cmd_import(global: &GlobalArgs, args: &[String]) -> Result<(), Cli
         let result = commit_admin(global, media.create_op(&id, record, AdminAuditOp::Import))?;
         media.print_hint(&id, &result);
         println!("imported {id}");
+    }
+    if let Some(note) = claude_note {
+        eprintln!("{note}");
     }
     Ok(())
 }

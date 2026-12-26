@@ -140,6 +140,11 @@ fn injected_prompts_outrank_missing_tty_and_batch_commit_uses_final_ids() {
     );
     assert!(text.contains("oauth:anthropic: stored"), "{text}");
     assert!(text.contains("apikey:openrouter:work: stored"), "{text}");
+    // Said once, for the Claude login and not for the key.
+    let ends = "Claude ends this sign-in after about four weeks. For one that lasts a year, \
+                sign in again: ck auth login --provider anthropic --id oauth:anthropic --replace";
+    assert_eq!(text.matches(ends).count(), 1, "{text}");
+    assert_eq!(text.matches("four weeks").count(), 1, "{text}");
     assert!(!text.contains("anthropic-access-fixture"), "{text}");
     assert!(!text.contains("openrouter-key-fixture"), "{text}");
 

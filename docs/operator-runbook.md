@@ -654,9 +654,11 @@ there is no extra flag. When Anthropic grants a long-lived token, the vault keep
 refresh token and cannot extend the end date. If the grant does not qualify but contains
 a usable refresh token, the vault stores a refreshing login instead. The CLI reports:
 
-> NOTE: Claude did not grant a 1-year token; storing a refreshing login.
+> NOTE: Claude didn't grant a sign-in for a year. The vault renews this one, but Claude ends it after about four weeks. Then sign in again.
 
-Existing refreshing logins are not converted automatically. Use `ck auth list` or
+Existing refreshing logins are not converted automatically. An imported Claude login is
+always a refreshing one, so `ck auth import` says on stderr that it ends after about four
+weeks, with the command for a sign-in that lasts a year. Use `ck auth list` or
 `ck auth status` to see `token ends YYYY-MM-DD` in UTC on dated rows. The vault warns
 when an active token has 30 days or less left (including when it has already ended).
 On the computer that holds the login, sign in again before that date. Replace the ID in

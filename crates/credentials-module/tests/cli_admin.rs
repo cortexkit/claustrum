@@ -7231,6 +7231,8 @@ After you import a login, the other program must stop using it. OpenAI,
 Anthropic and Antigravity replace a login's token at each renewal and end the
 login when two programs renew it. Use `ck auth login` instead: it gives the
 vault its own login. API keys can be shared.
+An imported Claude login ends after about four weeks. `ck auth login` gets
+one for a year.
 A detectable account mismatch refuses until you pass identity flags to override
 or clear it.
 When media defaults are set to ask, each new key that would join the

@@ -2337,6 +2337,8 @@ fn help_verb(verb: &str) -> String {
              Anthropic and Antigravity replace a login's token at each renewal and end the\n\
              login when two programs renew it. Use `ck auth login` instead: it gives the\n\
              vault its own login. API keys can be shared.\n\
+             An imported Claude login ends after about four weeks. `ck auth login` gets\n\
+             one for a year.\n\
              A detectable account mismatch refuses until you pass identity flags to override\n\
              or clear it.\n\
              When media defaults are set to ask, each new key that would join the\n\

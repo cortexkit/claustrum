@@ -86,7 +86,7 @@ def holds(condition, inputs, results=None, cancelled=False, names=None):
     expression = re.sub(r'needs\.(\w+)\.result', lambda match: repr(results[match[1]]), expression)
     expression = re.sub(r'inputs\.(\w+)', lambda match: repr(inputs.get(match[1], '')), expression)
     for name, value in {'cancelled()': cancelled, 'github.event_name': 'push' if not inputs else 'workflow_dispatch',
-                        'steps.release-text.outcome': 'success', **(names or {})}.items():
+                        **(names or {})}.items():
         expression = expression.replace(name, repr(value))
     expression = re.sub(r'!(?!=)', ' not ', expression.replace('&&', ' and ').replace('||', ' or '))
     # An unknown name or function is an error here instead of a wrong answer.
@@ -117,11 +117,11 @@ def job_results(inputs, forced=None, cancelled=False):
     return results
 
 
-def steps_that_run(inputs, names=None):
+def steps_that_run(inputs):
     """The steps of the jobs that run in a release or a trial."""
     results = job_results(inputs)
     return [step for name, job in JOBS.items() if results[name] == 'success'
-            for step in job['steps'] if holds(step.get('if', 'True'), inputs, names=names)]
+            for step in job['steps'] if holds(step.get('if', 'True'), inputs)]
 
 
 class TestedRun(unittest.TestCase):
@@ -382,22 +382,21 @@ class TestedRun(unittest.TestCase):
     def test_only_a_real_release_writes_and_only_a_rehearsal_builds(self):
         writes = re.compile(r'\bgh\s+release\s+(create|edit|upload|delete)\b')
         for inputs in (RELEASE, TRIAL):
-            for text_outcome in ('success', 'failure'):
-                steps = steps_that_run(inputs, {'steps.release-text.outcome': text_outcome})
-                names = {step.get('name') for step in steps}
-                for step in steps:
-                    self.assertNotIn('actions/upload-artifact', step.get('uses', ''))
-                    self.assertNotRegex(step.get('run', ''), r'\bcargo (zig)?build\b')
-                written = {step['name'] for step in steps if writes.search(step.get('run', ''))}
-                self.assertEqual(written, set() if inputs is TRIAL else {
-                    'Create or update the draft release', 'Upload the tested packages to the release', 'Undraft the release'})
-                self.assertLessEqual({
-                    'Refuse a commit that is not on master', 'Require the module documentation page',
-                    'Refuse development-only code', 'Refuse a tag that disagrees with the crate version',
-                    'Find the tested run', "Write the release's title and text", 'Refuse to replace a published release',
-                    'Download and check the tested packages', 'Verify uploaded asset names and checksums',
-                    'Compare the draft with the tested run'}, names)
-                self.assertEqual('Say what a release would have uploaded' in names, inputs is TRIAL)
+            steps = steps_that_run(inputs)
+            names = {step.get('name') for step in steps}
+            for step in steps:
+                self.assertNotIn('actions/upload-artifact', step.get('uses', ''))
+                self.assertNotRegex(step.get('run', ''), r'\bcargo (zig)?build\b')
+            written = {step['name'] for step in steps if writes.search(step.get('run', ''))}
+            self.assertEqual(written, set() if inputs is TRIAL else {
+                'Create or update the draft release', 'Upload the tested packages to the release', 'Undraft the release'})
+            self.assertLessEqual({
+                'Refuse a commit that is not on master', 'Require the module documentation page',
+                'Refuse development-only code', 'Refuse a tag that disagrees with the crate version',
+                'Find the tested run', "Write the release's title and text", 'Refuse to replace a published release',
+                'Download and check the tested packages', 'Verify uploaded asset names and checksums',
+                'Compare the draft with the tested run'}, names)
+            self.assertEqual('Say what a release would have uploaded' in names, inputs is TRIAL)
 
     def test_the_tested_run_is_found_before_any_draft_exists(self):
         names = [step.get('name') for step in JOBS['prepare']['steps']]

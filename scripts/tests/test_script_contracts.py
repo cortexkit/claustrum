@@ -1710,25 +1710,24 @@ printf '{"packages":[{"name":"other","version":"9.9.9"},{"name":"credentials-mod
             'manifest': 'release-manifest.json',
             'first-version': '0.1.0',
             'changes': '.cortexkit/release-notes/v${{ steps.version.outputs.version }}.md',
-            'check-docs': '${{ !inputs.rehearse }}',
+            'check-docs': '${{ !inputs.rehearse && !inputs.rehearse_publish }}',
         })
         # A manual dispatch for an existing tag runs on a branch github.ref, where
         # the action's github.ref_type default would skip checking the docs address.
-        # !inputs.rehearse stays true for that dispatch and false for rehearsals.
+        # Both inputs are unset for that dispatch.
         self.assertNotIn('github.ref', step['with']['check-docs'])
 
-        # Only a trial of publishing goes on after a docs address that doesn't answer. The
-        # text is then written again without that check, so other failures still stop it.
-        failed = "inputs.rehearse_publish && steps.release-text.outcome == 'failure'"
-        self.assertEqual(step['continue-on-error'], '${{ inputs.rehearse_publish || false }}')
-        again = steps["Write the trial's text without checking the docs address"]
-        self.assertEqual(again['if'], failed)
-        self.assertNotIn('continue-on-error', again)
-        self.assertEqual(again['uses'], step['uses'])
-        self.assertEqual(again['with'], {**step['with'], 'check-docs': 'false'})
+        # GitHub ended a trial although this step had `continue-on-error`.
+        self.assertNotIn('continue-on-error', step)
+
+        # A trial only warns about the address, whatever it answers.
         warning = steps['Warn about the docs address']
-        self.assertEqual(warning['if'], failed)
-        self.assertIn('::warning::', warning['run'])
+        self.assertEqual(warning['if'], 'inputs.rehearse_publish')
+        for curl, warns in (('echo -n 200', False), ('echo -n 404', True), ('echo -n 000; exit 7', True)):
+            self.executable('curl', curl)
+            result = self.run_shell(warning['run'], self.env)
+            self.assertEqual(result.returncode, 0, result.stdout)
+            self.assertEqual('::warning::' in result.stdout, warns, result.stdout)
 
     def test_current_version_has_release_notes_without_wrapped_paragraphs(self):
         # Self-check the scanner: consecutive list items are separate blocks, while

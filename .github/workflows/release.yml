@@ -279,12 +279,10 @@ jobs:
 
       # check-docs is explicit rather than left to the action's tag-ref default: a
       # hand-dispatched run for an existing tag runs on a branch github.ref, where the
-      # default would skip checking that the docs address answers 200. Rehearsals never
-      # check it because the page for unreleased docs may not be public yet. A trial does
-      # check it, but only warns, for the same reason.
+      # default would skip checking that the docs address answers 200. Rehearsals and
+      # trials never check it because the page for unreleased docs may not be public yet.
       - name: Write the release's title and text
         id: release-text
-        continue-on-error: ${{ inputs.rehearse_publish || false }}
         uses: cortexkit/commons/.github/actions/release-text@fb38d47a94ec9b57926f247efc2aab981f929244
         with:
           module-id: claustrum
@@ -293,25 +291,17 @@ jobs:
           manifest: release-manifest.json
           first-version: 0.1.0
           changes: .cortexkit/release-notes/v${{ steps.version.outputs.version }}.md
-          check-docs: ${{ !inputs.rehearse }}
+          check-docs: ${{ !inputs.rehearse && !inputs.rehearse_publish }}
 
-      # The step above fails for several reasons. Only the docs address may be ignored in
-      # a trial, so every other failure has to appear again here and stop it.
-      - name: Write the trial's text without checking the docs address
-        if: inputs.rehearse_publish && steps.release-text.outcome == 'failure'
-        uses: cortexkit/commons/.github/actions/release-text@fb38d47a94ec9b57926f247efc2aab981f929244
-        with:
-          module-id: claustrum
-          version: ${{ steps.version.outputs.version }}
-          page: docs/module/claustrum.md
-          manifest: release-manifest.json
-          first-version: 0.1.0
-          changes: .cortexkit/release-notes/v${{ steps.version.outputs.version }}.md
-          check-docs: false
-
+      # A step of its own instead of `continue-on-error` above: GitHub ended the job all
+      # the same when the shared action failed.
       - name: Warn about the docs address
-        if: inputs.rehearse_publish && steps.release-text.outcome == 'failure'
-        run: echo "::warning::Trial only, the docs address did not answer 200, which blocks a public release."
+        if: inputs.rehearse_publish
+        run: |
+          answer=$(curl --silent --output /dev/null --max-time 20 --write-out '%{http_code}' https://docs.cortexkit.io/claustrum/) || true
+          if [ "$answer" != 200 ]; then
+            echo "::warning::Trial only: the docs address answered $answer, not 200, which blocks a public release."
+          fi
 
       # A step of its own, so a trial meets this refusal without reaching a command that
       # changes a release.

@@ -6625,9 +6625,14 @@ only site logins; basal receives both kinds.
 
 * `name`: the secret name, grammar as above.
 * `coverage?`: `"scope"` (the default when omitted) or `"agent_and_workers"`. Coverage
-  only shapes a new approval statement: `agent_and_workers` is valid only when the mapped
-  asking scope is a Head (an Ephemeral that maps to its Head qualifies) and is offered only
-  `permanent`. Grant lookup always uses every live grant.
+  only shapes a new approval: `agent_and_workers` is valid only when the mapped asking scope
+  is a Head (an Ephemeral that maps to its Head qualifies). In fleet mode it adds one choice
+  to the card, after all those that the card has anyway: a lasting permission that also
+  covers the Fonso's workers. Before the switch to fleet mode it is served as `scope`,
+  because such a permission would be the only choice there. A vault that does this declares
+  `secret-workers-choice/v1` under `capabilities.provides`. Send `agent_and_workers` only
+  then: an older vault before the switch offers nothing but `permanent` for it. Grant lookup
+  always uses every live grant.
 * `stamp`: the `ScopeStamp` of the call being served, passed on exactly as subc delivered
   it on that call's route bind. The vault cannot verify it and trusts the two senders to
   relay it unchanged; it takes the asking scope from nowhere else.
@@ -7538,7 +7543,8 @@ request_expires_at_ms}`:
   an API key (`path_prefix` is `""` for every path, `port` is absent for 443) or `{origin}`
   for a login. It never carries the requested path.
 * `durations` is the offered list in the order once, hour, session, permanent; an
-  `agent_and_workers` statement offers only `permanent`.
+  `agent_and_workers` statement offers only `permanent`. A vault that declares
+  `secret-workers-choice/v1` no longer writes one.
 
 <!-- golden:statement.use -->
 ```json

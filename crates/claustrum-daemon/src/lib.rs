@@ -4232,6 +4232,7 @@ fn manifest(module_id: &str, launch_nonce_source: Option<LaunchNonceSource>) -> 
             push_keys::CAPABILITY.to_owned(),
             bus_hub_tls::CAPABILITY.to_owned(),
             manage_phone::THIS_COMPUTER_ONLY_CAPABILITY.to_owned(),
+            secret_use::WORKERS_CHOICE_CAPABILITY.to_owned(),
             cortexkit_role_agent_data::PROVIDES.to_owned(),
         ],
         requires: Vec::new(),
@@ -5194,6 +5195,7 @@ mod tests {
                 "push-psk/v1",
                 "bus-hub-tls-rotate/v1",
                 "manage-this-computer-only/v1",
+                "secret-workers-choice/v1",
                 "agent-data/v1",
             ]
         );

@@ -125,7 +125,7 @@ fn render_item(effect: &WideningEffect, names: &BTreeMap<Principal, String>) -> 
         }
         // The daemon asks with the computer's name instead, which this store doesn't know.
         WideningEffect::MoveLogin { to, id } => {
-            format!("Let {to} renew the sign-in {id} from now on")
+            format!("Let {to} hold the sign-in {id} from now on")
         }
         WideningEffect::Switch { name, enabled } => {
             format!("Turn {} {name}", if *enabled { "on" } else { "off" })

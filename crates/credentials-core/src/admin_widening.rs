@@ -78,7 +78,7 @@ pub enum WideningEffect {
     },
     /// Keep a key on this computer only and delete it from the other computers.
     KeepOnlyHere(String),
-    /// Another of the person's computers renews this login from now on.
+    /// Another of the person's computers holds this login from now on.
     MoveLogin {
         to: String,
         id: String,

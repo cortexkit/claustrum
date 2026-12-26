@@ -4789,7 +4789,7 @@ fn manifest(module_id: &str, launch_nonce_source: Option<LaunchNonceSource>) -> 
                 description: Some("Tell a paired computer which of its copied permissions serve on this computer.".to_string()),
                 kind: ManagementOperationKind::Query,
             },
-            // A query that writes nothing. The two below change who renews the login.
+            // A query that writes nothing. The two below change who holds the login.
             ManagementOperation {
                 name: federation::ingress::OP_LOGIN_MOVE_READY.to_string(),
                 description: Some("Tell a paired computer whether this one could take over a sign-in.".to_string()),
@@ -4797,7 +4797,7 @@ fn manifest(module_id: &str, launch_nonce_source: Option<LaunchNonceSource>) -> 
             },
             ManagementOperation {
                 name: federation::ingress::OP_LOGIN_MOVE_TAKE.to_string(),
-                description: Some("Take a sign-in from a paired computer and renew it here from now on.".to_string()),
+                description: Some("Take a sign-in from a paired computer and hold it here from now on.".to_string()),
                 kind: ManagementOperationKind::Mutate,
             },
             ManagementOperation {

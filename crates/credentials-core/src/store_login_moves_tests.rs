@@ -1462,43 +1462,168 @@ async fn an_early_renewal_leaves_a_login_on_its_way_alone() {
     }
 }
 
-/// Nothing renews these, so there is nothing to hand over, and the person reads why.
+/// The token is all there is of these: nothing could renew them on the way.
+#[tokio::test]
+async fn a_login_without_renewal_is_served_on_its_way_until_a_program_reports_it() {
+    // Claude decides when a one-year token stops working, also after its date.
+    for end in [now_ms() + 86_400_000, now_ms() - 1] {
+        let (_root, engine, calls) = leaving_engine(&token_login("anthropic", "token", end));
+        // Neither a longer life nor another token can be had at the new home either.
+        for (min_ttl, force) in [(None, false), (Some(i64::MAX / 4), false), (None, true)] {
+            let served = engine.get(ID, min_ttl, force).await.unwrap();
+            assert_eq!(served.payload.expose(), b"token");
+        }
+        crate::engine_tests::report_stale(engine.store(), ID, 1);
+        assert!(moving(engine.get(ID, None, false).await));
+        // The report goes along, so the new home asks for a new sign-in.
+        let body = engine.store().login_move_body(MOVE).unwrap().unwrap();
+        assert!(body.token_refused);
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 0);
+    }
+}
+
+/// A login that no vault can renew: only an access token and its end.
+fn token_login(adapter: &str, token: &str, ends_at_ms: i64) -> VaultRecord {
+    let mut record = login("");
+    record.refresh_adapter = Some(adapter.into());
+    record.expires_at_ms = Some(ends_at_ms);
+    record.payload = token.as_bytes().to_vec().into();
+    let oauth = record.oauth.as_mut().unwrap();
+    oauth.access_token = token.to_string().into();
+    oauth.expires_at_ms = Some(ends_at_ms);
+    record
+}
+
+/// Two vaults that share both ways, the first with this login and the second with its copy.
+fn pair_with(record: &VaultRecord) -> (Vault, Vault) {
+    let (old, new) = pair();
+    old.overwrite_unconditional_audited(ID, record, AuditCtx::admin(AuditOp::Login))
+        .unwrap();
+    (old, new)
+}
+
 #[test]
-fn a_sign_in_that_cannot_be_renewed_does_not_move() {
+fn every_kind_of_sign_in_moves_but_a_github_app_and_a_key_do_not() {
     let with = |adapter: &str, refresh: &str| {
         let mut record = login(refresh);
         record.refresh_adapter = Some(adapter.into());
-        record.expires_at_ms = record.oauth.as_ref().unwrap().expires_at_ms;
         record
     };
     for (adapter, refresh, refusal) in [
-        ("devin", "", Some(LoginMoveRefusal::NotRenewable)),
-        ("digitalocean", "", Some(LoginMoveRefusal::NotRenewable)),
+        ("devin", "", None),
+        ("digitalocean", "", None),
         // A one-year Claude token, and an MCP server that gives no renewal token.
-        ("anthropic", "", Some(LoginMoveRefusal::NotRenewable)),
-        ("mcp", "", Some(LoginMoveRefusal::NotRenewable)),
-        ("github_app", "key", Some(LoginMoveRefusal::NotMovable)),
+        ("anthropic", "", None),
+        ("mcp", "", None),
         ("anthropic", "refresh", None),
-        ("mcp", "refresh", None),
         ("openai", "refresh", None),
         // An adapter that this version doesn't have. The other vault decides.
         ("stub", "refresh", None),
+        ("github_app", "key", Some(LoginMoveRefusal::NotMovable)),
     ] {
         let found = check_movable(&with(adapter, refresh)).err();
         assert_eq!(found, refusal, "{adapter}, renewal token {refresh:?}");
     }
+}
 
-    let old = Vault::new(47, OLD);
-    old.create(ID, &with("devin", "")).unwrap();
-    let error = begin(&old, MOVE).unwrap_err();
-    assert_eq!(error.wire_code(), Some("login_not_movable"));
+#[test]
+fn a_login_without_renewal_takes_its_token_and_its_end_date_there_and_back() {
+    let end = now_ms() + 200 * 86_400_000;
+    for adapter in ["anthropic", "devin", "digitalocean", "mcp"] {
+        let (old, new) = pair_with(&token_login(adapter, "token", end));
+        let name = old.sign_in_name();
+        let ends = |vault: &Vault| {
+            vault
+                .with_raw_conn(|conn| {
+                    conn.query_row(
+                        "SELECT ends_at_ms FROM credential_token_ends WHERE credential_id = ?1",
+                        [ID],
+                        |row| row.get::<_, i64>(0),
+                    )
+                    .optional()
+                })
+                .unwrap()
+        };
+        assert_eq!(ends(&old), Some(end), "{adapter}");
+        let version = old.meta(ID).unwrap().record_version;
+
+        go(&old, OLD, &new, NEW, MOVE);
+        let held = new.get(ID).unwrap();
+        assert_eq!(held.payload.expose(), b"token", "{adapter}");
+        assert_eq!(new.meta(ID).unwrap().token_ends_at_ms, Some(end));
+        assert_eq!(ends(&old), None, "{adapter}: only the new home warns");
+        assert_eq!(home_of(&old).as_deref(), Some(NEW));
+
+        go(&new, NEW, &old, OLD, SECOND_MOVE);
+        assert_eq!(old.get(ID).unwrap().payload.expose(), b"token");
+        assert_eq!(old.meta(ID).unwrap().token_ends_at_ms, Some(end));
+        assert_eq!(old.meta(ID).unwrap().record_version, version + 2);
+        assert_eq!(old.sign_in_name(), name, "{adapter}: still one sign-in");
+        assert_eq!(ends(&new), None, "{adapter}");
+        assert_eq!(home_of(&new).as_deref(), Some(OLD));
+    }
+}
+
+#[test]
+fn a_login_without_renewal_that_is_over_needs_a_sign_in_before_it_moves() {
+    let refused = |result: Result<LoginMoveOut, StoreOpError>| {
+        matches!(result, Err(StoreOpError::NeedsReauth))
+    };
+    let past = now_ms() - 1;
+    let (old, _new) = pair_with(&token_login("devin", "token", past));
+    assert!(refused(begin(&old, MOVE)), "its end has passed");
+
+    // The vault serves a Claude token until a program reports it, so its date alone
+    // doesn't stop the move.
+    let (old, _new) = pair_with(&token_login("anthropic", "token", past));
+    begin(&old, MOVE).unwrap();
+
+    let (old, _new) = pair_with(&token_login("anthropic", "token", now_ms() + 86_400_000));
+    let version = old.meta(ID).unwrap().record_version;
+    crate::engine_tests::report_stale(&old, ID, version);
+    assert!(refused(begin(&old, MOVE)), "the provider refused it");
     assert!(old.open_login_moves().unwrap().is_empty());
-    let why = |refusal: LoginMoveRefusal| refusal.message().unwrap();
-    assert!(why(LoginMoveRefusal::NotRenewable).contains("can't be renewed"));
-    assert_ne!(
-        why(LoginMoveRefusal::NotRenewable),
-        why(LoginMoveRefusal::NotMovable)
-    );
+}
+
+/// Without a renewal token the access token says which sign-in it is.
+#[test]
+fn the_same_token_stored_again_is_the_same_sign_in_and_does_not_end_its_move() {
+    let end = now_ms() + 86_400_000;
+    let (old, _new) = pair_with(&token_login("anthropic", "token", end));
+    let store = |token: &str| {
+        old.overwrite_unconditional_audited(
+            ID,
+            &token_login("anthropic", token, end),
+            AuditCtx::admin(AuditOp::Login),
+        )
+    };
+    let name = old.sign_in_name();
+    store("token").unwrap();
+    assert_eq!(old.sign_in_name(), name);
+    begin(&old, MOVE).unwrap();
+    assert!(matches!(
+        store("token"),
+        Err(StoreOpError::CredentialMoving)
+    ));
+    store("another").unwrap();
+    assert_ne!(old.sign_in_name(), name);
+    assert!(old.open_login_moves().unwrap().is_empty());
+}
+
+/// A backup brings back a token that still works. It does no harm, and the vault gives it
+/// up when it reads the new home's list.
+#[test]
+fn a_store_that_was_put_back_gives_up_a_login_without_renewal_too() {
+    let (mut old, new) = pair_with(&token_login("anthropic", "token", now_ms() + 86_400_000));
+    old.back_up();
+    go(&old, OLD, &new, NEW, MOVE);
+    old.put_back();
+    assert_eq!(old.get(ID).unwrap().payload.expose(), b"token");
+    let version = new.meta(ID).unwrap().record_version;
+    apply_list(&old, NEW, version, listed_for(&new, OLD));
+    assert!(matches!(old.get(ID), Err(StoreOpError::NotFound)));
+    assert_eq!(home_of(&old).as_deref(), Some(NEW));
+    assert_eq!(new.get(ID).unwrap().payload.expose(), b"token");
 }
 
 #[test]

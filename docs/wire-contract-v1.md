@@ -4158,10 +4158,16 @@ back the same way. The provider ends a login for good when two vaults use its re
 token, so one rule stands above the rest: **at every moment at most one vault may renew
 a login**. The **old home** gives the login away and the **new home** takes it.
 
+A login that no vault can renew moves the same way: a one-year Claude token, Devin,
+DigitalOcean, or an MCP server that gives no renewal token. The new home then has the token
+itself, so the login works there while the old home is off. It stores the end date with the
+login, warns before it and asks for the new sign-in; the old home doesn't any more. In the
+rest of this section, "may renew" says nothing about such a login.
+
 | Step | Old home | New home |
 |---|---|---|
 | 1 | Asks `login_move_ready`. | Checks and answers. Nothing is stored. |
-| 2 | Takes the login's renewal lock, so a running renewal ends first, and records the move. From here on it never renews this login. A renewal whose result is unknown is refused with `needs_reauth`. | |
+| 2 | Takes the login's renewal lock, so a running renewal ends first, and records the move. From here on it never renews this login. A renewal whose result is unknown is refused with `needs_reauth`, and so is a login without renewal that is over: its end has passed (for Claude, only a reported refusal counts). | |
 | 3 | Sends the sealed login with `login_move_take`. | |
 | 4 | | In one transaction, replaces its copy by the login. From here on it may renew. Answers `taken`. |
 | 5 | In one transaction, replaces its login by a copy whose home is the new one. | Publishes its new [login list](#hub-login-lists). |
@@ -4199,7 +4205,7 @@ to the new home's announced key, with the HPKE `info` `cortexkit/claustrum/login
 | `sign_in_id` | The name of the sign-in, 32 lowercase hex digits. |
 | `record` | The whole stored record with its tokens. |
 | `categories`, `provider_ids`, `plan?`, `signed_in_at_ms?` | What the vault stores next to the record. |
-| `token_refused?` | `true` when a program reported the access token as refused. The new home then renews it before it serves the login. It does the same without this member if a program of its own reported exactly this version, because that report may not have reached the old home. |
+| `token_refused?` | `true` when a program reported the access token as refused. The new home then renews it before it serves the login. It does the same without this member if a program of its own reported exactly this version, because that report may not have reached the old home. A login that can't be renewed asks for a new sign-in at its next read there. |
 | `past_homes` | `[{member, move_id}]`, one entry for each vault that held the login before, the sender last; at most 32. |
 
 The move id decides about a repeat, not the bytes: a second `take` of a taken move answers
@@ -4212,6 +4218,8 @@ home answers `taken`, or records the id as cancelled and refuses a later `take` 
 
 **While a login is on its way** the old home serves the access token it has until that ends,
 to its own programs and to other computers. Then it answers `credential_moving/transient`.
+A token that can't be renewed is served as at home, also for a forced read or a
+`min_ttl_ms` that it can't fulfil, until it is over.
 Replacing, removing, logging out, reactivating and relabelling the login, and minting a
 handle for it, are refused with the same code. A new sign-in is allowed. It has a renewal
 token of its own and ends the move on this side, so the two vaults then hold two different
@@ -4248,6 +4256,9 @@ however often it has renewed it since. A new sign-in or a replacement by another
 token has another `sign_in_id` and is kept. So is a login whose move this store remembers as
 ended with `moved` or `replaced`: it has come back since, and the list is older. A renewal in
 the seconds before the vault reads the list can still end the login at the provider.
+A login without renewal comes back from a backup with a token that works. Two vaults with
+the same token do each other no harm. The restored vault uses it until it reads the list, and
+then it has a copy, which needs the new home to be on.
 
 **Two moves in quick succession.** When a login passes through B on its way from A to C, B's
 list can be the same before and after, and then it isn't sent again. So other computers don't
@@ -12055,17 +12066,18 @@ operations and of the listings' `this_computer_only` member are in
 `crates/credentials-module/tests/fixtures/this-computer-only-desktop-v1/`.
 
 `admin.login_move` lets another computer
-[renew a login](#moving-a-login-to-another-computer-federationlogin_move_) from now on, and
+[hold a login](#moving-a-login-to-another-computer-federationlogin_move_), and renew it, from now on, and
 `admin.login_move_cancel` stops that. Both work the same on `admin.op`, where a refusal is
 the text `<code>/<class>: <message>`. A name is compared without regard to case. The vault
 checks everything it can, including the other vault's `login_move_ready`, before it asks. At
 Careful and Locked it then asks with `operator.confirm`:
-`Let <computer> renew the sign-in <name> from now on?` Asking again for the same computer
+`Let <computer> renew the sign-in <name> from now on?`, with `hold` instead of `renew` for a
+login that can't be renewed. Asking again for the same computer
 goes on with the open move. The result is `{move_id, credential_id, to, state, code?}`:
 
 | `state` | Meaning |
 |---|---|
-| `moved` | The other computer renews the login. This is also the answer to a cancel that came too late. |
+| `moved` | The other computer holds the login. This is also the answer to a cancel that came too late. |
 | `moving` | On its way. `code` says why the last attempt didn't finish. The vault goes on by itself. |
 | `cancelled` | It stays here. |
 | `replaced` | A new sign-in took its place meanwhile, which stays here. |
@@ -12077,8 +12089,9 @@ goes on with the open move. The result is `{move_id, credential_id, to, state, c
 | `login_move_own_sharing_off`, `login_move_sharing_off` | permanent | This computer, or the other one, doesn't share its sign-ins. |
 | `vault_update_needed` | permanent | The other vault is too old. |
 | `home_unreachable`, `callosum_unavailable` | transient | The other computer, or Connected Devices, didn't answer. |
-| `login_not_movable` | permanent | Not a sign-in that this vault renews: a saved key, a GitHub App, or a sign-in that can't be renewed at all, such as a one-year Claude token, Devin or DigitalOcean. `message` says which. |
-| `manage_home_elsewhere` | permanent | Another computer renews it already. |
+| `login_not_movable` | permanent | Not a sign-in that can move: a saved key or a GitHub App. |
+| `needs_reauth` | auth_required | The sign-in is over, or the result of its last renewal is unknown. Sign in again first. |
+| `manage_home_elsewhere` | permanent | Another computer holds it already. |
 | `credential_moving` | transient | It is on its way to a different computer. |
 | `login_move_handles_exist` | permanent | Program handles read it. `drop_handles: true` ends them with the move. |
 | `login_move_not_found` | permanent | Nothing to cancel. |

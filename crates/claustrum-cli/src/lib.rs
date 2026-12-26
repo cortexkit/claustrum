@@ -1491,7 +1491,7 @@ const USAGE_SHORT: &str = "ck auth — CortexKit provider-credential vault\n\
          github-app          create Apps for Fonsos or manage their webhooks\n\
        transfer            send, receive, accept or reject a sealed key transfer\n\
        remote              add or remove a login homed in another vault\n\
-       move                let another of your computers renew a sign-in\n\
+       move                hand a sign-in to another of your computers\n\
        member              grant another vault remote reads or deliveries\n\
        sync                show sync health or choose between duplicate keys\n\
          federation          member setup and config-file sharing status\n\
@@ -2039,25 +2039,25 @@ fn help_verb(verb: &str) -> String {
              \n\
              \x20 --to <computer>      its name in Connected Devices, or its member id\n\
              \x20 --id <id>            the sign-in\n\
-             \x20 --all                every sign-in that this computer renews; it names those\n\
-             \x20                      that can't move\n\
+             \x20 --all                every sign-in that this computer holds\n\
              \x20 --drop-handles       go on although programs read it with a handle; those\n\
              \x20                      handles stop working\n\
              \x20 --cancel             stop it, unless the other computer has it already\n\
              \x20 --json               one JSON document instead of text\n\
              \n\
              NOTES\n\
-             The other computer renews the sign-in from then on. This one keeps a copy, and\n\
-             programs on both go on without signing in again. To move it back, run the same\n\
-             command on the other computer.\n\
+             The other computer holds the sign-in from then on, and renews it if it can be\n\
+             renewed. It works there while this computer is off. This one keeps a copy that\n\
+             asks the other computer, and programs on both go on without signing in again.\n\
+             To move it back, run the same command on the other computer.\n\
              Both computers must be on, connected in Connected Devices, and share their\n\
              sign-ins with each other. The running daemon does the move and keeps trying\n\
              when the other computer doesn't answer. ck auth status names a sign-in that is\n\
              on its way. If the other computer is gone for good, sign in again here with\n\
              ck auth login --replace.\n\
-             Only sign-ins that can be renewed move. For a one-year Claude token, Devin or\n\
-             DigitalOcean, sign in on the other computer. Saved keys sync, and a GitHub App\n\
-             moves with its Fonso."
+             A sign-in that can't be renewed moves, too, with its end date: a one-year\n\
+             Claude token, Devin or DigitalOcean. One that has ended needs a new sign-in\n\
+             first. Saved keys sync, and a GitHub App moves with its Fonso."
         }
         "remote" => {
             "ck auth remote <add|remove|list> [flags]\n\

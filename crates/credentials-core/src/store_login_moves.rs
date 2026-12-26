@@ -6,6 +6,10 @@
 //! nobody renews. Everything else here (repeats, cancel, the check of a restored store)
 //! keeps those two transactions true after a crash or a lost answer.
 //!
+//! A login that no vault can renew, such as a one-year Claude token, moves the same way.
+//! Its point is another one: the new home has the token itself, so it works there while the
+//! old home is off. Two vaults with such a token do each other no harm.
+//!
 //! The rows are described in `login_moves.sql`.
 
 use super::federation_store::{
@@ -178,11 +182,8 @@ impl IncomingLoginMove {
 /// Why a login can't start its way, or can't be taken.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LoginMoveRefusal {
-    /// Not an OAuth login with a renewal of its own: a key, a GitHub App, a copy.
+    /// Not a sign-in: a key, a GitHub App.
     NotMovable,
-    /// A sign-in whose provider gives no way to renew it, such as a one-year Claude token.
-    /// No vault renews it, so there is nothing to hand over.
-    NotRenewable,
     /// Programs still read this login by handle.
     HandlesExist(usize),
     /// The new home has no automatic copy of this login from this very computer.
@@ -196,7 +197,7 @@ pub enum LoginMoveRefusal {
 impl LoginMoveRefusal {
     pub const fn code(self) -> &'static str {
         match self {
-            Self::NotMovable | Self::NotRenewable => "login_not_movable",
+            Self::NotMovable => "login_not_movable",
             Self::HandlesExist(_) => "login_move_handles_exist",
             Self::NoCopy => "login_move_no_copy",
             Self::SharingOff => "login_move_sharing_off",
@@ -206,14 +207,9 @@ impl LoginMoveRefusal {
 }
 
 impl LoginMoveRefusal {
-    /// What a person reads. One code can have several reasons, which only this tells apart.
+    /// What a person reads.
     pub fn message(self) -> Option<&'static str> {
-        match self {
-            Self::NotRenewable => Some(
-                "This sign-in can't be renewed, so there is nothing to hand over. Sign in on the other computer instead.",
-            ),
-            _ => login_move_message(self.code()),
-        }
+        login_move_message(self.code())
     }
 }
 
@@ -221,8 +217,7 @@ impl std::fmt::Display for LoginMoveRefusal {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "{}/permanent: ", self.code())?;
         match self {
-            Self::NotMovable => f.write_str("only a sign-in that this vault renews can move"),
-            Self::NotRenewable => f.write_str("no vault can renew this sign-in"),
+            Self::NotMovable => f.write_str("only a sign-in that this vault holds can move"),
             Self::HandlesExist(count) => {
                 write!(
                     f,
@@ -262,7 +257,7 @@ pub fn login_move_message(code: &str) -> Option<&'static str> {
         }
         "credential_id_is_local" => "That computer has a sign-in of its own under this name.",
         "login_not_movable" => {
-            "Only a sign-in that this computer renews can move. Saved keys sync, and a GitHub App moves with its Fonso."
+            "Only a sign-in that this computer holds can move. Saved keys sync, and a GitHub App moves with its Fonso."
         }
         "login_move_handles_exist" => {
             "Programs read this sign-in with a handle, and those would stop working."
@@ -271,7 +266,7 @@ pub fn login_move_message(code: &str) -> Option<&'static str> {
         "login_move_cancelled" => "This move was stopped.",
         "credential_moving" => "This sign-in is already on its way to another computer.",
         "manage_home_elsewhere" => {
-            "Another computer renews this sign-in. Move it from there."
+            "Another computer holds this sign-in. Move it from there."
         }
         "refresh_unsupported" => {
             "CortexKit on that computer doesn't know this provider. Update it first."
@@ -279,6 +274,7 @@ pub fn login_move_message(code: &str) -> Option<&'static str> {
         "remote_setup_incomplete" | "transfer_key_missing" => {
             "The two computers haven't exchanged their keys yet. Try again in a few minutes."
         }
+        "needs_reauth" => "Sign in again before you move this sign-in.",
         "admin_lock_busy" => "This sign-in is being renewed right now. Try again in a moment.",
         _ => return None,
     })
@@ -348,7 +344,8 @@ const SIGN_IN_ID: &str = "COALESCE(credentials.sign_in_id, credentials.incarnati
 /// sign-in that way.
 ///
 /// With the renewal token that was stored already it's still the same sign-in. It keeps
-/// its name, and a leaving login doesn't come back that way.
+/// its name, and a leaving login doesn't come back that way. A login without a renewal
+/// token is the same sign-in when its access token is the stored one.
 pub(super) fn note_replaced_login_tx(
     tx: &rusqlite::Transaction<'_>,
     id: &str,
@@ -365,8 +362,9 @@ pub(super) fn note_replaced_login_tx(
     let same = previous
         .and_then(|previous| previous.oauth.as_ref())
         .is_some_and(|previous| {
-            !next.refresh_token.expose().is_empty()
-                && previous.refresh_token.expose() == next.refresh_token.expose()
+            previous.refresh_token.expose() == next.refresh_token.expose()
+                && (!next.refresh_token.expose().is_empty()
+                    || previous.access_token.expose() == next.access_token.expose())
         });
     if same {
         return check_not_leaving(tx, id);
@@ -632,7 +630,10 @@ impl EncryptedStore {
                 [id],
                 |row| row.get(0),
             )?;
-            if unresolved || login.state != RecordState::Active.as_str() {
+            if unresolved
+                || login.state != RecordState::Active.as_str()
+                || login_has_ended(&login.record, login.stale_pending, now)
+            {
                 return Ok(Err(StoreOpError::NeedsReauth));
             }
             if let Err(error) = check_handles_conn(tx, id, new.drop_handles)? {
@@ -1379,22 +1380,30 @@ pub(super) fn leaving_logins_conn(
     rows
 }
 
-/// Whether a vault renews this login with a token of its own, so that another one can take
-/// that over. A GitHub App doesn't move this way: it belongs to one agent and goes to another
-/// computer together with it.
+/// Whether this is a sign-in that another vault can take over, renewable or not. A GitHub App
+/// doesn't move this way: it belongs to one agent and goes to another computer together with
+/// it. A sign-in whose adapter this vault doesn't have may move; the other vault decides
+/// whether it knows the adapter.
 pub fn check_movable(record: &VaultRecord) -> Result<(), LoginMoveRefusal> {
-    use crate::refresh_adapters::{github_app, record_renewal, Renewal};
-    if !record.is_refreshable()
-        || record.refresh_adapter.as_deref() == Some(github_app::ADAPTER_NAME)
+    use crate::refresh_adapters::github_app;
+    if record.is_refreshable()
+        && record.refresh_adapter.as_deref() != Some(github_app::ADAPTER_NAME)
     {
-        return Err(LoginMoveRefusal::NotMovable);
+        Ok(())
+    } else {
+        Err(LoginMoveRefusal::NotMovable)
     }
+}
+
+/// Whether a login that no vault can renew is over, though its row still says active until
+/// the next read: its token reached its end, or the provider refused it (`token_refused`).
+/// There is nothing left of it that another vault could use.
+pub fn login_has_ended(record: &VaultRecord, token_refused: bool, now_ms: i64) -> bool {
+    use crate::refresh_adapters::{record_renewal, Renewal};
     match record_renewal(record) {
-        // Without an adapter here, the other vault decides whether it knows one.
-        Some(Renewal::Renewable) | None => Ok(()),
-        Some(Renewal::SignInAgainAt(_) | Renewal::UntilReported(_)) => {
-            Err(LoginMoveRefusal::NotRenewable)
-        }
+        Some(Renewal::SignInAgainAt(end)) => token_refused || now_ms >= end,
+        Some(Renewal::UntilReported(_)) => token_refused,
+        Some(Renewal::Renewable) | None => false,
     }
 }
 

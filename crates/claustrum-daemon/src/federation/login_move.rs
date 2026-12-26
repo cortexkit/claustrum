@@ -1,5 +1,5 @@
-//! Moving a login to another of the person's computers, so that its vault renews it from
-//! then on.
+//! Moving a login to another of the person's computers, so that its vault holds it, and
+//! renews it if it can be renewed, from then on.
 //!
 //! The store decides who may renew the login (`credentials_core::store`, `login_moves`).
 //! This file carries the login across. Its rules follow from one fact: an answer can get
@@ -23,7 +23,7 @@ use credentials_core::federation::{
 };
 use credentials_core::secret::Secret;
 use credentials_core::store::{
-    check_movable, EncryptedStore, IncomingLoginMove, LoginMoveBody, LoginMoveOut,
+    check_movable, login_has_ended, EncryptedStore, IncomingLoginMove, LoginMoveBody, LoginMoveOut,
     LoginMoveRefusal, LoginMoveState, LoginMoveTake, StoreOpError, LOGIN_MOVE_BODY_VERSION,
 };
 use serde::{Deserialize, Serialize};
@@ -287,7 +287,12 @@ pub enum LoginMoveStop {
 
 impl From<StoreOpError> for LoginMoveStop {
     fn from(error: StoreOpError) -> Self {
-        Self::Store(error)
+        match error {
+            // The store has no wire code of its own for this one, and `--all` goes on to
+            // the next login only after a refusal that has a code.
+            StoreOpError::NeedsReauth => stop("needs_reauth", "auth_required"),
+            error => Self::Store(error),
+        }
     }
 }
 
@@ -516,7 +521,7 @@ impl LoginMoves {
         Ok(self.store().check_login_move_handles(credential_id, drop)?)
     }
 
-    /// Everything that can be checked before the login starts its way: this vault renews
+    /// Everything that can be checked before the login starts its way: this vault holds
     /// it, both computers share their sign-ins with each other, and the other vault would
     /// take it. Writes nothing.
     pub async fn prepare(
@@ -550,6 +555,9 @@ impl LoginMoves {
         let record = store.get(credential_id)?;
         let not_movable = || StoreOpError::LoginMove(LoginMoveRefusal::NotMovable);
         check_movable(&record).map_err(StoreOpError::LoginMove)?;
+        if login_has_ended(&record, false, super::transfer::wall_now_ms()) {
+            return Err(StoreOpError::NeedsReauth.into());
+        }
         let Some(adapter) = record.refresh_adapter.clone() else {
             return Err(not_movable().into());
         };

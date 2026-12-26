@@ -127,7 +127,7 @@ pub enum AuditOp {
     AgentMoveOut,
     /// A login began its way to another vault. This one renews it no more.
     LoginMoveOut,
-    /// This vault took a login from another one and renews it from now on.
+    /// This vault took a login from another one and holds it from now on.
     LoginMoveIn,
     /// A login that left is now a copy of the other vault's.
     LoginMoved,

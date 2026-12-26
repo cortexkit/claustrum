@@ -10274,22 +10274,68 @@ fn secret_this_computer_only_marks_on_put_or_later_and_list_shows_the_mark() {
         "secret plain-key: this_computer_only=true"
     );
     assert!(listed("plain-key").ends_with("  (this computer only)"));
+}
 
-    // A local program never syncs, so the CLI refuses the flag before reading material.
-    let local = vault.run(&[
-        "secret",
-        "put",
-        "sudo-key",
-        "--kind",
-        "local-program",
-        "--program",
-        "sudo",
-        "--target",
-        "root",
-        "--this-computer-only",
-    ]);
-    assert!(!local.status.success());
-    assert!(String::from_utf8_lossy(&local.stderr).contains("does not apply to a local program"));
+#[test]
+fn secret_list_and_delete_name_the_computer_of_a_sudo_password() {
+    const FIRST: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    const SECOND: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+    let vault = GrantCliVault::new("secret-other-computer");
+    vault.bootstrap();
+    let ok = |args: &[&str]| {
+        let output = vault.run(args);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success(), "{args:?}: {stderr}");
+        String::from_utf8(output.stdout).unwrap()
+    };
+    // What the daemon does at each start.
+    let starts_on = |machine: &str| {
+        open_leased_store(&vault.data_dir, &vault.key_path)
+            .settle_local_programs(Some(machine))
+            .unwrap();
+    };
+    ok(&["secret", "local-programs", "on"]);
+    starts_on(FIRST);
+    let file = material_file(&vault.root, 0o600, MATERIAL_CANARY);
+    let put = |name: &str, more: &[&str]| {
+        let mut args = vec!["secret", "put", name, "--kind", "local-program"];
+        args.extend(["--program", "sudo", "--target", "root", "--material-file"]);
+        args.push(file.to_str().unwrap());
+        args.extend(more);
+        ok(&args);
+    };
+    put("sudo", &[]);
+    put("kept", &["--this-computer-only"]);
+    let list = ok(&["secret", "list"]);
+    let kept = list.lines().find(|line| line.starts_with("kept ")).unwrap();
+    assert!(kept.ends_with("  (this computer only)"), "{list}");
+    assert!(!list.contains("computer="), "{list}");
+
+    starts_on(SECOND);
+    let list = ok(&["secret", "list"]);
+    let scope = "program=sudo use=sudo_password target=root";
+    let elsewhere = format!(
+        "sudo local_program active {scope} computer=fed-computer:{FIRST}  (works only on that computer)"
+    );
+    assert!(list.lines().any(|line| line == elsewhere), "{list}");
+    assert!(
+        list.contains(&format!("kept local_program other_computer {scope}")),
+        "{list}"
+    );
+    assert!(list.contains("came here with the vault of another computer"));
+    assert!(!list.contains(MATERIAL_CANARY));
+
+    // Without the computer, the name means this computer's own secret, and it has none.
+    assert!(!vault.run(&["secret", "delete", "sudo"]).status.success());
+    let computer = format!("fed-computer:{FIRST}");
+    assert_eq!(
+        ok(&["secret", "delete", "sudo", "--computer", &computer]),
+        format!("deleted secret sudo of {computer}\n")
+    );
+    assert!(!ok(&["secret", "list"]).contains("computer="));
+    let again = vault.run(&["secret", "delete", "sudo", "--computer", &computer]);
+    assert!(!again.status.success());
+    assert!(String::from_utf8_lossy(&again.stderr).contains("no secret sudo of that computer"));
 }
 
 #[cfg(windows)]

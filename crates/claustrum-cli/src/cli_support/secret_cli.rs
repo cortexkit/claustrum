@@ -75,8 +75,9 @@ fn put_flags() -> &'static [&'static str] {
 /// The flags `secret revoke` takes: the grant id.
 const REVOKE_FLAGS: &[&str] = &["--grant-id"];
 
-/// The flags `secret delete` takes: the name, as an alternative to the positional operand.
-const DELETE_FLAGS: &[&str] = &["--name"];
+/// The flags `secret delete` takes: the name, as an alternative to the positional operand,
+/// and the computer of a sudo password that belongs to another one.
+const DELETE_FLAGS: &[&str] = &["--name", "--computer"];
 
 /// The flags `secret this-computer-only` takes: the name only.
 const THIS_COMPUTER_ONLY_FLAGS: &[&str] = &["--name"];
@@ -189,6 +190,7 @@ pub fn help_text() -> &'static str {
       \x20 --program <sudo>             local program that receives the value\n\
       \x20 --use <use>                  optional; must match --program\n\
       \x20 --target <user>              repeat for each approved local user\n\
+      \x20 --computer <id or name>      delete: a sudo password of this other computer\n\
       \x20 --grant-id <id>              remove one grant by id (revoke)\n\
       \x20 --this-computer-only         put: keep the new secret on this computer\n\
       \x20 --off                        this-computer-only: let the secret sync\n\
@@ -225,7 +227,10 @@ pub fn help_text() -> &'static str {
       secret, this-computer-only --name <name> keeps the value here and deletes\n\
       it from your other computers; --off lets it sync again. Marking a synced\n\
       secret and clearing the mark both need confirmation at Careful and Locked.\n\
-      Local-program secrets never sync, so the mark does not apply to them.\n\
+      A sudo password syncs like other secrets, but only the computer it was saved\n\
+      on can use it. list shows the ones of your other computers and where they\n\
+      work. delete --name <name> --computer <id> removes one everywhere. Set\n\
+      this-computer-only on the computer that the password belongs to.\n\
       The material is never read from a flag. Without --material-file, a site login\n\
       is prompted for username, password and an optional otpauth URI, and an api key\n\
       for its key bytes; nothing is echoed. The file holds the same plaintext a\n\
@@ -401,11 +406,6 @@ enum Material {
 fn put(global: &GlobalArgs, args: &[String]) -> Result<(), CliError> {
     let kind = required(args, "--kind")?;
     let this_computer_only = args.iter().any(|arg| arg == "--this-computer-only");
-    if this_computer_only && kind == "local-program" {
-        return Err(CliError::Usage(
-            "--this-computer-only does not apply to a local program, which never syncs".into(),
-        ));
-    }
     let name = secret_name(args)?;
     agent_secret::validate_name(&name).map_err(|error| {
         put_field_error(
@@ -999,7 +999,11 @@ fn list(global: &GlobalArgs, _args: &[String]) -> Result<(), CliError> {
     };
     // Say so when nothing is stored: silent output would look the same as a verb that
     // failed to read the store, and the pre-migration case already prints its own line.
-    if listing.secrets.is_empty() && listing.ssh_keys.is_empty() && listing.phones.is_empty() {
+    if listing.secrets.is_empty()
+        && listing.other_computers.is_empty()
+        && listing.ssh_keys.is_empty()
+        && listing.phones.is_empty()
+    {
         println!("{NO_SECRETS}");
     }
     for secret in &listing.secrets {
@@ -1065,20 +1069,8 @@ fn list(global: &GlobalArgs, _args: &[String]) -> Result<(), CliError> {
                 .map(|origin| format!("origin={origin}"))
                 .collect::<Vec<_>>()
                 .join(" "),
-            Ok(agent_secret::SecretScope::LocalProgram {
-                program,
-                r#use,
-                targets,
-            }) => {
-                let mut tokens = vec![format!(
-                    "program={} use={}",
-                    program.as_str(),
-                    r#use.as_str()
-                )];
-                tokens.extend(targets.iter().map(|target| match target {
-                    agent_secret::LocalProgramTarget::Sudo { user } => format!("target={user}"),
-                }));
-                tokens.join(" ")
+            Ok(scope @ agent_secret::SecretScope::LocalProgram { .. }) => {
+                local_program_tokens(&scope)
             }
             Err(_) if refused => "scope=address-refused".into(),
             Err(_) => "scope=unreadable".into(),
@@ -1097,21 +1089,14 @@ fn list(global: &GlobalArgs, _args: &[String]) -> Result<(), CliError> {
         if refused {
             println!("  This key can't be used: its address isn't allowed any more. Delete it and save it again.");
         }
+        if secret.state == "other_computer" {
+            println!("  This password came here with the vault of another computer and works only there. Delete it and save the one of this computer.");
+        }
         if let Some(conflict) = &secret.sync_conflict {
             status_cli::print_sync_conflict("secret", &secret.name, conflict);
         }
         if let Some(sync) = &secret.sync {
-            for item in &sync.items {
-                let in_use = if item.in_use { " (in use)" } else { "" };
-                println!(
-                    "  sync {}:{} owner={} created={}{}",
-                    item.item_id,
-                    item.version,
-                    item.owner,
-                    stamp(item.created_at_ms),
-                    in_use
-                );
-            }
+            print_sync_items(sync, &stamp);
         }
         for grant in &secret.grants {
             print_list_grant(grant, &stamp);
@@ -1130,6 +1115,25 @@ fn list(global: &GlobalArgs, _args: &[String]) -> Result<(), CliError> {
                 },
                 asking_member(grant.asking_member_id.as_deref())
             );
+        }
+    }
+    if !listing.other_computers.is_empty() {
+        let names = computer_names(&db)?;
+        for secret in &listing.other_computers {
+            println!(
+                "{} {} active {} computer={}  (works only on {})",
+                secret.name,
+                secret.scope.kind(),
+                local_program_tokens(&secret.scope),
+                secret.computer,
+                names
+                    .get(&secret.computer)
+                    .map_or("that computer", String::as_str)
+            );
+            if secret.sync_conflict.is_some() {
+                println!("  Your computers have different values of it. Choose one on the computer it works on, or delete it.");
+            }
+            print_sync_items(&secret.sync, &stamp);
         }
     }
     for key in &listing.ssh_keys {
@@ -1156,6 +1160,40 @@ fn list(global: &GlobalArgs, _args: &[String]) -> Result<(), CliError> {
         println!("{}", status_cli::SYNC_CONFLICTS_NEED_KEY);
     }
     Ok(())
+}
+
+fn local_program_tokens(scope: &agent_secret::SecretScope) -> String {
+    let agent_secret::SecretScope::LocalProgram {
+        program,
+        r#use,
+        targets,
+    } = scope
+    else {
+        return "scope=unreadable".into();
+    };
+    let mut tokens = vec![format!(
+        "program={} use={}",
+        program.as_str(),
+        r#use.as_str()
+    )];
+    tokens.extend(targets.iter().map(|target| match target {
+        agent_secret::LocalProgramTarget::Sudo { user } => format!("target={user}"),
+    }));
+    tokens.join(" ")
+}
+
+fn print_sync_items(sync: &credentials_core::store::SyncInventory, stamp: &impl Fn(i64) -> String) {
+    for item in &sync.items {
+        let in_use = if item.in_use { " (in use)" } else { "" };
+        println!(
+            "  sync {}:{} owner={} created={}{}",
+            item.item_id,
+            item.version,
+            item.owner,
+            stamp(item.created_at_ms),
+            in_use
+        );
+    }
 }
 
 fn print_list_grant(
@@ -1292,16 +1330,75 @@ fn listing_path(global: &GlobalArgs) -> Result<std::path::PathBuf, CliError> {
 
 fn delete(global: &GlobalArgs, args: &[String]) -> Result<(), CliError> {
     let name = secret_name(args)?;
+    let (computer, items) = match optional(args, "--computer") {
+        Some(given) => {
+            let secret = other_computers_secret(global, &name, &given)?;
+            eprintln!("This change removes the value on all your computers.");
+            let items = secret.sync.reviewed_items();
+            (Some(secret.computer), Some(items))
+        }
+        None => (None, None),
+    };
     commit_admin(
         global,
         AdminOpBody::SecretDelete {
-            items: None,
+            items,
+            computer: computer.clone(),
             v: ADMIN_OP_SCHEMA_V2,
             name: name.clone(),
         },
     )?;
-    println!("deleted secret {name}");
+    match computer {
+        Some(computer) => println!("deleted secret {name} of {computer}"),
+        None => println!("deleted secret {name}"),
+    }
     Ok(())
+}
+
+/// What the person called their computers, by `fed-computer:` id.
+fn computer_names(
+    db: &std::path::Path,
+) -> Result<std::collections::BTreeMap<String, String>, CliError> {
+    let conn = credentials_core::usable::open_store_read_only(db)
+        .map_err(|error| CliError::Io(error.to_string()))?;
+    credentials_core::store::computer_names_read_only(&conn).map_err(CliError::Store)
+}
+
+/// The sudo password `name` of the other computer that `given` names, by the id that `list`
+/// prints, with or without its prefix, or by the name the person gave that computer.
+fn other_computers_secret(
+    global: &GlobalArgs,
+    name: &str,
+    given: &str,
+) -> Result<credentials_core::store::OtherComputerSecret, CliError> {
+    let db = listing_path(global)?;
+    let key = resolve_store_key(global)?;
+    let listed = credentials_core::store::agent_secret_inventory_read_only(&db, Some(&key))
+        .map_err(CliError::Store)?
+        .map(|listing| listing.other_computers)
+        .unwrap_or_default();
+    let names = computer_names(&db)?;
+    let id = given.strip_prefix("fed-computer:").unwrap_or(given);
+    let mut found = listed.into_iter().filter(|secret| {
+        secret.name == name
+            && (secret.computer.strip_prefix("fed-computer:") == Some(id)
+                || secret.machine == id
+                || names
+                    .get(&secret.computer)
+                    .is_some_and(|known| known == given))
+    });
+    let secret = found.next().ok_or_else(|| {
+        CliError::Usage(format!(
+            "no secret {name} of that computer; ck auth secret list shows the ones of your other computers"
+        ))
+    })?;
+    if found.next().is_some() {
+        return Err(CliError::Usage(
+            "two of your computers have that name; give the computer=... id from ck auth secret list"
+                .into(),
+        ));
+    }
+    Ok(secret)
 }
 
 /// `ck auth secret this-computer-only --name <name> [--off]`. Setting the mark on a

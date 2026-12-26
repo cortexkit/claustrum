@@ -106,6 +106,12 @@ jobs:
               runner: macos-latest
               tests: module
               minutes: 45
+    env:
+      # Every commit of a test store waits until the disk has it, and GitHub's Windows
+      # runners have a slow one. Without the wait a computer that loses power could lose
+      # data. The tests end processes, never the computer, so they check the same as before.
+      # Only for tests: a contract test keeps this out of release.yml.
+      LIBSQLITE3_FLAGS: ${{ matrix.os == 'windows' && '-DSQLITE_NO_SYNC' || '' }}
     defaults:
       run:
         working-directory: claustrum
@@ -262,7 +268,9 @@ jobs:
           # profiles in the root Cargo.toml. Without them in the key, a changed profile would
           # find the old cache, build everything anew in every run and never save it.
           # A contract test prints the value to put here.
-          prefix-key: v0-rust-1710bebe
+          prefix-key: v0-rust-36d2010a
+          # SQLite built with other flags is another SQLite, so they are part of the key too.
+          env-vars: LIBSQLITE3_FLAGS
           # Jobs build with different features, and of two jobs with one key only the first
           # saves. A job with `cache` in the matrix compiles the same crates as the job it
           # names, so it reads that one's cache and saves none.

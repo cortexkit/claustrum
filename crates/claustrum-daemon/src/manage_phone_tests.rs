@@ -44,13 +44,13 @@ const COPY: &str = "oauth:anthropic:manage-copy";
 const HOME: &str = "fed-computer:0123456789abcdef0123456789abcdef";
 const SELF_KEY: [u8; 32] = [0xab; 32];
 const COMPUTERS_READ_CASES: &[u8] = include_bytes!(
-    "../../credentials-module/tests/fixtures/callosum/computers-read-v1.2/cases.json"
+    "../../credentials-module/tests/fixtures/callosum/computers-read-v1.5/cases.json"
 );
 const COMPUTERS_READ_README: &[u8] = include_bytes!(
-    "../../credentials-module/tests/fixtures/callosum/computers-read-v1.2/README.md"
+    "../../credentials-module/tests/fixtures/callosum/computers-read-v1.5/README.md"
 );
 const COMPUTERS_READ_SUMS: &[u8] = include_bytes!(
-    "../../credentials-module/tests/fixtures/callosum/computers-read-v1.2/SHA256SUMS"
+    "../../credentials-module/tests/fixtures/callosum/computers-read-v1.5/SHA256SUMS"
 );
 const PROMPTING: [&str; 8] = [
     LOGOUT,
@@ -1387,10 +1387,10 @@ fn sha256_hex(bytes: &[u8]) -> String {
 }
 
 #[test]
-fn computers_read_v1_2_files_match_published_sha256sums() {
+fn computers_read_v1_5_files_match_published_sha256sums() {
     assert_eq!(
         sha256_hex(COMPUTERS_READ_SUMS),
-        "804ae0834d2bea969f84ba735b11dac6468d938e6175f6564236add266ff5a0d"
+        "d62ee147672a9f16d4302e8adf3f0ecc496a3a1be0569db921adb078f4ee5b2e"
     );
     let sums = std::str::from_utf8(COMPUTERS_READ_SUMS).expect("SHA256SUMS is UTF-8");
     let listed: BTreeMap<&str, &str> = sums

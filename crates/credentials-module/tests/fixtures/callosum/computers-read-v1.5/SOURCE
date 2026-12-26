@@ -1,0 +1,5 @@
+repository=https://github.com/cortexkit/callosum
+tag=computers-read-vectors-v1.5
+commit=a19503528ed50e44affaabe0de18914f764337d0
+path=test-vectors/computers-read-v1.5
+sha256=d62ee147672a9f16d4302e8adf3f0ecc496a3a1be0569db921adb078f4ee5b2e  SHA256SUMS

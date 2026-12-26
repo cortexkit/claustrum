@@ -383,6 +383,17 @@ pub(crate) fn confirm(question: &str) -> dialoguer::Result<bool> {
     crate::console_input::confirm(question)
 }
 
+/// Why nothing can be pasted, although the input is a console: Windows needs one of the
+/// outputs to be a console, too.
+fn unreadable_console() -> Option<std::io::Error> {
+    #[cfg(unix)]
+    return None;
+    #[cfg(not(unix))]
+    stdin_is_terminal()
+        .then(|| crate::console_input::output().err())
+        .flatten()
+}
+
 pub(super) fn pasted_lines() -> PastedLines {
     // Before the reader starts, see there.
     stdin_is_terminal();
@@ -392,7 +403,8 @@ pub(super) fn pasted_lines() -> PastedLines {
         return PastedLines {
             lines,
             reader: None,
-            console: Some(Default::default()),
+            // Without it `lines` has ended, so only the browser can answer.
+            console: unreadable_console().is_none().then(Default::default),
         };
     }
     let interruptible = stdin_can_be_polled();
@@ -624,7 +636,10 @@ async fn read_answer<T>(
                 None => {
                     stdin_closed = true;
                     if !listening {
-                        return Err(CliError::Usage("stdin closed before a valid login callback was received".into()));
+                        return Err(match unreadable_console() {
+                            Some(error) => CliError::Io(format!("reading pasted code: {error}")),
+                            None => CliError::Usage("stdin closed before a valid login callback was received".into()),
+                        });
                     }
                     continue;
                 }

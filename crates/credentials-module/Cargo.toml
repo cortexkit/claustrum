@@ -109,7 +109,6 @@ async-trait = { workspace = true }
 tracing = { workspace = true }
 rusqlite = { workspace = true, features = ["hooks"] }
 chrono = { workspace = true }
-dialoguer = { version = "0.12", features = ["fuzzy-select"] }
 cortexkit-doctor = "=0.7.2"
 cortexkit-test-support = { workspace = true }
 cortexkit-doctor-conformance = "=0.7.2"

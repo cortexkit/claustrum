@@ -16,18 +16,32 @@ use std::io;
 use std::sync::mpsc::{channel, Sender};
 
 use console::{Key, Term};
+use crossterm_winapi::{Console, Handle, InputRecord};
 use dialoguer::theme::{SimpleTheme, Theme};
 use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver};
 use tokio::sync::Mutex;
 
 struct Reader {
     wanted: Sender<()>,
-    keys: UnboundedReceiver<io::Result<Key>>,
+    keys: UnboundedReceiver<io::Result<Keystroke>>,
     /// A key was asked for and nobody has taken it yet.
     waiting: bool,
 }
 
 static READER: Mutex<Option<Reader>> = Mutex::const_new(None);
+
+/// Windows may combine several repeats of a held key into one event. Apply them
+/// to the current line only: a held Enter must never answer the next prompt.
+struct Keystroke {
+    key: Key,
+    count: u16,
+}
+
+impl Keystroke {
+    fn type_into(self, line: &mut String) -> bool {
+        (0..self.count).all(|_| type_key(line, self.key.clone()))
+    }
+}
 
 impl Reader {
     fn start() -> Self {
@@ -35,10 +49,7 @@ impl Reader {
         let (found, keys) = unbounded_channel();
         std::thread::spawn(move || {
             while requests.recv().is_ok() {
-                if found
-                    .send(output().and_then(|term| term.read_key()))
-                    .is_err()
-                {
+                if found.send(read_key()).is_err() {
                     break;
                 }
             }
@@ -51,10 +62,57 @@ impl Reader {
     }
 }
 
+/// A Windows pseudo console can paste a character outside the keyboard layout
+/// as an Alt code. Its text arrives only on release of Alt. `Term::read_key`
+/// skips all releases, silently changing even two matching password entries.
+fn read_key() -> io::Result<Keystroke> {
+    const VK_MENU: u16 = 0x12;
+    output()?;
+    let input = Console::from(Handle::input_handle()?);
+    let mut high = None;
+    let invalid = || io::Error::new(io::ErrorKind::InvalidData, "invalid console input");
+    loop {
+        let InputRecord::KeyEvent(event) = input.read_single_input_event()? else {
+            continue;
+        };
+        if event.u_char == 0 || (!event.key_down && event.virtual_key_code != VK_MENU) {
+            continue;
+        }
+        let unit = event.u_char;
+        let count = event.repeat_count.max(1);
+        let character = if let Some((first, repeats)) = high {
+            if count != repeats {
+                return Err(invalid());
+            }
+            char::decode_utf16([first, unit])
+                .next()
+                .and_then(Result::ok)
+        } else if (0xd800..=0xdbff).contains(&unit) {
+            high = Some((unit, count));
+            continue;
+        } else {
+            char::from_u32(u32::from(unit))
+        };
+        // Never put a code unit from hidden input into the diagnostic.
+        let key = match character.ok_or_else(invalid)? {
+            '\r' => Key::Enter,
+            '\t' => Key::Tab,
+            '\x08' => Key::Backspace,
+            '\x1b' => Key::Escape,
+            c => Key::Char(c),
+        };
+        return Ok(Keystroke { key, count });
+    }
+}
+
 /// The next key. A caller that stops waiting loses nothing: the next caller gets the key.
 /// Ctrl-C isn't among the keys. It arrives as a signal, which ends the command unless
 /// something listens for it.
 pub(crate) async fn next_key() -> io::Result<Key> {
+    Ok(next_stroke().await?.key)
+}
+
+async fn next_stroke() -> io::Result<Keystroke> {
     let ended = || io::Error::other("the console reader ended");
     let mut reader = READER.lock().await;
     let reader = reader.get_or_insert_with(Reader::start);
@@ -87,7 +145,7 @@ pub(crate) struct HiddenLine {
 impl HiddenLine {
     /// A caller that stops waiting can call this again and goes on with the same line.
     pub(crate) async fn read(&mut self) -> io::Result<String> {
-        while type_key(&mut self.typed, next_key().await?) {}
+        while next_stroke().await?.type_into(&mut self.typed) {}
         output()?.write_line("")?;
         Ok(std::mem::take(&mut self.typed))
     }
@@ -117,7 +175,7 @@ pub(crate) fn read_hidden_line(line: &mut String) -> io::Result<()> {
         scope
             .spawn(|| {
                 crate::tokio_block_on(async {
-                    while type_key(line, next_key().await?) {}
+                    while next_stroke().await?.type_into(line) {}
                     Ok::<(), io::Error>(())
                 })
             })
@@ -202,6 +260,17 @@ mod tests {
             .take_while(|key| type_key(&mut line, (*key).clone()))
             .count();
         (line, read)
+    }
+
+    #[test]
+    fn a_repeated_key_edits_the_whole_character_and_ends_only_one_line() {
+        let mut line = String::new();
+        let mut enter = |key, count| Keystroke { key, count }.type_into(&mut line);
+        assert!(enter(Key::Char('🙂'), 3));
+        assert!(enter(Key::Backspace, 2));
+        assert!(enter(Key::Char('€'), 2));
+        assert!(!enter(Key::Enter, 2));
+        assert_eq!(line, "🙂€€");
     }
 
     #[test]

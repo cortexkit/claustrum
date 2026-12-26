@@ -357,7 +357,7 @@ async fn workspace_desktop_wire_samples_and_read_scope_parity() {
         (
             "account_changed",
             reconsent_params(),
-            failure("account_changed"),
+            account_changed_under_one_name(workspace::DEFAULT_ID, EMAIL),
         ),
         ("client_mismatch", other_client, failure("client_mismatch")),
     ] {

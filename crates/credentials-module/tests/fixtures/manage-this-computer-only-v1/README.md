@@ -71,7 +71,7 @@ vault answers success without asking and changes nothing.
 | `approval_declined` | `approval_declined` | the person said no |
 | `approval_unavailable` | `approval_unavailable` | nobody answered in time |
 | `store_error` | `store_error` | the confirmation service refused the vault's question |
-| `sync_not_ready` | `sync_not_ready` | sharing while sync is off on this computer. Keeping never gets this. |
+| `sync_not_ready` | `sync_not_ready` | sharing while sync is off on this computer. `reason` and `message` say which setting is off. Keeping never gets this. |
 | `not_found.caller` | `not_found` | the caller is paired but isn't a phone |
 | `pairing_unavailable`, `phone_not_registered`, `phone_not_attested` | as named | the phone's pairing can't be read, is missing, or its app isn't a released build |
 

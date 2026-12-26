@@ -135,7 +135,7 @@ async fn request_phone_file(
         return Err(phone_unavailable());
     }
 
-    match request_store_read(store, deadline, EncryptedStore::secret_home_role).await? {
+    match request_store_read(store, deadline, EncryptedStore::secret_serving_role).await? {
         SecretHomeRole::Single | SecretHomeRole::Home { .. } => {}
         SecretHomeRole::Remote { home_member } => {
             return Err(refused(
@@ -1312,6 +1312,38 @@ mod admin_tests {
         assert_eq!(f.stand.methods("callosum"), vec![ROSTER; 3]);
         assert!(f.filings().is_empty());
         assert!(f.table().lock().1.entries.is_empty());
+    }
+
+    /// After the move to permissions for all computers every vault serves itself, so an old
+    /// setting that names another computer no longer refuses.
+    #[tokio::test(start_paused = true)]
+    async fn an_old_home_setting_refuses_the_request_only_before_the_switch() {
+        let f = Fixture::new().await;
+        f.install_key();
+        f.rig
+            .store
+            .set_federation_self_member_audited(
+                "fed-computer:11111111111111111111111111111111",
+                AuditCtx::admin(AuditOp::FederationSelfSet),
+            )
+            .unwrap();
+        f.rig
+            .store
+            .set_secret_home_audited(Some(HOME), AuditCtx::admin(AuditOp::SecretHomeSet))
+            .unwrap();
+        assert_refused(
+            f.call(request_body()).await,
+            &format!("secret_home_elsewhere/permanent: remedy_member={HOME}"),
+        );
+        assert!(f.table().lock().1.entries.is_empty());
+
+        f.rig
+            .db()
+            .execute("UPDATE secret_permission_state SET mode = 'fleet'", [])
+            .unwrap();
+        f.call(request_body()).await;
+        assert_eq!(f.table().lock().1.entries.len(), 1);
+        assert_eq!(f.filings().len(), 1);
     }
 
     #[tokio::test(start_paused = true)]

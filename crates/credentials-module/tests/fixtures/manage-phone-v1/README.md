@@ -120,7 +120,9 @@ causes:
 - `pairing_unavailable`: the pairing roster can't be read before the deadline.
 - `phone_not_registered`: the phone is absent from the pairing roster.
 - `phone_not_attested`: the route's build mark is not `production`.
-- `sync_not_ready`: this computer's `secrets_sync` is off.
+- `sync_not_ready`: this computer's `secrets_sync` is off, and the change would travel
+  by sync. `reason` and `message` say which setting is off. Only deleting a synced key,
+  its plan and its charge label, and the choice between two versions get this.
 - `invalid_params`: a required field is missing. `invalid_params.items`: a
   synced key without `items`, or `items` on an operation that never takes them.
 - `not_found.target`: no row, copy, permission or same-name choice with that id
@@ -143,17 +145,14 @@ causes:
 No safety level refuses these operations outright. The six prompting
 operations (`logout`, `remove`, `reactivate`, `clear_condition`,
 `revoke_grant`, `sync_resolve`) ask the phone at every level; their samples are
-recorded at Open. `manage.set_plan` never asks. `manage.set_charge_basis` asks
-only at Careful and Locked when the change sets `subscription_included`, adds
-or raises an allowance, or changes its unit: `success` is recorded at Open with
-no confirmation, and `success.confirmed` and the confirmation refusals at
+recorded at Open. `manage.set_plan` and `manage.set_charge_basis` never ask, at any
+level. For the second one `success` is recorded at Open and `success.careful` at
 Careful. Its other successes are recorded at Careful, in turn on one vault:
-`success.metered` sets `metered_api` with no allowance and doesn't ask,
-`success.allowance` sets `metered_api` with the allowance
-`{"amount":"10","unit":"usd"}` added and asks, and `success.cleared` sends
-`"charge_basis": null`, which drops the person's choice and its allowance so
-the catalog's value applies again (as `admin.set_charge_basis` does), and
-doesn't ask. A `success.synced` case acts on a key that sync shares; the
+`success.metered` sets `metered_api` with no allowance, `success.allowance` sets
+`metered_api` with the allowance `{"amount":"10","unit":"usd"}` added, and
+`success.cleared` sends `"charge_basis": null`, which drops the person's choice and
+its allowance so the catalog's value applies again (as `admin.set_charge_basis` does).
+A `success.synced` case acts on a key that sync shares; the
 `manage.remove` one asks the phone with a summary saying the key is deleted
 from all your computers. The fixture key has no reported
 problem, so `manage.clear_condition` replies `"cleared": false`.

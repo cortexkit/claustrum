@@ -2681,7 +2681,10 @@ fn apply_store(
                 approval,
                 review,
                 &[],
-                crate::store::LoginReplacement::default(),
+                crate::store::LoginReplacement {
+                    import_asks: true,
+                    ..Default::default()
+                },
             )?;
             *deposit_identity = Some(identity);
             pins.report(&mut reply);
@@ -3104,6 +3107,7 @@ fn apply_op(
                 crate::store::LoginReplacement {
                     keep_granted_scopes: keep_granted_scopes == Some(true),
                     replace_account: replace_account == Some(true),
+                    import_asks: true,
                 },
             )?;
             *deposit_identity = Some(identity);

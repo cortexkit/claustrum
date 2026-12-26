@@ -9,7 +9,7 @@ use crate::{
     audit::{AuditOp, AuditRecord},
     store::{
         append_audit_tx, approver_key::end_tap_key_tx, federation_store::write_setting_tx,
-        grant_revoke::finalize_before_recovery, store_agent_secrets::secret_home_role_conn,
+        grant_revoke::finalize_before_recovery, store_agent_secrets::serving_home_role_conn,
     },
 };
 
@@ -134,12 +134,12 @@ impl EncryptedStore {
     }
 
     /// Read the local approval key and its registration fingerprint for a
-    /// passkey recovery seal on a Single or Home vault.
+    /// passkey recovery seal on a vault that serves its own secrets.
     pub fn recovery_passkey_desktop_key(&self) -> Result<(Vec<u8>, String), serde_json::Value> {
         self.store
             .with_conn(|conn| {
                 let read = conn.unchecked_transaction()?;
-                if let Some(refusal) = secret_home_role_conn(&read).phone_deposit_refusal() {
+                if let Some(refusal) = serving_home_role_conn(&read).phone_deposit_refusal() {
                     return Ok(Err(refusal.unwrap_or_else(SecretError::body)));
                 }
                 Ok(desktop_key(&read)?

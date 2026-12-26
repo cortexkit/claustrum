@@ -796,7 +796,7 @@ fn a_sign_in_that_is_turned_down_does_not_end_the_move() {
     let error = old
         .overwrite_unconditional_audited(ID, &other, AuditCtx::admin(AuditOp::Login))
         .unwrap_err();
-    assert!(matches!(error, StoreOpError::AccountChanged { .. }));
+    assert!(matches!(error, StoreOpError::AccountChanged(_)));
     assert_eq!(
         old.login_move_out(MOVE).unwrap().unwrap().state,
         LoginMoveState::Leaving

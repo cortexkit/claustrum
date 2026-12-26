@@ -283,18 +283,9 @@ fn desktop_computer(
     if !secret_desktop_confirm_enabled(conn) {
         return Err(Err(SecretError::NotFound));
     }
-    // Once this vault uses fleet permissions there is no secrets home: a secret delete runs
-    // on every vault and the secret sync carries it to the others, and every vault files and
-    // answers its own plugin access requests, so the role no longer refuses either.
-    if matches!(op, DesktopApprovalOp::Delete | DesktopApprovalOp::Access)
-        && crate::store::fleet_records::secrets::permission_mode_is_fleet(conn)
-            .map_err(|_| Err(SecretError::StoreError))?
-    {
-        return phone::self_member(conn).map_err(Err);
-    }
     // Entry grants reside on this computer, even when its agent secrets live elsewhere.
     // Other envelopes are refused locally before validation; the reply names the secrets home.
-    let role = operator::secret_home_role_conn(conn);
+    let role = operator::serving_home_role_conn(conn);
     if matches!(op, DesktopApprovalOp::Secret)
         && matches!(role, operator::SecretHomeRole::Remote { .. })
     {

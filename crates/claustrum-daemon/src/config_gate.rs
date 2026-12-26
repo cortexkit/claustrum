@@ -356,7 +356,9 @@ impl Delivery {
             .as_bool()
             .ok_or_else(|| vec!["invalid config view".into()])?;
         let wanted = serde_json::from_value::<SafetySettings>(tuple.effective)
-            .map_err(|_| vec!["invalid config view".into()])?;
+            .ok()
+            .and_then(|merged| SafetySettings::in_force(merged, input.fleet).ok())
+            .ok_or_else(|| vec!["invalid config view".into()])?;
         let store_failure = || vec!["config store write failed".into()];
         let store = Arc::clone(&self.store);
         let lowerings = tokio::task::spawn_blocking(move || store.record_safety_raises(wanted))

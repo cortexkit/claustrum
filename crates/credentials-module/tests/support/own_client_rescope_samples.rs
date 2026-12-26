@@ -56,6 +56,8 @@ struct ProviderSpec {
     separator: &'static str,
     /// Scopes the provider adds to every request (Google's `openid` and `email`).
     identity_scopes: &'static [&'static str],
+    /// What a person calls the account. The changed account has the same name.
+    account_name: &'static str,
 }
 
 fn response(body: Value) -> Result<HttpResponse, RefreshError> {
@@ -114,6 +116,7 @@ fn workspace_spec() -> ProviderSpec {
         scope_field: "scope",
         separator: " ",
         identity_scopes: &["openid", "email"],
+        account_name: WORKSPACE_EMAIL,
     }
 }
 
@@ -132,6 +135,7 @@ fn slack_spec() -> ProviderSpec {
         scope_field: "user_scope",
         separator: ",",
         identity_scopes: &[],
+        account_name: "Synthetic Workspace",
     }
 }
 
@@ -457,7 +461,7 @@ async fn record_provider(spec: ProviderSpec, cases: &mut serde_json::Map<String,
             "account_changed",
             vec![spec.changed],
             spec.union(&added, &[spec.changed]),
-            failure("account_changed"),
+            account_changed_under_one_name(spec.id, spec.account_name),
         ),
     ] {
         let mut case =

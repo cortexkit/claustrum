@@ -665,7 +665,8 @@ fn fleet_snapshot(bytes: &[u8]) -> ConfigLayerSnapshot {
 
 const MEDIA_SCHEMA: &str = concat!(
     r#"{"default":"automatic","description":"Choose whether a new provider key joins the voice-and-media "#,
-    r#"group at once or asks first; keys you already have keep their groups.","enum":["automatic","ask"],"#,
+    r#"group at once or asks first; keys you already have keep their groups. If you set this for all "#,
+    r#"your computers, this computer's own value counts only when it is stricter.","enum":["automatic","ask"],"#,
     r#""title":"Voice and media keys","type":"string","x-ck-apply":"live","x-ck-bound":"raise_only","#,
     r#""x-ck-fleet":true,"x-ck-layers":["user"],"x-ck-ordering":["automatic","ask"],"x-ck-safety":{"#,
     r#""balanced":{"line":"New provider keys can pay for voice and media","value":"automatic"},"#,
@@ -681,7 +682,8 @@ const SECRETS_SYNC_SCHEMA: &str = concat!(
 );
 const TERMINAL_SCHEMA: &str = concat!(
     r#"{"default":"allowed","description":"Choose whether ck auth changes that give something new access "#,
-    r#"apply at once or wait until you verify it's you.","enum":["allowed","approve"],"#,
+    r#"apply at once or wait until you verify it's you. If you set this for all your computers, this "#,
+    r#"computer's own value counts only when it is stricter.","enum":["allowed","approve"],"#,
     r#""title":"Approval for ck auth changes that widen access","type":"string","x-ck-apply":"live","#,
     r#""x-ck-bound":"raise_only","x-ck-fleet":true,"x-ck-layers":["user"],"x-ck-ordering":["allowed","approve"],"x-ck-safety":{"#,
     r#""balanced":{"line":"Access changes from ck auth apply at once","value":"allowed"},"#,
@@ -750,7 +752,8 @@ async fn gate_declares_the_vault_settings_schema_before_get() {
             r#""$schema":"https://json-schema.org/draft/2020-12/schema","#,
             r#""properties":{{"login_sharing":{{"default":true,"description":"#,
             "\"Turn off to stop sharing this computer's logins and remove the logins it ",
-            "received from your other computers.\",",
+            "received from your other computers. This also stops the sync of saved keys and ",
+            "secrets.\",",
             r#""title":"Share logins with paired computers","#,
             r#""type":"boolean","x-ck-apply":"live","x-ck-bound":"lower_only","x-ck-layers":["user"],"#,
             r#""x-ck-level":"simple","x-ck-ordering":[false,true],"#,
@@ -836,6 +839,35 @@ async fn gate_applies_a_fleet_only_view() {
         "login sharing uses its local default"
     );
     rig.ok(report, ConfigAppliedReply::new()).await;
+    rig.ping().await;
+    rig.finish().await;
+}
+
+/// The settings library lets this computer's own value win. For the safety settings that would
+/// let the most relaxed computer decide for all, so the stricter value counts.
+#[tokio::test(start_paused = true)]
+async fn gate_applies_the_stricter_of_the_fleet_and_user_safety_settings() {
+    const RELAXED: &[u8] =
+        br#"{"media_keys_for_new_keys":"automatic","terminal_widening":"allowed"}"#;
+    const STRICT: &[u8] = br#"{"media_keys_for_new_keys":"ask","terminal_widening":"approve"}"#;
+    let mut rig = Rig::new(true, None, "{}").await;
+    rig.declared().await;
+    for (generation, fleet, user, expected) in [
+        (1, STRICT, RELAXED, SafetySettings::STRICT),
+        (2, RELAXED, RELAXED, SafetySettings::default()),
+        (3, RELAXED, STRICT, SafetySettings::STRICT),
+    ] {
+        let mut pending = view(&rig.path, generation, ConfigStatus::Pending, Some(user));
+        pending.layers.insert(0, fleet_snapshot(fleet));
+        if generation > 1 {
+            rig.hint(generation).await;
+        }
+        rig.get(None, Some(pending)).await;
+        let report = rig.request(CONFIG_APPLIED_OP).await;
+        assert_eq!(body(&report)["result"], "ack", "{}", body(&report));
+        assert_eq!(rig.safety(), expected, "{generation}");
+        rig.ok(report, ConfigAppliedReply::new()).await;
+    }
     rig.ping().await;
     rig.finish().await;
 }
@@ -1532,6 +1564,8 @@ fn gate_refuses_unknown_duplicate_and_misplaced_fleet_layers() {
     }
 }
 
+/// A review tells what the settings files say, layer by layer, as the settings service
+/// resolves them. What the vault makes of both safety values shows when it applies them.
 #[test]
 fn gate_review_user_value_overrides_the_same_fleet_member() {
     let reply = review(ConfigReviewRequest::new(

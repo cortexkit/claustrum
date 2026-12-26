@@ -9,6 +9,7 @@
 //! To tell that, the account of a skipped login is kept in the settings table. It is no more
 //! than what a copy of the login would keep, and it never leaves this module.
 
+use super::account_change::{Account, Compared};
 use super::federation_store::{
     login_sharing_conn, read_setting, remote_record_conn, write_setting_tx,
 };
@@ -36,40 +37,6 @@ pub struct HiddenLogin {
         skip_serializing_if = "Option::is_none"
     )]
     pub computer: Option<String>,
-}
-
-/// Whose login it is, as far as two logins can be compared by it.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-struct Account {
-    refresh_adapter: String,
-    account_id: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    person_id: Option<String>,
-}
-
-impl Account {
-    fn new(
-        refresh_adapter: Option<&str>,
-        account_id: Option<&str>,
-        person_id: Option<String>,
-    ) -> Option<Self> {
-        Some(Self {
-            refresh_adapter: refresh_adapter?.to_owned(),
-            account_id: account_id?.to_owned(),
-            person_id,
-        })
-    }
-
-    /// Whether both are surely the same account. A Claude id without its organization is
-    /// compared as it is: the person may have a private and a company login.
-    fn is(&self, other: &Self) -> bool {
-        // The account id of a ChatGPT login is the workspace, which colleagues share.
-        let same_person = self.refresh_adapter != "openai"
-            || (self.person_id.is_some() && self.person_id == other.person_id);
-        self.refresh_adapter == other.refresh_adapter
-            && self.account_id == other.account_id
-            && same_person
-    }
 }
 
 /// The accounts of the skipped logins, by the computer that has them and then by id.
@@ -184,13 +151,7 @@ fn login_here(
     let account = key
         .and_then(|key| open_credential_envelope(key, &envelope, &binding).ok())
         .and_then(|plaintext| VaultRecord::decode(&plaintext).ok())
-        .and_then(|record| {
-            Account::new(
-                record.refresh_adapter.as_deref(),
-                record.identity.account_id.as_deref(),
-                crate::provider_identity::person_id_for_record(id, &record),
-            )
-        });
+        .and_then(|record| Account::of_record(id, &record));
     Ok(account.map_or(Here::Unknown, Here::Works))
 }
 
@@ -222,7 +183,9 @@ pub(super) fn hidden_logins_conn(
             let named = match login_here(conn, key, &id, &home.home_member)? {
                 Here::HidesNothing => false,
                 Here::Unknown => true,
-                Here::Works(here) => there.is_none_or(|there| !here.is(there)),
+                Here::Works(here) => {
+                    there.is_none_or(|there| here.compare(there) != Compared::Same)
+                }
             };
             if named {
                 hidden.push(HiddenLogin {

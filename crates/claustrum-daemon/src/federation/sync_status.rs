@@ -7,7 +7,7 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
-use credentials_core::store::EncryptedStore;
+use credentials_core::store::{EncryptedStore, SyncOff};
 
 #[derive(Clone, Copy)]
 pub(crate) enum HealthNotice {
@@ -37,8 +37,16 @@ pub(crate) fn health_notice(store: &EncryptedStore) -> Option<HealthNotice> {
     Some(HealthNotice::Degraded(advice))
 }
 
+/// A setting that keeps saved keys from syncing. It is the person's choice, so it never
+/// degrades the vault's health.
 pub(crate) fn setting_detail(store: &EncryptedStore) -> Option<&'static str> {
-    (!store.secrets_sync().ok()?).then_some("saved keys and secrets sync is off")
+    match store.sync_off().ok()?? {
+        SyncOff::SecretsSync => Some("saved keys and secrets sync is off"),
+        SyncOff::LoginSharing => {
+            Some("saved keys and secrets don't sync, because login sharing is off")
+        }
+        SyncOff::MemberMapping | SyncOff::NotStarted => None,
+    }
 }
 
 /// What the sync writer last found for one outgoing stream: whether the contents it
@@ -96,4 +104,26 @@ pub(crate) fn wall_ms() -> i64 {
         .map_or(0, |elapsed| {
             i64::try_from(elapsed.as_millis()).unwrap_or(i64::MAX)
         })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_health_detail_names_the_setting_that_stops_the_sync_of_keys() {
+        let (_surface, store, _db, _root) = crate::tests::tmp_surface_with_store(63);
+        assert_eq!(setting_detail(&store), None);
+        store.set_login_sharing_audited(false, "fixture").unwrap();
+        assert_eq!(
+            setting_detail(&store),
+            Some("saved keys and secrets don't sync, because login sharing is off")
+        );
+        // With both off, the setting for the keys themselves is the one to name.
+        store.record_secrets_sync(false).unwrap();
+        assert_eq!(
+            setting_detail(&store),
+            Some("saved keys and secrets sync is off")
+        );
+    }
 }

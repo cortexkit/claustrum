@@ -75,9 +75,10 @@ mod sync;
 pub use sync::{
     present_sync_items, valid_sync_items, KeepHereReach, ReservedSyncWrite, SyncAbandonOutcome,
     SyncAbandonPeer, SyncApplyOutcome, SyncCandidate, SyncConflict, SyncFeedback, SyncHeldRow,
-    SyncInventory, SyncItem, SyncPeerStatus, SyncReadContext, SyncRejection, SyncRemovalTarget,
-    SyncResolve, SyncResolveCandidate, SyncRestoreFeedback, SyncRestoreOutcome, SyncRowInventory,
-    SyncStatus, SyncTransportCondition, SyncWrite, SyncWriteTarget, SYNC_HANDOVER_UNAVAILABLE,
+    SyncInventory, SyncItem, SyncOff, SyncPeerStatus, SyncReadContext, SyncRejection,
+    SyncRemovalTarget, SyncResolve, SyncResolveCandidate, SyncRestoreFeedback, SyncRestoreOutcome,
+    SyncRowInventory, SyncStatus, SyncTransportCondition, SyncWrite, SyncWriteTarget,
+    SYNC_HANDOVER_UNAVAILABLE,
 };
 #[path = "store_sync_local.rs"]
 mod sync_local;
@@ -167,6 +168,9 @@ pub use shared_copies::{
     computer_names_read_only, lost_login_lines, lost_logins_read_only, shared_copies_read_only,
     shared_copy_read_only, LostLogin, LOST_LOGIN_NOTICE_LIMIT_MS,
 };
+#[path = "store_account_change.rs"]
+mod account_change;
+pub use account_change::{AccountChange, AccountDifference};
 #[path = "store_hidden_logins.rs"]
 mod hidden_logins;
 pub use hidden_logins::{hidden_login_lines, hidden_logins_read_only, HiddenLogin};
@@ -1093,11 +1097,7 @@ pub enum StoreOpError {
     OwnClientClientMismatch,
     /// A sign-in ended with another account than the one saved under the id, and nobody
     /// said that it may replace it. Nothing was changed.
-    AccountChanged {
-        credential_id: String,
-        saved: String,
-        signed_in: String,
-    },
+    AccountChanged(Box<AccountChange>),
     OwnClientScopeNotGranted(Vec<String>),
     /// A sign-in that asked an MCP server for more access lost these granted scopes.
     /// The message leaves them out, because error texts reach logs; callers that show
@@ -1383,7 +1383,7 @@ impl std::fmt::Display for StoreOpError {
             StoreOpError::TokenKeyWriteReserved => f.write_str("kind_mismatch: token-key records and ids require a dedicated key operation"),
             StoreOpError::McpIdInUse | StoreOpError::OwnClientIdInUse => f.write_str("id_in_use: this id belongs to a different credential; give a different id"),
             StoreOpError::OwnClientClientMismatch => f.write_str("client_mismatch: use the same OAuth client"),
-            StoreOpError::AccountChanged { credential_id, saved, signed_in } => write!(f, "'{credential_id}' holds the account {saved}, but you signed in as {signed_in}. Nothing was saved. Use --replace-account to replace it, or another --id to keep both."),
+            StoreOpError::AccountChanged(change) => write!(f, "{change}"),
             StoreOpError::OwnClientScopeNotGranted(scopes) => write!(f, "scope_not_granted: {}", scopes.join(", ")),
             StoreOpError::McpScopeNotGranted(_) => write!(f, "scope_not_granted: the new sign-in lacks permissions that the current one has; the current one is unchanged"),
             StoreOpError::OwnClientRefreshTokenMissing => f.write_str("refresh_token_missing: Google did not return a refresh token"),
@@ -1542,7 +1542,7 @@ impl StoreOpError {
             }
             StoreOpError::McpIdInUse | StoreOpError::OwnClientIdInUse => Some("id_in_use"),
             StoreOpError::OwnClientClientMismatch => Some("client_mismatch"),
-            StoreOpError::AccountChanged { .. } => Some("account_changed"),
+            StoreOpError::AccountChanged(_) => Some("account_changed"),
             StoreOpError::OwnClientScopeNotGranted(_) | StoreOpError::McpScopeNotGranted(_) => {
                 Some("scope_not_granted")
             }

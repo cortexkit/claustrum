@@ -62,10 +62,7 @@ pub(super) fn end_access_request(
 /// fleet permissions only the vault that holds the secrets does; after it there is no
 /// secrets home, so every vault does.
 fn approving_role(conn: &Connection) -> rusqlite::Result<bool> {
-    if super::fleet_records::secrets::permission_mode_is_fleet(conn)? {
-        return Ok(true);
-    }
-    match store_agent_secrets::secret_home_role_conn(conn).phone_deposit_refusal() {
+    match store_agent_secrets::serving_home_role_conn(conn).phone_deposit_refusal() {
         None => Ok(true),
         Some(Ok(_)) => Ok(false),
         Some(Err(_)) => Err(rusqlite_err("access card role read failed")),

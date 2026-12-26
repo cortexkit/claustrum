@@ -70,6 +70,27 @@ const COMMITTED: &str = "the sign-in was saved";
 /// Logs a line on the thread that saves a sign-in. Saving logs nothing by itself, so a test
 /// that looks for a secret in the log requires this line: without it the capture doesn't have
 /// what that thread logs.
+/// How a sign-in to another account ends. `accounts` is the text for the person.
+fn account_changed_end(accounts: &str, detail: Value) -> Value {
+    json!({
+        "event": "failed",
+        "reason": "account_changed",
+        "message": accounts,
+        "detail": detail,
+    })
+}
+
+/// The same for two accounts that a person can't tell apart by their names.
+fn account_changed_under_one_name(id: &str, name: &str) -> Value {
+    account_changed_end(
+        &format!(
+            "'{id}' belongs to another account than the one you signed in with. Both have the \
+             name {name}."
+        ),
+        json!({"difference": "account", "saved_name": name, "new_name": name}),
+    )
+}
+
 fn log_from_the_commit() -> Arc<DepositHook> {
     let test = std::thread::current().id();
     Arc::new(move |_: &EncryptedStore| {

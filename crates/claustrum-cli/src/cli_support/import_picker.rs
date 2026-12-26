@@ -19,9 +19,10 @@ use super::cli_support::import_detect::{
 };
 use super::media_choice::{MediaChoice, Question};
 use super::{
-    attach_import_identity, build_import_record, commit_admin, created_id_is_already_reachable,
-    credential_cli::imported_claude_note, login_cli, login_id_is_valid, no_covering_grant_note,
-    resolve_store_key, shared_copy_cli, CliError, GlobalArgs, IdentityFlags,
+    attach_import_identity, build_import_record, commit_admin, commit_import_replacement,
+    created_id_is_already_reachable, credential_cli::imported_claude_note, login_cli,
+    login_id_is_valid, no_covering_grant_note, resolve_store_key, shared_copy_cli, AccountSwitch,
+    CliError, GlobalArgs, IdentityFlags,
 };
 use credentials_core::admin_ops::{AdminAuditOp, AdminOpBody, ADMIN_OP_SCHEMA_V1};
 
@@ -216,7 +217,7 @@ impl CommitSeam for RealCommit<'_> {
                 replace_account: None,
             },
         };
-        commit_admin(self.global, op)
+        commit_import_replacement(self.global, op, AccountSwitch::for_import(&[]))
     }
 }
 

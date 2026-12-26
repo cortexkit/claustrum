@@ -151,7 +151,7 @@ Shares this computer's logins with your paired computers, and accepts the logins
 { "login_sharing": false }
 ```
 
-Turning it off also removes the shared copies this computer received; access you granted by hand stays. Turning it on again restores sharing. An invalid value never turns sharing on.
+Turning it off also removes the shared copies this computer received; access you granted by hand stays. It stops the [sync of saved keys and secrets](#secrets_sync) too, even while that setting is on: this computer keeps the keys it has, and no changes come or go. Turning it on again restores both. An invalid value never turns sharing on.
 
 ### `/secrets_sync`
 
@@ -162,6 +162,8 @@ Syncs saved keys and secrets between your paired computers. Default: `true`. Set
 ```
 
 You can set it for all your paired computers; a value in this computer's file wins here.
+
+While keys don't sync, your phone can still sign out, turn a login on again, clear a problem and remove access on this computer, and change keys that only this computer has. To delete a synced key or change its plan or charge label, turn the sync on again first.
 
 ## Commands
 
@@ -238,6 +240,7 @@ Doctor can check a stopped vault's saved data, including changes saved just befo
 - *The master key can't be found (exit code 4).* `ck auth key status` shows where the key should be and why it can't be read. On a Mac, unlock your login keychain. On Windows, sign in as the vault's owner. On a Linux desktop, sign in at the computer itself: a login over SSH doesn't open the keyring. After a new installation of the system, get the vault back with your recovery key: `ck auth recover`. Never create a new master key: the store can't be read without the original.
 - *Your network inspects connections or needs a proxy.* The vault reaches providers through the proxy in `HTTPS_PROXY`, or else the one in the macOS or Windows network settings, and it accepts the certificates your computer trusts. It never goes around a proxy that doesn't answer; `ck auth login` then says that it was the proxy. On Linux, set `HTTPS_PROXY` for the service, not only in your shell.
 - *A plugin can't see a credential.* Check `ck auth enroll list` and `ck auth grants`. A category grant reaches only credentials in that category.
+- *"… belongs to …, but you signed in as …"* The browser was signed in to another account than the one you saved. Answer no to keep the saved login, and pick the right account in the browser. `ck auth` also asks when you chose another organization of the same Claude account, another ChatGPT workspace, or when the saved login doesn't say which account it belongs to. To keep both accounts, save one under another name, such as `oauth:anthropic:work`.
 - *"The login … lives on Mac Studio."* Another of your computers holds this login and renews it. Sign in to it again there, with the command from the message. To use another account on this computer, save it under another name, such as `oauth:anthropic:work`.
 - *Shared logins don't appear on another computer.* Both computers need Connected Devices, must be paired, and must have `/login_sharing` on. Member mapping must be on too; it is, unless you ran `ck auth federation mapping off`. Check `ck auth remote list` there.
 - *The audit check fails.* A message about no key slot means the wrong key or vault, not tampering.

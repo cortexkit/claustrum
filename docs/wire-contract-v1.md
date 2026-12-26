@@ -5618,7 +5618,7 @@ Each secret call resolves the vault's role from the setting and the live federat
 |---|---|---|---|---|
 | unset | single | served locally, exactly as today | `not_found` | `{"home":true,"home_member_id":null}` |
 | `self` | home | served locally | served (see §14); needs the self id | `{"home":true,"home_member_id":<self id or null>}` |
-| a member id ≠ self id | remote | sender ops forwarded; phone ops, desktop list and delete, and `admin.secret_put` refused `secret_home_elsewhere` (in fleet mode some of them are served locally; see below) | `not_found` | `{"home":false,"home_member_id":"<home id>"}` |
+| a member id ≠ self id | remote | sender ops forwarded; phone ops, desktop list and delete, and `admin.secret_put` refused `secret_home_elsewhere` (in fleet mode served locally; see below) | `not_found` | `{"home":false,"home_member_id":"<home id>"}` |
 | a member id with self id absent or equal to it, or store unreadable | — | `remote_setup_incomplete` (permanent; `remedy_member` names this vault only when its self id is known) or `store_error` (transient) | same | same refusal |
 
 Unset keeps every existing behaviour and golden vector byte for byte. On a remote-role vault
@@ -5627,8 +5627,8 @@ allowed, so leftover state can be inspected and cleaned up.
 
 **Fleet mode.** A vault that has switched to fleet permissions has no secrets home, so
 `secret.home` answers `{"home":true,"home_member_id":null,"mode":"fleet"}` on every
-computer. Whatever `secrets.home_member` names, such a vault serves these operations
-itself. It skips the role check for them, so `secret_home_elsewhere`,
+computer. Whatever `secrets.home_member` names, such a vault serves every operation
+itself. The setting no longer counts, so `secret_home_elsewhere`,
 `remote_setup_incomplete` and an unreadable setting refuse none of them:
 
 - the phone Secrets page: `secret.phone_keys_register`, `secret.deposit_keys`,
@@ -5641,13 +5641,15 @@ itself. It skips the role check for them, so `secret_home_elsewhere`,
   access request cards behind it (`operator.request` files them, keeps them open and
   resends them on this vault);
 - deletes and grant removals: the `secret.delete` statement and commit (phone and
-  desktop) and `secret.revoke_grant`.
+  desktop) and `secret.revoke_grant`;
+- `admin.secret_put`, so a secret can be saved in the terminal and in the desktop app of
+  every computer;
+- `secret.approve` (phone and confirmed desktop) and the recovery file for a passkey
+  (`recovery.passkey_seal_phone`). Before v0.7.0 a vault refused these and `admin.secret_put`
+  when the setting named another computer.
 
-On a remote-role vault the other operations still refuse with the role refusal in fleet
-mode: `secret.approve` (phone and confirmed desktop),
-`recovery.passkey_seal_phone` and `admin.secret_put`. Each operation reads the mode in
-the same transaction as its work. A vault still in forwarded mode answers exactly as the
-table above says.
+Each operation reads the mode in the same transaction as its work. A vault still in
+forwarded mode answers exactly as the table above says.
 
 `secret.home` is a phone-callable query with the same caller admission as `secret.list`:
 it needs a current pairing from callosum but no registered phone keys, because the phone
@@ -5692,7 +5694,7 @@ are read from one snapshot:
 The all-zero fingerprint is reserved and cannot identify a confirmed
 desktop. The reported mode describes the queried vault even when `home` is `false`;
 an approval sent there on an enabled path still gets `secret_home_elsewhere`, unless
-the vault is in fleet mode and the approval is one that fleet mode serves (see above).
+the vault is in fleet mode (see above).
 The phone reply does not include `desktop_approval`.
 
 A role that cannot decide answers the same refusal every other phone op gets on that vault,
@@ -5843,7 +5845,7 @@ reply unchanged.
 | `manage.remove` | `id`, `incarnation`, `items`¹ | `admin.remove` | always |
 | `manage.reactivate` | `id`, `incarnation` | `admin.reactivate` | always |
 | `manage.set_plan` | `credential_id`, `plan_tier`, `since_ms` (optional), `incarnation`, `items`¹ | `admin.set_plan` | never |
-| `manage.set_charge_basis` | `credential_id`, `incarnation`, `charge_basis`, `allowance` (optional), `items`¹ | `admin.set_charge_basis` (v3) | at Careful and Locked only, for `subscription_included`, an allowance added or raised, or a unit changed |
+| `manage.set_charge_basis` | `credential_id`, `incarnation`, `charge_basis`, `allowance` (optional), `items`¹ | `admin.set_charge_basis` (v3) | never. Vaults before v0.7.0 asked at Careful and Locked when the key could cost more afterwards |
 | `manage.clear_condition` | `credential_id`, `incarnation` | `admin.clear_condition` | always |
 | `manage.revoke_grant` | `grant_id`: a `cg_` id from a row's `permissions` | Approvals' `permissions.revoke` for a non-`fleet:` id; success is `{"outcome":"revoked"}` | always |
 | `manage.sync_resolve` | `id`, `keep`, `candidates` | `admin.sync_resolve` | always |
@@ -5891,8 +5893,8 @@ if the reviewed candidates are still open it applies that choice.
 `manage.set_charge_basis` takes the counterpart's `charge_basis` values:
 `subscription_included`, `metered_api` (optionally with an `allowance`), or `null`,
 which drops the person's choice and its allowance so the catalog's value applies
-again. `null` and `metered_api` without a new or larger allowance never ask the
-phone.
+again. None of them asks the phone, at any safety level. `ck auth set-charge-basis` and the
+desktop app keep their question at Careful and Locked.
 
 On the phone route (`fed-phone:` with `ApproverClass::Phone`), every
 `connectors.list` row also carries `permission_labels`: one `{id, label}` for each
@@ -5919,15 +5921,18 @@ Checks run in this order and the first failure answers:
    (`pairing_unavailable` for no answer, a transient refusal or the deadline;
    `phone_not_registered` for an absent device);
 4. the route's `peer_build` is exactly `"production"` (`phone_not_attested`);
-5. this computer's sync can exchange items: the member gate is on, login sharing is
-   not off and `secrets_sync` is on (`sync_not_ready`). Each operation says whether it
-   needs this. All do, except the two this-computer-only operations with
-   `this_computer_only: true`: that only takes the row out of sync, so it works while
-   sync is off, and the delete notes for the other computers wait until it is on again.
-   Sharing a row promises a copy on every computer, so it needs sync;
+5. this computer's sync can exchange items (`sync_not_ready`): the member gate is on, login
+   sharing is not off and `secrets_sync` is on. `sync_resolve` always needs it. The two
+   this-computer-only operations need it to share a row, which promises a copy on every
+   computer. With `this_computer_only: true` they only take the row out of sync, so they
+   work while sync is off, and the delete notes for the other computers wait until it is on
+   again. The other operations are checked at step 7 or not at all;
 6. the body has exactly the keys above, no `v`, `op` or bearer (`invalid_params`);
 7. the row is held here as a row or a copy, the grant is a visible `cg_` grant, or the
-   name has a live same-name choice (`not_found`); `items` presence (`invalid_params`);
+   name has a live same-name choice (`not_found`); for `remove`, `set_plan` and
+   `set_charge_basis` on a synced name, sync as in step 5 (`sync_not_ready`), because these
+   changes travel with the key; `items` presence (`invalid_params`). `logout`, `reactivate`,
+   `clear_condition` and `revoke_grant` concern only this computer and never need sync;
 8. a sign-in copy (`manage_home_elsewhere`, for the operations that name a
    `connectors.list` row by `id` or `credential_id`; not `sync_resolve`);
 9. the row's `incarnation` (`row_changed`) and the reviewed set (the Desktop
@@ -5948,7 +5953,8 @@ Every refusal is a `Response` whose result is `{"error":{"code","class",...}}`:
 | `pairing_unavailable` | `transient` | pairing lookup unavailable or past the deadline |
 | `phone_not_registered` | `permanent` | the device is absent from the pairing roster |
 | `phone_not_attested` | `permanent` | not a production build |
-| `sync_not_ready` | `transient` | sync can't exchange items on this computer |
+| `sync_not_ready` | `permanent` | somebody turned the sync off on this computer, and the change would have to reach the others. `error.reason` is `secrets_sync_off`, `login_sharing_off` or `member_mapping_off`, and `error.message` is a text for the person, such as "Sync of saved keys is off on this computer." Treat an unknown reason like none |
+| `sync_not_ready` | `transient` | the vault hasn't started to sync yet; no `reason`. Vaults before v0.7.0 sent this for a setting that is off, too, and refused every operation then |
 | `invalid_params` | `permanent` | malformed body, missing field, bearer, `items` where refused |
 | `manage_home_elsewhere` | `permanent` | the row is a copy; `error.detail` is `{"home_computer":"fed-computer:<32 hex>"}` |
 | `row_changed` | `permanent` | the row's `incarnation` differs from the request |
@@ -5989,8 +5995,6 @@ For example:
 | `reactivate` | `Turn on Claude (personal) again on all your computers.` |
 | `clear_condition` | `Clear the problem reported for OpenAI (work) on the computer it was sent to.` |
 | `remove` | `Delete OpenAI (work) on Work MacBook. This can't be undone.` / `Delete OpenAI (work) from all your computers. This can't be undone.` |
-| `set_plan` | `Set the plan for OpenAI (work) to Pro on all your computers.` |
-| `set_charge_basis` | `Count OpenAI (work) as paid per use with 10 usd free each month on Work MacBook.` |
 | `revoke_grant` | `Remove a permission on Work MacBook: Claude sign-in for Pi.` / `Remove a permission on Work MacBook: plexus access to OpenAI (work).` |
 | `sync_resolve` | `Keep the copy of OpenAI (work) saved on Home iMac on 18 Dec 2026 and replace the copy saved on another computer.` / `… and replace 2 other copies.` |
 | `set_this_computer_only`, `secret_set_this_computer_only` with `true` | `Keep OpenAI (work) on Work MacBook only, and delete it from your other computers.` / `Keep OpenAI (work) on Work MacBook only. Your other computers keep their own keys of that name.` / nothing synced yet: `Keep OpenAI (work) on Work MacBook only.` |
@@ -11627,7 +11631,7 @@ as `failed`.
 | `pairing_unavailable` | `transient` | Pairing lookup or phone admission could not finish. |
 | `phone_not_registered` | `permanent` | Caller has no current pairing or no approval key registered for it, or this computer's local desktop key is absent. |
 | `approval_key_unproven` | `permanent` | The stored approval key of an app, or of a phone whose row says `attested_by: "android_key"`, lacks matching Callosum proof. |
-| `secret_home_elsewhere` | `permanent` | The vault's home is another member, named in `remedy_member`. In fleet mode only the operations that stay with the old home refuse this way (see "Secret home", fleet mode). |
+| `secret_home_elsewhere` | `permanent` | The vault's home is another member, named in `remedy_member`. Never in fleet mode (see "Secret home", fleet mode). |
 | `remote_setup_incomplete` | `permanent` | The vault's remote role setup is incomplete; `remedy_member` is present only if known. |
 | `approval_invalid` | `permanent` | Invalid envelope or signature, wrong fingerprint, payload hash mismatch, or a pending request's statement hash or issue window did not match. |
 | `request_unknown` | `permanent` | No matching pending request or identical resend of a sealing or sealed request. |
@@ -12742,17 +12746,30 @@ result refusal `use_key_create`, whether `replace` is true, false or absent.
 This refusal does not look up the record.
 
 **Another account.** A browser or device sign-in with `replace: true` can end with
-another account than the saved one. If both account ids are known and differ, the session
-ends with `{event:"failed",reason:"account_changed"}` and nothing is saved. For Claude only
-the person counts: another organization of the same account is not another account. If one
-of the two ids is unknown, the sign-in is saved. Ask the person, and start the sign-in again
+another account than the saved one. The session then ends with
+`{event:"failed",reason:"account_changed",message,detail}` and nothing is saved. `message` is a
+text for the person that says what differs. `detail` has `difference`, and `saved_name` and
+`new_name` as far as the logins have a name that a person knows; an id is never given as one:
+
+| `difference` | The new sign-in is |
+|---|---|
+| `account` | another account |
+| `organization` | the same Claude person in another organization |
+| `workspace` | another ChatGPT workspace |
+| `person` | another person in the same ChatGPT workspace |
+| `saved_unknown` | a known account, but the saved login doesn't say which account it belongs to |
+
+Treat an unknown value like `account`. If the new sign-in doesn't say whose it is, or only one of
+the two names the organization or the ChatGPT person, there is nothing to compare and the sign-in
+is saved. Ask the person, and start the sign-in again
 with `replace_account: true` to let the new account take the place of the saved one. It
 counts for that session only. Handles and permissions stay; the plan, the organization and
 the person of the old account go. `false` is the same as leaving it out. `true` without
 `replace: true`, `true` in `key` mode, and `null` are `invalid_params`. The rule also holds
 for Google Workspace and Slack. `ck auth login --replace-account` does the same: its
 `admin.store_with_identity_policy` carries the optional `replace_account: true`, and without
-it the vault refuses a sign-in to another account with `account_changed` (`permanent`). The
+it the vault refuses a sign-in to another account with `account_changed` (`permanent`). It
+refuses an import (`audit_op: "import"`) of another account in the same way. The
 [samples](../crates/credentials-module/tests/fixtures/login-account-change-v1/README.md)
 show every case.
 
@@ -12888,7 +12905,7 @@ they do not store a credential or change the prior one on replacement:
 | `identity_missing` | permanent | Google's OIDC userinfo did not return a usable `sub`. |
 | `scope_not_granted` | permanent | Google did not grant the full requested set. The event also includes the sorted `missing_scopes` array. For comparison, Google's `userinfo.email` and `userinfo.profile` scope URIs are equivalent to `email` and `profile`, respectively. Listings keep the granted spelling. |
 | `client_mismatch` | permanent | The OAuth client differs from the one already bound to this id. |
-| `account_changed` | permanent | The Google `sub` differs from the one already bound to this id. Use another id for the other account, or start again with `replace_account: true`. The refresh token of the old account is never kept for the new one. |
+| `account_changed` | permanent | The Google `sub` differs from the one already bound to this id, or none is bound to it. The event carries `message` and `detail` as for every provider. Use another id for the other account, or start again with `replace_account: true`. The refresh token of the old account is never kept for the new one. |
 
 The [Google Workspace sign-in samples](../crates/credentials-module/tests/fixtures/google-workspace-signin-v1/README.md)
 show start, progress, refusals, inventory and CLI output. The [own-client start
@@ -13205,7 +13222,8 @@ A retained ended session sends only the terminal event. Data frames are
   after a key replacement also with
   [`automations_kept` or `automations_waiting`](#keeping-automations-on-a-replaced-key)
 - `{"event":"failed","reason":<code>}`; with reason `scope_not_granted` also
-  `"missing_scopes":[…]`, sorted; with reason `store_error` also `message` and `detail` when
+  `"missing_scopes":[…]`, sorted; with reason `account_changed` also `message` and `detail`,
+  see **Another account** under [`login.start`](#loginstart); with reason `store_error` also `message` and `detail` when
   the id now belongs to a login on another computer
 
 The terminal event is followed by an empty `StreamEnd`. A second watch on the
@@ -13235,15 +13253,15 @@ The closed list of notes is ordered as follows:
    `llm-provider` record has no ids. A failed metadata read omits that note.
 
 A failure to add ids after deposit does not undo the deposit. Failure reasons
-carry no diagnostic text or class, except for the `store_error` of an id that lives on
-another computer:
+carry no diagnostic text or class, except for `account_changed` and the `store_error` of an id
+that lives on another computer:
 
 | Reason | Meaning |
 |---|---|
 | `cancelled` | The session was cancelled. |
 | `expired` | The session deadline or a device `expired_token`. |
 | `provider_denied` | An accepted OAuth denial or a device `access_denied`. |
-| `account_changed` | The person signed in with another account than the saved one, and the start had no `replace_account: true`. Nothing was saved. |
+| `account_changed` | The person signed in with another account than the saved one, or the saved login doesn't say whose it is, and the start had no `replace_account: true`. Nothing was saved. |
 | `callback_invalid` | The token endpoint rejected the accepted code, or an MCP callback came from another server than the one the sign-in was started with. In the second case the code was not sent. |
 | `key_rejected` | The provider gave the answer that it gives for a wrong key. A 401 or 403 with another meaning, such as a key with limited permissions, saves the key with the note `key_check_incomplete`. |
 | `connect_ref_bound` | A live key took the connection reference before this session could save. |
@@ -13534,8 +13552,7 @@ and fields as the phone, except omit `signature_b64url`: params are exactly
 optional `card_ref` only on `secret.approve`. For a `secret.approve` that the app signed
 itself, see [below](#an-answer-that-the-app-signed). A desktop on a vault whose Fonso
 secrets live elsewhere gets `secret_home_elsewhere` with `remedy_member` before
-any prompt. In fleet mode that vault serves `access.approve` and the `secret.delete`
-commit itself. `device_fingerprint` is the 32 hex characters in the vault's own
+any prompt. In fleet mode that vault serves all three itself. `device_fingerprint` is the 32 hex characters in the vault's own
 `federation.self_member` (`fed-computer:<32 hex>`); another fingerprint is
 `approval_invalid`, and a missing self member is `secret_setup_incomplete`.
 

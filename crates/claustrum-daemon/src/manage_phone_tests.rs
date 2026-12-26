@@ -311,10 +311,6 @@ impl Level {
                 .unwrap();
         }
     }
-
-    fn asks(self) -> bool {
-        matches!(self, Level::Careful | Level::Locked)
-    }
 }
 
 fn grant(store: &EncryptedStore) -> String {
@@ -510,9 +506,8 @@ async fn refusals_follow_the_evaluation_order_and_change_nothing() {
     assert_eq!(code(&reply.unwrap()), "pairing_unavailable");
 
     rig.store.record_secrets_sync(false).unwrap();
-    let reply = call(&rig, LOGOUT, json!("malformed")).await;
+    let reply = call(&rig, SYNC_RESOLVE, json!("malformed")).await;
     assert_eq!(code(&reply), "sync_not_ready");
-    assert_eq!(reply["error"]["class"], "transient");
     let reply = call_as(&rig, &development, Ok(roster()), LOGOUT, json!({})).await;
     assert_eq!(code(&reply.unwrap()), "phone_not_attested");
     rig.store.record_secrets_sync(true).unwrap();
@@ -660,45 +655,40 @@ async fn set_plan_never_asks_the_phone() {
     }
 }
 
-/// Only Careful and Locked ask, and only when the change widens what the key may
-/// cost: `subscription_included`, an allowance added or raised, or its unit changed.
+/// How a key is paid for is a label, so the phone changes it without a question at every
+/// level, also where `ck auth` asks because the key may cost more afterwards.
 #[tokio::test]
-async fn set_charge_basis_asks_only_for_its_widening_cases_at_careful_and_locked() {
+async fn set_charge_basis_never_asks_the_phone() {
     let allowance = |amount: &str, unit: &str| json!({"amount":amount,"unit":unit});
     let cases = [
-        ("metered without an allowance", "metered_api", None, false),
+        ("metered without an allowance", "metered_api", None),
         (
             "allowance added",
             "metered_api",
             Some(allowance("10", "usd")),
-            true,
         ),
         (
             "allowance raised",
             "metered_api",
             Some(allowance("20", "usd")),
-            true,
         ),
         (
             "allowance lowered",
             "metered_api",
             Some(allowance("5", "usd")),
-            false,
         ),
         (
             "unit changed",
             "metered_api",
             Some(allowance("5", "request")),
-            true,
         ),
-        ("subscription included", "subscription_included", None, true),
+        ("subscription included", "subscription_included", None),
     ];
     for (index, level) in LEVELS.into_iter().enumerate() {
         let rig = rig(50 + index as u8);
         level.apply(&rig.store);
         let incarnation = key(&rig.store);
-        for (case, basis, allowance, widens) in cases.clone() {
-            let sent = requests(&rig).len();
+        for (case, basis, allowance) in cases.clone() {
             let mut body =
                 json!({"credential_id":ID,"incarnation":incarnation,"charge_basis":basis});
             if let Some(allowance) = allowance.clone() {
@@ -706,17 +696,109 @@ async fn set_charge_basis_asks_only_for_its_widening_cases_at_careful_and_locked
             }
             let reply = call(&rig, SET_CHARGE_BASIS, body).await;
             assert_eq!(reply["charge_basis"], basis, "{case} at {level:?}: {reply}");
-            let asked = requests(&rig).len() - sent;
-            assert_eq!(
-                asked,
-                usize::from(widens && level.asks()),
-                "{case} at {level:?}"
-            );
-            if asked == 1 {
-                assert_one_phone_request(requests(&rig).last().unwrap(), SET_CHARGE_BASIS);
-            }
+            assert!(requests(&rig).is_empty(), "{case} at {level:?}");
         }
     }
+}
+
+/// With the sync of keys off, a change that stays on this computer is made as usual. One
+/// that travels by sync is refused for a synced key, and says which setting is the reason.
+#[tokio::test]
+async fn with_sync_off_only_a_change_that_travels_by_sync_is_refused() {
+    use sync_fixture::{apply_copy, KEY_ID};
+
+    let off: [(&str, fn(&EncryptedStore)); 3] = [
+        ("secrets_sync_off", |store| {
+            store.record_secrets_sync(false).unwrap();
+        }),
+        ("login_sharing_off", |store| {
+            store.set_login_sharing_audited(false, "fixture").unwrap();
+        }),
+        ("member_mapping_off", |store| {
+            store
+                .set_federation_member_mapping_audited(
+                    false,
+                    AuditCtx::admin(AuditOp::FederationGateSet),
+                )
+                .unwrap();
+        }),
+    ];
+    let labels = |id: &str, incarnation: &str| {
+        [
+            (
+                SET_PLAN,
+                json!({"credential_id":id,"incarnation":incarnation,"plan_tier":"pro"}),
+            ),
+            (
+                SET_CHARGE_BASIS,
+                json!({"credential_id":id,"incarnation":incarnation,"charge_basis":"metered_api"}),
+            ),
+        ]
+    };
+    for (index, (reason, turn_off)) in off.into_iter().enumerate() {
+        let seed = 210 + 10 * index as u8;
+        // A key that only this computer has.
+        for (step, method) in [LOGOUT, REACTIVATE, CLEAR_CONDITION, REVOKE_GRANT, REMOVE]
+            .into_iter()
+            .enumerate()
+        {
+            let rig = rig(seed + step as u8);
+            let (body, expected) = prepare(&rig.store, method);
+            turn_off(&rig.store);
+            let reply = call(&rig, method, body).await;
+            assert_eq!(Some(reply), expected, "{method} {reason}");
+        }
+        let alone = rig(seed + 5);
+        let incarnation = key(&alone.store);
+        turn_off(&alone.store);
+        for (method, body) in labels(ID, &incarnation) {
+            let reply = call(&alone, method, body).await;
+            assert!(reply.get("error").is_none(), "{method} {reason}: {reply}");
+        }
+
+        // A key that sync brought from another computer.
+        let shared = rig(seed + 6);
+        apply_copy(&shared.store, 0);
+        let incarnation = shared.store.credential_incarnation(KEY_ID).unwrap();
+        turn_off(&shared.store);
+        let before = audit_len(&shared.store);
+        let remove = (REMOVE, json!({"id":KEY_ID,"incarnation":incarnation}));
+        for (method, body) in labels(KEY_ID, &incarnation).into_iter().chain([remove]) {
+            let reply = call(&shared, method, body).await;
+            assert_eq!(code(&reply), "sync_not_ready", "{method} {reason}: {reply}");
+            assert_eq!(reply["error"]["class"], "permanent", "{method}");
+            assert_eq!(reply["error"]["reason"], reason, "{method}");
+            assert!(reply["error"]["message"].is_string(), "{method}: {reply}");
+        }
+        assert!(requests(&shared).is_empty(), "{reason}");
+        assert_eq!(audit_len(&shared.store), before, "{reason}");
+        let logout = json!({"id":KEY_ID,"incarnation":incarnation});
+        let reply = call(&shared, LOGOUT, logout.clone()).await;
+        assert_eq!(reply["state_changed"], true, "{reason}: {reply}");
+        let reply = call(&shared, REACTIVATE, logout).await;
+        assert_eq!(reply["state_changed"], true, "{reason}: {reply}");
+    }
+}
+
+/// Before the vault opened to other computers, nobody has turned anything off, so the phone
+/// is told to try again.
+#[tokio::test]
+async fn a_vault_that_has_not_started_to_sync_asks_the_phone_to_try_again() {
+    let rig = rig(209);
+    let (body, _) = prepare(&rig.store, SYNC_RESOLVE);
+    let changed = rusqlite::Connection::open(&rig.db)
+        .unwrap()
+        .execute(
+            "DELETE FROM settings WHERE name = ?1",
+            [credentials_core::federation::MEMBER_MAPPING_SETTING],
+        )
+        .unwrap();
+    assert_eq!(changed, 1);
+    let reply = call(&rig, SYNC_RESOLVE, body).await;
+    assert_eq!(
+        reply,
+        json!({"error":{"code":"sync_not_ready","class":"transient"}})
+    );
 }
 
 /// A sign-in copy is refused with the computer that holds it, before any prompt.
@@ -817,7 +899,6 @@ async fn a_guard_gone_stale_during_the_prompt_changes_nothing() {
             REMOVE,
             REACTIVATE,
             CLEAR_CONDITION,
-            SET_CHARGE_BASIS,
             SET_THIS_COMPUTER_ONLY,
         ] {
             seed += 1;
@@ -852,13 +933,9 @@ async fn a_guard_gone_stale_during_the_prompt_changes_nothing() {
             let body = match method {
                 LOGOUT | REMOVE | REACTIVATE => json!({"id":ID,"incarnation":incarnation}),
                 CLEAR_CONDITION => json!({"credential_id":ID,"incarnation":incarnation}),
-                SET_THIS_COMPUTER_ONLY => {
+                _ => {
                     json!({"credential_id":ID,"incarnation":incarnation,"this_computer_only":true})
                 }
-                _ => json!({
-                    "credential_id":ID,"incarnation":incarnation,
-                    "charge_basis":"subscription_included",
-                }),
             };
             let reply = call(&rig, method, body).await;
             let at = format!("{method} {meanwhile:?}");
@@ -1027,34 +1104,25 @@ async fn row_summaries_name_the_row_and_this_computer() {
 }
 
 /// A charge-basis change says the cost setting in words, with its allowance.
-#[tokio::test]
-async fn a_charge_basis_summary_says_the_cost_setting_in_words() {
-    let rig = rig(118);
-    Level::Careful.apply(&rig.store);
-    let incarnation = key(&rig.store);
-    let included = json!({
-        "credential_id":ID,"incarnation":incarnation,"charge_basis":"subscription_included",
-    });
-    call(&rig, SET_CHARGE_BASIS, included).await;
-    let metered = json!({
-        "credential_id":ID,"incarnation":incarnation,"charge_basis":"metered_api",
-        "allowance":{"amount":"10","unit":"usd"},
-    });
-    call(&rig, SET_CHARGE_BASIS, metered).await;
-    let summaries: Vec<Value> = requests(&rig)
-        .iter()
-        .map(|request| request["summary"].clone())
-        .collect();
+#[test]
+fn a_charge_basis_summary_says_the_cost_setting_in_words() {
+    let summary = |setting: Value| {
+        let mut op = json!({"op":"admin.set_charge_basis","v":3,"credential_id":ID});
+        op.as_object_mut()
+            .unwrap()
+            .extend(setting.as_object().unwrap().clone());
+        let op: AdminOpBody = serde_json::from_value(op).unwrap();
+        row_summary(&op, ROW, None, &Reach::Here(Some(THIS_NAME.into())))
+    };
     assert_eq!(
-        summaries,
-        [
-            json!(format!(
-                "Count {ROW} as covered by your plan on {THIS_NAME}."
-            )),
-            json!(format!(
-                "Count {ROW} as paid per use with 10 usd free each month on {THIS_NAME}."
-            )),
-        ]
+        summary(json!({"charge_basis":"subscription_included"})),
+        format!("Count {ROW} as covered by your plan on {THIS_NAME}.")
+    );
+    assert_eq!(
+        summary(json!({
+            "charge_basis":"metered_api", "allowance":{"amount":"10","unit":"usd"},
+        })),
+        format!("Count {ROW} as paid per use with 10 usd free each month on {THIS_NAME}.")
     );
 }
 

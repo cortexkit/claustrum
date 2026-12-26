@@ -7201,7 +7201,7 @@ fn import_help_page_is_byte_exact_with_the_bare_picker_line() {
     let expected = r#"ck auth import --source <opencode|pi|gemini-cli|antigravity> --id <id>
 ck auth import  pick detected accounts to import (no flags)
                --json <file> [--provider <entry>] [--adapter <adapter>]
-               [--replace]
+               [--replace [--replace-account]]
                [--account-id <id>] [--email <email>] [--org-name <name>]
                [--clear-identity]
 
@@ -7214,6 +7214,8 @@ ck auth import  pick detected accounts to import (no flags)
   --replace            overwrite an existing id, keeping its handles; keeps
                        prior identity only when the incoming token belongs to
                        the same account
+  --replace-account    with --replace: let another account take the place of
+                       the saved one. Without it, a terminal asks first
   --account-id <id>    attach non-secret account metadata; required with email
                        or org-name
   --email <email>      account email metadata
@@ -7233,8 +7235,8 @@ login when two programs renew it. Use `ck auth login` instead: it gives the
 vault its own login. API keys can be shared.
 An imported Claude login ends after about four weeks. `ck auth login` gets
 one for a year.
-A detectable account mismatch refuses until you pass identity flags to override
-or clear it.
+If the login belongs to another account than the saved one, --replace asks
+first. Without a terminal it changes nothing until you add --replace-account.
 When media defaults are set to ask, each new key that would join the
 group asks once (default No); without a terminal, skip the group.
 "#;
@@ -9610,6 +9612,67 @@ fn plan_cli_preflight_refuses_invalid_or_conflicting_tiers_before_key_resolution
     );
 }
 
+#[cfg(unix)]
+#[test]
+fn an_import_of_another_account_asks_on_a_terminal() {
+    for (answer, replaced) in [(&b"y"[..], true), (b"n", false)] {
+        let vault = GrantCliVault::new("import-other-account");
+        vault.bootstrap();
+        let source = vault.root.join("auth.json");
+        std::fs::write(
+            &source,
+            r#"{"refresh":"refresh","access":"opaque","expires":4102444800000}"#,
+        )
+        .unwrap();
+        let id = "oauth:anthropic";
+        let import = |account: &'static str| {
+            [
+                "import",
+                "--source",
+                "opencode",
+                "--id",
+                id,
+                "--json",
+                source.to_str().unwrap(),
+                "--account-id",
+                account,
+                "--email",
+                account,
+            ]
+        };
+        let first = vault.run(&import("anna@example.com"));
+        assert!(
+            first.status.success(),
+            "{}",
+            String::from_utf8_lossy(&first.stderr)
+        );
+        let mut command = cli();
+        command
+            .args(import("ben@example.com"))
+            .arg("--replace")
+            .arg("--data-dir")
+            .arg(&vault.data_dir)
+            .arg("--key-path")
+            .arg(&vault.key_path)
+            .env("TERM", "xterm-256color");
+        let (status, screen) = terminal_cli::run(command, &[("Replace it?", answer, false)]);
+        assert_eq!(status.success(), replaced, "{screen}");
+        let (question, _) = screen.split_once("Replace it?").expect("the question");
+        assert!(
+            question.contains("anna@example.com") && question.contains("ben@example.com"),
+            "{screen}"
+        );
+        let store = open_leased_store(&vault.data_dir, &vault.key_path);
+        let account = store.get(id).unwrap().identity.account_id;
+        let expected = if replaced {
+            "ben@example.com"
+        } else {
+            "anna@example.com"
+        };
+        assert_eq!(account.as_deref(), Some(expected), "{screen}");
+    }
+}
+
 #[test]
 fn plan_cli_import_replace_keeps_same_account_but_clears_a_new_or_removed_account() {
     let vault = GrantCliVault::new("plan-import-replace");
@@ -9655,7 +9718,7 @@ fn plan_cli_import_replace_keeps_same_account_but_clears_a_new_or_removed_accoun
         "old",
     ]);
     assert!(run(&["list"]).contains("max_20x"));
-    run(&[
+    let another = [
         "import",
         "--source",
         "opencode",
@@ -9666,7 +9729,22 @@ fn plan_cli_import_replace_keeps_same_account_but_clears_a_new_or_removed_accoun
         "--replace",
         "--account-id",
         "new",
-    ]);
+        "--email",
+        "new@example.com",
+    ];
+    // Nobody can be asked here, so nothing is replaced.
+    let refused = vault.run(&another);
+    assert_eq!(refused.status.code(), Some(1));
+    let text = String::from_utf8(refused.stderr).unwrap();
+    for part in [
+        "login you import belongs to new@example.com",
+        "Nothing was saved.",
+        "--replace-account",
+    ] {
+        assert!(text.contains(part), "{text}");
+    }
+    assert!(run(&["list"]).contains("max_20x"));
+    run(&[&another[..], &["--replace-account"]].concat());
     assert!(!run(&["list"]).contains("PLAN_TIER"));
     run(&["set-plan", "--id", "oauth:anthropic", "--tier", "max_5x"]);
     run(&[

@@ -627,11 +627,20 @@ credential on an existing id and **keeps its handles**; it is the usual repair f
 `needs_reauth` credential. Without it, `login` is create-only. A native login records a
 `login` audit entry, distinct from `import`.
 
-If you signed in with another account than the saved one, `ck auth login` names both and asks
-**Replace it?**, default **No**. Without a terminal, or with `--json`, it refuses with
+If you signed in with another account than the saved one, `ck auth login` says what differs and
+asks **Replace it?**, default **No**. Without a terminal, or with `--json`, it refuses with
 `account_changed` and saves nothing; add `--replace-account` to let the new account take the
 place of the saved one. Handles and permissions stay; the plan and the organization of the old
-account go. Another organization of the same Claude account is not another account.
+account go. These count as another account, too:
+
+- another organization of the same Claude person, such as a private and a company one;
+- another ChatGPT workspace, or another person in the same workspace;
+- any account, if the saved login doesn't say which one it belongs to. After one yes the new
+  login says it, and the next sign-in has something to compare.
+
+Nobody is asked when the new sign-in doesn't say whose it is, or when only one of the two names
+the organization or the person. Signing in again for the same organization, as you do once a
+year with a long-lived Claude login, stays without a question.
 
 #### Programs that a plan needs
 
@@ -818,8 +827,10 @@ client id come from the refresh adapter, not the file.
   `needs_reauth`.
 - **Claustrum tombstones are not importable.** An ownership marker is not credential
   material; import an actual login instead.
-- `--replace` overwrites an existing id unconditionally (re-seal at version+1, reset to
-  `active`) and keeps its handles. Without it, `import` is create-only.
+- `--replace` overwrites an existing id in any state (re-seal at version+1, reset to
+  `active`) and keeps its handles. Without it, `import` is create-only. For a login of
+  [another account](#vault-native-login-the-preferred-path) it asks first, as `ck auth login` does. Without a
+  terminal, add `--replace-account`.
 - `--account-id <id>` attaches non-secret account metadata; `--email` and `--org-name`
   require it; `--clear-identity` is exclusive with all three. A token-only
   `import --replace` keeps the existing identity, which assumes the replacement token
@@ -1097,7 +1108,9 @@ or the device absent, the keys read `superseded` — and never a validity checke
 ### Secret home: which vault holds the Fonso secrets
 
 This section is about vaults whose secret permissions are still `forwarded`. After
-[the move to `fleet`](#switching-secret-permissions) each vault uses its own copies.
+[the move to `fleet`](#switching-secret-permissions) each vault uses its own copies. The
+setting below then no longer counts, even if it still names another computer: a secret can be
+saved, approved and deleted on every computer.
 
 One vault holds every Fonso secret, every grant and every flow grant for the account.
 Other computers hold none. Each vault names that vault once:
@@ -1548,12 +1561,17 @@ There are three ways a consumer reaches a credential. Pick by what the consumer 
 | `media_keys_for_new_keys` | `"automatic"`: keep the provider's default groups. | `"ask"`: a new key joins the default `media-provider` group only with an explicit Yes. |
 | `terminal_widening` | `"allowed"`: `ck auth` applies changes without the widening check. | `"approve"`: a live `ck auth` change that widens access needs you to verify it's you. |
 
+On the phone, a key's plan, "paid by a plan" and a monthly allowance never ask for that check, at any level. In the terminal and the desktop app the last two ask at `"approve"`.
+
 The Safety level picker sets `media_keys_for_new_keys` to "New provider keys can pay for voice and media" at Open, Balanced and Careful and to "Each new provider key asks before it pays for voice and media" at Locked, and sets `terminal_widening` to "Access changes from ck auth apply at once" at Open and Balanced, to "Access changes from ck auth wait until you verify it's you" at Careful, and to "Access changes from ck auth are refused; only the Alfonso app can make them" at Locked. The vault records the same value, `"approve"`, for Careful and Locked. At Locked the service answers the vault's question with `app_only`, and `ck auth` exits 8 with that reason and says what to do.
 
 Both settings are fleet-wide. Until someone publishes a fleet value for a setting,
-each computer keeps its own value. A value in a computer's `claustrum.jsonc` overrides
-the fleet value on that computer, and the app shows the setting as overridden. A local
-lowering still needs approval.
+each computer keeps its own value. After that the stricter of the fleet value and the value
+in the computer's own `claustrum.jsonc` counts. A relaxed local value can't loosen the one
+for all your computers, because what it lets in would reach the others; a stricter local one
+still counts. The settings service itself lets a local value win, so it can show a relaxed
+one as the value of this computer. `ck auth status` shows what the vault uses. To relax the
+setting on one computer, relax it for all. A local lowering still needs approval.
 
 Change these settings through setup or the Safety level picker, or use the
 [daemon's config approval workflow](#keep-this-computers-vault-separate) for local
@@ -1929,8 +1947,8 @@ Limits to know:
   plugin that is still asking to enroll gets its access with its enrollment card,
   from the grants it proposed. Approval is for the plugin that was reviewed: if it is
   revoked and the name enrolled again before approval, the request fails.
-- **Only the secrets home approves.** A vault whose Fonso secrets live on another
-  computer refuses desktop requests and approvals with `secret_home_elsewhere`,
+- **Only the secrets home approves**, until the vault has moved to permissions for all your
+  computers. Before that, a vault whose Fonso secrets live on another computer refuses desktop requests and approvals with `secret_home_elsewhere`,
   naming the home (`remote_setup_incomplete` while that setup is unfinished),
   because the phone's approval key is registered only on the home. Approve a plugin
   that enrolls on such a computer with `ck auth enroll approve` there.
@@ -2164,6 +2182,10 @@ is none.
 When saved keys and secrets sync is off, the JSON also includes `"secrets_sync": false`
 after `safety`. Health detail says `saved keys and secrets sync is off` without
 degrading health for that choice alone. Both report the applied setting, not a file edit.
+Turning off login sharing stops this sync, too. Health detail then says `saved keys and
+secrets don't sync, because login sharing is off`, and the JSON has no `secrets_sync`,
+because that setting is still on. Without `--json`, status says either in a line that
+starts with `saved keys:`.
 
 If the vault has a saved Model Catalog copy, status also reports its
 `catalog_copy_rates_version` and `catalog_copy_age_ms`. JSON includes

@@ -1126,7 +1126,6 @@ async fn a_full_card_is_replaced_only_when_something_on_it_is_settled() {
     assert_eq!(rig.open_cards(), [long_card("card-2", left)]);
 }
 
-/// The request and the reply of the longest list stay far below what a frame can carry.
 #[tokio::test]
 async fn a_list_may_have_1000_repositories_and_not_1001() {
     let rig = Rig::new().await;
@@ -1135,11 +1134,6 @@ async fn a_list_may_have_1000_repositories_and_not_1001() {
     let reply = rig.look_at(&names[..1_000]).await;
     assert_eq!(statuses(&reply), ["pending"; 1_000]);
     assert_eq!(rig.open_cards(), [long_card("card-1", &names[..64])]);
-    let bytes = serde_json::to_vec(&reply).unwrap().len();
-    assert!(
-        bytes < subc_protocol::MAX_DELIVERED_FRAME_LEN / 8,
-        "{bytes}"
-    );
 
     let (kind, body) = rig
         .call_as(
@@ -1152,6 +1146,61 @@ async fn a_list_may_have_1000_repositories_and_not_1001() {
         (kind, &body["code"]),
         (FrameType::Error, &json!("invalid_params"))
     );
+}
+
+/// The longest list that the parameters allow gets its answer, and neither it nor the longest
+/// possible answer comes near the smaller of the two frame limits.
+#[tokio::test]
+async fn the_longest_list_and_its_longest_answer_fit_in_a_frame() {
+    let long = |letter: &str, length: usize| letter.repeat(length);
+    // The parameters allow a longer account name than GitHub does.
+    let names: Vec<String> = (0..MAX_INSTALLATION_REPOSITORIES)
+        .map(|n| {
+            format!(
+                "{}/{}{n:04}",
+                long("o", REPO_PART_LENGTH_LIMIT),
+                long("r", REPO_PART_LENGTH_LIMIT - 4)
+            )
+        })
+        .collect();
+    let rig = Rig::new().await;
+    let refused = rig.look_at(&names).await;
+    assert_eq!(statuses(&refused), vec!["not_installed"; names.len()]);
+
+    let (agent, slug) = (long("a", AGENT_ID_LENGTH_LIMIT), long("s", 100));
+    assert!(valid_bot(&agent, i64::MAX, &slug) && !valid_bot(&agent, 1, &long("s", 101)));
+    let request = json!({"method":OP, "params":{
+        "agent_id":agent, "app_id":i64::MAX, "app_slug":slug, "repos":names,
+    }});
+    let longest = |name: &String| {
+        [
+            Status::Pending,
+            Status::AlreadyBound,
+            Status::Declined,
+            Status::NotInstalled,
+            Status::Archived,
+            Status::Unsupported,
+            Status::BoundToOtherAgent,
+            Status::PendingOtherAgent,
+        ]
+        .map(|status| repository_reply(name, status))
+        .into_iter()
+        .max_by_key(|entry| entry.to_string().len())
+        .unwrap()
+    };
+    let id = long("i", 64);
+    let answer = json!({"result":{
+        "status":"pending", "proposal_id":id, "grant_id":id, "card_id":id,
+        "repos":names.iter().map(longest).collect::<Vec<_>>(),
+    }});
+    assert!(answer.to_string().len() > refused.to_string().len());
+    for (frame, body) in [("request", request), ("answer", answer)] {
+        let bytes = body.to_string().len();
+        assert!(
+            bytes < subc_protocol::MAX_DELIVERED_FRAME_LEN / 8,
+            "{frame}: {bytes}"
+        );
+    }
 }
 
 #[tokio::test]

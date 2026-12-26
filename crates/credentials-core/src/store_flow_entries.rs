@@ -1,5 +1,7 @@
 //! Catalog resolution, local credential pins, and grant source checks for flow approvals.
-use super::*;
+use super::{
+    fleet_records::secrets::permission_mode_is_fleet, flow_entry_release::local_grant_serves, *,
+};
 use crate::agent_secret::{
     self, FlowIdentity, SecretError, ValidationError, MAX_FLOW_SECRET_PENDING_PER_INSTALL,
     MAX_FLOW_SECRET_PENDING_TOTAL,
@@ -465,6 +467,56 @@ impl EncryptedStore {
                 != Some(pin))
     }
 
+    /// Whether a pending entry request can still be approved, or an entry grant can still serve.
+    /// `has_reference` says whether it belongs to a connection, and `pin` is the key that it
+    /// was asked for. A request that can't be approved any more keeps its row, so that a late
+    /// answer gets the right refusal, but it must not block or delay another request.
+    pub(in crate::store) fn entry_is_alive(
+        &self,
+        conn: &Connection,
+        fleet: bool,
+        has_reference: bool,
+        pin: Option<&EntryPin>,
+    ) -> rusqlite::Result<bool> {
+        Ok(local_grant_serves(fleet, has_reference)
+            && match pin {
+                Some(pin) => !self.flow_pin_is_replaced(conn, pin)?,
+                None => true,
+            })
+    }
+
+    /// Whether another flow request would go over a limit. Entry requests that can't be approved
+    /// any more don't count. The caller has removed the consumed and expired ones.
+    pub(in crate::store) fn flow_request_limit_reached(
+        &self,
+        conn: &Connection,
+        install: &str,
+        asking_member: &str,
+    ) -> rusqlite::Result<bool> {
+        let (mut total, mut of_install) = conn.query_row(
+            "SELECT COUNT(*), COALESCE(SUM(flow_install_id=?1 AND asking_member_id=?2),0) \
+             FROM secret_pending_requests WHERE request_kind='approve' AND flow_id IS NOT NULL",
+            params![install, asking_member],
+            |r| Ok((get_sql_uint::<usize>(r, 0)?, get_sql_uint::<usize>(r, 1)?)),
+        )?;
+        let fleet = permission_mode_is_fleet(conn)?;
+        let mut entries = conn.prepare(
+            "SELECT COALESCE(connect_ref, bound_connect_ref) IS NOT NULL, credential_id, incarnation, \
+             fingerprint, replaced, flow_install_id=?1 FROM flow_entry_requests",
+        )?;
+        let mut rows = entries.query([install])?;
+        while let Some(row) = rows.next()? {
+            let pin = EntryPin::read_optional(row, 1)?;
+            if self.entry_is_alive(conn, fleet, row.get(0)?, pin.as_ref())? {
+                total += 1;
+                // Only programs on this computer ask for an entry, so it has no asking member.
+                of_install += usize::from(asking_member.is_empty() && row.get(5)?);
+            }
+        }
+        Ok(total >= MAX_FLOW_SECRET_PENDING_TOTAL
+            || of_install >= MAX_FLOW_SECRET_PENDING_PER_INSTALL)
+    }
+
     pub(in crate::store) fn live_connect_binding(
         &self,
         conn: &Connection,
@@ -627,8 +679,8 @@ impl EncryptedStore {
         now: i64,
     ) -> rusqlite::Result<bool> {
         let mut stmt = conn.prepare(
-            "SELECT name, connect_ref, credential_id, incarnation, fingerprint, replaced \
-             FROM flow_entry_requests WHERE flow_install_id=?1 AND flow_version=?2 AND flow_id=?3 \
+            "SELECT name, COALESCE(connect_ref, bound_connect_ref), credential_id, incarnation, \
+             fingerprint, replaced FROM flow_entry_requests WHERE flow_install_id=?1 AND flow_version=?2 AND flow_id=?3 \
              AND flow_code_hash=?4 AND provider=?5 AND consumed=0 AND request_expires_at_ms>?6",
         )?;
         let existing = stmt.query_map(
@@ -657,10 +709,14 @@ impl EncryptedStore {
         name: &str,
         source: &GrantSource<'_>,
     ) -> rusqlite::Result<bool> {
-        if let Some(pin) = existing.pin.as_ref() {
-            if self.flow_pin_is_replaced(conn, pin)? {
-                return Ok(false);
-            }
+        // The install status tells the automation to ask again, so this one must not block it.
+        if !self.entry_is_alive(
+            conn,
+            permission_mode_is_fleet(conn)?,
+            existing.reference.is_some(),
+            existing.pin.as_ref(),
+        )? {
+            return Ok(false);
         }
         if existing.name != name {
             return Ok(true);
@@ -671,7 +727,7 @@ impl EncryptedStore {
             }
             (GrantSource::Credential(_), None) => false,
             (GrantSource::Connect(reference), None) => {
-                existing.connect_ref.as_deref() != Some(*reference)
+                existing.reference.as_deref() != Some(*reference)
             }
             (GrantSource::Connect(_), Some(_)) | (GrantSource::BoundConnect(_), None) => true,
         })
@@ -680,7 +736,8 @@ impl EncryptedStore {
 
 struct ExistingEntrySource {
     name: String,
-    connect_ref: Option<String>,
+    /// The connection it belongs to, with or without its key.
+    reference: Option<String>,
     pin: Option<EntryPin>,
 }
 
@@ -688,7 +745,7 @@ impl ExistingEntrySource {
     fn read(row: &rusqlite::Row<'_>) -> rusqlite::Result<Self> {
         Ok(Self {
             name: row.get(0)?,
-            connect_ref: row.get(1)?,
+            reference: row.get(1)?,
             pin: EntryPin::read_optional(row, 2)?,
         })
     }
@@ -752,22 +809,6 @@ pub(in crate::store) fn clean_flow_requests(
     tx.execute("DELETE FROM secret_pending_requests WHERE consumed!=0 OR request_expires_at_ms<=?1 OR member_id!=?2", params![now, member])?;
     tx.execute("DELETE FROM flow_entry_requests WHERE consumed!=0 OR request_expires_at_ms<=?1 OR member_id!=?2", params![now, member])?;
     Ok(())
-}
-
-pub(in crate::store) fn flow_request_limit_reached(
-    conn: &Connection,
-    install: &str,
-    asking_member: &str,
-) -> rusqlite::Result<bool> {
-    let (total, install) = conn.query_row(
-        "SELECT COUNT(*), COALESCE(SUM(flow_install_id=?1 AND asking_member_id=?2),0) \
-         FROM (SELECT flow_install_id, asking_member_id FROM secret_pending_requests \
-               WHERE request_kind='approve' AND flow_id IS NOT NULL \
-               UNION ALL SELECT flow_install_id, '' FROM flow_entry_requests)",
-        params![install, asking_member],
-        |r| Ok((get_sql_uint::<usize>(r, 0)?, get_sql_uint::<usize>(r, 1)?)),
-    )?;
-    Ok(total >= MAX_FLOW_SECRET_PENDING_TOTAL || install >= MAX_FLOW_SECRET_PENDING_PER_INSTALL)
 }
 
 pub(in crate::store) struct FlowBindingSubject<'a> {

@@ -204,6 +204,7 @@ impl EncryptedStore {
         expire_bot_grant_proposals(tx, now)?;
         let declined = keep_declined(tx, bot.app_id, &names)?;
         mark_dropped(tx, bot.app_id, &names)?;
+        join::note_left_out(tx, bot.app_id, |repo| names.contains_key(repo))?;
         let inventory =
             fleet_inventory_for(&records, &fleet, now.try_into().map_err(|_| invalid())?)?;
         let mut statuses = Vec::with_capacity(input.repos.len());

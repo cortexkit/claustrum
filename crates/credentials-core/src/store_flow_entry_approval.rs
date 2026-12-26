@@ -7,9 +7,8 @@ use crate::agent_secret::{
 };
 use crate::store::fleet_records::secrets::permission_mode_is_fleet;
 use crate::store::flow_entries::{
-    clean_flow_requests, flow_request_limit_reached, valid_connect_ref, valid_token_scope_method,
-    EntryChoice, EntryFlowError, EntryPin, FlowBindingSubject, FlowProvider, GrantSource,
-    TOKEN_SCOPE_MAX_ENTRY_BYTES,
+    clean_flow_requests, valid_connect_ref, valid_token_scope_method, EntryChoice, EntryFlowError,
+    EntryPin, FlowBindingSubject, FlowProvider, GrantSource, TOKEN_SCOPE_MAX_ENTRY_BYTES,
 };
 use crate::store::flow_entry_release::local_grant_serves;
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
@@ -459,7 +458,7 @@ fn entry_pending(
     if let Some((id, ..)) = prior {
         tx.execute("DELETE FROM flow_entry_requests WHERE request_id=?1", [&id])?;
     }
-    if flow_request_limit_reached(tx, &request.flow.install_id, "")? {
+    if store.flow_request_limit_reached(tx, &request.flow.install_id, "")? {
         return Ok(Err(SecretError::PendingLimit.into()));
     }
     let id =

@@ -598,6 +598,9 @@ impl FleetRecordTransaction<'_, '_> {
         Ok(true)
     }
 
+    /// Whether a local connection of this flow holds the name or the provider: a grant, or with
+    /// `pending_at` also a request that waits for its approval at that time. A request for a key
+    /// that was replaced since can't be approved, so it holds nothing.
     pub(crate) fn connection_holds_fence(
         &self,
         flow: &FlowIdentity,
@@ -606,18 +609,41 @@ impl FleetRecordTransaction<'_, '_> {
         pending_at: Option<i64>,
     ) -> rusqlite::Result<bool> {
         let version = sql_i64(flow.version)?;
-        self.tx.query_row(
+        let granted: bool = self.tx.query_row(
             "SELECT EXISTS (
                  SELECT 1 FROM flow_entry_grants WHERE connect_ref IS NOT NULL AND flow_install_id = ?1
                    AND (name = ?2 OR (provider = ?3 AND flow_id = ?4 AND flow_version = ?5 AND flow_code_hash = ?6))
-                 UNION ALL
-                 SELECT 1 FROM flow_entry_requests
-                   WHERE (connect_ref IS NOT NULL OR bound_connect_ref IS NOT NULL) AND flow_install_id = ?1
-                   AND consumed = 0 AND request_expires_at_ms > ?7
-                   AND (name = ?2 OR (provider = ?3 AND flow_id = ?4 AND flow_version = ?5 AND flow_code_hash = ?6))
-             )", params![flow.install_id, name, provider, flow.flow_id, version, flow.code_hash, pending_at],
+             )", params![flow.install_id, name, provider, flow.flow_id, version, flow.code_hash],
             |r| r.get(0),
-        )
+        )?;
+        let Some(now) = pending_at.filter(|_| !granted) else {
+            return Ok(granted);
+        };
+        let mut requests = self.tx.prepare(
+            "SELECT credential_id, incarnation, fingerprint, replaced FROM flow_entry_requests
+               WHERE (connect_ref IS NOT NULL OR bound_connect_ref IS NOT NULL) AND flow_install_id = ?1
+               AND consumed = 0 AND request_expires_at_ms > ?7
+               AND (name = ?2 OR (provider = ?3 AND flow_id = ?4 AND flow_version = ?5 AND flow_code_hash = ?6))",
+        )?;
+        let mut rows = requests.query(params![
+            flow.install_id,
+            name,
+            provider,
+            flow.flow_id,
+            version,
+            flow.code_hash,
+            now
+        ])?;
+        while let Some(row) = rows.next()? {
+            let replaced = match EntryPin::read_optional(row, 0)? {
+                Some(pin) => self.store.flow_pin_is_replaced(self.tx, &pin)?,
+                None => false,
+            };
+            if !replaced {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     pub(crate) fn accepted_secret_use(

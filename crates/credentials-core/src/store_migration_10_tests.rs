@@ -1709,6 +1709,10 @@ fn remove_grant_revocation_additions(tables: &mut TableRows) {
     ] {
         assert_eq!(tables.remove(table), Some(vec![]), "{table}");
     }
+    // A later step marks which local grants cover signing in. None from before does.
+    for row in tables.get_mut("secret_grants").unwrap() {
+        assert_eq!(row.pop(), Some(Value::Integer(0)));
+    }
     // These stores hold credential grants made at the command line.
     for (table, origin) in [
         ("read_grants", "operator"),
@@ -2902,6 +2906,7 @@ fn the_new_tables_carry_the_columns_defaults_and_nullability_the_schema_declares
                 column("session_epoch", "INTEGER", false, None, false),
                 column("settlement_destination", "TEXT", false, None, false),
                 column("provenance", "TEXT", true, Some("'legacy_unproved'"), false),
+                column("sign_in", "INTEGER", true, Some("0"), false),
             ],
         ),
         (

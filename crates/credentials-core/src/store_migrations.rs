@@ -1474,6 +1474,10 @@ pub(super) const MIGRATIONS: &[Migration] = &[
         version: super::BOUND_CONNECT_REF_SCHEMA_VERSION,
         statements: include_str!("bound_connect_ref.sql"),
     },
+    Migration {
+        version: super::SECRET_GRANT_SIGN_IN_SCHEMA_VERSION,
+        statements: include_str!("secret_grant_sign_in.sql"),
+    },
 ];
 
 /// The newest store migration THIS BINARY knows how to apply.

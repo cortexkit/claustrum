@@ -480,11 +480,73 @@ fn a_failed_page_cursor_write_rolls_back_outcomes_then_the_same_page_can_commit(
         store.apply_access_answers_page(19, 19, false, &[], || NOW),
         Err(SecretError::StoreError)
     );
-    assert_eq!(
-        store.apply_access_answers_page(19, 18, true, &[], || NOW),
-        Err(SecretError::StoreError)
-    );
     assert_eq!(store.access_answers_cursor(), Ok(19));
+}
+
+#[test]
+fn an_empty_last_page_behind_the_position_lowers_it_and_answers_read_twice_change_nothing() {
+    let (_root, store) = rig("card-feed-earlier-copy", 19);
+    enable_desktop_confirm(&store);
+    let declined = request(&store, KEY, &grant("test-declined"), NOW);
+    let open = request(&store, OTHER_KEY, &grant("test-open"), NOW);
+    for (filing, card) in [(&declined, "card-A"), (&open, "card-B")] {
+        store
+            .record_access_filing(&filing.request_id, card, || NOW)
+            .unwrap();
+    }
+    let bytes = statement(&declined);
+    let answer = || [settled("card-A", &bytes, true)];
+    store
+        .apply_access_answers_page(0, 900, true, &answer(), || NOW)
+        .unwrap();
+    let ended = card(&store, &declined.request_id);
+    assert_eq!(
+        ended,
+        ("refused".into(), "closed".into(), Some("card-A".into()))
+    );
+
+    // Only an empty last page says that Approvals has nothing behind its cursor.
+    for (cursor, is_final, records) in [
+        (500, true, &answer()[..]),
+        (500, false, &[][..]),
+        (-1, true, &[][..]),
+    ] {
+        assert_eq!(
+            store.apply_access_answers_page(900, cursor, is_final, records, || NOW),
+            Err(SecretError::StoreError)
+        );
+        assert_eq!(store.access_answers_cursor(), Ok(900));
+    }
+    store
+        .apply_access_answers_page(900, 500, true, &[], || NOW)
+        .unwrap();
+    assert_eq!(store.access_answers_cursor(), Ok(500));
+
+    // The same answer once more, and the first answer after the earlier copy.
+    let other = statement(&open);
+    store
+        .apply_access_answers_page(
+            500,
+            502,
+            true,
+            &[
+                settled("card-A", &bytes, true),
+                settled("card-A", &bytes, false),
+                settled("card-B", &other, true),
+            ],
+            || NOW,
+        )
+        .unwrap();
+    assert_eq!(card(&store, &declined.request_id), ended);
+    assert_eq!(extra(&store, &declined.request_id, "card-A"), None);
+    assert_card(
+        &store,
+        &open.request_id,
+        "refused",
+        "closed",
+        Some("card-B"),
+    );
+    assert_eq!(store.access_answers_cursor(), Ok(502));
 }
 
 fn enrollment_request(store: &EncryptedStore) -> (String, AdminOpBody) {

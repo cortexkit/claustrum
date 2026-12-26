@@ -1,8 +1,8 @@
 repository=https://github.com/cortexkit/callosum
-tag=paired-devices-vectors-v8.0
-commit=23627cdacd5b9ea1fa345668d57b4b2ccf61869f
-path=test-vectors/paired-devices-v8
-sha256=f83277825a37ca4484ff46d0fe524d66a3d1357fab984bc0e454e4fa9770b22b  SHA256SUMS
+tag=paired-devices-vectors-v9.0
+commit=b096063a05c14e33655f7f45da75da0812f928c8
+path=test-vectors/paired-devices-v9
+sha256=42183d3666be7626adcd8b4c10c922ecfece3768629ed8a1aa7a61611685b2c1  SHA256SUMS
 
 Vault reader: a phone row's attested_by says which proof of the genuine app
 Callosum accepted. android_key makes the row's approval key the only one the
@@ -24,3 +24,8 @@ replace the locally registered key.
 self.removed_from_account is true while this computer was removed from its account,
 and absent otherwise. The vault then lets no permission count that is shared with the
 person's other computers; any other value refuses the entire reply.
+
+returned lists the removals that are over: the account let the computer in anew and it
+is paired here again. Each entry ends that removal and older ones in the vault, so the
+computer gets the fleet's key again. Nothing else ends a removal, not even a roster
+that lists the computer without a tombstone. A malformed list refuses the entire reply.

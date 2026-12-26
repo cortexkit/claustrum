@@ -798,6 +798,43 @@ mod tests {
     }
 
     #[test]
+    fn a_removal_ends_only_with_the_notice_that_names_the_return() {
+        let paired: Value = serde_json::from_slice(include_bytes!(
+            "../../../credentials-module/tests/fixtures/callosum/paired-devices-v9/cases.json"
+        ))
+        .unwrap();
+        let cases = paired["cases"].as_array().unwrap();
+        let watch = cases.iter().find(|case| case["name"] == "returned_watch");
+        let notices = watch.unwrap()["notices"].as_array().unwrap();
+        let (_root, store, conn) = removal_store("returned-watch");
+        let pending = PendingRemovals::default();
+        let id = |notice: &Value| notice["removal_id"].as_str().unwrap().to_owned();
+        let first = id(&notices[1]["tombstones"][0]);
+        let second = id(&notices[4]["tombstones"][0]);
+        assert_ne!(first, second);
+        let recorded: Vec<_> = notices
+            .iter()
+            .map(|notice| {
+                let snapshot = check_snapshot(notice).unwrap();
+                pending.record(&store, snapshot.tombstones);
+                pending.end(&store, &snapshot.returned).unwrap();
+                [&first, &second].map(|id| recorded_fleet(&conn, id).is_some())
+            })
+            .collect();
+        assert_eq!(
+            recorded,
+            [
+                [false, false],
+                [true, false],
+                // In the account again, but not paired here yet: the removal stays.
+                [true, false],
+                [false, false],
+                [false, true],
+            ]
+        );
+    }
+
+    #[test]
     fn returned_is_read_strictly_and_a_tombstone_wins() {
         let decode = |tombstones: Value, returned: Value| {
             check_snapshot(&json!({

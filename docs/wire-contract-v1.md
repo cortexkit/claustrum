@@ -10390,7 +10390,7 @@ For verification, startup, a key change and a retry, the vault calls
 first supplies `devices` rows identified by `class`, `fingerprint` and
 `pairing_id`; approval-key rows carry `approval_key_fingerprint`,
 `approval_key_source`, `fleet_records`, `fleet_since_ms` and optional
-`vouched_by`. The vault accepts paired-devices v7 (and older replies). `attested_by`
+`vouched_by`. The vault accepts paired-devices v9 (and older replies). `attested_by`
 on a `phone` row does not change which keys count for fleet verification.
 The object `self` names this computer: `{"static_public_key_hex": "…"}`. While the account
 service says that this computer was removed from the person's account, `self` also has

@@ -1234,13 +1234,6 @@ fn read_recovery_stdin(input: &mut [u8]) -> Result<&[u8], CliError> {
     Ok(&input[..len])
 }
 
-fn strip_stdin_line_ending(input: &[u8]) -> &[u8] {
-    match input {
-        [text @ .., b'\r', b'\n'] | [text @ .., b'\n'] => text,
-        text => text,
-    }
-}
-
 fn read_piped_recovery_input(file: Option<ExportFile>) -> Result<RecoveryKey, CliError> {
     let invalid = RecoveryRefusal::RecoveryInputInvalid;
     // Reserve one extra byte to detect over-limit input before stripping or parsing.
@@ -1249,7 +1242,7 @@ fn read_piped_recovery_input(file: Option<ExportFile>) -> Result<RecoveryKey, Cl
     if input.is_empty() || input.len() > MAX_RECOVERY_STDIN_BYTES {
         return Err(invalid.into());
     }
-    let text = std::str::from_utf8(strip_stdin_line_ending(input)).map_err(|_| invalid)?;
+    let text = std::str::from_utf8(crate::line_end::cut_bytes(input)).map_err(|_| invalid)?;
     match file {
         Some(file) => file
             .open(&Secret::new(text.to_owned()))
@@ -1273,7 +1266,7 @@ fn open_passkey_input(file: &PasskeyFile) -> Result<RecoveryKey, CliError> {
     const ENCODED_BYTES: usize = 43;
     // The longest valid input ends in CRLF; one more byte detects a trailing byte.
     let mut input = Secret::new([0; ENCODED_BYTES + 3]).into_inner();
-    let encoded = strip_stdin_line_ending(read_recovery_stdin(&mut input[..])?);
+    let encoded = crate::line_end::cut_bytes(read_recovery_stdin(&mut input[..])?);
     let invalid = RecoveryRefusal::RecoveryInputInvalid;
     let mut decoded = Secret::new([0; 32]).into_inner();
     if encoded.len() != ENCODED_BYTES
@@ -1323,8 +1316,6 @@ struct HiddenRecoveryInput {
     stdin: io::StdinLock<'static>,
     #[cfg(unix)]
     _echo: super::browser_login::HiddenPaste,
-    #[cfg(not(unix))]
-    term: console::Term,
 }
 
 impl HiddenRecoveryInput {
@@ -1344,16 +1335,8 @@ impl HiddenRecoveryInput {
         #[cfg(not(unix))]
         {
             let _ = unreadable;
-            let err = console::Term::stderr();
-            let out = console::Term::stdout();
-            let term = if err.is_term() {
-                err
-            } else if out.is_term() {
-                out
-            } else {
-                return Err(RecoveryRefusal::NeedsTerminal.into());
-            };
-            Ok(Self { term })
+            crate::console_input::output().map_err(|_| RecoveryRefusal::NeedsTerminal)?;
+            Ok(Self {})
         }
     }
 
@@ -1365,8 +1348,8 @@ impl HiddenRecoveryInput {
         let bytes = io::BufRead::read_line(&mut self.stdin, line)?;
         #[cfg(not(unix))]
         let bytes = {
-            *line = self.term.read_secure_line()?;
-            // The console reader strips the line ending; an empty line is not EOF.
+            crate::console_input::read_hidden_line(line)?;
+            // The reader leaves out the line ending; an empty line is not EOF.
             line.len() + 1
         };
         writeln!(stderr)?;
@@ -1386,12 +1369,8 @@ impl HiddenRecoveryInput {
         {
             return Err(unreadable.into());
         }
-        if password.ends_with('\n') {
-            password.pop();
-            if password.ends_with('\r') {
-                password.pop();
-            }
-        }
+        let len = crate::line_end::cut(&password).len();
+        password.truncate(len);
         Ok(Secret::new(std::mem::take(&mut *password)))
     }
 }

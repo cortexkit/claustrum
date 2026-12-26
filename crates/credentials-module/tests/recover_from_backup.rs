@@ -1053,10 +1053,8 @@ mod success {
         /// observable from outside without any test hook in the shipped program.
         #[test]
         fn terminal_confirm_wraps_only_approved_restore_and_is_gone_before_output() {
-            if subc_os::effective_uid() == 0 {
-                eprintln!("SKIPPING: terminal_confirm does not arm an agent for root");
-                return;
-            }
+            // Root is never asked, so nothing may touch its terminal at any time.
+            let is_asked = subc_os::effective_uid() != 0;
             let temp = common::tmp_root("backup-terminal-confirm");
             let root = temp.canonicalize().unwrap().join("private");
             create_private_directory_exclusive(&root).unwrap();
@@ -1190,8 +1188,8 @@ mod success {
                 assert_eq!(observed.echo_on_at_real_request, Some(true));
                 assert_eq!(observed.real_restore_requests, 1);
             }
-            assert!(
-                echo_on_while_warning_printing,
+            assert_eq!(
+                echo_on_while_warning_printing, is_asked,
                 "terminal confirm guard must be dropped (restoring echo) before warnings print"
             );
             assert_eq!(status.unwrap().code(), Some(0));

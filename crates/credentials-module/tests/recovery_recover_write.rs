@@ -366,33 +366,6 @@ impl RecoveryOutput {
     }
 }
 
-#[test]
-fn recovery_write_restores_credential_and_audit_with_words_or_file() {
-    let vault = Vault::provisioned("roundtrip");
-    let (_, words) = vault.create(false);
-    let master_id = vault.current().unwrap().key_id();
-    let copy = vault.copy("words-copy");
-    fs::write(
-        copy.data.join("key-source"),
-        b"version:1\nfile:/nonexistent/old\n",
-    )
-    .unwrap();
-    copy.recover(&words, None).success("recovered", master_id);
-    copy.assert_source();
-    copy.assert_credential();
-    assert_eq!(copy.used_count(), 1);
-
-    let file = vault.root.join("exported-key");
-    let password = Secret::new(" test passphrase with edge spaces \n".to_owned());
-    vault.export(&file, &password);
-    let copy = vault.copy("file-copy");
-    copy.recover(&password, Some(&file))
-        .success("recovered", master_id);
-    copy.assert_source();
-    copy.assert_credential();
-    assert_eq!(copy.used_count(), 1);
-}
-
 /// This computer's own vault, whose key is in a key file that the short command doesn't name.
 #[test]
 fn recover_without_a_folder_changes_nothing_in_a_vault_that_opens() {

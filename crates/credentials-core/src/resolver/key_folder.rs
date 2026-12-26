@@ -160,3 +160,38 @@ fn remove_if_present(path: &Path) -> Result<(), MasterKeyError> {
         _ => Ok(()),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_support::TestTempDir;
+
+    #[test]
+    fn a_folder_or_file_of_another_account_is_refused() {
+        let root = TestTempDir::new(format!("key-folder-owner-{}", std::process::id()));
+        // Only an administrator can give files away. Everybody else finds the
+        // administrator's own on every system.
+        let (folder, file) = if rustix::process::geteuid().is_root() {
+            let (folder, file) = (root.join("folder"), root.join("file"));
+            std::fs::create_dir(&folder).unwrap();
+            std::fs::write(&file, b"key").unwrap();
+            for path in [&folder, &file] {
+                std::os::unix::fs::chown(path, Some(1), None).unwrap();
+            }
+            (folder, file)
+        } else {
+            ("/".into(), "/etc/passwd".into())
+        };
+        let folder = KeyFolder { path: folder };
+        let refusals = [
+            folder.read("key", 1).err(),
+            folder.replace("key", b"key").err(),
+            folder.remove("key").err(),
+            open_checked_key_file(&file).err(),
+        ];
+        for refusal in refusals {
+            let refusal = refusal.expect("it belongs to another account").to_string();
+            assert!(refusal.contains("is owned by uid"), "{refusal}");
+        }
+    }
+}

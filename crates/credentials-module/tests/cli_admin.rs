@@ -10292,6 +10292,48 @@ fn secret_this_computer_only_marks_on_put_or_later_and_list_shows_the_mark() {
     assert!(String::from_utf8_lossy(&local.stderr).contains("does not apply to a local program"));
 }
 
+#[cfg(windows)]
+#[test]
+fn secret_put_says_when_other_accounts_can_read_the_material_file() {
+    use subc_os::windows_acl::test_support::apply_sddl;
+    let vault = GrantCliVault::new("secret-put-open-file");
+    vault.bootstrap();
+    let hint = "Other people with an account on this computer can read the file you gave. \
+                The secret is saved, so delete that file.";
+    for (name, access, said) in [
+        ("private-key", None, false),
+        ("open-key", Some("D:P(A;;FR;;;WD)"), true),
+        // A rule with a condition: nobody can tell from it alone who gets access.
+        (
+            "unclear-key",
+            Some("D:P(XA;;FR;;;WD;(Member_of {SID(BA)}))(A;;FR;;;WD)"),
+            false,
+        ),
+    ] {
+        let file = vault.root.join(name);
+        subc_os::windows_acl::create_private_file(&file).unwrap();
+        std::fs::write(&file, MATERIAL_CANARY).unwrap();
+        if let Some(access) = access {
+            apply_sddl(&file, access, false).unwrap();
+        }
+        let put = vault.run(&[
+            "secret",
+            "put",
+            name,
+            "--kind",
+            "api-key",
+            "--host",
+            "x.test",
+            "--material-file",
+            file.to_str().unwrap(),
+        ]);
+        let stderr = String::from_utf8_lossy(&put.stderr);
+        assert!(put.status.success(), "{name}: {stderr}");
+        assert_eq!(stderr.contains(hint), said, "{name}: {stderr}");
+        assert!(!stderr.contains(MATERIAL_CANARY), "{name}: {stderr}");
+    }
+}
+
 #[test]
 fn secret_put_refuses_a_material_file_that_is_not_0600_or_is_malformed_without_naming_its_content()
 {

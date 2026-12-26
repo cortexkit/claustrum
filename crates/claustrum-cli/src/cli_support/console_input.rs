@@ -1,4 +1,5 @@
-//! The only reader of the Windows console from a browser sign-in until the command ends.
+//! The only reader of the Windows console for browser sign-ins, the question after them
+//! and everything that is typed without being shown.
 //!
 //! A read of the console can't be interrupted. When the browser finishes a sign-in, the
 //! read that waited for a pasted code therefore stays behind and takes the next key. A
@@ -6,9 +7,10 @@
 //! answer twice. So one thread reads single keys, one only when somebody asks for it, and
 //! whoever asks next gets the key that the waiting read brings.
 //!
-//! Nothing here shows what is typed; each caller decides that. A hidden prompt from another
-//! library must not follow a browser sign-in: it would lose its first key to the waiting
-//! read. It has to take its keys from here instead.
+//! Nothing here shows what is typed; each caller decides that. Hidden prompts don't use
+//! the `console` library's own line reader, for two reasons: after a browser sign-in it
+//! would lose its first key to the waiting read, and it ignores Backspace, so a corrected
+//! typing mistake would stay in the password without a sign.
 
 use std::io;
 use std::sync::mpsc::{channel, Sender};
@@ -85,20 +87,78 @@ pub(crate) struct HiddenLine {
 impl HiddenLine {
     /// A caller that stops waiting can call this again and goes on with the same line.
     pub(crate) async fn read(&mut self) -> io::Result<String> {
-        loop {
-            match next_key().await? {
-                Key::Enter => {
-                    output()?.write_line("")?;
-                    return Ok(std::mem::take(&mut self.typed));
-                }
-                Key::Backspace => {
-                    self.typed.pop();
-                }
-                Key::Char(typed) => self.typed.push(typed),
-                _ => {}
-            }
+        while type_key(&mut self.typed, next_key().await?) {}
+        output()?.write_line("")?;
+        Ok(std::mem::take(&mut self.typed))
+    }
+}
+
+/// Add a key to a line that isn't shown. False when the key ended the line.
+fn type_key(line: &mut String, key: Key) -> bool {
+    match key {
+        Key::Enter => return false,
+        Key::Backspace => {
+            line.pop();
+        }
+        Key::Char(typed) => line.push(typed),
+        // Words copied from a table have tabs between them.
+        Key::Tab => line.push('\t'),
+        _ => {}
+    }
+    true
+}
+
+/// Add one typed line to `line`, without its end and without showing anything, also no
+/// line break.
+pub(crate) fn read_hidden_line(line: &mut String) -> io::Result<()> {
+    // Some callers already run in an async command, where this thread can't wait for a
+    // second runtime.
+    std::thread::scope(|scope| {
+        scope
+            .spawn(|| {
+                crate::tokio_block_on(async {
+                    while type_key(line, next_key().await?) {}
+                    Ok::<(), io::Error>(())
+                })
+            })
+            .join()
+            .unwrap_or_else(|_| Err(io::Error::other("the console reader ended")))
+    })
+}
+
+/// `dialoguer::Password`, drawn the same way, but answered with keys from this module's
+/// reader.
+pub(crate) fn password(
+    theme: &dyn Theme,
+    prompt: &str,
+    allow_empty: bool,
+) -> dialoguer::Result<String> {
+    let term = Term::stderr();
+    if !term.is_term() {
+        return Err(io::Error::new(io::ErrorKind::NotConnected, "not a terminal").into());
+    }
+    let mut text = String::new();
+    theme
+        .format_password_prompt(&mut text, prompt)
+        .map_err(io::Error::other)?;
+    let mut value = String::new();
+    let mut lines = 0;
+    loop {
+        term.write_str(&text)?;
+        read_hidden_line(&mut value)?;
+        term.write_line("")?;
+        lines += 1;
+        if allow_empty || !value.is_empty() {
+            break;
         }
     }
+    let mut done = String::new();
+    theme
+        .format_password_prompt_selection(&mut done, prompt)
+        .map_err(io::Error::other)?;
+    term.clear_last_lines(lines)?;
+    term.write_line(&done)?;
+    Ok(value)
 }
 
 /// `dialoguer::Confirm` with No as the default, drawn the same way, but answered with keys
@@ -129,4 +189,35 @@ pub(crate) fn confirm(question: &str) -> dialoguer::Result<bool> {
     })?)?;
     term.show_cursor()?;
     Ok(yes)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn typed(keys: &[Key]) -> (String, usize) {
+        let mut line = String::new();
+        let read = keys
+            .iter()
+            .take_while(|key| type_key(&mut line, (*key).clone()))
+            .count();
+        (line, read)
+    }
+
+    #[test]
+    fn a_hidden_line_takes_back_a_whole_character_and_keeps_tabs() {
+        use Key::*;
+        let keys = [
+            Backspace,
+            Char('a'),
+            Char('ü'),
+            Backspace,
+            ArrowLeft,
+            Tab,
+            Char('€'),
+            Enter,
+            Char('x'),
+        ];
+        assert_eq!(typed(&keys), ("a\t€".into(), 7));
+    }
 }

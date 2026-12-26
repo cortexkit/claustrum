@@ -266,8 +266,7 @@ fn permissions(vault: &Path, deadline: Instant) -> Result<Option<Finding>, Local
     #[cfg(unix)]
     let summary = "Other accounts on this computer can read the Credential Vault's data folder or files. Run `chmod -R go-rwx` on the folder shown so only you can read them.";
     #[cfg(windows)]
-    let summary =
-        "Other accounts on this computer can open the Credential Vault's data folder or files.";
+    let summary = "Other accounts on this computer can open the Credential Vault's data folder or files. In the Properties of what is shown, under Security and Advanced, turn off inheritance and keep only your access.";
     Ok(Some(finding(
         "data.permissions",
         Severity::Warning,

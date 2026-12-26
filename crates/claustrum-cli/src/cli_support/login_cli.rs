@@ -787,9 +787,8 @@ fn cmd_other_api_key_login(
     };
     println!("{}", api_key_login::NO_FREE_CHECK_MESSAGE);
     let name = choice.key.name();
-    let key = dialoguer::Password::new()
-        .with_prompt(format!("Enter API key for {name}"))
-        .interact()
+    let prompt = format!("Enter API key for {name}");
+    let key = super::browser_login::password(&dialoguer::theme::SimpleTheme, &prompt, false)
         .map_err(|e| CliError::Io(format!("reading API key: {e}")))?;
     let record = VaultRecord::new_static(
         CredentialKind::ApiKey,
@@ -833,7 +832,10 @@ fn cmd_gateway_login(global: &GlobalArgs, args: &[String]) -> Result<Option<Stri
         gateway_login_vendors, normalize_gateway_base_url, normalize_gateway_header_name,
         sort_gateway_headers, validate_gateway_settings, GatewayAuth, GatewaySettings,
     };
-    use dialoguer::{theme::ColorfulTheme, Confirm, Input, Password, Select};
+    use dialoguer::{
+        theme::{ColorfulTheme, SimpleTheme},
+        Confirm, Input, Select,
+    };
 
     if !args.is_empty() {
         return Err(CliError::Usage(
@@ -951,9 +953,7 @@ fn cmd_gateway_login(global: &GlobalArgs, args: &[String]) -> Result<Option<Stri
         }
     };
     println!("{}", api_key_login::NO_FREE_CHECK_MESSAGE);
-    let key = Password::new()
-        .with_prompt("Enter gateway API key")
-        .interact()
+    let key = super::browser_login::password(&SimpleTheme, "Enter gateway API key", false)
         .map_err(|e| CliError::Io(format!("reading gateway API key: {e}")))?;
     println!("Credential: {id}");
     println!("Base URL: {}", settings.base_url);
@@ -1207,7 +1207,6 @@ pub(super) fn cmd_login(global: &GlobalArgs, args: &[String]) -> Result<Option<S
         let key = if let Some(path) = optional(args, "--payload-file") {
             super::credential_cli::read_key_file(&path)?
         } else {
-            use dialoguer::Password;
             let note = if put_prompt::is_terminal() && !has_flag(args, "--json") {
                 p.note()
             } else {
@@ -1220,9 +1219,7 @@ pub(super) fn cmd_login(global: &GlobalArgs, args: &[String]) -> Result<Option<S
                 "Enter API key for {} ({}; dashboard: {})",
                 p.display_name, p.placeholder, p.dashboard_url
             );
-            Password::new()
-                .with_prompt(prompt)
-                .interact()
+            super::browser_login::password(&dialoguer::theme::SimpleTheme, &prompt, false)
                 .map_err(|e| CliError::Io(format!("reading API key: {e}")))?
         };
 

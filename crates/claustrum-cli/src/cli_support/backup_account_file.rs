@@ -33,10 +33,7 @@ pub(crate) fn read_account_file(path: &Path) -> Result<BackupAccount, RecoveryRe
         return Err(invalid);
     }
     let jwt = std::str::from_utf8(&bytes).map_err(|_| invalid)?;
-    let jwt = jwt
-        .strip_suffix("\r\n")
-        .or_else(|| jwt.strip_suffix('\n'))
-        .unwrap_or(jwt);
+    let jwt = crate::line_end::cut(jwt);
     let account_bytes = account_bytes(jwt).ok_or(invalid)?;
     Ok(BackupAccount {
         account_id: format!("{:032x}", u128::from_be_bytes(account_bytes)),

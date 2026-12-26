@@ -391,6 +391,21 @@ pub(crate) fn confirm(question: &str) -> dialoguer::Result<bool> {
     crate::console_input::confirm(question)
 }
 
+/// Ask for a value that isn't shown while it is typed.
+pub(crate) fn password(
+    theme: &dyn dialoguer::theme::Theme,
+    prompt: &str,
+    allow_empty: bool,
+) -> dialoguer::Result<String> {
+    #[cfg(unix)]
+    return dialoguer::Password::with_theme(theme)
+        .with_prompt(prompt)
+        .allow_empty_password(allow_empty)
+        .interact();
+    #[cfg(not(unix))]
+    crate::console_input::password(theme, prompt, allow_empty)
+}
+
 /// Why nothing can be pasted, although the input is a console: Windows needs one of the
 /// outputs to be a console, too.
 fn unreadable_console() -> Option<std::io::Error> {

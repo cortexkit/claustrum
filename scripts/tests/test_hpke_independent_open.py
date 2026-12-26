@@ -2,10 +2,11 @@
 
 `scripts/hpke-independent-open.py` opens that reply with a from-the-RFC Auth-mode
 receiver built on the `cryptography` package, not on the Rust `hpke` crate the vault
-seals with. It needs that package, so this test skips (and says so) where it is
-missing rather than failing an environment that cannot run it.
+seals with. Without that package the test is skipped on a developer's computer. CI installs
+it, and there a missing package is a failure: nobody would notice the skip.
 """
 import importlib.util
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -15,7 +16,7 @@ SCRIPT = Path(__file__).resolve().parents[1] / 'hpke-independent-open.py'
 HAVE_CRYPTOGRAPHY = importlib.util.find_spec('cryptography') is not None
 
 
-@unittest.skipUnless(HAVE_CRYPTOGRAPHY, 'the cryptography package is not installed')
+@unittest.skipUnless(HAVE_CRYPTOGRAPHY or os.environ.get('CI'), 'the cryptography package is not installed')
 class IndependentHpkeOpen(unittest.TestCase):
     def load(self):
         spec = importlib.util.spec_from_file_location('hpke_independent_open', SCRIPT)

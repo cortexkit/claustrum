@@ -101,7 +101,7 @@ pub fn cmd_module_secret(global: &GlobalArgs, args: &[String]) -> Result<(), Cli
             std::io::stdin()
                 .read_line(&mut answer)
                 .map_err(|e| CliError::Io(e.to_string()))?;
-            if answer.trim_end_matches(['\r', '\n']) != expected {
+            if crate::line_end::cut(&answer) != expected {
                 return Err(CliError::Usage(
                     "confirmation does not match module:name".into(),
                 ));

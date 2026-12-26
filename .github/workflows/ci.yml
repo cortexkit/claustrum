@@ -295,7 +295,13 @@ jobs:
       - name: Script contracts
         if: matrix.checks && runner.os != 'Windows'
         timeout-minutes: 5
-        run: python3 -m unittest discover -s scripts/tests -v
+        # The independent check of the vault's sealing needs `cryptography`. The system's
+        # Python may refuse new packages, so the tests get a Python of their own.
+        run: |
+          python3 -m venv "$RUNNER_TEMP/script-tests"
+          export PATH="$RUNNER_TEMP/script-tests/bin:$PATH"
+          python3 -m pip install --quiet cryptography==46.0.4
+          python3 -m unittest discover -s scripts/tests -v
 
       # Cargo now keeps a package's builds in `build/<package>/<hash>`. Versions of this action
       # before 2.9 cut such a name at its last hyphen and deleted the package before saving, and

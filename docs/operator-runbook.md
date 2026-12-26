@@ -1029,7 +1029,8 @@ ck auth secret revoke --grant-id <grant-id>
 ck auth secret delete ops-github
 ```
 
-**Material never comes from a flag.** `--material-file` must be mode `0600`, and its
+**Material never comes from a flag.** On macOS and Linux `--material-file` must be mode
+`0600`. Windows accepts any file and, after saving, says when other accounts can read it. Its
 content is the deposit plaintext: the key bytes for an API key, or three lines (username,
 password, optional `otpauth://totp/...`) for a login — the same layout a phone deposit
 carries, checked by the same validator. Without the flag, `put` prompts on stdin instead.

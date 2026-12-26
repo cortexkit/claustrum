@@ -151,10 +151,7 @@ fn read_line(mut input: impl Read) -> Result<Secret<String>, CliError> {
             Err(error) => return Err(CliError::Io(format!("cannot read the password: {error}"))),
         }
     }
-    let text = match &line[..len] {
-        [text @ .., b'\r', b'\n'] | [text @ .., b'\n'] => text,
-        text => text,
-    };
+    let text = crate::line_end::cut_bytes(&line[..len]);
     if text.len() > MAX_PASSWORD_LINE_BYTES {
         return Err(CliError::Usage("the password line is too long".into()));
     }

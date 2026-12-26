@@ -239,7 +239,7 @@ fn data_permissions_names_the_entry_with_an_inherited_dacl() {
     let finding = get(&output, "data.permissions", Severity::Warning);
     assert_eq!(
         finding.summary(),
-        "Other accounts on this computer can open the Credential Vault's data folder or files."
+        "Other accounts on this computer can open the Credential Vault's data folder or files. In the Properties of what is shown, under Security and Advanced, turn off inheritance and keep only your access."
     );
     assert!(finding
         .evidence()

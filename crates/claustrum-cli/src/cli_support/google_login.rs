@@ -368,10 +368,12 @@ fn own_client_login(
             .with_prompt("OAuth app client ID")
             .interact_text()
             .map_err(|error| CliError::Io(error.to_string()))?;
-        let secret = dialoguer::Password::new()
-            .with_prompt("OAuth app client secret")
-            .interact()
-            .map_err(|error| CliError::Io(error.to_string()))?;
+        let secret = browser_login::password(
+            &dialoguer::theme::SimpleTheme,
+            "OAuth app client secret",
+            false,
+        )
+        .map_err(|error| CliError::Io(error.to_string()))?;
         (Some((client_id, secret.into())), None)
     } else {
         let store = super::open_admin_store(global, true, None).map_err(|error| {

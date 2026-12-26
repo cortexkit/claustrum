@@ -216,12 +216,10 @@ impl RestoreRunContext {
         })
     }
 
-    #[allow(dead_code)] // Used by the store's restore receipt lookup.
     pub(crate) fn restore_run_id(&self) -> &str {
         self.run_id.0.expose()
     }
 
-    #[allow(dead_code)] // Used by the store's restore receipt comparison and insert.
     pub(crate) fn receipt_binding(&self) -> &[u8; 32] {
         self.binding.expose()
     }

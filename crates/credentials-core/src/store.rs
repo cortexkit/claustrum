@@ -152,6 +152,8 @@ const LOST_CARDS_SCHEMA_VERSION: u32 = 95;
 const FLEET_RECORD_ARRIVALS_SCHEMA_VERSION: u32 = 96;
 /// The last attempt to read a local GitHub Copilot login's quota.
 const COPILOT_USAGE_SCHEMA_VERSION: u32 = 97;
+/// A durable result for each restore run that committed to this vault.
+const RESTORE_RECEIPTS_SCHEMA_VERSION: u32 = 98;
 #[path = "store_copilot_usage.rs"]
 mod copilot_usage;
 pub use copilot_usage::CopilotUsageTarget;
@@ -2134,6 +2136,10 @@ impl<'a> AuthEventPrincipal<'a> {
 #[cfg(test)]
 #[path = "store_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "store_restore_receipt_tests.rs"]
+mod restore_receipt_tests;
 
 #[cfg(test)]
 #[path = "store_sign_in_tests.rs"]

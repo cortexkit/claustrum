@@ -1494,6 +1494,14 @@ pub(super) const MIGRATIONS: &[Migration] = &[
         version: super::COPILOT_USAGE_SCHEMA_VERSION,
         statements: "ALTER TABLE credentials ADD COLUMN copilot_usage_attempt_ms INTEGER;",
     },
+    Migration {
+        version: super::RESTORE_RECEIPTS_SCHEMA_VERSION,
+        statements: "CREATE TABLE restore_receipts (
+            restore_run_id TEXT NOT NULL PRIMARY KEY,
+            binding BLOB NOT NULL,
+            summary BLOB NOT NULL
+        );",
+    },
 ];
 
 /// The newest store migration THIS BINARY knows how to apply.

@@ -1178,6 +1178,7 @@ fn migration_45_adds_only_an_empty_declaration_inventory_and_preserves_every_row
     remove_secret_permission_additions(&mut after);
     remove_sync_additions(&mut after);
     remove_fleet_record_and_charge_basis_additions(&mut after);
+    assert_eq!(after.remove("restore_receipts"), Some(vec![]));
     assert_eq!(after.remove("credential_token_ends"), Some(vec![]));
     assert_eq!(after.remove("stored_tokens"), Some(vec![]));
     assert_eq!(after.remove("flow_connect_bindings"), Some(vec![]));
@@ -1361,6 +1362,7 @@ fn migration_52_seeds_an_active_legacy_root_and_preserves_step_51_rows_on_a_copy
         remove_secret_permission_additions(&mut after);
         remove_sync_additions(&mut after);
         remove_fleet_record_and_charge_basis_additions(&mut after);
+        assert_eq!(after.remove("restore_receipts"), Some(vec![]));
         assert_eq!(after.remove("credential_token_ends"), Some(vec![]));
         assert_eq!(after.remove("stored_tokens"), Some(vec![]));
         assert_eq!(after.remove("flow_connect_bindings"), Some(vec![]));
@@ -1641,6 +1643,7 @@ fn migration_46_preserves_secret_rows_and_adds_only_nullable_local_use() {
     remove_secret_permission_additions(&mut after);
     remove_sync_additions(&mut after);
     remove_fleet_record_and_charge_basis_additions(&mut after);
+    assert_eq!(after.remove("restore_receipts"), Some(vec![]));
     assert_eq!(after.remove("credential_token_ends"), Some(vec![]));
     assert_eq!(after.remove("stored_tokens"), Some(vec![]));
     remove_access_request_additions(&mut after);

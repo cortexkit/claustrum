@@ -31,6 +31,8 @@ struct Script {
     missing: bool,
     /// The step writes this file while it runs.
     writes: Option<PathBuf>,
+    /// Another program writes this file once, just after the step has ended.
+    replaced: Option<PathBuf>,
 }
 
 struct Fake(Arc<Mutex<Script>>);
@@ -56,7 +58,11 @@ impl Step for Fake {
             (script.takes, answer.unwrap())
         };
         sleep(takes).await;
-        self.0.lock().unwrap().active -= 1;
+        let mut script = self.0.lock().unwrap();
+        script.active -= 1;
+        if let Some(path) = script.replaced.take() {
+            touch(&path);
+        }
         Some(Outcome {
             answer,
             stderr_bytes: 7,
@@ -304,12 +310,25 @@ async fn none_finished_and_cancelled_are_final_until_the_file_changes() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_file_that_the_step_writes_itself_is_no_new_request() {
+async fn a_file_that_the_step_writes_itself_is_looked_at_once_more_and_then_left() {
     let rig = Rig::new([Answer::Cancelled]);
     rig.script.lock().unwrap().writes = Some(rig.request());
     let _task = rig.start();
     sleep(HOUR).await;
-    assert_eq!(rig.runs().len(), 1);
+    assert_waits(&rig.runs(), &[LOOK_INTERVAL]);
+    assert_eq!(rig.states(), ["cancelled"]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_request_written_just_after_the_step_ended_the_old_one_is_finished_too() {
+    for answer in [Answer::None, Answer::Finished, Answer::Cancelled] {
+        let rig = Rig::new([answer, WAITING]);
+        rig.script.lock().unwrap().replaced = Some(rig.request());
+        let _task = rig.start();
+        sleep(25 * MINUTE).await;
+        assert_waits(&rig.runs(), &[LOOK_INTERVAL, 10 * MINUTE, 10 * MINUTE]);
+        assert_eq!(rig.states(), [answer.name(), "waiting"]);
+    }
 }
 
 #[tokio::test(start_paused = true)]

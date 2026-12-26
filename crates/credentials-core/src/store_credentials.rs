@@ -2717,7 +2717,7 @@ impl EncryptedStore {
                 return Ok(Err(error));
             }
             let sync = self.sync_local_before_tx(tx, SyncName::Credential(credential_id))?;
-            let Some(handles) = remove_credential_rows_tx(tx, credential_id)? else {
+            let Some(handles) = remove_credential_rows_tx(self, tx, credential_id)? else {
                 return Ok(Ok(None));
             };
             append_audit_tx(
@@ -2801,9 +2801,11 @@ fn record_frozen_app_report<'a>(
     Ok(())
 }
 
-/// Delete serving state without appending an audit entry or creating a local sync item.
-/// Callers enforce admission and write their own audit entry in the same transaction.
+/// Delete serving state, and end this computer's fleet permissions for the key, without
+/// appending an audit entry or creating a local sync item. Callers enforce admission and write
+/// their own audit entry in the same transaction.
 pub(super) fn remove_credential_rows_tx(
+    store: &EncryptedStore,
     tx: &rusqlite::Transaction<'_>,
     credential_id: &str,
 ) -> rusqlite::Result<Option<usize>> {
@@ -2824,6 +2826,14 @@ pub(super) fn remove_credential_rows_tx(
     }
     super::shared_copies::forget_lost_login_tx(tx, credential_id)?;
     super::fleet_records::secrets::invalidate_credential_pin(tx, credential_id)?;
+    // Not every caller knows this computer's machine id, so the revoke queue adds it before
+    // it hands the record over.
+    crate::fleet_record_guard::remove_deleted_credential_grants(
+        &super::fleet_records::FleetRecordTransaction::for_read(tx, store),
+        credential_id,
+        None,
+        u64::try_from(now_ms()).unwrap_or_default(),
+    )?;
     if sync::sync_schema_present(tx)? {
         tx.execute(
             "DELETE FROM sync_credential_labels WHERE credential_id = ?1",

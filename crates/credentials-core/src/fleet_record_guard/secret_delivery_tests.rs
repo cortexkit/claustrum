@@ -9,6 +9,8 @@ use serde_json::json;
 mod approvals_list_replay_tests;
 #[path = "flow_binding_tests.rs"]
 mod flow_binding_tests;
+#[path = "flow_pin_carry_tests.rs"]
+mod flow_pin_carry_tests;
 #[path = "install_revoke_tests.rs"]
 mod install_revoke_tests;
 #[path = "join_keep_tests.rs"]

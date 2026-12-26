@@ -37,7 +37,7 @@ impl EncryptedStore {
                     if let Some(local) =
                         super::super::github_app_store::github_app_for_agent_conn(tx, &app.agent)?
                     {
-                        app::delete(tx, &local.id)?;
+                        app::delete(self, tx, &local.id)?;
                     }
                     app::install(self, tx, id, app)?;
                 }
@@ -47,7 +47,7 @@ impl EncryptedStore {
             Request::Release(release) => {
                 released = checkpoint::app_ids(tx, id)?;
                 for app_id in &released {
-                    app::delete(tx, app_id)?;
+                    app::delete(self, tx, app_id)?;
                     app::audit(self, tx, app_id, id, crate::audit::AuditOp::AgentMoveOut)?;
                 }
                 checkpoint::release_refs(tx, id, &release.target)?;

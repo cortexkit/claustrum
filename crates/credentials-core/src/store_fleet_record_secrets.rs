@@ -75,6 +75,36 @@ pub(in crate::store) fn invalidate_credential_pin(
     Ok(())
 }
 
+/// Move the pin of these accepted rows, each a grant id and a row key, to the new material of
+/// the key they already name. The signed record names the key by its id only, so it stays as
+/// the person signed it and says nothing about the material.
+///
+/// The preparation behind each row moves too. After a recovery the vault accepts the same
+/// record again from its preparation, and an old pin there would refuse it.
+pub(in crate::store) fn carry_credential_pin(
+    conn: &Connection,
+    rows: &[(String, String)],
+    pin: &EntryPin,
+) -> rusqlite::Result<()> {
+    for (grant, row) in rows {
+        let moved = conn.execute(
+            "UPDATE fleet_secret_grant_use
+             SET incarnation = ?4, entry_fingerprint = ?5, entry_replaced = 0
+             WHERE grant_id = ?1 AND row_key = ?2 AND credential_id = ?3",
+            params![grant, row, pin.id, pin.incarnation, pin.fingerprint],
+        )?;
+        if moved != 1 {
+            return Err(rusqlite::Error::InvalidQuery);
+        }
+        conn.execute(
+            "UPDATE secret_prepared_records SET incarnation = ?3, entry_fingerprint = ?4
+             WHERE record_id = ?1 AND credential_id = ?2",
+            params![grant, pin.id, pin.incarnation, pin.fingerprint],
+        )?;
+    }
+    Ok(())
+}
+
 pub(in crate::store) fn cancel_flow_preparations(
     conn: &Connection,
     install: &str,
@@ -674,6 +704,56 @@ impl FleetRecordTransaction<'_, '_> {
         )?;
         let ids = stmt.query_map([incarnation], |row| row.get(0))?;
         ids.collect()
+    }
+
+    /// The ids of the accepted grants for this key under Sign-ins & keys, whichever of its
+    /// values they were reviewed for.
+    pub(crate) fn grants_of_credential(&self, id: &str) -> rusqlite::Result<BTreeSet<String>> {
+        let mut stmt = self
+            .tx
+            .prepare("SELECT grant_id FROM fleet_secret_grant_use WHERE credential_id = ?1")?;
+        let ids = stmt.query_map([id], |row| row.get(0))?;
+        ids.collect()
+    }
+
+    /// The accepted rows, each a grant id and a row key, that hold exactly this pin and that
+    /// neither a replacement of the key nor a change of the destination has stopped.
+    pub(crate) fn uses_with_pin(
+        &self,
+        pin: &EntryPin,
+    ) -> rusqlite::Result<BTreeSet<(String, String)>> {
+        let mut stmt = self.tx.prepare(
+            "SELECT grant_id, row_key FROM fleet_secret_grant_use
+             WHERE credential_id = ?1 AND incarnation = ?2 AND entry_fingerprint = ?3
+               AND entry_replaced = 0 AND destination_changed = 0",
+        )?;
+        let rows = stmt.query_map(params![pin.id, pin.incarnation, pin.fingerprint], |row| {
+            Ok((row.get(0)?, row.get(1)?))
+        })?;
+        rows.collect()
+    }
+
+    /// Whether an accepted row is for a key under Sign-ins & keys that was replaced or removed
+    /// since, so that a use is refused until the person approves the new key.
+    pub(in crate::store) fn accepted_key_is_replaced(
+        &self,
+        id: &str,
+        row: &str,
+    ) -> rusqlite::Result<bool> {
+        let pin = self
+            .tx
+            .query_row(
+                "SELECT credential_id, incarnation, entry_fingerprint, entry_replaced
+                 FROM fleet_secret_grant_use WHERE grant_id = ?1 AND row_key = ?2",
+                params![id, row],
+                |r| EntryPin::read_optional(r, 0),
+            )
+            .optional()?
+            .flatten();
+        match pin {
+            Some(pin) => self.store.flow_pin_is_replaced(self.tx, &pin),
+            None => Ok(false),
+        }
     }
 
     pub(crate) fn accepted_secret_use(

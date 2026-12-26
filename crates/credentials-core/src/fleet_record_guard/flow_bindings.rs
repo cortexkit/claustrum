@@ -10,13 +10,15 @@ use super::{
     secret_preparation::{action_survives, is_checked_use, serves_on},
 };
 use crate::agent_secret::FlowIdentity;
-use crate::store::fleet_records::{
-    flow_bindings::holder_flow, AcceptedGrant, FleetRecordTransaction,
+use crate::store::{
+    fleet_records::{flow_bindings::holder_flow, AcceptedGrant, FleetRecordTransaction},
+    flow_entries::EntryPin,
 };
 
 /// An accepted flow row that still has effect on this computer.
 pub(crate) struct AppliedFlowRow {
     pub record_id: String,
+    pub row_key: String,
     pub flow: FlowIdentity,
     pub binding_name: String,
     pub provider: Option<String>,
@@ -72,6 +74,7 @@ pub(crate) fn applied_flow_rows(
             };
             applied.push(AppliedFlowRow {
                 record_id: grant.key.id.clone(),
+                row_key: row.row_key.clone(),
                 flow,
                 binding_name,
                 provider,
@@ -79,6 +82,26 @@ pub(crate) fn applied_flow_rows(
         }
     }
     Ok(applied)
+}
+
+/// The rows of [`applied_flow_rows`], of every install, that a use here releases the key `pin`
+/// from. A row that is held, or whose key was replaced before, is left out: it needs a new
+/// approval, whatever happens to the key next.
+pub(crate) fn flow_rows_with_pin(
+    tx: &FleetRecordTransaction<'_, '_>,
+    pin: &EntryPin,
+    now: u64,
+) -> rusqlite::Result<Vec<AppliedFlowRow>> {
+    if !tx.permission_mode_is_fleet()? || tx.computer_was_removed()? {
+        return Ok(Vec::new());
+    }
+    let pinned = tx.uses_with_pin(pin)?;
+    if pinned.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut rows = applied_flow_rows(tx, None, None, now)?;
+    rows.retain(|row| pinned.contains(&(row.record_id.clone(), row.row_key.clone())));
+    Ok(rows)
 }
 
 /// The version and record id of the binding's applied record, if any. Off-target copies are

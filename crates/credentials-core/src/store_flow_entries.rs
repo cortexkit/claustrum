@@ -1,11 +1,17 @@
 //! Catalog resolution, local credential pins, and grant source checks for flow approvals.
 use super::{
-    fleet_records::secrets::permission_mode_is_fleet, flow_entry_release::local_grant_serves, *,
+    fleet_records::{
+        secrets::{carry_credential_pin, invalidate_credential_pin, permission_mode_is_fleet},
+        FleetRecordTransaction,
+    },
+    flow_entry_release::local_grant_serves,
+    *,
 };
 use crate::agent_secret::{
     self, FlowIdentity, SecretError, ValidationError, MAX_FLOW_SECRET_PENDING_PER_INSTALL,
     MAX_FLOW_SECRET_PENDING_TOTAL,
 };
+use crate::fleet_record_guard::flow_rows_with_pin;
 use claustrum_providers::catalog::{AuthDescriptor, AuthScheme, CatalogKeyKind, ProviderCatalog};
 use rusqlite::{params, Connection, OptionalExtension, Transaction};
 use serde_json::{json, Value};
@@ -218,13 +224,17 @@ impl EntryPin {
     }
 }
 
-/// A snapshot of the live grants and bindings presented for operator confirmation.
+/// A snapshot of the live grants, fleet permissions and bindings presented for operator
+/// confirmation.
 /// The recording transaction compares it with the pins that actually precede the write.
 #[derive(PartialEq, Eq)]
 pub struct FlowPinCarryPlan {
     pin: EntryPin,
     grant_ids: Vec<String>,
     bindings: Vec<(String, String)>,
+    /// The grant id and row key of each fleet permission.
+    fleet_rows: Vec<(String, String)>,
+    /// How many installed automations these are, each counted once.
     count: usize,
 }
 
@@ -290,28 +300,26 @@ impl EncryptedStore {
         id: &str,
         incoming: Option<&VaultRecord>,
     ) -> Result<Option<FlowPinCarryPlan>, StoreOpError> {
-        self.store
-            .with_conn(|conn| {
-                let Some((pin, kind)) = self.local_flow_entry(conn, id, false)? else {
-                    return Ok(None);
-                };
-                if !matches!(kind, CredentialKind::ApiKey | CredentialKind::TokenKey)
-                    || incoming.is_some_and(|record| {
-                        record.kind != kind
-                            || (kind == CredentialKind::ApiKey
-                                && pin.fingerprint
-                                    == audit::payload_fingerprint(
-                                        &self.audit_key,
-                                        record.payload.expose(),
-                                    ))
-                    })
-                {
-                    return Ok(None);
-                }
-                let plan = read_carry_plan(conn, pin)?;
-                Ok((plan.count > 0).then_some(plan))
-            })
-            .map_err(Into::into)
+        self.with_fleet_record_read(|records| {
+            let Some((pin, kind)) = self.local_flow_entry(records.connection(), id, false)? else {
+                return Ok(None);
+            };
+            if !matches!(kind, CredentialKind::ApiKey | CredentialKind::TokenKey)
+                || incoming.is_some_and(|record| {
+                    record.kind != kind
+                        || (kind == CredentialKind::ApiKey
+                            && pin.fingerprint
+                                == audit::payload_fingerprint(
+                                    &self.audit_key,
+                                    record.payload.expose(),
+                                ))
+                })
+            {
+                return Ok(None);
+            }
+            let plan = read_carry_plan(records, pin)?;
+            Ok((plan.count > 0).then_some(plan))
+        })
     }
 
     pub(super) fn finish_flow_pin_replacement(
@@ -334,12 +342,11 @@ impl EncryptedStore {
         if old_fp == Some(new_fp) && old_incarnation == new_incarnation {
             return Ok(FlowPinReplacement::default());
         }
-        super::fleet_records::secrets::invalidate_credential_pin(tx, id)?;
 
         let plan = old_fp
             .map(|old_fp| {
                 read_carry_plan(
-                    tx,
+                    &FleetRecordTransaction::for_read(tx, self),
                     EntryPin {
                         id: id.into(),
                         incarnation: old_incarnation.into(),
@@ -352,6 +359,9 @@ impl EncryptedStore {
         let carrying = plan
             .as_ref()
             .filter(|plan| plan.count > 0 && confirmed == Some(*plan));
+        // This stops every fleet permission on the key, also those that a carry must not
+        // bring back, so it runs after the plan has read which of them still serve.
+        invalidate_credential_pin(tx, id)?;
 
         // Never retarget an outstanding approval statement or revive a stale pin.
         tx.execute("UPDATE flow_entry_requests SET replaced=1 WHERE credential_id=?1 AND incarnation=?2 AND replaced=0", params![id, old_incarnation])?;
@@ -377,6 +387,16 @@ impl EncryptedStore {
                 "UPDATE flow_connect_bindings SET incarnation=?4, fingerprint=?5 \
                     WHERE credential_id=?1 AND incarnation=?2 AND fingerprint=?3 AND replaced=0",
                 values,
+            )?;
+            carry_credential_pin(
+                tx,
+                &plan.fleet_rows,
+                &EntryPin {
+                    id: id.into(),
+                    incarnation: new_incarnation.into(),
+                    fingerprint: new_fp.to_vec(),
+                    replaced: false,
+                },
             )?;
             let fields = format!("{}\n{}\n{}", hex32(&old_fp), hex32(&new_fp), plan.count);
             append_audit_tx(
@@ -773,7 +793,11 @@ pub(in crate::store) fn connect_binding(
         .flatten())
 }
 
-fn read_carry_plan(conn: &Connection, pin: EntryPin) -> rusqlite::Result<FlowPinCarryPlan> {
+fn read_carry_plan(
+    records: &FleetRecordTransaction<'_, '_>,
+    pin: EntryPin,
+) -> rusqlite::Result<FlowPinCarryPlan> {
+    let conn = records.connection();
     let values = params![pin.id, pin.incarnation, pin.fingerprint];
     let mut statement = conn.prepare(
         "SELECT grant_id, flow_install_id FROM flow_entry_grants \
@@ -793,10 +817,17 @@ fn read_carry_plan(conn: &Connection, pin: EntryPin) -> rusqlite::Result<FlowPin
     let bindings = statement
         .query_map(values, |row| Ok((row.get(0)?, row.get(1)?)))?
         .collect::<rusqlite::Result<_>>()?;
+    let now = u64::try_from(now_ms()).unwrap_or_default();
+    let mut fleet_rows = Vec::new();
+    for row in flow_rows_with_pin(records, &pin, now)? {
+        installs.insert(row.flow.install_id);
+        fleet_rows.push((row.record_id, row.row_key));
+    }
     Ok(FlowPinCarryPlan {
         pin,
         grant_ids,
         bindings,
+        fleet_rows,
         count: installs.len(),
     })
 }

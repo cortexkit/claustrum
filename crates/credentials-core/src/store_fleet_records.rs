@@ -394,6 +394,12 @@ impl FleetRecordTransaction<'_, '_> {
         rows.collect()
     }
 
+    /// The keyed fingerprint that the audit log and the pins keep of these bytes.
+    #[cfg(test)]
+    pub(crate) fn test_fingerprint(&self, bytes: &[u8]) -> [u8; 32] {
+        crate::audit::payload_fingerprint(self.audit_key, bytes)
+    }
+
     #[cfg(test)]
     pub(crate) fn test_preparation_active(&self, id: &str) -> rusqlite::Result<bool> {
         self.tx.query_row(

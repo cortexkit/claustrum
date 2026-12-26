@@ -195,13 +195,45 @@ pub(crate) fn remove_deleted_secret_grants(
         return Ok(());
     }
     let pinned = tx.grants_of_secret(incarnation)?;
-    if pinned.is_empty() {
+    remove_own_grants(tx, &fleet, &pinned, machine, now)
+}
+
+/// Remove every accepted fleet grant this computer holds for a key under Sign-ins & keys that
+/// is being removed, the same way as [`remove_deleted_secret_grants`]. A key saved later under
+/// the same id gets its own incarnation, so none of these grants could be used again. That
+/// also goes for the grants which an earlier replacement of the key had already stopped, so
+/// they end here too.
+pub(crate) fn remove_deleted_credential_grants(
+    tx: &FleetRecordTransaction<'_, '_>,
+    credential_id: &str,
+    machine: Option<&str>,
+    now: u64,
+) -> rusqlite::Result<()> {
+    if !tx.permission_mode_is_fleet()? {
+        return Ok(());
+    }
+    let fleet = tx.current_fleet()?;
+    if fleet.is_empty() {
+        return Ok(());
+    }
+    let pinned = tx.grants_of_credential(credential_id)?;
+    remove_own_grants(tx, &fleet, &pinned, machine, now)
+}
+
+fn remove_own_grants(
+    tx: &FleetRecordTransaction<'_, '_>,
+    fleet: &str,
+    ids: &BTreeSet<String>,
+    machine: Option<&str>,
+    now: u64,
+) -> rusqlite::Result<()> {
+    if ids.is_empty() {
         return Ok(());
     }
     // An accepted secret grant has exactly one row, so no row for another secret goes with it.
-    for (grant, rows) in live_own_grants(tx, &fleet, now)? {
-        if pinned.contains(&grant.key.id) {
-            tx.queue_local_grant_revoke(&fleet, &grant.key.id, &rows, new_id()?, machine, now)?;
+    for (grant, rows) in live_own_grants(tx, fleet, now)? {
+        if ids.contains(&grant.key.id) {
+            tx.queue_local_grant_revoke(fleet, &grant.key.id, &rows, new_id()?, machine, now)?;
         }
     }
     Ok(())

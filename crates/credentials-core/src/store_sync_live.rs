@@ -1723,7 +1723,7 @@ impl EncryptedStore {
                     if is_switched_off(tx, id)? {
                         edit_switched_off_tx(tx, |ids| ids.insert(id.to_owned()))?;
                     }
-                    credentials::remove_credential_rows_tx(tx, id)?.is_some()
+                    credentials::remove_credential_rows_tx(self, tx, id)?.is_some()
                 }
                 Domain::Secret => delete_secret_tx(self, tx, id, apply.now)?,
             };
@@ -1923,7 +1923,7 @@ impl EncryptedStore {
         } else {
             let switched_off =
                 is_switched_off(tx, id)? | edit_switched_off_tx(tx, |ids| ids.remove(id))?;
-            credentials::remove_credential_rows_tx(tx, id)?;
+            credentials::remove_credential_rows_tx(self, tx, id)?;
             self.insert_prepared_record_in_tx(tx, id, &record, now, Some(categories))?
                 .map_err(|_| rusqlite_err("sync credential insert failed"))?;
             tx.execute(

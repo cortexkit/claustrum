@@ -270,7 +270,7 @@ impl EncryptedStore {
             {
                 return Ok(PushKeyRetirement::InUse);
             }
-            if super::credentials::remove_credential_rows_tx(tx, credential_id)?.is_none() {
+            if super::credentials::remove_credential_rows_tx(self, tx, credential_id)?.is_none() {
                 return Ok(PushKeyRetirement::Absent);
             }
             append_audit_tx(

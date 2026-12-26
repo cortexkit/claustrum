@@ -126,10 +126,17 @@ fn status(
     let now_unsigned = u64::try_from(now).map_err(|_| rusqlite::Error::InvalidQuery)?;
     for grant in applied_flow_rows(tx, None, Some(install), now_unsigned)? {
         if grant.flow.version == version && grant.flow.code_hash == code_hash {
+            // The record stays accepted when its key is replaced, but every use is refused
+            // until the person approves the new key.
+            let replaced = tx.accepted_key_is_replaced(&grant.record_id, &grant.row_key)?;
             if let Err(error) = items.add(Item {
                 kind: Kind::Grant,
                 name: grant.binding_name,
-                state: State::Granted,
+                state: if replaced {
+                    State::Ended
+                } else {
+                    State::Granted
+                },
                 bound: None,
                 record_id: Some(grant.record_id),
                 request_id: None,

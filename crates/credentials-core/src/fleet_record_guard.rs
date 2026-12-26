@@ -47,7 +47,9 @@ pub use secret_preparation::{FleetSecretUse, PreparedFlowGrant, SecretPreparatio
 
 pub use cortexkit_fleet_records::result::State as ResultState;
 pub(crate) use effect::{effective_revoke_pairs, reviewable_revoke_pairs};
-pub(crate) use flow_bindings::{applied_flow_rows, fleet_holds_connection_fence};
+pub(crate) use flow_bindings::{
+    applied_flow_rows, fleet_holds_connection_fence, flow_rows_with_pin,
+};
 pub use inventory::{
     fleet_inventory, fleet_permission_id, is_fleet_permission_id, FleetInventoryPair,
 };
@@ -73,8 +75,8 @@ pub use secret_permission::{
 pub(crate) use secret_permission_rows::fleet_secret_permission_rows;
 pub(crate) use secret_release::{flow_matches as fleet_flow_holder_matches, signed_scope};
 pub(crate) use secret_removal::{
-    remove_deleted_secret_grants, remove_flow_install_grants, remove_secret_grant,
-    remove_secret_row, SecretRemoval,
+    remove_deleted_credential_grants, remove_deleted_secret_grants, remove_flow_install_grants,
+    remove_secret_grant, remove_secret_row, SecretRemoval,
 };
 pub use secret_switch::{
     SecretSwitchPlan, SecretSwitchPreparation, SwitchCard, MAX_SWITCH_CARD_RECORDS,

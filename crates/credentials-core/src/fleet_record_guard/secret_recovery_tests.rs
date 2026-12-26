@@ -36,7 +36,7 @@ fn sealed_secret(store: &EncryptedStore) {
 }
 
 /// Recover the vault as `ck auth recover` does.
-fn recover(
+pub(super) fn recover(
     dir: &TestTempDir,
     descriptor: &StorageDescriptor,
     store: EncryptedStore,

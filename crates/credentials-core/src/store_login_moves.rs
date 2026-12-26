@@ -944,7 +944,7 @@ impl EncryptedStore {
                 |row| Ok((row.get(0)?, row.get(1)?)),
             )
             .optional()?;
-        super::credentials::remove_credential_rows_tx(tx, id)?;
+        super::credentials::remove_credential_rows_tx(self, tx, id)?;
         let Some(copy) = copy.filter(|copy| validate_remote_watch_row(home, copy).is_ok()) else {
             return Ok(());
         };

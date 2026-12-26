@@ -279,10 +279,14 @@ pub(super) fn install(
     audit(store, tx, &app.record.id, cut, AuditOp::AgentMoveIn)
 }
 
-pub(super) fn delete(tx: &Transaction<'_>, id: &str) -> rusqlite::Result<()> {
+pub(super) fn delete(
+    store: &EncryptedStore,
+    tx: &Transaction<'_>,
+    id: &str,
+) -> rusqlite::Result<()> {
     let companion = super::super::github_app_store::managed_github_app_companion(tx, id)?;
     for id in companion.as_deref().into_iter().chain([id]) {
-        remove_credential_rows_tx(tx, id)?;
+        remove_credential_rows_tx(store, tx, id)?;
         if tx.execute(
             "DELETE FROM read_grants WHERE selector_kind = 'exact' AND selector = ?1",
             [id],

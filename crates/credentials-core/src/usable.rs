@@ -129,6 +129,9 @@ pub struct RecordUsability {
     pub refresh_adapter: Option<String>,
     /// The server address of an MCP login. A new sign-in there needs it.
     pub resource: Option<String>,
+    /// The login is on its way to another of the person's computers, so this vault doesn't
+    /// renew it any more.
+    pub leaving: bool,
     /// True when the record claims an identity that resolves nothing -- an email with
     /// no account id. The sink in [`crate::record::VaultRecord::with_identity`]
     /// normalises this away at WRITE time, but a record sealed BEFORE that landed
@@ -304,7 +307,7 @@ pub fn scan(conn: &Connection, key: &MasterKey) -> Result<Vec<RecordUsability>, 
         })
         .map_err(|e| ScanError::Read(e.to_string()))?;
 
-    let mut out = Vec::new();
+    let mut out: Vec<RecordUsability> = Vec::new();
     let now_ms = chrono::Utc::now().timestamp_millis();
     for row in rows {
         let (id, version, state, blob, written_at_ms) =
@@ -324,6 +327,7 @@ pub fn scan(conn: &Connection, key: &MasterKey) -> Result<Vec<RecordUsability>, 
                     },
                     refresh_adapter: None,
                     resource: None,
+                    leaving: false,
                     // No identity claims on a record that would not open: the fields
                     // live INSIDE the envelope, so absent here means unread rather than
                     // unset, and rendering either as empty would assert something this
@@ -348,6 +352,7 @@ pub fn scan(conn: &Connection, key: &MasterKey) -> Result<Vec<RecordUsability>, 
                     },
                     refresh_adapter: None,
                     resource: None,
+                    leaving: false,
                     unservable_identity: false,
                     account_id: None,
                     person_id: None,
@@ -414,6 +419,7 @@ pub fn scan(conn: &Connection, key: &MasterKey) -> Result<Vec<RecordUsability>, 
             usability,
             refresh_adapter: record.refresh_adapter,
             resource: record.resource,
+            leaving: false,
             unservable_identity: unservable_identity || invalid_account_id || invalid_email,
             account_id,
             person_id: if claude_identity {
@@ -428,6 +434,13 @@ pub fn scan(conn: &Connection, key: &MasterKey) -> Result<Vec<RecordUsability>, 
             },
             email,
         });
+    }
+    let leaving =
+        crate::store::leaving_logins_read_only(conn).map_err(|e| ScanError::Read(e.to_string()))?;
+    for row in &mut out {
+        row.leaving = leaving
+            .iter()
+            .any(|login| login.credential_id == row.credential_id);
     }
     Ok(out)
 }

@@ -1202,6 +1202,9 @@ impl EncryptedStore {
                     |row| Ok((row.get(0)?, row.get(1)?)),
                 )
                 .optional()?;
+            // The provider refused this token to a program here, and the report may not have
+            // reached the sender. The mark goes with the copy, so keep it with the login.
+            let token_refused = body.token_refused || copy.reported_version == Some(body.version);
             remove_remote_watch_tx(tx, &self.audit_key, &copy)?;
             if let Err(error) =
                 self.insert_prepared_record_in_tx(tx, id, &record, now, Some(&categories))?
@@ -1218,12 +1221,7 @@ impl EncryptedStore {
             tx.execute(
                 "UPDATE credentials SET signed_in_at_ms = ?2, stale_pending = ?3, sign_in_id = ?4 \
                  WHERE credential_id = ?1",
-                rusqlite::params![
-                    id,
-                    body.signed_in_at_ms,
-                    body.token_refused,
-                    body.sign_in_id
-                ],
+                rusqlite::params![id, body.signed_in_at_ms, token_refused, body.sign_in_id],
             )?;
             let plan = body
                 .plan

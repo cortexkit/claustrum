@@ -361,6 +361,21 @@ fn map_outbound_error(error: OutboundError) -> Failure {
     }
 }
 
+/// Why the copy that a call began with isn't there any more. If its login went to another
+/// computer meanwhile, the caller is told to come back: its next call finds the new copy, or
+/// the login itself.
+fn copy_is_gone(store: &EncryptedStore, record: &RemoteRecord) -> RemoteRefusal {
+    let went_on = record.source == RemoteRecordSource::HomeWatch
+        && store
+            .copy_went_on(&record.credential_id, &record.home_member)
+            .unwrap_or(false);
+    if went_on {
+        RemoteRefusal::new(credentials_core::store::CREDENTIAL_MOVING, "transient")
+    } else {
+        RemoteRefusal::new("not_found", "permanent")
+    }
+}
+
 /// Map the home's `{code, class, remedy_member?}` refusal of a token fetch to this
 /// vault's answer and stored effect.
 fn map_home_refusal(error: &Value, home: &str, self_id: &str) -> Failure {
@@ -1168,20 +1183,7 @@ impl RemoteReader {
                 {
                     Ok(())
                 }
-                // The login went to another computer while this read waited, and with it the
-                // copy that the read began with. The next read finds the new one.
-                Ok(_)
-                    if record.source == RemoteRecordSource::HomeWatch
-                        && store
-                            .copy_went_on(&record.credential_id, &record.home_member)
-                            .unwrap_or(false) =>
-                {
-                    Err(RemoteRefusal::new(
-                        credentials_core::store::CREDENTIAL_MOVING,
-                        "transient",
-                    ))
-                }
-                Ok(_) => Err(RemoteRefusal::new("not_found", "permanent")),
+                Ok(_) => Err(copy_is_gone(&store, &record)),
                 Err(_) => Err(Failure::store_error().refusal),
             }
         })
@@ -1737,7 +1739,6 @@ impl RemoteReader {
         }
         let budget = tokio::time::Instant::now() + self.deadline;
         let lease = self.lease(record);
-        let incarnation = record.incarnation.clone();
         let source = reporter_source.map(ReporterSource::from_wire);
         let principal = principal.map(OwnedPrincipal::from);
         // Once admitted, the local report must finish even if the caller goes away or runs
@@ -1747,7 +1748,7 @@ impl RemoteReader {
         let (sending, on_sending) = tokio::sync::oneshot::channel();
         let noted = tokio::spawn(Self::persist_report(
             lease,
-            incarnation,
+            record.clone(),
             record_version,
             provider_status,
             source,
@@ -1797,7 +1798,7 @@ impl RemoteReader {
     #[allow(clippy::too_many_arguments)]
     async fn persist_report(
         lease: IdLease,
-        incarnation: String,
+        record: RemoteRecord,
         record_version: u64,
         provider_status: u16,
         source: Option<ReporterSource>,
@@ -1808,7 +1809,7 @@ impl RemoteReader {
         let state = Arc::clone(lease.slot()).lock_owned().await;
         let written = tokio::task::spawn_blocking(move || {
             let mut state = state;
-            Self::reset_incarnation(&mut state, &incarnation);
+            Self::reset_incarnation(&mut state, &record.incarnation);
             if state
                 .cache
                 .as_ref()
@@ -1819,14 +1820,14 @@ impl RemoteReader {
             state.generation += 1;
             let write = lease.reader.store.remote_record_raise_reported_version(
                 &lease.credential_id,
-                &incarnation,
+                &record.incarnation,
                 record_version,
             );
             drop(state);
             match write {
                 Ok(RemoteRecordWrite::Changed | RemoteRecordWrite::Unchanged) => Ok(lease),
                 Ok(RemoteRecordWrite::StaleIncarnation) => {
-                    Err(RemoteRefusal::new("not_found", "permanent"))
+                    Err(copy_is_gone(&lease.reader.store, &record))
                 }
                 Err(_) => Err(Failure::store_error().refusal),
             }

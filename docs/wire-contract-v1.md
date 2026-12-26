@@ -4168,7 +4168,7 @@ to the new home's announced key, with the HPKE `info` `cortexkit/claustrum/login
 | `sign_in_id` | The name of the sign-in, 32 lowercase hex digits. |
 | `record` | The whole stored record with its tokens. |
 | `categories`, `provider_ids`, `plan?`, `signed_in_at_ms?` | What the vault stores next to the record. |
-| `token_refused?` | `true` when a program reported the access token as refused. The new home then renews it before it serves the login. |
+| `token_refused?` | `true` when a program reported the access token as refused. The new home then renews it before it serves the login. It does the same without this member if a program of its own reported exactly this version, because that report may not have reached the old home. |
 | `past_homes` | `[{member, move_id}]`, one entry for each vault that held the login before, the sender last; at most 32. |
 
 The move id decides about a repeat, not the bytes: a second `take` of a taken move answers
@@ -4185,9 +4185,10 @@ Replacing, removing, logging out, reactivating and relabelling the login, and mi
 handle for it, are refused with the same code. A new sign-in is allowed. It has a renewal
 token of its own and ends the move on this side, so the two vaults then hold two different
 sign-ins. A third computer that still asks the old home afterwards also gets
-`credential_moving` until it has read the new home's list. So does a read that was waiting
-when the login went on. `credential_moving` is never cached, and a computer doesn't ask the
-home a second time for it, as it does after `home_unavailable`.
+`credential_moving` until it has read the new home's list. So does a read or a report of a
+refused token that was waiting when the login went on. `credential_moving` is never cached,
+and a computer doesn't ask the home a second time for it, as it does after
+`home_unavailable`.
 
 The home renews a login early in the background when it has just served a token that ends
 soon. It doesn't do that for a login that is on its way, and that isn't a failed renewal. A

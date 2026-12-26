@@ -578,7 +578,12 @@ mod tests {
             "no credential rows were added or removed"
         );
         for (after, before) in after.0.iter_mut().zip(&before.0) {
-            for column in ["sign-in name", "sign-in time", "MCP granted scopes"] {
+            for column in [
+                "sign-in name",
+                "renewal adapter",
+                "sign-in time",
+                "MCP granted scopes",
+            ] {
                 assert_eq!(after.pop(), Some(rusqlite::types::Value::Null), "{column}");
             }
             assert_eq!(

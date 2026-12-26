@@ -546,7 +546,8 @@ mod tests {
         assert_eq!(ended.needs_reauth_ids, [id]);
     }
 
-    /// The rule for the closed record must be the one that a read follows.
+    /// Health follows the adapter's name alone. A read opens the record and asks the adapter.
+    /// Both must come to the same decision.
     #[test]
     fn every_adapter_ends_a_login_as_the_name_alone_says() {
         use crate::refresh_adapters::{registered_refresh_adapters, Renewal};

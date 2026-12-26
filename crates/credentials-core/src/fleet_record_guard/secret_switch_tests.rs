@@ -186,8 +186,9 @@ fn changed(ids: &[&str]) -> Result<(), SecretSwitchRefusal> {
     })
 }
 
-/// The command that asked may be gone once another write has let go of the store. So the time
-/// is read when this one holds it, and a late start leaves an earlier run as it is.
+/// While a start waits for another write to end, the command that asked for it may give up. So
+/// the start reads the time only once it holds the store. If it is too late by then, it
+/// changes nothing, not even an earlier run that is still open.
 #[test]
 fn a_start_reads_the_time_once_it_holds_the_store_and_a_late_one_changes_nothing() {
     let (dir, _, store) = forwarded_rig();

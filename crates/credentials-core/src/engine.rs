@@ -604,7 +604,8 @@ impl RefreshEngine {
     /// success without usable tokens, because the old refresh token may be used up.
     ///
     /// The login counts as being renewed from this call on, not only once the returned future
-    /// is polled. So nobody sees a gap between an answer and the renewal that follows it.
+    /// is polled. The vault calls this before it hands a token to another computer, so once
+    /// that computer has the token, a renewal that isn't under way any more has ended.
     pub fn renew_ahead(
         &self,
         credential_id: &str,

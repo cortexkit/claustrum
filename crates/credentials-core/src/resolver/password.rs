@@ -7,7 +7,7 @@
 //! Every change writes the file as a whole, after the wrapping key that opens it is in the
 //! key memory, so a stop at any point leaves a file and a key that belong together.
 
-use super::choice::{unrecorded, Unrecorded};
+use super::choice::{unrecorded, Backends, Unrecorded};
 use super::{source_record, RecoveryCustody, RecoveryCustodyError, ResolverConfig};
 use super::{KeySlot, KeySource, KeychainCli, MadeFor, MasterKeyError, MasterKeyStore};
 use crate::key::{KeyId, MasterKey};
@@ -419,16 +419,24 @@ impl PasswordStore {
         data_dir: &Path,
         password: &VaultPassword,
     ) -> Result<MasterKey, MasterKeyError> {
-        self.bootstrap_with(data_dir, password, Cost::for_this_computer())
+        self.bootstrap_using(
+            data_dir,
+            password,
+            Cost::for_this_computer(),
+            std::env::consts::OS,
+            &KeySource::backend,
+        )
     }
 
-    fn bootstrap_with(
+    fn bootstrap_using(
         &self,
         data_dir: &Path,
         password: &VaultPassword,
         cost: Cost,
+        platform: &str,
+        backends: Backends<'_>,
     ) -> Result<MasterKey, MasterKeyError> {
-        if unrecorded_file(data_dir)? {
+        if unrecorded_file(data_dir, platform, backends)? {
             // A first setup stopped before it recorded the source. Its key has sealed
             // nothing yet: use it if this password opens it, otherwise start over.
             match self.unlock(data_dir, password, None) {
@@ -487,7 +495,7 @@ impl PasswordStore {
         data_dir: &Path,
         new: &NewPassword,
     ) -> Result<MasterKey, MasterKeyError> {
-        if unrecorded_file(data_dir)? {
+        if unrecorded_file(data_dir, std::env::consts::OS, &KeySource::backend)? {
             return Err(already_provisioned());
         }
         self.first_key(data_dir, new)
@@ -557,7 +565,11 @@ impl PasswordStore {
 
 /// Check that the vault in `data_dir` may get its first key. `true` when a first setup
 /// stopped after it wrote a sealed file and before it recorded the source.
-fn unrecorded_file(data_dir: &Path) -> Result<bool, MasterKeyError> {
+fn unrecorded_file(
+    data_dir: &Path,
+    platform: &str,
+    backends: Backends<'_>,
+) -> Result<bool, MasterKeyError> {
     let config = ResolverConfig {
         data_dir: data_dir.into(),
         source: KeySource::Password,
@@ -574,8 +586,7 @@ fn unrecorded_file(data_dir: &Path) -> Result<bool, MasterKeyError> {
             // A backup never has the record, so a vault that came back from one lacks it. Its
             // key can still be here.
             let key_id = source_record::store_key_id(data_dir)?;
-            let platform = std::env::consts::OS;
-            match unrecorded(data_dir, key_id, platform, &KeySource::backend) {
+            match unrecorded(data_dir, key_id, platform, backends) {
                 Unrecorded::Locked | Unrecorded::Found(KeySource::Password) => {
                     return Err(already_provisioned())
                 }

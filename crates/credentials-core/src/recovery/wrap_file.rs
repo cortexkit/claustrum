@@ -603,9 +603,10 @@ mod tests {
         let closed = folder.metadata().unwrap().permissions().mode() & 0o7777;
         assert_eq!(closed, 0o555);
 
+        // macOS 15 requires write permission on the directory being renamed.
+        fs::set_permissions(&folder, fs::Permissions::from_mode(0o755)).unwrap();
         let elsewhere = dir.join("elsewhere");
         fs::rename(&folder, &elsewhere).unwrap();
-        fs::set_permissions(&elsewhere, fs::Permissions::from_mode(0o755)).unwrap();
         symlink(&elsewhere, &folder).unwrap();
         assert!(write_wrap_file(dir.path(), &recovery_key, &master_key).is_err());
         let untouched = elsewhere.metadata().unwrap().permissions().mode() & 0o7777;

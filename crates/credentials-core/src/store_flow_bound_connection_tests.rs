@@ -297,8 +297,8 @@ fn remove_key(store: &EncryptedStore) {
 /// instead of waiting, and the request must not stand in the way of the new one.
 #[test]
 fn a_request_ends_when_its_key_changes_before_the_approval() {
-    let changes: [(&str, fn(&EncryptedStore)); 2] =
-        [("replaced", replace_key), ("removed", remove_key)];
+    type Change = fn(&EncryptedStore);
+    let changes: [(&str, Change); 2] = [("replaced", replace_key), ("removed", remove_key)];
     for (label, change) in changes {
         let (_root, store) = connected(&format!("bound-pending-{label}"));
         store
@@ -381,8 +381,8 @@ async fn a_second_approval_ends_with_the_key_it_was_given_for() {
         // The reference gets a new key, which nobody has approved for the automation.
         connect_api_key(store, key_id(), CARD);
     };
-    let changes: [(&str, &dyn Fn(&EncryptedStore)); 2] =
-        [("replaced", &replace_key), ("removed", &removed)];
+    type Change<'a> = &'a dyn Fn(&EncryptedStore);
+    let changes: [(&str, Change); 2] = [("replaced", &replace_key), ("removed", &removed)];
     for (label, change) in changes {
         let (_root, store) = connected(&format!("bound-{label}"));
         let approval = call(KEY, "/apps");

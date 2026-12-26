@@ -2161,8 +2161,10 @@ struct Stop {
     release: std::sync::mpsc::Sender<()>,
 }
 
+type ReaderHook = Arc<dyn Fn(&str) + Send + Sync>;
+
 /// A hook for B's reader that stops at its `nth` call, counted from 1.
-fn stop_at(nth: usize) -> (Arc<dyn Fn(&str) + Send + Sync>, Stop) {
+fn stop_at(nth: usize) -> (ReaderHook, Stop) {
     let reached = Arc::new(tokio::sync::Notify::new());
     let (release, released) = std::sync::mpsc::channel();
     let (calls, released) = (AtomicUsize::new(0), Mutex::new(released));

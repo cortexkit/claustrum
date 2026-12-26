@@ -645,6 +645,40 @@ async fn a_fleet_request_after_a_pending_connection_conflicts_even_once_a_key_ap
     assert_eq!(rows(&store, "secret_prepared_records"), 0);
 }
 
+/// The same as above for a connection that already has its key when it is asked for.
+#[tokio::test]
+async fn a_fleet_request_after_a_bound_connection_conflicts() {
+    let (_dir, _, store) = secret_rig();
+    trust_local_desktop(&store);
+    seed_secret(&store);
+    let guard = FleetRecordGuard::new(MACHINE.into());
+    let (_, provider) = saved_key_call();
+    store
+        .create_login_key_with_connect_ref(
+            guard.secret_catalog(),
+            provider.default_id,
+            &saved_key(b"fixture"),
+            "fixture-connection",
+            "fixture",
+            None,
+            crate::admin_approval::ApprovalGuard::EXEMPT,
+        )
+        .unwrap();
+    let filed = file_connection(&guard, &store, 2).unwrap();
+    assert_eq!(filed["status"], "approval_required");
+    let conflicts = |now| {
+        assert_eq!(
+            prepare_secret(&guard, &store, &flow_call(), now).map(|built| built.record_id),
+            Err(EntryFlowError::GrantConflict)
+        );
+    };
+    conflicts(3);
+    let response = commit_connection(&store, &filed, 4);
+    assert_eq!(response["results"][0]["outcome"], "granted");
+    conflicts(5);
+    assert_eq!(rows(&store, "secret_prepared_records"), 0);
+}
+
 #[tokio::test]
 async fn a_connection_request_after_a_fleet_preparation_or_grant_conflicts() {
     let (_dir, _, store) = secret_rig();

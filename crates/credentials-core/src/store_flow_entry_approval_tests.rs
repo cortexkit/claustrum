@@ -9,6 +9,8 @@ use crate::store::{
 };
 use claustrum_providers::catalog::{AuthDescriptor, AuthScheme, PROVIDER_CATALOG};
 
+#[path = "store_flow_bound_connection_tests.rs"]
+mod bound_connection_tests;
 #[path = "store_flow_install_grant_tests.rs"]
 mod install_grant_tests;
 
@@ -2472,7 +2474,7 @@ fn flow_entry_approval_remote_role_keeps_only_single_local_entry_on_the_desktop(
     );
 }
 
-/// A binary must keep approving, serving and removing on a store one migration
+/// A binary must keep serving and removing on a store one migration
 /// behind the secret permission tables. On a current store each step below also
 /// reads or updates those tables. On the older store it must skip them instead:
 /// no preparation or fleet secret grant can exist there, and the vault is in
@@ -2494,31 +2496,31 @@ async fn entry_serving_and_removal_work_one_migration_behind_secret_permissions(
     let id = row(key).default_id;
     let approval = call(key, "/apps");
 
-    // Seed the approved connection using the old row format, before flow entry grants
-    // recorded their origin. There are no preparations to deactivate at this schema.
-    let reply = request(&store, &approval, &provider(key, Some("card")));
-    let item = entry_item(&reply);
-    let request_id = item.request_id.clone();
-    let bytes = envelope(vec![item]).canonical_bytes().unwrap();
-    let hash = phone::hex(&payload_hash(&bytes));
+    // Seed the approved connection in the old row format. Filing and approving write columns
+    // that this schema doesn't have yet.
+    let hash = "0c".repeat(32);
     store
         .fenced_write(|tx| {
-            let grant_id = super::next_secret_grant_id(tx, NOW)?;
             let inserted = tx.execute(
                 "INSERT INTO flow_entry_grants (grant_id, flow_install_id, flow_version, flow_id,
                  flow_code_hash, provider, name, host, path_prefix, methods, connect_ref,
-                 credential_id, incarnation, fingerprint, location, granted_at_ms, envelope_sha256)
-                 SELECT ?1, flow_install_id, flow_version, flow_id, flow_code_hash, provider,
-                 name, host, path_prefix, methods, connect_ref, credential_id, incarnation,
-                 fingerprint, location, ?2, ?3 FROM flow_entry_requests
-                 WHERE request_id=?4 AND consumed=0",
-                params![grant_id, NOW, hash, request_id],
+                 location, granted_at_ms, envelope_sha256)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, '/apps', '[\"GET\"]', 'card',
+                 'authorization_bearer', ?9, ?10)",
+                params![
+                    super::next_secret_grant_id(tx, NOW)?,
+                    approval.flow.install_id,
+                    sql_i64(approval.flow.version)?,
+                    approval.flow.flow_id,
+                    approval.flow.code_hash,
+                    key,
+                    approval.name,
+                    row(key).hosts[0],
+                    NOW,
+                    hash
+                ],
             )?;
             assert_eq!(inserted, 1);
-            tx.execute(
-                "UPDATE flow_entry_requests SET consumed=1 WHERE request_id=?1",
-                [&request_id],
-            )?;
             append_audit_tx(
                 tx,
                 &store.audit_key,

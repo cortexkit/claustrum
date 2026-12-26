@@ -553,6 +553,23 @@ async fn home_connection_cases() -> [Value; 2] {
     ]
 }
 
+/// The `secret.use` of a run of the automation in `request`, on its own route.
+async fn automation_uses_key(rig: &Rig, request: &Value) -> Value {
+    let flow = &request["flow"];
+    let params = json!({"provider":request["provider"], "method":"GET",
+        "target":{"scheme":"https", "host":request["target"]["host"], "port":443, "path":"/v1/models"},
+        "stamp":{"owner":{"kind":"reserved", "module_id":"prefrontal-core"}, "ref":"H",
+            "scope_epoch":7, "kind":"head", "owner_authorized":true,
+            "attributes":{"agent_id":"agent-A", "flow_id":flow["flow_id"],
+                "flow_version":flow["version"], "flow_code_hash":flow["code_hash"],
+                "flow_install_id":flow["install_id"]}}});
+    rig.bind_basal().await;
+    let frame = rig.request("secret.use", params).await;
+    assert_eq!(frame.header.ty, FrameType::Response);
+    let body: Value = serde_json::from_slice(&frame.body).unwrap();
+    body["result"].clone()
+}
+
 async fn bound_case(fleet: bool, key: &SigningKey, serial: u8) -> Value {
     let rig = Rig::new(vec![]);
     init(&rig, fleet);
@@ -613,6 +630,9 @@ async fn bound_case(fleet: bool, key: &SigningKey, serial: u8) -> Value {
                 {"kind":"credential", "name":"openai", "state":"pending", "request_id":id(&bound)}
             ])
         );
+        let released = json!({"status":"released", "kind":"agent_api_key",
+            "key_b64url":URL_SAFE_NO_PAD.encode(SAVED_KEY_MATERIAL), "location":"authorization_bearer"});
+        assert_eq!(automation_uses_key(&rig, &request).await, released);
         let approval =
             approve_phone(&rig, &bound, &fingerprint, key, grant_reply(id(&bound))).await;
         assert_eq!(approval["vault_after"]["request_consumed"], true);
@@ -624,6 +644,8 @@ async fn bound_case(fleet: bool, key: &SigningKey, serial: u8) -> Value {
                 {"kind":"credential", "name":"openai", "state":"granted"}
             ])
         );
+        // The next run still gets the key.
+        assert_eq!(automation_uses_key(&rig, &request).await, released);
         ("fleet-bound-credential-v2-granted", "fleet", approval)
     } else {
         (

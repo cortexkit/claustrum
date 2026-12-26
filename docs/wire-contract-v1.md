@@ -6811,8 +6811,10 @@ The new refusal codes above are `permanent` Result errors, with `provider` and
 `candidates` inside `error` where present. Store failures remain `store_error`
 (`transient`). Reuse includes the full flow identity, name, selector, host, path
 prefix and sorted methods. For `cred`, the selector includes the id and
-incarnation, and the request also pins the material fingerprint privately. A
-`connect` selector includes the provider and connection reference. Changes to a
+incarnation, and the request also pins the material fingerprint privately. If the
+request came with a `connect_ref` that already has its key, that reference is part of
+the selector too: the vault keeps it with the request, and the statement doesn't show
+it. A `connect` selector includes the provider and connection reference. Changes to a
 signed catalog location require a fresh request.
 See the [pending-request conflict sample](../crates/credentials-module/tests/fixtures/connect-flow-v1.3/README.md).
 
@@ -6820,7 +6822,9 @@ A `cred` statement signs the exact `credential` object `{id,incarnation,name}`;
 a `connect` statement signs `{connect_ref,name,provider}` in `connect` instead.
 Both are canonical JSON, with `durations:["version"]` and
 `use:{host,location,methods,path_prefix}` for the single requested host. The
-fingerprint is not signed. The approval envelope must name the request id and
+fingerprint is not signed. An approved `cred` for a connection leaves the grant with
+its connection reference, so the automation keeps its connected key when it is approved
+again or gets a new version. The approval envelope must name the request id and
 hash of those exact bytes. All four tags below are reserved as flow ids only on
 selector-form requests. At run time, `secret.use` can select an entry grant by
 its pinned credential id, whether the approval request used `provider` or `credential`.
@@ -6835,7 +6839,8 @@ writes `ck-secret-flow-connect-statement/v2` for a new connection and
 `ck-secret-flow-credential-statement/v2` when the `connect_ref` already has a
 live binding. The v2 statements add `"mode":"fleet"` to the corresponding v1
 members. A saved key requested without a live binding comes back as a signed
-grant row on a fleet vault.
+grant row on a fleet vault. An unanswered `cred` item that a fleet vault filed before
+it kept the reference is refused with `approval_invalid`; the automation asks again.
 
 A vault that has not switched verifies an envelope against the device's
 registered approval key and refuses v2 items with `mode_changed`. A fleet vault
@@ -6935,7 +6940,7 @@ checks entry calls in this order:
 
 | Step | Check | Refusal or outcome |
 |---|---|---|
-| 1 | Find the grant matching all four stamped flow attributes and the selector. `provider` matches the grant's catalog key; `credential` matches only its exact pinned id, not its provider or name. | `not_found` if no grant matches |
+| 1 | Find the grant matching all four stamped flow attributes and the selector. On a fleet vault, a local grant counts only if it belongs to a connection; one without a connection reference, which older vaults could leave behind, needs a new approval. `provider` matches the grant's catalog key; `credential` matches only its exact pinned id, not its provider or name. | `not_found` if no grant matches |
 | 2 | Require the signed host, HTTPS on port 443, a signed method and a path equal to the signed prefix or starting with that prefix followed by `/`. Prefix `/` matches every valid path. | `not_found` on mismatch |
 | 3 | Resolve the provider stored in the grant. It must still be listed, allow the signed host, and match the signed `location` and the pinned entry's catalog provider, if pinned. | `provider_not_flow_usable` (permanent) |
 | 4 | Check that the grant is bound and the credential pin still matches. | `needs_connect` for an unbound grant (only reachable by `provider`); `credential_replaced` for a stale pin (both permanent) |
@@ -7029,36 +7034,40 @@ corresponding flow identity fields. Any other shape or value is `invalid_params`
 The result is `{"items":[…]}`, one item per distinct `(kind, name)` the vault still holds
 for that exact install id, version and code hash. An unknown identity returns `{"items":[]}`.
 Each item has `kind`, `name` and `state`. A fleet flow-secret or saved-key record has
-`kind: "grant"` and `record_id`; an entry has `kind: "connect"` or `"credential"` and
-`request_id` if the row deciding its state carries that id. A granted entry has no request id,
-so the member is omitted. An item can also carry `bound: true`, only for `kind: "connect"`.
+`kind: "grant"` and `record_id`; an entry has `kind: "connect"` or `"credential"`, like the
+statement that asks for it, and keeps that kind after the approval. It has `request_id` if the
+row deciding its state carries that id. A granted entry has no request id, so the member is
+omitted. An item can also carry `bound: true`, only for `kind: "connect"`.
 The vault omits `bound` rather than returning `false`. Items sort by kind, then id (no id first),
 then name. If more than 64 distinct pairs match, the vault returns `limit_exceeded`
 (`context_overflow`), not a truncated list.
 
 Each pair gets the first applicable state:
 
-- `granted`: a current fleet record was accepted by the fleet guard, a credential entry
-  grant exists, or a connection grant can use its bound key (see below). A revoked or
-  superseded fleet record does not count as a current grant.
+- `granted`: a current fleet record was accepted by the fleet guard, or an entry grant can
+  use its key now (see below). A revoked or superseded fleet record does not count as a
+  current grant.
 - `pending`: not granted, but an active, uncancelled prepared record is still within
   its delivery window (`now <= deliver_until_ms`), or an entry request is unconsumed and
-  unexpired (`now < request_expires_at_ms`), or a connection grant is pending (see below).
+  unexpired (`now < request_expires_at_ms`), or an entry grant is pending (see below).
   A refused fleet signature does not end an otherwise deliverable preparation: a valid
   answer can still arrive.
 - `ended`: rows remain, but none is granted or pending, for example after expiry, cancellation,
   revocation, or consumption without a grant. Older rows do not override a better state.
 
-For a connection grant, the vault checks the grant's own pin, not the current
-binding for the reference:
+For an entry grant the vault makes the checks of `secret.use`, so a grant that
+`secret.use` refuses for good is never `granted`. It checks the grant's own pin, not the
+current binding for the reference. A `connect` item with a pin has `bound: true` in every
+state:
 
-- No pin: `pending`, with no `bound` member.
-- The pin still names the current key and the key can serve: `granted`, with `bound: true`.
+- No pin: `pending`, with no `bound` member. Only a `connect` item can have none.
+- The pin still names the current key and the key can serve: `granted`.
 - The pin still names the current key but the key cannot currently serve,
-  for example if it needs re-sign-in: `pending`, with `bound: true`.
+  for example if it needs re-sign-in: `pending`.
 - The key was removed, the grant is marked replaced, or the pin no longer
-  matches the current key: `ended`, with `bound: true`. Reusing the reference
-  does not revive that grant or let it release the new key.
+  matches the current key: `ended`. Reusing the reference does not revive that grant or let it release the new key.
+- On a fleet vault, a `credential` grant or request without a connection reference, from
+  before the vault kept it: `ended`. The automation has to ask again.
 
 Only a `connect` item that is `pending` without `bound` can take a new key; add it on this
 vault with the same `provider` and `connect_ref` (phone `key.deposit` with `connect_ref`, or

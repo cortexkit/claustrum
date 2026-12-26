@@ -1470,6 +1470,10 @@ pub(super) const MIGRATIONS: &[Migration] = &[
         statements: "ALTER TABLE bot_grant_proposal_repos \
                      ADD COLUMN dropped INTEGER NOT NULL DEFAULT 0;",
     },
+    Migration {
+        version: super::BOUND_CONNECT_REF_SCHEMA_VERSION,
+        statements: include_str!("bound_connect_ref.sql"),
+    },
 ];
 
 /// The newest store migration THIS BINARY knows how to apply.

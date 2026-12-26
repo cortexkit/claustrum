@@ -1,5 +1,5 @@
 use super::*;
-use crate::store::flow_entries::{clean_flow_requests, flow_request_limit_reached};
+use crate::store::flow_entries::clean_flow_requests;
 use agent_secret::{SecretFlowApproval, SecretFlowUse, FLOW_SECRET_PENDING_LIFETIME_LIMIT_MS};
 
 impl EncryptedStore {
@@ -79,7 +79,8 @@ impl EncryptedStore {
                     return Ok(Ok(Err(SecretError::SecretPortUnsupported)));
                 }
                 let now = clock();
-                flow_pending(tx, call, asking_member, &record, methods.as_deref(), now).map(Ok)
+                let methods = methods.as_deref();
+                flow_pending(self, tx, call, asking_member, &record, methods, now).map(Ok)
             })
             .map_err(|_| SecretError::StoreError)?;
         match answer {
@@ -432,6 +433,7 @@ fn validate_revoke_flow(install_id: &str, version: Option<u64>) -> Result<(), Se
 }
 
 fn flow_pending(
+    store: &EncryptedStore,
     tx: &rusqlite::Transaction<'_>,
     call: &SecretFlowApproval,
     asking_member: &str,
@@ -455,7 +457,7 @@ fn flow_pending(
     }
     // The per-install limit counts this asker's requests only, like the agent path's
     // per-scope limit.
-    if flow_request_limit_reached(tx, &call.flow.install_id, asking_member)? {
+    if store.flow_request_limit_reached(tx, &call.flow.install_id, asking_member)? {
         return Ok(Err(SecretError::PendingLimit));
     }
     let id =

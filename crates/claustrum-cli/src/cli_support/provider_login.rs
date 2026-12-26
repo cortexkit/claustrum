@@ -412,8 +412,8 @@ mod tests {
                 "login",
                 adapter,
                 OAuthCredential {
-                    access_token: "fixture-access".into(),
-                    refresh_token: "fixture-refresh".into(),
+                    access_token: "fixture-access".to_owned().into(),
+                    refresh_token: "fixture-refresh".to_owned().into(),
                     expires_at_ms: Some(1234),
                     token_url: url.into(),
                     client_id: client_id.map(String::from),

@@ -142,12 +142,21 @@ fn status(
     let fleet = tx.permission_mode_is_fleet()?;
     let mut entries = tx.tx.prepare(
         "SELECT name, connect_ref IS NOT NULL, request_id, consumed = 0 AND request_expires_at_ms > ?4,
-                connect_ref IS NOT NULL OR bound_connect_ref IS NOT NULL
+                connect_ref IS NOT NULL OR bound_connect_ref IS NOT NULL,
+                credential_id, incarnation, fingerprint, replaced
          FROM flow_entry_requests
          WHERE flow_install_id = ?1 AND flow_version = ?2 AND flow_code_hash = ?3",
     )?;
     let mut rows = entries.query(params![install, version_sql, code_hash, now])?;
     while let Some(row) = rows.next()? {
+        // A yes to a request for a key that was replaced since is refused.
+        let pending = row.get(3)?
+            && tx.store.entry_is_alive(
+                tx.tx,
+                fleet,
+                row.get(4)?,
+                EntryPin::read_optional(row, 5)?.as_ref(),
+            )?;
         if let Err(error) = items.add(Item {
             kind: if row.get(1)? {
                 Kind::Connect
@@ -155,7 +164,7 @@ fn status(
                 Kind::Credential
             },
             name: row.get(0)?,
-            state: if row.get(3)? && local_grant_serves(fleet, row.get(4)?) {
+            state: if pending {
                 State::Pending
             } else {
                 State::Ended

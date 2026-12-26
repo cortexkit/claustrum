@@ -41,6 +41,8 @@
 //! - `Ok` — the store is readable, not fenced out, and has no degraded records
 //!   or overdue refresh intents.
 
+use std::collections::BTreeSet;
+
 use crate::store::{RecordMeta, RecordState};
 use chrono::{DateTime, Datelike};
 
@@ -71,20 +73,80 @@ pub(crate) fn token_end_cutoff(now_ms: i64) -> i64 {
     now_ms.saturating_add(MAX_TOKEN_END_NOTICE_MS)
 }
 
-/// Whether a login with a stored end date is over at that moment and needs a new sign-in.
+/// The login provider that a credential id names: `oauth:devin:work`, or the older form
+/// `devin:work`. `None` for a name that says nothing about the provider.
+pub fn provider_named_by(id: &str) -> Option<&'static crate::LoginProvider> {
+    let older_form = || {
+        let parsed = crate::parse_credential_id(id);
+        let provider = parsed.method.is_none().then_some(parsed.provider)?;
+        crate::login_provider(&provider)
+    };
+    crate::catalog::login_provider_for_id(id).or_else(older_form)
+}
+
+/// The one login provider whose logins this adapter renews. `None` for an adapter that the
+/// catalog doesn't know, and for the one that several MCP services share.
+pub fn provider_of_adapter(refresh_adapter: &str) -> Option<&'static crate::LoginProvider> {
+    let mut providers = crate::LOGIN_PROVIDERS
+        .iter()
+        .filter(|provider| provider.adapter_name == refresh_adapter);
+    let first = providers.next();
+    first.filter(|_| providers.next().is_none())
+}
+
+/// Whether the id names one provider and the login is renewed as another one's. A person
+/// can choose both for an import. What the id says about such a login is wrong, so nothing
+/// may be told or counted by it.
+pub fn id_names_another_provider(id: &str, refresh_adapter: &str) -> bool {
+    provider_named_by(id).is_some_and(|provider| provider.adapter_name != refresh_adapter)
+}
+
+/// Whether a login with an end date is over from then on and needs a new sign-in.
 ///
-/// A one-year Claude token isn't: the vault serves it until Anthropic refuses it, and warns
-/// before its end. Health doesn't open records, so it can't ask the login's adapter as a
-/// read does (`Renewal`). It goes by what is stored in the open: a server address marks an
-/// MCP login, and the id of any other login names its provider. An id that names none is
-/// taken for a Claude token, which an operator can store under a name of their choice.
-pub fn stops_at_its_end(id: Option<&str>, has_server_address: bool) -> bool {
-    has_server_address
-        || id
-            .and_then(crate::catalog::login_provider_for_id)
-            .is_some_and(|provider| {
-                provider.adapter_name != crate::refresh_adapters::anthropic::ADAPTER_NAME
-            })
+/// It is the decision of the login's adapter ([`Renewal`](crate::refresh_adapters::Renewal))
+/// for those who don't open the record, such as health and the lists. They know the adapter's
+/// name, which the vault keeps in the open. Every login that can't be renewed is over at its
+/// end, except a one-year Claude token: the vault serves that until Anthropic refuses it, and
+/// warns before its end. `None` is a login whose adapter the vault hasn't noted yet. Nothing
+/// is said about its end.
+pub fn over_at_its_end(refresh_adapter: Option<&str>) -> bool {
+    refresh_adapter.is_some_and(|adapter| !adapter.is_empty() && !is_claude(Some(adapter)))
+}
+
+/// Whether the login is Anthropic's, whatever its id says.
+pub fn is_claude(refresh_adapter: Option<&str>) -> bool {
+    refresh_adapter == Some(crate::refresh_adapters::anthropic::ADAPTER_NAME)
+}
+
+/// Whether a sign-in at this provider can save its login under the id.
+pub fn sign_in_saves_under(provider: &crate::LoginProvider, id: &str) -> bool {
+    use crate::{oauth_login::login_id_is_valid, refresh_adapters::snowflake};
+
+    if provider.adapter_name != snowflake::ADAPTER_NAME {
+        return login_id_is_valid(provider.default_id, id);
+    }
+    // The account is part of every Snowflake id.
+    id.strip_prefix(provider.default_id)
+        .and_then(|rest| rest.strip_prefix(':'))
+        .and_then(|rest| rest.split(':').next())
+        .is_some_and(|account| snowflake::validate_credential_id(account, id).is_ok())
+}
+
+/// Whether the id tells whose login the record holds and its provider can save there again,
+/// so that a new sign-in may be offered under it. Under any other id, the sign-in would be
+/// refused or put another provider's login where programs read this one, so the person is
+/// sent to `ck auth usable`, which opens the record.
+///
+/// `refresh_adapter` is what the vault noted from the record: empty for one without an
+/// adapter, such as an API key, and `None` as long as it hasn't looked.
+pub fn id_fits_the_record(id: &str, refresh_adapter: Option<&str>) -> bool {
+    match refresh_adapter {
+        None => false,
+        Some("") => id.starts_with("apikey:"),
+        Some(adapter) => crate::LOGIN_PROVIDERS
+            .iter()
+            .any(|own| own.adapter_name == adapter && sign_in_saves_under(own, id)),
+    }
 }
 
 /// The wire-agnostic domain health status. The module maps this onto the subc
@@ -161,6 +223,9 @@ pub struct VaultHealth {
     pub failing_renewal_ids: Vec<String>,
     /// When the longest of these failures began.
     pub renewals_failing_since_ms: Option<i64>,
+    /// The ids in the lists above that don't tell whose login they are
+    /// ([`id_fits_the_record`]). Advice about them names no provider.
+    pub ids_without_provider: BTreeSet<String>,
     /// The sequence number of the newest audit entry, when the chain is non-empty.
     /// This is informational and never contributes to the health status.
     pub audit_seq: Option<i64>,
@@ -197,6 +262,7 @@ impl VaultHealth {
             failing_renewals: 0,
             failing_renewal_ids: Vec::new(),
             renewals_failing_since_ms: None,
+            ids_without_provider: BTreeSet::new(),
             audit_seq: None,
             audit_tip_mac: None,
         }
@@ -225,7 +291,7 @@ impl VaultHealth {
         Self::summarize_at(metas, open_intents, fenced_out, crate::store::now_ms())
     }
 
-    fn summarize_at(
+    pub(crate) fn summarize_at(
         metas: &[(String, RecordMeta)],
         open_intents: usize,
         fenced_out: bool,
@@ -235,18 +301,18 @@ impl VaultHealth {
         let cutoff = token_end_cutoff(now_ms);
         let mut ending_soon = Vec::new();
         for (id, meta) in metas {
-            // A login that stops at its end needs a new sign-in from then on. There is no
+            // A login that is over at its end needs a new sign-in from then on. There is no
             // warning in advance: it would always be on for logins that last hours or weeks.
             let end = meta
                 .token_ends_at_ms
                 .filter(|_| meta.state == RecordState::Active);
-            let stops = stops_at_its_end(Some(id), meta.resource.is_some());
-            if stops && end.is_some_and(|end| end <= now_ms) {
-                accumulator.add_record(Some(id), RecordState::NeedsReauth);
+            let adapter = meta.refresh_adapter.as_deref();
+            if over_at_its_end(adapter) && end.is_some_and(|end| end <= now_ms) {
+                accumulator.add_record(Some(id), adapter, RecordState::NeedsReauth);
                 continue;
             }
-            accumulator.add_record(Some(id), meta.state);
-            if let Some(end) = end.filter(|&end| !stops && end <= cutoff) {
+            accumulator.add_record(Some(id), adapter, meta.state);
+            if let Some(end) = end.filter(|&end| is_claude(adapter) && end <= cutoff) {
                 ending_soon.push((end, id));
             }
         }
@@ -272,7 +338,13 @@ impl HealthAccumulator {
         }
     }
 
-    pub(crate) fn add_record(&mut self, id: Option<&str>, state: RecordState) {
+    /// `refresh_adapter` as [`id_fits_the_record`] takes it.
+    pub(crate) fn add_record(
+        &mut self,
+        id: Option<&str>,
+        refresh_adapter: Option<&str>,
+        state: RecordState,
+    ) {
         self.health.credentials_total += 1;
         let bucket = match state {
             RecordState::Active => {
@@ -293,7 +365,16 @@ impl HealthAccumulator {
             }
         };
         if let Some(id) = id {
-            Self::sample(&mut self.remaining_id_bytes, bucket, id);
+            if Self::sample(&mut self.remaining_id_bytes, bucket, id) {
+                self.note_whose(id, refresh_adapter);
+            }
+        }
+    }
+
+    /// Remember whether the listed id tells whose login it is.
+    pub(crate) fn note_whose(&mut self, id: &str, refresh_adapter: Option<&str>) {
+        if !id_fits_the_record(id, refresh_adapter) {
+            self.health.ids_without_provider.insert(id.to_owned());
         }
     }
 
@@ -344,7 +425,8 @@ impl HealthAccumulator {
         self.remaining_id_bytes >= 3 && self.health.overdue_intent_ids.len() < MAX_LISTED_IDS
     }
 
-    fn sample(remaining: &mut usize, bucket: &mut Vec<String>, id: &str) {
+    /// Whether the id went into the bucket.
+    fn sample(remaining: &mut usize, bucket: &mut Vec<String>, id: &str) -> bool {
         // The raw length check avoids allocating for an arbitrarily large id.
         if bucket.len() < MAX_LISTED_IDS && id.len() < *remaining {
             let encoded_bytes = serde_json::to_string(id)
@@ -354,8 +436,10 @@ impl HealthAccumulator {
             if encoded_bytes <= *remaining {
                 bucket.push(id.to_owned());
                 *remaining -= encoded_bytes;
+                return true;
             }
         }
+        false
     }
 
     pub(crate) fn finish(mut self, fenced_out: bool) -> VaultHealth {
@@ -397,6 +481,7 @@ mod tests {
                 plan_tier_observed_at_ms: None,
                 plan_tier_since_ms: None,
                 token_ends_at_ms: None,
+                refresh_adapter: None,
                 waiting_for_install: false,
                 record_version: 1,
                 key_id_hex: "deadbeef".to_string(),
@@ -449,6 +534,7 @@ mod tests {
         const END: i64 = 1_924_992_000_000;
         let (id, mut row) = meta_id("oauth:mcp:mcp.example.test", RecordState::Active);
         row.token_ends_at_ms = Some(END);
+        row.refresh_adapter = Some("mcp".into());
         row.resource = Some("https://mcp.example.test/mcp".into());
         let metas = [(id.clone(), row)];
         let before = VaultHealth::summarize_at(&metas, 0, false, END - 1);
@@ -460,36 +546,109 @@ mod tests {
         assert_eq!(ended.needs_reauth_ids, [id]);
     }
 
+    /// Health follows the adapter's name alone. A read opens the record and asks the adapter.
+    /// Both must come to the same decision.
     #[test]
-    fn only_a_claude_token_outlives_its_end() {
-        for id in [
-            "oauth:devin",
-            "oauth:devin:work",
-            "oauth:digitalocean",
-            "oauth:slack",
-            "oauth:mcp:mcp.example.test",
-        ] {
-            assert!(stops_at_its_end(Some(id), false), "{id}");
+    fn every_adapter_ends_a_login_as_the_name_alone_says() {
+        use crate::refresh_adapters::{registered_refresh_adapters, Renewal};
+
+        let mut with_an_end = Vec::new();
+        for adapter in registered_refresh_adapters(Default::default()) {
+            for refresh_token in ["", "access"] {
+                let login = crate::oauth::OAuthCredential {
+                    access_token: "access".to_owned().into(),
+                    refresh_token: refresh_token.to_owned().into(),
+                    expires_at_ms: Some(1),
+                    token_url: String::new(),
+                    client_id: None,
+                    client_secret: None,
+                    service_resource: None,
+                    scopes: Vec::new(),
+                };
+                let name = adapter.name();
+                let over = match adapter.renewal(&login) {
+                    Renewal::SignInAgainAt(_) => true,
+                    Renewal::UntilReported(Some(_)) => false,
+                    Renewal::Renewable | Renewal::UntilReported(None) => continue,
+                };
+                assert_eq!(over_at_its_end(Some(name)), over, "{name}");
+                with_an_end.push(name.to_owned());
+            }
         }
-        // An operator may have stored a Claude token under a name of their own.
-        for id in [
-            "oauth:anthropic",
-            "oauth:anthropic:work",
-            "oauth:devinci",
-            "old",
-        ] {
-            assert!(!stops_at_its_end(Some(id), false), "{id}");
+        for name in ["anthropic", "devin", "digitalocean", "mcp"] {
+            assert!(with_an_end.contains(&name.to_owned()), "{name}");
         }
-        assert!(!stops_at_its_end(None, false));
-        assert!(stops_at_its_end(None, true));
+        for not_a_login in [None, Some("")] {
+            assert!(!over_at_its_end(not_a_login));
+        }
+    }
+
+    #[test]
+    fn an_id_fits_only_a_record_that_the_vault_has_looked_at_and_that_is_from_its_provider() {
+        for provider in crate::LOGIN_PROVIDERS {
+            let adapter = Some(provider.adapter_name);
+            let id = match provider.key {
+                "snowflake" => "oauth:snowflake:acct-1:work",
+                _ => provider.default_id,
+            };
+            assert!(id_fits_the_record(id, adapter), "{id}");
+            assert!(!id_fits_the_record(id, None), "{id}");
+            assert_eq!(id_fits_the_record(id, Some("")), id.starts_with("apikey:"));
+            assert!(!id_fits_the_record("a name of my own", adapter), "{id}");
+        }
+        // These name the right provider, but its sign-in can't save under them.
+        for (id, adapter) in [
+            ("devin:work", "devin"),
+            ("oauth:devin:one:two", "devin"),
+            ("oauth:snowflake", "snowflake"),
+        ] {
+            assert!(!id_fits_the_record(id, Some(adapter)), "{id}");
+        }
+        assert!(id_fits_the_record("apikey:exa:work", Some("")));
+        assert!(!id_fits_the_record("apikey:exa:work", None));
+        assert!(!id_fits_the_record("apikey:exa:work", Some("devin")));
+        assert!(!id_fits_the_record("dsn:warehouse", Some("")));
+        assert!(!id_fits_the_record("oauth:digitalocean", Some("devin")));
+    }
+
+    #[test]
+    fn an_id_names_another_provider_only_when_it_names_one_that_the_login_is_not_from() {
+        for (id, adapter) in [
+            ("oauth:digitalocean:work", "devin"),
+            ("oauth:devin", "anthropic"),
+            ("oauth:anthropic:work", "digitalocean"),
+            ("devin:work", "digitalocean"),
+            ("chatgpt:openai", "xai"),
+        ] {
+            assert!(id_names_another_provider(id, adapter), "{id} {adapter}");
+        }
+        for (id, adapter) in [
+            ("oauth:devin:work", "devin"),
+            ("devin:work", "devin"),
+            ("chatgpt:openai:work", "openai"),
+            ("oauth:mcp:mcp.example.test", "mcp"),
+            ("a name of my own", "devin"),
+            ("oauth:devinci", "devin"),
+        ] {
+            assert!(!id_names_another_provider(id, adapter), "{id} {adapter}");
+        }
+        assert_eq!(provider_of_adapter("devin").unwrap().key, "devin");
+        for adapter in ["hosted-mcp", "no such adapter"] {
+            assert!(provider_of_adapter(adapter).is_none(), "{adapter}");
+        }
     }
 
     #[test]
     fn a_devin_or_digitalocean_login_needs_a_sign_in_when_it_has_ended_and_not_before() {
         const END: i64 = 1_924_992_000_000;
-        for id in ["oauth:devin", "oauth:digitalocean:work"] {
+        for (id, adapter) in [
+            ("oauth:devin", "devin"),
+            ("oauth:digitalocean:work", "digitalocean"),
+            ("a name of my own", "devin"),
+        ] {
             let (id, mut row) = meta_id(id, RecordState::Active);
             row.token_ends_at_ms = Some(END);
+            row.refresh_adapter = Some(adapter.into());
             let metas = [(id.clone(), row)];
             let before = VaultHealth::summarize_at(&metas, 0, false, END - 1);
             assert_eq!(before.status, VaultHealthStatus::Ok);
@@ -497,6 +656,10 @@ mod tests {
             let ended = VaultHealth::summarize_at(&metas, 0, false, END);
             assert_eq!(ended.status, VaultHealthStatus::Degraded);
             assert_eq!((ended.active, ended.token_ends_soon), (0, 0));
+            assert_eq!(
+                ended.ids_without_provider.contains(&id),
+                id == "a name of my own"
+            );
             assert_eq!(ended.needs_reauth_ids, [id]);
         }
     }

@@ -543,7 +543,10 @@ material is moved.
 `apikey:deepseek`, `antigravity:google`, `oauth:anthropic:work`). The `<method>` selects the
 credential kind and the refresh adapter stored with the record: `oauth` → the
 provider-named adapter, `antigravity` → the `antigravity` adapter, `apikey` → a static key
-with no adapter. `--adapter <name>` overrides the method default. A legacy
+with no adapter. `--adapter <name>` overrides the method default for an import. The import
+is refused if the id names one sign-in provider and the adapter belongs to another, for
+example `--id oauth:digitalocean:work --adapter devin`; use an id of the login's own
+provider, such as `oauth:devin:work`. A name of your own stays allowed. A legacy
 `<provider>[:<label>]` id (first segment not a known method) defaults to the provider's
 OAuth adapter. Ids beginning with `category:` or containing `|` are refused.
 
@@ -744,7 +747,9 @@ client flags, the CLI prompts for the app credentials on first sign-in.
 Desktop and CLI with the daemon stopped can reuse the sealed app on re-sign-in;
 CLI with the daemon running needs both client flags again. To add scopes, sign in
 to the same id; the vault asks for the new and previously granted scopes together.
-Use `--id oauth:slack:<label>` for a different workspace, user, or app. Slack
+Use `--id oauth:slack:<label>` for a different workspace, user, or app. If another
+credential takes the id while you are in the browser, nothing is saved, and the CLI
+says whether to run the command again or to use a new id. Slack
 token rotation is optional. If Slack revokes a rotating token, sign in again.
 
 ### Import an existing login
@@ -1630,7 +1635,9 @@ creation time, sorted by principal, selector, then operation. An empty table pri
 on the same selector in place.
 
 To verify a grant took effect, the module's next scoped call succeeds, and `ck auth events`
-shows one `scoped_first_use` row for the (credential, principal, operation) tuple.
+normally shows one `scoped_first_use` row for the (credential, principal, operation) tuple.
+The vault ignores a failure to write that row, so the call itself is the proof, and a missing
+row is none.
 
 ### Declared grants
 
@@ -2151,7 +2158,8 @@ separately and do not degrade health.
 `ck doctor` and the desktop doctor window read the health summary, which names
 logins that need signing in again and suggests `ck auth login` as the next step. A
 suggestion with literal `<provider>` or `<id>` needs those
-values filled in. Check that login supports the credential's actual kind before replacing it:
+values filled in. `ck auth usable` in its place means that the id doesn't tell which provider
+the login is from; that command says how to sign in again. Check that login supports the credential's actual kind before replacing it:
 the health probe can match the ID to a login provider, but it does not read the stored kind.
 Credentials that can't be read must be added again. Doctor shows up to three IDs per group, and
 may show fewer in a long report. Use `ck auth list` to see the full inventory.
@@ -2170,8 +2178,8 @@ so require both terms on one line.
 
 ### Is anything unrecoverable?
 
-The health probe and `ck auth list` read metadata only; they never open an envelope. One tool
-answers whether every record can still serve, by decrypting each record in memory:
+The health probe reads metadata only; it never opens an envelope. `ck auth list` doesn't say
+whether a record's contents still work. One tool answers whether every record can still serve, by decrypting each record in memory:
 
 ```sh
 ck auth usable
@@ -2184,6 +2192,17 @@ no `get` can recover it without a re-login. It deliberately does not score acces
 expiry, which is the routine state of a healthy credential. It also flags an identity that
 renders a value while resolving nothing (an email with no account id). `stranded: 0` is the
 expected reading.
+
+A login or key that is signed out (`retired`) or damaged (`corrupt`) is shown as `not in use`
+and counted apart, because the vault gives it to no program. For a login that can't be renewed,
+`usable` takes the provider from the record itself. If the id names another provider, or none,
+it gives a sign-in command for a new id and never one with `--replace`: that would put another
+provider's login where programs read this one. `ck auth list` and the health probe don't open
+records. For them the vault keeps the name of the record's renewal adapter in the open (the
+column `refresh_adapter` of `credentials`). They use it to tell whether a login is over at its
+end date and whether its id is right. If it isn't, or the vault hasn't looked yet, they name no
+provider and point to `ck auth usable`. A login whose id names another provider has no end date
+in the lists, because other programs know only the id.
 
 ---
 
@@ -2267,7 +2286,7 @@ when the store can be read. Neither mode waits for a running vault or applies re
 | `store.in_use` | The store is or may be in use, for example by the running vault or an offline `ck auth` command holding its writer lease. Doctor skips it; use `ck health claustrum` for live state, or stop the vault and check again. |
 | `store.not_checked` | Doctor could not safely read the store without changing files, or could not tell whether the store was in use. The finding says why; it is not an integrity result. |
 | `store.newer_than_program` | The store was migrated past this build's newest migration. Run `ck upgrade` to install the newest release. |
-| `login.needs_reauth` | The listed sign-ins need replacement. Run each `ck auth login --provider … --id … --replace` command shown in the evidence. |
+| `login.needs_reauth` | The listed sign-ins need replacement. Run each `ck auth login --provider … --id … --replace` command shown in the evidence. An entry with only an id is a login whose id doesn't tell its provider: `ck auth usable` says how to sign in again. |
 | `refresh.intent_left` | The vault stopped during a refresh. On the next start it reconciles the intent and may require signing in again. Use the login command shown for the interrupted refresh. |
 | `store.corrupt_rows` | Some credential records are quarantined. Replace a signing key with `ck auth mint-signing-key --id <id> --replace`, put a new API key with `ck auth put --replace`, or sign in again with `ck auth login --replace`, keeping the existing credential id and handles. |
 | `store.corrupt` | A full check found that SQLite could not verify the stopped store. Send a doctor report before changing anything. Keep the vault stopped when restoring a known-good copy; see [Restore the vault](#restore-the-vault) if the copy needs its master key recovered. |
@@ -2564,12 +2583,12 @@ The active outage survives daemon restarts and does not depend on diagnostic ret
 | --- | --- |
 | `refresh_failed` | A provider refresh attempt failed without producing a committed replacement. |
 | `stale_nonrefreshable_latch` | A login that can't be renewed was latched as `needs_reauth`: after a stale report, or, with the detail `token_ended`, because its token reached its known end. |
-| `consumer_report_stale` | A consumer report marked a refreshable credential stale for its next read. |
+| `consumer_report_stale` | A consumer report marked a refreshable credential stale for its next read. For a login from another of your computers, the detail is `forwarded_to_home` when the report went on to that computer, and `stored_not_sent` when it stayed here because the time was over or there was no connection. |
 | `consumer_report_latch` | A consumer report immediately latched a non-refreshable credential. |
 | `consumer_report_condition` | An admitted consumer condition report with its applied or unapplied outcome. No detail. |
 | `consumer_clear_condition` | An admitted consumer condition clear with its applied or unapplied outcome. No detail. |
 | `scoped_read_refusal` | A principal-scoped read was refused; `detail` names the internal refusal reason. |
-| `scoped_first_use` | The first time a principal used a grant over a credential. It is recorded before the credential is renewed or fetched, so it doesn't say that the read worked. Written once per (principal, credential, operation) and never again, so its absence shows a grant that has never been exercised. |
+| `scoped_first_use` | The first time a principal used a grant over a credential. For a program on this computer it is recorded before the credential is renewed or fetched, so it doesn't say that the read worked. For another of your computers it is recorded after the token was sealed for it. Written at most once per (principal, credential, operation), and a failure to write it is ignored. So a missing row doesn't prove that the grant was never used. |
 | `reconcile_needs_reauth` | Startup reconciliation forced a credential to `needs_reauth`. |
 | `github_app_permissions_changed` | A successful GitHub App mint observed changed installation permissions. |
 | `stale_refresh_deferred` | A read found a consumer's stale mark but served the current token without refreshing, because that version was written less than `REPORT_REFRESH_COOLDOWN_MS` (60 s) ago. Written at most once per credential version, so one row stands for every held-back read in that window; `record_version` names the version that kept serving. The mark stays set and the first read after the window refreshes. |

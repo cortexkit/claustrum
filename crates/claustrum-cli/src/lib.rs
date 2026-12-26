@@ -2494,8 +2494,8 @@ fn help_verb(verb: &str) -> String {
              Expiry alone is normal for an active record that can refresh on the next read.\n\
              If a record needs a refresh but its adapter cannot use the stored material,\n\
              the report says 'unsupported refresh configuration'.\n\
-             A login that can't be renewed shows its end date and, after it, the\n\
-             command to sign in again.\n\
+             A login that can't be renewed shows its end date and the command to sign\n\
+             in again. A signed-out or damaged one is shown as not in use.\n\
              \n\
              Safe while the daemon runs: read-only, takes no lease, writes nothing.\n\
              \n\

@@ -130,15 +130,16 @@ engine (`crates/credentials-core/src/engine.rs`) runs this state machine:
 Concurrent `get`s needing a refresh of the same credential share one upstream call
 (single-flight per credential id, `concurrent_gets_single_flight_one_upstream_call`).
 
-If the provider answers the renewal with 429 (too many requests), the vault doesn't ask it
-again for that stored version of the login until the time in its `Retry-After`, at most an
-hour, or for 30 seconds if it names none. Reads that need a new token meanwhile get the
-same retryable `refresh_failed` without a request or an intent; a token that needs no
+If the provider answers the renewal with 429 (too many requests) and its adapter returns
+that as a passing failure (`Status(429, _)`), the vault doesn't ask it again for that stored
+version of the login until the time in its `Retry-After`, at most an hour, or for 30 seconds
+if it names none. Reads that need a new token meanwhile get the same retryable `refresh_failed` without a request or an intent; a token that needs no
 renewal is served as usual. The pause is kept in memory only. No other failure starts one:
 after a lost or unreadable reply nobody knows whether the provider used up the refresh
 token
 (`a_rate_limited_login_is_renewed_again_only_at_the_time_the_provider_named`,
-`no_other_failed_renewal_starts_a_pause`).
+`no_other_failed_renewal_starts_a_pause`). An MCP server's 429 that says `invalid_grant`
+ends the login instead (`a_429_that_ends_the_login_still_ends_it`).
 
 On boot, a surviving intent means the process died mid-exchange and the provider may
 or may not have rotated the token. Reconciliation resolves it to `needs_reauth` unless a
@@ -155,7 +156,7 @@ The same intent gate applies without a restart: reads first check for an intent
 without taking the per-credential lock. Fresh reads with no intent serve without
 that lock. Reads that observe an intent or need a refresh take the lock, reread the
 record and recheck the intent, with one exception. A token served to another computer
-that ends within 10 minutes is renewed early, in the background
+that ends within 15 minutes is renewed early, in the background
 (`RefreshEngine::renew_ahead`). While that renewal runs, its intent is known to be its
 own, and a read that needs no refresh is served the stored token at once
 (`a_read_during_an_early_renewal_gets_the_old_token_at_once`). If a failed commit

@@ -1,5 +1,6 @@
 import { expect, test } from 'bun:test'
 import { readFileSync } from 'node:fs'
+import { SubcCallError } from '@cortexkit/subc-client'
 import { ClaustrumClient, ClaustrumCredentialError, ScopedWatchError, scopedWatchNext, type ScopedWatchNotice, type ScopedWatchOutcome } from '../index'
 import { decodeScopedWatchNotice } from '../watch'
 import { rejectionOf } from './settle'
@@ -14,7 +15,7 @@ const pending = { result: { error: { code: 'grant_revocations_pending', class: '
 const goodList = { result: { credentials: [], view: 'view' } }
 type WatchFailure = { kind: 'error' | 'route_dead'; code: string; message: string; detail?: unknown }
 type WatchEnd = WatchFailure | { kind: 'stream_end' | 'cancelled' } | { kind: 'response'; body: Uint8Array }
-type Script = { notices: Uint8Array[]; failure?: WatchFailure; hold?: boolean; reply?: unknown }
+type Script = { notices: Uint8Array[]; failure?: WatchFailure; hold?: boolean; reply?: unknown; rawReply?: string }
 
 function isReadRequest(body: unknown): boolean {
   if (body === null || typeof body !== 'object' || Array.isArray(body)) return false
@@ -34,6 +35,8 @@ class WatchDaemon {
   reply: unknown = goodList
   /** Replies for the next list reads, before `reply` is used again. */
   replies: unknown[] = []
+  /** The bytes of every list reply, in place of `reply`. */
+  rawList?: string
   async routeOpen(...args: unknown[]) { this.opens.push(args); return { channel: this.opens.length, epoch: 1 } }
   subscribe(_route: unknown, body: unknown, onEvent: (bytes: Uint8Array) => void) {
     this.requests.push(body)
@@ -55,6 +58,9 @@ class WatchDaemon {
         for (const bytes of script.notices) onEvent(bytes)
         if (script.failure) fail(script.failure)
         else if (script.reply !== undefined) { end({ kind: 'response', body: encode(script.reply) }); yes() }
+        else if (script.rawReply !== undefined) {
+          end({ kind: 'response', body: new TextEncoder().encode(script.rawReply) }); yes()
+        }
         else if (!script.hold) { end({ kind: 'stream_end' }); yes() }
       })
     })
@@ -64,6 +70,10 @@ class WatchDaemon {
     this.reads.push(args)
     if (!isReadRequest({ method: args[1], params: args[2] })) {
       throw Object.assign(new Error('request body not decodable'), { code: 'invalid_request' })
+    }
+    if (this.rawList !== undefined) {
+      try { return JSON.parse(this.rawList) }
+      catch (error) { throw new SubcCallError('terminal', 'managed call failed', undefined, error) }
     }
     return this.replies.length > 0 ? this.replies.shift() : this.reply
   }
@@ -288,12 +298,74 @@ test('watch opens again after a vault without room, which answers the list', asy
   expect(outcomes).toEqual([{ kind: 'not_accepting' }, { kind: 'ended' }])
 })
 
-test('watch treats a final reply without a refusal like an ending without a reason', async () => {
-  for (const reply of [null, { result: { ok: true } }, { result: { error: { class: 'permanent' } } }]) {
-    const daemon = new WatchDaemon(); daemon.scripts = [{ notices: [], reply }]
-    expect((await follow(daemon)).outcomes).toEqual([{ kind: 'not_accepting' }])
-    expect(daemon.reads).toHaveLength(1)
+// Neither a refusal that can be judged nor a listing. `crates/claustrum-client/src/watch/tests.rs`
+// has the same list: both clients must give the same advice for the same bytes.
+const UNREADABLE_ENDINGS = [
+  'not json',
+  '',
+  'null',
+  '{"result":{"ok":true}}',
+  '{"result":{"error":null}}',
+  '{"result":{"error":{"class":"transient"}}}',
+  '{"result":{"error":{"code":"not_found"}}}',
+  '{"result":{"error":{"code":"grant_revocations_pending","class":"future"}}}',
+]
+
+test('watch stops with an error on a final reply or a confirming list that cannot be read', async () => {
+  for (const bytes of UNREADABLE_ENDINGS) {
+    for (const [script, rawList, listReads] of [
+      [{ notices: [], rawReply: bytes }, undefined, 0],
+      [{ notices: [encode(notice())], rawReply: bytes }, undefined, 0],
+      [{ notices: [] }, bytes, 1],
+    ] as [Script, string | undefined, number][]) {
+      const daemon = new WatchDaemon(); daemon.scripts = [script]; daemon.rawList = rawList
+      const error = await rejectionOf((await clientWith(daemon)).watchScoped(() => {}).closed)
+      expect({ bytes, error }).toMatchObject({ bytes, error: { name: 'ScopedWatchError', code: 'invalid_response' } })
+      expect(daemon.reads).toHaveLength(listReads)
+      expect(daemon.opens).toHaveLength(1)
+    }
   }
+})
+
+// Readable refusals with the code and class that the vault could send, whether one is confirmed
+// with a list before the first notice, and what follows. The class alone decides, also where the
+// code sounds final. `crates/claustrum-client/src/watch/tests.rs` has the same list.
+const JUDGED_REFUSALS = [
+  ['not_found', 'permanent', true, 'stop'],
+  ['not_found', 'transient', true, 'reopen_after_pause'],
+  ['auth_required', 'auth_required', false, 'stop'],
+  ['auth_required', 'permanent', false, 'stop'],
+  ['auth_required', 'transient', false, 'reopen_after_pause'],
+  ['grant_revocations_pending', 'transient', false, 'reopen_after_pause'],
+  ['grant_revocations_pending', 'permanent', false, 'stop'],
+  ['any_code', 'context_overflow', false, 'stop'],
+] as const
+
+test('the class that the vault sent decides what follows a refused watch', async () => {
+  for (const [code, errorClass, confirmed, next] of JUDGED_REFUSALS) {
+    const refused = { result: { error: { code, class: errorClass } } }
+    for (const [script, listReads] of [
+      [{ notices: [], reply: refused }, confirmed ? 1 : 0],
+      [{ notices: [encode(notice())], reply: refused }, 0],
+      [{ notices: [] }, 1],
+    ] as [Script, number][]) {
+      const daemon = new WatchDaemon(); daemon.scripts = [script]; daemon.reply = refused
+      const outcome = await (await clientWith(daemon)).watchScoped(() => {}).closed
+      expect(outcome).toMatchObject({ kind: 'refused', error: { code, class: errorClass } })
+      expect({ code, errorClass, next: scopedWatchNext(outcome) }).toEqual({ code, errorClass, next })
+      expect(daemon.reads).toHaveLength(listReads)
+    }
+  }
+})
+
+test('watch calls a confirming list that fails without an answer a lost connection', async () => {
+  const daemon = new WatchDaemon(); daemon.scripts = [{ notices: [] }]
+  const failure = new SubcCallError('outcome_unknown', 'no answer', 'deadline_exceeded_no_drop_observed')
+  daemon.call = async (...args) => { daemon.reads.push(args); throw failure }
+  const outcome = await (await clientWith(daemon)).watchScoped(() => {}).closed
+  expect(outcome).toEqual({ kind: 'transport_lost', error: failure })
+  expect(scopedWatchNext(outcome)).toBe('reconnect')
+  expect(daemon.reads).toHaveLength(1)
 })
 
 test('scopedWatchNext judges a refusal by its class and names every other ending', () => {

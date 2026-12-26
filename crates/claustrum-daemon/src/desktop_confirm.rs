@@ -308,7 +308,7 @@ pub(crate) async fn serve_batch(
 }
 
 /// Ask the person, but only as long as a yes would count. `None` when it no longer does: the
-/// question has then been withdrawn, so nobody is asked for nothing.
+/// question was then withdrawn, or never asked because the time was over before.
 async fn ask_while_it_counts(
     daemon: Option<&dyn OperatorConfirmation>,
     request: OperatorConfirmRequest,
@@ -317,14 +317,15 @@ async fn ask_while_it_counts(
 ) -> Option<Result<(), Value>> {
     let clock = secret_phone::approval_clock();
     let late = crate::wall_deadline::reached(Some(clock_ms(late_from_ms)), || clock_ms(clock()));
+    // The time comes first, because the first look at the other branch asks the person.
     // Dropping the unanswered question is what withdraws it.
     tokio::select! {
         biased;
-        answer = require_confirmation(daemon, request, method) => Some(answer),
         () = late => {
             log_outcome(method, false);
             None
         }
+        answer = require_confirmation(daemon, request, method) => Some(answer),
     }
 }
 

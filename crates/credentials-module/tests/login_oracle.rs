@@ -649,9 +649,9 @@ fn slack_cli_samples_and_offline_client_reuse() {
 }
 
 #[test]
-fn own_client_sign_in_that_loses_its_id_in_the_browser_says_how_to_replace_the_winner() {
-    use credentials_core::record::{CredentialKind, VaultRecord};
-    use credentials_core::{google_workspace as workspace, slack};
+fn own_client_sign_in_that_loses_its_id_in_the_browser_gives_advice_that_works() {
+    use credentials_core::record::{CredentialKind, RecordIdentity, VaultRecord};
+    use credentials_core::{google_workspace as workspace, slack, OAuthCredential};
 
     let inputs: Inputs = serde_json::from_str(INPUTS).unwrap();
     let slack_reply = json!({"method":"POST", "url":slack::TOKEN_URL, "status":200, "body":{
@@ -665,38 +665,113 @@ fn own_client_sign_in_that_loses_its_id_in_the_browser_says_how_to_replace_the_w
         json!({"method":"GET", "url":workspace::USERINFO_URL, "status":200, "body":{
             "sub":"fixture-subject", "email":"fixture@example.test", "email_verified":true}}),
     ];
-    for (provider, id, authorize_url, scopes, replies) in [
+    let other_kind =
+        || VaultRecord::new_static(CredentialKind::Opaque, "test", b"winner".to_vec(), None);
+    let slack_login = |client_id: &str, account: &str| {
+        let oauth = OAuthCredential {
+            access_token: "winner".to_owned().into(),
+            refresh_token: String::new().into(),
+            expires_at_ms: None,
+            token_url: slack::TOKEN_URL.into(),
+            client_id: Some(client_id.into()),
+            client_secret: Some("fixture-secret".to_owned().into()),
+            service_resource: None,
+            scopes: vec!["search:read".into()],
+        };
+        VaultRecord::new_oauth("test", slack::PROVIDER, oauth, b"winner".to_vec()).with_identity(
+            RecordIdentity {
+                account_id: Some(account.into()),
+                ..Default::default()
+            },
+        )
+    };
+    let workspace_id = workspace::DEFAULT_ID;
+    let slack_id = "oauth:slack:work";
+    let account = "TFIXTURE:UFIXTURE";
+    // `same_app` decides the advice. Only for the same account does the first half of it work.
+    for (name, id, winner, json_output, same_app, replaced) in [
         (
-            workspace::PROVIDER,
-            workspace::DEFAULT_ID,
-            workspace::AUTHORIZE_URL,
-            &[][..],
-            workspace_replies,
+            "workspace-other-kind",
+            workspace_id,
+            other_kind(),
+            false,
+            false,
+            false,
         ),
         (
-            slack::PROVIDER,
-            "oauth:slack:work",
-            slack::AUTHORIZE_URL,
-            &["--scope", "search:read"][..],
-            vec![slack_reply],
+            "workspace-json",
+            workspace_id,
+            other_kind(),
+            true,
+            false,
+            false,
+        ),
+        (
+            "slack-other-kind",
+            slack_id,
+            other_kind(),
+            false,
+            false,
+            false,
+        ),
+        ("slack-json", slack_id, other_kind(), true, false, false),
+        (
+            "slack-other-app",
+            slack_id,
+            slack_login("other-client", account),
+            false,
+            false,
+            false,
+        ),
+        (
+            "slack-same-app",
+            slack_id,
+            slack_login("fixture-client", account),
+            false,
+            true,
+            true,
+        ),
+        (
+            "slack-same-app-other-account",
+            slack_id,
+            slack_login("fixture-client", "TOTHER:UOTHER"),
+            false,
+            true,
+            false,
         ),
     ] {
-        for json_output in [false, true] {
-            let name = format!("own-client-collision-{provider}-{json_output}");
-            let vault = Vault::new(&name, &inputs);
-            let case = Case {
-                name,
-                provider: provider.into(),
-                id: id.into(),
-                device: false,
-                browser: None,
-                key: None,
-                account_id: None,
-                replies: replies.clone(),
-            };
-            let secret = vault.root.join("client-secret");
-            std::fs::write(&secret, "fixture-secret\n").unwrap();
-            let open = || EncryptedStore::open(vault.sqlite(), inputs.master_key()).unwrap();
+        let (provider, default_id, authorize_url, scopes, replies) = if id == workspace_id {
+            (
+                workspace::PROVIDER,
+                workspace::DEFAULT_ID,
+                workspace::AUTHORIZE_URL,
+                &[][..],
+                workspace_replies.clone(),
+            )
+        } else {
+            (
+                slack::PROVIDER,
+                slack::DEFAULT_ID,
+                slack::AUTHORIZE_URL,
+                &["--scope", "search:read"][..],
+                vec![slack_reply.clone()],
+            )
+        };
+        let vault = Vault::new(&format!("own-client-collision-{name}"), &inputs);
+        let case = Case {
+            name: name.into(),
+            provider: provider.into(),
+            id: id.into(),
+            device: false,
+            browser: None,
+            key: None,
+            account_id: None,
+            replies,
+        };
+        let secret = vault.root.join("client-secret");
+        std::fs::write(&secret, "fixture-secret\n").unwrap();
+        let open = || EncryptedStore::open(vault.sqlite(), inputs.master_key()).unwrap();
+        let login = |id: &str| {
             let mut command = vault.login_command(&case, inputs.wall_ms);
             command
                 .env_remove("CK_AUTH_TEST_LOGIN_WIRE")
@@ -707,33 +782,64 @@ fn own_client_sign_in_that_loses_its_id_in_the_browser_says_how_to_replace_the_w
             if json_output {
                 command.arg("--json");
             }
-            // The other sign-in saves the id while this one waits for the browser.
-            let output = run_pasted_callback(command, authorize_url, json_output, |state| {
-                let payload = b"winner".to_vec();
-                let winner = VaultRecord::new_static(CredentialKind::Opaque, "test", payload, None);
-                open().create(id, &winner).unwrap();
-                format!("fixture-code#{state}")
-            });
-            let stderr = String::from_utf8(output.stderr).unwrap();
-            assert_eq!(output.status.code(), Some(1), "{provider}: {stderr}");
-            assert!(
-                stderr.ends_with(&format!(
-                    "error: '{id}' already holds a credential. To replace it, pass --replace \
-                     (keeps its handles).\n"
-                )),
-                "{provider}: {stderr}"
+            command
+        };
+        // The other sign-in saves the id while this one waits for the browser.
+        let output = run_pasted_callback(login(id), authorize_url, json_output, |state| {
+            open().create(id, &winner).unwrap();
+            format!("fixture-code#{state}")
+        });
+        let stderr = String::from_utf8(output.stderr).unwrap();
+        assert_eq!(output.status.code(), Some(1), "{name}: {stderr}");
+        let advice = if same_app {
+            format!(
+                "error: another sign-in with the same app saved '{id}' in the meantime. This \
+                 one wasn't saved. If both are for the same account, run the same command again \
+                 to replace the saved one (keeps its handles). Otherwise run it with a new id: \
+                 --id {default_id}:<label>\n"
+            )
+        } else {
+            format!(
+                "error: '{id}' already holds another credential. Nothing was saved. Run the \
+                 same command with a new id: --id {default_id}:<label>\n"
+            )
+        };
+        assert!(stderr.ends_with(&advice), "{name}: {stderr}");
+        if json_output {
+            // Scripts still get the code of the store's own refusal.
+            assert_eq!(
+                serde_json::from_slice::<Value>(&output.stdout).unwrap(),
+                json!({"error":{"code":"store_error", "class":"transient"}}),
+                "{name}"
             );
-            if json_output {
-                // Scripts still get the code of the store's own refusal.
-                assert_eq!(
-                    serde_json::from_slice::<Value>(&output.stdout).unwrap(),
-                    json!({"error":{"code":"store_error", "class":"transient"}}),
-                    "{provider}"
-                );
-            }
-            let kept = open().get(id).unwrap();
-            assert_eq!(kept.record_version, 1);
-            assert!(kept.payload.expose() == b"winner");
+        }
+        assert_eq!(open().get(id).unwrap().record_version, 1, "{name}");
+
+        // The person does what the refusal says.
+        let next_id = if replaced {
+            id.to_owned()
+        } else {
+            format!("{default_id}:second")
+        };
+        let followed = run_pasted_callback(login(&next_id), authorize_url, json_output, |state| {
+            format!("fixture-code#{state}")
+        });
+        assert!(
+            followed.status.success(),
+            "{name}: {}",
+            String::from_utf8_lossy(&followed.stderr)
+        );
+        let store = open();
+        assert!(
+            store.get(&next_id).unwrap().payload.expose() == b"fixture-access",
+            "{name}"
+        );
+        let kept = store.get(id).unwrap();
+        if replaced {
+            assert_eq!(kept.record_version, 2, "{name}");
+        } else {
+            assert_eq!(kept.record_version, 1, "{name}");
+            assert!(kept.payload.expose() == b"winner", "{name}");
         }
     }
 }

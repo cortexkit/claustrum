@@ -30,6 +30,8 @@
 //! - `mcp_granted_scopes` (plaintext) — a copy of the sealed grant of an MCP sign-in,
 //!   for a terminal without the master key.
 //! - `signed_in_at_ms` — when a person's OAuth sign-in was saved; NULL if unknown.
+//! - `refresh_adapter` (plaintext) — a copy of the renewal adapter's name in the sealed
+//!   record, which says whose login it is; empty without one, NULL until it was noted.
 //!
 //! ## Fail-closed, never-panic
 //!
@@ -137,6 +139,8 @@ const APPROVER_TAP_KEY_SCHEMA_VERSION: u32 = 90;
 const BOT_CARD_DROPPED_REPOS_SCHEMA_VERSION: u32 = 91;
 /// The reference of a connection that an automation asks for after it has its key.
 const BOUND_CONNECT_REF_SCHEMA_VERSION: u32 = 92;
+/// Whose login a record is, readable without opening it.
+const RECORD_ADAPTER_SCHEMA_VERSION: u32 = BOUND_CONNECT_REF_SCHEMA_VERSION;
 /// Whether a yes for "once" or "for a day" also covers pressing a website's sign-in button.
 const SECRET_GRANT_SIGN_IN_SCHEMA_VERSION: u32 = 93;
 /// Which vault may renew a login while it moves between two of a person's computers.
@@ -612,6 +616,9 @@ pub struct RecordMeta {
     pub plan_tier: Option<String>,
     /// End date of a login that the vault can't renew, if known.
     pub token_ends_at_ms: Option<i64>,
+    /// The renewal adapter of the sealed record: empty for a record without one, `None` until
+    /// the vault has noted it.
+    pub refresh_adapter: Option<String>,
     /// A GitHub App created by `ck auth github-app create` whose installation GitHub
     /// has not confirmed yet; only operator inventory shows it.
     pub waiting_for_install: bool,

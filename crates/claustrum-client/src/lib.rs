@@ -86,7 +86,8 @@ pub use push_keys::{
 #[cfg(feature = "transport")]
 pub use watch::ScopedWatch;
 pub use watch::{
-    ScopedWatchKind, ScopedWatchNotice, ScopedWatchOutcome, WatchAction, WatchNotice, WatchTracker,
+    decode_watch_refusal, ScopedWatchKind, ScopedWatchNotice, ScopedWatchOutcome, WatchAction,
+    WatchNotice, WatchTracker,
 };
 
 #[cfg(feature = "transport")]
@@ -194,6 +195,9 @@ pub struct CredentialResolverError {
     missing: Option<Vec<String>>,
     established_route_dead: bool,
     sdk_route_credit_exhausted: bool,
+    /// The class as the vault sent it. `class` can differ: every caller treats a missing
+    /// credential and a missing sign-in as final. A watch follows the vault's own word.
+    wire_class: Option<CredentialErrorClass>,
 }
 
 impl CredentialResolverError {
@@ -209,6 +213,7 @@ impl CredentialResolverError {
             missing: None,
             established_route_dead: false,
             sdk_route_credit_exhausted: false,
+            wire_class: None,
         }
     }
 
@@ -234,6 +239,7 @@ impl CredentialResolverError {
             missing: None,
             established_route_dead: false,
             sdk_route_credit_exhausted: false,
+            wire_class: None,
         }
     }
 
@@ -2045,9 +2051,16 @@ impl ClaustrumConsumer {
                 .ok_or_else(|| {
                     CredentialResolverError::transport("credential route closed before replying")
                 })?;
-            if frame.header.channel == channel
-                && frame.header.epoch == epoch
-                && frame.header.corr == correlation
+            if frame.header.channel != channel || frame.header.epoch != epoch {
+                continue;
+            }
+            // The daemon can close one route and keep the socket open. No answer follows.
+            if frame.header.ty == FrameType::Goodbye {
+                return Err(CredentialResolverError::transport(
+                    "credential route closed before replying",
+                ));
+            }
+            if frame.header.corr == correlation
                 && matches!(frame.header.ty, FrameType::Response | FrameType::Error)
             {
                 return Ok(frame);
@@ -2616,6 +2629,7 @@ fn classify_route_open_error(body: ErrorBody) -> CredentialResolverError {
             missing: None,
             established_route_dead: false,
             sdk_route_credit_exhausted: false,
+            wire_class: None,
         }
     } else {
         CredentialResolverError::unclassified(body.code, body.message)
@@ -2642,6 +2656,7 @@ fn classify_established_route_verdict(
             missing: None,
             established_route_dead: true,
             sdk_route_credit_exhausted: false,
+            wire_class: None,
         };
     }
     // Keep the previous classification for errors that do not invalidate the route.
@@ -2671,6 +2686,7 @@ fn classify_error_value(value: &Value) -> CredentialResolverError {
         .get("code")
         .or_else(|| value.pointer("/error/code"))
         .and_then(Value::as_str);
+    let wire_class = class;
     // A missing record or authentication refusal requires operator repair, not
     // another signing attempt, even if a producer supplies a broad retry class.
     let class = match code_field {
@@ -2684,6 +2700,7 @@ fn classify_error_value(value: &Value) -> CredentialResolverError {
             None => "credential service rejected the request".to_string(),
         };
         let mut error = CredentialResolverError::new(class, message);
+        error.wire_class = wire_class;
         if class == CredentialErrorClass::Permanent {
             error.refusal = code_field.and_then(VaultRefusal::from_code);
         }

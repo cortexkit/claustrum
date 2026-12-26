@@ -1116,9 +1116,28 @@ async fn queue_get_for_refresh(
     let (queued, waiting) = tokio::sync::oneshot::channel();
     engine.set_before_flight_wait_hook_for_test(move || queued.send(()).unwrap());
     let engine = engine.clone();
-    let read = tokio::spawn(async move { engine.get(id, None, false).await });
-    waiting.await.unwrap();
+    let mut read = tokio::spawn(async move { engine.get(id, None, false).await });
+    reached(async { waiting.await.unwrap() }, &mut read).await;
     read
+}
+
+/// Wait until `ready` says that `task` got to where a test wants it. A task that ends
+/// before that never will, so this fails at once. The time limit is for one that is stuck.
+async fn reached<T>(
+    ready: impl std::future::Future<Output = ()>,
+    task: &mut tokio::task::JoinHandle<T>,
+) {
+    let got_there = async {
+        tokio::select! {
+            biased;
+            () = ready => true,
+            _ = &mut *task => false,
+        }
+    };
+    let got_there = tokio::time::timeout(std::time::Duration::from_secs(60), got_there)
+        .await
+        .expect("the task is stuck");
+    assert!(got_there, "the task ended before it got there");
 }
 
 fn assert_transport_failure(result: Result<VaultRecord, EngineError>) {
@@ -2691,6 +2710,126 @@ async fn long_lived_anthropic_reads_serve_stored_record_without_refresh() {
         assert!(!served.refreshed_for_min_ttl);
         assert!(served.refresh_deferred_until_ms.is_none());
     }
+}
+
+/// Earlier versions stored an end date for a login also under the id of another provider, and
+/// didn't note whose login a record is. After the upgrade a read, `ck auth usable`, health
+/// and the lists must agree on such a store.
+#[tokio::test]
+async fn a_store_from_before_the_vault_noted_the_provider_is_right_for_every_reader() {
+    use crate::store::{list_meta_read_only, RecordState};
+    use crate::usable::{open_store_read_only, scan, Usability};
+
+    const END: i64 = 1_924_992_000_000;
+    // The id, the login under it, and whether its date may stay.
+    let logins = [
+        ("oauth:anthropic:work", "devin", false),
+        ("oauth:digitalocean:work", "anthropic", false),
+        ("oauth:devin", "devin", true),
+        ("a name of my own", "devin", true),
+        ("my claude", "anthropic", true),
+    ];
+    let (root, descriptor) = tmp_descriptor();
+    let key = || MasterKey::from_bytes([75; MASTER_KEY_LEN]);
+    {
+        let sqlite = crate::test_support::open_ready_sqlite(&descriptor).unwrap();
+        crate::store::migrate_through_for_test(&sqlite, 90).unwrap();
+        let store = EncryptedStore::open(sqlite, key()).unwrap();
+        for (id, adapter, _) in logins {
+            let mut record = stale_oauth_record();
+            record.refresh_adapter = Some(adapter.into());
+            record.expires_at_ms = Some(END);
+            let oauth = record.oauth.as_mut().unwrap();
+            oauth.expires_at_ms = Some(END);
+            oauth.refresh_token = String::new().into();
+            store.create(id, &record).unwrap();
+        }
+        store
+            .with_raw_conn(|conn| {
+                conn.execute_batch(&format!(
+                    "INSERT OR REPLACE INTO credential_token_ends
+                       (credential_id, incarnation, record_version, ends_at_ms)
+                     SELECT credential_id, incarnation, record_version, {END} FROM credentials;
+                     INSERT OR REPLACE INTO settings (name, value, updated_at_ms)
+                     VALUES ('token_ends.filled', '1', 0);"
+                ))
+            })
+            .unwrap();
+    }
+
+    let store = open_store(&descriptor, 75);
+    // Nothing is known yet, so nothing is claimed.
+    let unknown = store.health_snapshot_at(END);
+    assert_eq!((unknown.active, unknown.token_ends_soon), (5, 0));
+    assert_eq!(store.fill_in_token_ends().unwrap(), 3);
+    assert_eq!(store.fill_in_token_ends().unwrap(), 0);
+
+    let list = list_meta_read_only(&root.join("store.db")).unwrap();
+    for (id, adapter, keeps_date) in logins {
+        let row = &list.iter().find(|(listed, _)| listed == id).unwrap().1;
+        assert_eq!(row.refresh_adapter.as_deref(), Some(adapter), "{id}");
+        assert_eq!(row.token_ends_at_ms, keeps_date.then_some(END), "{id}");
+    }
+    let rows = scan(
+        &open_store_read_only(&root.join("store.db")).unwrap(),
+        &key(),
+    )
+    .unwrap();
+    for (id, adapter, _) in logins {
+        let row = rows.iter().find(|row| row.credential_id == id).unwrap();
+        assert_eq!(row.refresh_adapter.as_deref(), Some(adapter), "{id}");
+        let expected = if adapter == "anthropic" {
+            Usability::ServedUntilRefused { ends_at_ms: END }
+        } else {
+            Usability::SignInEnds { ends_at_ms: END }
+        };
+        assert_eq!(row.usability, expected, "{id}");
+    }
+
+    let before = store.health_snapshot_at(END - 1);
+    assert_eq!((before.active, before.needs_reauth), (5, 0));
+    assert_eq!(before.token_ends_soon_ids, ["my claude"]);
+    let ended = store.health_snapshot_at(END);
+    assert_eq!(ended.active, 3);
+    assert_eq!(ended.needs_reauth_ids, ["a name of my own", "oauth:devin"]);
+    assert_eq!(
+        ended.ids_without_provider,
+        ["a name of my own".to_owned()].into()
+    );
+
+    let eng = RefreshEngine::new(
+        Arc::new(store),
+        crate::refresh_adapters::registered_refresh_adapters(Default::default()),
+        Arc::new(NoHttp),
+    )
+    .with_expiry_clock(Arc::new(|| END));
+    for (id, adapter, _) in logins {
+        let read = eng.get(id, None, false).await;
+        if adapter == "anthropic" {
+            assert!(read.is_ok(), "{id}");
+        } else {
+            assert!(
+                matches!(read, Err(EngineError::Store(StoreOpError::NeedsReauth))),
+                "{id}"
+            );
+        }
+    }
+    // The read also ended the login whose id is wrong. Its advice still names no provider.
+    let read = eng.store().health_snapshot_at(END);
+    assert_eq!(
+        read.needs_reauth_ids,
+        ["a name of my own", "oauth:anthropic:work", "oauth:devin"]
+    );
+    assert_eq!(
+        read.ids_without_provider,
+        ["a name of my own", "oauth:anthropic:work"]
+            .map(str::to_owned)
+            .into()
+    );
+    assert_eq!(
+        eng.store().meta("my claude").unwrap().state,
+        RecordState::Active
+    );
 }
 
 #[tokio::test]

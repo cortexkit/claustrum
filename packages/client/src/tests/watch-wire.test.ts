@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { buildFlags, buildFrame, computeProof, decodeHeader, encodeFrame, FrameType, HEADER_LEN, Priority, SERVER_PROOF_DOMAIN, SubcClient } from '@cortexkit/subc-client'
 import { ClaustrumClient } from '../index'
+import { rejectionOf } from './settle'
 
 const refused = { result: { error: { class: 'permanent', code: 'not_found' } } }
 const first = { kind: 'changed', epoch: 'epoch', seq: 1, view: 'view', keys: 'keys' }
@@ -47,7 +48,7 @@ async function withRoute(scripts: Script[], listReply: unknown, run: (client: Cl
           const body = JSON.parse(bytes.toString())
           const send = (ty: FrameType, value?: unknown) => socket.write(encodeFrame(buildFrame(ty,
             buildFlags(false, Priority.Interactive, false), header.channel, header.epoch, header.corr,
-            value === undefined ? new Uint8Array() : new TextEncoder().encode(JSON.stringify(value)))))
+            value === undefined ? new Uint8Array() : value instanceof Uint8Array ? value : new TextEncoder().encode(JSON.stringify(value)))))
           // Channel zero uses subc's control envelope, not the vault's read envelope.
           if (header.channel === 0) {
             if (body.op === 'server.describe') {
@@ -139,6 +140,22 @@ test('watch and confirming list send exact method request envelopes', async () =
         { method: 'credential.list_scoped', params: { enrollment_token: 'token' } },
       ])
     })
+})
+
+// The SDK hides the bytes of a call's reply, so this checks the error that it really gives.
+test('watch over the real SDK stops on bytes that are no JSON', async () => {
+  const garbage = new TextEncoder().encode('not json')
+  const options = { enrollmentToken: 'token' }
+  for (const [script, list, listReads] of [
+    [{ notices: [], terminal: FrameType.StreamEnd }, garbage, 1],
+    [{ notices: [first], terminal: FrameType.Response, body: garbage }, null, 0],
+  ] as [Script, unknown, number][]) {
+    await withRoute([script], list, async (client, requests) => {
+      expect(await rejectionOf(client.watchScoped(() => {}, options).closed))
+        .toMatchObject({ name: 'ScopedWatchError', code: 'invalid_response' })
+      expect(requests.filter((body) => body.method === 'credential.list_scoped')).toHaveLength(listReads)
+    })
+  }
 })
 
 // The stand-in must refuse exactly what the vault refuses, or a client sending the

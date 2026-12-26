@@ -786,7 +786,13 @@ async fn asked_until(
             }
         }
     };
-    tokio::join!(route_frame(rig, method, submitted), person)
+    // A request that ends without a question would leave the person waiting for ever. The clock
+    // is paused, so this limit costs no time; it is longer than any answer takes here.
+    let limit = std::time::Duration::from_secs(3_600);
+    let both = async { tokio::join!(route_frame(rig, method, submitted), person) };
+    tokio::time::timeout(limit, both)
+        .await
+        .expect("the request ended without asking the person")
 }
 
 /// A yes counts up to the last millisecond of the answer's two minutes, or up to the end of
@@ -822,6 +828,36 @@ async fn desktop_confirm_withdraws_the_question_when_a_yes_would_be_late() {
             assert_eq!(again.body, reply.body);
             assert_eq!(snapshot(&rig), before);
             one_summary(&stand);
+        }
+    }
+}
+
+/// The vault looks up the Fonso's name before it asks. If the time ends during that, the
+/// person is never asked, and the app hears what a late yes would have told it.
+#[tokio::test(start_paused = true)]
+async fn desktop_confirm_asks_nobody_when_the_time_ended_during_the_name_lookup() {
+    for (now, asks) in [(NOW + 120_000, true), (NOW + 120_001, false)] {
+        let (rig, stand) = setup(true, true, confirmed()).await;
+        seed_api(&rig, NAME, 1);
+        let item = secret_item(&rig, NAME, Some(AGENT), 1, NOW);
+        let lookup = move |_: federation::RouteCall| {
+            crate::secret_phone::APPROVAL_TEST_CLOCK_MS.set(Some(now));
+            let reply: std::pin::Pin<Box<dyn std::future::Future<Output = _> + Send>> =
+                Box::pin(async { Ok(json!({"agents":[]})) });
+            reply
+        };
+        assert!(rig.surface.fonsos.set(Arc::new(lookup)).is_ok());
+        let before = snapshot(&rig);
+        let submitted = use_params(std::slice::from_ref(&item), COMPUTER_FP, NOW, "hour");
+        let reply = route(&rig, "secret.approve", submitted).await;
+        let answer = result(&reply)["results"][0].clone();
+        if asks {
+            assert_eq!(answer["outcome"], "granted");
+            one_summary(&stand);
+        } else {
+            assert_eq!(answer["code"], "approval_invalid");
+            no_prompt(&stand);
+            assert_eq!(snapshot(&rig), before);
         }
     }
 }

@@ -314,6 +314,16 @@ async fn every_adapter_that_renews_passes_the_rate_limit_on() {
             }
             _ => {}
         }
+        // The store takes a login with the person's own client only for a known account, and
+        // only if that account granted the provider's identity scopes.
+        if let Some(provider) = crate::own_client::Provider::for_record(&record) {
+            record.identity.account_id = Some("test-account".into());
+            record.oauth.as_mut().unwrap().scopes = provider
+                .identity_scopes()
+                .iter()
+                .map(|scope| (*scope).to_owned())
+                .collect();
+        }
 
         let (_root, descriptor) = tmp_descriptor();
         let store = open_store(&descriptor, 155);

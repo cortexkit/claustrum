@@ -273,6 +273,14 @@ function withValue<T>(root: T, path: string, value: unknown): T {
   return copy
 }
 
+function withoutMember(root: Json, path: string): Json {
+  const copy = structuredClone(root)
+  const { parent, name } = locate(copy, path)
+  expect(Object.hasOwn(parent, name)).toBe(true)
+  delete parent[name]
+  return copy
+}
+
 /** The public name of a wire member: `credentials[].plan_tier` is `rows[].planTier`. */
 function publicPath(path: string): string {
   if (path === 'credentials[].type') return 'rows[].credentialType'
@@ -308,6 +316,12 @@ test('every list_scoped member is shown with its value, or left out with a reaso
   const leftOut = Object.entries(typescript.left_out_because)
   expect(leftOut.filter(([, reason]) => reason === '')).toEqual([])
   expect([...typescript.shown, ...leftOut.map(([path]) => path)].sort()).toEqual([...paths].sort())
+  // Without a shown member the reply must decode to something else or be refused, or this
+  // client made its value up. A member that is left out must not be missed.
+  const missed = paths.filter((path) => {
+    try { return !Bun.deepEquals(decode(withoutMember(result, path)), whole) } catch { return true }
+  })
+  expect(missed.sort()).toEqual([...typescript.shown].sort())
   // The lists must tell the truth: another valid value of a shown member appears in its
   // public field and changes nothing else. One of a member that is left out changes nothing.
   for (const path of paths) {

@@ -307,15 +307,34 @@ fn inventory_for_picker(global: &GlobalArgs) -> Option<Vec<(String, String)>> {
         },
     )
     .ok()?;
+    picker_inventory(&result, chrono::Utc::now().timestamp_millis())
+}
+
+/// The id and the state to show for each row of an `admin.status` report at the time
+/// `now_ms`. A login that can't be renewed stays `active` in the store after its end until a
+/// program reads it, but it needs a new sign-in from then on.
+fn picker_inventory(result: &serde_json::Value, now_ms: i64) -> Option<Vec<(String, String)>> {
     Some(
         result["credentials"]
             .as_array()?
             .iter()
             .filter_map(|row| {
-                Some((
-                    row["id"].as_str()?.to_string(),
-                    row["state"].as_str()?.to_string(),
-                ))
+                let id = row["id"].as_str()?;
+                let state = row["state"].as_str()?;
+                // The picker lists only ids that name a provider, and such a login has an
+                // end date only if it is from that provider.
+                let whose = credentials_core::health::provider_named_by(id)
+                    .map(|provider| provider.adapter_name);
+                let over = row["token_ends_at_ms"]
+                    .as_i64()
+                    .is_some_and(|end| end <= now_ms)
+                    && credentials_core::health::over_at_its_end(whose);
+                let shown = if state == "active" && over {
+                    "needs_reauth"
+                } else {
+                    state
+                };
+                Some((id.to_owned(), shown.to_owned()))
             })
             .collect(),
     )
@@ -1808,6 +1827,44 @@ mod login_regressions {
                 "Replace apikey:xai:work  ● needs signing in again (re-login; keeps its handles)",
             ]
         );
+    }
+
+    #[test]
+    fn the_picker_asks_for_a_new_sign_in_once_a_login_that_cannot_be_renewed_has_ended() {
+        const NOW: i64 = 1_924_992_000_000;
+        let row = |id: &str, state: &str, ends_at_ms: i64| serde_json::json!({"id": id, "state": state, "token_ends_at_ms": ends_at_ms});
+        let report = serde_json::json!({"credentials": [
+            row("oauth:digitalocean", "active", NOW + 1),
+            row("oauth:digitalocean:work", "active", NOW),
+            row("oauth:digitalocean:old", "retired", NOW),
+            // The vault serves a one-year Claude token until Anthropic refuses it.
+            row("oauth:anthropic", "active", NOW - 1),
+            {"id": "oauth:devin", "state": "active"},
+        ]});
+        let inventory = picker_inventory(&report, NOW).unwrap();
+        assert_eq!(
+            account_choices(
+                "oauth:digitalocean",
+                &provider_logins(&inventory, "oauth:digitalocean")
+            )[1..],
+            [
+                "Replace oauth:digitalocean  ● logged in (re-login; keeps its handles)",
+                "Replace oauth:digitalocean:work  ● needs signing in again (re-login; keeps its handles)",
+                "Replace oauth:digitalocean:old  ● signed out (re-login; keeps its handles)",
+            ]
+        );
+        for (id, line) in [
+            ("oauth:anthropic", "Name  ● logged in"),
+            ("oauth:devin", "Name  ● logged in"),
+        ] {
+            assert_eq!(
+                picker_line("Name", &provider_logins(&inventory, id)),
+                line,
+                "{id}"
+            );
+        }
+        let ended = picker_inventory(&report, NOW + 1).unwrap();
+        assert!(ended.contains(&("oauth:digitalocean".into(), "needs_reauth".into())));
     }
 
     #[test]

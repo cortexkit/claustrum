@@ -35,7 +35,6 @@ use claustrum_daemon::test_access::federation::{
     CONSUMER_FACING_DEADLINE, HOME_OP_DEADLINE,
 };
 use credentials_core::audit::{AuditCtx, AuditOp};
-use credentials_core::engine::EARLY_RENEWAL_LIMIT_MS;
 use credentials_core::federation::{
     MemberGrantOperation, MemberGrantSelector, NewRemoteRecord, RemoteHomeState, RemoteRecord,
     VAULT_TRANSFER_ID,
@@ -1413,6 +1412,75 @@ async fn a_cached_token_ends_when_bs_computer_slept_or_its_clock_was_set() {
     assert_eq!(rig.fetches(), 9);
 }
 
+/// The reader of a token that came in over a sleep is refused. B must not learn anything from
+/// that token either, even if its clock is right again before the next read.
+#[tokio::test(start_paused = true)]
+async fn a_token_that_came_in_over_a_sleep_changes_nothing_on_b() {
+    let rig = Rig::new("remote-sleep-apply").await;
+    rig.login(
+        TOKEN_ID,
+        oauth_record("anthropic", "access-0", "refresh-0", Some(HOUR_MS)),
+    );
+    // A token that counts as a success would end this state.
+    rig.then(Step::Body(
+        json!({ "error": { "code": "needs_reauth", "class": "auth_required" } }),
+    ));
+    rig.refused(TOKEN_ID, None).await;
+    let before = rig.record(TOKEN_ID);
+    assert_eq!(before.last_home_state, RemoteHomeState::NeedsReauth);
+
+    let clock = rig.vaults.b.clock.clone();
+    let held = rig.hold(token(7, "asked-before-the-sleep"));
+    let read = spawn_get(&rig, TOKEN_ID, None);
+    held.arrived().await;
+    clock.set_wall_offset(HOUR_MS);
+    held.release();
+    let RemoteAnswer::Refused(refusal) = resolved_before_deadline(read).await else {
+        panic!("a token that came in over a sleep was served");
+    };
+    assert_eq!(code(&refusal), ("home_unreachable", "transient", None));
+    let after = rig.record(TOKEN_ID);
+    assert_eq!(
+        after.last_fetch_outcome.as_deref(),
+        Some("home_unreachable")
+    );
+    assert_eq!(authoritative(&after), authoritative(&before));
+
+    clock.set_wall_offset(0);
+    assert_eq!(rig.served(TOKEN_ID, None).await.payload, b"access-0");
+    assert_eq!(rig.fetches(), 3, "nothing was kept from the refused token");
+}
+
+/// The answer to a question from before a sleep is refused, so a read after the sleep must
+/// not wait for it.
+#[tokio::test(start_paused = true)]
+async fn a_read_after_a_sleep_asks_its_own_question() {
+    let rig = Rig::new("remote-sleep-join").await;
+    rig.login(
+        TOKEN_ID,
+        oauth_record("anthropic", "access-0", "refresh-0", Some(HOUR_MS)),
+    );
+    let held = rig.hold(token(1, "asked-before-the-sleep"));
+    let read = spawn_get(&rig, TOKEN_ID, None);
+    held.arrived().await;
+    rig.vaults.b.clock.set_wall_offset(HOUR_MS);
+    assert_eq!(rig.served(TOKEN_ID, None).await.payload, b"access-0");
+    assert_eq!(rig.fetches(), 2);
+
+    held.release();
+    let RemoteAnswer::Refused(refusal) = resolved_before_deadline(read).await else {
+        panic!("a token that came in over a sleep was served");
+    };
+    assert_eq!(code(&refusal), ("home_unreachable", "transient", None));
+    // The late answer changes nothing for the token that came after it.
+    assert_eq!(rig.served(TOKEN_ID, None).await.payload, b"access-0");
+    assert_eq!(rig.fetches(), 2);
+    assert_eq!(
+        rig.record(TOKEN_ID).last_fetch_outcome.as_deref(),
+        Some("ok")
+    );
+}
+
 #[tokio::test(start_paused = true)]
 async fn a_read_after_a_report_reaches_the_home_and_an_older_report_keeps_a_newer_token() {
     let rig = Rig::new("remote-report-read").await;
@@ -2093,8 +2161,10 @@ struct Stop {
     release: std::sync::mpsc::Sender<()>,
 }
 
+type ReaderHook = Arc<dyn Fn(&str) + Send + Sync>;
+
 /// A hook for B's reader that stops at its `nth` call, counted from 1.
-fn stop_at(nth: usize) -> (Arc<dyn Fn(&str) + Send + Sync>, Stop) {
+fn stop_at(nth: usize) -> (ReaderHook, Stop) {
     let reached = Arc::new(tokio::sync::Notify::new());
     let (release, released) = std::sync::mpsc::channel();
     let (calls, released) = (AtomicUsize::new(0), Mutex::new(released));
@@ -2200,6 +2270,113 @@ async fn a_slow_look_at_bs_copy_ends_the_read_on_time_and_without_a_token() {
     }
 }
 
+/// A report waits until a running fetch of the login has stored its result. The program that
+/// reports must get its answer in time all the same, and the report must not be lost.
+#[tokio::test(start_paused = true)]
+async fn a_report_that_waits_for_bs_store_ends_on_time_and_is_still_stored() {
+    let rig = Rig::new("remote-report-late-store").await;
+    rig.login(
+        TOKEN_ID,
+        oauth_record("anthropic", "access-0", "refresh-0", Some(HOUR_MS)),
+    );
+    let (hook, stop) = stop_at(1);
+    assert!(rig.reader.before_apply_for_test(hook));
+    let read = spawn_get(&rig, TOKEN_ID, None);
+    wait_for_signal(stop.reached.notified()).await;
+
+    let record = rig.record(TOKEN_ID);
+    let mut report = Box::pin(rig.reader.report(&record, 1, 401, None, None));
+    assert!(poll_once(&mut report).await.is_none());
+    tokio::time::advance(CONSUMER_FACING_DEADLINE + Duration::from_millis(1)).await;
+    let refusal = poll_once(&mut report)
+        .await
+        .expect("the report waited longer than its time")
+        .unwrap_err();
+    assert_eq!(code(&refusal), ("home_unreachable", "transient", None));
+    assert_eq!(rig.record(TOKEN_ID).reported_version, None);
+
+    stop.release.send(()).unwrap();
+    wait_until(|| rig.record(TOKEN_ID).reported_version == Some(1)).await;
+    // Its event doesn't claim that the home heard of it.
+    let reports = || {
+        let mut events = rig.b_events(TOKEN_ID);
+        events.retain(|event| event.starts_with("consumer_report_stale/"));
+        events
+    };
+    wait_until(|| !reports().is_empty()).await;
+    assert_eq!(reports(), ["consumer_report_stale/stored_not_sent"]);
+    assert!(rig.requests(OP_REPORT_AUTH_FAILURE).is_empty());
+    // That read ran out of time, too, but its token came into the cache before the report.
+    wait_for_signal(read).await.unwrap();
+    assert_eq!(rig.served(TOKEN_ID, None).await.payload, b"access-0");
+    assert_eq!(rig.fetches(), 2, "the report dropped the cached token");
+}
+
+/// A fetch whose task breaks off never gives a result. It must not stay in the list, or every
+/// later read would join it and be refused, too.
+#[tokio::test(start_paused = true)]
+async fn a_fetch_that_breaks_off_does_not_block_the_next_read() {
+    let rig = Rig::new("remote-broken-fetch").await;
+    rig.login(
+        TOKEN_ID,
+        oauth_record("anthropic", "access-0", "refresh-0", Some(HOUR_MS)),
+    );
+    let calls = AtomicUsize::new(0);
+    assert!(rig.reader.before_apply_for_test(Arc::new(move |_: &str| {
+        assert!(
+            calls.fetch_add(1, Ordering::SeqCst) > 0,
+            "the fetch breaks off here"
+        );
+    })));
+
+    let refusal = rig.refused(TOKEN_ID, None).await;
+    assert_eq!(code(&refusal), ("home_unreachable", "transient", None));
+    assert_eq!(rig.fetches(), 1);
+    assert_eq!(rig.served(TOKEN_ID, None).await.payload, b"access-0");
+    assert_eq!(rig.fetches(), 2);
+}
+
+/// A condition call looks at B's copy of the login before it asks the home. Both share the
+/// caller's time, whichever of them is slow.
+#[tokio::test(start_paused = true)]
+async fn a_condition_call_ends_on_time_also_after_a_slow_look_at_bs_copy() {
+    use claustrum_daemon::test_access::federation::ingress::OP_CLEAR_CONDITION;
+
+    for look_ends in [false, true] {
+        let rig = Rig::new(&format!("remote-condition-slow-look-{look_ends}")).await;
+        rig.login(
+            TOKEN_ID,
+            oauth_record("anthropic", "access-0", "refresh-0", Some(HOUR_MS)),
+        );
+        let home = Held::new();
+        rig.vaults.callosum.answer(
+            crate::support::TARGET_MODULE,
+            OP_CLEAR_CONDITION,
+            Reply::Hold(home.clone()),
+        );
+        let (hook, stop) = stop_at(1);
+        assert!(rig.reader.before_lookup_for_test(hook));
+
+        let record = rig.record(TOKEN_ID);
+        let end = tokio::time::Instant::now() + CONSUMER_FACING_DEADLINE;
+        let mut call = Box::pin(rig.reader.forward_condition(&record, 1, None));
+        assert!(poll_once(&mut call).await.is_none());
+        wait_for_signal(stop.reached.notified()).await;
+        if look_ends {
+            advance_to(end - Duration::from_millis(500)).await;
+            stop.release.send(()).unwrap();
+            home.arrived_before(&mut call).await;
+        }
+        advance_to(end + Duration::from_millis(1)).await;
+        let refusal = wait_for_signal(call).await.unwrap_err();
+        assert_eq!(code(&refusal), ("home_unreachable", "transient", None));
+        assert_eq!(
+            rig.requests(OP_CLEAR_CONDITION).len(),
+            usize::from(look_ends)
+        );
+    }
+}
+
 /// The answer to the second question is the fetch's one result, for its caller and for the
 /// reads that joined it.
 #[tokio::test(start_paused = true)]
@@ -2265,12 +2442,11 @@ async fn every_joined_read_gets_the_result_of_the_second_question() {
 
 const SIX_MINUTES_MS: i64 = 360_000;
 
-/// A login whose token has `left_ms` left and which A stored long enough ago that a renewal
+/// A login whose token has `left_ms` left and which A stored ten minutes ago, so a renewal
 /// may come early.
 async fn rig_with_an_ending_token(tag: &str, left_ms: i64) -> Rig {
     let rig = Rig::new(tag).await;
-    rig.engine_offset
-        .store(EARLY_RENEWAL_LIMIT_MS, Ordering::SeqCst);
+    rig.engine_offset.store(600_000, Ordering::SeqCst);
     rig.login(
         TOKEN_ID,
         oauth_record("anthropic", "access-0", "refresh-0", Some(left_ms)),
@@ -2319,22 +2495,84 @@ async fn a_token_with_six_minutes_left_is_served_and_the_next_question_finds_the
     assert_eq!(rig.a.upstream_calls(), 1);
 }
 
-/// B's program wants at least 120 seconds. Five minutes after its first question a token that
-/// had 425 seconds left has 125, but B's next question asks the home for 120 + 62.5. So the
-/// renewal must have started at the first question, or B would have to wait for the provider.
+/// A program on B reads a login every five minutes and wants 120 seconds. Whatever the token's
+/// age is at its first read, every read gets a token that A had stored before, so none waits
+/// for the provider.
+///
+/// The time goes on at both computers. A read a millisecond before the five minutes still
+/// gets B's cached token, so B then asks A only every ten minutes.
 #[tokio::test(start_paused = true)]
-async fn a_program_that_wants_120_seconds_never_waits_for_a_token_that_had_425_left() {
-    const WANTED_MS: Option<i64> = Some(120_000);
-    let rig = rig_with_an_ending_token("remote-early-usage", 425_000).await;
-    assert_eq!(rig.served(TOKEN_ID, WANTED_MS).await.payload, b"access-0");
-    wait_until(|| rig.home_version() == 2).await;
-    assert_eq!(rig.a.upstream_calls(), 1);
+async fn a_program_that_reads_every_five_minutes_never_waits_for_the_provider() {
+    const WANTED_MS: i64 = 120_000;
+    let rig = Rig::new("remote-early-table").await;
+    let clock = rig.vaults.b.clock.clone();
+    let mut a_now = wall_ms();
+    let mut case = 0;
+    // The life of the provider's tokens and what is left of the first one at the first read.
+    for (life_s, left_s) in [
+        // Just issued, too young for an early renewal, and older.
+        (900, 900),
+        (900, 870),
+        (900, 780),
+        (900, 600),
+        (900, 400),
+        // Around the limit of fifteen minutes, and close to the end.
+        (3_600, 901),
+        (3_600, 700),
+        (3_600, 600),
+        (3_600, 425),
+        (28_800, 900),
+        (28_800, 700),
+        (28_800, 600),
+    ] {
+        for every_ms in [300_000, 299_999] {
+            case += 1;
+            let id = format!("oauth:anthropic:case-{case}");
+            let life_ms = life_s * 1_000;
+            let mut record = oauth_record("anthropic", "access-0", "refresh-0", None);
+            record.expires_at_ms = Some(a_now + left_s * 1_000);
+            record.oauth.as_mut().unwrap().expires_at_ms = record.expires_at_ms;
+            rig.login(&id, record);
+            rig.a.token_life_ms.store(life_ms, Ordering::SeqCst);
 
-    rig.vaults.b.clock.advance(300_000);
-    let next = rig.served(TOKEN_ID, WANTED_MS).await;
-    assert_eq!(next.payload, b"access-refreshed-1");
-    assert_eq!(rig.a.upstream_calls(), 1, "this question renewed nothing");
-    assert_eq!(rig.fetches(), 2);
+            let mut age_ms = life_ms - left_s * 1_000;
+            let (mut stored, mut cached) = (1, 1);
+            for read in 1..=4 {
+                let why = format!(
+                    "life {life_s} s, first {left_s} s left, every {every_ms} ms, read {read}"
+                );
+                rig.a.pinned_now.store(a_now, Ordering::SeqCst);
+                // A stamps its rows with real time, so this offset is the token's age.
+                rig.engine_offset.store(age_ms, Ordering::SeqCst);
+
+                let questions = rig.fetches();
+                let got = rig.served(&id, Some(WANTED_MS)).await;
+                let asked = rig.fetches() > questions;
+                if asked {
+                    cached = stored;
+                }
+                assert_eq!(got.record_version, cached, "it waited for a renewal: {why}");
+                let left_ms = got.expires_at_ms.unwrap() - clock.wall_ms();
+                assert!(left_ms >= WANTED_MS, "{why}");
+
+                // An early renewal counts as begun before B gets the answer, so none is left
+                // for later once this one has ended.
+                wait_until(|| !rig.a.engine.renews_ahead_for_test(&id)).await;
+                let now_stored = rig.a.store.get(&id).unwrap().record_version;
+                // Vaults before this rule renewed every login under these two conditions.
+                if asked && left_ms < 420_000 && age_ms >= 420_000 {
+                    assert_eq!(now_stored, stored + 1, "it is renewed too late: {why}");
+                }
+                if now_stored != stored {
+                    stored = now_stored;
+                    age_ms = 0;
+                }
+                clock.advance(every_ms);
+                a_now += every_ms;
+                age_ms += every_ms;
+            }
+        }
+    }
 }
 
 #[tokio::test(start_paused = true)]

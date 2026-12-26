@@ -789,15 +789,6 @@ pub fn project_access_token(record: &VaultRecord) -> Option<&str> {
     Some(token)
 }
 
-/// A known expiry meets a demand only when its remaining lifetime is strictly greater
-/// than it, as on the local read surface; an absent expiry cannot prove a short life.
-fn meets_min_ttl(record: &VaultRecord, min_ttl_ms: i64) -> bool {
-    record
-        .expires_at_ms
-        .map(|expires_at_ms| wall_now_ms().saturating_add(min_ttl_ms) < expires_at_ms)
-        .unwrap_or(true)
-}
-
 fn wall_now_ms() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -1577,7 +1568,7 @@ impl HomeVault {
         if served.refreshed_for_min_ttl
             && request
                 .min_ttl_ms
-                .is_some_and(|min_ttl_ms| !meets_min_ttl(&served.record, min_ttl_ms))
+                .is_some_and(|min_ttl_ms| !self.meets_min_ttl(&served.record, min_ttl_ms))
         {
             return Err(TTL_UNSATISFIABLE);
         }
@@ -1623,6 +1614,15 @@ impl HomeVault {
         }))
     }
 
+    /// A known expiry meets a demand only when its remaining lifetime is strictly greater
+    /// than it, as on the local read surface; an absent expiry cannot prove a short life.
+    fn meets_min_ttl(&self, record: &VaultRecord, min_ttl_ms: i64) -> bool {
+        let now = self.engine.expiry_clock_ms();
+        record
+            .expires_at_ms
+            .is_none_or(|expires_at_ms| now.saturating_add(min_ttl_ms) < expires_at_ms)
+    }
+
     /// Start renewing the login in the background when the token just served ends soon.
     ///
     /// Some providers take longer to renew than this home has for an answer. The other
@@ -1632,12 +1632,9 @@ impl HomeVault {
         if !self.engine.ends_soon(&served.record) {
             return;
         }
-        let engine = Arc::clone(&self.engine);
-        let id = credential_id.to_string();
-        let incarnation = served.incarnation.clone();
+        let renewal = self.engine.renew_ahead(credential_id, &served.incarnation);
         tokio::spawn(async move {
-            let unmapped_plan = engine.renew_ahead(&id, &incarnation).await;
-            crate::plan_warnings::report(unmapped_plan.as_ref());
+            crate::plan_warnings::report(renewal.await.as_ref());
         });
     }
 
@@ -2517,7 +2514,7 @@ impl HomeVault {
             oauth
                 .and_then(|oauth| oauth.expires_at_ms)
                 .or(record.expires_at_ms)
-                .map(|at| at.saturating_sub(wall_now_ms()).max(0))
+                .map(|at| at.saturating_sub(self.engine.expiry_clock_ms()).max(0))
         };
         let recheck_in_ms = served
             .refresh_deferred_until_ms

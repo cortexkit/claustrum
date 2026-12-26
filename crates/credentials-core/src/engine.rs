@@ -43,7 +43,7 @@
 //!
 //! ## Early renewal
 //!
-//! A token that was just served to another computer and ends in a few minutes is renewed
+//! A token that was just served to another computer and ends within minutes is renewed
 //! in the background (`RefreshEngine::renew_ahead`), so that the computer's next question
 //! doesn't have to wait for the provider. It takes the same lock, intent and commit as a
 //! read's renewal, so no refresh token is ever sent twice at once. A read that wants a
@@ -81,8 +81,8 @@ use crate::store::{
 
 #[path = "engine_renewals.rs"]
 mod renewals;
-pub use renewals::EARLY_RENEWAL_LIMIT_MS;
 use renewals::{Renewals, RenewedRow};
+pub use renewals::{EARLY_RENEWAL_LIMIT_MS, EARLY_RENEWAL_MIN_AGE_MS};
 #[path = "engine_rate_limits.rs"]
 mod rate_limits;
 use rate_limits::{RateLimits, RenewalHttp};
@@ -300,9 +300,11 @@ pub struct RefreshEngine {
     // The wall clock used for a record's age (report cooldown, early renewal), the pause
     // after a provider's rate limit and outage diagnostics. Real time in production;
     // replaceable through `with_clock` so a test can stand at an exact offset from a
-    // record's write time. Expiry checks keep the real clock, so a test pinning the age
+    // record's write time. Expiry checks have their own clock, so a test pinning the age
     // cannot move expiry.
     clock: Arc<dyn Fn() -> i64 + Send + Sync>,
+    // The wall clock a token's remaining life is measured on. Always real time in production.
+    expiry_clock: Arc<dyn Fn() -> i64 + Send + Sync>,
     // Per-credential single-flight locks, created on demand. The map mutex is held
     // only to prune/look up/insert a lock handle (never across an await); the per-id
     // tokio mutex is the one held across the refresh await. Weak entries let unused
@@ -405,6 +407,7 @@ impl RefreshEngine {
             http,
             skew_ms: DEFAULT_EXPIRY_SKEW_MS,
             clock: Arc::new(now_ms),
+            expiry_clock: Arc::new(now_ms),
             inflight: Arc::default(),
             renewals: Arc::default(),
             rate_limits: Arc::default(),
@@ -466,6 +469,18 @@ impl RefreshEngine {
 
     pub fn clock_ms(&self) -> i64 {
         (self.clock)()
+    }
+
+    /// Replace the clock that a token's remaining life is measured on.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn with_expiry_clock(mut self, clock: Arc<dyn Fn() -> i64 + Send + Sync>) -> Self {
+        self.expiry_clock = clock;
+        self
+    }
+
+    /// The time that a token's remaining life is measured from, in Unix milliseconds.
+    pub fn expiry_clock_ms(&self) -> i64 {
+        (self.expiry_clock)()
     }
 
     /// The underlying store (for the module's read/admin surfaces).
@@ -555,7 +570,8 @@ impl RefreshEngine {
     /// Whether [`Self::renew_ahead`] may have work for a token just served from `record`:
     /// the login can be renewed and the token ends within [`EARLY_RENEWAL_LIMIT_MS`].
     pub fn ends_soon(&self, record: &VaultRecord) -> bool {
-        self.renewal(record) == Some(Renewal::Renewable) && renewals::ends_soon(record, now_ms())
+        self.renewal(record) == Some(Renewal::Renewable)
+            && renewals::ends_soon(record, self.expiry_clock_ms())
     }
 
     /// How a sign-in goes on when its token ends, or `None` for any other record. An adapter
@@ -576,32 +592,50 @@ impl RefreshEngine {
     /// Renew a login whose token ends soon, before a read needs it.
     ///
     /// Does nothing unless the token ends within [`EARLY_RENEWAL_LIMIT_MS`] and was stored
-    /// at least that long ago, nor while another early renewal of the login is under way,
-    /// nor once the vault is stopping. Returns a plan the renewal reported that the vault
-    /// doesn't know, which the caller logs as after a read.
+    /// at least [`EARLY_RENEWAL_MIN_AGE_MS`] ago, nor while another early renewal of the
+    /// login is under way, nor once the vault is stopping. Returns a plan the renewal
+    /// reported that the vault doesn't know, which the caller logs as after a read.
     ///
     /// A failure is recorded as any renewal's is, and has the same consequences. If the
-    /// provider couldn't be reached or gave no usable answer, the stored token stays in
-    /// service. But if the provider refuses the login for good, or if the new token can't be
-    /// saved, the login needs a new sign-in from then on, although its old token still had
-    /// minutes left.
-    pub async fn renew_ahead(
+    /// provider couldn't be reached, or its adapter takes the answer for a passing failure,
+    /// the stored token stays in service. But if the adapter takes the answer for the end of
+    /// the login, or if the new token can't be saved, the login needs a new sign-in from then
+    /// on, although its old token still had minutes left. An MCP adapter does that also for a
+    /// success without usable tokens, because the old refresh token may be used up.
+    ///
+    /// The login counts as being renewed from this call on, not only once the returned future
+    /// is polled. The vault calls this before it hands a token to another computer, so once
+    /// that computer has the token, a renewal that isn't under way any more has ended.
+    pub fn renew_ahead(
         &self,
         credential_id: &str,
         incarnation: &str,
-    ) -> Option<UnmappedPlanObservation> {
-        let _claim = self.renewals.claim_early(credential_id)?;
-        self.get_for_incarnation(
-            credential_id,
-            Some(incarnation),
-            None,
-            None,
-            RenewWhen::Early,
-            ProfileAfterRefresh::Hold,
-        )
-        .await
-        .ok()?
-        .unmapped_plan
+    ) -> impl Future<Output = Option<UnmappedPlanObservation>> + Send {
+        let claim = self.renewals.claim_early(credential_id);
+        let engine = self.clone();
+        let (id, incarnation) = (credential_id.to_owned(), incarnation.to_owned());
+        async move {
+            let _claim = claim?;
+            engine
+                .get_for_incarnation(
+                    &id,
+                    Some(&incarnation),
+                    None,
+                    None,
+                    RenewWhen::Early,
+                    ProfileAfterRefresh::Hold,
+                )
+                .await
+                .ok()?
+                .unmapped_plan
+        }
+    }
+
+    /// Whether a [`Self::renew_ahead`] of this login is under way, also one that will find
+    /// nothing to do.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn renews_ahead_for_test(&self, credential_id: &str) -> bool {
+        self.renewals.is_claimed_early(credential_id)
     }
 
     /// Serve only the row lifetime admitted by handle resolution or authorization.
@@ -867,7 +901,8 @@ impl RefreshEngine {
         let stale_pending = initial.mark.pending;
         let renewal = self.renewal(&initial.record);
         let can_refresh = renewal == Some(Renewal::Renewable);
-        let ended = matches!(renewal, Some(Renewal::SignInAgainAt(end)) if now_ms() >= end);
+        let ended =
+            matches!(renewal, Some(Renewal::SignInAgainAt(end)) if self.expiry_clock_ms() >= end);
         // An early renewal only ever renews; ending the login is left to a read.
         if renew != RenewWhen::Early && (ended || (stale_pending && !can_refresh)) {
             // A stale marker means a consumer already refused this exact token. A
@@ -993,7 +1028,8 @@ impl RefreshEngine {
             && !read.mark.pending
             && !self.is_below_min_ttl(&read.record, min_ttl_ms)
             && read.record.oauth.as_ref().is_some_and(|oauth| {
-                !oauth.access_token.expose().is_empty() && !oauth.is_access_expired(now_ms(), 0)
+                !oauth.access_token.expose().is_empty()
+                    && !oauth.is_access_expired(self.expiry_clock_ms(), 0)
             });
         if !usable {
             return Err(StoreOpError::CredentialMoving.into());
@@ -1062,8 +1098,7 @@ impl RefreshEngine {
         if oauth.access_token.expose().is_empty() {
             return true;
         }
-        let now = now_ms();
-        if oauth.is_access_expired(now, self.skew_ms) {
+        if oauth.is_access_expired(self.expiry_clock_ms(), self.skew_ms) {
             return true;
         }
         self.is_below_min_ttl(record, min_ttl_ms)
@@ -1079,7 +1114,7 @@ impl RefreshEngine {
         let (Some(min_ttl), Some(expires_at_ms)) = (min_ttl_ms, oauth.expires_at_ms) else {
             return false;
         };
-        now_ms().saturating_add(min_ttl) >= expires_at_ms
+        self.expiry_clock_ms().saturating_add(min_ttl) >= expires_at_ms
     }
 
     /// Record a retryable failure without letting diagnostics mask the provider error.

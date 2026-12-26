@@ -163,6 +163,10 @@ impl ReqwestTransport {
             // Token-exchange bodies contain secrets; redirects must be surfaced, never followed.
             .redirect(reqwest::redirect::Policy::none())
             .http1_only()
+            // A connection that was kept while the computer slept is dead, but looks young,
+            // because the pool's clock stands still then. A renewal sent on it would end with
+            // nobody knowing whether it arrived. Requests here are hours apart anyway.
+            .pool_max_idle_per_host(0)
             .build()
             .map_err(|e| RefreshError::Transport(e.to_string()))?;
         Ok(ReqwestTransport { client })
@@ -1286,6 +1290,37 @@ mod tls_trust {
             asked.join().unwrap(),
             "CONNECT provider.test:443 HTTP/1.1\r\n"
         );
+    }
+
+    /// The server keeps every connection open and says on which one it got the request.
+    #[tokio::test]
+    async fn no_request_goes_out_on_a_connection_from_an_earlier_one() {
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/token", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move {
+            for connection in 1..=i32::MAX {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                tokio::spawn(async move {
+                    let mut buffer = [0; 4096];
+                    while stream.read(&mut buffer).await.is_ok_and(|read| read > 0) {
+                        let answer =
+                            format!("HTTP/1.1 200 OK\r\ncontent-length: 1\r\n\r\n{connection}");
+                        stream.write_all(answer.as_bytes()).await.unwrap();
+                    }
+                });
+            }
+        });
+        let transport = ReqwestTransport::new().unwrap();
+        for connection in ["1", "2"] {
+            let answer = transport
+                .post(&url, &[], "application/json", Vec::new())
+                .await
+                .unwrap();
+            assert_eq!(answer.body, connection.as_bytes());
+        }
+        server.abort();
     }
 
     #[tokio::test]

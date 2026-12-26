@@ -738,6 +738,39 @@ fn identity_flags(
     Ok(flags)
 }
 
+/// Refuse a login of one provider under an id that names another one. Everything that knows
+/// only the id would take it for the other provider's, and a new sign-in to that id would
+/// then replace it. An adapter or an id that the catalog doesn't know stays allowed.
+fn refuse_id_of_another_provider(id: &str, adapter: &str) -> Result<(), CliError> {
+    use credentials_core::health::{provider_named_by, provider_of_adapter};
+
+    let known = credentials_core::LOGIN_PROVIDERS
+        .iter()
+        .any(|provider| provider.adapter_name == adapter);
+    let Some(named) = provider_named_by(id).filter(|named| known && named.adapter_name != adapter)
+    else {
+        return Ok(());
+    };
+    let name = |provider: &credentials_core::LoginProvider| {
+        provider.connector_display_name.unwrap_or(provider.key)
+    };
+    let (whose, fitting) = match provider_of_adapter(adapter) {
+        Some(provider) => (
+            format!("a {} login", name(provider)),
+            format!("--id {0} or --id {0}:<label>", provider.default_id),
+        ),
+        None => (
+            "a login of another provider".to_owned(),
+            "an id of its own provider".to_owned(),
+        ),
+    };
+    Err(CliError::Usage(format!(
+        "the id '{id}' is for {}, but --adapter {adapter} makes this {whose}. Nothing was \
+         imported. Use {fitting}.",
+        name(named)
+    )))
+}
+
 /// Convert one isolated harness entry into the vault record used by both import forms.
 /// Identity is deliberately returned as metadata so attachment remains a separate step.
 pub(super) fn build_import_record(
@@ -789,6 +822,7 @@ pub(super) fn build_import_record(
                 "no refresh adapter for id '{id}'; pass --adapter <name>"
             ))
         })?;
+    refuse_id_of_another_provider(id, &adapter)?;
     let payload =
         credentials_core::secret::SecretBytes::new(oauth.access_token.expose().as_bytes().to_vec());
     Ok((
@@ -1117,9 +1151,40 @@ pub(super) fn read_key_file(path: &str) -> Result<String, CliError> {
 
 #[cfg(test)]
 mod tests {
-    use super::gateway_no_models_note;
+    use super::{build_import_record, gateway_no_models_note};
     use credentials_core::ModelVendor;
     use serde_json::json;
+
+    #[test]
+    fn an_import_is_refused_when_its_id_names_another_provider_than_its_adapter() {
+        let entry = br#"{"refresh":"synthetic-refresh","access":"synthetic-access","expires":1924992000000}"#;
+        let import = |id: &str, adapter: Option<&str>| {
+            build_import_record("opencode", entry, id, None, adapter.map(str::to_owned))
+                .map(|(record, _)| record.refresh_adapter.unwrap())
+                .map_err(|error| error.to_string())
+        };
+        assert_eq!(
+            import("oauth:digitalocean:work", Some("devin")).unwrap_err(),
+            "the id 'oauth:digitalocean:work' is for DigitalOcean, but --adapter devin makes \
+             this a Devin login. Nothing was imported. Use --id oauth:devin or --id \
+             oauth:devin:<label>."
+        );
+        // The older form of an id names its provider too.
+        assert!(import("devin:work", Some("anthropic"))
+            .unwrap_err()
+            .contains("--id oauth:anthropic:<label>"));
+        assert!(import("oauth:devin", Some("hosted-mcp"))
+            .unwrap_err()
+            .ends_with("Use an id of its own provider."));
+        for (id, adapter, stored) in [
+            ("oauth:devin:work", Some("devin"), "devin"),
+            ("oauth:anthropic", None, "anthropic"),
+            ("a name of my own", Some("devin"), "devin"),
+            ("oauth:devin", Some("no-such-adapter"), "no-such-adapter"),
+        ] {
+            assert_eq!(import(id, adapter).as_deref(), Ok(stored), "{id}");
+        }
+    }
 
     #[test]
     fn gateway_no_models_note_uses_catalog_display_name_and_requires_none() {

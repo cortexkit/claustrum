@@ -163,16 +163,25 @@ route after a verified `route_busy` refusal, until its start deadline.
 `ScopedWatchOutcome` distinguishes `Refused(error)` (including revocation after
 notices), `Ended` (STREAM_END after notices), `TransportLost(error)` (including
 `route_closed`), `Unsupported` (`unknown_method`, so poll), and `Stopped`.
-`InvalidNotice` and `InvalidResponse(error)` are typed protocol failures. A
+`InvalidNotice` and `InvalidResponse(error)` mean that the vault sent something that can't be
+read, for example a refusal without a code or with a class that this client doesn't know.
+Stop and report them, as with the TypeScript client. A
 refusal is decoded from the vault's final reply. An ending before the first notice can be
 unclear: a STREAM_END, or `not_found`, which a vault without room for another watch also
 answers. Only then the client confirms with `list_scoped` once, with the same token: a
-refusal is `Refused`, success is `NotAccepting`.
+refusal is `Refused`, success is `NotAccepting`. That read has the time limit of every call.
+Without an answer, or when the route closes under it, the watch is `TransportLost`.
 
 `outcome.next_action()` says what to do after an ending. It judges a refusal by its class:
-`Transient`, such as `grant_revocations_pending`, passes by itself within seconds and gives
+`Transient`, such as `grant_revocations_pending`, may pass without a person and gives
 `RetryLater`; `Permanent` and `AuthRequired` give `Stop`. The error stays readable in the
 outcome. `WatchAction::after_refusal(&error)` answers the same for a refused `list_scoped`.
+
+Nobody can promise how long a `Transient` refusal lasts. `grant_revocations_pending` often
+clears within seconds, but it stays for as long as the vault can't read the delayed
+removals. So make each pause longer than the last, up to a limit such as a minute, and start
+again with a short pause after a notice. If it goes on for minutes, tell the person to run
+`ck health`.
 
 ```rust,no_run
 use cortexkit_claustrum_client::{
@@ -181,7 +190,7 @@ use cortexkit_claustrum_client::{
 
 async fn follow(
     resolver: &ClaustrumCredentialResolver,
-    pause: impl AsyncFn(),
+    pause: impl AsyncFn(), // longer each time
     poll: impl AsyncFn() -> Result<(), CredentialResolverError>,
 ) -> Result<(), CredentialResolverError> {
     loop {
@@ -240,11 +249,12 @@ Call `opened()` for every new subscription, then feed each decoded notice to
 | Subscription closes after notices | `ResubscribeAndReread` once; duplicate close observations return `Stop`. |
 | Subscription closes with zero notices | `ReadListOnce`, never re-subscribe blindly. |
 | Confirming list succeeds | `list_result(true)` → `RetryLater`; caller supplies backoff/reconnect. |
-| Confirming list refuses | `refusal(&error)` → `RetryLater` for a `Transient` error, otherwise `Stop`. |
+| Confirming list refuses | `refusal(&error)` → `RetryLater` if the vault's class is `transient`, otherwise `Stop`. |
 | Route lost (including `route_closed`) | `route_lost()` → `ReconnectAndReread`; duplicate loss after closure → `Stop`. |
 | `unknown_method` | `unknown_method()` → named `Fallback` (keep polling). |
-| A visible Response refusal | `refusal(&error)` → `RetryLater` for a `Transient` error, otherwise `Stop`. `not_found` with zero notices → `ReadListOnce`, because a vault without room for another watch answers it too. |
+| A visible Response refusal | `refusal(&error)` → `RetryLater` if the vault's class is `transient`, otherwise `Stop`. `not_found` with zero notices → `ReadListOnce`, because a vault without room for another watch answers it too. |
 | A refusal that you know is final | `refused()` or `list_result(false)` → `Stop`. |
+| `decode_watch_refusal(&body)` gives `Err` (no refusal, or one without a code or a known class) | `Stop`, and report the error. |
 | Notice after closure | `Stop`. |
 
 `Subscription::ended()` of `subc-client-rs` keeps the vault's final reply; its `closed()`
@@ -266,9 +276,9 @@ while let Some(bytes) = subscription.events().recv().await {
 }
 let action = match subscription.ended().await {
     SubscriptionEnd::Response(body) => {
-        match decode_list_scoped_reply(serde_json::from_slice(&body)?) {
-            Err(error) => tracker.refusal(&error),
-            Ok(_) => WatchAction::Stop, // the vault never ends a watch with a listing
+        match decode_watch_refusal(&body) {
+            Ok(error) => tracker.refusal(&error),
+            Err(unreadable) => return Err(unreadable.into()), // stop and report it
         }
     }
     SubscriptionEnd::StreamEnd => tracker.closed(),

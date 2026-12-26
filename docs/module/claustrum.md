@@ -196,7 +196,7 @@ The vault's commands are `ck auth <verb>`; `ck auth help <verb>` shows each one'
 | `permission_removals_unread` | Permissions from approval cards wait until the vault knows which ones you removed while it was off. Run `ck doctor`: the Message Bus module, which carries these messages, must run. |
 | `failing` | The vault can't read its data. Check that the disk isn't full, then run `ck module restart claustrum`. |
 
-**`ck doctor`** checks that the vault's program is installed and that it runs healthy. When logins need signing in again, it names up to three of them and ends with the `ck auth login … --replace` command to run. Fill in any `<provider>` or `<id>` from `ck auth list`. Credentials it says can't be read must be added again.
+**`ck doctor`** checks that the vault's program is installed and that it runs healthy. When logins need signing in again, it names up to three of them and ends with the `ck auth login … --replace` command to run. Fill in any `<provider>` or `<id>` from `ck auth list`. If it shows `ck auth usable` instead, run that: it looks into each login and says how to sign in again. Credentials it says can't be read must be added again.
 
 Doctor can check a stopped vault's saved data, including changes saved just before a crash. It doesn't change your files. `ck doctor --full` also checks the database for damage. If the vault is using the database, Doctor skips it instead of waiting; use `ck health claustrum` to check the running vault.
 

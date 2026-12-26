@@ -256,8 +256,7 @@ mod tests {
     fn admin_refusal_names_an_op_the_vault_does_not_know() {
         let undecodable = |body: &str| {
             let error = serde_json::from_str::<credentials_core::admin_ops::AdminOpBody>(body)
-                .err()
-                .expect("the body must not decode");
+                .expect_err("the body must not decode");
             AdminRefusal::read(&format!("admin op body not decodable: {error}"))
         };
         let refusal = undecodable(r#"{"op":"admin.from_the_future","v":2}"#);

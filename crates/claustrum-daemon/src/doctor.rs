@@ -391,9 +391,8 @@ fn inspect_tables(conn: &Connection, findings: &mut Vec<Finding>) -> rusqlite::R
     }
     if has_table(conn, "credentials")? {
         if let Some(evidence) = login_evidence(conn, "credentials", "state = 'needs_reauth'")? {
-            findings.push(finding(
+            findings.push(sign_in_finding(
                 "login.needs_reauth",
-                Severity::Warning,
                 "Some sign-ins need signing in again. Run the command shown for each.",
                 evidence,
             ));
@@ -403,7 +402,7 @@ fn inspect_tables(conn: &Connection, findings: &mut Vec<Finding>) -> rusqlite::R
             "credentials",
             "state = 'corrupt'",
             "credential",
-            |_| None,
+            |_, _| None,
         )? {
             findings.push(finding("store.corrupt_rows", Severity::Warning,
                 "Some saved keys or sign-ins can't be read. Sign in again, replace a signing key with `ck auth mint-signing-key --replace`, or replace an API key with `ck auth put --replace`.", evidence));
@@ -411,11 +410,27 @@ fn inspect_tables(conn: &Connection, findings: &mut Vec<Finding>) -> rusqlite::R
     }
     if has_table(conn, "refresh_intent")? {
         if let Some(evidence) = login_evidence(conn, "refresh_intent", "1")? {
-            findings.push(finding("refresh.intent_left", Severity::Warning,
+            findings.push(sign_in_finding("refresh.intent_left",
                 "A sign-in was being renewed when the vault stopped, so it will need signing in again. Run the command shown.", evidence));
         }
     }
     Ok(())
+}
+
+/// A finding whose evidence has a command for each login, or only the id of a login whose id
+/// doesn't tell which provider it is from.
+fn sign_in_finding(id: &str, summary: &str, evidence: Vec<Evidence>) -> Finding {
+    let without_command = evidence.iter().any(|e| e.name().starts_with("login_"));
+    let found = finding(id, Severity::Warning, summary, evidence);
+    if without_command {
+        found
+            .with_detail(
+                "Where no command is shown, run ck auth usable. It says how to sign in again.",
+            )
+            .expect("fixed detail")
+    } else {
+        found
+    }
 }
 
 fn count(name: &str, value: u64) -> Evidence {
@@ -431,8 +446,10 @@ fn login_evidence(
     let condition = format!(
         "{condition} AND credential_id NOT GLOB 'signing:*' AND credential_id NOT GLOB 'kem:*'"
     );
-    row_evidence(conn, table, &condition, "login", |id| {
-        crate::health_summary::login_command(id, &shell_arg(id))
+    row_evidence(conn, table, &condition, "login", |id, whose| {
+        credentials_core::health::id_fits_the_record(id, whose)
+            .then(|| crate::health_summary::login_command(id, &shell_arg(id)))
+            .flatten()
     })
 }
 
@@ -441,13 +458,28 @@ fn row_evidence(
     table: &str,
     condition: &str,
     label: &str,
-    command: impl Fn(&str) -> Option<String>,
+    command: impl Fn(&str, Option<&str>) -> Option<String>,
 ) -> rusqlite::Result<Option<Vec<Evidence>>> {
     // Both table and condition are fixed SQL fragments. Select only credential
-    // IDs, not refresh hashes, audit details or ciphertext.
+    // IDs and whose login each is, not refresh hashes, audit details or ciphertext.
+    // A store that a vault hasn't upgraded yet doesn't say whose login it is.
+    let noted: bool = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('credentials') \
+           WHERE name = 'refresh_adapter')",
+        [],
+        |row| row.get(0),
+    )?;
+    let whose = if noted {
+        format!(
+            "(SELECT login.refresh_adapter FROM credentials AS login \
+               WHERE login.credential_id = {table}.credential_id)"
+        )
+    } else {
+        "NULL".to_owned()
+    };
     let mut stmt = conn.prepare(&format!(
-        "SELECT CASE WHEN length(CAST(credential_id AS BLOB)) <= 256 THEN credential_id END \
-         FROM {table} WHERE {condition} ORDER BY credential_id"
+        "SELECT CASE WHEN length(CAST(credential_id AS BLOB)) <= 256 THEN credential_id END, \
+           {whose} FROM {table} WHERE {condition} ORDER BY credential_id"
     ))?;
     let mut rows = stmt.query([])?;
     let mut evidence = Vec::new();
@@ -455,12 +487,12 @@ fn row_evidence(
     while let Some(row) = rows.next()? {
         // Keep one of the sixteen evidence slots for the omitted count.
         if evidence.len() < 15 {
-            let id: Option<String> = row.get(0)?;
+            let (id, whose): (Option<String>, Option<String>) = (row.get(0)?, row.get(1)?);
             if let Some(id) = id.filter(|id| {
                 !id.chars().any(char::is_control) && cortexkit_doctor::redact_secrets(id) == *id
             }) {
                 let index = evidence.len() + 1;
-                let action = command(&id).and_then(|cmd| {
+                let action = command(&id, whose.as_deref()).and_then(|cmd| {
                     Evidence::new(format!("command_{index}"), EvidenceValue::Ref(cmd)).ok()
                 });
                 // An absent or oversized command can still identify the row,

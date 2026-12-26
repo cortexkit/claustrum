@@ -1275,7 +1275,9 @@ a signed integer in Unix milliseconds: a long-lived Claude token, a Devin or Dig
 login, or a generic MCP login whose server gave no refresh token. The vault serves a Claude
 token after that date until Anthropic refuses it. Every other such login is over then: the
 next read answers `needs_reauth`, and the vault's health already counts it as needing a new
-sign-in, while `state` stays `active` until that read. It appears only when the vault has an end-date row matching the credential's incarnation and record version and the caller may `read`
+sign-in, while `state` stays `active` until that read. A login whose id names another
+provider than the one it is from has no date here, because its id would send the person
+to the wrong sign-in; it needs a new sign-in from its first read after the end. The date appears only when the vault has an end-date row matching the credential's incarnation and record version and the caller may `read`
 or `list` the credential. Reduced projections (such as sign/open-only), remote copies,
 and refreshing logins omit the field rather than returning `null`. A vault gives logins
 stored by an earlier release their date once, shortly after its first start. The date is
@@ -2547,7 +2549,10 @@ serve operations that don't need the hub.
 The `summary` for `needs_reauth`/`corrupt` names logins that need signing in again and ends
 with the next step for doctor: a `ck auth login` command with `--replace`. A single ID that
 matches the login catalog supplies the command's values; otherwise it uses literal
-`<provider>` and `<id>` placeholders. Unreadable records are named first, before the login
+`<provider>` and `<id>` placeholders. If an ID doesn't tell which provider its login is from
+(it names another one, or none, or the vault hasn't opened the record yet), nothing is offered
+for it: the summary ends with `ck auth usable` if no other listed login has a command. That
+command opens the records and says for each how to sign in again. Unreadable records are named first, before the login
 sentence when both states are present, with no command of their own. Each list shows at most
 three IDs. The summary has no control characters and fits within the protocol's summary
 bound; to fit, the vault may omit IDs, use the placeholder command, or compact the counts.
@@ -2570,7 +2575,12 @@ sign-in-again group. Any other login that can't be renewed (Devin, DigitalOcean,
 generic MCP login without a refresh token) never counts as ending soon, because some of
 them last only hours or a month; when its end has passed, it counts as
 `needs_reauth` in the health report and in `admin.status`, even if its row still says
-`active` because nothing has read it since. Ending soon raises `ok` to `degraded` and never lowers `failing`.
+`active` because nothing has read it since. Health doesn't open the record. It goes by the
+name of the record's renewal adapter, which the vault keeps beside it in the open, and not by
+the id, so a name of the operator's own changes nothing. A login whose id names another
+provider than its own has no end date and counts only once a read has marked it. Shortly after
+an update the vault notes the adapter of every stored record once; until then no login counts
+by its date. Ending soon raises `ok` to `degraded` and never lowers `failing`.
 `metrics.tokenEndsSoon` and `metrics.tokenEndsSoonIds` report the count and a bounded
 sample of IDs in deadline order (ties by ID). Both are present on a readable store, with
 `0` and `[]` when no rows qualify; both are absent on an unreadable store.
@@ -2965,8 +2975,10 @@ Clients distinguish three endings:
 
 - A `RESPONSE` with a refusal settles the subscription. Decode it with the existing
   `credential.list_scoped` refusal decoder and judge it by its class. `transient`, such as
-  `grant_revocations_pending`, passes by itself: pause, re-read the scoped account list and
-  re-subscribe. Every other class is final: stop and do not reconnect for that refusal.
+  `grant_revocations_pending`, may pass without a person: pause, longer each time, re-read
+  the scoped account list and re-subscribe. How long it lasts is not promised; look at the
+  vault's health if it goes on. Every other class is final: stop and do not reconnect for
+  that refusal. The class as sent decides, whatever the code is.
   `not_found` before the first notice may also mean that the cap is reached or the vault is
   draining, so confirm it with one `credential.list_scoped`: if that answers, pause and
   re-subscribe.
@@ -2974,6 +2986,11 @@ Clients distinguish three endings:
   Re-subscribe and re-read the scoped account list.
 - A subscription rejected with `route_closed` means the route was lost. Reconnect,
   re-read the scoped account list and re-watch.
+
+An answer that can't be read is none of these: a `RESPONSE` without a refusal, a refusal
+without a `code` or without one of the four classes, or a confirming list that doesn't
+decode. Stop and report it. A confirming list that gets no answer in the ordinary time limit
+of a call, or whose route closes, is a lost route.
 
 Older vaults answer this unknown operation on the `ERROR` lane with code
 `unknown_method`. That unchanged response is the client's fallback signal to poll
@@ -2987,7 +3004,7 @@ process; every other byte is what the vault sent. They are pinned by
 `watch_scoped_wire_fixture_is_producer_generated`. Request-path tests in
 `watch_scoped_tests.rs` cover both flag forms, metadata/key changes, refresh silence,
 coalescing, per-caller visibility, uniform refusals, revocation, immediate snapshots,
-replacement/grant loss, the 64/65 boundary and cancellation/close capacity recovery,
+replacement/grant loss, the 512/513 boundary and cancellation/close capacity recovery,
 and termination before drain/shutdown.
 
 ## 12. Account worker token (`credential.account_token`)
@@ -3683,13 +3700,21 @@ macOS, and takes the longer one. When the two differ by more than 5 s, the compu
 person set its clock, forward or back. Then B drops the cached token and asks the home again
 at the next read, so `expires_at_ms` fits the clock as it is now. If the home can't be reached
 then, the read is refused, although the old token might still work. A read that was waiting for
-the home at that moment is answered `home_unreachable`. Small corrections of the clock change
-nothing. If the clock was set back by about as long as the computer slept, B can't notice it.
+the home at that moment is answered `home_unreachable`, and a token that came in for it changes
+nothing on B: not its cache, and not the login's state in lists and status. A read that begins
+after that moment asks the home itself. Small corrections of the clock change nothing. If the
+clock was set back by about as long as the computer slept, B can't notice it.
 
-B's forwarded read/report has a 2.5 s end-to-end budget including route open, flight wait
-and a read's two lookups of its own copy; the home has 1.5 s including lookups/refresh. A timed-out refresh continues detached
-and persists rotated material; the next read can use it. Route failure/deadline drops the
-binding so the next call can reconnect. Outbound admin work shares one 10 s budget per op.
+B's forwarded read, failure report and condition call each have a 2.5 s budget. It starts once
+B has admitted the call and covers everything after that: opening the route, the wait for the
+home (also when another read has already asked), the lookups of B's own copy, and the wait
+until B has stored a report. If the time ends during that last wait, the caller is answered
+`home_unreachable` (`transient`). B stores the report all the same, but doesn't send it to the
+home. B's own diagnostic row (`ck auth events`) then has the detail `stored_not_sent` instead of
+`forwarded_to_home`. The home has 1.5 s including lookups/refresh. A timed-out refresh
+continues detached and persists rotated material; the next read can use it. Route
+failure/deadline drops the binding so the next call can reconnect. Outbound admin work shares
+one 10 s budget per op.
 
 **A repeated token question.** When the home answers `federation.remote_token` with the
 refusal `home_unavailable`, B sends the same request (same `aad` bytes) once more after
@@ -3703,23 +3728,36 @@ diagnostic row, and one result for every read that joined it. `ck auth remote ad
 question the same way. Forwarded reports are never repeated.
 
 **Early renewal at the home.** After the home has answered `federation.remote_token` with a
-token that has less than 10 minutes left, it renews the login in the background, so B's next
-question finds the new token stored (B asks again within 5 minutes while the login is in
-use, and then for 62.5 s more than its consumer's `min_ttl_ms`, so this holds for consumers
-that ask for up to 237.5 s). The answer never waits for this, and a failure doesn't change the
-answer that was already given. What comes after a failure depends on its kind:
+token that has less than 15 minutes left and that it stored at least 1 minute ago, it renews
+the login in the background, so B's next question finds the new token stored. A consumer on B
+then doesn't wait for the provider, except perhaps at its first read, if all of this holds:
 
-- If the provider can't be reached or gives no usable answer, the stored token stays in
-  service, and a later question starts another try.
-- If the provider refuses the login for good (`invalid_grant`, or a missing subscription), or
-  if the home can't save the new token, the login needs a new sign-in from that moment, up to
-  10 minutes before its old token would have ended. The home answers the next question with
-  `needs_reauth`. B serves the token it has in its cache until that runs out, at most 5
-  minutes, and then passes on `needs_reauth` with the home as `remedy_member`.
+- the provider's tokens live 15 minutes or longer;
+- the consumer reads at least every 5 minutes, and asks for a `min_ttl_ms` of at most 170 s;
+- the home can be reached, each early renewal succeeds, and it ends before the next question;
+- nobody reports the token as refused.
 
-The home starts no early renewal for a token it stored less than 10 minutes ago (so never for a
-provider whose tokens live 10 minutes or less), for a login it can't renew (a long-lived
-Claude login, for example), or while one is already running for the login. The renewal uses
+B's cache is why the home starts so early. A read just before the cached token is 5 minutes
+old is still served from the cache, so B's questions can be up to 10 minutes apart, and each
+asks for 62.5 s more than the consumer's `min_ttl_ms`. For tokens that live less than 15
+minutes the home does the same, but some reads still wait.
+
+The answer never waits for an early renewal, and a failure doesn't change the answer that was
+already given. What comes after a failure depends on what the provider's adapter in the home
+makes of it:
+
+- If the provider can't be reached, or the adapter takes the answer for a passing failure, the
+  stored token stays in service, and a later question starts another try.
+- If the adapter takes the answer for the end of the login, or if the home can't save the new
+  token, the login needs a new sign-in from that moment, up to 15 minutes before its old token
+  would have ended. Such an answer is, for example, `invalid_grant` or a missing subscription.
+  For an MCP server it is also a success without usable tokens, because the old refresh token
+  may be used up. The home answers the next question with `needs_reauth`. B serves the token
+  it has in its cache until that runs out, at most 5 minutes, and then passes on
+  `needs_reauth` with the home as `remedy_member`.
+
+The home starts no early renewal for a login it can't renew (a long-lived Claude login, for
+example), or while one is already running for the login. The renewal uses
 the login's ordinary lock and durable intent, so one refresh token is never sent twice at the
 same time. While it runs, reads at the home and from other computers keep getting the old
 token at once; only a read that itself needs a new token (`force_refresh`, a larger
@@ -6984,7 +7022,7 @@ shape `secret.use` answers in the same case:
 | 2 | a name over its limit | `limit_exceeded` (`context_overflow`) |
 | 3 | unknown name, `corrupt` record, sealed-scope mismatch, or target mismatch | uniform `not_found` |
 | 4 | an identical (incarnation, flow identity, methods) request is still live | the same request id and bytes |
-| 4 | 16 live flow requests for this `flow_install_id`, or 256 flow requests in total, counted separately from Fonso requests | `pending_limit` (`transient`) |
+| 4 | 16 live flow requests for this `flow_install_id`, or 256 flow requests in total, counted separately from Fonso requests. A Sign-ins & keys request that can't be approved any more doesn't count (see [the states](#secretflow_install_status)) | `pending_limit` (`transient`) |
 | 4 | this vault's member id is unset | `secret_setup_incomplete` (`permanent`) |
 | 4 | otherwise | `approval_required` with a new request |
 | any | a store failure | `store_error` (`transient`); no request is created |
@@ -7011,7 +7049,7 @@ The selector form does not look up a Fonso secret. Its checks are ordered:
 | 3 | Resolve the provider key in the API-key or token-key catalog, or resolve the exact id to a local, active entry of one of those kinds with a usable catalog descriptor | `unknown_provider`, `provider_not_flow_usable` (provider row has no usable descriptor), or `needs_connect` (the id does not resolve to a usable entry) |
 | 4 | Target is HTTPS on port 443, on a receiving host of the catalog row | `host_not_allowed`. A token key also requires `GET`, `POST`, `PUT`, `PATCH` or `DELETE` and each `METHOD path` at most 512 bytes, else transport `invalid_params` |
 | 5 | For `provider`, use a live binding to an active, flow-usable entry first; treat a dead binding as absent and otherwise choose among local, active, flow-usable entries | A usable bound entry or a usable exact `credential` makes a `cred` request. When choosing among entries: multiple entries give `entry_choice_required`, with `candidates` sorted by id, each `{id,label}` (label is null for the default id); no entry and no `connect_ref` gives `needs_connect`, with `provider`; no entry with `connect_ref` makes a `connect` request; exactly one entry makes a `cred` request |
-| 6 | Check the current live grant and any unconsumed, unexpired pending entry requests for this flow identity and provider, without blocking reuse of an identical request | `grant_conflict` for a different name, a different pinned id or incarnation, or a switch between a pinned entry and an unbound `connect`. Two unbound `connect`s conflict if their `connect_ref`s differ. A replaced pin does not block the request, and a `cred` may follow a same-named unbound `connect` |
+| 6 | Check the current live grant and any unconsumed, unexpired pending entry requests for this flow identity and provider, without blocking reuse of an identical request | `grant_conflict` for a different name, a different pinned id or incarnation, or a switch between a pinned entry and an unbound `connect`. Two unbound `connect`s conflict if their `connect_ref`s differ. A replaced pin does not block the request, nor does a grant or request that a fleet vault reports `ended` because it has no connection reference. A `cred` may follow a same-named unbound `connect` |
 | 7 | Reuse an identical live request if its credential pin and signed catalog scope still match | The same request id and statement bytes |
 | 8 | Check setup and capacity as for the name form, counting both kinds of flow requests toward the same limits | `secret_setup_incomplete` or `pending_limit` (`transient`) |
 | 9 | Otherwise | `approval_required` with a new request, expiring in 24 hours |
@@ -7257,8 +7295,9 @@ Each pair gets the first applicable state:
   use its key now (see below). A revoked or superseded fleet record does not count as a
   current grant.
 - `pending`: not granted, but an active, uncancelled prepared record is still within
-  its delivery window (`now <= deliver_until_ms`), or an entry request is unconsumed and
-  unexpired (`now < request_expires_at_ms`), or an entry grant is pending (see below).
+  its delivery window (`now <= deliver_until_ms`), or an entry request is unconsumed,
+  unexpired (`now < request_expires_at_ms`) and can still be approved, or an entry grant is
+  pending (see below).
   A refused fleet signature does not end an otherwise deliverable preparation: a valid
   answer can still arrive.
 - `ended`: rows remain, but none is granted or pending, for example after expiry, cancellation,
@@ -7277,6 +7316,11 @@ state:
   matches the current key: `ended`. Reusing the reference does not revive that grant or let it release the new key.
 - On a fleet vault, a `credential` grant or request without a connection reference, from
   before the vault kept it: `ended`. The automation has to ask again.
+
+A `credential` request names one exact key. If that key is replaced or removed before the
+approval, the vault refuses the approval with `credential_replaced`, so the request is
+`ended` at once and the automation has to ask again. Such a request no longer blocks a signed
+grant for the same name or provider.
 
 Only a `connect` item that is `pending` without `bound` can take a new key; add it on this
 vault with the same `provider` and `connect_ref` (phone `key.deposit` with `connect_ref`, or
@@ -8266,8 +8310,8 @@ A store failure is `result.error {code:"store_error", class:"transient"}`.
 
 ### Watching
 
-`connectors.watch {}` uses the same held watch registry, 64-subscription budget,
-blocking-snapshot budget, 250 ms commit-burst coalescing, cancellation, replacement,
+`connectors.watch {}` uses the same held watch registry, the same limits (512 open
+watches together, of which 64 read the store at a time), 250 ms commit-burst coalescing, cancellation, replacement,
 route teardown and drain/shutdown behavior as `auth.watch_scoped`. The first
 `StreamData` notice has `seq:1`; subsequent notices increment `seq` only if the
 projected version changes:
@@ -9889,9 +9933,10 @@ asked singly in the meantime are withdrawn when this card is made. If something 
 card ends, the vault withdraws the card and files a new one for the rest.
 
 **The answer.** A yes counts when the signed records arrive. A no puts the repositories on
-the bots' declined lists; a key is asked for at its next use. Without an answer, or if
-Approvals refuses the card, a new card follows an hour later at the earliest. Fourteen days
-after the join the list is deleted.
+the bots' declined lists, except those that a [`manifest.propose_bindings`](#one-card-for-each-bot)
+list of their bot has left out since the card was made; a key is asked for at its next use.
+Without an answer, or if Approvals refuses the card, a new card follows an hour later at the
+earliest. Fourteen days after the join its list is deleted.
 
 **Joining again.** If the computer goes back to the former fleet, its permissions count
 again and the card is withdrawn; a late yes gets `keep_existing_not_covered`. On a join of a
@@ -11921,7 +11966,8 @@ grants unchanged. There is no setting for this check, and it does not apply to
 `ck auth remove` or authenticated `admin.op` requests.
 
 An `admin.status` credential row includes `token_ends_at_ms` only for a local
-login that the vault can't renew, with a current end-date row. The same result carries `token_ends_soon`
+login that the vault can't renew, with a current end-date row, under the same rule for an id
+that names another provider as in [list_scoped](#credentiallist_scoped). The same result carries `token_ends_soon`
 and `token_ends_soon_ids` alongside the existing health fields when the count is
 positive. The count and bounded ID sample have the supervisor [health](#6-health)
 semantics above. At zero, both keys are omitted from `admin.status` (unlike the

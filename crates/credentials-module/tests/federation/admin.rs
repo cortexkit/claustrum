@@ -1893,6 +1893,7 @@ fn the_manifest_shows_no_read_surface_op_can_trigger_a_send() {
         "frame_loop.rs",
         "frame_loop_tests.rs",
         "lib.rs",
+        "wall_deadline.rs",
         "process_name.rs",
         "read_surface.rs",
         "token_key_read.rs",

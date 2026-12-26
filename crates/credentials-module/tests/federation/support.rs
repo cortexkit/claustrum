@@ -20,7 +20,7 @@
 use std::collections::HashMap;
 use std::net::Ipv4Addr;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -1998,6 +1998,8 @@ pub struct FakeProvider {
     delay: Arc<Mutex<Duration>>,
     failing: Arc<AtomicBool>,
     refusing: Arc<AtomicBool>,
+    pinned_now: Arc<AtomicI64>,
+    token_life_ms: Arc<AtomicI64>,
 }
 
 #[async_trait::async_trait]
@@ -2048,7 +2050,9 @@ impl credentials_core::refresh_adapters::RefreshAdapter for FakeProvider {
         Ok(credentials_core::refresh_adapters::RefreshedTokens {
             access_token: format!("access-refreshed-{call}").into(),
             refresh_token: format!("refresh-rotated-{call}").into(),
-            expires_at_ms: Some(wall_ms() + 3_600_000),
+            expires_at_ms: Some(
+                now_or_pinned(&self.pinned_now) + self.token_life_ms.load(Ordering::SeqCst),
+            ),
             github_app_permissions: None,
             scope: Default::default(),
         })
@@ -2096,6 +2100,14 @@ pub fn wall_ms() -> i64 {
         .unwrap_or(0)
 }
 
+/// The time that a test pinned, or the real time while it is zero.
+fn now_or_pinned(pinned: &AtomicI64) -> i64 {
+    match pinned.load(Ordering::SeqCst) {
+        0 => wall_ms(),
+        at => at,
+    }
+}
+
 /// The adapter names the fake provider registers under: every shape the home tests
 /// serve refreshes through it, so a refresh never leaves the process.
 pub const FAKE_ADAPTERS: [&str; 6] = [
@@ -2116,6 +2128,11 @@ pub struct HomeStore {
     pub upstream_delay: Arc<Mutex<Duration>>,
     pub upstream_failing: Arc<AtomicBool>,
     pub upstream_refusing: Arc<AtomicBool>,
+    /// The time that the home and its provider measure a token's life on. Zero is real time.
+    /// The store still stamps its rows with real time.
+    pub pinned_now: Arc<AtomicI64>,
+    /// How long a token that the fake provider issues lives: one hour unless a test sets it.
+    pub token_life_ms: Arc<AtomicI64>,
 }
 
 impl HomeStore {
@@ -2157,6 +2174,8 @@ impl HomeStore {
         let upstream_delay = Arc::new(Mutex::new(Duration::ZERO));
         let upstream_failing = Arc::new(AtomicBool::new(false));
         let upstream_refusing = Arc::new(AtomicBool::new(false));
+        let pinned_now = Arc::new(AtomicI64::new(0));
+        let token_life_ms = Arc::new(AtomicI64::new(3_600_000));
         let adapters: Vec<Arc<dyn credentials_core::refresh_adapters::RefreshAdapter>> =
             FAKE_ADAPTERS
                 .iter()
@@ -2167,6 +2186,8 @@ impl HomeStore {
                         delay: Arc::clone(&upstream_delay),
                         failing: Arc::clone(&upstream_failing),
                         refusing: Arc::clone(&upstream_refusing),
+                        pinned_now: Arc::clone(&pinned_now),
+                        token_life_ms: Arc::clone(&token_life_ms),
                     })
                         as Arc<dyn credentials_core::refresh_adapters::RefreshAdapter>
                 })
@@ -2175,7 +2196,11 @@ impl HomeStore {
             Arc::clone(&store),
             adapters,
             Arc::new(NoHttp),
-        );
+        )
+        .with_expiry_clock({
+            let pinned_now = Arc::clone(&pinned_now);
+            Arc::new(move || now_or_pinned(&pinned_now))
+        });
         if let Some(clock) = clock {
             engine = engine.with_clock(clock);
         }
@@ -2187,6 +2212,8 @@ impl HomeStore {
             upstream_delay,
             upstream_failing,
             upstream_refusing,
+            pinned_now,
+            token_life_ms,
         }
     }
 

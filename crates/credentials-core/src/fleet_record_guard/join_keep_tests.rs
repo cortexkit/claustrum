@@ -1046,6 +1046,46 @@ async fn a_no_is_remembered_for_a_bots_repositories_and_a_key_may_be_asked_for_a
     );
 }
 
+/// The person says no, and a repository leaves its bot's list before the vault has read the
+/// answer. The list without it has cleared that no.
+#[tokio::test]
+async fn a_late_no_to_a_joins_card_doesnt_count_for_a_repository_that_left_the_list() {
+    use BotGrantRepositoryStatus::{Declined, Pending};
+    let both = ["example-org/a", "example-org/b"];
+    let cases: [(&[&str], [BotGrantRepositoryStatus; 2]); 2] =
+        [(&both[1..], [Pending, Declined]), (&[], [Pending, Pending])];
+    for (without, after) in cases {
+        let rig = full_rig().await;
+        rig.joined();
+        let card = rig.card("card", JOIN + 2);
+        for (at, repos) in [(JOIN + 3, without), (JOIN + 4, &both[..])] {
+            let list = rig.propose(AGENT, 101, "bot-one", repos, at);
+            assert_eq!(list.card.unwrap().proposal_id, card.key, "{without:?}");
+            assert!(list.repos.iter().all(|status| *status == Pending));
+        }
+        rig.answered(&card, "card", "answered", Some("decline"), JOIN + 5);
+        let list = rig.propose(AGENT, 101, "bot-one", &both, JOIN + 6);
+        assert_eq!(list.repos, after, "{without:?}");
+        assert_ne!(list.card.unwrap().proposal_id, card.key);
+        // The other bot's list left nothing out.
+        let other = rig.propose(HEAD_B, 102, "bot-two", &["example-org/c"], JOIN + 7);
+        assert_eq!(other.repos, [Declined], "{without:?}");
+    }
+
+    // The first card ends without an answer. A no to the next one is newer than the list.
+    let rig = full_rig().await;
+    rig.joined();
+    let first = rig.card("card", JOIN + 2);
+    rig.propose(AGENT, 101, "bot-one", &[], JOIN + 3);
+    rig.answered(&first, "card", "expired", None, JOIN + 4);
+    let again = JOIN + 4 + MIN_JOIN_CARD_PAUSE_MS;
+    let second = rig.card("second", again);
+    assert_eq!(second.rows(), first.rows());
+    rig.answered(&second, "second", "answered", Some("decline"), again + 1);
+    let list = rig.propose(AGENT, 101, "bot-one", &both, again + 2);
+    assert_eq!(list.repos, [Declined, Declined]);
+}
+
 #[tokio::test]
 async fn a_card_without_an_answer_comes_again_after_an_hour_for_fourteen_days() {
     let rig = full_rig().await;

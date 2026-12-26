@@ -197,24 +197,40 @@ async fn wait_for_store<T>(
     store: &EncryptedStore,
     mut read: impl FnMut() -> Option<T>,
 ) -> Option<T> {
-    // Subscribe before the first read so a concurrent commit cannot be missed.
-    // Parking between writes lets the publisher and its database jobs make progress.
+    // Subscribe before reading so a concurrent commit cannot be missed. The
+    // two vaults use real sockets and database jobs. A timer on this runtime
+    // can fire before a queued write runs, even if the next read sees it.
+    // The test thread's independent hang guard bounds the whole exchange.
     let mut writes = store.subscribe_writes();
-    tokio::time::timeout(Duration::from_secs(5), async {
-        loop {
-            if let Some(result) = read() {
-                break result;
-            }
-            writes.changed().await.expect("store write stream closed");
+    loop {
+        if let Some(result) = read() {
+            return Some(result);
         }
-    })
-    .await
-    .ok()
+        writes.changed().await.ok()?;
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_store_wait_needs_the_requested_commit_not_just_any_write_or_timer() {
+    let root = temp_root("wait-for-store");
+    let store = HomeStore::open(&root).store;
+    let mut waiting = std::pin::pin!(wait_for_store(&store, || {
+        store.meta(LOGIN).ok().map(|_| ())
+    }));
+    assert!(super::support::poll_once(waiting.as_mut()).await.is_none());
+    store.create(MANUAL, &login("other")).unwrap();
+    assert!(super::support::poll_once(waiting.as_mut()).await.is_none());
+    tokio::time::advance(Duration::from_secs(10)).await;
+    assert!(super::support::poll_once(waiting.as_mut()).await.is_none());
+    store.create(LOGIN, &login("wanted")).unwrap();
+    assert_eq!(
+        super::support::poll_once(waiting.as_mut()).await,
+        Some(Some(()))
+    );
 }
 
 /// How long one test may run, teardown included, before it is reported as hung.
-/// Every wait inside a test has its own smaller budget; this one only fires when
-/// those cannot, because a synchronous call has blocked the test's runtime thread.
+/// This covers a missing write signal as well as a blocked runtime thread.
 const TEST_HANG_GUARD: Duration = Duration::from_secs(120);
 
 /// Run one test on its own thread and current-thread runtime, the same shape as
@@ -249,7 +265,7 @@ fn within_hang_guard<F: std::future::Future<Output = ()>>(
         },
         Err(std::sync::mpsc::RecvTimeoutError::Timeout) => panic!(
             "{name} did not finish within {TEST_HANG_GUARD:?}, teardown included: \
-             its runtime thread or one of its store jobs is blocked"
+             a signal never arrived or a runtime or store job is blocked"
         ),
     }
 }

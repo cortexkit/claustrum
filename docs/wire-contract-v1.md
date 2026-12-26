@@ -9120,7 +9120,9 @@ vault cannot observe and the operator confirms, are `cingulate-grant-0.4.0`,
 `phone-secret-home-mode` and `desktop-secret-home-mode`.
 
 `dry_run` and `start` need the running vault: offline they refuse
-`federation_requires_daemon`. Both first run the readiness checks, in this
+`federation_requires_daemon`. All the modules that one of them asks share ten seconds; a
+module that has not answered by then counts as one that can't be read, and `start` begins
+nothing any more. Both first run the readiness checks, in this
 order; the first one that fails names the refusal:
 
 | Code | Detail in the dry run | Condition |

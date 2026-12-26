@@ -249,6 +249,8 @@ async fn gather<'a>(
         outgoing,
         confirmed_readers: every_reader(),
         budget: ADMIN_OP_BUDGET,
+        // Nobody waits for this attempt, so each source gets its full time.
+        deadline: None,
     })
     .await;
     match preflight::check(&readiness) {

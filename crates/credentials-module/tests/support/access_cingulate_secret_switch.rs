@@ -121,8 +121,12 @@ fn paired_devices() -> Reply {
 }
 
 async fn admin_op(f: &Fixture, op: Value) -> Result<Value, String> {
-    let params = f.rig.signed_admin_params(&op).await;
-    let response = f.rig.request("admin.op", params).await;
+    rig_op(&f.rig, op).await
+}
+
+async fn rig_op(rig: &Rig, op: Value) -> Result<Value, String> {
+    let params = rig.signed_admin_params(&op).await;
+    let response = rig.request("admin.op", params).await;
     let body = serde_json::from_slice::<Value>(&response.body).unwrap();
     if response.header.ty == subc_protocol::FrameType::Response {
         return Ok(body["result"].clone());
@@ -418,6 +422,56 @@ async fn start_commits_flips_the_mode_and_leaves_a_pending_card_and_a_second_sta
     assert_eq!(again["catch_up"], "pending");
     assert_eq!(again["refusal"]["code"], "already_switched");
     assert_eq!(dump(&f), before, "a refused second start writes nothing");
+}
+
+/// The `ck auth` command line waits 15 s for the reply to either op. The modules that an op
+/// asks one after the other share 10 s, so three slow answers can't push the outcome, or a
+/// start, past that wait.
+#[tokio::test]
+async fn both_commands_ask_every_module_under_one_deadline_and_never_start_late() {
+    for op in ["admin.secret_switch_dry_run", "admin.secret_switch_start"] {
+        for slow_devices in [false, true] {
+            let f = ready().await;
+            let before = dump(&f);
+            let (seen, devices, heads) = (Held::new(), Held::new(), Held::new());
+            f.answer(APP_FEATURES, Reply::Hold(seen.clone()));
+            f.answer(PAIRED_DEVICES, Reply::Hold(devices.clone()));
+            f.answer(FLEET_IDENTITY, Reply::Hold(heads.clone()));
+            let rig = Arc::clone(&f.rig);
+            let body = json!({"op":op,"v":2,"confirmed_readers":all_readers()});
+            tokio::time::pause();
+            let mut command = tokio::spawn(async move { rig_op(&rig, body).await });
+
+            let refusal = |outcome: Result<Value, String>| match outcome {
+                Ok(report) => {
+                    assert_eq!(report["ready"], false);
+                    report["refusal"]["code"].as_str().unwrap().to_owned()
+                }
+                Err(message) => message.split('/').next().unwrap().to_owned(),
+            };
+            seen.arrived_before(&mut command).await;
+            if slow_devices {
+                tokio::time::advance(Duration::from_secs(6)).await;
+                seen.release(apps(&[("desktop", &[])]));
+                devices.arrived_before(&mut command).await;
+                let late = support::resolved_after_advance(command, Duration::from_millis(4_001));
+                assert_eq!(refusal(late.await), "fleet_delivery_not_ready", "{op}");
+                // No time was left to ask the last module.
+                assert!(!f.stand.saw_method(FLEET_IDENTITY), "{op}");
+            } else {
+                tokio::time::advance(Duration::from_secs(4)).await;
+                seen.release(apps(&[("desktop", &[])]));
+                devices.arrived_before(&mut command).await;
+                tokio::time::advance(Duration::from_secs(4)).await;
+                devices.release(paired_devices());
+                heads.arrived_before(&mut command).await;
+                let late = support::resolved_after_advance(command, Duration::from_millis(2_001));
+                assert_eq!(refusal(late.await), "agent_heads_unavailable", "{op}");
+            }
+            assert_eq!(dump(&f), before, "{op} writes nothing");
+            tokio::time::resume();
+        }
+    }
 }
 
 #[tokio::test]

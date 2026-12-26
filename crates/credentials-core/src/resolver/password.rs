@@ -7,6 +7,7 @@
 //! Every change writes the file as a whole, after the wrapping key that opens it is in the
 //! key memory, so a stop at any point leaves a file and a key that belong together.
 
+use super::choice::{unrecorded, Unrecorded};
 use super::{source_record, RecoveryCustody, RecoveryCustodyError, ResolverConfig};
 use super::{KeySlot, KeySource, KeychainCli, MadeFor, MasterKeyError, MasterKeyStore};
 use crate::key::{KeyId, MasterKey};
@@ -569,28 +570,28 @@ fn unrecorded_file(data_dir: &Path) -> Result<bool, MasterKeyError> {
     }
     let state = source_record::store_key_state(data_dir)?;
     if state != source_record::StoreKeyState::NeverKeyed {
-        let keyed = state == source_record::StoreKeyState::Keyed;
-        if keyed && existing && may_have_the_key(data_dir)? {
-            // A backup never has the record, so a vault that came back from one lacks it.
-            return Err(already_provisioned());
+        if state == source_record::StoreKeyState::Keyed {
+            // A backup never has the record, so a vault that came back from one lacks it. Its
+            // key can still be here.
+            let key_id = source_record::store_key_id(data_dir)?;
+            let platform = std::env::consts::OS;
+            match unrecorded(data_dir, key_id, platform, &KeySource::backend) {
+                Unrecorded::Locked | Unrecorded::Found(KeySource::Password) => {
+                    return Err(already_provisioned())
+                }
+                Unrecorded::Found(_) => {
+                    return Err(MasterKeyError::KeyAlreadyProvisioned(
+                        "this vault's key is on this computer, without a password; to put it \
+                         behind one, run `ck auth key password`"
+                            .into(),
+                    ))
+                }
+                Unrecorded::Missing(_) => {}
+            }
         }
         return Err(super::choice::sealed_elsewhere(data_dir, state));
     }
     Ok(existing)
-}
-
-/// Whether the sealed file has the key that the vault's records are sealed under. While it
-/// is locked nobody can tell, and the password decides.
-fn may_have_the_key(data_dir: &Path) -> Result<bool, MasterKeyError> {
-    let key_id = source_record::store_key_id(data_dir)?;
-    let store = PasswordStore::system();
-    Ok(SLOTS
-        .into_iter()
-        .any(|slot| match store.load_slot(data_dir, slot) {
-            Ok(Some(key)) => Some(key.key_id()) == key_id,
-            Err(MasterKeyError::PasswordNeeded) => true,
-            _ => false,
-        }))
 }
 
 /// What a move to a password left behind.

@@ -1116,9 +1116,28 @@ async fn queue_get_for_refresh(
     let (queued, waiting) = tokio::sync::oneshot::channel();
     engine.set_before_flight_wait_hook_for_test(move || queued.send(()).unwrap());
     let engine = engine.clone();
-    let read = tokio::spawn(async move { engine.get(id, None, false).await });
-    waiting.await.unwrap();
+    let mut read = tokio::spawn(async move { engine.get(id, None, false).await });
+    reached(async { waiting.await.unwrap() }, &mut read).await;
     read
+}
+
+/// Wait until `ready` says that `task` got to where a test wants it. A task that ends
+/// before that never will, so this fails at once. The time limit is for one that is stuck.
+async fn reached<T>(
+    ready: impl std::future::Future<Output = ()>,
+    task: &mut tokio::task::JoinHandle<T>,
+) {
+    let got_there = async {
+        tokio::select! {
+            biased;
+            () = ready => true,
+            _ = &mut *task => false,
+        }
+    };
+    let got_there = tokio::time::timeout(std::time::Duration::from_secs(60), got_there)
+        .await
+        .expect("the task is stuck");
+    assert!(got_there, "the task ended before it got there");
 }
 
 fn assert_transport_failure(result: Result<VaultRecord, EngineError>) {

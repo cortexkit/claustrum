@@ -69,10 +69,10 @@ impl Rig {
     async fn renewing(&self, gate: &ProviderGate) -> tokio::task::JoinHandle<()> {
         let engine = self.engine.clone();
         let incarnation = engine.store().credential_incarnation(ID).unwrap();
-        let renewal = tokio::spawn(async move {
+        let mut renewal = tokio::spawn(async move {
             engine.renew_ahead(ID, &incarnation).await;
         });
-        gate.entered.notified().await;
+        reached(gate.entered.notified(), &mut renewal).await;
         assert!(self.engine.store().read_intent(ID).unwrap().is_some());
         renewal
     }
@@ -100,6 +100,24 @@ async fn at_once<F: std::future::Future>(future: F) -> F::Output {
     tokio::time::timeout(Duration::from_secs(1), future)
         .await
         .expect("it waited for the provider")
+}
+
+/// The result of a background task. The limit is past every wait inside the engine, and the
+/// paused clock reaches it at once when the task is stuck.
+async fn finished<T>(task: tokio::task::JoinHandle<T>) -> T {
+    tokio::time::timeout(Duration::from_secs(60), task)
+        .await
+        .expect("the task is stuck")
+        .expect("the task panicked")
+}
+
+/// A check of the fixture: it must not wait for a provider that is never asked.
+#[tokio::test(start_paused = true)]
+#[should_panic(expected = "the task ended before it got there")]
+async fn a_renewal_that_does_not_start_fails_its_test_at_once() {
+    let (rig, gate) = Rig::paused(None);
+    rig.clock.store(rig.written_at_ms, Ordering::SeqCst);
+    rig.renewing(&gate).await.abort();
 }
 
 #[tokio::test]
@@ -143,7 +161,7 @@ async fn a_second_early_renewal_does_not_start_while_one_runs() {
         at_once(rig.renew_ahead()).await;
         assert_eq!(rig.calls(), 1, "{fail:?}");
         gate.release.notify_one();
-        first.await.unwrap();
+        finished(first).await;
         assert_eq!(rig.calls(), 1, "{fail:?}");
     }
 }
@@ -161,7 +179,7 @@ async fn a_read_during_an_early_renewal_gets_the_old_token_at_once() {
         }
         assert_eq!(rig.calls(), 1, "{fail:?}");
         gate.release.notify_one();
-        renewal.await.unwrap();
+        finished(renewal).await;
 
         let served = rig.read_at_once(None).await;
         let expected: &[u8] = if fail.is_none() {
@@ -174,7 +192,7 @@ async fn a_read_during_an_early_renewal_gets_the_old_token_at_once() {
     }
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_read_that_needs_a_new_token_joins_the_early_renewal_and_shares_its_result() {
     #[derive(Clone, Copy, Debug)]
     enum Need {
@@ -199,12 +217,13 @@ async fn a_read_that_needs_a_new_token_joins_the_early_renewal_and_shares_its_re
             rig.engine
                 .set_before_flight_wait_hook_for_test(move || queued.send(()).unwrap());
             let reader = rig.engine.clone();
-            let read = tokio::spawn(async move { reader.get(ID, min_ttl_ms, forced).await });
-            waiting.await.unwrap();
+            let mut read = tokio::spawn(async move { reader.get(ID, min_ttl_ms, forced).await });
+            reached(async { waiting.await.unwrap() }, &mut read).await;
             gate.release.notify_one();
-            renewal.await.unwrap();
+            finished(renewal).await;
 
-            let read = read.await.unwrap();
+            // A read that asked the provider itself would wait here for another release.
+            let read = finished(read).await;
             if fail.is_some() {
                 assert_transport_failure(read);
             } else {
@@ -219,19 +238,19 @@ async fn a_read_that_needs_a_new_token_joins_the_early_renewal_and_shares_its_re
 
 /// Only an early renewal lets a read pass: it alone is known to have started while the
 /// token had minutes left.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_read_during_a_forced_renewal_still_waits_for_it() {
     let (rig, gate) = Rig::paused(None);
-    let forced = {
+    let mut forced = {
         let engine = rig.engine.clone();
         tokio::spawn(async move { engine.get(ID, None, true).await })
     };
-    gate.entered.notified().await;
+    reached(gate.entered.notified(), &mut forced).await;
     // Returns only once the read has queued.
     let read = queue_get_for_refresh(&rig.engine, ID).await;
     gate.release.notify_one();
-    forced.await.unwrap().unwrap();
-    assert_eq!(read.await.unwrap().unwrap().record_version, 2);
+    finished(forced).await.unwrap();
+    assert_eq!(finished(read).await.unwrap().record_version, 2);
     assert_eq!(rig.calls(), 1);
 }
 
@@ -327,7 +346,7 @@ async fn a_late_report_of_the_old_token_leaves_the_renewed_one_alone() {
     let served = rig.read_at_once(None).await.record;
     assert_eq!(served.payload.expose(), b"old-access");
     gate.release.notify_one();
-    renewal.await.unwrap();
+    finished(renewal).await;
 
     report_stale(rig.engine.store(), ID, served.record_version);
     // The clock stands past the report cooldown, so a marked token would be renewed here.
@@ -351,7 +370,7 @@ async fn an_early_renewal_that_could_not_be_saved_ends_the_login() {
         b"old-access",
         "the renewal still holds the new token"
     );
-    renewal.await.unwrap();
+    finished(renewal).await;
     assert!(rig.engine.renewal_lost(ID).unwrap());
     assert!(matches!(
         rig.engine.get(ID, None, false).await,
@@ -378,7 +397,7 @@ async fn a_stopping_vault_waits_until_an_early_renewal_is_saved() {
     assert_eq!(saved.payload.expose(), b"refreshed-access");
     assert_eq!(saved.record_version, 2);
     assert!(rig.engine.store().read_intent(ID).unwrap().is_none());
-    renewal.await.unwrap();
+    finished(renewal).await;
 }
 
 #[tokio::test(start_paused = true)]
@@ -388,7 +407,7 @@ async fn a_stopping_vault_says_when_its_time_ends_before_an_early_renewal() {
     assert_eq!(rig.engine.finish_renewals(Duration::from_secs(1)).await, 1);
     // The renewal isn't cut off. If the vault still runs when it ends, it is saved.
     gate.release.notify_one();
-    renewal.await.unwrap();
+    finished(renewal).await;
     assert_eq!(rig.engine.store().get(ID).unwrap().record_version, 2);
 }
 
@@ -417,24 +436,24 @@ async fn a_stopping_vault_starts_no_early_renewal_that_is_due() {
 
 /// An early renewal can wait for another change of the login. When the vault stops during
 /// that wait, it doesn't wait for this renewal, and the renewal must not start afterwards.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn an_early_renewal_that_waits_for_its_turn_does_not_start_once_the_vault_stops() {
     let rig = Rig::new(StubAdapter::new("stub"));
     let busy = rig.engine.acquire_admin_lock(ID).await;
     let (queued, waiting) = tokio::sync::oneshot::channel();
     rig.engine
         .set_before_flight_wait_hook_for_test(move || queued.send(()).unwrap());
-    let renewal = {
+    let mut renewal = {
         let engine = rig.engine.clone();
         let incarnation = engine.store().credential_incarnation(ID).unwrap();
         tokio::spawn(async move {
             engine.renew_ahead(ID, &incarnation).await;
         })
     };
-    waiting.await.unwrap();
+    reached(async { waiting.await.unwrap() }, &mut renewal).await;
     assert_eq!(rig.engine.finish_renewals(Duration::from_secs(20)).await, 0);
     drop(busy);
-    renewal.await.unwrap();
+    finished(renewal).await;
     assert_eq!(rig.calls(), 0);
     rig.assert_untouched("its turn came after the end");
 }

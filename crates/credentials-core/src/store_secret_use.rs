@@ -4,7 +4,10 @@ use crate::agent_secret::{
     SecretUseRefusal, UseRefusalReason, MAX_SECRET_PENDING_PER_SCOPE, MAX_SECRET_PENDING_TOTAL,
     SECRET_PENDING_LIFETIME_LIMIT_MS,
 };
-use crate::store::fleet_records::secrets::{grant_sign_in_column, permission_mode_is_fleet};
+use crate::store::fleet_records::{
+    secrets::{grant_sign_in_column, permission_mode_is_fleet},
+    TIMED_START_GRACE_MS,
+};
 use base64::Engine;
 use serde_json::{json, Value};
 
@@ -1060,7 +1063,7 @@ impl EncryptedStore {
         };
         let grant = tx.query_row(
             &format!("SELECT grant_id, duration, first_released, {gated}, {sign_in} FROM secret_grants
-              WHERE secret_name = ?1 AND incarnation = ?2 AND expires_at_ms > ?3
+              WHERE secret_name = ?1 AND incarnation = ?2 AND expires_at_ms > ?3 AND granted_at_ms <= ?3 + {TIMED_START_GRACE_MS}
                 AND asking_member_id = '' AND coverage = 'scope'
                 AND scope_owner = ?4 AND scope_kind = ?5 AND scope_ref = ?6
                 AND settlement_destination = ?7 AND local_use IS ?8
@@ -1495,7 +1498,7 @@ fn choose_grant(
     }
     let closed = store.grant_revoke_barrier().is_closed();
     let provenance = if closed { "provenance" } else { "'operator'" };
-    let mut stmt=conn.prepare(&format!("SELECT grant_id,scope_owner,scope_kind,scope_ref,coverage,duration,first_released,local_use,{provenance} FROM secret_grants WHERE incarnation=?1 AND secret_name=?2 AND (duration='permanent' OR expires_at_ms>?3) AND asking_member_id=?4 ORDER BY (duration='once'), (duration='permanent') DESC, CASE WHEN duration!='once' THEN expires_at_ms ELSE 0 END DESC, granted_at_ms, grant_id"))?;
+    let mut stmt=conn.prepare(&format!("SELECT grant_id,scope_owner,scope_kind,scope_ref,coverage,duration,first_released,local_use,{provenance} FROM secret_grants WHERE incarnation=?1 AND secret_name=?2 AND (duration='permanent' OR (expires_at_ms>?3 AND granted_at_ms<=?3+{TIMED_START_GRACE_MS})) AND asking_member_id=?4 ORDER BY (duration='once'), (duration='permanent') DESC, CASE WHEN duration!='once' THEN expires_at_ms ELSE 0 END DESC, granted_at_ms, grant_id"))?;
     let rows = stmt.query_map(
         rusqlite::params![incarnation, call.name, now, asking_member],
         |r| {
@@ -1630,7 +1633,7 @@ fn replay(
     let live = match kind {
         ReceiptGrant::Once => true,
         ReceiptGrant::Agent => tx.query_row(
-            "SELECT EXISTS(SELECT 1 FROM secret_grants WHERE grant_id=?1 AND incarnation=?2 AND asking_member_id=?3 AND (duration='permanent' OR expires_at_ms>?4))",
+            &format!("SELECT EXISTS(SELECT 1 FROM secret_grants WHERE grant_id=?1 AND incarnation=?2 AND asking_member_id=?3 AND (duration='permanent' OR (expires_at_ms>?4 AND granted_at_ms<=?4+{TIMED_START_GRACE_MS})))"),
             rusqlite::params![grant_id, incarnation, request.requester, now],
             |r| r.get::<_, bool>(0),
         )?,
@@ -2104,6 +2107,43 @@ mod receipt_tests {
     /// An agent grant for [`ASKER`] on the secret's current incarnation.
     fn agent_grant(store: &EncryptedStore, id: &str, duration: &str, expiry: i64) {
         store.fenced_write(|tx| tx.execute("INSERT INTO secret_grants (grant_id,secret_name,incarnation,scope_owner,scope_kind,scope_ref,coverage,duration,expires_at_ms,granted_at_ms,envelope_sha256,asking_member_id) SELECT ?1,name,incarnation,'reserved:prefrontal-core','head','H','scope',?2,?3,?4,'envelope-hash',?5 FROM agent_secrets WHERE name='key'", rusqlite::params![id, duration, expiry, NOW, ASKER]).map(|_| ())).unwrap();
+    }
+
+    #[test]
+    fn a_timed_grant_from_a_clock_that_was_ahead_does_not_serve_until_it_begins() {
+        let (_root, store) = setup("timed-start");
+        let day = 24 * 60 * 60 * 1_000;
+        for (duration, ahead, serves) in [
+            ("hour", TIMED_START_GRACE_MS, true),
+            ("hour", TIMED_START_GRACE_MS + 1, false),
+            ("session", day, false),
+            ("permanent", day, true),
+        ] {
+            let sql = |statement: &str| {
+                store
+                    .fenced_write(|tx| tx.execute(statement, []).map(|_| ()))
+                    .unwrap();
+            };
+            sql("DELETE FROM secret_grants");
+            agent_grant(&store, "timed", duration, NOW + 2 * day);
+            sql(&format!(
+                "UPDATE secret_grants SET granted_at_ms = {}",
+                NOW + ahead
+            ));
+            let chosen = store
+                .store
+                .with_conn(|conn| {
+                    let incarnation: String =
+                        conn.query_row("SELECT incarnation FROM agent_secrets", [], |r| r.get(0))?;
+                    choose_grant(conn, &store, &call(), ASKER, &incarnation, NOW)
+                })
+                .unwrap();
+            assert_eq!(
+                !matches!(chosen, GrantChoice::Absent),
+                serves,
+                "{duration} {ahead}"
+            );
+        }
     }
 
     /// A flow grant for [`ASKER`] matching [`flow_call`].

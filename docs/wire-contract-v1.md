@@ -5533,8 +5533,11 @@ pairs are not treated as absent just because they cannot presently serve.
 | Reviewed pair | Outcome and fleet metadata |
 |---|---|
 | No eligible match | `kept_regranted` if another effective pair remains under the row key, otherwise `not_found`; no fleet metadata. |
-| Eligible but accepted strictly after the request | `kept_regranted`; no fleet metadata. |
-| Eligible and accepted at or before the request | Narrow only the reviewed pair. `revoked` if it was effective, `not_found` if it was already narrowed. Include exactly one of `fleet_revoke` or `fleet_error`. |
+| Eligible | Narrow only the reviewed pair. `revoked` if it was effective, `not_found` if it was already narrowed. Include exactly one of `fleet_revoke` or `fleet_error`. |
+
+Its acceptance time doesn't matter: a signed grant is never given again under the same id. A
+vault before v0.7.0 answered `kept_regranted` for a grant accepted strictly after the request,
+which also happened when the computer's clock had been ahead.
 
 A bot's row stands for several grants, and the request names only one of them. So these
 outcomes hold for a bot's row only while no other grant of the row was accepted at or before
@@ -5545,8 +5548,8 @@ one of these grants lists several computers, `fleet_error` is `unsupported_targe
 members are absent only when nothing was signed, because none of the grants lists this
 computer. A grant accepted after the removal was asked for stays.
 
-In the first case, exact matching records already accepted here at or before the
-cutoff are narrowed without queueing anything. If there is no matching accepted
+In the first case, exact matching records already accepted here are narrowed without
+queueing anything. If there is no matching accepted
 record (including held-only and not-yet-delivered pairs), a stored suppression
 marker covers the exact pair, bound to the authoritative reviewed fleet if
 known, otherwise to its first verified matching fleet in this store. The marker

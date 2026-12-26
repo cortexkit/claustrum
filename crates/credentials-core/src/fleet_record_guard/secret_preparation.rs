@@ -460,7 +460,7 @@ pub(super) fn flow_of(holder: &Holder) -> Option<FlowIdentity> {
 
 pub(super) fn serves_on(grant: &AcceptedGrant, machine: &str, now: u64) -> bool {
     !grant.display_mismatch
-        && grant.expires_at_ms.is_none_or(|end| now < end)
+        && !grant.out_of_time(now)
         && matches!(&grant.computers, Computers::Listed(ids) if matches!(ids.as_slice(), [box_id] if box_id == machine))
 }
 

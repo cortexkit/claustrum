@@ -41,6 +41,7 @@ pub(crate) mod secret_switch;
 pub(crate) mod secrets;
 #[path = "store_fleet_record_suppression.rs"]
 mod suppression;
+pub(crate) use grants::TIMED_START_GRACE_MS;
 pub use grants::{AcceptedGrant, GrantRow, RecordRemoval, StoredAction, StoredGroup};
 pub use join::{
     JoinCardAttempt, JoinCounts, JoinEvent, JoinStep, JoinWithdrawal, MAX_JOIN_KEEP_AGE_MS,

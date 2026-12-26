@@ -44,6 +44,9 @@ pub(super) fn apply(
         bound_fleet: Some(fleet),
         reviewed: None,
     };
+    // Only for the grants that the request doesn't name. The named one is never given again
+    // under its id, so its removal counts whatever the clock said when it was accepted. A
+    // clock that was ahead at that moment would otherwise protect it until it catches up.
     let not_newer = |grant: &AcceptedGrant| {
         u64::try_from(request.requested_at_ms).is_ok_and(|at| grant.accepted_at_ms <= at)
     };
@@ -63,9 +66,9 @@ pub(super) fn apply(
         }
     }
     if !siblings.is_empty() {
-        let named = eligible.filter(|grant| not_newer(grant));
+        let named = eligible;
         if named.is_none() {
-            note_absence(&records, tx, request, target, &matching, not_newer)?;
+            note_absence(&records, tx, request, target, &matching)?;
         }
         siblings.sort_by_key(|grant| std::cmp::Reverse((grant.accepted_at_ms, &grant.key.id)));
         for grant in named.into_iter().chain(siblings.iter().copied()) {
@@ -89,8 +92,8 @@ pub(super) fn apply(
         return Ok(Some(mutation));
     }
     let Some(grant) = eligible else {
-        // A conclusive absence wins over both the acceptance time and old intent history.
-        if note_absence(&records, tx, request, target, &matching, not_newer)? {
+        // A conclusive absence wins over old intent history.
+        if note_absence(&records, tx, request, target, &matching)? {
             audit(store, tx, request)?;
         }
         for sibling in reviewable
@@ -104,11 +107,6 @@ pub(super) fn apply(
         }
         return Ok(Some(mutation));
     };
-    if !not_newer(grant) {
-        mutation.outcome = RevokeOutcome::KeptRegranted;
-        return Ok(Some(mutation));
-    }
-
     if narrow(&records, tx, request, target.row_key, grant)? {
         audit(store, tx, request)?;
         mutation.outcome = RevokeOutcome::Revoked;
@@ -180,10 +178,9 @@ fn note_absence(
     request: &GrantRevokeRequest<'_>,
     target: &ReviewedGrantRevoke<'_>,
     matching: &[AcceptedGrant],
-    not_newer: impl Fn(&AcceptedGrant) -> bool,
 ) -> rusqlite::Result<bool> {
     let mut newly_narrowed = false;
-    for grant in matching.iter().filter(|grant| not_newer(grant)) {
+    for grant in matching {
         newly_narrowed |= narrow(records, tx, request, target.row_key, grant)?;
     }
     if matching.is_empty() {

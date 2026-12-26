@@ -562,7 +562,7 @@ fn absent_pair_marks_only_the_exact_identity_and_replays_unchanged() {
 }
 
 #[test]
-fn conclusively_absent_pair_is_narrowed_only_if_not_newer() {
+fn a_conclusively_absent_pair_is_narrowed_whenever_it_was_accepted() {
     for kind in [
         "previous_machine",
         "previous_fleet",
@@ -613,11 +613,7 @@ fn conclusively_absent_pair_is_narrowed_only_if_not_newer() {
                 "SELECT count(*) FROM grant_revoke_narrowed_pairs WHERE fleet_id=?1 AND grant_id=?2 AND row_key=?3",
                 params![expected_fleet, GRANT, ROW_KEY], |r| r.get::<_, i64>(0),
             )).unwrap();
-            assert_eq!(
-                narrowed,
-                i64::from(accepted_at == REQUESTED),
-                "{kind} {accepted_at}"
-            );
+            assert_eq!(narrowed, 1, "{kind} {accepted_at}");
             assert_eq!(
                 count(&store, "SELECT count(*) FROM fleet_local_removals"),
                 narrowed
@@ -737,8 +733,10 @@ fn a_row_of_grants_for_another_computer_id_is_ended_without_a_signed_removal() {
     );
 }
 
+/// A clock that was ahead when the permission was accepted can't protect it from a removal
+/// that names it.
 #[test]
-fn eligible_newer_pair_never_uses_history_to_remove_it() {
+fn a_named_pair_is_removed_although_it_was_accepted_after_the_request() {
     for narrowed in [false, true] {
         let (_root, store) = rig("grant-revoke-reviewed-newer", 75);
         name_fleet(&store);
@@ -751,20 +749,12 @@ fn eligible_newer_pair_never_uses_history_to_remove_it() {
         let request = reviewed_request("newer", GRANT);
         assert_eq!(
             outcome(&confirmed(run(&store, &request, Some(MACHINE), NOW))),
-            "kept_regranted"
+            if narrowed { "not_found" } else { "revoked" }
         );
-        assert_eq!(
-            count(&store, "SELECT count(*) FROM fleet_local_removals"),
-            i64::from(narrowed)
-        );
-        assert_eq!(
-            count(&store, "SELECT count(*) FROM grant_revoke_narrowed_pairs"),
-            0
-        );
-        assert_eq!(count(&store, "SELECT count(*) FROM grant_revoke_applications WHERE suppression OR intent_record_id IS NOT NULL"), 0);
+        assert_eq!(effective_grants(&store), Vec::<String>::new());
         assert_eq!(
             count(&store, "SELECT count(*) FROM fleet_local_revoke_intents"),
-            0
+            1
         );
     }
 }

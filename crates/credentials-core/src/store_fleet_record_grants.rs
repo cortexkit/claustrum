@@ -25,6 +25,21 @@ pub struct AcceptedGrant {
     pub rows: Vec<GrantRow>,
 }
 
+/// A permission for a time counts only from about its beginning. If the clock was ahead when
+/// it was given and has been set back since, its end lies too far away, and it would last
+/// longer than the person allowed. A little more than the five minutes that a signed record
+/// may be dated ahead.
+pub(crate) const TIMED_START_GRACE_MS: i64 = 10 * 60 * 1_000;
+
+impl AcceptedGrant {
+    /// Whether this permission serves nothing at `now` because of its time.
+    pub(crate) fn out_of_time(&self, now: u64) -> bool {
+        self.expires_at_ms.is_some_and(|end| {
+            now >= end || self.issued_at_ms > now.saturating_add(TIMED_START_GRACE_MS as u64)
+        })
+    }
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct GrantRow {
     pub row_key: String,

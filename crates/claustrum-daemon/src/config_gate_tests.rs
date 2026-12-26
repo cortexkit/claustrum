@@ -1398,6 +1398,42 @@ async fn gate_first_pending_failure_keeps_the_active_recovery_bytes() {
     rig.finish().await;
 }
 
+/// A service under load can take longer than the vault waits. The vault then runs with what it
+/// recorded before, and asks again by itself: no change is announced that would remind it.
+#[tokio::test(start_paused = true)]
+async fn gate_asks_again_when_the_service_did_not_answer_in_time() {
+    for declared in [true, false] {
+        let mut rig = Rig::new(true, Some(true), "{}").await;
+        if declared {
+            rig.declared().await;
+            rig.request(CONFIG_GET_OP).await;
+        } else {
+            rig.request(CONFIG_DECLARE_OP).await;
+        }
+        // No answer. The vault waits a while, and then asks a second time by itself. Like the
+        // first question at a start, that one turns sharing off if nobody can read the
+        // person's choice.
+        tokio::time::advance(ADMIN_OP_BUDGET).await;
+        rig.ping().await;
+        tokio::time::advance(ASK_AGAIN).await;
+        rig.get(
+            Some(view(
+                &rig.path,
+                0,
+                ConfigStatus::Unstamped,
+                Some(br#"{"login_sharing":"unreadable"}"#),
+            )),
+            None,
+        )
+        .await;
+        rig.applied(false).await;
+        // An answer ends the asking.
+        tokio::time::advance(ASK_AGAIN * 2).await;
+        rig.ping().await;
+        rig.finish().await;
+    }
+}
+
 #[tokio::test(start_paused = true)]
 async fn gate_absent_keeps_direct_startup_and_virtual_clock_poll() {
     for seed in [None, Some(SafetySettings::STRICT)] {

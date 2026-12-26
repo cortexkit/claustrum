@@ -3,6 +3,7 @@
 use std::{
     collections::HashSet,
     sync::{Arc, Mutex},
+    time::Duration,
 };
 
 use credentials_core::{
@@ -18,6 +19,10 @@ use crate::{
     federation::{login_sharing::ConfigPoll, ADMIN_OP_BUDGET},
     ModuleError,
 };
+
+/// How long after a question without an answer the vault asks for its settings again. The
+/// service tells of changes, but not of the answer that never came.
+const ASK_AGAIN: Duration = Duration::from_secs(30);
 
 type ReplySlot = Option<(u64, oneshot::Sender<Frame>)>;
 
@@ -49,6 +54,7 @@ impl Gate {
             corr: 1,
             report: None,
             has_view: false,
+            timed_out: false,
             warned: HashSet::new(),
         };
         let task = tokio::spawn(async move {
@@ -60,9 +66,17 @@ impl Gate {
                 Err(code) => delivery.warn(&code),
             }
             let _ = ready.send(());
+            let mut startup = delivery.timed_out;
             loop {
-                delivery.changed.notified().await;
-                delivery.refresh(false).await;
+                let changed = delivery.changed.notified();
+                if delivery.timed_out {
+                    let _ = tokio::time::timeout(ASK_AGAIN, changed).await;
+                } else {
+                    changed.await;
+                }
+                delivery.timed_out = false;
+                delivery.refresh(startup).await;
+                startup &= delivery.timed_out;
             }
         });
         (gate, initialized, task)
@@ -234,6 +248,8 @@ struct Delivery {
     corr: u64,
     report: Option<ConfigAppliedRequest>,
     has_view: bool,
+    /// The service didn't answer the last question in time. That is no refusal.
+    timed_out: bool,
     warned: HashSet<&'static str>,
 }
 
@@ -280,7 +296,10 @@ impl Delivery {
             Ok(body)
         })
         .await
-        .unwrap_or_else(|_| Err("timeout".into()));
+        .unwrap_or_else(|_| {
+            self.timed_out = true;
+            Err("timeout".into())
+        });
         self.reply.lock().unwrap().take();
         result
     }

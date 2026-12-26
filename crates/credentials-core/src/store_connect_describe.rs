@@ -5,6 +5,7 @@ use crate::catalog::{CatalogKeyKind, ProviderCatalog};
 use crate::refresh_adapters::mcp;
 use std::collections::BTreeSet;
 
+#[derive(serde::Serialize, serde::Deserialize)]
 pub struct CatalogConnections {
     pub providers: BTreeSet<String>,
     pub resources: BTreeSet<String>,

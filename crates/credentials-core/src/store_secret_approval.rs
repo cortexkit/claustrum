@@ -199,11 +199,22 @@ impl EncryptedStore {
         self.store.with_conn(|conn| {
             let read = conn.unchecked_transaction()?;
             let conn = &read;
-            let mut stmt = conn.prepare("SELECT g.grant_id,g.agent_id,g.scope_kind,g.scope_ref,s.name,s.kind,s.host,s.path_prefix,s.origin,g.duration,g.expires_at_ms,g.granted_at_ms,g.card_ref,s.location,s.scope_json FROM secret_grants g JOIN agent_secrets s ON s.incarnation=g.incarnation AND s.name=g.secret_name WHERE g.local_use IS NULL AND (g.duration='permanent' OR g.expires_at_ms>?1) AND (?2 IS NULL OR g.agent_id=?2) ORDER BY g.grant_id")?;
+            let sign_in = crate::store::fleet_records::secrets::grant_sign_in_column(conn)?;
+            let mut stmt = conn.prepare(&format!("SELECT g.grant_id,g.agent_id,g.scope_kind,g.scope_ref,s.name,s.kind,s.host,s.path_prefix,s.origin,g.duration,g.expires_at_ms,g.granted_at_ms,g.card_ref,s.location,s.scope_json,{sign_in} FROM secret_grants g JOIN agent_secrets s ON s.incarnation=g.incarnation AND s.name=g.secret_name WHERE g.local_use IS NULL AND (g.duration='permanent' OR g.expires_at_ms>?1) AND (?2 IS NULL OR g.agent_id=?2) ORDER BY g.grant_id"))?;
             let rows = stmt.query_map(rusqlite::params![now,agent_id],|r| {
                 let name: String = r.get(4)?;
                 let kind: String = r.get(5)?;
-                let label = if let Some(raw) = r.get::<_,Option<String>>(14)? {
+                let raw: Option<String> = r.get(14)?;
+                let label = if kind == "site_login" && r.get(15)? {
+                    let sites = match &raw {
+                        Some(raw) => SecretScope::from_scope_json(&kind, None, raw)
+                            .map_err(|_| rusqlite_err("invalid stored secret scope"))?
+                            .sites()
+                            .to_vec(),
+                        None => vec![r.get(8)?],
+                    };
+                    agent_secret::sign_in_label(&name, &sites)
+                } else if let Some(raw) = raw {
                     let location: Option<String> = r.get(13)?;
                     extended_permission_scope_label(&name, &kind, location.as_deref(), &raw, false)?
                 } else if kind == "agent_api_key" {

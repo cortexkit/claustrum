@@ -3,13 +3,18 @@
 //! `fleet:<row_key>` and the `fleet` member) but keeps today's secret scope and scope label.
 //! Every field is decoded from the stored grant and its stored row, never from the row key.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use cortexkit_fleet_records::Computers;
 use serde_json::{json, Value};
 
-use super::{fleet_permission_id, secret_release::signed_scope, secret_removal::live_own_grants};
-use crate::agent_secret::{refused_address_label, shown_address, SecretRule, SecretScope};
+use super::{
+    fleet_permission_id, secret_preparation::signs_in, secret_release::signed_scope,
+    secret_removal::live_own_grants,
+};
+use crate::agent_secret::{
+    refused_address_label, shown_address, sign_in_label, SecretRule, SecretScope,
+};
 use crate::store::fleet_records::{AcceptedGrant, FleetRecordTransaction, GrantRow};
 use cingulate_grant::{SecretDestination, SecretKind};
 
@@ -20,7 +25,8 @@ use cingulate_grant::{SecretDestination, SecretKind};
 /// When several live grants carry the same row key (for example a one-hour and a
 /// permanent permission for the same agent and secret), the latest accepted grant is
 /// primary and the greatest grant id breaks ties, as for bot rows. Removing the row
-/// removes every one of them.
+/// removes every one of them. If one of them also covers pressing a website's sign-in button,
+/// the row says so, because a use is then served from that one.
 ///
 /// `agent_id` keeps agent-held rows whose head is that agent and drops flow rows, which
 /// belong to an installed flow version rather than to an agent.
@@ -35,12 +41,16 @@ pub(crate) fn fleet_secret_permission_rows(
     }
     let live = live_own_grants(tx, &fleet, now)?;
     let mut primaries = BTreeMap::<&str, (&AcceptedGrant, &GrantRow)>::new();
+    let mut signing_in = BTreeSet::<&str>::new();
     for (grant, row_keys) in &live {
         for row in grant
             .rows
             .iter()
             .filter(|row| row_keys.contains(&row.row_key))
         {
+            if signs_in(row) {
+                signing_in.insert(&row.row_key);
+            }
             let primary = primaries
                 .entry(row.row_key.as_str())
                 .or_insert((grant, row));
@@ -52,7 +62,8 @@ pub(crate) fn fleet_secret_permission_rows(
     }
     let mut rows = Vec::new();
     for (grant, row) in primaries.into_values() {
-        if let Some(rendered) = render(tx, grant, row, agent_id)? {
+        let sign_in = signing_in.contains(row.row_key.as_str());
+        if let Some(rendered) = render(tx, grant, row, sign_in, agent_id)? {
             rows.push(rendered);
         }
     }
@@ -141,6 +152,7 @@ fn render(
     tx: &FleetRecordTransaction<'_, '_>,
     grant: &AcceptedGrant,
     row: &GrantRow,
+    sign_in: bool,
     filter: Option<&str>,
 ) -> rusqlite::Result<Option<Value>> {
     let destination = destination(row)?;
@@ -162,6 +174,9 @@ fn render(
     let (subject_label, scope_label) = match text(&row.subject, "kind")? {
         "secret" => {
             let label = match signed_scope(&destination) {
+                Some(scope) if sign_in && scope.is_site_login() => {
+                    sign_in_label(subject_id, scope.sites())
+                }
                 Some(scope) => {
                     secret_scope_label(subject_id, &scope).ok_or(rusqlite::Error::InvalidQuery)?
                 }

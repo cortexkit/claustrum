@@ -5300,7 +5300,7 @@ Every field is decoded from the primary's stored record, never from the row key:
 | `holder`, `agent_id` | An agent-held row has `{kind: "agent", agent_id, workers}`. `workers` is always present: `false` covers only that head, `true` also covers its workers. The top-level `agent_id` is that head, so `permissions.list {agent_id}` returns both coverages. A flow row has today's flow holder `{kind: "flow", flow_id, flow_version, flow_install_id}` and no `agent_id`. Like other flow rows, it is absent from every `permissions.list {agent_id}` reply |
 | `subject_label` | The secret's name, or for an automation's saved key the key id |
 | `scope` | `api_key` or `site_login`, as on today's secret rows |
-| `scope_label` | Today's secret-row label for the signed destination: `use <name> on <host><path>` (rules joined with `, `) or `fill <name> on <origin>` (origins joined with `, `). A saved key reads `use <key id> on <host><path>` |
+| `scope_label` | Today's secret-row label for the signed destination: `use <name> on <host><path>` (rules joined with `, `) or `fill <name> on <origin>` (origins joined with `, `). A saved key reads `use <key id> on <host><path>`. A login's permission that also covers [signing in](#signing-in-with-a-saved-login) reads `sign in to <origin> with <name>`, several origins joined with commas and a last `and`; it is enough that one of the grants behind the row covers that |
 | `methods` | Present on a flow's API-key row that signs a method list |
 | `granted_at_ms`, `expires_at_ms` | The primary's stored acceptance time and expiry in Unix milliseconds; `expires_at_ms` is absent if there is no expiry |
 | `fleet` | `{grant_id, record_digest, row_key, computers}` from the primary, as on bot rows |
@@ -7794,7 +7794,9 @@ written, and the item is refused. A relaying asking vault still checks only the 
 An extended `secret.list` row carries `rules` and `location`, or `origins`, instead
 of legacy `host`/`path_prefix`/`origin`; other row and grant fields are unchanged.
 `permissions.list` renders `scope_label` as `use <name> on <host><prefix>, …` or
-`fill <name> on <origin>, …`, in canonical order for **both Fonso and flow grants**.
+`fill <name> on <origin>, …`, in canonical order for **both Fonso and flow grants**. A Fonso's
+grant that also covers [signing in](#signing-in-with-a-saved-login) reads
+`sign in to <origin> with <name>` instead.
 Legacy labels are unchanged. `ck auth secret list` prints one `rule=<host><prefix>`
 token per canonical rule followed by `location=…`, or one `origin=<origin>` token
 per canonical origin. Unreadable scope prints `<name> <kind> <state> scope=unreadable`.

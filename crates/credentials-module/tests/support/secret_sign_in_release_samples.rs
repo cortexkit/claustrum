@@ -34,8 +34,8 @@ async fn login_story() -> Story {
     Story::new("cerebellum", "secret.use", login_params()).await
 }
 
-/// Record the permissions that `secret.list` shows for the login. The ids and digests of
-/// permissions are random, so a fixed text stands in their place.
+/// Record the permissions that `secret.list` and `permissions.list` show for the login. The ids
+/// and digests of permissions are random, so a fixed text stands in their place.
 fn list(story: &mut Story, at: i64) {
     let page = FleetPageInputs {
         machine: Some(MIGRATION_MACHINE),
@@ -52,10 +52,22 @@ fn list(story: &mut Story, at: i64) {
             row["record_digest"] = json!(format!("{:064x}", n + 1));
         }
     }
+    let permissions = store.secret_permissions_list(None, at).unwrap();
+    let mut page_rows = permissions["grants"].as_array().unwrap().clone();
+    page_rows.retain(|row| row["subject_label"] == LOGIN);
+    for (n, row) in page_rows.iter_mut().enumerate() {
+        if row.get("fleet").is_some() {
+            row["fleet"]["grant_id"] = json!(format!("{:032x}", n + 1));
+            row["fleet"]["record_digest"] = json!(format!("{:064x}", n + 1));
+        } else {
+            row["id"] = json!(format!("{:032x}", n + 1));
+        }
+    }
     story.steps.push(json!({
         "step": "listed", "at_ms": at,
         "request": {"method": "secret.list", "params": {}},
         "rows_of_the_login": rows,
+        "rows_of_permissions_list": page_rows,
     }));
 }
 
@@ -63,6 +75,12 @@ fn listed_sign_in(story: &Story) -> Vec<Option<&Value>> {
     let rows = &story.steps.last().unwrap()["rows_of_the_login"];
     let rows = rows.as_array().unwrap();
     rows.iter().map(|row| row.get("sign_in")).collect()
+}
+
+fn permissions_label(story: &Story) -> &str {
+    let rows = &story.steps.last().unwrap()["rows_of_permissions_list"];
+    assert_eq!(rows.as_array().unwrap().len(), 1);
+    rows[0]["scope_label"].as_str().unwrap()
 }
 
 async fn allow_until_removed(story: &mut Story, card: &Value) {
@@ -85,6 +103,10 @@ async fn covers_signing_in(choice: &str, case: &str) -> Value {
     }
     list(&mut story, NOW + 1);
     assert_eq!(listed_sign_in(&story), [Some(&json!(true))]);
+    assert_eq!(
+        permissions_label(&story),
+        "sign in to https://x.test with review-login"
+    );
     let released = story.call("released", NOW + REPEAT_MS);
     assert_eq!(released["sign_in"], true);
     let next = story.call("next_use", NOW + 2 * REPEAT_MS);
@@ -105,6 +127,10 @@ async fn older_permission() -> Value {
     everyone_shows_sign_in(&story.t);
     list(&mut story, NOW + 1);
     assert_eq!(listed_sign_in(&story), [None]);
+    assert_eq!(
+        permissions_label(&story),
+        "fill review-login on https://x.test"
+    );
     for (step, at) in [
         ("released", NOW + REPEAT_MS),
         ("next_use", NOW + 2 * REPEAT_MS),

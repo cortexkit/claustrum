@@ -420,6 +420,12 @@ pub fn joined_with_and<S: AsRef<str>>(items: &[S]) -> String {
     }
 }
 
+/// The words of a permission that also covers pressing a website's sign-in button, on the pages
+/// that list permissions. One that covers only the use of the login says "fill" there.
+pub fn sign_in_label(name: &str, sites: &[String]) -> String {
+    format!("sign in to {} with {name}", joined_with_and(sites))
+}
+
 impl SecretScope {
     pub fn is_basic_auth(&self) -> bool {
         matches!(self, Self::ApiKey { location, .. } | Self::ApiKeyRules { location, .. }

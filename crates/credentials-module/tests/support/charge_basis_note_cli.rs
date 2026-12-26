@@ -372,12 +372,25 @@ fn charge_basis_note_known_by_plan_and_replace_override_online_and_offline() {
                 override_id,
                 "--basis",
                 "metered_api",
+                "--allowance",
+                "1000",
+                "--unit",
+                "request",
             ],
         ));
-        assert_eq!(
-            list_row(&vault, peer.as_ref(), override_id)["charge_basis_source"],
-            "override"
-        );
+        // A new key under the same id keeps how it is paid for, free amount included.
+        let payment = || {
+            let row = list_row(&vault, peer.as_ref(), override_id);
+            [
+                row["incarnation"].clone(),
+                row["charge_basis"].clone(),
+                row["charge_basis_source"].clone(),
+                row["charge_allowance"]["amount"].clone(),
+                row["charge_allowance"]["unit"].clone(),
+            ]
+        };
+        let paid = payment();
+        assert_eq!(paid[1..], ["metered_api", "override", "1000", "request"]);
 
         let re_put = ok_output(run(
             &vault,
@@ -396,6 +409,7 @@ fn charge_basis_note_known_by_plan_and_replace_override_online_and_offline() {
             format!("replaced {override_id} (unconditional)\n")
         );
         assert_no_note_on_stderr(&re_put);
+        assert_eq!(payment(), paid);
 
         let relogin = ok_output(run(
             &vault,
@@ -416,6 +430,7 @@ fn charge_basis_note_known_by_plan_and_replace_override_online_and_offline() {
             expected_login_stdout("tavily", override_id, true)
         );
         assert_no_note_on_stderr(&relogin);
+        assert_eq!(payment(), paid);
         drop(peer);
     }
 }

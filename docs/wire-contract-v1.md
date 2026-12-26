@@ -7015,6 +7015,36 @@ requests of plugins and the re-approval card of the secrets switch. Cards for au
 and connections are filed by other modules. See the [samples from
 Approvals](../crates/credentials-module/tests/fixtures/cingulate/vault-late-answers-v1/README.md).
 
+<a id="cards-that-approvals-has-lost"></a>**When Approvals has lost a card.** After
+`ck upgrade --undo` or a restore, Approvals works with an earlier copy of its store and no
+longer knows the cards that were filed after that copy. The vault then files them again. This
+covers every card it keeps in its store: the cards of this section, access requests of plugins,
+permissions for bots, the card after a join and the re-approval card of the secrets switch.
+
+- The vault checks once after it has opened a new connection to Approvals, which includes its own
+  start, and after it has read `consent.answers` to the end on that connection. It sends
+  `consent.get` with `{"elicitation_id":"<id>"}` for each open card, and nothing when no card is
+  open.
+- A record as the reply changes nothing. If the card is settled, `consent.answers` brings the
+  answer.
+- `elicitation_not_owner` means that Approvals doesn't have the card. If the request still waits
+  and still has this card, the vault forgets the id and files the same request again, with the
+  same bytes and the same `dedup_key`. The request's deadline stays as it was.
+- `elicitation_not_found` means that the card closed more than a day ago or was acknowledged. The
+  vault reads `consent.answers` once more. If the end isn't there, the request is over without an
+  answer. After a join, a new card then follows an hour later at the earliest, as after a card
+  that ran out.
+- Any other refusal, a `transient` one or no reply leaves the card as it is. The vault asks about
+  these cards once more a minute later, and after that with the next connection.
+
+An earlier copy also has a lower position in `consent.answers`. An empty last page whose `cursor`
+is behind `since` counts as a complete read, and the vault goes on from that `cursor`. Approvals
+has given out no number after it, so no answer is skipped. A page with records or a
+`continuation` behind `since` is refused as before.
+
+The card for a passkey recovery file isn't checked. It exists only in memory and for ten minutes,
+while the person waits at the computer.
+
 The vault deletes a closed card and its request 30 days after its deadline. It keeps the
 prepared record behind a permission that is still accepted or that a recovery has yet to
 receive again. An answer that arrives later grants nothing.
@@ -8902,7 +8932,8 @@ approval applies when its signed record arrives, and a decline reaches the decli
 for the repositories that no list has left out since.
 The vault repeats a withdrawal that did not get through until the card's own delivery
 deadline. If the filing reply of such a card was lost, the vault reads the answer feed and
-sends the same filing again to learn the card's id, and then withdraws it.
+sends the same filing again to learn the card's id, and then withdraws it. A card that Approvals
+no longer has is [filed again](#cards-that-approvals-has-lost) without another call.
 
 See the [recorded replies](../crates/credentials-module/tests/fixtures/manifest-propose-bindings-v1/)
 and those [for more than 64 names](../crates/credentials-module/tests/fixtures/manifest-propose-bindings-1000-v1/).

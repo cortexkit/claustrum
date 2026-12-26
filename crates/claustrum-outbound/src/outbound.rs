@@ -473,6 +473,19 @@ struct Binding {
     closures: u64,
 }
 
+/// One opening of a route. Two are equal only if they name the same one, whatever numbers the
+/// daemon gave it, so a caller can tell that a route was opened anew since it last looked.
+#[derive(Debug, Clone)]
+pub struct RouteOpening(std::sync::Weak<Binding>);
+
+impl PartialEq for RouteOpening {
+    fn eq(&self, other: &Self) -> bool {
+        self.0.ptr_eq(&other.0)
+    }
+}
+
+impl Eq for RouteOpening {}
+
 /// The outbound client. Cheap to clone; every clone shares one connection, one
 /// binding cache and one request id space.
 #[derive(Clone)]
@@ -822,6 +835,17 @@ impl OutboundClient {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .clear();
+    }
+
+    /// The opening of this route that the next call uses if the route is still open then.
+    /// `None` when that call opens it.
+    pub fn route_opening(&self, route_key: &str) -> Option<RouteOpening> {
+        self.inner
+            .bindings
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .get(route_key)
+            .map(|binding| RouteOpening(Arc::downgrade(binding)))
     }
 
     /// Inspect pending replies on the live link without changing its lifecycle.

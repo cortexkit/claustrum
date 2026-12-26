@@ -1482,6 +1482,10 @@ pub(super) const MIGRATIONS: &[Migration] = &[
         version: super::LOGIN_MOVES_SCHEMA_VERSION,
         statements: include_str!("login_moves.sql"),
     },
+    Migration {
+        version: super::LOST_CARDS_SCHEMA_VERSION,
+        statements: include_str!("lost_cards.sql"),
+    },
 ];
 
 /// The newest store migration THIS BINARY knows how to apply.

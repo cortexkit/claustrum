@@ -5,6 +5,7 @@ use rusqlite::{params, Connection, OptionalExtension, Transaction};
 use super::access_request::{live_access_request, AccessRequestFiling};
 use super::bot_grant_proposals::expire_bot_grant_proposals;
 use super::grant_cards::{grant_card_answer, prune_grant_cards};
+use super::lost_cards::CardTable;
 use super::{rusqlite_err, store_agent_secrets, EncryptedStore, GrantCardAnswer};
 use crate::agent_secret::SecretError;
 use crate::gh_manifest::sha256_hex;
@@ -157,6 +158,16 @@ fn close_main_card(
     Ok(())
 }
 
+pub(super) const CARDS: CardTable = CardTable {
+    table: "access_requests",
+    request: "request_id",
+    card_id: "elicitation_id",
+    open: concat!("card_state = 'open' AND ", live_access_request!()),
+    records: None,
+    set_unsent: "card_state = 'unfiled'",
+    end: |tx, request_id, elicitation_id, _| close_main_card(tx, request_id, elicitation_id, true),
+};
+
 fn record_answer(
     tx: &Transaction<'_>,
     answer: &AccessAnswer<'_>,
@@ -292,8 +303,12 @@ impl EncryptedStore {
         agent_cards: &[serde_json::Value],
         clock: impl FnOnce() -> i64,
     ) -> Result<(), SecretError> {
-        if cursor < since
-            || (cursor == since
+        // A cursor behind `since` comes from an Approvals that went back to an earlier copy of
+        // its store. The cursor of a last page is the highest number Approvals has given out,
+        // so nothing lies behind it that the vault hasn't read, and every later answer gets a
+        // higher number. Keeping the old position would skip those answers.
+        if cursor < 0
+            || (cursor <= since
                 && (!is_final
                     || !records.is_empty()
                     || !grant_cards.is_empty()

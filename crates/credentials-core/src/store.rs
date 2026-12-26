@@ -146,6 +146,8 @@ const RECORD_ADAPTER_SCHEMA_VERSION: u32 = BOUND_CONNECT_REF_SCHEMA_VERSION;
 const SECRET_GRANT_SIGN_IN_SCHEMA_VERSION: u32 = 93;
 /// Which vault may renew a login while it moves between two of a person's computers.
 const LOGIN_MOVES_SCHEMA_VERSION: u32 = 94;
+/// A card that Approvals has lost can be filed again.
+const LOST_CARDS_SCHEMA_VERSION: u32 = 95;
 #[path = "store_login_moves.rs"]
 mod login_moves;
 pub use login_moves::{
@@ -2143,6 +2145,9 @@ mod access_approval;
 #[path = "store_access_card.rs"]
 mod access_card;
 pub use access_card::{AccessAnswer, AccessWithdrawal};
+#[path = "store_lost_cards.rs"]
+mod lost_cards;
+pub use lost_cards::{FiledCard, FiledCardKind};
 
 #[cfg(test)]
 #[path = "store_access_request_storage_tests.rs"]

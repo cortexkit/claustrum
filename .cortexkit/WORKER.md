@@ -74,7 +74,7 @@ brief.
   (`crates/credentials-module/tests/federation/admin.rs`): may or may not name the transfer
   sender. Filtered test runs skip that test, so a missing entry otherwise surfaces only in
   the fast check. Run it by name when you add a file.
-- **Log lines.** If you add, change or remove a log line in `crates/claustrum-daemon`,
+- **Log lines.** If you add, change or remove a log line in a crate of the daemon,
   give it an explicit `target:` and regenerate
   `crates/credentials-module/doctor-manifest.json`. The test
   `doctor_manifest_matches_the_log_templates_in_source` prints the command. Also run

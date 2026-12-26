@@ -706,7 +706,9 @@ fn doctor_check_creates_no_files_in_stopped_wal_store() {
 /// The command that writes `doctor-manifest.json`, printed when the committed file is stale.
 const REGENERATE_MANIFEST: &str =
     "cargo install cortexkit-log-manifest --version 0.3.5 --locked && \
-    cortexkit-log-manifest --crate crates/claustrum-daemon --crate crates/claustrum-outbound \
+    cortexkit-log-manifest --crate crates/claustrum-daemon --crate crates/claustrum-model \
+    --crate crates/claustrum-outbound --crate crates/claustrum-providers \
+    --crate crates/credentials-core --crate crates/recovery-file \
     --out crates/credentials-module/doctor-manifest.json --module-id claustrum \
     --repository https://github.com/cortexkit/claustrum --log-glob 'logs/claustrum.*.log'";
 
@@ -722,11 +724,25 @@ fn doctor_manifest_matches_the_log_templates_in_source() {
         "https://github.com/cortexkit/claustrum",
         vec![cortexkit_doctor::LogSource::new("logs/claustrum.*.log").unwrap()],
     );
-    // The crates whose lines the daemon writes. The command writes no log.
-    let sources = [
-        crate_dir.join("../claustrum-daemon"),
-        crate_dir.join("../claustrum-outbound"),
-    ];
+    // The daemon writes the lines of every crate that is part of it, so a new crate counts
+    // unless it is named here. The command writes no log, the client library is part of other
+    // programs, and this crate only starts the two programs.
+    let elsewhere = ["claustrum-cli", "claustrum-client", "credentials-module"];
+    let mut sources: Vec<_> = fs::read_dir(crate_dir.join(".."))
+        .unwrap()
+        .map(|entry| entry.unwrap())
+        .filter(|entry| entry.path().join("Cargo.toml").is_file())
+        .filter(|entry| !elsewhere.iter().any(|name| entry.file_name() == *name))
+        .map(|entry| entry.path())
+        .collect();
+    sources.sort();
+    for source in &sources {
+        let name = source.file_name().unwrap().to_str().unwrap();
+        assert!(
+            REGENERATE_MANIFEST.contains(&format!("--crate crates/{name} ")),
+            "{name} is missing in the command that writes the manifest"
+        );
+    }
     let (manifest, _skipped_sites) = cortexkit_log_manifest::generate_many(&sources, &metadata)
         .unwrap_or_else(|err| panic!("generating the doctor manifest failed: {err}"));
     let generated = manifest.to_canonical_bytes().unwrap();

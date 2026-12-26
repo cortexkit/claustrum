@@ -11,6 +11,8 @@ use tokio::sync::mpsc;
 use super::sync_fixture::{apply_copy, apply_copy_generation, assert_no_material, KEY_ID};
 use super::*;
 
+#[path = "manage_desktop_samples.rs"]
+mod desktop;
 #[path = "manage_resolve_after_samples.rs"]
 mod resolve_after;
 #[path = "this_computer_only_phone.rs"]
@@ -133,30 +135,35 @@ async fn from_phone(rig: &Rig, given: &str, method: &str, params: Value) -> Valu
     exchange(rig, (&phone(), Ok(roster())), given, method, params).await
 }
 
-/// The refusals the handler gives before it reads the body (steps 2 to 4 in
-/// `manage_phone.rs`): a caller that is not a phone, the pairing roster unread or
+/// What a paired computer's vault gets for `method`: the whole frame from the daemon's
+/// dispatcher, which never hands such a route to the `manage.*` layer.
+async fn from_computer(rig: &Rig, given: &str, method: &str, params: Value) -> Value {
+    let caller = federation::RouteCaller::Member(HOME.into());
+    let routes = (&rig.surface, &rig.admin);
+    let reply = dispatch(routes, caller, (CHANNEL, EPOCH), method, &params).await;
+    json!({
+        "given": given,
+        "request": {"method":method, "params":params},
+        "reply": reply,
+    })
+}
+
+/// The refusals the caller gets before the vault reads the body (steps 2 to 4 in
+/// `manage_phone.rs`): a caller that is no phone or desktop app, the pairing roster unread or
 /// missing the phone, and a build mark other than production. `body` is a request the
 /// phone would otherwise be served.
 async fn record_admission(record: &mut Recorder, rig: &Rig, op: &str, body: &Value) {
     let paired = phone();
-    let app = PhoneCaller {
-        class: ApproverClass::App,
-        ..phone()
-    };
     let development = PhoneCaller {
         peer_build: Some("development".into()),
         ..phone()
     };
     let mut unpaired = roster();
     unpaired["devices"] = json!([]);
-    let cases: [(&str, &str, &PhoneCaller, RosterReply, &str); 4] = [
-        (
-            "not_found.caller",
-            "A fed-app: approver is paired like a phone but is not a phone.",
-            &app,
-            Ok(roster()),
-            "not_found",
-        ),
+    let given = "A paired computer's vault (fed-computer:) asks, not a phone or desktop app.";
+    let case = from_computer(rig, given, op, body.clone()).await;
+    record.refusal(op, "not_found.caller", "not_found", case);
+    let cases: [(&str, &str, &PhoneCaller, RosterReply, &str); 3] = [
         (
             "pairing_unavailable",
             "Callosum's pairing roster can't be read before the deadline.",
@@ -554,13 +561,16 @@ async fn record_routes() -> Value {
     let app = through_route(&rig, federation::RouteCaller::Phone(app), LOGOUT, &body).await;
     let phone_route =
         through_route(&rig, federation::RouteCaller::Phone(phone()), LOGOUT, &body).await;
+    let computer = federation::RouteCaller::Member(HOME.into());
+    let computer = through_route(&rig, computer, LOGOUT, &body).await;
     let not_found = json!({"frame":"Response", "body":crate::uniform_not_found()});
     assert_eq!(desktop, not_found);
-    assert_eq!(app, not_found);
+    assert_eq!(computer, not_found);
     assert_eq!(
         phone_route["body"]["result"]["error"]["code"],
         "pairing_unavailable"
     );
+    assert_eq!(app, phone_route);
     json!({
         "desktop": {
             "given": "Desktop's own route, bound as the trusted desktop app.",
@@ -568,9 +578,14 @@ async fn record_routes() -> Value {
             "reply": desktop,
         },
         "fed_app": {
-            "given": "A fed-app: approver route.",
+            "given": "A paired desktop app's route (fed-app:) on a daemon with no Callosum client.",
             "request": request,
             "reply": app,
+        },
+        "fed_computer": {
+            "given": "A paired computer's vault route (fed-computer:).",
+            "request": request,
+            "reply": computer,
         },
         "phone": {
             "given": "A production phone route on a daemon with no Callosum client.",
@@ -749,51 +764,60 @@ async fn record_connectors_list(record: &mut Recorder, seed: u8) -> Value {
 /// Bind the paired production phone's route on [`CHANNEL`] at [`EPOCH`], with the
 /// phone setting on, and return the caller the daemon's dispatcher sees there.
 fn bind_phone_route(rig: &Rig) -> federation::RouteCaller {
+    bind_paired_route(rig, CHANNEL, &phone())
+}
+
+/// [`bind_phone_route`] for `device` on `channel`.
+fn bind_paired_route(rig: &Rig, channel: u16, device: &PhoneCaller) -> federation::RouteCaller {
     rig.store
         .set_secret_phone_mapping_audited(true, AuditCtx::admin(AuditOp::SecretPhoneGateSet))
         .unwrap();
     rig.admin.record_connector_bind(
-        CHANNEL,
+        channel,
         EPOCH,
         subc_protocol::Principal::Reserved {
             module_id: "callosum".into(),
         },
-        &format!("fed-phone:{PHONE}"),
+        &device.device().route_id(),
         None,
         None,
         None,
-        Some("production".into()),
+        device.peer_build.clone(),
     );
-    let caller = rig.admin.route_caller(CHANNEL);
+    let caller = rig.admin.route_caller(channel);
     let federation::RouteCaller::Phone(bound) = &caller else {
-        panic!("the bind is not a phone route");
+        panic!("the bind is not a paired device's route");
     };
-    assert_eq!(*bound, phone());
+    assert_eq!(bound, device);
     caller
 }
 
-/// Only the phone route's `connectors.list` rows carry `permission_labels`; another
-/// route reading the same vault gets the same rows without it.
+/// The `connectors.list` rows of a paired phone and of a paired desktop app carry
+/// `permission_labels`; another route reading the same vault gets the same rows without it.
 #[tokio::test]
-async fn only_the_phone_route_lists_permission_labels() {
-    const DESKTOP_CHANNEL: u16 = CHANNEL + 1;
+async fn only_a_paired_devices_route_lists_permission_labels() {
+    const OTHER_CHANNEL: u16 = CHANNEL + 1;
+    const APP_CHANNEL: u16 = CHANNEL + 2;
     let rig = rig(175);
     key(&rig.store);
     let id = grant(&rig.store);
     let phone = bind_phone_route(&rig);
+    let app = bind_paired_route(&rig, APP_CHANNEL, &super::desktop::desktop());
     rig.admin.record_bind(
-        DESKTOP_CHANNEL,
+        OTHER_CHANNEL,
         subc_protocol::Principal::Reserved {
             module_id: "cingulate".into(),
         },
     );
-    let other = rig.admin.route_caller(DESKTOP_CHANNEL);
+    let other = rig.admin.route_caller(OTHER_CHANNEL);
     assert!(matches!(other, federation::RouteCaller::Principal(_)));
     let routes = (&rig.surface, &rig.admin);
     let phone = dispatch(routes, phone, (CHANNEL, EPOCH), LIST, &json!({})).await;
-    let other = dispatch(routes, other, (DESKTOP_CHANNEL, 0), LIST, &json!({})).await;
+    let app = dispatch(routes, app, (APP_CHANNEL, EPOCH), LIST, &json!({})).await;
+    let other = dispatch(routes, other, (OTHER_CHANNEL, 0), LIST, &json!({})).await;
     let rows = |reply: &Value| reply["body"]["result"]["rows"].as_array().unwrap().clone();
     let mut phone_rows = rows(&phone);
+    assert_eq!(rows(&app), phone_rows);
     let row = phone_rows.iter().find(|row| row["id"] == ID).unwrap();
     assert_eq!(row["permissions"], json!([id]));
     assert_eq!(

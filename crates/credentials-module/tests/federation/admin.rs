@@ -1875,6 +1875,7 @@ fn the_manifest_shows_no_read_surface_op_can_trigger_a_send() {
         "operator_admission.rs",
         "manage_phone.rs",
         "manage_phone_tests.rs",
+        "manage_desktop_tests.rs",
         "access_request.rs",
         "access_switches.rs",
         "access_switches_tests.rs",

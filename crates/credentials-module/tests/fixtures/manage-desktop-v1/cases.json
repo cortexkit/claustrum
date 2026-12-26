@@ -1,0 +1,271 @@
+{
+  "capability": "manage-desktop/v1",
+  "cases": [
+    {
+      "given": "The phone sets a plan. It isn't asked.",
+      "name": "set_plan.phone",
+      "reply": {
+        "body": {
+          "result": {
+            "plan_tier": "pro"
+          }
+        },
+        "frame": "Response"
+      },
+      "request": {
+        "method": "manage.set_plan",
+        "params": {
+          "credential_id": "apikey:openai:manage-fixture",
+          "incarnation": "<incarnation>",
+          "plan_tier": "pro"
+        }
+      },
+      "route": "fed-phone:11111111111111111111111111111111"
+    },
+    {
+      "confirm": {
+        "kind": "operation",
+        "op": "operator.confirm",
+        "operation": "manage.set_plan",
+        "route_channel": 9,
+        "route_epoch": 3,
+        "summary": "Set the plan for OpenAI (manage-fixture) to pro on Work MacBook."
+      },
+      "given": "The desktop app sends the same request. Its person is asked and confirms.",
+      "name": "set_plan.desktop",
+      "reply": {
+        "body": {
+          "result": {
+            "plan_tier": "pro"
+          }
+        },
+        "frame": "Response"
+      },
+      "request": {
+        "method": "manage.set_plan",
+        "params": {
+          "credential_id": "apikey:openai:manage-fixture",
+          "incarnation": "<incarnation>",
+          "plan_tier": "pro"
+        }
+      },
+      "route": "fed-app:22222222222222222222222222222222"
+    },
+    {
+      "given": "The same request again: the row has that plan, so nobody is asked.",
+      "name": "set_plan.desktop.already_set",
+      "reply": {
+        "body": {
+          "result": {
+            "plan_tier": "pro"
+          }
+        },
+        "frame": "Response"
+      },
+      "request": {
+        "method": "manage.set_plan",
+        "params": {
+          "credential_id": "apikey:openai:manage-fixture",
+          "incarnation": "<incarnation>",
+          "plan_tier": "pro"
+        }
+      },
+      "route": "fed-app:22222222222222222222222222222222"
+    },
+    {
+      "confirm": {
+        "kind": "operation",
+        "op": "operator.confirm",
+        "operation": "manage.logout",
+        "route_channel": 9,
+        "route_epoch": 3,
+        "summary": "Sign out of Claude (manage-login) on all your computers."
+      },
+      "given": "This computer has no approval key of that desktop app yet.",
+      "name": "approval_unavailable.no_key",
+      "reply": {
+        "body": {
+          "result": {
+            "error": {
+              "class": "transient",
+              "code": "approval_unavailable",
+              "message": "The computer you're using has no approval key yet on the computer this change is for.",
+              "reason": "no_key"
+            }
+          }
+        },
+        "frame": "Response"
+      },
+      "request": {
+        "method": "manage.logout",
+        "params": {
+          "id": "oauth:anthropic:manage-login",
+          "incarnation": "<incarnation>"
+        }
+      },
+      "route": "fed-app:22222222222222222222222222222222"
+    },
+    {
+      "confirm": {
+        "kind": "operation",
+        "op": "operator.confirm",
+        "operation": "manage.logout",
+        "route_channel": 9,
+        "route_epoch": 3,
+        "summary": "Sign out of Claude (manage-login) on all your computers."
+      },
+      "given": "Alfonso isn't connected on the desktop that sent the request.",
+      "name": "approval_unavailable.not_connected",
+      "reply": {
+        "body": {
+          "result": {
+            "error": {
+              "class": "transient",
+              "code": "approval_unavailable",
+              "message": "Alfonso isn't connected right now on the computer you're using. Try again when it is.",
+              "reason": "not_connected"
+            }
+          }
+        },
+        "frame": "Response"
+      },
+      "request": {
+        "method": "manage.logout",
+        "params": {
+          "id": "oauth:anthropic:manage-login",
+          "incarnation": "<incarnation>"
+        }
+      },
+      "route": "fed-app:22222222222222222222222222222222"
+    },
+    {
+      "given": "A paired computer's vault sends the request. It is no phone or desktop app.",
+      "name": "not_found.fed_computer",
+      "reply": {
+        "body": {
+          "result": {
+            "error": {
+              "class": "permanent",
+              "code": "not_found"
+            }
+          }
+        },
+        "frame": "Response"
+      },
+      "request": {
+        "method": "manage.logout",
+        "params": {
+          "id": "oauth:anthropic:manage-login",
+          "incarnation": "<incarnation>"
+        }
+      },
+      "route": "fed-computer:0123456789abcdef0123456789abcdef"
+    },
+    {
+      "confirm": {
+        "kind": "operation",
+        "op": "operator.confirm",
+        "operation": "manage.logout",
+        "route_channel": 9,
+        "route_epoch": 3,
+        "summary": "Sign out of Claude (manage-login) on all your computers."
+      },
+      "given": "The desktop app signs out of a login that lives on this computer. Its person is asked and confirms.",
+      "name": "logout.desktop",
+      "reply": {
+        "body": {
+          "result": {
+            "handles_revoked": 0,
+            "intent_cleared": false,
+            "state_changed": true
+          }
+        },
+        "frame": "Response"
+      },
+      "request": {
+        "method": "manage.logout",
+        "params": {
+          "id": "oauth:anthropic:manage-login",
+          "incarnation": "<incarnation>"
+        }
+      },
+      "route": "fed-app:22222222222222222222222222222222"
+    },
+    {
+      "given": "The desktop app reads the Fonsos' secrets. The row of a secret that sync shares has the set that a change sends back.",
+      "name": "secret_list.desktop",
+      "reply": {
+        "body": {
+          "result": {
+            "secrets": [
+              {
+                "flow_grants": [],
+                "grants": [],
+                "host": "x.test",
+                "incarnation": "<incarnation>",
+                "kind": "agent_api_key",
+                "location": "authorization_bearer",
+                "name": "sync-listing-secret",
+                "path_prefix": "/demo",
+                "state": "active",
+                "sync": {
+                  "items": [
+                    {
+                      "created_at_ms": 1700000000000,
+                      "in_use": true,
+                      "item_id": "33333333333333333333333333333333",
+                      "owner": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                      "version": 1
+                    }
+                  ]
+                }
+              }
+            ]
+          }
+        },
+        "frame": "Response"
+      },
+      "request": {
+        "method": "secret.list",
+        "params": {}
+      },
+      "route": "fed-app:22222222222222222222222222222222"
+    },
+    {
+      "confirm": {
+        "kind": "operation",
+        "op": "operator.confirm",
+        "operation": "manage.secret_set_this_computer_only",
+        "route_channel": 9,
+        "route_epoch": 3,
+        "summary": "Keep sync-listing-secret on Work MacBook only, and delete it from your other computers."
+      },
+      "given": "The desktop app keeps that secret on this computer only, with the set from the list. Its person is asked and confirms.",
+      "name": "secret_set_this_computer_only.desktop",
+      "reply": {
+        "body": {
+          "result": {
+            "this_computer_only": true
+          }
+        },
+        "frame": "Response"
+      },
+      "request": {
+        "method": "manage.secret_set_this_computer_only",
+        "params": {
+          "incarnation": "<incarnation>",
+          "items": [
+            {
+              "item_id": "33333333333333333333333333333333",
+              "version": 1
+            }
+          ],
+          "name": "sync-listing-secret",
+          "this_computer_only": true
+        }
+      },
+      "route": "fed-app:22222222222222222222222222222222"
+    }
+  ],
+  "v": "ck-manage-desktop-samples/v1"
+}

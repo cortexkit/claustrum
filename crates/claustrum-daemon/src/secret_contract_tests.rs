@@ -1948,8 +1948,9 @@ struct SecretMatrixRow {
     harness: &'static str,
 }
 
-/// The §15 `manage.*` column: served only for a valid `fed-phone:` carrier with the
-/// member gate and the phone setting both On; every other cell is NF.
+/// The `manage.*` column of the caller table in the wire contract's section 15: served only
+/// for a valid `fed-phone:` or `fed-app:` carrier with the member gate and the phone setting
+/// both On. Every other cell is the uniform `not_found`.
 fn manage_matrix_expected(
     phone_carrier: bool,
     member: federation::MappingGate,
@@ -2224,8 +2225,8 @@ async fn secret_caller_gate_and_op_matrix_matches_the_wire_contract() {
                         check_refusal(expected[column], &answer, method);
                     }
                 }
-                // manage.*: only a valid phone carrier with both gates On reaches the
-                // phone layer, whose pairing lookup has no Callosum client here.
+                // manage.*: only a valid approver carrier with both gates On reaches the
+                // paired-device layer, whose pairing lookup has no Callosum client here.
                 for op in crate::manage_phone::OPS {
                     let answer = call(op, json!({})).await;
                     if manage_matrix_expected(phone_carrier, member, phone) == SecretCell::Served {
@@ -2250,18 +2251,36 @@ async fn secret_caller_gate_and_op_matrix_matches_the_wire_contract() {
         "every row under every gate combination"
     );
 
-    // A `fed-app:` approver is paired like a phone but never reaches `manage.*`.
-    let app = federation::ingress::map_route_caller_with_phone(
-        &reserved("callosum"),
-        "fed-app:11111111111111111111111111111111",
-        MappingGate::On,
-        MappingGate::On,
+    // A paired desktop app reaches `manage.*` under the same two gates as a phone, and none
+    // of the operations that stay with the phone.
+    let looked_up = (
+        FrameType::Response,
+        serde_json::to_vec(&wrap_result(
+            json!({"error":{"code":"pairing_unavailable","class":"transient"}}),
+        ))
+        .unwrap(),
     );
-    assert!(matches!(&app, federation::RouteCaller::Phone(caller)
-        if caller.class == credentials_core::federation::ApproverClass::App));
-    for op in crate::manage_phone::OPS {
-        let answer = sc_dispatch(&surface, &admin, app.clone(), op, json!({})).await;
-        assert_eq!(answer, not_found, "fed-app {op}");
+    for member in gates {
+        for phone in gates {
+            let app = federation::ingress::map_route_caller_with_phone(
+                &reserved("callosum"),
+                "fed-app:11111111111111111111111111111111",
+                member,
+                phone,
+            );
+            for op in crate::manage_phone::OPS {
+                let answer = sc_dispatch(&surface, &admin, app.clone(), op, json!({})).await;
+                let expected = match manage_matrix_expected(true, member, phone) {
+                    SecretCell::Served => &looked_up,
+                    _ => &not_found,
+                };
+                assert_eq!(&answer, expected, "fed-app {op} {member:?}/{phone:?}");
+            }
+            for op in ["push.secrets_read", "key.deposit", "secret.deposit"] {
+                let answer = sc_dispatch(&surface, &admin, app.clone(), op, json!({})).await;
+                assert_eq!(answer, not_found, "fed-app {op} {member:?}/{phone:?}");
+            }
+        }
     }
 
     // Direct with the admin MAC reaches the permissions operations only through the

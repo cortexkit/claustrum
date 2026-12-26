@@ -1928,8 +1928,8 @@ one HMAC audit row with op `set_this_computer_only` and target
 `this_computer_only:<credential-id>|<old 0/1>|<new 0/1>`. Clearing a set mark allows
 the key to sync to every computer and requires `operator.confirm` at Careful or
 Locked. Clearing behaves the same in v1 and v2; `items` is accepted only when v2
-sets the mark, and is otherwise `invalid_params/permanent`. A paired phone makes the
-same change with `manage.set_this_computer_only`, whose counterpart is v2 (see
+sets the mark, and is otherwise `invalid_params/permanent`. A paired phone or desktop app
+makes the same change with `manage.set_this_computer_only`, whose counterpart is v2 (see
 [Phone changes](#phone-changes-manage)).
 
 #### v1: mark a key that has not synced
@@ -4812,7 +4812,7 @@ a plain name, and any other kind under a name with an `@`, make the item
 * **Only the computer in the name uses it.** The vault there keeps the secret as a row, like
   any other. Every other vault keeps only the sealed item. It has no row, so
   `secret.use` answers `not_found`, no card asks for it and no permission can name it. It is
-  listed in [`other_computers`](#secretlist) and can be deleted there with
+  listed in [`programs_elsewhere`](#secretlist) and can be deleted there with
   `admin.secret_delete`, and that deletes it everywhere.
 * **The vault records the computer of each such row** and compares it with its own machine id
   at each use. At every start, before it serves anything, it looks whether that id
@@ -5040,10 +5040,10 @@ setting the mark (and so for their phone counterparts, which take the set in any
 replacement modes of `admin.store` (including a v3 marked replacement) and
 `admin.store_with_media_choice`, `admin.store_with_identity_policy`, and
 replacement `key.create` and key-mode `login.start`. CLI changes read and send the
-set themselves. `admin.secret_delete` v2 takes an optional `computer`, the `fed-computer:` id of an entry with
-`kind` in `other_computers`. It then deletes that computer's
+set themselves. `admin.secret_delete` v2 takes an optional `computer`, the `fed-computer:` id of an entry
+in `programs_elsewhere`. It then deletes that computer's
 [secret for a local program](#secrets-for-local-programs), and never this computer's own one of
-the same name. `items` is then required and is that entry's `sync.items`. Different live
+the same name. `items` is then required and is that secret's `sync.items`. Different live
 values don't refuse it, because none of them is kept. An unknown name or computer is
 `not_found`. Create-only operations (`admin.secret_put`, phone secret deposit,
 `key.deposit`, `apikey.create`, `gateway.create`) still refuse an existing name.
@@ -5183,7 +5183,7 @@ Unreadable (a store read that fails), so every row below covers all nine combina
 | Caller | Gates | Paired-device ops (see exceptions above) | `secret.use` | `secret.targets` | `permissions.list`, `permissions.revoke` | credential get | scoped get | `connectors.list`, `connectors.watch` | `manage.*` |
 |---|---|---|---|---|---|---|---|---|---|
 | callosum, `callosum-self` | any | NF | NF | NF | POR | served | served (callosum's grants) | OCR | NF |
-| callosum, `fed-phone:<32 lowercase hex>` or `fed-app:<32 lowercase hex>` | member On, phone On | served (paired-device preflight) | NF | NF | POR | IP | NF | served, unless federated scope (POR) | served for `fed-phone:` (phone change preflight); NF for `fed-app:` |
+| callosum, `fed-phone:<32 lowercase hex>` or `fed-app:<32 lowercase hex>` | member On, phone On | served (paired-device preflight) | NF | NF | POR | IP | NF | served, unless federated scope (POR) | served ([paired-device change checks](#phone-changes-manage)) |
 | callosum, `fed-phone:<32 lowercase hex>` or `fed-app:<32 lowercase hex>` | member Off, any phone | NF | NF | NF | POR | served (§14 gate-off residual) | NF | NF | NF |
 | callosum, `fed-phone:<32 lowercase hex>` or `fed-app:<32 lowercase hex>` | member On with phone Off or Unreadable; member Unreadable | NF | NF | NF | POR | NF | NF | PAO only for member On, phone Off; otherwise NF | NF |
 | callosum, malformed `fed-phone:` or `fed-app:` | member Off | NF | NF | NF | POR | served (§14 gate-off residual) | NF | OCR | NF |
@@ -5210,7 +5210,7 @@ before its params are read, so a non-sender cannot learn the grammar. `secret.ta
 is the same for every caller other than `reserved:aft`.
 `secret_caller_gate_and_op_matrix_matches_the_wire_contract` drives the existing secret,
 permission, credential and `manage.*` columns through the real route dispatcher, and a
-`fed-app:` caller with both gates On through the `manage.*` column. The connectors
+`fed-app:` caller under every gate combination through the `manage.*` column. The connectors
 column is driven by `connectors_admission_matrix_uses_real_binds_and_route_dispatch`.
 **PAO** is a `Response` with
 `{"result":{"error":{"code":"phone_access_off","class":"permanent"}}}`.
@@ -5878,7 +5878,7 @@ also needs no build mark because it only reads catalog data and connected flags.
 `secret.revoke_grant` is also
 unchanged: it is unsigned and only removes access. Their existing pairing,
 registration, home-role and feature gates still apply.
-The phone's `connectors.list` and `connectors.watch` queries are also unchanged:
+A paired device's `connectors.list` and `connectors.watch` queries are also unchanged:
 they expose connector inventory, not signing authority or approvals.
 
 1. Check exact request keys, grammar and sizes. Grammar faults use `invalid_params`
@@ -5905,15 +5905,17 @@ Grant revocation is unsigned, but still requires the phone preflight.
 
 ### Phone changes: `manage.*`
 
-A paired phone changes this vault's own sign-ins, keys and Fonsos' secrets with ten
-operations. Each body is the Desktop counterpart's body without `v`, plus the row's
+A paired device changes this vault's own sign-ins, keys and Fonsos' secrets with ten
+operations. The device is a phone (`fed-phone:`) or the Alfonso Desktop of another computer
+(`fed-app:`); [what differs for a desktop](#from-the-desktop-app-on-another-computer) is
+below. Each body is the Desktop counterpart's body without `v`, plus the row's
 `incarnation` from the `connectors.list` reply (`secret.list` for a secret) the person
 acted on. The change runs the counterpart's
 own code (its safety level, grant protection and audit chain); the audit actor is
-`operator_device:fed-phone:<fingerprint>`. Each returns its counterpart's success
-reply unchanged.
+`operator_device:fed-phone:<fingerprint>` or `operator_device:fed-app:<fingerprint>`. Each
+returns its counterpart's success reply unchanged.
 
-| op | body (required unless marked) | counterpart | asks the phone |
+| op | body (required unless marked) | counterpart | asks on a phone |
 |---|---|---|---|
 | `manage.logout` | `id`, `incarnation` | `admin.logout` | always |
 | `manage.remove` | `id`, `incarnation`, `items`¹ | `admin.remove` | always |
@@ -5932,7 +5934,7 @@ refuse any order but ascending by `item_id` with `invalid_params`.
 
 ¹ `items` is the reviewed `{item_id, version}` set. It is required when the row is a
 synced name and refused `invalid_params` when it isn't. `items` on `logout`,
-`reactivate` or `clear_condition` is `invalid_params`. The phone sends `items`
+`reactivate` or `clear_condition` is `invalid_params`. The device sends `items`
 exactly when the `connectors.list` row it acts on carries a `sync` member, copying
 `sync.items` as `{item_id, version}`; a this-computer-only row has no `sync`.
 
@@ -5941,12 +5943,12 @@ required when `this_computer_only` is `true` and the row is a synced name, and r
 `invalid_params` when the row isn't one or when `this_computer_only` is `false`.
 
 The two this-computer-only operations keep a saved key or a Fonso's secret on the
-computer the phone sends the request to (`true`), or share it with all the person's
+computer the device sends the request to (`true`), or share it with all the person's
 computers again (`false`). A vault that serves both lists the capability
-`manage-this-computer-only/v1` under `capabilities.provides`. The phone is asked in both
+`manage-this-computer-only/v1` under `capabilities.provides`. The person is asked in both
 directions at every safety level: keeping can delete the copies on other computers, and
 sharing hands the value to all of them. A row that already has the requested value
-answers success without asking the phone and without an audit row, and its `items` aren't
+answers success without asking anybody and without an audit row, and its `items` aren't
 compared, so a request can be sent again after a lost reply; the row and its
 `incarnation` must still match. Recorded samples:
 [`manage-this-computer-only-v1`](../crates/credentials-module/tests/fixtures/manage-this-computer-only-v1/README.md).
@@ -5961,16 +5963,17 @@ item keeps its `item_id` and raises `version` by one; keeping another computer's
 item mints a new `item_id` at version 1), while one of the `candidates` item ids
 that weren't chosen (one other than `keep`) means somebody decided differently.
 Sending the same request again is harmless: once the choice is closed it answers
-`not_found` without asking the phone to confirm and without changing the row, and
+`not_found` without asking the person to confirm and without changing the row, and
 if the reviewed candidates are still open it applies that choice.
 
 `manage.set_charge_basis` takes the counterpart's `charge_basis` values:
 `subscription_included`, `metered_api` (optionally with an `allowance`), or `null`,
 which drops the person's choice and its allowance so the catalog's value applies
-again. None of them asks the phone, at any safety level. `ck auth set-charge-basis` and the
-desktop app keep their question at Careful and Locked.
+again. None of them asks a phone, at any safety level. `ck auth set-charge-basis` and the
+desktop app on this computer keep their question at Careful and Locked, and a desktop app on
+another computer is asked every time.
 
-On the phone route (`fed-phone:` with `ApproverClass::Phone`), every
+On a paired device's route (`fed-phone:` or `fed-app:`), every
 `connectors.list` row also carries `permission_labels`: one `{id, label}` for each
 id in `permissions`, in the same order. `permissions` is unchanged. `label` names
 the holder as a `manage.revoke_grant` confirmation does: an enrolled consumer's
@@ -5981,20 +5984,21 @@ permission; a refusal or no answer labels that permission with its principal id
 and never fails the listing. Other routes' rows, and `connectors.watch` snapshots
 on every route, don't carry `permission_labels`.
 
-The operations are served only on a `fed-phone:` route with `ApproverClass::Phone`,
+The operations are served only on a `fed-phone:` or `fed-app:` route with both gates On,
 ahead of the paired-device preflight above, with no secrets-home or approval-key
-registration gate. Every other caller, including `fed-app:`, Desktop's own route and
-member channels, gets uniform `not_found`. There is no forward to another vault: a
-change to a synced key spreads by sync, and a sign-in copy is changed on its home.
+registration gate. Every other caller, including Desktop's own route and
+member channels (`fed-computer:`), gets uniform `not_found`. There is no forward to another
+vault: a change to a synced key spreads by sync, and a sign-in copy is changed on its home.
 
 Checks run in this order and the first failure answers:
 
 1. the method is a `manage.*` name;
-2. the caller is a phone (`not_found` otherwise);
+2. the caller is a paired phone or desktop app (`not_found` otherwise);
 3. an uncached `callosum.paired_devices_read` lookup within `PHONE_OP_DEADLINE`
    (`pairing_unavailable` for no answer, a transient refusal or the deadline;
    `phone_not_registered` for an absent device);
-4. the route's `peer_build` is exactly `"production"` (`phone_not_attested`);
+4. on a phone's route, `peer_build` is exactly `"production"` (`phone_not_attested`). It
+   isn't checked on a `fed-app:` route;
 5. this computer's sync can exchange items (`sync_not_ready`): the member gate is on, login
    sharing is not off and `secrets_sync` is on. `sync_resolve` always needs it. The two
    this-computer-only operations need it to share a row, which promises a copy on every
@@ -6012,9 +6016,10 @@ Checks run in this order and the first failure answers:
 9. the row's `incarnation` (`row_changed`) and the reviewed set (the Desktop
    counterpart's codes), then the counterpart's own pre-checks. The this-computer-only
    operations check `this_computer_only_not_applicable` before the set, and answer
-   success here when the row already has the requested value;
+   success here when the row already has the requested value. So do `set_plan` and
+   `set_charge_basis` from a desktop;
 10. the safety level's planned access changes (no level refuses these operations);
-11. the phone's confirmation;
+11. the person's confirmation on the device that asked, for an operation that asks there;
 12. the change, in one transaction that checks the incarnation, copy and reviewed set
     again and can answer `not_found`, `manage_home_elsewhere`, `row_changed` or a
     reviewed-set code with nothing changed.
@@ -6023,10 +6028,10 @@ Every refusal is a `Response` whose result is `{"error":{"code","class",...}}`:
 
 | code | class | when / extra members |
 |---|---|---|
-| `not_found` | `permanent` | not a phone, unknown row or grant, a non-`cg_` grant id, a row held only on another computer, a grant revoked while the prompt was open |
+| `not_found` | `permanent` | neither a phone nor a paired desktop app, unknown row or grant, a non-`cg_` grant id, a row held only on another computer, a grant revoked while the prompt was open |
 | `pairing_unavailable` | `transient` | pairing lookup unavailable or past the deadline |
-| `phone_not_registered` | `permanent` | the device is absent from the pairing roster |
-| `phone_not_attested` | `permanent` | not a production build |
+| `phone_not_registered` | `permanent` | the device, phone or desktop, is absent from the pairing roster |
+| `phone_not_attested` | `permanent` | phones only: not a production build |
 | `sync_not_ready` | `permanent` | somebody turned the sync off on this computer, and the change would have to reach the others. `error.reason` is `secrets_sync_off`, `login_sharing_off` or `member_mapping_off`, and `error.message` is a text for the person, such as "Sync of saved keys is off on this computer." Treat an unknown reason like none |
 | `sync_not_ready` | `transient` | the vault hasn't started to sync yet; no `reason`. Vaults before v0.7.0 sent this for a setting that is off, too, and refused every operation then |
 | `invalid_params` | `permanent` | malformed body, missing field, bearer, `items` where refused |
@@ -6035,13 +6040,13 @@ Every refusal is a `Response` whose result is `{"error":{"code","class",...}}`:
 | reviewed-set codes | as Desktop | a stale or conflicting set: `not_found`, `statement_outdated`, `sync_conflict_unresolved`; `sync_update_needed` |
 | `this_computer_only_not_applicable` | `permanent` | a this-computer-only operation on a row that sync never shares: a sign-in made in the browser, a signing key, or a local-program secret that belongs to another computer |
 | `approval_declined` | `permanent` | the person declined; `error.reason`, optional `error.retry_after_ms` |
-| `approval_unavailable` | `transient` | timed out, a non-`confirmed` outcome or no `operator.confirm`; `error.reason` |
+| `approval_unavailable` | `transient` | timed out, a non-`confirmed` outcome or no `operator.confirm`; `error.reason`. A desktop also gets [`error.message`](#from-the-desktop-app-on-another-computer) for two reasons |
 | `store_error` | `transient` | the confirmation path's store failure |
 
-The confirmation is one `operator.confirm` request with the phone route's channel and
-epoch, `kind: "operation"` and `operation` set to the `manage.*` name; it also covers
+The confirmation is one `operator.confirm` request with the channel and epoch of the
+device's route, `kind: "operation"` and `operation` set to the `manage.*` name; it also covers
 the counterpart's planned access changes. The change applies only on `"confirmed"`
-and only while the phone route is still live; a route rebound during the prompt gets
+and only while that route is still live; a route rebound during the prompt gets
 no change and no reply. No `manage.*` name is in the manifest's `confirm_operations`.
 
 The summary says the change in plain words and never carries a value or a raw id
@@ -6084,6 +6089,41 @@ become one space, and the ends are trimmed. A sentence still longer than 200
 characters cuts the row name to 48 characters and each computer name to 32, then
 the holder name to 32, then the row name further until it fits; a cut name ends in
 "…" and the words around the names are never cut.
+
+#### From the desktop app on another computer
+
+A login lives on one computer, and the person's other computers hold a copy. So that nobody
+has to choose a computer, the Alfonso Desktop of another computer sends the ten operations to
+the vault that holds the row, over its own pairing with that computer, on a
+`fed-app:<32 lowercase hex>` route. A vault that serves it lists the capability
+`manage-desktop/v1` under `capabilities.provides`; an older vault answers `not_found`.
+Bodies, order of checks, replies and refusals are the phone's, except for this:
+
+* **No build mark.** `peer_build` isn't checked on a `fed-app:` route, because a desktop has
+  none. It proved its hardware key when it was registered, and Connected Devices checks the
+  signature of each of its answers.
+* **Every operation asks**, also `set_plan` and `set_charge_basis`, at every safety level,
+  because no mark vouches for the app and only the person's confirmed answer does. The
+  service shows "Verify it's you" on the desktop that opened the route, and only there.
+  Without a `confirmed` outcome nothing changes. A row that already has the wanted plan,
+  charge setting or this-computer-only mark answers success, without a question and without
+  an audit row.
+* **A text for the person.** `approval_unavailable` has `error.message` for the two
+  `error.reason` values of ordinary use. For every other reason `message` is absent. Treat an
+  unknown reason like none.
+
+  | `reason` | when | `message` |
+  |---|---|---|
+  | `no_key` | this computer has no approval key of that desktop app yet | `The computer you're using has no approval key yet on the computer this change is for.` |
+  | `not_connected` | Alfonso isn't connected on that desktop right now | `Alfonso isn't connected right now on the computer you're using. Try again when it is.` |
+
+A desktop reads the rows as the phone does: `connectors.list` with `permission_labels`, and
+[`secret.list`](#secretlist) with `sync` for the `items` of
+`manage.secret_set_this_computer_only`. A vault without `manage-desktop/v1` leaves both out on
+a `fed-app:` route. `push.secrets_read`, `key.deposit` and `secret.deposit` stay with the
+phone. Recorded samples:
+[`manage-desktop-v1`](../crates/credentials-module/tests/fixtures/manage-desktop-v1/README.md).
+
 ### Phone operations: closed key sets and golden examples
 
 All base64url is strict and unpadded and rejects nonzero trailing bits. Names are 1–64
@@ -6492,12 +6532,13 @@ never `false`. Every route that serves the list carries it, because a paired pho
 the capabilities of modules.
 `state` is `active` or `corrupt`. A secret [marked this computer only](#adminset_this_computer_only)
 carries `this_computer_only: true`; the member is absent on every other secret, never
-`false` or `null`, so an unmarked row is unchanged. `ssh_keys` and the fleet page's
-`other_computers` never carry it. On a paired phone's route (`fed-phone:`) and the trusted
-desktop's, a secret with live sync items carries `sync`, and `sync_conflict` while their
+`false` or `null`, so an unmarked row is unchanged. `ssh_keys`, `programs_elsewhere` and the
+fleet page's `other_computers` never carry it. On a paired device's route (`fed-phone:` or `fed-app:`) and
+the trusted desktop's, a secret with live sync items carries `sync`, and `sync_conflict` while their
 values differ, in the shape of [the duplicate listing](#listing-duplicates-and-resolving-a-candidate);
-both are absent on a secret that isn't synced or is marked this computer only. A
-`fed-app:` route's rows never carry them. The phone sends `sync.items` back as the
+both are absent on a secret that isn't synced or is marked this computer only. A vault
+without the capability `manage-desktop/v1` leaves them out on a `fed-app:` route, and also
+`programs_elsewhere`. The device sends `sync.items` back as the
 reviewed set of [`manage.secret_set_this_computer_only`](#phone-changes-manage).
 `waiting_computers` is a sorted, nonempty array of member
 ids (`fed-computer:<32 hex>`): computers that are paired and share their secrets with this
@@ -6520,15 +6561,15 @@ paths never appear.
 the person's other computers are listed in
 
 ```text
-other_computers?: [{computer: "fed-computer:<32 hex>", secrets: [{name, kind: "local_program",
-  program, use, targets, sync, sync_conflict?, fleet_grants}]}]
+programs_elsewhere?: [{computer: "fed-computer:<32 hex>", secrets: [{name, kind: "local_program",
+  program, use, targets, sync, sync_conflict?}]}]
 ```
 
-This is the member that [the fleet-mode reply](#secretlist-after-the-switch-to-fleet-permissions)
-uses for permissions on other computers, and there the two are one list: an entry can have both
-grants and these members. An entry with `kind` is a secret whose sealed copy this vault keeps.
-Its `fleet_grants` is empty if this vault knows no grant for it, and always before the switch.
-It can't be used here, and its `sync` is always present, with what this vault holds. The
+sorted by `computer`, then `name`. Each is a secret whose sealed copy this vault keeps. It can't
+be used here, and its `sync` is always present, with what this vault holds. The member is the
+same before and after [the switch to fleet permissions](#secretlist-after-the-switch-to-fleet-permissions).
+Permissions for such a secret stand in the fleet-mode `other_computers`; join the two by
+`computer` and `name`. The
 member is absent when there are none. It appears only on the routes that carry `sync`, and it
 needs no complete catch-up. An entry can name a computer that isn't paired any more: a computer
 that was removed for good keeps its secrets in the list until somebody deletes them. Such a
@@ -6592,8 +6633,7 @@ computer that settled them). `ssh_keys` lists keys with local SSH signing grants
 omitted when there are none. `other_computers` lists the copies this vault keeps of grants
 that serve on other computers, by computer and then secret name, including names this
 computer has no secret for; it is omitted when there are none. Until `catch_up.complete`
-is true, every `fleet_grants` is empty, `ssh_keys` is absent and `other_computers` lists only
-[secrets for local programs](#secrets-for-local-programs).
+is true, every `fleet_grants` is empty and `ssh_keys` and `other_computers` are absent.
 
 `<grant>` is `{grant_id, holder, duration, expires_at_ms?, record_digest?, methods?,
 local_use?, last_use_ms?, sign_in?, state, removing?}`. `grant_id` is the record id (32 lowercase hex) of a
@@ -6625,8 +6665,7 @@ has received the signed revoke. For that time the copy carries `removing: true` 
 device, and a reader offers no second removal; the member is absent otherwise. Only another
 computer's grant has it. A copy is never `live` on an old or missing report. An `other_computers[].secrets[]` entry carries that computer's
 last fresh report about the name: its `sync` member when the name is synced there, or
-`local: true` when it is that computer's own unsynced secret. An entry with `kind` carries this
-vault's own `sync` instead, and never `local`. Without a fresh report it
+`local: true` when it is that computer's own unsynced secret. Without a fresh report it
 carries neither, and readers must not take it for the same secret as a local one of that
 name. Two copies with one record id and different digests are two entries.
 `computer` is the pairing's fingerprint, the id of every other `fed-computer:` member. A
@@ -8513,7 +8552,7 @@ and the vault's health counts.
 | `status` | `{state, reason?}` as below. |
 | `setup` | Computer-only steps as below. |
 | `permissions` | Sorted `cg_…` ids of the visible permissions/v1 credential grants that reach the row by exact id or group; audience grants never reach credentials. |
-| `permission_labels?` | Phone route's `connectors.list` only: `[{id, label}]`, one per `permissions` id in the same order, naming each permission's holder. See [Phone changes](#phone-changes-manage). |
+| `permission_labels?` | `connectors.list` on a paired phone's or desktop app's route only: `[{id, label}]`, one per `permissions` id in the same order, naming each permission's holder. See [Phone changes](#phone-changes-manage). |
 | `identity?` | Account email, otherwise organization name, as plain text; omitted above 254 UTF-8 bytes. |
 | `plan?` | `{tier, source, name?}` from the existing effective plan, with `source` `operator` or `detected`; absent when unknown. `name` is a display label only for recognized Fusiform provider and tier pairs. Uncatalogued rows use the first stored provider id (in ascending order) with a name for the tier. |
 | `charge_basis?`, `charge_basis_source?` | Local rows only. The same [effective charge basis and source as `credential.list_scoped`](#provider-metadata-plan-tier-and-authentication-method): `metered_api` or `subscription_included` from `override`, `plan` or `method`. Both are omitted when unknown and on all copies. |
@@ -8574,7 +8613,7 @@ fetch (`ok`), needed otherwise. Unknown never means done.
 Rows carry no `description`, `can`, `usedBy`, `settings`, `counts`, payload, token,
 handle, key material or masked fragment. Reading computes stored metadata only:
 no refresh, network call, OS permission prompt or background timer is started. The
-one exception is the phone route's `catalog.list` read for `permission_labels`.
+one exception is the `catalog.list` read for `permission_labels` on a paired device's route.
 A store failure is `result.error {code:"store_error", class:"transient"}`.
 
 ### Watching

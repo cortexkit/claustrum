@@ -1,14 +1,17 @@
-//! `manage.*`: a paired phone's changes to this vault's own sign-ins and keys.
+//! `manage.*`: changes to this vault's own sign-ins and keys from a paired phone, or from
+//! the desktop app on another computer that is itself paired with this one.
 //!
 //! Each operation takes its Desktop counterpart's body without `v`, plus the row's
 //! `incarnation` the person acted on. The effect is the counterpart's own code through
-//! `AdminSurface::dispatch`; this layer adds the admission, the guards and one phone
-//! confirmation. Checks run in this order and the first failure answers:
+//! `AdminSurface::dispatch`; this layer adds the admission, the guards and one
+//! confirmation on the device that asked. Checks run in this order and the first failure
+//! answers:
 //!
 //! 1. the method is a `manage.*` name (the route dispatcher sends it here);
-//! 2. the caller is a phone (`ApproverClass::Phone`), else uniform `not_found`;
-//! 3. the phone is in Callosum's pairing roster, read within `PHONE_OP_DEADLINE`;
-//! 4. the route carries the `production` build mark;
+//! 2. the caller is a paired phone or desktop app. The route dispatcher sends only their
+//!    routes here and answers every other one with the uniform `not_found`;
+//! 3. the device is in Callosum's pairing roster, read within `PHONE_OP_DEADLINE`;
+//! 4. a phone's route carries the `production` build mark;
 //! 5. this computer's sync can exchange items, for an operation that is only about them;
 //! 6. the body parses and carries no bearer;
 //! 7. the target exists here, sync can exchange items if the change to it travels by
@@ -16,8 +19,9 @@
 //! 8. a sign-in copy is refused with the computer that holds it;
 //! 9. the row incarnation and reviewed set still match;
 //! 10. the safety level's widening plan is computed (no level refuses these ops);
-//! 11. the phone confirms, for the ops that prompt (a this-computer-only mark that
-//!     already has the requested value was answered with success at step 9);
+//! 11. the person confirms on the device that asked. A phone isn't asked about a plan or
+//!     charge label, a desktop is. A row that already has the wanted this-computer-only mark,
+//!     or on a desktop the wanted label, was answered with success before this step;
 //! 12. the change applies in one transaction that checks the guards again.
 //!
 //! There is no forward to another vault: a copy's change is made on its home.
@@ -63,6 +67,10 @@ pub(crate) const SECRET_SET_THIS_COMPUTER_ONLY: &str = "manage.secret_set_this_c
 /// [`SECRET_SET_THIS_COMPUTER_ONLY`].
 pub(crate) const THIS_COMPUTER_ONLY_CAPABILITY: &str = "manage-this-computer-only/v1";
 
+/// Declared by a vault that serves every `manage.*` operation to a paired desktop app, too,
+/// and names the permission holders on that app's `connectors.list` rows.
+pub(crate) const DESKTOP_CAPABILITY: &str = "manage-desktop/v1";
+
 pub(crate) const OPS: [&str; 10] = [
     LOGOUT,
     REMOVE,
@@ -76,29 +84,26 @@ pub(crate) const OPS: [&str; 10] = [
     SECRET_SET_THIS_COMPUTER_ONLY,
 ];
 
-/// Whether `method` is one of the phone's change operations. Every route that is
-/// not a phone answers these with the uniform `not_found`.
+/// Whether `method` is one of the paired devices' change operations. Every route that is
+/// not a paired phone or desktop app answers these with the uniform `not_found`.
 pub(crate) fn is_op(method: &str) -> bool {
     OPS.contains(&method)
 }
 
 /// The titles the phone and desktop show when a person chooses a device's operations.
 pub(crate) const TITLES: [(&str, &str); 10] = [
-    (LOGOUT, "Sign out from the phone"),
-    (REMOVE, "Remove a sign-in or key from the phone"),
-    (REACTIVATE, "Turn a sign-in back on from the phone"),
-    (SET_PLAN, "Set a plan from the phone"),
-    (SET_CHARGE_BASIS, "Set how a key is charged from the phone"),
-    (CLEAR_CONDITION, "Clear a sign-in problem from the phone"),
-    (REVOKE_GRANT, "Remove access from the phone"),
-    (SYNC_RESOLVE, "Keep one synced key copy from the phone"),
-    (
-        SET_THIS_COMPUTER_ONLY,
-        "Keep a key on one computer by phone",
-    ),
+    (LOGOUT, "Sign out of a sign-in"),
+    (REMOVE, "Remove a sign-in or key"),
+    (REACTIVATE, "Turn a sign-in back on"),
+    (SET_PLAN, "Set a plan"),
+    (SET_CHARGE_BASIS, "Set how a key is charged"),
+    (CLEAR_CONDITION, "Clear a sign-in problem"),
+    (REVOKE_GRANT, "Remove access to a sign-in or key"),
+    (SYNC_RESOLVE, "Keep one synced key copy"),
+    (SET_THIS_COMPUTER_ONLY, "Keep a key on one computer"),
     (
         SECRET_SET_THIS_COMPUTER_ONLY,
-        "Keep a secret on one computer by phone",
+        "Keep a secret on one computer",
     ),
 ];
 
@@ -109,43 +114,43 @@ pub(crate) fn with_operations(
     let described = [
         (
             LOGOUT,
-            "Sign out of a sign-in held on this computer, after the phone confirms.",
+            "Sign out of a sign-in held on this computer, after the device confirms.",
         ),
         (
             REMOVE,
-            "Delete a sign-in or key from this vault, after the phone confirms.",
+            "Delete a sign-in or key from this vault, after the device confirms.",
         ),
         (
             REACTIVATE,
-            "Turn a signed-out sign-in back on, after the phone confirms.",
+            "Turn a signed-out sign-in back on, after the device confirms.",
         ),
         (
             SET_PLAN,
-            "Set or clear the plan label of a sign-in or key from the phone.",
+            "Set or clear the plan label of a sign-in or key from a paired device.",
         ),
         (
             SET_CHARGE_BASIS,
-            "Set how a saved key is charged from the phone.",
+            "Set how a saved key is charged from a paired device.",
         ),
         (
             CLEAR_CONDITION,
-            "Clear a sign-in problem, after the phone confirms.",
+            "Clear a sign-in problem, after the device confirms.",
         ),
         (
             REVOKE_GRANT,
-            "Remove a permission to use a sign-in or key, after the phone confirms.",
+            "Remove a permission to use a sign-in or key, after the device confirms.",
         ),
         (
             SYNC_RESOLVE,
-            "Keep one version of a synced key, after the phone confirms.",
+            "Keep one version of a synced key, after the device confirms.",
         ),
         (
             SET_THIS_COMPUTER_ONLY,
-            "Keep a saved key on this computer only or share it again, after the phone confirms.",
+            "Keep a saved key on this computer only or share it again, after the device confirms.",
         ),
         (
             SECRET_SET_THIS_COMPUTER_ONLY,
-            "Keep a Fonso's secret on this computer only or share it again, after the phone confirms.",
+            "Keep a Fonso's secret on this computer only or share it again, after the device confirms.",
         ),
     ];
     operations.extend(described.map(|(name, description)| ManagementOperation {
@@ -157,14 +162,15 @@ pub(crate) fn with_operations(
 }
 
 // THRESHOLD: the daemon refuses an `operator.confirm` summary longer than this many
-// characters (Unicode scalar values), so the phone would never see the prompt.
+// characters (Unicode scalar values), so the person would never see the prompt.
 pub(crate) const MAX_MANAGE_SUMMARY_CHARS: usize = 200;
 
-/// Serve one `manage.*` request on a phone route. `None` means the route was rebound
-/// while the change waited, so nothing was applied and nothing is sent.
+/// Serve one `manage.*` request on a paired phone's or desktop app's route. `None` means
+/// the route was rebound while the change waited, so nothing was applied and nothing is
+/// sent.
 ///
 /// The change's future is tens of kilobytes (it holds the admin dispatch and the
-/// phone confirmation), so it is built and boxed here, in a plain function, and the
+/// confirmation), so it is built and boxed here, in a plain function, and the
 /// caller awaits only a pointer. Built inline, it would sit in the route dispatcher's
 /// future and stack frame, which every request on every route goes through, and the
 /// deepest of those paths would overflow a test thread's stack on Windows.
@@ -180,6 +186,7 @@ pub(crate) fn serve<'a>(
             channel: header.channel,
             epoch: header.epoch,
             epochs,
+            class: phone.class,
         };
         serve_on(admin, phone, &route, &request.method, &request.params).await
     })
@@ -189,6 +196,8 @@ pub(crate) struct Route<'a> {
     pub(crate) channel: u16,
     pub(crate) epoch: u32,
     pub(crate) epochs: &'a RouteEpochMap,
+    /// Whether a phone or a desktop app opened the route.
+    pub(crate) class: ApproverClass,
 }
 
 impl Route<'_> {
@@ -260,7 +269,7 @@ async fn admit(
     params: &Value,
     (lookup, deadline): (impl Future<Output = RosterReply>, tokio::time::Instant),
 ) -> Result<(Change, Roster), Value> {
-    if !is_op(method) || phone.class != ApproverClass::Phone {
+    if !is_op(method) {
         return Err(not_found());
     }
     let reply = tokio::time::timeout_at(deadline, lookup)
@@ -271,7 +280,11 @@ async fn admit(
         Lookup::Absent => return Err(SecretError::PhoneNotRegistered.body()),
         Lookup::Unavailable => return Err(SecretError::PairingUnavailable.body()),
     }
-    if phone.peer_build.as_deref() != Some("production") {
+    // The mark says that a phone runs a released app. A desktop has none, and none is
+    // missing: it proved its hardware key when it was registered, and Connected Devices
+    // checks the signature of each answer that its person gives. So a desktop is asked about
+    // every change, see `Change::prompts`.
+    if phone.class == ApproverClass::Phone && phone.peer_build.as_deref() != Some("production") {
         return Err(SecretError::PhoneNotAttested.body());
     }
     if NeedsSync::of(method).applies_to(params) {
@@ -411,7 +424,7 @@ fn shape(method: &str) -> Option<Shape> {
     })
 }
 
-/// The versions a person reviewed, sorted by id as the operations want them. A phone may
+/// The versions a person reviewed, sorted by id as the operations want them. A device may
 /// send them in the order its row shows; only the set matters.
 fn reviewed_set(sent: &Value) -> Option<Vec<SyncResolveCandidate>> {
     let mut items: Vec<SyncResolveCandidate> = serde_json::from_value(sent.clone()).ok()?;
@@ -529,11 +542,13 @@ impl Change {
         })
     }
 
-    /// Whether this change asks the phone before applying, at every safety level. The two
-    /// labels never do, also where `ck auth` and the desktop app would ask: the person at
-    /// the phone only says how a key they already have is paid for.
-    fn prompts(&self) -> bool {
-        !matches!(self.method, SET_PLAN | SET_CHARGE_BASIS)
+    /// Whether this change asks the person before applying, the same at every safety level.
+    /// A phone isn't asked about the two labels, also where `ck auth` would ask: the person
+    /// only says how a key they already have is paid for, and the route's build mark proves
+    /// the released app. A desktop's route has no such mark, so there the person's confirmed
+    /// answer is what authorizes a change, and every change asks.
+    fn prompts(&self, class: ApproverClass) -> bool {
+        class == ApproverClass::App || !matches!(self.method, SET_PLAN | SET_CHARGE_BASIS)
     }
 
     /// Steps 7 to 12.
@@ -695,7 +710,7 @@ impl Change {
         actor: &str,
         names: impl Future<Output = ComputerNames>,
     ) -> Option<Value> {
-        let prompts = self.prompts();
+        let prompts = self.prompts(route.class);
         let method = self.method;
         let ChangeKind::Row {
             op,
@@ -762,6 +777,19 @@ impl Change {
         if let Err(error) = crate::admin_surface::validate_op(&op) {
             return Some(apply_refusal(&error));
         }
+        if prompts {
+            let (store, op) = (std::sync::Arc::clone(admin.manage_store()), op.clone());
+            let unchanged = tokio::task::spawn_blocking(move || {
+                credentials_core::admin_ops::unchanged_label_reply(&store, &op)
+            });
+            match unchanged.await {
+                Ok(Ok(None)) => {}
+                // The counterpart's reply to a label that is already there.
+                Ok(Ok(Some(reply))) => return Some(reply),
+                Ok(Err(error)) => return Some(store_refusal(&error)),
+                Err(_) => return Some(SecretError::StoreError.body()),
+            }
+        }
         // Step 10: the access the counterpart would widen at this safety level.
         let plan = match admin.plan_phone_widening(&op).await {
             Ok(plan) => plan,
@@ -800,7 +828,7 @@ impl Change {
 }
 
 impl MarkChange {
-    /// Steps 7 to 12. The phone is asked in both directions at every safety level:
+    /// Steps 7 to 12. The person is asked in both directions at every safety level:
     /// setting the mark can delete the copies on other computers, and clearing it hands
     /// the value to all of them.
     async fn run(
@@ -969,7 +997,7 @@ fn sync_not_ready(off: SyncOff) -> Value {
 }
 
 /// The refusal for a login copy. It names the `fed-computer:` member that holds the
-/// login, so the phone can send the change there.
+/// login, so the device can send the change there.
 fn home_elsewhere(home_member: &str) -> Value {
     json!({"error":{
         "code":"manage_home_elsewhere",
@@ -978,7 +1006,8 @@ fn home_elsewhere(home_member: &str) -> Value {
     }})
 }
 
-/// Ask the phone once. `Err(None)` means the route was rebound while it waited.
+/// Ask the person once, on the device that opened the route. `Err(None)` means the route was
+/// rebound while it waited.
 async fn confirm(
     admin: &AdminSurface,
     route: &Route<'_>,
@@ -997,7 +1026,32 @@ async fn confirm(
     if !route.live() {
         return Err(None);
     }
-    answer.map_err(|refused| Some(refused.body()))
+    answer.map_err(|refused| {
+        let message = refused
+            .parts()
+            .2
+            .filter(|_| route.class == ApproverClass::App)
+            .and_then(not_asked_text);
+        let mut body = refused.body();
+        if let Some(message) = message {
+            body["error"]["message"] = json!(message);
+        }
+        Some(body)
+    })
+}
+
+/// What a person at a paired desktop reads when nobody could be asked there, for the two
+/// reasons that ordinary use brings up. Another reason has no text.
+fn not_asked_text(reason: &str) -> Option<&'static str> {
+    match reason {
+        "no_key" => Some(
+            "The computer you're using has no approval key yet on the computer this change is for.",
+        ),
+        "not_connected" => Some(
+            "Alfonso isn't connected right now on the computer you're using. Try again when it is.",
+        ),
+        _ => None,
+    }
 }
 
 /// The pairing roster read at admission, kept to find this computer's member id.
@@ -1174,7 +1228,7 @@ pub(crate) fn decode_module_names(reply: &Value) -> ModuleNames {
     )
 }
 
-/// `text` when the phone's system prompt can show it: not empty, not padded, at
+/// `text` when the system prompt can show it: not empty, not padded, at
 /// most 200 characters and free of invisible or control characters. Used for short
 /// values with a fixed grammar (a plan tier, an allowance); names go through
 /// [`sanitized`] instead.
@@ -1444,7 +1498,7 @@ fn share_summary(row: &str) -> String {
 }
 
 /// A permission holder's name, the same in a confirmation and beside the permission's
-/// id on the phone's `connectors.list` rows: an enrolled consumer's display name
+/// id on a paired device's `connectors.list` rows: an enrolled consumer's display name
 /// (`stored`), else a module's display name from the daemon's `catalog.list`, cleaned
 /// by [`sanitized`]. `None` when neither is known.
 pub(crate) fn holder_name(
@@ -1466,7 +1520,7 @@ fn principal_text(principal_id: &str) -> String {
     sanitized(principal_id).unwrap_or_else(|| "an app".to_owned())
 }
 
-/// The label beside a permission's id on the phone's `connectors.list` rows: the
+/// The label beside a permission's id on a paired device's `connectors.list` rows: the
 /// holder's name from [`holder_name`], else its principal id, which is how a
 /// confirmation names the holder too.
 pub(crate) fn permission_label(holder: &PermissionHolder, modules: &ModuleNames) -> String {
@@ -1527,7 +1581,7 @@ pub(crate) struct Version {
     pub(crate) kept: bool,
 }
 
-/// A date as the phone shows it, for example `14 Nov 2023`. The vault doesn't know
+/// A date as a person reads it, for example `14 Nov 2023`. The vault doesn't know
 /// the person's time zone, so this is the UTC date with no time of day.
 fn shown_date(at_ms: i64) -> String {
     chrono::DateTime::from_timestamp_millis(at_ms).map_or_else(
@@ -1538,7 +1592,7 @@ fn shown_date(at_ms: i64) -> String {
 
 /// "Keep the copy of <row> saved on <computer> on <date> and replace the copy saved
 /// on <computer>.", or "… and replace <N> other copies." when more than one is
-/// replaced. The phone lists every version on its own screen.
+/// replaced. The device lists every version on its own screen.
 pub(crate) fn resolve_summary(row: &str, versions: &[Version]) -> String {
     let sentence = Sentence::default()
         .words("Keep the copy of ")

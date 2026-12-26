@@ -668,11 +668,11 @@ fn secret_worker_agent_vectors_are_emitted_by_real_statements_and_listing() {
     }
 }
 
-/// The phone changes a synced secret with the versions its list shows, so its rows carry
-/// Desktop's `sync` and `sync_conflict`. A paired desktop app's rows don't, and neither
-/// does a secret kept on this computer only.
+/// A paired phone or desktop app changes a synced secret with the versions its list shows, so
+/// its rows carry Desktop's `sync` and `sync_conflict`. A secret kept on this computer only
+/// has neither.
 #[test]
-fn only_a_phones_secret_list_carries_the_sync_members_desktop_gets() {
+fn every_paired_devices_secret_list_carries_the_sync_members_desktop_gets() {
     use crate::federation::{ApproverClass, ApproverDevice, ApproverPairing, PhoneProof};
     use crate::store::SyncReadContext;
     use base64::engine::general_purpose::STANDARD;
@@ -741,11 +741,7 @@ fn only_a_phones_secret_list_carries_the_sync_members_desktop_gets() {
             1 + usize::from(conflicting)
         );
         assert_eq!(row.get("sync_conflict").is_some(), conflicting);
-        let mut without = phone.clone();
-        let row = without["secrets"][0].as_object_mut().unwrap();
-        row.remove("sync");
-        row.remove("sync_conflict");
-        assert_eq!(app(&PhoneOperation::List).unwrap(), without);
+        assert_eq!(app(&PhoneOperation::List).unwrap(), phone);
     }
     let items = store.sync_items_for("secret", "shared").unwrap().unwrap();
     let op = serde_json::from_value(json!({"op":"admin.secret_set_this_computer_only","v":1,

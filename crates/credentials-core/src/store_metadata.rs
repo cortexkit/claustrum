@@ -536,6 +536,58 @@ pub(super) fn write_plan_tier_tx(
     write_plan_tier_in_tx(tx, audit_key, MetadataTables::Local, id, tier, None, ctx)
 }
 
+/// One id's stored plan tier and the time it counts from.
+fn stored_plan(
+    conn: &rusqlite::Connection,
+    tables: MetadataTables,
+    id: &str,
+    schema_version: u32,
+) -> rusqlite::Result<(Option<String>, Option<i64>)> {
+    let tier = match tables {
+        MetadataTables::Local => plan_tier_from_conn(conn, id, schema_version)?,
+        MetadataTables::Remote => conn
+            .query_row(
+                "SELECT plan_tier FROM remote_record_plan_tiers WHERE credential_id = ?1",
+                [id],
+                |row| row.get(0),
+            )
+            .optional()?,
+    };
+    if schema_version < PLAN_TIER_SINCE_SCHEMA_VERSION {
+        return Ok((tier, None));
+    }
+    let since_ms = conn
+        .query_row(
+            &format!(
+                "SELECT since_ms FROM {} WHERE credential_id = ?1",
+                tables.plan_tiers()
+            ),
+            [id],
+            |row| row.get(0),
+        )
+        .optional()?
+        .flatten();
+    Ok((tier, since_ms))
+}
+
+impl EncryptedStore {
+    /// Whether `id` already has exactly this plan, so that setting it would write nothing.
+    pub(crate) fn has_plan(
+        &self,
+        id: &str,
+        tier: Option<&str>,
+        since_ms: Option<u64>,
+    ) -> Result<bool, StoreOpError> {
+        Ok(self.store.with_read(|conn| {
+            let Some(tables) = metadata_tables_for(conn, id)? else {
+                return Ok(false);
+            };
+            let (stored, stored_since) = stored_plan(conn, tables, id, read_schema_version(conn)?)?;
+            Ok(stored.as_deref() == tier && stored_since == since_ms.map(|time| time as i64))
+        })?)
+    }
+}
+
 /// Set or clear one id's plan tier in the given table family, auditing only a change.
 pub(super) fn write_plan_tier_in_tx(
     tx: &rusqlite::Transaction,
@@ -546,31 +598,8 @@ pub(super) fn write_plan_tier_in_tx(
     since_ms: Option<i64>,
     ctx: AuditCtx<'_>,
 ) -> rusqlite::Result<()> {
-    let old = match tables {
-        MetadataTables::Local => plan_tier_from_conn(tx, id, read_schema_version(tx)?)?,
-        MetadataTables::Remote => tx
-            .query_row(
-                "SELECT plan_tier FROM remote_record_plan_tiers WHERE credential_id = ?1",
-                [id],
-                |row| row.get(0),
-            )
-            .optional()?,
-    };
     let schema_version = read_schema_version(tx)?;
-    let old_since: Option<i64> = if schema_version >= PLAN_TIER_SINCE_SCHEMA_VERSION {
-        tx.query_row(
-            &format!(
-                "SELECT since_ms FROM {} WHERE credential_id = ?1",
-                tables.plan_tiers()
-            ),
-            [id],
-            |row| row.get(0),
-        )
-        .optional()?
-        .flatten()
-    } else {
-        None
-    };
+    let (old, old_since) = stored_plan(tx, tables, id, schema_version)?;
     if old.as_deref() == tier && old_since == since_ms {
         return Ok(());
     }

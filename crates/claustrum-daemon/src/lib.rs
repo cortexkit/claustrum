@@ -4247,6 +4247,7 @@ fn manifest(module_id: &str, launch_nonce_source: Option<LaunchNonceSource>) -> 
             push_keys::CAPABILITY.to_owned(),
             bus_hub_tls::CAPABILITY.to_owned(),
             manage_phone::THIS_COMPUTER_ONLY_CAPABILITY.to_owned(),
+            manage_phone::DESKTOP_CAPABILITY.to_owned(),
             secret_use::WORKERS_CHOICE_CAPABILITY.to_owned(),
             cortexkit_role_agent_data::PROVIDES.to_owned(),
         ],
@@ -5210,6 +5211,7 @@ mod tests {
                 "push-psk/v1",
                 "bus-hub-tls-rotate/v1",
                 "manage-this-computer-only/v1",
+                "manage-desktop/v1",
                 "secret-workers-choice/v1",
                 "agent-data/v1",
             ]
@@ -5623,30 +5625,21 @@ mod tests {
                 "federation.secret_grant_states",
                 "Report permission states to a computer",
             ),
-            ("manage.logout", "Sign out from the phone"),
-            ("manage.remove", "Remove a sign-in or key from the phone"),
-            ("manage.reactivate", "Turn a sign-in back on from the phone"),
-            ("manage.set_plan", "Set a plan from the phone"),
-            (
-                "manage.set_charge_basis",
-                "Set how a key is charged from the phone",
-            ),
-            (
-                "manage.clear_condition",
-                "Clear a sign-in problem from the phone",
-            ),
-            ("manage.revoke_grant", "Remove access from the phone"),
-            (
-                "manage.sync_resolve",
-                "Keep one synced key copy from the phone",
-            ),
+            ("manage.logout", "Sign out of a sign-in"),
+            ("manage.remove", "Remove a sign-in or key"),
+            ("manage.reactivate", "Turn a sign-in back on"),
+            ("manage.set_plan", "Set a plan"),
+            ("manage.set_charge_basis", "Set how a key is charged"),
+            ("manage.clear_condition", "Clear a sign-in problem"),
+            ("manage.revoke_grant", "Remove access to a sign-in or key"),
+            ("manage.sync_resolve", "Keep one synced key copy"),
             (
                 "manage.set_this_computer_only",
-                "Keep a key on one computer by phone",
+                "Keep a key on one computer",
             ),
             (
                 "manage.secret_set_this_computer_only",
-                "Keep a secret on one computer by phone",
+                "Keep a secret on one computer",
             ),
         ]
         .into_iter()

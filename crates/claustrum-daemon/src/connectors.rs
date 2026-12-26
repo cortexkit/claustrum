@@ -5,7 +5,6 @@ use std::sync::Arc;
 
 use credentials_core::{
     catalog::{connector_metadata, CatalogKeyKind, TokenKeyProvider, PROVIDER_CATALOG},
-    federation::ApproverClass,
     fusiform_providers::fusiform_providers,
     plan_detection::{effective_plan, DetectedPlan},
     record::{RecordIdentity, RecordState},
@@ -100,9 +99,9 @@ pub(crate) async fn serve(
         )
         .await;
     }
-    let phone_route = matches!(
+    let paired_device = matches!(
         admin.route_caller(header.channel),
-        crate::federation::RouteCaller::Phone(phone) if phone.class == ApproverClass::Phone
+        crate::federation::RouteCaller::Phone(_)
     );
     let surface = Arc::clone(surface);
     let reply = tokio::task::spawn_blocking(move || {
@@ -112,7 +111,7 @@ pub(crate) async fn serve(
     .unwrap_or(Err(ReadError::StoreError));
     let body = match reply {
         Ok((mut reply, _, holders)) => {
-            if phone_route {
+            if paired_device {
                 let modules = if names_a_module(&reply, &holders) {
                     let deadline =
                         tokio::time::Instant::now() + crate::secret_phone::PHONE_OP_DEADLINE;
@@ -149,8 +148,8 @@ fn permission_ids(reply: &Value) -> impl Iterator<Item = &str> {
 }
 
 /// Give each row `permission_labels`: one `{id, label}` for each id in its
-/// `permissions`, in the same order, labelled as the phone's confirmation names the
-/// permission's holder. Only the phone route's listing carries it.
+/// `permissions`, in the same order, labelled as the confirmation names the permission's
+/// holder. Only the listing on a paired phone's or desktop app's route carries it.
 pub(crate) fn attach_permission_labels(
     reply: &mut Value,
     holders: &BTreeMap<String, PermissionHolder>,

@@ -293,6 +293,10 @@ async fn token_key_rate_accepts_60_mints_and_reopens_at_60000_ms() {
     forced.force_refresh = true;
     get(&store, forced, NOW + 60_000).await.unwrap();
     assert_eq!(mints(&store).len(), 61);
+    // The clock was ahead during those mints and has been set back.
+    let mut forced = request(ID, &incarnation);
+    forced.force_refresh = true;
+    get(&store, forced, NOW - 1).await.unwrap();
 }
 
 #[test]

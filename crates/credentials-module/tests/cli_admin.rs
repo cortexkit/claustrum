@@ -9606,6 +9606,67 @@ fn plan_cli_preflight_refuses_invalid_or_conflicting_tiers_before_key_resolution
     );
 }
 
+#[cfg(unix)]
+#[test]
+fn an_import_of_another_account_asks_on_a_terminal() {
+    for (answer, replaced) in [(&b"y"[..], true), (b"n", false)] {
+        let vault = GrantCliVault::new("import-other-account");
+        vault.bootstrap();
+        let source = vault.root.join("auth.json");
+        std::fs::write(
+            &source,
+            r#"{"refresh":"refresh","access":"opaque","expires":4102444800000}"#,
+        )
+        .unwrap();
+        let id = "oauth:anthropic";
+        let import = |account: &'static str| {
+            [
+                "import",
+                "--source",
+                "opencode",
+                "--id",
+                id,
+                "--json",
+                source.to_str().unwrap(),
+                "--account-id",
+                account,
+                "--email",
+                account,
+            ]
+        };
+        let first = vault.run(&import("anna@example.com"));
+        assert!(
+            first.status.success(),
+            "{}",
+            String::from_utf8_lossy(&first.stderr)
+        );
+        let mut command = cli();
+        command
+            .args(import("ben@example.com"))
+            .arg("--replace")
+            .arg("--data-dir")
+            .arg(&vault.data_dir)
+            .arg("--key-path")
+            .arg(&vault.key_path)
+            .env("TERM", "xterm-256color");
+        let (status, screen) = terminal_cli::run(command, &[("Replace it?", answer, false)]);
+        assert_eq!(status.success(), replaced, "{screen}");
+        let (question, _) = screen.split_once("Replace it?").expect("the question");
+        assert!(
+            question.contains("anna@example.com") && question.contains("ben@example.com"),
+            "{screen}"
+        );
+        let store = open_leased_store(&vault.data_dir, &vault.key_path);
+        let account = store.get(id).unwrap().identity.account_id;
+        let expected = if replaced {
+            "ben@example.com"
+        } else {
+            "anna@example.com"
+        };
+        assert_eq!(account.as_deref(), Some(expected), "{screen}");
+    }
+}
+
 #[test]
 fn plan_cli_import_replace_keeps_same_account_but_clears_a_new_or_removed_account() {
     let vault = GrantCliVault::new("plan-import-replace");

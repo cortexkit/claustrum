@@ -12218,6 +12218,10 @@ applied like v2 and only marks a create. Recorded Desktop samples of these
 operations and of the listings' `this_computer_only` member are in
 `crates/credentials-module/tests/fixtures/this-computer-only-desktop-v1/`.
 
+Offer the move only when the vault that holds the login declares `login-move/v1` in
+`capabilities.provides`. That vault checks the destination before asking the person.
+The capability signals support for moving and cancelling, not permission to move a login.
+
 `admin.login_move` lets another computer
 [hold a login](#moving-a-login-to-another-computer-federationlogin_move_), and renew it, from now on, and
 `admin.login_move_cancel` stops that. Both work the same on `admin.op`, where a refusal is

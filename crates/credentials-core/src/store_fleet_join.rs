@@ -15,6 +15,7 @@ use super::{
     EncryptedStore, FleetRecordTransaction, StoreOpError,
 };
 use crate::store::{
+    federation_store::{read_setting, write_setting_tx},
     read_schema_version, GrantCardFilingOutcome, OpenCard, FLEET_JOIN_SCHEMA_VERSION,
 };
 
@@ -22,6 +23,15 @@ use crate::store::{
 pub const MAX_JOIN_KEEP_AGE_MS: i64 = 14 * 24 * 60 * 60 * 1_000;
 /// The pause after a card that ended without an answer.
 pub const MIN_JOIN_CARD_PAUSE_MS: i64 = 60 * 60 * 1_000;
+
+/// One settings row: the key of a card, and the repositories on it, each with its App, that
+/// were missing from a complete list of their bot while the card was open. A new card starts
+/// without any, because the note then names another card. The permissions that the person
+/// signs don't change.
+const LEFT_OUT_SETTING: &str = "fleet.join_left_out_repos";
+
+/// An App's id and a lower-case `owner/name`.
+type BotRepo = (i64, String);
 
 /// A card that Approvals may show or is about to get.
 macro_rules! open_states {
@@ -221,6 +231,67 @@ fn end(tx: &Transaction<'_>, card_key: &str, now: i64) -> rusqlite::Result<()> {
            ELSE state END WHERE card_key = ?1",
         params![card_key, now],
     )?;
+    Ok(())
+}
+
+/// The repositories that a card asks for.
+fn card_repos(conn: &Connection, card_key: &str) -> rusqlite::Result<BTreeSet<BotRepo>> {
+    conn.prepare(
+        "SELECT CAST(substr(json_extract(r.subject, '$.id'), length('github_app:') + 1) AS INTEGER),
+                lower(substr(json_extract(r.resource, '$.key'), length('github:') + 1))
+           FROM fleet_join_keep k JOIN fleet_join_card_records n USING (record_id)
+           JOIN fleet_grant_rows r ON r.grant_id = k.grant_id AND r.row_key = k.row_key
+          WHERE n.card_key = ?1 AND k.kind = 'bot'",
+    )?
+    .query_map([card_key], |r| Ok((r.get(0)?, r.get(1)?)))?
+    .collect()
+}
+
+/// The repositories of this card that a list has left out.
+fn left_out(conn: &Connection, card_key: &str) -> rusqlite::Result<BTreeSet<BotRepo>> {
+    let Some(note) = read_setting(conn, LEFT_OUT_SETTING)? else {
+        return Ok(BTreeSet::new());
+    };
+    let (noted, repos): (String, BTreeSet<BotRepo>) =
+        serde_json::from_str(&note).map_err(json_error)?;
+    Ok(if noted == card_key {
+        repos
+    } else {
+        BTreeSet::new()
+    })
+}
+
+/// Note the repositories of an App on the open card that are missing from its bot's complete
+/// list. A list without a repository clears a no to it, and the person may have said no before
+/// that list came, although the vault reads the answer only later.
+pub(in crate::store) fn note_left_out(
+    tx: &Transaction<'_>,
+    app_id: i64,
+    is_listed: impl Fn(&str) -> bool,
+) -> rusqlite::Result<()> {
+    let card: Option<String> = tx
+        .query_row(
+            concat!(
+                "SELECT card_key FROM fleet_join_cards WHERE state IN ",
+                open_states!()
+            ),
+            [],
+            |r| r.get(0),
+        )
+        .optional()?;
+    let Some(card) = card else {
+        return Ok(());
+    };
+    let mut repos = left_out(tx, &card)?;
+    let noted = repos.len();
+    repos.extend(
+        card_repos(tx, &card)?
+            .into_iter()
+            .filter(|(app, repo)| *app == app_id && !is_listed(repo)),
+    );
+    if repos.len() > noted {
+        write_setting_tx(tx, LEFT_OUT_SETTING, &encode(&(card, repos))?)?;
+    }
     Ok(())
 }
 
@@ -762,7 +833,8 @@ pub(in crate::store) fn feed_needed(conn: &Connection, now: i64) -> rusqlite::Re
 
 /// Follow the card in the transaction that applies the feed page. A yes grants nothing here:
 /// each record counts only when its signed container passes the guard. A no is remembered
-/// for a bot's repositories like any other no; a key is asked for at its next use.
+/// for the bots' repositories that no list has left out since the card was made, like any
+/// other no; a key is asked for at its next use.
 pub(in crate::store) fn observe_feed_record(
     tx: &Transaction<'_>,
     record: &Value,
@@ -823,15 +895,13 @@ pub(in crate::store) fn observe_feed_record(
         }
         "expired" => expire(tx, &card_key, "expired", now)?,
         "declined" => {
-            tx.execute(
-                "INSERT OR IGNORE INTO bot_grant_declined_repos (app_id, repo)
-                 SELECT CAST(substr(json_extract(r.subject, '$.id'), length('github_app:') + 1) AS INTEGER),
-                        lower(substr(json_extract(r.resource, '$.key'), length('github:') + 1))
-                   FROM fleet_join_keep k JOIN fleet_join_card_records n USING (record_id)
-                   JOIN fleet_grant_rows r ON r.grant_id = k.grant_id AND r.row_key = k.row_key
-                  WHERE n.card_key = ?1 AND k.kind = 'bot'",
-                [&card_key],
-            )?;
+            let left_out = left_out(tx, &card_key)?;
+            for (app_id, repo) in card_repos(tx, &card_key)?.difference(&left_out) {
+                tx.execute(
+                    "INSERT OR IGNORE INTO bot_grant_declined_repos (app_id, repo) VALUES (?1, ?2)",
+                    params![app_id, repo],
+                )?;
+            }
             cancel_records(tx, &card_key, now)?;
             tx.execute(
                 "DELETE FROM fleet_join_keep WHERE record_id IN

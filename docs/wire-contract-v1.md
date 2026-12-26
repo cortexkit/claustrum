@@ -9707,9 +9707,10 @@ asked singly in the meantime are withdrawn when this card is made. If something 
 card ends, the vault withdraws the card and files a new one for the rest.
 
 **The answer.** A yes counts when the signed records arrive. A no puts the repositories on
-the bots' declined lists; a key is asked for at its next use. Without an answer, or if
-Approvals refuses the card, a new card follows an hour later at the earliest. Fourteen days
-after the join the list is deleted.
+the bots' declined lists, except those that a [`manifest.propose_bindings`](#one-card-for-each-bot)
+list of their bot has left out since the card was made; a key is asked for at its next use.
+Without an answer, or if Approvals refuses the card, a new card follows an hour later at the
+earliest. Fourteen days after the join its list is deleted.
 
 **Joining again.** If the computer goes back to the former fleet, its permissions count
 again and the card is withdrawn; a late yes gets `keep_existing_not_covered`. On a join of a

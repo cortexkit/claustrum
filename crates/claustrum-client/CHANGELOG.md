@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.26.0
+## 0.26.0 (not published yet)
 
 - Calls through one `with_consumer` resolver no longer wait for each other's answers. They
   overlap as far as the route's credit allows. A resolver made with `new` still sends one

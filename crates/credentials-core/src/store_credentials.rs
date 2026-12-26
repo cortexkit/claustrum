@@ -2979,10 +2979,10 @@ impl EncryptedStore {
         Ok(changed)
     }
 
-    /// Mark a record `needs_reauth` but RETAIN its refresh intent, as vaults up to v0.6.0 did
-    /// at a start that could not check the login. The vault itself writes this state no more,
-    /// but a store can still hold it.
-    #[cfg(any(test, feature = "test-support"))]
+    /// Mark a record `needs_reauth` but RETAIN its refresh intent. Used by
+    /// reconciliation when a non-mutating validity check could not be run (transient
+    /// network): the record fails closed now, but the surviving intent lets a later
+    /// retry re-check and restore the credential without a forced re-login.
     pub fn mark_needs_reauth_retaining_intent(
         &self,
         credential_id: &str,

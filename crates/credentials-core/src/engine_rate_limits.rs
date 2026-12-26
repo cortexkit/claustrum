@@ -1,25 +1,21 @@
 //! Which logins aren't renewed for a while because their provider answered the last renewal
-//! with 429 (too many requests), and how long the provider asked to wait. Or because the vault
-//! stopped in the middle of their last renewal.
+//! with 429 (too many requests), and how long the provider asked to wait.
 //!
-//! The pauses are kept in memory only. After a restart the vault asks the provider once more,
-//! but not sooner than [`UNNAMED_PAUSE_MS`] after a renewal that its own stop interrupted: a
-//! vault that stops at every renewal and is started again must not flood the provider.
+//! The pauses are kept in memory only: after a restart the vault asks the provider once more.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use async_trait::async_trait;
 
-use super::{renewals::RenewedRow, RetryableRefusal};
+use super::renewals::RenewedRow;
 use crate::http::MAX_RESPONSE_BODY_BYTES;
 use crate::refresh_adapters::{
     BoundedHttpResponse, HttpProbeResponse, HttpResponse, HttpTransport, OAuthDiscoveryResponse,
     RefreshError,
 };
 
-/// The pause when the provider names no time, or one that is already over, and after a renewal
-/// that the vault's own stop interrupted.
+/// The pause when the provider names no time, or one that is already over.
 const UNNAMED_PAUSE_MS: i64 = 30_000;
 
 /// The longest pause. Reads of a login whose token has ended fail until the pause is over,
@@ -39,8 +35,6 @@ struct Pause {
     row: RenewedRow,
     from_ms: i64,
     until_ms: i64,
-    /// What a read is told that has to wait.
-    refusal: RetryableRefusal,
 }
 
 impl Pause {
@@ -64,30 +58,6 @@ impl RateLimits {
         now_ms: i64,
         retry_after_ms: Option<u64>,
     ) {
-        let lasts_ms = pause_ms(retry_after_ms);
-        self.insert(
-            credential_id,
-            row,
-            now_ms,
-            lasts_ms,
-            RetryableRefusal::Status(429),
-        );
-    }
-
-    /// The renewal of `row` that began at `began_ms` was interrupted by the vault's own stop.
-    pub(super) fn pause_after_stop(&self, credential_id: &str, row: RenewedRow, began_ms: i64) {
-        let lost = RetryableRefusal::Transport;
-        self.insert(credential_id, row, began_ms, UNNAMED_PAUSE_MS, lost);
-    }
-
-    fn insert(
-        &self,
-        credential_id: &str,
-        row: RenewedRow,
-        now_ms: i64,
-        lasts_ms: i64,
-        refusal: RetryableRefusal,
-    ) {
         let mut pauses = self.0.lock().unwrap_or_else(|p| p.into_inner());
         // Only what is over. Another login's pause can start later than `now_ms`, because
         // its renewal read the clock after this one did and took the map first.
@@ -97,27 +67,20 @@ impl RateLimits {
             Pause {
                 row,
                 from_ms: now_ms,
-                until_ms: now_ms.saturating_add(lasts_ms),
-                refusal,
+                until_ms: now_ms.saturating_add(pause_ms(retry_after_ms)),
             },
         );
     }
 
-    /// The refusal for a renewal of exactly `row` if it has to wait. A pause that is found
-    /// ended is forgotten, so a clock that is set back and then right again can't bring it
-    /// back.
-    pub(super) fn holds_back(
-        &self,
-        credential_id: &str,
-        row: &RenewedRow,
-        now_ms: i64,
-    ) -> Option<RetryableRefusal> {
+    /// Whether a renewal of exactly `row` has to wait. A pause that is found ended is
+    /// forgotten, so a clock that is set back and then right again can't bring it back.
+    pub(super) fn holds_back(&self, credential_id: &str, row: &RenewedRow, now_ms: i64) -> bool {
         let mut pauses = self.0.lock().unwrap_or_else(|p| p.into_inner());
-        let pause = pauses
-            .get(credential_id)
-            .filter(|pause| pause.row == *row)?;
-        let held = pause.covers(now_ms).then_some(pause.refusal);
-        if held.is_none() {
+        let Some(pause) = pauses.get(credential_id).filter(|pause| pause.row == *row) else {
+            return false;
+        };
+        let held = pause.covers(now_ms);
+        if !held {
             pauses.remove(credential_id);
         }
         held
@@ -275,12 +238,6 @@ impl HttpTransport for RenewalHttp {
 mod tests {
     use super::*;
 
-    impl RateLimits {
-        fn is_held(&self, credential_id: &str, row: &RenewedRow, now_ms: i64) -> bool {
-            self.holds_back(credential_id, row, now_ms).is_some()
-        }
-    }
-
     const LOGIN: &str = "oauth:example";
     const NOW: i64 = 1_000_000;
 
@@ -306,7 +263,7 @@ mod tests {
         ] {
             let limits = RateLimits::default();
             limits.pause(LOGIN, row("first", 3), NOW, named);
-            let held = |at_ms| limits.is_held(LOGIN, &row("first", 3), at_ms);
+            let held = |at_ms| limits.holds_back(LOGIN, &row("first", 3), at_ms);
             assert!(held(NOW), "{named:?}");
             assert!(held(NOW + lasts_ms - 1), "{named:?}");
             assert!(!held(NOW + lasts_ms), "{named:?}");
@@ -317,8 +274,8 @@ mod tests {
     fn a_renewal_pause_that_a_clock_set_back_has_ended_does_not_come_back() {
         let limits = RateLimits::default();
         limits.pause(LOGIN, row("first", 3), NOW, None);
-        assert!(!limits.is_held(LOGIN, &row("first", 3), NOW - 1));
-        assert!(!limits.is_held(LOGIN, &row("first", 3), NOW));
+        assert!(!limits.holds_back(LOGIN, &row("first", 3), NOW - 1));
+        assert!(!limits.holds_back(LOGIN, &row("first", 3), NOW));
     }
 
     /// Two logins are refused at almost the same time. The one that read the clock first
@@ -328,17 +285,17 @@ mod tests {
         let limits = RateLimits::default();
         limits.pause("oauth:other", row("other", 1), NOW + 1, None);
         limits.pause(LOGIN, row("first", 3), NOW, None);
-        assert!(limits.is_held("oauth:other", &row("other", 1), NOW + 2));
-        assert!(limits.is_held(LOGIN, &row("first", 3), NOW + 2));
+        assert!(limits.holds_back("oauth:other", &row("other", 1), NOW + 2));
+        assert!(limits.holds_back(LOGIN, &row("first", 3), NOW + 2));
     }
 
     #[test]
     fn a_renewal_pause_belongs_to_one_stored_row_and_is_dropped_when_it_is_over() {
         let limits = RateLimits::default();
         limits.pause(LOGIN, row("first", 3), NOW, Some(1_000));
-        assert!(!limits.is_held(LOGIN, &row("first", 4), NOW));
-        assert!(!limits.is_held(LOGIN, &row("second", 3), NOW));
-        assert!(!limits.is_held("oauth:other", &row("first", 3), NOW));
+        assert!(!limits.holds_back(LOGIN, &row("first", 4), NOW));
+        assert!(!limits.holds_back(LOGIN, &row("second", 3), NOW));
+        assert!(!limits.holds_back("oauth:other", &row("first", 3), NOW));
 
         limits.pause("oauth:other", row("other", 1), NOW + 1_000, None);
         assert_eq!(limits.0.lock().unwrap().len(), 1);

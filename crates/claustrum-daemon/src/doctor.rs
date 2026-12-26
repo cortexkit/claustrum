@@ -446,7 +446,7 @@ fn inspect_tables(conn: &Connection, findings: &mut Vec<Finding>) -> rusqlite::R
     if has_table(conn, "refresh_intent")? {
         if let Some(evidence) = login_evidence(conn, "refresh_intent", "1")? {
             findings.push(sign_in_finding("refresh.intent_left",
-                "A sign-in was being renewed when the vault stopped. The vault tries again at its next start. If ck auth status asks for a new sign-in after that, run the command shown.", evidence));
+                "A sign-in was being renewed when the vault stopped, so it will need signing in again. Run the command shown.", evidence));
         }
     }
     Ok(())

@@ -1281,9 +1281,10 @@ async fn real_daemon_malformed_request_is_typed_error_not_crash() {
 /// ran reconciliation would pass it. This is the arm that drives the real binary.
 ///
 /// Offline by construction, which is what keeps it cheap: reconciliation never calls
-/// the rotating refresh endpoint. The intent names another refresh token than the stored
-/// one, which is the one case that a start decides by itself for every login: `needs_reauth`
-/// with reason `hash_mismatch`, and no provider is contacted.
+/// the rotating refresh endpoint, and the optional `non_mutating_check` is a trait
+/// default returning `None` that no shipped adapter overrides. So a dangling intent
+/// resolves to `needs_reauth` with reason `no_validity_check` and no provider is
+/// contacted.
 ///
 /// ACCEPTANCE: delete the `record_reconciliation_reasons` call from `build_surface`
 /// and this test must fail. If it still passes, it is proving the function rather
@@ -1324,8 +1325,9 @@ async fn real_daemon_boot_gate_records_why_a_dangling_intent_forced_reauth() {
         // verb writes one, so the seed opens the store directly — this closure runs
         // BEFORE the supervisor spawns, so the single-writer lease is free.
         //
-        // The hash must NOT match the stored refresh token. With the matching one, the start
-        // only clears the intent and leaves the login to its next read.
+        // The hash must MATCH the stored refresh token: a mismatch takes the
+        // corruption-guard branch and yields `hash_mismatch` instead of the
+        // ordinary interrupted-rotation reason this test is about.
         let descriptor = StorageDescriptor {
             module_id: credentials_core::contract::MODULE_ID.into(),
             storage_namespace: credentials_core::contract::STORAGE_NAMESPACE.into(),
@@ -1353,7 +1355,7 @@ async fn real_daemon_boot_gate_records_why_a_dangling_intent_forced_reauth() {
             .open_intent(
                 "opencode:anthropic",
                 1,
-                &credentials_core::store::refresh_token_hash("an-earlier-refresh-NOT-REAL"),
+                &credentials_core::store::refresh_token_hash(FAKE_REFRESH),
             )
             .expect("seed a dangling intent");
 
@@ -1412,7 +1414,7 @@ async fn real_daemon_boot_gate_records_why_a_dangling_intent_forced_reauth() {
     assert_eq!(boot.credential_id, "opencode:anthropic");
     assert_eq!(
         boot.detail.as_deref(),
-        Some("hash_mismatch"),
+        Some("no_validity_check"),
         "the reason must name the CAUSE -- the audit chain's entry for this is a \
          generic invalidate that cannot distinguish it from any other"
     );

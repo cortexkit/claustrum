@@ -1030,8 +1030,7 @@ pub enum SetProvidersMode {
 /// for a credential, written before the provider's rotating endpoint is called and
 /// cleared in the same transaction that commits the new tokens. A row that
 /// survives a restart marks an INDETERMINATE refresh (the provider may or may not
-/// have rotated) that startup reconciliation clears, so that the next read asks the
-/// provider.
+/// have rotated) that startup reconciliation resolves fail-safe.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RefreshIntent {
     /// The credential being refreshed.

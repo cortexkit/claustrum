@@ -161,9 +161,11 @@ async fn failed_commit_blocks_next_read(expires_at_ms: i64) {
     ));
     assert_eq!(adapter.0.load(Ordering::SeqCst), 1);
     assert_eq!(store.list_intents().unwrap().len(), 1);
-    // Only the next start clears the intent, and leaves the verdict to the provider.
     engine.reconcile().await.unwrap();
-    assert_eq!(store.get("oauth:test").unwrap().record_version, 1);
+    assert!(matches!(
+        store.get("oauth:test"),
+        Err(StoreOpError::NeedsReauth)
+    ));
     assert!(store.list_intents().unwrap().is_empty());
     assert_eq!(adapter.0.load(Ordering::SeqCst), 1);
 }

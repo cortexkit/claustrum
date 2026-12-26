@@ -1,7 +1,7 @@
 //! Engine conformance tests: single-flight, refresh-on-read, the reconciliation
 //! decision table, ADD-1 (admin clears intent), and the lease-handover convergence
 //! property (a fenced commit leaves the same durable state as a kill-9, and
-//! reconciliation leaves both to the next read with the staged token never
+//! reconciliation resolves it to `needs_reauth` with the staged token never
 //! visible). The REAL kill-9 SIGKILL harness lives in a separate, feature-gated
 //! integration test; this file proves the logic deterministically in-process.
 
@@ -2297,115 +2297,38 @@ async fn reactivating_a_genuinely_dead_credential_returns_it_to_needs_reauth() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
-/// A store whose vault died in the middle of a renewal, and when that renewal began.
-fn store_with_an_interrupted_renewal(
-    descriptor: &StorageDescriptor,
-    record: &VaultRecord,
-) -> (EncryptedStore, i64) {
-    let store = open_store(descriptor, 4);
-    store.create("id", record).unwrap();
-    let oauth = record.oauth.as_ref().unwrap();
-    let old_hash = crate::store::refresh_token_hash(oauth.refresh_token.expose());
-    // Open an intent and DON'T commit (simulates a crash before txn2).
+#[tokio::test]
+async fn reconcile_dangling_intent_no_check_is_needs_reauth() {
+    // The kill-9 LOGIC equivalent: an intent that survived (txn1 committed, txn2
+    // never ran). With no non-mutating check, reconciliation resolves needs_reauth
+    // and the old token is never served.
+    let (root, d) = tmp_descriptor();
+    let store = open_store(&d, 4);
+    let rec = stale_oauth_record();
+    store.create("id", &rec).unwrap();
+    // Open an intent and DON'T commit (simulates crash before txn2).
+    let old_hash = crate::store::refresh_token_hash(rec.oauth.unwrap().refresh_token.expose());
     store.open_intent("id", 1, &old_hash).unwrap();
-    let began_ms = store.read_intent("id").unwrap().unwrap().started_at_ms;
-    (store, began_ms)
-}
+    let (eng, _calls) = engine(store, StubAdapter::new("stub"));
 
-#[tokio::test]
-async fn an_interrupted_renewal_is_tried_once_more_and_only_the_provider_ends_the_login() {
-    for refused in [false, true] {
-        let (_root, d) = tmp_descriptor();
-        let (store, began_ms) = store_with_an_interrupted_renewal(&d, &stale_oauth_record());
-        let mut adapter = StubAdapter::new("stub");
-        adapter.fail = refused.then_some("invalid_grant");
-        let (eng, calls) = engine(store, adapter);
-        let eng = eng.with_clock(Arc::new(move || began_ms + 30_000));
-
-        let outcomes = eng.reconcile().await.expect("reconcile");
-        assert!(
-            matches!(&outcomes[..], [Reconciliation::LeftToNextRead { credential_id }] if credential_id == "id"),
-            "{outcomes:?}"
-        );
-        assert_eq!(calls.load(Ordering::SeqCst), 0, "the start asks nobody");
-        assert_eq!(eng.store().read_intent("id").unwrap(), None);
-        assert_eq!(
-            eng.store().meta("id").unwrap().state,
-            crate::store::RecordState::Active
-        );
-        let events = eng.store().recent_auth_events(10).unwrap();
-        let details: Vec<_> = events
-            .iter()
-            .map(|event| (event.kind.as_str(), event.detail.as_deref()))
-            .collect();
-        assert_eq!(details, [("refresh_failed", Some("interrupted"))]);
-
-        let read = eng.get("id", None, false).await;
-        assert_eq!(calls.load(Ordering::SeqCst), 1);
-        if refused {
-            assert!(matches!(
-                read,
-                Err(EngineError::RefreshFailed(RefreshError::InvalidGrant(_)))
-            ));
-            assert!(matches!(
-                eng.get("id", None, false).await,
-                Err(EngineError::Store(StoreOpError::NeedsReauth))
-            ));
-            assert_eq!(calls.load(Ordering::SeqCst), 1, "a refusal is final");
-        } else {
-            assert_eq!(read.unwrap().record_version, 2);
+    let outcomes = eng.reconcile().await.expect("reconcile");
+    assert_eq!(outcomes.len(), 1);
+    assert!(matches!(
+        &outcomes[0],
+        Reconciliation::NeedsReauth {
+            reason: ReauthReason::NoValidityCheck,
+            ..
         }
+    ));
+    match eng.store().get("id") {
+        Err(StoreOpError::NeedsReauth) => {}
+        other => panic!("expected NeedsReauth after reconcile, got {other:?}"),
     }
-}
-
-/// A vault that is started again and again and dies in every renewal must not flood the
-/// provider.
-#[tokio::test]
-async fn starts_that_each_die_in_the_renewal_ask_the_provider_every_30_seconds_at_most() {
-    let (_root, d) = tmp_descriptor();
-    let record = stale_oauth_record();
-    let (store, _) = store_with_an_interrupted_renewal(&d, &record);
-    let store = Arc::new(store);
-    let hash =
-        crate::store::refresh_token_hash(record.oauth.as_ref().unwrap().refresh_token.expose());
-    for start in 0..3 {
-        store.open_intent("id", 1, &hash).unwrap();
-        let began_ms = store.read_intent("id").unwrap().unwrap().started_at_ms;
-        let mut adapter = StubAdapter::new("stub");
-        adapter.fail = Some("transport");
-        let calls = adapter.calls.clone();
-        let now = Arc::new(AtomicI64::new(began_ms));
-        let clock = Arc::clone(&now);
-        let eng = RefreshEngine::new(store.clone(), vec![Arc::new(adapter)], Arc::new(NoHttp))
-            .with_clock(Arc::new(move || clock.load(Ordering::SeqCst)));
-        eng.reconcile().await.unwrap();
-        for after_ms in [0, 29_999] {
-            now.store(began_ms + after_ms, Ordering::SeqCst);
-            let read = eng.get("id", None, false).await;
-            assert!(
-                matches!(
-                    read,
-                    Err(EngineError::RefreshFailed(RefreshError::Transport(_)))
-                ),
-                "start {start}: {read:?}"
-            );
-            assert_eq!(calls.load(Ordering::SeqCst), 0, "start {start}");
-        }
-        now.store(began_ms + 30_000, Ordering::SeqCst);
-        eng.get("id", None, false).await.unwrap_err();
-        assert_eq!(calls.load(Ordering::SeqCst), 1, "start {start}");
-    }
-}
-
-#[tokio::test]
-async fn a_token_that_is_still_good_is_served_at_once_after_an_interrupted_renewal() {
-    let (_root, d) = tmp_descriptor();
-    let (store, began_ms) = store_with_an_interrupted_renewal(&d, &unexpired_oauth_record());
-    let (eng, calls) = engine(store, StubAdapter::new("stub"));
-    let eng = eng.with_clock(Arc::new(move || began_ms));
-    eng.reconcile().await.unwrap();
-    assert_eq!(eng.get("id", None, false).await.unwrap().record_version, 1);
-    assert_eq!(calls.load(Ordering::SeqCst), 0);
+    assert!(
+        eng.store().read_intent("id").unwrap().is_none(),
+        "intent cleared"
+    );
+    let _ = std::fs::remove_dir_all(&root);
 }
 
 #[tokio::test]
@@ -2433,36 +2356,42 @@ async fn reconcile_with_valid_check_clears_intent_and_keeps_active() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
-/// Vaults up to v0.6.0 parked a login as `needs_reauth` when they couldn't check it at the
-/// start, and kept the intent.
 #[tokio::test]
-async fn reconcile_restores_a_parked_login_also_when_it_still_can_not_be_checked() {
-    for (check, checked) in [(Ok(ValidityOutcome::Valid), true), (Err(()), false)] {
-        let (_root, descriptor) = tmp_descriptor();
-        let (store, _) = store_with_an_interrupted_renewal(&descriptor, &stale_oauth_record());
-        store.mark_needs_reauth_retaining_intent("id").unwrap();
-        assert!(matches!(store.get("id"), Err(StoreOpError::NeedsReauth)));
+async fn reconcile_retries_a_retained_intent_and_restores_a_proven_valid_record() {
+    let (_root, descriptor) = tmp_descriptor();
+    let store = Arc::new(open_store(&descriptor, 28));
+    let id = "oauth:stub";
+    let record = stale_oauth_record();
+    store.create(id, &record).unwrap();
+    let hash =
+        crate::store::refresh_token_hash(record.oauth.as_ref().unwrap().refresh_token.expose());
+    store.open_intent(id, 1, &hash).unwrap();
 
-        let mut adapter = StubAdapter::new("stub");
-        adapter.check = Some(check);
-        let (eng, calls) = engine(store, adapter);
-        let outcomes = eng.reconcile().await.unwrap();
-        assert!(
-            match outcomes.as_slice() {
-                [Reconciliation::ClearedValid { .. }] => checked,
-                [Reconciliation::LeftToNextRead { .. }] => !checked,
-                _ => false,
-            },
-            "{outcomes:?}"
-        );
-        assert_eq!(eng.store().read_intent("id").unwrap(), None);
-        assert_eq!(eng.store().get("id").unwrap().record_version, 1);
-        assert_eq!(
-            calls.load(Ordering::SeqCst),
-            0,
-            "reconciliation never exchanges tokens"
-        );
-    }
+    let mut adapter = StubAdapter::new("stub");
+    adapter.check = Some(Err(()));
+    let first = RefreshEngine::new(store.clone(), vec![Arc::new(adapter)], Arc::new(NoHttp));
+    assert!(matches!(
+        first.reconcile().await.unwrap().as_slice(),
+        [Reconciliation::Retained { .. }]
+    ));
+    assert!(matches!(store.get(id), Err(StoreOpError::NeedsReauth)));
+    assert!(store.read_intent(id).unwrap().is_some());
+
+    let mut adapter = StubAdapter::new("stub");
+    adapter.check = Some(Ok(ValidityOutcome::Valid));
+    let calls = adapter.calls.clone();
+    let second = RefreshEngine::new(store.clone(), vec![Arc::new(adapter)], Arc::new(NoHttp));
+    assert!(matches!(
+        second.reconcile().await.unwrap().as_slice(),
+        [Reconciliation::ClearedValid { .. }]
+    ));
+    assert!(store.read_intent(id).unwrap().is_none());
+    assert_eq!(store.get(id).unwrap().record_version, 1);
+    assert_eq!(
+        calls.load(Ordering::SeqCst),
+        0,
+        "reconciliation never exchanges tokens"
+    );
 }
 
 #[tokio::test]
@@ -2588,11 +2517,11 @@ async fn admin_overwrite_clears_dangling_intent() {
 }
 
 #[tokio::test]
-async fn lease_handover_fences_commit_and_converges_with_a_crash() {
+async fn lease_handover_fences_commit_and_converges_to_needs_reauth() {
     // The convergence property, in-process: a refresh whose commit is fenced by a
     // newer lease holder leaves EXACTLY the same durable state as a kill-9 before
-    // txn2 — a dangling intent + the OLD tokens — and reconciliation leaves it to the next
-    // read, with the staged (refreshed) token NEVER visible.
+    // txn2 — a dangling intent + the OLD tokens — and reconciliation resolves it to
+    // needs_reauth with the staged (refreshed) token NEVER visible.
     let (root, d) = tmp_descriptor();
     let store = open_store(&d, 8); // store holds epoch 1
     let rec = stale_oauth_record();
@@ -2650,9 +2579,10 @@ async fn lease_handover_fences_commit_and_converges_with_a_crash() {
         "staged token NOT visible"
     );
 
-    // Reconciliation resolves it identically to the crash case, with the staged token
-    // provably never served. (Reconcile writes go through the fence too, which is at epoch
-    // 999 here; model the NEW owner by re-opening at the real next epoch.)
+    // Reconciliation resolves it identically to the crash case: needs_reauth, staged
+    // token provably never served. (Reconcile writes go through the fence too, but
+    // the resolution path uses invalidate which is fenced at epoch 999 here; model
+    // the NEW owner by re-opening at the real next epoch.)
     drop(store);
     // Reset the fence to a sane value the reopened store's epoch will exceed: the
     // real lease bump gives epoch 2, but we left 999. Reopen and reconcile under a
@@ -2667,13 +2597,16 @@ async fn lease_handover_fences_commit_and_converges_with_a_crash() {
     let outcomes = eng.reconcile().await.expect("reconcile");
     assert!(matches!(
         &outcomes[0],
-        Reconciliation::LeftToNextRead { .. }
+        Reconciliation::NeedsReauth {
+            reason: ReauthReason::NoValidityCheck,
+            ..
+        }
     ));
+    match eng.store().get("id") {
+        Err(StoreOpError::NeedsReauth) => {}
+        other => panic!("expected NeedsReauth, got {other:?}"),
+    }
     // The staged token was never, at any point, visible.
-    assert_eq!(
-        eng.store().get("id").unwrap().payload.expose(),
-        b"old-access"
-    );
     let _ = std::fs::remove_dir_all(&root);
 }
 
@@ -2882,12 +2815,7 @@ async fn a_store_from_before_the_vault_noted_the_provider_is_right_for_every_rea
             );
         }
     }
-    // The refused reads wrote nothing: the clock may be wrong.
-    let read = eng.store().health_snapshot_at(END);
-    assert_eq!(read.needs_reauth_ids, ended.needs_reauth_ids);
-    // Once a provider has refused the login whose id is wrong, health names it as well. Its
-    // advice still names no provider.
-    eng.store().invalidate("oauth:anthropic:work").unwrap();
+    // The read also ended the login whose id is wrong. Its advice still names no provider.
     let read = eng.store().health_snapshot_at(END);
     assert_eq!(
         read.needs_reauth_ids,
@@ -3064,12 +2992,12 @@ async fn long_lived_anthropic_reconciles_old_intent_without_adapter_check() {
     let outcomes = eng.reconcile().await.unwrap();
     assert!(matches!(
         outcomes.as_slice(),
-        [Reconciliation::LeftToNextRead { .. }]
+        [Reconciliation::NeedsReauth {
+            reason: ReauthReason::NoValidityCheck,
+            ..
+        }]
     ));
     assert!(eng.store().read_intent("id").unwrap().is_none());
-    // Nothing renews such a login, so there is no failed renewal to record.
-    assert!(eng.store().recent_auth_events(10).unwrap().is_empty());
-    assert_eq!(eng.get("id", None, false).await.unwrap(), record);
 }
 
 #[tokio::test]

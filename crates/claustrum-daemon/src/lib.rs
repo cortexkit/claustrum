@@ -1489,11 +1489,13 @@ async fn build_surface(
 
     // THE BOOT GATE: resolve every dangling intent before serving any read.
     //
-    // Each `NeedsReauth` outcome names WHY a credential was forced to needs_reauth, and
-    // that reason is otherwise unrecoverable: the store's audit entry is a generic
-    // `invalidate` from actor `vault`, and only the corruption-guard arm writes a
-    // distinguishing alarm. So an operator asking why a credential needed re-login after a
-    // crash gets no answer unless the reason is recorded here.
+    // Each outcome names WHY a credential was forced to needs_reauth, and that reason
+    // is otherwise unrecoverable: the store's audit entry for these is a generic
+    // `invalidate` from actor `vault`, identical whether the adapter had no validity
+    // check, ran one and it failed, or the record could not be read. Only the
+    // corruption-guard arm writes a distinguishing alarm. So an operator asking why a
+    // credential needed re-login after a crash gets no answer unless the reason is
+    // recorded here.
     //
     // Written to `auth_events` rather than the chain: the chain already holds the
     // authoritative invalidate, and this is the explanation, which is exactly the
@@ -5920,7 +5922,7 @@ mod tests {
 
     /// Boot reconciliation's REASON survives as a durable row.
     ///
-    /// The engine already returns why a dangling intent forced `needs_reauth`, and
+    /// The engine already returns why each dangling intent forced `needs_reauth`, and
     /// its own tests assert that. What was missing is that the module DISCARDED the
     /// value: the store's audit entry for these is a generic `invalidate` from actor
     /// `vault`, identical across every cause, so after a crash an operator could see
@@ -5948,8 +5950,7 @@ mod tests {
             b"payload".to_vec(),
         );
         store.create("apikey:crashed", &record).expect("create");
-        // The refresh token was replaced without clearing the intent.
-        let hash = credentials_core::store::refresh_token_hash("an earlier one");
+        let hash = credentials_core::store::refresh_token_hash("rt");
         store
             .open_intent("apikey:crashed", 1, &hash)
             .expect("open intent");
@@ -5970,7 +5971,7 @@ mod tests {
         assert_eq!(events[0].kind, "reconcile_needs_reauth");
         assert_eq!(
             events[0].detail.as_deref(),
-            Some("hash_mismatch"),
+            Some("no_validity_check"),
             "the row must carry WHY, which is the whole point -- the audit chain's \
              entry for this is a generic invalidate that cannot distinguish causes"
         );

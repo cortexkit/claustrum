@@ -98,10 +98,6 @@ An unresolved refresh intent prevents reads with
 `needs_reauth`/`auth_required`: a storage failure after rotation must not cause the old
 refresh token to be sent again, even if its access token is still fresh. Reconciliation
 or an operator replacement must resolve that intent before the credential is served.
-Reconciliation runs at each start of the vault. It clears the intent of a renewal that nobody
-knows the end of and leaves the login `active`: the next read that needs a new token renews
-once, and the provider's answer decides. Within 30 seconds after the interrupted renewal
-began, such a read answers `refresh_failed`/`transient` without asking the provider.
 The vault first tries to save the new tokens for up to 10 seconds; reads of that
 credential wait. `credential.status` then agrees with reads: it answers `ready: false`
 with `needs_reauth`. While a renewal is still running, its intent doesn't change status.

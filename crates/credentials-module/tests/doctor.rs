@@ -614,7 +614,7 @@ fn refresh_intent_left_lists_the_real_login_command() {
     drop(conn);
     let output = vault.check(Mode::Quick);
     let finding = get(&output, "refresh.intent_left", Severity::Warning);
-    assert_eq!(finding.summary(), "A sign-in was being renewed when the vault stopped. The vault tries again at its next start. If ck auth status asks for a new sign-in after that, run the command shown.");
+    assert_eq!(finding.summary(), "A sign-in was being renewed when the vault stopped, so it will need signing in again. Run the command shown.");
     assert_eq!(finding.evidence()[0].name(), "command_1");
     assert_eq!(
         finding.evidence()[0].value(),

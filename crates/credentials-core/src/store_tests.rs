@@ -3784,7 +3784,7 @@ fn confirming_a_refresh_intent_requires_the_same_marker_and_record() {
         ("record version", current.clone(), incarnation.as_str(), 2),
     ];
     for (guard, checked, incarnation, version) in cases {
-        let result = store.settle_refresh_intent(&checked, incarnation, version);
+        let result = store.confirm_refresh_intent_valid(&checked, incarnation, version);
         assert!(
             matches!(result, Err(StoreOpError::CasMismatch)),
             "{guard}: {result:?}"
@@ -3797,7 +3797,7 @@ fn confirming_a_refresh_intent_requires_the_same_marker_and_record() {
     }
     store.mark_needs_reauth_retaining_intent(id).unwrap();
     store
-        .settle_refresh_intent(&current, &incarnation, 1)
+        .confirm_refresh_intent_valid(&current, &incarnation, 1)
         .unwrap();
     assert_eq!(store.read_intent(id).unwrap(), None);
     assert_eq!(store.meta(id).unwrap().state, RecordState::Active);
@@ -3814,7 +3814,7 @@ fn confirming_a_refresh_intent_refuses_a_retired_record() {
         .unwrap();
     store.open_intent(id, 1, "old-hash").unwrap();
     let checked = store.read_intent(id).unwrap().unwrap();
-    let result = store.settle_refresh_intent(&checked, &incarnation, 1);
+    let result = store.confirm_refresh_intent_valid(&checked, &incarnation, 1);
     assert!(matches!(result, Err(StoreOpError::CasMismatch)));
     assert_eq!(store.read_intent(id).unwrap(), Some(checked));
 }

@@ -13,8 +13,8 @@ test-support = ["claustrum-providers/test-support"]
 # Compiles a test-only pre-commit seam INTO the refresh engine: a hook that fires
 # after the intent is durably committed and the new tokens are staged, but BEFORE
 # the commit transaction. The kill-9 conformance harness uses it to park a helper
-# process at exactly that point so a parent test can SIGKILL it and prove that
-# reconciliation leaves the interrupted refresh to the next read. OFF by default —
+# process at exactly that point so a parent test can SIGKILL it and prove
+# reconciliation resolves the interrupted refresh to needs_reauth. OFF by default —
 # the release vault contains no block-before-commit code path at all (zero release
 # surface for a security boundary).
 kill9-test-seam = ["test-support"]

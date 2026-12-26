@@ -222,7 +222,9 @@ class TestParts(unittest.TestCase):
         for path, name in ((CI, 'test'), (RELEASE, 'assets')):
             described = job(path, name)
             # Only a rehearsal builds and tests; a release publishes the packages of a rehearsal.
-            self.assertEqual(described.get('if'), None if path == CI else 'inputs.rehearse')
+            # On master the tests are skipped when the train has just run them; see green-run.py.
+            self.assertEqual(described.get('if'), "${{ !cancelled() && needs.takeover.outputs.run == '' }}"
+                             if path == CI else 'inputs.rehearse')
             self.assertNotIn('continue-on-error', described)
             entries = entries_of(path, name)
             for entry in entries:

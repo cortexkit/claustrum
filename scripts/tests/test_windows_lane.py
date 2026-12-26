@@ -64,7 +64,8 @@ class WindowsLane(unittest.TestCase):
         workflow = module("workflow_gates", "scripts/lib/workflow-gates.py").parse_workflow(
             str(ROOT / ".github/workflows/ci.yml"))
         job = workflow["jobs"]["test"]
-        self.assertNotIn("if", job)
+        # Skipped only on master, when its train has just run the same jobs; see green-run.py.
+        self.assertEqual(job["if"], "${{ !cancelled() && needs.takeover.outputs.run == '' }}")
         self.assertNotIn("continue-on-error", job)
         self.assertEqual(job["strategy"]["fail-fast"], "false")
         steps = job["steps"]

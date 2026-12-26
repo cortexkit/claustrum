@@ -44,10 +44,44 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
+  # A train moves master to the commit that it has just tested. This job looks for that run,
+  # and the tests are skipped when every job of it succeeded. scripts/green-run.py decides
+  # what counts, and what always runs: changes that the caches depend on. When anything is
+  # unclear, everything runs. Only a push to master looks: a train, a pull request, the daily
+  # run and one started by hand test everything. The condition names trains instead of
+  # master, because train-push.sh refuses a workflow with a job that a train can never run.
+  takeover:
+    name: Look for the train's run
+    if: github.event_name == 'push' && !startsWith(github.ref, 'refs/heads/train/')
+    # A failure here says nothing about the code. The run stays green, and everything runs.
+    continue-on-error: true
+    permissions:
+      actions: read
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      run: ${{ steps.look.outputs.run }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          # The whole history, to see what the push changed.
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Look for a complete green run of this commit
+        id: look
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BEFORE: ${{ github.event.before }}
+        run: python3 scripts/green-run.py takeover "$BEFORE" "$GITHUB_SHA"
+
   # Run natively on GitHub-hosted Linux, Windows, and Apple Silicon macOS.
   # The Windows and macOS legs cover OS-specific paths and credential stores.
   test:
     name: Test (${{ matrix.label || matrix.os }})
+    needs: takeover
+    # GitHub skips a job after a skipped one, unless its condition calls a status function.
+    if: ${{ !cancelled() && needs.takeover.outputs.run == '' }}
     # Fork PRs need no secrets. The public subconscious checkout supplies only
     # the e2e daemon and inbound-contract spec; Rust dependencies come from crates.io, and
     # cortexkit-push-seal from the public commons repository.

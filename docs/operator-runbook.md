@@ -236,8 +236,13 @@ self-initialize: run `ck auth bootstrap` before enabling the module, or the daem
 exits with `no master key has been provisioned` (see
 [section 2](#2-bootstrap-the-master-key)).
 
-The CI run for every commit that lands on master (`ci.yml`) runs the native test suites
-on Apple Silicon macOS, Linux x64, and Windows x64.
+Before a commit lands on master, `ci.yml` runs the native test suites for it on Apple
+Silicon macOS, Linux x64, and Windows x64. After the landing, the run on master takes over
+the train's result when every job of it succeeded, and links to it. It runs everything
+itself when the push changes `Cargo.lock`, a `Cargo.toml` or `ci.yml`, and once a day.
+A rehearsal and a release both ask for a run in which every job succeeded, and refuse
+without one. `python3 scripts/green-run.py require <commit>` answers the same question; it
+needs `GITHUB_REPOSITORY=cortexkit/claustrum`.
 A release rehearsal runs the native suites for Linux ARM64 and Windows ARM64.
 
 A release publishes the packages of a rehearsal byte for byte and builds nothing itself:

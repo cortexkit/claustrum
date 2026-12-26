@@ -20,8 +20,8 @@ use super::cli_support::import_detect::{
 use super::media_choice::{MediaChoice, Question};
 use super::{
     attach_import_identity, build_import_record, commit_admin, created_id_is_already_reachable,
-    login_cli, login_id_is_valid, no_covering_grant_note, resolve_store_key, shared_copy_cli,
-    CliError, GlobalArgs, IdentityFlags,
+    credential_cli::imported_claude_note, login_cli, login_id_is_valid, no_covering_grant_note,
+    resolve_store_key, shared_copy_cli, CliError, GlobalArgs, IdentityFlags,
 };
 use credentials_core::admin_ops::{AdminAuditOp, AdminOpBody, ADMIN_OP_SCHEMA_V1};
 
@@ -603,11 +603,13 @@ where
             .payload()
             .expect("selected row payload")
             .as_bytes();
+        let mut claude_note = None;
         let outcome = build_import_record(source, payload, final_id, provider_selection, adapter)
             .map(|(record, imported_email)| {
                 attach_import_identity(record, IdentityFlags::default(), imported_email)
             })
             .and_then(|record| {
+                claude_note = imported_claude_note(final_id, &record);
                 commits.commit(
                     final_id,
                     record,
@@ -618,17 +620,22 @@ where
                 )
             });
         match outcome {
-            Ok(_) => match action {
-                ImportAction::Create => {
-                    println!("{final_id}: stored");
-                    if !created_id_is_already_reachable(global, final_id) {
-                        eprintln!("{}", no_covering_grant_note(final_id));
+            Ok(_) => {
+                match action {
+                    ImportAction::Create => {
+                        println!("{final_id}: stored");
+                        if !created_id_is_already_reachable(global, final_id) {
+                            eprintln!("{}", no_covering_grant_note(final_id));
+                        }
+                    }
+                    ImportAction::Replace { record_version } => {
+                        println!("{final_id}: replaced v{}", record_version + 1);
                     }
                 }
-                ImportAction::Replace { record_version } => {
-                    println!("{final_id}: replaced v{}", record_version + 1);
+                if let Some(note) = claude_note {
+                    eprintln!("{note}");
                 }
-            },
+            }
             Err(error @ CliError::RouteIndeterminate(_)) => {
                 println!("{final_id}: outcome unknown; batch stopped");
                 return Err(error);

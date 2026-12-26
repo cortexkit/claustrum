@@ -13,8 +13,9 @@ use base64::Engine as _;
 use claustrum_outbound::admin_refusal::{AdminRefusal, RecoveryReason};
 use serde_json::Value;
 use std::{
-    io::{self, Write},
+    io::{self, IsTerminal, Write},
     path::{Path, PathBuf},
+    process::ExitCode,
 };
 
 const WAITING: &str = "waiting for you to verify it's you";
@@ -77,11 +78,24 @@ impl Vault {
         output: CreateOutput,
     ) -> Result<(), CliError> {
         let action = Action::Create;
+        let destination = destination
+            .map(|path| new_export_destination(&self.config.data_dir, path))
+            .transpose()?;
+        // Scripts read the lines and the JSON, so they get no question.
+        let person =
+            matches!(output.form, CreateForm::Person) && !json_output && io::stdin().is_terminal();
+        let fleet_key = if person && !output.replace {
+            self.fleet_key()
+        } else {
+            None
+        };
+        if let Some(fleet) = &fleet_key {
+            if !wants_second_key(fleet).map_err(output_failed)? {
+                return Err(CliError::Reported(ExitCode::FAILURE));
+            }
+        }
         let file = destination
-            .map(|path| {
-                let path = new_export_destination(&self.config.data_dir, path)?;
-                Ok::<_, CliError>((path, prompt_export_password()?))
-            })
+            .map(|path| Ok::<_, CliError>((path, prompt_export_password()?)))
             .transpose()?;
 
         eprintln!("{WAITING}");
@@ -128,7 +142,7 @@ impl Vault {
         };
 
         self.confirm(request_id, id, path.as_deref())?;
-        if let Some(path) = path {
+        let saved = if let Some(path) = path {
             write_receipt(action, id, &path, json_output)
         } else {
             let mut stdout = io::stdout().lock();
@@ -144,6 +158,32 @@ impl Vault {
             }
             .and_then(|()| stdout.flush())
             .map_err(output_failed)
+        };
+        saved?;
+        // Whoever answered the question knows it already.
+        if let Some(fleet) = checked_id(&reply["fleet_recovery_key_id"])
+            .filter(|fleet| *fleet != id && fleet_key.is_none())
+        {
+            // The key is saved, so a closed stderr must not turn this into a failure.
+            let _ = writeln!(
+                io::stderr(),
+                "{}",
+                other_key_note(output.replace, fleet, id)
+            );
+        }
+        Ok(())
+    }
+
+    /// The recovery key that the person's other computers agree on, as the vault knows it.
+    /// A vault that gives no answer here says why when it is asked for the new key.
+    fn fleet_key(&self) -> Option<String> {
+        match self.send(&AdminOpBody::Status {
+            v: ADMIN_OP_SCHEMA_V1,
+        }) {
+            RouteCommit::Committed(status) => {
+                checked_id(&status["fleet_recovery_key_id"]).map(str::to_owned)
+            }
+            _ => None,
         }
     }
 
@@ -257,6 +297,52 @@ impl Vault {
     }
 }
 
+/// Ask before making a key beside the one of the other computers. No answer counts as "use
+/// the same key": a second key is a second paper to keep, and nothing is lost by waiting.
+fn wants_second_key(fleet: &str) -> io::Result<bool> {
+    let mut stderr = io::stderr().lock();
+    write!(
+        stderr,
+        "Your other computers have a recovery key (ID {fleet}).\n\
+         With the same key here, one paper opens all your computers.\n\
+         With a second key you have two papers, and each opens only its own computer.\n\
+         Use the same key? [Y/n] "
+    )?;
+    stderr.flush()?;
+    let mut answer = String::new();
+    io::stdin().read_line(&mut answer)?;
+    if matches!(answer.trim().to_ascii_lowercase().as_str(), "n" | "no") {
+        return Ok(true);
+    }
+    writeln!(
+        stderr,
+        "No new key was made. Get the paper with this ID, then run:\n    \
+         ck module stop claustrum\n    \
+         ck auth recovery-key import --expect-id {fleet}\n    \
+         ck module start claustrum"
+    )?;
+    Ok(false)
+}
+
+/// Said after a new key was saved while the other computers keep a different one.
+fn other_key_note(replaced: bool, fleet: &str, new: &str) -> String {
+    if replaced {
+        format!(
+            "Your other computers still keep the recovery key with the ID {fleet}.\n\
+             To give them the new one, stop the vault on each of them and run:\n    \
+             ck auth recovery-key import --replace --expect-id {new}\n\
+             Until then, keep both keys."
+        )
+    } else {
+        format!(
+            "Your other computers have another recovery key (ID {fleet}).\n\
+             You have two keys now, and each opens only its own computer.\n\
+             To use the other one here, too, stop the vault and run:\n    \
+             ck auth recovery-key import --replace --expect-id {fleet}"
+        )
+    }
+}
+
 fn take_secret(reply: &mut Value, member: &str) -> Option<Secret<String>> {
     match reply.as_object_mut()?.remove(member)? {
         Value::String(value) => Some(Secret::new(value)),
@@ -291,6 +377,9 @@ fn refusal(method: &str, message: String) -> CliError {
                 // impossible, not when somebody was only too slow.
                 let hint = match reason.as_str() {
                     "timeout" => TIMEOUT_HINT,
+                    // The person chose that only the app may do this. The error says so,
+                    // and a stopped vault would be a way around it.
+                    "app_only" => return error,
                     _ => STOP_HINT,
                 };
                 error.with_hint(hint.into())

@@ -269,6 +269,8 @@ fn classify(op: &AdminOpBody) -> Classification<'_> {
         | TransferReceive { .. }
         | GitHubAppManifestPrepare { .. }
         | GitHubAppInstallCheck { .. }
+        // It only asks. The effect belongs to the completion, which is checked for itself.
+        | GitHubAppCreateApprove { .. }
         | GitHubAppRelaySlotOpen { .. }
         | GitHubAppRelayRetry { .. }
         | GitHubAppWebhookRotate { .. }
@@ -564,6 +566,7 @@ impl AdminOpBody {
             | TransferReceive { .. }
             | GitHubAppManifestPrepare { .. }
             | GitHubAppInstallCheck { .. }
+            | GitHubAppCreateApprove { .. }
             | GitHubAppRelaySlotOpen { .. }
             | RecoveryPasskeyPhoneRequest { .. }
             | RecoveryPasskeyPhoneStatus { .. }

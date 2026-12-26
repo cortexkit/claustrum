@@ -425,7 +425,8 @@ fn approval_cli_waits_on_true_and_sends_the_deposit_after_a_preview_refusal() {
         (Ok(true), Some("approval_declined/permanent"), 7,
             "waiting for you to verify it's you: Add fixture access\nrefused: approval_declined\n"),
         (Ok(true), Some("approval_unavailable/transient: reason=app_only"), 8,
-            "waiting for you to verify it's you: Add fixture access\nrefused: approval_unavailable (app_only)\n"),
+            "waiting for you to verify it's you: Add fixture access\nrefused: approval_unavailable (app_only)\n\
+             At the safety level Locked, only the Alfonso app can make this change. If Alfonso doesn't offer it, lower the safety level there first.\n"),
         (Ok(false), Some("approval_stale/transient"), 8, "refused: approval_stale\n"),
     ];
     for reason in ["admin op body not decodable", "admin op body too large"] {

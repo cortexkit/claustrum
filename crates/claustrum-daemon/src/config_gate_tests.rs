@@ -686,7 +686,7 @@ const TERMINAL_SCHEMA: &str = concat!(
     r#""x-ck-bound":"raise_only","x-ck-fleet":true,"x-ck-layers":["user"],"x-ck-ordering":["allowed","approve"],"x-ck-safety":{"#,
     r#""balanced":{"line":"Access changes from ck auth apply at once","value":"allowed"},"#,
     r#""careful":{"line":"Access changes from ck auth wait until you verify it's you","value":"approve"},"#,
-    r#""locked":{"line":"Access changes from ck auth wait until you verify it's you","value":"approve"},"#,
+    r#""locked":{"line":"Access changes from ck auth are refused; only the Alfonso app can make them","value":"approve"},"#,
     r#""open":{"line":"Access changes from ck auth apply at once","value":"allowed"}}}"#,
 );
 

@@ -7231,6 +7231,8 @@ After you import a login, the other program must stop using it. OpenAI,
 Anthropic and Antigravity replace a login's token at each renewal and end the
 login when two programs renew it. Use `ck auth login` instead: it gives the
 vault its own login. API keys can be shared.
+An imported Claude login ends after about four weeks. `ck auth login` gets
+one for a year.
 A detectable account mismatch refuses until you pass identity flags to override
 or clear it.
 When media defaults are set to ask, each new key that would join the
@@ -8982,7 +8984,10 @@ impl ProviderRoutePeer {
                                      }, "route-cli-test").unwrap();
                                      break;
                                  }
-                                 if refuse_gateway && matches!(op, AdminOpBody::GatewayCreate { .. }) {
+                                 if matches!(op, AdminOpBody::GitHubAppCreateApprove { .. }) {
+                                     // Only the daemon answers this op. Here nobody has to be asked.
+                                     (FrameType::Response, serde_json::json!({"result":{"approval_id":null}}))
+                                 } else if refuse_gateway && matches!(op, AdminOpBody::GatewayCreate { .. }) {
                                     (FrameType::Error, serde_json::json!({"message":"unsupported admin.gateway_create"}))
                                 } else {
                                     let is_gateway_create = matches!(op, AdminOpBody::GatewayCreate { .. });
@@ -9225,6 +9230,7 @@ fn github_app_cli_reconciles_when_route_peer_commits_and_disconnects() {
         ops,
         [
             "admin.github_app_manifest_prepare",
+            "admin.github_app_create_approve",
             "admin.github_app_create_complete",
             "admin.github_app_manifest_prepare"
         ]

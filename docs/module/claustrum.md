@@ -69,6 +69,14 @@ Use the other computer's name from Connected Devices, or `--id <id>` for a singl
 
 **Stop using a credential.** `ck auth logout --id <id>` stops serving it and keeps its history; `ck auth reactivate --id <id>` or signing in again brings it back, but a change made on another computer doesn't. `ck auth remove --id <id>` deletes it for good.
 
+**Make a recovery key.** It opens the vault if its own key or password is lost. Run `ck auth recovery-key create` once, and write the words and the Key ID on paper. Use the same key on all your computers: then one paper opens them all. If your other computers have a key already, `ck auth status` shows its ID. To use it here:
+
+1. Stop the vault: `ck module stop claustrum`.
+2. Run `ck auth recovery-key import --expect-id <Key ID>` and enter the words from the paper.
+3. Start the vault: `ck module start claustrum`.
+
+If you make a second key instead, you have two papers, and each opens only its own computer. After `ck auth recovery-key create --replace`, your other computers still have the earlier key. Give them the new one with the same three steps, and add `--replace` to the import.
+
 **Turn off access for your devices.** Your phone, the Alfonso app and your paired computers can use the vault from the start. Turn off what you don't want:
 
 - `ck auth secret phone-gate off`: your phone can't approve requests or save secrets, and the Alfonso app on your other computers can't approve requests.
@@ -122,7 +130,7 @@ If two computers have different values for the same key or secret, each goes on 
 
 - Any program running as you can ask the OS key store for the master key, read a plugin's token file, or run `ck auth`. That includes a Fonso's commands where they run without a sandbox. The vault makes this detectable and revocable, not impossible.
 - Deleting the newest audit entries leaves a shorter log that still verifies.
-- Claude sign-ins end. `ck auth login` asks Anthropic for a sign-in that lasts a year. If Anthropic grants one, the vault can't extend it, so you sign in again before it ends; `ck auth list` shows the date, and three days before it Alfonso reminds you on the computer and on the phone. If Anthropic doesn't grant one, the vault says so and renews the login itself, but Anthropic can still end it after about a month.
+- Claude sign-ins end. `ck auth login` asks Anthropic for a sign-in that lasts a year. If Anthropic grants one, the vault can't extend it, so you sign in again before it ends; `ck auth list` shows the date, and three days before it Alfonso reminds you on the computer and on the phone. If Anthropic doesn't grant one, the vault says so and renews the login itself, but Anthropic ends it after about four weeks. The same goes for a Claude login that you imported from another program: sign in once with `ck auth login` to get one for a year.
 - Some MCP servers give no way to renew a sign-in. The vault keeps such a login until its token ends, and then asks you to sign in again.
 - Some providers, Anthropic among them, end the whole login when another tool uses the same refresh token. Sign in with `ck auth login` rather than sharing a login with another tool.
 - Restoring a backup needs your recovery key, or this computer's own key if it is still there. The backup has the part that the recovery key opens, so nothing else must be carried over. It brings back access you revoked since. Never run a restored copy next to the live vault: both refresh the same logins and can get them revoked. The same goes for a backup from before you moved a login to another computer: once it reads that computer's list it stops renewing the login, but until then it may. Other backup tools, such as Time Machine, also copy the data folder unless you exclude it.
@@ -177,6 +185,8 @@ The vault's commands are `ck auth <verb>`; `ck auth help <verb>` shows each one'
 | `transfer` | Send a static key to a paired computer, or accept one | `ck auth transfer send --id apikey:groq --to <member>` |
 | `secret` | Manage Fonso secrets and their grants | `ck auth secret list` |
 | `key status` | Where the vault keeps its master key, and whether it can be read now | `ck auth key status` |
+| `recovery-key create` | Make a recovery key, or replace it with `--replace` | `ck auth recovery-key create` |
+| `recovery-key import` | Use the recovery key of your other computers here | `ck auth recovery-key import --expect-id <Key ID>` |
 | `recover` | Open your vault with your recovery key, for example after a lost password. `--data-dir` names a vault folder that came from another computer | `ck auth recover` |
 | `events` | Why a credential stopped working | `ck auth events --limit 50` |
 | `verify-audit` | Check that nobody changed the log; with `--store`, also check the vault's database for damage | `ck auth verify-audit --store` |
@@ -191,6 +201,8 @@ The vault's commands are `ck auth <verb>`; `ck auth help <verb>` shows each one'
 | "The vault's key can't be found on this computer" | Run `ck auth recover` and enter your recovery key. You don't need to stop the vault: it opens a few seconds later. See below. |
 | "CortexKit's folder has moved" | The key opens only while the folder has its old path. Mount the new disk there; a link isn't enough. Or run `ck auth recover` with your recovery key. |
 | "The recovery key with the ID … counts again" | You took back an update or restored a backup from before your newest recovery key. If your paper has another Key ID, make a new key: `ck auth recovery-key create --replace`. |
+| "Your other computers have a recovery key (ID …)" | This computer has no recovery key yet. Use the same one: get the paper with that ID and follow the steps under **Make a recovery key** above. |
+| "At the safety level Locked, only the Alfonso app can make this change" | Make the change in Alfonso. If Alfonso doesn't offer it, choose a lower safety level there, run the command, and set Locked again. |
 | "The vault's folder can't be written to" | Check that the disk isn't full or read-only, then run the command again. |
 | "This computer's password store is locked or doesn't answer" | Unlock your keyring, on Linux by signing in at the desktop. The vault then opens by itself. |
 | A login needs signing in again | `ck auth login --provider <provider> --id <id> --replace` |

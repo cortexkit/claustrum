@@ -985,8 +985,8 @@ fn cli_wall_clock_drives_relative_browser_and_device_expiry() {
 }
 
 const ANTHROPIC_ID: &str = "oauth:anthropic";
-const FALLBACK_NOTE: &str =
-    "NOTE: Claude did not grant a 1-year token; storing a refreshing login.";
+const FALLBACK_NOTE: &str = "NOTE: Claude didn't grant a sign-in for a year. The vault renews \
+     this one, but Claude ends it after about four weeks. Then sign in again.";
 
 fn anthropic_cli_login(
     vault: &Vault,

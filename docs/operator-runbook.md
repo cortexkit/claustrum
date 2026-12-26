@@ -654,9 +654,11 @@ there is no extra flag. When Anthropic grants a long-lived token, the vault keep
 refresh token and cannot extend the end date. If the grant does not qualify but contains
 a usable refresh token, the vault stores a refreshing login instead. The CLI reports:
 
-> NOTE: Claude did not grant a 1-year token; storing a refreshing login.
+> NOTE: Claude didn't grant a sign-in for a year. The vault renews this one, but Claude ends it after about four weeks. Then sign in again.
 
-Existing refreshing logins are not converted automatically. Use `ck auth list` or
+Existing refreshing logins are not converted automatically. An imported Claude login is
+always a refreshing one, so `ck auth import` says on stderr that it ends after about four
+weeks, with the command for a sign-in that lasts a year. Use `ck auth list` or
 `ck auth status` to see `token ends YYYY-MM-DD` in UTC on dated rows. The vault warns
 when an active token has 30 days or less left (including when it has already ended).
 Three days before the end it also posts one notice, on the computer and on the phone. That
@@ -957,7 +959,11 @@ Remove a bot’s permission on the Permissions page.
 
 Run `ck auth github-app create --agent <id>` on the computer running the vault.
 The Fonso must be live in Agents and Projects to create a new App.
-Approve the creation in a browser on that computer. Add `--org <login>` to
+If the safety level wants a check for access changes, the command asks "Verify it's you"
+before it opens GitHub. At Locked the check is refused, and the command stops with nothing
+created. The vault remembers a yes for this Fonso for up to an hour, in memory only, and
+uses it once. After a longer pause or a restart of the vault it asks again when the App
+is saved. Approve the creation in a browser on that computer. Add `--org <login>` to
 create the App in an organization. The default name uses the Fonso's display
 name with `-alfonso` appended (for example, `striatum-alfonso`); `--name <name>`
 overrides it. If GitHub says a name is taken, edit it on GitHub's page.
@@ -1542,7 +1548,7 @@ There are three ways a consumer reaches a credential. Pick by what the consumer 
 | `media_keys_for_new_keys` | `"automatic"`: keep the provider's default groups. | `"ask"`: a new key joins the default `media-provider` group only with an explicit Yes. |
 | `terminal_widening` | `"allowed"`: `ck auth` applies changes without the widening check. | `"approve"`: a live `ck auth` change that widens access needs you to verify it's you. |
 
-The Safety level picker sets `media_keys_for_new_keys` to "New provider keys can pay for voice and media" at Open, Balanced and Careful and to "Each new provider key asks before it pays for voice and media" at Locked, and sets `terminal_widening` to "Access changes from ck auth apply at once" at Open and Balanced and to "Access changes from ck auth wait until you verify it's you" at Careful and Locked.
+The Safety level picker sets `media_keys_for_new_keys` to "New provider keys can pay for voice and media" at Open, Balanced and Careful and to "Each new provider key asks before it pays for voice and media" at Locked, and sets `terminal_widening` to "Access changes from ck auth apply at once" at Open and Balanced, to "Access changes from ck auth wait until you verify it's you" at Careful, and to "Access changes from ck auth are refused; only the Alfonso app can make them" at Locked. The vault records the same value, `"approve"`, for Careful and Locked. At Locked the service answers the vault's question with `app_only`, and `ck auth` exits 8 with that reason and says what to do.
 
 Both settings are fleet-wide. Until someone publishes a fleet value for a setting,
 each computer keeps its own value. A value in a computer's `claustrum.jsonc` overrides
@@ -1602,8 +1608,8 @@ an SSH key only.
 
 | When an admin operation widens | Operations |
 |---|---|
-| Never | Reads, status and previews; invalidating, logging out, removing credentials or remote copies, revoking handles or grants, denying or revoking enrollments, denying SSH use, deleting secrets and rejecting a transfer. Also enrollment labels, setting identity or plan, clearing conditions, operator signing, setting the federation self id, sending/resuming/receiving a transfer, preparing a GitHub App manifest, opening/retrying a relay slot and rotating the App webhook. Old prefix-grant create/revoke requests are refused before approval. |
-| Always | Creating a grant, approving or reissuing enrollment, minting a handle, completing GitHub App creation, accepting a transfer, recovering the transfer key, adding a remote credential, granting member access and moving module secrets. |
+| Never | Reads, status and previews; invalidating, logging out, removing credentials or remote copies, revoking handles or grants, denying or revoking enrollments, denying SSH use, deleting secrets and rejecting a transfer. Also enrollment labels, setting identity or plan, clearing conditions, operator signing, setting the federation self id, sending/resuming/receiving a transfer, preparing a GitHub App manifest, asking ahead for a new App, opening/retrying a relay slot and rotating the App webhook. Old prefix-grant create/revoke requests are refused before approval. |
+| Always | Creating a grant, approving or reissuing enrollment, minting a handle, creating a GitHub App (asked before GitHub opens), accepting a transfer, recovering the transfer key, adding a remote credential, granting member access and moving module secrets. |
 | When a switch changes | Turning on multi-host secrets, Basic sign-in, local-program secrets or desktop confirmation. Changing the phone gate or federation gate widens in **either** direction. Turning on the federation gate can activate stored member grants; the summary lists them as `may activate`. |
 | When the operation meets a condition | Reactivating a record that is not active; initializing a transfer key when none exists; adding an SSH target; putting a secret under a new name; setting secret home to a target other than this vault or unset. An invalid secret put or one using an existing name is refused without a confirmation. |
 | When a provider descriptor changes for a service with an active or needs-reauth key | Editing `auth_header`, `auth_scheme` or `fusiform_provider_id` (including clearing one), adding or replacing hosts, clearing all hosts, or removing a registration that has a descriptor. Removing hosts while leaving a nonempty subset, editing only category or route defaults, and removing a registration without a descriptor do not widen. |
@@ -1649,6 +1655,8 @@ refused: approval_requires_vault: this change gives something new access and nee
 
 Narrowing changes still work offline if the command otherwise supports offline
 operation. The existing refusal for commands that require the daemon comes first.
+At the safety level Locked the service refuses the check from `ck auth` with the reason
+`app_only`. The text then says that only the Alfonso app can make this change.
 Live declines exit 7 (`approval_declined`); an unavailable check (`approval_unavailable`)
 or a stale approval (`approval_stale`) exits 8. The requested change is not written.
 
@@ -2197,7 +2205,9 @@ have not reported keep it `false`; phones and apps do not count. The value can
 return to `false` after losing the hub connection or when pairings change.
 Offline, these fields are always `null`, `false`, and `false`; older live vaults
 that omit the new member also show `fleet_recovery_key_known: false` in the CLI.
-None carries the recovery key itself. The text view warns if the fleet id
+None carries the recovery key itself. If this vault keeps no key, the text view and the
+health detail say to use the key with the fleet id here, and name the import command.
+Without a fleet id they say to create a key. The text view also warns if the fleet id
 differs from a key kept locally, or if the verified peers disagree.
 
 `status` reports the same health the supervisor probes:
@@ -2873,10 +2883,22 @@ use its authenticated admin connection (`--subc`, or connection-file discovery
 with the default data directory). With an explicit `--data-dir` and no
 `--subc`, a running vault cannot be reached this way and the command exits 3.
 Online, create and export each ask you to verify it's you once. If that is
-unavailable, exit 8 tells you to stop the vault and run the command again.
+unavailable, exit 8 usually tells you to stop the vault and run the command again.
+It doesn't after a timeout (run the command again) or at the safety level Locked
+(`app_only`: make the change in the Alfonso app, or lower the safety level there).
 With the vault stopped, neither command asks for that check. `--replace`
 allows replacing a kept key, including an unreadable one. If there is no kept
 key, online `create --replace` refuses with exit 12; offline it creates one.
+
+**One key for all computers.** If the vault runs and knows the recovery key of your other
+computers, `create` without `--replace` asks before it makes a second one. The default is
+to use the same key: the command then prints the import steps, makes nothing and exits 1.
+It doesn't ask with `--format lines`, with `--json`, or when stdin isn't a terminal. It
+then creates the key, and stderr says afterwards that the other computers keep another
+one. After `--replace`, stderr says which key the others still keep and how to give them
+the new one. Exit codes and output on stdout are the same as without other computers. A
+stopped vault doesn't know the other computers' key, so the offline command says nothing
+about it.
 
 An older running daemon does not advertise support for these recovery ops.
 Online `export --to` can send its password before finding out the daemon is
@@ -2961,9 +2983,9 @@ Ctrl-C stops the wait (exit 130) but leaves the card on the phone. If the termin
 loses the vault after the request may have arrived, check your phone before asking again.
 
 If the card is declined or expires, the command exits 40 and offers the password-file
-fallback. Use the same fallback if phone approval is unavailable: stop the vault module,
-run `ck auth recovery-key export --data-dir "$DATA_DIR" --to "$RECOVERY_FILE"`, and
-start the module again as soon as the export finishes.
+fallback. Use the same fallback if phone approval is unavailable: run
+`ck auth recovery-key export --data-dir "$DATA_DIR" --to "$RECOVERY_FILE"`. With an
+explicit `--data-dir`, add `--subc <connection-file>` while the vault runs.
 
 ### Import a recovery key from another computer
 

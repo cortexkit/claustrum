@@ -3,7 +3,10 @@ use std::{
     time::{Duration, Instant},
 };
 
-use claustrum_outbound::outbound::{management_surface, OutboundClient, RouteCall};
+use claustrum_outbound::{
+    admin_refusal::AdminRefusal,
+    outbound::{management_surface, OutboundClient, RouteCall},
+};
 use credentials_core::{
     admin_ops::AdminOpBody,
     agent_policy::{valid_app_slug, valid_github_app_agent},
@@ -388,6 +391,12 @@ fn run_create(
         };
         emit(&format!("The new bot takes the place of {old}."));
     }
+    // GitHub makes the App as soon as the person confirms its form. A no after that would
+    // leave an App there that nothing can use.
+    let approval_id = approval_id(commit(AdminOpBody::GitHubAppCreateApprove {
+        v: 1,
+        agent: args.agent.clone(),
+    }))?;
     let relay = if args.no_relay {
         None
     } else {
@@ -447,6 +456,7 @@ fn run_create(
         code: callback,
         agent: args.agent.clone(),
         slot: relay.map(|slot| slot.slot),
+        approval_id,
     });
     // A lost transport reply is not a refusal. The first op may have consumed the
     // code and saved the App, so only the read-only agent check is safe here.
@@ -475,6 +485,11 @@ fn run_create(
     let reply = result(completion).map_err(|error| match error {
         CliError::RouteRefused(reason) => CliError::RouteRefused(format!("{reason}. {no_write}")),
         CliError::LocalFailure(reason) => CliError::LocalFailure(format!("{reason}. {no_write}")),
+        // The vault asked again, because the first yes ran out or the vault restarted.
+        error @ CliError::Approval(_) => error.with_hint(format!(
+            "The App isn't saved here. Delete the GitHub App named {name:?}, then run the \
+             command again."
+        )),
         error => error,
     })?;
     let (slug, relay_warning) = report_creation(reply, &name, &mut emit)?;
@@ -496,6 +511,25 @@ fn run_create(
         report_missing_notices(&slug, notices, emit);
     }
     Ok(())
+}
+
+/// The id of the yes that the completion brings along, or `None` when it brings none: this
+/// safety level asks nobody, or an older vault asks only when the App is saved.
+fn approval_id(reply: RouteCommit) -> Result<Option<String>, CliError> {
+    if let RouteCommit::Refused(message) = &reply {
+        if AdminRefusal::read(message).unknown_op() == Some("admin.github_app_create_approve") {
+            return Ok(None);
+        }
+    }
+    let reply = result(reply).map_err(|error| match error {
+        error @ CliError::Approval(_) => error.with_hint("Nothing was created at GitHub.".into()),
+        error => error,
+    })?;
+    match reply.get("approval_id") {
+        Some(Value::Null) => Ok(None),
+        Some(Value::String(id)) => Ok(Some(id.clone())),
+        _ => Err(bad_reply()),
+    }
 }
 
 /// The record `ck account relay connect github-apps` makes. Service Connections reads
@@ -740,6 +774,8 @@ pub(super) fn help(verb: &str) -> &'static str {
             \x20 --approve-on this   approve on this computer (the only supported place)\n\n\
             NOTES\n\
             Create a private GitHub App for a Fonso (your long-lived AI partner).\n\
+            At the safety level Careful, the vault checks that it's you before GitHub\n\
+            opens. At Locked it refuses, and nothing is created.\n\
             Approve the form in a browser on this computer. You may paste the full\n\
             callback URL in the terminal.\n\
             The running daemon stores the App key and registers its webhook with the\n\
@@ -790,6 +826,7 @@ mod tests {
 
     const AGENT: &str = "agent_ab64ea0873bbee0c";
     const CODE: &str = "manifest-code-redaction-canary";
+    const APPROVAL: &str = "00112233445566778899aabbccddeeff";
     const NAME: &str = "agent \"quoted\" <name> & more";
     const MARKERS: [&str; 5] = [
         "-----BEGIN armour-marker-----",
@@ -915,13 +952,24 @@ mod tests {
             create_args(&args).unwrap(),
             |op| {
                 calls.push(op.op_name());
-                if let AdminOpBody::GitHubAppCreateComplete {
-                    code, agent, slot, ..
-                } = op
-                {
-                    assert!(code == CODE);
-                    assert_eq!(agent, AGENT);
-                    assert_eq!(slot.as_deref(), relay.then_some("slot"));
+                match op {
+                    AdminOpBody::GitHubAppCreateApprove { agent, .. } => {
+                        assert_eq!(agent, AGENT);
+                        return RouteCommit::Committed(json!({"approval_id": APPROVAL}));
+                    }
+                    AdminOpBody::GitHubAppCreateComplete {
+                        code,
+                        agent,
+                        slot,
+                        approval_id,
+                        ..
+                    } => {
+                        assert!(code == CODE);
+                        assert_eq!(agent, AGENT);
+                        assert_eq!(slot.as_deref(), relay.then_some("slot"));
+                        assert_eq!(approval_id.as_deref(), Some(APPROVAL));
+                    }
+                    _ => {}
                 }
                 responses.next().expect("unexpected admin call")
             },
@@ -1136,6 +1184,76 @@ mod tests {
         }
     }
 
+    #[test]
+    fn github_app_create_stops_before_github_when_the_check_is_refused() {
+        for (refusal, exit, sentence) in [
+            (
+                "approval_unavailable/transient: reason=app_only",
+                8,
+                "only the Alfonso app can make this change",
+            ),
+            ("approval_declined/permanent", 7, "approval_declined"),
+        ] {
+            let args = create_args(&strings(&["--agent", AGENT])).unwrap();
+            let mut calls = Vec::new();
+            let error = run_create(
+                args,
+                |op| {
+                    calls.push(op.op_name());
+                    match op {
+                        AdminOpBody::GitHubAppManifestPrepare { .. } => prepared(),
+                        _ => RouteCommit::Refused(refusal.into()),
+                    }
+                },
+                |_| Ok("Live agent".into()),
+                |_, _| panic!("must not ask GitHub about an installation"),
+                || panic!("must not open a callback listener"),
+                |_, _| panic!("must not start a browser"),
+                || panic!("must not look for the notices record"),
+                |line| panic!("nothing happened yet: {line}"),
+            )
+            .unwrap_err();
+            assert_eq!(
+                calls,
+                [
+                    "admin.github_app_manifest_prepare",
+                    "admin.github_app_create_approve"
+                ]
+            );
+            assert_eq!(error.exit_code(), std::process::ExitCode::from(exit));
+            let message = error.to_string();
+            assert!(message.contains(sentence), "{message}");
+            assert!(message.ends_with("\nNothing was created at GitHub."));
+        }
+    }
+
+    #[test]
+    fn github_app_create_goes_on_without_an_early_yes_only_where_there_is_none() {
+        let early = |reply| approval_id(reply).map_err(|error| error.to_string());
+        assert_eq!(
+            early(RouteCommit::Committed(json!({"approval_id": null}))),
+            Ok(None)
+        );
+        // A vault from before the early question can't read the op.
+        let old = "admin op body not decodable: unknown variant \
+                   `admin.github_app_create_approve`, expected one of `admin.status`";
+        assert_eq!(early(RouteCommit::Refused(old.into())), Ok(None));
+        let other = "admin op body not decodable: unknown variant `another.op`, expected ...";
+        assert!(early(RouteCommit::Refused(other.into())).is_err());
+        assert!(early(RouteCommit::Committed(json!({}))).is_err());
+    }
+
+    #[test]
+    fn github_app_create_names_the_app_that_a_late_no_leaves_at_github() {
+        let refused = RouteCommit::Refused("approval_declined/permanent".into());
+        let (_, _, result) = exercise_create(false, false, vec![prepared(), refused]);
+        let error = result.unwrap_err();
+        assert_eq!(error.exit_code(), std::process::ExitCode::from(7));
+        assert!(error
+            .to_string()
+            .contains(&format!("Delete the GitHub App named {NAME:?}")));
+    }
+
     /// The status reply of a real vault that holds the notices record in `state`.
     fn status_with_notices_record(state: Option<&str>) -> RouteCommit {
         use credentials_core::{
@@ -1346,6 +1464,7 @@ mod tests {
             calls,
             [
                 "admin.github_app_manifest_prepare",
+                "admin.github_app_create_approve",
                 "admin.github_app_relay_slot_open",
                 "admin.github_app_create_complete"
             ]
@@ -1357,7 +1476,13 @@ mod tests {
         assert!(output.contains("Only select repositories"));
 
         let (calls, _, result) = exercise_create(true, false, vec![prepared()]);
-        assert_eq!(calls, ["admin.github_app_manifest_prepare"]);
+        assert_eq!(
+            calls,
+            [
+                "admin.github_app_manifest_prepare",
+                "admin.github_app_create_approve"
+            ]
+        );
         assert!(result
             .unwrap_err()
             .to_string()
@@ -1409,6 +1534,7 @@ mod tests {
                 calls,
                 [
                     "admin.github_app_manifest_prepare",
+                    "admin.github_app_create_approve",
                     "admin.github_app_create_complete",
                     "admin.github_app_manifest_prepare"
                 ]
@@ -1497,6 +1623,7 @@ mod tests {
                 calls,
                 [
                     "admin.github_app_manifest_prepare",
+                    "admin.github_app_create_approve",
                     "admin.github_app_create_complete"
                 ]
             );

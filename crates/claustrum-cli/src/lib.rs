@@ -724,6 +724,14 @@ impl std::fmt::Display for CliError {
 /// What to do when nobody could be asked "Verify it's you", as a whole sentence. `None` for a
 /// reason that says nothing about how this computer is set up.
 fn verify_refusal_sentence(reason: &str) -> Option<String> {
+    // The service gives this reason at one safety level only, so its name can be said.
+    if reason == "app_only" {
+        return Some(
+            "At the safety level Locked, only the Alfonso app can make this change. If \
+             Alfonso doesn't offer it, lower the safety level there first."
+                .into(),
+        );
+    }
     let sentence = subc_control::operator_prompt::refusal_sentence(reason)?;
     let mut rest = sentence.chars();
     let first = rest.next()?;
@@ -2329,6 +2337,8 @@ fn help_verb(verb: &str) -> String {
              Anthropic and Antigravity replace a login's token at each renewal and end the\n\
              login when two programs renew it. Use `ck auth login` instead: it gives the\n\
              vault its own login. API keys can be shared.\n\
+             An imported Claude login ends after about four weeks. `ck auth login` gets\n\
+             one for a year.\n\
              A detectable account mismatch refuses until you pass identity flags to override\n\
              or clear it.\n\
              When media defaults are set to ask, each new key that would join the\n\

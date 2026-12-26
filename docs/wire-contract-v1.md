@@ -2576,7 +2576,9 @@ matches the login catalog supplies the command's values; otherwise it uses liter
 for it: the summary ends with `ck auth usable` if no other listed login has a command. That
 command opens the records and says for each how to sign in again. Unreadable records are named first, before the login
 sentence when both states are present, with no command of their own. Each list shows at most
-three IDs. The summary has no control characters and fits within the protocol's summary
+three IDs. With several logins the sentence is `<n> logins need signing in again: <names>.`,
+then what to do with the words `that usually fixes it`, and at the end one or more commands,
+each in backticks and separated by `; `. The names go before a second command does. The summary has no control characters and fits within the protocol's summary
 bound; to fit, the vault may omit IDs, use the placeholder command, or compact the counts.
 In this state `detail` holds only the operator suffixes -- the overdue-intent text and the
 hub text, joined with `"; "` -- and never a backticked command. (An open request about the
@@ -9630,7 +9632,8 @@ use `v: 1` and create a Fonso’s GitHub App or manage its webhook relay:
 |---|---|---|
 | `admin.github_app_manifest_prepare` | `agent` | `{status: "absent", default_permissions, default_events}`, with `replaces` if the new App takes the place of another (below), or `{status: "pending" \| "installed", slug}` |
 | `admin.github_app_relay_slot_open` | None | `{slot, webhook_url, expires_at}` |
-| `admin.github_app_create_complete` | `code`, `agent`, optional `slot` | `{outcome: "created", slug, app_id, install_url, policy_token_granted: true}` or a result with a failure outcome (below) |
+| `admin.github_app_create_approve` | `agent` | `{approval_id}`: 32 lowercase hex characters, or `null` if no check is needed (below) |
+| `admin.github_app_create_complete` | `code`, `agent`, optional `slot`, optional `approval_id` | `{outcome: "created", slug, app_id, install_url, policy_token_granted: true}` or a result with a failure outcome (below) |
 | `admin.github_app_install_check` | `agent` | `{status: "pending" \| "retry"}` or `{status: "installed", identity_error}` |
 | `admin.github_app_relay_retry` | `slug` | `{slug}` |
 | `admin.github_app_webhook_rotate` | `slug` | `{slug, repeated_put}` |
@@ -9664,6 +9667,32 @@ of a computer that does not share its Fonsos. Otherwise prepare refuses:
 | `gone` | permanent | Agents and Projects knows no live Fonso with this id |
 | `caller_forbidden` | permanent | Agents and Projects did not allow the read |
 | `identity_unavailable` | transient | Agents and Projects or the daemon did not answer in time |
+
+**Ask before GitHub.** GitHub makes the App as soon as the person confirms its form, so
+send `admin.github_app_create_approve` first, before the slot and the browser. At
+`terminal_widening: "approve"` the vault asks for the check that create complete needs,
+with the same sentence, `Create a GitHub App for <agent>`. The op itself changes nothing
+and is never a widening. Its refusals are `agent_invalid` and the approval codes of every
+widening change. `admin.approval_preview` of this op says whether the vault will ask.
+
+```json
+{"result":{"approval_id":"00112233445566778899aabbccddeeff"}}
+```
+
+If the safety level needs no check, nothing is asked or kept:
+
+```json
+{"result":{"approval_id":null}}
+```
+
+Send the id in `approval_id` of `admin.github_app_create_complete`; leave the member out
+for `null`. The vault then asks nobody again. It keeps the yes in memory only, for this
+Fonso, this operation and the `ck auth` admin route. The yes serves one completion, lasts
+at most 3,600,000 ms and ends at a restart. A newer one replaces the older one of the same
+Fonso. A completion whose id is unknown, used, expired or for another Fonso isn't refused
+for that: the vault asks as if there were no id. Send the id only in the signed
+body, and never log it. An older vault answers this op with an unknown-variant refusal;
+go on without an id, and it asks at create complete.
 
 Slot open requires the serving daemon, which makes the relay request after
 admin admission. It only confirms a `201` reply that supplies a valid slot,
@@ -11302,6 +11331,7 @@ epoch has retired by delivery time.
 | `words` | 24 lowercase recovery words separated by single spaces. Treat them as a secret. |
 | `recovery_key_id` | The new key's 32-character lowercase hex id. |
 | `expires_at_ms` | Prepare's Unix wall-clock time in milliseconds plus 600,000, for display only. |
+| `fleet_recovery_key_id` | The id of the recovery key that the person's other computers agree on. Left out when the vault knows none or they differ. The new key is never that one, so the person gets a second key: say so before they keep it, and offer [the import](#19e-desktop-recovery-key-import-recoverykey_import) instead. |
 
 Prepare writes nothing to the store, audit log or `recovery/` directory. The
 vault holds at most four open create requests, separate from passkey requests;
@@ -11884,7 +11914,7 @@ methods or through `operator.op`. Use `v: 2` for all three.
 
 | `op` | Other members | Success `result` |
 |---|---|---|
-| `recovery.key_create_prepare` | `replace` (boolean) | `{request_id, words, recovery_key_id, expires_at_ms}` |
+| `recovery.key_create_prepare` | `replace` (boolean) | `{request_id, words, recovery_key_id, expires_at_ms}`, and `fleet_recovery_key_id` as in § 19c |
 | `recovery.password_file_create` | `password` (string), optional `create_request_id` (32 lowercase hex characters) | `{file_b64url, file_name, recovery_key_id}` |
 | `recovery.key_create_confirm` | `request_id` and `recovery_key_id` (both 32 lowercase hex characters) | `{recovery_key_id}` |
 

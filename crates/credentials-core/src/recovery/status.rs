@@ -117,6 +117,15 @@ pub(crate) fn read_status_with_context(
     })
 }
 
+/// The advice for a computer that keeps no recovery key while the person's other computers
+/// agree on one. A second key would mean a second paper to keep safe.
+pub fn use_fleet_key(id: &str) -> String {
+    format!(
+        "Your other computers have a recovery key (ID {id}). Use the same one here: \
+         ck auth recovery-key import --expect-id {id}"
+    )
+}
+
 /// The id of the recovery key that the store lists, or `None` if it lists none or can't tell.
 pub(super) fn listed_key_id(conn: &Connection) -> Option<String> {
     has_recovery_key(conn).ok().filter(|listed| *listed)?;
@@ -192,9 +201,10 @@ fn audit_times(conn: &Connection, key_id: &str) -> rusqlite::Result<AuditTimes> 
 
 impl RecoveryStatus {
     pub fn lines(&self) -> Vec<String> {
-        let mut lines = vec![match &self.key_id {
-            Some(id) => format!("recovery key id {id}"),
-            None => "no recovery key kept: run ck auth recovery-key create".into(),
+        let mut lines = vec![match (&self.key_id, &self.fleet_key_id) {
+            (Some(id), _) => format!("recovery key id {id}"),
+            (None, Some(fleet)) => use_fleet_key(fleet),
+            (None, None) => "no recovery key kept: run ck auth recovery-key create".into(),
         }];
         if let Some(id) = self.key_id.as_deref().filter(|_| self.earlier_key_counts) {
             lines.push(earlier_key::sentence(id));
@@ -224,6 +234,44 @@ pub fn status_lines(data_dir: &Path) -> io::Result<Vec<String>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_computer_without_a_key_is_told_to_use_the_key_of_the_others() {
+        let id = "a".repeat(32);
+        let mut status = RecoveryStatus {
+            key_id: None,
+            earlier_key_counts: false,
+            change_pending: false,
+            wrap: None,
+            unreadable: false,
+            kept_at_ms: None,
+            passkey_file_made_at_ms: None,
+            password_file_made_at_ms: None,
+            passkey_file_older_key: false,
+            fleet_key_id: Some(id.clone()),
+            fleet_key_conflict: false,
+        };
+        assert_eq!(
+            status.lines(),
+            [format!(
+                "Your other computers have a recovery key (ID {id}). Use the same one here: \
+                 ck auth recovery-key import --expect-id {id}"
+            )]
+        );
+
+        // Nothing is known about other computers, so the person makes a key.
+        status.fleet_key_id = None;
+        assert_eq!(
+            status.lines(),
+            ["no recovery key kept: run ck auth recovery-key create"]
+        );
+        status.fleet_key_id = Some(id);
+        status.key_id = Some("b".repeat(32));
+        assert_eq!(
+            status.lines(),
+            [format!("recovery key id {}", "b".repeat(32))]
+        );
+    }
 
     #[test]
     fn audit_times_use_the_newest_password_export_for_the_kept_id() {

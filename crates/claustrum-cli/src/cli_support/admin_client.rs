@@ -261,10 +261,15 @@ impl PreparedOp {
             .map(Secret::new)
             .map_err(|e| RouteCommit::LocalFailure(format!("encoding op: {e}")))?;
         let recovery_wait = recovery_approval_wait(op);
-        let preview = if recovery_wait {
-            None
-        } else {
-            op.approval_preview()
+        let preview = match op {
+            _ if recovery_wait => None,
+            // This op only asks, so it has no access of its own to preview. The vault
+            // previews the question it would put to the person.
+            AdminOpBody::GitHubAppCreateApprove { .. } => Some(AdminOpBody::ApprovalPreview {
+                v: ADMIN_OP_SCHEMA_V2,
+                body: Box::new(op.clone()),
+            }),
+            _ => op.approval_preview(),
         };
         let timeout = if recovery_wait || preview.is_some() {
             APPROVAL_RPC_MAX_WAIT

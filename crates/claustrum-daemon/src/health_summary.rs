@@ -276,19 +276,11 @@ fn sign_in_summary(health: &VaultHealth) -> String {
                 summary.push(' ');
             }
             let count = health_action_count(health.needs_reauth, compact_counts);
-            let (subject, scope) = if health.needs_reauth == 1 {
-                ("login needs", "it")
+            let subject = if health.needs_reauth == 1 {
+                "login needs"
             } else {
-                ("logins need", "each one")
+                "logins need"
             };
-            if command_count > 0 {
-                summary.push_str(&format!("Sign in again ({count} logins)"));
-                if command_count < health.needs_reauth {
-                    summary.push_str(". ck doctor lists the others");
-                }
-                summary.push_str(&format!(": `{command}`"));
-                return summary;
-            }
             summary.push_str(&format!("{count} {subject} signing in again"));
             append_health_ids(
                 &mut summary,
@@ -299,10 +291,20 @@ fn sign_in_summary(health: &VaultHealth) -> String {
             );
             if command == WHOSE_LOGIN {
                 summary.push_str(&format!(". To see how, run `{command}`"));
-            } else {
+            } else if health.needs_reauth == 1 {
                 summary.push_str(&format!(
-                    ". Signing in again usually fixes {scope}: run `{command}`"
+                    ". Signing in again usually fixes it: run `{command}`"
                 ));
+            } else {
+                // Without a command of its own for any login, the one command is a pattern.
+                let next = if command_count == 0 {
+                    "Run this for each"
+                } else if command_count < health.needs_reauth {
+                    "Sign in to each (see ck doctor)"
+                } else {
+                    "Run these"
+                };
+                summary.push_str(&format!(". {next}; that usually fixes it: `{command}`"));
             }
         }
         summary
@@ -318,12 +320,16 @@ fn sign_in_summary(health: &VaultHealth) -> String {
     let fallback = fallback_command(health, &health.needs_reauth_ids[..login_ids]);
     if health.needs_reauth > 1 {
         commands.retain(|cmd| fits(&render(0, 0, cmd, 1, false)));
-        for n in (1..=commands.len()).rev() {
-            let spans = commands[..n].join("`; `");
-            for shown in (0..=corrupt_ids).rev() {
-                let summary = render(0, shown, spans.as_str(), n, false);
-                if fits(&summary) {
-                    return with_token_end(&summary, health).unwrap_or(summary);
+        // The person first looks for which logins it is about, so the names stay before a
+        // second command does. Doctor gives the command for each login.
+        for named in (0..=login_ids).rev() {
+            for n in (1..=commands.len()).rev() {
+                let spans = commands[..n].join("`; `");
+                for shown in (0..=corrupt_ids).rev() {
+                    let summary = render(named, shown, spans.as_str(), n, false);
+                    if fits(&summary) {
+                        return with_token_end(&summary, health).unwrap_or(summary);
+                    }
                 }
             }
         }
@@ -502,7 +508,7 @@ mod tests {
         let command = "ck auth login --provider xai --id oauth:xai --replace";
         assert_summary(
             &health,
-            &format!("Sign in again (2 logins). ck doctor lists the others: `{command}`"),
+            &format!("2 logins need signing in again: {wrong}, oauth:xai. Sign in to each (see ck doctor); that usually fixes it: `{command}`"),
             Some(command),
         );
         health.ids_without_provider.insert("oauth:xai".into());
@@ -526,6 +532,40 @@ mod tests {
             &failing,
             &format!("Renewals of 1 login have failed since 2031-01-01: {wrong}. If it stops working, see how to sign in again: run `ck auth usable`"),
             Some("ck auth usable"),
+        );
+    }
+
+    /// The names stay as long as one command fits, and the commands stay at the end, where the
+    /// first one can be pressed as a button.
+    #[test]
+    fn several_logins_are_named_before_their_commands() {
+        let mut health = VaultHealth {
+            status: VaultHealthStatus::Degraded,
+            needs_reauth: 2,
+            needs_reauth_ids: vec!["dsn:one".into(), "apikey:exa".into()],
+            ..VaultHealth::summarize(&[], 0, false)
+        };
+        let command = "ck auth login --provider exa --id apikey:exa --replace";
+        assert_summary(
+            &health,
+            &format!("2 logins need signing in again: dsn:one, apikey:exa. Sign in to each (see ck doctor); that usually fixes it: `{command}`"),
+            Some(command),
+        );
+
+        // Names that leave no room for the command go, and the count stays.
+        health.needs_reauth_ids[0] = format!("dsn:{}", "x".repeat(60));
+        assert_summary(
+            &health,
+            &format!("2 logins need signing in again. Sign in to each (see ck doctor); that usually fixes it: `{command}`"),
+            Some(command),
+        );
+
+        // No login has a command of its own, so the one command is a pattern for all.
+        health.needs_reauth_ids = vec!["dsn:one".into(), "dsn:two".into()];
+        assert_summary(
+            &health,
+            &format!("2 logins need signing in again: dsn:one, dsn:two. Run this for each; that usually fixes it: `{HEALTH_LOGIN_TEMPLATE}`"),
+            Some(HEALTH_LOGIN_TEMPLATE),
         );
     }
 

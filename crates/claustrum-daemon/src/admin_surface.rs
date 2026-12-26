@@ -60,6 +60,8 @@ pub(crate) mod login_move;
 
 #[path = "github_app_admin.rs"]
 mod github_app_admin;
+#[path = "github_app_approval.rs"]
+mod github_app_approval;
 #[path = "secret_switch_admin.rs"]
 pub(crate) mod secret_switch_admin;
 
@@ -455,6 +457,7 @@ pub struct AdminSurface {
     /// shorten it.
     federation_budget: Duration,
     github_apps: github_app_admin::GitHubAppAdmin,
+    github_app_approvals: github_app_approval::AppApprovals,
     phone_requests: OnceLock<Arc<dyn PhoneRecoveryAdmin>>,
     login_data_dir: Option<std::path::PathBuf>,
     fleet_recovery: Arc<crate::federation::hub_recovery_key::FleetRecovery>,
@@ -789,6 +792,7 @@ impl AdminSurface {
             plan_finished: OnceLock::new(),
             federation_budget: crate::federation::ADMIN_OP_BUDGET,
             github_apps: github_app_admin::GitHubAppAdmin::default(),
+            github_app_approvals: Default::default(),
             phone_requests: OnceLock::new(),
             login_data_dir: None,
             fleet_recovery: Arc::default(),
@@ -1513,7 +1517,11 @@ impl AdminSurface {
             if let Err(error) = validate_op(&body) {
                 return AdminDispatch::Local(Err(error)).into_admin_outcome();
             }
-            let (body, question) = match self.prepare_login_move(*body).await {
+            let body = github_app_approval::asked_op(*body);
+            if self.github_app_was_approved(&body) {
+                return AdminOutcome::Ok(serde_json::json!({"confirm": false}));
+            }
+            let (body, question) = match self.prepare_login_move(body).await {
                 Ok(prepared) => prepared,
                 Err(refusal) => return login_move::admin_refusal(refusal),
             };
@@ -1548,21 +1556,15 @@ impl AdminSurface {
                 | AdminOpBody::SetThisComputerOnly { .. }
                 | AdminOpBody::SecretSetThisComputerOnly { .. }
         );
-        let (op, approval) = match self.prepare_admin(op, channel, epoch).await {
-            Ok(value) => value,
-            Err(AdminPreparationFailure::Store(StoreOpError::NotFound)) if typed_not_found => {
-                return refused("not_found", "permanent", None)
-            }
-            Err(AdminPreparationFailure::Store(error)) => return store_err(error),
-            Err(AdminPreparationFailure::LoginMove(refusal)) => {
-                return login_move::admin_refusal(refusal)
-            }
-            Err(AdminPreparationFailure::Confirmation(AdminConfirmRefusal::Declined(_))) => {
-                return refused("approval_declined", "permanent", None)
-            }
-            Err(AdminPreparationFailure::Confirmation(AdminConfirmRefusal::Unavailable(
-                reason,
-            ))) => return approval_unavailable(&reason),
+        if let AdminOpBody::GitHubAppCreateApprove { agent, .. } = op {
+            return self.approve_github_app(agent, channel, epoch).await;
+        }
+        let (op, approval) = match self.take_github_app_approval(&op, channel, epoch) {
+            Some(approval) => (op, approval),
+            None => match self.prepare_admin(op, channel, epoch).await {
+                Ok(value) => value,
+                Err(failure) => return preparation_refusal(failure, typed_not_found),
+            },
         };
         match self
             .dispatch(op, ROUTE_ADMIN_ACTOR, AdminAdmission::Direct(approval))
@@ -1838,6 +1840,8 @@ impl AdminSurface {
                     self.secret_switch_start(args.confirmed_readers, budget)
                         .await
                 }
+                // Answered on the authenticated route before any op is dispatched.
+                op @ AdminOpBody::GitHubAppCreateApprove { .. } => no_daemon_admin_path(&op),
                 AdminOpBody::GitHubAppRelaySlotOpen { .. } => {
                     self.github_apps.relay_slot_open(&self.engine).await
                 }
@@ -2489,6 +2493,23 @@ fn no_daemon_admin_path(op: &AdminOpBody) -> AdminOutcome {
         "internal: {} has no federation admin path",
         op.op_name()
     ))
+}
+
+/// `typed_not_found` marks the ops whose missing target has a code of its own.
+fn preparation_refusal(failure: AdminPreparationFailure, typed_not_found: bool) -> AdminOutcome {
+    match failure {
+        AdminPreparationFailure::Store(StoreOpError::NotFound) if typed_not_found => {
+            refused("not_found", "permanent", None)
+        }
+        AdminPreparationFailure::Store(error) => store_err(error),
+        AdminPreparationFailure::LoginMove(refusal) => login_move::admin_refusal(refusal),
+        AdminPreparationFailure::Confirmation(AdminConfirmRefusal::Declined(_)) => {
+            refused("approval_declined", "permanent", None)
+        }
+        AdminPreparationFailure::Confirmation(AdminConfirmRefusal::Unavailable(reason)) => {
+            approval_unavailable(&reason)
+        }
+    }
 }
 
 fn approval_unavailable(reason: &str) -> AdminOutcome {

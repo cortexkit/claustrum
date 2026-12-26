@@ -1565,7 +1565,10 @@ pub(super) fn cmd_login(global: &GlobalArgs, args: &[String]) -> Result<Option<S
     } = login_shared::browser_record(wire, &plan, tokens);
     print_login_identity(&provider, &identity);
     if long_lived_not_granted {
-        println!("NOTE: Claude did not grant a 1-year token; storing a refreshing login.");
+        println!(
+            "NOTE: Claude didn't grant a sign-in for a year. The vault renews this one, but \
+             Claude ends it after about four weeks. Then sign in again."
+        );
     }
     if tokio_block_on(login_shared::browser_plan_unavailable(
         http,

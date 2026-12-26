@@ -416,21 +416,14 @@ fn inspect_tables(conn: &Connection, findings: &mut Vec<Finding>) -> rusqlite::R
         }
     }
     if has_table(conn, "credentials")? {
-        let needs_sign_in = needs_sign_in_condition(conn)?;
-        if let Some(evidence) = login_evidence(conn, "credentials", &needs_sign_in)? {
+        if let Some(evidence) = row_evidence(conn, Rows::NeedsSignIn)? {
             findings.push(sign_in_finding(
                 "login.needs_reauth",
                 "Some sign-ins need signing in again. Run the command shown for each.",
                 evidence,
             ));
         }
-        if let Some(evidence) = row_evidence(
-            conn,
-            "credentials",
-            "state = 'corrupt'",
-            "credential",
-            |_, _| None,
-        )? {
+        if let Some(evidence) = row_evidence(conn, Rows::Corrupt)? {
             findings.push(finding("store.corrupt_rows", Severity::Warning,
                 "Some saved keys or sign-ins can't be read. Sign in again, replace a signing key with `ck auth mint-signing-key --replace`, or replace an API key with `ck auth put --replace`.", evidence));
         }
@@ -444,49 +437,12 @@ fn inspect_tables(conn: &Connection, findings: &mut Vec<Finding>) -> rusqlite::R
         }
     }
     if has_table(conn, "refresh_intent")? {
-        if let Some(evidence) = login_evidence(conn, "refresh_intent", "1")? {
+        if let Some(evidence) = row_evidence(conn, Rows::InterruptedRenewal)? {
             findings.push(sign_in_finding("refresh.intent_left",
                 "A sign-in was being renewed when the vault stopped, so it will need signing in again. Run the command shown.", evidence));
         }
     }
     Ok(())
-}
-
-/// Logins that a read refuses until the person signs in again: the provider refused them, or
-/// they are over at their known end. Nothing is stored for the second kind, because the clock
-/// may be wrong.
-fn needs_sign_in_condition(conn: &Connection) -> rusqlite::Result<String> {
-    let noted: bool = conn.query_row(
-        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('credentials') \
-           WHERE name = 'refresh_adapter')",
-        [],
-        |row| row.get(0),
-    )?;
-    let refused = "state = 'needs_reauth'";
-    if !noted || !has_table(conn, "credential_token_ends")? {
-        return Ok(refused.to_owned());
-    }
-    let mut over = Vec::new();
-    let now_ms = chrono::Utc::now().timestamp_millis();
-    let mut stmt = conn.prepare(
-        "SELECT DISTINCT refresh_adapter FROM credentials WHERE refresh_adapter IS NOT NULL",
-    )?;
-    let mut rows = stmt.query([])?;
-    while let Some(row) = rows.next()? {
-        let adapter: String = row.get(0)?;
-        if credentials_core::health::over_at_its_end(Some(&adapter)) {
-            over.push(format!("'{}'", adapter.replace('\'', "''")));
-        }
-    }
-    Ok(format!(
-        "({refused} OR (state = 'active' AND refresh_adapter IN ({}) AND EXISTS( \
-           SELECT 1 FROM credential_token_ends AS token_end \
-           WHERE token_end.credential_id = credentials.credential_id \
-             AND token_end.incarnation = credentials.incarnation \
-             AND token_end.record_version = credentials.record_version \
-             AND token_end.ends_at_ms <= {now_ms})))",
-        over.join(", ")
-    ))
 }
 
 /// A finding whose evidence has a command for each login, or only the id of a login whose id
@@ -533,38 +489,43 @@ fn printable_id(id: &str) -> bool {
     !id.chars().any(char::is_control) && cortexkit_doctor::redact_secrets(id) == id
 }
 
-fn login_evidence(
-    conn: &Connection,
-    table: &str,
-    condition: &str,
-) -> rusqlite::Result<Option<Vec<Evidence>>> {
-    // Key records cannot sign in again.
-    let condition = format!(
-        "{condition} AND credential_id NOT GLOB 'signing:*' AND credential_id NOT GLOB 'kem:*'"
-    );
-    row_evidence(conn, table, &condition, "login", |id, whose| {
-        credentials_core::health::id_fits_the_record(id, whose)
-            .then(|| crate::health_summary::login_command(id, &shell_arg(id)))
-            .flatten()
-    })
+enum Rows {
+    NeedsSignIn,
+    Corrupt,
+    InterruptedRenewal,
 }
 
-fn row_evidence(
-    conn: &Connection,
-    table: &str,
-    condition: &str,
-    label: &str,
-    command: impl Fn(&str, Option<&str>) -> Option<String>,
-) -> rusqlite::Result<Option<Vec<Evidence>>> {
-    // Both table and condition are fixed SQL fragments. Select only credential
-    // IDs and whose login each is, not refresh hashes, audit details or ciphertext.
-    // A store that a vault hasn't upgraded yet doesn't say whose login it is.
+fn row_evidence(conn: &Connection, kind: Rows) -> rusqlite::Result<Option<Vec<Evidence>>> {
+    // Older stores may lack the adapter or the end date. A stored refusal still counts.
     let noted: bool = conn.query_row(
         "SELECT EXISTS(SELECT 1 FROM pragma_table_info('credentials') \
            WHERE name = 'refresh_adapter')",
         [],
         |row| row.get(0),
     )?;
+    let (table, condition, clock_only) = match kind {
+        Rows::NeedsSignIn if noted && has_table(conn, "credential_token_ends")? => (
+            "credentials",
+            "state = 'needs_reauth' OR (state = 'active' AND EXISTS( \
+               SELECT 1 FROM credential_token_ends AS token_end \
+               WHERE token_end.credential_id = credentials.credential_id \
+                 AND token_end.incarnation = credentials.incarnation \
+                 AND token_end.record_version = credentials.record_version \
+                 AND token_end.ends_at_ms <= ?1))",
+            "state = 'active'",
+        ),
+        Rows::NeedsSignIn => ("credentials", "state = 'needs_reauth'", "0"),
+        Rows::Corrupt => ("credentials", "state = 'corrupt'", "0"),
+        Rows::InterruptedRenewal => ("refresh_intent", "1", "0"),
+    };
+    let (label, exclude_keys) = if matches!(kind, Rows::Corrupt) {
+        ("credential", "")
+    } else {
+        (
+            "login",
+            "AND credential_id NOT GLOB 'signing:*' AND credential_id NOT GLOB 'kem:*'",
+        )
+    };
     let whose = if noted {
         format!(
             "(SELECT login.refresh_adapter FROM credentials AS login \
@@ -575,20 +536,34 @@ fn row_evidence(
     };
     let mut stmt = conn.prepare(&format!(
         "SELECT CASE WHEN length(CAST(credential_id AS BLOB)) <= 256 THEN credential_id END, \
-           {whose} FROM {table} WHERE {condition} ORDER BY credential_id"
+           {whose}, {clock_only} FROM {table} WHERE ({condition}) {exclude_keys} ORDER BY credential_id"
     ))?;
-    let mut rows = stmt.query([])?;
+    let mut rows = if stmt.parameter_count() == 0 {
+        stmt.query([])?
+    } else {
+        stmt.query([chrono::Utc::now().timestamp_millis()])?
+    };
     let mut evidence = Vec::new();
     let mut more = 0;
     while let Some(row) = rows.next()? {
+        // Check the adapter on the row, not in a second scan that could see another login.
+        let whose: Option<String> = row.get(1)?;
+        if row.get::<_, bool>(2)? && !credentials_core::health::over_at_its_end(whose.as_deref()) {
+            continue;
+        }
         // Keep one of the sixteen evidence slots for the omitted count.
         if evidence.len() < 15 {
-            let (id, whose): (Option<String>, Option<String>) = (row.get(0)?, row.get(1)?);
+            let id: Option<String> = row.get(0)?;
             if let Some(id) = id.filter(|id| printable_id(id)) {
                 let index = evidence.len() + 1;
-                let action = command(&id, whose.as_deref()).and_then(|cmd| {
-                    Evidence::new(format!("command_{index}"), EvidenceValue::Ref(cmd)).ok()
-                });
+                let command = !matches!(kind, Rows::Corrupt)
+                    && credentials_core::health::id_fits_the_record(&id, whose.as_deref());
+                let action = command
+                    .then(|| crate::health_summary::login_command(&id, &shell_arg(&id)))
+                    .flatten()
+                    .and_then(|cmd| {
+                        Evidence::new(format!("command_{index}"), EvidenceValue::Ref(cmd)).ok()
+                    });
                 // An absent or oversized command can still identify the row,
                 // but an id on its own must not be presented as a Run action.
                 let entry = action.or_else(|| {

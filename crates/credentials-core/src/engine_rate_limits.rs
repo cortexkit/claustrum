@@ -1,0 +1,279 @@
+//! Which logins aren't renewed for a while because their provider answered the last renewal
+//! with 429 (too many requests), and how long the provider asked to wait.
+//!
+//! The pauses are kept in memory only: after a restart the vault asks the provider once more.
+
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, MutexGuard};
+
+use async_trait::async_trait;
+
+use super::renewals::RenewedRow;
+use crate::http::MAX_RESPONSE_BODY_BYTES;
+use crate::refresh_adapters::{
+    BoundedHttpResponse, HttpProbeResponse, HttpResponse, HttpTransport, OAuthDiscoveryResponse,
+    RefreshError,
+};
+
+/// The pause when the provider names no time, or one that is already over.
+const UNNAMED_PAUSE_MS: i64 = 30_000;
+
+/// The longest pause. Reads of a login whose token has ended fail until the pause is over,
+/// so a provider's mistake must not keep the login unusable for days.
+const MAX_RENEWAL_PAUSE_MS: i64 = 3_600_000;
+
+fn pause_ms(retry_after_ms: Option<u64>) -> i64 {
+    match retry_after_ms {
+        None | Some(0) => UNNAMED_PAUSE_MS,
+        Some(ms) => i64::try_from(ms)
+            .unwrap_or(i64::MAX)
+            .min(MAX_RENEWAL_PAUSE_MS),
+    }
+}
+
+struct Pause {
+    row: RenewedRow,
+    from_ms: i64,
+    until_ms: i64,
+}
+
+impl Pause {
+    /// Half-open: at the end itself the login is renewed. A clock that was set back ends the
+    /// pause too, or it could last as long as the clock is wrong.
+    fn covers(&self, now_ms: i64) -> bool {
+        (self.from_ms..self.until_ms).contains(&now_ms)
+    }
+}
+
+/// At most one pause per login, for the exact stored row whose renewal was refused. A new
+/// sign-in, a replacement and a deleted and recreated login all have another row.
+#[derive(Default)]
+pub(super) struct RateLimits(Mutex<HashMap<String, Pause>>);
+
+impl RateLimits {
+    pub(super) fn pause(
+        &self,
+        credential_id: &str,
+        row: RenewedRow,
+        now_ms: i64,
+        retry_after_ms: Option<u64>,
+    ) {
+        let mut pauses = self.0.lock().unwrap_or_else(|p| p.into_inner());
+        pauses.retain(|_, pause| pause.covers(now_ms));
+        pauses.insert(
+            credential_id.to_owned(),
+            Pause {
+                row,
+                from_ms: now_ms,
+                until_ms: now_ms.saturating_add(pause_ms(retry_after_ms)),
+            },
+        );
+    }
+
+    /// Whether a renewal of exactly `row` has to wait.
+    pub(super) fn holds_back(&self, credential_id: &str, row: &RenewedRow, now_ms: i64) -> bool {
+        self.0
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .get(credential_id)
+            .is_some_and(|pause| pause.row == *row && pause.covers(now_ms))
+    }
+}
+
+/// The transport for one renewal. It sends everything unchanged and remembers how long the
+/// provider asked to wait in its last reply, because neither [`HttpResponse`] nor the errors
+/// of the refresh adapters carry that.
+///
+/// It decides nothing: whether a reply was a rate limit is up to the adapter, which knows the
+/// replies that end a login or leave open whether the refresh token was used up.
+pub(super) struct RenewalHttp {
+    inner: Arc<dyn HttpTransport>,
+    retry_after_ms: Mutex<Option<u64>>,
+}
+
+impl RenewalHttp {
+    pub(super) fn new(inner: Arc<dyn HttpTransport>) -> Self {
+        Self {
+            inner,
+            retry_after_ms: Mutex::default(),
+        }
+    }
+
+    /// The wait named by the last reply.
+    pub(super) fn retry_after_ms(&self) -> Option<u64> {
+        *self.last_wait()
+    }
+
+    fn last_wait(&self) -> MutexGuard<'_, Option<u64>> {
+        self.retry_after_ms
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+    }
+
+    fn remember(&self, reply: BoundedHttpResponse) -> BoundedHttpResponse {
+        *self.last_wait() = reply.retry_after_ms;
+        reply
+    }
+
+    /// The reply as `post` and `get` return it, with their refusal of a body that is too big.
+    fn whole(&self, reply: BoundedHttpResponse) -> Result<HttpResponse, RefreshError> {
+        let BoundedHttpResponse { status, body, .. } = self.remember(reply);
+        let body = body.ok_or_else(|| {
+            RefreshError::Transport("provider response body exceeds one MiB".into())
+        })?;
+        Ok(HttpResponse { status, body })
+    }
+}
+
+#[async_trait]
+impl HttpTransport for RenewalHttp {
+    async fn post(
+        &self,
+        url: &str,
+        headers: &[(&str, &str)],
+        content_type: &str,
+        body: Vec<u8>,
+    ) -> Result<HttpResponse, RefreshError> {
+        let reply = self
+            .inner
+            .post_bounded(url, headers, content_type, body, MAX_RESPONSE_BODY_BYTES)
+            .await?;
+        self.whole(reply)
+    }
+
+    async fn post_bounded(
+        &self,
+        url: &str,
+        headers: &[(&str, &str)],
+        content_type: &str,
+        body: Vec<u8>,
+        max: usize,
+    ) -> Result<BoundedHttpResponse, RefreshError> {
+        self.inner
+            .post_bounded(url, headers, content_type, body, max)
+            .await
+            .map(|reply| self.remember(reply))
+    }
+
+    async fn put(
+        &self,
+        url: &str,
+        headers: &[(&str, &str)],
+        content_type: &str,
+        body: Vec<u8>,
+    ) -> Result<HttpResponse, RefreshError> {
+        self.inner.put(url, headers, content_type, body).await
+    }
+
+    async fn put_bounded(
+        &self,
+        url: &str,
+        headers: &[(&str, &str)],
+        content_type: &str,
+        body: Vec<u8>,
+        max: usize,
+    ) -> Result<BoundedHttpResponse, RefreshError> {
+        self.inner
+            .put_bounded(url, headers, content_type, body, max)
+            .await
+            .map(|reply| self.remember(reply))
+    }
+
+    async fn patch(
+        &self,
+        url: &str,
+        headers: &[(&str, &str)],
+        content_type: &str,
+        body: Vec<u8>,
+    ) -> Result<HttpResponse, RefreshError> {
+        self.inner.patch(url, headers, content_type, body).await
+    }
+
+    async fn get(&self, url: &str, headers: &[(&str, &str)]) -> Result<HttpResponse, RefreshError> {
+        let reply = self
+            .inner
+            .get_bounded(url, headers, MAX_RESPONSE_BODY_BYTES)
+            .await?;
+        self.whole(reply)
+    }
+
+    async fn get_bounded(
+        &self,
+        url: &str,
+        headers: &[(&str, &str)],
+        max: usize,
+    ) -> Result<BoundedHttpResponse, RefreshError> {
+        self.inner
+            .get_bounded(url, headers, max)
+            .await
+            .map(|reply| self.remember(reply))
+    }
+
+    async fn oauth_discovery(
+        &self,
+        url: &str,
+        probe: bool,
+    ) -> Result<OAuthDiscoveryResponse, RefreshError> {
+        self.inner.oauth_discovery(url, probe).await
+    }
+
+    async fn probe_get(
+        &self,
+        url: &str,
+        headers: &[(&str, &str)],
+        response_header: Option<&str>,
+    ) -> Result<HttpProbeResponse, RefreshError> {
+        self.inner.probe_get(url, headers, response_header).await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const LOGIN: &str = "oauth:example";
+    const NOW: i64 = 1_000_000;
+
+    fn row(incarnation: &str, version: u64) -> RenewedRow {
+        RenewedRow {
+            incarnation: incarnation.into(),
+            version,
+        }
+    }
+
+    #[test]
+    fn a_renewal_pause_lasts_as_long_as_the_provider_asks_but_at_most_one_hour() {
+        let hour = 3_600_000;
+        for (named, lasts_ms) in [
+            (None, 30_000),
+            (Some(0), 30_000),
+            (Some(1), 1),
+            (Some(37_000), 37_000),
+            (Some(hour - 1), 3_599_999),
+            (Some(hour), 3_600_000),
+            (Some(hour + 1), 3_600_000),
+            (Some(u64::MAX), 3_600_000),
+        ] {
+            let limits = RateLimits::default();
+            limits.pause(LOGIN, row("first", 3), NOW, named);
+            let held = |at_ms| limits.holds_back(LOGIN, &row("first", 3), at_ms);
+            assert!(held(NOW), "{named:?}");
+            assert!(held(NOW + lasts_ms - 1), "{named:?}");
+            assert!(!held(NOW + lasts_ms), "{named:?}");
+            // The clock was set back after the pause began.
+            assert!(!held(NOW - 1), "{named:?}");
+        }
+    }
+
+    #[test]
+    fn a_renewal_pause_belongs_to_one_stored_row_and_is_dropped_when_it_is_over() {
+        let limits = RateLimits::default();
+        limits.pause(LOGIN, row("first", 3), NOW, Some(1_000));
+        assert!(!limits.holds_back(LOGIN, &row("first", 4), NOW));
+        assert!(!limits.holds_back(LOGIN, &row("second", 3), NOW));
+        assert!(!limits.holds_back("oauth:other", &row("first", 3), NOW));
+
+        limits.pause("oauth:other", row("other", 1), NOW + 1_000, None);
+        assert_eq!(limits.0.lock().unwrap().len(), 1);
+    }
+}

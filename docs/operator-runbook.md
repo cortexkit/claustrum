@@ -610,10 +610,11 @@ plan, Antigravity for a Google Antigravity plan. After such a sign-in is stored,
 `ck auth login` asks the CortexKit service whether a usable program is on this computer,
 including one you installed yourself. If not, it asks once whether to install it (default
 No) and shows the download. Ctrl-C during the download ends the command, and the install
-goes on in the background. After a No, a failed install, without a terminal or with
-`--json`, one line on stderr names the command instead, for example
-`ck harness install claude-code`. If the service gives no answer within five seconds,
-nothing is shown. None of this changes the exit code or stdout of the sign-in.
+goes on in the background. After ten minutes of download the command ends by itself in the
+same way and names `ck harness status` for a later look. After a No, a failed install,
+without a terminal or with `--json`, one line on stderr names the command instead, for
+example `ck harness install claude-code`. If the service gives no answer within five
+seconds, nothing is shown. None of this changes the exit code or stdout of the sign-in.
 `ck auth import` doesn't ask.
 
 #### Claude: sign in again before the token ends
@@ -2353,6 +2354,10 @@ column. `PRINCIPAL` is `-` on consumer reports because the read surface does not
   record stays active, so without this row nothing would show the attempt happened.
   If the credential is unchanged, reads already queued behind that exchange get the same
   transient failure rather than each retrying it. A later read can attempt another exchange.
+  After `429 status` (too many requests) the vault waits before it asks that provider again
+  for this login: as long as the provider's `Retry-After` says, but an hour at most, or 30
+  seconds if it names no time. Reads that need a new token meanwhile fail the same way
+  without another row here. A new sign-in, a replacement or a restart ends the wait.
 - **`applied`** says whether the event changed the credential. `no` on a report means the
   version it named had already been replaced, so the report was correctly ignored; a run of
   those is a consumer working from stale state.

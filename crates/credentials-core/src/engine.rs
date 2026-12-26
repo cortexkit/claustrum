@@ -29,7 +29,17 @@
 //! refreshes and commits `version + 1`; every waiter then observes the bumped
 //! version and returns the fresh record without a second upstream call. After a
 //! retryable failure, queued reads share the refusal if the record is unchanged.
-//! A read arriving after that attempt can retry.
+//! A read arriving after that attempt can retry, except while the provider has asked for a
+//! pause.
+//!
+//! ## Rate limits
+//!
+//! If a provider answers a renewal with 429 (too many requests), the login isn't renewed
+//! again until the time in its `Retry-After`, or for a short while if it names none. Reads
+//! that want a renewal meanwhile get the same retryable failure without another request,
+//! and all others are served as usual. Only a refusal that the adapter returns as
+//! `Status(429, _)` starts a pause. A lost or unreadable reply doesn't, because it leaves
+//! open whether the provider already used up the refresh token.
 //!
 //! ## Early renewal
 //!
@@ -73,6 +83,9 @@ use crate::store::{
 mod renewals;
 use renewals::{RenewedRow, Renewals};
 pub use renewals::EARLY_RENEWAL_LIMIT_MS;
+#[path = "engine_rate_limits.rs"]
+mod rate_limits;
+use rate_limits::{RateLimits, RenewalHttp};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ProfileAfterRefresh {
@@ -284,10 +297,11 @@ pub struct RefreshEngine {
     adapters: Arc<HashMap<String, Arc<dyn RefreshAdapter>>>,
     http: Arc<dyn HttpTransport>,
     skew_ms: i64,
-    // The wall clock used for a record's age (report cooldown, early renewal) and outage
-    // diagnostics. Real time in production; replaceable through `with_clock` so a test
-    // can stand at an exact offset from a record's write time. Expiry checks keep the
-    // real clock, so a test pinning the age cannot move expiry.
+    // The wall clock used for a record's age (report cooldown, early renewal), the pause
+    // after a provider's rate limit and outage diagnostics. Real time in production;
+    // replaceable through `with_clock` so a test can stand at an exact offset from a
+    // record's write time. Expiry checks keep the real clock, so a test pinning the age
+    // cannot move expiry.
     clock: Arc<dyn Fn() -> i64 + Send + Sync>,
     // Per-credential single-flight locks, created on demand. The map mutex is held
     // only to prune/look up/insert a lock handle (never across an await); the per-id
@@ -295,6 +309,7 @@ pub struct RefreshEngine {
     // ids be reclaimed without evicting locks still owned by holders or waiters.
     inflight: Arc<Mutex<HashMap<String, InflightEntry>>>,
     renewals: Arc<Renewals>,
+    rate_limits: Arc<RateLimits>,
     // Test-only crash seam: fired AFTER the intent is durably committed and the new
     // tokens are staged, but BEFORE the commit transaction. The kill-9 conformance
     // helper sets this to a closure that signals readiness and parks forever, so a
@@ -392,6 +407,7 @@ impl RefreshEngine {
             clock: Arc::new(now_ms),
             inflight: Arc::default(),
             renewals: Arc::default(),
+            rate_limits: Arc::default(),
             #[cfg(feature = "kill9-test-seam")]
             pre_commit: Arc::default(),
             #[cfg(test)]
@@ -440,8 +456,9 @@ impl RefreshEngine {
         self
     }
 
-    /// Replace the clock for a record's age and outage diagnostics (for tests). It
-    /// returns Unix milliseconds, the unit of the store's `updated_at_ms`.
+    /// Replace the clock for a record's age, the pause after a provider's rate limit and
+    /// outage diagnostics (for tests). It returns Unix milliseconds, the unit of the store's
+    /// `updated_at_ms`.
     pub fn with_clock(mut self, clock: Arc<dyn Fn() -> i64 + Send + Sync>) -> Self {
         self.clock = clock;
         self
@@ -932,6 +949,19 @@ impl RefreshEngine {
             });
         }
 
+        // The same answer as the 429 that started the pause. It opens no intent and adds
+        // nothing to the outage record, because no renewal was tried.
+        let row = RenewedRow {
+            incarnation: incarnation.clone(),
+            version: locked_version,
+        };
+        if self
+            .rate_limits
+            .holds_back(credential_id, &row, self.clock_ms())
+        {
+            return Err(RetryableRefusal::Status(429).into_error());
+        }
+
         let result = self
             .do_refresh(credential_id, &incarnation, &served.record, renew, profile)
             .await;
@@ -1086,12 +1116,13 @@ impl RefreshEngine {
             .await?;
 
         // The provider call (rotating). Tokens are staged in memory only.
+        let http = RenewalHttp::new(Arc::clone(&self.http));
         match adapter
             .refresh_for_record_with_metadata(
                 credential_id,
                 oauth,
                 record.resource.as_deref(),
-                &*self.http,
+                &http,
             )
             .await
         {
@@ -1285,6 +1316,17 @@ impl RefreshEngine {
             // Even if reuse revokes the whole token family, its only live member is
             // the new refresh token the vault never received.
             Err(other) => {
+                if matches!(other, RefreshError::Status(429, _)) {
+                    self.rate_limits.pause(
+                        credential_id,
+                        RenewedRow {
+                            incarnation: incarnation.to_owned(),
+                            version,
+                        },
+                        self.clock_ms(),
+                        http.retry_after_ms(),
+                    );
+                }
                 self.record_transient_refresh_failure(credential_id, incarnation, version, &other)
                     .await?;
                 Err(EngineError::RefreshFailed(other))

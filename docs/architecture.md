@@ -130,6 +130,16 @@ engine (`crates/credentials-core/src/engine.rs`) runs this state machine:
 Concurrent `get`s needing a refresh of the same credential share one upstream call
 (single-flight per credential id, `concurrent_gets_single_flight_one_upstream_call`).
 
+If the provider answers the renewal with 429 (too many requests), the vault doesn't ask it
+again for that stored version of the login until the time in its `Retry-After`, at most an
+hour, or for 30 seconds if it names none. Reads that need a new token meanwhile get the
+same retryable `refresh_failed` without a request or an intent; a token that needs no
+renewal is served as usual. The pause is kept in memory only. No other failure starts one:
+after a lost or unreadable reply nobody knows whether the provider used up the refresh
+token
+(`a_rate_limited_login_is_renewed_again_only_at_the_time_the_provider_named`,
+`no_other_failed_renewal_starts_a_pause`).
+
 On boot, a surviving intent means the process died mid-exchange and the provider may
 or may not have rotated the token. Reconciliation resolves it to `needs_reauth` unless a
 non-mutating provider check proves the stored refresh state is still valid; it never

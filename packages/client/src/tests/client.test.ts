@@ -57,6 +57,19 @@ class FakeDaemon {
   }
 }
 
+/** Answers every read until the connection is lost. */
+class LosableDaemon extends FakeDaemon {
+  constructor(public lost = false) {
+    super()
+  }
+
+  override async call(...call: Parameters<FakeDaemon['call']>): Promise<unknown> {
+    const reply = await super.call(...call)
+    if (this.lost) throw terminal('module_timeout')
+    return call[1] === 'credential.get' ? { result: { payload: [111, 107], record_version: 1 } } : reply
+  }
+}
+
 const tempDirs: string[] = []
 const originalSubcConnection = process.env.SUBC_CONNECTION_FILE
 const originalConnection = process.env.CLAUSTRUM_SUBC_CONNECTION
@@ -217,6 +230,75 @@ describe('ClaustrumClient', () => {
       expect(second.calls).toHaveLength(2)
     } finally { client.close() }
   })
+
+  test('a connection lost again right after a working reconnect is repaired at once', async () => {
+    const now = spyOn(Date, 'now').mockReturnValue(1_000_000)
+    const daemons: LosableDaemon[] = []
+    const client = await ClaustrumClient.connect({
+      connector: async () => {
+        daemons.push(new LosableDaemon())
+        return daemons.at(-1)! as never
+      },
+    })
+    try {
+      daemons[0]!.lost = true
+      expect(await client.getCredential('a')).toMatchObject({ material: 'ok' })
+      expect(daemons).toHaveLength(2)
+
+      // The clock hasn't moved. Two reads notice the second loss and share one reconnect.
+      daemons[1]!.lost = true
+      const reads = await Promise.all([client.getCredential('a'), client.getCredential('b')])
+      expect(reads).toMatchObject([{ material: 'ok' }, { material: 'ok' }])
+      expect(daemons).toHaveLength(3)
+
+      // A call that may be sent only once notices the third loss. It isn't sent again.
+      daemons[2]!.lost = true
+      expect(await rejectionOf(client.reportUsageScoped({ credentialId: 'key', reading: {} })))
+        .toMatchObject({ code: 'module_timeout' })
+      expect(await client.getCredential('a')).toMatchObject({ material: 'ok' })
+      expect(daemons).toHaveLength(4)
+      const usage = daemons.flatMap(({ calls }) => calls).filter(({ method }) => method === 'usage.report_scoped')
+      expect(usage).toHaveLength(1)
+    } finally {
+      client.close()
+      now.mockRestore()
+    }
+  })
+
+  for (const outage of ['refuses the connection', 'connects but never answers'] as const) {
+    test(`reconnects are spaced out while the service ${outage}`, async () => {
+      let time = 1_000_000
+      const now = spyOn(Date, 'now').mockImplementation(() => time)
+      const dials: number[] = []
+      const daemons = [new LosableDaemon(true)]
+      let back = false
+      const client = await ClaustrumClient.connect({
+        connector: async () => {
+          if (dials.push(time - 1_000_000) === 1) return daemons[0]! as never
+          if (!back && outage === 'refuses the connection') throw new Error('refused')
+          daemons.push(new LosableDaemon(!back))
+          return daemons.at(-1)! as never
+        },
+      })
+      try {
+        for (; time < 1_190_000; time += 500) {
+          expect(await rejectionOf(client.getCredential('a'))).toMatchObject({ code: 'module_timeout' })
+        }
+        // After the first connect: at once, then pauses of 1, 2, 4, 8, 16, 32, 60 and 60 seconds.
+        expect(dials.slice(1)).toEqual([0, 1_000, 3_000, 7_000, 15_000, 31_000, 63_000, 123_000, 183_000])
+
+        back = true
+        time = 1_243_000
+        expect(await client.getCredential('a')).toMatchObject({ material: 'ok' })
+        daemons.at(-1)!.lost = true
+        expect(await client.getCredential('a')).toMatchObject({ material: 'ok' })
+        expect(dials.slice(-2)).toEqual([243_000, 243_000])
+      } finally {
+        client.close()
+        now.mockRestore()
+      }
+    })
+  }
 
   test('enrollRotate rejects non-integer and negative generations', async () => {
     for (const generation of [1.5, -3, NaN, Infinity]) {

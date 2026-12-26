@@ -27,9 +27,12 @@ use base64::Engine as _;
 use claustrum_daemon::test_access::federation::ingress::{
     OP_REMOTE_TOKEN, OP_REPORT_AUTH_FAILURE, REMOTE_TOKEN_INFO,
 };
-use claustrum_daemon::test_access::federation::remote_read::{fed_provider_module, status_body};
+use claustrum_daemon::test_access::federation::remote_read::{
+    fed_provider_module, status_body, HOME_RETRY_PAUSE,
+};
 use claustrum_daemon::test_access::federation::{
     HomeAnswer, HomeVault, RemoteAnswer, RemoteGet, RemoteReader, RemoteRefusal,
+    CONSUMER_FACING_DEADLINE, HOME_OP_DEADLINE,
 };
 use credentials_core::audit::{AuditCtx, AuditOp};
 use credentials_core::federation::{
@@ -46,7 +49,7 @@ use serde_json::{json, Value};
 
 use crate::support::{
     answer_on_test_runtime, poll_once, resolved_after_advance, resolved_before_deadline,
-    wait_for_signal, wall_ms, Held, HomeStore, Ledger, Reply, Responder, TwoVaults, FAKE_ADAPTERS,
+    wait_for_signal, wait_until, wall_ms, Held, HomeStore, Ledger, Reply, Responder, TwoVaults, FAKE_ADAPTERS,
 };
 
 const PAIRING: &str = "pair-1";
@@ -531,6 +534,44 @@ impl Rig {
                 panic!("expected a stalled fetch to time out, got {get:?}")
             }
         }
+    }
+
+    /// Wait until B has the home's answer to its token question number `nth` (from 1), then
+    /// let the pause pass that B makes before it asks the home once more.
+    async fn pass_retry_pause(&self, nth: usize) {
+        wait_until(|| self.token_answers() >= nth).await;
+        // B's client forgets a call when it hands over the reply, and the fetch it hands
+        // it to is then ahead of this task in the queue.
+        let outbound = &self.vaults.b.outbound;
+        wait_for_signal(async {
+            while outbound.pending_waiter_count_for_test().await != Some(0) {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await;
+        tokio::task::yield_now().await;
+        tokio::time::advance(HOME_RETRY_PAUSE + Duration::from_millis(1)).await;
+    }
+
+    /// The token questions the stand-in has sent an answer body to.
+    fn token_answers(&self) -> usize {
+        self.vaults
+            .callosum
+            .routed_replies()
+            .iter()
+            .filter(|reply| reply.method == OP_REMOTE_TOKEN)
+            .count()
+    }
+
+    /// B's read when the home answers `home_unavailable` first and `second` to the
+    /// question that follows.
+    async fn get_after_unavailable(&self, id: &str, second: Step) -> RemoteAnswer {
+        let answers = self.token_answers();
+        self.then(Step::Body(unavailable()));
+        self.then(second);
+        let read = spawn_get(self, id, None);
+        self.pass_retry_pause(answers + 1).await;
+        resolved_before_deadline(read).await
     }
 
     async fn report(&self, id: &str, version: u64, status: u16) -> Result<(), RemoteRefusal> {
@@ -1845,8 +1886,224 @@ async fn channel_zero_refusals_follow_the_consumer_table_without_waiting() {
 }
 
 // ---------------------------------------------------------------------------------
+// A home that needs longer than its own budget
+// ---------------------------------------------------------------------------------
+
+/// A login whose token is about to end, so the home must renew it before it answers.
+fn ending_login(rig: &Rig) {
+    rig.login(
+        TOKEN_ID,
+        oauth_record("anthropic", "access-0", "refresh-0", Some(30_000)),
+    );
+}
+
+/// B's read up to the moment the home has given up on its slow provider and B has asked
+/// a second time. Returns the read and the instant it started.
+async fn asked_again_after_a_slow_renewal(
+    rig: &Rig,
+    provider: Duration,
+) -> (tokio::task::JoinHandle<RemoteAnswer>, tokio::time::Instant) {
+    rig.a.slow_upstream(provider);
+    let started = tokio::time::Instant::now();
+    let read = spawn_get(rig, TOKEN_ID, None);
+    wait_until(|| rig.a.upstream_calls() == 1).await;
+    tokio::time::advance(HOME_OP_DEADLINE + Duration::from_millis(1)).await;
+    rig.pass_retry_pause(1).await;
+    wait_until(|| rig.fetches() == 2).await;
+    (read, started)
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_renewal_of_two_seconds_reaches_b_in_one_call() {
+    let rig = Rig::new("remote-slow-renewal").await;
+    ending_login(&rig);
+    let provider = Duration::from_secs(2);
+    let (read, started) = asked_again_after_a_slow_renewal(&rig, provider).await;
+    tokio::time::advance(started + provider + Duration::from_millis(1) - tokio::time::Instant::now())
+        .await;
+    let RemoteAnswer::Served(got) = wait_for_signal(read).await.unwrap() else {
+        panic!("expected the renewed token in the same call");
+    };
+    assert_eq!(got.payload, b"access-refreshed-1");
+    assert_eq!(rig.a.upstream_calls(), 1);
+    // Both questions carry the same bytes, and together they are one fetch.
+    let questions = rig.fetch_params();
+    assert_eq!(questions.len(), 2);
+    assert_eq!(questions[0], questions[1]);
+    assert_eq!(
+        rig.record(TOKEN_ID).last_fetch_outcome.as_deref(),
+        Some("ok")
+    );
+    assert_eq!(rig.b_events(TOKEN_ID), Vec::<String>::new());
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_renewal_that_never_ends_is_home_unavailable_within_bs_budget() {
+    let rig = Rig::new("remote-endless-renewal").await;
+    ending_login(&rig);
+    let (read, started) =
+        asked_again_after_a_slow_renewal(&rig, Duration::from_secs(3_600)).await;
+    // Just before the caller's own deadline the fetch has given up.
+    let end = started + CONSUMER_FACING_DEADLINE - Duration::from_millis(10);
+    tokio::time::advance(end - tokio::time::Instant::now()).await;
+    let RemoteAnswer::Refused(refusal) = wait_for_signal(read).await.unwrap() else {
+        panic!("expected a refusal");
+    };
+    assert_eq!(code(&refusal), ("home_unavailable", "transient", None));
+    assert_eq!(rig.fetches(), 2);
+    assert_eq!(
+        rig.record(TOKEN_ID).last_fetch_outcome.as_deref(),
+        Some("home_unavailable")
+    );
+    assert_eq!(rig.b_events(TOKEN_ID), Vec::<String>::new());
+}
+
+/// The answer to the second question is the fetch's one result, for its caller and for the
+/// reads that joined it.
+#[tokio::test(start_paused = true)]
+async fn every_joined_read_gets_the_result_of_the_second_question() {
+    let rig = Rig::new("remote-second-question").await;
+    rig.login(
+        TOKEN_ID,
+        oauth_record("anthropic", "access-0", "refresh-0", Some(HOUR_MS)),
+    );
+    rig.grant_b_module(TOKEN_ID);
+
+    let first = rig.hold(Step::Body(unavailable()));
+    rig.then(token(4, "version-4"));
+    let reads = [
+        spawn_get(&rig, TOKEN_ID, None),
+        spawn_get(&rig, TOKEN_ID, None),
+    ];
+    first.arrived().await;
+    first.release();
+    rig.pass_retry_pause(1).await;
+    for read in reads {
+        let RemoteAnswer::Served(got) = resolved_before_deadline(read).await else {
+            panic!("expected the second answer");
+        };
+        assert_eq!(got.payload, b"version-4");
+    }
+    assert_eq!(rig.fetches(), 2);
+
+    // A definite second answer counts like any other, once.
+    rig.vaults.b.clock.advance(300_000);
+    let verdict = json!({ "error": { "code": "needs_reauth", "class": "auth_required" } });
+    let RemoteAnswer::Refused(refusal) = rig
+        .get_after_unavailable(TOKEN_ID, Step::Body(verdict))
+        .await
+    else {
+        panic!("expected the home's verdict");
+    };
+    assert_eq!(refusal.code, "needs_reauth");
+    assert_eq!(rig.fetches(), 4);
+    assert_eq!(
+        rig.record(TOKEN_ID).last_fetch_outcome.as_deref(),
+        Some("needs_reauth")
+    );
+    assert_effect(
+        &rig,
+        TOKEN_ID,
+        "needs_reauth",
+        json!("needs_reauth"),
+        "the second answer",
+    );
+}
+
+// ---------------------------------------------------------------------------------
+// The home renews early
+// ---------------------------------------------------------------------------------
+
+/// A login with six minutes left whose token A stored `age_ms` ago.
+async fn rig_with_six_minutes_left(tag: &str, age_ms: i64) -> Rig {
+    let rig = Rig::new(tag).await;
+    rig.engine_offset.store(age_ms, Ordering::SeqCst);
+    rig.login(
+        TOKEN_ID,
+        oauth_record("anthropic", "access-0", "refresh-0", Some(360_000)),
+    );
+    rig
+}
+
+impl Rig {
+    /// B's next question to the home, once its cached token has run out.
+    async fn next_question(&self) -> RemoteGet {
+        self.vaults.b.clock.advance(300_000);
+        self.served(TOKEN_ID, None).await
+    }
+
+    fn home_version(&self) -> u64 {
+        self.a.store.get(TOKEN_ID).unwrap().record_version
+    }
+}
+
+/// None of the reads here moves the clock, so none waits for the slow provider: only the
+/// explicit advance lets the renewal end.
+#[tokio::test(start_paused = true)]
+async fn a_token_with_six_minutes_left_is_served_and_the_next_question_finds_the_new_one() {
+    let rig = rig_with_six_minutes_left("remote-early-renewal", 420_000).await;
+    rig.a.slow_upstream(Duration::from_secs(2));
+
+    assert_eq!(rig.served(TOKEN_ID, None).await.payload, b"access-0");
+    wait_until(|| rig.a.upstream_calls() == 1).await;
+    // A second question while the renewal runs gets the old token and starts no other.
+    assert_eq!(rig.next_question().await.payload, b"access-0");
+    assert_eq!(rig.a.upstream_calls(), 1);
+
+    tokio::time::advance(Duration::from_millis(2_001)).await;
+    wait_until(|| rig.home_version() == 2).await;
+    let next = rig.next_question().await;
+    assert_eq!(next.payload, b"access-refreshed-1");
+    assert_eq!(next.record_version, 2);
+    assert_eq!(rig.a.upstream_calls(), 1);
+    assert_eq!(rig.fetches(), 3, "no question was repeated");
+
+    // B's program saw the old token refused and reports it late. The engine's clock stands
+    // past the report cooldown, so a marked token would be renewed at the next question.
+    rig.report(TOKEN_ID, 1, 401).await.unwrap();
+    assert_eq!(rig.next_question().await.payload, b"access-refreshed-1");
+    assert_eq!(rig.home_version(), 2);
+    assert_eq!(rig.a.upstream_calls(), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_failed_early_renewal_leaves_b_with_the_old_token() {
+    let rig = rig_with_six_minutes_left("remote-early-failure", 420_000).await;
+    rig.a.fail_upstream(true);
+    let failures = || {
+        rig.a
+            .store
+            .recent_auth_events(50)
+            .unwrap()
+            .into_iter()
+            .filter(|event| event.kind == "refresh_failed")
+            .count()
+    };
+    for attempt in 1..=2 {
+        assert_eq!(rig.next_question().await.payload, b"access-0");
+        wait_until(|| failures() == attempt).await;
+        assert_eq!(rig.a.upstream_calls(), attempt as u64);
+        assert_eq!(rig.home_version(), 1);
+    }
+    assert_eq!(
+        rig.record(TOKEN_ID).last_fetch_outcome.as_deref(),
+        Some("ok")
+    );
+
+    rig.a.fail_upstream(false);
+    assert_eq!(rig.next_question().await.payload, b"access-0");
+    wait_until(|| rig.home_version() == 2).await;
+    assert_eq!(rig.next_question().await.payload, b"access-refreshed-3");
+}
+
+// ---------------------------------------------------------------------------------
 // The consumer table
 // ---------------------------------------------------------------------------------
+
+/// The home's body when it could not finish in its time.
+fn unavailable() -> Value {
+    json!({ "error": { "code": "home_unavailable", "class": "transient" } })
+}
 
 /// Assert one row's stored effect through list `state` and status `ready` /
 /// `last_error_code`.
@@ -1941,7 +2198,7 @@ async fn every_consumer_table_row_answers_and_stores_its_effect() {
             Some(("needs_reauth", "remote_setup_incomplete")),
         ),
         (
-            Step::Body(error("home_unavailable", "transient")),
+            Step::Body(unavailable()),
             ("home_unavailable", "transient", None),
             None,
         ),
@@ -1979,7 +2236,15 @@ async fn every_consumer_table_row_answers_and_stores_its_effect() {
         rig.served(TOKEN_ID, None).await;
         rig.vaults.b.clock.advance(300_000);
         let before = rig.record(TOKEN_ID);
-        let refusal = if matches!(step, Step::Stall) {
+        let fetches = rig.fetches();
+        // Only a home that says it could not finish is asked a second time.
+        let asked_twice = matches!(&step, Step::Body(body) if *body == unavailable());
+        let refusal = if asked_twice {
+            match rig.get_after_unavailable(TOKEN_ID, step).await {
+                RemoteAnswer::Refused(refusal) => refusal,
+                RemoteAnswer::Served(get) => panic!("expected a refusal, got {get:?}"),
+            }
+        } else if matches!(step, Step::Stall) {
             let refusal = rig.refused_after_deadline(TOKEN_ID, None).await;
             // Advancing across both deadlines can end the waiter before the
             // detached flight's store job commits. Wait for the durable effect.
@@ -1996,6 +2261,11 @@ async fn every_consumer_table_row_answers_and_stores_its_effect() {
             code(&refusal),
             (want_code, want_class, want_remedy.as_deref()),
             "{why}"
+        );
+        assert_eq!(
+            rig.fetches() - fetches,
+            if asked_twice { 2 } else { 1 },
+            "{why}: questions to the home"
         );
         let after = rig.record(TOKEN_ID);
         assert_eq!(

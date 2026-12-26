@@ -784,13 +784,19 @@ fn a_removed_computer_uses_no_permission_for_a_day_or_one_use_until_it_returns()
             "{duration}"
         );
         assert_eq!(granted(), 1, "{duration}: nothing is deleted or used up");
-        assert_eq!(listing(50)["secrets"][0]["fleet_grants"][0]["state"], "held");
+        assert_eq!(
+            listing(50)["secrets"][0]["fleet_grants"][0]["state"],
+            "held"
+        );
         assert_eq!(
             permission(50)["grants"][0]["problem"]["reason"],
             "computer_removed"
         );
         store.record_removal_from_account(false).unwrap();
-        assert_eq!(listing(59)["secrets"][0]["fleet_grants"][0]["state"], "live");
+        assert_eq!(
+            listing(59)["secrets"][0]["fleet_grants"][0]["state"],
+            "live"
+        );
         assert!(permission(59)["grants"][0].get("problem").is_none());
         assert!(
             matches!(ask(60), Ok(FleetAgentUse::Released(_))),

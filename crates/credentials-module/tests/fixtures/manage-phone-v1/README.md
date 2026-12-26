@@ -151,7 +151,8 @@ Careful. Its other successes are recorded at Careful, in turn on one vault:
 `success.metered` sets `metered_api` with no allowance, `success.allowance` sets
 `metered_api` with the allowance `{"amount":"10","unit":"usd"}` added, and
 `success.cleared` sends `"charge_basis": null`, which drops the person's choice and
-its allowance so the catalog's value applies again (as `admin.set_charge_basis` does). A `success.synced` case acts on a key that sync shares; the
+its allowance so the catalog's value applies again (as `admin.set_charge_basis` does).
+A `success.synced` case acts on a key that sync shares; the
 `manage.remove` one asks the phone with a summary saying the key is deleted
 from all your computers. The fixture key has no reported
 problem, so `manage.clear_condition` replies `"cleared": false`.

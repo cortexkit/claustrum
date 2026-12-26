@@ -280,14 +280,16 @@ pub(crate) enum AdminAdmission<'a> {
     /// request: any confirmation it needed was given, and the approval is rechecked
     /// when it applies.
     OperatorConfirmed(DirectApproval, &'a OperatorBind, &'a RouteEpochMap),
-    /// A paired phone's `manage.*` change, already confirmed by its own prompt.
+    /// A paired phone's `manage.*` change. Its own prompt confirmed it, except for a plan or
+    /// charge label, which never asks on the phone.
     #[allow(dead_code)] // Only the daemon binary's `manage.*` layer builds it.
     Phone(PhoneApproval<'a>),
 }
 
 /// What a phone's `manage.*` layer authorized before handing its change over: the
-/// phone route that must still be live, the widening effects its one confirmation
-/// covered, and the row incarnation the change was reviewed against.
+/// phone route that must still be live, the widening effects it lets through (those its one
+/// confirmation covered, or those of a label, which needs none), and the row incarnation the
+/// change was reviewed against.
 pub(crate) struct PhoneApproval<'a> {
     pub(crate) channel: u16,
     pub(crate) epoch: u32,

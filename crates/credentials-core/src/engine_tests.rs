@@ -2732,7 +2732,8 @@ async fn a_store_from_before_the_vault_noted_the_provider_is_right_for_every_rea
     let (root, descriptor) = tmp_descriptor();
     let key = || MasterKey::from_bytes([75; MASTER_KEY_LEN]);
     {
-        let sqlite = crate::test_support::open_ready_sqlite(&descriptor).unwrap();
+        // Not the ready-made store: that one already has every schema step.
+        let sqlite = open_sqlite(&descriptor).unwrap();
         crate::store::migrate_through_for_test(&sqlite, 90).unwrap();
         let store = EncryptedStore::open(sqlite, key()).unwrap();
         for (id, adapter, _) in logins {

@@ -4,7 +4,7 @@
 
 use std::{collections::BTreeSet, sync::LazyLock};
 
-use cingulate_grant::{Action, GrantPayload, Holder, Row, SecretKind, SubjectKind};
+use cingulate_grant::{GrantPayload, Holder, Row, SecretKind, SubjectKind};
 use cortexkit_fleet_records::Grant;
 
 use super::{

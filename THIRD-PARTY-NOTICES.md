@@ -46,7 +46,7 @@ SOFTWARE.
 - Source: <https://models.dev> (<https://github.com/sst/models.dev>)
 - License: MIT
 - What is included: the `models.dev` provider metadata in
-  `crates/credentials-core/tests/fixtures/fusiform/providers-v1.json`, published by
+  `crates/claustrum-model/data/fusiform/providers-v1.json`, published by
   <https://github.com/cortexkit/fusiform> alongside its manually maintained `hand_kept`
   provider entries. The vault embeds that file byte-for-byte for provider ids and display
   facts. Its source commit, sha256 and fetch date are pinned in the adjacent `VENDORED.md`.

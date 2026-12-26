@@ -19,12 +19,12 @@ fall back to `plan_tier_observed_at_ms`.
 
 ```toml
 [dependencies]
-cortexkit-claustrum-client = "0.25.0"
+cortexkit-claustrum-client = "0.26.0"
 ```
 
 The default `transport` and `consumer` features provide the resolver, live watch,
 and SDK consumer adapter. For decoders only, use `cortexkit-claustrum-client = { version =
-"0.25.0", default-features = false }` for the public `decode_*_reply` functions,
+"0.26.0", default-features = false }` for the public `decode_*_reply` functions,
 the route-open and established-route error decoders, record/error types,
 `WatchNotice`, and `WatchTracker` without
 `subc-client-rs`, `subc-transport`, `subc-os`, or Tokio. `subc-protocol` remains a dependency;
@@ -441,6 +441,8 @@ Regenerate that sample and its `SHA256SUMS` row with
 
 ## Changes
 
+- 0.26.0 (breaking): the signed policy readers are gone. Listings include shared logins and
+  monthly allowances. See the [changelog](CHANGELOG.md) for the new watch outcomes.
 - 0.25.0 (breaking): `SealRequest` has the member `phone`; operations for the keys for
   phone alerts. See the [changelog](CHANGELOG.md).
 - 0.17.3: SDK-backed calls report proven route-credit refusals as `Transient`.

@@ -676,27 +676,6 @@
               "incarnation": "<incarnation>"
             }
           }
-        },
-        "sync_not_ready": {
-          "given": "This computer's secrets_sync is off.",
-          "reply": {
-            "body": {
-              "result": {
-                "error": {
-                  "class": "transient",
-                  "code": "sync_not_ready"
-                }
-              }
-            },
-            "frame": "Response"
-          },
-          "request": {
-            "method": "manage.clear_condition",
-            "params": {
-              "credential_id": "apikey:openai:manage-fixture",
-              "incarnation": "<incarnation>"
-            }
-          }
         }
       },
       "success": {
@@ -999,27 +978,6 @@
                 "error": {
                   "class": "transient",
                   "code": "store_error"
-                }
-              }
-            },
-            "frame": "Response"
-          },
-          "request": {
-            "method": "manage.logout",
-            "params": {
-              "id": "apikey:openai:manage-fixture",
-              "incarnation": "<incarnation>"
-            }
-          }
-        },
-        "sync_not_ready": {
-          "given": "This computer's secrets_sync is off.",
-          "reply": {
-            "body": {
-              "result": {
-                "error": {
-                  "class": "transient",
-                  "code": "sync_not_ready"
                 }
               }
             },
@@ -1336,27 +1294,6 @@
                 "error": {
                   "class": "transient",
                   "code": "store_error"
-                }
-              }
-            },
-            "frame": "Response"
-          },
-          "request": {
-            "method": "manage.reactivate",
-            "params": {
-              "id": "apikey:openai:manage-fixture",
-              "incarnation": "<incarnation>"
-            }
-          }
-        },
-        "sync_not_ready": {
-          "given": "This computer's secrets_sync is off.",
-          "reply": {
-            "body": {
-              "result": {
-                "error": {
-                  "class": "transient",
-                  "code": "sync_not_ready"
                 }
               }
             },
@@ -1744,13 +1681,15 @@
           }
         },
         "sync_not_ready": {
-          "given": "This computer's secrets_sync is off.",
+          "given": "This computer's secrets_sync is off, and the change would travel by sync.",
           "reply": {
             "body": {
               "result": {
                 "error": {
-                  "class": "transient",
-                  "code": "sync_not_ready"
+                  "class": "permanent",
+                  "code": "sync_not_ready",
+                  "message": "Sync of saved keys is off on this computer.",
+                  "reason": "secrets_sync_off"
                 }
               }
             },
@@ -1759,8 +1698,14 @@
           "request": {
             "method": "manage.remove",
             "params": {
-              "id": "apikey:openai:manage-fixture",
-              "incarnation": "<incarnation>"
+              "id": "apikey:openai:manage-synced",
+              "incarnation": "<incarnation>",
+              "items": [
+                {
+                  "item_id": "55555555555555555555555555555555",
+                  "version": 1
+                }
+              ]
             }
           }
         }
@@ -2073,26 +2018,6 @@
               "grant_id": "cg_41176634aed4ee97c861899d4b0aa0f75ac4b54512f3ea80510b0afd9f24a259"
             }
           }
-        },
-        "sync_not_ready": {
-          "given": "This computer's secrets_sync is off.",
-          "reply": {
-            "body": {
-              "result": {
-                "error": {
-                  "class": "transient",
-                  "code": "sync_not_ready"
-                }
-              }
-            },
-            "frame": "Response"
-          },
-          "request": {
-            "method": "manage.revoke_grant",
-            "params": {
-              "grant_id": "cg_41176634aed4ee97c861899d4b0aa0f75ac4b54512f3ea80510b0afd9f24a259"
-            }
-          }
         }
       },
       "success": {
@@ -2125,68 +2050,6 @@
     },
     "manage.set_charge_basis": {
       "refusals": {
-        "approval_declined": {
-          "confirm": {
-            "kind": "operation",
-            "op": "operator.confirm",
-            "operation": "manage.set_charge_basis",
-            "route_channel": 9,
-            "route_epoch": 3,
-            "summary": "Count OpenAI (manage-fixture) as covered by your plan on Work MacBook."
-          },
-          "given": "The person declines the confirmation on the phone.",
-          "reply": {
-            "body": {
-              "result": {
-                "error": {
-                  "class": "permanent",
-                  "code": "approval_declined",
-                  "reason": "person"
-                }
-              }
-            },
-            "frame": "Response"
-          },
-          "request": {
-            "method": "manage.set_charge_basis",
-            "params": {
-              "charge_basis": "subscription_included",
-              "credential_id": "apikey:openai:manage-fixture",
-              "incarnation": "<incarnation>"
-            }
-          }
-        },
-        "approval_unavailable": {
-          "confirm": {
-            "kind": "operation",
-            "op": "operator.confirm",
-            "operation": "manage.set_charge_basis",
-            "route_channel": 9,
-            "route_epoch": 3,
-            "summary": "Count OpenAI (manage-fixture) as covered by your plan on Work MacBook."
-          },
-          "given": "The confirmation times out.",
-          "reply": {
-            "body": {
-              "result": {
-                "error": {
-                  "class": "transient",
-                  "code": "approval_unavailable",
-                  "reason": "timeout"
-                }
-              }
-            },
-            "frame": "Response"
-          },
-          "request": {
-            "method": "manage.set_charge_basis",
-            "params": {
-              "charge_basis": "subscription_included",
-              "credential_id": "apikey:openai:manage-fixture",
-              "incarnation": "<incarnation>"
-            }
-          }
-        },
         "invalid_params": {
           "given": "The body has no incarnation.",
           "reply": {
@@ -2450,44 +2313,16 @@
             }
           }
         },
-        "store_error": {
-          "confirm": {
-            "kind": "operation",
-            "op": "operator.confirm",
-            "operation": "manage.set_charge_basis",
-            "route_channel": 9,
-            "route_epoch": 3,
-            "summary": "Count OpenAI (manage-fixture) as covered by your plan on Work MacBook."
-          },
-          "given": "The confirmation service refuses the vault's request as not permitted.",
-          "reply": {
-            "body": {
-              "result": {
-                "error": {
-                  "class": "transient",
-                  "code": "store_error"
-                }
-              }
-            },
-            "frame": "Response"
-          },
-          "request": {
-            "method": "manage.set_charge_basis",
-            "params": {
-              "charge_basis": "subscription_included",
-              "credential_id": "apikey:openai:manage-fixture",
-              "incarnation": "<incarnation>"
-            }
-          }
-        },
         "sync_not_ready": {
-          "given": "This computer's secrets_sync is off.",
+          "given": "This computer's secrets_sync is off, and the change would travel by sync.",
           "reply": {
             "body": {
               "result": {
                 "error": {
-                  "class": "transient",
-                  "code": "sync_not_ready"
+                  "class": "permanent",
+                  "code": "sync_not_ready",
+                  "message": "Sync of saved keys is off on this computer.",
+                  "reason": "secrets_sync_off"
                 }
               }
             },
@@ -2497,8 +2332,14 @@
             "method": "manage.set_charge_basis",
             "params": {
               "charge_basis": "subscription_included",
-              "credential_id": "apikey:openai:manage-fixture",
-              "incarnation": "<incarnation>"
+              "credential_id": "apikey:openai:manage-synced",
+              "incarnation": "<incarnation>",
+              "items": [
+                {
+                  "item_id": "55555555555555555555555555555555",
+                  "version": 1
+                }
+              ]
             }
           }
         }
@@ -2524,15 +2365,7 @@
           }
         },
         "success.allowance": {
-          "confirm": {
-            "kind": "operation",
-            "op": "operator.confirm",
-            "operation": "manage.set_charge_basis",
-            "route_channel": 9,
-            "route_epoch": 3,
-            "summary": "Count OpenAI (manage-fixture) as paid per use with 10 usd free each month on Work MacBook."
-          },
-          "given": "At Careful, metered_api with an allowance added asks the phone, which confirms.",
+          "given": "At Careful, metered_api with an allowance added applies without asking the phone.",
           "reply": {
             "body": {
               "result": {
@@ -2558,6 +2391,25 @@
             }
           }
         },
+        "success.careful": {
+          "given": "At Careful, subscription_included applies without asking the phone, too.",
+          "reply": {
+            "body": {
+              "result": {
+                "charge_basis": "subscription_included"
+              }
+            },
+            "frame": "Response"
+          },
+          "request": {
+            "method": "manage.set_charge_basis",
+            "params": {
+              "charge_basis": "subscription_included",
+              "credential_id": "apikey:openai:manage-fixture",
+              "incarnation": "<incarnation>"
+            }
+          }
+        },
         "success.cleared": {
           "given": "At Careful, a null charge_basis drops the person's choice and its allowance, so the catalog's value applies again, without asking the phone.",
           "reply": {
@@ -2572,33 +2424,6 @@
             "method": "manage.set_charge_basis",
             "params": {
               "charge_basis": null,
-              "credential_id": "apikey:openai:manage-fixture",
-              "incarnation": "<incarnation>"
-            }
-          }
-        },
-        "success.confirmed": {
-          "confirm": {
-            "kind": "operation",
-            "op": "operator.confirm",
-            "operation": "manage.set_charge_basis",
-            "route_channel": 9,
-            "route_epoch": 3,
-            "summary": "Count OpenAI (manage-fixture) as covered by your plan on Work MacBook."
-          },
-          "given": "At Careful, subscription_included asks the phone, which confirms.",
-          "reply": {
-            "body": {
-              "result": {
-                "charge_basis": "subscription_included"
-              }
-            },
-            "frame": "Response"
-          },
-          "request": {
-            "method": "manage.set_charge_basis",
-            "params": {
-              "charge_basis": "subscription_included",
               "credential_id": "apikey:openai:manage-fixture",
               "incarnation": "<incarnation>"
             }
@@ -2916,13 +2741,15 @@
           }
         },
         "sync_not_ready": {
-          "given": "This computer's secrets_sync is off.",
+          "given": "This computer's secrets_sync is off, and the change would travel by sync.",
           "reply": {
             "body": {
               "result": {
                 "error": {
-                  "class": "transient",
-                  "code": "sync_not_ready"
+                  "class": "permanent",
+                  "code": "sync_not_ready",
+                  "message": "Sync of saved keys is off on this computer.",
+                  "reason": "secrets_sync_off"
                 }
               }
             },
@@ -2931,8 +2758,14 @@
           "request": {
             "method": "manage.set_plan",
             "params": {
-              "credential_id": "apikey:openai:manage-fixture",
+              "credential_id": "apikey:openai:manage-synced",
               "incarnation": "<incarnation>",
+              "items": [
+                {
+                  "item_id": "55555555555555555555555555555555",
+                  "version": 1
+                }
+              ],
               "plan_tier": "pro"
             }
           }
@@ -3315,13 +3148,15 @@
           }
         },
         "sync_not_ready": {
-          "given": "This computer's secrets_sync is off.",
+          "given": "This computer's secrets_sync is off, and the change would travel by sync.",
           "reply": {
             "body": {
               "result": {
                 "error": {
-                  "class": "transient",
-                  "code": "sync_not_ready"
+                  "class": "permanent",
+                  "code": "sync_not_ready",
+                  "message": "Sync of saved keys is off on this computer.",
+                  "reason": "secrets_sync_off"
                 }
               }
             },

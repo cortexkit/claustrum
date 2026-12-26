@@ -365,7 +365,7 @@
         "error": {
           "class": "permanent",
           "code": "manage_home_elsewhere",
-          "message": "Another computer renews this sign-in. Move it from there."
+          "message": "Another computer holds this sign-in. Move it from there."
         }
       }
     }

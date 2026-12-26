@@ -806,6 +806,22 @@ mod tests {
         assert!(!rig.health().contains("counts again"));
     }
 
+    /// A reply without the values that differ from run to run, and without the words.
+    fn fixed(mut reply: Value) -> Value {
+        for (member, value) in [
+            ("request_id", json!(format!("{:032x}", 1))),
+            ("recovery_key_id", json!(format!("{:032x}", 2))),
+            ("words", json!("<recovery-words>")),
+            ("expires_at_ms", json!(1_800_000_600_000_i64)),
+            ("vault_opened_at_ms", json!(1_800_000_000_000_i64)),
+        ] {
+            if reply.get(member).is_some_and(|value| !value.is_null()) {
+                reply[member] = value;
+            }
+        }
+        reply
+    }
+
     /// The other computers' key arrives and goes while the vault runs, so nothing else than the
     /// next probe may be needed for the right advice.
     #[tokio::test]
@@ -828,6 +844,26 @@ mod tests {
         let prepared = rig.prepare(false, &mut prompts).await;
         assert_eq!(prepared["fleet_recovery_key_id"], other);
         assert_ne!(prepared["recovery_key_id"], other);
+        let status = crate::recovery_status_route::status(&rig.store, rig.dir(), &fleet)
+            .unwrap_or_else(|_| panic!("no status"));
+        assert_eq!(status["fleet_recovery_key_id"], other);
+        let samples = json!({
+            "prepare": {
+                "request": {"method": "recovery.key_create_prepare", "params": {"replace": false}},
+                "reply": {"result": fixed(prepared)},
+            },
+            "status_after_it": {
+                "request": {"method": "recovery.status", "params": {}},
+                "reply": {"result": fixed(status)},
+            },
+        });
+        let samples = serde_json::to_string_pretty(&samples).unwrap() + "\n";
+        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../credentials-module/tests/fixtures/recovery-create-fleet-key-v1/samples.json");
+        if std::env::var("CK_EMIT_SECRET_VECTORS").as_deref() == Ok("1") {
+            std::fs::write(&path, &samples).unwrap();
+        }
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), samples);
 
         fleet.set_for_test(None, false);
         assert!(rig.health().contains(NO_KEY_DETAIL));

@@ -10,7 +10,7 @@ pub(crate) fn reply(
     resources: Option<&[String]>,
     connected: &CatalogConnections,
 ) -> Value {
-    let list = crate::login_daemon::providers();
+    let list = crate::login_daemon::providers_with_media_choice(connected.media_keys_for_new_keys);
     let rows = list["providers"]
         .as_array()
         .expect("catalog providers is an array");
@@ -45,6 +45,9 @@ pub(crate) fn reply(
                     if let Some(note) = row.get("note") {
                         value["note"] = note.clone();
                     }
+                    if let Some(choice) = row.get("media_choice") {
+                        value["media_choice"] = choice.clone();
+                    }
                     value
                 }
                 None => json!({"unknown":true}),
@@ -72,6 +75,7 @@ pub(crate) fn reply(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use credentials_core::settings::MediaKeysForNewKeys;
     use std::collections::BTreeSet;
 
     #[test]
@@ -88,6 +92,7 @@ mod tests {
         let connected = CatalogConnections {
             providers: BTreeSet::new(),
             resources: BTreeSet::new(),
+            media_keys_for_new_keys: MediaKeysForNewKeys::Automatic,
         };
         let mut checked = 0;
         for chunk in ids.chunks(32) {
@@ -105,5 +110,25 @@ mod tests {
             }
         }
         assert_eq!(checked, ids.len());
+    }
+
+    /// A phone's deposit can't carry the choice, so the app must know beforehand that the vault
+    /// keeps the key out of the voice-and-media group.
+    #[test]
+    fn a_media_key_says_beforehand_that_the_group_is_a_choice() {
+        let ids = ["elevenlabs", "voyage"].map(str::to_owned);
+        for (setting, said) in [
+            (MediaKeysForNewKeys::Automatic, None),
+            (MediaKeysForNewKeys::Ask, Some(&json!(true))),
+        ] {
+            let connected = CatalogConnections {
+                providers: BTreeSet::new(),
+                resources: BTreeSet::new(),
+                media_keys_for_new_keys: setting,
+            };
+            let reply = reply(&ids, None, &connected);
+            assert_eq!(reply["providers"]["elevenlabs"].get("media_choice"), said);
+            assert!(reply["providers"]["voyage"].get("media_choice").is_none());
+        }
     }
 }

@@ -10,7 +10,10 @@ use rusqlite::{params, Connection, OptionalExtension, Transaction};
 use serde_json::Value;
 
 use crate::agent_secret::SecretError;
-use crate::store::{fleet_records::computer_was_removed, EncryptedStore, GrantCardFilingOutcome};
+use crate::store::{
+    fleet_records::computer_was_removed, lost_cards::CardTable, EncryptedStore,
+    GrantCardFilingOutcome,
+};
 use base64::{prelude::BASE64_URL_SAFE_NO_PAD, Engine as _};
 use cortexkit_fleet_records::Record;
 
@@ -18,9 +21,41 @@ use cortexkit_fleet_records::Record;
 pub(super) const UNFILED: &str = "unfiled";
 
 /// The earliest `deliver_until_ms` of the run's prepared records: the card's deadline.
-const DEADLINE: &str = "(SELECT MIN(p.deliver_until_ms) FROM secret_switch_run_records r
+macro_rules! deadline {
+    () => {
+        "(SELECT MIN(p.deliver_until_ms) FROM secret_switch_run_records r
      JOIN secret_prepared_records p ON p.record_id = r.record_id
-    WHERE r.run_id = secret_switch_runs.run_id)";
+    WHERE r.run_id = secret_switch_runs.run_id)"
+    };
+}
+const DEADLINE: &str = deadline!();
+
+/// A withdrawn card of this kind is sent again, because Approvals withdraws it when it shows
+/// changed names on a new one. A card whose end nobody knows any more counts as expired
+/// instead and is never sent again.
+pub(in crate::store) const CARDS: CardTable = CardTable {
+    table: "secret_switch_runs",
+    request: "run_id",
+    card_id: "card_id",
+    open: concat!(
+        "committed_at_ms IS NOT NULL AND card_filing_state = 'filed' AND ",
+        deadline!(),
+        " > ?1"
+    ),
+    records: Some(
+        "SELECT n.record_id FROM secret_switch_run_records n
+          WHERE n.run_id = secret_switch_runs.run_id",
+    ),
+    // The value of `UNFILED`.
+    set_unsent: "card_filing_state = 'unfiled'",
+    end: |tx, run_id, _, _| {
+        tx.execute(
+            "UPDATE secret_switch_runs SET card_filing_state = 'expired' WHERE run_id = ?1",
+            [run_id],
+        )?;
+        Ok(())
+    },
+};
 
 /// One filing attempt of a committed run's card.
 pub struct SecretSwitchCardAttempt {

@@ -3,7 +3,9 @@
 use super::super::{
     fleet_records::{computer_was_removed, secrets::SecretPin, FleetRecordTransaction},
     fleet_store::CURRENT_FLEET_SETTING,
-    get_sql_uint, rusqlite_err, sha256_hex_of_bytes, sql_i64, EncryptedStore,
+    get_sql_uint,
+    lost_cards::CardTable,
+    rusqlite_err, sha256_hex_of_bytes, sql_i64, EncryptedStore,
 };
 use super::{phone, use_secret::Record};
 use crate::{
@@ -430,6 +432,41 @@ fn close(tx: &Transaction<'_>, id: &str) -> rusqlite::Result<()> {
     Ok(())
 }
 
+/// Approvals has closed this card, so nothing is left to take back or to find again.
+fn forget_closed_card(tx: &Transaction<'_>, id: &str, card_id: &str) -> rusqlite::Result<()> {
+    tx.execute(
+        "DELETE FROM secret_agent_card_withdrawals WHERE card_id=?1",
+        [card_id],
+    )?;
+    tx.execute(
+        "UPDATE secret_agent_cards SET card_id=NULL,recovery_attempted=1 WHERE request_id=?1 AND card_id=?2",
+        params![id, card_id],
+    )?;
+    Ok(())
+}
+
+/// `attempts` stays, so the next attempt sends the same bytes and reads the feed around it.
+/// `recovery_attempted=1` says that Approvals holds no card whose id is unknown here: if the
+/// request ends before the next attempt, nothing is sent for it.
+pub(in crate::store) const CARDS: CardTable = CardTable {
+    table: "secret_agent_cards",
+    request: "request_id",
+    card_id: "card_id",
+    // The card of a head is over once none of its lasting choices can be signed any more.
+    open: "active=1 AND settled_card_id IS NULL AND expires_at_ms>?1
+            AND (head_agent_id IS NULL OR EXISTS (SELECT 1 FROM secret_prepared_records p
+                  WHERE p.request_id=secret_agent_cards.request_id AND p.active=1))",
+    records: Some(
+        "SELECT p.record_id FROM secret_prepared_records p
+          WHERE p.request_id=secret_agent_cards.request_id",
+    ),
+    set_unsent: "recovery_attempted=1",
+    end: |tx, id, card_id, _| {
+        close(tx, id)?;
+        forget_closed_card(tx, id, card_id)
+    },
+};
+
 impl FleetRecordTransaction<'_, '_> {
     /// Whether the person has answered the head's open card for this secret and the answer
     /// is still on its way.
@@ -528,13 +565,15 @@ impl EncryptedStore {
     ) -> Result<Option<AgentCardAttempt>, SecretError> {
         self.fenced_write(|tx| {
             // A card saved before this computer was removed from the account isn't shown any
-            // more. One that Approvals may already have is still followed.
+            // more. One that Approvals may already have is still followed. An open card with
+            // `recovery_attempted` is one that Approvals has lost. This attempt clears the
+            // mark, because from now on Approvals may have the card again.
             let removed = computer_was_removed(tx)?;
             let claimed = tx.query_row(
                 "UPDATE secret_agent_cards
-                    SET attempts=attempts+1, recovery_attempted=CASE WHEN active=0 THEN 1 ELSE recovery_attempted END
+                    SET attempts=attempts+1, recovery_attempted=(active=0)
                   WHERE request_id=?1 AND expires_at_ms>?2 AND card_id IS NULL AND settled_card_id IS NULL
-                    AND (attempts=0 OR ?3) AND (attempts>0 OR NOT ?5) AND (
+                    AND (attempts=0 OR ?3) AND ((attempts>0 AND recovery_attempted=0) OR NOT ?5) AND (
                         (active=1 AND fleet_id=(SELECT value FROM settings WHERE name=?4))
                         OR (active=0 AND attempts>0 AND recovery_attempted=0))
                   RETURNING request_body, attempts>1",
@@ -680,14 +719,7 @@ pub(in crate::store) fn observe_feed_record(
             if settled.is_none() {
                 close(tx, &id)?;
             }
-            tx.execute(
-                "DELETE FROM secret_agent_card_withdrawals WHERE card_id=?1",
-                [card_id],
-            )?;
-            tx.execute(
-                "UPDATE secret_agent_cards SET card_id=NULL,recovery_attempted=1 WHERE request_id=?1 AND card_id=?2",
-                params![id,card_id],
-            )?;
+            forget_closed_card(tx, &id, card_id)?;
         }
         _ => {}
     }

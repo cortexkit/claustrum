@@ -16,6 +16,7 @@ use super::{
 };
 use crate::store::{
     federation_store::{read_setting, write_setting_tx},
+    lost_cards::CardTable,
     read_schema_version, GrantCardFilingOutcome, OpenCard, FLEET_JOIN_SCHEMA_VERSION,
 };
 
@@ -215,6 +216,22 @@ fn expire(tx: &Transaction<'_>, card_key: &str, state: &str, now: i64) -> rusqli
     )?;
     Ok(())
 }
+
+/// A withdrawn card of this kind is sent again, because Approvals withdraws it when it shows
+/// changed names on a new one. A card whose end nobody knows any more counts as expired
+/// instead: its rows wait for the next card.
+pub(in crate::store) const CARDS: CardTable = CardTable {
+    table: "fleet_join_cards",
+    request: "card_key",
+    card_id: "card_id",
+    open: "state = 'filed' AND deliver_until_ms > ?1",
+    records: Some(
+        "SELECT n.record_id FROM fleet_join_card_records n
+          WHERE n.card_key = fleet_join_cards.card_key",
+    ),
+    set_unsent: "state = 'unfiled'",
+    end: |tx, card_key, _, now| expire(tx, card_key, "expired", now),
+};
 
 /// End a card for good, whether or not the person sees it. Late approvals are refused.
 fn end(tx: &Transaction<'_>, card_key: &str, now: i64) -> rusqlite::Result<()> {

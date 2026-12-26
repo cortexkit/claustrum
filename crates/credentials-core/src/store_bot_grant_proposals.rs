@@ -10,6 +10,7 @@ use rusqlite::{params, Connection, OptionalExtension, Transaction};
 use super::{
     fleet_records::{join, FleetRecordTransaction, GrantRow, RecordKey},
     grant_cards::{GrantCardFilingOutcome, GrantCardWithdrawal, GRANT_CARD_DELIVERY_WINDOW_MS},
+    lost_cards::CardTable,
     policy_token::bot_grant_row_key,
     EncryptedStore, PolicyTokenError,
 };
@@ -1004,6 +1005,21 @@ pub(super) fn expire_bot_grant_proposals(tx: &Transaction<'_>, now: i64) -> rusq
     )?;
     Ok(())
 }
+
+/// The row goes back to what it was before the first attempt. Without `last_attempt_ms` a card
+/// that ends before it is sent again owes no withdrawal.
+pub(super) const CARDS: CardTable = CardTable {
+    table: "bot_grant_proposals",
+    request: "grant_id",
+    card_id: "card_id",
+    open: "state = 'filed' AND card_state = 'open' AND deliver_until_ms >= ?1",
+    records: Some("SELECT bot_grant_proposals.grant_id"),
+    set_unsent:
+        "state = 'pending', card_state = 'none', filing = 'pending', last_attempt_ms = NULL",
+    end: |tx, grant_id, card_id, _| {
+        bot_grant_card_answer(tx, card_id, Some(grant_id), "withdrawn").map(|_| ())
+    },
+};
 
 /// Record what the person did with a card. A no is remembered for each repository of the card
 /// that has been in every list since the card was made.

@@ -107,6 +107,54 @@ fn access_request_storage_refuses_every_unlisted_card_transition() {
 }
 
 #[test]
+fn access_request_storage_clears_only_the_id_of_an_open_card_on_a_waiting_request() {
+    let (_root, store) = rig("access-card-unsent", 165);
+    store
+        .with_raw_conn(|conn| {
+            let clear = "UPDATE access_requests SET card_state = 'unfiled', elicitation_id = NULL";
+            for (state, from, allowed) in [
+                ("pending", "open", true),
+                ("pending", "withdraw_owed", false),
+                ("pending", "closed", false),
+                ("approved", "open", false),
+                ("expired", "open", false),
+            ] {
+                conn.execute(
+                    INSERT_REQUEST,
+                    params!["request", "request-key", state, from, "recorded"],
+                )?;
+                let result = conn.execute(clear, []);
+                if allowed {
+                    assert_eq!(result.unwrap(), 1, "{state} {from}");
+                    assert_eq!(card(conn, "request")?, ("unfiled".into(), None));
+                } else {
+                    assert_refusal(result, "access request elicitation_id is write-once");
+                    assert_eq!(card(conn, "request")?, (from.into(), Some("recorded".into())));
+                }
+                conn.execute("DELETE FROM access_requests", [])?;
+            }
+
+            // The id goes only together with the open state, and no decision may slip in.
+            conn.execute(
+                INSERT_REQUEST,
+                params!["request", "request-key", "pending", "open", "recorded"],
+            )?;
+            for refused in [
+                "UPDATE access_requests SET card_state = 'closed', elicitation_id = NULL",
+                "UPDATE access_requests SET card_state = 'unfiled', elicitation_id = NULL, state = 'approved'",
+                "UPDATE access_requests SET elicitation_id = 'second-card'",
+            ] {
+                assert_refusal(
+                    conn.execute(refused, []),
+                    "access request elicitation_id is write-once",
+                );
+            }
+            Ok(())
+        })
+        .unwrap();
+}
+
+#[test]
 fn access_request_storage_keeps_terminal_states_and_recorded_card_ids() {
     let (_root, store) = rig("access-request-terminal", 165);
     store

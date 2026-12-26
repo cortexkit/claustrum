@@ -180,7 +180,9 @@ impl TokenRuntime {
 
     fn can_mint(&mut self, id: &str, now: i64) -> bool {
         self.rate.retain(|_, times| {
-            times.retain(|&time| now.saturating_sub(time) < TOKEN_MINT_WINDOW_LIMIT_MS);
+            // A time in the future comes from a clock that was ahead. It would count until
+            // the clock catches up, and refuse tokens for that long.
+            times.retain(|&time| (0..TOKEN_MINT_WINDOW_LIMIT_MS).contains(&(now - time)));
             !times.is_empty()
         });
         let committed = self.rate.get(id).map_or(0, Vec::len);

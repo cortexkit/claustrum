@@ -249,6 +249,15 @@ impl Approvals {
         Reply::Ok(json!({"elicitation_id":id, "state":self.card(&id).state}))
     }
 
+    /// A card that this copy of Approvals' store doesn't have belongs to nobody.
+    fn get(&self, params: &Value) -> Reply {
+        let id = params["elicitation_id"].as_str().unwrap();
+        match self.card(id).state {
+            "lost" => Reply::RouteRefusal("elicitation_not_owner".into()),
+            state => Reply::Ok(json!({"elicitation_id":id, "state":state})),
+        }
+    }
+
     fn card(&self, id: &str) -> &Card {
         self.cards.iter().find(|card| card.id == id).unwrap()
     }
@@ -513,6 +522,14 @@ impl Rig {
         .await;
     }
 
+    /// Approvals restarts, so the route to it closes and the next call opens a new one.
+    async fn reconnect(&self) {
+        assert!(self.stand.goodbye_routes("cingulate").await > 0);
+        self.stand
+            .reply_fence(self.admin.home().outbound().unwrap())
+            .await;
+    }
+
     /// What the person sees: the repositories on each open card.
     fn open_cards(&self) -> Vec<(String, Vec<String>)> {
         let approvals = self.approvals.lock().unwrap();
@@ -584,6 +601,44 @@ fn statuses(reply: &Value) -> Vec<&str> {
 const ALPHA: &str = "example-org/alpha";
 const BETA: &str = "example-org/beta";
 const GAMMA: &str = "example-org/gamma";
+
+#[tokio::test]
+async fn a_bot_card_that_approvals_lost_is_filed_again_without_another_call() {
+    let rig = Rig::new().await;
+    rig.answer_approvals("consent.get", |approvals, params| approvals.get(params));
+    let first = rig.look(ONE, &[ALPHA]).await;
+    assert_eq!(first["card_id"], "card-1");
+    rig.look(TWO, &[GAMMA]).await;
+    rig.pass().await;
+    let open = [card("card-1", &[ALPHA]), card("card-2", &[GAMMA])];
+    assert_eq!(rig.open_cards(), open);
+
+    // Approvals goes back to a copy from between the two cards. The first reply after that
+    // is lost, too.
+    {
+        let mut approvals = rig.approvals.lock().unwrap();
+        approvals.cards[1].state = "lost";
+        approvals.lose_replies = true;
+    }
+    rig.reconnect().await;
+    rig.pass().await;
+    let open = [card("card-1", &[ALPHA]), card("card-3", &[GAMMA])];
+    assert_eq!(rig.open_cards(), open);
+    rig.approvals.lock().unwrap().lose_replies = false;
+    rig.pass().await;
+    rig.pass().await;
+    assert_eq!(rig.open_cards(), open);
+    {
+        let approvals = rig.approvals.lock().unwrap();
+        let (lost, again) = (approvals.card("card-2"), approvals.card("card-3"));
+        assert_eq!(lost.dedup_key, again.dedup_key);
+        assert_eq!(lost.record, again.record);
+        assert_eq!(lost.payload, again.payload);
+    }
+    assert_eq!(rig.look(TWO, &[GAMMA]).await["card_id"], "card-3");
+    assert_eq!(rig.look(ONE, &[ALPHA]).await, first);
+    assert_eq!(rig.card_rows(), 2);
+}
 
 #[tokio::test]
 async fn two_repositories_share_one_card_and_a_third_replaces_it() {

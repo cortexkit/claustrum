@@ -5919,7 +5919,7 @@ fn workspace_login_transaction_checks_newer_scope_grant_and_keeps_refresh_token(
 
 /// The newest migration step, written down once for every test of this store. It is not
 /// derived from the migration list: each new step must change it by hand.
-pub(super) const EXPECTED_LATEST_SCHEMA: u32 = 94;
+pub(super) const EXPECTED_LATEST_SCHEMA: u32 = 95;
 
 /// PINS THE LITERAL, deliberately, so adding a migration REDDENS rather than
 /// silently changing what this binary declares to the supervisor.

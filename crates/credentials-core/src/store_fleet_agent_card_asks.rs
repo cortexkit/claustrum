@@ -25,7 +25,7 @@ pub(in crate::store) struct CardAsks(Mutex<HashMap<String, Ask>>);
 struct Ask {
     last: Instant,
     /// Approvals has been told that no call waits, or refused to hear it for good. A later
-    /// call for the same card does not undo this.
+    /// call for the same card does not undo this. Only a new card for the request does.
     detached: bool,
 }
 
@@ -117,6 +117,13 @@ impl EncryptedStore {
     pub fn agent_card_detached(&self, request_id: &str) {
         if let Some(ask) = self.agent_card_asks.lock().get_mut(request_id) {
             ask.detached = true;
+        }
+    }
+
+    /// Approvals has lost the card, and the next one hasn't heard yet that no call waits.
+    pub(in crate::store) fn agent_card_unsent(&self, request_id: &str) {
+        if let Some(ask) = self.agent_card_asks.lock().get_mut(request_id) {
+            ask.detached = false;
         }
     }
 

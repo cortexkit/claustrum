@@ -431,6 +431,34 @@ async fn the_card_after_a_join_is_filed_by_itself_and_after_a_restart() {
 }
 
 #[tokio::test]
+async fn a_card_that_approvals_lost_is_sent_again_and_one_that_closed_long_ago_is_not() {
+    for (refusal, sent, state) in [
+        ("elicitation_not_owner", 2, "filed"),
+        ("elicitation_not_found", 1, "expired"),
+    ] {
+        let j = Joining::new().await;
+        j.join().await;
+        assert!(j.tend().await);
+        assert_eq!(j.join_card_state().as_deref(), Some("filed"));
+        j.rig.answer("consent.get", move |params| {
+            if params["elicitation_id"] == CARD {
+                Reply::RouteRefusal(refusal.into())
+            } else {
+                Reply::Ok(json!({"elicitation_id":params["elicitation_id"], "state":"pending"}))
+            }
+        });
+        j.rig.reconnect().await;
+        j.rig.pass().await;
+        assert!(j.tend().await);
+        let filed = j.filed();
+        assert_eq!(filed.len(), sent, "{refusal}");
+        assert!(filed.iter().all(|card| *card == filed[0]));
+        assert_eq!(j.join_card_state().as_deref(), Some(state));
+        assert!(j.withdrawn().is_empty());
+    }
+}
+
+#[tokio::test]
 async fn an_approvals_that_cannot_show_the_card_yet_loses_nothing() {
     let j = Joining::new().await;
     j.adopt(JOINED).await;

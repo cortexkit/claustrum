@@ -282,6 +282,29 @@ mod tests {
     }
 
     #[test]
+    fn workspace_login_at_the_scope_limit_can_sign_in_again() {
+        // Google's names for what a sign-in with 61 services, `openid`, `email` and
+        // `profile` requested.
+        let mut granted: Vec<_> = (0..61)
+            .map(|i| format!("{GOOGLE_SCOPE_PREFIX}scope-{i}"))
+            .collect();
+        granted.extend([
+            "openid".to_owned(),
+            GOOGLE_EMAIL_SCOPE.to_owned(),
+            GOOGLE_PROFILE_SCOPE.to_owned(),
+        ]);
+        assert_eq!(granted.len(), 64);
+        let requested = |added: &[String]| Provider::Workspace.requested_scopes(added, &granted);
+        let again = requested(&[]).unwrap();
+        assert!(granted.iter().all(|scope| again.contains(scope)));
+        assert!(requested(&["profile".to_owned()]).is_ok());
+        assert!(matches!(
+            requested(&[format!("{GOOGLE_SCOPE_PREFIX}another")]),
+            Err(Error::ScopeNotAllowed)
+        ));
+    }
+
+    #[test]
     fn workspace_scope_name_boundaries_and_allowed_vocabulary() {
         assert!(scope_allowed(&format!(
             "{GOOGLE_SCOPE_PREFIX}{}",

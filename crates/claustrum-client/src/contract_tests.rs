@@ -1860,47 +1860,147 @@ fn member_paths(value: &Value, path: &str, paths: &mut Vec<String>) {
     }
 }
 
-fn without_member(result: &Value, path: &str) -> Value {
-    let mut reply = json!({ "result": result });
-    let mut parent = &mut reply["result"];
-    let (parents, name) = path.rsplit_once('.').unwrap_or(("", path));
-    for step in parents.split('.').filter(|step| !step.is_empty()) {
-        parent = match step.strip_suffix("[]") {
+/// The member that `path` names. `[]` stands for the first entry of a list.
+fn member_mut<'a>(result: &'a mut Value, path: &str) -> &'a mut Value {
+    path.split('.')
+        .fold(result, |parent, step| match step.strip_suffix("[]") {
             Some(list) => &mut parent[list][0],
             None => &mut parent[step],
-        };
+        })
+}
+
+/// Another value that the vault could send, or `None` where it knows only one.
+fn other_value(path: &str, value: &Value) -> Option<Value> {
+    Some(match (path, value) {
+        ("credentials[].github_app.created_by", _) => return None,
+        ("credentials[].charge_basis", _) => json!("subscription_included"),
+        ("credentials[].charge_basis_source", _) => json!("plan"),
+        ("credentials[].charge_allowance.amount", _) => json!("2500.00"),
+        (_, Value::Number(number)) => json!(number.as_u64().unwrap() + 1),
+        (_, Value::Array(_)) => json!(["another-value"]),
+        _ => json!("another-value"),
+    })
+}
+
+/// What the public listing says for the member that `path` names on the wire.
+fn public_value(listing: &ScopedCredentialListing, path: &str) -> Value {
+    let row = &listing.credentials[0];
+    let grant = &listing.grant_tuples[0];
+    let app = row.github_app.as_ref().unwrap();
+    let condition = row.condition.as_ref().unwrap();
+    let allowance = row.charge_allowance.as_ref().unwrap();
+    match path {
+        "view" => json!(listing.view),
+        "grant_tuples[].operation" => json!(grant.operation),
+        "grant_tuples[].selector" => json!(grant.selector),
+        "grant_tuples[].selector_kind" => json!(grant.selector_kind),
+        "credentials[].account_id" => json!(row.account_id),
+        "credentials[].auth_method" => json!(row.auth_method),
+        "credentials[].categories" => json!(row.categories),
+        "credentials[].charge_allowance.amount" => json!(allowance.amount),
+        "credentials[].charge_allowance.unit" => json!(allowance.unit),
+        "credentials[].charge_basis" => json!(match row.charge_basis {
+            ChargeBasis::MeteredApi => "metered_api",
+            ChargeBasis::SubscriptionIncluded => "subscription_included",
+            ChargeBasis::Unknown => "unknown",
+        }),
+        "credentials[].charge_basis_source" => json!(match row.charge_basis_source {
+            ChargeBasisSource::Override => "override",
+            ChargeBasisSource::Plan => "plan",
+            ChargeBasisSource::Method => "method",
+            ChargeBasisSource::Unknown => "unknown",
+        }),
+        "credentials[].condition.reason" => json!(condition.reason),
+        "credentials[].condition.since_ms" => json!(condition.since_ms),
+        "credentials[].email" => json!(row.email),
+        "credentials[].fusiform_provider_id" => json!(row.fusiform_provider_id),
+        "credentials[].github_app.agent" => json!(app.agent),
+        "credentials[].github_app.app_id" => json!(app.app_id),
+        "credentials[].github_app.created_at_ms" => json!(app.created_at_ms),
+        "credentials[].github_app.created_by" => json!(app.created_by),
+        "credentials[].github_app.slug" => json!(app.slug),
+        "credentials[].hosts" => json!(row.hosts),
+        "credentials[].id" => json!(row.id),
+        "credentials[].incarnation" => json!(row.incarnation),
+        "credentials[].operations" => json!(row.operations),
+        "credentials[].org_id" => json!(row.org_id),
+        "credentials[].org_name" => json!(row.org_name),
+        "credentials[].person_id" => json!(row.person_id),
+        "credentials[].plan_tier" => json!(row.plan_tier),
+        "credentials[].plan_tier_observed_at_ms" => json!(row.plan_tier_observed_at_ms),
+        "credentials[].plan_tier_since_ms" => json!(row.plan_tier_since_ms),
+        "credentials[].plan_tier_source" => json!(row.plan_tier_source),
+        "credentials[].provider" => json!(row.provider),
+        "credentials[].provider_ids" => json!(row.provider_ids),
+        "credentials[].record_version" => json!(row.record_version),
+        "credentials[].refresh_adapter" => json!(row.refresh_adapter),
+        "credentials[].resource" => json!(row.resource),
+        "credentials[].scopes" => json!(row.scopes),
+        "credentials[].serves" => json!(row.serves),
+        "credentials[].signed_in_at_ms" => json!(row.signed_in_at_ms),
+        "credentials[].state" => json!(row.state),
+        "credentials[].token_ends_at_ms" => json!(row.token_ends_at_ms),
+        "credentials[].type" => json!(row.credential_type),
+        _ => panic!("{path} is listed as shown, but no public field is named for it"),
     }
-    let removed = parent.as_object_mut().unwrap().remove(name);
-    assert!(removed.is_some(), "{path} is not in the sample");
-    reply
 }
 
 /// A watch wakes its reader when one of these members changes. A member that this client
 /// drops must say so, or the reader finds nothing changed and cannot learn why.
 #[test]
-fn every_list_scoped_member_is_shown_or_left_out_with_a_reason() {
+fn every_list_scoped_member_is_shown_with_its_value_or_left_out_with_a_reason() {
     let members: Value = serde_json::from_str(LIST_SCOPED_MEMBERS).unwrap();
-    let whole = decode_list_scoped_reply(json!({ "result": members["result"] })).unwrap();
-    assert_eq!(whole.credentials.len(), 1);
-    assert!(whole.undecodable_credentials.is_empty());
-    assert!(whole.undecodable_grants.is_empty());
-    let shown = members["rust"]["shown"].as_array().unwrap();
+    let decode = |result: &Value| {
+        let listing = decode_list_scoped_reply(json!({ "result": result })).unwrap();
+        assert_eq!(listing.credentials.len(), 1);
+        assert!(listing.undecodable_credentials.is_empty());
+        assert!(listing.undecodable_grants.is_empty());
+        listing
+    };
+    let whole = decode(&members["result"]);
+    let shown: Vec<_> = members["rust"]["shown"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|path| path.as_str().unwrap())
+        .collect();
     let left_out = members["rust"]["left_out_because"].as_object().unwrap();
 
     let mut paths = Vec::new();
     member_paths(&members["result"], "", &mut paths);
     for path in &paths {
-        let is_shown = shown.iter().any(|shown| shown == path);
+        let is_shown = shown.contains(&path.as_str());
         let reason = left_out.get(path).and_then(Value::as_str);
         assert!(
             is_shown != reason.is_some_and(|reason| !reason.is_empty()),
             "{path} must be in exactly one list for this client in list_scoped_members.json: \
              `shown`, or `left_out_because` with a reason"
         );
-        // The lists must tell the truth: only a member that this client reads makes a
-        // difference when it is missing.
-        let missing = decode_list_scoped_reply(without_member(&members["result"], path));
-        assert_eq!(missing.ok().as_ref() != Some(&whole), is_shown, "{path}");
+        // The lists must tell the truth: another valid value of a shown member appears in
+        // its public field and changes no other. One of a member that is left out changes
+        // nothing.
+        let mut result = members["result"].clone();
+        let value = member_mut(&mut result, path);
+        if is_shown {
+            assert_eq!(public_value(&whole, path), *value, "{path}");
+        }
+        let Some(other) = other_value(path, value) else {
+            continue;
+        };
+        *value = other.clone();
+        let changed = decode(&result);
+        if !is_shown {
+            assert_eq!(changed, whole, "{path}");
+            continue;
+        }
+        for shown in &shown {
+            let expected = if shown == path {
+                other.clone()
+            } else {
+                public_value(&whole, shown)
+            };
+            assert_eq!(public_value(&changed, shown), expected, "{path} in {shown}");
+        }
     }
     assert_eq!(
         shown.len() + left_out.len(),

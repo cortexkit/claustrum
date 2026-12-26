@@ -58,12 +58,19 @@ impl Provider {
         previous: &[String],
     ) -> Result<Vec<String>, Error> {
         let mut scopes = BTreeSet::from_iter(self.identity_scopes().iter().copied());
+        // Google grants `email` under another name. Both names can be here when a saved login
+        // is signed in again, but they are one permission and take one place in the limit.
+        let mut permissions: BTreeSet<_> = scopes
+            .iter()
+            .map(|&scope| self.equivalent_scope(scope))
+            .collect();
         for scope in caller.iter().chain(previous) {
             if !self.scope_allowed(scope) {
                 return Err(Error::ScopeNotAllowed);
             }
             scopes.insert(scope);
-            if scopes.len() > MAX_SCOPES {
+            permissions.insert(self.equivalent_scope(scope));
+            if permissions.len() > MAX_SCOPES {
                 return Err(Error::ScopeNotAllowed);
             }
         }

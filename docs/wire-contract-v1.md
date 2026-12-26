@@ -12371,7 +12371,8 @@ Google's fixed authorization and token endpoints use PKCE S256, a loopback
 redirect, offline access, `prompt=consent` (including on replacement) and
 `include_granted_scopes=true`. The vault requests the union of `openid`, `email`,
 the caller's requested scopes and any previously granted scopes. The union is
-at most 64 distinct scopes. Each is `openid`, `email`, `profile`, or
+at most 64 distinct scopes, where `email` and `profile` are the same scope as Google's
+`userinfo.email` and `userinfo.profile`. Each is `openid`, `email`, `profile`, or
 `https://www.googleapis.com/auth/<name>` with `name` matching `[a-z0-9._-]{1,128}`.
 A bad scope or too many scopes gives `scope_not_allowed` (permanent) before
 browser authorization. Workspace starts in the usual `loopback` mode.

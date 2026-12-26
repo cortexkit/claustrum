@@ -212,6 +212,22 @@ test('watch confirms with the enrollment it was opened with after the caller cha
   expect(daemon.reads.map((read) => read[2])).toEqual([{ enrollment_token: 'first' }])
 })
 
+test('watch reads an enrollment token from a class getter once and uses it for both requests', async () => {
+  const daemon = new WatchDaemon(); daemon.scripts = [{ notices: [] }]
+  class Options {
+    token = 'first'
+    reads = 0
+    get enrollmentToken(): string { this.reads++; return this.token }
+  }
+  const options = new Options()
+  const watch = (await clientWith(daemon)).watchScoped(() => {}, options)
+  options.token = 'second'
+  expect(await watch.closed).toEqual({ kind: 'not_accepting' })
+  expect(options.reads).toBe(1)
+  expect(daemon.requests).toEqual([{ method: 'auth.watch_scoped', params: { enrollment_token: 'first' } }])
+  expect(daemon.reads.map((read) => read[2])).toEqual([{ enrollment_token: 'first' }])
+})
+
 test('watch mid-stream revocation is terminal after the caller reopens once', async () => {
   const daemon = new WatchDaemon(); daemon.reply = refusal
   daemon.scripts = [{ notices: [encode(notice())] }, { notices: [] }]

@@ -24922,6 +24922,8 @@ mod tests {
     ///   debug!    vault sync features entry not written: fixed text and the hub error
     ///             kind only
     ///
+    ///   warn!     it isn't known whether this computer is signed in to an account: one of two
+    ///             fixed reasons, nothing from `machine.json`
     ///   warn/info/debug! the account's warnings can't be read, can be again, aren't read
     ///             without a sign-in, or hold notices this vault can't use: fixed text,
     ///             HTTP status, fixed reason codes and counts only; never notice content
@@ -25051,7 +25053,7 @@ mod tests {
         let observed = (println, eprintln, writeln, tracing, other);
         assert_eq!(
             observed,
-            (3, 4, 1, 77, 0),
+            (3, 4, 1, 78, 0),
             "the daemon's output sites changed (println, eprintln, writeln, tracing, other). Before \
              updating this count, confirm the new site logs no secret and bounds any \
              request field -- then add it to the list in \

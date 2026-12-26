@@ -532,8 +532,9 @@ fn login_needs_reauth_bounds_evidence_and_quotes_labels() {
     assert_eq!(finding.evidence()[15].value(), &EvidenceValue::Count(1));
 }
 
-/// Nothing is stored about a login that reached its known end, and it needs a new sign-in all
-/// the same. A one-year Claude token is served until Anthropic refuses it.
+/// A Devin login can't be renewed, and the vault knows when its token ends. After that time
+/// the person has to sign in again, although the stored state is still `active`. A one-year
+/// Claude token is served until Anthropic refuses it, so its end alone asks for nothing.
 #[test]
 fn a_login_that_is_over_at_its_known_end_needs_a_new_sign_in() {
     let vault = Vault::new();
@@ -579,6 +580,7 @@ fn shared_logins_that_this_version_can_not_read_are_named() {
              \"newer\":{\"generation\":7,\"ids\":[\"oauth:newer\"]}}', 0);",
     )
     .unwrap();
+    drop(conn);
     let output = vault.check(Mode::Quick);
     let finding = get(&output, "login.shared_unread", Severity::Warning);
     let evidence: Vec<_> = finding
@@ -589,7 +591,8 @@ fn shared_logins_that_this_version_can_not_read_are_named() {
     let id = EvidenceValue::Ref("oauth:openai:work".into());
     assert_eq!(evidence, [("login_1", &id)]);
 
-    // With the sharing off nothing is fetched, also after an update.
+    // With login sharing off, a later version of the vault wouldn't take these logins either.
+    let conn = Connection::open(vault.dir().join("store.db")).unwrap();
     conn.execute(
         "INSERT INTO settings VALUES ('federation.login_sharing', 'false', 0)",
         [],

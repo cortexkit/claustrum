@@ -2882,7 +2882,12 @@ async fn a_store_from_before_the_vault_noted_the_provider_is_right_for_every_rea
             );
         }
     }
-    // The read also ended the login whose id is wrong. Its advice still names no provider.
+    // The refused reads wrote nothing: the clock may be wrong.
+    let read = eng.store().health_snapshot_at(END);
+    assert_eq!(read.needs_reauth_ids, ended.needs_reauth_ids);
+    // Once a provider has refused the login whose id is wrong, health names it as well. Its
+    // advice still names no provider.
+    eng.store().invalidate("oauth:anthropic:work").unwrap();
     let read = eng.store().health_snapshot_at(END);
     assert_eq!(
         read.needs_reauth_ids,

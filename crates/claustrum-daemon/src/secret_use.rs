@@ -714,6 +714,7 @@ fn fleet_stamp<'a>(
     }
 }
 
+#[cfg(any(test, feature = "test-support"))]
 pub fn serve(
     store: &Arc<EncryptedStore>,
     principal: Option<&Principal>,
@@ -723,12 +724,7 @@ pub fn serve(
     serve_on_machine(store, None, principal, params, clock)
 }
 
-/// Caller admission precedes all parsing and all diagnostics, including malformed params.
-///
-/// AFT and Cerebellum are told why a use is `not_found`: one that knows whether to correct
-/// the name, the destination or the stamp can say so to the person waiting. They are also
-/// told that the person has just declined, so that they stop waiting for an answer. No
-/// other caller learns anything beyond the uniform refusal.
+#[cfg(any(test, feature = "test-support"))]
 pub fn serve_on_machine(
     store: &Arc<EncryptedStore>,
     machine: Option<&str>,
@@ -739,6 +735,7 @@ pub fn serve_on_machine(
     serve_agent_use_attempt(store, machine, principal, params, false, clock)
 }
 
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) fn serve_agent_use_attempt(
     store: &Arc<EncryptedStore>,
     machine: Option<&str>,
@@ -752,8 +749,9 @@ pub(crate) fn serve_agent_use_attempt(
         .unwrap_or_else(|NeedsCardLifetime| UseAnswer::Reply(SecretError::StoreError.body()))
 }
 
-/// [`serve_agent_use_attempt`] for a caller that can find out how long the module's own card may
-/// wait. With [`OwnCardLifetime::Unknown`], a call that needs it changes nothing.
+/// Caller admission precedes parsing and diagnostics. Only Code Tools and Browser and
+/// Computer Use learn why a use was refused. With [`OwnCardLifetime::Unknown`], a call
+/// that needs a new card first asks the caller to look up its lifetime.
 pub(crate) fn serve_agent_use(
     store: &Arc<EncryptedStore>,
     machine: Option<&str>,

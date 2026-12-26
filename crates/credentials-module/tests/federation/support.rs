@@ -467,7 +467,6 @@ pub enum Reply {
     /// a test puts a real home vault behind the stand-in: the handler calls the home
     /// and returns what it answered, so the requester's fetch crosses a real route.
     Handler(Responder),
-    /// Relay a real home's watch through the same socket as ordinary routed calls.
     /// Accept the request, signal [`Held::arrived`], and answer only when the test
     /// calls [`Held::release`]. This is how a test orders its steps against an
     /// outstanding call without sleeping: it knows the call is in flight, and it

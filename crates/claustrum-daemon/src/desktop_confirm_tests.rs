@@ -850,7 +850,7 @@ async fn desktop_confirm_asks_nobody_when_the_time_ended_during_the_name_lookup(
         let before = snapshot(&rig);
         let submitted = use_params(std::slice::from_ref(&item), COMPUTER_FP, NOW, "hour");
         let reply = route(&rig, "secret.approve", submitted).await;
-        let answer = &result(&reply)["results"][0];
+        let answer = result(&reply)["results"][0].clone();
         if asks {
             assert_eq!(answer["outcome"], "granted");
             one_summary(&stand);

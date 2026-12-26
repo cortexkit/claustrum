@@ -102,14 +102,15 @@ pub(super) async fn ready() -> Fixture {
         .unwrap();
     f.answer(PAIRED_DEVICES, paired_devices());
     f.answer(APP_FEATURES, apps(&[("desktop", &[])]));
-    f.answer(
-        FLEET_IDENTITY,
-        Reply::Ok(json!({"agents": HEADS
-            .iter()
-            .map(|(id, name)| json!({"agentId": id, "displayName": name}))
-            .collect::<Vec<_>>()})),
-    );
+    f.answer(FLEET_IDENTITY, listed_heads());
     f
+}
+
+fn listed_heads() -> Reply {
+    Reply::Ok(json!({"agents": HEADS
+        .iter()
+        .map(|(id, name)| json!({"agentId": id, "displayName": name}))
+        .collect::<Vec<_>>()}))
 }
 
 /// Connected Devices with no other computer paired.
@@ -472,6 +473,39 @@ async fn both_commands_ask_every_module_under_one_deadline_and_never_start_late(
             tokio::time::resume();
         }
     }
+}
+
+/// All modules answered in time, but another write holds the store until the time is over.
+/// The command has stopped waiting by then, so nothing may start.
+#[tokio::test]
+async fn a_start_that_waits_for_the_store_until_the_deadline_changes_nothing() {
+    let f = ready().await;
+    let before = dump(&f);
+    let heads = Held::new();
+    f.answer(FLEET_IDENTITY, Reply::Hold(heads.clone()));
+    let rig = Arc::clone(&f.rig);
+    let body = json!({
+        "op":"admin.secret_switch_start","v":2,"confirmed_readers":all_readers(),
+    });
+    tokio::time::pause();
+    let mut command = tokio::spawn(async move { rig_op(&rig, body).await });
+    heads.arrived_before(&mut command).await;
+
+    let other_write = f.rig.db();
+    other_write.execute_batch("BEGIN IMMEDIATE").unwrap();
+    heads.release(listed_heads());
+    // Time for the start to get to the store. If it hasn't, it is late all the same.
+    for _ in 0..1_000 {
+        tokio::task::yield_now().await;
+    }
+    tokio::time::advance(Duration::from_millis(10_001)).await;
+    other_write.execute_batch("ROLLBACK").unwrap();
+    assert_eq!(
+        command.await.unwrap().unwrap_err(),
+        "agent_heads_unavailable/transient"
+    );
+    assert_eq!(dump(&f), before);
+    tokio::time::resume();
 }
 
 #[tokio::test]

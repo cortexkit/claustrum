@@ -311,6 +311,25 @@ impl FleetRecordGuard {
         )
     }
 
+    /// [`Self::prepare_secret_switch`] for a command that nobody waits for after some time.
+    ///
+    /// The transaction can wait long for the store. So `clock` is asked only when it has
+    /// begun and before anything is written: for the time now, or `None` when it is too late.
+    /// Then nothing is prepared and no earlier run is discarded, and the result is `None`.
+    #[allow(clippy::type_complexity)]
+    pub fn prepare_secret_switch_in_time(
+        &self,
+        store: &EncryptedStore,
+        clock: impl FnOnce() -> Option<u64>,
+        heads: &[VerifiedHead],
+    ) -> Result<Option<Result<SecretSwitchPreparation, SecretSwitchRefusal>>, StoreOpError> {
+        store.with_fleet_record_transaction(|tx| {
+            clock()
+                .map(|now| self.prepare_secret_switch_in(tx, now, heads))
+                .transpose()
+        })
+    }
+
     /// [`Self::prepare_secret_switch`] inside the caller's transaction.
     pub(super) fn prepare_secret_switch_in(
         &self,

@@ -1721,7 +1721,7 @@ fn assert_refused_as_remote(
     result: Result<serde_json::Value, StoreOpError>,
 ) {
     assert!(
-        matches!(result, Err(StoreOpError::CredentialIdIsRemote)),
+        matches!(result, Err(StoreOpError::CredentialIdIsRemote(_))),
         "creating a local record under a remote id must be refused by name: {result:?}"
     );
     assert_eq!(local_rows(store, id), 0, "no local row may be left behind");
@@ -2108,7 +2108,7 @@ fn the_id_triggers_refuse_raw_inserts_in_both_directions() {
         )
     });
     assert!(
-        matches!(into_local, Err(StoreOpError::CredentialIdIsRemote)),
+        matches!(into_local, Err(StoreOpError::CredentialIdIsRemote(_))),
         "{into_local:?}"
     );
     let renamed = store.with_raw_conn(|conn| {
@@ -2118,7 +2118,7 @@ fn the_id_triggers_refuse_raw_inserts_in_both_directions() {
         )
     });
     assert!(
-        matches!(renamed, Err(StoreOpError::CredentialIdIsRemote)),
+        matches!(renamed, Err(StoreOpError::CredentialIdIsRemote(_))),
         "{renamed:?}"
     );
 }

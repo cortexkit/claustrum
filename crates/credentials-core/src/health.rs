@@ -132,6 +132,45 @@ pub fn sign_in_saves_under(provider: &crate::LoginProvider, id: &str) -> bool {
         .is_some_and(|account| snowflake::validate_credential_id(account, id).is_ok())
 }
 
+/// The command that signs in to `id`, as a person can paste it, with `--replace` for a login
+/// that is there already. `None` if a sign-in at the record's own provider can't save under
+/// this id: with `--replace` it would put another provider's login in its place.
+pub fn sign_in_command(
+    id: &str,
+    refresh_adapter: &str,
+    resource: Option<&str>,
+    replace: bool,
+) -> Option<String> {
+    use crate::{refresh_adapters::mcp, resolver::shell_quoted};
+
+    let provider = crate::LOGIN_PROVIDERS.iter().find(|provider| {
+        provider.adapter_name == refresh_adapter && sign_in_saves_under(provider, id)
+    })?;
+    let argument = |text: &str| {
+        let plain = |b: u8| b.is_ascii_alphanumeric() || b"._:@+-/".contains(&b);
+        if text.bytes().all(plain) {
+            text.to_owned()
+        } else {
+            shell_quoted(std::path::Path::new(text))
+        }
+    };
+    // Without its address the server can't be found again.
+    let resource = if refresh_adapter == mcp::GENERIC_ADAPTER_NAME {
+        format!(
+            " --resource {}",
+            resource.map_or("<server-url>".to_owned(), argument)
+        )
+    } else {
+        String::new()
+    };
+    Some(format!(
+        "ck auth login --provider {}{resource} --id {}{}",
+        provider.key,
+        argument(id),
+        if replace { " --replace" } else { "" }
+    ))
+}
+
 /// Whether the id tells whose login the record holds and its provider can save there again,
 /// so that a new sign-in may be offered under it. Under any other id, the sign-in would be
 /// refused or put another provider's login where programs read this one, so the person is

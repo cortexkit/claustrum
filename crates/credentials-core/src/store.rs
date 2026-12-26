@@ -161,6 +161,12 @@ pub(crate) use this_computer_only::ReviewedRow;
 pub use this_computer_only::{
     this_computer_only_ids_read_only, this_computer_only_secret_names_read_only,
 };
+#[path = "store_shared_copies.rs"]
+mod shared_copies;
+pub use shared_copies::{
+    computer_names_read_only, lost_login_lines, lost_logins_read_only, shared_copies_read_only,
+    shared_copy_read_only, LostLogin, LOST_LOGIN_NOTICE_LIMIT_MS,
+};
 #[path = "store_manage_fence.rs"]
 mod manage_fence;
 pub use manage_fence::{IncarnationFence, ManageTarget};
@@ -1176,8 +1182,9 @@ pub enum StoreOpError {
     /// The record is `needs_reauth` and must not be served until re-authenticated.
     NeedsReauth,
     /// The id is held by a remote record (a login whose home is another member's vault),
-    /// so no local record may be created under it. Remove the remote record first.
-    CredentialIdIsRemote,
+    /// so no local record may be created under it. The database check knows only that;
+    /// [`EncryptedStore::name_shared_copy`] adds which login it is and where it lives.
+    CredentialIdIsRemote(Option<Box<crate::shared_copy::SharedCopy>>),
     /// The id is held by a local record, so it cannot be registered as a remote record.
     /// There is no replace across the two: remove the local record first.
     CredentialIdIsLocal,
@@ -1430,9 +1437,10 @@ impl std::fmt::Display for StoreOpError {
             }
             StoreOpError::Quarantined => f.write_str("credential is quarantined (corrupt)"),
             StoreOpError::NeedsReauth => f.write_str("credential needs re-authentication"),
-            StoreOpError::CredentialIdIsRemote => f.write_str(
-                "credential_id_is_remote: this id is a remote record served by its home vault; run `ck auth remote remove` before creating a local record under it",
-            ),
+            StoreOpError::CredentialIdIsRemote(copy) => f.write_str(&copy.as_ref().map_or_else(
+                crate::shared_copy::unknown_copy_refusal,
+                |copy| copy.refusal(),
+            )),
             StoreOpError::CredentialIdIsLocal => f.write_str(
                 "credential_id_is_local: this id already holds a local record; remove it before adding a remote record under the same id",
             ),
@@ -1555,7 +1563,7 @@ impl StoreOpError {
                 Some("declared_grant")
             }
             StoreOpError::EnrollmentNameHasGrants { .. } => Some("enrollment_name_has_grants"),
-            StoreOpError::CredentialIdIsRemote => Some("credential_id_is_remote"),
+            StoreOpError::CredentialIdIsRemote(_) => Some("credential_id_is_remote"),
             StoreOpError::CredentialIdIsLocal => Some("credential_id_is_local"),
             StoreOpError::InvalidMemberId => Some("invalid_member_id"),
             StoreOpError::MemberGrantSharingSwitch { .. } => Some("member_grant_sharing_switch"),
@@ -1612,7 +1620,7 @@ impl From<StoreError> for StoreOpError {
             // The id-uniqueness triggers abort with these exact messages. Naming the
             // conflict here covers every creator at once, whichever insert tripped it.
             StoreError::Backend(message) if message.contains("credential_id_is_remote") => {
-                StoreOpError::CredentialIdIsRemote
+                StoreOpError::CredentialIdIsRemote(None)
             }
             StoreError::Backend(message) if message.contains("credential_id_is_local") => {
                 StoreOpError::CredentialIdIsLocal

@@ -2365,6 +2365,18 @@ impl AdminOpBody {
         }
     }
 
+    /// The id under which this op saves a credential that a caller supplied.
+    fn deposited_id(&self) -> Option<&str> {
+        match self {
+            Self::Store { id, .. }
+            | Self::StoreWithMediaChoice { id, .. }
+            | Self::StoreWithCategories { id, .. }
+            | Self::StoreWithIdentityPolicy { id, .. }
+            | Self::GatewayCreate { id, .. } => Some(id),
+            _ => None,
+        }
+    }
+
     /// Keep put validation ahead of the confirmation prompt. Preview has no material.
     pub fn validate_before_approval(&self) -> Result<(), StoreOpError> {
         self.validate_sync_items()?;
@@ -2660,6 +2672,31 @@ fn apply_store(
 }
 
 fn apply_inner(
+    store: &EncryptedStore,
+    op: AdminOpBody,
+    actor: &str,
+    context: ApprovalContext<'_>,
+    confirmed_flow_pins: Option<&crate::store::flow_entries::FlowPinCarryPlan>,
+    deposit_identity: &mut Option<crate::record::RecordIdentity>,
+    runtime: ApplyRuntime<'_>,
+) -> Result<serde_json::Value, StoreOpError> {
+    let deposited = op.deposited_id().map(str::to_owned);
+    apply_op(
+        store,
+        op,
+        actor,
+        context,
+        confirmed_flow_pins,
+        deposit_identity,
+        runtime,
+    )
+    .map_err(|error| match deposited {
+        Some(id) => store.name_shared_copy(&id, error),
+        None => error,
+    })
+}
+
+fn apply_op(
     store: &EncryptedStore,
     op: AdminOpBody,
     actor: &str,
@@ -3665,7 +3702,7 @@ fn apply_inner(
             apply_failing_renewals(&mut result, store.failing_renewals()?.len());
             attach_sync_inventory(&mut result, &inventory.sync);
             let remote = store.remote_inventory()?;
-            attach_remote_credentials(&mut result, &remote);
+            attach_remote_credentials(&mut result, &remote, &store.computer_names()?);
             attach_login_conditions(
                 &mut result,
                 &remote,
@@ -3868,18 +3905,35 @@ pub fn attach_settings_grants(
 }
 
 /// Add the member-local remote inventory used by scoped listing and category coverage.
-/// Keep it separate so local health totals and existing status fields are unchanged.
+/// Keep it separate so local health totals and existing status fields are unchanged: a login
+/// that ended on another computer is that computer's fault to report.
 pub fn attach_remote_credentials(
     result: &mut serde_json::Value,
     inventory: &[crate::federation::RemoteInventoryRow],
+    computers: &std::collections::BTreeMap<String, String>,
 ) {
-    result["remote_credentials"] = serde_json::json!(inventory
+    let rows: Vec<_> = inventory
         .iter()
-        .map(|entry| serde_json::json!({
-            "id": entry.record.credential_id,
-            "categories": entry.categories,
-        }))
-        .collect::<Vec<_>>());
+        .map(|entry| {
+            let record = &entry.record;
+            let mut row = serde_json::json!({
+                "id": record.credential_id,
+                "categories": entry.categories,
+                "state": record.last_home_state.as_str(),
+                "home_computer": record.home_member,
+            });
+            if let Some(name) = computers.get(&record.home_member) {
+                row["home_computer_name"] = serde_json::json!(name);
+            }
+            // The state alone doesn't say it: a home that refuses this computer leaves
+            // `needs_reauth` too.
+            if crate::shared_copy::needs_sign_in(record) {
+                row["needs_sign_in"] = serde_json::json!(true);
+            }
+            row
+        })
+        .collect();
+    result["remote_credentials"] = serde_json::json!(rows);
 }
 
 /// Add only conditions that still belong to the local or shared row's lifetime.

@@ -1,16 +1,23 @@
 //! Task ownership and pairing feeds for hub federation.
 
-use std::{future::Future, sync::Arc};
+use std::{collections::BTreeSet, future::Future, sync::Arc, time::Duration};
 
 use cortexkit_bus_client::ConnectionState;
 use credentials_core::store::{EncryptedStore, StoreOpError};
-use tokio::{sync::watch, task::JoinHandle};
+use tokio::{sync::watch, task::JoinHandle, time::Instant};
 
 use crate::federation::{
     hub::{Backoff, Hub},
     hub_binding, hub_home_writer, hub_member_watcher, hub_recovery_key, sharing, sync_status,
     sync_writer, OutboundClient,
 };
+use crate::manage_phone::ComputerNames;
+
+/// How often the names of a person's computers are read again. Connected Devices doesn't say
+/// when a person renames one.
+const NAMES_REFRESH: Duration = Duration::from_secs(60 * 60);
+/// The same after a read that gave no name.
+const NAMES_RETRY: Duration = Duration::from_secs(60);
 
 /// Owns a task for the lifetime of the daemon's registration loop.
 pub(crate) struct AbortOnDrop(pub(crate) JoinHandle<()>);
@@ -64,6 +71,50 @@ pub(super) async fn track_hub_identity(store: &Arc<EncryptedStore>, hub: &dyn Hu
                 if !connected { state = None; }
             },
             _ = async { tokio::time::sleep(retry.expect("retry is scheduled")).await }, if retry.is_some() => {},
+        }
+    }
+}
+
+/// Keep the names of the person's computers in the store while logins copied here live on
+/// them. The texts about such a login name its computer, also when the vault is stopped, and
+/// once a computer is removed nobody can tell its name any more. `read` asks Connected
+/// Devices.
+pub(crate) async fn keep_computer_names<R>(store: Arc<EncryptedStore>, mut read: impl FnMut() -> R)
+where
+    R: Future<Output = ComputerNames>,
+{
+    let mut writes = store.subscribe_writes();
+    let mut asked_for = BTreeSet::new();
+    let mut due = Instant::now();
+    loop {
+        let from = Arc::clone(&store);
+        let homes = tokio::task::spawn_blocking(move || from.shared_copy_homes())
+            .await
+            .ok()
+            .and_then(Result::ok)
+            .unwrap_or_default();
+        let has_copies = !homes.is_empty();
+        if has_copies && (Instant::now() >= due || !homes.is_subset(&asked_for)) {
+            let names = read().await;
+            asked_for = homes;
+            due = Instant::now()
+                + if names.is_empty() {
+                    NAMES_RETRY
+                } else {
+                    NAMES_REFRESH
+                };
+            if !names.is_empty() {
+                let into = Arc::clone(&store);
+                // A failed write is made up for by the next read.
+                let _ = tokio::task::spawn_blocking(move || {
+                    into.record_computer_names(names.by_member())
+                })
+                .await;
+            }
+        }
+        tokio::select! {
+            change = writes.changed() => if change.is_err() { return },
+            _ = tokio::time::sleep_until(due), if has_copies => {},
         }
     }
 }

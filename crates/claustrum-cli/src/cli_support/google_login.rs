@@ -305,6 +305,7 @@ fn own_client_login(
             wire.default_id,
         )));
     }
+    super::shared_copy_cli::refuse(global, id)?;
     let scopes = scope_flags(args);
     provider
         .requested_scopes(&scopes, &[])

@@ -1008,6 +1008,11 @@ impl ComputerNames {
         self.by_member.is_empty()
     }
 
+    /// The names by `fed-computer:` member id.
+    pub(crate) fn by_member(&self) -> &BTreeMap<String, String> {
+        &self.by_member
+    }
+
     /// The computers a person means by `name`, written in any case.
     pub(crate) fn members_named(&self, name: &str) -> Vec<&str> {
         let name = name.trim().to_lowercase();

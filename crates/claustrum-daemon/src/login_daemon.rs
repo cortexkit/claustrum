@@ -34,9 +34,10 @@ use credentials_core::record::{CredentialKind, VaultRecord};
 use credentials_core::refresh_adapters::{mcp, HttpTransport};
 use credentials_core::secret::SecretString;
 use credentials_core::settings::MediaKeysForNewKeys;
+use credentials_core::shared_copy::SharedCopy;
 use credentials_core::store::{
     flow_entries::{valid_connect_ref, FlowPinCarryPlan},
-    EncryptedStore, StoreOpError,
+    EncryptedStore, RecordMeta, StoreOpError,
 };
 use ring::rand::{SecureRandom, SystemRandom};
 use serde::Deserialize;
@@ -111,10 +112,11 @@ impl Method {
     }
 }
 
-#[derive(Clone, Copy)]
 enum Refusal {
     InvalidParams,
     Exists,
+    /// The id is a copy of a login that lives on another of the person's computers.
+    SharedCopy(Box<SharedCopy>),
     ConnectRefBound,
     IdInUse,
     McpDiscovery(mcp::DiscoveryError),
@@ -152,6 +154,9 @@ impl Refusal {
                 "permanent",
                 "A credential already exists for this id.",
             ),
+            Self::SharedCopy(copy) => {
+                return wrap_result(crate::operator_admission::shared_copy_refusal(&copy))
+            }
             Self::ConnectRefBound => (
                 "connect_ref_bound",
                 "permanent",
@@ -987,6 +992,17 @@ impl Registry {
     }
 }
 
+/// The end of a session whose save failed. If the login arrived meanwhile as a copy from
+/// another computer, the event also says where it lives.
+fn store_failure(store: &EncryptedStore, id: &str) -> Value {
+    let mut event = failure("store_error");
+    if let Ok(Some(copy)) = store.shared_copy(id) {
+        event["message"] = json!(copy.refusal());
+        event["detail"] = crate::operator_admission::shared_copy_detail(&copy);
+    }
+    event
+}
+
 enum Watch {
     Waiting(WatchRx),
     Terminal(Value),
@@ -1293,7 +1309,10 @@ async fn create_key(
     let worker = bind.while_live(&routes.0, || {
         tokio::task::spawn_blocking(move || {
             let _guard = guard;
-            request.store(&store, actor)
+            let id = request.id.clone();
+            request
+                .store(&store, actor)
+                .map_err(|error| store.name_shared_copy(&id, error))
         })
     });
     let Some(worker) = worker else {
@@ -1306,6 +1325,21 @@ async fn create_key(
         Err(_) => json!({"error":{"code":"store_error", "class":"transient"}}),
     };
     wrap_result(reply)
+}
+
+/// The record that this vault holds under `id`, or `None` when the id is free. Nobody can
+/// sign in here to a login that lives on another computer, so that is refused before the
+/// person is asked for anything.
+fn held_login(store: &EncryptedStore, id: &str) -> Result<Option<RecordMeta>, Refusal> {
+    match store.meta(id) {
+        Ok(meta) => Ok(Some(meta)),
+        Err(StoreOpError::NotFound) => match store.shared_copy(id) {
+            Ok(None) => Ok(None),
+            Ok(Some(copy)) => Err(Refusal::SharedCopy(Box::new(copy))),
+            Err(_) => Err(Refusal::StartFailed),
+        },
+        Err(_) => Err(Refusal::StartFailed),
+    }
 }
 
 /// The provider for `login.start` without one: signing in again to the existing
@@ -1321,10 +1355,11 @@ async fn provider_for_record(
     };
     let store = Arc::clone(admin.login_engine().store());
     let lookup = id.clone();
-    match tokio::task::spawn_blocking(move || store.meta(&lookup)).await {
-        Ok(Ok(_)) => {}
-        Ok(Err(StoreOpError::NotFound)) => return Err(Refusal::NotFound),
-        _ => return Err(Refusal::StartFailed),
+    match tokio::task::spawn_blocking(move || held_login(&store, &lookup)).await {
+        Ok(Ok(Some(_))) => {}
+        Ok(Ok(None)) => return Err(Refusal::NotFound),
+        Ok(Err(refusal)) => return Err(refusal),
+        Err(_) => return Err(Refusal::StartFailed),
     }
     let mut keys = LOGIN_PROVIDERS
         .iter()
@@ -1583,15 +1618,14 @@ async fn start(
     let existing = tokio::select! {
         biased;
         _ = abort.changed() => return Err(Refusal::Retired),
-        result = tokio::task::spawn_blocking({ let store = Arc::clone(&store); move || store.meta(&id) }) => match result {
-            Ok(Ok(meta)) => {
-                if resource.is_some() && meta.resource.as_deref() != resource {
-                    return Err(Refusal::IdInUse);
-                }
-                Some(meta)
+        result = tokio::task::spawn_blocking({ let store = Arc::clone(&store); move || held_login(&store, &id) }) => {
+            let held = result.map_err(|_| Refusal::StartFailed)??;
+            if resource.is_some()
+                && held.as_ref().is_some_and(|meta| meta.resource.as_deref() != resource)
+            {
+                return Err(Refusal::IdInUse);
             }
-            Ok(Err(StoreOpError::NotFound)) => None,
-            _ => return Err(Refusal::StartFailed),
+            held
         }
     };
     if existing.is_some() && !target.replace {
@@ -2550,7 +2584,7 @@ fn commit_locked(
         Err(DepositError::Store(AdminApplyError::Store(StoreOpError::SyncUpdateNeeded))) => {
             return failure("sync_update_needed")
         }
-        Err(DepositError::Store(_)) => return failure("store_error"),
+        Err(DepositError::Store(_)) => return store_failure(store, &id),
         Err(DepositError::SetProviders(_)) => notes.push("provider_ids_failed"),
         Ok(_)
             if ids.is_empty()

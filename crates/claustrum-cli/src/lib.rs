@@ -101,6 +101,9 @@ mod status_cli;
 #[path = "cli_support/login_move_cli.rs"]
 mod login_move_cli;
 
+#[path = "cli_support/shared_copy_cli.rs"]
+mod shared_copy_cli;
+
 use status_cli::{
     cmd_audit, cmd_events, cmd_list, cmd_status, cmd_usable, cmd_verify_audit,
     cmd_verify_audit_store, format_ts_ms, parse_inventory, print_store_behind_note,
@@ -635,7 +638,13 @@ impl std::fmt::Display for CliError {
             CliError::Store(e) => write!(f, "{e}"),
             CliError::StoreOpen(e) => write!(f, "{e}"),
             CliError::Io(m) => write!(f, "{m}"),
-            CliError::RouteRefused(m) => write!(f, "the running module refused the op: {m}"),
+            CliError::RouteRefused(m) => {
+                // This refusal is a text for the person; the code before it is for programs.
+                match m.strip_prefix("credential_id_is_remote/permanent: ") {
+                    Some(text) => f.write_str(text),
+                    None => write!(f, "the running module refused the op: {m}"),
+                }
+            }
             CliError::StatusReportInvalid(m) => {
                 write!(f, "the status report failed this CLI's check: {m}")
             }
@@ -3266,6 +3275,7 @@ fn preflight_login_with_resource(
     already_exists_message: String,
     resource: Option<&str>,
 ) -> Result<MasterKey, CliError> {
+    shared_copy_cli::refuse(global, id)?;
     let path = store_path(global);
     let key = resolve_store_key(global)?;
 

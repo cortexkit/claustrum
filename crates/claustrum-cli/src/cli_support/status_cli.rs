@@ -141,7 +141,11 @@ fn request_inventory_report(
             .map_or(0, |failing| failing.len()),
     );
     let remote = EncryptedStore::remote_inventory_read_only(&db).map_err(CliError::Store)?;
-    credentials_core::admin_ops::attach_remote_credentials(&mut result, &remote);
+    let computers = credentials_core::usable::open_store_read_only(&db)
+        .ok()
+        .and_then(|db| credentials_core::store::computer_names_read_only(&db).ok())
+        .unwrap_or_default();
+    credentials_core::admin_ops::attach_remote_credentials(&mut result, &remote, &computers);
     let read_condition = |id: &str, incarnation: &str| {
         credentials_core::store::condition_read_only(&db, id, incarnation)
     };
@@ -474,41 +478,13 @@ fn token_end_note(
     }
 }
 
-/// The command that signs in again to `id`, as a person can paste it. `None` if a sign-in
-/// at the record's own provider can't save under this id. `--replace` would then put another
-/// provider's login in its place.
+/// The command that signs in again to `id`, or `None` if none can save under this id.
 fn sign_in_again_command(
     id: &str,
     refresh_adapter: &str,
     resource: Option<&str>,
 ) -> Option<String> {
-    use credentials_core::{health::sign_in_saves_under, refresh_adapters::mcp};
-
-    let provider = credentials_core::LOGIN_PROVIDERS.iter().find(|provider| {
-        provider.adapter_name == refresh_adapter && sign_in_saves_under(provider, id)
-    })?;
-    let argument = |text: &str| {
-        let plain = |b: u8| b.is_ascii_alphanumeric() || b"._:@+-/".contains(&b);
-        if text.bytes().all(plain) {
-            text.to_owned()
-        } else {
-            resolver::shell_quoted(std::path::Path::new(text))
-        }
-    };
-    // Without its address the server can't be found again.
-    let resource = if refresh_adapter == mcp::GENERIC_ADAPTER_NAME {
-        format!(
-            " --resource {}",
-            resource.map_or("<server-url>".to_owned(), argument)
-        )
-    } else {
-        String::new()
-    };
-    Some(format!(
-        "ck auth login --provider {}{resource} --id {} --replace",
-        provider.key,
-        argument(id)
-    ))
+    credentials_core::health::sign_in_command(id, refresh_adapter, resource, true)
 }
 
 /// How `ck auth usable` tells a person to sign in again. The record is open here, so the
@@ -651,12 +627,32 @@ struct StatusJson<'a> {
     /// Sign-ins on their way to another computer; absent when there is none.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     moving: Vec<serde_json::Value>,
+    /// Logins that live on other computers, as the vault reports them; absent when there is
+    /// none.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    remote_credentials: Vec<serde_json::Value>,
+    /// Logins that went from here with a removed computer; absent when there is none.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    lost_logins: Vec<serde_json::Value>,
 }
 
 #[derive(serde::Serialize)]
 struct StatusSafetyJson<'a> {
     media_keys_for_new_keys: &'a str,
     terminal_widening: &'a str,
+}
+
+/// What `ck auth status --json` says about a login that went with its computer.
+fn lost_login_json(lost: &credentials_core::store::LostLogin) -> serde_json::Value {
+    let mut row = serde_json::json!({
+        "credential_id": lost.credential_id,
+        "home_computer": lost.home_member,
+        "lost_at_ms": lost.lost_at_ms,
+    });
+    if let Some(name) = &lost.computer {
+        row["home_computer_name"] = serde_json::json!(name);
+    }
+    row
 }
 
 pub(super) fn cmd_status(global: &GlobalArgs, args: &[String]) -> Result<(), CliError> {
@@ -695,6 +691,13 @@ pub(super) fn cmd_status(global: &GlobalArgs, args: &[String]) -> Result<(), Cli
         .as_ref()
         .and_then(|db| credentials_core::store::leaving_logins_read_only(db).ok())
         .unwrap_or_default();
+    let lost = db
+        .as_ref()
+        .and_then(|db| {
+            let now_ms = chrono::Utc::now().timestamp_millis();
+            credentials_core::store::lost_logins_read_only(db, now_ms).ok()
+        })
+        .unwrap_or_default();
     if has_flag(args, "--json") {
         let report = StatusJson {
             status,
@@ -720,6 +723,11 @@ pub(super) fn cmd_status(global: &GlobalArgs, args: &[String]) -> Result<(), Cli
                 .iter()
                 .map(super::login_move_cli::status_json)
                 .collect(),
+            remote_credentials: result["remote_credentials"]
+                .as_array()
+                .cloned()
+                .unwrap_or_default(),
+            lost_logins: lost.iter().map(lost_login_json).collect(),
         };
         let json = serde_json::to_string(&report)
             .map_err(|error| CliError::Io(format!("could not serialize status: {error}")))?;
@@ -797,6 +805,14 @@ pub(super) fn cmd_status(global: &GlobalArgs, args: &[String]) -> Result<(), Cli
             "needs re-login: {} (fix: `login --provider <p> --replace`, or `import --replace`)",
             needs.join(", ")
         );
+    }
+    super::shared_copy_cli::print_ended(global);
+    let gone = credentials_core::store::lost_login_lines(&lost);
+    if !gone.is_empty() {
+        println!();
+    }
+    for line in gone {
+        println!("{line}");
     }
     // A store that has no such table yet lists none.
     let failing = db
@@ -1150,6 +1166,7 @@ pub(super) fn cmd_list(global: &GlobalArgs, args: &[String]) -> Result<(), CliEr
         list_report(global, || request_inventory_report(global, true))?;
     let rows = parse_inventory(&result)?;
     print_inventory(&rows, &result, true);
+    super::shared_copy_cli::print_ended(global);
     if conflicts_without_key {
         println!("{SYNC_CONFLICTS_NEED_KEY}");
     }

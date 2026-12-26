@@ -28,6 +28,7 @@ use crate::{
         SECRET_ISSUE_SKEW_LIMIT_MS,
     },
     federation::{valid_member_id, MEMBER_ID_PREFIX, SELF_MEMBER_SETTING},
+    fleet_record_guard::SECRET_ACTIONS,
     recovery::passkey_phone,
     store::{
         access_approval::parse_desktop_access_envelope,
@@ -670,8 +671,21 @@ fn permission_record(now_ms: u64, record: &[u8], payload: &[u8]) -> Read<Permiss
 /// What one row of a record allows, where and for how long, without the end of the sentence.
 fn permission(known: &Known<'_>, record: &PermissionRecord, row: &Row) -> Read<Vec<Part>> {
     let holder = holder_parts(known, row.holder());
-    let subject = subject_parts(known, row.subject())?;
     let decision = record.payload.decision();
+    let sign_in = row.subject().kind == SubjectKind::Secret
+        && row
+            .actions()
+            .iter()
+            .any(|action| action.id == SECRET_ACTIONS.sign_in.id);
+    let subject = if sign_in {
+        // Only a permission to use the login, new or kept, has words for this.
+        need(matches!(decision, Decision::Use | Decision::KeepExisting))?;
+        let destination = row.subject().destination.as_ref().ok_or(Unreadable)?;
+        let scope = scope_from_use(destination.kind.as_str(), &destination.r#use);
+        login_parts(&scope.ok_or(Unreadable)?, &row.subject().id)
+    } else {
+        subject_parts(known, row.subject())?
+    };
     let mut parts = match decision {
         Decision::Use => vec![words("Allow ")],
         Decision::Install | Decision::InstallAndUse => vec![words("Install ")],
@@ -680,12 +694,16 @@ fn permission(known: &Known<'_>, record: &PermissionRecord, row: &Row) -> Read<V
     match decision {
         Decision::Use => {
             parts.extend(holder);
-            parts.push(words(" to use "));
+            parts.push(words(if sign_in { " to sign in to " } else { " to use " }));
             parts.extend(subject);
         }
         Decision::KeepExisting => {
             parts.extend(holder);
-            parts.push(words(" keep using "));
+            parts.push(words(if sign_in {
+                " keep signing in to "
+            } else {
+                " keep using "
+            }));
             parts.extend(subject);
         }
         Decision::Install => {
@@ -801,6 +819,15 @@ fn destination_parts(destination: &SecretDestination) -> Read<Vec<Part>> {
     }
     let scope = scope_from_use(kind, &destination.r#use).ok_or(Unreadable)?;
     Ok(vec![words(" for "), Destination(targets(&scope))])
+}
+
+/// The websites come before the name, because they are what the person knows.
+fn login_parts(scope: &SecretScope, id: &str) -> Vec<Part> {
+    vec![
+        Destination(agent_secret::joined_with_and(scope.sites())),
+        words(" with the secret "),
+        name(id),
+    ]
 }
 
 fn resource_parts(resource: &Resource) -> Vec<Part> {
@@ -1188,8 +1215,9 @@ fn rebuild_secret_statement(known: &Known<'_>, statement: &Value) -> Option<(Vec
             let incarnation = secret["incarnation"].as_str()?;
             let scope = scope_from_use(secret["kind"].as_str()?, &statement["use"])?;
             let call = asking_call(statement, secret_name, None)?;
+            let sign_in = statement["sign_in"] == true;
             rebuilt = if statement["v"] == agent_secret::USE_STATEMENT_FLEET {
-                agent_secret::fleet_approval_statement(
+                let plain = agent_secret::fleet_approval_statement(
                     id,
                     member,
                     incarnation,
@@ -1197,7 +1225,12 @@ fn rebuild_secret_statement(known: &Known<'_>, statement: &Value) -> Option<(Vec
                     &scope,
                     expiry,
                 )
-                .ok()?
+                .ok()?;
+                if sign_in {
+                    agent_secret::statement_with_sign_in(plain).ok()?
+                } else {
+                    plain
+                }
             } else {
                 agent_secret::approval_statement_for_asker(
                     id,
@@ -1211,12 +1244,17 @@ fn rebuild_secret_statement(known: &Known<'_>, statement: &Value) -> Option<(Vec
             };
             let mut parts = vec![words("Allow ")];
             parts.extend(asker_parts(known, &call)?);
-            parts.extend([
-                words(" to use the secret "),
-                name(secret_name),
-                words(" for "),
-                Destination(targets(&scope)),
-            ]);
+            if sign_in {
+                parts.push(words(" to sign in to "));
+                parts.extend(login_parts(&scope, secret_name));
+            } else {
+                parts.extend([
+                    words(" to use the secret "),
+                    name(secret_name),
+                    words(" for "),
+                    Destination(targets(&scope)),
+                ]);
+            }
             parts
         }
         agent_secret::LOCAL_USE_STATEMENT | agent_secret::LOCAL_USE_STATEMENT_FLEET => {

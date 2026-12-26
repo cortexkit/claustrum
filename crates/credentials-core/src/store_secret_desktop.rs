@@ -353,6 +353,8 @@ pub(super) enum DesktopSecretItem {
         who: Asker,
         /// Whether the permission also covers the workers of `who`.
         workers: bool,
+        /// The websites where it also covers pressing the sign-in button; usually none.
+        sign_in_sites: Vec<String>,
     },
     Flow {
         name: String,
@@ -372,7 +374,12 @@ fn secret_summary(
 ) -> String {
     use DesktopSecretItem::{Delete, Flow, Use};
     match items {
-        [Use { name, who, workers }] => {
+        [Use {
+            name,
+            who,
+            workers,
+            sign_in_sites,
+        }] => {
             let duration = match duration {
                 "once" => " once.",
                 "hour" => " for an hour.",
@@ -380,14 +387,21 @@ fn secret_summary(
                 "permanent" => " until you revoke it.",
                 _ => unreachable!("checked secret approval duration"),
             };
-            let use_it = if *workers {
-                " and its workers to use the secret "
-            } else {
-                " to use the secret "
-            };
+            let workers = if *workers { " and its workers" } else { "" };
             let (who, id_end) = who.shown(fonso_name);
-            let use_it = format!("{id_end}{use_it}");
-            summary(&["Allow ", &use_it, duration], &[&who, name])
+            if sign_in_sites.is_empty() {
+                let use_it = format!("{id_end}{workers} to use the secret ");
+                return summary(&["Allow ", &use_it, duration], &[&who, name]);
+            }
+            let sign_in = format!("{id_end}{workers} to sign in to ");
+            let literals: [&str; 4] = ["Allow ", &sign_in, " with the secret ", duration];
+            let sites = agent_secret::joined_with_and(sign_in_sites);
+            if sign_in_sites.len() == 1 || fits_whole(&literals, &[&who, &sites, name]) {
+                return summary(&literals, &[&who, &sites, name]);
+            }
+            // Better the number of websites than a list that ends in the middle.
+            let sites = format!("{} websites", sign_in_sites.len());
+            summary(&literals, &[&who, &sites, name])
         }
         [Flow { name, flow }] => summary(
             &["Allow the automation ", " to use the secret ", "."],
@@ -457,13 +471,24 @@ fn uses_summary(
     use DesktopSecretItem::{Delete, Flow, Use};
     let mut askers = Vec::new();
     let mut names: Vec<&str> = Vec::new();
+    let mut logins: Vec<&str> = Vec::new();
+    let mut all_sign_in = true;
     for item in items {
-        let (asker, name) = match item {
-            Use { name, who, workers } => ((Some(who), "", *workers), name),
-            Flow { name, flow } => ((None, flow.as_str(), false), name),
+        let (asker, name, signs_in) = match item {
+            Use {
+                name,
+                who,
+                workers,
+                sign_in_sites,
+            } => ((Some(who), "", *workers), name, !sign_in_sites.is_empty()),
+            Flow { name, flow } => ((None, flow.as_str(), false), name, false),
             // Refused before a summary is made.
-            Delete { name, .. } => ((None, "", false), name),
+            Delete { name, .. } => ((None, "", false), name, false),
         };
+        all_sign_in &= signs_in;
+        if signs_in && !logins.contains(&name.as_str()) {
+            logins.push(name);
+        }
         if !askers.contains(&asker) {
             askers.push(asker);
         }
@@ -483,23 +508,76 @@ fn uses_summary(
         1 => "one secret".to_owned(),
         count => format!("{count} secrets"),
     };
-    let to_use = format!(" to use {secrets}{duration}: ");
+    let named_logins = format!(
+        " and sign in with {}",
+        clean_label(&agent_secret::joined_with_and(&logins))
+    );
+    let sign_in = match (logins.len(), all_sign_in) {
+        (0, _) => ["", ""],
+        (_, true) if names.len() == 1 => [" and sign in with it"; 2],
+        (_, true) => [" and sign in with them"; 2],
+        // The person should see which ones. The second text is for when that's too long.
+        (_, false) => [
+            named_logins.as_str(),
+            " and sign in with the logins among them",
+        ],
+    };
     let names = names.join(", ");
-    match askers.as_slice() {
+    let count = items.len();
+    let parts = |sign_in: &str| {
+        let to_use = format!(" to use {secrets}{sign_in}{duration}: ");
+        uses_parts(count, &askers, &to_use, &names, fonso_name)
+    };
+    let [first, short] = sign_in;
+    let mut sentence = parts(first);
+    if first != short && !fits_whole(&sentence.literals(), &sentence.labels()) {
+        sentence = parts(short);
+    }
+    summary(&sentence.literals(), &sentence.labels())
+}
+
+/// Who asks: a Fonso or the owner of a request, or else the automation, and whether the
+/// permission also covers workers.
+type UseAsker<'a> = (Option<&'a Asker>, &'a str, bool);
+
+/// What [`summary`] puts together: the fixed words, and the labels between them that it may cut.
+struct SentenceParts {
+    literals: Vec<String>,
+    labels: Vec<String>,
+}
+
+impl SentenceParts {
+    fn literals(&self) -> Vec<&str> {
+        self.literals.iter().map(String::as_str).collect()
+    }
+
+    fn labels(&self) -> Vec<&str> {
+        self.labels.iter().map(String::as_str).collect()
+    }
+}
+
+fn uses_parts(
+    count: usize,
+    askers: &[UseAsker<'_>],
+    to_use: &str,
+    names: &str,
+    fonso_name: &dyn Fn(&str) -> Option<String>,
+) -> SentenceParts {
+    match askers {
         [(who, flow, workers)] => {
             let (kind, (who, id_end)) = match who {
                 Some(who) => ("", who.shown(fonso_name)),
                 None => ("the automation ", ((*flow).to_owned(), String::new())),
             };
             let workers = if *workers { " and its workers" } else { "" };
-            summary(
-                &[
-                    &format!("Approve {} requests from {kind}", items.len()),
-                    &format!("{id_end}{workers}{to_use}"),
-                    "",
+            SentenceParts {
+                literals: vec![
+                    format!("Approve {count} requests from {kind}"),
+                    format!("{id_end}{workers}{to_use}"),
+                    String::new(),
                 ],
-                &[&who, &names],
-            )
+                labels: vec![who, names.to_owned()],
+            }
         }
         askers => {
             let workers = match askers.iter().filter(|asker| asker.2).count() {
@@ -507,12 +585,16 @@ fn uses_summary(
                 all if all == askers.len() => " and their workers",
                 _ => ", some with their workers,",
             };
-            let prefix = format!(
-                "Approve {} requests from {} different askers{workers}{to_use}",
-                items.len(),
-                askers.len()
-            );
-            summary(&[&prefix, ""], &[&names])
+            SentenceParts {
+                literals: vec![
+                    format!(
+                        "Approve {count} requests from {} different askers{workers}{to_use}",
+                        askers.len()
+                    ),
+                    String::new(),
+                ],
+                labels: vec![names.to_owned()],
+            }
         }
     }
 }
@@ -535,6 +617,19 @@ pub(in crate::store) fn access_summary(name: &str, operation: &str, selector: &s
 }
 
 pub(in crate::store) const MAX_OPERATOR_SUMMARY_SCALARS: usize = 200;
+
+/// Whether [`summary`] keeps every label whole.
+fn fits_whole(literals: &[&str], labels: &[&str]) -> bool {
+    let scalars = literals
+        .iter()
+        .map(|text| text.chars().count())
+        .sum::<usize>()
+        + labels
+            .iter()
+            .map(|label| clean_label(label).chars().count())
+            .sum::<usize>();
+    scalars <= MAX_OPERATOR_SUMMARY_SCALARS
+}
 
 // Keep the fixed wording and suffixes intact. Allocate only the remaining scalars
 // to labels, letting short labels leave their unused space to the long ones.
@@ -859,6 +954,7 @@ mod tests {
             name: name.into(),
             who: Asker::Owner(who.into()),
             workers,
+            sign_in_sites: Vec::new(),
         };
         let flow = |name: &str, flow: &str| DesktopSecretItem::Flow {
             name: name.into(),
@@ -894,6 +990,97 @@ mod tests {
     }
 
     #[test]
+    fn a_sentence_says_which_logins_the_answer_also_signs_in_with() {
+        let item = |name: &str, sites: &[&str]| DesktopSecretItem::Use {
+            name: name.into(),
+            who: Asker::Owner("x".into()),
+            workers: false,
+            sign_in_sites: sites.iter().map(|site| (*site).into()).collect(),
+        };
+        let one = ["https://a.example"];
+        let several = |count: usize| -> Vec<String> {
+            (0..count)
+                .map(|n| format!("https://{n}.site.example"))
+                .collect()
+        };
+        let sites = |sites: &[String]| {
+            item(
+                "login",
+                &sites.iter().map(String::as_str).collect::<Vec<_>>(),
+            )
+        };
+        let long = format!("login-{}", "n".repeat(120));
+        let cases = [
+            (
+                vec![item("login", &one)],
+                "once",
+                "Allow x to sign in to https://a.example with the secret login once.".to_owned(),
+            ),
+            (
+                vec![item("login", &one)],
+                "session",
+                "Allow x to sign in to https://a.example with the secret login for a day."
+                    .to_owned(),
+            ),
+            (
+                vec![sites(&several(2))],
+                "once",
+                "Allow x to sign in to https://0.site.example and https://1.site.example with \
+                 the secret login once."
+                    .to_owned(),
+            ),
+            // The list would end in the middle, so the sentence says how many there are.
+            (
+                vec![sites(&several(20))],
+                "once",
+                "Allow x to sign in to 20 websites with the secret login once.".to_owned(),
+            ),
+            (
+                vec![item("a", &one), item("b", &one)],
+                "once",
+                "Approve 2 requests from x to use 2 secrets and sign in with them once: a, b"
+                    .to_owned(),
+            ),
+            (
+                vec![item("a", &one), item("a", &one)],
+                "once",
+                "Approve 2 requests from x to use one secret and sign in with it once: a"
+                    .to_owned(),
+            ),
+            (
+                vec![item("a", &one), item("b", &[])],
+                "session",
+                "Approve 2 requests from x to use 2 secrets and sign in with a for a day: a, b"
+                    .to_owned(),
+            ),
+            (
+                vec![
+                    item("a", &one),
+                    item("b", &one),
+                    item("c", &[]),
+                    item("d", &one),
+                ],
+                "once",
+                "Approve 4 requests from x to use 4 secrets and sign in with a, b and d once: \
+                 a, b, c, d"
+                    .to_owned(),
+            ),
+        ];
+        for (items, duration, sentence) in cases {
+            assert_eq!(secret_summary(&items, duration, &|_| None), sentence);
+        }
+        let cut = secret_summary(&[item(&long, &one), item("b", &[])], "once", &|_| None);
+        assert!(cut.chars().count() <= 200, "{cut}");
+        assert!(
+            cut.starts_with(
+                "Approve 2 requests from x to use 2 secrets and sign in with the logins among \
+                 them once: login-nnn"
+            ),
+            "{cut}"
+        );
+    }
+
+    #[test]
     fn a_fonsos_name_stands_with_the_end_of_its_id_that_is_never_cut() {
         const BALCONY: &str = "agent_8de9a3585486d01e";
         const CEDAR: &str = "agent_4444444444444444";
@@ -901,6 +1088,7 @@ mod tests {
             name: name.into(),
             who: Asker::Fonso(id.into()),
             workers,
+            sign_in_sites: Vec::new(),
         };
         let longest = "n".repeat(crate::display_name::MAX_DISPLAY_NAME_CHARS);
         let long_secret = "s".repeat(300);
@@ -956,6 +1144,7 @@ mod tests {
             name: "a".into(),
             who: Asker::Owner(BALCONY.into()),
             workers: false,
+            sign_in_sites: Vec::new(),
         };
         assert_eq!(
             ask(&[owner], "once", "Balcony"),

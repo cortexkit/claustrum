@@ -6,7 +6,9 @@
 //! withdraws the card it filed.
 
 use super::{duration_ms, load, local_use, subject_present, Card};
-use crate::agent_secret::{ApprovalEnvelope, ApprovalItem, SECRET_ISSUE_SKEW_LIMIT_MS};
+use crate::agent_secret::{
+    statement_signs_in, ApprovalEnvelope, ApprovalItem, SecretScope, SECRET_ISSUE_SKEW_LIMIT_MS,
+};
 use crate::store::{sha256_hex_of_bytes, store_agent_secrets::desktop::Asker, EncryptedStore};
 use rusqlite::{Connection, Transaction};
 use serde_json::Value;
@@ -69,6 +71,17 @@ impl CardItem {
 
     pub(in crate::store) fn local_program(&self) -> bool {
         self.card.local_program
+    }
+
+    /// The websites where the answer also covers pressing the sign-in button; empty when it
+    /// covers only the use of the secret.
+    pub(in crate::store) fn sign_in_sites(&self) -> Vec<String> {
+        if !statement_signs_in(&self.statement) {
+            return Vec::new();
+        }
+        SecretScope::from_use("site_login", &self.statement["use"])
+            .map(|scope| scope.sites().to_vec())
+            .unwrap_or_default()
     }
 }
 

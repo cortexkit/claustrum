@@ -103,6 +103,7 @@ fn desktop_use_item(pending: &Pending, owner: &str) -> DesktopSecretItem {
         name: pending.name.clone(),
         who: Asker::new(pending.agent_id.as_deref(), owner),
         workers: pending.coverage.as_deref() == Some("agent_and_workers"),
+        sign_in_sites: Vec::new(),
     }
 }
 
@@ -690,6 +691,7 @@ impl EncryptedStore {
                         who: card.who(),
                         // Only a signed permission record covers workers, never this answer.
                         workers: false,
+                        sign_in_sites: card.sign_in_sites(),
                     }),
                     None => {
                         first_failure.get_or_insert("approval_invalid");

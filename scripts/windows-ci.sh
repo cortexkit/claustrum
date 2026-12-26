@@ -106,6 +106,7 @@ windows_cargo_test_progress() {
   local suite='^running [0-9]+ tests?$'
   local name='[a-zA-Z0-9_-]+' test='[a-zA-Z_][a-zA-Z0-9_:]*'
   local report="^  \\[test progress\\] (running $name|$name ended|$name: $test (running for over [0-9]+ seconds|finished))$"
+  local failed_name='^    [a-zA-Z_][a-zA-Z0-9_:]*( - should panic)?$'
   local finished='^test ([a-zA-Z_][a-zA-Z0-9_:]*) \.\.\. (ok|FAILED)'
   local slow='^test ([a-zA-Z_][a-zA-Z0-9_]*(::[a-zA-Z_][a-zA-Z0-9_]*)*) has been running for over ([0-9]+) seconds$'
 
@@ -121,12 +122,20 @@ windows_cargo_test_progress() {
       reported=1
       printf '%s\n' "$clean" >&3
     fi
-    # Once libtest dumps captured output for a failure, Cargo stops at that binary.
-    # Do not mistake lines in a panic's output for live progress.
-    [[ "$failure_dump" == 0 && "$reported" == 0 ]] || continue
+    [[ "$reported" == 0 ]] || continue
+    # After a failure libtest prints what the failed tests wrote, and that may look like
+    # progress. Its own words come again at the end: `failures:`, the names, the result.
+    # Only a result in that place ends the dump, and then the next program is followed.
     if [[ "$clean" == failures: || "$clean" == 'failures (time limit exceeded):' ]]; then
-      failure_dump=1
-    elif [[ "$clean" =~ $start ]]; then
+      failure_dump=$((failure_dump == 0 ? 1 : 2))
+      continue
+    elif [[ "$failure_dump" == 2 && "$clean" == 'test result: FAILED.'* ]]; then
+      failure_dump=0
+    elif [[ "$failure_dump" != 0 ]]; then
+      [[ -z "$clean" || "$clean" =~ $failed_name ]] || failure_dump=1
+      continue
+    fi
+    if [[ "$clean" =~ $start ]]; then
       binary="${BASH_REMATCH[2]}"
       running=0
       printf '  [test progress] running %s\n' "$binary" >&3

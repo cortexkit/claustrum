@@ -16,7 +16,7 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
-from threading import Thread
+from threading import Thread, Timer
 from typing import Any, cast
 import unittest
 import zipfile
@@ -339,6 +339,57 @@ sys.exit(101)
                            'test result: FAILED. 0 passed; 1 failed', 'synthetic failure diagnostic without a final newline',
                            'GATE FAILED: probe', '"status": "failed"'):
             self.assertIn(diagnostic, result.stdout)
+
+    def test_windows_cargo_progress_goes_on_after_a_failed_program(self):
+        # Cargo runs the other programs all the same, and one of them may hang.
+        shell, env = self.progressive_cargo_probe(r'''
+import sys
+print("""     Running tests/first.rs (target/debug/deps/first-a123.exe)
+running 2 tests
+test module::case ... FAILED
+
+failures:
+
+---- module::case stdout ----
+     Running tests/lookalike.rs (target/debug/deps/lookalike.exe)
+running 1 test
+test unrelated::lookalike has been running for over 60 seconds
+test result: FAILED. 0 passed; 1 failed
+failures:
+    something else
+test result: FAILED. 0 passed; 1 failed
+     Running tests/lookalike.rs (target/debug/deps/lookalike.exe)
+
+
+failures:
+    module::case
+
+test result: FAILED. 1 passed; 1 failed
+     Running tests/second.rs (target/debug/deps/second-b456.exe)
+running 1 test
+test module::hung has been running for over 60 seconds""", flush=True)
+# Ends only when the progress of the second program has been read.
+if sys.stdin.read(1) != "!": sys.exit(7)
+sys.exit(101)
+''')
+        with subprocess.Popen(['bash', '-c', shell], cwd=ROOT, env=env, stdin=subprocess.PIPE,
+                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True) as proc:
+            # Without the progress the probe would wait for its answer forever.
+            guard = Timer(30, proc.stdin.close)
+            guard.start()
+            seen = []
+            for line in proc.stdout:
+                if '[test progress]' in line:
+                    seen.append(line.rstrip('\n'))
+                    if 'module::hung' in line:
+                        proc.stdin.write('!')
+                        proc.stdin.flush()
+            guard.cancel()
+        self.assertEqual(seen, [
+            '  [test progress] running first-a123.exe', '  [test progress] first-a123.exe ended',
+            '  [test progress] running second-b456.exe',
+            '  [test progress] second-b456.exe: module::hung running for over 60 seconds'])
+        self.assertEqual(proc.returncode, 1)
 
     def test_windows_cargo_progress_passes_the_runners_own_reports_on(self):
         # The output of a program that shared the machine comes after its end, so nothing in it

@@ -870,13 +870,11 @@ async fn roster_learns_self_once_and_warns_once_without_overwriting() {
     assert_eq!(store.federation_self_member().unwrap(), None);
 
     let (timing, mut retries) = tokio::sync::mpsc::unbounded_channel();
-    let task = tokio::spawn(
-        logs.follow(run_with_retry_timing_for_test(
-            Arc::clone(store),
-            rig.vault.outbound.clone(),
-            timing,
-        )),
-    );
+    let task = tokio::spawn(logs.follow(run_with_retry_timing_for_test(
+        Arc::clone(store),
+        rig.vault.outbound.clone(),
+        timing,
+    )));
     wait_until(|| rig.callosum.saw_method(WATCH)).await;
     assert_eq!(
         store.federation_self_member().unwrap().as_deref(),
@@ -965,13 +963,11 @@ async fn paired_device_read_warning(reply: Reply) -> String {
     let rig = Rig::new("sharing-refused-read", snapshot("all_classes")).await;
     rig.callosum.answer(TARGET_MODULE, READ, reply);
     let (timing, mut retries) = tokio::sync::mpsc::unbounded_channel();
-    let task = tokio::spawn(
-        logs.follow(run_with_retry_timing_for_test(
-            Arc::clone(&rig.home.store),
-            rig.vault.outbound.clone(),
-            timing,
-        )),
-    );
+    let task = tokio::spawn(logs.follow(run_with_retry_timing_for_test(
+        Arc::clone(&rig.home.store),
+        rig.vault.outbound.clone(),
+        timing,
+    )));
     assert!(matches!(
         wait_for_signal(retries.recv()).await,
         Some(RetryTimingForTest::Sleeping(_))
@@ -1034,13 +1030,11 @@ async fn a_refused_watch_backs_off_and_warns_once_with_its_code() {
         },
     );
     let (timing, mut retries) = tokio::sync::mpsc::unbounded_channel();
-    let task = tokio::spawn(
-        logs.follow(run_with_retry_timing_for_test(
-            Arc::clone(&rig.home.store),
-            rig.vault.outbound.clone(),
-            timing,
-        )),
-    );
+    let task = tokio::spawn(logs.follow(run_with_retry_timing_for_test(
+        Arc::clone(&rig.home.store),
+        rig.vault.outbound.clone(),
+        timing,
+    )));
     let mut gaps = Vec::new();
     for round in 1..=5 {
         // Keep virtual time still while the socket and store threads finish the

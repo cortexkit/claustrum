@@ -251,14 +251,13 @@ impl EncryptedStore {
                         for state in mismatched {
                             state.hold(&records)?;
                         }
-                        if let (Some(asking), false, true) = (
-                            asking_scope,
-                            state.signs_in(),
-                            record.scope.is_site_login(),
-                        ) {
+                        if let (Some(asking), false, true) =
+                            (asking_scope, state.signs_in(), record.scope.is_site_login())
+                        {
                             let wanted = LocalGrants::ForADayWithSignIn;
-                            let local = self
-                                .release_fleet_local_grant(raw, call, asking, &record, wanted, now)?;
+                            let local = self.release_fleet_local_grant(
+                                raw, call, asking, &record, wanted, now,
+                            )?;
                             if let Ok(Some(outcome)) = local {
                                 return Ok(Ok(FleetAgentUse::Released(outcome)));
                             }

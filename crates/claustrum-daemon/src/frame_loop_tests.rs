@@ -164,11 +164,7 @@ impl Serving {
     ) -> Self {
         let (connection, mut ingress) = mpsc::channel(8);
         let (control, replies) = mpsc::channel(8);
-        let (surface, admin, routes) = (
-            Arc::clone(surface),
-            Arc::clone(admin),
-            Arc::clone(routes),
-        );
+        let (surface, admin, routes) = (Arc::clone(surface), Arc::clone(admin), Arc::clone(routes));
         let ended = tokio::spawn(async move {
             let (route, _route_replies) = mpsc::channel(8);
             let egress = Egress { control, route };

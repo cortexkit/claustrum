@@ -187,7 +187,10 @@ impl Vault {
     /// Answer the card for `duration` as the paired phone does.
     fn answer_locally(&self, card_id: &str, body: &Value, duration: &str) {
         let statement = local_statement(body);
-        let id = parsed(&statement)["request_id"].as_str().unwrap().to_owned();
+        let id = parsed(&statement)["request_id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
         let signed = envelope(&id, &statement, duration, &approver_fingerprint());
         let mut record = allow_record(card_id, &signed);
         if self.asks == Asks::Head {
@@ -285,11 +288,7 @@ fn with_action(body: &Value, index: usize, action: Value) -> Vec<u8> {
     let payload = serde_json::to_vec(&payload).unwrap();
     let mut record = parsed(&record);
     record["payload_digest"] = json!(sha256_hex_of_bytes(&payload));
-    sign_filed_grant(
-        &serde_json::to_vec(&record).unwrap(),
-        &payload,
-        &approver(),
-    )
+    sign_filed_grant(&serde_json::to_vec(&record).unwrap(), &payload, &approver())
 }
 
 fn only_use() -> Value {
@@ -645,7 +644,10 @@ fn the_desktops_own_yes_covers_signing_in_and_says_so() {
         assert_eq!(vault.ask(NOW, false), None);
         let body = vault.send("card", asked);
         let statement = local_statement(&body);
-        let id = parsed(&statement)["request_id"].as_str().unwrap().to_owned();
+        let id = parsed(&statement)["request_id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
         let fingerprint = SAMPLE_MEMBER.strip_prefix("fed-computer:").unwrap();
         let claim = envelope(&id, &statement, "once", fingerprint);
         let DesktopApprovalCheck::Confirm(plan) = vault

@@ -1136,7 +1136,10 @@ async fn a_list_may_have_1000_repositories_and_not_1001() {
     assert_eq!(statuses(&reply), ["pending"; 1_000]);
     assert_eq!(rig.open_cards(), [long_card("card-1", &names[..64])]);
     let bytes = serde_json::to_vec(&reply).unwrap().len();
-    assert!(bytes < subc_protocol::MAX_DELIVERED_FRAME_LEN / 8, "{bytes}");
+    assert!(
+        bytes < subc_protocol::MAX_DELIVERED_FRAME_LEN / 8,
+        "{bytes}"
+    );
 
     let (kind, body) = rig
         .call_as(

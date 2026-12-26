@@ -122,7 +122,10 @@ async fn a_new_version_of_an_automation_gets_the_connected_key_after_its_own_app
     // The reference survives a restart between the request and the answer.
     let store = reopen(&root);
     assert_eq!(status_of(&store, &next), pending_item(&asked));
-    assert_eq!(key_use(&store, &next).await, Err(SecretError::NotFound.into()));
+    assert_eq!(
+        key_use(&store, &next).await,
+        Err(SecretError::NotFound.into())
+    );
 
     approve(&store, &asked);
     assert_eq!(status_of(&store, &next), credential_item("granted"));
@@ -164,9 +167,7 @@ async fn a_request_without_its_reference_cannot_replace_a_working_grant() {
     let approval = call(KEY, "/apps");
     let old = [&approval, &next].map(|call| request(&store, call, &card()));
     store
-        .fenced_write(|tx| {
-            tx.execute("UPDATE flow_entry_requests SET bound_connect_ref=NULL", [])
-        })
+        .fenced_write(|tx| tx.execute("UPDATE flow_entry_requests SET bound_connect_ref=NULL", []))
         .unwrap();
     for reply in &old {
         assert_eq!(

@@ -609,8 +609,7 @@ fn a_browser_sign_in_ends_while_the_console_read_still_waits() {
 fn a_browser_sign_in_waits_in_a_console_whose_outputs_are_both_collected() {
     let fixture = Fixture::new();
     let tokens = fixture.exchange_as("user-anna");
-    let console =
-        Console::start(&fixture.collected(&fixture.login(&["--approve-on", "this"])));
+    let console = Console::start(&fixture.collected(&fixture.login(&["--approve-on", "this"])));
     let url = authorize_url(&fixture.collected_until(PASTE_PROMPT));
     // An answer with a wrong state is refused, and the sign-in goes on waiting.
     browser(&url, "from-browser", "another-state");
@@ -626,8 +625,7 @@ fn a_browser_sign_in_waits_in_a_console_whose_outputs_are_both_collected() {
 #[test]
 fn a_sign_in_that_needs_a_paste_says_why_it_can_not_read_one() {
     let fixture = Fixture::new();
-    let console =
-        Console::start(&fixture.collected(&fixture.login(&["--approve-on", "other"])));
+    let console = Console::start(&fixture.collected(&fixture.login(&["--approve-on", "other"])));
     let (code, shown) = console.finish();
     assert_ne!(code, 0, "{shown}");
     let errors = std::fs::read_to_string(fixture.root.join("errors.txt")).unwrap();

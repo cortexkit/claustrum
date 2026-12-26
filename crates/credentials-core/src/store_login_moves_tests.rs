@@ -1373,8 +1373,7 @@ async fn an_early_renewal_leaves_a_login_on_its_way_alone() {
         store.create(ID, &ending).unwrap();
         let incarnation = store.meta(ID).unwrap().incarnation.unwrap();
         let (engine, calls) = engine(store, StubAdapter::new("stub"));
-        let engine =
-            engine.with_clock(std::sync::Arc::new(|| now_ms() + EARLY_RENEWAL_LIMIT_MS));
+        let engine = engine.with_clock(std::sync::Arc::new(|| now_ms() + EARLY_RENEWAL_LIMIT_MS));
         let calls = || calls.load(std::sync::atomic::Ordering::SeqCst);
         if leaves_in_between {
             let store = std::sync::Arc::clone(engine.store());
@@ -1464,7 +1463,10 @@ fn a_copy_that_went_on_is_told_from_one_that_is_gone() {
     let third = Vault::new(44, THIRD);
     assert!(!third.copy_went_on(ID, OLD).unwrap(), "gone");
     third.copy_from(NEW);
-    assert!(third.copy_went_on(ID, OLD).unwrap(), "now from another home");
+    assert!(
+        third.copy_went_on(ID, OLD).unwrap(),
+        "now from another home"
+    );
     assert!(!third.copy_went_on(ID, NEW).unwrap());
 
     // A sign-in of this vault's own under the same id is another login.

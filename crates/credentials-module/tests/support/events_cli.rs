@@ -48,8 +48,7 @@ fn shown(vault: &GrantCliVault, limit: &str) -> String {
     String::from_utf8(out.stdout).unwrap()
 }
 
-const FAILURE: &str =
-    "1000, 1000, 1, 'apikey:one', 'refresh_failed', 'status', 0, NULL, NULL";
+const FAILURE: &str = "1000, 1000, 1, 'apikey:one', 'refresh_failed', 'status', 0, NULL, NULL";
 
 #[test]
 fn a_first_use_beside_its_failed_renewal_is_not_shown_as_a_success() {

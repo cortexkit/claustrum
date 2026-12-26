@@ -55,7 +55,9 @@ fn decode_built(built: &BuiltSecretPermission) -> (cortexkit_fleet_records::Gran
     assert!(payload.rows()[0].resource().is_none());
     assert_eq!(
         payload.rows()[0].actions(),
-        [crate::agent_policy::secret_vocabulary::load().unwrap().only_use]
+        [crate::agent_policy::secret_vocabulary::load()
+            .unwrap()
+            .only_use]
     );
     (grant, payload)
 }

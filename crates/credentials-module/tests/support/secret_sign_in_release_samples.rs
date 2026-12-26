@@ -70,10 +70,7 @@ async fn allow_until_removed(story: &mut Story, card: &Value) {
     let signed = container(card, 1, &story.t.device);
     let answer = grant_answer(&card_id(card), &id, &signed);
     story.t.feed(vec![answer]).await;
-    assert_eq!(
-        story.t.deliver(&signed).await,
-        (ResultState::Applied, None)
-    );
+    assert_eq!(story.t.deliver(&signed).await, (ResultState::Applied, None));
 }
 
 /// A yes that also covers signing in: "once", "for a day" or until it is removed.
@@ -168,8 +165,10 @@ async fn a_login_card_covers_signing_in_only_if_approvals_and_every_app_can_show
         assert_eq!(card_signs_in(&card), expected);
         assert_eq!(
             story.t.f.requests(APP_FEATURES),
-            [json!({"features":["grant-card", "grant-card-secrets", "grant-card-alternatives",
-                "secret-use-envelope", FEATURE]})]
+            [
+                json!({"features":["grant-card", "grant-card-secrets", "grant-card-alternatives",
+                "secret-use-envelope", FEATURE]})
+            ]
         );
         // A later pass, and a use that finds the open card, ask nothing more.
         story.call("repeat", NOW + REPEAT_MS);

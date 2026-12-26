@@ -782,17 +782,19 @@ impl EncryptedStore {
                         Ok(DesktopPreview::AccessSummary { text, .. }) => (text, None),
                         Err(error) => return Ok(Err(error)),
                     };
-                Ok(late_from_ms(&read, op, &computer, &bytes)?.map(|late_from_ms| {
-                    DesktopApprovalCheck::Confirm(DesktopApproval {
-                        op,
-                        bytes,
-                        card_ref,
-                        computer,
-                        summary,
-                        card,
-                        late_from_ms,
-                    })
-                }))
+                Ok(
+                    late_from_ms(&read, op, &computer, &bytes)?.map(|late_from_ms| {
+                        DesktopApprovalCheck::Confirm(DesktopApproval {
+                            op,
+                            bytes,
+                            card_ref,
+                            computer,
+                            summary,
+                            card,
+                            late_from_ms,
+                        })
+                    }),
+                )
             })
             .map_err(|_| SecretError::StoreError)?
     }

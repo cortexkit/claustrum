@@ -455,7 +455,10 @@ fn sign_in_again_command(id: &str) -> String {
     } else {
         resolver::shell_quoted(std::path::Path::new(id))
     };
-    format!("ck auth login --provider {} --id {id} --replace", provider.key)
+    format!(
+        "ck auth login --provider {} --id {id} --replace",
+        provider.key
+    )
 }
 
 /// What `ck auth usable` says about a login that the vault can't renew, and whether it still
@@ -469,7 +472,8 @@ fn sign_in_end_note(id: &str, state: &str, ends_at_ms: i64, now_ms: i64) -> (Str
         // The provider refused the token before its date.
         (format!("no longer works. Sign in again: {command}"), false)
     } else {
-        let note = format!("works until {date} and can't be renewed. Then sign in again: {command}");
+        let note =
+            format!("works until {date} and can't be renewed. Then sign in again: {command}");
         (note, true)
     }
 }
@@ -815,12 +819,15 @@ pub(super) fn cmd_events(global: &GlobalArgs, args: &[String]) -> Result<(), Cli
         )));
     }
 
-    let events = match credentials_core::store::read_auth_events_by_last_seen_read_only(&db, limit) {
+    let events = match credentials_core::store::read_auth_events_by_last_seen_read_only(&db, limit)
+    {
         Ok(events) => events,
         // An older store has no table. That isn't the same as a table without events.
         Err(credentials_core::store::StoreOpError::NotFound) => {
             println!("this vault has no authentication-event table yet");
-            println!("  The vault creates it the next time it starts. Until then it records no events.");
+            println!(
+                "  The vault creates it the next time it starts. Until then it records no events."
+            );
             return Ok(());
         }
         Err(e) => return Err(CliError::Store(e)),
@@ -831,14 +838,20 @@ pub(super) fn cmd_events(global: &GlobalArgs, args: &[String]) -> Result<(), Cli
     if events.is_empty() {
         println!("no authentication events recorded");
         println!();
-        println!("  That doesn't show that every login works. A provider can refuse a login or key");
-        println!("  without the vault seeing it. The vault learns it only from the program that got");
+        println!(
+            "  That doesn't show that every login works. A provider can refuse a login or key"
+        );
+        println!(
+            "  without the vault seeing it. The vault learns it only from the program that got"
+        );
         println!("  the refusal. To check a login, ask the program that uses it.");
         return Ok(());
     }
 
     println!("Most rows show why a login or key stopped working. A scoped_first_use row is");
-    println!("no error: a program used its permission for a login or key for the first time. The row");
+    println!(
+        "no error: a program used its permission for a login or key for the first time. The row"
+    );
     println!("doesn't say whether the program then got what it asked for.");
     println!("Renewals that worked aren't shown. ck auth audit lists them as refresh_commit.");
     println!();
@@ -1911,7 +1924,12 @@ mod tests {
             ),
             ("oauth:devin", "retired", END + 1, "token ends 2031-01-01"),
             // These two keep their text.
-            ("oauth:anthropic", "active", END + 1, "token ends 2031-01-01"),
+            (
+                "oauth:anthropic",
+                "active",
+                END + 1,
+                "token ends 2031-01-01",
+            ),
             (
                 "oauth:mcp:mcp.example.test",
                 "active",
@@ -1919,7 +1937,11 @@ mod tests {
                 "token ends 2031-01-01",
             ),
         ] {
-            assert_eq!(token_end_note(id, state, END, now), expected, "{id} {state}");
+            assert_eq!(
+                token_end_note(id, state, END, now),
+                expected,
+                "{id} {state}"
+            );
         }
     }
 
@@ -1993,9 +2015,8 @@ mod tests {
             store.create(id, &record).unwrap();
         }
         let remove = |id: &str| {
-            let actor = credentials_core::audit::AuditCtx::admin(
-                credentials_core::audit::AuditOp::Remove,
-            );
+            let actor =
+                credentials_core::audit::AuditCtx::admin(credentials_core::audit::AuditOp::Remove);
             store.remove_audited(id, actor).unwrap();
         };
         let list = |changes: usize, change: &dyn Fn()| {

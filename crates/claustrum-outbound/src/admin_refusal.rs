@@ -107,9 +107,7 @@ impl fmt::Display for AdminRefusal {
             Self::AlreadyExists => f.write_str("credential already exists"),
             Self::SecretPortUnsupported => f.write_str("secret_port_unsupported/permanent"),
             // The store already prints this refusal in the route's own shape.
-            Self::SecretKeyUnusable(reason) => {
-                StoreOpError::SecretKeyUnusable(*reason).fmt(f)
-            }
+            Self::SecretKeyUnusable(reason) => StoreOpError::SecretKeyUnusable(*reason).fmt(f),
             Self::Undecodable(detail) => write!(f, "{UNDECODABLE}{detail}"),
             Self::Recovery(reason) => {
                 let (code, class) = reason.parts();

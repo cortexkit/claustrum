@@ -833,9 +833,7 @@ impl LoginMoves {
                 }
                 let (moves, move_id) = (Arc::clone(&self), move_id.clone());
                 let attempt = attempts.spawn(async move {
-                    moves
-                        .attempt(&move_id, Instant::now() + moves.budget)
-                        .await;
+                    moves.attempt(&move_id, Instant::now() + moves.budget).await;
                 });
                 wait.attempt = Some(attempt.id());
             }

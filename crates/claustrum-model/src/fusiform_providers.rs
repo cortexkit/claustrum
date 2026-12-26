@@ -8,8 +8,7 @@ use std::sync::OnceLock;
 use serde::Deserialize;
 
 /// Exact upstream bytes, shared by release code and the vendoring hash test.
-pub const FUSIFORM_PROVIDERS_JSON: &[u8] =
-    include_bytes!("../data/fusiform/providers-v1.json");
+pub const FUSIFORM_PROVIDERS_JSON: &[u8] = include_bytes!("../data/fusiform/providers-v1.json");
 
 /// The only provider fields the vault reads from Fusiform.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq)]

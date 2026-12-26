@@ -2452,9 +2452,7 @@ impl HomeVault {
                 self.note_refusal(credential_id, member, "ineligible");
                 Err(Refusal::NotFound)
             }
-            Err(StoreOpError::NotFound) if self.moved_away(credential_id) => {
-                Err(CREDENTIAL_MOVING)
-            }
+            Err(StoreOpError::NotFound) if self.moved_away(credential_id) => Err(CREDENTIAL_MOVING),
             Err(StoreOpError::NotFound) => {
                 self.note_refusal(credential_id, member, "not_found");
                 Err(Refusal::NotFound)

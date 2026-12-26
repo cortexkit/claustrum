@@ -224,10 +224,12 @@ fn pinned_grant_state(
     };
     let host: String = grant.get(3)?;
     let location: String = grant.get(4)?;
-    Ok(match tx.store.flow_release_entry(tx.tx, pin, provider.kind)? {
-        Ok(_) if provider.allows_signed_use(&host, &location) => State::Granted,
-        Ok(_) | Err(EntryFlowError::CredentialUnavailable) => State::Pending,
-        Err(EntryFlowError::CredentialReplaced) => State::Ended,
-        Err(_) => return Err(rusqlite::Error::InvalidQuery),
-    })
+    Ok(
+        match tx.store.flow_release_entry(tx.tx, pin, provider.kind)? {
+            Ok(_) if provider.allows_signed_use(&host, &location) => State::Granted,
+            Ok(_) | Err(EntryFlowError::CredentialUnavailable) => State::Pending,
+            Err(EntryFlowError::CredentialReplaced) => State::Ended,
+            Err(_) => return Err(rusqlite::Error::InvalidQuery),
+        },
+    )
 }

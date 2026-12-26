@@ -694,7 +694,11 @@ fn permission(known: &Known<'_>, record: &PermissionRecord, row: &Row) -> Read<V
     match decision {
         Decision::Use => {
             parts.extend(holder);
-            parts.push(words(if sign_in { " to sign in to " } else { " to use " }));
+            parts.push(words(if sign_in {
+                " to sign in to "
+            } else {
+                " to use "
+            }));
             parts.extend(subject);
         }
         Decision::KeepExisting => {

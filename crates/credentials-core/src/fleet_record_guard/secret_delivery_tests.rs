@@ -87,7 +87,11 @@ fn secret_input(n: u8) -> GrantInput {
             machine_id: None,
         }),
     };
-    row.actions = vec![crate::agent_policy::secret_vocabulary::load().unwrap().only_use];
+    row.actions = vec![
+        crate::agent_policy::secret_vocabulary::load()
+            .unwrap()
+            .only_use,
+    ];
     row.resource = None;
     input
 }

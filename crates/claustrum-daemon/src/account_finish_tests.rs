@@ -395,10 +395,7 @@ async fn a_missing_program_gives_one_line_and_a_later_one_is_used() {
     let lines = rig.logs.take_lines();
     assert_eq!(lines.len(), 1, "{lines:?}");
     assert_eq!(lines[0].level, tracing::Level::INFO);
-    assert!(
-        lines[0].message().contains("isn't installed"),
-        "{lines:?}"
-    );
+    assert!(lines[0].message().contains("isn't installed"), "{lines:?}");
     rig.script.lock().unwrap().missing = false;
     sleep(MINUTE).await;
     assert_eq!(rig.runs().len(), 1);

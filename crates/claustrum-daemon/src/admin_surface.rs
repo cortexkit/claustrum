@@ -1831,10 +1831,12 @@ impl AdminSurface {
             }
             return AdminDispatch::Daemon(match op {
                 AdminOpBody::SecretSwitchDryRun(args) => {
-                    self.secret_switch_dry_run(args.confirmed_readers, budget).await
+                    self.secret_switch_dry_run(args.confirmed_readers, budget)
+                        .await
                 }
                 AdminOpBody::SecretSwitchStart(args) => {
-                    self.secret_switch_start(args.confirmed_readers, budget).await
+                    self.secret_switch_start(args.confirmed_readers, budget)
+                        .await
                 }
                 AdminOpBody::GitHubAppRelaySlotOpen { .. } => {
                     self.github_apps.relay_slot_open(&self.engine).await

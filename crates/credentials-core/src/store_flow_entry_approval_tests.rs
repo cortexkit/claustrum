@@ -1059,9 +1059,8 @@ async fn flow_entry_release_stops_when_the_grant_or_its_key_changes_during_signi
             // The approved key is marked replaced on the grant; the stored key is the same.
             "grant-marked",
             |store| {
-                let changed = store.fenced_write(|tx| {
-                    tx.execute("UPDATE flow_entry_grants SET replaced=1", [])
-                });
+                let changed = store
+                    .fenced_write(|tx| tx.execute("UPDATE flow_entry_grants SET replaced=1", []));
                 assert_eq!(changed.unwrap(), 1);
             },
             Some(EntryFlowError::CredentialReplaced),

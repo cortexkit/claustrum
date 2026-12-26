@@ -644,7 +644,10 @@ fn a_browser_sign_in_ends_after_an_unfinished_line_in_the_terminal() {
     login.until("then Enter:");
     let deadline = Instant::now() + HANG_GUARD;
     while readable(&terminal, Duration::ZERO) {
-        assert!(Instant::now() < deadline, "the unfinished line was not read");
+        assert!(
+            Instant::now() < deadline,
+            "the unfinished line was not read"
+        );
         thread::sleep(Duration::from_millis(10));
     }
     let mut browser = TcpStream::connect(callback_address(&url)).unwrap();

@@ -50,7 +50,8 @@ use serde_json::{json, Value};
 
 use crate::support::{
     answer_on_test_runtime, poll_once, resolved_after_advance, resolved_before_deadline,
-    wait_for_signal, wait_until, wall_ms, Held, HomeStore, Ledger, Reply, Responder, TwoVaults, FAKE_ADAPTERS,
+    wait_for_signal, wait_until, wall_ms, Held, HomeStore, Ledger, Reply, Responder, TwoVaults,
+    FAKE_ADAPTERS,
 };
 
 const PAIRING: &str = "pair-1";
@@ -2045,8 +2046,10 @@ async fn a_renewal_of_two_seconds_reaches_b_in_one_call() {
     ending_login(&rig);
     let provider = Duration::from_secs(2);
     let (read, started) = asked_again_after_a_slow_renewal(&rig, provider).await;
-    tokio::time::advance(started + provider + Duration::from_millis(1) - tokio::time::Instant::now())
-        .await;
+    tokio::time::advance(
+        started + provider + Duration::from_millis(1) - tokio::time::Instant::now(),
+    )
+    .await;
     let RemoteAnswer::Served(got) = wait_for_signal(read).await.unwrap() else {
         panic!("expected the renewed token in the same call");
     };
@@ -2067,8 +2070,7 @@ async fn a_renewal_of_two_seconds_reaches_b_in_one_call() {
 async fn a_renewal_that_never_ends_is_home_unavailable_within_bs_budget() {
     let rig = Rig::new("remote-endless-renewal").await;
     ending_login(&rig);
-    let (read, started) =
-        asked_again_after_a_slow_renewal(&rig, Duration::from_secs(3_600)).await;
+    let (read, started) = asked_again_after_a_slow_renewal(&rig, Duration::from_secs(3_600)).await;
     // Just before the caller's own deadline the fetch has given up.
     let end = started + CONSUMER_FACING_DEADLINE - Duration::from_millis(10);
     tokio::time::advance(end - tokio::time::Instant::now()).await;
@@ -2380,7 +2382,13 @@ async fn a_login_refused_at_its_early_renewal_ends_on_b_with_the_cached_token() 
     rig.vaults.b.clock.advance(240_000);
     assert_eq!(rig.served(TOKEN_ID, None).await.payload, b"access-0");
     assert_eq!(rig.fetches(), 1, "B hasn't asked the home again");
-    assert_effect(&rig, TOKEN_ID, "active", Value::Null, "while B's token lasts");
+    assert_effect(
+        &rig,
+        TOKEN_ID,
+        "active",
+        Value::Null,
+        "while B's token lasts",
+    );
 
     rig.vaults.b.clock.advance(60_000);
     let refusal = rig.refused(TOKEN_ID, None).await;
@@ -2397,7 +2405,11 @@ async fn a_login_refused_at_its_early_renewal_ends_on_b_with_the_cached_token() 
         json!("needs_reauth"),
         "after B's token",
     );
-    assert_eq!(rig.a.upstream_calls(), 1, "nothing asked the provider again");
+    assert_eq!(
+        rig.a.upstream_calls(),
+        1,
+        "nothing asked the provider again"
+    );
 }
 
 // ---------------------------------------------------------------------------------

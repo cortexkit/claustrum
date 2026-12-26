@@ -67,10 +67,7 @@ impl Cingulate<'_> {
     /// Whether every app with which the person answers cards can show that a yes also covers
     /// signing in. The caller also has to check [`takes_sign_in`].
     pub(super) async fn apps_show_sign_in(&self) -> bool {
-        let features: Vec<&str> = CARD_FEATURES
-            .into_iter()
-            .chain([SIGN_IN_FEATURE])
-            .collect();
+        let features: Vec<&str> = CARD_FEATURES.into_iter().chain([SIGN_IN_FEATURE]).collect();
         sign_in_is_shown(self.call_raw("consent.app_features", json!({"features": features}))).await
     }
 }
@@ -294,7 +291,10 @@ mod tests {
         let shows = app(json!([]));
         let lacks = app(json!([SIGN_IN_FEATURE]));
         assert!(every_app_shows_sign_in(&reply(&[shows.clone()])));
-        assert!(every_app_shows_sign_in(&reply(&[shows.clone(), shows.clone()])));
+        assert!(every_app_shows_sign_in(&reply(&[
+            shows.clone(),
+            shows.clone()
+        ])));
         // An app that lacks something else shows neither form of the card.
         let other = app(json!(["grant-card-secrets"]));
         assert!(every_app_shows_sign_in(&reply(&[shows.clone(), other])));
@@ -315,9 +315,7 @@ mod tests {
 
     #[test]
     fn a_card_covers_signing_in_only_at_an_approvals_that_declares_it() {
-        let catalog = |module: &str, provides: &[&str]| {
-            json!({"modules":[{"module_id":module, "capabilities":{"provides":provides}}]})
-        };
+        let catalog = |module: &str, provides: &[&str]| json!({"modules":[{"module_id":module, "capabilities":{"provides":provides}}]});
         assert!(takes_sign_in(&catalog("cingulate", &[SIGN_IN_CAPABILITY])));
         for other in [
             catalog("cingulate", &["secret-use-envelope/v1"]),

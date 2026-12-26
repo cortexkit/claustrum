@@ -93,7 +93,11 @@ fn row(holder: Holder, name: &str, scope: &SecretScope, methods: Option<Vec<Stri
             ),
         },
         resource: None,
-        actions: vec![crate::agent_policy::secret_vocabulary::load().unwrap().only_use],
+        actions: vec![
+            crate::agent_policy::secret_vocabulary::load()
+                .unwrap()
+                .only_use,
+        ],
         groups: Vec::new(),
         methods,
     }

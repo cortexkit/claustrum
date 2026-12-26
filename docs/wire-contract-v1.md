@@ -6480,7 +6480,8 @@ On this computer's own grants `state` is `live` (it serves), `held` (accepted bu
 waiting: the secret changed incarnation or destination, the fleet is
 [paused](#pause-after-recovery-and-adoption), or this computer was
 [removed from the account](#a-computer-that-was-removed-from-the-account)) or `removed` (removal started
-here and the signed revoke hasn't come back). On another computer's grant it is `live` or
+here and the signed revoke hasn't come back). A `removed` grant for an earlier secret of the
+same name isn't listed. On another computer's grant it is `live` or
 `held` only when that computer said so in a
 [`federation.secret_grant_states`](#grant-states-federationsecret_grant_states) answer
 within the last five minutes for that exact record id and digest. It is `removed` when a
@@ -6535,6 +6536,15 @@ On the phone, step 2 is `{envelope_b64url, signature_b64url}` with a `delete` en
 (no `card_ref`).
 It answers the same `{results: […]}` shape as `secret.approve`, where `granted` means the
 deletion committed.
+
+<a id="deleting-a-secret-ends-its-permissions"></a>**Permissions of a deleted secret.** In
+fleet mode a deletion also ends this computer's fleet permissions for exactly that secret, in the
+same transaction. Each one stops at once, leaves `permissions.list`, and gets one queued
+whole-grant revoke, as when a person removes it. This is the same for a deletion by the
+operator, by an app or by an answer from a phone, and for one that arrives by sync, where each
+computer ends only its own permissions. A new value or address that arrives by sync replaces
+the secret here, so it ends them too. A secret saved later under the same name starts without
+permissions.
 
 For a synced name, step 1 issues `ck-secret-delete-statement/v2`: the same
 `request_id`, `member_id`, `secret` and `request_expires_at_ms` as v1, plus
@@ -7284,8 +7294,8 @@ Without `flow_version` every version of that install is cleared:
 ```
 
 Basal revokes on uninstall, and a version's grants once a newer version replaced it and its
-last run finished. Deleting a secret also deletes its flow grants and its pending flow
-requests. The vault never expires an older version's grants when a newer one is granted, so
+last run finished. Deleting a secret also deletes its flow grants, ends its [fleet
+permissions](#deleting-a-secret-ends-its-permissions) and deletes its pending flow requests. The vault never expires an older version's grants when a newer one is granted, so
 a still-running old version is not cut off; only an explicit revoke or a delete removes a
 grant.
 

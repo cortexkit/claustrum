@@ -53,7 +53,7 @@ fn grant_ids(grants: &Value) -> Vec<String> {
 }
 
 /// Seal real material for `sample`, so the page has a secret value it could leak.
-fn seal_sample(store: &EncryptedStore) {
+pub(super) fn seal_sample(store: &EncryptedStore) {
     seed_secret(store);
     let scope = crate::agent_secret::SecretScope::ApiKey {
         host: "x.test".into(),

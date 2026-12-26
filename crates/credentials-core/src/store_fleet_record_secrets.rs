@@ -1,3 +1,5 @@
+use std::collections::BTreeSet;
+
 use cingulate_grant::{GrantPayload, SecretDestination, SecretKind};
 use claustrum_providers::catalog::ProviderCatalog;
 use rusqlite::{params, Connection, OptionalExtension};
@@ -661,6 +663,17 @@ impl FleetRecordTransaction<'_, '_> {
             }
         }
         Ok(false)
+    }
+
+    /// The ids of the accepted grants that were reviewed for exactly this saved secret. A
+    /// grant for a credential keeps the credential's own pin and never counts.
+    pub(crate) fn grants_of_secret(&self, incarnation: &str) -> rusqlite::Result<BTreeSet<String>> {
+        let mut stmt = self.tx.prepare(
+            "SELECT grant_id FROM fleet_secret_grant_use
+             WHERE incarnation = ?1 AND credential_id IS NULL",
+        )?;
+        let ids = stmt.query_map([incarnation], |row| row.get(0))?;
+        ids.collect()
     }
 
     pub(crate) fn accepted_secret_use(

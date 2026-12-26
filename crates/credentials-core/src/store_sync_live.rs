@@ -1725,7 +1725,7 @@ impl EncryptedStore {
                     }
                     credentials::remove_credential_rows_tx(tx, id)?.is_some()
                 }
-                Domain::Secret => delete_secret_tx(tx, id)?,
+                Domain::Secret => delete_secret_tx(self, tx, id, apply.now)?,
             };
             let sync_name = name.as_name();
             let (domain, id) = sync_name.parts();
@@ -1754,7 +1754,7 @@ impl EncryptedStore {
                 {
                     false
                 } else {
-                    delete_secret_tx(tx, id)?;
+                    delete_secret_tx(self, tx, id, apply.now)?;
                     self.sync_create_secret_tx(tx, id, scope, material, apply.now)?;
                     true
                 }
@@ -2037,7 +2037,12 @@ pub(in crate::store) fn forget_switched_off_tx(
     Ok(())
 }
 
-fn delete_secret_tx(tx: &Transaction<'_>, name: &str) -> rusqlite::Result<bool> {
+fn delete_secret_tx(
+    store: &EncryptedStore,
+    tx: &Transaction<'_>,
+    name: &str,
+    now: i64,
+) -> rusqlite::Result<bool> {
     let incarnation: Option<String> = tx
         .query_row(
             "SELECT incarnation FROM agent_secrets WHERE name = ?1",
@@ -2046,7 +2051,7 @@ fn delete_secret_tx(tx: &Transaction<'_>, name: &str) -> rusqlite::Result<bool> 
         )
         .optional()?;
     if let Some(incarnation) = incarnation {
-        store_agent_secrets::delete_synced_secret_rows_tx(tx, name, &incarnation)?;
+        store_agent_secrets::delete_synced_secret_rows_tx(store, tx, name, &incarnation, now)?;
         Ok(true)
     } else {
         Ok(false)

@@ -538,7 +538,7 @@ impl EncryptedStore {
                 return Ok(Err(StoreOpError::NotFound));
             };
             let sync = self.sync_local_before_tx(tx, SyncName::Secret(name))?;
-            super::approval::delete_secret_rows_tx(tx, name, &incarnation)?;
+            super::approval::delete_secret_rows_tx(self, tx, name, &incarnation, now_ms())?;
             self.sync_local_finish_tx(tx, sync)?;
             let request_id = agent_secret::request_id(now_ms())
                 .map_err(|_| rusqlite_err("request id generation failed"))?;

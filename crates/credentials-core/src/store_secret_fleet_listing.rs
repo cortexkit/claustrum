@@ -13,7 +13,7 @@ use serde_json::{json, Value};
 use super::{listing_local_use, rusqlite_err, secret_rows, EncryptedStore};
 use crate::fleet_record_guard::{
     list_inert_secret_copies, listed_holder, listed_payload_holder, own_secret_grants,
-    record_duration, InertSecretCopy, OwnSecretGrant,
+    record_duration, InertSecretCopy, OwnGrantState, OwnSecretGrant,
 };
 use crate::store::fleet_records::{
     secrets::grant_sign_in_column, CopyKey, FleetRecordTransaction, GrantStateReport,
@@ -67,7 +67,13 @@ pub(super) fn fleet_list(
             .to_owned();
         let mut listed: Vec<Sorted> = Vec::new();
         if complete {
-            for grant in own.iter().filter(|grant| grant.name == name) {
+            // A removed grant is listed until its signed revoke comes back. If the secret it
+            // was for is gone, it says nothing about a new secret of the same name.
+            let own = own.iter().filter(|grant| {
+                grant.name == name
+                    && (grant.state != OwnGrantState::Removed || grant.incarnation == incarnation)
+            });
+            for grant in own {
                 listed.extend(own_grant(grant));
             }
             let rows = local.query_map([&name, &incarnation], local_grant)?;

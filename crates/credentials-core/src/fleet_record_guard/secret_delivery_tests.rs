@@ -21,6 +21,8 @@ mod permission_row_tests;
 mod secret_agent_holder_tests;
 #[path = "secret_catch_up_tests.rs"]
 mod secret_catch_up_tests;
+#[path = "secret_delete_tests.rs"]
+mod secret_delete_tests;
 #[path = "secret_listing_tests.rs"]
 mod secret_listing_tests;
 #[path = "secret_permission_list_tests.rs"]

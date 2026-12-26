@@ -179,6 +179,34 @@ pub(crate) fn remove_flow_install_grants(
     Ok(removed)
 }
 
+/// Remove every accepted fleet grant this computer holds for a saved secret that is being
+/// deleted, the same way as [`remove_secret_grant`]. No later secret gets this `incarnation`,
+/// so such a grant could never be used again and would stay listed until a person removes it.
+/// Other computers do the same for their own grants when the deletion reaches them. A grant
+/// for another secret, for an earlier one of the same name or for a credential is left alone.
+pub(crate) fn remove_deleted_secret_grants(
+    tx: &FleetRecordTransaction<'_, '_>,
+    incarnation: &str,
+    machine: Option<&str>,
+    now: u64,
+) -> rusqlite::Result<()> {
+    let fleet = tx.current_fleet()?;
+    if fleet.is_empty() || !tx.permission_mode_is_fleet()? {
+        return Ok(());
+    }
+    let pinned = tx.grants_of_secret(incarnation)?;
+    if pinned.is_empty() {
+        return Ok(());
+    }
+    // An accepted secret grant has exactly one row, so no row for another secret goes with it.
+    for (grant, rows) in live_own_grants(tx, &fleet, now)? {
+        if pinned.contains(&grant.key.id) {
+            tx.queue_local_grant_revoke(&fleet, &grant.key.id, &rows, new_id()?, machine, now)?;
+        }
+    }
+    Ok(())
+}
+
 fn new_id() -> rusqlite::Result<String> {
     fixed_ids::record_id().map_err(|_| rusqlite::Error::InvalidQuery)
 }

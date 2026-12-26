@@ -923,7 +923,7 @@ impl EncryptedStore {
                 return Ok(true);
             };
             let sync = self.sync_local_before_tx(tx, SyncName::Secret(&p.name))?;
-            delete_secret_rows_tx(tx, &p.name, &p.incarnation)?;
+            delete_secret_rows_tx(self, tx, &p.name, &p.incarnation, now)?;
             self.sync_local_finish_tx(tx, sync)?;
             envelope_audit(
                 tx,
@@ -1301,31 +1301,46 @@ impl EncryptedStore {
     }
 }
 
-/// Delete every row owned by one secret incarnation. Each caller writes the audit
-/// appropriate to its own authorization path.
+/// Delete every row owned by one secret incarnation, and end this computer's fleet
+/// permissions for it. Each caller writes the audit appropriate to its own authorization
+/// path.
 pub(in crate::store) fn delete_secret_rows_tx(
+    store: &EncryptedStore,
     tx: &rusqlite::Transaction<'_>,
     name: &str,
     incarnation: &str,
+    now: i64,
 ) -> rusqlite::Result<()> {
-    delete_secret_rows(tx, name, incarnation, false)
+    delete_secret_rows(store, tx, name, incarnation, false, now)
 }
 
 pub(in crate::store) fn delete_synced_secret_rows_tx(
+    store: &EncryptedStore,
     tx: &rusqlite::Transaction<'_>,
     name: &str,
     incarnation: &str,
+    now: i64,
 ) -> rusqlite::Result<()> {
-    delete_secret_rows(tx, name, incarnation, true)
+    delete_secret_rows(store, tx, name, incarnation, true, now)
 }
 
 fn delete_secret_rows(
+    store: &EncryptedStore,
     tx: &rusqlite::Transaction<'_>,
     name: &str,
     incarnation: &str,
     retain_delete_requests: bool,
+    now: i64,
 ) -> rusqlite::Result<()> {
     crate::store::fleet_records::secrets::invalidate_secret_incarnation(tx, name, incarnation)?;
+    // Not every caller knows this computer's machine id, so the revoke queue adds it before
+    // it hands the record over.
+    crate::fleet_record_guard::remove_deleted_secret_grants(
+        &crate::store::fleet_records::FleetRecordTransaction::for_read(tx, store),
+        incarnation,
+        None,
+        u64::try_from(now).unwrap_or_default(),
+    )?;
     for table in ["secret_grants", "secret_flow_grants"] {
         tx.execute(
             &format!("DELETE FROM {table} WHERE incarnation=?1"),

@@ -39,6 +39,8 @@ impl OwnGrantState {
 pub(crate) struct OwnSecretGrant {
     /// The secret name the grant was reviewed for.
     pub name: String,
+    /// The incarnation of the secret that the grant was reviewed for.
+    pub incarnation: String,
     pub key: RecordKey,
     /// The validated holder as `cingulate-grant` serialized it.
     pub holder: Value,
@@ -104,6 +106,7 @@ pub(crate) fn own_secret_grants(
             };
             listed.push(OwnSecretGrant {
                 name: usage.binding_name,
+                incarnation: incarnation.clone(),
                 key: grant.key.clone(),
                 holder: row.holder.clone(),
                 expires_at_ms: grant.expires_at_ms,

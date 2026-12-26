@@ -18,9 +18,12 @@ const FILE: &str = "earlier-key-counts";
 /// Write the note before the wrap: if a stop separates the two, the next start finds the
 /// other key's wrap once more.
 pub(super) fn write(data_dir: &Path, key_id: &str) -> io::Result<()> {
-    publish_file(data_dir, FILE, key_id.as_bytes(), |temporary, note| {
-        cortexkit_lease::durable_replace(temporary, note)
-    })
+    publish_file(
+        data_dir,
+        FILE,
+        key_id.as_bytes(),
+        cortexkit_lease::durable_replace,
+    )
 }
 
 /// A new key was made, so the note is over. The id in it would end it too, unless the person

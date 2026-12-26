@@ -41,6 +41,19 @@ pub enum WatchAction {
     Stop,
 }
 
+impl WatchAction {
+    /// What a refused watch or a refused scoped list means for the caller, judged by the
+    /// error's class: a passing refusal gives `RetryLater` (pause, read the list, open a new
+    /// watch). Every other refusal needs a person and gives `Stop`.
+    pub fn after_refusal(error: &CredentialResolverError) -> Self {
+        if error.retryable() {
+            Self::RetryLater
+        } else {
+            Self::Stop
+        }
+    }
+}
+
 /// Tracks notifications separately from acknowledged inventory/key reads.
 /// Call `opened` for each new subscription; duplicate closes never trigger retries.
 #[derive(Debug, Default)]
@@ -96,7 +109,8 @@ impl WatchTracker {
     }
 
     /// Feed the one confirming list read after `ReadListOnce`: true means success.
-    /// A transport failure is instead fed to `route_lost`.
+    /// Feed a refused list to `refusal`, which keeps a passing refusal apart from a final
+    /// one; false always stops. A transport failure is instead fed to `route_lost`.
     pub fn list_result(&mut self, accepted: bool) -> WatchAction {
         if !self.awaiting_list {
             return WatchAction::Stop;
@@ -125,10 +139,32 @@ impl WatchTracker {
         WatchAction::Fallback
     }
 
+    /// A refusal that is known to be final. Use `refusal` to judge an error by its class.
     pub fn refused(&mut self) -> WatchAction {
         self.awaiting_list = false;
         self.closed = true;
         WatchAction::Stop
+    }
+
+    /// Feed a refusal: the watch's own final reply, or the refused confirming list.
+    ///
+    /// `not_found` before the first notice doesn't tell a caller without permission from a
+    /// vault that has no room for another watch, so it gives `ReadListOnce`. Every other
+    /// refusal is judged by `WatchAction::after_refusal`.
+    pub fn refusal(&mut self, error: &CredentialResolverError) -> WatchAction {
+        if self.closed && !self.awaiting_list {
+            return WatchAction::Stop;
+        }
+        let unexplained = !self.closed
+            && !self.notices
+            && error.class == CredentialErrorClass::CredentialAbsent;
+        self.closed = true;
+        self.awaiting_list = unexplained;
+        if unexplained {
+            WatchAction::ReadListOnce
+        } else {
+            WatchAction::after_refusal(error)
+        }
     }
 }
 
@@ -160,6 +196,26 @@ pub enum ScopedWatchOutcome {
     InvalidNotice,
     InvalidResponse(CredentialResolverError),
     Stopped,
+}
+
+impl ScopedWatchOutcome {
+    /// What the caller does after this ending. The error stays readable in the outcome.
+    ///
+    /// - `ResubscribeAndReread`: read the list, then open one new watch.
+    /// - `RetryLater`: the same, after a pause that the caller chooses.
+    /// - `ReconnectAndReread`: the same, over a new connection.
+    /// - `Fallback`: this vault has no watch; poll the list.
+    /// - `Stop`: open no new watch.
+    pub fn next_action(&self) -> WatchAction {
+        match self {
+            Self::Refused(error) => WatchAction::after_refusal(error),
+            Self::Ended => WatchAction::ResubscribeAndReread,
+            Self::NotAccepting => WatchAction::RetryLater,
+            Self::TransportLost(_) => WatchAction::ReconnectAndReread,
+            Self::Unsupported => WatchAction::Fallback,
+            Self::InvalidNotice | Self::InvalidResponse(_) | Self::Stopped => WatchAction::Stop,
+        }
+    }
 }
 
 /// A single held request. No reconnect or resubscribe is performed automatically.
@@ -273,43 +329,22 @@ async fn read_scoped_watch(
             }
             transport::WatchFrame::Response(body) => {
                 let value = serde_json::from_slice(&body).unwrap_or(Value::Null);
-                if value.get("result").and_then(|r| r.get("error")).is_some() {
-                    tracker.refused();
-                    return ScopedWatchOutcome::Refused(
-                        decode_list_scoped_reply(value).unwrap_err(),
-                    );
+                if value.get("result").and_then(|r| r.get("error")).is_none() {
+                    return ScopedWatchOutcome::InvalidResponse(invalid_listing(
+                        "unexpected watch response",
+                    ));
                 }
-                return ScopedWatchOutcome::InvalidResponse(invalid_listing(
-                    "unexpected watch response",
-                ));
+                let error = decode_list_scoped_reply(value).unwrap_err();
+                if tracker.refusal(&error) == WatchAction::ReadListOnce {
+                    return confirm_with_list(transport, enrollment_token, &mut tracker).await;
+                }
+                return ScopedWatchOutcome::Refused(error);
             }
             transport::WatchFrame::End => {
                 if tracker.closed() == WatchAction::ResubscribeAndReread {
                     return ScopedWatchOutcome::Ended;
                 }
-                let response = transport::credential_request(
-                    transport,
-                    json!({"method":CREDENTIAL_LIST_SCOPED_OP, "params":params(enrollment_token)}),
-                    CREDENTIAL_LIST_SCOPED_OP,
-                )
-                .await;
-                return match response {
-                    Ok(value) => {
-                        let refused = value.get("result").and_then(|r| r.get("error")).is_some();
-                        match decode_list_scoped_reply(value) {
-                            Ok(_) => {
-                                tracker.list_result(true);
-                                ScopedWatchOutcome::NotAccepting
-                            }
-                            Err(error) if refused => {
-                                tracker.list_result(false);
-                                ScopedWatchOutcome::Refused(error)
-                            }
-                            Err(error) => ScopedWatchOutcome::InvalidResponse(error),
-                        }
-                    }
-                    Err(error) => ScopedWatchOutcome::TransportLost(error),
-                };
+                return confirm_with_list(transport, enrollment_token, &mut tracker).await;
             }
             transport::WatchFrame::Error(error) => {
                 if error.code() == "unknown_method" {
@@ -320,6 +355,38 @@ async fn read_scoped_watch(
                 return ScopedWatchOutcome::TransportLost(error);
             }
         }
+    }
+}
+
+/// The one list read that explains an ending without a reason: the vault either refuses this
+/// caller, or serves it and just has no room for a watch now.
+#[cfg(feature = "transport")]
+async fn confirm_with_list(
+    transport: &mut impl transport::CredentialTransport,
+    enrollment_token: Option<&str>,
+    tracker: &mut WatchTracker,
+) -> ScopedWatchOutcome {
+    let response = transport::credential_request(
+        transport,
+        json!({"method":CREDENTIAL_LIST_SCOPED_OP, "params":params(enrollment_token)}),
+        CREDENTIAL_LIST_SCOPED_OP,
+    )
+    .await;
+    let value = match response {
+        Ok(value) => value,
+        Err(error) => return ScopedWatchOutcome::TransportLost(error),
+    };
+    let refused = value.get("result").and_then(|r| r.get("error")).is_some();
+    match decode_list_scoped_reply(value) {
+        Ok(_) => {
+            tracker.list_result(true);
+            ScopedWatchOutcome::NotAccepting
+        }
+        Err(error) if refused => {
+            tracker.refusal(&error);
+            ScopedWatchOutcome::Refused(error)
+        }
+        Err(error) => ScopedWatchOutcome::InvalidResponse(error),
     }
 }
 

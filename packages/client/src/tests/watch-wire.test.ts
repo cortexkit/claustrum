@@ -115,12 +115,17 @@ test('watch real SDK route distinguishes all endings including revocation and dr
     expect(await client.watchScoped(() => {}, options).closed).toEqual({ kind: 'not_accepting' })
     expect(requests.filter((body) => body.method === 'credential.list_scoped')).toHaveLength(1)
   })
-  await withRoute([{ notices: [first], terminal: FrameType.Response, body: refused },
-    { notices: [], terminal: FrameType.Response, body: refused }], refused, async (client, requests) => {
-    expect(await client.watchScoped(() => {}, options).closed).toEqual({ kind: 'ended' })
+  // The final reply names the revocation, so no second watch and no list read is needed.
+  await withRoute([{ notices: [first], terminal: FrameType.Response, body: refused }], refused, async (client, requests) => {
     expect(await client.watchScoped(() => {}, options).closed).toMatchObject({ kind: 'refused', error: { code: 'not_found' } })
-    expect(requests.filter((body) => body.method === 'auth.watch_scoped')).toHaveLength(2)
-    expect(requests.filter((body) => body.method === 'credential.list_scoped')).toHaveLength(1)
+    expect(requests.map((body) => body.method)).toEqual(['auth.watch_scoped'])
+  })
+  const pending = { result: { error: { class: 'transient', code: 'grant_revocations_pending' } } }
+  await withRoute([{ notices: [], terminal: FrameType.Response, body: pending }], refused, async (client, requests) => {
+    expect(await client.watchScoped(() => {}, options).closed).toMatchObject({
+      kind: 'refused', error: { code: 'grant_revocations_pending', class: 'transient' },
+    })
+    expect(requests.map((body) => body.method)).toEqual(['auth.watch_scoped'])
   })
 })
 

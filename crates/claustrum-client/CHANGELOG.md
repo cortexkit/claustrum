@@ -2,6 +2,16 @@
 
 ## 0.26.0
 
+- New `ScopedWatchOutcome::next_action()`: what to do after a scoped watch has ended, as a
+  `WatchAction`. It judges a refusal by its class: a `Transient` one, such as
+  `grant_revocations_pending`, passes within seconds and gives `RetryLater`, every other one
+  gives `Stop`. `WatchAction::after_refusal(&error)` answers the same for a refused list.
+- New `WatchTracker::refusal(&error)` for callers with their own subscription. `refused()` and
+  `list_result(false)` still always give `Stop`, so a caller that used them for a passing
+  refusal stopped for good.
+- A watch that is refused with `not_found` before its first notice is confirmed with one
+  `list_scoped`. A vault without room for another watch answers the same, and now ends as
+  `NotAccepting` instead of `Refused`.
 - Calls through one `with_consumer` resolver no longer wait for each other's answers. They
   overlap as far as the route's credit allows. A resolver made with `new` still sends one
   call at a time. No call is repeated that wasn't repeated before.

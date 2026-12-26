@@ -448,7 +448,10 @@ export class ClaustrumClient {
     return decodeScopedInventory(response, this.#logger)
   }
 
-  /** One watch on a dedicated route. Reopen/reconnect policy belongs to the caller. */
+  /**
+   * One watch on a dedicated route. It never reopens or reconnects by itself: after it has
+   * ended, `scopedWatchNext(outcome)` says what the caller does.
+   */
   watchScoped(onNotice: (notice: ScopedWatchNotice) => void, options: ScopedWatchOptions = {}): ScopedWatch {
     const client = this.#client
     // A caller may change its options object for the next watch. This watch keeps what it
@@ -459,7 +462,7 @@ export class ClaustrumClient {
         opened.enrollmentToken === undefined ? {} : { enrollment_token: opened.enrollmentToken },
         { identity: this.#identity, consumerIdentity: null })
       return decodeScopedInventory(response, this.#logger)
-    })
+    }, this.#logger)
   }
 
   /** Request a policy-narrowed token without retrying or falling back to a broad token. */

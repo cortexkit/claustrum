@@ -1,5 +1,5 @@
 import type { BindIdentity, SubcClient } from '@cortexkit/subc-client'
-import { ClaustrumCredentialError } from './errors.js'
+import { asCredentialError, ClaustrumCredentialError, hasCredentialError } from './errors.js'
 
 export type ScopedWatchNotice = {
   kind: 'changed'
@@ -16,6 +16,32 @@ export type ScopedWatchOutcome =
   | { kind: 'transport_lost'; error: unknown }
   | { kind: 'unsupported' }
   | { kind: 'stopped' }
+
+/** What a caller does after a watch has ended; see `scopedWatchNext`. */
+export type ScopedWatchNext = 'reopen' | 'reopen_after_pause' | 'reconnect' | 'poll' | 'stop'
+
+/**
+ * What to do after a watch has ended.
+ *
+ * - `reopen`: read `listScoped`, then open one new watch.
+ * - `reopen_after_pause`: the same, after a pause that you choose.
+ * - `reconnect`: connect again, read `listScoped`, then open a new watch.
+ * - `poll`: this vault has no watch. Poll `listScoped`.
+ * - `stop`: open no new watch.
+ *
+ * A refusal is judged by its class, not its code: `transient` passes by itself, every other
+ * class needs a person. The original error stays in `outcome.error`.
+ */
+export function scopedWatchNext(outcome: ScopedWatchOutcome): ScopedWatchNext {
+  switch (outcome.kind) {
+    case 'refused': return outcome.error.class === 'transient' ? 'reopen_after_pause' : 'stop'
+    case 'ended': return 'reopen'
+    case 'not_accepting': return 'reopen_after_pause'
+    case 'transport_lost': return 'reconnect'
+    case 'unsupported': return 'poll'
+    case 'stopped': return 'stop'
+  }
+}
 
 export class ScopedWatchError extends Error {
   constructor(readonly code: 'invalid_notice' | 'callback_failed' | 'invalid_response') {
@@ -44,12 +70,25 @@ export function decodeScopedWatchNotice(bytes: Uint8Array): ScopedWatchNotice {
   }
 }
 
+/** The coded refusal in a watch's final reply; undefined for a reply that carries none. */
+function finalRefusal(
+  body: Uint8Array,
+  logUnknownClass: (errorClass: string) => void,
+): ClaustrumCredentialError | undefined {
+  let reply: unknown
+  try { reply = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(body)) } catch { return undefined }
+  if (!hasCredentialError(reply)) return undefined
+  const error = asCredentialError(reply, 'invalid_response', logUnknownClass)
+  return error.code === 'invalid_response' ? undefined : error
+}
+
 export function openScopedWatch(
   client: Pick<SubcClient, 'routeOpen' | 'subscribe' | 'closeRoute'>,
   identity: BindIdentity,
   onNotice: (notice: ScopedWatchNotice) => void,
   options: ScopedWatchOptions,
   readScoped: () => Promise<unknown>,
+  logUnknownClass: (errorClass: string) => void,
 ): ScopedWatch {
   const request = {
     method: 'auth.watch_scoped',
@@ -88,10 +127,15 @@ export function openScopedWatch(
       // On an Error frame, closed rejects with the coded error even when SUBC 0.28 reports
       // route_dead on ended.
       await subscription.closed
+      // `ended` keeps the final reply that `closed` drops. A caller's own stand-in for the
+      // SUBC client may lack it; its close then says nothing, like a plain stream end.
+      const end = await subscription.ended
       if (settled) return
-      // closed does not carry the Response body. Only an immediate close needs a confirming
-      // read; after notices, the caller reopens once to discover a revocation.
-      if (notices > 0) finish({ kind: 'ended' })
+      const refusal = end?.kind === 'response' ? finalRefusal(end.body, logUnknownClass) : undefined
+      // Before the first notice, `not_found` doesn't tell a caller without permission from a
+      // vault that has no room for another watch. The list does.
+      if (refusal && (notices > 0 || refusal.code !== 'not_found')) finish({ kind: 'refused', error: refusal })
+      else if (notices > 0) finish({ kind: 'ended' })
       else {
         try { await readScoped(); finish({ kind: 'not_accepting' }) }
         catch (error) {

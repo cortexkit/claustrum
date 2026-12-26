@@ -2,6 +2,13 @@
 
 ## 0.27.4
 
+- New `scopedWatchNext(outcome)`: what to do after a `watchScoped` watch has ended (`reopen`,
+  `reopen_after_pause`, `reconnect`, `poll` or `stop`). It judges a refusal by its class.
+  `grant_revocations_pending` is `transient` and passes within seconds, but the README's
+  example stopped for good on every refusal. If you copied that loop, use the helper.
+- A watch reads the vault's final reply. A refusal after notices now ends the watch as
+  `refused` with its error at once; before, it was `ended` and only a second watch found it.
+  The confirming `listScoped` read is made only when the ending gives no clear reason.
 - A watch that ends without a notice is confirmed with the `enrollmentToken` it was opened
   with, also when the caller has changed its options object since.
 - `listScoped` rows (`ScopedInventoryRow`) carry optional `chargeAllowance`: the monthly

@@ -29,6 +29,16 @@ fn refusal() -> Value {
     json!({"result":{"error":{"class":"permanent", "code":"not_found"}}})
 }
 
+#[cfg(feature = "transport")]
+fn pending() -> Value {
+    json!({"result":{"error":{"class":"transient", "code":"grant_revocations_pending"}}})
+}
+
+#[cfg(feature = "transport")]
+fn good_list() -> Value {
+    json!({"result":{"credentials":[], "view":"view"}})
+}
+
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 struct StandInReadRequest {
@@ -227,20 +237,147 @@ async fn stream_end_preserves_sequence_epoch_and_params() {
 #[cfg(feature = "transport")]
 #[tokio::test]
 async fn response_refusal_is_terminal_even_after_notices() {
-    for sent_notice in [false, true] {
+    // Before the first notice `not_found` can also mean a full vault, so the list confirms it.
+    for (sent_notice, requests) in [(false, 2), (true, 1)] {
         let mut frames = vec![];
         if sent_notice {
             frames.push((FrameType::StreamData, notice(1, "a")));
         }
         frames.push((FrameType::Response, refusal()));
-        let (mut watch, server) = stand_in(frames, Value::Null).await;
+        let (mut watch, server) = stand_in(frames, refusal()).await;
         let outcome = closed(&mut watch).await;
         let ScopedWatchOutcome::Refused(error) = outcome else {
             panic!("{outcome:?}")
         };
         assert_eq!(error.class, CredentialErrorClass::CredentialAbsent);
-        assert_eq!(server.await.unwrap().len(), 1);
+        assert_eq!(server.await.unwrap().len(), requests);
     }
+}
+
+#[cfg(feature = "transport")]
+#[derive(Debug, PartialEq, Eq)]
+struct Followed {
+    opened: usize,
+    pauses: usize,
+    notices: usize,
+    list_reads: usize,
+    stopped: bool,
+}
+
+/// The frames of one watch, and the answer to its confirming list.
+#[cfg(feature = "transport")]
+type Script = (Vec<(FrameType, Value)>, Value);
+
+/// A caller's loop: opens one watch per script for as long as `next_action` says so.
+#[cfg(feature = "transport")]
+async fn follow(scripts: Vec<Script>) -> Followed {
+    let mut followed = Followed {
+        opened: 0,
+        pauses: 0,
+        notices: 0,
+        list_reads: 0,
+        stopped: false,
+    };
+    for (frames, list_reply) in scripts {
+        let (mut watch, server) = stand_in(frames, list_reply).await;
+        followed.opened += 1;
+        while watch.next().await.is_some() {
+            followed.notices += 1;
+        }
+        let action = closed(&mut watch).await.next_action();
+        followed.list_reads += server.await.unwrap().len() - 1;
+        match action {
+            WatchAction::ResubscribeAndReread | WatchAction::ReconnectAndReread => {}
+            WatchAction::RetryLater => followed.pauses += 1,
+            _ => {
+                followed.stopped = true;
+                break;
+            }
+        }
+    }
+    followed
+}
+
+#[cfg(feature = "transport")]
+fn healthy() -> Script {
+    (
+        vec![
+            (FrameType::StreamData, notice(1, "a")),
+            (FrameType::StreamEnd, Value::Null),
+        ],
+        good_list(),
+    )
+}
+
+#[cfg(feature = "transport")]
+#[tokio::test]
+async fn a_passing_refusal_is_followed_by_a_new_watch() {
+    let followed = follow(vec![
+        // The vault's own final reply says it, or only the confirming list does.
+        (vec![(FrameType::Response, pending())], Value::Null),
+        (vec![(FrameType::StreamEnd, Value::Null)], pending()),
+        healthy(),
+    ])
+    .await;
+    assert_eq!(
+        followed,
+        Followed {
+            opened: 3,
+            pauses: 2,
+            notices: 1,
+            list_reads: 1,
+            stopped: false
+        }
+    );
+}
+
+#[cfg(feature = "transport")]
+#[tokio::test]
+async fn a_final_refusal_after_a_notice_opens_nothing_again() {
+    let revoked = vec![
+        (FrameType::StreamData, notice(1, "a")),
+        (FrameType::Response, refusal()),
+    ];
+    let followed = follow(vec![(revoked, refusal()), healthy()]).await;
+    assert_eq!(
+        followed,
+        Followed {
+            opened: 1,
+            pauses: 0,
+            notices: 1,
+            list_reads: 0,
+            stopped: true
+        }
+    );
+}
+
+#[cfg(feature = "transport")]
+#[tokio::test]
+async fn a_full_vault_is_asked_again_after_a_pause() {
+    let full = (vec![(FrameType::Response, refusal())], good_list());
+    let followed = follow(vec![full, healthy()]).await;
+    assert_eq!(
+        followed,
+        Followed {
+            opened: 2,
+            pauses: 1,
+            notices: 1,
+            list_reads: 1,
+            stopped: false
+        }
+    );
+}
+
+#[cfg(feature = "transport")]
+#[tokio::test]
+async fn a_passing_refusal_keeps_its_error_readable() {
+    let (mut watch, server) = stand_in(vec![(FrameType::Response, pending())], Value::Null).await;
+    let ScopedWatchOutcome::Refused(error) = closed(&mut watch).await else {
+        panic!("the vault refused the watch");
+    };
+    assert_eq!(error.class, CredentialErrorClass::Transient);
+    assert!(error.to_string().contains("grant_revocations_pending"));
+    assert_eq!(server.await.unwrap().len(), 1);
 }
 
 #[cfg(feature = "transport")]
@@ -555,6 +692,41 @@ fn tracker_unknown_method_is_named_fallback() {
 #[test]
 fn tracker_refusal_stops() {
     assert_eq!(tracked().refused(), WatchAction::Stop);
+}
+
+fn refused_with(class: CredentialErrorClass) -> CredentialResolverError {
+    CredentialResolverError::new(class, "refused")
+}
+
+#[test]
+fn tracker_judges_a_refusal_by_its_class() {
+    for (class, action) in [
+        (CredentialErrorClass::Transient, WatchAction::RetryLater),
+        (CredentialErrorClass::Permanent, WatchAction::Stop),
+        (CredentialErrorClass::AuthRequired, WatchAction::Stop),
+        (CredentialErrorClass::CredentialAbsent, WatchAction::Stop),
+        (CredentialErrorClass::ContextOverflow, WatchAction::Stop),
+    ] {
+        let error = refused_with(class);
+        assert_eq!(WatchAction::after_refusal(&error), action, "{class:?}");
+        // The watch's own final reply after a notice, and the refused confirming list.
+        assert_eq!(tracked().refusal(&error), action, "{class:?}");
+        let mut unexplained = WatchTracker::default();
+        assert_eq!(unexplained.closed(), WatchAction::ReadListOnce);
+        assert_eq!(unexplained.refusal(&error), action, "{class:?}");
+        assert_eq!(unexplained.refusal(&error), WatchAction::Stop);
+    }
+}
+
+#[test]
+fn tracker_not_found_without_a_notice_reads_the_list_once() {
+    let not_found = refused_with(CredentialErrorClass::CredentialAbsent);
+    let mut full = WatchTracker::default();
+    assert_eq!(full.refusal(&not_found), WatchAction::ReadListOnce);
+    assert_eq!(full.list_result(true), WatchAction::RetryLater);
+    let mut unauthorized = WatchTracker::default();
+    assert_eq!(unauthorized.refusal(&not_found), WatchAction::ReadListOnce);
+    assert_eq!(unauthorized.refusal(&not_found), WatchAction::Stop);
 }
 
 #[test]

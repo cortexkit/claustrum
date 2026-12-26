@@ -2951,7 +2951,12 @@ A channel-0 `PUSH` `module.draining` command ends all watches with
 Clients distinguish three endings:
 
 - A `RESPONSE` with a refusal settles the subscription. Decode it with the existing
-  `credential.list_scoped` refusal decoder: stop and do not reconnect for that refusal.
+  `credential.list_scoped` refusal decoder and judge it by its class. `transient`, such as
+  `grant_revocations_pending`, passes by itself: pause, re-read the scoped account list and
+  re-subscribe. Every other class is final: stop and do not reconnect for that refusal.
+  `not_found` before the first notice may also mean that the cap is reached or the vault is
+  draining, so confirm it with one `credential.list_scoped`: if that answers, pause and
+  re-subscribe.
 - `STREAM_END` means the vault ended the watch (for example, drain or shutdown).
   Re-subscribe and re-read the scoped account list.
 - A subscription rejected with `route_closed` means the route was lost. Reconnect,

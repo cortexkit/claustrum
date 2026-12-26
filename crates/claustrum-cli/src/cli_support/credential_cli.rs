@@ -1113,6 +1113,12 @@ pub(super) fn cmd_remove(global: &GlobalArgs, args: &[String]) -> Result<(), Cli
             id: id.clone(),
         },
     )?;
+    if result["lost_login"] == true {
+        println!(
+            "{id} went with a computer that is no longer paired; it isn't listed here any more"
+        );
+        return Ok(());
+    }
     // Absent on a daemon older than the field: print the old line rather than
     // claiming a count we did not get.
     let handles = result["handles_deleted"].as_u64();

@@ -436,6 +436,27 @@ fn status_names_the_logins_of_a_removed_computer_until_the_person_signs_in_here(
     assert!(json.get("lost_logins").is_none(), "{json}");
 }
 
+#[test]
+fn a_login_of_a_removed_computer_that_nobody_wants_back_can_be_dropped() {
+    let vault = Vault::new("dropped");
+    vault.studio_shares(RemoteHomeState::Active, &[(COPILOT, "github-copilot")]);
+    vault
+        .store()
+        .remove_hub_login_home_audited(STUDIO, None)
+        .unwrap();
+    let status = vault.success(&["status"]);
+    assert!(
+        status.contains("  You don't need one of them any more? ck auth remove --id <id>"),
+        "{status}"
+    );
+    assert_eq!(
+        vault.success(&["remove", "--id", COPILOT]),
+        "copilot:github went with a computer that is no longer paired; it isn't listed here any \
+         more\n"
+    );
+    assert!(!vault.success(&["status"]).contains("no longer paired"));
+}
+
 const HERE: &str = "fed-computer:11111111111111111111111111111111";
 
 /// Both computers have a login of their own under the default name of the provider.

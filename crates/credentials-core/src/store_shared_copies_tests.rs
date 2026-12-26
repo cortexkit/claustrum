@@ -243,6 +243,42 @@ fn a_lost_login_is_named_for_just_under_ninety_days() {
     assert!(store.lost_logins(last + 1).unwrap().is_empty());
 }
 
+/// Removing the id drops the notice. A login that has the id by now is never touched by that.
+#[test]
+fn a_lost_login_that_nobody_wants_back_can_be_dropped() {
+    let (_root, store) = rig("lost-logins-dropped", 65);
+    let other = "oauth:anthropic:work";
+    let both = [LOGIN, other].map(|id| row(id, RemoteHomeState::Active));
+    share(&store, STUDIO, &both);
+    assert!(!store.forget_lost_login(LOGIN).unwrap());
+    store.remove_hub_login_home_audited(STUDIO, None).unwrap();
+
+    let remove = |id: &str| {
+        crate::admin_ops::apply(
+            &store,
+            crate::AdminOpBody::Remove {
+                v: 1,
+                id: id.into(),
+                items: None,
+            },
+            "fixture",
+            crate::admin_approval::ApprovalContext::Exempt,
+        )
+    };
+    let tip = store.audit_tip().unwrap();
+    assert_eq!(
+        remove(LOGIN).unwrap(),
+        crate::admin_ops::forgotten_lost_login_reply()
+    );
+    assert_eq!(lost_ids(&store), [other]);
+    assert_eq!(store.audit_tip().unwrap(), tip);
+    assert!(matches!(remove(LOGIN), Err(StoreOpError::NotFound)));
+
+    store.create(other, &api_record()).unwrap();
+    assert!(!store.forget_lost_login(other).unwrap());
+    assert!(store.meta(other).is_ok());
+}
+
 #[test]
 fn a_removed_computer_without_a_name_is_not_called_by_its_id() {
     let (_root, store) = rig("lost-logins-unnamed", 67);

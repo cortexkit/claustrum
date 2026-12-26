@@ -871,6 +871,16 @@ impl AdminSurface {
         .unwrap_or_else(|_| Err(StoreOpError::Store("remove preflight task failed".into())))
     }
 
+    /// Drop the notice about a login that went with its computer. A login that has the id by
+    /// now stays: this path asks no person.
+    pub(crate) async fn forget_lost_login(&self, id: &str) -> Result<bool, StoreOpError> {
+        let store = Arc::clone(self.engine.store());
+        let id = id.to_owned();
+        tokio::task::spawn_blocking(move || store.forget_lost_login(&id))
+            .await
+            .unwrap_or_else(|_| Err(StoreOpError::Store("lost login task failed".into())))
+    }
+
     #[allow(dead_code)] // The daemon binary owns the GitHub picker and clone routes.
     pub(crate) fn github_relay(&self) -> (&Arc<RefreshEngine>, &github_app_admin::GitHubAppAdmin) {
         (&self.engine, &self.github_apps)

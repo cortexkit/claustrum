@@ -841,8 +841,11 @@ pub(super) fn cmd_status(global: &GlobalArgs, args: &[String]) -> Result<(), Cli
     if !gone.is_empty() {
         println!();
     }
-    for line in gone {
+    for line in &gone {
         println!("{line}");
+    }
+    if !gone.is_empty() {
+        println!("  You don't need one of them any more? ck auth remove --id <id>");
     }
     let hidden = credentials_core::store::hidden_login_lines(&hidden_logins(&result));
     if !hidden.is_empty() {

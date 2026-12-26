@@ -2308,6 +2308,12 @@ pub fn apply_with_deposit_identity_and_flow_pins(
     Ok((result, identity))
 }
 
+/// The answer to `admin.remove` for a login that went with its computer. There was no row
+/// left to remove, only the notice about it.
+pub fn forgotten_lost_login_reply() -> serde_json::Value {
+    serde_json::json!({ "removed": true, "handles_deleted": 0, "lost_login": true })
+}
+
 /// Apply a paired-device change: the row ops (`logout`, `remove`, `reactivate`,
 /// `set_plan`, `set_charge_basis`, `clear_condition`, `set_this_computer_only`,
 /// `secret_set_this_computer_only`) refuse inside their own transaction when the row no
@@ -3158,12 +3164,18 @@ fn apply_op(
         }
         AdminOpBody::Remove { id, items, .. } => {
             let ctx = AuditCtx::route_admin(AuditOp::Remove, actor);
-            let handles_deleted = store.remove_audited_with_review(
+            let removed = store.remove_audited_with_review(
                 &id,
                 ctx,
                 crate::store::SyncChangeReview::Person(items.as_deref()),
                 fence,
-            )?;
+            );
+            let handles_deleted = match removed {
+                Err(StoreOpError::NotFound) if store.forget_lost_login(&id)? => {
+                    return Ok(forgotten_lost_login_reply());
+                }
+                removed => removed?,
+            };
             // The count rides the wire so the CLI can tell an operator that live
             // capability handles just stopped resolving. Handles are bearer tokens
             // with no record of who holds them, so this is the only warning

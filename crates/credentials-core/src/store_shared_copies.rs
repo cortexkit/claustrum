@@ -160,14 +160,15 @@ pub(super) fn note_lost_logins_tx(
 pub(super) fn forget_lost_login_tx(
     tx: &rusqlite::Transaction<'_>,
     id: &str,
-) -> rusqlite::Result<()> {
+) -> rusqlite::Result<bool> {
     let mut lost = read_lost_logins(tx)?;
     let before = lost.len();
     lost.retain(|lost| lost.credential_id != id);
-    if lost.len() != before {
+    let forgotten = lost.len() != before;
+    if forgotten {
         write_lost_logins_tx(tx, &lost)?;
     }
-    Ok(())
+    Ok(forgotten)
 }
 
 pub(super) fn lost_logins_conn(
@@ -337,6 +338,14 @@ impl EncryptedStore {
         Ok(self
             .store
             .with_read(|conn| lost_logins_conn(conn, now_ms))?)
+    }
+
+    /// Stop telling about a login that went with its computer, because the person doesn't want
+    /// it back. `false` if there is nothing to tell under this id, or if a login has it now.
+    ///
+    /// It writes no audit row: only a notice goes, and the login itself went earlier.
+    pub fn forget_lost_login(&self, id: &str) -> Result<bool, StoreOpError> {
+        Ok(self.fenced_write(|tx| Ok(!id_in_use(tx, id)? && forget_lost_login_tx(tx, id)?))?)
     }
 }
 

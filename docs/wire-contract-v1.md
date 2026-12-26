@@ -8400,7 +8400,8 @@ before this member, that is so until this vault has read the other computer's li
 
 **`lost_logins`**: the login lived on a computer that is no longer paired, and its copy went
 from here at `lost_at_ms` (Unix milliseconds). An entry stays for 90 days, or until a login
-with that id is here again, signed in here or shared by another computer. `sign_in` is what
+with that id is here again, signed in here or shared by another computer. A person who doesn't
+want it back drops it with `admin.remove` and its `id`: see [§ 20](#20-operatorop--desktop-vault-operations). `sign_in` is what
 [`login.start`](#loginstart) takes beside this `id` and `replace: false` to sign in to it here:
 `{provider, resource?}`, with `resource` only for a generic MCP server whose address the vault
 knows. The provider's entry in `login.providers` says what else the person must give. `sign_in`
@@ -12069,6 +12070,13 @@ in a plain, single-line summary of at most 200 Unicode scalars, the vault uses
 `Delete a stored sign-in. This can't be undone.`
 When `items` is supplied, both prompts add `from all your computers` to the
 deletion sentence.
+
+For an `id` that is only in [`lost_logins`](#logins-that-have-no-row), `admin.remove` drops that
+entry on this computer, without Verify it's you, because no login is deleted. The answer is
+`{"removed": true, "handles_deleted": 0, "lost_login": true}`. If a login has the id again by
+then, nothing is deleted and the answer is `not_found`. A vault that lists no `lost_logins`
+answers `not_found`, too.
+
 The final write checks the set again in its transaction.
 
 | Refusal | Class | Reason |

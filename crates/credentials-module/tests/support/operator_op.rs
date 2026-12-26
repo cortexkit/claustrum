@@ -516,6 +516,31 @@ async fn operator_remove_requires_confirmed_on_the_desktop_route() {
     );
 }
 
+#[tokio::test]
+async fn operator_remove_drops_a_lost_login_without_a_question() {
+    let rig = Rig::new(vec![]);
+    let member = format!("fed-computer:{}", "a".repeat(32));
+    rig.db()
+        .execute(
+            "INSERT INTO settings (name, value, updated_at_ms)
+             VALUES ('federation.lost_logins', ?1, 0)",
+            [json!([{"credential_id": ID, "home_member": member, "lost_at_ms": 0}]).to_string()],
+        )
+        .unwrap();
+    let stand = StandIn::attach(&rig.admin, Ok(confirmed()), None);
+    rig.bind_desktop().await;
+    let ask = async || {
+        let reply = rig.request(OP_OPERATOR_OP, remove(ID)).await;
+        serde_json::from_slice::<Value>(&reply.body).unwrap()
+    };
+    assert_eq!(
+        ask().await,
+        json!({"result":{"removed":true,"handles_deleted":0,"lost_login":true}})
+    );
+    assert_eq!(ask().await["result"]["error"]["code"], "not_found");
+    assert!(stand.requests.lock().unwrap().is_empty());
+}
+
 async fn assert_remove_refusal(daemon_reply: Option<Result<Value, &'static str>>, error: Value) {
     let rig = Rig::new(vec![]);
     let handle = seed_removal(&rig);

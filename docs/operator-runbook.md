@@ -2147,7 +2147,7 @@ or `unreadable` when a recovery key is kept, otherwise `null`),
 in that order.
 Logins that live on other computers follow in `remote_credentials`, as in
 [`admin.status`](wire-contract-v1.md#optional-adminop-grant-inventory-fields), and logins
-that went with a removed computer in `lost_logins`. Logins of other computers that aren't used
+that went with a removed computer in `lost_logins` (`ck auth remove --id <id>` drops one). Logins of other computers that aren't used
 here because their name is taken are in `hidden_logins`, as in
 [`connectors.list`](wire-contract-v1.md#logins-that-have-no-row). Each is left out when there
 is none.

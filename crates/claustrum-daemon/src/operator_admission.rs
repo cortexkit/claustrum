@@ -127,8 +127,17 @@ pub async fn execute_operator_op(
         if let Err(error) = validate_op(&op) {
             return Some(apply_refusal(&error));
         }
-        if let Err(error) = admin.preflight_operator_remove(id, items.clone()).await {
-            return Some(store_refusal(&error));
+        match admin.preflight_operator_remove(id, items.clone()).await {
+            Ok(()) => {}
+            Err(StoreOpError::NotFound) if items.is_none() => {
+                bind.while_live(epochs, || ())?;
+                return Some(match admin.forget_lost_login(id).await {
+                    Ok(true) => credentials_core::admin_ops::forgotten_lost_login_reply(),
+                    Ok(false) => store_refusal(&StoreOpError::NotFound),
+                    Err(error) => store_refusal(&error),
+                });
+            }
+            Err(error) => return Some(store_refusal(&error)),
         }
         bind.while_live(epochs, || ())?;
         let operation = op.op_name();

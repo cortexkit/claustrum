@@ -642,19 +642,22 @@ impl AdminSurface {
         };
         Ok(result.unwrap_or_else(|e| e.body()))
     }
-    pub fn serve_secret_use(
+    pub(crate) fn serve_secret_use(
         &self,
         principal: Option<&Principal>,
         params: &serde_json::Value,
-    ) -> crate::secret_use::UseAnswer {
-        let store = self.engine.store();
-        let clock = || chrono::Utc::now().timestamp_millis();
-        match &self.fleet_machine {
-            Some(machine) => {
-                crate::secret_use::serve_on_machine(store, Some(machine), principal, params, clock)
-            }
-            None => crate::secret_use::serve(store, principal, params, clock),
-        }
+        fresh_card: bool,
+        card: credentials_core::store::OwnCardLifetime,
+    ) -> Result<crate::secret_use::UseAnswer, crate::secret_use::NeedsCardLifetime> {
+        crate::secret_use::serve_agent_use(
+            self.engine.store(),
+            self.fleet_machine.as_deref(),
+            principal,
+            params,
+            fresh_card,
+            card,
+            || chrono::Utc::now().timestamp_millis(),
+        )
     }
     pub fn serve_secret_ssh_sign(
         &self,
@@ -671,20 +674,19 @@ impl AdminSurface {
         )
     }
 
-    pub fn serve_fresh_secret_card(
+    pub fn serve_fresh_ssh_card(
         &self,
         principal: Option<&Principal>,
         params: &serde_json::Value,
-        ssh: bool,
     ) -> crate::secret_use::UseAnswer {
-        let machine = self.fleet_machine.as_deref();
-        let clock = || chrono::Utc::now().timestamp_millis();
-        let attempt = if ssh {
-            crate::secret_use::serve_ssh_sign_attempt
-        } else {
-            crate::secret_use::serve_agent_use_attempt
-        };
-        attempt(self.engine.store(), machine, principal, params, true, clock)
+        crate::secret_use::serve_ssh_sign_attempt(
+            self.engine.store(),
+            self.fleet_machine.as_deref(),
+            principal,
+            params,
+            true,
+            || chrono::Utc::now().timestamp_millis(),
+        )
     }
     pub fn serve_flow_approval(
         &self,

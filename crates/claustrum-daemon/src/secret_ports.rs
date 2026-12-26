@@ -8,8 +8,8 @@
 use std::{sync::Arc, time::Duration};
 
 use credentials_core::{
-    agent_secret::{SecretSender, PORT_RULE_CAPABILITY},
-    store::EncryptedStore,
+    agent_secret::PORT_RULE_CAPABILITY,
+    store::{EncryptedStore, OwnCardLifetime},
 };
 use serde_json::{json, Value};
 
@@ -60,26 +60,18 @@ pub(crate) async fn refresh(
 /// for the same request until that ends.
 const DAY_CARD_CAPABILITY: &str = "secret-card-day/v1";
 
-/// The modules that use saved secrets for a Fonso and may file such a card.
-fn day_card_senders(catalog: &Value) -> Vec<SecretSender> {
-    [
-        ("aft", SecretSender::Aft),
-        ("cerebellum", SecretSender::Cerebellum),
-    ]
-    .into_iter()
-    .filter(|(module, _)| declares(catalog, module, &[DAY_CARD_CAPABILITY]))
-    .map(|(_, sender)| sender)
-    .collect()
-}
-
-/// Ask the supervisor whose card may stay open for a day, and record the answer. No answer
-/// means that nobody's may.
-pub(crate) async fn refresh_day_card_senders(
-    store: &EncryptedStore,
+/// Ask the supervisor how long the card that `module` files itself may wait. Without an answer
+/// it is ten minutes.
+pub(crate) async fn own_card_lifetime(
     outbound: Option<&OutboundClient>,
-) {
+    module: &str,
+) -> OwnCardLifetime {
     let catalog = read_catalog(outbound).await;
-    store.set_day_card_senders(catalog.as_ref().map(day_card_senders).unwrap_or_default());
+    if catalog.is_some_and(|catalog| declares(&catalog, module, &[DAY_CARD_CAPABILITY])) {
+        OwnCardLifetime::Day
+    } else {
+        OwnCardLifetime::TenMinutes
+    }
 }
 
 /// Whether a reply says that a module here can't read the secret's address.

@@ -1,23 +1,9 @@
-//! What the other modules on this computer can do with a saved secret: whether Approvals can
-//! show a rule for another port or an IP address, which addresses Code Tools should look into,
-//! and whose approval card stays open for a day.
+//! Secrets for a service on another port or an IP address: whether Approvals on this
+//! computer can show such a rule, and which addresses Code Tools should look into.
 
 use super::*;
 use crate::agent_secret::{SecretError, SecretScope, SecretSender};
-use std::{
-    sync::{atomic::Ordering, PoisonError},
-    time::Duration,
-};
-use tokio::time::Instant;
-
-/// THRESHOLD: how long the supervisor's answer about [`DayCardSenders`] counts.
-const DAY_CARD_ANSWER_MAX_AGE: Duration = Duration::from_secs(30);
-
-/// The modules whose own approval card stays open for a day, as the supervisor said last.
-pub(in crate::store) struct DayCardSenders {
-    senders: Vec<SecretSender>,
-    read_at: Instant,
-}
+use std::sync::atomic::Ordering;
 
 impl EncryptedStore {
     /// Record whether Approvals and Code Tools on this computer both declare
@@ -26,33 +12,6 @@ impl EncryptedStore {
     /// which can't ask, saves no such secret.
     pub fn set_port_rules_ready(&self, ready: bool) {
         self.port_rules_ready.store(ready, Ordering::SeqCst);
-    }
-
-    /// Record which modules on this computer keep their own approval card open for a day.
-    /// Before the switch to fleet permissions, the module that asks files the card, and an
-    /// older one takes it back when its call ends. The daemon asks the supervisor just before
-    /// a new request is made; the answer counts for [`DAY_CARD_ANSWER_MAX_AGE`], because a
-    /// module can be put back to an earlier version at any time.
-    pub fn set_day_card_senders(&self, senders: Vec<SecretSender>) {
-        *self
-            .day_card_senders
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner) = Some(DayCardSenders {
-            senders,
-            read_at: Instant::now(),
-        });
-    }
-
-    /// Whether the card that `sender` files for a new request may stay open for a day. Without
-    /// a recent answer it may not.
-    pub(super) fn keeps_card_a_day(&self, sender: SecretSender) -> bool {
-        self.day_card_senders
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .as_ref()
-            .is_some_and(|known| {
-                known.senders.contains(&sender) && known.read_at.elapsed() < DAY_CARD_ANSWER_MAX_AGE
-            })
     }
 
     /// Whether this scope names a port or an IP address that this vault can't use yet.

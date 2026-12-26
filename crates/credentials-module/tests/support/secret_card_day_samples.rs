@@ -160,61 +160,145 @@ fn requested_at_ms(reply: &Value) -> i64 {
     })
 }
 
-/// Before the switch to fleet permissions the calling module files the card. Only one that
-/// leaves its card open after its call gets a request for a day.
+/// A vault before the switch to fleet permissions, where the calling module files the card.
+async fn forwarded_vault() -> Fixture {
+    let fixture = Fixture::on_machine(MIGRATION_MACHINE).await;
+    fleet_agent_card_seed(&fixture);
+    fixture
+        .rig
+        .db()
+        .execute("UPDATE secret_permission_state SET mode='forwarded'", [])
+        .unwrap();
+    fixture
+}
+
+/// A `secret.use` of Code Tools from conversation `scope`, on the vault's real route. Returns
+/// the reply and how often the supervisor was asked for its modules meanwhile.
+async fn code_tools_use(fixture: &Fixture, scope: &str) -> (Value, usize) {
+    let aft = Principal::Reserved {
+        module_id: "aft".into(),
+    };
+    let params = review_key_params(fleet_agent_card_head(scope, 1), "scope");
+    let before = fixture.stand.catalog_reads();
+    let answer = crate::secret_call_route::serve_secret_call(
+        &fixture.rig.surface,
+        &fixture.rig.admin,
+        Some(&aft),
+        "secret.use",
+        &params,
+    )
+    .await;
+    let Ok(crate::secret_use::UseAnswer::Reply(reply)) = answer else {
+        panic!("expected a secret.use reply");
+    };
+    (reply, fixture.stand.catalog_reads() - before)
+}
+
+fn provides(module: &str, provides: &[&str]) -> Value {
+    json!({"module_id":module, "capabilities":{"provides":provides}})
+}
+
+fn waits_ms(reply: &Value) -> i64 {
+    assert!(reply["statement_b64url"].is_string(), "{reply}");
+    reply["expires_at_ms"].as_i64().unwrap() - requested_at_ms(reply)
+}
+
+const DAY_CARD: &str = "secret-card-day/v1";
+const TEN_MINUTES_MS: i64 = 600_000;
+
+/// Only a module that leaves its card open after its call gets a request for a day. Each new
+/// request asks for itself, so an earlier yes doesn't count for a later one.
 #[tokio::test]
 async fn a_request_whose_card_the_module_files_waits_a_day_only_if_the_module_declares_it() {
-    let provides = |module: &str, provides: &[&str]| json!({"module_id":module, "capabilities":{"provides":provides}});
-    let day = "secret-card-day/v1";
-    let ten_minutes = 600_000;
-    for (catalog, wait) in [
-        (vec![provides("aft", &["other/v1", day])], DAY_MS),
-        (vec![provides("aft", &["other/v1"])], ten_minutes),
+    let fixture = forwarded_vault().await;
+    let day = provides("aft", &["other/v1", DAY_CARD]);
+    for (scope, catalog, wait) in [
+        ("H1", vec![day.clone()], DAY_MS),
+        // The module was put back to an earlier version.
+        ("H2", vec![provides("aft", &["other/v1"])], TEN_MINUTES_MS),
+        ("H3", vec![day], DAY_MS),
         // Another module's word says nothing about this one.
         (
+            "H4",
             vec![
-                provides("aft", &[]),
-                provides("cerebellum", &[day]),
-                provides("cingulate", &[day]),
+                provides("cerebellum", &[DAY_CARD]),
+                provides("cingulate", &[DAY_CARD]),
             ],
-            ten_minutes,
+            TEN_MINUTES_MS,
         ),
-        (vec![], ten_minutes),
+        ("H5", vec![], TEN_MINUTES_MS),
     ] {
-        let fixture = Fixture::on_machine(MIGRATION_MACHINE).await;
-        fleet_agent_card_seed(&fixture);
-        fixture
-            .rig
-            .db()
-            .execute("UPDATE secret_permission_state SET mode='forwarded'", [])
-            .unwrap();
-        let aft = Principal::Reserved {
-            module_id: "aft".into(),
-        };
-        let params = review_key_params(fleet_agent_card_head("H", 1), "scope");
-        let call = || async {
-            let answer = crate::secret_call_route::serve_secret_call(
-                &fixture.rig.surface,
-                &fixture.rig.admin,
-                Some(&aft),
-                "secret.use",
-                &params,
-            )
-            .await;
-            let Ok(crate::secret_use::UseAnswer::Reply(reply)) = answer else {
-                panic!("expected a secret.use reply");
-            };
-            reply
-        };
-        fixture.stand.set_catalog_modules(catalog.clone());
-        let reply = call().await;
-        assert!(reply["statement_b64url"].is_string(), "{reply}");
-        let ends = reply["expires_at_ms"].as_i64().unwrap();
-        assert_eq!(ends - requested_at_ms(&reply), wait, "{catalog:?}");
-        // The request keeps its end, whatever the module can do by then.
-        for later in [vec![provides("aft", &[day])], vec![]] {
-            fixture.stand.set_catalog_modules(later);
-            assert_eq!(call().await, reply);
-        }
+        fixture.stand.set_catalog_modules(catalog);
+        let (reply, reads) = code_tools_use(&fixture, scope).await;
+        assert_eq!(waits_ms(&reply), wait, "{scope}");
+        assert_eq!(reads, 1, "{scope}");
     }
+    // Nobody answers for the supervisor.
+    let nobody = OutboundClient::for_daemon(fixture._root.join("absent"), "claustrum", None);
+    for outbound in [None, Some(&nobody)] {
+        assert_eq!(
+            crate::secret_ports::own_card_lifetime(outbound, "aft").await,
+            credentials_core::store::OwnCardLifetime::TenMinutes
+        );
+    }
+}
+
+/// Give conversation `H` a lasting permission for the key.
+fn permit(fixture: &Fixture) {
+    fixture
+        .rig
+        .db()
+        .execute(
+            "INSERT INTO secret_grants (grant_id, secret_name, incarnation, scope_owner, scope_kind,
+                 scope_ref, coverage, duration, expires_at_ms, granted_at_ms, envelope_sha256)
+             SELECT 'lasting', name, incarnation, 'reserved:prefrontal', 'head', 'H', 'scope',
+                 'permanent', 0, 1, 'fixture' FROM agent_secrets WHERE name = 'review-key'",
+            [],
+        )
+        .unwrap();
+}
+
+/// A repeat keeps its request, whatever the module can do by then, and a permission needs no
+/// card at all. Neither asks the supervisor.
+#[tokio::test]
+async fn a_repeat_and_a_permitted_use_ask_nobody_about_the_modules_card() {
+    let fixture = forwarded_vault().await;
+    fixture
+        .stand
+        .set_catalog_modules(vec![provides("aft", &[DAY_CARD])]);
+    let (asked, reads) = code_tools_use(&fixture, "H").await;
+    assert_eq!((waits_ms(&asked), reads), (DAY_MS, 1));
+    fixture.stand.set_catalog_modules(vec![]);
+    for _ in 0..2 {
+        assert_eq!(code_tools_use(&fixture, "H").await, (asked.clone(), 0));
+    }
+    permit(&fixture);
+    // The first use of a permission is written down, and the later ones only read.
+    for _ in 0..2 {
+        let (reply, reads) = code_tools_use(&fixture, "H").await;
+        assert_eq!((&reply["status"], reads), (&json!("released"), 0));
+    }
+}
+
+/// While accepted removals haven't been applied yet, a permission doesn't count, and the person
+/// is asked anew. That request needs the module's word like any other, and asks for it once.
+#[tokio::test]
+async fn a_new_card_while_removals_are_pending_waits_a_day_too() {
+    use crate::grant_revoke_wait::Deadline;
+    let fixture = forwarded_vault().await;
+    fixture
+        .stand
+        .set_catalog_modules(vec![provides("aft", &[DAY_CARD])]);
+    permit(&fixture);
+    let barrier = fixture.rig.store.grant_revoke_barrier();
+    barrier.arm();
+    assert!(barrier.is_closed());
+    let over = Deadline::from_arrival().no_later_than(Instant::now());
+    let (asked, reads) = over.scope(code_tools_use(&fixture, "H")).await;
+    assert_eq!((waits_ms(&asked), reads), (DAY_MS, 1));
+    assert_eq!(
+        over.scope(code_tools_use(&fixture, "H")).await,
+        (asked, 0),
+        "a repeat finds that request"
+    );
 }

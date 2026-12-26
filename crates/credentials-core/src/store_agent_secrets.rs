@@ -45,8 +45,8 @@ pub(super) mod credential_permissions;
 #[path = "store_secret_use.rs"]
 mod use_secret;
 pub use use_secret::{
-    FleetAgentUse, ForwardedUse, ReleaseRequest, SealedRelease, SecretUseOutcome,
-    SECRET_RELEASE_RECEIPT_LIFETIME_MS,
+    FleetAgentUse, ForwardedUse, LocalUseOutcome, OwnCardLifetime, ReleaseRequest, SealedRelease,
+    SecretUseOutcome, SECRET_RELEASE_RECEIPT_LIFETIME_MS,
 };
 #[path = "store_secret_operator.rs"]
 mod operator;
@@ -54,7 +54,6 @@ mod operator;
 mod ports;
 #[allow(unused_imports)]
 pub use operator::*;
-pub(super) use ports::DayCardSenders;
 
 fn next_secret_grant_id(tx: &rusqlite::Transaction<'_>, now: i64) -> rusqlite::Result<String> {
     let id =

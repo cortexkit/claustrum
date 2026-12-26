@@ -355,60 +355,93 @@ fn secret_pending_reuse_caps_cleanup_and_member_binding() {
 
 const DAY: i64 = 86_400_000;
 
-/// The module that files its card itself says whether the card stays open after its call ended.
-#[tokio::test(start_paused = true)]
-async fn a_forwarded_request_waits_a_day_only_for_a_module_whose_card_does() {
-    let ends = |reply: &Value| {
-        assert_eq!(reply["status"], "approval_required");
-        let statement = base64::engine::general_purpose::URL_SAFE_NO_PAD
-            .decode(reply["statement_b64url"].as_str().unwrap())
-            .unwrap();
-        let statement: Value = serde_json::from_slice(&statement).unwrap();
-        assert_eq!(statement["request_expires_at_ms"], reply["expires_at_ms"]);
-        reply["expires_at_ms"].as_i64().unwrap() - NOW
-    };
-    let (_root, store) = setup("secret-day-card");
-    // Each call comes from another conversation, so each makes a request of its own.
-    let mut conversations = 0;
-    let mut ask = |now| {
-        conversations += 1;
-        let mut c = call();
-        c.scope.scope_ref = format!("H{conversations}");
-        (use_reply(&store, &c, now), c)
-    };
-    assert_eq!(ends(&ask(NOW).0), SECRET_PENDING_LIFETIME_LIMIT_MS);
-    store.set_day_card_senders(vec![SecretSender::Cerebellum]);
-    assert_eq!(ends(&ask(NOW).0), SECRET_PENDING_LIFETIME_LIMIT_MS);
-    store.set_day_card_senders(vec![SecretSender::Aft]);
-    let (day, asked) = ask(NOW);
-    assert_eq!(ends(&day), DAY);
-
-    // The answer about the module counts for 30 seconds.
-    tokio::time::advance(std::time::Duration::from_millis(29_999)).await;
-    assert_eq!(ends(&ask(NOW).0), DAY);
-    tokio::time::advance(std::time::Duration::from_millis(1)).await;
-    assert_eq!(ends(&ask(NOW).0), SECRET_PENDING_LIFETIME_LIMIT_MS);
-
-    // The request keeps its end and its bytes, whatever the module can do by then.
-    store.set_day_card_senders(Vec::new());
-    for now in [NOW, NOW + SECRET_PENDING_LIFETIME_LIMIT_MS, NOW + DAY - 1] {
-        assert_eq!(use_reply(&store, &asked, now), day);
+/// A use by a module on this computer, whose own card may wait as long as `card` says. `None`
+/// when the vault has to know that first.
+fn own_card_use(
+    store: &EncryptedStore,
+    call: &SecretUse,
+    card: OwnCardLifetime,
+    now: i64,
+) -> Option<Value> {
+    match store.secret_use_with_own_card(call, false, card, || now) {
+        Ok(LocalUseOutcome::Done(outcome)) => Some(outcome.reply),
+        Ok(LocalUseOutcome::NeedsCardLifetime) => None,
+        Err(refusal) => Some(refusal.error.body()),
     }
-    assert_ne!(
-        use_reply(&store, &asked, NOW + DAY)["request_id"],
-        day["request_id"]
-    );
+}
 
-    // What the module of another computer does with its card isn't known here.
-    store.set_day_card_senders(vec![SecretSender::Aft]);
-    let forwarded = store
-        .secret_use_from(
-            &call(),
-            "fed-computer:11111111111111111111111111111111",
-            || NOW,
-        )
+/// How long the request in `reply` waits, which its statement says too.
+fn waits(reply: &Value) -> i64 {
+    assert_eq!(reply["status"], "approval_required");
+    let statement = base64::engine::general_purpose::URL_SAFE_NO_PAD
+        .decode(reply["statement_b64url"].as_str().unwrap())
         .unwrap();
-    assert_eq!(ends(&forwarded.reply), SECRET_PENDING_LIFETIME_LIMIT_MS);
+    let statement: Value = serde_json::from_slice(&statement).unwrap();
+    assert_eq!(statement["request_expires_at_ms"], reply["expires_at_ms"]);
+    reply["expires_at_ms"].as_i64().unwrap() - NOW
+}
+
+/// The module that files its card itself says whether the card stays open after its call ended.
+#[test]
+fn a_forwarded_request_waits_a_day_only_for_a_module_whose_card_does() {
+    let (_root, store) = setup("secret-day-card");
+    let (day, short) = (OwnCardLifetime::Day, OwnCardLifetime::TenMinutes);
+    let asked = own_card_use(&store, &call(), day, NOW).unwrap();
+    assert_eq!(waits(&asked), DAY);
+    // The request keeps its end and its bytes, whatever the module can do by then.
+    for now in [NOW, NOW + SECRET_PENDING_LIFETIME_LIMIT_MS, NOW + DAY - 1] {
+        assert_eq!(
+            own_card_use(&store, &call(), short, now),
+            Some(asked.clone())
+        );
+    }
+    let next = own_card_use(&store, &call(), short, NOW + DAY).unwrap();
+    assert_ne!(next["request_id"], asked["request_id"]);
+    assert_eq!(waits(&next), DAY + SECRET_PENDING_LIFETIME_LIMIT_MS);
+
+    // Without anybody who could ask the module, and for another computer's module.
+    sql(&store, "DELETE FROM secret_pending_requests");
+    let direct = use_reply(&store, &call(), NOW);
+    assert_eq!(waits(&direct), SECRET_PENDING_LIFETIME_LIMIT_MS);
+    let other = "fed-computer:11111111111111111111111111111111";
+    let forwarded = store.secret_use_from(&call(), other, || NOW).unwrap();
+    assert_eq!(waits(&forwarded.reply), SECRET_PENDING_LIFETIME_LIMIT_MS);
+}
+
+/// The lifetime matters only for a new request, so nobody has to find it out for anything else.
+#[test]
+fn only_a_new_request_needs_to_know_how_long_the_modules_card_waits() {
+    let (_root, store) = setup("secret-needs-lifetime");
+    let unknown = |c: &SecretUse, now| own_card_use(&store, c, OwnCardLifetime::Unknown, now);
+    let requests = || count(&store, "SELECT COUNT(*) FROM secret_pending_requests");
+    assert_eq!(unknown(&call(), NOW), None);
+    assert_eq!(requests(), 0);
+    let asked = own_card_use(&store, &call(), OwnCardLifetime::TenMinutes, NOW).unwrap();
+    let end = NOW + SECRET_PENDING_LIFETIME_LIMIT_MS;
+    assert_eq!(unknown(&call(), end - 1), Some(asked));
+    assert_eq!(unknown(&call(), end), None);
+
+    // Neither do a refusal, a limit and a permission.
+    let mut missing = call();
+    missing.name = "missing".into();
+    assert_eq!(unknown(&missing, NOW), Some(SecretError::NotFound.body()));
+    for i in 0..MAX_SECRET_PENDING_PER_SCOPE {
+        let mut c = call();
+        c.name = format!("key{i}");
+        seed(
+            &store,
+            &c.name,
+            &scope(),
+            &SecretMaterial::ApiKey(Secret::new(vec![1])),
+        );
+        use_reply(&store, &c, end);
+    }
+    assert_eq!(
+        unknown(&call(), end),
+        Some(SecretError::PendingLimit.body())
+    );
+    grant(&store, "g", "permanent", 0, NOW);
+    assert_eq!(unknown(&call(), end).unwrap()["status"], "released");
 }
 
 /// The caller filed the card and doesn't ask again while it waits, so the vault must not end a
@@ -430,48 +463,15 @@ async fn no_forwarded_request_gives_way_to_a_new_one() {
         })
         .collect();
     let (last, first) = requests.split_last().unwrap();
-    let open: Vec<_> = first
-        .iter()
-        .map(|c| {
-            store.set_day_card_senders(vec![SecretSender::Aft]);
-            use_reply(&store, c, NOW)
-        })
-        .collect();
+    let day = |c: &SecretUse, now| own_card_use(&store, c, OwnCardLifetime::Day, now).unwrap();
+    let open: Vec<_> = first.iter().map(|c| day(c, NOW)).collect();
     for now in [NOW, NOW + DAY - 1] {
         tokio::time::advance(std::time::Duration::from_secs(3_600)).await;
-        assert_eq!(
-            use_reply(&store, last, now),
-            SecretError::PendingLimit.body()
-        );
+        assert_eq!(day(last, now), SecretError::PendingLimit.body());
         for (c, reply) in first.iter().zip(&open) {
-            assert_eq!(&use_reply(&store, c, now), reply);
+            assert_eq!(&day(c, now), reply);
         }
     }
-}
-
-/// The daemon asks the supervisor only for a call that makes a new request.
-#[test]
-fn only_a_call_that_makes_a_new_request_makes_its_own_card() {
-    let (_root, store) = setup("secret-makes-card");
-    let makes = |c: &SecretUse, now| store.makes_own_card(c, now).unwrap();
-    assert!(makes(&call(), NOW));
-    use_reply(&store, &call(), NOW);
-    assert!(!makes(&call(), NOW + SECRET_PENDING_LIFETIME_LIMIT_MS - 1));
-    assert!(makes(&call(), NOW + SECRET_PENDING_LIFETIME_LIMIT_MS));
-    let mut unknown = call();
-    unknown.name = "missing".into();
-    assert!(!makes(&unknown, NOW));
-    let mut other_kind = call();
-    other_kind.sender = SecretSender::Cerebellum;
-    assert!(!makes(&other_kind, NOW));
-    grant(&store, "g", "permanent", 0, NOW);
-    let mut other_path = call();
-    other_path.coverage = "agent_and_workers".into();
-    assert!(!makes(&other_path, NOW));
-    sql(&store, "DELETE FROM secret_grants");
-    assert!(makes(&other_path, NOW));
-    sql(&store, "UPDATE secret_permission_state SET mode='fleet'");
-    assert!(!makes(&other_path, NOW));
 }
 
 #[test]

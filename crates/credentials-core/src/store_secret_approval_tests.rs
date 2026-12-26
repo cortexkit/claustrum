@@ -234,14 +234,14 @@ fn a_forwarded_day_request_takes_a_yes_until_its_end_and_none_from_before_it() {
         (false, NOW + 5 * HOUR, NOW + 5 * HOUR, false),
     ] {
         let (_root, store, _) = approval_setup("approve-day");
-        store.set_day_card_senders(if day {
-            vec![SecretSender::Aft]
+        let card = if day {
+            OwnCardLifetime::Day
         } else {
-            Vec::new()
-        });
+            OwnCardLifetime::TenMinutes
+        };
         let mut c = call();
         c.scope.scope_ref = "late".into();
-        let request = use_reply(&store, &c, NOW);
+        let request = own_card_use(&store, &c, card, NOW).unwrap();
         let yes = signed(&envelope(vec![item(&request)], "once", issued), false);
         let expected = if counts {
             granted(&request)

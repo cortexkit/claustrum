@@ -681,6 +681,7 @@ pub fn refusal_class(code: &str) -> &'static str {
 struct StandInState {
     cancelled_watches: usize,
     catalog_modules: Vec<Value>,
+    catalog_reads: usize,
     held_opens: HashMap<String, Held>,
     gated_opens: HashMap<String, Held>,
     stray_errors: HashMap<String, String>,
@@ -740,6 +741,12 @@ const COMMAND_HANG_GUARD: Duration = Duration::from_secs(10);
 impl SharedCallosumStandIn {
     pub fn set_catalog_modules(&self, modules: Vec<Value>) {
         self.state.lock().unwrap().catalog_modules = modules;
+    }
+
+    /// How often `catalog.list` was asked for.
+    #[allow(dead_code, reason = "only some of the test binaries count it")]
+    pub fn catalog_reads(&self) -> usize {
+        self.state.lock().unwrap().catalog_reads
     }
 
     /// Send data or a terminal reply to the held watches on one home's routes.
@@ -1325,7 +1332,11 @@ async fn serve_one(
         if frame.header.channel == 0 {
             match body.get("op").and_then(Value::as_str) {
                 Some("catalog.list") => {
-                    let modules = state.lock().unwrap().catalog_modules.clone();
+                    let modules = {
+                        let mut state = state.lock().unwrap();
+                        state.catalog_reads += 1;
+                        state.catalog_modules.clone()
+                    };
                     let reply = Frame::build(
                         FrameType::Response,
                         Flags::new(false, Priority::Interactive, false),

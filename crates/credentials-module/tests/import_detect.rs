@@ -802,7 +802,7 @@ fn offline_inventory_exposes_versions_and_picker_antigravity_replace_does_not_mi
             audit_op: AdminAuditOp::Import,
             clear_identity: false,
             keep_granted_scopes: None,
-            replace_account: None,
+            replace_account: Some(true),
         },
         "import-detect-test",
         credentials_core::admin_approval::ApprovalContext::Exempt,

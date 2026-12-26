@@ -68,6 +68,8 @@ fn list(story: &mut Story, at: i64) {
             row["fleet"]["record_digest"] = json!(format!("{:064x}", n + 1));
         } else {
             row["id"] = json!(format!("{:032x}", n + 1));
+            // The vault notes the time of its own clock here.
+            row["granted_at_ms"] = json!(NOW);
         }
     }
     story.steps.push(json!({

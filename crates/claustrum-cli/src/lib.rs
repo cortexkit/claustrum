@@ -1871,7 +1871,8 @@ fn help_verb(verb: &str) -> String {
              PERMANENTLY delete a credential row and revoke its handles (audited; the audit\n\
               chain keeps the history). For retiring an account or cleaning up a mistaken id.\n\
               A synced value is removed on all your computers. Resolve conflicts first.\n\
-             An id that `ck auth status` lists only because its computer is gone leaves that list.\n\
+             An id that `ck auth status` lists only because its computer is gone\n\
+             leaves that list.\n\
              For a temporary stop use `logout` instead."
         }
         "status" => {

@@ -1,6 +1,7 @@
 //! File consent cards and consume their settlements through the daemon's outbound client.
 
 use std::{
+    cmp::Ordering,
     collections::{BTreeMap, BTreeSet},
     sync::Arc,
     time::Duration,
@@ -146,21 +147,20 @@ impl<'a> Cingulate<'a> {
         filing.complete(result.map(|card| card.elicitation_id), deadline)
     }
 
-    /// One page of answers after `since`. An empty last page may have a cursor behind
+    /// One page of answers after `since`. The first page of a read may have a cursor behind
     /// `since`: Approvals then went back to an earlier copy of its store, and the vault goes
-    /// on from there.
-    async fn answers(&self, since: i64) -> Option<AnswersPage> {
+    /// on from there. Every page after it has to go forward, so that a read always ends.
+    async fn answers(&self, since: i64, is_first: bool) -> Option<AnswersPage> {
         let page: AnswersPage = self
             .call("consent.answers", json!({"since": since}))
             .await?;
-        if page
-            .continuation
-            .is_some_and(|next| next != page.cursor || next <= since)
-            || (page.cursor <= since && !page.records.is_empty())
-        {
-            return None;
-        }
-        Some(page)
+        let is_final = page.continuation.is_none();
+        let goes_on = match page.cursor.cmp(&since) {
+            Ordering::Greater => true,
+            Ordering::Equal => is_final && page.records.is_empty(),
+            Ordering::Less => is_first && (is_final || !page.records.is_empty()),
+        };
+        (goes_on && page.continuation.is_none_or(|next| next == page.cursor)).then_some(page)
     }
 
     async fn ack(&self, cursor: i64) -> bool {
@@ -678,8 +678,10 @@ async fn read_feed(
     if *acknowledged != Some(since) && cingulate.ack(since).await {
         *acknowledged = Some(since);
     }
+    let mut is_first = true;
     loop {
-        let page = cingulate.answers(since).await?;
+        let page = cingulate.answers(since, is_first).await?;
+        is_first = false;
         let is_final = page.continuation.is_none();
         let cursor = page.cursor;
         let clock = approval_clock();

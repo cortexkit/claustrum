@@ -1,0 +1,130 @@
+{
+  "replies": {
+    "before_the_switch_to_fleet_permissions": {
+      "other_computers": [
+        {
+          "computer": "fed-computer:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "secrets": [
+            {
+              "fleet_grants": [],
+              "kind": "local_program",
+              "name": "sudo",
+              "program": "sudo",
+              "sync": {
+                "items": [
+                  {
+                    "created_at_ms": 1700000000000,
+                    "in_use": true,
+                    "item_id": "<item_id>",
+                    "owner": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                    "version": 1
+                  }
+                ]
+              },
+              "targets": [
+                {
+                  "user": "root"
+                }
+              ],
+              "use": "sudo_password"
+            }
+          ]
+        }
+      ],
+      "secrets": [
+        {
+          "flow_grants": [],
+          "grants": [],
+          "incarnation": "<incarnation>",
+          "kind": "local_program",
+          "name": "sudo",
+          "program": "sudo",
+          "state": "active",
+          "sync": {
+            "items": [
+              {
+                "created_at_ms": 1700000000000,
+                "in_use": true,
+                "item_id": "<item_id>",
+                "owner": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+                "version": 1
+              }
+            ]
+          },
+          "targets": [
+            {
+              "user": "root"
+            }
+          ],
+          "use": "sudo_password"
+        }
+      ]
+    },
+    "fleet_permissions": {
+      "catch_up": {
+        "complete": false
+      },
+      "mode": "fleet",
+      "other_computers": [
+        {
+          "computer": "fed-computer:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "secrets": [
+            {
+              "fleet_grants": [],
+              "kind": "local_program",
+              "name": "sudo",
+              "program": "sudo",
+              "sync": {
+                "items": [
+                  {
+                    "created_at_ms": 1700000000000,
+                    "in_use": true,
+                    "item_id": "<item_id>",
+                    "owner": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                    "version": 1
+                  }
+                ]
+              },
+              "targets": [
+                {
+                  "user": "root"
+                }
+              ],
+              "use": "sudo_password"
+            }
+          ]
+        }
+      ],
+      "secrets": [
+        {
+          "fleet_grants": [],
+          "flow_grants": [],
+          "grants": [],
+          "incarnation": "<incarnation>",
+          "kind": "local_program",
+          "name": "sudo",
+          "program": "sudo",
+          "state": "active",
+          "sync": {
+            "items": [
+              {
+                "created_at_ms": 1700000000000,
+                "in_use": true,
+                "item_id": "<item_id>",
+                "owner": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+                "version": 1
+              }
+            ]
+          },
+          "targets": [
+            {
+              "user": "root"
+            }
+          ],
+          "use": "sudo_password"
+        }
+      ]
+    }
+  },
+  "request": {}
+}

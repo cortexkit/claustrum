@@ -11,8 +11,8 @@
 //!
 //! The scan is deliberately line-based, like `no_shipped_source_reads_the_launch_nonce_directly`
 //! in `src/main.rs`: each line of every `crates/*/src` tree is cut at `//` and the code
-//! part is checked. Test code that lives under `src/` is listed in [`ALLOWED`] rather
-//! than parsed out, so the scanner stays simple enough to trust by reading.
+//! part is checked. Tests that move files on purpose are left out: files named `tests.rs` or
+//! `*_tests.rs`, and the `mod tests` at the end of a file.
 
 /// Lines allowed to call `fs::rename(`, as (workspace-relative file, exact trimmed
 /// line). Each entry must match exactly one line, so a moved or removed site makes the
@@ -29,11 +29,6 @@ const ALLOWED: &[(&str, &str)] = &[
         "crates/claustrum-cli/src/cli_support/backup_recover.rs",
         "fs::rename(self.vault.join(path), data_dir.join(path))?;",
     ),
-    // Test code (a #[cfg(test)] module file): moves a fixture file aside on purpose.
-    (
-        "crates/claustrum-daemon/src/account_token_tests.rs",
-        "std::fs::rename(&path, rig.root.join(\"real.json\")).unwrap();",
-    ),
     // Move a whole vault folder to a new name; no file is replaced. The parent
     // folder is synced after it, before the key is removed from its old name.
     (
@@ -45,24 +40,17 @@ const ALLOWED: &[(&str, &str)] = &[
         "crates/credentials-core/src/resolver/password/key_memory.rs",
         ".and_then(|()| std::fs::rename(&temp, self.file(name)))",
     ),
-    // Test code (#[cfg(test)] module files): moves fixture files and folders on purpose.
-    (
-        "crates/credentials-core/src/resolver/aside_tests.rs",
-        "fs::rename(from, to).unwrap();",
-    ),
-    (
-        "crates/credentials-core/src/resolver/password/tests.rs",
-        "std::fs::rename(from, to).unwrap();",
-    ),
-    (
-        "crates/credentials-core/src/resolver/native/system_credential_tests.rs",
-        "fs::rename(from, to).unwrap();",
-    ),
 ];
 
-/// The trimmed code part of each line of `text` that calls `fs::rename(`.
+/// The trimmed code part of each line of `text` that calls `fs::rename(`, up to the
+/// `mod tests` at its end.
 fn offending(text: &str) -> Vec<String> {
-    text.lines()
+    let shipped = text
+        .split("\n#[cfg(test)]\nmod tests {")
+        .next()
+        .unwrap_or(text);
+    shipped
+        .lines()
         .filter(|line| {
             let code = line.split("//").next().unwrap_or("");
             code.contains("fs::rename(")
@@ -79,6 +67,8 @@ fn shipped_code_replaces_files_only_through_durable_replace() {
     assert_eq!(offending("let r = fs::rename(x, y);").len(), 1);
     assert!(offending("// std::fs::rename(&a, &b);").is_empty());
     assert!(offending("let ok = true; // fs::rename(x, y)").is_empty());
+    let both = "fs::rename(a, b);\n#[cfg(test)]\nmod tests {\nfs::rename(c, d);";
+    assert_eq!(offending(both), ["fs::rename(a, b);"]);
 
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let mut stack = Vec::new();
@@ -95,7 +85,11 @@ fn shipped_code_replaces_files_only_through_durable_replace() {
             let path = entry.expect("dir entry").path();
             if path.is_dir() {
                 stack.push(path);
-            } else if path.extension().is_some_and(|e| e == "rs") {
+            } else if path.extension().is_some_and(|e| e == "rs")
+                && !path
+                    .file_stem()
+                    .is_some_and(|name| name.to_string_lossy().ends_with("tests"))
+            {
                 scanned += 1;
                 let text = std::fs::read_to_string(&path).expect("read source");
                 let relative = path

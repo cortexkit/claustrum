@@ -7037,10 +7037,12 @@ permissions for bots, the card after a join and the re-approval card of the secr
 - Any other refusal, a `transient` one or no reply leaves the card as it is. The vault asks about
   these cards once more a minute later, and after that with the next connection.
 
-An earlier copy also has a lower position in `consent.answers`. An empty last page whose `cursor`
-is behind `since` counts as a complete read, and the vault goes on from that `cursor`. Approvals
-has given out no number after it, so no answer is skipped. A page with records or a
-`continuation` behind `since` is refused as before.
+An earlier copy also has a lower position in `consent.answers`. The first page of a read may
+therefore have a `cursor` behind `since`: an empty last page, or any page with records. The vault
+takes it, and goes on from that `cursor`. Approvals gives every later answer a higher number, and
+an answer that comes a second time changes nothing. An answer given between the undo and this
+read can lie behind an empty last page; the `consent.get` above finds that card as settled or
+closed. The following pages of the same read have to go forward.
 
 The card for a passkey recovery file isn't checked. It exists only in memory and for ten minutes,
 while the person waits at the computer.

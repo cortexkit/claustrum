@@ -1,0 +1,792 @@
+[
+  {
+    "body": {
+      "result": {
+        "card_id": "card-1",
+        "grant_id": "00000000000000000000000000000001",
+        "proposal_id": "00000000000000000000000001",
+        "repos": [
+          {
+            "repo": "example-org/repo-01",
+            "status": "pending"
+          },
+          {
+            "repo": "example-org/repo-02",
+            "status": "pending"
+          },
+          {
+            "repo": "example-org/repo-03",
+            "status": "pending"
+          },
+          {
+            "repo": "example-org/repo-04",
+            "status": "pending"
+          },
+          {
+            "repo": "example-org/repo-05",
+            "status": "pending"
+          },
+          {
+            "repo": "example-org/repo-06",
+            "status": "pending"
+          },
+          {
+            "repo": "example-org/repo-07",
+            "status": "pending"
+          },
+          {
+            "repo": "example-org/repo-08",
+            "status": "pending"
+          },
+          {
+            "repo": "example-org/repo-09",
+            "status": "pending"
+          },
+          {
+            "repo": "example-org/repo-10",
+            "status": "pending"
+          },
+          {
+            "repo": "example-org/repo-11",
+            "status": "pending"
+          },
+          {
+            "repo": "example-org/repo-12",
+            "status": "pending"
+          },
+          {
+            "repo": "example-org/repo-13",
+            "status": "pending"
+          },
+          {
+            "repo": "example-org/repo-14",
+            "status": "pending"
+          },
+          {
+            "repo": "example-org/repo-15",
+            "status": "pending"
+          },
+          {
+            "repo": "example-org/repo-16",
+            "status": "pending"
+          },
+          {
+            "repo": "example-org/repo-17",
+            "status": "pending"
+          },
+          {
+            "repo": "example-org/repo-18",
+            "status": "pending"
+          },
+          {
+            "repo": "example-org/repo-19",
+            "status": "pending"
+          },
+          {
+            "repo": "example-org/repo-20",
+            "status": "pending"
+          },
+          {
+            "repo": "example-org/repo-21",
+            "status": "pending"
+          },
+          {
+            "repo": "example-org/repo-22",
+            "status": "pending"
+          },
+          {
+            "repo": "example-org/repo-23",
+            "status": "pending"
+          },
+          {
+            "repo": "example-org/repo-24",
+            "status": "pending"
+          },
+          {
+            "repo": "example-org/repo-25",
+            "status": "pending"
+          },
+          {
+            "repo": "example-org/repo-26",
+            "status": "pending"
+          },
+          {
+            "repo": "example-org/repo-27",
+            "status": "pending"
+          },
+          {
+            "repo": "example-org/repo-28",
+            "status": "pending"
+          },
+          {
+            "repo": "example-org/repo-29",
+            "status": "pending"
+          },
+          {
+            "repo": "example-org/repo-30",
+            "status": "pending"
+          },
+          {
+            "repo": "example-org/repo-31",
+            "status": "pending"
+          },
+          {
+            "repo": "example-org/repo-32",
+            "status": "pending"
+          },
+          {
+            "repo": "example-org/repo-33",
+            "status": "pending"
+          },
+          {
+            "repo": "example-org/repo-34",
+            "status": "pending"
+          },
+          {
+            "repo": "example-org/repo-35",
+            "status": "pending"
+          },
+          {
+            "repo": "example-org/repo-36",
+            "status": "pending"
+          },
+          {
+            "repo": "example-org/repo-37",
+            "status": "pending"
+          },
+          {
+            "repo": "example-org/repo-38",
+            "status": "pending"
+          },
+          {
+            "repo": "example-org/repo-39",
+            "status": "pending"
+          },
+          {
+            "repo": "example-org/repo-40",
+            "status": "pending"
+          },
+          {
+            "repo": "example-org/repo-41",
+            "status": "pending"
+          },
+          {
+            "repo": "example-org/repo-42",
+            "status": "pending"
+          },
+          {
+            "repo": "example-org/repo-43",
+            "status": "pending"
+          },
+          {
+            "repo": "example-org/repo-44",
+            "status": "pending"
+          },
+          {
+            "repo": "example-org/repo-45",
+            "status": "pending"
+          },
+          {
+            "repo": "example-org/repo-46",
+            "status": "pending"
+          },
+          {
+            "repo": "example-org/repo-47",
+            "status": "pending"
+          },
+          {
+            "repo": "example-org/repo-48",
+            "status": "pending"
+          },
+          {
+            "repo": "example-org/repo-49",
+            "status": "pending"
+          },
+          {
+            "repo": "example-org/repo-50",
+            "status": "pending"
+          },
+          {
+            "repo": "example-org/repo-51",
+            "status": "pending"
+          },
+          {
+            "repo": "example-org/repo-52",
+            "status": "pending"
+          },
+          {
+            "repo": "example-org/repo-53",
+            "status": "pending"
+          },
+          {
+            "repo": "example-org/repo-54",
+            "status": "pending"
+          },
+          {
+            "repo": "example-org/repo-55",
+            "status": "pending"
+          },
+          {
+            "repo": "example-org/repo-56",
+            "status": "pending"
+          },
+          {
+            "repo": "example-org/repo-57",
+            "status": "pending"
+          },
+          {
+            "repo": "example-org/repo-58",
+            "status": "pending"
+          },
+          {
+            "repo": "example-org/repo-59",
+            "status": "pending"
+          },
+          {
+            "repo": "example-org/repo-60",
+            "status": "pending"
+          },
+          {
+            "repo": "example-org/repo-61",
+            "status": "pending"
+          },
+          {
+            "repo": "example-org/repo-62",
+            "status": "pending"
+          },
+          {
+            "repo": "example-org/repo-63",
+            "status": "pending"
+          },
+          {
+            "repo": "example-org/repo-64",
+            "status": "pending"
+          },
+          {
+            "repo": "example-org/repo-65",
+            "status": "pending"
+          },
+          {
+            "repo": "example-org/repo-66",
+            "status": "pending"
+          }
+        ],
+        "status": "pending"
+      }
+    },
+    "caller": "reserved:plexus",
+    "case": "more-than-64-names",
+    "frame": "Response",
+    "open_cards_after": [
+      {
+        "card_id": "card-1",
+        "repos": [
+          "example-org/repo-01",
+          "example-org/repo-02",
+          "example-org/repo-03",
+          "example-org/repo-04",
+          "example-org/repo-05",
+          "example-org/repo-06",
+          "example-org/repo-07",
+          "example-org/repo-08",
+          "example-org/repo-09",
+          "example-org/repo-10",
+          "example-org/repo-11",
+          "example-org/repo-12",
+          "example-org/repo-13",
+          "example-org/repo-14",
+          "example-org/repo-15",
+          "example-org/repo-16",
+          "example-org/repo-17",
+          "example-org/repo-18",
+          "example-org/repo-19",
+          "example-org/repo-20",
+          "example-org/repo-21",
+          "example-org/repo-22",
+          "example-org/repo-23",
+          "example-org/repo-24",
+          "example-org/repo-25",
+          "example-org/repo-26",
+          "example-org/repo-27",
+          "example-org/repo-28",
+          "example-org/repo-29",
+          "example-org/repo-30",
+          "example-org/repo-31",
+          "example-org/repo-32",
+          "example-org/repo-33",
+          "example-org/repo-34",
+          "example-org/repo-35",
+          "example-org/repo-36",
+          "example-org/repo-37",
+          "example-org/repo-38",
+          "example-org/repo-39",
+          "example-org/repo-40",
+          "example-org/repo-41",
+          "example-org/repo-42",
+          "example-org/repo-43",
+          "example-org/repo-44",
+          "example-org/repo-45",
+          "example-org/repo-46",
+          "example-org/repo-47",
+          "example-org/repo-48",
+          "example-org/repo-49",
+          "example-org/repo-50",
+          "example-org/repo-51",
+          "example-org/repo-52",
+          "example-org/repo-53",
+          "example-org/repo-54",
+          "example-org/repo-55",
+          "example-org/repo-56",
+          "example-org/repo-57",
+          "example-org/repo-58",
+          "example-org/repo-59",
+          "example-org/repo-60",
+          "example-org/repo-61",
+          "example-org/repo-62",
+          "example-org/repo-63",
+          "example-org/repo-64"
+        ]
+      }
+    ],
+    "request": {
+      "method": "manifest.propose_bindings",
+      "params": {
+        "agent_id": "agent_example_one",
+        "app_id": 20418,
+        "app_slug": "example-one-alfonso",
+        "repos": [
+          "example-org/repo-01",
+          "example-org/repo-02",
+          "example-org/repo-03",
+          "example-org/repo-04",
+          "example-org/repo-05",
+          "example-org/repo-06",
+          "example-org/repo-07",
+          "example-org/repo-08",
+          "example-org/repo-09",
+          "example-org/repo-10",
+          "example-org/repo-11",
+          "example-org/repo-12",
+          "example-org/repo-13",
+          "example-org/repo-14",
+          "example-org/repo-15",
+          "example-org/repo-16",
+          "example-org/repo-17",
+          "example-org/repo-18",
+          "example-org/repo-19",
+          "example-org/repo-20",
+          "example-org/repo-21",
+          "example-org/repo-22",
+          "example-org/repo-23",
+          "example-org/repo-24",
+          "example-org/repo-25",
+          "example-org/repo-26",
+          "example-org/repo-27",
+          "example-org/repo-28",
+          "example-org/repo-29",
+          "example-org/repo-30",
+          "example-org/repo-31",
+          "example-org/repo-32",
+          "example-org/repo-33",
+          "example-org/repo-34",
+          "example-org/repo-35",
+          "example-org/repo-36",
+          "example-org/repo-37",
+          "example-org/repo-38",
+          "example-org/repo-39",
+          "example-org/repo-40",
+          "example-org/repo-41",
+          "example-org/repo-42",
+          "example-org/repo-43",
+          "example-org/repo-44",
+          "example-org/repo-45",
+          "example-org/repo-46",
+          "example-org/repo-47",
+          "example-org/repo-48",
+          "example-org/repo-49",
+          "example-org/repo-50",
+          "example-org/repo-51",
+          "example-org/repo-52",
+          "example-org/repo-53",
+          "example-org/repo-54",
+          "example-org/repo-55",
+          "example-org/repo-56",
+          "example-org/repo-57",
+          "example-org/repo-58",
+          "example-org/repo-59",
+          "example-org/repo-60",
+          "example-org/repo-61",
+          "example-org/repo-62",
+          "example-org/repo-63",
+          "example-org/repo-64",
+          "example-org/repo-65",
+          "example-org/repo-66"
+        ]
+      }
+    }
+  },
+  {
+    "body": {
+      "result": {
+        "card_id": "card-2",
+        "grant_id": "00000000000000000000000000000002",
+        "proposal_id": "00000000000000000000000002",
+        "repos": [
+          {
+            "repo": "example-org/repo-01",
+            "status": "declined"
+          },
+          {
+            "repo": "example-org/repo-02",
+            "status": "declined"
+          },
+          {
+            "repo": "example-org/repo-03",
+            "status": "declined"
+          },
+          {
+            "repo": "example-org/repo-04",
+            "status": "declined"
+          },
+          {
+            "repo": "example-org/repo-05",
+            "status": "declined"
+          },
+          {
+            "repo": "example-org/repo-06",
+            "status": "declined"
+          },
+          {
+            "repo": "example-org/repo-07",
+            "status": "declined"
+          },
+          {
+            "repo": "example-org/repo-08",
+            "status": "declined"
+          },
+          {
+            "repo": "example-org/repo-09",
+            "status": "declined"
+          },
+          {
+            "repo": "example-org/repo-10",
+            "status": "declined"
+          },
+          {
+            "repo": "example-org/repo-11",
+            "status": "declined"
+          },
+          {
+            "repo": "example-org/repo-12",
+            "status": "declined"
+          },
+          {
+            "repo": "example-org/repo-13",
+            "status": "declined"
+          },
+          {
+            "repo": "example-org/repo-14",
+            "status": "declined"
+          },
+          {
+            "repo": "example-org/repo-15",
+            "status": "declined"
+          },
+          {
+            "repo": "example-org/repo-16",
+            "status": "declined"
+          },
+          {
+            "repo": "example-org/repo-17",
+            "status": "declined"
+          },
+          {
+            "repo": "example-org/repo-18",
+            "status": "declined"
+          },
+          {
+            "repo": "example-org/repo-19",
+            "status": "declined"
+          },
+          {
+            "repo": "example-org/repo-20",
+            "status": "declined"
+          },
+          {
+            "repo": "example-org/repo-21",
+            "status": "declined"
+          },
+          {
+            "repo": "example-org/repo-22",
+            "status": "declined"
+          },
+          {
+            "repo": "example-org/repo-23",
+            "status": "declined"
+          },
+          {
+            "repo": "example-org/repo-24",
+            "status": "declined"
+          },
+          {
+            "repo": "example-org/repo-25",
+            "status": "declined"
+          },
+          {
+            "repo": "example-org/repo-26",
+            "status": "declined"
+          },
+          {
+            "repo": "example-org/repo-27",
+            "status": "declined"
+          },
+          {
+            "repo": "example-org/repo-28",
+            "status": "declined"
+          },
+          {
+            "repo": "example-org/repo-29",
+            "status": "declined"
+          },
+          {
+            "repo": "example-org/repo-30",
+            "status": "declined"
+          },
+          {
+            "repo": "example-org/repo-31",
+            "status": "declined"
+          },
+          {
+            "repo": "example-org/repo-32",
+            "status": "declined"
+          },
+          {
+            "repo": "example-org/repo-33",
+            "status": "declined"
+          },
+          {
+            "repo": "example-org/repo-34",
+            "status": "declined"
+          },
+          {
+            "repo": "example-org/repo-35",
+            "status": "declined"
+          },
+          {
+            "repo": "example-org/repo-36",
+            "status": "declined"
+          },
+          {
+            "repo": "example-org/repo-37",
+            "status": "declined"
+          },
+          {
+            "repo": "example-org/repo-38",
+            "status": "declined"
+          },
+          {
+            "repo": "example-org/repo-39",
+            "status": "declined"
+          },
+          {
+            "repo": "example-org/repo-40",
+            "status": "declined"
+          },
+          {
+            "repo": "example-org/repo-41",
+            "status": "declined"
+          },
+          {
+            "repo": "example-org/repo-42",
+            "status": "declined"
+          },
+          {
+            "repo": "example-org/repo-43",
+            "status": "declined"
+          },
+          {
+            "repo": "example-org/repo-44",
+            "status": "declined"
+          },
+          {
+            "repo": "example-org/repo-45",
+            "status": "declined"
+          },
+          {
+            "repo": "example-org/repo-46",
+            "status": "declined"
+          },
+          {
+            "repo": "example-org/repo-47",
+            "status": "declined"
+          },
+          {
+            "repo": "example-org/repo-48",
+            "status": "declined"
+          },
+          {
+            "repo": "example-org/repo-49",
+            "status": "declined"
+          },
+          {
+            "repo": "example-org/repo-50",
+            "status": "declined"
+          },
+          {
+            "repo": "example-org/repo-51",
+            "status": "declined"
+          },
+          {
+            "repo": "example-org/repo-52",
+            "status": "declined"
+          },
+          {
+            "repo": "example-org/repo-53",
+            "status": "declined"
+          },
+          {
+            "repo": "example-org/repo-54",
+            "status": "declined"
+          },
+          {
+            "repo": "example-org/repo-55",
+            "status": "declined"
+          },
+          {
+            "repo": "example-org/repo-56",
+            "status": "declined"
+          },
+          {
+            "repo": "example-org/repo-57",
+            "status": "declined"
+          },
+          {
+            "repo": "example-org/repo-58",
+            "status": "declined"
+          },
+          {
+            "repo": "example-org/repo-59",
+            "status": "declined"
+          },
+          {
+            "repo": "example-org/repo-60",
+            "status": "declined"
+          },
+          {
+            "repo": "example-org/repo-61",
+            "status": "declined"
+          },
+          {
+            "repo": "example-org/repo-62",
+            "status": "declined"
+          },
+          {
+            "repo": "example-org/repo-63",
+            "status": "declined"
+          },
+          {
+            "repo": "example-org/repo-64",
+            "status": "declined"
+          },
+          {
+            "repo": "example-org/repo-65",
+            "status": "pending"
+          },
+          {
+            "repo": "example-org/repo-66",
+            "status": "pending"
+          }
+        ],
+        "status": "pending"
+      }
+    },
+    "caller": "reserved:plexus",
+    "case": "the-rest-after-the-first-64",
+    "frame": "Response",
+    "open_cards_after": [
+      {
+        "card_id": "card-2",
+        "repos": [
+          "example-org/repo-65",
+          "example-org/repo-66"
+        ]
+      }
+    ],
+    "request": {
+      "method": "manifest.propose_bindings",
+      "params": {
+        "agent_id": "agent_example_one",
+        "app_id": 20418,
+        "app_slug": "example-one-alfonso",
+        "repos": [
+          "example-org/repo-01",
+          "example-org/repo-02",
+          "example-org/repo-03",
+          "example-org/repo-04",
+          "example-org/repo-05",
+          "example-org/repo-06",
+          "example-org/repo-07",
+          "example-org/repo-08",
+          "example-org/repo-09",
+          "example-org/repo-10",
+          "example-org/repo-11",
+          "example-org/repo-12",
+          "example-org/repo-13",
+          "example-org/repo-14",
+          "example-org/repo-15",
+          "example-org/repo-16",
+          "example-org/repo-17",
+          "example-org/repo-18",
+          "example-org/repo-19",
+          "example-org/repo-20",
+          "example-org/repo-21",
+          "example-org/repo-22",
+          "example-org/repo-23",
+          "example-org/repo-24",
+          "example-org/repo-25",
+          "example-org/repo-26",
+          "example-org/repo-27",
+          "example-org/repo-28",
+          "example-org/repo-29",
+          "example-org/repo-30",
+          "example-org/repo-31",
+          "example-org/repo-32",
+          "example-org/repo-33",
+          "example-org/repo-34",
+          "example-org/repo-35",
+          "example-org/repo-36",
+          "example-org/repo-37",
+          "example-org/repo-38",
+          "example-org/repo-39",
+          "example-org/repo-40",
+          "example-org/repo-41",
+          "example-org/repo-42",
+          "example-org/repo-43",
+          "example-org/repo-44",
+          "example-org/repo-45",
+          "example-org/repo-46",
+          "example-org/repo-47",
+          "example-org/repo-48",
+          "example-org/repo-49",
+          "example-org/repo-50",
+          "example-org/repo-51",
+          "example-org/repo-52",
+          "example-org/repo-53",
+          "example-org/repo-54",
+          "example-org/repo-55",
+          "example-org/repo-56",
+          "example-org/repo-57",
+          "example-org/repo-58",
+          "example-org/repo-59",
+          "example-org/repo-60",
+          "example-org/repo-61",
+          "example-org/repo-62",
+          "example-org/repo-63",
+          "example-org/repo-64",
+          "example-org/repo-65",
+          "example-org/repo-66"
+        ]
+      }
+    }
+  }
+]

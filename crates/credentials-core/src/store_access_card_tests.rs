@@ -484,7 +484,7 @@ fn a_failed_page_cursor_write_rolls_back_outcomes_then_the_same_page_can_commit(
 }
 
 #[test]
-fn an_empty_last_page_behind_the_position_lowers_it_and_answers_read_twice_change_nothing() {
+fn a_page_behind_the_position_lowers_it_and_answers_read_twice_change_nothing() {
     let (_root, store) = rig("card-feed-earlier-copy", 19);
     enable_desktop_confirm(&store);
     let declined = request(&store, KEY, &grant("test-declined"), NOW);
@@ -505,22 +505,23 @@ fn an_empty_last_page_behind_the_position_lowers_it_and_answers_read_twice_chang
         ("refused".into(), "closed".into(), Some("card-A".into()))
     );
 
-    // Only an empty last page says that Approvals has nothing behind its cursor.
-    for (cursor, is_final, records) in [
-        (500, true, &answer()[..]),
-        (500, false, &[][..]),
-        (-1, true, &[][..]),
-    ] {
+    for (cursor, is_final) in [(500, false), (900, false), (-1, true)] {
         assert_eq!(
-            store.apply_access_answers_page(900, cursor, is_final, records, || NOW),
+            store.apply_access_answers_page(900, cursor, is_final, &[], || NOW),
             Err(SecretError::StoreError)
         );
         assert_eq!(store.access_answers_cursor(), Ok(900));
     }
-    store
-        .apply_access_answers_page(900, 500, true, &[], || NOW)
-        .unwrap();
-    assert_eq!(store.access_answers_cursor(), Ok(500));
+    // A long feed comes in pages with records, and only the last one may be empty.
+    for (since, cursor, is_final, records) in
+        [(900, 600, false, &answer()[..]), (600, 500, true, &[][..])]
+    {
+        store
+            .apply_access_answers_page(since, cursor, is_final, records, || NOW)
+            .unwrap();
+        assert_eq!(store.access_answers_cursor(), Ok(cursor));
+        assert_eq!(card(&store, &declined.request_id), ended);
+    }
 
     // The same answer once more, and the first answer after the earlier copy.
     let other = statement(&open);

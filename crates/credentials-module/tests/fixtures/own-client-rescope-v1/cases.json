@@ -94,7 +94,13 @@
       },
       "terminal": {
         "body": {
+          "detail": {
+            "difference": "account",
+            "new_name": "rescope@example.test",
+            "saved_name": "rescope@example.test"
+          },
           "event": "failed",
+          "message": "'oauth:google-workspace:own-client-rescope' belongs to another account than the one you signed in with. Both have the name rescope@example.test.",
           "reason": "account_changed"
         },
         "frame": "StreamData"
@@ -582,7 +588,13 @@
       },
       "terminal": {
         "body": {
+          "detail": {
+            "difference": "account",
+            "new_name": "Synthetic Workspace",
+            "saved_name": "Synthetic Workspace"
+          },
           "event": "failed",
+          "message": "'oauth:slack:own-client-rescope' belongs to another account than the one you signed in with. Both have the name Synthetic Workspace.",
           "reason": "account_changed"
         },
         "frame": "StreamData"

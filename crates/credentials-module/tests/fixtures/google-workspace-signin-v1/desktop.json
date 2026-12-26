@@ -229,7 +229,13 @@
         },
         {
           "body": {
+            "detail": {
+              "difference": "account",
+              "new_name": "fixture@example.test",
+              "saved_name": "fixture@example.test"
+            },
             "event": "failed",
+            "message": "'oauth:google-workspace' belongs to another account than the one you signed in with. Both have the name fixture@example.test.",
             "reason": "account_changed"
           },
           "frame": "StreamData"

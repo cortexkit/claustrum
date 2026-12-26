@@ -112,7 +112,7 @@ fn worth_telling(lost: &LostLogin, now_ms: i64) -> bool {
     now_ms.saturating_sub(lost.lost_at_ms) < LOST_LOGIN_NOTICE_LIMIT_MS
 }
 
-/// Note the logins that go with `home_member`. Call it after their copies are removed.
+/// Note the logins of `records`, whose computer is gone. Call it after the copies are removed.
 pub(super) fn note_lost_logins_tx(
     tx: &rusqlite::Transaction<'_>,
     records: &[RemoteRecord],

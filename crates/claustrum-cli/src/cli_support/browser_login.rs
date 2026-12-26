@@ -340,6 +340,16 @@ pub(super) struct PastedLines {
 }
 
 impl PastedLines {
+    /// No lines at all, without touching stdin: only the browser can answer.
+    pub(super) fn none() -> Self {
+        Self {
+            lines: tokio::sync::mpsc::channel(1).1,
+            reader: None,
+            #[cfg(not(unix))]
+            console: None,
+        }
+    }
+
     pub(super) async fn recv(&mut self) -> Option<PastedLine> {
         #[cfg(not(unix))]
         if let Some(line) = &mut self.console {

@@ -1030,6 +1030,42 @@ instead of relay retry: it resumes with the same candidate. The old secret's
 10-minute grace period starts when the relay first accepts the candidate. A
 repeated `PUT` is not guaranteed to preserve that grace period.
 
+#### For an app: `create --json`
+
+An app can run `ck auth github-app create --agent <id> [--org <login>] --json` and show the
+steps itself. No other flag of `create` works together with `--json`. The command writes one
+JSON object per line to stdout, each as soon as the step happens, and nothing else:
+
+| Line | Meaning |
+| --- | --- |
+| `open` with `step: "create"` | Open `url` in a browser on this computer. The page can be opened again until GitHub sends the browser back, for at most five minutes. `sensitive: true`: don't show, log or save the link. `replaces` is there only if the new bot takes the place of an earlier one: that bot's slug, or `true` if it has no valid slug. |
+| `created` | The vault has saved the App. `slug` identifies it. `name` is only the name that the form suggested; the person can change it on GitHub. |
+| `open` with `step: "install"` | Open GitHub's install page. |
+| `installed` | GitHub confirmed the installation. This gives no permission to write in a repository. |
+| `done` | The last line, with exit code 0. `notices` is `true` if this computer has the connection for GitHub's notices, `false` if it is missing or not active, and `null` if that isn't known. `notice_issue: "no_relay"` means that the App was made without a destination for notices. |
+| `refused` | The last line, with another exit code. `code` is for the app, `message` is a fixed sentence. |
+
+What a `refused` line means for the bot; the first row that fits counts:
+
+| The run had | State |
+| --- | --- |
+| the code `github_app_unsaved` | The App exists at GitHub, but not in the vault. `slug` names it if GitHub said it. |
+| the code `not_found` | The App was removed from the vault during the run. |
+| a `slug` on the `refused` line | The App is saved here. The same command goes on with it and makes no second one. |
+| an `open` line for `create` | The App may exist at GitHub. Check there and in `ck auth list` first. |
+| no line before | This run didn't open GitHub. An App from an earlier run may still exist. |
+
+The command opens no browser, copies nothing and reads no input; a closed stdin doesn't stop
+it. "Verify it's you" works as in the terminal. The wait for the installation lasts 30
+minutes and then ends with `install_not_finished`; the App stays saved. The exit codes are
+those of the command without `--json`. If the app stops reading, the command ends with exit
+code 1 and asks the vault for nothing more. If it ends without a last line, the outcome isn't
+known: check `ck auth list` and GitHub before you start again. A flag that `ck auth` doesn't
+know, or one with a value given twice, is refused on stderr only.
+
+The [samples](../crates/credentials-module/tests/fixtures/github-bot-create-json-v1/README.md)
+show the outcomes and list the codes.
+
 ### Fonso secrets: keys a Fonso uses without seeing them
 
 Fonso secrets are a separate record kind that no credential id, handle, credential grant

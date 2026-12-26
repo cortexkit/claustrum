@@ -876,7 +876,12 @@ fn run_args(args: Vec<String>, version: &str) -> Result<(), CliError> {
     if command == "key" && args.first().is_some_and(|what| what == "status") {
         return key_cli::cmd_key(&globals, &args, &options);
     }
-    let global = resolve_globals(&globals)?;
+    let global = match resolve_globals(&globals) {
+        Err(error) if command == "github-app" => {
+            return Err(github_app_cli::could_not_start(&args, error));
+        }
+        global => global?,
+    };
 
     match command.as_str() {
         "unlock" => password_cli::cmd_unlock(&global, &options),

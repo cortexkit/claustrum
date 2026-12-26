@@ -52,6 +52,26 @@ const FAILURE: &str =
     "1000, 1000, 1, 'apikey:one', 'refresh_failed', 'status', 0, NULL, NULL";
 
 #[test]
+fn a_first_use_is_shown_as_a_success() {
+    let vault = vault_with(
+        "events-first-use",
+        &["1000, 1000, 1, 'apikey:used', 'scoped_first_use', 'list', 1, 'reserved', 'probe'"],
+    );
+    let text = shown(&vault, "20");
+    assert!(
+        text.lines()
+            .any(|line| line.contains("apikey:used") && line.contains("scoped_first_use")),
+        "{text}"
+    );
+    assert!(
+        text.contains("A scoped_first_use row is a\nsuccess:"),
+        "{text}"
+    );
+    assert!(!text.to_lowercase().contains("failure"), "{text}");
+    assert!(text.contains("Renewals that worked aren't shown."));
+}
+
+#[test]
 fn a_repeated_event_comes_before_a_newer_row_that_was_seen_earlier() {
     let vault = vault_with(
         "events-order",
@@ -83,5 +103,10 @@ fn a_limit_of_zero_is_refused_and_only_an_empty_table_is_called_empty() {
     let one = shown(&vault, "1");
     assert!(one.contains("apikey:one") && !one.contains(EMPTY), "{one}");
 
-    assert!(shown(&vault_with("events-empty", &[]), "1").contains(EMPTY));
+    let empty = shown(&vault_with("events-empty", &[]), "1");
+    assert!(empty.contains(EMPTY), "{empty}");
+    assert!(
+        empty.contains("That doesn't show that every login works."),
+        "{empty}"
+    );
 }

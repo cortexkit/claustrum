@@ -729,39 +729,8 @@ pub(super) fn cmd_audit(global: &GlobalArgs, args: &[String]) -> Result<(), CliE
 
 /// Print recent authentication events.
 ///
-/// Deliberately does NOT go through `open_for_admin`, which takes the single-writer
-/// lease and therefore requires the daemon stopped. These rows exist to explain a
-/// credential that just stopped working, and the moment an operator wants them is the
-/// moment the vault is running -- a diagnostic that requires an outage to read would
-/// be useless exactly when it is needed.
-///
-/// Every column is plaintext (no envelope, no master key), so a read-only connection
-/// is sufficient and takes nothing the daemon holds.
-///
-/// *** AN EMPTY RESULT IS AMBIGUOUS, AND IT READS LIKE GOOD NEWS. ***
-///
-/// This table fills only when a consumer calls `credential.report_auth_failure`. So
-/// "no rows for this credential" is equally consistent with:
-///
-///   - the credential works and no consumer has ever been refused, and
-///   - the credential is dead and its consumer does not report.
-///
-/// The vault cannot tell those apart from here. It never observes a provider's verdict
-/// -- it hands over bytes, and only the consumer that spends them learns whether they
-/// were honoured. Nothing readable in the store distinguishes a live credential from
-/// one revoked an hour ago.
-///
-/// So an empty result establishes something about a credential ONLY for consumers
-/// KNOWN to report. Establishing that is a question for the consumer's source, not for
-/// this table: the reporting hook is a trait method that a consumer can leave
-/// unimplemented and still compile and run, which fails silently in exactly this
-/// direction. When it matters, ask the consumer and get the answer from their call
-/// site rather than inferring from this table's silence.
-///
-/// Recorded because I nearly made that inference myself while investigating whether a
-/// credential was behind a downstream failure: the empty table was the first thing I
-/// reached for, and reading it as "fine" would have been wrong for a reason invisible
-/// in the output.
+/// It reads the store without the writer lease and without the master key, so it also works
+/// while the vault runs. That is when a person asks why a login stopped working.
 pub(super) fn cmd_events(global: &GlobalArgs, args: &[String]) -> Result<(), CliError> {
     let limit: u32 = optional(args, "--limit")
         .map(|s| s.parse::<u32>())
@@ -782,56 +751,29 @@ pub(super) fn cmd_events(global: &GlobalArgs, args: &[String]) -> Result<(), Cli
 
     let events = match credentials_core::store::read_auth_events_by_last_seen_read_only(&db, limit) {
         Ok(events) => events,
-        // The table is absent, not empty: this store predates the migration that adds
-        // it. Distinguished because "no events" would claim nothing has gone wrong,
-        // when in fact nothing CAN be recorded until the daemon restarts and migrates.
+        // An older store has no table. That isn't the same as a table without events.
         Err(credentials_core::store::StoreOpError::NotFound) => {
             println!("this vault has no authentication-event table yet");
-            println!("  (it arrives with a schema migration the daemon applies on restart;");
-            println!("   until then no events can be recorded, which is not the same as none)");
+            println!("  The vault creates it the next time it starts. Until then it records no events.");
             return Ok(());
         }
         Err(e) => return Err(CliError::Store(e)),
     };
 
-    // AN EMPTY TABLE READS AS GOOD NEWS AND IS NOT. It fills only when a consumer
-    // calls report_auth_failure, so silence here is equally consistent with a working
-    // credential and with a dead one whose consumer does not report -- and the vault
-    // cannot tell those apart, because it never sees a provider's verdict. Said in the
-    // OUTPUT rather than only in the source, since an operator reads this at the
-    // moment they are deciding whether a credential is the cause of something.
+    // The vault never sees a provider's answer, so no rows doesn't mean that all is well. A
+    // person reads this while looking for a cause, so the output has to say it.
     if events.is_empty() {
         println!("no authentication events recorded");
         println!();
-        println!("  This is NOT evidence that every credential is being honoured. Rows");
-        println!("  appear only when a consumer reports a refusal, so an empty table");
-        println!("  also describes a dead credential whose consumer never reports. The");
-        println!("  vault hands over bytes and never learns the provider's verdict.");
-        println!();
-        println!("  To rule a credential in or out, ask the consumer that spends it");
-        println!("  whether it calls credential.report_auth_failure -- the hook can be");
-        println!("  left unimplemented and still compile and run.");
+        println!("  That doesn't show that every login works. A provider can refuse a login or key");
+        println!("  without the vault seeing it. The vault learns it only from the program that got");
+        println!("  the refusal. To check a login, ask the program that uses it.");
         return Ok(());
     }
 
-    // *** THIS TABLE RECORDS FAILURES. A SUCCESSFUL REFRESH IS INVISIBLE HERE. ***
-    //
-    // Said in the OUTPUT because the empty-table caveats above do not cover it, and a
-    // NON-empty table is the more misleading case: rows are present, so the reader
-    // trusts the view, and then reasons from which kinds are absent.
-    //
-    // That is not hypothetical. An external operator ran this verb on my advice, saw
-    // consumer_report rows and no refresh_failed rows for a credential, and concluded
-    // the vault had never attempted a refresh -- a claim this table cannot support. A
-    // refresh that SUCCEEDS writes `refresh_commit` to the audit chain and nothing
-    // here. Absence of refresh rows means "no refresh FAILED", never "no refresh ran".
-    //
-    // The fault was mine: I handed over an instrument without saying what it cannot
-    // contain, which is the half of a recommendation that decides what conclusions it
-    // licenses.
-    println!("these are FAILURES and state transitions only -- a refresh that succeeded");
-    println!("writes refresh_commit to the audit chain and appears nowhere below, so the");
-    println!("absence of a refresh row means 'none failed', not 'none was attempted'.");
+    println!("Most rows show why a login or key stopped working. A scoped_first_use row is a");
+    println!("success: the first time that a program used a login or key with its permission.");
+    println!("Renewals that worked aren't shown. ck auth audit lists them as refresh_commit.");
     println!();
 
     type EventRow = (
@@ -863,8 +805,7 @@ pub(super) fn cmd_events(global: &GlobalArgs, args: &[String]) -> Result<(), Cli
             .record_version
             .map(|v| format!("v{v}"))
             .unwrap_or_else(|| "-".into());
-        // The consumer-asserted source rides at the end and only when present, so
-        // legacy NULL rows render exactly as before this column existed.
+        // Only what the reporting program says about itself, so it is shown only when present.
         let source = e
             .reporter_source
             .as_deref()
@@ -892,10 +833,7 @@ pub(super) fn cmd_events(global: &GlobalArgs, args: &[String]) -> Result<(), Cli
         ));
     }
 
-    // MEASURED WIDTHS, for the same reason as `grants`. The fixed `{:34} {:16} {:24} {:22}`
-    // this replaced rendered every row at 155 columns against 90 of actual content -- 65
-    // columns of padding for values that are never that wide. At 155 the row wraps on any
-    // ordinary terminal, and a wrapped table is harder to read than an unaligned one.
+    // Fixed widths would make every row wrap in an ordinary terminal.
     let w = |f: &dyn Fn(&EventRow) -> &str, head: &str| {
         rows.iter()
             .map(|r| f(r).chars().count())
@@ -917,9 +855,7 @@ pub(super) fn cmd_events(global: &GlobalArgs, args: &[String]) -> Result<(), Cli
             "{when}  {cred:wc$} {kind:wk$} {principal:wp$} {what:ww$} {version:wv$} applied={applied}{source}{repeats}"
         );
     }
-    // DISCLOSE THE TRIM. The per-credential cap is enforced by a silent DELETE, so a
-    // reader cannot otherwise distinguish "this is everything that happened" from "this
-    // is what survived" -- and those close an investigation in opposite directions.
+    // Old rows are deleted without a trace, so say where some may be missing.
     match credentials_core::store::auth_events_at_cap_read_only(&db) {
         Ok(ids) if !ids.is_empty() => {
             println!();
@@ -933,19 +869,9 @@ pub(super) fn cmd_events(global: &GlobalArgs, args: &[String]) -> Result<(), Cli
                 println!("        {id}");
             }
         }
-        // Absent table or a read problem is not worth failing the command over: the
-        // events themselves already printed, and this is a footnote about them.
+        // The events are already printed, so a problem with this note isn't an error.
         Ok(_) | Err(_) => {}
     }
-
-    // To see whether refreshes are happening at all, read the chain rather than this
-    // table -- named here because the reader asking that question is looking at this
-    // output, not at a runbook.
-    println!();
-    println!("to see whether a credential is being REFRESHED (as opposed to failing),");
-    println!("read the audit chain for refresh_commit rows:");
-    println!("  ck auth audit --limit 100     (lease-free; safe against a running vault)");
-
     Ok(())
 }
 

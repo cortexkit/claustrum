@@ -61,7 +61,9 @@ use crate::audit::{AlarmReason, AuditCtx, AuditOp, AuthEventKind};
 use crate::granted_scopes::ReportedScope;
 use crate::oauth::OAuthCredential;
 use crate::record::{ClaudeOrgIdentity, VaultRecord};
-use crate::refresh_adapters::{HttpTransport, RefreshAdapter, RefreshError, ValidityOutcome};
+use crate::refresh_adapters::{
+    record_renewal, HttpTransport, RefreshAdapter, RefreshError, Renewal, ValidityOutcome,
+};
 use crate::store::{
     refresh_token_hash, AuthObservation, ClaudeProfileProbe, EncryptedStore, RefreshIntent,
     StoreOpError,
@@ -536,7 +538,22 @@ impl RefreshEngine {
     /// Whether [`Self::renew_ahead`] may have work for a token just served from `record`:
     /// the login can be renewed and the token ends within [`EARLY_RENEWAL_LIMIT_MS`].
     pub fn ends_soon(&self, record: &VaultRecord) -> bool {
-        renewals::ends_soon(record, now_ms())
+        self.renewal(record) == Some(Renewal::Renewable) && renewals::ends_soon(record, now_ms())
+    }
+
+    /// How a sign-in goes on when its token ends, or `None` for any other record. An adapter
+    /// that nobody knows reads as renewable: the renewal then says that it is missing.
+    fn renewal(&self, record: &VaultRecord) -> Option<Renewal> {
+        let oauth = record.oauth.as_ref().filter(|_| record.is_refreshable())?;
+        let own = record
+            .refresh_adapter
+            .as_ref()
+            .and_then(|name| self.adapters.get(name))
+            .map(|adapter| adapter.renewal(oauth));
+        Some(
+            own.or_else(|| record_renewal(record))
+                .unwrap_or(Renewal::Renewable),
+        )
     }
 
     /// Renew a login whose token ends soon, before a read needs it.
@@ -618,8 +635,7 @@ impl RefreshEngine {
         if probe.record.identity.has_claude_org_identity() {
             return Ok(None);
         }
-        if probe.record.is_refreshable()
-            && !probe.record.is_long_lived()
+        if self.renewal(&probe.record) == Some(Renewal::Renewable)
             && self.is_stale(&probe.record, None)
         {
             let result = self
@@ -825,26 +841,9 @@ impl RefreshEngine {
             });
         }
         let stale_pending = initial.mark.pending;
-        let can_refresh = initial.record.is_refreshable()
-            && !initial.record.is_long_lived()
-            && initial
-                .record
-                .refresh_adapter
-                .as_ref()
-                .and_then(|name| self.adapters.get(name))
-                .zip(initial.record.oauth.as_ref())
-                .is_none_or(|(adapter, oauth)| adapter.can_refresh_credential(oauth));
-        // A token that can't be renewed and has reached its known end is dead. A 1-year
-        // Claude token is the exception: the vault warns before its end, and it is served
-        // until a consumer reports a refusal.
-        let ended = initial.record.is_refreshable()
-            && !can_refresh
-            && !initial.record.is_long_lived()
-            && initial
-                .record
-                .oauth
-                .as_ref()
-                .is_some_and(|oauth| oauth.is_access_expired(now_ms(), 0));
+        let renewal = self.renewal(&initial.record);
+        let can_refresh = renewal == Some(Renewal::Renewable);
+        let ended = matches!(renewal, Some(Renewal::SignInAgainAt(end)) if now_ms() >= end);
         // An early renewal only ever renews; ending the login is left to a read.
         if renew != RenewWhen::Early && (ended || (stale_pending && !can_refresh)) {
             // A stale marker means a consumer already refused this exact token. A
@@ -1358,14 +1357,14 @@ impl RefreshEngine {
         }
 
         // The resolution NEVER calls the rotating refresh endpoint — recovery has
-        // access only to the adapter's optional non-mutating check. A long-lived
-        // record has no refresh grant to check, even if an old intent exists.
+        // access only to the adapter's optional non-mutating check. A login that can't
+        // be renewed has no refresh grant to check, even if an old intent exists.
         let adapter = record
             .refresh_adapter
             .as_deref()
             .and_then(|n| self.adapters.get(n));
         let check = match (adapter, record.oauth.as_ref()) {
-            (Some(adapter), Some(oauth)) if !record.is_long_lived() => {
+            (Some(adapter), Some(oauth)) if self.renewal(&record) == Some(Renewal::Renewable) => {
                 adapter.non_mutating_check(oauth, &*self.http).await
             }
             _ => None,

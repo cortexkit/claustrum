@@ -1814,7 +1814,8 @@ fn help_verb(verb: &str) -> String {
              NOTES\n\
              Vault health + per-credential inventory (no secrets) — run this when the health\n\
              table says degraded. Shows provider login conditions and links when set.\n\
-              Long-lived local logins with a stored end date show when the token ends (UTC).\n\
+              Local logins that the vault can't renew show when the token ends (UTC).\n\
+              Once it has ended, the row names the command to sign in again.\n\
                Shows the safety settings recorded in the store, not the settings file.\n\
                JSON includes secrets_sync: false when saved keys and secrets sync is off.\n\
                Reads the running daemon when one is up, otherwise the offline store.\n\
@@ -1840,7 +1841,7 @@ fn help_verb(verb: &str) -> String {
              condition: an object with reason, since_ms and, when there is one,\n\
              action_url; other rows omit it. The human table also shows conditions\n\
              on shared copies.\n\
-             A long-lived local login with a stored end date carries token_ends_at_ms\n\
+             A local login that the vault can't renew carries token_ends_at_ms\n\
              in JSON. The human table prints the token's end date in UTC.\n\
              auth_method is apikey, chatgpt, antigravity, oauth or gateway, and null when the\n\
              credential has no subscription or API plane. plan_tier and plan_tier_source\n\
@@ -2460,6 +2461,8 @@ fn help_verb(verb: &str) -> String {
              Expiry alone is normal for an active record that can refresh on the next read.\n\
              If a record needs a refresh but its adapter cannot use the stored material,\n\
              the report says 'unsupported refresh configuration'.\n\
+             A login that can't be renewed shows its end date and, after it, the\n\
+             command to sign in again.\n\
              \n\
              Safe while the daemon runs: read-only, takes no lease, writes nothing.\n\
              \n\

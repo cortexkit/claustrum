@@ -2002,6 +2002,20 @@ impl credentials_core::refresh_adapters::RefreshAdapter for FakeProvider {
         &self.name
     }
 
+    /// As the provider's own adapter decides, so that a one-year Claude token isn't renewed.
+    fn renewal(
+        &self,
+        credential: &credentials_core::oauth::OAuthCredential,
+    ) -> credentials_core::refresh_adapters::Renewal {
+        credentials_core::refresh_adapters::registered_refresh_adapters(Default::default())
+            .iter()
+            .find(|adapter| adapter.name() == self.name)
+            .map_or(
+                credentials_core::refresh_adapters::Renewal::Renewable,
+                |adapter| adapter.renewal(credential),
+            )
+    }
+
     async fn refresh(
         &self,
         _credential: &credentials_core::oauth::OAuthCredential,

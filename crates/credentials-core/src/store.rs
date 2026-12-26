@@ -594,7 +594,7 @@ pub struct RecordMeta {
     pub provider_ids: Vec<String>,
     /// Operator-asserted subscription tier, unknown when absent.
     pub plan_tier: Option<String>,
-    /// End date of the current non-refreshing Anthropic OAuth token, if recorded.
+    /// End date of a login that the vault can't renew, if known.
     pub token_ends_at_ms: Option<i64>,
     /// A GitHub App created by `ck auth github-app create` whose installation GitHub
     /// has not confirmed yet; only operator inventory shows it.

@@ -164,9 +164,57 @@ route after a verified `route_busy` refusal, until its start deadline.
 notices), `Ended` (STREAM_END after notices), `TransportLost(error)` (including
 `route_closed`), `Unsupported` (`unknown_method`, so poll), and `Stopped`.
 `InvalidNotice` and `InvalidResponse(error)` are typed protocol failures. A
-zero-notice STREAM_END confirms `list_scoped` once with the same token: a refusal
-is terminal, success is `NotAccepting` (retry only after caller backoff/reconnect).
-Raw Response refusals are decoded directly, without that confirming read.
+refusal is decoded from the vault's final reply. An ending before the first notice can be
+unclear: a STREAM_END, or `not_found`, which a vault without room for another watch also
+answers. Only then the client confirms with `list_scoped` once, with the same token: a
+refusal is `Refused`, success is `NotAccepting`.
+
+`outcome.next_action()` says what to do after an ending. It judges a refusal by its class:
+`Transient`, such as `grant_revocations_pending`, passes by itself within seconds and gives
+`RetryLater`; `Permanent` and `AuthRequired` give `Stop`. The error stays readable in the
+outcome. `WatchAction::after_refusal(&error)` answers the same for a refused `list_scoped`.
+
+```rust,no_run
+use cortexkit_claustrum_client::{
+    ClaustrumCredentialResolver, CredentialResolver, CredentialResolverError, WatchAction,
+};
+
+async fn follow(
+    resolver: &ClaustrumCredentialResolver,
+    pause: impl AsyncFn(),
+    poll: impl AsyncFn() -> Result<(), CredentialResolverError>,
+) -> Result<(), CredentialResolverError> {
+    loop {
+        match watch_once(resolver).await {
+            Ok(WatchAction::ResubscribeAndReread | WatchAction::ReconnectAndReread) => {}
+            Ok(WatchAction::RetryLater) => pause().await,
+            Ok(WatchAction::Fallback) => return poll().await,
+            Ok(_) => return Ok(()),
+            // The list or the start of the watch failed.
+            Err(error) => match WatchAction::after_refusal(&error) {
+                WatchAction::RetryLater => pause().await,
+                _ => return Err(error),
+            },
+        }
+    }
+}
+
+async fn watch_once(
+    resolver: &ClaustrumCredentialResolver,
+) -> Result<WatchAction, CredentialResolverError> {
+    let _listing = resolver.list_scoped().await?; // read on every start, then use it
+    let mut watch = resolver.watch_scoped(None).await?;
+    while let Some(_notice) = watch.next().await {
+        let _listing = resolver.list_scoped().await?;
+    }
+    let outcome = watch.closed().await;
+    let action = outcome.next_action();
+    if action == WatchAction::Stop {
+        eprintln!("the watch is over: {outcome:?}");
+    }
+    Ok(action)
+}
+```
 
 ### Reusing an existing SubcConsumer
 
@@ -192,14 +240,15 @@ Call `opened()` for every new subscription, then feed each decoded notice to
 | Subscription closes after notices | `ResubscribeAndReread` once; duplicate close observations return `Stop`. |
 | Subscription closes with zero notices | `ReadListOnce`, never re-subscribe blindly. |
 | Confirming list succeeds | `list_result(true)` → `RetryLater`; caller supplies backoff/reconnect. |
-| Confirming list refuses | `list_result(false)` → `Stop`. |
+| Confirming list refuses | `refusal(&error)` → `RetryLater` for a `Transient` error, otherwise `Stop`. |
 | Route lost (including `route_closed`) | `route_lost()` → `ReconnectAndReread`; duplicate loss after closure → `Stop`. |
 | `unknown_method` | `unknown_method()` → named `Fallback` (keep polling). |
-| A visible Response refusal | `refused()` → `Stop`. |
+| A visible Response refusal | `refusal(&error)` → `RetryLater` for a `Transient` error, otherwise `Stop`. `not_found` with zero notices → `ReadListOnce`, because a vault without room for another watch answers it too. |
+| A refusal that you know is final | `refused()` or `list_result(false)` → `Stop`. |
 | Notice after closure | `Stop`. |
 
-For an SDK that erases terminal Response bodies, feed a successful `closed()` to
-`tracker.closed()`. A revoked mid-watch enrollment first returns
+`Subscription::ended()` of `subc-client-rs` keeps the vault's final reply; its `closed()`
+drops it. If you can only see that the watch closed, feed that to `tracker.closed()`. A revoked mid-watch enrollment first returns
 `ResubscribeAndReread`; on the new zero-notice watch, `ReadListOnce` discovers the
 terminal refusal. Never loop after that zero-notice close. For each close after
 notices, perform at most one re-read/re-subscribe action, then call `opened()`.
@@ -215,10 +264,16 @@ while let Some(bytes) = subscription.events().recv().await {
     // Execute action with the same consumer; acknowledge completed reads above.
     apply_watch_action(action).await?;
 }
-let action = match subscription.closed().await {
-    Ok(()) => tracker.closed(),
-    Err(error) if error.code() == Some("unknown_method") => tracker.unknown_method(),
-    Err(_) => tracker.route_lost(),
+let action = match subscription.ended().await {
+    SubscriptionEnd::Response(body) => {
+        match decode_list_scoped_reply(serde_json::from_slice(&body)?) {
+            Err(error) => tracker.refusal(&error),
+            Ok(_) => WatchAction::Stop, // the vault never ends a watch with a listing
+        }
+    }
+    SubscriptionEnd::StreamEnd => tracker.closed(),
+    SubscriptionEnd::Error(body) if body.code == "unknown_method" => tracker.unknown_method(),
+    _ => tracker.route_lost(),
 };
 apply_watch_action(action).await?;
 ```

@@ -1071,6 +1071,18 @@ pub fn login_provider(key: &str) -> Option<&'static LoginProvider> {
     LOGIN_PROVIDERS.iter().find(|entry| entry.key == key)
 }
 
+/// The login entry that a credential id names: its default id, alone or with more after a
+/// colon (an account, a label).
+pub fn login_provider_for_id(id: &str) -> Option<&'static LoginProvider> {
+    LOGIN_PROVIDERS
+        .iter()
+        .filter(|entry| {
+            id.strip_prefix(entry.default_id)
+                .is_some_and(|rest| rest.is_empty() || rest.starts_with(':'))
+        })
+        .max_by_key(|entry| entry.default_id.len())
+}
+
 /// A login without a catalogued receiving host has no host fact to serve.
 pub fn login_hosts(id: &str, adapter: &str) -> Option<&'static [&'static str]> {
     LOGIN_PROVIDERS

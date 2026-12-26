@@ -34,22 +34,27 @@ impl EncryptedStore {
             }
             let schema = read_schema_version(&tx)?;
             let install_pending = super::github_app_store::install_pending_column(schema);
-            // An MCP login that can't be renewed and has ended needs a new sign-in, even if
-            // no program has read it since.
             let (resource, token_end) = (mcp_resource_column(schema), token_ends_at_column(schema));
             let mut stmt = tx.prepare(&format!(
-                "SELECT CASE WHEN state <> 'active' AND length(CAST(credential_id AS BLOB)) <= ?1 \
-                  THEN credential_id END, state FROM (SELECT credential_id, \
-                    CASE WHEN state = 'active' AND {resource} IS NOT NULL AND {token_end} <= ?2 \
-                    THEN 'needs_reauth' ELSE state END AS state \
+                "SELECT CASE WHEN (state <> 'active' OR ended) \
+                  AND length(CAST(credential_id AS BLOB)) <= ?1 THEN credential_id END, \
+                  state, COALESCE(ended, 0), mcp FROM (SELECT credential_id, state, \
+                    {token_end} <= ?2 AS ended, {resource} IS NOT NULL AS mcp \
                   FROM credentials WHERE {install_pending} = 0) ORDER BY credential_id",
             ))?;
             let mut rows =
                 stmt.query(rusqlite::params![super::sql_i64(MAX_LISTED_ID_BYTES)?, now])?;
             while let Some(row) = rows.next()? {
                 let id: Option<String> = row.get(0)?;
-                let state: String = row.get(1)?;
-                summary.add_record(id.as_deref(), RecordState::from_str(&state));
+                let mut state = RecordState::from_str(&row.get::<_, String>(1)?);
+                // Such a login needs a new sign-in even if no program has read it since.
+                if state == RecordState::Active
+                    && row.get::<_, bool>(2)?
+                    && crate::health::stops_at_its_end(id.as_deref(), row.get(3)?)
+                {
+                    state = RecordState::NeedsReauth;
+                }
+                summary.add_record(id.as_deref(), state);
             }
             if schema >= TOKEN_END_SCHEMA_VERSION {
                 collect_ending_tokens(&tx, schema, now, &mut summary)?;
@@ -69,8 +74,9 @@ impl EncryptedStore {
     }
 }
 
-/// Collect the Claude tokens that end soon. An MCP server decides how long its tokens
-/// last, often only hours, so a warning in advance would always be on.
+/// Collect the Claude tokens that end soon. The other logins with an end get no warning in
+/// advance: an MCP server's tokens often last only hours, and a DigitalOcean login about a
+/// month, so it would always be on. Their end date is in the credential's own row.
 fn collect_ending_tokens(
     conn: &rusqlite::Connection,
     schema: u32,
@@ -93,7 +99,9 @@ fn collect_ending_tokens(
     ])?;
     while let Some(row) = rows.next()? {
         let id: Option<String> = row.get(0)?;
-        summary.add_token_end(id.as_deref(), row.get(1)?, now_ms);
+        if !crate::health::stops_at_its_end(id.as_deref(), false) {
+            summary.add_token_end(id.as_deref(), row.get(1)?, now_ms);
+        }
     }
     Ok(())
 }
@@ -297,10 +305,7 @@ pub(super) fn write_token_end_tx(
     id: &str,
     sealed: &VaultRecord,
 ) -> rusqlite::Result<()> {
-    if let Some(ends_at_ms) = sealed
-        .expires_at_ms
-        .filter(|_| sealed.ends_without_renewal())
-    {
+    if let Some(ends_at_ms) = known_end(sealed) {
         if read_schema_version(tx)? >= TOKEN_END_SCHEMA_VERSION {
             tx.execute(
                 "INSERT INTO credential_token_ends (credential_id, incarnation, record_version, ends_at_ms) \
@@ -314,6 +319,94 @@ pub(super) fn write_token_end_tx(
         delete_token_end_tx(tx, id)?;
     }
     Ok(())
+}
+
+/// The end of a login that the vault can't renew, as its provider's adapter decides.
+fn known_end(record: &VaultRecord) -> Option<i64> {
+    crate::refresh_adapters::record_renewal(record)?.ends_at_ms()
+}
+
+/// Which rule the vault has filled in missing end dates by. Raise [`TOKEN_ENDS_RULE`] when
+/// an adapter starts to give an end to logins that had none.
+pub(super) const TOKEN_ENDS_FILLED_SETTING: &str = "token_ends.filled";
+pub(super) const TOKEN_ENDS_RULE: &str = "1";
+
+impl EncryptedStore {
+    /// Give logins that were stored before the vault kept end dates their date, and return
+    /// how many got one. Every later write of a login stores its date by itself, so this
+    /// opens the records once: the next start finds the note that it is done.
+    ///
+    /// Only a sealed record says whether its login has an end. A record that can't be opened
+    /// is left as it is and doesn't stop the others.
+    pub fn fill_in_token_ends(&self) -> Result<usize, StoreOpError> {
+        let candidates: Option<Vec<String>> = self.store.with_read(|conn| {
+            let filled = super::federation_store::read_setting(conn, TOKEN_ENDS_FILLED_SETTING)?;
+            if filled.as_deref() == Some(TOKEN_ENDS_RULE) {
+                return Ok(None);
+            }
+            let token_end = token_ends_at_column(read_schema_version(conn)?);
+            // An API key never has an end that a provider set.
+            let mut stmt = conn.prepare(&format!(
+                "SELECT credential_id FROM credentials WHERE state <> 'corrupt' \
+                   AND credential_id NOT GLOB 'apikey:*' AND {token_end} IS NULL \
+                 ORDER BY credential_id"
+            ))?;
+            let ids = stmt
+                .query_map([], |row| row.get(0))?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            Ok(Some(ids))
+        })?;
+        let Some(candidates) = candidates else {
+            return Ok(0);
+        };
+        // One short read per record, so that programs asking meanwhile don't wait for all.
+        let mut found = Vec::new();
+        for id in candidates {
+            let row: Option<(String, u64, Vec<u8>)> = self.store.with_read(|conn| {
+                conn.query_row(
+                    "SELECT incarnation, record_version, envelope FROM credentials \
+                     WHERE credential_id = ?1",
+                    [&id],
+                    |row| Ok((row.get(0)?, get_sql_uint(row, 1)?, row.get(2)?)),
+                )
+                .optional()
+            })?;
+            let Some((incarnation, version, blob)) = row else {
+                continue;
+            };
+            let binding = RecordBinding {
+                credential_id: &id,
+                record_version: version,
+            };
+            let ends_at_ms = open_credential_envelope(&self.key, &blob, &binding)
+                .ok()
+                .and_then(|plain| VaultRecord::decode(&plain).ok())
+                .and_then(|record| known_end(&record));
+            if let Some(ends_at_ms) = ends_at_ms {
+                found.push((id, incarnation, version, ends_at_ms));
+            }
+        }
+        Ok(self.fenced_write(|tx| {
+            let mut stored = 0;
+            for (id, incarnation, version, ends_at_ms) in found {
+                // A write since the look above has stored the date of the newer record.
+                stored += tx.execute(
+                    "INSERT INTO credential_token_ends (credential_id, incarnation, record_version, ends_at_ms) \
+                     SELECT credential_id, incarnation, record_version, ?4 FROM credentials \
+                     WHERE credential_id = ?1 AND incarnation = ?2 AND record_version = ?3 \
+                     ON CONFLICT(credential_id) DO UPDATE SET incarnation = excluded.incarnation, \
+                        record_version = excluded.record_version, ends_at_ms = excluded.ends_at_ms",
+                    rusqlite::params![id, incarnation, sql_i64(version)?, ends_at_ms],
+                )?;
+            }
+            super::federation_store::write_setting_tx(
+                tx,
+                TOKEN_ENDS_FILLED_SETTING,
+                TOKEN_ENDS_RULE,
+            )?;
+            Ok(stored)
+        })?)
+    }
 }
 
 pub(super) fn delete_token_end_tx(

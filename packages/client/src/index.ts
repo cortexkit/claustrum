@@ -38,7 +38,9 @@ export {
 } from './wire.js'
 export {
   ScopedWatchError,
+  scopedWatchNext,
   type ScopedWatch,
+  type ScopedWatchNext,
   type ScopedWatchNotice,
   type ScopedWatchOptions,
   type ScopedWatchOutcome,

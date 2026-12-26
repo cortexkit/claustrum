@@ -448,7 +448,10 @@ export class ClaustrumClient {
     return decodeScopedInventory(response, this.#logger)
   }
 
-  /** One watch on a dedicated route. Reopen/reconnect policy belongs to the caller. */
+  /**
+   * One watch on a dedicated route. It never reopens or reconnects by itself: after it has
+   * ended, `scopedWatchNext(outcome)` says what the caller does.
+   */
   watchScoped(onNotice: (notice: ScopedWatchNotice) => void, options: ScopedWatchOptions = {}): ScopedWatch {
     const client = this.#client
     // Read the token only once: a caller may change its options for the next watch, or supply the
@@ -460,7 +463,7 @@ export class ClaustrumClient {
         enrollmentToken === undefined ? {} : { enrollment_token: enrollmentToken },
         { identity: this.#identity, consumerIdentity: null })
       return decodeScopedInventory(response, this.#logger)
-    })
+    }, this.#logger)
   }
 
   /** Request a policy-narrowed token without retrying or falling back to a broad token. */
@@ -828,7 +831,9 @@ export interface ScopedInventoryRow {
   readonly planTierObservedAtMs?: number
   /** Operator's effective start; fall back to planTierObservedAtMs when absent. */
   readonly planTierSinceMs?: number
-  /** End of a local long-lived token in Unix milliseconds, when known and visible.
+  /** End of a local login that the vault can't renew, in Unix milliseconds, when known and
+   * visible: a one-year Claude token, a Devin or DigitalOcean login, or an MCP login without a
+   * refresh token. After it, only a Claude token may still be served.
    * Values outside JavaScript's safe integer range may be rounded. */
   readonly tokenEndsAtMs?: number
   /** When a person's sign-in was last saved on the vault's computer, in Unix milliseconds.

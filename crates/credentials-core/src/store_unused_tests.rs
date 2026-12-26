@@ -40,6 +40,7 @@ impl Vault {
             .learn_federation_self_member_if_unset("fed-computer:00112233445566778899aabbccddeeff")
             .unwrap();
         store.write_grants_compatibility_setting().unwrap();
+        store.fill_in_token_ends().unwrap();
         drop(store);
         vault
     }

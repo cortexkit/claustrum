@@ -35,6 +35,7 @@ use crate::envelope::{open as envelope_open, RecordBinding};
 use crate::key::{KeyId, MasterKey};
 use crate::oauth::OAuthCredential;
 use crate::record::{CredentialKind, VaultRecord};
+use crate::refresh_adapters::{record_renewal, Renewal};
 use rusqlite::{Connection, OpenFlags, OptionalExtension};
 use std::path::Path;
 
@@ -100,6 +101,10 @@ pub enum Usability {
     /// OAuth with material the engine can serve or refresh from. `expires_at_ms` is
     /// carried for display; expiry alone is harmless when refresh is possible.
     Serviceable { expires_at_ms: Option<i64> },
+    /// A sign-in that the vault can't renew and that is over at a known time: from then on,
+    /// or once the provider has refused it, the person signs in again. Only logins that last
+    /// for weeks or more: one with an MCP server often lasts hours, and stays `Serviceable`.
+    SignInEnds { ends_at_ms: i64 },
     /// Neither a usable access token nor refresh material: cannot serve, cannot
     /// recover on its own, and needs an operator login.
     Stranded,
@@ -294,7 +299,6 @@ pub fn scan(conn: &Connection, key: &MasterKey) -> Result<Vec<RecordUsability>, 
 
     let mut out = Vec::new();
     let now_ms = chrono::Utc::now().timestamp_millis();
-    let registry = crate::refresh_adapters::registered_refresh_adapters(Default::default());
     for row in rows {
         let (id, version, state, blob, written_at_ms) =
             row.map_err(|e| ScanError::Read(e.to_string()))?;
@@ -344,17 +348,22 @@ pub fn scan(conn: &Connection, key: &MasterKey) -> Result<Vec<RecordUsability>, 
         };
 
         let oauth = record.oauth.as_ref();
-        let refresh_supported = record.is_refreshable()
-            && !record.is_long_lived()
-            && registry.iter().any(|adapter| {
-                record.refresh_adapter.as_deref() == Some(adapter.name())
-                    && oauth.is_some_and(|oauth| adapter.can_refresh_credential(oauth))
-            });
+        let renewal = record_renewal(&record);
+        let refresh_supported = renewal == Some(Renewal::Renewable);
+        let has_token = oauth.is_some_and(|oauth| !oauth.access_token.expose().is_empty());
+        let sign_in_end = match renewal {
+            Some(Renewal::SignInAgainAt(end)) if has_token && record.resource.is_none() => {
+                Some(end)
+            }
+            _ => None,
+        };
         let unsupported_configuration = !refresh_supported
             && oauth.is_some_and(|oauth| {
                 !usable_access(oauth, now_ms) && !oauth.refresh_token.expose().is_empty()
             });
-        let usability = if unsupported_configuration {
+        let usability = if let Some(ends_at_ms) = sign_in_end {
+            Usability::SignInEnds { ends_at_ms }
+        } else if unsupported_configuration {
             Usability::UnsupportedRefreshConfiguration
         } else if !is_serviceable_at(oauth, refresh_supported, now_ms) {
             Usability::Stranded

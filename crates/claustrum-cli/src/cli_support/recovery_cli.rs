@@ -279,6 +279,9 @@ pub(super) fn help_text(verb: &str) -> &'static str {
             Without --data-dir, this is the usual vault of this computer. If\n\
             that vault opens with its own key, it is left as it is. With --data-dir, it\n\
             is a vault that you restored to another folder.\n\n\
+            --from-backup can't finish yet: it needs a stopped vault, and Backup and\n\
+            Restore needs a running one. A vault folder that you have, from a disk backup\n\
+            or another computer, opens with ck auth recover --data-dir <folder>.\n\n\
             --from-backup needs Backup and Restore with private restore support. It puts the\n\
             vault into --data-dir or the default vault directory. A vault there that\n\
             never held anything moves aside by itself. One that holds something stays,\n\

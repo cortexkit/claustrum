@@ -515,6 +515,119 @@ fn listing_keeps_version_and_end_together_across_a_replacement() {
     );
 }
 
+/// A login of a provider that never renews, as its own sign-in stores it: Devin's one token
+/// is saved as both halves, DigitalOcean's has no second one.
+fn login_without_renewal(adapter: &str, ends_at_ms: i64) -> VaultRecord {
+    let mut record = long_lived_record(ends_at_ms);
+    record.refresh_adapter = Some(adapter.into());
+    if adapter == "devin" {
+        let oauth = record.oauth.as_mut().unwrap();
+        oauth.refresh_token = oauth.access_token.clone();
+    }
+    record
+}
+
+#[test]
+fn a_login_that_cannot_be_renewed_needs_a_sign_in_from_its_end_and_not_before() {
+    use crate::health::{VaultHealth, VaultHealthStatus};
+
+    for (adapter, id) in [
+        ("devin", "oauth:devin"),
+        ("digitalocean", "oauth:digitalocean:work"),
+    ] {
+        let (_root, store) = tmp_store(59);
+        store.create(id, &login_without_renewal(adapter, END)).unwrap();
+        assert_eq!(store.meta(id).unwrap().token_ends_at_ms, Some(END), "{id}");
+
+        let before = store.health_snapshot_at(END - 1);
+        assert_eq!(before.status, VaultHealthStatus::Ok, "{id}");
+        assert_eq!((before.active, before.token_ends_soon), (1, 0), "{id}");
+        for now in [END, END + 1] {
+            let ended = store.health_snapshot_at(now);
+            assert_eq!(ended.status, VaultHealthStatus::Degraded, "{id}");
+            assert_eq!((ended.active, ended.token_ends_soon), (0, 0), "{id}");
+            assert_eq!(ended.needs_reauth_ids, [id]);
+            assert_eq!(ended.earliest_token_end, None, "{id}");
+        }
+        // Health changes nothing: the row itself waits for a read.
+        assert_eq!(store.meta(id).unwrap().state, RecordState::Active);
+        // The status report counts from the listed rows and must agree.
+        let rows = store.list_meta().unwrap();
+        let status = VaultHealth::summarize(&rows, 0, false);
+        assert_eq!((status.active, status.token_ends_soon), (1, 0), "{id}");
+    }
+}
+
+#[test]
+fn a_login_that_is_renewed_gets_no_end_date_and_no_warning_shortly_before_its_token_ends() {
+    use crate::health::VaultHealthStatus;
+
+    let (_root, store) = tmp_store(59);
+    let mut record = oauth_record();
+    record.expires_at_ms = Some(END);
+    record.oauth.as_mut().unwrap().expires_at_ms = Some(END);
+    store.create(ID, &record).unwrap();
+    assert_eq!(stored_end(&store), None);
+    for now in [END - 1, END, END + 1] {
+        let health = store.health_snapshot_at(now);
+        assert_eq!(health.status, VaultHealthStatus::Ok);
+        assert_eq!((health.active, health.token_ends_soon), (1, 0));
+    }
+}
+
+#[test]
+fn logins_stored_before_the_vault_kept_end_dates_get_theirs_once() {
+    use crate::store::CREDENTIAL_OPEN_COUNT;
+
+    let (_root, store) = tmp_store(59);
+    let mut mcp = login_without_renewal("mcp", END + 3);
+    mcp.resource = Some("https://mcp.example.test/mcp".into());
+    let logins = [
+        ("oauth:anthropic:year", long_lived_record(END), Some(END)),
+        ("oauth:devin", login_without_renewal("devin", END + 1), Some(END + 1)),
+        (
+            "oauth:digitalocean",
+            login_without_renewal("digitalocean", END + 2),
+            Some(END + 2),
+        ),
+        ("oauth:mcp:mcp.example.test", mcp, Some(END + 3)),
+        ("oauth:anthropic:renewed", oauth_record(), None),
+        ("oauth:devin:damaged", login_without_renewal("devin", END), None),
+    ];
+    for (id, record, _) in &logins {
+        store.create(id, record).unwrap();
+    }
+    store
+        .with_raw_conn(|conn| {
+            conn.execute_batch(
+                "DELETE FROM credential_token_ends;
+                 UPDATE credentials SET envelope = x'00' WHERE credential_id = 'oauth:devin:damaged';",
+            )
+        })
+        .unwrap();
+    let version = |id: &str| store.meta(id).unwrap().record_version;
+    let audit = store.read_audit(None).unwrap().len();
+
+    assert_eq!(store.fill_in_token_ends().unwrap(), 4);
+    for (id, _, end) in &logins {
+        assert_eq!(store.meta(id).unwrap().token_ends_at_ms, *end, "{id}");
+        assert_eq!(version(id), 1, "{id}");
+    }
+    // The record that can't be opened stays as it was; only a read quarantines it.
+    assert_eq!(
+        store.meta("oauth:devin:damaged").unwrap().state,
+        RecordState::Active
+    );
+    assert_eq!(store.read_audit(None).unwrap().len(), audit);
+
+    // The next start opens nothing, although two of the logins still have no date.
+    let opened = CREDENTIAL_OPEN_COUNT.get();
+    let writes = store.subscribe_writes();
+    assert_eq!(store.fill_in_token_ends().unwrap(), 0);
+    assert_eq!(CREDENTIAL_OPEN_COUNT.get(), opened);
+    assert!(!writes.has_changed().unwrap());
+}
+
 #[test]
 fn migration_59_creates_only_the_end_table_and_does_not_backfill() {
     let (root, sqlite) = super::super::taxonomy_tests::sqlite("token-end-upgrade", 59);

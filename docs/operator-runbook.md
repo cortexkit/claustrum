@@ -1941,6 +1941,8 @@ card shows the computer, the plugin's names and display name, and every grant th
 change writes. The wire details are in
 [the wire contract](wire-contract-v1.md#20a-desktop-access-approvals-operatorrequest-operatorrequest_status-accessapprove).
 
+If Approvals goes back to an earlier copy of its store (`ck upgrade --undo` or a restored backup), the vault sends its open approval cards again by itself once Approvals runs; you need to do nothing.
+
 Limits to know:
 
 - **Only `read` and `list` grants**, with an `exact` or `category` selector, can be

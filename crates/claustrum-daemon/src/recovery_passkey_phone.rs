@@ -24,7 +24,7 @@ use serde_json::{json, Value};
 use tokio::{sync::Notify, time::Instant as OpDeadline};
 
 use crate::{
-    access_cingulate::Cingulate,
+    access_cingulate::{card_check::CardCheck, Cingulate},
     admin_surface::{refused, AdminOutcome, PhoneRecoveryAdmin},
     federation::{self, Lookup, OutboundClient},
     recovery_passkey_route as passkey_file,
@@ -519,6 +519,7 @@ pub(crate) struct PhoneRequests {
     wake: Arc<Notify>,
     pub(crate) answers_lock: tokio::sync::Mutex<()>,
     pub(crate) proposal_filing_lock: tokio::sync::Mutex<()>,
+    pub(crate) card_check: tokio::sync::Mutex<CardCheck>,
 }
 
 impl fmt::Debug for PhoneRequests {
@@ -545,6 +546,7 @@ impl PhoneRequests {
             wake: Arc::default(),
             answers_lock: tokio::sync::Mutex::default(),
             proposal_filing_lock: tokio::sync::Mutex::default(),
+            card_check: tokio::sync::Mutex::default(),
         }
     }
 

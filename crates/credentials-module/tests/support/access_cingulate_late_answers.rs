@@ -310,6 +310,32 @@ async fn an_answer_returned_by_detach_counts_once_beside_the_feed() {
     assert_eq!(detach_calls(&t.f), [card_id(&body)]);
 }
 
+/// The vault tells Approvals once for each card that no program waits for its answer. When
+/// Approvals has lost the card, it has lost that too, so the new card needs the call again.
+#[tokio::test(start_paused = true)]
+async fn a_card_that_was_lost_and_filed_again_is_detached_again() {
+    let mut t = Answers::with_detach().await;
+    let has_card = |id: &Value| Reply::Ok(json!({"elicitation_id":id, "state":"pending"}));
+    t.f.answer(
+        "consent.get",
+        Reply::Handler(Responder(Arc::new(move |params| {
+            let reply = has_card(&params["elicitation_id"]);
+            Box::pin(async move { reply })
+        }))),
+    );
+    let card = card_id(&t.file(&fleet_agent_card_head("H", 1), "scope", t.now).await);
+    t.pass_after(30 * SECOND).await;
+    assert_eq!(detach_calls(&t.f), std::slice::from_ref(&card));
+
+    t.f.answer(
+        "consent.get",
+        Reply::RouteRefusal("elicitation_not_owner".into()),
+    );
+    t.pass_after(10 * SECOND).await;
+    assert_eq!(t.filings(), 2);
+    assert_eq!(detach_calls(&t.f), [card.clone(), card]);
+}
+
 #[tokio::test(start_paused = true)]
 async fn an_expired_card_is_not_detached() {
     let mut t = Answers::with_detach().await;

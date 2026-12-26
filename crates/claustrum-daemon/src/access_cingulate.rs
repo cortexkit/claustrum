@@ -29,6 +29,8 @@ use crate::{
 
 #[path = "access_cingulate_agent_cards.rs"]
 mod agent_cards;
+#[path = "access_cingulate_card_check.rs"]
+pub(crate) mod card_check;
 #[path = "access_cingulate_join.rs"]
 pub(crate) mod join;
 // The module tests below drive the store directly with the wall clock.
@@ -144,6 +146,9 @@ impl<'a> Cingulate<'a> {
         filing.complete(result.map(|card| card.elicitation_id), deadline)
     }
 
+    /// One page of answers after `since`. An empty last page may have a cursor behind
+    /// `since`: Approvals then went back to an earlier copy of its store, and the vault goes
+    /// on from there.
     async fn answers(&self, since: i64) -> Option<AnswersPage> {
         let page: AnswersPage = self
             .call("consent.answers", json!({"since": since}))
@@ -151,8 +156,7 @@ impl<'a> Cingulate<'a> {
         if page
             .continuation
             .is_some_and(|next| next != page.cursor || next <= since)
-            || page.cursor < since
-            || (page.cursor == since && !page.records.is_empty())
+            || (page.cursor <= since && !page.records.is_empty())
         {
             return None;
         }
@@ -284,6 +288,18 @@ pub(crate) async fn file_bot_grant_proposal(
     deadline: Instant,
 ) -> Result<(), BotGrantProposalError> {
     phone.wake().notify_one();
+    send_bot_grant_proposal(store, outbound, phone, proposal, deadline).await
+}
+
+/// [`file_bot_grant_proposal`] without waking the background task that runs [`run_pass`]. A
+/// pass that woke its own task would be followed by the next one without a pause.
+async fn send_bot_grant_proposal(
+    store: &Arc<EncryptedStore>,
+    outbound: &OutboundClient,
+    phone: &Arc<PhoneRequests>,
+    proposal: &mut BotGrantProposal,
+    deadline: Instant,
+) -> Result<(), BotGrantProposalError> {
     // Serialize attempts so a retry reads the feed after, not during, the previous request.
     let Ok(_filing) = tokio::time::timeout_at(deadline, phone.proposal_filing_lock.lock()).await
     else {
@@ -829,6 +845,9 @@ pub(crate) async fn run_pass(
 ) -> bool {
     phone.advance();
     let caught_up = read_feed(cingulate, store, phone, acknowledged).await == Some(true);
+    if caught_up {
+        card_check::run(cingulate, store, phone, acknowledged).await;
+    }
     agent_cards::run_pass(cingulate, store, phone, acknowledged, caught_up).await;
     file_switch_card(cingulate, store, phone, acknowledged, caught_up).await;
     // Every clock here is the wall clock outside tests; recorded samples fix it. Each

@@ -243,39 +243,45 @@ fn a_lost_login_is_named_for_just_under_ninety_days() {
     assert!(store.lost_logins(last + 1).unwrap().is_empty());
 }
 
-/// Removing the id drops the notice. A login that has the id by now is never touched by that.
+/// Both ways take only the notice. A login that has the id by now stays.
 #[test]
 fn a_lost_login_that_nobody_wants_back_can_be_dropped() {
     let (_root, store) = rig("lost-logins-dropped", 65);
     let other = "oauth:anthropic:work";
     let both = [LOGIN, other].map(|id| row(id, RemoteHomeState::Active));
     share(&store, STUDIO, &both);
-    assert!(!store.forget_lost_login(LOGIN).unwrap());
+    assert!(!store.drop_lost_login(LOGIN).unwrap());
     store.remove_hub_login_home_audited(STUDIO, None).unwrap();
 
+    let run = |op| apply(&store, op, "fixture", ApprovalContext::Exempt);
     let remove = |id: &str| {
-        crate::admin_ops::apply(
-            &store,
-            crate::AdminOpBody::Remove {
-                v: 1,
-                id: id.into(),
-                items: None,
-            },
-            "fixture",
-            crate::admin_approval::ApprovalContext::Exempt,
-        )
+        run(AdminOpBody::Remove {
+            v: ADMIN_OP_SCHEMA_V1,
+            id: id.into(),
+            items: None,
+        })
+    };
+    let drop_line = |id: &str| {
+        run(AdminOpBody::LostLoginDrop {
+            v: ADMIN_OP_SCHEMA_V1,
+            credential_id: id.into(),
+        })
     };
     let tip = store.audit_tip().unwrap();
-    assert_eq!(
-        remove(LOGIN).unwrap(),
-        crate::admin_ops::forgotten_lost_login_reply()
-    );
+    assert_eq!(remove(LOGIN).unwrap()["lost_login"], true);
     assert_eq!(lost_ids(&store), [other]);
-    assert_eq!(store.audit_tip().unwrap(), tip);
     assert!(matches!(remove(LOGIN), Err(StoreOpError::NotFound)));
+    assert_eq!(
+        drop_line(other).unwrap(),
+        serde_json::json!({ "dropped": true })
+    );
+    assert_eq!(lost_ids(&store), Vec::<String>::new());
+    assert_eq!(store.audit_tip().unwrap(), tip);
 
+    share(&store, STUDIO, &both);
+    store.remove_hub_login_home_audited(STUDIO, None).unwrap();
     store.create(other, &api_record()).unwrap();
-    assert!(!store.forget_lost_login(other).unwrap());
+    assert!(matches!(drop_line(other), Err(StoreOpError::NotFound)));
     assert!(store.meta(other).is_ok());
 }
 

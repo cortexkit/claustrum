@@ -344,7 +344,7 @@ impl EncryptedStore {
     /// it back. `false` if there is nothing to tell under this id, or if a login has it now.
     ///
     /// It writes no audit row: only a notice goes, and the login itself went earlier.
-    pub fn forget_lost_login(&self, id: &str) -> Result<bool, StoreOpError> {
+    pub fn drop_lost_login(&self, id: &str) -> Result<bool, StoreOpError> {
         Ok(self.fenced_write(|tx| Ok(!id_in_use(tx, id)? && forget_lost_login_tx(tx, id)?))?)
     }
 }

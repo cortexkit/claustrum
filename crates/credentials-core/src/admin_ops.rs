@@ -588,6 +588,10 @@ pub enum AdminOpBody {
     },
     #[serde(rename = "admin.clear_condition")]
     ClearCondition { v: u32, credential_id: String },
+    /// Drop the notice about a login that went with its computer. Unlike `admin.remove`, it
+    /// never deletes a login, so it needs no question even if the login came back meanwhile.
+    #[serde(rename = "admin.lost_login_drop")]
+    LostLoginDrop { v: u32, credential_id: String },
     #[serde(rename = "admin.sync_resolve")]
     SyncResolve {
         v: u32,
@@ -1304,6 +1308,11 @@ impl std::fmt::Debug for AdminOpBody {
                 .field("v", v)
                 .field("credential_id", credential_id)
                 .finish(),
+            AdminOpBody::LostLoginDrop { v, credential_id } => f
+                .debug_struct("LostLoginDrop")
+                .field("v", v)
+                .field("credential_id", credential_id)
+                .finish(),
             AdminOpBody::SyncResolve { .. } => f.write_str("SyncResolve(..)"),
             AdminOpBody::SyncClearCondition { .. } => f.write_str("SyncClearCondition(..)"),
             AdminOpBody::Reclassify { v, force } => f
@@ -1602,6 +1611,7 @@ impl AdminOpBody {
             | AdminOpBody::SetChargeBasis { v, .. }
             | AdminOpBody::SetThisComputerOnly { v, .. }
             | AdminOpBody::ClearCondition { v, .. }
+            | AdminOpBody::LostLoginDrop { v, .. }
             | AdminOpBody::SyncResolve { v, .. }
             | AdminOpBody::SyncClearCondition { v, .. }
             | AdminOpBody::Reclassify { v, .. }
@@ -1771,6 +1781,7 @@ impl AdminOpBody {
             | AdminOpBody::GrantRevoke { .. }
             | AdminOpBody::Approval { .. }
             | AdminOpBody::ClearCondition { .. }
+            | AdminOpBody::LostLoginDrop { .. }
             | AdminOpBody::SyncResolve { .. }
             | AdminOpBody::SyncClearCondition { .. }
             | AdminOpBody::Status { .. } => ADMIN_OP_SCHEMA_V1,
@@ -1864,6 +1875,7 @@ impl AdminOpBody {
             | AdminOpBody::SetChargeBasis { credential_id: id, .. }
             | AdminOpBody::SetThisComputerOnly { credential_id: id, .. }
             | AdminOpBody::ClearCondition { credential_id: id, .. }
+            | AdminOpBody::LostLoginDrop { credential_id: id, .. }
             | AdminOpBody::SetProviders {
                 credential_id: id, ..
             }
@@ -2046,6 +2058,7 @@ impl AdminOpBody {
             AdminOpBody::SetChargeBasis { .. } => "admin.set_charge_basis",
             AdminOpBody::SetThisComputerOnly { .. } => "admin.set_this_computer_only",
             AdminOpBody::ClearCondition { .. } => "admin.clear_condition",
+            AdminOpBody::LostLoginDrop { .. } => "admin.lost_login_drop",
             AdminOpBody::SyncResolve { .. } => "admin.sync_resolve",
             AdminOpBody::SyncClearCondition { .. } => "admin.sync_clear_condition",
             AdminOpBody::Reclassify { .. } => "admin.reclassify",
@@ -2131,6 +2144,7 @@ impl AdminOpBody {
             | AdminOpBody::SetChargeBasis { .. }
             | AdminOpBody::SetThisComputerOnly { .. }
             | AdminOpBody::ClearCondition { .. }
+            | AdminOpBody::LostLoginDrop { .. }
             | AdminOpBody::SyncResolve { .. }
             | AdminOpBody::SyncClearCondition { .. }
             | AdminOpBody::Reclassify { .. }
@@ -2306,12 +2320,6 @@ pub fn apply_with_deposit_identity_and_flow_pins(
         ApplyRuntime::default(),
     )?;
     Ok((result, identity))
-}
-
-/// The answer to `admin.remove` for a login that went with its computer. There was no row
-/// left to remove, only the notice about it.
-pub fn forgotten_lost_login_reply() -> serde_json::Value {
-    serde_json::json!({ "removed": true, "handles_deleted": 0, "lost_login": true })
 }
 
 /// Apply a paired-device change: the row ops (`logout`, `remove`, `reactivate`,
@@ -3171,8 +3179,11 @@ fn apply_op(
                 fence,
             );
             let handles_deleted = match removed {
-                Err(StoreOpError::NotFound) if store.forget_lost_login(&id)? => {
-                    return Ok(forgotten_lost_login_reply());
+                // `ck auth remove` also takes an id away that is only listed as lost.
+                Err(StoreOpError::NotFound) if store.drop_lost_login(&id)? => {
+                    return Ok(serde_json::json!({
+                        "removed": true, "handles_deleted": 0, "lost_login": true,
+                    }));
                 }
                 removed => removed?,
             };
@@ -3404,6 +3415,12 @@ fn apply_op(
                 fence,
             )?;
             Ok(serde_json::json!({ "cleared": cleared }))
+        }
+        AdminOpBody::LostLoginDrop { credential_id, .. } => {
+            if !store.drop_lost_login(&credential_id)? {
+                return Err(StoreOpError::NotFound);
+            }
+            Ok(serde_json::json!({ "dropped": true }))
         }
         AdminOpBody::SyncResolve {
             id,
@@ -4995,6 +5012,15 @@ mod admin_schema_v2_tests {
             (
                 "ClearCondition",
                 AdminOpBody::ClearCondition {
+                    v: v1,
+                    credential_id: "id".into(),
+                },
+                v1,
+                Some("id"),
+            ),
+            (
+                "LostLoginDrop",
+                AdminOpBody::LostLoginDrop {
                     v: v1,
                     credential_id: "id".into(),
                 },

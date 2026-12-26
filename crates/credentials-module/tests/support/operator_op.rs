@@ -517,7 +517,7 @@ async fn operator_remove_requires_confirmed_on_the_desktop_route() {
 }
 
 #[tokio::test]
-async fn operator_remove_drops_a_lost_login_without_a_question() {
+async fn a_lost_login_is_dropped_without_a_question_and_a_login_stays() {
     let rig = Rig::new(vec![]);
     let member = format!("fed-computer:{}", "a".repeat(32));
     rig.db()
@@ -530,14 +530,15 @@ async fn operator_remove_drops_a_lost_login_without_a_question() {
     let stand = StandIn::attach(&rig.admin, Ok(confirmed()), None);
     rig.bind_desktop().await;
     let ask = async || {
-        let reply = rig.request(OP_OPERATOR_OP, remove(ID)).await;
+        let op = json!({"op":"admin.lost_login_drop","v":1,"credential_id":ID});
+        let reply = rig.request(OP_OPERATOR_OP, op).await;
         serde_json::from_slice::<Value>(&reply.body).unwrap()
     };
-    assert_eq!(
-        ask().await,
-        json!({"result":{"removed":true,"handles_deleted":0,"lost_login":true}})
-    );
+    assert_eq!(ask().await, json!({"result":{"dropped":true}}));
     assert_eq!(ask().await["result"]["error"]["code"], "not_found");
+    rig.put_key();
+    assert_eq!(ask().await["result"]["error"]["code"], "not_found");
+    assert!(rig.store.meta(ID).is_ok());
     assert!(stand.requests.lock().unwrap().is_empty());
 }
 

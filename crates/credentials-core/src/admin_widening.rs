@@ -258,6 +258,7 @@ fn classify(op: &AdminOpBody) -> Classification<'_> {
         | SetIdentity { .. }
         | SetPlan { .. }
         | ClearCondition { .. }
+        | LostLoginDrop { .. }
         | SyncResolve { .. }
         | SyncClearCondition { .. }
         | OperatorSign { .. }
@@ -551,6 +552,7 @@ impl AdminOpBody {
             | SetThisComputerOnly { .. }
             | SecretSetThisComputerOnly { .. }
             | ClearCondition { .. }
+            | LostLoginDrop { .. }
             | SyncResolve { .. }
             | SyncClearCondition { .. }
             | OperatorSign { .. }

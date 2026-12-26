@@ -27,6 +27,7 @@ pub(super) fn bodies() -> Vec<(Value, bool)> {
             json!({"credential_id":id,"mode":"add","provider_ids":[]}),
         ),
         ("clear_condition", json!({"credential_id":id})),
+        ("lost_login_drop", json!({"credential_id":id})),
         ("login_move", json!({"credential_id":id,"to":member})),
         ("login_move_cancel", json!({"credential_id":id})),
         ("grant_revoke_v2", grant_v2.clone()),

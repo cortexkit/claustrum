@@ -8401,7 +8401,7 @@ before this member, that is so until this vault has read the other computer's li
 **`lost_logins`**: the login lived on a computer that is no longer paired, and its copy went
 from here at `lost_at_ms` (Unix milliseconds). An entry stays for 90 days, or until a login
 with that id is here again, signed in here or shared by another computer. A person who doesn't
-want it back drops it with `admin.remove` and its `id`: see [§ 20](#20-operatorop--desktop-vault-operations). `sign_in` is what
+want it back drops it with `admin.lost_login_drop`: see [§ 20](#20-operatorop--desktop-vault-operations). `sign_in` is what
 [`login.start`](#loginstart) takes beside this `id` and `replace: false` to sign in to it here:
 `{provider, resource?}`, with `resource` only for a generic MCP server whose address the vault
 knows. The provider's entry in `login.providers` says what else the person must give. `sign_in`
@@ -11973,6 +11973,7 @@ serialized body cap (1 MiB) applies. The complete allow-list is:
 | `admin.set_charge_basis` | 3 | `credential_id`, `charge_basis` (value or `null`), `allowance?`, `incarnation?`, `items?` |
 | `admin.set_providers` | 2 | `credential_id`, `mode`, `provider_ids`, `items` for a synced name |
 | `admin.clear_condition` | 1 | `credential_id` |
+| `admin.lost_login_drop` | 1 | `credential_id` |
 | `admin.grant_revoke_v2` | 2 | `principal_kind`, `principal_id`, `selector_kind`, `selector`, `operation` |
 | `admin.enroll_deny` | 2 | `request_id` |
 | `admin.enroll_revoke` | 2 | `name` |
@@ -12071,11 +12072,10 @@ in a plain, single-line summary of at most 200 Unicode scalars, the vault uses
 When `items` is supplied, both prompts add `from all your computers` to the
 deletion sentence.
 
-For an `id` that is only in [`lost_logins`](#logins-that-have-no-row), `admin.remove` drops that
-entry on this computer, without Verify it's you, because no login is deleted. The answer is
-`{"removed": true, "handles_deleted": 0, "lost_login": true}`. If a login has the id again by
-then, nothing is deleted and the answer is `not_found`. A vault that lists no `lost_logins`
-answers `not_found`, too.
+`admin.lost_login_drop` takes an entry out of [`lost_logins`](#logins-that-have-no-row) on this
+computer. `credential_id` is the entry's `id`, and the answer is `{"dropped": true}`. It never
+deletes a login, so it asks for no Verify it's you. If a login has the id again by then, or if
+there is no such entry, the answer is `not_found` (`permanent`). `admin.op` takes it, too.
 
 The final write checks the set again in its transaction.
 

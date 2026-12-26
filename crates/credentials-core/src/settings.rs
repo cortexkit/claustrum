@@ -78,6 +78,23 @@ impl SafetySettings {
         media_keys_for_new_keys: MediaKeysForNewKeys::Ask,
         terminal_widening: TerminalWidening::Approve,
     };
+
+    /// The settings that count on this computer. `merged` is what the settings library
+    /// makes of all layers: this computer's own value wins there whenever it has one. A
+    /// relaxed one would then let through what the person closed for all computers, and a
+    /// key added here reaches the others by sync. So the stricter of both values counts.
+    pub fn in_force(merged: Self, fleet: Option<&[u8]>) -> Result<Self, Refusal> {
+        let Some(bytes) = fleet else {
+            return Ok(merged);
+        };
+        let fleet: Config = serde_json::from_slice(bytes).map_err(|_| invalid("/".to_owned()))?;
+        Ok(Self {
+            media_keys_for_new_keys: merged
+                .media_keys_for_new_keys
+                .max(fleet.media_keys_for_new_keys),
+            terminal_widening: merged.terminal_widening.max(fleet.terminal_widening),
+        })
+    }
 }
 
 pub fn schema() -> Value {
@@ -107,11 +124,12 @@ pub fn schema() -> Value {
                 "x-ck-fleet": true, "x-ck-bound": "lower_only", "x-ck-ordering": [false, true]
             },
             // Both safety settings are fleet-wide so the most relaxed computer
-            // cannot decide what reaches the others.
+            // cannot decide what reaches the others. `SafetySettings::in_force` keeps
+            // this computer's own value from loosening them.
             "media_keys_for_new_keys": {
                 "type": "string", "enum": ["automatic", "ask"], "default": "automatic",
                 "title": "Voice and media keys",
-                "description": "Choose whether a new provider key joins the voice-and-media group at once or asks first; keys you already have keep their groups.",
+                "description": "Choose whether a new provider key joins the voice-and-media group at once or asks first; keys you already have keep their groups. If you set this for all your computers, this computer's own value counts only when it is stricter.",
                 "x-ck-bound": "raise_only", "x-ck-ordering": ["automatic", "ask"],
                 "x-ck-apply": "live", "x-ck-layers": ["user"],
                 "x-ck-fleet": true,
@@ -125,7 +143,7 @@ pub fn schema() -> Value {
             "terminal_widening": {
                 "type": "string", "enum": ["allowed", "approve"], "default": "allowed",
                 "title": "Approval for ck auth changes that widen access",
-                "description": "Choose whether ck auth changes that give something new access apply at once or wait until you verify it's you.",
+                "description": "Choose whether ck auth changes that give something new access apply at once or wait until you verify it's you. If you set this for all your computers, this computer's own value counts only when it is stricter.",
                 "x-ck-bound": "raise_only", "x-ck-ordering": ["allowed", "approve"],
                 "x-ck-apply": "live", "x-ck-layers": ["user"],
                 "x-ck-fleet": true,
@@ -147,10 +165,10 @@ struct Config {
     _login_sharing: bool,
     #[serde(default = "enabled", rename = "secrets_sync")]
     _secrets_sync: bool,
-    #[serde(default, rename = "media_keys_for_new_keys")]
-    _media_keys_for_new_keys: MediaKeysForNewKeys,
-    #[serde(default, rename = "terminal_widening")]
-    _terminal_widening: TerminalWidening,
+    #[serde(default)]
+    media_keys_for_new_keys: MediaKeysForNewKeys,
+    #[serde(default)]
+    terminal_widening: TerminalWidening,
 }
 
 fn enabled() -> bool {
@@ -219,6 +237,49 @@ fn parse_document(bytes: &[u8], malformed_path: &str) -> Result<Value, Refusal> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_local_safety_value_can_tighten_the_one_for_all_computers_but_not_loosen_it() {
+        let safety = |local: Option<&str>, fleet: Option<&str>| {
+            let document = |media: &str, terminal: &str| {
+                format!(
+                    r#"{{"media_keys_for_new_keys":"{media}","terminal_widening":"{terminal}"}}"#
+                )
+            };
+            let both = |level: &str| match level {
+                "relaxed" => document("automatic", "allowed"),
+                _ => document("ask", "approve"),
+            };
+            let user = local.map_or(Input::Missing, |level| {
+                Input::Bytes(both(level).into_bytes())
+            });
+            let fleet = fleet.map(both);
+            let fleet = fleet.as_deref().map(str::as_bytes);
+            let merged = review_layers(&user, fleet).unwrap().effective;
+            SafetySettings::in_force(serde_json::from_value(merged).unwrap(), fleet).unwrap()
+        };
+        let (relaxed, strict) = (Some("relaxed"), Some("strict"));
+        for (local, fleet, expected) in [
+            (relaxed, strict, SafetySettings::STRICT),
+            (strict, relaxed, SafetySettings::STRICT),
+            (None, strict, SafetySettings::STRICT),
+            (strict, None, SafetySettings::STRICT),
+            (relaxed, relaxed, SafetySettings::default()),
+            (relaxed, None, SafetySettings::default()),
+            (None, None, SafetySettings::default()),
+        ] {
+            assert_eq!(safety(local, fleet), expected, "{local:?} {fleet:?}");
+        }
+        // Each setting counts for itself, and one that isn't set for all stays local.
+        let user = Input::Bytes(br#"{"media_keys_for_new_keys":"ask"}"#.to_vec());
+        let fleet = br#"{"terminal_widening":"approve"}"#.as_slice();
+        let merged = review_layers(&user, Some(fleet)).unwrap().effective;
+        let merged = serde_json::from_value(merged).unwrap();
+        assert_eq!(
+            SafetySettings::in_force(merged, Some(fleet)).unwrap(),
+            SafetySettings::STRICT
+        );
+    }
 
     // The Safety level picker drives both settings through the per-level marks,
     // so each level must name a value the setting itself accepts, and the levels

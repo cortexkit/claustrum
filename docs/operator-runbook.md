@@ -1556,9 +1556,12 @@ There are three ways a consumer reaches a credential. Pick by what the consumer 
 The Safety level picker sets `media_keys_for_new_keys` to "New provider keys can pay for voice and media" at Open, Balanced and Careful and to "Each new provider key asks before it pays for voice and media" at Locked, and sets `terminal_widening` to "Access changes from ck auth apply at once" at Open and Balanced and to "Access changes from ck auth wait until you verify it's you" at Careful and Locked.
 
 Both settings are fleet-wide. Until someone publishes a fleet value for a setting,
-each computer keeps its own value. A value in a computer's `claustrum.jsonc` overrides
-the fleet value on that computer, and the app shows the setting as overridden. A local
-lowering still needs approval.
+each computer keeps its own value. After that the stricter of the fleet value and the value
+in the computer's own `claustrum.jsonc` counts. A relaxed local value can't loosen the one
+for all your computers, because what it lets in would reach the others; a stricter local one
+still counts. The settings service itself lets a local value win, so it can show a relaxed
+one as the value of this computer. `ck auth status` shows what the vault uses. To relax the
+setting on one computer, relax it for all. A local lowering still needs approval.
 
 Change these settings through setup or the Safety level picker, or use the
 [daemon's config approval workflow](#keep-this-computers-vault-separate) for local

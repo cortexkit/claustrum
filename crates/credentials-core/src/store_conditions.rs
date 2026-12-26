@@ -374,6 +374,9 @@ impl EncryptedStore {
             if let Err(error) = fence.check(tx, id)? {
                 return Ok(Err(error));
             }
+            if let Err(error) = super::login_moves::check_not_leaving(tx, id)? {
+                return Ok(Err(error));
+            }
             let incarnation: Option<String> = tx
                 .query_row(
                     "SELECT incarnation FROM credentials WHERE credential_id = ?1",

@@ -59,13 +59,15 @@ ck auth grant --principal enrolled:<name> --selector-kind category --selector ll
 ck auth login --provider anthropic --id oauth:anthropic --replace
 ```
 
-**Hand your logins to another computer.** One of your computers holds each login and renews it; the others get access from it. If that computer goes away for a while, such as for a repair, hand its logins over first:
+**Move a sign-in.** Sharing makes the sign-in appear on your other computers. They still need to reach the computer that holds it to get a new access token. Moving changes which computer holds it. For example, before sending your laptop for repair, you can move its sign-ins to your desktop:
 
 ```sh
 ck auth move --all --to "Mac Studio"
 ```
 
-Use the other computer's name from Connected Devices, or `--id <id>` for a single login. You don't sign in again, and your programs go on. To move them back, run the same command on the other computer. Both computers must be on, paired, and share their logins with each other. Logins that can't be renewed, such as a one-year Claude token, move as well, and the other computer then tells you when they end. If a login has already ended, sign in again first.
+Use the destination name from Connected Devices. To move one sign-in, replace `--all` with `--id <id>`. Both computers must be on, paired and sharing sign-ins with each other. Wait until the move ends before editing the plan or clearing a problem. To move the sign-ins back, run the command on the desktop with the laptop as the destination.
+
+Only the computer that holds a sign-in renews it. A sign-in that can't be renewed, such as a one-year Claude token, moves with its end date. If it has already ended, sign in again first.
 
 **Stop using a credential.** `ck auth logout --id <id>` stops serving it and keeps its history; `ck auth reactivate --id <id>` or signing in again brings it back, but a change made on another computer doesn't. `ck auth remove --id <id>` deletes it for good.
 
@@ -183,7 +185,7 @@ The vault's commands are `ck auth <verb>`; `ck auth help <verb>` shows each one'
 | `revoke-grant` | Remove one grant, given the same flags | `ck auth revoke-grant --principal enrolled:<name> --selector-kind category --selector llm-provider --operation read` |
 | `enroll` | List, approve, deny or revoke plugins | `ck auth enroll approve --request-id <id> --grant-requested` |
 | `remote list` | Logins this vault uses from another computer | `ck auth remote list` |
-| `move` | Let another of your computers renew a login | `ck auth move --id oauth:openai --to "Mac Studio"` |
+| `move` | Let another of your computers hold a sign-in | `ck auth move --id chatgpt:openai --to "Mac Studio"` |
 | `transfer` | Send a static key to a paired computer, or accept one | `ck auth transfer send --id apikey:groq --to <member>` |
 | `secret` | Manage Fonso secrets and their grants | `ck auth secret list` |
 | `key status` | Where the vault keeps its master key, and whether it can be read now | `ck auth key status` |

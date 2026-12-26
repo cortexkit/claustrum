@@ -466,6 +466,95 @@ fn a_moved_login_is_whole_at_the_new_home_and_a_copy_at_the_old_one() {
     new.verify_audit_chain().unwrap();
 }
 
+/// A lost delivery reply can leave the old computer showing a login that has already
+/// moved. An edit from that page must not report success on the wrong computer.
+#[test]
+fn plan_and_problem_edits_wait_until_the_login_move_ends() {
+    let mut record = login("first");
+    record.refresh_adapter = Some("antigravity".into());
+    let (old, new) = pair_with(&record);
+    let meta = old.meta(ID).unwrap();
+    let incarnation = meta.incarnation.unwrap();
+    assert!(old
+        .report_condition_in_incarnation(
+            ID,
+            meta.record_version,
+            &incarnation,
+            ConditionReport {
+                reason: "provider_ineligible",
+                provider_status: 403,
+                action_url: None,
+            },
+            AuditCtx::vault(AuditOp::ReportCondition),
+            AuthEventPrincipal::Enrolled("reader-fixture"),
+        )
+        .unwrap());
+    let set = |tier| old.set_plan_audited(ID, Some(tier), AuditCtx::admin(AuditOp::SetPlan));
+    let clear = || old.clear_condition_audited(ID, AuditCtx::admin(AuditOp::ClearCondition));
+    let assert_paused = || {
+        let audit = old.read_audit(None).unwrap();
+        assert!(matches!(set("max_5x"), Err(StoreOpError::CredentialMoving)));
+        assert!(matches!(
+            old.set_plan_audited(ID, None, AuditCtx::admin(AuditOp::SetPlan)),
+            Err(StoreOpError::CredentialMoving)
+        ));
+        assert!(matches!(clear(), Err(StoreOpError::CredentialMoving)));
+        assert!(old
+            .credential_condition(ID, &incarnation)
+            .unwrap()
+            .is_some());
+        assert_eq!(old.read_audit(None).unwrap(), audit);
+    };
+    set("max").unwrap();
+    begin(&old, MOVE).unwrap();
+    assert_paused();
+    let body = old.login_move_body(MOVE).unwrap().unwrap();
+    assert!(old.note_login_move_attempt(MOVE).unwrap());
+    assert_eq!(
+        take(&new, OLD, MOVE, &body).unwrap(),
+        IncomingLoginMove::Taken
+    );
+    assert_eq!(new.meta(ID).unwrap().plan_tier.as_deref(), Some("max"));
+    assert!(old.open_login_move_of(ID).unwrap().is_some());
+    assert_paused();
+    let retry = old.login_move_body(MOVE).unwrap().unwrap();
+    assert_eq!(retry.plan.as_ref().unwrap().tier, "max");
+    assert_eq!(
+        take(&new, OLD, MOVE, &retry).unwrap(),
+        IncomingLoginMove::Taken
+    );
+    assert!(old.finish_login_move_audited(MOVE, PAIR).unwrap());
+    assert_eq!(
+        old.remote_inventory().unwrap()[0].plan_tier.as_deref(),
+        Some("max")
+    );
+    assert_eq!(
+        new.set_plan_audited(ID, Some("max_5x"), AuditCtx::admin(AuditOp::SetPlan))
+            .unwrap()
+            .as_deref(),
+        Some("max_5x")
+    );
+    assert!(matches!(clear(), Err(StoreOpError::ConditionHomeOwned)));
+}
+
+#[test]
+fn cancelling_a_move_allows_plan_and_problem_edits_again() {
+    let (old, _new) = pair();
+    begin(&old, MOVE).unwrap();
+    assert!(old
+        .cancel_unsent_login_move_audited(MOVE, "operator")
+        .unwrap());
+    assert_eq!(
+        old.set_plan_audited(ID, Some("max"), AuditCtx::admin(AuditOp::SetPlan))
+            .unwrap()
+            .as_deref(),
+        Some("max")
+    );
+    assert!(!old
+        .clear_condition_audited(ID, AuditCtx::admin(AuditOp::ClearCondition))
+        .unwrap());
+}
+
 /// The provider refused the token to a program on the new home, and the old home never heard
 /// of it. The new home may renew now, so it must not serve that token once more.
 #[test]

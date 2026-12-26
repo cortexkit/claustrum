@@ -1858,6 +1858,11 @@ impl EncryptedStore {
             if let Err(error) = fence.check(tx, credential_id)? {
                 return Ok(Err(error));
             }
+            // The other computer may have taken the login and its plan already. Repeating
+            // delivery confirms the move, but never overwrites the plan it took.
+            if let Err(error) = super::login_moves::check_not_leaving(tx, credential_id)? {
+                return Ok(Err(error));
+            }
             let name = SyncName::Credential(credential_id);
             if let Err(error) = review.prepare(self, tx, name)? {
                 return Ok(Err(error));

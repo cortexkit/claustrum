@@ -4301,7 +4301,9 @@ to its own programs and to other computers. Then it answers `credential_moving/t
 A token that can't be renewed is served as at home, also for a forced read or a
 `min_ttl_ms` that it can't fulfil, until it is over.
 Replacing, removing, logging out, reactivating and relabelling the login, and minting a
-handle for it, are refused with the same code. A new sign-in is allowed. It has a renewal
+handle for it, are refused with the same code. So are a person's edits to its plan or
+start date and requests to clear a sign-in problem. Refresh the listing when the move
+ends before offering these actions again. A new sign-in is allowed. It has a renewal
 token of its own and ends the move on this side, so the two vaults then hold two different
 sign-ins. A third computer that still asks the old home afterwards also gets
 `credential_moving` until it has read the new home's list. So does a read or a report of a
@@ -12457,6 +12459,10 @@ goes on with the open move. The result is `{move_id, credential_id, to, state, c
 | `moving` | On its way. `code` says why the last attempt didn't finish. The vault goes on by itself. |
 | `cancelled` | It stays here. |
 | `replaced` | A new sign-in took its place meanwhile, which stays here. |
+
+Cancellation shares one ten-second budget between waiting for an attempt in progress and
+contacting the other computer. Until the first send the vault can cancel locally. After a
+send, no answer means `moving` with `code: "home_unreachable"`, not a confirmed stop.
 
 | Refusal | Class | Meaning |
 |---|---|---|

@@ -274,6 +274,25 @@ async fn a_local_read_that_the_move_overtakes_is_told_to_come_back() {
 }
 
 #[tokio::test]
+async fn edits_from_an_open_page_wait_for_the_end_of_the_move() {
+    let net = Net::with_login(&['a', 'b']);
+    let rig = desktop(&net).await;
+    let plan = json!({"op":"admin.set_plan", "v":2,"credential_id":ID,"plan_tier":"pro"});
+    let clear = json!({"op":"admin.clear_condition", "v":1,"credential_id":ID});
+    assert!(row(&rig).get("moving").is_none());
+    net.fail_next(TAKE, [Fault::LoseCall]);
+    assert_eq!(ask(&rig, move_to("Mac Studio")).await["state"], "moving");
+    for edit in [plan.clone(), clear.clone()] {
+        let reply = ask(&rig, edit).await;
+        assert_eq!(reply["error"]["code"], "credential_moving", "{reply}");
+        assert_eq!(reply["error"]["class"], "transient");
+    }
+    assert_eq!(ask(&rig, cancel()).await["state"], "cancelled");
+    assert_eq!(ask(&rig, plan).await["plan_tier"], "pro");
+    assert_eq!(ask(&rig, clear).await["cleared"], false);
+}
+
+#[tokio::test]
 async fn the_app_stops_a_move_and_hears_when_it_is_too_late() {
     let net = Net::with_login(&['a', 'b']);
     let rig = desktop(&net).await;

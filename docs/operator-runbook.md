@@ -3690,7 +3690,9 @@ a re-seed.
 
 #### Move a sign-in to another computer
 
-One computer holds each sign-in and renews it if possible. The others get access from it.
+Sharing lets your other computers see a sign-in and request access from the computer that
+holds it. Moving changes which computer they ask. Only that computer renews the sign-in
+if the provider allows it.
 Before that computer goes away for a while, for example for a repair, let another one hold
 its sign-ins:
 
@@ -3714,6 +3716,7 @@ has ended needs a new sign-in before it can move.
 If the other computer doesn't answer in the middle, the vault keeps trying, also after a
 restart. `ck auth status` names the sign-in and says why it waits (`moving` with `--json`).
 Until it has arrived, this computer serves the access it still has, then `credential_moving`.
+Wait for the move to finish or cancel it before editing the plan or clearing a sign-in problem.
 
 ```sh
 ck auth move --cancel --id <id>

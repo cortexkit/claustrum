@@ -333,6 +333,19 @@ pub(super) fn admit_replacement(
 /// replaced since the column exists are named by their incarnation.
 pub(super) const SIGN_IN_ID: &str = "COALESCE(credentials.sign_in_id, credentials.incarnation)";
 
+pub(super) fn retains_sign_in_id(previous: Option<&VaultRecord>, next: &VaultRecord) -> bool {
+    let Some(next) = next.oauth.as_ref() else {
+        return false;
+    };
+    previous
+        .and_then(|previous| previous.oauth.as_ref())
+        .is_some_and(|previous| {
+            previous.refresh_token.expose() == next.refresh_token.expose()
+                && (!next.refresh_token.expose().is_empty()
+                    || previous.access_token.expose() == next.access_token.expose())
+        })
+}
+
 /// Tokens from outside took the place of a login: a sign-in, an import, a pasted login.
 /// Every writer that replaces the tokens of a login other than by renewing them calls
 /// this after it wrote the row. A created row needs no call, since its incarnation is new.
@@ -353,20 +366,10 @@ pub(super) fn note_replaced_login_tx(
     next: &VaultRecord,
     now: i64,
 ) -> rusqlite::Result<Result<(), StoreOpError>> {
-    let Some(next) = next.oauth.as_ref() else {
-        return Ok(Ok(()));
-    };
-    if !has_schema(tx)? {
+    if next.oauth.is_none() || !has_schema(tx)? {
         return Ok(Ok(()));
     }
-    let same = previous
-        .and_then(|previous| previous.oauth.as_ref())
-        .is_some_and(|previous| {
-            previous.refresh_token.expose() == next.refresh_token.expose()
-                && (!next.refresh_token.expose().is_empty()
-                    || previous.access_token.expose() == next.access_token.expose())
-        });
-    if same {
+    if retains_sign_in_id(previous, next) {
         return check_not_leaving(tx, id);
     }
     tx.execute(

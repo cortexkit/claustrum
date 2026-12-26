@@ -135,6 +135,98 @@ impl ReplacementLedger {
 }
 
 impl EncryptedStore {
+    /// Recover token matches from rows that could not be opened when Connected Devices
+    /// fenced their sign-in identities.
+    /// A caller must do this inside its write transaction so a refusal rolls the
+    /// recovered matches back as well. A deletion need only capture the row it loses.
+    pub(super) fn backfill_replacement_fingerprints_tx(
+        &self,
+        tx: &rusqlite::Transaction<'_>,
+        disappearing_id: Option<&str>,
+    ) -> rusqlite::Result<()> {
+        if read_schema_version(tx)? < REPLACEMENT_SCHEMA_VERSION {
+            return Ok(());
+        }
+        let mut stmt = tx.prepare(&format!(
+            "SELECT credential_id, record_version, {SIGN_IN_ID}, envelope FROM credentials \
+             WHERE (?1 IS NULL OR credential_id = ?1) AND EXISTS (\
+                 SELECT 1 FROM replacement_sign_in_fence AS f WHERE f.sign_in_id = {SIGN_IN_ID} \
+                 AND NOT EXISTS (SELECT 1 FROM replacement_token_fence AS t WHERE t.sign_in_id = f.sign_in_id))"
+        ))?;
+        let mut rows = stmt.query([disappearing_id])?;
+        let mut recovered = Vec::new();
+        while let Some(row) = rows.next()? {
+            let id: String = row.get(0)?;
+            let version = row.get(1)?;
+            let envelope: Vec<u8> = row.get(3)?;
+            if let Some(fp) = open_credential_read_only(&self.key, &id, version, &envelope)
+                .ok()
+                .and_then(|bytes| VaultRecord::decode(&bytes).ok())
+                .and_then(|record| login_fingerprint(&self.audit_key, &record))
+            {
+                recovered.push((row.get::<_, String>(2)?, fp));
+            }
+        }
+        for (sign_in_id, fingerprint) in recovered {
+            tx.execute(
+                "INSERT INTO replacement_token_fence (sign_in_id, fingerprint) VALUES (?1, ?2) \
+                 ON CONFLICT(sign_in_id, fingerprint) DO NOTHING",
+                rusqlite::params![sign_in_id, fingerprint.as_slice()],
+            )?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn replacement_sign_in_id(
+        &self,
+        tx: &rusqlite::Transaction<'_>,
+        credential_id: &str,
+    ) -> rusqlite::Result<Option<String>> {
+        if read_schema_version(tx)? < REPLACEMENT_SCHEMA_VERSION {
+            return Ok(None);
+        }
+        tx.query_row(
+            &format!("SELECT {SIGN_IN_ID} FROM credentials WHERE credential_id = ?1"),
+            [credential_id],
+            |row| row.get(0),
+        )
+        .optional()
+    }
+
+    pub(super) fn check_replacement_login_write_tx(
+        &self,
+        tx: &rusqlite::Transaction<'_>,
+        record: &VaultRecord,
+        sign_in_id: Option<&str>,
+    ) -> rusqlite::Result<Result<(), StoreOpError>> {
+        let Some(fingerprint) = login_fingerprint(&self.audit_key, record) else {
+            return Ok(Ok(()));
+        };
+        if read_schema_version(tx)? < REPLACEMENT_SCHEMA_VERSION {
+            return Ok(Ok(()));
+        }
+        self.backfill_replacement_fingerprints_tx(tx, None)?;
+        let held: bool = tx.query_row(&format!("SELECT {COMMITTED_HOLD}"), [], |row| row.get(0))?;
+        let fenced = matches_replacement_fence(tx, sign_in_id, &fingerprint)?;
+        Ok(if held || fenced {
+            Err(StoreOpError::NeedsReauth)
+        } else {
+            Ok(())
+        })
+    }
+
+    pub(super) fn can_inherit_replacement_token_tx(
+        &self,
+        tx: &rusqlite::Transaction<'_>,
+        credential_id: &str,
+        previous: &VaultRecord,
+    ) -> rusqlite::Result<bool> {
+        let id = self.replacement_sign_in_id(tx, credential_id)?;
+        Ok(self
+            .check_replacement_login_write_tx(tx, previous, id.as_deref())?
+            .is_ok())
+    }
+
     // The watch is the sole source of replacement events; there is no operator mutation.
     #[allow(
         dead_code,
@@ -268,6 +360,19 @@ impl EncryptedStore {
         }
         Ok(captured)
     }
+}
+
+fn matches_replacement_fence(
+    tx: &rusqlite::Transaction<'_>,
+    sign_in_id: Option<&str>,
+    fingerprint: &[u8; 32],
+) -> rusqlite::Result<bool> {
+    tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM replacement_sign_in_fence WHERE sign_in_id = ?1) \
+             OR EXISTS(SELECT 1 FROM replacement_token_fence WHERE fingerprint = ?2)",
+        rusqlite::params![sign_in_id, fingerprint.as_slice()],
+        |row| row.get(0),
+    )
 }
 
 // Hold only the identity and the keyed fingerprint after opening each row.

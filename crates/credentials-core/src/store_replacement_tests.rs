@@ -261,6 +261,436 @@ fn open_fixture_intent(store: &EncryptedStore, id: &str, token: &str) {
         .unwrap();
 }
 
+fn write_state(store: &EncryptedStore) -> Vec<Vec<Vec<rusqlite::types::Value>>> {
+    store
+        .with_raw_conn(|conn| {
+            [
+                "credentials",
+                "replacement_ledger",
+                "replacement_sign_in_fence",
+                "replacement_token_fence",
+                "login_moves",
+                "refresh_intent",
+                "audit_log",
+            ]
+            .into_iter()
+            .map(|table| {
+                let mut stmt = conn.prepare(&format!("SELECT * FROM {table}"))?;
+                let columns = stmt.column_count();
+                let rows = stmt.query_map([], |row| (0..columns).map(|i| row.get(i)).collect())?;
+                rows.collect()
+            })
+            .collect()
+        })
+        .unwrap()
+}
+
+fn refusal<T>(
+    store: &EncryptedStore,
+    write: impl FnOnce() -> Result<T, StoreOpError>,
+) -> StoreOpError {
+    let before = write_state(store);
+    let writes = store.subscribe_writes();
+    let error = write().err().expect("the write must be refused");
+    assert_eq!(write_state(store), before);
+    assert!(!writes.has_changed().unwrap());
+    error
+}
+
+#[tokio::test]
+async fn replacement_write_hold_and_keep_survive_reopen() {
+    const ID: &str = "oauth:existing";
+    const NEW: &str = "oauth:another";
+    let (_root, desc) = tmp_descriptor();
+    let store = open_store(&desc, SEED);
+    let old = login("stub", "old-access", "old-refresh");
+    let fresh = login("stub", "new-access", "new-refresh");
+    let login_ctx = AuditCtx::admin(AuditOp::Login);
+    store.create(ID, &old).unwrap();
+    let hash = payload_hash(old.payload.expose());
+    store
+        .overwrite_cas_audited(ID, &old, &hash, login_ctx)
+        .unwrap();
+    assert_eq!(apply(&store, A, 10, Replaced), Applied);
+    for keep in [false, true] {
+        if keep {
+            assert_eq!(apply(&store, A, 10, Kept), Applied);
+        }
+        assert!(matches!(
+            refusal(&store, || store
+                .overwrite_cas_audited(ID, &fresh, &hash, login_ctx)),
+            StoreOpError::NeedsReauth
+        ));
+        if !keep {
+            assert!(matches!(
+                refusal(&store, || store
+                    .overwrite_unconditional_audited(ID, &fresh, login_ctx)),
+                StoreOpError::NeedsReauth
+            ));
+            assert!(matches!(
+                refusal(&store, || store.create(NEW, &fresh)),
+                StoreOpError::NeedsReauth
+            ));
+        }
+    }
+    store
+        .overwrite_unconditional_audited(ID, &fresh, login_ctx)
+        .unwrap();
+    store
+        .create(NEW, &login("stub", "another-access", "another-refresh"))
+        .unwrap();
+    assert_eq!(apply(&store, A, 10, Kept), Ignored);
+    drop(store);
+    let (eng, calls) = engine(open_store(&desc, SEED), StubAdapter::new("stub"));
+    for id in [ID, NEW] {
+        assert_eq!(
+            eng.get(id, None, true).await.unwrap().payload.expose(),
+            b"refreshed-access"
+        );
+    }
+    assert_eq!(calls.load(Ordering::SeqCst), 2);
+}
+
+#[test]
+fn replacement_write_fails_closed_on_first_ledger_or_fence_read_after_reopen() {
+    use rusqlite::hooks::{AuthAction, AuthContext, Authorization};
+
+    for blocked_table in [
+        "replacement_ledger",
+        "replacement_sign_in_fence",
+        "replacement_token_fence",
+    ] {
+        let (_root, desc) = tmp_descriptor();
+        let store = open_store(&desc, SEED);
+        assert_eq!(apply(&store, A, 10, Replaced), Applied);
+        drop(store);
+        let store = open_store(&desc, SEED);
+        let record = login("stub", "fresh", "fresh-refresh");
+        let before = write_state(&store);
+        let writes = store.subscribe_writes();
+        store
+            .with_raw_writer_mut(|conn| {
+                conn.authorizer(Some(move |ctx: AuthContext<'_>| match ctx.action {
+                    AuthAction::Read { table_name, .. } if table_name == blocked_table => {
+                        Authorization::Deny
+                    }
+                    _ => Authorization::Allow,
+                }))
+            })
+            .unwrap();
+        assert!(matches!(
+            store.create("oauth:empty", &record),
+            Err(StoreOpError::Store(_))
+        ));
+        assert!(!writes.has_changed().unwrap());
+        store
+            .create(
+                "apikey:during-fault",
+                &static_record(CredentialKind::ApiKey),
+            )
+            .unwrap();
+        store
+            .remove_audited("apikey:during-fault", AuditCtx::admin(AuditOp::Remove))
+            .unwrap();
+        store.clear_writer_authorizer().unwrap();
+        assert_eq!(&write_state(&store)[..6], &before[..6]);
+        assert_eq!(store.read_audit(None).unwrap().len(), before[6].len() + 2);
+        assert!(matches!(
+            refusal(&store, || store.create("oauth:empty", &record)),
+            StoreOpError::NeedsReauth
+        ));
+        assert_eq!(apply(&store, A, 10, Kept), Applied);
+        store.create("oauth:empty", &record).unwrap();
+    }
+}
+
+#[tokio::test]
+async fn replacement_write_refuses_cross_id_import_and_paste_after_keep() {
+    let (_root, desc) = tmp_descriptor();
+    let store = open_store(&desc, SEED);
+    let old = login("stub", "old-access", "old-refresh");
+    let same_refresh = login("stub", "different-access", "old-refresh");
+    let fresh = login("stub", "new-access", "new-refresh");
+    let import = AuditCtx::admin(AuditOp::Import);
+    store.create("oauth:original", &old).unwrap();
+    let original = store.credential_incarnation("oauth:original").unwrap();
+    assert_eq!(apply(&store, A, 10, Kept), Applied);
+    assert!(matches!(
+        refusal(&store, || store.create_audited(
+            "oauth:alias",
+            &same_refresh,
+            import
+        )),
+        StoreOpError::NeedsReauth
+    ));
+    store
+        .remove_audited("oauth:original", AuditCtx::admin(AuditOp::Remove))
+        .unwrap();
+    assert!(matches!(
+        refusal(&store, || store.create_audited(
+            "oauth:original",
+            &old,
+            import
+        )),
+        StoreOpError::NeedsReauth
+    ));
+    store
+        .create_audited("oauth:original", &fresh, import)
+        .unwrap();
+    assert_ne!(
+        store.credential_incarnation("oauth:original").unwrap(),
+        original
+    );
+    store
+        .create(
+            "oauth:unrelated",
+            &login("stub", "unrelated-access", "unrelated-refresh"),
+        )
+        .unwrap();
+    open_fixture_intent(&store, "oauth:unrelated", "unrelated-refresh");
+    open_fixture_intent(&store, "oauth:original", "new-refresh");
+    assert!(matches!(
+        refusal(&store, || store.overwrite_unconditional_audited(
+            "oauth:original",
+            &same_refresh,
+            AuditCtx::admin(AuditOp::Put)
+        )),
+        StoreOpError::NeedsReauth
+    ));
+    assert_eq!(
+        store.get("oauth:original").unwrap().payload.expose(),
+        b"new-access"
+    );
+    store.clear_intent("oauth:original").unwrap();
+    let (eng, calls) = engine(store, StubAdapter::new("stub"));
+    assert_eq!(
+        eng.get("oauth:original", None, true)
+            .await
+            .unwrap()
+            .payload
+            .expose(),
+        b"refreshed-access"
+    );
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn replacement_write_refuses_reactivation_and_profile_update_by_identity_alone() {
+    const ID: &str = "oauth:anthropic";
+    let (_root, desc) = tmp_descriptor();
+    let store = open_store(&desc, SEED);
+    store
+        .create(ID, &login("anthropic", "old-access", ""))
+        .unwrap();
+    assert_eq!(apply(&store, A, 10, Replaced), Applied);
+    assert_eq!(apply(&store, A, 10, Kept), Applied);
+    let before = fence_rows(&store);
+    let mut same_identity = login("anthropic", "new-access", "");
+    same_identity.record_version = 1;
+    assert!(before.iter().all(|(_, fp)| fp.as_deref()
+        != login_fingerprint(&store.audit_key, &same_identity)
+            .as_ref()
+            .map(|fp| fp.as_slice())));
+    // The test stands in for another computer renewing the login without renaming it.
+    replace_bytes(&store, ID, &store.seal_record(ID, &same_identity).unwrap());
+    assert!(matches!(
+        refusal(&store, || store
+            .reactivate_audited(ID, AuditCtx::admin(AuditOp::Reactivate))),
+        StoreOpError::NeedsReauth
+    ));
+    store
+        .with_raw_conn(|conn| {
+            conn.execute(
+                "UPDATE credentials SET state = 'active' WHERE credential_id = ?1",
+                [ID],
+            )
+        })
+        .unwrap();
+    let probe = store.long_lived_plan_probe(ID).unwrap().unwrap();
+    let plan = crate::plan_detection::DetectedPlan {
+        tier: Some("pro".into()),
+        raw: None,
+        observed_at_ms: now_ms(),
+    };
+    assert!(matches!(
+        refusal(&store, || store.commit_long_lived_plan(probe, plan)),
+        StoreOpError::NeedsReauth
+    ));
+    assert!(matches!(store.get(ID), Err(StoreOpError::NeedsReauth)));
+    store
+        .overwrite_unconditional_audited(
+            ID,
+            &login("anthropic", "fresh-login", ""),
+            AuditCtx::admin(AuditOp::Login),
+        )
+        .unwrap();
+    assert_eq!(store.get(ID).unwrap().payload.expose(), b"fresh-login");
+}
+
+#[tokio::test]
+async fn replacement_write_workspace_cannot_take_a_parked_refresh_token() {
+    let (_root, desc) = tmp_descriptor();
+    let store = open_store(&desc, SEED);
+    let id = crate::google_workspace::DEFAULT_ID;
+    let ctx = AuditCtx::admin(AuditOp::Login);
+    let workspace = |access: &str, refresh: &str| {
+        let mut record = login(crate::google_workspace::PROVIDER, access, refresh);
+        let oauth = record.oauth.as_mut().unwrap();
+        oauth.client_secret = Some("fixture-secret".to_owned().into());
+        oauth.scopes = vec!["openid".into(), "email".into()];
+        record.with_identity(RecordIdentity {
+            account_id: Some("fixture-subject".into()),
+            ..Default::default()
+        })
+    };
+    let missing = workspace("updated", "");
+    assert!(matches!(
+        refusal(&store, || store.create_audited(id, &missing, ctx)),
+        StoreOpError::OwnClientRefreshTokenMissing
+    ));
+    store
+        .create_audited(id, &workspace("original", "old-refresh"), ctx)
+        .unwrap();
+    store
+        .overwrite_unconditional_audited(id, &missing, ctx)
+        .unwrap();
+    assert_eq!(
+        store.get(id).unwrap().oauth.unwrap().refresh_token.expose(),
+        "old-refresh"
+    );
+    assert_eq!(apply(&store, A, 10, Kept), Applied);
+    assert!(matches!(
+        refusal(&store, || store
+            .overwrite_unconditional_audited(id, &missing, ctx)),
+        StoreOpError::NeedsReauth
+    ));
+    store
+        .overwrite_unconditional_audited(id, &workspace("fresh", "new-refresh"), ctx)
+        .unwrap();
+    let (eng, calls) = engine(store, StubAdapter::new(crate::google_workspace::PROVIDER));
+    assert_eq!(
+        eng.get(id, None, true).await.unwrap().payload.expose(),
+        b"refreshed-access"
+    );
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn replacement_write_recovers_fingerprint_before_removal_or_replacement() {
+    let (_root, desc) = tmp_descriptor();
+    let store = open_store(&desc, SEED);
+    let record = login("stub", "access", "previously-unreadable-refresh");
+    for id in ["oauth:to-remove", "oauth:to-replace"] {
+        store.create(id, &record).unwrap();
+    }
+    let originals = [
+        saved_bytes(&store, "oauth:to-remove"),
+        saved_bytes(&store, "oauth:to-replace"),
+    ];
+    for id in ["oauth:to-remove", "oauth:to-replace"] {
+        replace_bytes(&store, id, &[0]);
+    }
+    assert_eq!(apply(&store, A, 10, Replaced), Applied);
+    assert_eq!(apply(&store, A, 10, Kept), Applied);
+    assert!(fence_rows(&store).iter().all(|(_, fp)| fp.is_none()));
+    replace_bytes(&store, "oauth:to-remove", &originals[0]);
+    assert!(matches!(
+        refusal(&store, || store.create_audited(
+            "oauth:alias",
+            &record,
+            AuditCtx::admin(AuditOp::Import)
+        )),
+        StoreOpError::NeedsReauth
+    ));
+    assert!(fence_rows(&store).iter().all(|(_, fp)| fp.is_none()));
+    store
+        .remove_audited("oauth:to-remove", AuditCtx::admin(AuditOp::Remove))
+        .unwrap();
+    assert_eq!(
+        fence_rows(&store)
+            .iter()
+            .filter(|(_, fp)| fp.is_some())
+            .count(),
+        1
+    );
+    assert!(matches!(
+        refusal(&store, || store.create_audited(
+            "oauth:alias",
+            &record,
+            AuditCtx::admin(AuditOp::Import)
+        )),
+        StoreOpError::NeedsReauth
+    ));
+    replace_bytes(&store, "oauth:to-replace", &originals[1]);
+    store
+        .overwrite_unconditional_audited(
+            "oauth:to-replace",
+            &login("stub", "new-access", "new-refresh"),
+            AuditCtx::admin(AuditOp::Login),
+        )
+        .unwrap();
+    assert_eq!(
+        fence_rows(&store)
+            .iter()
+            .filter(|(_, fp)| fp.is_some())
+            .count(),
+        2
+    );
+}
+
+#[test]
+fn replacement_write_keeps_kind_mismatch_and_allows_static_and_app_repairs() {
+    let (_root, desc) = tmp_descriptor();
+    let store = open_store(&desc, SEED);
+    let key = static_record(CredentialKind::Opaque);
+    let app = login(APP_ADAPTER, "app-access", "app-fixture-key");
+    for id in ["readable", "unreadable"] {
+        store.create(id, &login("stub", id, "old-refresh")).unwrap();
+    }
+    store.create("github_app:fixture", &app).unwrap();
+    let app_blob = saved_bytes(&store, "github_app:fixture");
+    for id in ["unreadable", "github_app:fixture"] {
+        replace_bytes(&store, id, &[0]);
+    }
+    assert_eq!(apply(&store, A, 10, Replaced), Applied);
+    let put = AuditCtx::admin(AuditOp::Put);
+    assert!(matches!(
+        refusal(&store, || store
+            .overwrite_unconditional_audited("readable", &key, put)),
+        StoreOpError::KindMismatch {
+            stored_kind: CredentialKind::Oauth,
+            ..
+        }
+    ));
+    store
+        .remove_audited("readable", AuditCtx::admin(AuditOp::Remove))
+        .unwrap();
+    store.create("readable", &key).unwrap();
+    store
+        .overwrite_unconditional_audited("unreadable", &key, put)
+        .unwrap();
+    store.invalidate("unreadable").unwrap();
+    assert!(store
+        .reactivate_audited("unreadable", AuditCtx::admin(AuditOp::Reactivate))
+        .unwrap());
+    replace_bytes(&store, "github_app:fixture", &app_blob);
+    store.invalidate("github_app:fixture").unwrap();
+    assert!(store
+        .reactivate_audited("github_app:fixture", AuditCtx::admin(AuditOp::Reactivate))
+        .unwrap());
+    assert_eq!(
+        store
+            .get("github_app:fixture")
+            .unwrap()
+            .refresh_adapter
+            .as_deref(),
+        Some(APP_ADAPTER)
+    );
+    for id in ["readable", "unreadable"] {
+        assert_eq!(store.get(id).unwrap().payload.expose(), b"fixture-key");
+    }
+}
+
 #[test]
 fn replacement_failure_rolls_back_ledger_fence_parking_intents_and_audit() {
     let (_root, desc) = tmp_descriptor();

@@ -126,10 +126,25 @@ impl EncryptedStore {
         retain_detected_plan(&mut updated, Some(&record));
         updated.record_version = record.record_version.saturating_add(1);
         let blob = self.seal_record(&credential_id, &updated)?;
-        let changed = self.fenced_write(|tx| {
+        let changed = self.fenced_write_or_refuse(|tx| {
             // The version that leaves is fixed when a login starts its way.
             if super::login_moves::check_not_leaving(tx, &credential_id)?.is_err() {
-                return Ok(false);
+                return Ok(Ok(false));
+            }
+            let current: bool = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM credentials WHERE credential_id = ?1 \
+                 AND record_version = ?2 AND incarnation = ?3)",
+                rusqlite::params![credential_id, sql_i64(record.record_version)?, incarnation],
+                |row| row.get(0),
+            )?;
+            if !current {
+                return Ok(Ok(false));
+            }
+            let sign_in_id = self.replacement_sign_in_id(tx, &credential_id)?;
+            if let Err(error) =
+                self.check_replacement_login_write_tx(tx, &updated, sign_in_id.as_deref())?
+            {
+                return Ok(Err(error));
             }
             // Report and lifecycle writes need not bump the version. Require active
             // explicitly, and leave stale_pending for the next credential read.
@@ -149,7 +164,7 @@ impl EncryptedStore {
                 ],
             )?;
             if changed == 0 {
-                return Ok(false);
+                return Ok(Ok(false));
             }
             write_token_end_tx(tx, &credential_id, &updated)?;
             if identity_changed {
@@ -171,7 +186,7 @@ impl EncryptedStore {
                     },
                 )?;
             }
-            Ok(true)
+            Ok(Ok(true))
         })?;
         changed.then_some(true).ok_or(StoreOpError::CasMismatch)
     }

@@ -25,11 +25,11 @@ OPERATOR_GH can name another `gh`.
 """
 from __future__ import annotations
 
-import importlib.util
 import json
 import os
 from pathlib import Path
 import re
+import runpy
 import subprocess
 import sys
 import tempfile
@@ -64,13 +64,13 @@ def actions() -> str:
 
 def parse(source: str) -> dict:
     location = Path(__file__).resolve().parent / 'lib/workflow-gates.py'
-    spec = importlib.util.spec_from_file_location('workflow_gates', location)
-    gates = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(gates)
+    # Importing the parser writes a bytecode file beside it. In a clean checkout
+    # that can make the next train refuse to start after this one fails.
+    parse_workflow = runpy.run_path(os.fspath(location))['parse_workflow']
     with tempfile.TemporaryDirectory() as folder:
         path = Path(folder, 'workflow.yml')
         path.write_text(source, encoding='utf-8')
-        return gates.parse_workflow(os.fspath(path))
+        return parse_workflow(os.fspath(path))
 
 
 def filled(name: str, entry: dict) -> str:

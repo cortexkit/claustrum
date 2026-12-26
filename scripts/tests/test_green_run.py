@@ -331,6 +331,9 @@ class GreenRun(unittest.TestCase):
         self.assertIn('skipped jobs are not looked for', result.stdout)
 
     def test_a_train_lands_only_on_a_complete_green_run(self):
+        # Exercise a normal Python installation even if the runner keeps caches elsewhere.
+        for key in ('PYTHONDONTWRITEBYTECODE', 'PYTHONPYCACHEPREFIX'):
+            self.env.pop(key, None)
         origin = self.root / 'origin.git'
         self.git('clone', '-q', '--bare', os.fspath(self.repo), os.fspath(origin), cwd=self.root)
         self.git('--git-dir', os.fspath(origin), 'update-ref', 'refs/heads/master', self.before)
@@ -346,6 +349,7 @@ class GreenRun(unittest.TestCase):
         self.assertEqual(result.returncode, 1, result.stdout)
         self.assertIn('not every job ran and succeeded: Test (ubuntu) did not run', result.stdout)
         self.assertEqual(landed(), self.before)
+        self.assertEqual(self.git('status', '--porcelain', '-uall'), '')
         self.state((self.run_of(), self.jobs))
         result = self.operator('scripts/train-push.sh', 'next')
         self.assertEqual(result.returncode, 0, result.stdout)

@@ -548,11 +548,12 @@ fn a_login_that_is_over_at_its_known_end_needs_a_new_sign_in() {
            record_version INTEGER, ends_at_ms INTEGER);
          INSERT INTO credentials (credential_id, state, refresh_adapter) VALUES
            ('oauth:devin:over', 'active', 'devin'), ('oauth:devin:good', 'active', 'devin'),
-           ('oauth:devin:renewed', 'active', 'devin'),
+           ('oauth:devin:renewed', 'active', 'devin'), ('oauth:anthropic:work', 'active', 'devin'),
            ('oauth:anthropic:year', 'active', 'anthropic'), ('apikey:exa', 'active', '');
          INSERT INTO credential_token_ends VALUES ('oauth:devin:over', 'a', 1, {now}),
            ('oauth:devin:good', 'a', 1, {later}), ('oauth:devin:renewed', 'a', 0, {now}),
-           ('oauth:anthropic:year', 'a', 1, {now}), ('apikey:exa', 'a', 1, {now});",
+           ('oauth:anthropic:work', 'a', 1, {now}), ('oauth:anthropic:year', 'a', 1, {now}),
+           ('apikey:exa', 'a', 1, {now});",
         later = now + 3_600_000,
     ))
     .unwrap();
@@ -561,7 +562,9 @@ fn a_login_that_is_over_at_its_known_end_needs_a_new_sign_in() {
     let finding = get(&output, "login.needs_reauth", Severity::Warning);
     let values: Vec<_> = finding.evidence().iter().map(|e| e.value()).collect();
     let command = "ck auth login --provider devin --id oauth:devin:over --replace";
-    assert_eq!(values, [&EvidenceValue::Ref(command.into())]);
+    // The first id names another provider than the login is from, so it gets no command.
+    let expected = ["oauth:anthropic:work", command].map(|text| EvidenceValue::Ref(text.into()));
+    assert_eq!(values, expected.iter().collect::<Vec<_>>());
 }
 
 #[test]

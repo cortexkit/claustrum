@@ -23,7 +23,7 @@ use credentials_core::{
 };
 use tokio::time::{sleep_until, timeout_at, Instant};
 
-use super::{app_store_task, has_no_identity, record_app_identity, GitHubAppAdmin};
+use super::{app_store_task, has_no_identity, record_app_identity, ForFonso, GitHubAppAdmin};
 use crate::{
     admin_surface::AdminSurface,
     federation::{OutboundClient, ADMIN_OP_BUDGET},
@@ -60,8 +60,10 @@ pub(super) struct InstallWatch {
     due: HashMap<WaitingGitHubApp, Instant>,
     /// Installed Apps whose Fonso's identity Agents and Projects could not take yet.
     unrecorded: HashSet<WaitingGitHubApp>,
-    /// Apps that were installed already at the start, until Agents and Projects has said
-    /// whether it knows them. A vault that stopped before it could tell left no trace of that.
+    /// Apps that were installed already at the start, until their Fonso is known to have an
+    /// identity. A vault that stopped before it could record one left no trace of that. Agents
+    /// and Projects is asked again before each try, because a person may have chosen another
+    /// identity meanwhile.
     unconfirmed: HashSet<WaitingGitHubApp>,
     started: bool,
 }
@@ -168,13 +170,13 @@ impl GitHubAppAdmin {
                 next.insert(app, due);
                 continue;
             }
-            if watch.unconfirmed.contains(&app) {
+            let only_if_missing = watch.unconfirmed.contains(&app);
+            if only_if_missing {
                 match identity_missing(outbound, &app).await {
-                    Some(missing) => {
+                    Some(true) => {}
+                    Some(false) => {
                         watch.unconfirmed.remove(&app);
-                        if !missing {
-                            continue;
-                        }
+                        continue;
                     }
                     None => {
                         next.insert(app, now + pause(age).unwrap_or(HOUR));
@@ -182,9 +184,10 @@ impl GitHubAppAdmin {
                     }
                 }
             }
-            let again = match self.look(engine, outbound, &app).await {
+            let again = match self.look(engine, outbound, &app, only_if_missing).await {
                 Look::Done => {
                     watch.unrecorded.remove(&app);
+                    watch.unconfirmed.remove(&app);
                     None
                 }
                 Look::NotInstalled => pause(age),
@@ -192,7 +195,9 @@ impl GitHubAppAdmin {
                 // doesn't count, for example while the network isn't up yet.
                 Look::Unknown => Some(pause(age).unwrap_or(HOUR)),
                 Look::Unrecorded => {
-                    watch.unrecorded.insert(app.clone());
+                    if !only_if_missing {
+                        watch.unrecorded.insert(app.clone());
+                    }
                     Some(pause(age).unwrap_or(HOUR))
                 }
             };
@@ -209,6 +214,7 @@ impl GitHubAppAdmin {
         engine: &RefreshEngine,
         outbound: Option<&OutboundClient>,
         app: &WaitingGitHubApp,
+        only_if_missing: bool,
     ) -> Look {
         let Ok(deadline) = self.admit(engine).await else {
             return Look::Unknown;
@@ -265,7 +271,10 @@ impl GitHubAppAdmin {
             outbound,
             engine.store(),
             &material,
-            &app.agent,
+            ForFonso {
+                agent: &app.agent,
+                only_if_missing,
+            },
             installation_id,
             deadline,
         );

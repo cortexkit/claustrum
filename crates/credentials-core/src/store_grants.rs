@@ -1253,7 +1253,7 @@ impl EncryptedStore {
                     "SELECT credential_id, record_version, state, envelope, \
                      COALESCE((SELECT group_concat(category, ',') FROM (\
                           SELECT category FROM credential_categories WHERE credential_id = credentials.credential_id ORDER BY category\
-                         )), ''), {}, {}, {}, {}, {}, {}, {}, {}, {} FROM credentials WHERE credential_id = ?1 AND {} = 0",
+                         )), ''), {}, {}, {}, {}, {}, {}, {}, {}, {}, {} FROM credentials WHERE credential_id = ?1 AND {} = 0",
                     provider_ids_column(schema_version), plan_tier_column(schema_version),
                     if schema_version >= 33 { "incarnation" } else { "''" },
                     plan_tier_observed_column(schema_version), plan_tier_since_column(schema_version),
@@ -1267,6 +1267,7 @@ impl EncryptedStore {
                     if schema_version >= CREDENTIAL_ORG_SCHEMA_VERSION { orgs::ORG_ID_COLUMN } else { "NULL" },
                       metadata::token_ends_at_column(schema_version),
                      metadata::signed_in_at_column(schema_version),
+                     metadata::refresh_adapter_column(schema_version),
                      github_app_store::install_pending_column(schema_version),
                 ))?;
 
@@ -1292,6 +1293,7 @@ impl EncryptedStore {
                              row.get::<_, Option<String>>(14)?,
                              row.get::<_, Option<i64>>(15)?,
                              row.get::<_, Option<i64>>(16)?,
+                             row.get::<_, Option<String>>(17)?,
                         ))
                     }).optional()?;
                     let Some((
@@ -1311,6 +1313,7 @@ impl EncryptedStore {
                          org_id,
                          token_ends_at_ms,
                          signed_in_at_ms,
+                         noted_adapter,
                     )) = candidate else {
                         // An exact selector can name a row that is not stored locally.
                         continue;
@@ -1421,7 +1424,7 @@ impl EncryptedStore {
                          scopes,
                          signed_in_at_ms: if disclose_identity && state != RecordState::Corrupt { signed_in_at_ms } else { None },
                          shared_copy: false,
-                        token_ends_at_ms: if disclose_identity { token_ends_at_ms } else { None },
+                        token_ends_at_ms: if disclose_identity { metadata::shown_end(&id, noted_adapter.as_deref(), token_ends_at_ms) } else { None },
                         plan_tier_since_ms: if plan_tier_source.as_deref() == Some("operator") { operator_since_ms } else { None },
                         provider: RegisteredProvider::service_for_id(&registered_providers, &id).map(str::to_owned),
                         incarnation,

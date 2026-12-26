@@ -156,23 +156,31 @@ pub(crate) fn candidate(
             }
             _ => CandidateError::Unusable,
         })?;
-    let machine: Machine = serde_json::from_slice(&bytes).map_err(|_| CandidateError::Unusable)?;
-    let key_id = machine
-        .key_id
-        .clone()
-        .filter(|id| canonical_id(id))
-        .ok_or(CandidateError::Unusable)?;
-    if !canonical_id(&machine.account)
-        || machine.label.is_empty()
-        || machine.label.len() > 64
-        || machine.label.chars().any(|c| c.is_control() || c == '|')
-        || machine
-            .enrollment_jti
-            .as_ref()
-            .is_some_and(|id| !canonical_id(id))
-    {
-        return Err(CandidateError::Unusable);
+    let machine = Machine::read(&bytes).ok_or(CandidateError::Unusable)?;
+    candidate_of(engine, machine)
+}
+
+impl Machine {
+    /// What the bytes of `machine.json` say, or `None` if `ck account` can't have written
+    /// them like this. Such a file says nothing about the sign-in, not that there is none.
+    pub(crate) fn read(bytes: &[u8]) -> Option<Self> {
+        let machine: Self = serde_json::from_slice(bytes).ok()?;
+        let ids = [&machine.key_id, &machine.enrollment_jti];
+        let fits = canonical_id(&machine.account)
+            && ids.into_iter().flatten().all(|id| canonical_id(id))
+            && !machine.label.is_empty()
+            && machine.label.len() <= 64
+            && !machine.label.chars().any(|c| c.is_control() || c == '|');
+        fits.then_some(machine)
     }
+}
+
+/// The key in the vault that belongs to the sign-in in `machine`.
+pub(crate) fn candidate_of(
+    engine: &RefreshEngine,
+    machine: Machine,
+) -> Result<Candidate, CandidateError> {
+    let key_id = machine.key_id.clone().ok_or(CandidateError::Unusable)?;
     let row = engine
         .store()
         .active_account_machine_key()

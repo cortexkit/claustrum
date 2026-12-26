@@ -353,22 +353,40 @@ fn open_adapter(record: &VaultRecord) -> &str {
     record.refresh_adapter.as_deref().unwrap_or_default()
 }
 
-/// The end of a login that the vault can't renew, as its provider's adapter decides.
+/// The end of a login that the vault can't renew, as its provider's adapter decides. It is the
+/// true one whatever the id says, because reads refuse the login from then on. Before it is
+/// shown it goes through [`shown_end`].
 ///
-/// `None` if the id names another provider than the login is from. Programs that get the date
-/// know only the id, so they would tell the person to sign in to the wrong provider. Without
-/// one, the first read after the end finds that the login is over.
+/// A one-year Claude token under the id of another provider has none: it isn't over at its
+/// end, and a warning before the end would name the wrong provider.
 fn known_end(id: &str, record: &VaultRecord) -> Option<i64> {
-    if crate::health::id_names_another_provider(id, record.refresh_adapter.as_deref()?) {
-        return None;
+    let adapter = record.refresh_adapter.as_deref();
+    let ends_at_ms = crate::refresh_adapters::record_renewal(record)?.ends_at_ms();
+    if crate::health::is_claude(adapter) {
+        shown_end(id, adapter, ends_at_ms)
+    } else {
+        ends_at_ms
     }
-    crate::refresh_adapters::record_renewal(record)?.ends_at_ms()
+}
+
+/// The end that may leave the vault. `None` if the id names another provider than the login is
+/// from: programs that get the date know only the id, so they would tell the person to sign in
+/// to the wrong provider.
+pub(super) fn shown_end(
+    id: &str,
+    refresh_adapter: Option<&str>,
+    ends_at_ms: Option<i64>,
+) -> Option<i64> {
+    ends_at_ms.filter(|_| {
+        !refresh_adapter
+            .is_some_and(|adapter| crate::health::id_names_another_provider(id, adapter))
+    })
 }
 
 /// Which rule the vault has noted adapters and end dates by. Raise [`TOKEN_ENDS_RULE`] when
 /// either would be another one for a record that is stored already.
 pub(super) const TOKEN_ENDS_FILLED_SETTING: &str = "token_ends.filled";
-pub(super) const TOKEN_ENDS_RULE: &str = "2";
+pub(super) const TOKEN_ENDS_RULE: &str = "3";
 
 /// What a stored record says about itself, for the row with this incarnation and version.
 struct OpenedRecord {
@@ -384,8 +402,8 @@ impl EncryptedStore {
     /// return how many have a date. Every later write does that by itself, so this opens the
     /// records once: the next start finds the note that it is done.
     ///
-    /// A date that the record doesn't confirm is removed. Earlier versions also stored one
-    /// for a login under the id of another provider. A record that can't be opened keeps what
+    /// A date that the record doesn't confirm is removed. Earlier versions also kept none for a
+    /// login under the id of another provider. A record that can't be opened keeps what
     /// it has and doesn't stop the others.
     pub fn fill_in_token_ends(&self) -> Result<usize, StoreOpError> {
         let candidates: Option<Vec<String>> = self.store.with_read(|conn| {
@@ -1081,6 +1099,7 @@ pub(super) fn list_meta_from_conn(
                     plan_tier_observed_at_ms: row.get(10)?,
                     plan_tier_since_ms: row.get(11)?,
                     token_ends_at_ms: row.get(12)?,
+                    hidden_end_ms: None,
                     waiting_for_install: row.get(13)?,
                     gateway: None,
                     resource: row.get(14)?,
@@ -1092,6 +1111,9 @@ pub(super) fn list_meta_from_conn(
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     rows.retain(|(id, _)| !is_github_app_companion_id(id));
+    for (id, meta) in &mut rows {
+        meta.hide_misleading_end(id);
+    }
     for (id, meta) in &mut rows {
         meta.gateway = gateway::from_conn(conn, id, schema_version)?;
     }
@@ -1301,6 +1323,7 @@ impl EncryptedStore {
                             provider_ids: Vec::new(),
                             plan_tier: None,
                             token_ends_at_ms: row.get(9)?,
+                            hidden_end_ms: None,
                             waiting_for_install: row.get(10)?,
                             gateway: None,
                              resource: row.get(11)?,
@@ -1313,6 +1336,7 @@ impl EncryptedStore {
                 .optional()?;
                 match meta {
                     Some(mut meta) => {
+                        meta.hide_misleading_end(credential_id);
                         meta.provider_ids = provider_ids_from_conn(
                             conn,
                             credential_id,

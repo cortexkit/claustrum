@@ -278,6 +278,111 @@ async fn an_identity_that_was_never_recorded_is_found_by_the_next_start() {
     assert_eq!(audit_count(&rig, INSTALLED), 1);
 }
 
+/// A vault that saw the installation and stopped before the identity was recorded.
+async fn installed_app_without_identity(
+    after_the_restart: Vec<Step>,
+) -> (Rig, i64, support::SharedCallosumStandIn, TestTempDir) {
+    let mut looks = vec![app_installation(), reply(200, json!({"id":99}))];
+    looks.extend(after_the_restart);
+    let (rig, created_ms) = created_app(looks).await;
+    let (peer, root) = attach_agents_without_identity(&rig).await;
+    let method = "agent.set_github_identity";
+    peer.answer(support::TARGET_MODULE, method, Reply::Drop);
+    round(
+        &rig,
+        &mut InstallWatch::default(),
+        Instant::now(),
+        created_ms,
+    )
+    .await;
+    assert!(!waits(&rig));
+    peer.answer(support::TARGET_MODULE, method, identity_write());
+    (rig, created_ms, peer, root)
+}
+
+/// The start knows that the identity is missing, and then GitHub or the store gives no
+/// answer. The App is only in the memory of the watch, so it has to stay there.
+#[tokio::test]
+async fn an_installed_app_without_identity_is_kept_until_somebody_answers() {
+    for store_fails in [false, true] {
+        for chosen_meanwhile in [false, true] {
+            let case = format!("store fails: {store_fails}, chosen: {chosen_meanwhile}");
+            let mut looks = vec![app_installation(), reply(200, json!({"id":99}))];
+            if !store_fails {
+                looks.insert(0, Step::TransportError);
+                looks.insert(1, reply(503, json!({})));
+            }
+            let (rig, created_ms, peer, _root) = installed_app_without_identity(looks).await;
+            let slug = |value: &str| {
+                let set = format!(
+                    "UPDATE credentials SET github_app_slug = {value} WHERE credential_id = ?1"
+                );
+                assert_eq!(rig.db.execute(&set, [APP]).unwrap(), 1);
+            };
+            if store_fails {
+                rig.db
+                    .pragma_update(None, "ignore_check_constraints", true)
+                    .unwrap();
+                slug("X'00'");
+            }
+            let start = Instant::now();
+            let mut watch = InstallWatch::default();
+            for minute in 0..2 {
+                let now = start + minute * MINUTE;
+                let next = round(&rig, &mut watch, now, created_ms).await;
+                assert_eq!(next, Some(now + MINUTE), "{case}");
+                assert_eq!(identity_writes(&peer), 1, "{case}");
+            }
+            if store_fails {
+                slug("'created-app'");
+            }
+            if chosen_meanwhile {
+                answer_with_an_identity(&peer);
+            }
+            let before = requests(&rig);
+            let now = start + 2 * MINUTE;
+            assert_eq!(
+                round(&rig, &mut watch, now, created_ms).await,
+                None,
+                "{case}"
+            );
+            let (writes, looks) = if chosen_meanwhile { (1, 0) } else { (2, 2) };
+            assert_eq!(identity_writes(&peer), writes, "{case}");
+            assert_eq!(requests(&rig) - before, looks, "{case}");
+        }
+    }
+}
+
+/// The person chooses another identity while the vault asks GitHub.
+#[tokio::test]
+async fn an_identity_chosen_during_the_look_after_a_start_is_not_replaced() {
+    let looks = vec![app_installation(), reply(200, json!({"id":99}))];
+    let (rig, created_ms, peer, _root) = installed_app_without_identity(looks).await;
+    let reads = entorhinal_records(ENTORHINAL_IDENTITY_READS);
+    let answers = [3, 1].map(|record| reads[record]["reply"].clone());
+    let asked = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    peer.answer(
+        support::TARGET_MODULE,
+        "agent.github_identity",
+        Reply::Handler(support::Responder(Arc::new(move |_| {
+            let earlier = asked.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let answer = entorhinal_reply(&answers[earlier.min(1)]);
+            Box::pin(async move { answer })
+        }))),
+    );
+    let before = requests(&rig);
+    let next = round(
+        &rig,
+        &mut InstallWatch::default(),
+        Instant::now(),
+        created_ms,
+    )
+    .await;
+    assert_eq!(requests(&rig) - before, 2, "GitHub was asked");
+    assert_eq!(identity_writes(&peer), 1);
+    assert_eq!(next, None, "and nothing is left to do");
+}
+
 #[tokio::test]
 async fn an_app_that_the_store_can_not_read_now_is_looked_at_again() {
     let (rig, created_ms) =

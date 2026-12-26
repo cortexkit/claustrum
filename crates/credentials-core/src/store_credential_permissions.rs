@@ -248,6 +248,8 @@ impl EncryptedStore {
             } else {
                 None
             };
+            let token_ends_at_ms =
+                metadata::shown_end(&id, record.refresh_adapter.as_deref(), row.get(7)?);
             let synced = sync.remove(&id);
             let this_computer_only = local_only.contains(&id);
             local.push(ConnectorRow {
@@ -287,7 +289,7 @@ impl EncryptedStore {
                     identity: record.identity,
                     detected_plan: record.detected_plan,
                     plan_tier: row.get(6)?,
-                    token_ends_at_ms: row.get(7)?,
+                    token_ends_at_ms,
                     this_computer_only,
                 },
             });

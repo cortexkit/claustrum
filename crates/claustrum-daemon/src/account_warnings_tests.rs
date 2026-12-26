@@ -977,12 +977,33 @@ async fn a_machine_file_that_can_not_be_read_drops_no_warning_and_is_logged_once
     );
     let file = rig.root.join("machine.json");
     let whole = rig.machine();
-    // Longer than any file that `ck account` writes, and then cut in the middle.
-    for damaged in [vec![b' '; 8193], b"{\"account\": ".to_vec()] {
-        std::fs::write(&file, damaged).unwrap();
+    let changed = |member: &str, value: Value| {
+        let mut machine = whole.clone();
+        machine[member] = value;
+        serde_json::to_vec(&machine).unwrap()
+    };
+    for damaged in [
+        // Longer than any file that `ck account` writes, and one cut in the middle.
+        vec![b' '; 8193],
+        b"{\"account\": ".to_vec(),
+        // JSON, but not what `ck account` writes.
+        b"[]".to_vec(),
+        b"{}".to_vec(),
+        changed("account", json!(7)),
+        changed("account", json!("somebody")),
+        changed("key_id", json!("")),
+        changed("label", json!("")),
+    ] {
+        std::fs::write(&file, &damaged).unwrap();
         let before = rig.lines().len();
+        let calls = rig.service.calls().len();
         pass(HOUR).await;
         assert_eq!(rig.summary(), shown);
+        assert_eq!(
+            rig.service.calls().len(),
+            calls,
+            "nothing is asked for a sign-in that may have ended"
+        );
         let lines = rig.lines()[before..].to_vec();
         let unknown = "reason=machine_file_unreadable";
         assert!(
@@ -1000,10 +1021,67 @@ async fn a_machine_file_that_can_not_be_read_drops_no_warning_and_is_logged_once
         rig.write_machine(whole.clone());
         pass(HOUR).await;
         assert_eq!(rig.summary(), shown);
+        assert!(rig.service.calls().len() > calls, "it goes on by itself");
     }
+    // These two can be read, and there is no sign-in.
+    std::fs::write(&file, changed("key_id", Value::Null)).unwrap();
+    pass(MINUTE).await;
+    assert!(rig.summary().is_null());
+    rig.write_machine(whole.clone());
+    pass(10 * MINUTE).await;
+    assert_eq!(rig.summary(), shown);
     std::fs::remove_file(&file).unwrap();
     pass(MINUTE).await;
     assert!(rig.summary().is_null());
+}
+
+/// The file becomes unreadable while pages arrive. They may be another account's, so they
+/// aren't shown, and the reading starts again from where it was before them.
+#[tokio::test(start_paused = true)]
+async fn pages_that_arrive_while_the_machine_file_can_not_be_read_are_not_shown() {
+    // One page ends before the next look at the file, seven would go on after it.
+    for (notices, other_account) in [(1, false), (1, true), (300, false), (300, true)] {
+        let rig = Rig::signed_in();
+        let pending = |n| notice(n, Kind::Join, n, 1, "pending");
+        rig.service.push(1, (1..=notices).map(pending));
+        let delays = &rig.service.delays;
+        delays.lock().unwrap().insert(key_id(1), 8 * SECOND);
+        let _task = rig.start();
+        while rig.service.readings().is_empty() {
+            pass(SECOND).await;
+        }
+        let whole = rig.machine();
+        std::fs::write(rig.root.join("machine.json"), b"{}").unwrap();
+        pass(MINUTE).await;
+        let calls = rig.service.calls().len();
+        assert!(calls < 7, "the reading is given up");
+        pass(HOUR).await;
+        assert_eq!(rig.service.calls().len(), calls);
+        assert!(rig.summary().is_null());
+        assert!(rig.health()["metrics"].get("accountRequestsOpen").is_none());
+
+        let key = if other_account {
+            rig.sign_in(2);
+            2
+        } else {
+            rig.write_machine(whole);
+            1
+        };
+        delays.lock().unwrap().clear();
+        pass(10 * MINUTE).await;
+        let after = rig.service.calls()[calls..].to_vec();
+        assert!(
+            after.iter().all(|call| call.key == key_id(key)),
+            "{after:?}"
+        );
+        let first = after.iter().find_map(|call| match &call.what {
+            What::Read { cursor, .. } => Some(cursor.clone()),
+            _ => None,
+        });
+        assert_eq!(first, Some(None), "from the start");
+        let open = if other_account { 0 } else { notices };
+        assert_eq!(rig.health()["metrics"]["accountRequestsOpen"], open);
+    }
 }
 
 #[tokio::test(start_paused = true)]

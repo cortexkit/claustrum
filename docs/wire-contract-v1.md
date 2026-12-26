@@ -2612,7 +2612,8 @@ them last only hours or a month; when its end has passed, it counts as
 `active`: the clock may be wrong. Health doesn't open the record. It goes by the
 name of the record's renewal adapter, which the vault keeps beside it in the open, and not by
 the id, so a name of the operator's own changes nothing. A login whose id names another
-provider than its own has no end date here and doesn't count, although reads refuse it. Shortly after
+provider than its own counts as well. No answer shows its end date, because a program would
+send the person to the provider that the id names, and the advice names no provider for it. Shortly after
 an update the vault notes the adapter of every stored record once; until then no login counts
 by its date. Ending soon raises `ok` to `degraded` and never lowers `failing`.
 `metrics.tokenEndsSoon` and `metrics.tokenEndsSoonIds` report the count and a bounded
@@ -2638,8 +2639,9 @@ clock, because it can be held beyond its time. When the service answers `account
 is absent again, and the reading stops until the sign-in changes or 24 hours pass. The same
 wait follows a second 401 or 403 in a row, for which the vault took a fresh token. The 24 hours
 also pass while the computer sleeps. After any other failure, and after a first 401 or 403, the
-vault reads again after 5 minutes, and later after 10, 20 and 60. If the vault can't read
-`machine.json`, it doesn't know whether the computer is signed in, and what it has read stays. An open
+vault reads again after 5 minutes, and later after 10, 20 and 60. If the vault can't read or
+understand `machine.json`, it doesn't know whether the computer is signed in: what it has read
+stays, and it asks the service nothing until it can. An open
 request raises `ok` to `degraded`, and the summary holds only the first of these sentences
 that applies:
 

@@ -2712,7 +2712,7 @@ async fn long_lived_anthropic_reads_serve_stored_record_without_refresh() {
     }
 }
 
-/// Earlier versions stored an end date for a login also under the id of another provider, and
+/// Earlier versions showed an end date for a login also under the id of another provider, and
 /// didn't note whose login a record is. After the upgrade a read, `ck auth usable`, health
 /// and the lists must agree on such a store.
 #[tokio::test]
@@ -2721,7 +2721,7 @@ async fn a_store_from_before_the_vault_noted_the_provider_is_right_for_every_rea
     use crate::usable::{open_store_read_only, scan, Usability};
 
     const END: i64 = 1_924_992_000_000;
-    // The id, the login under it, and whether its date may stay.
+    // The id, the login under it, and whether its date may be shown.
     let logins = [
         ("oauth:anthropic:work", "devin", false),
         ("oauth:digitalocean:work", "anthropic", false),
@@ -2762,14 +2762,14 @@ async fn a_store_from_before_the_vault_noted_the_provider_is_right_for_every_rea
     // Nothing is known yet, so nothing is claimed.
     let unknown = store.health_snapshot_at(END);
     assert_eq!((unknown.active, unknown.token_ends_soon), (5, 0));
-    assert_eq!(store.fill_in_token_ends().unwrap(), 3);
+    assert_eq!(store.fill_in_token_ends().unwrap(), 4);
     assert_eq!(store.fill_in_token_ends().unwrap(), 0);
 
     let list = list_meta_read_only(&root.join("store.db")).unwrap();
-    for (id, adapter, keeps_date) in logins {
+    for (id, adapter, shows_date) in logins {
         let row = &list.iter().find(|(listed, _)| listed == id).unwrap().1;
         assert_eq!(row.refresh_adapter.as_deref(), Some(adapter), "{id}");
-        assert_eq!(row.token_ends_at_ms, keeps_date.then_some(END), "{id}");
+        assert_eq!(row.token_ends_at_ms, shows_date.then_some(END), "{id}");
     }
     let rows = scan(
         &open_store_read_only(&root.join("store.db")).unwrap(),
@@ -2791,19 +2791,20 @@ async fn a_store_from_before_the_vault_noted_the_provider_is_right_for_every_rea
     assert_eq!((before.active, before.needs_reauth), (5, 0));
     assert_eq!(before.token_ends_soon_ids, ["my claude"]);
     let ended = store.health_snapshot_at(END);
-    assert_eq!(ended.active, 3);
-    assert_eq!(ended.needs_reauth_ids, ["a name of my own", "oauth:devin"]);
+    assert_eq!(ended.active, 2);
     assert_eq!(
-        ended.ids_without_provider,
-        ["a name of my own".to_owned()].into()
+        ended.needs_reauth_ids,
+        ["a name of my own", "oauth:anthropic:work", "oauth:devin"]
     );
 
+    let now = Arc::new(AtomicI64::new(END));
+    let clock = Arc::clone(&now);
     let eng = RefreshEngine::new(
         Arc::new(store),
         crate::refresh_adapters::registered_refresh_adapters(Default::default()),
         Arc::new(NoHttp),
     )
-    .with_expiry_clock(Arc::new(|| END));
+    .with_expiry_clock(Arc::new(move || clock.load(Ordering::SeqCst)));
     for (id, adapter, _) in logins {
         let read = eng.get(id, None, false).await;
         if adapter == "anthropic" {
@@ -2815,7 +2816,13 @@ async fn a_store_from_before_the_vault_noted_the_provider_is_right_for_every_rea
             );
         }
     }
-    // The read also ended the login whose id is wrong. Its advice still names no provider.
+    // The refused reads wrote nothing: the clock may be wrong.
+    now.store(END - 1, Ordering::SeqCst);
+    for (id, _, _) in logins {
+        assert!(eng.get(id, None, false).await.is_ok(), "{id}");
+    }
+    assert_eq!(eng.store().health_snapshot_at(END - 1).needs_reauth, 0);
+    // The advice for the login whose id is wrong names no provider.
     let read = eng.store().health_snapshot_at(END);
     assert_eq!(
         read.needs_reauth_ids,

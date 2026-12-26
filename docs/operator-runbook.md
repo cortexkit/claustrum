@@ -2274,7 +2274,8 @@ other reason, its health stays as it was, and it tries again after a few minutes
 if the service refused it twice. One log line under `claustrum.account` gives the
 reason. The line `can't tell whether this computer is signed in to an account` with the reason
 `machine_file_unreadable` means that `machine.json` in the account folder is there but can't be
-read: check that it belongs to you and that only you can read it.
+read or understood: check that it belongs to you and that only you can read it. If it still says
+so, sign in again with `ck account login`.
 
 **A new computer that waits to join your account** gets in by itself after 48 hours if nobody
 can approve it. The running vault then finishes the sign-in, so nobody has to type

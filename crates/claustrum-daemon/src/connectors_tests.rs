@@ -2106,6 +2106,8 @@ mod connectors_contract {
         const OVER: &str = "oauth:devin:over";
         const GOOD: &str = "oauth:devin:good";
         const CLAUDE: &str = "oauth:anthropic:year";
+        // The id names Anthropic, and the login is Devin's.
+        const MISNAMED: &str = "oauth:anthropic:misnamed";
 
         fn state<'a>(rows: &'a serde_json::Value, id: &str) -> &'a serde_json::Value {
             let rows = rows.as_array().unwrap();
@@ -2125,14 +2127,17 @@ mod connectors_contract {
         // Devin repeats its access token where other logins have the one for renewals.
         store.create(OVER, &login("devin", "opaque-access", past)).unwrap();
         store.create(GOOD, &login("devin", "opaque-access", i64::MAX)).unwrap();
+        store.create(MISNAMED, &login("devin", "opaque-access", past)).unwrap();
         // The vault serves a one-year Claude token until Anthropic refuses it.
         store.create(CLAUDE, &login("anthropic", "", past)).unwrap();
         admin.record_bind_at(78, 1, reserved("reader"), "");
-        for id in [OVER, GOOD, CLAUDE] {
+        for id in [OVER, GOOD, CLAUDE, MISNAMED] {
             grant_for(&store, "reader", id, GrantOperation::Read);
         }
 
-        let expected = [(OVER, "needs_reauth"), (GOOD, "active"), (CLAUDE, "active")];
+        let expected = [
+            (OVER, "needs_reauth"), (GOOD, "active"), (CLAUDE, "active"), (MISNAMED, "needs_reauth"),
+        ];
         let status =
             credentials_core::admin_ops::status_result(&store.list_meta().unwrap(), &[], 0, false);
         let listing = routed_json(&surface, &admin, 78, OP_LIST_SCOPED, json!({})).await;
@@ -2159,7 +2164,21 @@ mod connectors_contract {
             let rows = connectors["rows"].as_array().unwrap();
             rows.iter().find(|row| row["id"] == id).unwrap()["status"].clone()
         };
-        assert_eq!(row(OVER), json!({"state":"needs_sign_in", "reason":"token_ended"}));
+        for id in [OVER, MISNAMED] {
+            assert_eq!(row(id), json!({"state":"needs_sign_in", "reason":"token_ended"}), "{id}");
+        }
+        // With its date, a program would send the person to the provider that the id names.
+        for rows in [&status["credentials"], &listing["result"]["credentials"], &connectors["rows"]] {
+            for (id, _) in expected {
+                let row = rows.as_array().unwrap().iter().find(|row| row["id"] == id).unwrap();
+                assert_eq!(row.get("token_ends_at_ms").is_some(), id != MISNAMED, "{row}");
+            }
+        }
+        let health = store.health_snapshot();
+        assert_eq!(health.needs_reauth_ids, [MISNAMED, OVER]);
+        let report = serde_json::to_value(crate::health_report(&health, None)).unwrap();
+        let summary = report["summary"].as_str().unwrap();
+        assert!(!summary.contains("--provider anthropic"), "{summary}");
         assert_eq!(row(GOOD), json!({"state":"ok"}));
 
         // Nobody writes when a login reaches its end. The regular look of the health check

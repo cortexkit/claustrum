@@ -18510,6 +18510,7 @@ mod tests {
                     plan_tier_observed_at_ms: None,
                     plan_tier_since_ms: None,
                     token_ends_at_ms: None,
+                    hidden_end_ms: None,
                     refresh_adapter: None,
                     waiting_for_install: false,
                     record_version: 1,

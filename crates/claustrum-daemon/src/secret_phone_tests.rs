@@ -844,8 +844,13 @@ async fn an_unregistered_phone_registers_lists_and_deposits_on_a_remote_vault_af
     let phone = format!("fed-phone:{FP}");
     // A phone that seals a recovery file is checked here, before the file is made.
     let file_key = || {
-        let device = ApproverDevice::from_harness(&phone).unwrap();
-        store.secret_approver_approval_key(device, Some(&paired()), || true)
+        let device = || ApproverDevice::from_harness(&phone).unwrap();
+        let crate::federation::Lookup::Found(pairing) =
+            crate::federation::ingress::decode_approver_pairing(&paired(), device())
+        else {
+            panic!("the phone is paired");
+        };
+        store.secret_approver_approval_key(device(), Some(&pairing), || true)
     };
     assert_eq!(file_key(), Err(elsewhere.clone()));
     for (method, params) in [

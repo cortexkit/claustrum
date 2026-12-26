@@ -294,7 +294,7 @@ pub(crate) fn secret_scope(
     // No card and no permission may name the password of another computer.
     .map(|(incarnation, scope)| {
         let usable = !matches!(scope, SecretScope::LocalProgram { .. })
-            || local_programs::usable_here(conn, &incarnation)?;
+            || crate::store::local_programs::usable_here(conn, &incarnation)?;
         Ok(usable.then_some((incarnation, scope)))
     })
     .transpose()

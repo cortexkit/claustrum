@@ -1869,6 +1869,17 @@ fn member_mut<'a>(result: &'a mut Value, path: &str) -> &'a mut Value {
         })
 }
 
+fn without_member(result: &Value, path: &str) -> Value {
+    let mut copy = result.clone();
+    let (parent, name) = match path.rsplit_once('.') {
+        Some((parents, name)) => (member_mut(&mut copy, parents), name),
+        None => (&mut copy, path),
+    };
+    let removed = parent.as_object_mut().unwrap().remove(name);
+    assert!(removed.is_some(), "{path} is not in the sample");
+    copy
+}
+
 /// Another value that the vault could send, or `None` where it knows only one.
 fn other_value(path: &str, value: &Value) -> Option<Value> {
     Some(match (path, value) {
@@ -1976,6 +1987,10 @@ fn every_list_scoped_member_is_shown_with_its_value_or_left_out_with_a_reason() 
             "{path} must be in exactly one list for this client in list_scoped_members.json: \
              `shown`, or `left_out_because` with a reason"
         );
+        // Without a shown member the listing must differ, or this client made its value up.
+        let missing = without_member(&members["result"], path);
+        let missing = decode_list_scoped_reply(json!({ "result": missing }));
+        assert_eq!(missing.ok().as_ref() != Some(&whole), is_shown, "{path}");
         // The lists must tell the truth: another valid value of a shown member appears in
         // its public field and changes no other. One of a member that is left out changes
         // nothing.
@@ -2007,6 +2022,24 @@ fn every_list_scoped_member_is_shown_with_its_value_or_left_out_with_a_reason() 
         paths.len(),
         "a list names a member that the vault does not send"
     );
+}
+
+#[test]
+fn a_github_app_with_an_incomplete_attestation_costs_only_its_own_row() {
+    let members: Value = serde_json::from_str(LIST_SCOPED_MEMBERS).unwrap();
+    for name in ["created_by", "created_at_ms", "agent"] {
+        let path = format!("credentials[].github_app.{name}");
+        let mut result = without_member(&members["result"], &path);
+        let rows = result["credentials"].as_array_mut().unwrap();
+        rows.push(members["result"]["credentials"][0].clone());
+        let listing = decode_list_scoped_reply(json!({ "result": result })).unwrap();
+        assert_eq!(listing.credentials.len(), 1, "{name}");
+        assert_eq!(
+            listing.undecodable_credentials,
+            ["oauth:example:work: github_app attestation is incomplete"],
+            "{name}"
+        );
+    }
 }
 
 #[test]

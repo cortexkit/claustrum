@@ -350,12 +350,14 @@ describe('the monthly allowance of a listed key', () => {
 
   test('a recorded row carries the amount and the unit, and an older row carries neither', async () => {
     const { rows } = await list(samples.list_scoped_row)
-    expect(rows[0]?.chargeAllowance).toEqual({ amount: '1000', unit: 'request' })
+    expect(rows).toHaveLength(1)
+    const { chargeAllowance, ...withoutAllowance } = rows[0]
+    expect(chargeAllowance).toEqual({ amount: '1000', unit: 'request' })
 
     const { charge_allowance: _, ...older } = samples.list_scoped_row
     const legacy = await list(older)
     expect(legacy.rows[0]).not.toHaveProperty('chargeAllowance')
-    expect({ ...legacy.rows[0], chargeAllowance: rows[0]?.chargeAllowance }).toEqual({ ...rows[0] })
+    expect(legacy.rows).toEqual([withoutAllowance])
   })
 
   test('a malformed allowance costs only its own row', async () => {

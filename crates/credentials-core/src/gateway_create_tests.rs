@@ -784,6 +784,7 @@ fn store_at_descriptor_schema_upgrades_to_gateway_settings_and_conserves_every_r
             "hub_manifest_high_water",
             "hub_own_report",
             "hub_report_task",
+            "login_moves",
             "module_secrets",
             "refresh_outages",
             "remote_record_conditions",
@@ -800,7 +801,7 @@ fn store_at_descriptor_schema_upgrades_to_gateway_settings_and_conserves_every_r
         match table.as_str() {
             "credentials" => {
                 for row in &mut after {
-                    for column in ["sign-in time", "MCP granted scopes"] {
+                    for column in ["sign-in name", "sign-in time", "MCP granted scopes"] {
                         assert_eq!(row.pop(), Some(rusqlite::types::Value::Null), "{column}");
                     }
                     assert_eq!(

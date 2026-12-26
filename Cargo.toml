@@ -6,7 +6,7 @@ members = ["crates/claustrum-model", "crates/claustrum-providers", "crates/crede
 requires_core = "0.25.37"
 # The newest store migration. `ck upgrade` copies store.db before an update, and can put
 # program and store back together, only because the release declares this number.
-store_format = 93
+store_format = 94
 
 # cortexkit-credentials — a subc-supervised module that holds credentials
 # (OAuth tokens, API keys, DSNs) encrypted at rest and serves each consumer the

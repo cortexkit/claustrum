@@ -1174,7 +1174,7 @@ fn migration_45_adds_only_an_empty_declaration_inventory_and_preserves_every_row
     );
     let mut after = every_table_row(&store.store);
     remove_grant_revocation_additions(&mut after);
-    remove_agent_move_additions(&mut after);
+    remove_move_additions(&mut after);
     remove_secret_permission_additions(&mut after);
     remove_sync_additions(&mut after);
     remove_fleet_record_and_charge_basis_additions(&mut after);
@@ -1206,7 +1206,7 @@ fn migration_45_adds_only_an_empty_declaration_inventory_and_preserves_every_row
         assert_eq!(after.remove(table), Some(vec![]));
     }
     for row in after.get_mut("credentials").unwrap() {
-        for column in ["sign-in time", "MCP granted scopes"] {
+        for column in ["sign-in name", "sign-in time", "MCP granted scopes"] {
             assert_eq!(row.pop(), Some(rusqlite::types::Value::Null), "{column}");
         }
         assert_eq!(
@@ -1351,7 +1351,7 @@ fn migration_52_seeds_an_active_legacy_root_and_preserves_step_51_rows_on_a_copy
         );
         let mut after = every_table_row(&copy);
         remove_grant_revocation_additions(&mut after);
-        remove_agent_move_additions(&mut after);
+        remove_move_additions(&mut after);
         remove_secret_permission_additions(&mut after);
         remove_sync_additions(&mut after);
         remove_fleet_record_and_charge_basis_additions(&mut after);
@@ -1373,7 +1373,7 @@ fn migration_52_seeds_an_active_legacy_root_and_preserves_step_51_rows_on_a_copy
             "{label}"
         );
         for row in after.get_mut("credentials").unwrap() {
-            for column in ["sign-in time", "MCP granted scopes"] {
+            for column in ["sign-in name", "sign-in time", "MCP granted scopes"] {
                 assert_eq!(row.pop(), Some(Value::Null), "{label}: {column}");
             }
             assert_eq!(
@@ -1625,7 +1625,7 @@ fn migration_46_preserves_secret_rows_and_adds_only_nullable_local_use() {
     EncryptedStore::migrate(&sqlite).unwrap();
     let mut after = every_table_row(&sqlite);
     remove_grant_revocation_additions(&mut after);
-    remove_agent_move_additions(&mut after);
+    remove_move_additions(&mut after);
     remove_secret_permission_additions(&mut after);
     remove_sync_additions(&mut after);
     remove_fleet_record_and_charge_basis_additions(&mut after);
@@ -1725,8 +1725,8 @@ fn remove_grant_revocation_additions(tables: &mut TableRows) {
     }
 }
 
-fn remove_agent_move_additions(tables: &mut TableRows) {
-    for table in ["agent_move_refs", "agent_moves"] {
+fn remove_move_additions(tables: &mut TableRows) {
+    for table in ["agent_move_refs", "agent_moves", "login_moves"] {
         assert_eq!(tables.remove(table), Some(vec![]), "{table}");
     }
 }
@@ -3211,6 +3211,7 @@ fn the_new_tables_carry_the_columns_defaults_and_nullability_the_schema_declares
         column("this_computer_only", "INTEGER", true, Some("0"), false),
         column("mcp_granted_scopes", "TEXT", false, None, false),
         column("signed_in_at_ms", "INTEGER", false, None, false),
+        column("sign_in_id", "TEXT", false, None, false),
     ]));
     assert!(
         columns_of(&store, "agent_secrets").ends_with(&[column(

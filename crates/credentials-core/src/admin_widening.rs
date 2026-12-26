@@ -78,6 +78,11 @@ pub enum WideningEffect {
     },
     /// Keep a key on this computer only and delete it from the other computers.
     KeepOnlyHere(String),
+    /// Another of the person's computers renews this login from now on.
+    MoveLogin {
+        to: String,
+        id: String,
+    },
     /// As `KeepOnlyHere`, for a name whose values differ: the others keep theirs.
     KeepOwnValueHere(String),
     Incomplete {
@@ -258,6 +263,7 @@ fn classify(op: &AdminOpBody) -> Classification<'_> {
         | OperatorSign { .. }
         | FederationSelfSet { .. }
         | TransferSend { .. }
+        | LoginMoveCancel { .. }
         | TransferResume { .. }
         | TransferReceive { .. }
         | GitHubAppManifestPrepare { .. }
@@ -349,6 +355,12 @@ fn classify(op: &AdminOpBody) -> Classification<'_> {
         TransferAccept {
             transfer_id, from, ..
         } => Always(item("Accept key transfer", &[transfer_id, from], None)),
+        LoginMove {
+            credential_id, to, ..
+        } => Always(WideningEffect::MoveLogin {
+            to: to.clone(),
+            id: credential_id.clone(),
+        }),
         TransferRecover { .. } => Always(item(
             "Recover and share the transfer key",
             &[],
@@ -544,6 +556,8 @@ impl AdminOpBody {
             | OperatorSign { .. }
             | FederationSelfSet { .. }
             | TransferSend { .. }
+            | LoginMove { .. }
+            | LoginMoveCancel { .. }
             | TransferResume { .. }
             | TransferReceive { .. }
             | GitHubAppManifestPrepare { .. }

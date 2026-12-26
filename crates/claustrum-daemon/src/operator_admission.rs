@@ -149,6 +149,8 @@ pub async fn execute_operator_op(
         AdminOpBody::SetChargeBasis { .. }
             | AdminOpBody::SetThisComputerOnly { .. }
             | AdminOpBody::SecretSetThisComputerOnly { .. }
+            | AdminOpBody::LoginMove { .. }
+            | AdminOpBody::LoginMoveCancel { .. }
     ) {
         if let Err(error) = validate_op(&op) {
             return Some(apply_refusal(&error));
@@ -157,6 +159,9 @@ pub async fn execute_operator_op(
         let (op, approval) = match admin.prepare_admin(op, header.channel, header.epoch).await {
             Ok(value) => value,
             Err(AdminPreparationFailure::Store(error)) => return Some(store_refusal(&error)),
+            Err(AdminPreparationFailure::LoginMove(error)) => {
+                return Some(crate::admin_surface::login_move::operator_refusal(&error))
+            }
             Err(AdminPreparationFailure::Confirmation(error)) => {
                 bind.while_live(epochs, || ())?;
                 return Some(confirmation_refusal(&error, charge_basis));
@@ -198,6 +203,10 @@ async fn dispatch_admitted(
     match admin.dispatch(op, bind.actor(), admission).await {
         AdminDispatch::Local(Ok(result)) => Some(result),
         AdminDispatch::Local(Err(error)) => Some(apply_refusal(&error)),
+        AdminDispatch::LoginMove(Ok(report)) => Some(report),
+        AdminDispatch::LoginMove(Err(error)) => {
+            Some(crate::admin_surface::login_move::operator_refusal(&error))
+        }
         AdminDispatch::BindChanged => None,
         AdminDispatch::Daemon(_) => Some(refusal("operator_op_not_allowed", "permanent")),
     }
@@ -318,6 +327,8 @@ fn allowed_op(op: &AdminOpBody) -> bool {
             | AdminOpBody::SecretPut { .. }
             | AdminOpBody::SecretSetThisComputerOnly { .. }
             | AdminOpBody::SecretRevokeGrant { .. }
+            | AdminOpBody::LoginMove { .. }
+            | AdminOpBody::LoginMoveCancel { .. }
     )
 }
 
@@ -427,7 +438,9 @@ pub(crate) fn store_refusal(error: &StoreOpError) -> Value {
         | E::SecretKeyUnusable(_)
         | E::SecretNameExists
         | E::RowChanged
-        | E::ManageHomeElsewhere { .. } => ("store_error", "transient"),
+        | E::ManageHomeElsewhere { .. }
+        | E::CredentialMoving
+        | E::LoginMove(_) => ("store_error", "transient"),
     };
     refusal(code, class)
 }
@@ -449,6 +462,7 @@ pub(crate) fn refusal(code: &str, class: &str) -> Value {
         "fenced" => "Another process took over the vault.",
         "corrupt" => "The vault could not read the credential.",
         "needs_reauth" => "Sign in again to use this credential.",
+        "credential_moving" => "This sign-in is on its way to another computer.",
         "store_error" => "The vault could not complete the operation.",
         "invalid_plan_tier" => "The plan tier is invalid.",
         "charge_basis_override_not_allowed" => {

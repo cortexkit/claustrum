@@ -98,6 +98,9 @@ use login_cli::{cmd_login, cmd_logout, login_id_is_valid};
 #[path = "cli_support/status_cli.rs"]
 mod status_cli;
 
+#[path = "cli_support/login_move_cli.rs"]
+mod login_move_cli;
+
 use status_cli::{
     cmd_audit, cmd_events, cmd_list, cmd_status, cmd_usable, cmd_verify_audit,
     cmd_verify_audit_store, format_ts_ms, parse_inventory, print_store_behind_note,
@@ -873,6 +876,7 @@ fn run_args(args: Vec<String>, version: &str) -> Result<(), CliError> {
         "verify-audit" => cmd_verify_audit(&global),
         "verify-github-apps" => github_apps::cmd_verify(&global),
         "github-app" => github_app_cli::cmd(&global, &args),
+        "move" => login_move_cli::cmd_move(&global, &args),
         "transfer" => cli_support::federation_cli::cmd_transfer(&global, &args),
         "remote" => cli_support::federation_cli::cmd_remote(&global, &args),
         "member" => cli_support::federation_cli::cmd_member(&global, &args),
@@ -1018,6 +1022,7 @@ fn verb_flags(command: &str, subcommand: &str) -> FlagSpec {
         "audit" => &["--limit"],
         "events" => &["--limit"],
         "recover" => &["--recovery-file", "--account-file", "--computer"],
+        "move" => &["--id", "--to"],
         "transfer" => &["--self", "--id", "--to", "--resume", "--from"],
         "remote" => &["--id", "--home"],
         "member" => &["--member", "--operation", "--id", "--category"],
@@ -1044,6 +1049,7 @@ fn verb_flags(command: &str, subcommand: &str) -> FlagSpec {
             "--replace-account",
         ],
         "transfer" => &["--replace"],
+        "move" => &["--all", "--cancel", "--drop-handles", "--json"],
         "list" | "status" => &["--json"],
         "verify-audit" => &["--store"],
         "grants" => &["--declared"],
@@ -1437,6 +1443,7 @@ const USAGE_SHORT: &str = "ck auth — CortexKit provider-credential vault\n\
          github-app          create Apps for Fonsos or manage their webhooks\n\
        transfer            send, receive, accept or reject a sealed key transfer\n\
        remote              add or remove a login homed in another vault\n\
+       move                let another of your computers renew a sign-in\n\
        member              grant another vault remote reads or deliveries\n\
        sync                show sync health or choose between duplicate keys\n\
          federation          member setup and config-file sharing status\n\
@@ -1968,6 +1975,32 @@ fn help_verb(verb: &str) -> String {
              rejects pending incoming transfers and abandons outgoing transfers.\n\
              A send that cannot be delivered is kept for\n\
              --resume. Nothing is created on the receiver until its operator accepts."
+        }
+        "move" => {
+            "ck auth move --to <computer> (--id <id> | --all) [--drop-handles] [--json]\n\
+             ck auth move --cancel (--id <id> | --all) [--json]\n\
+             \n\
+             \x20 --to <computer>      its name in Connected Devices, or its member id\n\
+             \x20 --id <id>            the sign-in\n\
+             \x20 --all                every sign-in that this computer renews; it names those\n\
+             \x20                      that can't move\n\
+             \x20 --drop-handles       go on although programs read it with a handle; those\n\
+             \x20                      handles stop working\n\
+             \x20 --cancel             stop it, unless the other computer has it already\n\
+             \x20 --json               one JSON document instead of text\n\
+             \n\
+             NOTES\n\
+             The other computer renews the sign-in from then on. This one keeps a copy, and\n\
+             programs on both go on without signing in again. To move it back, run the same\n\
+             command on the other computer.\n\
+             Both computers must be on, connected in Connected Devices, and share their\n\
+             sign-ins with each other. The running daemon does the move and keeps trying\n\
+             when the other computer doesn't answer. ck auth status names a sign-in that is\n\
+             on its way. If the other computer is gone for good, sign in again here with\n\
+             ck auth login --replace.\n\
+             Only sign-ins that can be renewed move. For a one-year Claude token, Devin or\n\
+             DigitalOcean, sign in on the other computer. Saved keys sync, and a GitHub App\n\
+             moves with its Fonso."
         }
         "remote" => {
             "ck auth remote <add|remove|list> [flags]\n\

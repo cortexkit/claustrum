@@ -374,7 +374,11 @@ impl EncryptedStore {
         }
         let now = now_ms();
         let audit_key = self.audit_key.clone();
-        self.fenced_write_approved(approval, |tx| {
+        self.fenced_write_or_refuse_approved(approval, |tx| {
+            // The handle would end with the move, and nobody agreed to that.
+            if let Err(error) = super::login_moves::check_not_leaving(tx, credential_id)? {
+                return Ok(Err(error));
+            }
             tx.execute(
                 "INSERT INTO handles (handle_hash, credential_id, created_at_ms, revoked) \
                  VALUES (?1, ?2, ?3, 0)",
@@ -416,7 +420,7 @@ impl EncryptedStore {
                     alarm: ctx.alarm,
                 },
             )?;
-            Ok(())
+            Ok(Ok(()))
         })
     }
 

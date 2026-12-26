@@ -198,6 +198,8 @@ pub struct ConnectorInventory {
     pub gateways: std::collections::HashMap<String, StoredGatewaySettings>,
     pub charge_basis: store::ChargeBasisInventory,
     pub computer: Option<String>,
+    /// Logins on their way to another vault, by id.
+    pub moving: std::collections::BTreeMap<String, store::LeavingLogin>,
 }
 pub use refresh_adapters::anthropic::AnthropicAdapter;
 pub use refresh_adapters::antigravity::AntigravityAdapter;

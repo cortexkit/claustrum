@@ -1185,6 +1185,23 @@ pub fn remote_watch_payload_hash(
     }))
 }
 
+/// `login_move_out`, `login_move_in`, `login_moved` and `login_move_cancel`: `{move_id,
+/// peer_member, version}`, the version of the record that left (0 when a cancelled move
+/// was never seen).
+pub fn login_move_payload_hash(move_id: &str, peer_member: &str, version: u64) -> String {
+    #[derive(Serialize)]
+    struct Payload<'a> {
+        move_id: &'a str,
+        peer_member: &'a str,
+        version: u64,
+    }
+    sha256_hex_of_json(&Payload {
+        move_id,
+        peer_member,
+        version,
+    })
+}
+
 /// `federation_gate_set`: `{value}`, the new gate as a JSON boolean.
 pub fn federation_gate_payload_hash(value: bool) -> String {
     #[derive(Serialize)]

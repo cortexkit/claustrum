@@ -2445,6 +2445,10 @@ remain visible in history and can still be verified; no new rows use this value.
 | `transfer_out` | Commit a sealed outgoing transfer before delivery; resuming it adds no second row. |
 | `transfer_in` | Accept a sealed transfer and create or replace the local static credential atomically. |
 | `transfer_reject` | Reject a pending transfer, or abandon an outgoing envelope after replacing its sender key. |
+| `login_move_out` | A sign-in began its way to another computer's vault; from here on this vault renews it no more. The actor is the person who asked. |
+| `login_move_in` | This vault took a sign-in from the vault named as actor, and renews it from here on. |
+| `login_moved` | A sign-in that left is now a copy; the actor is the vault that renews it. Also written when a store from before the move learned of it from that vault's list. |
+| `login_move_cancel` | A move was stopped. On the vault that would have taken the sign-in, the row has no target, and a delivery of that move is refused from then on. |
 | `member_grant_create` | Grant `remote_read` or `transfer_deliver` to a member at its current pairing id. |
 | `member_grant_revoke` | Revoke a member grant. |
 | `remote_add` | Create a remote record with a new incarnation, without persisting its access token. |
@@ -3434,6 +3438,45 @@ has seen named. No data is copied from the old hub, and matching values already
 on the connected hub can be left in place. Seeing the same hub id again, or
 connecting through an older ck-bus that does not report a hub id, does not queue
 a re-seed.
+
+#### Let another computer renew a sign-in
+
+Each sign-in is renewed by one computer, and the others get short-lived access from it.
+Before that computer goes away for a while, for example for a repair, let another one renew
+its sign-ins:
+
+```sh
+ck auth move --all --to "Mac Studio"      # or --id <id> for one of them
+```
+
+Run it on the computer that renews them now. To move them back, run it on the other one.
+Nothing needs signing in again, and programs on both computers go on.
+
+It needs both computers on, connected in Connected Devices, and sharing their sign-ins with
+each other. The command says what is missing. If programs read a sign-in with a
+[handle](#capability-handles), it lists the handles and stops. `--drop-handles` goes on and
+ends them. Grants stay on each computer as they are.
+
+A sign-in that can't be renewed doesn't move: a one-year Claude token, Devin, DigitalOcean, and
+some MCP servers. The command names it. Sign in to it on the other computer too.
+
+If the other computer doesn't answer in the middle, the vault keeps trying, also after a
+restart. `ck auth status` names the sign-in and says why it waits (`moving` with `--json`).
+Until it has arrived, this computer serves the access it still has, then `credential_moving`.
+
+```sh
+ck auth move --cancel --id <id>
+```
+
+stops a move that hasn't arrived. Once something was sent, only the other computer knows
+whether it has the sign-in, so the command needs its answer. If that computer never comes
+back, sign in again here with `ck auth login --provider <provider> --id <id> --replace`. That
+is a new sign-in, which the other computer can't disturb.
+
+**A backup from before a move** still has the old sign-in. As soon as the restored vault
+reads the other computer's list, it turns that sign-in into a copy. If it renews first, the
+provider may end the sign-in on both. So before you restore such a backup, stop the vault on
+the computer that has the sign-ins now, or be ready to sign in again.
 
 #### Pause syncing saved keys and secrets
 

@@ -318,6 +318,10 @@ impl EncryptedStore {
             gateways,
             charge_basis: charge_basis_store::charge_basis_inventory(conn, schema_version)?,
             computer,
+            moving: super::login_moves::leaving_logins_conn(conn)?
+                .into_iter()
+                .map(|leaving| (leaving.credential_id.clone(), leaving))
+                .collect(),
         })
     }
 }

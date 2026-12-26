@@ -697,7 +697,7 @@ impl TransferKeyCache {
 /// `member`'s announced transfer key, looked up for a member this vault fixed itself
 /// (the attested harness member, the stored sender or the `--to` member), never for one
 /// named in a request.
-async fn peer_key(
+pub(super) async fn peer_key(
     client: Option<&OutboundClient>,
     member: &str,
     budget: tokio::time::Instant,
@@ -1002,7 +1002,7 @@ impl DeliveryReply {
 }
 
 /// A receiver-chosen code, reduced to something safe to repeat and store.
-fn safe_code(code: &str) -> &str {
+pub(super) fn safe_code(code: &str) -> &str {
     let safe = !code.is_empty()
         && code.len() <= MAX_REPLY_CODE_LEN
         && code
@@ -1156,7 +1156,7 @@ pub fn wall_now_ms() -> i64 {
 }
 
 /// 16 random bytes as 32 lowercase hex: a fresh transfer id.
-fn random_transfer_id() -> Option<String> {
+pub(super) fn random_transfer_id() -> Option<String> {
     use ring::rand::SecureRandom as _;
     let mut bytes = [0u8; 16];
     ring::rand::SystemRandom::new().fill(&mut bytes).ok()?;

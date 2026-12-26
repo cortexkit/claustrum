@@ -63,6 +63,7 @@ cannot be met; retrying unchanged buys another one against the provider's mint b
 | `refresh_unsupported` | permanent | an operation that requires a refresh cannot run for this record |
 | `needs_reauth` | auth_required | the provider refused the stored login for good (for example `invalid_grant`, or a GitHub App that is no longer installed) and it stays refused until a new login, the credential was deliberately retired, or it has an unresolved refresh intent |
 | `refresh_failed` | transient | the provider refused or the exchange failed |
+| `credential_moving` | transient | the sign-in is on its way to another of the person's computers and its access token has ended, or is shorter than asked for; try again shortly |
 | `vault_locked` | transient | the master key could not be resolved, or the vault is closed and waits for its password or its key (§ 6) |
 | `store_error` | transient | a scoped grant lookup failed or `credential.list_scoped` could not read one complete snapshot |
 | `grant_revocations_pending` | transient | the vault is applying delayed removals after startup, account change or a recovery; nothing was released |
@@ -3348,7 +3349,8 @@ Samples from the daemon's handlers are in
 
 ## 14. Federation between computer vaults
 
-A rotating OAuth login stays on one **home** vault A. Vault B keeps a remote record and
+A rotating OAuth login has one **home**, vault A, until a person
+[moves it](#moving-a-login-to-another-computer-federationlogin_move_). Vault B keeps a remote record and
 fetches only an access token; it never stores the token in its database or receives an
 OAuth struct or refresh token. Static credentials instead use an explicitly accepted sealed
 transfer, or travel through [vault item sync](#vault-item-sync-v1) between a person's own
@@ -3444,6 +3446,7 @@ Each login row contains:
 | `home_version` | The home's record version. |
 | `condition` | When set, `{reason, since_ms, action_url?}`; otherwise omitted. The reporter is never sent. |
 | `resource` | The exact stored server URL of a generic MCP login (`refresh_adapter` `mcp`). Omitted, never null, on every other row, including built-in MCP logins, whose URL each vault has in its catalog. Homes older than this field omit it. |
+| `moved` | Only on a login that came from another vault: `[{from_box, move_id, sign_in_id}]`, one entry for each computer that [held it before](#moving-a-login-to-another-computer-federationlogin_move_) and still has a box id. `sign_in_id` is always present and the same in all entries. A computer that finds its own box id there [gives its old login up](#moving-a-login-to-another-computer-federationlogin_move_). One that has an automatic copy from another computer named there replaces it by this row, if `home_version` is higher than the version it knows. An entry that can't be read is ignored. |
 
 A member keeps `resource` byte for byte, and only on an `mcp` row whose value passes the
 same check as the URL of a local MCP sign-in: an absolute `https` URL, or `http` on a
@@ -4079,6 +4082,115 @@ failure keeps pending with no rejection audit; a confirmed opening failure rejec
 Replacing a damaged non-active transfer key rejects pending envelopes and abandons outgoing
 envelopes; active replacement is protected. Abandoned resume sends nothing: use a fresh id.
 
+### Moving a login to another computer: `federation.login_move_*`
+
+A person can let another of their computers renew a login from now on, and later move it
+back the same way. The provider ends a login for good when two vaults use its renewal
+token, so one rule stands above the rest: **at every moment at most one vault may renew
+a login**. The **old home** gives the login away and the **new home** takes it.
+
+| Step | Old home | New home |
+|---|---|---|
+| 1 | Asks `login_move_ready`. | Checks and answers. Nothing is stored. |
+| 2 | Takes the login's renewal lock, so a running renewal ends first, and records the move. From here on it never renews this login. A renewal whose result is unknown is refused with `needs_reauth`. | |
+| 3 | Sends the sealed login with `login_move_take`. | |
+| 4 | | In one transaction, replaces its copy by the login. From here on it may renew. Answers `taken`. |
+| 5 | In one transaction, replaces its login by a copy whose home is the new one. | Publishes its new [login list](#hub-login-lists). |
+
+Without an answer the old home asks again, after pauses that grow from 1 to 60 seconds,
+also after a restart. It never decides alone that a delivery didn't arrive. Of the
+refusals of Connected Devices, only `fed_busy`, `fed_not_exposed`, `fed_not_ready`,
+`fed_unknown_module` and `fed_target_unavailable` prove that a call didn't run. After any
+other one it may have run.
+
+| Method | Kind | Params | Result |
+|---|---|---|---|
+| `federation.login_move_ready` | query | `{credential_id, refresh_adapter}` | `{ready: true}` |
+| `federation.login_move_take` | mutate | `{enc, ciphertext, aad}`, each a string, the first two standard base64 | `{state: "taken"}` |
+| `federation.login_move_cancel` | mutate | `{move_id}` | `{state: "cancelled"}` or `{state: "taken"}` |
+
+All params are closed objects. The three methods belong to the same Connected Devices
+share as the other vault methods, and need the caller's current pairing and its
+`transfer_deliver` grant, which the sharing switch gives. Without them each answers
+`not_found/permanent`, whatever the login's state.
+
+**The new home takes a login only** in place of an automatic copy that it has from exactly
+this caller under the current pairing. It must know the refresh adapter and have a transfer
+key, and its own sharing must let the old home read the login afterwards.
+
+**`login_move_take`** is sealed like a [transfer](#transfers-delivery-body-v1-and-sender-action),
+to the new home's announced key, with the HPKE `info` `cortexkit/claustrum/login-move/v1`.
+`aad` is a JSON string of `{move_id, credential_id, sender, receiver, recipient_key_id}`,
+`move_id` being 32 lowercase hex digits. The plaintext is a closed object:
+
+| Field | Meaning |
+|---|---|
+| `v` | `1`. Any other value is `login_move_body_invalid`. |
+| `version` | The record version that leaves. The new home stores the next one. |
+| `sign_in_id` | The name of the sign-in, 32 lowercase hex digits. |
+| `record` | The whole stored record with its tokens. |
+| `categories`, `provider_ids`, `plan?`, `signed_in_at_ms?` | What the vault stores next to the record. |
+| `token_refused?` | `true` when a program reported the access token as refused. The new home then renews it before it serves the login. |
+| `past_homes` | `[{member, move_id}]`, one entry for each vault that held the login before, the sender last; at most 32. |
+
+The move id decides about a repeat, not the bytes: a second `take` of a taken move answers
+`taken` and stores nothing. So the old home seals anew for each attempt, and either vault
+may replace its key meanwhile.
+
+**Cancel.** Before the first delivery the old home decides alone. Afterwards it asks. The new
+home answers `taken`, or records the id as cancelled and refuses a later `take` of it with
+`login_move_cancelled`. Without an answer the move stays open.
+
+**While a login is on its way** the old home serves the access token it has until that ends,
+to its own programs and to other computers. Then it answers `credential_moving/transient`.
+Replacing, removing, logging out, reactivating and relabelling the login, and minting a
+handle for it, are refused with the same code. A new sign-in is allowed. It has a renewal
+token of its own and ends the move on this side, so the two vaults then hold two different
+sign-ins. A third computer that still asks the old home afterwards also gets
+`credential_moving` until it has read the new home's list. So does a read that was waiting
+when the login went on. `credential_moving` is never cached, and a computer doesn't ask the
+home a second time for it, as it does after `home_unavailable`.
+
+The home renews a login early in the background when it has just served a token that ends
+soon. It doesn't do that for a login that is on its way, and that isn't a failed renewal. A
+move that starts during such a renewal waits for its end.
+
+| Refusal | Class | Meaning |
+|---|---|---|
+| `not_found` | permanent | Not paired, or the switch for this computer is off. |
+| `login_move_no_copy` | permanent | The new home has no automatic copy of this login from this caller. |
+| `credential_id_is_local` | permanent | The new home has a login of its own under this id. |
+| `login_move_sharing_off` | permanent | Its sharing leaves this login out, so the old home would lose it. |
+| `refresh_unsupported` | permanent | It doesn't know the refresh adapter. |
+| `remote_setup_incomplete` | permanent | It has no usable transfer key; `remedy_member` names the vault to repair. |
+| `remote_seal_invalid` | permanent | The delivery doesn't open, or names other vaults or another key. The old home seals anew for the next attempt. |
+| `login_move_body_invalid` | permanent | The opened login can't be used. |
+| `login_move_cancelled` | permanent | This move was cancelled earlier. |
+| `callosum_unavailable`, `store_error` | transient | A lookup or the store failed. |
+
+A vault from before these methods never sees them: Connected Devices answers
+`fed_not_exposed`, which the old home reports as `vault_update_needed`.
+
+**A store that was put back.** A backup of the old home brings the old renewal token back. So
+the new home names every earlier home on the login's row in its list (`moved`). A vault that
+finds itself there turns its own login of that id into a copy when it is the same sign-in,
+however often it has renewed it since. A new sign-in or a replacement by another renewal
+token has another `sign_in_id` and is kept. So is a login whose move this store remembers as
+ended with `moved` or `replaced`: it has come back since, and the list is older. A renewal in
+the seconds before the vault reads the list can still end the login at the provider.
+
+**Two moves in quick succession.** When a login passes through B on its way from A to C, B's
+list can be the same before and after, and then it isn't sent again. So other computers don't
+wait for B to take the login off its list. A computer whose automatic copy comes from a home
+that C's row names under `moved` replaces that copy by C's row, if the row's `home_version` is
+higher than the version it knows. Each renewal and each move raises the version, so a list
+from before the login went back to B changes nothing. Only a copy is replaced by a copy here,
+so this never makes a second vault renew the login.
+
+Recorded samples of the calls, their refusals, the desktop operation and the list rows are in
+`crates/credentials-module/tests/vectors/login-move-v1/`. `callosum_unavailable` and
+`store_error` aren't recorded.
+
 ### Callosum refusal classes and additional admin refusals
 
 | Callosum class | Codes | Vault mapping |
@@ -4137,6 +4249,10 @@ versions JSON numbers, and reasons refusal codes.
 | `remote_issue` | id | member | `{credential_id, record_version}` |
 | `transfer_out` / `transfer_in` | id | receiver / sender | `{transfer_id, body_hash}` |
 | `transfer_reject` | id | sender on receiver, receiver on abandoned outgoing | `{transfer_id, reason}` |
+| `login_move_out` | id | the operator | `{move_id, peer_member, version}` |
+| `login_move_in` | id | the vault that gave it | `{move_id, peer_member, version}` |
+| `login_moved` | id | the vault that renews it now | `{move_id, peer_member, version}` |
+| `login_move_cancel` | id, or none on the vault that would have taken it | the operator, or the vault that asks | `{move_id, peer_member, version}`, version 0 if never seen |
 | `member_grant_create` / `member_grant_revoke` (operator) | exact selector id, otherwise none | member | `{operation, selector_kind, selector, pairing_id}` |
 | `member_grant_create` / `member_grant_revoke` (sharing switch) | exact selector id, otherwise none | vault | `{member_id, operation, selector_kind, selector, pairing_id, source}` (`source` is `sharing_switch`) |
 | `remote_add` / `remote_remove` | id | home | `{incarnation}` |
@@ -8122,6 +8238,7 @@ and the vault's health counts.
 | `condition?` | `{reason, since_ms, action_url?}` from the stored login condition. Omitted when none is set. |
 | `home_computer?` | Copies only: `fed-computer:<32 lowercase hex>`, the member that holds the original login (the copy's stored home member). Local rows never carry it. |
 | `this_computer_only?` | Local rows only: `true` when the key is [marked this computer only](#adminset_this_computer_only). Absent otherwise, never `false` or `null`; copies never carry it. Like every row member it is covered by `version`, so setting or clearing the mark changes `version` and wakes watchers. |
+| `moving?` | Local rows only: `{to, since_ms}` while the login [is on its way](#moving-a-login-to-another-computer-federationlogin_move_) to the computer `to` (`fed-computer:<32 lowercase hex>`). Afterwards the row is a copy with `home_computer`. It is covered by `version`. |
 
 Readers must accept replies without `label`, `added_at_ms`, or `plan.name`.
 Access a module has through a key picked in its approved settings is not listed here.
@@ -8163,7 +8280,7 @@ the version. A change to a condition, including replacing just the link, also
 changes the version. The projected `fusiform_provider_id` is part of the canonical
 rows hash; adding, changing or removing it changes the version. The row's `groups`
 are part of the canonical rows hash as well; adding, changing, or removing a group
-changes the version. Changes to `resource`, `scopes`, `signed_in_at_ms`, `token_ends_at_ms`, `charge_basis`,
+changes the version. Changes to `moving`, `resource`, `scopes`, `signed_in_at_ms`, `token_ends_at_ms`, `charge_basis`,
 `charge_basis_source` or `charge_allowance`, including appearance or omission,
 also change the version.
 A charge basis claim can expire and change the version without a vault write.
@@ -11692,6 +11809,8 @@ serialized body cap (1 MiB) applies. The complete allow-list is:
 | `admin.secret_revoke_grant` | 2 | `grant_id` |
 | `admin.set_this_computer_only` | 2 | `credential_id`, `this_computer_only`, `incarnation?`, `items?`; v1 is refused with `operator_op_not_allowed` |
 | `admin.secret_set_this_computer_only` | 1 | `name`, `this_computer_only`, `incarnation?`, `items?` |
+| `admin.login_move` | 2 | `credential_id`, `to` (a member id, or a computer's name), `drop_handles?` |
+| `admin.login_move_cancel` | 2 | `credential_id` |
 
 All other decoded bodies are refused before dispatch, including enrollment
 approval, grant creation, the legacy grant revoke, and `admin.secret_delete`.
@@ -11731,6 +11850,37 @@ A declined prompt answers `approval_declined/permanent` and an unavailable one
 applied like v2 and only marks a create. Recorded Desktop samples of these
 operations and of the listings' `this_computer_only` member are in
 `crates/credentials-module/tests/fixtures/this-computer-only-desktop-v1/`.
+
+`admin.login_move` lets another computer
+[renew a login](#moving-a-login-to-another-computer-federationlogin_move_) from now on, and
+`admin.login_move_cancel` stops that. Both work the same on `admin.op`, where a refusal is
+the text `<code>/<class>: <message>`. A name is compared without regard to case. The vault
+checks everything it can, including the other vault's `login_move_ready`, before it asks. At
+Careful and Locked it then asks with `operator.confirm`:
+`Let <computer> renew the sign-in <name> from now on?` Asking again for the same computer
+goes on with the open move. The result is `{move_id, credential_id, to, state, code?}`:
+
+| `state` | Meaning |
+|---|---|
+| `moved` | The other computer renews the login. This is also the answer to a cancel that came too late. |
+| `moving` | On its way. `code` says why the last attempt didn't finish. The vault goes on by itself. |
+| `cancelled` | It stays here. |
+| `replaced` | A new sign-in took its place meanwhile, which stays here. |
+
+| Refusal | Class | Meaning |
+|---|---|---|
+| `computer_not_found`, `computer_name_ambiguous` | permanent | No computer has that name, or several have. |
+| `member_not_paired` | permanent | Not connected in Connected Devices. |
+| `login_move_own_sharing_off`, `login_move_sharing_off` | permanent | This computer, or the other one, doesn't share its sign-ins. |
+| `vault_update_needed` | permanent | The other vault is too old. |
+| `home_unreachable`, `callosum_unavailable` | transient | The other computer, or Connected Devices, didn't answer. |
+| `login_not_movable` | permanent | Not a sign-in that this vault renews: a saved key, a GitHub App, or a sign-in that can't be renewed at all, such as a one-year Claude token, Devin or DigitalOcean. `message` says which. |
+| `manage_home_elsewhere` | permanent | Another computer renews it already. |
+| `credential_moving` | transient | It is on its way to a different computer. |
+| `login_move_handles_exist` | permanent | Program handles read it. `drop_handles: true` ends them with the move. |
+| `login_move_not_found` | permanent | Nothing to cancel. |
+
+The other refusals of `login_move_ready` are passed on unchanged.
 
 Allowed bodies operate vault-wide as on `admin.op`, without an ownership filter.
 An operation keeps its normal credential-kind checks. `admin.status` returns the full inventory. Success is

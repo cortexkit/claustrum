@@ -59,6 +59,14 @@ ck auth grant --principal enrolled:<name> --selector-kind category --selector ll
 ck auth login --provider anthropic --id oauth:anthropic --replace
 ```
 
+**Let another computer renew your logins.** Each login is renewed by one of your computers; the others get access from it. If that computer goes away for a while, such as for a repair, hand its logins over first:
+
+```sh
+ck auth move --all --to "Mac Studio"
+```
+
+Use the other computer's name from Connected Devices, or `--id <id>` for a single login. You don't sign in again, and your programs go on. To move them back, run the same command on the other computer. Both computers must be on, paired, and share their logins with each other. A login that can't be renewed, such as a one-year Claude token, doesn't move; the command names it, and you sign in to it on the other computer.
+
 **Stop using a credential.** `ck auth logout --id <id>` stops serving it and keeps its history; `ck auth reactivate --id <id>` or signing in again brings it back, but a change made on another computer doesn't. `ck auth remove --id <id>` deletes it for good.
 
 **Turn off access for your devices.** Your phone, the Alfonso app and your paired computers can use the vault from the start. Turn off what you don't want:
@@ -101,7 +109,7 @@ What you turn off stays off, also after an update. Run the same command with `on
 
 **Audit log.** Every change is recorded in a tamper-evident log: an edited, reordered or inserted entry fails `ck auth verify-audit`.
 
-**What your paired computers get.** For a shared login, a paired computer gets only short-lived access tokens; the refresh token stays in the vault that holds the login. Saved API keys, cookies, connection strings and Fonso secrets are copied, encrypted, to the paired computers you share with, and stay in sync. Signing keys and sudo passwords are never copied this way. You can stop this:
+**What your paired computers get.** For a shared login, a paired computer gets only short-lived access tokens; the refresh token stays in the vault that holds the login. It goes to another of your computers only when you move the login there, and then encrypted for that computer alone. Saved API keys, cookies, connection strings and Fonso secrets are copied, encrypted, to the paired computers you share with, and stay in sync. Signing keys and sudo passwords are never copied this way. You can stop this:
 
 - For everything on this computer: set [`login_sharing`](#login_sharing) to `false`.
 - For saved keys and secrets only: set [`secrets_sync`](#secrets_sync) to `false`. Copies that already exist stay.
@@ -117,7 +125,7 @@ If two computers have different values for the same key or secret, each goes on 
 - Claude sign-ins end. `ck auth login` asks Anthropic for a sign-in that lasts a year. If Anthropic grants one, the vault can't extend it, so you sign in again before it ends; `ck auth list` shows the date. If Anthropic doesn't grant one, the vault says so and renews the login itself, but Anthropic can still end it after about a month.
 - Some MCP servers give no way to renew a sign-in. The vault keeps such a login until its token ends, and then asks you to sign in again.
 - Some providers, Anthropic among them, end the whole login when another tool uses the same refresh token. Sign in with `ck auth login` rather than sharing a login with another tool.
-- Restoring a backup needs the original master key, carried over separately, and brings back access you revoked since. Never run a restored copy next to the live vault: both refresh the same logins and can get them revoked. Other backup tools, such as Time Machine, also copy the data folder unless you exclude it.
+- Restoring a backup needs the original master key, carried over separately, and brings back access you revoked since. Never run a restored copy next to the live vault: both refresh the same logins and can get them revoked. The same goes for a backup from before you moved a login to another computer: once it reads that computer's list it stops renewing the login, but until then it may. Other backup tools, such as Time Machine, also copy the data folder unless you exclude it.
 - If you lose every computer, the vault can't come back from CortexKit's cloud backup yet. Sign in and add your keys again on the new computer.
 
 ## Settings
@@ -164,6 +172,7 @@ The vault's commands are `ck auth <verb>`; `ck auth help <verb>` shows each one'
 | `revoke-grant` | Remove one grant, given the same flags | `ck auth revoke-grant --principal enrolled:<name> --selector-kind category --selector llm-provider --operation read` |
 | `enroll` | List, approve, deny or revoke plugins | `ck auth enroll approve --request-id <id> --grant-requested` |
 | `remote list` | Logins this vault uses from another computer | `ck auth remote list` |
+| `move` | Let another of your computers renew a login | `ck auth move --id oauth:openai --to "Mac Studio"` |
 | `transfer` | Send a static key to a paired computer, or accept one | `ck auth transfer send --id apikey:groq --to <member>` |
 | `secret` | Manage Fonso secrets and their grants | `ck auth secret list` |
 | `key status` | Where the vault keeps its master key, and whether it can be read now | `ck auth key status` |
@@ -182,6 +191,7 @@ The vault's commands are `ck auth <verb>`; `ck auth help <verb>` shows each one'
 | "This computer's password store is locked or doesn't answer" | Unlock your keyring, on Linux by signing in at the desktop. The vault then opens by itself. |
 | A login needs signing in again | `ck auth login --provider <provider> --id <id> --replace` |
 | A login couldn't be renewed for more than a day | Check the internet connection. `ck auth events` shows the provider's answer. |
+| A login "is on its way to" another computer | Turn that computer on. The move then ends by itself. To stop it: `ck auth move --cancel --id <id>`. If that computer is gone for good, sign in again here with `--replace`. |
 | `bus_unreachable (hub)` | Your computers can't share right now. Everything on this computer works. If it stays, run `ck doctor`. |
 | `permission_removals_unread` | Permissions from approval cards wait until the vault knows which ones you removed while it was off. Run `ck doctor`: the Message Bus module, which carries these messages, must run. |
 | `failing` | The vault can't read its data. Check that the disk isn't full, then run `ck module restart claustrum`. |

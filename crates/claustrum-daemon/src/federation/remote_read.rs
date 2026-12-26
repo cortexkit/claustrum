@@ -63,7 +63,7 @@ use credentials_core::agent_secret::{validate_name, SecretError, SecretSender};
 use credentials_core::audit::{AuthEventKind, ReporterSource};
 use credentials_core::federation::{
     valid_member_id, NewRemoteRecord, RemoteHomeState, RemoteHomeSuccess, RemoteRecord,
-    RemoteRecordWrite, MEMBER_ID_PREFIX,
+    RemoteRecordSource, RemoteRecordWrite, MEMBER_ID_PREFIX,
 };
 use credentials_core::plan_detection::DetectedPlan;
 use credentials_core::record::RecordIdentity;
@@ -390,6 +390,11 @@ fn map_home_refusal(error: &Value, home: &str, self_id: &str) -> Failure {
         }
         "vault_locked" => Failure::outcome_only(RemoteRefusal::new("vault_locked", "transient")),
         "store_error" => Failure::outcome_only(RemoteRefusal::new("store_error", "transient")),
+        // The login is moving from its home to another computer. Nothing is wrong with it.
+        credentials_core::store::CREDENTIAL_MOVING => Failure::outcome_only(RemoteRefusal::new(
+            credentials_core::store::CREDENTIAL_MOVING,
+            "transient",
+        )),
         "ttl_unsatisfiable" => {
             Failure::outcome_only(RemoteRefusal::new("ttl_unsatisfiable", "context_overflow"))
         }
@@ -1147,6 +1152,19 @@ impl RemoteReader {
                         && (!check_home || current.home_member == record.home_member) =>
                 {
                     Ok(())
+                }
+                // The login went to another computer while this read waited, and with it the
+                // copy that the read began with. The next read finds the new one.
+                Ok(_)
+                    if record.source == RemoteRecordSource::HomeWatch
+                        && store
+                            .copy_went_on(&record.credential_id, &record.home_member)
+                            .unwrap_or(false) =>
+                {
+                    Err(RemoteRefusal::new(
+                        credentials_core::store::CREDENTIAL_MOVING,
+                        "transient",
+                    ))
                 }
                 Ok(_) => Err(RemoteRefusal::new("not_found", "permanent")),
                 Err(_) => Err(Failure::store_error().refusal),

@@ -436,6 +436,8 @@ fn approver_migration_90_keeps_the_first_key_and_a_second_run_changes_nothing() 
             Blob(envelope),
         ]]
     );
+    // A later migration adds this empty table.
+    assert_eq!(after.remove("login_moves"), Some(vec![]));
     assert_eq!(after, before);
 
     let sqlite = open_sqlite(&descriptor(&path)).unwrap();

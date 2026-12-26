@@ -77,7 +77,7 @@ fn gate_from_stored(value: Option<&str>) -> bool {
 
 pub(super) const LOGIN_SHARING_SETTING: &str = "federation.login_sharing";
 
-fn login_sharing_conn(conn: &rusqlite::Connection) -> rusqlite::Result<bool> {
+pub(super) fn login_sharing_conn(conn: &rusqlite::Connection) -> rusqlite::Result<bool> {
     Ok(matches!(
         read_setting(conn, LOGIN_SHARING_SETTING)?.as_deref(),
         None | Some("true")
@@ -203,7 +203,7 @@ fn check_member_grant_shape(
 /// A fetch outcome or home error is a code: 1 to 64 characters of lowercase ASCII,
 /// digits and `_`. Anything else is refused, so a peer's text can never reach a
 /// plaintext column through these writes.
-fn check_outcome_code(code: &str) -> Result<(), StoreOpError> {
+pub(super) fn check_outcome_code(code: &str) -> Result<(), StoreOpError> {
     if code.is_empty()
         || code.len() > MAX_FETCH_OUTCOME_LEN
         || !code
@@ -261,7 +261,7 @@ pub(super) fn check_pairing_id(pairing_id: &str) -> Result<(), StoreOpError> {
 }
 
 #[derive(Default)]
-struct RemoteWatchDiff<'a> {
+pub(super) struct RemoteWatchDiff<'a> {
     inserts: Vec<&'a RemoteWatchRow>,
     updates: Vec<(RemoteRecord, &'a RemoteWatchRow, bool, bool)>,
     removals: Vec<RemoteRecord>,
@@ -275,6 +275,10 @@ pub struct HubLoginApply<'a> {
     pub generation: crate::hub_counters::HubGeneration,
     pub recipient_key_incarnation: &'a str,
     pub recipient_key_record_version: u64,
+    /// Rows of this value whose login left this very vault earlier.
+    pub moved_from_here: &'a BTreeMap<String, super::MovedFromHere>,
+    /// The other vaults that held a row's login earlier, by the row's id.
+    pub earlier_homes: &'a BTreeMap<String, Vec<String>>,
 }
 
 pub enum HubLoginApplyMode<'a> {
@@ -307,6 +311,29 @@ fn validate_remote_watch_rows<'a>(
         }
     }
     Ok(incoming_ids)
+}
+
+impl<'a> RemoteWatchDiff<'a> {
+    /// One new copy, for a login that this vault gave away.
+    pub(super) fn insert(row: &'a RemoteWatchRow) -> Self {
+        Self {
+            inserts: vec![row],
+            ..Self::default()
+        }
+    }
+}
+
+/// The remote record under this id, whoever its home is.
+pub(super) fn remote_record_conn(
+    conn: &rusqlite::Connection,
+    credential_id: &str,
+) -> rusqlite::Result<Option<RemoteRecord>> {
+    conn.query_row(
+        "SELECT * FROM remote_records WHERE credential_id = ?1",
+        [credential_id],
+        remote_record_from_row,
+    )
+    .optional()
 }
 
 impl RemoteWatchDiff<'_> {
@@ -350,7 +377,7 @@ fn remote_watch_removal_candidates(
         .collect())
 }
 
-fn remote_categories_conn(
+pub(super) fn remote_categories_conn(
     conn: &rusqlite::Connection,
     id: &str,
 ) -> rusqlite::Result<BTreeSet<String>> {
@@ -505,7 +532,7 @@ fn audit_remote_watch_tx(
     Ok(())
 }
 
-fn remove_remote_watch_tx(
+pub(super) fn remove_remote_watch_tx(
     tx: &rusqlite::Transaction,
     audit_key: &[u8; 32],
     record: &RemoteRecord,
@@ -1139,7 +1166,7 @@ impl EncryptedStore {
         .map_err(StoreOpError::from)
     }
 
-    fn apply_remote_watch_diff_tx(
+    pub(super) fn apply_remote_watch_diff_tx(
         &self,
         tx: &rusqlite::Transaction<'_>,
         home_member: &str,
@@ -1342,6 +1369,8 @@ impl EncryptedStore {
             generation,
             recipient_key_incarnation,
             recipient_key_record_version,
+            moved_from_here,
+            earlier_homes,
         } = *apply;
         check_member_id(home_member)?;
         check_member_id(recipient_member)?;
@@ -1378,6 +1407,15 @@ impl EncryptedStore {
                 rusqlite::params![crate::federation::VAULT_TRANSFER_ID, recipient_key_incarnation, key_version], |row| row.get::<_, bool>(0))?;
             if !same_recipient_key {
                 return Ok(None);
+            }
+            // Before the comparison below, which leaves a login of this vault's own alone.
+            for row in rows {
+                if let Some(moved) = moved_from_here.get(&row.credential_id) {
+                    self.apply_moved_from_here_tx(tx, home_member, pairing_id, row, moved)?;
+                }
+                if let Some(earlier) = earlier_homes.get(&row.credential_id) {
+                    self.leave_earlier_home_tx(tx, home_member, row, earlier)?;
+                }
             }
             let result = match mode {
                 HubLoginApplyMode::Ended | HubLoginApplyMode::RestoreEnded => RemoteWatchApplyResult {
@@ -2028,7 +2066,7 @@ const MAX_REPLY_CODE_LEN: usize = 64;
 
 /// A typed refusal decided inside a transaction, carried out of it while the
 /// transaction rolls back.
-type InTx<T> = rusqlite::Result<Result<T, StoreOpError>>;
+pub(super) type InTx<T> = rusqlite::Result<Result<T, StoreOpError>>;
 
 fn bad_column(what: String) -> rusqlite::Error {
     rusqlite::Error::FromSqlConversionFailure(0, rusqlite::types::Type::Text, what.into())

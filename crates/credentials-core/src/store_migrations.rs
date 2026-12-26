@@ -1478,6 +1478,10 @@ pub(super) const MIGRATIONS: &[Migration] = &[
         version: super::SECRET_GRANT_SIGN_IN_SCHEMA_VERSION,
         statements: include_str!("secret_grant_sign_in.sql"),
     },
+    Migration {
+        version: super::LOGIN_MOVES_SCHEMA_VERSION,
+        statements: include_str!("login_moves.sql"),
+    },
 ];
 
 /// The newest store migration THIS BINARY knows how to apply.

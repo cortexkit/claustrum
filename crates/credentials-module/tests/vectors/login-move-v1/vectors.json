@@ -1,0 +1,437 @@
+{
+  "calls": [
+    {
+      "method": "federation.login_move_ready",
+      "name": "ready",
+      "params": {
+        "credential_id": "oauth:work",
+        "refresh_adapter": "stub"
+      },
+      "reply": {
+        "ready": true
+      }
+    },
+    {
+      "method": "federation.login_move_ready",
+      "name": "ready_not_paired_or_not_shared",
+      "params": {
+        "credential_id": "oauth:work",
+        "refresh_adapter": "stub"
+      },
+      "reply": {
+        "error": {
+          "class": "permanent",
+          "code": "not_found"
+        }
+      }
+    },
+    {
+      "method": "federation.login_move_ready",
+      "name": "ready_unknown_provider",
+      "params": {
+        "credential_id": "oauth:work",
+        "refresh_adapter": "newer"
+      },
+      "reply": {
+        "error": {
+          "class": "permanent",
+          "code": "refresh_unsupported"
+        }
+      }
+    },
+    {
+      "method": "federation.login_move_ready",
+      "name": "ready_no_copy",
+      "params": {
+        "credential_id": "oauth:other",
+        "refresh_adapter": "stub"
+      },
+      "reply": {
+        "error": {
+          "class": "permanent",
+          "code": "login_move_no_copy"
+        }
+      }
+    },
+    {
+      "method": "federation.login_move_ready",
+      "name": "ready_own_sign_in",
+      "params": {
+        "credential_id": "oauth:own",
+        "refresh_adapter": "stub"
+      },
+      "reply": {
+        "error": {
+          "class": "permanent",
+          "code": "credential_id_is_local"
+        }
+      }
+    },
+    {
+      "method": "federation.login_move_take",
+      "name": "take_not_for_this_vault",
+      "params": {
+        "aad": "{\"credential_id\":\"oauth:work\",\"move_id\":\"00000000000000000000000000000001\",\"receiver\":\"fed-computer:cccccccccccccccccccccccccccccccc\",\"recipient_key_id\":\"<key id>\",\"sender\":\"fed-computer:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"}",
+        "ciphertext": "<base64>",
+        "enc": "<base64>"
+      },
+      "reply": {
+        "error": {
+          "class": "permanent",
+          "code": "remote_seal_invalid"
+        }
+      }
+    },
+    {
+      "method": "federation.login_move_take",
+      "name": "take",
+      "params": {
+        "aad": "{\"credential_id\":\"oauth:work\",\"move_id\":\"00000000000000000000000000000001\",\"receiver\":\"fed-computer:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"recipient_key_id\":\"<key id>\",\"sender\":\"fed-computer:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"}",
+        "ciphertext": "<base64>",
+        "enc": "<base64>"
+      },
+      "reply": {
+        "state": "taken"
+      }
+    },
+    {
+      "method": "federation.login_move_take",
+      "name": "take_again",
+      "params": {
+        "aad": "{\"credential_id\":\"oauth:work\",\"move_id\":\"00000000000000000000000000000001\",\"receiver\":\"fed-computer:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"recipient_key_id\":\"<key id>\",\"sender\":\"fed-computer:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"}",
+        "ciphertext": "<base64>",
+        "enc": "<base64>"
+      },
+      "reply": {
+        "state": "taken"
+      }
+    },
+    {
+      "method": "federation.login_move_cancel",
+      "name": "cancel_too_late",
+      "params": {
+        "move_id": "00000000000000000000000000000001"
+      },
+      "reply": {
+        "state": "taken"
+      }
+    },
+    {
+      "method": "federation.login_move_take",
+      "name": "take_of_a_newer_format",
+      "params": {
+        "aad": "{\"credential_id\":\"oauth:work\",\"move_id\":\"00000000000000000000000000000002\",\"receiver\":\"fed-computer:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"recipient_key_id\":\"<key id>\",\"sender\":\"fed-computer:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"}",
+        "ciphertext": "<base64>",
+        "enc": "<base64>"
+      },
+      "reply": {
+        "error": {
+          "class": "permanent",
+          "code": "login_move_body_invalid"
+        }
+      }
+    },
+    {
+      "method": "federation.login_move_ready",
+      "name": "ready_sharing_leaves_this_one_out",
+      "params": {
+        "credential_id": "oauth:work",
+        "refresh_adapter": "stub"
+      },
+      "reply": {
+        "error": {
+          "class": "permanent",
+          "code": "login_move_sharing_off"
+        }
+      }
+    },
+    {
+      "method": "federation.login_move_ready",
+      "name": "ready_without_a_key",
+      "params": {
+        "credential_id": "oauth:work",
+        "refresh_adapter": "stub"
+      },
+      "reply": {
+        "error": {
+          "class": "permanent",
+          "code": "remote_setup_incomplete",
+          "remedy_member": "fed-computer:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+        }
+      }
+    },
+    {
+      "method": "federation.login_move_cancel",
+      "name": "cancel",
+      "params": {
+        "move_id": "00000000000000000000000000000003"
+      },
+      "reply": {
+        "state": "cancelled"
+      }
+    },
+    {
+      "method": "federation.login_move_take",
+      "name": "take_after_cancel",
+      "params": {
+        "aad": "{\"credential_id\":\"oauth:work\",\"move_id\":\"00000000000000000000000000000003\",\"receiver\":\"fed-computer:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"recipient_key_id\":\"<key id>\",\"sender\":\"fed-computer:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"}",
+        "ciphertext": "<base64>",
+        "enc": "<base64>"
+      },
+      "reply": {
+        "error": {
+          "class": "permanent",
+          "code": "login_move_cancelled"
+        }
+      }
+    },
+    {
+      "method": "federation.login_move_cancel",
+      "name": "cancel_not_paired_or_not_shared",
+      "params": {
+        "move_id": "00000000000000000000000000000003"
+      },
+      "reply": {
+        "error": {
+          "class": "permanent",
+          "code": "not_found"
+        }
+      }
+    }
+  ],
+  "connectors_list_row": {
+    "added_at_ms": 1800000000000,
+    "category": "ai_models",
+    "groups": [
+      "llm-provider"
+    ],
+    "id": "oauth:work",
+    "incarnation": "00000000000000000000000000000004",
+    "kind": "account",
+    "moving": {
+      "since_ms": 1800000000000,
+      "to": "fed-computer:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+    },
+    "name": "oauth:work",
+    "permissions": [],
+    "setup": [
+      {
+        "state": "done",
+        "step": "sign_in",
+        "where": "computer"
+      }
+    ],
+    "status": {
+      "state": "ok"
+    }
+  },
+  "operator_op": [
+    {
+      "name": "unknown_computer",
+      "params": {
+        "credential_id": "oauth:work",
+        "op": "admin.login_move",
+        "to": "Tower",
+        "v": 2
+      },
+      "reply": {
+        "error": {
+          "class": "permanent",
+          "code": "computer_not_found",
+          "message": "None of your computers has that name."
+        }
+      }
+    },
+    {
+      "name": "older_vault",
+      "params": {
+        "credential_id": "oauth:work",
+        "op": "admin.login_move",
+        "to": "Mac Studio",
+        "v": 2
+      },
+      "reply": {
+        "error": {
+          "class": "permanent",
+          "code": "vault_update_needed",
+          "message": "Update CortexKit on that computer first."
+        }
+      }
+    },
+    {
+      "name": "computer_away",
+      "params": {
+        "credential_id": "oauth:work",
+        "op": "admin.login_move",
+        "to": "Mac Studio",
+        "v": 2
+      },
+      "reply": {
+        "error": {
+          "class": "transient",
+          "code": "home_unreachable",
+          "message": "That computer isn't on right now, or doesn't share its sign-ins with this one."
+        }
+      }
+    },
+    {
+      "name": "declined",
+      "params": {
+        "credential_id": "oauth:work",
+        "op": "admin.login_move",
+        "to": "Mac Studio",
+        "v": 2
+      },
+      "question": "Let Mac Studio renew the sign-in work from now on?",
+      "reply": {
+        "error": {
+          "class": "permanent",
+          "code": "approval_declined",
+          "message": "The operator declined this change."
+        }
+      }
+    },
+    {
+      "name": "on_its_way",
+      "params": {
+        "credential_id": "oauth:work",
+        "op": "admin.login_move",
+        "to": "Mac Studio",
+        "v": 2
+      },
+      "question": "Let Mac Studio renew the sign-in work from now on?",
+      "reply": {
+        "code": "home_unreachable",
+        "credential_id": "oauth:work",
+        "move_id": "00000000000000000000000000000005",
+        "state": "moving",
+        "to": "fed-computer:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+      }
+    },
+    {
+      "name": "stopped",
+      "params": {
+        "credential_id": "oauth:work",
+        "op": "admin.login_move_cancel",
+        "v": 2
+      },
+      "reply": {
+        "credential_id": "oauth:work",
+        "move_id": "00000000000000000000000000000005",
+        "state": "cancelled",
+        "to": "fed-computer:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+      }
+    },
+    {
+      "name": "nothing_to_stop",
+      "params": {
+        "credential_id": "oauth:work",
+        "op": "admin.login_move_cancel",
+        "v": 2
+      },
+      "reply": {
+        "error": {
+          "class": "permanent",
+          "code": "login_move_not_found",
+          "message": "This sign-in isn't on its way to another computer."
+        }
+      }
+    },
+    {
+      "name": "moved",
+      "params": {
+        "credential_id": "oauth:work",
+        "op": "admin.login_move",
+        "to": "fed-computer:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "v": 2
+      },
+      "question": "Let Mac Studio renew the sign-in work from now on?",
+      "reply": {
+        "credential_id": "oauth:work",
+        "move_id": "00000000000000000000000000000006",
+        "state": "moved",
+        "to": "fed-computer:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+      }
+    },
+    {
+      "name": "moved_already",
+      "params": {
+        "credential_id": "oauth:work",
+        "op": "admin.login_move",
+        "to": "fed-computer:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "v": 2
+      },
+      "reply": {
+        "error": {
+          "class": "permanent",
+          "code": "manage_home_elsewhere",
+          "message": "Another computer renews this sign-in. Move it from there."
+        }
+      }
+    }
+  ],
+  "published_login_row": {
+    "categories": [
+      "llm-provider"
+    ],
+    "credential_id": "oauth:work",
+    "detected_plan": null,
+    "home_version": 2,
+    "identity": {},
+    "moved": [
+      {
+        "from_box": "a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0",
+        "move_id": "00000000000000000000000000000006",
+        "sign_in_id": "00000000000000000000000000000004"
+      }
+    ],
+    "provider_ids": [],
+    "refresh_adapter": "stub",
+    "state": "active"
+  },
+  "sealed_login": {
+    "body": {
+      "categories": [
+        "llm-provider"
+      ],
+      "past_homes": [
+        {
+          "member": "fed-computer:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "move_id": "00000000000000000000000000000007"
+        }
+      ],
+      "provider_ids": [],
+      "record": {
+        "expires_at_ms": 1800000000000,
+        "kind": "oauth",
+        "oauth": {
+          "access_token": "access-0",
+          "client_id": null,
+          "expires_at_ms": 1800000000000,
+          "refresh_token": "refresh-0",
+          "scopes": [],
+          "token_url": "https://t.test/token"
+        },
+        "payload": [
+          97,
+          99,
+          99,
+          101,
+          115,
+          115,
+          45,
+          48
+        ],
+        "record_version": 1,
+        "refresh_adapter": "stub",
+        "schema_version": 1,
+        "source": "ck-auth"
+      },
+      "sign_in_id": "00000000000000000000000000000008",
+      "v": 1,
+      "version": 1
+    },
+    "info": "cortexkit/claustrum/login-move/v1"
+  },
+  "v": "login-move-v1"
+}

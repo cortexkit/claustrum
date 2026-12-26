@@ -52,7 +52,11 @@ use subc_protocol::session::OperatorConfirmRequest;
 use subc_protocol::Principal;
 
 use crate::desktop_confirm::{confirm_admin, AdminConfirmRefusal};
+use crate::federation::login_move::LoginMoveStop;
 use crate::operator_admission::{OperatorBind, RouteEpochMap};
+
+#[path = "login_move_admin.rs"]
+pub(crate) mod login_move;
 
 #[path = "github_app_admin.rs"]
 mod github_app_admin;
@@ -186,6 +190,7 @@ pub(crate) fn apply_unlocked_with_deposit_identity(
 
 pub(crate) enum AdminDispatch {
     Daemon(AdminOutcome),
+    LoginMove(Result<serde_json::Value, LoginMoveStop>),
     Local(Result<serde_json::Value, AdminApplyError>),
     BindChanged,
 }
@@ -194,6 +199,8 @@ impl AdminDispatch {
     fn into_admin_outcome(self) -> AdminOutcome {
         match self {
             Self::Daemon(outcome) => outcome,
+            Self::LoginMove(Ok(report)) => AdminOutcome::Ok(report),
+            Self::LoginMove(Err(refusal)) => login_move::admin_refusal(refusal),
             Self::Local(Ok(result)) => AdminOutcome::Ok(result),
             Self::Local(Err(AdminApplyError::Store(error))) => store_err(error),
             Self::Local(Err(AdminApplyError::UnsupportedSchemaVersion { version, supported })) => {
@@ -291,6 +298,7 @@ pub(crate) struct PhoneApproval<'a> {
 
 pub(crate) enum AdminPreparationFailure {
     Store(StoreOpError),
+    LoginMove(LoginMoveStop),
     Confirmation(AdminConfirmRefusal),
 }
 
@@ -435,6 +443,8 @@ pub struct AdminSurface {
     /// This vault's transfer admin ops (send, resume, accept). They share the home's
     /// outbound client, attached at startup.
     transfers: crate::federation::Transfers,
+    /// Moves of logins to other computers. The daemon's background task shares it.
+    login_moves: Arc<crate::federation::login_move::LoginMoves>,
     /// The daemon's own remote reader, so `remote add` fetches and validates exactly as
     /// a consumer read does (same adapter set, same reply type). Attached at startup.
     remote: OnceLock<Arc<crate::federation::RemoteReader>>,
@@ -770,6 +780,9 @@ impl AdminSurface {
         AdminSurface {
             home: crate::federation::HomeVault::new(Arc::clone(&engine)),
             transfers: crate::federation::Transfers::new(Arc::clone(engine.store())),
+            login_moves: Arc::new(crate::federation::login_move::LoginMoves::new(Arc::clone(
+                &engine,
+            ))),
             remote: OnceLock::new(),
             desktop_confirmation: OnceLock::new(),
             #[cfg(test)]
@@ -1500,6 +1513,10 @@ impl AdminSurface {
             if let Err(error) = validate_op(&body) {
                 return AdminDispatch::Local(Err(error)).into_admin_outcome();
             }
+            let (body, question) = match self.prepare_login_move(*body).await {
+                Ok(prepared) => prepared,
+                Err(refusal) => return login_move::admin_refusal(refusal),
+            };
             let store = Arc::clone(self.engine.store());
             let binds = Arc::clone(&self.binds);
             return match tokio::task::spawn_blocking(move || {
@@ -1513,6 +1530,7 @@ impl AdminSurface {
                     pins.as_ref().map_or(0, FlowPinCarryPlan::count),
                 )
                 .and_then(|plan| plan.summary)
+                .map(|summary| question.unwrap_or(summary))
                 .or_else(|| pins.map(|pins| pins.summary()))
             })
             .await
@@ -1536,6 +1554,9 @@ impl AdminSurface {
                 return refused("not_found", "permanent", None)
             }
             Err(AdminPreparationFailure::Store(error)) => return store_err(error),
+            Err(AdminPreparationFailure::LoginMove(refusal)) => {
+                return login_move::admin_refusal(refusal)
+            }
             Err(AdminPreparationFailure::Confirmation(AdminConfirmRefusal::Declined(_))) => {
                 return refused("approval_declined", "permanent", None)
             }
@@ -1562,6 +1583,10 @@ impl AdminSurface {
         channel: u16,
         epoch: u32,
     ) -> Result<(AdminOpBody, DirectApproval), AdminPreparationFailure> {
+        let (op, question) = self
+            .prepare_login_move(op)
+            .await
+            .map_err(AdminPreparationFailure::LoginMove)?;
         let store = Arc::clone(self.engine.store());
         let binds = Arc::clone(&self.binds);
         let plan = tokio::task::spawn_blocking(move || {
@@ -1639,6 +1664,7 @@ impl AdminSurface {
         let summary = mandatory
             .as_ref()
             .and_then(|plan| plan.summary.clone())
+            .map(|summary| question.unwrap_or(summary))
             .or_else(|| flow_pins.as_ref().map(FlowPinCarryPlan::summary));
         if let Some(summary) = summary {
             let request = OperatorConfirmRequest::new(summary, channel, epoch);
@@ -1775,6 +1801,17 @@ impl AdminSurface {
                     }
                 }
                 AdminAdmission::Exempt(_) => (op, None, None),
+                AdminAdmission::OperatorConfirmed(approval, bind, epochs)
+                    if matches!(
+                        op,
+                        AdminOpBody::LoginMove { .. } | AdminOpBody::LoginMoveCancel { .. }
+                    ) =>
+                {
+                    if bind.while_live(epochs, || ()).is_none() {
+                        return AdminDispatch::BindChanged;
+                    }
+                    (op, Some(approval.effects), None)
+                }
                 AdminAdmission::OperatorConfirmed(..) | AdminAdmission::Phone(_) => {
                     return AdminDispatch::Daemon(refused(
                         "operator_op_not_allowed",
@@ -1783,6 +1820,15 @@ impl AdminSurface {
                     ))
                 }
             };
+            if matches!(
+                op,
+                AdminOpBody::LoginMove { .. } | AdminOpBody::LoginMoveCancel { .. }
+            ) {
+                return AdminDispatch::LoginMove(
+                    self.dispatch_login_move(&op, actor, approval.as_ref(), budget)
+                        .await,
+                );
+            }
             return AdminDispatch::Daemon(match op {
                 AdminOpBody::SecretSwitchDryRun(args) => {
                     self.secret_switch_dry_run(args.confirmed_readers, budget).await
@@ -4638,6 +4684,8 @@ mod tests {
             "transfer_init",
             "transfer_recover",
             "transfer_send",
+            "login_move",
+            "login_move_cancel",
             "transfer_resume",
             "transfer_receive",
             "transfer_accept",

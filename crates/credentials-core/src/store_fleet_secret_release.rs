@@ -369,7 +369,7 @@ impl EncryptedStore {
     /// request, key and asking scope. Without one, file a local-only card through the
     /// fleet card producer and return it. Outside fleet mode this files nothing, so the
     /// forwarded path answers as before. On a computer that was removed from the person's
-    /// account no grant signs, and the card producer refuses the call.
+    /// account no grant allows a signature, and the card producer refuses the call.
     pub(super) fn fleet_ssh_grant(
         &self,
         tx: &Transaction<'_>,

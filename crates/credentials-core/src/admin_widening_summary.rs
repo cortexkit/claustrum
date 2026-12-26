@@ -301,7 +301,8 @@ fn enrollment_grants(effects: &[&WideningEffect], incomplete: bool) -> Option<St
         }
     }
     let approval = approval?;
-    // An unsafe name must not disappear behind "and 1 more".
+    // A grant with characters that a prompt can't show safely must not disappear behind
+    // "and 1 more". The caller then uses the general wording.
     if grants.iter().any(|grant| grant.chars().any(forbidden)) {
         return None;
     }

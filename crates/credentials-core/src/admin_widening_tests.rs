@@ -1077,7 +1077,7 @@ fn giving_a_key_groups_asks_with_the_names_of_the_new_groups_only() {
 
 /// A plugin's pending request that asks for `requested`, and its approval.
 fn plugin_approval(store: &EncryptedStore, name: &str, requested: Value) -> AdminOpBody {
-    let requested: Vec<crate::enrollment::RequestedGrant> =
+    let requested: Option<Vec<crate::enrollment::RequestedGrant>> =
         serde_json::from_value(requested).unwrap();
     let request = store
         .propose_enrollment_with_requested_grants_by(
@@ -1085,7 +1085,7 @@ fn plugin_approval(store: &EncryptedStore, name: &str, requested: Value) -> Admi
             name,
             &"a".repeat(64),
             None,
-            Some(&requested),
+            requested.as_deref(),
         )
         .unwrap();
     op(
@@ -1169,8 +1169,8 @@ fn approving_a_plugin_names_the_grants_that_it_asked_for_and_those_it_takes_over
             true,
             true,
             [&requested[..], &kept[..]].concat(),
-            ". It can then read the group \"Model provider logins and keys\", list apikey:one \
-             and 1 more",
+            ". It can then read the group \"Model provider logins and keys\", list apikey:one, \
+             sign with signing:old",
         ),
     ] {
         let change = with_flags(&plain, keep, grant_requested);
@@ -1197,7 +1197,7 @@ fn a_grant_added_to_the_plugins_name_after_the_question_stops_the_approval() {
         .unwrap();
     plugin_grant(&store, "notes-helper", "signing:old");
     let change = with_flags(
-        &plugin_approval(&store, "notes-helper", json!([])),
+        &plugin_approval(&store, "notes-helper", Value::Null),
         true,
         false,
     );
@@ -1225,7 +1225,7 @@ fn the_question_for_a_plugin_with_many_grants_names_the_first_and_counts_the_res
     for n in 0..9 {
         plugin_grant(&store, name, &format!("signing:key-number-{n}"));
     }
-    let change = with_flags(&plugin_approval(&store, name, json!([])), true, false);
+    let change = with_flags(&plugin_approval(&store, name, Value::Null), true, false);
     let question = store.plan_admin_widening(&change, &[]).summary.unwrap();
     assert!(question.chars().count() <= 200, "{question}");
     assert!(

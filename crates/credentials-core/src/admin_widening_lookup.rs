@@ -445,8 +445,8 @@ fn provider_descriptor(
     service: &str,
     input: Option<DescriptorInput<'_>>,
 ) -> rusqlite::Result<()> {
-    // A key in any state counts: one that is switched off or damaged now can serve again
-    // later, and that question wouldn't name the address changed in the meantime.
+    // A key in any state counts. One that is switched off or damaged can serve again later,
+    // and the question asked at that moment names the key, not its provider's new address.
     let mut stmt = conn.prepare("SELECT credential_id FROM credentials")?;
     for row in stmt.query_map([], |row| row.get::<_, String>(0))? {
         let id = row?;

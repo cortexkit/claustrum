@@ -1453,7 +1453,6 @@ impl HomeVault {
             let work = async {
                 match method {
                     OP_REMOTE_TOKEN => self.remote_token(member, params, budget).await,
-                    // A watch needs streaming replies; this dispatcher returns only one reply.
                     OP_REPORT_AUTH_FAILURE => {
                         self.report_auth_failure(member, params, budget).await
                     }

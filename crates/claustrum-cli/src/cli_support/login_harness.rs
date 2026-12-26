@@ -31,6 +31,9 @@ const STATUS_MAX_WAIT: Duration = Duration::from_secs(5);
 /// The install request is answered only after the person has verified it's them.
 const INSTALL_MAX_WAIT: Duration = Duration::from_secs(600);
 const POLL_EVERY: Duration = Duration::from_secs(1);
+/// How long the progress of a started install is shown. The sign-in was finished before it,
+/// and the service installs on its own, so a stuck download must not hold up the command.
+const PROGRESS_MAX_WAIT: Duration = Duration::from_secs(600);
 
 /// The version is known not to work, although the program starts.
 const KNOWN_BROKEN: &str = "known_broken";
@@ -214,6 +217,7 @@ async fn run<S: RouteStream>(
         Some(Err(error)) => return screen.say(&need.refused(error)),
         Some(Ok(reply)) => decode::<Row>(reply),
     };
+    let mut out_of_time = pin!(tokio::time::sleep(PROGRESS_MAX_WAIT));
     loop {
         match &row {
             Some(row) if row.state == State::Ready => {
@@ -232,6 +236,12 @@ async fn run<S: RouteStream>(
             biased;
             () = &mut interrupt => {
                 return screen.say("The install goes on in the background.");
+            }
+            () = &mut out_of_time => {
+                return screen.say(
+                    "The install takes longer and goes on in the background. \
+                     Check it later with `ck harness status`.",
+                );
             }
             status = async {
                 tokio::time::sleep(POLL_EVERY).await;
@@ -1109,6 +1119,40 @@ mod tests {
             )
             .await;
             assert_eq!(shown.last(), Some(&last), "{delay:?}");
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn harness_progress_is_shown_for_up_to_ten_minutes_and_the_install_goes_on() {
+        const LATER: &str = "say: The install takes longer and goes on in the background. \
+                             Check it later with `ck harness status`.";
+        // One install request, then one status request a second. `play` refuses any other.
+        let polled = |times: u64| {
+            let mut steps = vec![
+                Reply(STATUS, status("status-not-installed")),
+                Reply(INSTALL, status("download-start")),
+            ];
+            steps.extend((0..times).map(|_| Reply(STATUS, downloading(5_000_000, None))));
+            steps
+        };
+        let started = Instant::now();
+        let shown = play(CLAUDE, true, true, polled(599)).await;
+        assert_eq!(shown.last().unwrap(), LATER);
+        assert_eq!(started.elapsed(), PROGRESS_MAX_WAIT);
+
+        // The last status request is sent one second before the end.
+        for (delay_ms, last) in [
+            (999, "say: Claude Code 2.1.8 is installed."),
+            (1_001, LATER),
+        ] {
+            let mut steps = polled(598);
+            steps.push(Late(
+                STATUS,
+                Duration::from_millis(delay_ms),
+                status("status-ready"),
+            ));
+            let shown = play(CLAUDE, true, true, steps).await;
+            assert_eq!(shown.last().unwrap(), last, "{delay_ms}");
         }
     }
 

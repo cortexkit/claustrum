@@ -610,10 +610,11 @@ plan, Antigravity for a Google Antigravity plan. After such a sign-in is stored,
 `ck auth login` asks the CortexKit service whether a usable program is on this computer,
 including one you installed yourself. If not, it asks once whether to install it (default
 No) and shows the download. Ctrl-C during the download ends the command, and the install
-goes on in the background. After a No, a failed install, without a terminal or with
-`--json`, one line on stderr names the command instead, for example
-`ck harness install claude-code`. If the service gives no answer within five seconds,
-nothing is shown. None of this changes the exit code or stdout of the sign-in.
+goes on in the background. After ten minutes of download the command ends by itself in the
+same way and names `ck harness status` for a later look. After a No, a failed install,
+without a terminal or with `--json`, one line on stderr names the command instead, for
+example `ck harness install claude-code`. If the service gives no answer within five
+seconds, nothing is shown. None of this changes the exit code or stdout of the sign-in.
 `ck auth import` doesn't ask.
 
 #### Claude: sign in again before the token ends

@@ -159,6 +159,9 @@ where
                 if consecutive_errors >= 3 {
                     return Err(CursorPollError::TerminalTransport);
                 }
+                if attempt + 1 == MAX_ATTEMPTS {
+                    break;
+                }
                 sleep(delay_ms).await;
                 delay_ms = ((delay_ms as f64) * 1.2).ceil() as u64;
                 delay_ms = delay_ms.min(MAX_BACKOFF_MS);
@@ -174,18 +177,18 @@ where
                     })
                     .map_err(|e| CursorPollError::Decode(e.to_string()));
             }
-            404 => {
-                consecutive_errors = 0;
-                if attempt + 1 == MAX_ATTEMPTS {
-                    return Err(CursorPollError::AttemptLimit);
-                }
-            }
+            404 => consecutive_errors = 0,
             status => {
                 consecutive_errors += 1;
                 if consecutive_errors >= 3 {
                     return Err(CursorPollError::TerminalStatus(status));
                 }
             }
+        }
+        // A pause is only for the next poll. After the last one it would just hold up the
+        // answer.
+        if attempt + 1 == MAX_ATTEMPTS {
+            break;
         }
         sleep(delay_ms).await;
         delay_ms = ((delay_ms as f64) * 1.2).ceil() as u64;
@@ -486,6 +489,45 @@ mod tests {
             .unwrap_err();
         assert!(matches!(err, CursorPollError::AttemptLimit), "{err:?}");
         assert_eq!(error_last.urls.lock().unwrap().len(), MAX_ATTEMPTS);
+    }
+
+    /// Whatever the last allowed poll answers, the login ends then. A pause after it would
+    /// keep the person waiting although no further poll follows.
+    #[tokio::test]
+    async fn no_pause_follows_the_last_allowed_poll() {
+        let error = |status| {
+            Ok(HttpResponse {
+                status,
+                body: Vec::new(),
+            })
+        };
+        let offline = || Err(RefreshError::Transport("offline".into()));
+        for (case, before_last, last) in [
+            ("pending", not_yet(), not_yet()),
+            ("an error status", not_yet(), error(500)),
+            ("no connection", not_yet(), offline()),
+            ("a second error status", offline(), error(500)),
+            ("a second lost connection", error(500), offline()),
+        ] {
+            let mut responses: Vec<_> = (0..MAX_ATTEMPTS - 2).map(|_| not_yet()).collect();
+            responses.extend([before_last, last]);
+            let fixture = PollFixture {
+                responses: Mutex::new(responses),
+                urls: Mutex::new(Vec::new()),
+            };
+            let pauses = Mutex::new(0);
+            let result = poll_for_tokens_with_sleep(&fixture, "u", "v", |_| {
+                *pauses.lock().unwrap() += 1;
+                std::future::ready(())
+            })
+            .await;
+            assert!(
+                matches!(result, Err(CursorPollError::AttemptLimit)),
+                "{case}: {result:?}"
+            );
+            assert_eq!(fixture.urls.lock().unwrap().len(), MAX_ATTEMPTS, "{case}");
+            assert_eq!(*pauses.lock().unwrap(), MAX_ATTEMPTS - 1, "{case}");
+        }
     }
 
     /// The backoff grows until it reaches `MAX_BACKOFF_MS` exactly and then holds

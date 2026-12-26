@@ -187,7 +187,7 @@ pub(super) fn request_expiries(
 const CATCHING_UP: &str = "Doesn't count yet: this computer is still catching up with your \
                            other computers. Until then, requests wait.";
 
-/// Below every shared permission on a computer that was removed from the person's account.
+/// Below each permission paused because this computer was removed from the account.
 const COMPUTER_REMOVED: &str = "Doesn't count: it was given for a CortexKit account that this \
                                 computer isn't in any more.";
 
@@ -233,6 +233,18 @@ impl EncryptedStore {
                 Ok(row)
             })?.collect::<rusqlite::Result<Vec<_>>>()?;
             let mut grants = rows;
+            let mut programs = local_permission_rows(conn, agent_id, now)?;
+            let records = super::super::fleet_records::FleetRecordTransaction::for_read(&read, self);
+            let removed = records.computer_was_removed()?;
+            // Only temporary secret and local program approvals pause with fleet grants.
+            // The module and plugin permissions added below have their own rules.
+            if removed && records.permission_mode_is_fleet()? {
+                for row in grants.iter_mut().chain(&mut programs) {
+                    if row.get("expires_at_ms").is_some() {
+                        row["problem"] = json!({"reason":"computer_removed", "text":COMPUTER_REMOVED});
+                    }
+                }
+            }
             // Flow grants belong to an installed flow version, not to an agent, so an
             // agent-filtered listing never contains one (permissions-v1.1).
             if agent_id.is_none() {
@@ -245,8 +257,7 @@ impl EncryptedStore {
                 grants.extend(credential_rows);
                 grants.extend(super::super::flow_entry_release::entry_permission_rows(conn)?);
             }
-            grants.extend(local_permission_rows(conn, agent_id, now)?);
-            let records = super::super::fleet_records::FleetRecordTransaction::for_read(&read, self);
+            grants.extend(programs);
             let now_ms = u64::try_from(now).unwrap_or_default();
             // Bot and secret fleet rows share the `fleet:` id space and list together,
             // sorted by id. Bot rows alone come out in the order they always had.
@@ -257,7 +268,7 @@ impl EncryptedStore {
             )?);
             fleet_rows.sort_by(|a, b| a["id"].as_str().cmp(&b["id"].as_str()));
             // Catching up doesn't help a removed computer, so its removal is what to say.
-            let problem = if records.computer_was_removed()? {
+            let problem = if removed {
                 Some(json!({"reason": "computer_removed", "text": COMPUTER_REMOVED}))
             } else if records.fleet_is_paused(&records.current_fleet()?)? {
                 Some(json!({"reason": "catching_up", "text": CATCHING_UP}))

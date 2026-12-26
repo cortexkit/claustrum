@@ -748,6 +748,8 @@ fn a_removed_computer_uses_no_permission_for_a_day_or_one_use_until_it_returns()
             })
             .unwrap()
     };
+    let listing = |now| store.secret_desktop_list(|| now).unwrap();
+    let permission = |now| store.secret_permissions_list(Some(AGENT), now).unwrap();
     for (duration, left) in [("session", 1), ("once", 0)] {
         store
             .with_fleet_record_transaction(|tx| {
@@ -782,12 +784,27 @@ fn a_removed_computer_uses_no_permission_for_a_day_or_one_use_until_it_returns()
             "{duration}"
         );
         assert_eq!(granted(), 1, "{duration}: nothing is deleted or used up");
+        assert_eq!(listing(50)["secrets"][0]["fleet_grants"][0]["state"], "held");
+        assert_eq!(
+            permission(50)["grants"][0]["problem"]["reason"],
+            "computer_removed"
+        );
         store.record_removal_from_account(false).unwrap();
+        assert_eq!(listing(59)["secrets"][0]["fleet_grants"][0]["state"], "live");
+        assert!(permission(59)["grants"][0].get("problem").is_none());
         assert!(
             matches!(ask(60), Ok(FleetAgentUse::Released(_))),
             "{duration}"
         );
         assert_eq!(granted(), left, "{duration}");
+        if duration == "session" {
+            store.record_removal_from_account(true).unwrap();
+            assert_eq!(permission(99)["grants"][0]["expires_at_ms"], 100);
+            assert_eq!(permission(100)["grants"], json!([]));
+            store.record_removal_from_account(false).unwrap();
+            assert_eq!(listing(101)["secrets"][0]["fleet_grants"], json!([]));
+            assert_eq!(granted(), 0, "removal did not extend the approval");
+        }
     }
 }
 

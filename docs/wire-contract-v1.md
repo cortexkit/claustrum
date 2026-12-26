@@ -5365,6 +5365,7 @@ catching up with your other computers. Until then, requests wait."}`. On a compu
 [removed from the account](#a-computer-that-was-removed-from-the-account) it is instead
 `"problem": {"reason": "computer_removed", "text": "Doesn't count: it was given for a
 CortexKit account that this computer isn't in any more."}`, also while the fleet is paused.
+In fleet mode the same removal notice appears on temporary secret and local program permissions.
 A row with a `problem` can still be removed. Listing writes
 no record answer or report state and sends no reports.
 
@@ -11225,8 +11226,8 @@ intent is not advanced to `signed` on delivery.
 
 A person can remove a computer from their CortexKit account, for example because somebody
 else gets it. From then on, the permissions that the person gave for their computers don't
-count on it: neither for bots nor for saved secrets and keys. Nothing is deleted. When the
-computer is back in the account, everything counts again.
+count on it: neither for bots nor for saved secrets and keys. Removal pauses the permissions
+without extending their lifetimes. Those still valid resume on return to the same account.
 
 **How the vault learns it.** From `self.removed_from_account` in the replies of
 `callosum.paired_devices_read` and in the notices of `callosum.paired_devices_watch`.
@@ -11246,15 +11247,17 @@ row, `fleet_computer_removed` or `fleet_computer_returned`.
 - Nobody is asked for a new permission. `secret.use` for a Fonso answers `not_found` with the
   reason `computer_removed`, `secret.ssh_sign` and every other caller get the plain
   `not_found`. That holds also for a permission for once or for the session that was given on
-  this computer. It stays stored, and if it hasn't ended, it serves again when the computer
-  is back.
+  this computer, including one-time SSH approvals. `secret.list` shows them as `held`.
+  If the computer joins a different fleet while still removed, the join ends those temporary
+  approvals and closes the old cards. A different owner cannot resume them.
 - What prepares or files a fleet permission refuses as it does while the current fleet has no
   name: `manifest.propose_bindings` with `fleet_unnamed` for a non-empty list,
   `secret.request_flow_approval` with `invalid_params`, and the secrets switch with
   `no_current_fleet`. A vault does not switch secret permissions by itself. A card that was
   prepared before and not sent yet waits until the computer is back.
 - `fleet.record_sign` refuses every record with `computer_removed`.
-- `permissions.list` keeps showing the `fleet:` rows, each with a `problem`.
+- `permissions.list` keeps showing the `fleet:` rows and paused temporary approvals,
+  each with a `problem`.
 
 **What stays the same.** `fleet.current`, sealing, opening, epochs, `fleet.list` and
 `fleet.adopt` work as always; only the

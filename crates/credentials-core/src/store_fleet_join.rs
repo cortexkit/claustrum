@@ -417,9 +417,33 @@ impl FleetRecordTransaction<'_, '_> {
         schema_present(self.tx)
     }
 
-    /// Forget every permission that a card could still ask to keep.
-    pub(crate) fn forget_join_rows(&self) -> rusqlite::Result<()> {
+    /// A different account must not inherit the previous person's join list, open cards or
+    /// temporary approvals. These approvals have no fleet id, so unlike signed grants they
+    /// would otherwise start serving again when Connected Devices clears the removal mark.
+    pub(crate) fn forget_previous_owner_permissions(&self) -> rusqlite::Result<()> {
         self.tx.execute("DELETE FROM fleet_join_keep", [])?;
+        if self.permission_mode_is_fleet()? {
+            self.tx.execute(
+                "UPDATE secret_agent_cards SET active = 0 WHERE active = 1",
+                [],
+            )?;
+            let mut stmt = self.tx.prepare(
+                "SELECT grant_id, granted_at_ms FROM secret_grants
+                 WHERE asking_member_id = '' AND duration IN ('once', 'session') ORDER BY grant_id",
+            )?;
+            let approvals = stmt
+                .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            for (id, granted_at) in approvals {
+                crate::store::store_agent_secrets::revoke_local_permission(
+                    self.tx,
+                    self.audit_key,
+                    &id,
+                    "vault",
+                    crate::store::grant_revoke::LocalRevoke::Durable(granted_at),
+                )?;
+            }
+        }
         Ok(())
     }
 

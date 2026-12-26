@@ -1519,6 +1519,34 @@ async fn a_join_card_waits_with_its_whole_list_while_the_computer_is_out_of_the_
     assert_eq!(rig.card("again", JOIN + 4).rows(), all);
 }
 
+#[test]
+fn a_new_owner_cannot_resume_temporary_approvals() {
+    for removed in [false, true] {
+        let rig = Rig::new();
+        rig.store
+            .with_raw_conn(|conn| {
+                for duration in ["once", "session"] {
+                    conn.execute(
+                        "INSERT INTO secret_grants (grant_id, secret_name, incarnation, scope_owner,
+                         scope_kind, scope_ref, coverage, duration, expires_at_ms, granted_at_ms,
+                         envelope_sha256, agent_id, session_epoch)
+                         SELECT ?1, name, incarnation, 'reserved:prefrontal', 'head', 'H', 'scope',
+                                ?1, ?2, ?3, 'digest', ?4, 1 FROM agent_secrets WHERE name='sample'",
+                        params![duration, JOIN + 100, JOIN - 1, AGENT],
+                    )?;
+                }
+                Ok(())
+            })
+            .unwrap();
+        let left = || rig.count("SELECT count(*) FROM secret_grants");
+        rig.store.record_removal_from_account(removed).unwrap();
+        assert_eq!(left(), 2);
+        rig.joined();
+        rig.store.record_removal_from_account(false).unwrap();
+        assert_eq!(left(), if removed { 0 } else { 2 });
+    }
+}
+
 #[tokio::test]
 async fn a_new_owner_is_not_asked_to_keep_the_former_owners_permissions() {
     let rig = full_rig().await;

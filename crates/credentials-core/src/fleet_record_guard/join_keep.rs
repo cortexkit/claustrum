@@ -101,7 +101,7 @@ pub(crate) fn note_join(
     // that joins while still marked as removed belongs to another account now, whose owner
     // must not be asked to keep the former owner's permissions.
     if tx.computer_was_removed()? {
-        tx.forget_join_rows()?;
+        tx.forget_previous_owner_permissions()?;
     }
     let guard = machine.map(|machine| FleetRecordGuard::new(machine.into()));
     let InEffect { bots, keys } = in_effect(guard.as_ref(), &tx, former, now)?;

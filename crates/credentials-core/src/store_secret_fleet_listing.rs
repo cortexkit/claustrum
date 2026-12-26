@@ -47,6 +47,7 @@ pub(super) fn fleet_list(
     // Before the catch-up completes this vault may not yet hold every grant that serves
     // here or elsewhere, so it lists none rather than a partial set.
     let complete = records.secret_catch_up_status()? == SecretCatchUpStatus::Complete;
+    let removed = records.computer_was_removed()?;
     let own = match (complete, page.machine) {
         (true, Some(machine)) => {
             own_secret_grants(&records, machine, u64::try_from(now).unwrap_or_default())?
@@ -77,7 +78,7 @@ pub(super) fn fleet_list(
             for grant in own {
                 listed.extend(own_grant(grant));
             }
-            let rows = local.query_map([&name, &incarnation], local_grant)?;
+            let rows = local.query_map([&name, &incarnation], |r| local_grant(r, removed))?;
             for row in rows {
                 listed.push(row?);
             }
@@ -94,7 +95,7 @@ pub(super) fn fleet_list(
     if !complete {
         return Ok(reply);
     }
-    let ssh_keys = ssh_keys(tx)?;
+    let ssh_keys = ssh_keys(tx, removed)?;
     if !ssh_keys.is_empty() {
         reply["ssh_keys"] = json!(ssh_keys);
     }
@@ -183,18 +184,18 @@ fn own_grant(grant: &OwnSecretGrant) -> Option<Sorted> {
     Some(((grant.key.id.clone(), grant.key.digest.clone()), value))
 }
 
-/// A local `once` or `session` grant settled on this computer. It serves only here, so
-/// it is always `live` while it lasts, and it covers only the asking agent, never its
-/// workers. `agent_id` stays present (null) when the grant names no agent, as in the
+/// A local `once` or `session` grant serves only here and pauses when this computer
+/// leaves the account. It covers only the asking agent, never its workers.
+/// `agent_id` stays present (null) when the grant names no agent, as in the
 /// forwarded listing. Column 6 is whether it also covers signing in to a website.
-fn local_grant(r: &rusqlite::Row<'_>) -> rusqlite::Result<Sorted> {
+fn local_grant(r: &rusqlite::Row<'_>, removed: bool) -> rusqlite::Result<Sorted> {
     let id: String = r.get(0)?;
     let mut value = json!({
         "grant_id": id,
         "holder": {"kind": "agent", "agent_id": r.get::<_, Option<String>>(4)?, "workers": false},
         "duration": r.get::<_, String>(1)?,
         "expires_at_ms": r.get::<_, i64>(2)?,
-        "state": "live",
+        "state": if removed { "held" } else { "live" },
     });
     if let Some(last) = r.get::<_, Option<i64>>(3)? {
         value["last_use_ms"] = json!(last);
@@ -209,7 +210,7 @@ fn local_grant(r: &rusqlite::Row<'_>) -> rusqlite::Result<Sorted> {
 }
 
 /// SSH keys with the local `once` or `session` signing grants settled here, by key.
-fn ssh_keys(tx: &rusqlite::Transaction<'_>) -> rusqlite::Result<Vec<Value>> {
+fn ssh_keys(tx: &rusqlite::Transaction<'_>, removed: bool) -> rusqlite::Result<Vec<Value>> {
     let mut stmt = tx.prepare(
         "SELECT grant_id, duration, expires_at_ms, last_use_ms, agent_id, local_use, 0 + 0,
                 secret_name, incarnation
@@ -229,7 +230,7 @@ fn ssh_keys(tx: &rusqlite::Transaction<'_>) -> rusqlite::Result<Vec<Value>> {
             r.get::<_, String>(7)?,
             r.get::<_, String>(8)?,
             fingerprint,
-            local_grant(r)?.1,
+            local_grant(r, removed)?.1,
         ))
     })?;
     let mut keys: Vec<Value> = Vec::new();

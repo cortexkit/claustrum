@@ -2397,6 +2397,11 @@ fn a_removed_computer_files_no_ssh_card_and_refuses_without_a_reason() {
 #[test]
 fn a_removed_computer_signs_with_no_ssh_permission_for_one_use_until_it_returns() {
     let (_root, store) = setup("ssh-removed-once", SSH_MACHINE);
+    execute(
+        &store,
+        "INSERT INTO secret_switch_runs (run_id, role, inventory_baseline, committed_at_ms, caught_up_receipt_id)
+             VALUES ('fixture-run', 'single', x'00', 1, 1);",
+    );
     assert_eq!(sign(&store), approval_required());
     settle_open_card_once(&store, "card-1");
     store.record_removal_from_account(true).unwrap();
@@ -2405,6 +2410,12 @@ fn a_removed_computer_signs_with_no_ssh_permission_for_one_use_until_it_returns(
         Err(agent_secret::SecretError::NotFound.into())
     );
     assert_eq!(once_grants(&store), 1, "nothing is deleted or used up");
+    let list = store.secret_desktop_list(|| NOW).unwrap();
+    assert_eq!(list["ssh_keys"][0]["fleet_grants"][0]["state"], "held");
+    let permissions = store.secret_permissions_list(None, NOW).unwrap();
+    assert!(permissions["grants"].as_array().unwrap().iter().any(|row| {
+        row["subject_label"] == KEY && row["problem"]["reason"] == "computer_removed"
+    }));
     store.record_removal_from_account(false).unwrap();
     assert_signed(&sign(&store));
     assert_eq!(once_grants(&store), 0);

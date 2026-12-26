@@ -121,7 +121,7 @@ impl Fixture {
             ),
         )
         .unwrap();
-        let mut wrapper = Command::new(std::env::var_os("ComSpec").unwrap());
+        let mut wrapper = Command::new("cmd");
         wrapper.args(["/d", "/c"]).arg(script);
         for (name, value) in command.get_envs() {
             match value {

@@ -29,7 +29,7 @@ struct Rig {
 }
 
 impl Rig {
-    /// A login with six minutes left whose token was stored seven minutes ago, so an early
+    /// A login with six minutes left whose token was stored ten minutes ago, so an early
     /// renewal is due.
     fn new(adapter: StubAdapter) -> Self {
         let (root, descriptor) = tmp_descriptor();
@@ -122,7 +122,7 @@ async fn a_token_ending_in_six_minutes_is_renewed_before_a_read_needs_it() {
 }
 
 #[tokio::test]
-async fn a_token_stored_less_than_seven_minutes_ago_is_not_renewed_early() {
+async fn a_token_stored_less_than_ten_minutes_ago_is_not_renewed_early() {
     let rig = Rig::new(StubAdapter::new("stub"));
     // A negative age is a clock that was set back after the token was stored.
     for age_ms in [-1, 0, 60_000, EARLY_RENEWAL_LIMIT_MS - 1] {

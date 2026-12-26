@@ -35,6 +35,7 @@ use claustrum_daemon::test_access::federation::{
     CONSUMER_FACING_DEADLINE, HOME_OP_DEADLINE,
 };
 use credentials_core::audit::{AuditCtx, AuditOp};
+use credentials_core::engine::EARLY_RENEWAL_LIMIT_MS;
 use credentials_core::federation::{
     MemberGrantOperation, MemberGrantSelector, NewRemoteRecord, RemoteHomeState, RemoteRecord,
     VAULT_TRANSFER_ID,
@@ -2264,13 +2265,17 @@ async fn every_joined_read_gets_the_result_of_the_second_question() {
 // The home renews early
 // ---------------------------------------------------------------------------------
 
-/// A login with six minutes left whose token A stored `age_ms` ago.
-async fn rig_with_six_minutes_left(tag: &str, age_ms: i64) -> Rig {
+const SIX_MINUTES_MS: i64 = 360_000;
+
+/// A login whose token has `left_ms` left and which A stored long enough ago that a renewal
+/// may come early.
+async fn rig_with_an_ending_token(tag: &str, left_ms: i64) -> Rig {
     let rig = Rig::new(tag).await;
-    rig.engine_offset.store(age_ms, Ordering::SeqCst);
+    rig.engine_offset
+        .store(EARLY_RENEWAL_LIMIT_MS, Ordering::SeqCst);
     rig.login(
         TOKEN_ID,
-        oauth_record("anthropic", "access-0", "refresh-0", Some(360_000)),
+        oauth_record("anthropic", "access-0", "refresh-0", Some(left_ms)),
     );
     rig
 }
@@ -2291,7 +2296,7 @@ impl Rig {
 /// explicit advance lets the renewal end.
 #[tokio::test(start_paused = true)]
 async fn a_token_with_six_minutes_left_is_served_and_the_next_question_finds_the_new_one() {
-    let rig = rig_with_six_minutes_left("remote-early-renewal", 420_000).await;
+    let rig = rig_with_an_ending_token("remote-early-renewal", SIX_MINUTES_MS).await;
     rig.a.slow_upstream(Duration::from_secs(2));
 
     assert_eq!(rig.served(TOKEN_ID, None).await.payload, b"access-0");
@@ -2316,9 +2321,27 @@ async fn a_token_with_six_minutes_left_is_served_and_the_next_question_finds_the
     assert_eq!(rig.a.upstream_calls(), 1);
 }
 
+/// B's program wants at least 120 seconds. Five minutes after its first question a token that
+/// had 425 seconds left has 125, but B's next question asks the home for 120 + 62.5. So the
+/// renewal must have started at the first question, or B would have to wait for the provider.
+#[tokio::test(start_paused = true)]
+async fn a_program_that_wants_120_seconds_never_waits_for_a_token_that_had_425_left() {
+    const WANTED_MS: Option<i64> = Some(120_000);
+    let rig = rig_with_an_ending_token("remote-early-usage", 425_000).await;
+    assert_eq!(rig.served(TOKEN_ID, WANTED_MS).await.payload, b"access-0");
+    wait_until(|| rig.home_version() == 2).await;
+    assert_eq!(rig.a.upstream_calls(), 1);
+
+    rig.vaults.b.clock.advance(300_000);
+    let next = rig.served(TOKEN_ID, WANTED_MS).await;
+    assert_eq!(next.payload, b"access-refreshed-1");
+    assert_eq!(rig.a.upstream_calls(), 1, "this question renewed nothing");
+    assert_eq!(rig.fetches(), 2);
+}
+
 #[tokio::test(start_paused = true)]
 async fn a_failed_early_renewal_leaves_b_with_the_old_token() {
-    let rig = rig_with_six_minutes_left("remote-early-failure", 420_000).await;
+    let rig = rig_with_an_ending_token("remote-early-failure", SIX_MINUTES_MS).await;
     rig.a.fail_upstream(true);
     let failures = || {
         rig.a

@@ -218,6 +218,12 @@ async fn grant_revoke_barrier_report_and_clear_conditions_leave_no_trace() {
     assert_eq!(tokio::time::Instant::now(), start);
 }
 
+/// Where the vault works on a report on another thread, and the line that the test logs there.
+const WORKERS: [(&str, &str); 2] = [
+    ("admitted", "the reporter was admitted"),
+    ("condition-written", "the mark was written"),
+];
+
 #[tokio::test]
 async fn consumer_condition_producer_replies_and_local_outcomes_are_pinned() {
     let logs = CapturedLogs::new();
@@ -226,14 +232,25 @@ async fn consumer_condition_producer_replies_and_local_outcomes_are_pinned() {
     let mut samples = BTreeMap::new();
     applied_and_noop_samples(&mut samples).await;
     refusal_samples(&mut samples).await;
-    // The reports themselves log nothing. A refresh of a login that has a mark does.
+    // The reports themselves log nothing, and the threads that handle them are not this one.
+    // A line from each of these threads shows that the capture has what they log.
     let rig = Rig::new();
     rig.login(&oauth_record_with_adapter("antigravity"));
+    let test = std::thread::current().id();
+    for (point, line) in WORKERS {
+        rig.surface.set_incarnation_hook(point, move || {
+            assert_ne!(std::thread::current().id(), test, "{point}");
+            tracing::info!(target: "test.capture", "{line}");
+        });
+    }
     let link = action("accounts.google.com");
     let marked = report(1, VERIFY, 403, Some(&link));
     assert_eq!(rig.call(OP_REPORT_CONDITION, marked).await.0, FrameType::Response);
+    // A refresh of a login that has a mark logs something by itself.
     log_a_failed_refresh(&rig.store, ID).await;
-    logs.assert_never_logged(ID, [QUERY]);
+    for line in WORKERS.map(|(_, line)| line).into_iter().chain([ID]) {
+        logs.assert_never_logged(line, [QUERY]);
+    }
 
     pin_samples("consumer-ops.json", &samples);
 }

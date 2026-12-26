@@ -537,41 +537,29 @@ impl Rig {
         }
     }
 
-    /// Wait until B has the home's answer to its token question number `nth` (from 1), then
-    /// let the pause pass that B makes before it asks the home once more.
+    /// Wait until B pauses before it asks the home once more, for the `nth` time (from 1),
+    /// and let that pause pass. B must use all of it.
     async fn pass_retry_pause(&self, nth: usize) {
-        wait_until(|| self.token_answers() >= nth).await;
-        // B's client forgets a call when it hands over the reply, and the fetch it hands
-        // it to is then ahead of this task in the queue.
-        let outbound = &self.vaults.b.outbound;
-        wait_for_signal(async {
-            while outbound.pending_waiter_count_for_test().await != Some(0) {
-                tokio::task::yield_now().await;
-            }
-        })
-        .await;
-        tokio::task::yield_now().await;
-        tokio::time::advance(HOME_RETRY_PAUSE + Duration::from_millis(1)).await;
-    }
-
-    /// The token questions the stand-in has sent an answer body to.
-    fn token_answers(&self) -> usize {
-        self.vaults
-            .callosum
-            .routed_replies()
-            .iter()
-            .filter(|reply| reply.method == OP_REMOTE_TOKEN)
-            .count()
+        let pauses = || self.reader.retry_pauses_for_test();
+        wait_until(|| pauses().0 == nth).await;
+        let moment = Duration::from_millis(1);
+        tokio::time::advance(HOME_RETRY_PAUSE - moment).await;
+        for _ in 0..10 {
+            tokio::task::yield_now().await;
+        }
+        assert_eq!(pauses(), (nth, nth - 1), "B asked again too soon");
+        tokio::time::advance(2 * moment).await;
+        wait_until(|| pauses().1 == nth).await;
     }
 
     /// B's read when the home answers `home_unavailable` first and `second` to the
     /// question that follows.
     async fn get_after_unavailable(&self, id: &str, second: Step) -> RemoteAnswer {
-        let answers = self.token_answers();
+        let (earlier, _) = self.reader.retry_pauses_for_test();
         self.then(Step::Body(unavailable()));
         self.then(second);
         let read = spawn_get(self, id, None);
-        self.pass_retry_pause(answers + 1).await;
+        self.pass_retry_pause(earlier + 1).await;
         resolved_before_deadline(read).await
     }
 
@@ -1216,6 +1204,7 @@ async fn ten_concurrent_reads_make_one_fetch_and_a_larger_demand_starts_its_own(
         })
         .collect();
     shared.arrived().await;
+    wait_until(|| rig.reader.reads_waiting_for_test(TOKEN_ID) == 10).await;
     shared.release();
     for read in reads {
         assert!(matches!(read.await.unwrap(), RemoteAnswer::Served(_)));
@@ -2221,12 +2210,19 @@ async fn every_joined_read_gets_the_result_of_the_second_question() {
     rig.grant_b_module(TOKEN_ID);
 
     let first = rig.hold(Step::Body(unavailable()));
-    rig.then(token(4, "version-4"));
+    // This token isn't kept in the cache, so a read can only get it from the shared question.
+    rig.then(Step::Token {
+        version: 4,
+        payload: "version-4",
+        expires_in_ms: Some(HOUR_MS),
+        recheck_in_ms: Some(0),
+    });
     let reads = [
         spawn_get(&rig, TOKEN_ID, None),
         spawn_get(&rig, TOKEN_ID, None),
     ];
     first.arrived().await;
+    wait_until(|| rig.reader.reads_waiting_for_test(TOKEN_ID) == 2).await;
     first.release();
     rig.pass_retry_pause(1).await;
     for read in reads {

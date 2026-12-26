@@ -16821,7 +16821,10 @@ mod tests {
 
     /// The probe answers while another operation holds the store, both with a fresh
     /// snapshot and with one that is too old, which it reports as a stalled refresher.
-    #[tokio::test]
+    ///
+    /// The probe runs on its own task and thread: if it waited for the store, this test would
+    /// notice, give the store free and fail, instead of waiting with it.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_health_check_is_answered_while_the_store_is_held() {
         let (surface, store, db, _root) = tmp_surface_with_store(7);
         let (admin, _admin_store, _admin_root) = tmp_admin(7);
@@ -16841,17 +16844,34 @@ mod tests {
         surface.refresh_health();
         surface.pin_fresh_refresher_for_test();
 
+        let events = Arc::new(std::sync::Mutex::new(Vec::new()));
         let (held, holding) = std::sync::mpsc::channel();
         let (release, released) = std::sync::mpsc::channel::<()>();
-        let holder = std::thread::spawn(move || {
-            store.record_sync_status_bindings(Vec::new(), || {
-                held.send(()).unwrap();
-                // Dropping the sender releases the store too, so a failed check can't hang.
-                let _ = released.recv();
-                false
-            })
+        let holder = std::thread::spawn({
+            let (store, events) = (Arc::clone(&store), Arc::clone(&events));
+            move || {
+                store.record_sync_status_bindings(Vec::new(), || {
+                    held.send(()).unwrap();
+                    // Dropping the sender releases the store too, so a failed check can't hang.
+                    let _ = released.recv();
+                    events.lock().unwrap().push("released");
+                    false
+                })
+            }
         });
         holding.recv().unwrap();
+        // This reads what the probe once read from the store itself. It has to wait.
+        let (asking, asked) = std::sync::mpsc::channel();
+        let reader = std::thread::spawn({
+            let events = Arc::clone(&events);
+            move || {
+                asking.send(()).unwrap();
+                let degraded = store.sync_degraded();
+                events.lock().unwrap().push("read");
+                degraded
+            }
+        });
+        asked.recv().unwrap();
 
         let probe = || async {
             let (tx, mut rx) = mpsc::channel::<Frame>(1);
@@ -16865,11 +16885,18 @@ mod tests {
                 serde_json::to_vec(&ModuleControlRequest::HealthCheck {}).unwrap(),
             )
             .unwrap();
-            federation_fixture_support::wait_for_signal(handle_control_request(
-                frame, &tx, &surface, &admin, &routes,
-            ))
-            .await
-            .unwrap();
+            let handled = tokio::spawn({
+                let (surface, admin, routes) = (
+                    Arc::clone(&surface),
+                    Arc::clone(&admin),
+                    Arc::clone(&routes),
+                );
+                async move { handle_control_request(frame, &tx, &surface, &admin, &routes).await }
+            });
+            federation_fixture_support::wait_for_signal(handled)
+                .await
+                .unwrap()
+                .unwrap();
             let response = rx.try_recv().expect("health response");
             let ModuleControlResponse::HealthCheck {
                 status,
@@ -16895,9 +16922,14 @@ mod tests {
             "a stale snapshot must say so: {detail}"
         );
 
-        assert!(!holder.is_finished(), "the store was free during a probe");
         release.send(()).unwrap();
         holder.join().unwrap().unwrap();
+        assert!(reader.join().unwrap().unwrap());
+        assert_eq!(
+            *events.lock().unwrap(),
+            ["released", "read"],
+            "the store was free during a probe"
+        );
     }
 
     /// The first cached snapshot must expose exactly the same tip pair as the store.

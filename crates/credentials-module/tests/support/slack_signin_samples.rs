@@ -170,6 +170,7 @@ async fn slack_desktop_wire_samples_and_refresh() {
         entropy: Some(Arc::new(move || {
             Some([entropy.fetch_add(1, Ordering::SeqCst) as u8; 16])
         })),
+        deposited: Some(log_from_the_commit()),
         ..Default::default()
     });
     bind_desktop(&rig).await;
@@ -317,6 +318,7 @@ async fn slack_desktop_wire_samples_and_refresh() {
     ];
     // The refused refresh above has a log line with the sign-in's id.
     logs.assert_never_logged(ID, private);
+    logs.assert_never_logged(COMMITTED, private);
     for forbidden in private {
         assert!(!bytes.contains(forbidden));
         assert!(!audit.contains(forbidden));

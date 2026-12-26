@@ -75,6 +75,7 @@ impl Case {
         let rig = rig(TestHooks {
             transport: Some(http.clone()),
             clock: Some(clock),
+            deposited: Some(log_from_the_commit()),
             ..Default::default()
         });
         // The rig comes with two API keys; the recorded listings hold only the sign-in.
@@ -666,6 +667,7 @@ async fn mcp_scopes_reach_no_log_line_and_no_error_text() {
     };
     let audit = case.rig.store.read_audit(None).unwrap();
     log_a_failed_refresh(&case.rig.store, ID).await;
+    logs.assert_never_logged(COMMITTED, ["needle"]);
     logs.assert_never_logged(ID, ["needle"]);
     for text in [
         error.to_string(),

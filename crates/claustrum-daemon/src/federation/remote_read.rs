@@ -798,6 +798,9 @@ pub struct RemoteReader {
     before_apply: OnceLock<StoreHook>,
     #[cfg(any(test, feature = "test-support"))]
     before_lookup: OnceLock<StoreHook>,
+    /// How many pauses before a repeated question have begun, and how many are over.
+    #[cfg(any(test, feature = "test-support"))]
+    retry_pauses: [std::sync::atomic::AtomicUsize; 2],
     /// The refresh adapters this vault itself registers. A home reply naming any other
     /// adapter is refused: this vault would list a protocol it cannot describe.
     adapters: BTreeSet<String>,
@@ -828,6 +831,8 @@ impl RemoteReader {
             before_apply: OnceLock::new(),
             #[cfg(any(test, feature = "test-support"))]
             before_lookup: OnceLock::new(),
+            #[cfg(any(test, feature = "test-support"))]
+            retry_pauses: Default::default(),
             adapters: adapters.into_iter().collect(),
             wall: real_wall(),
             mono: real_mono(),
@@ -869,6 +874,14 @@ impl RemoteReader {
     #[cfg(any(test, feature = "test-support"))]
     pub fn before_lookup_for_test(&self, hook: StoreHook) -> bool {
         self.before_lookup.set(hook).is_ok()
+    }
+
+    /// How many pauses before a repeated question have begun, and how many are over. A pause
+    /// has its end time once it has begun.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn retry_pauses_for_test(&self) -> (usize, usize) {
+        let [begun, over] = &self.retry_pauses;
+        (begun.load(Ordering::SeqCst), over.load(Ordering::SeqCst))
     }
 
     /// How many reads wait for the newest running fetch of `id`. Each of them holds the
@@ -2374,7 +2387,12 @@ impl RemoteReader {
             if !wanted || !room {
                 return outcome;
             }
-            tokio::time::sleep(HOME_RETRY_PAUSE).await;
+            let pause = tokio::time::sleep(HOME_RETRY_PAUSE);
+            #[cfg(any(test, feature = "test-support"))]
+            self.retry_pauses[0].fetch_add(1, Ordering::SeqCst);
+            pause.await;
+            #[cfg(any(test, feature = "test-support"))]
+            self.retry_pauses[1].fetch_add(1, Ordering::SeqCst);
         }
     }
 }

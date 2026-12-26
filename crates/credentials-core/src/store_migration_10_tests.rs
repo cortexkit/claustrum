@@ -1206,7 +1206,12 @@ fn migration_45_adds_only_an_empty_declaration_inventory_and_preserves_every_row
         assert_eq!(after.remove(table), Some(vec![]));
     }
     for row in after.get_mut("credentials").unwrap() {
-        for column in ["sign-in name", "sign-in time", "MCP granted scopes"] {
+        for column in [
+            "sign-in name",
+            "renewal adapter",
+            "sign-in time",
+            "MCP granted scopes",
+        ] {
             assert_eq!(row.pop(), Some(rusqlite::types::Value::Null), "{column}");
         }
         assert_eq!(
@@ -1373,7 +1378,12 @@ fn migration_52_seeds_an_active_legacy_root_and_preserves_step_51_rows_on_a_copy
             "{label}"
         );
         for row in after.get_mut("credentials").unwrap() {
-            for column in ["sign-in name", "sign-in time", "MCP granted scopes"] {
+            for column in [
+                "sign-in name",
+                "renewal adapter",
+                "sign-in time",
+                "MCP granted scopes",
+            ] {
                 assert_eq!(row.pop(), Some(Value::Null), "{label}: {column}");
             }
             assert_eq!(

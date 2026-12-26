@@ -1197,7 +1197,7 @@ fn secret_rows(tx: &rusqlite::Transaction<'_>) -> rusqlite::Result<Vec<Value>> {
     let local_only = super::this_computer_only::secret_names(tx)?;
     let mut moved = BTreeSet::new();
     for row in local_programs::rows(tx)? {
-        if !local_programs::usable_here(tx, &row.incarnation)? {
+        if local_programs::of_another_computer(tx, &row.incarnation)? {
             moved.insert(row.incarnation);
         }
     }

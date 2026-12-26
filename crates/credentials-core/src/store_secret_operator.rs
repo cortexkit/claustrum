@@ -844,7 +844,7 @@ pub fn agent_secret_inventory_read_only(
     for secret in &mut secrets {
         if secret.kind == "local_program"
             && secret.state == "active"
-            && !local_programs::usable_here(&conn, &secret.incarnation).map_err(map)?
+            && local_programs::of_another_computer(&conn, &secret.incarnation).map_err(map)?
         {
             secret.state = "other_computer".into();
         }

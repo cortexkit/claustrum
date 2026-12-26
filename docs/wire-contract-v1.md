@@ -4822,7 +4822,7 @@ a plain name, and any other kind under a name with an `@`, make the item
   marked "this computer only" stays listed with `unusable_reason: "other_computer"`. If the
   first id comes back, both work again, and a synced one needs new permissions.
 * If the supervisor names no machine id at a start, no such secret of a known computer
-  answers until a later start has one. A row that was saved before the vault ever learned an
+  answers until a later start has one. The lists then show it as usual, without a reason. A row that was saved before the vault ever learned an
   id works here and starts to sync once the vault learns it.
 * The hand-over keeps the secrets of a removed computer like every other value. They stay in
   the list until somebody deletes them, and go back to that computer if it returns with the

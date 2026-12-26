@@ -132,6 +132,13 @@ pub(super) fn usable_here(conn: &Connection, incarnation: &str) -> rusqlite::Res
     Ok(row_computers(conn)?.remove(incarnation) == own_computer(conn)?)
 }
 
+/// Whether the secret for a local program with this incarnation surely belongs to another
+/// computer. While this computer's machine id is unknown, nothing is sure: the secret isn't
+/// used, but no listing may advise to delete it, because that would delete it everywhere.
+pub(super) fn of_another_computer(conn: &Connection, incarnation: &str) -> rusqlite::Result<bool> {
+    Ok(own_computer(conn)?.is_some() && !usable_here(conn, incarnation)?)
+}
+
 /// The id under which a secret of this name takes part in sync: the address of a row for a
 /// local program, and the name itself for every other secret. An address stays as it is.
 pub(super) fn synced_id(conn: &Connection, name: &str) -> rusqlite::Result<String> {

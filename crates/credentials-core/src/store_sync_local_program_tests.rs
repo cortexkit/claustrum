@@ -424,7 +424,8 @@ fn a_vault_on_another_computer_answers_with_none_of_its_passwords() {
         let own = vault.own();
         assert_eq!(own.len(), 1);
         assert_eq!(own[0]["name"], "kept");
-        assert_eq!(own[0]["unusable_reason"], "other_computer");
+        let reason = own[0].get("unusable_reason").and_then(Value::as_str);
+        assert_eq!(reason, machine.map(|_| "other_computer"), "{machine:?}");
     }
 
     // The name is free for the password of the computer that the vault runs on now.
@@ -433,6 +434,28 @@ fn a_vault_on_another_computer_answers_with_none_of_its_passwords() {
     vault.allow_once("sudo");
     assert_eq!(vault.ask("sudo").unwrap().as_deref(), Some("password of b"));
     assert_eq!(vault.elsewhere(), [(computer(A), "sudo".to_owned())]);
+}
+
+/// A list that calls the password another computer's makes the apps advise to delete it, and
+/// deleting a synced one deletes it on every computer.
+#[test]
+fn a_password_isnt_called_another_computers_while_this_one_is_unknown() {
+    let vault = Vault::new("unknown", A, 45);
+    vault.put("sudo", "synced password of a");
+    vault.store.settle_local_programs(None).unwrap();
+    assert_eq!(vault.ask("sudo"), Err(SecretError::NotFound));
+    let own = vault.own();
+    assert_eq!(own[0]["name"], "sudo");
+    assert_eq!(own[0]["state"], "active");
+    assert_eq!(own[0].get("unusable_reason"), None);
+    let path = vault
+        .store
+        .fenced_write(|tx| Ok(tx.path().unwrap().to_owned()))
+        .unwrap();
+    let listed = agent_secret_inventory_read_only(path.as_ref(), None)
+        .unwrap()
+        .unwrap();
+    assert_eq!(listed.secrets[0].state, "active");
 }
 
 #[test]

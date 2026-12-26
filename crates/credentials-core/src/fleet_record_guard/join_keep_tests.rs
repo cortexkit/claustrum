@@ -130,7 +130,45 @@ impl Rig {
 
     fn make(&self, at: i64) -> bool {
         self.guard
-            .make_join_card(&self.store, at, &heads())
+            .make_join_card(&self.store, at, &heads(), false)
+            .unwrap()
+    }
+
+    /// The next card when `sign_in` is what the check about the person's apps said.
+    fn card_with_check(&self, id: &str, at: i64, sign_in: bool) -> Card {
+        assert!(self
+            .guard
+            .make_join_card(&self.store, at, &heads(), sign_in)
+            .unwrap());
+        self.file(id, at)
+    }
+
+    /// Make the secret `sample` a saved login. The permissions of these tests are for one.
+    fn holds_a_login(&self) {
+        self.sql(
+            "UPDATE agent_secrets SET kind = 'site_login', origin = 'https://x.test',
+                host = NULL, path_prefix = NULL, location = NULL WHERE name = 'sample'",
+            [],
+        );
+    }
+
+    async fn give_login(&self, input: GrantInput) {
+        let destination = json!(input.rows[0].subject.destination).to_string();
+        let (record, payload) = fixtures::grant(input, FLEET, GIVEN, GIVEN + DAY as u64);
+        prepare(&self.store, &record, &payload, None, &destination);
+        let container = signed(&record, Some(&payload), &device(&self.device), &self.device);
+        assert_eq!(self.deliver(&container, GIVEN + 1).await, applied());
+    }
+
+    /// Whether each permission for `sample` that a release would find also covers signing in.
+    fn signing_in(&self, at: i64) -> Vec<bool> {
+        self.store
+            .with_fleet_record_transaction(|tx| {
+                let found = self
+                    .guard
+                    .fleet_secret_use_candidates(tx, at as u64, |_, _| true)?;
+                Ok(found.iter().map(FleetSecretUse::signs_in).collect())
+            })
             .unwrap()
     }
 
@@ -261,6 +299,24 @@ fn key_input(n: u8, agent: &str) -> GrantInput {
     input
 }
 
+/// A permission for the login `sample`, with or without signing in.
+fn login_input(n: u8, agent: &str, sign_in: bool) -> GrantInput {
+    let mut input = key_input(n, agent);
+    let row = &mut input.rows[0];
+    row.subject.destination = Some(cingulate_grant::SecretDestination {
+        kind: cingulate_grant::SecretKind::SiteLogin,
+        r#use: json!({"origin":"https://x.test"}),
+        machine_id: None,
+    });
+    let actions = crate::agent_policy::secret_vocabulary::load().unwrap();
+    row.actions = vec![if sign_in {
+        actions.sign_in
+    } else {
+        actions.only_use
+    }];
+    input
+}
+
 /// A card as Approvals and the person see it.
 struct Card {
     key: String,
@@ -312,6 +368,18 @@ impl Card {
                 )
                 .unwrap();
                 (grant, payload)
+            })
+            .collect()
+    }
+
+    /// The one action of each row for a secret, in the card's order.
+    fn actions(&self) -> Vec<String> {
+        self.payloads()
+            .iter()
+            .flat_map(|(_, payload)| payload.rows())
+            .map(|row| {
+                assert_eq!(row.actions().len(), 1);
+                row.actions()[0].id.clone()
             })
             .collect()
     }
@@ -481,7 +549,7 @@ async fn a_gone_fonso_app_or_key_is_not_on_the_card() {
     let only = |agent: &str| vec![heads().into_iter().find(|h| h.agent_id == agent).unwrap()];
     assert!(rig
         .guard
-        .make_join_card(&rig.store, JOIN + 2, &only(HEAD_B))
+        .make_join_card(&rig.store, JOIN + 2, &only(HEAD_B), false)
         .unwrap());
     assert_eq!(
         rig.file("card", JOIN + 2).rows(),
@@ -1072,14 +1140,14 @@ async fn a_card_takes_64_permissions_and_32_records_and_the_next_one_the_rest() 
     assert_eq!(rig.joined(), counts(0, 33));
     assert!(rig
         .guard
-        .make_join_card(&rig.store, JOIN + 2, &heads)
+        .make_join_card(&rig.store, JOIN + 2, &heads, false)
         .unwrap());
     let card = rig.file("card", JOIN + 2);
     assert_eq!(card.records.len(), MAX_SWITCH_CARD_RECORDS);
     rig.answered(&card, "card", "answered", Some("allow"), JOIN + 3);
     assert!(rig
         .guard
-        .make_join_card(&rig.store, JOIN + 4, &heads)
+        .make_join_card(&rig.store, JOIN + 4, &heads, false)
         .unwrap());
     assert_eq!(rig.file("second", JOIN + 4).records.len(), 1);
 }
@@ -1348,4 +1416,65 @@ async fn a_removed_computer_asks_for_no_bot_permission_and_takes_the_group_card_
     rig.store.record_removal_from_account(false).unwrap();
     assert!(groups(JOIN + 2).card.is_some(), "the next look asks again");
     assert!(repos(new, JOIN + 2).unwrap().card.is_some());
+}
+
+/// The kept permission covers signing in only if the former one did and every app can show
+/// that. In every other case the person is asked about the use of the login alone.
+#[tokio::test]
+async fn a_kept_login_covers_signing_in_only_if_it_did_before_and_the_apps_can_show_it() {
+    for (did, shown, asked) in [
+        (true, true, "sign_in"),
+        (true, false, "use"),
+        (false, true, "use"),
+        (false, false, "use"),
+    ] {
+        let rig = Rig::new();
+        rig.holds_a_login();
+        rig.give_login(login_input(1, AGENT, did)).await;
+        assert_eq!(rig.signing_in(JOIN - 1), [did]);
+        rig.joined();
+        let card = rig.card_with_check("card", JOIN + 2, shown);
+        assert_eq!(card.actions(), [asked], "did {did}, shown {shown}");
+        assert_eq!(card.payloads()[0].1.decision(), Decision::KeepExisting);
+        rig.yes(&card, "card", JOIN + 3).await;
+        assert_eq!(rig.signing_in(JOIN + 5), [asked == "sign_in"]);
+    }
+}
+
+#[tokio::test]
+async fn one_card_can_keep_logins_with_and_without_signing_in() {
+    let rig = Rig::new();
+    rig.holds_a_login();
+    rig.give_login(login_input(1, AGENT, true)).await;
+    rig.give_login(login_input(2, HEAD_B, false)).await;
+    rig.joined();
+    let card = rig.card_with_check("card", JOIN + 2, true);
+    assert_eq!(card.rows(), [KEY_ONE, KEY_TWO]);
+    assert_eq!(card.actions(), ["sign_in", "use"]);
+    rig.yes(&card, "card", JOIN + 3).await;
+}
+
+/// A longer permission wins over a shorter one that covers signing in, because the card would
+/// otherwise ask for more than either of them allowed.
+#[tokio::test]
+async fn signing_in_decides_only_between_permissions_that_last_equally_long() {
+    for (first, second) in [(true, false), (false, true)] {
+        let rig = Rig::new();
+        rig.holds_a_login();
+        rig.give_login(login_input(1, AGENT, first)).await;
+        rig.give_login(login_input(2, AGENT, second)).await;
+        rig.joined();
+        let card = rig.card_with_check("card", JOIN + 2, true);
+        assert_eq!(card.actions(), ["sign_in"]);
+    }
+    let rig = Rig::new();
+    rig.holds_a_login();
+    let mut shorter = login_input(1, AGENT, true);
+    shorter.expires_at_ms = Some(JOIN + 2 * DAY);
+    rig.give_login(shorter).await;
+    rig.give_login(login_input(2, AGENT, false)).await;
+    rig.joined();
+    let card = rig.card_with_check("card", JOIN + 2, true);
+    assert_eq!(card.actions(), ["use"]);
+    assert_eq!(card.payloads()[0].1.expires_at_ms(), None);
 }

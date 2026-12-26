@@ -11,9 +11,10 @@ use credentials_core::store::fleet_records::{JoinCounts, JoinEvent, JoinStep};
 use tokio::time::{sleep, sleep_until, Instant};
 
 use super::{
-    approval_clock, attach_subject_names, card_filing_reply, card_store_call,
-    grant_cards_advertised, read_feed, subject_names_advertised, switch_card_advertised, Cingulate,
-    EncryptedStore, GrantFilingReply, OutboundClient, PhoneRequests, StoreOpError, CALL_TIMEOUT,
+    agent_cards::takes_sign_in, approval_clock, attach_subject_names, card_filing_reply,
+    card_store_call, grant_cards_advertised, read_feed, subject_names_advertised,
+    switch_card_advertised, Cingulate, EncryptedStore, GrantFilingReply, OutboundClient,
+    PhoneRequests, StoreOpError, CALL_TIMEOUT,
 };
 use crate::{
     admin_surface::secret_switch_admin::live_heads, wall_deadline::CLOCK_CHECK_INTERVAL,
@@ -173,7 +174,11 @@ pub(crate) async fn tend(
     .await;
     match wanted {
         Ok((false, true)) => {
-            let Some(heads) = live_heads(outbound, CALL_TIMEOUT).await else {
+            // Asked at the same time as the Fonsos, so that the card doesn't wait longer.
+            let (heads, sign_in) = tokio::join!(live_heads(outbound, CALL_TIMEOUT), async {
+                takes_sign_in(&catalog) && cingulate.apps_show_sign_in().await
+            });
+            let Some(heads) = heads else {
                 return false;
             };
             let clock = approval_clock();
@@ -181,7 +186,7 @@ pub(crate) async fn tend(
                 let Some(guard) = surface.fleet_record_guard() else {
                     return Ok(false);
                 };
-                guard.make_join_card(surface.store(), clock(), &heads)
+                guard.make_join_card(surface.store(), clock(), &heads, sign_in)
             })
             .await;
             match made {

@@ -2540,6 +2540,48 @@ replies are pinned in the same directory's `surfaces.json`. Use the same command
 with `login_condition_surface_samples_are_producer_generated_and_pinned` as the
 test filter to regenerate those samples and their checksum.
 
+## 5c. Reading GitHub Copilot quota (`credential.copilot_usage`)
+
+`copilot-usage/v1` advertises a management query for the reserved Usage Limits
+module, whose route principal is `reserved:insula`.
+On the ordinary local route it accepts exactly `{"credential_id":"copilot:github"}`
+(a labelled Copilot sign-in also works). A missing or wrongly typed parameter, or
+an extra field, is a transport `invalid_params` error. No handle or enrollment
+token is accepted. An effective exact or category `read` grant is required;
+a settings-only pin or another computer's authority does not qualify.
+
+Unknown, ungranted, inactive, remote, moving, and non-Copilot logins all return
+`not_found`/`permanent`, as do other principals. Normal vault lock and grant
+revocation readiness errors still apply. The vault checks the grant and the
+same active local credential incarnation and record version again before
+returning a provider result.
+
+A provider HTTP 200 returns `{status:200, observed_at_ms, usage}`. The observation
+time is a Unix millisecond integer. Other HTTP statuses return only
+`{status, observed_at_ms}`. The vault doesn't follow redirects. An oversized body,
+transport failure or unusable 200 body returns `refresh_failed`/`transient`.
+
+`usage` may contain `access_type_sku`, `token_based_billing`, `quota_reset_date`,
+`monthly_quotas`, `limited_user_quotas`, and `quota_snapshots`. The date is a
+calendar date or RFC 3339 timestamp. Monthly and limited quotas contain only
+numeric `chat` and `completions`. Snapshots contain only `premium_interactions`
+and `chat`, each projected to numeric `entitlement`, `remaining`, and
+`percent_remaining`; numeric `credits_used` and `overage_count` (also accepted as
+short numeric strings, retaining their type); `quota_id`; and boolean `unlimited`.
+The SKU and quota ID are short identifiers. Absent fields are omitted, explicit
+nulls remain null, and unrecognized fields never appear. The result needs a quota
+value or an unlimited quota, unless the SKU is exactly `subscription_ended`.
+
+There is one attempt per local login every 900,000 milliseconds. The vault
+records the attempt before making the request, so even a failure or a restart
+does not reset the interval. A refused attempt returns
+`{"error":{"code":"rate_limited","class":"transient","retry_after_ms":900000}}`
+with the remaining wait in milliseconds. There is no cached quota reading, no
+login renewal or invalidation, and no change to what `credential.get_scoped`
+serves. For this operation the vault uses the GitHub sign-in only to authenticate
+the fixed request to GitHub. The [producer examples](../crates/credentials-module/tests/fixtures/copilot-usage-v1/README.md)
+show the result envelope and projection.
+
 ## 6. Health
 
 The supervisor's health probe reports a cached snapshot recomputed every 5 s off the

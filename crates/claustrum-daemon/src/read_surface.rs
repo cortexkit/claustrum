@@ -70,6 +70,8 @@ use crate::limiter::{Admission, FetchLimiter, GET_MANY_MAX};
 
 #[path = "account_token.rs"]
 mod account_token;
+#[path = "copilot_usage.rs"]
+pub(super) mod copilot_usage;
 #[path = "token_key_read.rs"]
 mod token_key_read;
 pub use account_token::AccountTokenParams;

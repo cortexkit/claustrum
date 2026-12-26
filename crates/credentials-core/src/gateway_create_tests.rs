@@ -803,6 +803,7 @@ fn store_at_descriptor_schema_upgrades_to_gateway_settings_and_conserves_every_r
             "credentials" => {
                 for row in &mut after {
                     for column in [
+                        "Copilot usage attempt time",
                         "sign-in name",
                         "renewal adapter",
                         "sign-in time",

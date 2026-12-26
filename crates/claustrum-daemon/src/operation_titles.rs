@@ -172,6 +172,10 @@ pub(crate) const ALL: &[(&str, &str)] = &[
         "Mark permission changes as caught up",
     ),
     ("credential.get_scoped", "Read an allowed sign-in or key"),
+    (
+        "credential.copilot_usage",
+        "Read GitHub Copilot usage limits",
+    ),
     ("usage.report_scoped", "Report usage limits"),
     ("credential.list_scoped", "List sign-ins and keys"),
     ("auth.watch_scoped", "Watch allowed sign-ins and keys"),

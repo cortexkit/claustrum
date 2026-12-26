@@ -1490,6 +1490,10 @@ pub(super) const MIGRATIONS: &[Migration] = &[
         version: super::FLEET_RECORD_ARRIVALS_SCHEMA_VERSION,
         statements: include_str!("fleet_record_arrivals.sql"),
     },
+    Migration {
+        version: super::COPILOT_USAGE_SCHEMA_VERSION,
+        statements: "ALTER TABLE credentials ADD COLUMN copilot_usage_attempt_ms INTEGER;",
+    },
 ];
 
 /// The newest store migration THIS BINARY knows how to apply.

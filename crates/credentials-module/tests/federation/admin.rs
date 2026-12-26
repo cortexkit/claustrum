@@ -1899,6 +1899,8 @@ fn the_manifest_shows_no_read_surface_op_can_trigger_a_send() {
         "wall_deadline.rs",
         "process_name.rs",
         "read_surface.rs",
+        "copilot_usage.rs",
+        "copilot_usage_tests.rs",
         "token_key_read.rs",
         "token_key_create.rs",
         "token_key_read_tests.rs",

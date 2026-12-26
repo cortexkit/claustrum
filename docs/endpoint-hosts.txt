@@ -22,6 +22,7 @@ crates/claustrum-daemon/src/connectors_tests.rs INLINE_001 gateway.example.com
 crates/claustrum-daemon/src/connectors_tests.rs INLINE_002 gateway.example.com
 crates/claustrum-daemon/src/connectors_tests.rs INLINE_003 tools.example.test
 crates/claustrum-daemon/src/connectors_tests.rs INLINE_004 tools.example.test
+crates/claustrum-daemon/src/copilot_usage_tests.rs INLINE_001 api.github.com
 crates/claustrum-daemon/src/federation/home_watch_projection_tests.rs INLINE_001 api.openai.com
 crates/claustrum-daemon/src/federation/home_watch_projection_tests.rs INLINE_002 MCP.example.test:443
 crates/claustrum-daemon/src/federation/home_watch_projection_tests.rs INLINE_003 user@server.example.test
@@ -1271,6 +1272,7 @@ crates/claustrum-providers/src/refresh_adapters/github_app.rs INSTALLATIONS_URL 
 crates/claustrum-providers/src/refresh_adapters/github_copilot.rs DEVICE_CODE_URL github.com
 crates/claustrum-providers/src/refresh_adapters/github_copilot.rs DEVICE_TOKEN_URL github.com
 crates/claustrum-providers/src/refresh_adapters/github_copilot.rs TOKEN_URL api.github.com
+crates/claustrum-providers/src/refresh_adapters/github_copilot/usage.rs USAGE_URL api.github.com
 crates/claustrum-providers/src/refresh_adapters/google.rs TOKEN_URL oauth2.googleapis.com
 crates/claustrum-providers/src/refresh_adapters/kimi.rs DEVICE_AUTH_URL auth.kimi.com
 crates/claustrum-providers/src/refresh_adapters/kimi.rs HOST auth.kimi.com

@@ -309,6 +309,11 @@ async fn a_locked_vault_answers_every_class_of_request_with_vault_locked() {
             response(error.clone()),
         ),
         ("credential.get_scoped", json!({}), response(error.clone())),
+        (
+            "credential.copilot_usage",
+            json!({"credential_id": "copilot:github"}),
+            response(error.clone()),
+        ),
         ("credential.status", json!({}), response(error.clone())),
         (
             "credential.deposit_cookie",

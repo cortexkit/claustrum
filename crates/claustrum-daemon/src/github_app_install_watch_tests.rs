@@ -54,6 +54,17 @@ fn identity_write() -> Reply {
     entorhinal_reply(&reply)
 }
 
+/// Agents and Projects keeps an identity for the Fonso.
+fn answer_with_an_identity(peer: &support::SharedCallosumStandIn) {
+    let recorded = &entorhinal_records(ENTORHINAL_IDENTITY_READS)[1]["reply"];
+    assert!(recorded["result"]["github_identity"].is_object());
+    peer.answer(
+        support::TARGET_MODULE,
+        "agent.github_identity",
+        entorhinal_reply(recorded),
+    );
+}
+
 fn identity_writes(peer: &support::SharedCallosumStandIn) -> usize {
     peer.ledger()
         .iter()
@@ -120,7 +131,8 @@ async fn a_late_installation_is_found_and_recorded_once() {
     assert_eq!(audit_count(&rig, INSTALLED), 1);
     assert_eq!(identity_writes(&peer), 1);
 
-    // Nothing waits any more, so nothing is asked again, also after a restart.
+    // Nothing waits any more, so GitHub isn't asked again, also after a restart.
+    answer_with_an_identity(&peer);
     let after = requests(&rig);
     let later = due + 60 * MINUTE;
     let later_ms = created_ms + 3_660_000;
@@ -222,6 +234,72 @@ async fn an_identity_that_could_not_be_recorded_is_tried_again() {
     );
     assert_eq!(identity_writes(&peer), 2);
     assert_eq!(audit_count(&rig, INSTALLED), 1);
+}
+
+/// The vault stopped after it saw the installation and before Agents and Projects took the
+/// identity. Only that module knows, so the next start asks there.
+#[tokio::test]
+async fn an_identity_that_was_never_recorded_is_found_by_the_next_start() {
+    let (rig, created_ms) = created_app(vec![
+        app_installation(),
+        reply(200, json!({"id":99})),
+        app_installation(),
+        reply(200, json!({"id":99})),
+    ])
+    .await;
+    let (peer, _root) = attach_agents_without_identity(&rig).await;
+    let write = |reply| {
+        peer.answer(
+            support::TARGET_MODULE,
+            "agent.set_github_identity",
+            reply,
+        );
+    };
+    write(Reply::Drop);
+    let start = Instant::now();
+    round(&rig, &mut InstallWatch::default(), start, created_ms).await;
+    assert!(!waits(&rig));
+    write(identity_write());
+
+    // No answer at the start leaves the question open, and GitHub isn't asked for it.
+    let before = requests(&rig);
+    let read = |reply| peer.answer(support::TARGET_MODULE, "agent.github_identity", reply);
+    read(Reply::Drop);
+    let mut restarted = InstallWatch::default();
+    let next = round(&rig, &mut restarted, start, created_ms).await;
+    assert_eq!(next, Some(start + MINUTE));
+    assert_eq!(requests(&rig), before);
+
+    read(entorhinal_reply(
+        &entorhinal_records(ENTORHINAL_IDENTITY_READS)[3]["reply"],
+    ));
+    let due = start + MINUTE;
+    assert_eq!(
+        round(&rig, &mut restarted, due, created_ms + 60_000).await,
+        None
+    );
+    assert_eq!(identity_writes(&peer), 2);
+    assert_eq!(audit_count(&rig, INSTALLED), 1);
+}
+
+#[tokio::test]
+async fn an_app_that_the_store_can_not_read_now_is_looked_at_again() {
+    let (rig, created_ms) =
+        created_app(vec![app_installation(), reply(200, json!({"id":99}))]).await;
+    let slug = |value: &str| {
+        let set = format!("UPDATE credentials SET github_app_slug = {value} WHERE credential_id = ?1");
+        assert_eq!(rig.db.execute(&set, [APP]).unwrap(), 1);
+    };
+    // Bytes where the store expects text: reading the row fails.
+    slug("X'00'");
+    let start = Instant::now();
+    let mut watch = InstallWatch::default();
+    let next = round(&rig, &mut watch, start, created_ms).await;
+    assert_eq!(next, Some(start + MINUTE));
+    assert!(waits(&rig));
+    slug("'created-app'");
+    round(&rig, &mut watch, start + MINUTE, created_ms + 60_000).await;
+    assert!(!waits(&rig));
 }
 
 #[tokio::test]

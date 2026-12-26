@@ -2646,6 +2646,7 @@ mod tests {
             let refused: Result<Value, _> = Err(OutboundError::ModuleRefused {
                 code: code.into(),
                 message: String::new(),
+                refusal: None,
             });
             let no_key = expected == Lookup::Absent;
             for key in [

@@ -8,6 +8,7 @@ use credentials_core::{
     test_support::{log_capture::CapturedLogs, TestTempDir},
 };
 use std::collections::VecDeque;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock, Weak};
 use subc_protocol::session::HEALTH_SUMMARY_MAX_CHARS;
 use tokio::task::JoinHandle;
@@ -374,6 +375,14 @@ impl Rig {
         Task(tokio::spawn(task))
     }
 
+    /// Start with a time of day that the test sets, in milliseconds.
+    fn start_at(&self, wall_ms: &Arc<AtomicU64>) -> Task {
+        let wall_ms = Arc::clone(wall_ms);
+        let clock: WallClock = Box::new(move || wall_ms.load(Ordering::SeqCst));
+        let task = run_with_clock(Arc::clone(&self.surface), clock);
+        Task(tokio::spawn(self.logs.follow(task)))
+    }
+
     /// The lines about the account, at every level, as the level and the fields.
     fn lines(&self) -> Vec<String> {
         self.logs
@@ -531,9 +540,17 @@ async fn a_reading_takes_20_pages_and_leaves_the_21st_to_the_next() {
     assert_eq!(cursors.len(), MAX_NOTICE_PAGES);
     assert_eq!(cursors.last().unwrap().as_deref(), Some("c950"));
     assert_eq!(rig.health()["metrics"]["accountRequestsOpen"], 0);
-    pass(70 * MINUTE + SECOND).await;
+    let lines = rig.lines();
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert!(
+        lines[0].starts_with("WARN") && lines[0].contains("reason=more_pages"),
+        "{lines:?}"
+    );
+    // The rest may hold a request, so it isn't left for an hour.
+    pass(5 * MINUTE + SECOND).await;
     assert_eq!(rig.service.cursors()[20].as_deref(), Some("c1000"));
     assert_eq!(rig.health()["metrics"]["accountRequestsOpen"], 1);
+    assert_eq!(rig.lines().len(), 2, "it says that the rest was read");
 }
 
 #[test]
@@ -876,25 +893,23 @@ async fn a_call_that_hangs_ends_after_10_seconds() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_refusal_stops_the_reading_until_the_sign_in_changes_or_a_day_passes() {
+async fn a_second_refusal_with_a_fresh_token_stops_the_reading_for_a_day() {
     for status in [401, 403] {
         let rig = Rig::signed_in();
-        rig.service.faults.lock().unwrap().push_back((status, None));
-        let started = Instant::now();
+        let refusals = [(status, None); 3];
+        rig.service.faults.lock().unwrap().extend(refusals);
         let _task = rig.start();
         pass(HOUR).await;
         let first = rig.service.readings();
-        assert_eq!(first.len(), 1);
-        rig.service.faults.lock().unwrap().push_back((status, None));
-        pass(23 * HOUR - SECOND).await;
-        assert_eq!(rig.service.readings(), first, "a refusal lasts a day");
+        assert_waits(&first, &[5 * MINUTE]);
+        assert_eq!(rig.service.tokens(), 2, "a refused token isn't used again");
+        pass(23 * HOUR).await;
+        assert_eq!(rig.service.readings(), first, "the second one lasts a day");
         assert!(rig.health()["summary"].is_null());
         assert_eq!(rig.health()["status"], "ok");
-        pass(2 * MINUTE).await;
-        let readings = rig.service.readings();
-        assert_waits(&readings, &[24 * HOUR]);
-        assert!(readings[1] - started >= 24 * HOUR);
-        assert_eq!(rig.service.tokens(), 2, "a refused token isn't used again");
+        pass(10 * MINUTE).await;
+        assert_waits(&rig.service.readings(), &[5 * MINUTE, 24 * HOUR]);
+        assert_eq!(rig.service.tokens(), 3);
 
         // Any change of the file ends the stop.
         let mut machine = rig.machine();
@@ -903,10 +918,89 @@ async fn a_refusal_stops_the_reading_until_the_sign_in_changes_or_a_day_passes()
         let changed = Instant::now();
         pass(MINUTE).await;
         let readings = rig.service.readings();
-        assert_eq!(readings.len(), 3);
-        assert!(readings[2] - changed <= MINUTE);
+        assert_eq!(readings.len(), 4);
+        assert!(readings[3] - changed <= MINUTE);
         assert_eq!(rig.health()["metrics"]["accountRequestsOpen"], 0);
     }
+}
+
+/// A refusal can come from a proxy, or from a short fault of the service.
+#[tokio::test(start_paused = true)]
+async fn one_refusal_delays_a_warning_by_minutes_and_not_by_a_day() {
+    for status in [401, 403] {
+        let rig = Rig::signed_in();
+        rig.service.faults.lock().unwrap().push_back((status, None));
+        rig.service
+            .push(1, [notice(1, Kind::Deletion, 1, 1, "pending")]);
+        let _task = rig.start();
+        pass(MINUTE + SECOND).await;
+        assert!(rig.summary().is_null());
+        pass(5 * MINUTE).await;
+        assert_eq!(
+            rig.summary(),
+            format!("Somebody asked to delete your account. {CANCEL}")
+        );
+    }
+}
+
+/// A Mac's timers stand still while it sleeps, and a day of them can take a week.
+#[tokio::test(start_paused = true)]
+async fn the_long_wait_ends_by_the_time_of_day() {
+    const DAY_MS: u64 = 24 * 60 * 60 * 1000;
+    const START_MS: u64 = 1_800_000_000_000;
+    let rig = Rig::signed_in();
+    *rig.service.exchange_fault.lock().unwrap() = Some((401, "machine_revoked"));
+    let wall_ms = Arc::new(AtomicU64::new(START_MS));
+    let _task = rig.start_at(&wall_ms);
+    pass(MINUTE + SECOND).await;
+    assert_eq!(rig.service.tokens(), 1);
+    wall_ms.store(START_MS + DAY_MS - 1, Ordering::SeqCst);
+    pass(MINUTE).await;
+    assert_eq!(rig.service.tokens(), 1);
+    wall_ms.store(START_MS + DAY_MS, Ordering::SeqCst);
+    pass(MINUTE).await;
+    assert_eq!(rig.service.tokens(), 2);
+}
+
+/// Only a missing file means that nobody is signed in.
+#[tokio::test(start_paused = true)]
+async fn a_machine_file_that_can_not_be_read_drops_no_warning_and_is_logged_once() {
+    let rig = Rig::signed_in();
+    rig.service
+        .push(1, [notice(1, Kind::Deletion, 1, 1, "pending")]);
+    let _task = rig.start();
+    pass(MINUTE + SECOND).await;
+    let shown = rig.summary();
+    assert_eq!(
+        shown,
+        format!("Somebody asked to delete your account. {CANCEL}")
+    );
+    let file = rig.root.join("machine.json");
+    let whole = rig.machine();
+    // Longer than any file that `ck account` writes, and then cut in the middle.
+    for damaged in [vec![b' '; 8193], b"{\"account\": ".to_vec()] {
+        std::fs::write(&file, damaged).unwrap();
+        let before = rig.lines().len();
+        pass(HOUR).await;
+        assert_eq!(rig.summary(), shown);
+        let lines = rig.lines()[before..].to_vec();
+        let unknown = "reason=machine_file_unreadable";
+        assert!(lines.iter().all(|line| line.starts_with("WARN")), "{lines:?}");
+        assert_eq!(
+            lines
+                .iter()
+                .filter(|line| line.contains("can't tell whether") && line.contains(unknown))
+                .count(),
+            1,
+            "{lines:?}"
+        );
+        rig.write_machine(whole.clone());
+        pass(HOUR).await;
+        assert_eq!(rig.summary(), shown);
+    }
+    std::fs::remove_file(&file).unwrap();
+    pass(MINUTE).await;
+    assert!(rig.summary().is_null());
 }
 
 #[tokio::test(start_paused = true)]
@@ -916,7 +1010,7 @@ async fn a_refused_token_exchange_stops_the_reading_too() {
         *rig.service.exchange_fault.lock().unwrap() = Some((status, "account_not_active"));
         let _task = rig.start();
         pass(23 * HOUR).await;
-        assert_eq!(rig.service.tokens(), 1);
+        assert_eq!(rig.service.tokens(), 2, "once more after five minutes");
         *rig.service.exchange_fault.lock().unwrap() = None;
         rig.sign_in(2);
         pass(MINUTE).await;
@@ -971,7 +1065,8 @@ async fn a_refusal_because_the_account_or_key_is_gone_clears_the_text() {
 
             let calls = rig.service.calls().len();
             pass(23 * HOUR).await;
-            assert_eq!(rig.service.calls().len(), calls, "{code} stops the reading");
+            let stopped = rig.service.calls().len() == calls;
+            assert_eq!(stopped, clears, "{code}, from a page: {from_page}");
             *rig.service.exchange_fault.lock().unwrap() = None;
             rig.sign_in(2);
             pass(MINUTE).await;

@@ -1,4 +1,5 @@
 # One line per THRESHOLD constant: <constant> <file> <boundary test>
+CONFIRMED_KEYS_LIMIT crates/claustrum-daemon/src/federation/remote_read.rs a_direct_answer_about_the_keys_stands_just_under_60_seconds_and_for_one_list
 RUN_LIMIT crates/claustrum-daemon/src/account_finish.rs a_run_may_take_just_under_120_seconds_and_not_longer
 STDOUT_LIMIT crates/claustrum-daemon/src/account_finish.rs the_answer_may_have_4096_bytes_and_not_4097
 STDERR_LIMIT crates/claustrum-daemon/src/account_finish.rs stderr_may_have_65536_bytes_and_not_65537

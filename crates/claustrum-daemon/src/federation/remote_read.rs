@@ -857,6 +857,8 @@ pub struct RemoteReader {
 /// If Connected Devices can't read its keys, its watch can say that nobody has one, and it says
 /// more only at the next change. A home without a key is therefore checked once by a direct
 /// question. The answer covers every home, so all reads of this time share it.
+///
+/// THRESHOLD: how long one such answer may be used.
 const CONFIRMED_KEYS_LIMIT: Duration = Duration::from_secs(60);
 
 struct ConfirmedKeys {
@@ -864,6 +866,13 @@ struct ConfirmedKeys {
     watched: Arc<Value>,
     answer: Value,
     asked_at: tokio::time::Instant,
+}
+
+impl ConfirmedKeys {
+    fn stands(&self, watched: &Arc<Value>, now: tokio::time::Instant) -> bool {
+        Arc::ptr_eq(&self.watched, watched)
+            && now.duration_since(self.asked_at) < CONFIRMED_KEYS_LIMIT
+    }
 }
 
 impl std::fmt::Debug for RemoteReader {
@@ -1418,13 +1427,10 @@ impl RemoteReader {
         let mut confirmed = tokio::time::timeout_at(budget, self.confirmed_keys.lock())
             .await
             .map_err(|_| Failure::home_unreachable())?;
-        let known = confirmed.as_ref().filter(|known| {
-            Arc::ptr_eq(&known.watched, &watched) && known.asked_at.elapsed() < CONFIRMED_KEYS_LIMIT
-        });
-        if let Some(known) = known {
+        let asked_at = tokio::time::Instant::now();
+        if let Some(known) = confirmed.as_ref().filter(|known| known.stands(&watched, asked_at)) {
             return home_key_in(&known.answer, home);
         }
-        let asked_at = tokio::time::Instant::now();
         // A question without an answer is asked again by the next read.
         let answer = self.read_peer_keys(budget).await?;
         let key = home_key_in(&answer, home);
@@ -2618,6 +2624,22 @@ pub fn status_body(record: &RemoteRecord, fenced_out: bool) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_direct_answer_about_the_keys_stands_just_under_60_seconds_and_for_one_list() {
+        let asked_at = tokio::time::Instant::now();
+        let watched = Arc::new(json!({"peers": []}));
+        let confirmed = ConfirmedKeys {
+            watched: Arc::clone(&watched),
+            answer: Value::Null,
+            asked_at,
+        };
+        let after = |ms| asked_at + Duration::from_millis(ms);
+        assert!(confirmed.stands(&watched, after(59_999)));
+        assert!(!confirmed.stands(&watched, after(60_000)));
+        // The next notice of the watch may say the same.
+        assert!(!confirmed.stands(&Arc::new(json!({"peers": []})), after(0)));
+    }
 
     #[test]
     fn optional_secret_name_preserves_the_existing_named_aad_golden_bytes() {

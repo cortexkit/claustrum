@@ -901,7 +901,7 @@ reads the file named `--replace` and does not request replacement. To replace wi
 file, supply a separate `--replace` option too.
 
 For any `ck auth` verb, giving a single-value flag twice is a usage error before the
-command accesses the vault. For example, `ck auth remove --id a --id b` is refused.
+command accesses the vault. For example, `ck auth remove` refuses two `--id` flags.
 Repeat a flag only when the verb's help says it is repeatable.
 
 `put` is create-only. To rotate a static key in place, pass `--replace` (unconditional,
@@ -1624,7 +1624,7 @@ and `ck auth import` asks once per qualifying new id. The default answer is No.
 Naming groups with `--category` or picking the provider's media default in the same
 run needs no separate question. Without a terminal, including piped input, a new key
 that relies on media defaults is stored without `media-provider` and the CLI tells
-you how to add it later: `ck auth set-category --id <id> --add media-provider`.
+you how to add it later: `ck auth set-category <id> --add media-provider`.
 The recorded setting at commit decides; an intervening change can override what
 the CLI saw before prompting. Existing keys, replacements, shared copies and
 gateways keep their groups. In the desktop app the choice applies to new key

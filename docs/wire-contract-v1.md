@@ -695,8 +695,9 @@ declarable only in entorhinal's declaration and only with that exact selector; a
 principal, selector kind or exact id is skipped with reason `operation`.
 `read` of an exact id is declarable only in plexus's declaration and only for
 `relay:github` and `relay:github-apps`, the sign-ins for GitHub events; any other is
-skipped with reason `selector`. `ck account relay connect` stores these records on one
-computer and key sync brings them to the others, where nobody ran that command. They then
+skipped with reason `selector`. `ck account relay connect github` and
+`ck account relay connect github-apps` store these records on one computer. Key sync
+brings them to the others, where nobody ran those commands. They then
 appear in `credential.list_scoped` and `auth.watch_scoped` as with a hand grant. A record
 that doesn't exist is absent there. An older vault skips only these entries.
 Every whitelisted entry must also pass the same full-tuple validation as `ck auth grant`
@@ -1838,7 +1839,7 @@ permanent `invalid_plan_tier` code. Setting a tier without `since_ms` stores NUL
 never inheriting a previous date. Clearing removes both the override and its date.
 Repeating the same tier and date is a no-op; changing only the date is a real edit
 with one audit row, updating the row in place and preserving its observation time.
-A real tier change resets the observation time to now. `ck auth set-plan --since` accepts a UTC `YYYY-MM-DD` date
+A real tier change resets the observation time to now. The `--since` flag of `ck auth set-plan` accepts a UTC `YYYY-MM-DD` date
 (midnight UTC), an RFC 3339 timestamp, or epoch milliseconds. `ck auth list` shows
 the supplied date beside the operator tier; JSON lists use `plan_tier_since_ms` or null.
 
@@ -2886,7 +2887,7 @@ and is at most 255 UTF-8 bytes. Cookie length is 1..=16384 bytes, allowing HTAB,
 Consent reference is 1..=128 bytes in 0x21..0x7E. Email is 1..=254 bytes,
 nonempty after Unicode trim and without control characters; no address syntax is
 required. Because the cookie is a JSON string, it is stored as UTF-8. The cap counts
-bytes, not characters. Non-UTF-8 obs-text requires operator `ck auth put --payload-file`;
+bytes, not characters. Non-UTF-8 obs-text requires operator `ck auth put --payload-file <path>`;
 byte identity with operator put holds for UTF-8 input.
 
 Success bodies are exactly:
@@ -5331,7 +5332,7 @@ needs in order to run at all, such as `opaque:broca-deployment:1`
 grant and deletes exactly that selector/operation tuple in one transaction guarded
 by the vault's writer lease,
 using the same `grant_revoke` audit record and grant-generation update as
-`ck auth revoke`. Success is `{"outcome":"revoked"}`. Unknown, already-revoked,
+`ck auth revoke-grant`. Success is `{"outcome":"revoked"}`. Unknown, already-revoked,
 and excluded ids return `{"outcome":"not_found"}` without adding an audit entry or
 changing the audit chain's final hash.
 Existing secret-grant and flow-grant revocation is unchanged.
@@ -12232,7 +12233,7 @@ still returns `invalid_credential_id`. The authenticated `admin.op` carrier keep
 its `admin_refused` Error frame, with `secret_key_unusable/permanent: reason=<reason>`
 in `message` and a ` min_length=16` suffix only for `too_short`.
 `admin.secret_revoke_grant` uses the same apply as
-`ck auth secret revoke-grant` and leaves the secret in place.
+`ck auth secret revoke --grant-id <id>` and leaves the secret in place.
 
 `admin.set_category` changes the groups of a saved key. `mode` is `set`, `add` or `remove`,
 as on `admin.set_providers`, and a synced name needs the same reviewed `items`. At Careful
@@ -12256,6 +12257,10 @@ A declined prompt answers `approval_declined/permanent` and an unavailable one
 applied like v2 and only marks a create. Recorded Desktop samples of these
 operations and of the listings' `this_computer_only` member are in
 `crates/credentials-module/tests/fixtures/this-computer-only-desktop-v1/`.
+
+Offer the move only when the vault that holds the login declares `login-move/v1` in
+`capabilities.provides`. That vault checks the destination before asking the person.
+The capability signals support for moving and cancelling, not permission to move a login.
 
 `admin.login_move` lets another computer
 [hold a login](#moving-a-login-to-another-computer-federationlogin_move_), and renew it, from now on, and
@@ -12916,13 +12921,13 @@ These methods use the desktop admission gate in § 20. The vault performs the
 provider exchange and deposit. The app opens the public login URL or supplies
 the required user input; it does not receive tokens, private device codes or
 the OAuth code verifier (PKCE). The store and audit operations are those of
-`ck auth login --provider`, with the actor `operator_app:alfonso-desktop`.
+`ck auth login --provider <name>`, with the actor `operator_app:alfonso-desktop`.
 
 ### `login.start`
 
 Params: `{provider?, id?, replace, items?, device?, account_id?, connect_ref?, media?, resource?, client_id?, client_secret?, scopes?, replace_account?}`. `provider` and `id`
 are strings; `replace` is a required boolean and `device` an optional boolean.
-The provider names are those of `ck auth login --provider` and the `provider`
+The provider names are those accepted by `ck auth login --provider <name>` and the `provider`
 values of `login.providers` (§ 16a). With no `id`, the
 vault resolves the provider's default, preferring OAuth, then Google OAuth,
 then an API-key row. A mismatched or invalid id is refused before provider I/O.

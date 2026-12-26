@@ -3206,6 +3206,7 @@ fn the_new_tables_carry_the_columns_defaults_and_nullability_the_schema_declares
         column("this_computer_only", "INTEGER", true, Some("0"), false),
         column("mcp_granted_scopes", "TEXT", false, None, false),
         column("signed_in_at_ms", "INTEGER", false, None, false),
+        column("refresh_adapter", "TEXT", false, None, false),
     ]));
     assert!(
         columns_of(&store, "agent_secrets").ends_with(&[column(

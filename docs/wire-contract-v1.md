@@ -2548,7 +2548,10 @@ serve operations that don't need the hub.
 The `summary` for `needs_reauth`/`corrupt` names logins that need signing in again and ends
 with the next step for doctor: a `ck auth login` command with `--replace`. A single ID that
 matches the login catalog supplies the command's values; otherwise it uses literal
-`<provider>` and `<id>` placeholders. Unreadable records are named first, before the login
+`<provider>` and `<id>` placeholders. If an ID doesn't tell which provider its login is from
+(it names another one, or none, or the vault hasn't opened the record yet), nothing is offered
+for it: the summary ends with `ck auth usable` if no other listed login has a command. That
+command opens the records and says for each how to sign in again. Unreadable records are named first, before the login
 sentence when both states are present, with no command of their own. Each list shows at most
 three IDs. The summary has no control characters and fits within the protocol's summary
 bound; to fit, the vault may omit IDs, use the placeholder command, or compact the counts.
@@ -2571,10 +2574,12 @@ sign-in-again group. Any other login that can't be renewed (Devin, DigitalOcean,
 generic MCP login without a refresh token) never counts as ending soon, because some of
 them last only hours or a month; when its end has passed, it counts as
 `needs_reauth` in the health report and in `admin.status`, even if its row still says
-`active` because nothing has read it since. Health reads only the id here, not the record. An
-id that names no provider (a name of the operator's own) counts like a Claude token's, and a
-login whose id names another provider than its own has no end date and counts only once a read
-has marked it. Ending soon raises `ok` to `degraded` and never lowers `failing`.
+`active` because nothing has read it since. Health doesn't open the record. It goes by the
+name of the record's renewal adapter, which the vault keeps beside it in the open, and not by
+the id, so a name of the operator's own changes nothing. A login whose id names another
+provider than its own has no end date and counts only once a read has marked it. Shortly after
+an update the vault notes the adapter of every stored record once; until then no login counts
+by its date. Ending soon raises `ok` to `degraded` and never lowers `failing`.
 `metrics.tokenEndsSoon` and `metrics.tokenEndsSoonIds` report the count and a bounded
 sample of IDs in deadline order (ties by ID). Both are present on a readable store, with
 `0` and `[]` when no rows qualify; both are absent on an unreadable store.

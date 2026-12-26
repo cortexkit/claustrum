@@ -4066,6 +4066,7 @@ mod tests {
             plan_tier_observed_at_ms: None,
             plan_tier_since_ms: None,
             token_ends_at_ms: None,
+            refresh_adapter: None,
             waiting_for_install: false,
             record_version: 1,
             key_id_hex: "00".into(),
@@ -4092,6 +4093,7 @@ mod tests {
                     resource: None,
                     state,
                     token_ends_at_ms: Some(end),
+                    refresh_adapter: Some("anthropic".into()),
                     ..inventory_meta()
                 },
             )

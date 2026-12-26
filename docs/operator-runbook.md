@@ -2158,7 +2158,8 @@ separately and do not degrade health.
 `ck doctor` and the desktop doctor window read the health summary, which names
 logins that need signing in again and suggests `ck auth login` as the next step. A
 suggestion with literal `<provider>` or `<id>` needs those
-values filled in. Check that login supports the credential's actual kind before replacing it:
+values filled in. `ck auth usable` in its place means that the id doesn't tell which provider
+the login is from; that command says how to sign in again. Check that login supports the credential's actual kind before replacing it:
 the health probe can match the ID to a login provider, but it does not read the stored kind.
 Credentials that can't be read must be added again. Doctor shows up to three IDs per group, and
 may show fewer in a long report. Use `ck auth list` to see the full inventory.
@@ -2196,8 +2197,12 @@ A login or key that is signed out (`retired`) or damaged (`corrupt`) is shown as
 and counted apart, because the vault gives it to no program. For a login that can't be renewed,
 `usable` takes the provider from the record itself. If the id names another provider, or none,
 it gives a sign-in command for a new id and never one with `--replace`: that would put another
-provider's login where programs read this one. `ck auth list` and the health probe see only the
-id, so they show no end date for a login whose id names another provider.
+provider's login where programs read this one. `ck auth list` and the health probe don't open
+records. For them the vault keeps the name of the record's renewal adapter in the open (the
+column `refresh_adapter` of `credentials`). They use it to tell whether a login is over at its
+end date and whether its id is right. If it isn't, or the vault hasn't looked yet, they name no
+provider and point to `ck auth usable`. A login whose id names another provider has no end date
+in the lists, because other programs know only the id.
 
 ---
 
@@ -2281,7 +2286,7 @@ when the store can be read. Neither mode waits for a running vault or applies re
 | `store.in_use` | The store is or may be in use, for example by the running vault or an offline `ck auth` command holding its writer lease. Doctor skips it; use `ck health claustrum` for live state, or stop the vault and check again. |
 | `store.not_checked` | Doctor could not safely read the store without changing files, or could not tell whether the store was in use. The finding says why; it is not an integrity result. |
 | `store.newer_than_program` | The store was migrated past this build's newest migration. Run `ck upgrade` to install the newest release. |
-| `login.needs_reauth` | The listed sign-ins need replacement. Run each `ck auth login --provider … --id … --replace` command shown in the evidence. |
+| `login.needs_reauth` | The listed sign-ins need replacement. Run each `ck auth login --provider … --id … --replace` command shown in the evidence. An entry with only an id is a login whose id doesn't tell its provider: `ck auth usable` says how to sign in again. |
 | `refresh.intent_left` | The vault stopped during a refresh. On the next start it reconciles the intent and may require signing in again. Use the login command shown for the interrupted refresh. |
 | `store.corrupt_rows` | Some credential records are quarantined. Replace a signing key with `ck auth mint-signing-key --id <id> --replace`, put a new API key with `ck auth put --replace`, or sign in again with `ck auth login --replace`, keeping the existing credential id and handles. |
 | `store.corrupt` | A full check found that SQLite could not verify the stopped store. Send a doctor report before changing anything. Keep the vault stopped when restoring a known-good copy; see [Restore the vault](#restore-the-vault) if the copy needs its master key recovered. |

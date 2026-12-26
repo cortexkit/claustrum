@@ -137,9 +137,30 @@ fn token_end_remedy(id: &str, ended: bool, trailing_span: bool) -> String {
 
 const MAX_DOCTOR_HEALTH_IDS: usize = 3;
 const HEALTH_LOGIN_TEMPLATE: &str = "ck auth login --provider <provider> --id <id> --replace";
+/// Opens the record, so it can say whose login it is and how to sign in again.
+const WHOSE_LOGIN: &str = "ck auth usable";
 
 pub(crate) fn health_login_command(id: &str) -> Option<String> {
     login_command(id, command_id(id)?)
+}
+
+/// The command for a listed login, or `None` when its id doesn't tell whose login it is.
+fn command_that_fits(health: &VaultHealth, id: &str) -> Option<String> {
+    (!health.ids_without_provider.contains(id))
+        .then(|| health_login_command(id))
+        .flatten()
+}
+
+/// What the advice says when no login has a command of its own.
+fn fallback_command(health: &VaultHealth, ids: &[String]) -> &'static str {
+    if ids
+        .iter()
+        .any(|id| health.ids_without_provider.contains(id))
+    {
+        WHOSE_LOGIN
+    } else {
+        HEALTH_LOGIN_TEMPLATE
+    }
 }
 
 fn append_health_ids(
@@ -202,11 +223,15 @@ fn with_failing_renewals(base: String, health: &VaultHealth) -> String {
     };
     let ids = &health.failing_renewal_ids;
     let next = if base.is_empty() {
-        let command = ids.first().and_then(|id| health_login_command(id));
-        format!(
-            " If {them} stops working, sign in again: run `{}`",
-            command.as_deref().unwrap_or(HEALTH_LOGIN_TEMPLATE)
-        )
+        let command = ids.first().and_then(|id| command_that_fits(health, id));
+        let command = command
+            .as_deref()
+            .unwrap_or_else(|| fallback_command(health, &ids[..ids.len().min(1)]));
+        if command == WHOSE_LOGIN {
+            format!(" If {them} stops working, see how to sign in again: run `{command}`")
+        } else {
+            format!(" If {them} stops working, sign in again: run `{command}`")
+        }
     } else {
         format!(" {base}")
     };
@@ -281,9 +306,13 @@ fn sign_in_summary(health: &VaultHealth) -> String {
                 health.needs_reauth,
                 summary_id,
             );
-            summary.push_str(&format!(
-                ". Signing in again usually fixes {scope}: run `{command}`"
-            ));
+            if command == WHOSE_LOGIN {
+                summary.push_str(&format!(". To see how, run `{command}`"));
+            } else {
+                summary.push_str(&format!(
+                    ". Signing in again usually fixes {scope}: run `{command}`"
+                ));
+            }
         }
         summary
     };
@@ -293,8 +322,9 @@ fn sign_in_summary(health: &VaultHealth) -> String {
         .needs_reauth_ids
         .iter()
         .take(login_ids)
-        .filter_map(|id| health_login_command(id))
+        .filter_map(|id| command_that_fits(health, id))
         .collect();
+    let fallback = fallback_command(health, &health.needs_reauth_ids[..login_ids]);
     if health.needs_reauth > 1 {
         commands.retain(|cmd| fits(&render(0, 0, cmd, 1, false)));
         for n in (1..=commands.len()).rev() {
@@ -309,7 +339,7 @@ fn sign_in_summary(health: &VaultHealth) -> String {
     }
     let command = commands
         .first()
-        .map_or(HEALTH_LOGIN_TEMPLATE, String::as_str);
+        .map_or(fallback, String::as_str);
     if health.token_ends_soon > 0 {
         let full = render(login_ids, corrupt_ids, command, 0, false);
         if let Some(summary) = with_token_end(&full, health) {
@@ -336,7 +366,7 @@ fn sign_in_summary(health: &VaultHealth) -> String {
             }
         }
     }
-    render(0, 0, HEALTH_LOGIN_TEMPLATE, 0, true)
+    render(0, 0, fallback, 0, true)
 }
 
 #[cfg(test)]
@@ -458,6 +488,58 @@ mod tests {
                 Some(&command),
             );
         }
+    }
+
+    /// Only the vault that wrote the list knows that an id is wrong. The line then names no
+    /// provider and offers nothing to replace, alone and beside a login whose id is right.
+    #[test]
+    fn a_login_whose_id_does_not_tell_its_provider_gets_no_sign_in_command() {
+        let wrong = "oauth:digitalocean:work";
+        let mut health = VaultHealth {
+            status: VaultHealthStatus::Degraded,
+            needs_reauth: 1,
+            needs_reauth_ids: vec![wrong.into()],
+            ids_without_provider: [wrong.to_owned()].into(),
+            ..VaultHealth::summarize(&[], 0, false)
+        };
+        assert_summary(
+            &health,
+            &format!(
+                "1 login needs signing in again: {wrong}. To see how, run `ck auth usable`"
+            ),
+            Some("ck auth usable"),
+        );
+
+        health.needs_reauth = 2;
+        health.needs_reauth_ids.push("oauth:xai".into());
+        let command = "ck auth login --provider xai --id oauth:xai --replace";
+        assert_summary(
+            &health,
+            &format!("Sign in again (2 logins). ck doctor lists the others: `{command}`"),
+            Some(command),
+        );
+        health.ids_without_provider.insert("oauth:xai".into());
+        assert_summary(
+            &health,
+            &format!(
+                "2 logins need signing in again: {wrong}, oauth:xai. To see how, run `ck auth usable`"
+            ),
+            Some("ck auth usable"),
+        );
+
+        let failing = VaultHealth {
+            status: VaultHealthStatus::Degraded,
+            failing_renewals: 1,
+            failing_renewal_ids: vec![wrong.into()],
+            ids_without_provider: [wrong.to_owned()].into(),
+            renewals_failing_since_ms: Some(1_924_992_000_000),
+            ..VaultHealth::summarize(&[], 0, false)
+        };
+        assert_summary(
+            &failing,
+            &format!("Renewals of 1 login have failed since 2031-01-01: {wrong}. If it stops working, see how to sign in again: run `ck auth usable`"),
+            Some("ck auth usable"),
+        );
     }
 
     #[test]

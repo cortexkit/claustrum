@@ -137,6 +137,8 @@ const APPROVER_TAP_KEY_SCHEMA_VERSION: u32 = 90;
 const BOT_CARD_DROPPED_REPOS_SCHEMA_VERSION: u32 = 91;
 /// The reference of a connection that an automation asks for after it has its key.
 const BOUND_CONNECT_REF_SCHEMA_VERSION: u32 = 92;
+/// Whose login a record is, readable without opening it.
+const RECORD_ADAPTER_SCHEMA_VERSION: u32 = BOUND_CONNECT_REF_SCHEMA_VERSION;
 #[path = "store_this_computer_only.rs"]
 mod this_computer_only;
 pub(crate) use this_computer_only::ReviewedRow;
@@ -596,6 +598,9 @@ pub struct RecordMeta {
     pub plan_tier: Option<String>,
     /// End date of a login that the vault can't renew, if known.
     pub token_ends_at_ms: Option<i64>,
+    /// The renewal adapter of the sealed record: empty for a record without one, `None` until
+    /// the vault has noted it.
+    pub refresh_adapter: Option<String>,
     /// A GitHub App created by `ck auth github-app create` whose installation GitHub
     /// has not confirmed yet; only operator inventory shows it.
     pub waiting_for_install: bool,

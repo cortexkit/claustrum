@@ -597,8 +597,8 @@ fn a_very_long_id_counts_an_ended_login_like_a_short_one() {
     }
 }
 
-/// Health and the lists know only the id. With a date they would send the person to the
-/// provider that the id names, and that is the wrong one here.
+/// Programs that get the date know only the id. They would send the person to the provider
+/// that the id names, and that is the wrong one here.
 #[test]
 fn a_login_under_the_id_of_another_provider_gets_no_end_date() {
     use crate::health::VaultHealthStatus;
@@ -624,12 +624,48 @@ fn a_login_under_the_id_of_another_provider_gets_no_end_date() {
     assert_eq!(store.fill_in_token_ends().unwrap(), 0);
     assert_eq!(ends(), [None; 3]);
 
-    // The same login under an id that names no provider keeps its date.
-    let own_name = "a name of my own";
+    // The same login under an id that names no provider keeps its date. Whether it is over
+    // at that date depends on the login, not on the id.
+    for (own_name, adapter) in [("my devin", "devin"), ("my claude", "anthropic")] {
+        store
+            .create(own_name, &login_without_renewal(adapter, END))
+            .unwrap();
+        assert_eq!(store.meta(own_name).unwrap().token_ends_at_ms, Some(END));
+    }
+    let health = store.health_snapshot_at(END);
+    assert_eq!(health.needs_reauth_ids, ["my devin"]);
+    assert_eq!(health.token_ends_soon_ids, ["my claude"]);
+    let rows = store.list_meta().unwrap();
+    let listed = crate::health::VaultHealth::summarize_at(&rows, 0, false, END);
+    assert_eq!(listed.needs_reauth_ids, health.needs_reauth_ids);
+    assert_eq!(listed.token_ends_soon_ids, health.token_ends_soon_ids);
+}
+
+/// A new sign-in can put another provider's login under the same id.
+#[test]
+fn every_write_of_a_record_notes_whose_login_it_is() {
+    let (_root, store) = tmp_store(59);
+    let noted = || store.meta(ID).unwrap().refresh_adapter;
+    store.create(ID, &login_without_renewal("devin", END)).unwrap();
+    assert_eq!(noted().as_deref(), Some("devin"));
     store
-        .create(own_name, &login_without_renewal("devin", END))
+        .overwrite_unconditional_audited(
+            ID,
+            &long_lived_record(END),
+            AuditCtx::admin(AuditOp::Login),
+        )
         .unwrap();
-    assert_eq!(store.meta(own_name).unwrap().token_ends_at_ms, Some(END));
+    assert_eq!(noted().as_deref(), Some("anthropic"));
+    let incarnation = store.meta(ID).unwrap().incarnation.unwrap();
+    store
+        .commit_refresh(ID, 2, &incarnation, &oauth_record(), None)
+        .unwrap();
+    assert_eq!(noted(), oauth_record().refresh_adapter);
+
+    let key = VaultRecord::new_static(CredentialKind::ApiKey, "test", b"k".to_vec(), None);
+    store.create("apikey:openai", &key).unwrap();
+    let key = store.meta("apikey:openai").unwrap();
+    assert_eq!(key.refresh_adapter.as_deref(), Some(""));
 }
 
 #[test]

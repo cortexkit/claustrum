@@ -321,10 +321,14 @@ fn picker_inventory(result: &serde_json::Value, now_ms: i64) -> Option<Vec<(Stri
             .filter_map(|row| {
                 let id = row["id"].as_str()?;
                 let state = row["state"].as_str()?;
+                // The picker lists only ids that name a provider, and such a login has an
+                // end date only if it is from that provider.
+                let whose = credentials_core::health::provider_named_by(id)
+                    .map(|provider| provider.adapter_name);
                 let over = row["token_ends_at_ms"]
                     .as_i64()
                     .is_some_and(|end| end <= now_ms)
-                    && credentials_core::health::stops_at_its_end(Some(id), false);
+                    && credentials_core::health::over_at_its_end(whose);
                 let shown = if state == "active" && over {
                     "needs_reauth"
                 } else {

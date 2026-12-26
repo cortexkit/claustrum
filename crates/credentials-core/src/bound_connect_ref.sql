@@ -11,3 +11,8 @@ ALTER TABLE flow_entry_requests ADD COLUMN bound_connect_ref TEXT
 ALTER TABLE flow_entry_grants ADD COLUMN bound_at_request INTEGER NOT NULL DEFAULT 0;
 -- A retired grant keeps every column of its live row.
 ALTER TABLE retired_flow_entry_grants ADD COLUMN bound_at_request INTEGER NOT NULL DEFAULT 0;
+
+-- A copy of the renewal adapter's name in the sealed record, which says whose login it is. The
+-- credential id can name another provider. Empty for a record without an adapter. NULL until
+-- the vault has opened the record, which it does once after this step.
+ALTER TABLE credentials ADD COLUMN refresh_adapter TEXT;

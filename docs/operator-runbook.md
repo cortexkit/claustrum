@@ -195,7 +195,7 @@ supervisor core first by construction. The binaries live in
 `ck` dispatcher.
 
 **Claustrum releases require subc-core (the supervisor core), version 0.25.37 or newer.**
-Before installing v0.6.0, run `ck upgrade` to get that core. Do this before `ck setup claustrum` or a release-page install.
+Before installing v0.7.0, run `ck upgrade` to get that core. Do this before `ck setup claustrum` or a release-page install.
 
 The supervisor runs the daemon from its `subc.jsonc`, with the vault module marked
 `reserved: true` and a `sqlite` storage section. `reserved: true` means only the process

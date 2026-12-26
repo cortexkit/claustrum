@@ -133,7 +133,9 @@ pub fn schema() -> Value {
                     "open": {"value": "allowed", "line": "Access changes from ck auth apply at once"},
                     "balanced": {"value": "allowed", "line": "Access changes from ck auth apply at once"},
                     "careful": {"value": "approve", "line": "Access changes from ck auth wait until you verify it's you"},
-                    "locked": {"value": "approve", "line": "Access changes from ck auth wait until you verify it's you"}
+                    // The value is the same as at Careful: the vault asks the service, and at
+                    // Locked the service lets nobody but the app confirm.
+                    "locked": {"value": "approve", "line": "Access changes from ck auth are refused; only the Alfonso app can make them"}
                 }
             }
         }

@@ -724,6 +724,14 @@ impl std::fmt::Display for CliError {
 /// What to do when nobody could be asked "Verify it's you", as a whole sentence. `None` for a
 /// reason that says nothing about how this computer is set up.
 fn verify_refusal_sentence(reason: &str) -> Option<String> {
+    // The service gives this reason at one safety level only, so its name can be said.
+    if reason == "app_only" {
+        return Some(
+            "At the safety level Locked, only the Alfonso app can make this change. Make it in \
+             Alfonso, or lower the safety level there."
+                .into(),
+        );
+    }
     let sentence = subc_control::operator_prompt::refusal_sentence(reason)?;
     let mut rest = sentence.chars();
     let first = rest.next()?;

@@ -8,8 +8,6 @@ const PAGES: [&str; 5] = [
     "README.md",
     "docs/wire-contract-v1.md",
 ];
-// The newest release note can name commands to run before upgrading from the previous release.
-const REMOVED: &[&str] = &["policy"];
 
 fn files(dir: &Path) -> impl Iterator<Item = PathBuf> {
     fs::read_dir(dir).unwrap().map(|e| e.unwrap().path())
@@ -176,7 +174,7 @@ fn printed_commands_parse_without_running_them() {
         })
         .unwrap();
     let mut paths = PAGES.map(|p| root.join(p)).to_vec();
-    paths.push(newest.clone());
+    paths.push(newest);
     for src in files(&root.join("crates")).map(|p| p.join("src")) {
         if src.is_dir() {
             sources(&src, &mut paths);
@@ -192,16 +190,15 @@ fn printed_commands_parse_without_running_them() {
         if markdown || !found.is_empty() {
             eprintln!("{file}: {}", found.len());
         }
-        total += found.len();
         for (line, example) in found {
-            let args = words(example);
-            let removed = args
-                .first()
-                .is_some_and(|verb| REMOVED.contains(&verb.as_str()));
-            if path == newest && removed {
+            // These two steps must run on the old vault before upgrading to 0.7.0.
+            if path.ends_with(".cortexkit/release-notes/v0.7.0.md")
+                && matches!(example.trim(), "policy list" | "policy migrate start")
+            {
                 continue;
             }
-            if let Err(error) = parses(args) {
+            total += 1;
+            if let Err(error) = parses(words(example)) {
                 failures += 1;
                 let message = error.lines().next().unwrap();
                 eprintln!("{file}:{line}: `ck auth {}`: {message}", example.trim());

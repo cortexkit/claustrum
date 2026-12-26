@@ -695,8 +695,9 @@ declarable only in entorhinal's declaration and only with that exact selector; a
 principal, selector kind or exact id is skipped with reason `operation`.
 `read` of an exact id is declarable only in plexus's declaration and only for
 `relay:github` and `relay:github-apps`, the sign-ins for GitHub events; any other is
-skipped with reason `selector`. `ck account relay connect` stores these records on one
-computer and key sync brings them to the others, where nobody ran that command. They then
+skipped with reason `selector`. `ck account relay connect github` and
+`ck account relay connect github-apps` store these records on one computer. Key sync
+brings them to the others, where nobody ran those commands. They then
 appear in `credential.list_scoped` and `auth.watch_scoped` as with a hand grant. A record
 that doesn't exist is absent there. An older vault skips only these entries.
 Every whitelisted entry must also pass the same full-tuple validation as `ck auth grant`
@@ -12193,7 +12194,7 @@ still returns `invalid_credential_id`. The authenticated `admin.op` carrier keep
 its `admin_refused` Error frame, with `secret_key_unusable/permanent: reason=<reason>`
 in `message` and a ` min_length=16` suffix only for `too_short`.
 `admin.secret_revoke_grant` uses the same apply as
-`ck auth secret revoke` and leaves the secret in place.
+`ck auth secret revoke --grant-id <id>` and leaves the secret in place.
 
 `admin.set_category` changes the groups of a saved key. `mode` is `set`, `add` or `remove`,
 as on `admin.set_providers`, and a synced name needs the same reviewed `items`. At Careful

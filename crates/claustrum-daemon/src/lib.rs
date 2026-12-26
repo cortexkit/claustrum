@@ -18220,15 +18220,16 @@ mod tests {
             (
                 &["antigravity:google", "oauth:anthropic:x"],
                 &[],
-                "Sign in again (2 logins): `ck auth login --provider antigravity --id antigravity:google --replace`; \
-                 `ck auth login --provider anthropic --id oauth:anthropic:x --replace`",
+                "2 logins need signing in again: antigravity:google, oauth:anthropic:x. \
+                 Sign in to each (see ck doctor); that usually fixes it: \
+                 `ck auth login --provider antigravity --id antigravity:google --replace`",
             ),
             (
                 &["apikey:exa", "apikey:fal", "apikey:zai"],
                 &[],
-                "Sign in again (3 logins): `ck auth login --provider exa --id apikey:exa --replace`; \
-                 `ck auth login --provider fal --id apikey:fal --replace`; \
-                 `ck auth login --provider zai --id apikey:zai --replace`",
+                "3 logins need signing in again: apikey:exa, apikey:fal, apikey:zai. \
+                 Sign in to each (see ck doctor); that usually fixes it: \
+                 `ck auth login --provider exa --id apikey:exa --replace`",
             ),
             (
                 &["dsn:warehouse"],
@@ -18244,9 +18245,9 @@ mod tests {
                     "oauth:google",
                 ],
                 &[],
-                "Sign in again (4 logins). ck doctor lists the others: \
-                 `ck auth login --provider anthropic --id oauth:anthropic --replace`; \
-                 `ck auth login --provider openai --id chatgpt:openai --replace`",
+                "4 logins need signing in again: oauth:anthropic, chatgpt:openai and 2 more. \
+                 Sign in to each (see ck doctor); that usually fixes it: \
+                 `ck auth login --provider anthropic --id oauth:anthropic --replace`",
             ),
             (
                 &[],
@@ -18329,7 +18330,7 @@ mod tests {
             &health,
             None,
             "9999+ credentials can't be read and must be added again. \
-             9999+ logins need signing in again. Signing in again usually fixes each one: run \
+             9999+ logins need signing in again. Run this for each; that usually fixes it: \
              `ck auth login --provider <provider> --id <id> --replace`",
         );
     }

@@ -2572,7 +2572,9 @@ matches the login catalog supplies the command's values; otherwise it uses liter
 for it: the summary ends with `ck auth usable` if no other listed login has a command. That
 command opens the records and says for each how to sign in again. Unreadable records are named first, before the login
 sentence when both states are present, with no command of their own. Each list shows at most
-three IDs. The summary has no control characters and fits within the protocol's summary
+three IDs. With several logins the sentence is `<n> logins need signing in again: <names>.`,
+then what to do with the words `that usually fixes it`, and at the end one or more commands,
+each in backticks and separated by `; `. The names go before a second command does. The summary has no control characters and fits within the protocol's summary
 bound; to fit, the vault may omit IDs, use the placeholder command, or compact the counts.
 In this state `detail` holds only the operator suffixes -- the overdue-intent text and the
 hub text, joined with `"; "` -- and never a backticked command. (An open request about the

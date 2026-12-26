@@ -707,6 +707,11 @@ pub(crate) fn list_with_holders(store: &EncryptedStore, now_ms: u64) -> Result<L
         if let Some(sync) = entry.sync {
             value["sync"] = json!(sync);
         }
+        // Only while the login is on its way to another computer. The row stays: this
+        // vault serves the token it has until the other one has taken the login.
+        if let Some(leaving) = inventory.moving.get(&record.id) {
+            value["moving"] = json!({"to": leaving.to, "since_ms": leaving.since_ms});
+        }
         // Only on a marked row, never `false`. The row is part of the listing's
         // `version` digest, so setting or clearing the mark wakes watchers.
         if record.this_computer_only {

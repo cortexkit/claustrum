@@ -222,6 +222,52 @@ impl std::fmt::Display for LoginMoveRefusal {
     }
 }
 
+/// What a person reads for a code of a move, on the terminal and in the app.
+pub fn login_move_message(code: &str) -> Option<&'static str> {
+    Some(match code {
+        "vault_update_needed" => "Update CortexKit on that computer first.",
+        "home_unreachable" => {
+            "That computer isn't on right now, or doesn't share its sign-ins with this one."
+        }
+        "callosum_unavailable" => "Connected Devices didn't answer. Try again in a moment.",
+        "computer_not_found" => "None of your computers has that name.",
+        "computer_name_ambiguous" => {
+            "Several of your computers have that name. Use the member id instead."
+        }
+        "member_not_paired" => "That computer isn't connected with this one.",
+        "login_move_own_sharing_off" => {
+            "This computer doesn't share its sign-ins with that one. Turn that on first."
+        }
+        "login_move_sharing_off" => {
+            "That computer doesn't share its sign-ins with this one. Turn that on there first."
+        }
+        "login_move_no_copy" => {
+            "That computer has no copy of this sign-in yet. Try again in a minute."
+        }
+        "credential_id_is_local" => "That computer has a sign-in of its own under this name.",
+        "login_not_movable" => {
+            "Only a sign-in that this computer renews can move. Saved keys sync, and a GitHub App moves with its Fonso."
+        }
+        "login_move_handles_exist" => {
+            "Programs read this sign-in with a handle, and those would stop working."
+        }
+        "login_move_not_found" => "This sign-in isn't on its way to another computer.",
+        "login_move_cancelled" => "This move was stopped.",
+        "credential_moving" => "This sign-in is already on its way to another computer.",
+        "manage_home_elsewhere" => {
+            "Another computer renews this sign-in. Move it from there."
+        }
+        "refresh_unsupported" => {
+            "CortexKit on that computer doesn't know this provider. Update it first."
+        }
+        "remote_setup_incomplete" | "transfer_key_missing" => {
+            "The two computers haven't exchanged their keys yet. Try again in a few minutes."
+        }
+        "admin_lock_busy" => "This sign-in is being renewed right now. Try again in a moment.",
+        _ => return None,
+    })
+}
+
 fn has_schema(conn: &rusqlite::Connection) -> rusqlite::Result<bool> {
     Ok(read_schema_version(conn)? >= LOGIN_MOVES_SCHEMA_VERSION)
 }
@@ -406,6 +452,25 @@ fn past_homes_conn(
     .map_or(Ok(Vec::new()), |json| decode_past_homes(&json))
 }
 
+fn check_handles_conn(
+    conn: &rusqlite::Connection,
+    id: &str,
+    drop: bool,
+) -> rusqlite::Result<Result<(), StoreOpError>> {
+    let handles: usize = conn.query_row(
+        "SELECT COUNT(*) FROM handles WHERE credential_id = ?1 AND revoked = 0",
+        [id],
+        |row| get_sql_uint(row, 0),
+    )?;
+    Ok(if handles > 0 && !drop {
+        Err(StoreOpError::LoginMove(LoginMoveRefusal::HandlesExist(
+            handles,
+        )))
+    } else {
+        Ok(())
+    })
+}
+
 struct LocalLogin {
     record: VaultRecord,
     version: u64,
@@ -554,15 +619,8 @@ impl EncryptedStore {
             if unresolved || login.state != RecordState::Active.as_str() {
                 return Ok(Err(StoreOpError::NeedsReauth));
             }
-            let handles: usize = tx.query_row(
-                "SELECT COUNT(*) FROM handles WHERE credential_id = ?1 AND revoked = 0",
-                [id],
-                |row| get_sql_uint(row, 0),
-            )?;
-            if handles > 0 && !new.drop_handles {
-                return Ok(Err(StoreOpError::LoginMove(
-                    LoginMoveRefusal::HandlesExist(handles),
-                )));
+            if let Err(error) = check_handles_conn(tx, id, new.drop_handles)? {
+                return Ok(Err(error));
             }
             let mut past_homes = past_homes_conn(tx, id, &login.incarnation)?;
             past_homes.retain(|home| home.member != new.to && home.member != self_member);
@@ -594,6 +652,14 @@ impl EncryptedStore {
             )?;
             Ok(Ok(out_row(tx, new.move_id)?.expect("the row written above")))
         })
+    }
+
+    /// Refuse a move that would end program handles without the person's word. Asked
+    /// before anything else, and decided again when the move begins.
+    pub fn check_login_move_handles(&self, id: &str, drop: bool) -> Result<(), StoreOpError> {
+        self.store
+            .with_read(|conn| check_handles_conn(conn, id, drop))
+            .map_err(StoreOpError::from)?
     }
 
     /// Moves whose end this vault doesn't know, oldest first.
@@ -1226,7 +1292,7 @@ pub fn leaving_logins_read_only(
     leaving_logins_conn(conn).map_err(store_sql_error)
 }
 
-fn leaving_logins_conn(conn: &rusqlite::Connection) -> rusqlite::Result<Vec<LeavingLogin>> {
+pub(super) fn leaving_logins_conn(conn: &rusqlite::Connection) -> rusqlite::Result<Vec<LeavingLogin>> {
     if !has_schema(conn)? {
         return Ok(Vec::new());
     }

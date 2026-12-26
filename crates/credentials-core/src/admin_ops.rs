@@ -803,6 +803,23 @@ pub enum AdminOpBody {
     /// `ck auth transfer send --resume <transfer-id>`: redeliver a stored envelope.
     #[serde(rename = "admin.transfer_resume")]
     TransferResume { v: u32, transfer_id: String },
+    /// `ck auth move --id <login> --to <computer>`: let another of the person's computers
+    /// renew a login from now on. Daemon-only: the two vaults talk to each other. `to` is
+    /// a member id, or a computer's name, which the daemon replaces by the member id
+    /// before the person is asked. Asking again for the same way goes on with it.
+    #[serde(rename = "admin.login_move")]
+    LoginMove {
+        v: u32,
+        credential_id: String,
+        to: String,
+        /// The person agreed that the login's program handles stop working.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        drop_handles: bool,
+    },
+    /// `ck auth move --cancel --id <login>`. Daemon-only: after the first delivery only
+    /// the other vault can say whether it has the login.
+    #[serde(rename = "admin.login_move_cancel")]
+    LoginMoveCancel { v: u32, credential_id: String },
     /// `ck auth transfer receive`: the transfers waiting for this operator.
     #[serde(rename = "admin.transfer_receive")]
     TransferReceive { v: u32 },
@@ -1445,6 +1462,23 @@ impl std::fmt::Debug for AdminOpBody {
                 .field("credential_id", credential_id)
                 .field("to", to)
                 .finish(),
+            AdminOpBody::LoginMove {
+                v,
+                credential_id,
+                to,
+                drop_handles,
+            } => f
+                .debug_struct("LoginMove")
+                .field("v", v)
+                .field("credential_id", credential_id)
+                .field("to", to)
+                .field("drop_handles", drop_handles)
+                .finish(),
+            AdminOpBody::LoginMoveCancel { v, credential_id } => f
+                .debug_struct("LoginMoveCancel")
+                .field("v", v)
+                .field("credential_id", credential_id)
+                .finish(),
             AdminOpBody::TransferResume { v, transfer_id } => f
                 .debug_struct("TransferResume")
                 .field("v", v)
@@ -1595,6 +1629,8 @@ impl AdminOpBody {
             | AdminOpBody::TransferInit { v, .. }
             | AdminOpBody::TransferRecover { v }
             | AdminOpBody::TransferSend { v, .. }
+            | AdminOpBody::LoginMove { v, .. }
+            | AdminOpBody::LoginMoveCancel { v, .. }
             | AdminOpBody::TransferResume { v, .. }
             | AdminOpBody::TransferReceive { v }
             | AdminOpBody::TransferAccept { v, .. }
@@ -1696,6 +1732,8 @@ impl AdminOpBody {
             | AdminOpBody::TransferInit { .. }
             | AdminOpBody::TransferRecover { .. }
             | AdminOpBody::TransferSend { .. }
+            | AdminOpBody::LoginMove { .. }
+            | AdminOpBody::LoginMoveCancel { .. }
             | AdminOpBody::TransferResume { .. }
             | AdminOpBody::TransferReceive { .. }
             | AdminOpBody::TransferAccept { .. }
@@ -1834,6 +1872,10 @@ impl AdminOpBody {
             | AdminOpBody::TransferSend {
                 credential_id: id, ..
             }
+            | AdminOpBody::LoginMove {
+                credential_id: id, ..
+            }
+            | AdminOpBody::LoginMoveCancel { credential_id: id, .. }
             | AdminOpBody::RemoteAdd {
                 credential_id: id, ..
             }
@@ -2027,6 +2069,8 @@ impl AdminOpBody {
             AdminOpBody::TransferInit { .. } => "admin.transfer_init",
             AdminOpBody::TransferRecover { .. } => "admin.transfer_recover",
             AdminOpBody::TransferSend { .. } => "admin.transfer_send",
+            AdminOpBody::LoginMove { .. } => "admin.login_move",
+            AdminOpBody::LoginMoveCancel { .. } => "admin.login_move_cancel",
             AdminOpBody::TransferResume { .. } => "admin.transfer_resume",
             AdminOpBody::TransferReceive { .. } => "admin.transfer_receive",
             AdminOpBody::TransferAccept { .. } => "admin.transfer_accept",
@@ -2136,6 +2180,8 @@ impl AdminOpBody {
             }
             | AdminOpBody::TransferInit { .. }
             | AdminOpBody::TransferSend { .. }
+            | AdminOpBody::LoginMove { .. }
+            | AdminOpBody::LoginMoveCancel { .. }
             | AdminOpBody::TransferResume { .. }
             | AdminOpBody::TransferAccept { .. }
             | AdminOpBody::RemoteAdd { .. }
@@ -3516,6 +3562,8 @@ fn apply_inner(
         | AdminOpBody::FederationSelfSet { .. }
         | AdminOpBody::TransferInit { .. }
         | AdminOpBody::TransferSend { .. }
+        | AdminOpBody::LoginMove { .. }
+        | AdminOpBody::LoginMoveCancel { .. }
         | AdminOpBody::TransferResume { .. }
         | AdminOpBody::TransferAccept { .. }
         | AdminOpBody::RemoteAdd { .. }
@@ -5067,6 +5115,26 @@ mod admin_schema_v2_tests {
                     v: v2,
                     credential_id: "id".into(),
                     to: "fed-computer:0123456789abcdef0123456789abcdef".into(),
+                },
+                v2,
+                Some("id"),
+            ),
+            (
+                "LoginMove",
+                AdminOpBody::LoginMove {
+                    v: v2,
+                    credential_id: "id".into(),
+                    to: "fed-computer:0123456789abcdef0123456789abcdef".into(),
+                    drop_handles: false,
+                },
+                v2,
+                Some("id"),
+            ),
+            (
+                "LoginMoveCancel",
+                AdminOpBody::LoginMoveCancel {
+                    v: v2,
+                    credential_id: "id".into(),
                 },
                 v2,
                 Some("id"),

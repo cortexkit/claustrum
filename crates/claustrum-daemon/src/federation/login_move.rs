@@ -40,6 +40,7 @@ use super::remote_read::fed_provider_module;
 use super::sharing::decode_snapshot;
 use super::transfer::{own_key, random_transfer_id, safe_code};
 use super::ADMIN_OP_BUDGET;
+use crate::manage_phone::{decode_computer_names, ComputerNames};
 
 /// The HPKE `info` of a login on its way. Its own literal, so that no other sealed value
 /// can be opened as a login or the other way round.
@@ -288,7 +289,7 @@ impl From<StoreOpError> for LoginMoveStop {
     }
 }
 
-fn stop(code: &str, class: &'static str) -> LoginMoveStop {
+pub(crate) fn stop(code: &str, class: &'static str) -> LoginMoveStop {
     LoginMoveStop::Refused {
         code: safe_code(code).to_owned(),
         class,
@@ -428,6 +429,14 @@ impl LoginMoves {
         callosum_lookup(self.outbound.get(), method, budget).await
     }
 
+    /// The names of the person's computers, as Connected Devices knows them.
+    pub(crate) async fn computer_names(&self, budget: Instant) -> ComputerNames {
+        match self.lookup("callosum.computers_read", budget).await {
+            Ok(reply) => decode_computer_names(&reply),
+            Err(_) => ComputerNames::default(),
+        }
+    }
+
     /// One of the three calls to the vault of `to`.
     async fn call(&self, to: &str, method: &str, params: Value, budget: Instant) -> Reply {
         let request = json!({ "method": method, "params": params });
@@ -482,6 +491,10 @@ impl LoginMoves {
             },
             "permanent",
         ))
+    }
+
+    pub fn check_handles(&self, credential_id: &str, drop: bool) -> Result<(), LoginMoveStop> {
+        Ok(self.store().check_login_move_handles(credential_id, drop)?)
     }
 
     /// Everything that can be checked before the login starts its way: this vault renews
@@ -554,6 +567,11 @@ impl LoginMoves {
             }
             Reply::Refused { code, .. } if code.starts_with("fed_") => {
                 return Err(stop("home_unreachable", "transient"))
+            }
+            // That vault tells a computer without its permission nothing more than this.
+            // The sharing switch there gives the permission.
+            Reply::Refused { code, .. } if code == "not_found" => {
+                return Err(StoreOpError::LoginMove(LoginMoveRefusal::SharingOff).into())
             }
             Reply::Refused { code, class } => return Err(stop(&code, class)),
         }
@@ -801,4 +819,4 @@ fn ended(row: &LoginMoveOut) -> Option<LoginMoveProgress> {
 
 #[cfg(test)]
 #[path = "login_move_tests.rs"]
-mod tests;
+pub(crate) mod tests;

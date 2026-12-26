@@ -76,7 +76,8 @@ fn effect_names(effect: &WideningEffect) -> (Option<&Principal>, Option<&str>) {
         WideningEffect::Revive(id)
         | WideningEffect::SshTarget { id, .. }
         | WideningEffect::KeepOnlyHere(id)
-        | WideningEffect::KeepOwnValueHere(id) => (None, Some(id)),
+        | WideningEffect::KeepOwnValueHere(id)
+        | WideningEffect::MoveLogin { id, .. } => (None, Some(id)),
         WideningEffect::Item { credential_id, .. } => (None, credential_id.as_deref()),
         WideningEffect::Switch { .. }
         | WideningEffect::Descriptor { .. }
@@ -121,6 +122,10 @@ fn render_item(effect: &WideningEffect, names: &BTreeMap<Principal, String>) -> 
         }
         WideningEffect::KeepOwnValueHere(id) => {
             format!("Stop syncing {id}; all other computers keep their own values")
+        }
+        // The daemon asks with the computer's name instead, which this store doesn't know.
+        WideningEffect::MoveLogin { to, id } => {
+            format!("Let {to} renew the sign-in {id} from now on")
         }
         WideningEffect::Switch { name, enabled } => {
             format!("Turn {} {name}", if *enabled { "on" } else { "off" })

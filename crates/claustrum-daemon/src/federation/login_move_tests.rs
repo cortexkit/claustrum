@@ -30,7 +30,7 @@ use crate::federation::{
     HomeAnswer, RemoteAnswer, RemoteReader,
 };
 
-const ID: &str = "oauth:work";
+pub(crate) const ID: &str = "oauth:work";
 const PAIR: &str = "pair:1";
 const HOUR_MS: i64 = 3_600_000;
 
@@ -45,7 +45,7 @@ fn wall() -> i64 {
 /// Every exchange needs the newest renewal token. An older one ends the login, as the real
 /// providers do.
 #[derive(Default)]
-struct Provider {
+pub(crate) struct Provider {
     exchanges: u64,
     current: String,
     ended: bool,
@@ -55,7 +55,7 @@ struct Provider {
 }
 
 #[derive(Clone)]
-struct StubAdapter(Arc<Mutex<Provider>>);
+pub(crate) struct StubAdapter(pub(crate) Arc<Mutex<Provider>>);
 
 #[async_trait]
 impl RefreshAdapter for StubAdapter {
@@ -92,7 +92,7 @@ impl RefreshAdapter for StubAdapter {
 
 /// What happens to the next call of a method.
 #[derive(Clone, Debug)]
-enum Fault {
+pub(crate) enum Fault {
     /// The call never arrives.
     LoseCall,
     /// The other vault does its work, but the answer is lost.
@@ -101,16 +101,16 @@ enum Fault {
     Refuse(&'static str),
 }
 
-struct Vault {
-    member: String,
+pub(crate) struct Vault {
+    pub(crate) member: String,
     engine: Arc<RefreshEngine>,
     home: Arc<HomeVault>,
-    moves: Arc<LoginMoves>,
+    pub(crate) moves: Arc<LoginMoves>,
     reader: Arc<RemoteReader>,
 }
 
 impl Vault {
-    fn store(&self) -> &Arc<EncryptedStore> {
+    pub(crate) fn store(&self) -> &Arc<EncryptedStore> {
         self.engine.store()
     }
 
@@ -160,18 +160,19 @@ impl Drop for Task {
 
 type Calls = Arc<Mutex<Vec<(String, String, Value)>>>;
 
-struct Net {
-    root: TestTempDir,
-    provider: Arc<Mutex<Provider>>,
+pub(crate) struct Net {
+    pub(crate) root: TestTempDir,
+    pub(crate) names: Arc<Mutex<BTreeMap<String, String>>>,
+    pub(crate) provider: Arc<Mutex<Provider>>,
     vaults: Arc<Mutex<BTreeMap<String, Arc<Vault>>>>,
     /// Pairs of vaults whose switch from the first to the second is off.
-    switched_off: Arc<Mutex<Vec<(String, String)>>>,
+    pub(crate) switched_off: Arc<Mutex<Vec<(String, String)>>>,
     faults: Arc<Mutex<BTreeMap<String, VecDeque<Fault>>>>,
     /// Every call that left a vault: receiver, method and parameters.
     calls: Calls,
 }
 
-fn member(name: char) -> String {
+pub(crate) fn member(name: char) -> String {
     format!("fed-computer:{}", String::from(name).repeat(32))
 }
 
@@ -208,11 +209,17 @@ impl Net {
             })),
             vaults: Arc::default(),
             switched_off: Arc::default(),
+            names: Arc::new(Mutex::new(
+                [('a', "Laptop"), ('b', "Mac Studio"), ('c', "Mini")]
+                    .into_iter()
+                    .map(|(name, shown)| (member(name), shown.to_owned()))
+                    .collect(),
+            )),
             faults: Arc::default(),
             calls: Arc::default(),
         };
         for (seed, name) in names.iter().enumerate() {
-            net.add(*name, seed as u8 + 60);
+            net.add(*name, seed as u8 + 89);
         }
         for name in names {
             net.vault(*name)
@@ -233,7 +240,7 @@ impl Net {
     }
 
     /// The first vault has the login, and every other one an automatic copy of it.
-    fn with_login(names: &[char]) -> Self {
+    pub(crate) fn with_login(names: &[char]) -> Self {
         let net = Self::new(names);
         let first = net.vault(names[0]);
         first
@@ -328,14 +335,13 @@ impl Net {
 
     /// The vault found its transfer key damaged and made a new one.
     fn replace_key(&self, vault: &Vault) {
-        let name = vault.member.chars().last().unwrap().to_string();
-        rusqlite::Connection::open(self.root.join(name).join("store.db"))
-            .unwrap()
-            .execute(
-                "UPDATE credentials SET state = 'corrupt' WHERE credential_id = ?1",
-                [VAULT_TRANSFER_ID],
-            )
-            .unwrap();
+        self.sql(
+            vault.member.chars().last().unwrap(),
+            &format!(
+                "UPDATE credentials SET state = 'corrupt' \
+                 WHERE credential_id = '{VAULT_TRANSFER_ID}'"
+            ),
+        );
         vault
             .store()
             .recover_vault_transfer_key_audited(
@@ -345,7 +351,7 @@ impl Net {
             .unwrap();
     }
 
-    fn vault(&self, name: char) -> Arc<Vault> {
+    pub(crate) fn vault(&self, name: char) -> Arc<Vault> {
         Arc::clone(&self.vaults.lock().unwrap()[&member(name)])
     }
 
@@ -353,6 +359,7 @@ impl Net {
     fn answers(&self, own: &str) -> impl Fn(&str) -> Value + Send + Sync + 'static {
         let vaults = Arc::clone(&self.vaults);
         let switched_off = Arc::clone(&self.switched_off);
+        let names = Arc::clone(&self.names);
         let own = own.to_owned();
         move |method| {
             let vaults = vaults.lock().unwrap();
@@ -383,12 +390,26 @@ impl Net {
                         }}},
                     })).collect::<Vec<_>>(),
                 }),
+                "callosum.computers_read" => {
+                    let names = names.lock().unwrap();
+                    let entry = |vault: &Vault| {
+                        json!({
+                            "fingerprint": fingerprint(vault),
+                            "machine_id": box_of(&vault.member),
+                            "name": names[&vault.member],
+                        })
+                    };
+                    json!({
+                        "self": vaults.get(&own).map(|vault| entry(vault)),
+                        "computers": others.map(|vault| entry(vault)).collect::<Vec<_>>(),
+                    })
+                }
                 other => panic!("unexpected lookup {other}"),
             }
         }
     }
 
-    fn routes(&self, own: &str) -> RouteStub {
+    pub(crate) fn routes(&self, own: &str) -> RouteStub {
         let answers = Arc::new(self.answers(own));
         let vaults = Arc::clone(&self.vaults);
         let faults = Arc::clone(&self.faults);
@@ -438,6 +459,20 @@ impl Net {
         })
     }
 
+    fn bindings(&self, own: &str) -> HubBindings {
+        let answers = self.answers(own);
+        let pairs = decode_snapshot(&answers("callosum.paired_devices_read")).unwrap();
+        let peers = answers("callosum.peer_keys_read");
+        HubBindings::join(&box_of(own), &pairs, &peers).unwrap()
+    }
+
+    /// The rows that `from` publishes for `to`.
+    pub(crate) fn published(&self, from: char, to: char) -> Vec<Value> {
+        let bindings = self.bindings(&member(from));
+        let vault = self.vault(from);
+        hub_home_writer::published_rows(vault.store(), &member(to), PAIR, &bindings)
+    }
+
     /// Every vault publishes its list and reads the others', as in the daemon.
     fn connect_hub(&self) -> Vec<Task> {
         let hub = StandIn::new();
@@ -447,8 +482,7 @@ impl Net {
             let answers = self.answers(&vault.member);
             let own_box = box_of(&vault.member);
             let pairs = Arc::new(decode_snapshot(&answers("callosum.paired_devices_read")).unwrap());
-            let peers = answers("callosum.peer_keys_read");
-            let bindings = HubBindings::join(&own_box, &pairs, &peers).unwrap();
+            let bindings = self.bindings(&vault.member);
             let client = Arc::new(hub.client(&own_box));
             let (bindings, bindings_seen) = tokio::sync::watch::channel(Some(bindings));
             let (pairs, pairs_seen) = tokio::sync::watch::channel(Some(pairs));
@@ -470,6 +504,14 @@ impl Net {
             })));
         }
         tasks
+    }
+
+    /// Change the stored file of a vault directly.
+    pub(crate) fn sql(&self, name: char, statement: &str) {
+        rusqlite::Connection::open(self.root.join(name.to_string()).join("store.db"))
+            .unwrap()
+            .execute_batch(statement)
+            .unwrap();
     }
 
     fn homes(&self) -> Vec<String> {
@@ -495,7 +537,7 @@ impl Net {
         .unwrap_or_else(|_| panic!("not all follow to {home}: {:?}", self.homes()));
     }
 
-    fn fail_next(&self, method: &str, faults: impl IntoIterator<Item = Fault>) {
+    pub(crate) fn fail_next(&self, method: &str, faults: impl IntoIterator<Item = Fault>) {
         self.faults
             .lock()
             .unwrap()
@@ -504,7 +546,7 @@ impl Net {
             .extend(faults);
     }
 
-    fn count(&self, method: &str) -> usize {
+    pub(crate) fn count(&self, method: &str) -> usize {
         self.calls
             .lock()
             .unwrap()
@@ -513,7 +555,7 @@ impl Net {
             .count()
     }
 
-    fn last_params(&self, method: &str) -> Value {
+    pub(crate) fn last_params(&self, method: &str) -> Value {
         self.calls
             .lock()
             .unwrap()
@@ -533,14 +575,14 @@ impl Net {
     }
 }
 
-async fn serve(vault: &Vault, from: &str, method: &str, params: &Value) -> Value {
+pub(crate) async fn serve(vault: &Vault, from: &str, method: &str, params: &Value) -> Value {
     match vault.home.serve(from, method, params).await {
         HomeAnswer::Reply(body) => body,
         HomeAnswer::InvalidParams(_) => json!({ "code": "invalid_params" }),
     }
 }
 
-fn login(refresh: &str, expires_at_ms: i64) -> VaultRecord {
+pub(crate) fn login(refresh: &str, expires_at_ms: i64) -> VaultRecord {
     VaultRecord::new_oauth(
         "ck-auth",
         "stub",
@@ -828,7 +870,7 @@ async fn the_command_says_what_is_missing_before_the_login_leaves() {
 
     // The other computer doesn't share back.
     b.store().set_login_sharing_audited(false, "operator").unwrap();
-    assert_eq!(refused(ID, &b.member).await, "not_found");
+    assert_eq!(refused(ID, &b.member).await, "login_move_sharing_off");
     assert!(a.store().open_login_moves().unwrap().is_empty());
     assert_eq!(net.count(OP_LOGIN_MOVE_TAKE), 0);
 }

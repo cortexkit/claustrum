@@ -506,6 +506,9 @@ struct StatusJson<'a> {
     fleet_recovery_key_known: bool,
     #[serde(flatten)]
     catalog_copy: Option<credentials_core::charge_basis::CatalogCopyStatus>,
+    /// Sign-ins on their way to another computer; absent when there is none.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    moving: Vec<serde_json::Value>,
 }
 
 #[derive(serde::Serialize)]
@@ -546,6 +549,10 @@ pub(super) fn cmd_status(global: &GlobalArgs, args: &[String]) -> Result<(), Cli
             &result,
         )
         .ok();
+    let leaving = db
+        .as_ref()
+        .and_then(|db| credentials_core::store::leaving_logins_read_only(db).ok())
+        .unwrap_or_default();
     if has_flag(args, "--json") {
         let report = StatusJson {
             status,
@@ -567,6 +574,7 @@ pub(super) fn cmd_status(global: &GlobalArgs, args: &[String]) -> Result<(), Cli
             fleet_recovery_key_conflict,
             fleet_recovery_key_known: result["fleet_recovery_key_known"].as_bool() == Some(true),
             catalog_copy,
+            moving: leaving.iter().map(super::login_move_cli::status_json).collect(),
         };
         let json = serde_json::to_string(&report)
             .map_err(|error| CliError::Io(format!("could not serialize status: {error}")))?;
@@ -608,6 +616,9 @@ pub(super) fn cmd_status(global: &GlobalArgs, args: &[String]) -> Result<(), Cli
     let open_intents = result["open_intents"].as_u64().unwrap_or(0);
     if open_intents > 0 {
         println!("open refresh intents: {open_intents}");
+    }
+    for line in leaving.iter().flat_map(super::login_move_cli::status_lines) {
+        println!("{line}");
     }
     for line in recovery.lines() {
         println!("{line}");
@@ -1349,7 +1360,7 @@ pub(super) fn print_unknown_charge_basis_note(global: &GlobalArgs, id: &str) {
 /// fact about the credentials rather than about this shell. Only a single envelope
 /// that will not open degrades its own row to null; that row's state already says
 /// what is wrong with it.
-fn inventory_auth(
+pub(super) fn inventory_auth(
     global: &GlobalArgs,
 ) -> Result<std::collections::BTreeMap<String, credentials_core::store::ListedAuth>, CliError> {
     let db = store_path(global);

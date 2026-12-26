@@ -584,6 +584,23 @@ fn logins_wire(rows: &[RemoteWatchRow], moved: &MovedLogins) -> Vec<serde_json::
     wire
 }
 
+/// The rows that `store` publishes for `member`, as they are before sealing.
+#[cfg(test)]
+pub(crate) fn published_rows(
+    store: &EncryptedStore,
+    member: &str,
+    pairing: &str,
+    bindings: &HubBindings,
+) -> Vec<serde_json::Value> {
+    match SharedProjection::new(store)
+        .inventory(store, member, pairing, bindings)
+        .unwrap()
+    {
+        Inventory::Eligible(rows, moved) => logins_wire(&rows, &moved),
+        Inventory::Ended => Vec::new(),
+    }
+}
+
 fn matches_sender(row: &HubLoginTarget, sender: &OwnKey, home_box: &str) -> bool {
     let aad = row
         .sealed_bytes

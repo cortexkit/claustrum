@@ -145,6 +145,8 @@ pub(super) fn bodies() -> Vec<(Value, bool)> {
         ("transfer_init", json!({"self_member":member})),
         ("transfer_recover", json!({})),
         ("transfer_send", json!({"credential_id":id,"to":member})),
+        ("login_move", json!({"credential_id":id,"to":member})),
+        ("login_move_cancel", json!({"credential_id":id})),
         ("transfer_resume", json!({"transfer_id":"fixture"})),
         ("transfer_receive", json!({})),
         (

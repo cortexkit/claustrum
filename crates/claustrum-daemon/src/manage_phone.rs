@@ -934,7 +934,7 @@ async fn apply(
         }))) => Some(home_elsewhere(&home_member)),
         AdminDispatch::Local(Err(error)) => Some(apply_refusal(&error)),
         AdminDispatch::BindChanged => None,
-        AdminDispatch::Daemon(_) => Some(refusal("operator_op_not_allowed", "permanent")),
+        AdminDispatch::Daemon(_) | AdminDispatch::LoginMove(_) => Some(refusal("operator_op_not_allowed", "permanent")),
     }
 }
 
@@ -1000,6 +1000,20 @@ pub(crate) struct ComputerNames {
 impl ComputerNames {
     pub(crate) fn own_name(&self) -> Option<&str> {
         self.own.as_deref()
+    }
+
+    pub(crate) fn is_empty(&self) -> bool {
+        self.by_member.is_empty()
+    }
+
+    /// The computers a person means by `name`, written in any case.
+    pub(crate) fn members_named(&self, name: &str) -> Vec<&str> {
+        let name = name.trim().to_lowercase();
+        self.by_member
+            .iter()
+            .filter(|(_, known)| known.to_lowercase() == name)
+            .map(|(member, _)| member.as_str())
+            .collect()
     }
 
     /// The name of the computer whose member id is `member`.

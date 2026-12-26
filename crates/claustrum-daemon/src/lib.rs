@@ -1110,6 +1110,8 @@ where
         admin.github_relay().1.agent_app_writes.clone(),
         outbound.clone(),
     )));
+    let _login_move_guard =
+        AbortOnDrop(tokio::spawn(Arc::clone(admin.login_moves()).run()));
     let _access_card_guard = AbortOnDrop(access_cingulate::spawn(
         Arc::clone(surface.store()),
         outbound.clone(),

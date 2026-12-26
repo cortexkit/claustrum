@@ -127,6 +127,10 @@ impl EncryptedStore {
         updated.record_version = record.record_version.saturating_add(1);
         let blob = self.seal_record(&credential_id, &updated)?;
         let changed = self.fenced_write(|tx| {
+            // The version that leaves is fixed when a login starts its way.
+            if super::login_moves::check_not_leaving(tx, &credential_id)?.is_err() {
+                return Ok(false);
+            }
             // Report and lifecycle writes need not bump the version. Require active
             // explicitly, and leave stale_pending for the next credential read.
             let changed = tx.execute(

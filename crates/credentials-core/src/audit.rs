@@ -125,6 +125,14 @@ pub enum AuditOp {
     GitHubAppOwnerRecord,
     AgentMoveIn,
     AgentMoveOut,
+    /// A login began its way to another vault. This one renews it no more.
+    LoginMoveOut,
+    /// This vault took a login from another one and renews it from now on.
+    LoginMoveIn,
+    /// A login that left is now a copy of the other vault's.
+    LoginMoved,
+    /// A move was stopped, or a later delivery of it was forbidden.
+    LoginMoveCancel,
 
     /// A module creates a cookie row, recording itself as the immutable creator.
     DepositCookieCreate,
@@ -401,6 +409,10 @@ impl AuditOp {
             AuditOp::GitHubAppOwnerRecord => "github_app.owner_record",
             AuditOp::AgentMoveIn => "agent_move_in",
             AuditOp::AgentMoveOut => "agent_move_out",
+            AuditOp::LoginMoveOut => "login_move_out",
+            AuditOp::LoginMoveIn => "login_move_in",
+            AuditOp::LoginMoved => "login_moved",
+            AuditOp::LoginMoveCancel => "login_move_cancel",
 
             AuditOp::DepositCookieCreate => "deposit_cookie_create",
             AuditOp::DepositCookieReplace => "deposit_cookie_replace",
@@ -1089,6 +1101,10 @@ mod vocabulary_documentation_tests {
                 AuditOp::GitHubAppOwnerRecord => AuditOp::GitHubAppOwnerRecord.as_str(),
                 AuditOp::AgentMoveIn => AuditOp::AgentMoveIn.as_str(),
                 AuditOp::AgentMoveOut => AuditOp::AgentMoveOut.as_str(),
+                AuditOp::LoginMoveOut => AuditOp::LoginMoveOut.as_str(),
+                AuditOp::LoginMoveIn => AuditOp::LoginMoveIn.as_str(),
+                AuditOp::LoginMoved => AuditOp::LoginMoved.as_str(),
+                AuditOp::LoginMoveCancel => AuditOp::LoginMoveCancel.as_str(),
 
                 AuditOp::DepositCookieCreate => AuditOp::DepositCookieCreate.as_str(),
                 AuditOp::DepositCookieReplace => AuditOp::DepositCookieReplace.as_str(),
@@ -1209,6 +1225,14 @@ mod vocabulary_documentation_tests {
         );
         assert_documented(section, "audit_log.op", value(AuditOp::SecretLocalRelease));
         assert_documented(section, "audit_log.op", value(AuditOp::SecretSshSign));
+        for op in [
+            AuditOp::LoginMoveOut,
+            AuditOp::LoginMoveIn,
+            AuditOp::LoginMoved,
+            AuditOp::LoginMoveCancel,
+        ] {
+            assert_documented(section, "audit_log.op", value(op));
+        }
         assert_documented(section, "audit_log.op", value(AuditOp::Import));
         assert_documented(section, "audit_log.op", value(AuditOp::Login));
         assert_documented(section, "audit_log.op", value(AuditOp::Overwrite));

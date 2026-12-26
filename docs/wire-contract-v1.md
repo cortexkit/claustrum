@@ -4069,6 +4069,10 @@ versions JSON numbers, and reasons refusal codes.
 | `remote_issue` | id | member | `{credential_id, record_version}` |
 | `transfer_out` / `transfer_in` | id | receiver / sender | `{transfer_id, body_hash}` |
 | `transfer_reject` | id | sender on receiver, receiver on abandoned outgoing | `{transfer_id, reason}` |
+| `login_move_out` | id | the operator | `{move_id, peer_member, version}` |
+| `login_move_in` | id | the vault that gave it | `{move_id, peer_member, version}` |
+| `login_moved` | id | the vault that renews it now | `{move_id, peer_member, version}` |
+| `login_move_cancel` | id, or none on the vault that would have taken it | the operator, or the vault that asks | `{move_id, peer_member, version}`, version 0 if never seen |
 | `member_grant_create` / `member_grant_revoke` (operator) | exact selector id, otherwise none | member | `{operation, selector_kind, selector, pairing_id}` |
 | `member_grant_create` / `member_grant_revoke` (sharing switch) | exact selector id, otherwise none | vault | `{member_id, operation, selector_kind, selector, pairing_id, source}` (`source` is `sharing_switch`) |
 | `remote_add` / `remote_remove` | id | home | `{incarnation}` |

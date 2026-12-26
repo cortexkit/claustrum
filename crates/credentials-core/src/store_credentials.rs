@@ -29,6 +29,7 @@ struct CredentialSnapshot {
     incarnation: String,
     mark: StaleMark,
     has_refresh_intent: bool,
+    leaving: bool,
     envelope: Vec<u8>,
 }
 
@@ -58,6 +59,7 @@ impl CredentialSnapshot {
             incarnation: self.incarnation,
             mark: self.mark,
             has_refresh_intent: self.has_refresh_intent,
+            leaving: self.leaving,
             stored_digest_hex: sha256_hex_of_bytes(&self.envelope),
         }
     }
@@ -1251,6 +1253,11 @@ impl EncryptedStore {
             if let Err(error) = super::agent_moves::check_app_mutation(tx, credential_id) {
                 return Ok(Err(error));
             }
+            if let Err(error) =
+                super::login_moves::admit_replacement(tx, credential_id, ctx.op)?
+            {
+                return Ok(Err(error));
+            }
             if let Err(error) = review.prepare(self, tx, SyncName::Credential(credential_id))? {
                 return Ok(Err(error));
             }
@@ -1319,6 +1326,7 @@ impl EncryptedStore {
                 write_own_client_metadata(tx, credential_id, &record)?;
                 write_mcp_granted_scopes(tx, credential_id, &record)?;
                 write_signed_in_at(tx, credential_id, &record, ctx.op, now)?;
+                super::login_moves::note_new_sign_in_tx(tx, credential_id, ctx.op, now)?;
                 self.sync_local_finish_tx(tx, sync)?;
                 if kept {
                     self.discard_kept_peer_items_tx(tx, credential_id)?;
@@ -1439,6 +1447,11 @@ impl EncryptedStore {
         // guard is belt-and-suspenders that also documents the invariant.
         let (outcome, identity, pins) = self.fenced_write_or_refuse_approved(approval, |tx| {
             if let Err(error) = super::agent_moves::check_app_mutation(tx, credential_id) {
+                return Ok(Err(error));
+            }
+            if let Err(error) =
+                super::login_moves::admit_replacement(tx, credential_id, ctx.op)?
+            {
                 return Ok(Err(error));
             }
             if let Err(error) = review.prepare(self, tx, SyncName::Credential(credential_id))? {
@@ -1579,6 +1592,7 @@ impl EncryptedStore {
                         return Ok(Err(error));
                     }
                 }
+                super::login_moves::note_new_sign_in_tx(tx, credential_id, ctx.op, now)?;
                 self.sync_local_finish_tx(tx, sync)?;
                 if kept {
                     self.discard_kept_peer_items_tx(tx, credential_id)?;
@@ -1690,6 +1704,10 @@ impl EncryptedStore {
         let audit_key = self.audit_key.clone();
         let typed_error = std::cell::RefCell::new(None);
         let outcome = self.fenced_write(|tx| {
+            if let Err(error) = super::login_moves::check_not_leaving(tx, credential_id)? {
+                *typed_error.borrow_mut() = Some(error);
+                return Err(rusqlite::Error::InvalidQuery);
+            }
             let existing: Option<(i64, Vec<u8>)> = tx
                 .query_row(
                     "SELECT record_version, envelope FROM credentials WHERE credential_id = ?1",
@@ -1999,10 +2017,12 @@ impl EncryptedStore {
         let row = self
             .store
             .with_read(|c| {
-                let pending = github_app_store::install_pending_column(read_schema_version(c)?);
+                let schema = read_schema_version(c)?;
+                let pending = github_app_store::install_pending_column(schema);
+                let leaving = super::login_moves::leaving_column(schema);
                 c.query_row(
                     &format!("SELECT record_version, state, stale_pending, envelope, updated_at_ms, incarnation, \
-                            EXISTS(SELECT 1 FROM refresh_intent WHERE credential_id = ?1) \
+                            EXISTS(SELECT 1 FROM refresh_intent WHERE credential_id = ?1), {leaving} \
                      FROM credentials WHERE credential_id = ?1 AND {pending} = 0"),
                     rusqlite::params![credential_id],
                     |r| {
@@ -2013,6 +2033,7 @@ impl EncryptedStore {
                         let updated_at_ms: i64 = r.get(4)?;
                         let incarnation: String = r.get(5)?;
                         let has_refresh_intent: bool = r.get(6)?;
+                        let leaving: bool = r.get(7)?;
                         Ok((
                             version,
                             state,
@@ -2020,7 +2041,7 @@ impl EncryptedStore {
                             blob,
                             updated_at_ms,
                             incarnation,
-                            has_refresh_intent,
+                            (has_refresh_intent, leaving),
                         ))
                     },
                 )
@@ -2032,8 +2053,15 @@ impl EncryptedStore {
             })
             .map_err(StoreOpError::from)?;
 
-        let (version, state, stale_pending, blob, updated_at_ms, incarnation, has_refresh_intent) =
-            row.ok_or(StoreOpError::NotFound)?;
+        let (
+            version,
+            state,
+            stale_pending,
+            blob,
+            updated_at_ms,
+            incarnation,
+            (has_refresh_intent, leaving),
+        ) = row.ok_or(StoreOpError::NotFound)?;
         if expected_incarnation.is_some_and(|expected| expected != incarnation)
             || expected_version.is_some_and(|expected| expected != version as u64)
         {
@@ -2064,6 +2092,7 @@ impl EncryptedStore {
                 record_written_at_ms: updated_at_ms,
             },
             has_refresh_intent,
+            leaving,
             envelope: blob,
         })
     }
@@ -2427,6 +2456,9 @@ impl EncryptedStore {
             if let Err(error) = super::agent_moves::check_app_mutation(tx, credential_id) {
                 return Ok(Err(error));
             }
+            if let Err(error) = super::login_moves::check_not_leaving(tx, credential_id)? {
+                return Ok(Err(error));
+            }
             if super::gh_manifests::policy_root_mutation_protected(tx, credential_id)? {
                 return Ok(Err(StoreOpError::PolicyRootProtected));
             }
@@ -2520,6 +2552,9 @@ impl EncryptedStore {
         let audit_key = self.audit_key.clone();
         let outcome = self.fenced_write_or_refuse(|tx| {
             if let Err(error) = super::agent_moves::check_app_mutation(tx, credential_id) {
+                return Ok(Err(error));
+            }
+            if let Err(error) = super::login_moves::check_not_leaving(tx, credential_id)? {
                 return Ok(Err(error));
             }
             if super::gh_manifests::policy_root_mutation_protected(tx, credential_id)? {
@@ -2662,6 +2697,9 @@ impl EncryptedStore {
                 return Ok(Err(error));
             }
             if let Err(error) = super::agent_moves::check_app_mutation(tx, credential_id) {
+                return Ok(Err(error));
+            }
+            if let Err(error) = super::login_moves::check_not_leaving(tx, credential_id)? {
                 return Ok(Err(error));
             }
             if super::gh_manifests::policy_root_mutation_protected(tx, credential_id)? {
@@ -3023,6 +3061,9 @@ impl EncryptedStore {
                 return Ok(Err(error));
             }
             if let Err(error) = super::agent_moves::check_app_mutation(tx, credential_id) {
+                return Ok(Err(error));
+            }
+            if let Err(error) = super::login_moves::check_not_leaving(tx, credential_id)? {
                 return Ok(Err(error));
             }
             // A token key's stored fields prove themselves: once they open, `corrupt`

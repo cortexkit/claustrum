@@ -2432,6 +2432,10 @@ remain visible in history and can still be verified; no new rows use this value.
 | `transfer_out` | Commit a sealed outgoing transfer before delivery; resuming it adds no second row. |
 | `transfer_in` | Accept a sealed transfer and create or replace the local static credential atomically. |
 | `transfer_reject` | Reject a pending transfer, or abandon an outgoing envelope after replacing its sender key. |
+| `login_move_out` | A sign-in began its way to another computer's vault; from here on this vault renews it no more. The actor is the person who asked. |
+| `login_move_in` | This vault took a sign-in from the vault named as actor, and renews it from here on. |
+| `login_moved` | A sign-in that left is now a copy; the actor is the vault that renews it. Also written when a store from before the move learned of it from that vault's list. |
+| `login_move_cancel` | A move was stopped. On the vault that would have taken the sign-in, the row has no target, and a delivery of that move is refused from then on. |
 | `member_grant_create` | Grant `remote_read` or `transfer_deliver` to a member at its current pairing id. |
 | `member_grant_revoke` | Revoke a member grant. |
 | `remote_add` | Create a remote record with a new incarnation, without persisting its access token. |

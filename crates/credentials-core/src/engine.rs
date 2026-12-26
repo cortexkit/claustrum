@@ -626,6 +626,11 @@ impl RefreshEngine {
                 Ok(snapshot)
             })
             .await?;
+        if initial.leaving {
+            // No lock: nothing can start a renewal of this login, so there is nothing to
+            // wait for.
+            return self.serve_leaving(initial, min_ttl_ms, force_refresh);
+        }
         let incarnation = initial.incarnation.clone();
         // Use the intent from the record snapshot: a later lookup could observe it
         // cleared by a refresh that just invalidated the record we read.
@@ -721,6 +726,10 @@ impl RefreshEngine {
                 None => store.get_snapshot(&id, &admitted),
             })
             .await?;
+        // The login may have started its way while this read waited for the lock.
+        if initial.leaving {
+            return self.serve_leaving(initial, min_ttl_ms, force_refresh);
+        }
         // An intent surviving the prior holder is unresolved just as it would be
         // at boot; a fresh access token cannot prove its refresh token survived.
         if initial.has_refresh_intent {
@@ -868,6 +877,39 @@ impl RefreshEngine {
             refresh_deferred_until_ms: None,
             stored_digest_hex,
         })
+    }
+
+    /// Answer a read of a login that is on its way to another vault. Only that vault may
+    /// renew it now, so this one serves the access token it has until the token ends. A
+    /// read that needs a newer one is told to come back.
+    fn serve_leaving(
+        &self,
+        read: crate::store::StoredRead,
+        min_ttl_ms: Option<i64>,
+        force_refresh: bool,
+    ) -> Result<GetWithRefreshStatus, EngineError> {
+        let usable = !force_refresh
+            && !read.mark.pending
+            && !self.is_below_min_ttl(&read.record, min_ttl_ms)
+            && read.record.oauth.as_ref().is_some_and(|oauth| {
+                !oauth.access_token.expose().is_empty() && !oauth.is_access_expired(now_ms(), 0)
+            });
+        if !usable {
+            return Err(StoreOpError::CredentialMoving.into());
+        }
+        Ok(GetWithRefreshStatus {
+            incarnation: read.incarnation,
+            record: read.record,
+            refreshed_for_min_ttl: false,
+            unmapped_plan: None,
+            refresh_deferred_until_ms: None,
+            stored_digest_hex: read.stored_digest_hex,
+        })
+    }
+
+    /// Whether this vault can renew a login of this kind.
+    pub fn knows_adapter(&self, name: &str) -> bool {
+        self.adapters.contains_key(name)
     }
 
     /// Whether a record written at `written_at_ms` is still inside

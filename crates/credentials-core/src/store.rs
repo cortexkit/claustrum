@@ -133,6 +133,18 @@ const FLEET_ACTION_REMOVALS_SCHEMA_VERSION: u32 = 88;
 const FLEET_JOIN_SCHEMA_VERSION: u32 = 89;
 /// A second approval key, which signs everyday permissions without a check of the person.
 const APPROVER_TAP_KEY_SCHEMA_VERSION: u32 = 90;
+/// Which vault may renew a login while it moves between two of a person's computers.
+const LOGIN_MOVES_SCHEMA_VERSION: u32 = 91;
+#[path = "store_login_moves.rs"]
+mod login_moves;
+pub use login_moves::{
+    leaving_logins_read_only, IncomingLoginMove, LeavingLogin, LoginMoveBody, LoginMoveOut,
+    LoginMovePlan, LoginMoveRefusal, LoginMoveState, LoginMoveTake, MovedFromHere, NewLoginMove,
+    PastHome, LOGIN_MOVE_BODY_VERSION, MAX_PAST_HOMES,
+};
+#[cfg(test)]
+#[path = "store_login_moves_tests.rs"]
+mod login_moves_tests;
 #[path = "store_this_computer_only.rs"]
 mod this_computer_only;
 pub(crate) use this_computer_only::ReviewedRow;
@@ -516,6 +528,8 @@ pub struct StoredRead {
     pub(crate) mark: StaleMark,
     /// Whether a refresh intent was present in the same snapshot as the record.
     pub(crate) has_refresh_intent: bool,
+    /// Whether the login was on its way to another vault in the same snapshot.
+    pub(crate) leaving: bool,
     /// Lowercase-hex SHA-256 of the stored envelope bytes this read decrypted.
     pub(crate) stored_digest_hex: String,
 }
@@ -1245,6 +1259,10 @@ pub enum StoreOpError {
     ManageHomeElsewhere {
         home_member: String,
     },
+    /// The login is on its way to another computer. Its access token is served while it
+    /// lasts; nothing else happens to the login until the move ends.
+    CredentialMoving,
+    LoginMove(LoginMoveRefusal),
     Store(String),
 }
 
@@ -1458,6 +1476,10 @@ impl std::fmt::Display for StoreOpError {
                 f,
                 "manage_home_elsewhere/permanent: {home_member} holds this login"
             ),
+            StoreOpError::CredentialMoving => f.write_str(
+                "credential_moving/transient: this sign-in is on its way to another computer; ck auth status shows where",
+            ),
+            StoreOpError::LoginMove(refusal) => write!(f, "{refusal}"),
             StoreOpError::Store(m) => write!(f, "storage error: {m}"),
         }
     }
@@ -1538,6 +1560,8 @@ impl StoreOpError {
             StoreOpError::NotSigningKey => Some("not_signing_key"),
             StoreOpError::RowChanged => Some("row_changed"),
             StoreOpError::ManageHomeElsewhere { .. } => Some("manage_home_elsewhere"),
+            StoreOpError::CredentialMoving => Some(CREDENTIAL_MOVING),
+            StoreOpError::LoginMove(refusal) => Some(refusal.code()),
             _ => None,
         }
     }
@@ -1545,7 +1569,9 @@ impl StoreOpError {
     /// Stable class paired with [`Self::wire_code`].
     pub fn wire_class(&self) -> Option<&'static str> {
         match self {
-            Self::ApprovalStale | Self::ThisComputerOnlyBusy => Some("transient"),
+            Self::ApprovalStale | Self::ThisComputerOnlyBusy | Self::CredentialMoving => {
+                Some("transient")
+            }
             Self::ModuleSecret(error) => Some(error.class()),
             _ => self.wire_code().map(|_| "permanent"),
         }
@@ -1555,6 +1581,10 @@ impl StoreOpError {
 /// The refusal code of [`StoreOpError::SyncUpdateNeeded`]. A sync projection also aborts the
 /// surrounding write with this message, because it can only return an SQLite error.
 pub(crate) const SYNC_UPDATE_NEEDED: &str = "sync_update_needed";
+
+/// The refusal code of [`StoreOpError::CredentialMoving`], and the message with which the
+/// trigger in `login_moves.sql` aborts the start of a renewal.
+pub const CREDENTIAL_MOVING: &str = "credential_moving";
 
 impl From<StoreError> for StoreOpError {
     fn from(e: StoreError) -> Self {
@@ -1573,6 +1603,9 @@ impl From<StoreError> for StoreOpError {
             }
             StoreError::Backend(message) if message.contains("credential_id_is_local") => {
                 StoreOpError::CredentialIdIsLocal
+            }
+            StoreError::Backend(message) if message.contains(CREDENTIAL_MOVING) => {
+                StoreOpError::CredentialMoving
             }
             // A local write of any kind can meet this in its sync projection.
             StoreError::Backend(message) if message.contains(SYNC_UPDATE_NEEDED) => {

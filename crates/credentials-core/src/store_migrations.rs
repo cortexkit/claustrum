@@ -1463,6 +1463,10 @@ pub(super) const MIGRATIONS: &[Migration] = &[
         version: super::APPROVER_TAP_KEY_SCHEMA_VERSION,
         statements: include_str!("approver_tap_key.sql"),
     },
+    Migration {
+        version: super::LOGIN_MOVES_SCHEMA_VERSION,
+        statements: include_str!("login_moves.sql"),
+    },
 ];
 
 /// The newest store migration THIS BINARY knows how to apply.

@@ -175,7 +175,7 @@ def typescript_checks(paths):
     run("TypeScript consumer wire contract", [bun, "test", "packages/client/src/tests/handle-wire.test.ts",
         "packages/client/src/tests/scoped-wire.test.ts", "packages/client/src/tests/scoped.test.ts",
         "packages/client/src/tests/scoped-decode.test.ts"], tests=True)
-    if any(p.startswith("packages/") or p in {"package.json", "bun.lock", "tsconfig.json"} for p in paths):
+    if any(p.startswith("packages/") or p in {"package.json", "bun.lock", "tsconfig.base.json"} for p in paths):
         run("changed TypeScript package tests (hermetic)", [bun, "run", "test:hermetic"], tests=True)
     else:
         print("SKIPPED unchanged TypeScript package suites (consumer wire tests ran)", flush=True)

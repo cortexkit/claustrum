@@ -360,8 +360,8 @@ impl PutIntent {
                 this_computer_only,
                 items: None,
             },
-            // The identity-aware body has no place for the mark. `admin.store` v3 replaces
-            // the same way and keeps the row's identity, too.
+            // The request of an unmarked replacement has no member for the mark.
+            // `admin.store` v3 replaces the same way and keeps the saved account, too.
             PutWrite::ReplaceAny if marked => AdminOpBody::Store {
                 v: ADMIN_OP_SCHEMA_V3,
                 id,

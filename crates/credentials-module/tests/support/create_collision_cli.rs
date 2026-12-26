@@ -75,7 +75,7 @@ fn login_that_loses_to_another_create(
 
 #[test]
 fn device_login_gives_the_same_advice_live_and_offline_when_another_create_wins() {
-    // The recorded replies need a seam that only debug builds have.
+    // Only a debug build can take its provider replies from a file.
     if std::env::var_os(CLI_BIN_ENV).is_some() {
         return;
     }

@@ -129,12 +129,13 @@ async fn careful_asks_with_the_computers_name_and_a_no_changes_nothing() {
 #[test]
 fn the_question_stays_readable_with_long_and_missing_names() {
     assert_eq!(
-        question("oauth:claude-work", None),
+        question("oauth:claude-work", None, true),
         "Let another computer renew the sign-in claude-work from now on?"
     );
     let long = question(
         &format!("oauth:{}", "x".repeat(400)),
         Some(&"n".repeat(400)),
+        false,
     );
     crate::operator_admission::assert_portable_summary(&long);
     assert!(long.ends_with(" from now on?"));
@@ -188,31 +189,47 @@ async fn an_impossible_move_is_refused_before_the_question() {
     assert_eq!(asked.requests.lock().unwrap().len(), 1);
 }
 
+/// No vault can renew a one-year token, so the question doesn't say "renew".
+#[tokio::test]
+async fn a_sign_in_that_cannot_be_renewed_moves_and_the_question_says_hold() {
+    let net = Net::with_token(&['a', 'b']);
+    let rig = desktop(&net).await;
+    careful(&rig.store);
+    let asked = StandIn::attach(&rig.admin, Ok(confirmed()), None);
+    assert_eq!(ask(&rig, move_to("Mac Studio")).await["state"], "moved");
+    let question = asked.requests.lock().unwrap()[0].summary.clone();
+    assert_eq!(
+        question,
+        "Let Mac Studio hold the sign-in work from now on?"
+    );
+    crate::operator_admission::assert_portable_summary(&question);
+    assert_eq!(row(&rig)["home_computer"], member('b'));
+}
+
 /// The person learns why, before any question and before the other computer is asked.
 #[tokio::test]
-async fn a_sign_in_that_cannot_be_renewed_is_refused_with_the_reason() {
+async fn a_sign_in_that_has_ended_is_refused_with_the_reason() {
     let net = Net::with_login(&['a', 'b']);
     let rig = desktop(&net).await;
     careful(&rig.store);
     let asked = StandIn::attach(&rig.admin, Ok(confirmed()), None);
-    let mut devin = login("", crate::federation::transfer::wall_now_ms() + 86_400_000);
+    let mut devin = login("", crate::federation::transfer::wall_now_ms() - 1);
     devin.refresh_adapter = Some("devin".into());
     rig.store.create("oauth:devin", &devin).unwrap();
     let mut op = move_to("Mac Studio");
     op["credential_id"] = json!("oauth:devin");
-    let why = "This sign-in can't be renewed, so there is nothing to hand over. \
-               Sign in on the other computer instead.";
+    let why = "Sign in again before you move this sign-in.";
     assert_eq!(
         ask(&rig, op.clone()).await,
         json!({ "error": {
-            "code": "login_not_movable", "class": "permanent", "message": why,
+            "code": "needs_reauth", "class": "auth_required", "message": why,
         }})
     );
     let params = rig.signed_admin_params(&op).await;
     let frame = rig.request(crate::OP_ADMIN_OP, params).await;
     let refused = String::from_utf8(frame.body.to_vec()).unwrap();
     assert!(
-        refused.contains(&format!("login_not_movable/permanent: {why}")),
+        refused.contains(&format!("needs_reauth/auth_required: {why}")),
         "{refused}"
     );
     assert!(asked.requests.lock().unwrap().is_empty());
@@ -287,6 +304,40 @@ async fn the_signed_route_moves_a_login_too_and_names_a_refusal_in_words() {
     );
     let moved = run(move_to("Mac Studio")).await;
     assert_eq!(moved["result"]["state"], "moved", "{moved}");
+}
+
+/// Sending a saved key gives another computer the key itself, so it asks as a move does.
+#[tokio::test]
+async fn careful_asks_before_a_key_is_sent_to_another_computer() {
+    let net = Net::with_login(&['a', 'b']);
+    let rig = desktop(&net).await;
+    let send = json!({ "op": "admin.transfer_send", "v": 2, "credential_id": "apikey:groq",
+        "to": member('b') });
+    let run = async || {
+        let params = rig.signed_admin_params(&send).await;
+        let frame = rig.request(crate::OP_ADMIN_OP, params).await;
+        String::from_utf8(frame.body.to_vec()).unwrap()
+    };
+    let person = StandIn::attach(
+        &rig.admin,
+        Ok(declined("operator_declined", json!({"reason":"person"}))),
+        None,
+    );
+    let reply = run().await;
+    assert!(!reply.contains("approval_declined"), "{reply}");
+    assert!(person.requests.lock().unwrap().is_empty());
+
+    careful(&rig.store);
+    let reply = run().await;
+    assert!(reply.contains("approval_declined/permanent"), "{reply}");
+    let question = person.requests.lock().unwrap()[0].summary.clone();
+    assert_eq!(question, "Give Mac Studio its own copy of apikey:groq?");
+    crate::operator_admission::assert_portable_summary(&question);
+
+    person.set_reply(Ok(confirmed()));
+    let reply = run().await;
+    assert!(!reply.contains("approval_"), "{reply}");
+    assert_eq!(person.requests.lock().unwrap().len(), 2);
 }
 
 // ---- recorded samples ---------------------------------------------------------------------

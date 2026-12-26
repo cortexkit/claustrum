@@ -526,8 +526,11 @@ The ceremony is `auth.enroll_propose` → operator approval → `auth.enroll_pol
    the first request's list and display name; it cannot widen or remove either.
 2. **Wait.** An operator approves with the master key (`ck auth enroll approve`),
    or the person approves from the Alfonso desktop with a signed approval (§ 20a).
-   A desktop approval moves the request's expiry to at least 15 minutes after the
-   approval, so keep polling until then.
+   A request waits one hour for an answer. Each card that the desktop files about it keeps
+   it waiting until one hour after the card ends, so the person can be asked again. The
+   last card can be filed 12 hours after the proposal. A desktop approval leaves at least
+   15 minutes to collect the token. Don't count these times yourself: keep polling for
+   as long as the reply is `pending`.
    `ck auth enroll list` shows the proposed display name. Approval admits a NAME and mints nothing — which is what stops a squatter who proposed
    a name it does not hold from collecting a token even if approval is granted by mistake.
 3. **Poll.** Send `request_secret` as the original 64 lowercase hex characters,
@@ -4161,10 +4164,16 @@ back the same way. The provider ends a login for good when two vaults use its re
 token, so one rule stands above the rest: **at every moment at most one vault may renew
 a login**. The **old home** gives the login away and the **new home** takes it.
 
+A login that no vault can renew moves the same way: a one-year Claude token, Devin,
+DigitalOcean, or an MCP server that gives no renewal token. The new home then has the token
+itself, so the login works there while the old home is off. It stores the end date with the
+login, warns before it and asks for the new sign-in; the old home doesn't any more. In the
+rest of this section, "may renew" says nothing about such a login.
+
 | Step | Old home | New home |
 |---|---|---|
 | 1 | Asks `login_move_ready`. | Checks and answers. Nothing is stored. |
-| 2 | Takes the login's renewal lock, so a running renewal ends first, and records the move. From here on it never renews this login. A renewal whose result is unknown is refused with `needs_reauth`. | |
+| 2 | Takes the login's renewal lock, so a running renewal ends first, and records the move. From here on it never renews this login. A renewal whose result is unknown is refused with `needs_reauth`, and so is a login without renewal that is over: its end has passed (for Claude, only a reported refusal counts). | |
 | 3 | Sends the sealed login with `login_move_take`. | |
 | 4 | | In one transaction, replaces its copy by the login. From here on it may renew. Answers `taken`. |
 | 5 | In one transaction, replaces its login by a copy whose home is the new one. | Publishes its new [login list](#hub-login-lists). |
@@ -4202,7 +4211,7 @@ to the new home's announced key, with the HPKE `info` `cortexkit/claustrum/login
 | `sign_in_id` | The name of the sign-in, 32 lowercase hex digits. |
 | `record` | The whole stored record with its tokens. |
 | `categories`, `provider_ids`, `plan?`, `signed_in_at_ms?` | What the vault stores next to the record. |
-| `token_refused?` | `true` when a program reported the access token as refused. The new home then renews it before it serves the login. It does the same without this member if a program of its own reported exactly this version, because that report may not have reached the old home. |
+| `token_refused?` | `true` when a program reported the access token as refused. The new home then renews it before it serves the login. It does the same without this member if a program of its own reported exactly this version, because that report may not have reached the old home. A login that can't be renewed asks for a new sign-in at its next read there. |
 | `past_homes` | `[{member, move_id}]`, one entry for each vault that held the login before, the sender last; at most 32. |
 
 The move id decides about a repeat, not the bytes: a second `take` of a taken move answers
@@ -4215,6 +4224,8 @@ home answers `taken`, or records the id as cancelled and refuses a later `take` 
 
 **While a login is on its way** the old home serves the access token it has until that ends,
 to its own programs and to other computers. Then it answers `credential_moving/transient`.
+A token that can't be renewed is served as at home, also for a forced read or a
+`min_ttl_ms` that it can't fulfil, until it is over.
 Replacing, removing, logging out, reactivating and relabelling the login, and minting a
 handle for it, are refused with the same code. A new sign-in is allowed. It has a renewal
 token of its own and ends the move on this side, so the two vaults then hold two different
@@ -4251,6 +4262,9 @@ however often it has renewed it since. A new sign-in or a replacement by another
 token has another `sign_in_id` and is kept. So is a login whose move this store remembers as
 ended with `moved` or `replaced`: it has come back since, and the list is older. A renewal in
 the seconds before the vault reads the list can still end the login at the provider.
+A login without renewal comes back from a backup with a token that works. Two vaults with
+the same token do each other no harm. The restored vault uses it until it reads the list, and
+then it has a copy, which needs the new home to be on.
 
 **Two moves in quick succession.** When a login passes through B on its way from A to C, B's
 list can be the same before and after, and then it isn't sent again. So other computers don't
@@ -4279,6 +4293,10 @@ outcomes; transfers rely on durable dedup.
 The permanent-code mapping also applies to channel-zero Error frames, whether refusing
 `route.open` or a correlated delivery request. A transfer send or resume deletes its outgoing
 row on that `federation_setup_invalid` result, just as for a routed permanent refusal.
+
+At Careful and Locked, `admin.transfer_send` asks with `operator.confirm` before it seals
+anything: `Give <computer> its own copy of <credential-id>?`. `admin.transfer_resume` doesn't
+ask again.
 
 `invalid_params` is a protocol Error-frame code with no credential class, including for
 malformed federation params/member/aad and forbidden bearers. Master-key admin helpers
@@ -5645,7 +5663,7 @@ itself. The setting no longer counts, so `secret_home_elsewhere`,
 - `admin.secret_put`, so a secret can be saved in the terminal and in the desktop app of
   every computer;
 - `secret.approve` (phone and confirmed desktop) and the recovery file for a passkey
-  (`recovery.passkey_seal_phone`). Before v0.7.0 a vault refused these and `admin.secret_put`
+  (the request from `ck auth recovery-key` and `recovery.passkey_seal_phone`). Before v0.7.0 a vault refused these and `admin.secret_put`
   when the setting named another computer.
 
 Each operation reads the mode in the same transaction as its work. A vault still in
@@ -6182,10 +6200,10 @@ runs local checks only, not a network probe.
 |---|---|---|
 | 1 | Closed request grammar, decoded sizes, catalog lookup | `invalid_params` (transport Error, no class); `limit_exceeded` (`context_overflow`); `unknown_provider`, `wrong_provider_mode` (sign-in only), or `account_id_required` (key row needs a separate account id), all permanent |
 | 2 | Shared phone admission: uncached pairing lookup, observation, current pairing, secrets-home role, registered keys | `pairing_unavailable` (transient), `phone_not_registered` or the role refusal (permanent) |
-| 3 | Consult the shared deposit tombstone before checking or opening the destination envelope | Identical digest and current member, with the credential's original incarnation still present: original `{id, incarnation}`. Any other use of the same id, including across operations: `deposit_conflict` (permanent) |
+| 3 | Consult the shared deposit tombstone before checking or opening the destination envelope | Identical digest and current member, with the credential's original incarnation still present: original `{id, incarnation, media_dropped?}`. Any other use of the same id, including across operations: `deposit_conflict` (permanent) |
 | 4 | Require the current member and open the envelope for that member | `not_found` for a wrong member or unopenable envelope; `secret_setup_incomplete` if the vault's member id or deposit key is unusable (permanent) |
 | 5 | Verify the plaintext, exact field names and values | `invalid_fields` or `invalid_field` (permanent; `field` names only the catalog field) |
-| 6 | Check the connection reference, then create at the catalog default id, with `:<label>` if present | `connect_ref_bound` (permanent) if the flow-usable key's reference has a live binding; otherwise `exists` (permanent) if any record occupies the id, or `{id, incarnation}` |
+| 6 | Check the connection reference, then create at the catalog default id, with `:<label>` if present | `connect_ref_bound` (permanent) if the flow-usable key's reference has a live binding; otherwise `exists` (permanent) if any record occupies the id, or `{id, incarnation, media_dropped?}` |
 | any | Store or audit failure | `store_error` (transient) |
 
 The digest covers `deposit_id`, `enc`, ciphertext and AAD, with the same framing
@@ -6198,7 +6216,11 @@ the refused deposit id is not consumed. A successful creation audits `Put` with 
 `fed-phone:<fingerprint>` and one `FlowGrantBind` per grant bound. A single-field key creates `api_key`, a
 multi-field token key creates `token_key`, and neither makes a token on deposit.
 With media keys set to `ask`, a deposited key isn't added to the voice-and-media
-group; add it in Settings.
+group. Then, and only then, the result carries `media_dropped: true`; otherwise the member
+is absent. An identical resend carries it too, as long as the key isn't in the group. The
+member is new in v0.7.0. Tell the person that voice and media can't use the key yet. To add
+it, use [`admin.set_category`](#20-operatorop--desktop-vault-operations) on the desktop or
+`ck auth set-category <id> --add media-provider`.
 
 The [key-deposit-v1 vectors](../crates/credentials-module/tests/vectors/key-deposit-v1/README.md)
 pin the HPKE inputs, encrypted requests and handler replies for single-field and
@@ -9642,6 +9664,12 @@ use `v: 1` and create a Fonso’s GitHub App or manage its webhook relay:
 | `admin.github_app_relay_retry` | `slug` | `{slug}` |
 | `admin.github_app_webhook_rotate` | `slug` | `{slug, repeated_put}` |
 
+The running vault repeats the install check by itself for each App that waits for its
+installation: every minute in the first hour after the creation, every ten minutes in the
+first day, every hour in the first week, and once at each start. It records the same
+`github_app.installed` audit row, with the actor `vault`, and the same identity. A caller
+doesn't have to keep asking.
+
 Prepare writes nothing. It refuses `agent_invalid` unless `agent` is `agent_`
 followed by 8 or 16 lowercase hexadecimal digits, and `policy_unavailable` if it
 cannot load the embedded vocabulary. For a Fonso without an App, it also refuses
@@ -12012,6 +12040,7 @@ serialized body cap (1 MiB) applies. The complete allow-list is:
 | `admin.set_charge_basis` | 2 | `credential_id`, `charge_basis` (value or `null`), `incarnation?`, `items?` |
 | `admin.set_charge_basis` | 3 | `credential_id`, `charge_basis` (value or `null`), `allowance?`, `incarnation?`, `items?` |
 | `admin.set_providers` | 2 | `credential_id`, `mode`, `provider_ids`, `items` for a synced name |
+| `admin.set_category` | 2 | `credential_id`, `mode`, `categories`, `items` for a synced name |
 | `admin.clear_condition` | 1 | `credential_id` |
 | `admin.lost_login_drop` | 1 | `credential_id` |
 | `admin.grant_revoke_v2` | 2 | `principal_kind`, `principal_id`, `selector_kind`, `selector`, `operation` |
@@ -12050,6 +12079,16 @@ in `message` and a ` min_length=16` suffix only for `too_short`.
 `admin.secret_revoke_grant` uses the same apply as
 `ck auth secret revoke-grant` and leaves the secret in place.
 
+`admin.set_category` changes the groups of a saved key. `mode` is `set`, `add` or `remove`,
+as on `admin.set_providers`, and a synced name needs the same reviewed `items`. At Careful
+and Locked, a change that lets a program use the key it couldn't use before asks first, with
+the same `operator.confirm` as below:
+`Add <credential-id> to the group "Embedding model keys". <program> can then read it`, or
+`<n> programs can then read it`. The group names are the category labels that
+`permissions.list` shows; a group without a label is shown as it is. A change that takes a group away never asks, and neither does a group that no
+program may use. A missing or outdated `items` is refused before the question. The result is
+`{"category_changed": <bool>}`. The question is the same for `admin.op`.
+
 The two [this-computer-only setters](#adminset_this_computer_only) and
 `admin.set_charge_basis` are prepared exactly as on `admin.op`: the same target
 and reviewed-set refusals before any prompt, the same `operator.confirm` prompt
@@ -12064,17 +12103,18 @@ operations and of the listings' `this_computer_only` member are in
 `crates/credentials-module/tests/fixtures/this-computer-only-desktop-v1/`.
 
 `admin.login_move` lets another computer
-[renew a login](#moving-a-login-to-another-computer-federationlogin_move_) from now on, and
+[hold a login](#moving-a-login-to-another-computer-federationlogin_move_), and renew it, from now on, and
 `admin.login_move_cancel` stops that. Both work the same on `admin.op`, where a refusal is
 the text `<code>/<class>: <message>`. A name is compared without regard to case. The vault
 checks everything it can, including the other vault's `login_move_ready`, before it asks. At
 Careful and Locked it then asks with `operator.confirm`:
-`Let <computer> renew the sign-in <name> from now on?` Asking again for the same computer
+`Let <computer> renew the sign-in <name> from now on?`, with `hold` instead of `renew` for a
+login that can't be renewed. Asking again for the same computer
 goes on with the open move. The result is `{move_id, credential_id, to, state, code?}`:
 
 | `state` | Meaning |
 |---|---|
-| `moved` | The other computer renews the login. This is also the answer to a cancel that came too late. |
+| `moved` | The other computer holds the login. This is also the answer to a cancel that came too late. |
 | `moving` | On its way. `code` says why the last attempt didn't finish. The vault goes on by itself. |
 | `cancelled` | It stays here. |
 | `replaced` | A new sign-in took its place meanwhile, which stays here. |
@@ -12086,8 +12126,9 @@ goes on with the open move. The result is `{move_id, credential_id, to, state, c
 | `login_move_own_sharing_off`, `login_move_sharing_off` | permanent | This computer, or the other one, doesn't share its sign-ins. |
 | `vault_update_needed` | permanent | The other vault is too old. |
 | `home_unreachable`, `callosum_unavailable` | transient | The other computer, or Connected Devices, didn't answer. |
-| `login_not_movable` | permanent | Not a sign-in that this vault renews: a saved key, a GitHub App, or a sign-in that can't be renewed at all, such as a one-year Claude token, Devin or DigitalOcean. `message` says which. |
-| `manage_home_elsewhere` | permanent | Another computer renews it already. |
+| `login_not_movable` | permanent | Not a sign-in that can move: a saved key or a GitHub App. |
+| `needs_reauth` | auth_required | The sign-in is over, or the result of its last renewal is unknown. Sign in again first. |
+| `manage_home_elsewhere` | permanent | Another computer holds it already. |
 | `credential_moving` | transient | It is on its way to a different computer. |
 | `login_move_handles_exist` | permanent | Program handles read it. `drop_handles: true` ends them with the move. |
 | `login_move_not_found` | permanent | Nothing to cancel. |
@@ -12330,9 +12371,10 @@ No Cingulate call is made while it is open.
      access only to a plugin name that has enrolled; a plugin still asking to
      enroll gets its access with its enrollment card (`grant_requested`).
      `admin.op` does not run this last check.
-5. **Hold window.** An enrollment request is accepted only before the pending
-   enrollment's original expiry (created plus 15 minutes). One kept pending past
-   that by an earlier request is `enrollment_hold_exhausted`; nothing is stored.
+5. **Hold window.** A card about a pending enrollment is accepted until 12 hours after the
+   plugin asked, also after an earlier card that nobody answered. A plugin that earlier
+   cards kept pending longer than that is `enrollment_hold_exhausted`; nothing is stored,
+   and the plugin has to ask again.
 6. **Already live.** A grant whose row already exists answers at once with the
    op's result and no card: `{"grant_created":false,"already_granted":true}`,
    plus `"declared_covers":true` when a module's declared grants cover it. The
@@ -12345,8 +12387,9 @@ No Cingulate call is made while it is open.
 
 The transaction stores the request (card unfiled), its statement and an
 `access_request` audit row with the actor `operator_app:alfonso-desktop`. For an
-enrollment it moves the pending enrollment's expiry to the request's expiry if
-that is later; it never shortens it. The plugin keeps polling `auth.enroll_poll`
+enrollment it moves the pending enrollment's expiry to one hour after the request's
+expiry if that is later; it never shortens it. After a card that ran out, the desktop can
+therefore ask again with a new key while the plugin waits. The plugin keeps polling `auth.enroll_poll`
 unchanged.
 
 After the commit the vault files the card. When the filing call succeeds the

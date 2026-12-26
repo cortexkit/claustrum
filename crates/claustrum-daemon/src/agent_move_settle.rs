@@ -292,7 +292,9 @@ async fn settle(
     store: &Arc<EncryptedStore>,
     writes: &AgentAppWrites,
 ) -> Verdict {
-    match agent_move::settle(open, settlement, store, writes).await {
+    let settled = agent_move::settle(open, settlement, store, writes).await;
+    writes.announce_move();
+    match settled {
         Ok(true) => {
             let done = match settlement {
                 Settlement::Activate => "activated",

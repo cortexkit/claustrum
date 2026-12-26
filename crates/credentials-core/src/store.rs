@@ -149,9 +149,10 @@ const LOGIN_MOVES_SCHEMA_VERSION: u32 = 94;
 #[path = "store_login_moves.rs"]
 mod login_moves;
 pub use login_moves::{
-    check_movable, leaving_logins_read_only, login_move_message, IncomingLoginMove, LeavingLogin,
-    LoginMoveBody, LoginMoveOut, LoginMovePlan, LoginMoveRefusal, LoginMoveState, LoginMoveTake,
-    MovedFromHere, NewLoginMove, PastHome, PastHomes, LOGIN_MOVE_BODY_VERSION, MAX_PAST_HOMES,
+    check_movable, leaving_logins_read_only, login_has_ended, login_move_message,
+    IncomingLoginMove, LeavingLogin, LoginMoveBody, LoginMoveOut, LoginMovePlan, LoginMoveRefusal,
+    LoginMoveState, LoginMoveTake, MovedFromHere, NewLoginMove, PastHome, PastHomes,
+    LOGIN_MOVE_BODY_VERSION, MAX_PAST_HOMES,
 };
 #[cfg(test)]
 #[path = "store_login_moves_tests.rs"]
@@ -2245,7 +2246,7 @@ mod github_app_store;
 pub use github_app_store::{
     check_github_app_companion_id, is_github_app_companion_id, GitHubAppAttestation,
     GitHubAppCreation, GitHubAppForAgent, GitHubAppInstallMaterial, GitHubAppRelay,
-    GitHubAppRelayError, ListedGitHubApp, WebhookRotation,
+    GitHubAppRelayError, ListedGitHubApp, WaitingGitHubApp, WebhookRotation,
 };
 
 #[path = "store_installation_token.rs"]

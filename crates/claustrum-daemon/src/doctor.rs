@@ -385,7 +385,7 @@ fn inspect_store(uri: &str, mode: Mode, deadline: Instant) -> Result<Vec<Finding
 fn quick_check_failed() -> Finding {
     finding("store.corrupt", Severity::Error,
         "The Credential Vault's store failed its integrity check. Send a doctor report before changing anything, so no key is lost.", vec![])
-        .with_detail("Stop the vault before restoring a known-good copy from Backup and Restore or a disk backup. If this computer no longer has the master key for that copy, use your recovery key with ck auth recover after restoring it. A recovery key restores access to a backup; it does not repair damaged data.")
+        .with_detail("Stop the vault before you put back a good copy from a backup of your disk. If this computer no longer has the master key for that copy, use your recovery key with ck auth recover after restoring it. A recovery key restores access to a backup; it does not repair damaged data.")
         .expect("fixed detail")
         .with_commands(vec!["ck module stop claustrum".into()])
         .expect("fixed commands")

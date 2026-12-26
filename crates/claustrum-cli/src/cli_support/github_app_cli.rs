@@ -685,7 +685,7 @@ fn wait_for_install(
         );
     }
     Err(CliError::Io(format!(
-        "The App is saved and waiting for install. Re-run `{rerun}` to finish it."
+        "The App is saved and waiting for install. The running vault goes on looking for the installation for a week and then uses the bot by itself. Re-run `{rerun}` to check at once."
     )))
 }
 
@@ -1091,6 +1091,7 @@ mod tests {
         assert_eq!(error.exit_code(), std::process::ExitCode::from(1));
         let message = error.to_string();
         assert!(message.contains("App is saved") && message.contains("waiting for install"));
+        assert!(message.contains("The running vault goes on looking for the installation"));
         assert!(message.contains(&format!(
             "Re-run `ck auth github-app create --agent {AGENT}`"
         )));

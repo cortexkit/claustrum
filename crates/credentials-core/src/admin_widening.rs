@@ -78,7 +78,7 @@ pub enum WideningEffect {
     },
     /// Keep a key on this computer only and delete it from the other computers.
     KeepOnlyHere(String),
-    /// Another of the person's computers renews this login from now on.
+    /// Another of the person's computers holds this login from now on.
     MoveLogin {
         to: String,
         id: String,
@@ -263,7 +263,6 @@ fn classify(op: &AdminOpBody) -> Classification<'_> {
         | SyncClearCondition { .. }
         | OperatorSign { .. }
         | FederationSelfSet { .. }
-        | TransferSend { .. }
         | LoginMoveCancel { .. }
         | TransferResume { .. }
         | TransferReceive { .. }
@@ -355,6 +354,11 @@ fn classify(op: &AdminOpBody) -> Classification<'_> {
         GitHubAppCreateComplete { agent, .. } => {
             Always(item("Create a GitHub App for", &[agent], None))
         }
+        // The other computer gets the key itself and keeps it. A resume only delivers again
+        // what was approved here.
+        TransferSend {
+            credential_id, to, ..
+        } => Always(item("Give", &[to, "its own copy of"], Some(credential_id))),
         TransferAccept {
             transfer_id, from, ..
         } => Always(item("Accept key transfer", &[transfer_id, from], None)),
@@ -627,7 +631,16 @@ impl EncryptedStore {
         let result = self.store.with_read(|conn| {
             let plan = lookup::effects(self, conn, op, live);
             let display_names = lookup::display_names(conn, &plan);
-            Ok(plan.finish(&display_names, automations))
+            let mut plan = plan.finish(&display_names, automations);
+            // The effects name programs and a key, but the person chose a group.
+            if plan.summary.is_some() {
+                if let Some(question) = lookup::added_groups(conn, op).and_then(|(id, groups)| {
+                    summary::added_groups(id, &groups, &plan.effects, &display_names)
+                }) {
+                    plan.summary = Some(question);
+                }
+            }
+            Ok(plan)
         });
         result
             .unwrap_or_else(|_| lookup::unread_effects(op).finish(&Default::default(), automations))

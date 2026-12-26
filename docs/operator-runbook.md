@@ -985,10 +985,12 @@ limited GitHub tokens for the bot. After creation, the command opens GitHub's in
 page and waits for GitHub to confirm the installation. `--no-browser` prints
 the creation link and the install link without opening them. Choose **Only select repositories** when
 installing. The App is hidden from other modules until this step finishes;
-`ck auth list` shows it as **waiting for install**. If the command times out or
-is interrupted, re-run the same command for the same Fonso. It won't create a
-second App. It also records (or retries recording) the installed App as the
-Fonso's GitHub identity in Agents and Projects. A failure there does not undo the
+`ck auth list` shows it as **waiting for install**. The command waits five minutes. If you
+install the App later, the running vault notices it by itself: it looks every minute in the
+first hour after the creation, every ten minutes in the first day and every hour in the first
+week. After that it looks once at each start. To check at once, re-run the same command for the same Fonso. It won't create a
+second App. Both the vault and the command also record the installed App as the
+Fonso's GitHub identity in Agents and Projects, and try again if that isn't reachable. A failure there does not undo the
 installation.
 
 A new App can take the place of the Fonso's earlier one, for example after you removed
@@ -1450,6 +1452,11 @@ ck auth reclassify --from-registry                   # refill EMPTY sets from th
 ck auth reclassify --from-registry --force           # also replace differing non-empty sets
 ```
 
+The Alfonso desktop app can change a key's groups, too. Wherever it is done, at Careful and
+Locked a change that lets a program use a key it couldn't use before asks you to verify it's
+you. The question names the key and the group, for example
+`Add apikey:openai:work to the group "Embedding model keys"`. Taking a group away never asks.
+
 `reclassify --force` refuses if it would remove a category an active grant selects on. A
 category set an operator deliberately cleared is refilled by a later `reclassify`, so keep it
 empty by not rerunning reclassify, or clear it again afterward. With
@@ -1626,8 +1633,8 @@ an SSH key only.
 
 | When an admin operation widens | Operations |
 |---|---|
-| Never | Reads, status and previews; invalidating, logging out, removing credentials or remote copies, revoking handles or grants, denying or revoking enrollments, denying SSH use, deleting secrets and rejecting a transfer. Also enrollment labels, setting identity or plan, clearing conditions, operator signing, setting the federation self id, sending/resuming/receiving a transfer, preparing a GitHub App manifest, asking ahead for a new App, opening/retrying a relay slot and rotating the App webhook. Old prefix-grant create/revoke requests are refused before approval. |
-| Always | Creating a grant, approving or reissuing enrollment, minting a handle, creating a GitHub App (asked before GitHub opens), accepting a transfer, recovering the transfer key, adding a remote credential, granting member access and moving module secrets. |
+| Never | Reads, status and previews; invalidating, logging out, removing credentials or remote copies, revoking handles or grants, denying or revoking enrollments, denying SSH use, deleting secrets and rejecting a transfer. Also enrollment labels, setting identity or plan, clearing conditions, operator signing, setting the federation self id, resuming/receiving a transfer, preparing a GitHub App manifest, asking ahead for a new App, opening/retrying a relay slot and rotating the App webhook. Old prefix-grant create/revoke requests are refused before approval. |
+| Always | Creating a grant, approving or reissuing enrollment, minting a handle, creating a GitHub App (asked before GitHub opens), sending a key to another computer (`ck auth transfer send`), accepting a transfer, recovering the transfer key, adding a remote credential, granting member access and moving module secrets. |
 | When a switch changes | Turning on multi-host secrets, Basic sign-in, local-program secrets or desktop confirmation. Changing the phone gate or federation gate widens in **either** direction. Turning on the federation gate can activate stored member grants; the summary lists them as `may activate`. |
 | When the operation meets a condition | Reactivating a record that is not active; initializing a transfer key when none exists; adding an SSH target; putting a secret under a new name; setting secret home to a target other than this vault or unset. An invalid secret put or one using an existing name is refused without a confirmation. |
 | When a provider descriptor changes for a service with an active or needs-reauth key | Editing `auth_header`, `auth_scheme` or `fusiform_provider_id` (including clearing one), adding or replacing hosts, clearing all hosts, or removing a registration that has a descriptor. Removing hosts while leaving a nonempty subset, editing only category or route defaults, and removing a registration without a descriptor do not widen. |
@@ -1956,7 +1963,8 @@ Limits to know:
   [desktop confirmation](#desktop-confirmation) switch. Without one, the desktop gets `no_approver` and nothing
   is stored.
 - A request stays open **one hour**. A decline in the app refuses it; an unanswered
-  one expires. At most 16 requests are pending at a time. Approving an enrollment
+  one expires, and the desktop can ask again: the plugin's own request waits one more hour
+  after each card. Twelve hours after the plugin asked, it has to ask anew. At most 16 requests are pending at a time. Approving an enrollment
   gives the plugin at least 15 minutes to collect its token.
 
 Every request writes an `access_request` audit row with the actor
@@ -2591,7 +2599,7 @@ remain visible in history and can still be verified; no new rows use this value.
 | `transfer_reject` | Reject a pending transfer, or abandon an outgoing envelope after replacing its sender key. |
 | `login_move_out` | A sign-in began its way to another computer's vault; from here on this vault renews it no more. The actor is the person who asked. |
 | `login_move_in` | This vault took a sign-in from the vault named as actor, and renews it from here on. |
-| `login_moved` | A sign-in that left is now a copy; the actor is the vault that renews it. Also written when a store from before the move learned of it from that vault's list. |
+| `login_moved` | A sign-in that left is now a copy; the actor is the vault that holds it. Also written when a store from before the move learned of it from that vault's list. |
 | `login_move_cancel` | A move was stopped. On the vault that would have taken the sign-in, the row has no target, and a delivery of that move is refused from then on. |
 | `member_grant_create` | Grant `remote_read` or `transfer_deliver` to a member at its current pairing id. |
 | `member_grant_revoke` | Revoke a member grant. |
@@ -3615,17 +3623,17 @@ on the connected hub can be left in place. Seeing the same hub id again, or
 connecting through an older ck-bus that does not report a hub id, does not queue
 a re-seed.
 
-#### Let another computer renew a sign-in
+#### Move a sign-in to another computer
 
-Each sign-in is renewed by one computer, and the others get short-lived access from it.
-Before that computer goes away for a while, for example for a repair, let another one renew
+Each sign-in is held by one computer, which renews it, and the others get access from it.
+Before that computer goes away for a while, for example for a repair, let another one hold
 its sign-ins:
 
 ```sh
 ck auth move --all --to "Mac Studio"      # or --id <id> for one of them
 ```
 
-Run it on the computer that renews them now. To move them back, run it on the other one.
+Run it on the computer that holds them now. To move them back, run it on the other one.
 Nothing needs signing in again, and programs on both computers go on.
 
 It needs both computers on, connected in Connected Devices, and sharing their sign-ins with
@@ -3633,8 +3641,10 @@ each other. The command says what is missing. If programs read a sign-in with a
 [handle](#capability-handles), it lists the handles and stops. `--drop-handles` goes on and
 ends them. Grants stay on each computer as they are.
 
-A sign-in that can't be renewed doesn't move: a one-year Claude token, Devin, DigitalOcean, and
-some MCP servers. The command names it. Sign in to it on the other computer too.
+A sign-in that can't be renewed moves, too: a one-year Claude token, Devin, DigitalOcean, and
+some MCP servers. The other computer then has the token itself, so it works there while this
+one is off. The end date goes along, and the other computer warns before it. A sign-in that
+has ended needs a new sign-in before it can move.
 
 If the other computer doesn't answer in the middle, the vault keeps trying, also after a
 restart. `ck auth status` names the sign-in and says why it waits (`moving` with `--json`).
@@ -3652,7 +3662,10 @@ is a new sign-in, which the other computer can't disturb.
 **A backup from before a move** still has the old sign-in. As soon as the restored vault
 reads the other computer's list, it turns that sign-in into a copy. If it renews first, the
 provider may end the sign-in on both. So before you restore such a backup, stop the vault on
-the computer that has the sign-ins now, or be ready to sign in again.
+the computer that has the sign-ins now, or be ready to sign in again. This risk isn't there
+for a sign-in that can't be renewed: its token from the backup works, and using it on both
+computers ends nothing. The restored vault turns it into a copy all the same, and the copy
+works only while the other computer is on.
 
 #### Pause syncing saved keys and secrets
 
@@ -3816,7 +3829,8 @@ an existing transfer key. `ck auth secret phone-gate status` shows member mappin
 For a static credential, B's vault-sharing switch for A already lets A deliver a sealed key
 to B's queue. With the switch off, B grants A `transfer_deliver` without a selector. Sending
 and accepting a key remain manual. A runs
-`ck auth transfer send --id <id> --to <B>`. B inspects `ck auth transfer receive` and runs
+`ck auth transfer send --id <id> --to <B>`. At Careful, A asks you to verify it's you first:
+B gets the key itself and keeps it. B inspects `ck auth transfer receive` and runs
 `ck auth transfer accept <transfer-id> --from <A>` or `reject <transfer-id> --from <A>`.
 Nothing becomes a credential on B before accept. A uses
 `ck auth transfer send --resume <transfer-id>` after uncertainty or to learn acceptance;

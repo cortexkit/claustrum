@@ -4,6 +4,7 @@ use std::{
 };
 
 use credentials_core::store::agent_moves::BusyReason;
+use tokio::sync::Notify;
 
 enum Activity {
     Creating(usize),
@@ -21,12 +22,13 @@ struct Writes {
 
 /// Clones share the same locks.
 #[derive(Clone, Default)]
-pub(crate) struct AgentAppWrites(Arc<Mutex<Writes>>);
+pub(crate) struct AgentAppWrites(Arc<Mutex<Writes>>, Arc<Notify>);
 
 pub(crate) struct AppWrite {
     agents: Vec<String>,
     incoming_slug: bool,
     locks: Arc<Mutex<Writes>>,
+    changed: Arc<Notify>,
 }
 
 impl Drop for AppWrite {
@@ -44,10 +46,23 @@ impl Drop for AppWrite {
             }
             locked.agents.remove(agent);
         }
+        drop(locked);
+        self.changed.notify_one();
     }
 }
 
 impl AgentAppWrites {
+    /// Wait until this vault may have got an App: one was saved, or a Fonso moved. An
+    /// announcement that nobody waits for is kept for the next call.
+    pub(crate) async fn changed(&self) {
+        self.1.notified().await;
+    }
+
+    #[allow(dead_code)] // Only the daemon serves the calls that move a Fonso.
+    pub(crate) fn announce_move(&self) {
+        self.1.notify_one();
+    }
+
     #[allow(dead_code)]
     pub(crate) fn busy(&self, agent: &str) -> bool {
         matches!(
@@ -74,6 +89,7 @@ impl AgentAppWrites {
             agents: vec![agent.into()],
             incoming_slug: false,
             locks: Arc::clone(&self.0),
+            changed: Arc::clone(&self.1),
         })
     }
 
@@ -144,6 +160,7 @@ impl AgentAppWrites {
             agents,
             incoming_slug,
             locks: Arc::clone(&self.0),
+            changed: Arc::clone(&self.1),
         })
     }
 }

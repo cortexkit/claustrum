@@ -1,4 +1,4 @@
-//! `ck auth move`: let another of the person's computers renew a sign-in from now on.
+//! `ck auth move`: let another of the person's computers hold a sign-in from now on.
 //!
 //! The vault does the work and keeps trying after this command has ended. The command
 //! only says where each sign-in stands.
@@ -45,7 +45,7 @@ fn request(args: &[String]) -> Result<Request, CliError> {
     })
 }
 
-/// Every sign-in that this vault renews, or every one on its way for a cancel.
+/// Every sign-in that this vault holds, or every one on its way for a cancel.
 fn all_ids(global: &GlobalArgs, cancel: bool) -> Result<Vec<String>, CliError> {
     if cancel {
         let db = credentials_core::usable::open_store_read_only(&store_path(global))
@@ -86,8 +86,8 @@ fn answer_lines(answer: &Value, computer: &str) -> Vec<String> {
     let id = text("credential_id").escape_debug().to_string();
     let computer = computer.escape_debug();
     match text("state") {
-        "moved" => vec![format!("{id}: {computer} renews it from now on.")],
-        "cancelled" => vec![format!("{id}: stopped. This computer goes on renewing it.")],
+        "moved" => vec![format!("{id}: {computer} holds it from now on.")],
+        "cancelled" => vec![format!("{id}: stopped. This computer keeps it.")],
         "replaced" => vec![format!(
             "{id}: you signed in again meanwhile, so it stays on this computer."
         )],
@@ -135,7 +135,6 @@ pub fn cmd_move(global: &GlobalArgs, args: &[String]) -> Result<(), CliError> {
         drop_handles,
     } = request(args)?;
     let as_json = has_flag(args, "--json");
-    let all = id.is_none();
     let ids = match id {
         Some(id) => vec![id],
         None => all_ids(global, to.is_none())?,
@@ -173,9 +172,7 @@ pub fn cmd_move(global: &GlobalArgs, args: &[String]) -> Result<(), CliError> {
         let Some((code, class, text)) = refusal(&message) else {
             return Err(CliError::RouteRefused(message));
         };
-        // `--all` means every sign-in that can move. One that can't is named, because the
-        // person has to sign in to it on the other computer, but the command worked.
-        refused |= !(all && code == "login_not_movable");
+        refused = true;
         answers.push(json!({
             "credential_id": id,
             "error": { "code": code, "class": class, "message": text },
@@ -265,11 +262,11 @@ mod tests {
         let answer = |state: &str| json!({"credential_id": "oauth:work", "state": state});
         assert_eq!(
             answer_lines(&answer("moved"), "Mac Studio"),
-            ["oauth:work: Mac Studio renews it from now on."]
+            ["oauth:work: Mac Studio holds it from now on."]
         );
         assert_eq!(
             answer_lines(&answer("cancelled"), "x"),
-            ["oauth:work: stopped. This computer goes on renewing it."]
+            ["oauth:work: stopped. This computer keeps it."]
         );
         let mut open = answer("moving");
         open["code"] = json!("home_unreachable");

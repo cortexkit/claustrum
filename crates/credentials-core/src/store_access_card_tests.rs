@@ -2,6 +2,7 @@ use base64::prelude::{Engine, BASE64_URL_SAFE_NO_PAD};
 use serde_json::Value;
 
 use super::*;
+use crate::enrollment::ENROLLMENT_PENDING_TTL_MS;
 use crate::federation::SELF_MEMBER_SETTING;
 use crate::store::taxonomy_tests::rig;
 use crate::store::{AccessRequestOutcome, SECRET_HOME_SETTING};
@@ -544,7 +545,10 @@ fn sweep_expires_open_and_unfiled_requests_without_shortening_the_enrollment_hol
         "withdraw_owed",
         Some("card-A"),
     );
-    assert_eq!(enrollment_expiry(&store, &enrollment_id), Some(now));
+    assert_eq!(
+        enrollment_expiry(&store, &enrollment_id),
+        Some(now + ENROLLMENT_PENDING_TTL_MS)
+    );
     store
         .record_access_filing(&unfiled.request_id, "card-B", || now)
         .unwrap();
@@ -573,7 +577,7 @@ fn terminal_access_requests_and_extra_cards_are_pruned_at_twenty_four_hours() {
         .unwrap();
     assert_eq!(
         enrollment_expiry(&store, &enrollment_id),
-        Some(filing.expires_at_ms)
+        Some(filing.expires_at_ms + ENROLLMENT_PENDING_TTL_MS)
     );
     store
         .record_access_filing(id, "card-B", || decided_at + 1)

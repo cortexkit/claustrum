@@ -164,6 +164,14 @@ pub struct GitHubAppForAgent {
     pub pending: bool,
 }
 
+/// An App that waits for a person to install it at GitHub.
+#[derive(Clone, Debug, Eq, Hash, PartialEq)]
+pub struct WaitingGitHubApp {
+    pub id: String,
+    pub agent: String,
+    pub created_at_ms: i64,
+}
+
 pub struct GitHubAppInstallMaterial {
     pub id: String,
     pub slug: String,
@@ -354,6 +362,26 @@ impl EncryptedStore {
                 [app_id.to_string()],
                 |row| row.get(0),
             )
+        })?)
+    }
+
+    /// The Apps this vault created whose installation it hasn't seen yet.
+    pub fn github_apps_waiting_for_install(&self) -> Result<Vec<WaitingGitHubApp>, StoreOpError> {
+        Ok(self.store.with_read(|conn| {
+            conn.prepare(
+                "SELECT credential_id, github_app_agent, COALESCE(github_app_created_at_ms, 0) \
+                   FROM credentials WHERE github_app_install_pending = 1 \
+                    AND github_app_agent IS NOT NULL AND state IN ('active', 'needs_reauth') \
+                  ORDER BY credential_id",
+            )?
+            .query_map([], |row| {
+                Ok(WaitingGitHubApp {
+                    id: row.get(0)?,
+                    agent: row.get(1)?,
+                    created_at_ms: row.get(2)?,
+                })
+            })?
+            .collect()
         })?)
     }
 

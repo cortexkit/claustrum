@@ -262,12 +262,24 @@ impl Net {
 
     /// The first vault has the login, and every other one an automatic copy of it.
     pub(crate) fn with_login(names: &[char]) -> Self {
+        Self::with_record(names, &login("refresh-0", wall() + HOUR_MS))
+    }
+
+    /// The same with a one-year Claude token, which no vault can renew.
+    pub(crate) fn with_token(names: &[char]) -> Self {
+        let mut token = login("", wall() + 300 * 24 * HOUR_MS);
+        token.refresh_adapter = Some("anthropic".into());
+        Self::with_record(names, &token)
+    }
+
+    fn with_record(names: &[char], record: &VaultRecord) -> Self {
         let net = Self::new(names);
         let first = net.vault(names[0]);
-        first
-            .store()
-            .create(ID, &login("refresh-0", wall() + HOUR_MS))
-            .unwrap();
+        first.store().create(ID, record).unwrap();
+        let copy = RemoteWatchRow {
+            refresh_adapter: record.refresh_adapter.clone(),
+            ..copy_row(ID, 1)
+        };
         first
             .store()
             .set_categories_audited(
@@ -283,7 +295,7 @@ impl Net {
                 .remote_watch_apply_audited(
                     &member(names[0]),
                     PAIR,
-                    &[copy_row(ID, 1)],
+                    std::slice::from_ref(&copy),
                     RemoteWatchApplyMode::InsertOnly,
                     &[],
                 )
@@ -364,7 +376,10 @@ impl Net {
         let store = Arc::new(store);
         let engine = Arc::new(RefreshEngine::new(
             Arc::clone(&store),
-            vec![Arc::new(StubAdapter(Arc::clone(&self.provider)))],
+            vec![
+                Arc::new(StubAdapter(Arc::clone(&self.provider))),
+                Arc::new(credentials_core::refresh_adapters::anthropic::AnthropicAdapter::new()),
+            ],
             Arc::new(FixtureTransport::new(vec![])),
         ));
         let own = member(name);
@@ -376,7 +391,10 @@ impl Net {
         );
         let moves = Arc::new(LoginMoves::new(Arc::clone(&engine)));
         assert!(moves.attach_route_stub(self.routes(&own)));
-        let reader = Arc::new(RemoteReader::new(store, ["stub".to_owned()]));
+        let reader = Arc::new(RemoteReader::new(
+            store,
+            ["stub".to_owned(), "anthropic".to_owned()],
+        ));
         assert!(reader.attach_route_stub(self.routes(&own)));
         self.vaults.lock().unwrap().insert(
             own.clone(),
@@ -903,6 +921,40 @@ async fn a_move_counts_as_unsent_only_after_a_refusal_that_proves_it() {
     }
     let (_, progress) = a.moves.cancel(ID, "operator", budget()).await.unwrap();
     assert_eq!(progress, LoginMoveProgress::Moved);
+}
+
+/// The point of moving a one-year token: the new home works while the old one is off.
+#[tokio::test]
+async fn a_login_that_no_vault_can_renew_works_at_the_new_home_alone() {
+    let net = Net::with_token(&['a', 'b']);
+    let (a, b) = (net.vault('a'), net.vault('b'));
+    let token = a.read().await.unwrap();
+    assert_eq!(b.read().await.unwrap(), token, "the copy asks the old home");
+
+    let plan = a.moves.prepare(ID, &b.member, budget()).await.unwrap();
+    a.begin(&plan).await;
+    net.fail_next(OP_LOGIN_MOVE_TAKE, [Fault::LoseAnswer]);
+    let progress = a.moves.attempt(&plan.move_id, budget()).await;
+    assert_eq!(progress, open("home_unreachable"));
+    assert_eq!(a.read().await.unwrap(), token, "still served on its way");
+    let progress = a.moves.attempt(&plan.move_id, budget()).await;
+    assert_eq!(progress, LoginMoveProgress::Moved);
+
+    let held = b.store().get(ID).unwrap();
+    assert_eq!(held.payload.expose(), token.as_bytes());
+    assert_eq!(a.read().await.unwrap(), token, "the copy asks the new home");
+    // No call leaves the new home for this: the old one could be switched off.
+    let calls = net.calls.lock().unwrap().len();
+    assert_eq!(b.read().await.unwrap(), token);
+    assert_eq!(net.calls.lock().unwrap().len(), calls);
+    assert_eq!(net.provider.lock().unwrap().exchanges, 0);
+
+    let back = b.moves.prepare(ID, &a.member, budget()).await.unwrap();
+    b.begin(&back).await;
+    let progress = b.moves.attempt(&back.move_id, budget()).await;
+    assert_eq!(progress, LoginMoveProgress::Moved);
+    assert!(a.store().remote_record(ID).unwrap().is_none());
+    assert_eq!(a.read().await.unwrap(), token);
 }
 
 #[tokio::test]

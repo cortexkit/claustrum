@@ -91,6 +91,33 @@ pub(super) fn deposit_tombstone(
     ).optional()
 }
 
+/// The reply to a stored key. The phone can't ask about voice and media, so it must be able
+/// to say that the key was left out of that group.
+fn stored_reply(id: &str, incarnation: &str, media_dropped: bool) -> Value {
+    let mut reply = json!({"id":id,"incarnation":incarnation});
+    if media_dropped {
+        reply["media_dropped"] = json!(true);
+    }
+    reply
+}
+
+/// Whether a key whose provider belongs in the voice-and-media group isn't in it. For a
+/// resent deposit, right after the first one, this means the safety setting left it out.
+fn lacks_media_group(
+    conn: &rusqlite::Connection,
+    id: &str,
+    defaults: &[CredentialCategory],
+) -> rusqlite::Result<bool> {
+    if !defaults.contains(&CredentialCategory::MediaProvider) {
+        return Ok(false);
+    }
+    conn.query_row(
+        "SELECT NOT EXISTS(SELECT 1 FROM credential_categories WHERE credential_id=?1 AND category=?2)",
+        [id, CredentialCategory::MediaProvider.as_str()],
+        |row| row.get(0),
+    )
+}
+
 fn permanent(code: &str) -> Value {
     json!({"error":{"code":code,"class":"permanent"}})
 }
@@ -214,11 +241,16 @@ impl EncryptedStore {
                 rusqlite::params![tombstone.target, tombstone.incarnation],
                 |r| r.get(0),
             )?;
-            return Ok(if live {
-                Ok(json!({"id":tombstone.target,"incarnation":tombstone.incarnation}))
-            } else {
-                Err(SecretError::DepositConflict)
-            });
+            if !live {
+                return Ok(Err(SecretError::DepositConflict));
+            }
+            let (_, _, defaults) = request.provider.metadata();
+            let media_dropped = lacks_media_group(tx, &tombstone.target, defaults)?;
+            return Ok(Ok(stored_reply(
+                &tombstone.target,
+                &tombstone.incarnation,
+                media_dropped,
+            )));
         }
         if d.member_id != member {
             return Ok(Err(SecretError::NotFound));
@@ -265,7 +297,8 @@ impl EncryptedStore {
             .collect::<Vec<_>>();
         categories.sort_unstable();
         categories.dedup();
-        crate::settings::MediaKeysForNewKeys::filter_defaults(tx, &mut categories, None)?;
+        let media_dropped =
+            crate::settings::MediaKeysForNewKeys::filter_defaults(tx, &mut categories, None)?;
         match self.insert_prepared_record_in_tx(tx, &id, &record, now, Some(&categories))? {
             Ok(()) => {}
             Err(StoreOpError::AlreadyExists) => return Ok(Ok(permanent("exists"))),
@@ -311,7 +344,7 @@ impl EncryptedStore {
         if let Some(reference) = d.connect_ref.as_deref() {
             self.bind_created_flow_entry_in_tx(tx, request.catalog, &id, reference, &actor)?;
         }
-        Ok(Ok(json!({"id":id,"incarnation":incarnation})))
+        Ok(Ok(stored_reply(&id, &incarnation, media_dropped)))
     }
 }
 
@@ -320,7 +353,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn media_phone_deposit_uses_recorded_choice_with_no_wire_change() {
+    fn media_phone_deposit_uses_the_recorded_choice_and_says_when_the_group_was_left_out() {
         use crate::settings::{MediaKeysForNewKeys, SafetySettings};
         use crate::store::sync_local::tests::{count, item_meta, item_value, stop_audit};
         const FINGERPRINT: &str = "00000000000000000000000000000011";
@@ -387,10 +420,14 @@ mod tests {
             assert_eq!(count(&store, "sync_credential_labels"), 0);
             stop_audit(&store, false);
             let reply = write().unwrap().unwrap();
-            assert_eq!(
-                reply,
-                json!({"id":id,"incarnation":store.credential_incarnation(&id).unwrap()})
-            );
+            let mut stored =
+                json!({"id":id,"incarnation":store.credential_incarnation(&id).unwrap()});
+            if setting == MediaKeysForNewKeys::Ask {
+                stored["media_dropped"] = json!(true);
+            }
+            assert_eq!(reply, stored);
+            // The phone sends the same deposit again when the answer got lost.
+            assert_eq!(write().unwrap().unwrap(), stored);
             assert_eq!(store.categories(&id).unwrap(), expected);
             assert_eq!(item_meta(&store, name).unwrap().1, 1);
             let value = item_value(&store, name);
@@ -408,6 +445,36 @@ mod tests {
                 .with_raw_writer_mut(|conn| conn.execute_batch("PRAGMA foreign_keys = ON"))
                 .unwrap();
         }
+    }
+
+    #[test]
+    fn a_phone_key_without_a_media_group_never_reports_one_as_left_out() {
+        let (_root, store) = crate::store::taxonomy_tests::rig("phone-no-media", 58);
+        store
+            .create(
+                "apikey:voyage",
+                &VaultRecord::new_static(CredentialKind::ApiKey, "api_key", b"x".to_vec(), None),
+            )
+            .unwrap();
+        store
+            .with_raw_conn(|conn| {
+                assert!(!lacks_media_group(
+                    conn,
+                    "apikey:voyage",
+                    &[CredentialCategory::EmbeddingProvider]
+                )?);
+                assert!(lacks_media_group(
+                    conn,
+                    "apikey:voyage",
+                    &[CredentialCategory::MediaProvider]
+                )?);
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(
+            stored_reply("apikey:voyage", "incarnation", false),
+            json!({"id":"apikey:voyage","incarnation":"incarnation"})
+        );
     }
 
     #[test]

@@ -1368,7 +1368,15 @@ async fn feed_cases(s: &mut Samples, v: &Vault, cards: &HashMap<&'static str, Va
 /// The enrollment hold window and the request's one-hour lifetime.
 async fn timing_cases(s: &mut Samples, v: &Vault) {
     let rig = &v.rig;
-    let held = pending(rig, "held", "sample-held", None, None, NOW - 14 * MINUTE);
+    // Earlier cards have kept the plugin's request open until its last minute.
+    let asked = NOW + MINUTE - credentials_core::enrollment::ENROLLMENT_CARD_LIMIT_MS;
+    let held = pending(rig, "held", "sample-held", None, None, asked);
+    rig.db()
+        .execute(
+            "UPDATE pending_enrollments SET expires_at_ms = ?1 WHERE request_id = ?2",
+            rusqlite::params![NOW + HOUR, held],
+        )
+        .unwrap();
     let op = enroll_op(&held, "sample-held");
     s.desktop(
         rig,

@@ -311,8 +311,8 @@ fn every_admin_variant_matches_the_widening_table() {
         .unwrap();
     put_secret(&store, MARKED_SECRET, true);
     let rows = [
-        (WideningClass::Never, "status approval_preview signing_public_key policy_root_show module_secret_list remote_list member_list invalidate logout remove revoke_handle revoke_handle_by_hash revoke_all_handles grant_revoke_v2 enroll_deny enroll_revoke ssh_key_agent_deny secret_delete module_secret_delete secret_revoke_grant remote_remove member_revoke transfer_reject enroll_label set_identity set_plan clear_condition lost_login_drop operator_sign federation_self_set transfer_send login_move_cancel transfer_resume transfer_receive github_app_manifest_prepare github_app_install_check github_app_create_approve github_app_relay_slot_open github_app_relay_retry github_app_webhook_rotate grant_create grant_revoke"),
-        (WideningClass::Always, "grant_create_v2 enroll_approve enroll_reissue mint_handle approval github_app_create_complete transfer_accept transfer_recover login_move remote_add member_grant module_secret_move set_charge_basis"),
+        (WideningClass::Never, "status approval_preview signing_public_key policy_root_show module_secret_list remote_list member_list invalidate logout remove revoke_handle revoke_handle_by_hash revoke_all_handles grant_revoke_v2 enroll_deny enroll_revoke ssh_key_agent_deny secret_delete module_secret_delete secret_revoke_grant remote_remove member_revoke transfer_reject enroll_label set_identity set_plan clear_condition lost_login_drop operator_sign federation_self_set login_move_cancel transfer_resume transfer_receive github_app_manifest_prepare github_app_install_check github_app_create_approve github_app_relay_slot_open github_app_relay_retry github_app_webhook_rotate grant_create grant_revoke"),
+        (WideningClass::Always, "grant_create_v2 enroll_approve enroll_reissue mint_handle approval github_app_create_complete transfer_send transfer_accept transfer_recover login_move remote_add member_grant module_secret_move set_charge_basis"),
         (WideningClass::Conditional, "reactivate secret_multi_host_set secret_basic_auth_set secret_local_programs_set secret_desktop_confirm_set secret_phone_gate_set federation_gate_set transfer_init provider_set provider_remove ssh_key_agent_allow secret_put secret_home_set secret_set_this_computer_only"),
         (WideningClass::Reach, "store store_with_categories store_with_media_choice store_with_identity_policy gateway_create set_category set_providers reclassify"),
         (WideningClass::Never, "recovery.passkey_phone_request recovery.passkey_phone_status"),
@@ -1017,6 +1017,74 @@ fn incomplete_inventory_does_not_replace_known_reach_or_approve_a_new_reader() {
         BTreeSet::from([reader("another-reader", CUSTOM)])
     );
     assert!(rechecked.contains(&fallback));
+}
+
+#[test]
+fn giving_a_key_groups_asks_with_the_names_of_the_new_groups_only() {
+    let (_dir, store) = rig();
+    store.create(CUSTOM, &api_record()).unwrap();
+    grant(
+        &store,
+        "searcher",
+        SelectorKind::Category,
+        "embedding-provider",
+    );
+    let set = |mode: &str, groups: &[&str]| {
+        op(
+            "set_category",
+            json!({"credential_id":CUSTOM,"mode":mode,"categories":groups}),
+        )
+    };
+    let question = |change: &AdminOpBody| store.plan_admin_widening(change, &[]).summary;
+
+    assert_eq!(
+        question(&set("add", &["embedding-provider"])).as_deref(),
+        Some(
+            format!(
+                "Add {CUSTOM} to the group \"Embedding model keys\". \
+                 reserved:searcher can then read it"
+            )
+            .as_str()
+        )
+    );
+    grant(&store, "second", SelectorKind::Category, "team-search");
+    assert_eq!(
+        question(&set("add", &["team-search", "embedding-provider"])).as_deref(),
+        Some(
+            format!(
+                "Add {CUSTOM} to the groups \"Embedding model keys\" and \"team-search\". \
+                 2 programs can then read it"
+            )
+            .as_str()
+        )
+    );
+    // No program may use this group, so the change gives nobody anything.
+    assert_eq!(question(&set("add", &["web-search"])), None);
+    assert_eq!(question(&set("remove", &["embedding-provider"])), None);
+
+    // A question that doesn't fit on the prompt falls back to the general wording.
+    let long = "g".repeat(31);
+    let names: Vec<String> = (0..6).map(|n| format!("{long}{n}")).collect();
+    for name in &names {
+        grant(&store, "searcher", SelectorKind::Category, name);
+    }
+    let names: Vec<&str> = names.iter().map(String::as_str).collect();
+    assert_eq!(
+        question(&set("add", &names)).as_deref(),
+        Some(format!("Let reserved:searcher read {CUSTOM}").as_str())
+    );
+}
+
+#[test]
+fn sending_a_key_to_another_computer_asks_and_resuming_a_send_does_not() {
+    let (_dir, store) = rig();
+    let send = op("transfer_send", json!({"credential_id":CUSTOM,"to":MEMBER}));
+    assert_eq!(
+        store.plan_admin_widening(&send, &[]).summary.as_deref(),
+        Some(format!("Give {MEMBER} its own copy of {CUSTOM}").as_str())
+    );
+    let resume = op("transfer_resume", json!({"transfer_id":"fixture"}));
+    assert!(store.plan_admin_widening(&resume, &[]).effects.is_empty());
 }
 
 fn provider_set(hosts: &[&str], fusiform: Option<&str>, categories: &[&str]) -> AdminOpBody {

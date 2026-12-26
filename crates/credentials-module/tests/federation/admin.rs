@@ -1955,6 +1955,8 @@ fn the_manifest_shows_no_read_surface_op_can_trigger_a_send() {
         "github_app_identity.rs", // Sends identities to Agents and Projects only.
         "github_app_identity_tests.rs",
         "agent_residence.rs",
+        "github_app_install_watch.rs", // Asks GitHub, tells Agents and Projects only.
+        "github_app_install_watch_tests.rs",
         "github_app_present.rs",
         "github_app_present_tests.rs",
         "github_installations.rs",

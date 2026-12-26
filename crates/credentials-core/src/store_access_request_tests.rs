@@ -487,61 +487,82 @@ fn access_request_enroll_refuses_live_name_before_existing_grants() {
 }
 
 #[test]
-fn access_request_enrollment_hold_stops_at_original_expiry_without_shortening_the_hold() {
-    let (_root, store) = rig("access-enroll-hold", 165);
+fn a_plugin_request_outlives_its_card_so_the_desktop_can_ask_again() {
+    const HOUR: i64 = 3_600_000;
+    let (_root, store) = rig("access-enroll-again", 165);
     enable_desktop_confirm(&store);
     let held = propose(&store, "held", None);
     let unheld = propose(&store, "unheld", None);
-    let original_expiry = NOW + 900_000;
     let op = enrollment_op(&held, "held", false);
-    let first = filing(
-        store
-            .request_access(KEY, &op, || original_expiry - 1)
-            .unwrap(),
+
+    // Somebody sees the plugin only at the end of its hour, and then nobody answers.
+    let last_moment = NOW + HOUR - 1;
+    let first = filing(store.request_access(KEY, &op, || last_moment).unwrap());
+    assert_eq!(first.expires_at_ms, last_moment + HOUR);
+    assert_eq!(
+        enrollment_expiry(&store, &held),
+        ("pending".to_owned(), first.expires_at_ms + HOUR)
     );
-    let expected_expiry = original_expiry - 1 + 3_600_000;
-    assert_eq!(first.expires_at_ms, expected_expiry);
-    let changed_name = enrollment_op(&held, "renamed", false);
     error(
         store
-            .request_access(OTHER_KEY, &changed_name, || original_expiry - 1)
+            .request_access(OTHER_KEY, &op, || first.expires_at_ms - 1)
             .unwrap(),
         "access_request_pending",
         "permanent",
     );
-    store
-        .with_raw_conn(|conn| {
-            conn.execute(
-                "UPDATE access_requests SET state = 'refused', card_state = 'closed'",
-                [],
-            )
-        })
-        .unwrap();
-    error(
+    let second = filing(
         store
-            .request_access(OTHER_KEY, &op, || original_expiry)
+            .request_access(OTHER_KEY, &op, || first.expires_at_ms)
             .unwrap(),
-        "enrollment_hold_exhausted",
-        "permanent",
     );
+    assert_ne!(second.request_id, first.request_id);
+    assert_eq!(
+        enrollment_expiry(&store, &held),
+        ("pending".to_owned(), second.expires_at_ms + HOUR)
+    );
+
     error(
         store
-            .request_access(OTHER_KEY, &enrollment_op(&unheld, "unheld", false), || {
-                original_expiry
-            })
+            .request_access(
+                "access-key-unheld",
+                &enrollment_op(&unheld, "unheld", false),
+                || NOW + HOUR,
+            )
             .unwrap(),
         "not_found",
         "permanent",
     );
-    assert_eq!(request_count(&store), 1);
-    assert_eq!(
-        enrollment_expiry(&store, &held),
-        ("pending".to_owned(), expected_expiry)
+}
+
+#[test]
+fn a_card_about_a_plugin_can_be_filed_just_under_twelve_hours_after_it_asked() {
+    let limit = NOW + 12 * 3_600_000;
+    assert_eq!(limit, NOW + ENROLLMENT_CARD_LIMIT_MS);
+    let (_root, store) = rig("access-enroll-limit", 165);
+    enable_desktop_confirm(&store);
+    let pending = propose(&store, "held", None);
+    let op = enrollment_op(&pending, "held", false);
+    // Earlier cards have kept the request open.
+    let held_until = limit + 1;
+    store
+        .with_raw_conn(|conn| {
+            conn.execute(
+                "UPDATE pending_enrollments SET expires_at_ms = ?1 WHERE request_id = ?2",
+                params![held_until, pending],
+            )
+        })
+        .unwrap();
+    error(
+        store.request_access(KEY, &op, || limit).unwrap(),
+        "enrollment_hold_exhausted",
+        "permanent",
     );
+    assert_eq!(request_count(&store), 0);
     assert_eq!(
-        enrollment_expiry(&store, &unheld),
-        ("pending".to_owned(), original_expiry)
+        enrollment_expiry(&store, &pending),
+        ("pending".to_owned(), held_until)
     );
+    filing(store.request_access(KEY, &op, || limit - 1).unwrap());
 }
 
 #[test]
@@ -889,7 +910,7 @@ fn access_request_audit_fault_rolls_back_the_row_and_enrollment_hold() {
     store
         .with_raw_conn(|conn| conn.execute_batch("DROP TRIGGER refuse_access_request"))
         .unwrap();
-    let held = NOW + 3_600_000 + 1;
+    let held = NOW + 7_200_000 + 1;
     store
         .with_raw_conn(|conn| {
             conn.execute(
@@ -899,7 +920,7 @@ fn access_request_audit_fault_rolls_back_the_row_and_enrollment_hold() {
         })
         .unwrap();
     let file = filing(store.request_access(KEY, &op, || NOW).unwrap());
-    assert_eq!(file.expires_at_ms, held - 1);
+    assert_eq!(file.expires_at_ms, NOW + 3_600_000);
     assert_eq!(
         enrollment_expiry(&store, &pending),
         ("pending".to_owned(), held)

@@ -8,17 +8,23 @@ use crate::federation::login_move::{
 };
 use crate::manage_phone::{ComputerNames, Fill, Sentence};
 use credentials_core::federation::valid_member_id;
+use credentials_core::refresh_adapters::{record_renewal, Renewal};
 use credentials_core::store::{login_move_message, LoginMoveOut, NewLoginMove};
 use serde_json::{json, Value};
 
-/// "Let Mac Studio renew the sign-in claude-work from now on?"
-fn question(id: &str, computer: Option<&str>) -> String {
+/// "Let Mac Studio renew the sign-in claude-work from now on?", or "hold" for a login that
+/// no vault can renew.
+fn question(id: &str, computer: Option<&str>, renews: bool) -> String {
     let sentence = Sentence::default().words("Let ");
     match computer {
         Some(name) => sentence.name(Fill::Computer, name),
         None => sentence.words("another computer"),
     }
-    .words(" renew the sign-in ")
+    .words(if renews {
+        " renew the sign-in "
+    } else {
+        " hold the sign-in "
+    })
     .name(Fill::Row, id.strip_prefix("oauth:").unwrap_or(id))
     .words(" from now on?")
     .fit()
@@ -144,7 +150,17 @@ impl AdminSurface {
         let to = named_computer(&to, &names)?;
         moves.check_handles(&credential_id, drop_handles)?;
         moves.prepare(&credential_id, &to, budget).await?;
-        let question = question(&credential_id, names.name(&to));
+        let renews = self
+            .engine
+            .store()
+            .get(&credential_id)
+            .map_or(true, |login| {
+                !matches!(
+                    record_renewal(&login),
+                    Some(Renewal::SignInAgainAt(_) | Renewal::UntilReported(_))
+                )
+            });
+        let question = question(&credential_id, names.name(&to), renews);
         Ok((
             AdminOpBody::LoginMove {
                 v,

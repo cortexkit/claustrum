@@ -1019,18 +1019,29 @@ impl RefreshEngine {
     /// Answer a read of a login that is on its way to another vault. Only that vault may
     /// renew it now, so this one serves the access token it has until the token ends. A
     /// read that needs a newer one is told to come back.
+    ///
+    /// There is no newer token of a login that no vault can renew. Its token is served as at
+    /// home: until the login is over, whatever the read asked for.
     fn serve_leaving(
         &self,
         read: crate::store::StoredRead,
         min_ttl_ms: Option<i64>,
         renew: RenewWhen,
     ) -> Result<GetWithRefreshStatus, EngineError> {
-        let usable = renew != RenewWhen::Forced
-            && !read.mark.pending
-            && !self.is_below_min_ttl(&read.record, min_ttl_ms)
+        let now_ms = self.expiry_clock_ms();
+        let fresh_enough = |oauth: &crate::oauth::OAuthCredential| match self.renewal(&read.record)
+        {
+            Some(Renewal::SignInAgainAt(end)) => now_ms < end,
+            Some(Renewal::UntilReported(_)) => true,
+            Some(Renewal::Renewable) | None => {
+                renew != RenewWhen::Forced
+                    && !self.is_below_min_ttl(&read.record, min_ttl_ms)
+                    && !oauth.is_access_expired(now_ms, 0)
+            }
+        };
+        let usable = !read.mark.pending
             && read.record.oauth.as_ref().is_some_and(|oauth| {
-                !oauth.access_token.expose().is_empty()
-                    && !oauth.is_access_expired(self.expiry_clock_ms(), 0)
+                !oauth.access_token.expose().is_empty() && fresh_enough(oauth)
             });
         if !usable {
             return Err(StoreOpError::CredentialMoving.into());
@@ -1045,7 +1056,7 @@ impl RefreshEngine {
         })
     }
 
-    /// Whether this vault can renew a login of this kind.
+    /// Whether this vault has the provider of a login of this kind.
     pub fn knows_adapter(&self, name: &str) -> bool {
         self.adapters.contains_key(name)
     }
@@ -1565,6 +1576,11 @@ impl RefreshEngine {
         credential_id: &str,
     ) -> tokio::sync::OwnedMutexGuard<()> {
         self.inflight_lock(credential_id).lock_owned().await
+    }
+
+    /// The same lock for work that can be done later: `None` if anyone has it now.
+    pub fn try_admin_lock(&self, credential_id: &str) -> Option<tokio::sync::OwnedMutexGuard<()>> {
+        self.inflight_lock(credential_id).try_lock_owned().ok()
     }
 
     /// Look up or create the single-flight lock for a credential.

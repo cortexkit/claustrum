@@ -814,7 +814,7 @@ pub enum AdminOpBody {
     #[serde(rename = "admin.transfer_resume")]
     TransferResume { v: u32, transfer_id: String },
     /// `ck auth move --id <login> --to <computer>`: let another of the person's computers
-    /// renew a login from now on. Daemon-only: the two vaults talk to each other. `to` is
+    /// hold a login from now on. Daemon-only: the two vaults talk to each other. `to` is
     /// a member id, or a computer's name, which the daemon replaces by the member id
     /// before the person is asked. Asking again for the same way goes on with it.
     #[serde(rename = "admin.login_move")]

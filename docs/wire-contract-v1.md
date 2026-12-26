@@ -6290,7 +6290,7 @@ computer has no secret for; it is omitted when there are none. Until `catch_up.c
 is true, every `fleet_grants` is empty and `ssh_keys` and `other_computers` are absent.
 
 `<grant>` is `{grant_id, holder, duration, expires_at_ms?, record_digest?, methods?,
-local_use?, last_use_ms?, state, removing?}`. `grant_id` is the record id (32 lowercase hex) of a
+local_use?, last_use_ms?, sign_in?, state, removing?}`. `grant_id` is the record id (32 lowercase hex) of a
 record-backed grant, or a local grant's local id. `holder` is `{kind: "agent", agent_id,
 workers}` or `{kind: "flow", flow_id, version, install_id}`; a local grant's `agent_id`
 is `null` when it names no agent, and its `workers` is `false`. `duration` is `once`,
@@ -6299,6 +6299,8 @@ the grant has an end time. `record_digest`, present on record-backed grants only
 SHA-256 of the signed record, which holds no secret value. `methods` is an API key's
 flow-grant methods, `local_use` a local-program grant's `{program, use, target}`, and
 `last_use_ms` appears on this computer's own grants after their first served call.
+`sign_in: true` marks a login's grant that also covers [pressing the website's sign-in
+button](#signing-in-with-a-saved-login); it is absent on every other grant, never `false`.
 
 On this computer's own grants `state` is `live` (it serves), `held` (accepted but
 waiting: the secret changed incarnation or destination, the fleet is
@@ -6546,6 +6548,10 @@ seed. The seed itself never leaves the vault.
 {"status":"released","kind":"site_login","username":"alice","password":"correct horse","totp":"123456"}
 ```
 
+In fleet mode this reply also has `"sign_in": true` when the person's yes covers pressing the
+website's sign-in button; see [below](#signing-in-with-a-saved-login). It is absent otherwise,
+never `false`.
+
 In forwarded mode, when no live grant covers the call: `{status: "approval_required", request_id,
 statement_b64url, expires_at_ms}`. The sender shows nothing from it to the model; the
 statement goes to the approval card, and the sender retries `secret.use` after the phone
@@ -6600,6 +6606,53 @@ declined. The refusal carries no time to wait. Within those 60 seconds it has
 `reserved:cerebellum` only, on `secret.use` and `secret.ssh_sign`. Past the limits there is
 no `reason`. A vault in forwarded mode and a home that answers another computer never send
 it.
+
+<a id="signing-in-with-a-saved-login"></a>**Signing in with a saved login.** After a yes to
+"use this secret" the browser may fill in a login, but it asks the person again before it
+presses the website's sign-in button. A card can cover both, so that the person is asked once.
+What is signed then says so:
+
+- A lasting choice signs a row with the action `sign_in`, "Sign in with this login", in the
+  place of `use`. Both are in the
+  [secret vocabulary v1.1](../test-vectors/secret-vocabulary-v1.1/README.md). A row has exactly
+  one of them.
+- "Once" and "For a day", and every choice of a worker's card, sign the
+  `ck-secret-use-statement/v4` with the member `"sign_in": true`.
+
+All choices of one card cover the same. Only a login (`site_login`) of a Fonso or its workers
+can cover signing in. The row for an API key, and an automation's, always has `use`, and a
+delivered record with `sign_in` on any other row is refused `display_mismatch`. A record whose
+action isn't the one that the card asked for is refused `not_prepared`.
+
+*Which card is sent.* The vault decides when it sends the card to Approvals for the first time.
+The card covers signing in only if both are true:
+
+1. The installed `cingulate` declares `secret-sign-in/v1` in `catalog.list`.
+2. `consent.app_features {features: ["grant-card", "grant-card-secrets",
+   "grant-card-alternatives", "secret-use-envelope", "secret-sign-in"]}` names at least one app,
+   and `secret-sign-in` is in no app's `lacks`.
+
+The vault asks both at the same time and waits at most 3 seconds for the second answer. No
+answer, a refusal or a reply that it can't read counts as a no, and the card asks for `use` as
+before. A repeated filing always sends the bytes of the first one.
+
+*What the browser learns.* A released login has `"sign_in": true` if the permission that the
+vault released it on covers signing in: the row's action for a lasting permission, the
+statement's member for "Once" and "For a day". This includes the one use that a "Once" is spent
+on. If several permissions cover the use, one that covers signing in is enough, except that a
+"Once" is not spent while a lasting permission covers the use. The browser reads the member in
+each reply and keeps it for that sign-in only. Without the member it asks the person before it
+presses the button. The member is always absent in forwarded mode, for automations and when
+another computer releases the login.
+
+*Older permissions.* A permission from a card that spoke only of using the secret never covers
+signing in later, whatever Approvals and the apps can show by then, and the vault files no new
+card for it. The person removes it and allows the login again. Both kinds have the same row
+key, and are listed, removed and end alike.
+
+[Recorded replies](../crates/credentials-module/tests/fixtures/secret-sign-in-release-v1/README.md)
+for the browser module and the apps, and the
+[cards as Approvals recorded them](../crates/credentials-module/tests/fixtures/cingulate/secret-sign-in-v1/README.md).
 
 **When the program stops asking.** A program that waits for the answer repeats its call
 every few seconds. When no call has asked for an open card for 30 seconds, the vault sends
@@ -7310,6 +7363,9 @@ The duration tokens are signed and never change. Every surface shows them in the
 plain words: `once` is "Once", `hour` is "For an hour", `session` is "For a day" and
 `permanent` is "Until you revoke it". Inside a sentence they are lowercase, as in the
 vault's computer-check sentence ("… to use the secret ‹name› for a day.").
+In fleet mode the statement is `ck-secret-use-statement/v4`. For a login it can have the member
+`"sign_in": true`, which is part of the signed digest and otherwise absent: see
+[signing in with a saved login](#signing-in-with-a-saved-login).
 An envelope carries at most `MAX_ENVELOPE_ITEMS` = 16 items. Approval and delete
 commits use the [paired approval signature](#secretphone_keys_register) over the
 decoded envelope bytes, by the approval key registered for the fingerprint under
@@ -9691,6 +9747,13 @@ the rest goes on the next card after the first is answered. It is filed only if 
 provides `grant-payload-v2/v1`, `grant-card-alternatives/v1` and `grant-card-batch/v1`.
 Without them the vault tries again every minute, and single cards work as usual.
 
+A login's permission that covered [signing in](#signing-in-with-a-saved-login) is asked for with
+that again if Approvals and the person's apps can show it, which the vault checks when it makes
+the card. If not, the card asks only to keep the use of the login. A permission for the use
+alone stays that. When a Fonso holds both kinds for one login, the one that lasts longest is
+asked for, and between two that last equally long the one that covers signing in. One card can
+have both kinds, each for another login.
+
 **One card for each permission.** While the card is open, and after a yes until the signed
 record has arrived, `manifest.propose_bindings` answers
 `pending` with this card's ids for a bot on it, and `secret.use` answers
@@ -10097,6 +10160,11 @@ line is too long, the list of what an action covers gives way first, then a
 destination, then a name; the action and the duration never do. A cut name or
 destination includes a short code made from the full text, so that two different
 ones never look the same.
+
+A yes to a saved login that also covers [signing in](#signing-in-with-a-saved-login) names the
+websites first, joined with "and": "Allow Cedar (agent …4444) to sign in to
+https://login.example.com with the secret example-login until you remove it.", or "once" or
+"for a day" at the end. After a join it is "Let Cedar (agent …4444) keep signing in to …".
 
 A Fonso is shown by its name and the last four characters of its id, "Cedar
 (agent …4444)", and a bot by the name the vault stores for its App. The vault
@@ -12223,6 +12291,7 @@ See the [recorded requests](../crates/credentials-module/tests/fixtures/grant-su
 | Cingulate `test-vectors/flow-install-grants-v2` | tag `flow-install-grants-v2` | [Verbatim recorded samples](../crates/credentials-module/tests/fixtures/cingulate/flow-install-grants-v2/) | `00e8985baacc6228eeef1ecdf1151d8c3fba11374117771186aaa523f4700030` |
 | Cingulate `test-vectors/vault-late-answers-v1` | tag `vault-late-answers-v1` | [Verbatim recorded samples](../crates/credentials-module/tests/fixtures/cingulate/vault-late-answers-v1/) | `fdb65375895d945412c3a3a711ab3624bc5d0c9831aeca17e33d18addf004ead` |
 | Cingulate `test-vectors/secret-rule-port-v1` | tag `secret-rule-port-v1` | [Verbatim recorded samples](../crates/credentials-module/tests/fixtures/cingulate/secret-rule-port-v1/) | `4fd447fcbff75e9ac42d8dbf44315298dab7101432f5f159d00a81e028b58d8e` |
+| Cingulate `test-vectors/secret-sign-in-v1` | recorded for Approvals 0.87.0, not tagged yet; the checksum pins it | [Verbatim recorded samples](../crates/credentials-module/tests/fixtures/cingulate/secret-sign-in-v1/) | `fcb22081a009aaf963c64827fd0d39547a103b49dec90cbee9a6de5eb7e51eea` |
 | Cingulate `test-vectors/consent-app-features-v1` | tag `consent-app-features-v1` | [Verbatim recorded samples](../crates/credentials-module/tests/fixtures/cingulate/consent-app-features-v1/) | `c2a5eb64218b98ed156c8f3ebed98a8ea418f748619e44046a3a2664a1d1833b` |
 
 ### Recorded samples
@@ -13097,7 +13166,8 @@ delete items, list names in envelope order without duplicates. The prompts are:
 | Card | Sentence |
 | --- | --- |
 | Secret (including local program or SSH signing) | `Allow {who} to use the secret {name} {duration}.` The stored Fonso id supplies `{who}` when present, with the Fonso's name if the vault finds it: `Balcony (agent …d01e)`; otherwise the stored scope owner with `reserved:` removed. `{duration}` is `once`, `for an hour`, `for a day` or `until you revoke it`. If the permission also covers the Fonso's workers, `{who}` is followed by `and its workers`. |
-| Batch of secret-use requests | `Approve {n} requests from {who} to use {k} secrets {duration}: {name}, {name}, …` For one secret, `one secret`. `{who}` is as above, or `the automation {flow id}`. Requests from several say `from {m} different askers`, followed by `and their workers` if all of them include workers, or `, some with their workers,` if only some do. `{duration}` is `once`, `for an hour`, `for a day` or `until you revoke them`; it is left out for automations. The number of secrets counts each name once, also when the list of names is shortened. |
+| Saved login whose yes also covers [signing in](#signing-in-with-a-saved-login) | `Allow {who} to sign in to {websites} with the secret {name} {duration}.` Several websites are joined with commas and a last `and`. If the list doesn't fit, the sentence says `{n} websites`. |
+| Batch of secret-use requests | `Approve {n} requests from {who} to use {k} secrets {duration}: {name}, {name}, …` For one secret, `one secret`. `{who}` is as above, or `the automation {flow id}`. Requests from several say `from {m} different askers`, followed by `and their workers` if all of them include workers, or `, some with their workers,` if only some do. `{duration}` is `once`, `for an hour`, `for a day` or `until you revoke them`; it is left out for automations. The number of secrets counts each name once, also when the list of names is shortened. If the yes also covers signing in, that stands before `{duration}`: `and sign in with them` (`with it` for one secret) when it does for every request, otherwise `and sign in with {login}, … and {login}`, or `and sign in with the logins among them` if the whole sentence would be too long. |
 | Single flow | `Allow the automation {flow id} to use the secret {name}.` |
 | Connect a key to a flow | `Allow the automation {flow} to use the {provider} key you connect to it.` |
 | Plugin approval | `Approve the plugin {display name} with {n} permissions.` If no display name was stored, use the stored final name. |

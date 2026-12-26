@@ -1436,8 +1436,15 @@ crates/claustrum-providers/src/refresh_adapters/xai.rs TOKEN_URL auth.x.ai
 crates/claustrum-providers/src/slack.rs AUTHORIZE_URL slack.com
 crates/claustrum-providers/src/slack.rs TOKEN_URL slack.com
 crates/credentials-core/src/engine_early_renewal_tests.rs INLINE_001 mcp.example.test
+crates/credentials-core/src/fleet_record_guard/join_keep_tests.rs INLINE_001 x.test
+crates/credentials-core/src/fleet_record_guard/off_target_tests.rs INLINE_001 x.test
+crates/credentials-core/src/fleet_record_guard/permission_row_tests.rs INLINE_001 a.example
+crates/credentials-core/src/fleet_record_guard/permission_row_tests.rs INLINE_002 b.example
 crates/credentials-core/src/settings.rs INLINE_001 json-schema.org
-crates/credentials-core/src/store_approver_key_tests.rs INLINE_001 hetzner.com
+crates/credentials-core/src/store_approver_key_tests.rs INLINE_001 example.com
+crates/credentials-core/src/store_approver_key_tests.rs INLINE_002 a.example.com
+crates/credentials-core/src/store_approver_key_tests.rs INLINE_003 b.example.com
+crates/credentials-core/src/store_approver_key_tests.rs INLINE_004 hetzner.com
 crates/credentials-core/src/store_condition_tests.rs INLINE_001 ACCOUNTS.GOOGLE.COM
 crates/credentials-core/src/store_condition_tests.rs INLINE_002 accounts.google.com.evil.test
 crates/credentials-core/src/store_condition_tests.rs INLINE_003 a.accounts.google.com
@@ -1449,6 +1456,7 @@ crates/credentials-core/src/store_condition_tests.rs INLINE_008 accounts.google.
 crates/credentials-core/src/store_condition_tests.rs INLINE_009 accounts.google.com
 crates/credentials-core/src/store_condition_tests.rs INLINE_010 accounts.google.com
 crates/credentials-core/src/store_condition_tests.rs LINK accounts.google.com
+crates/credentials-core/src/store_fleet_agent_card_sign_in_tests.rs ORIGIN login.example.test
 crates/credentials-core/src/store_fleet_ssh_card_tests.rs INLINE_001 login.example.test
 crates/credentials-core/src/store_fleet_ssh_card_tests.rs INLINE_002 login.example.test
 crates/credentials-core/src/store_flow_install_grant_tests.rs INLINE_001 login.test
@@ -1531,4 +1539,5 @@ crates/credentials-core/src/store_tests.rs INLINE_005 server.example.test
 crates/credentials-core/src/store_tests.rs INLINE_006 server.example.test
 crates/credentials-core/src/store_tests.rs INLINE_007 server.example.test
 crates/credentials-core/src/store_tests.rs INLINE_008 www.googleapis.com
+crates/credentials-core/src/store_token_end_tests.rs INLINE_001 mcp.example.test
 crates/credentials-core/src/store_token_serving_tests.rs INLINE_001 api.anthropic.com

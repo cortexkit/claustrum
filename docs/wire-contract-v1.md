@@ -6799,14 +6799,17 @@ delivered record with `sign_in` on any other row is refused `display_mismatch`. 
 action isn't the one that the card asked for is refused `not_prepared`.
 
 *Which card is sent.* The vault decides when it sends the card to Approvals for the first time.
-The card covers signing in only if both are true:
+The card covers signing in only if all three are true:
 
 1. The installed `cingulate` declares `secret-sign-in/v1` in `catalog.list`.
-2. `consent.app_features {features: ["grant-card", "grant-card-secrets",
+2. The installed `cerebellum` declares `saved-login-sign-in/v1` in the same `catalog.list`. It
+   says that this version reads `sign_in` in the reply that releases a login.
+3. `consent.app_features {features: ["grant-card", "grant-card-secrets",
    "grant-card-alternatives", "secret-use-envelope", "secret-sign-in"]}` names at least one app,
    and `secret-sign-in` is in no app's `lacks`.
 
-The vault asks both at the same time and waits at most 3 seconds for the second answer. No
+The vault makes both calls at the same time and waits at most 3 seconds for the answer about the
+apps. No
 answer, a refusal or a reply that it can't read counts as a no, and the card asks for `use` as
 before. A repeated filing always sends the bytes of the first one.
 
@@ -6818,6 +6821,13 @@ on. If several permissions cover the use, one that covers signing in is enough, 
 each reply and keeps it for that sign-in only. Without the member it asks the person before it
 presses the button. The member is always absent in forwarded mode, for automations and when
 another computer releases the login.
+
+A permission can be older than the installed browser module, for example after that was put back
+to an earlier version, which would refuse a reply with a member it doesn't know. So the vault
+reads `catalog.list` each time before it answers with the member, and leaves the member out
+unless `cerebellum` declares `saved-login-sign-in/v1` there. It waits at most 500 ms, and no
+answer counts as a no. The login is released all the same, and a "Once" is used up. The
+permission stays as it is, so the member comes back with a module that declares it.
 
 *Older permissions.* A permission from a card that spoke only of using the secret never covers
 signing in later, whatever Approvals and the apps can show by then, and the vault files no new

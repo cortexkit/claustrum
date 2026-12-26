@@ -4,7 +4,10 @@ use super::{
     approval_clock, read_feed, store_call, Cingulate, EncryptedStore, GrantFilingReply,
     OutboundError, PhoneRequests, CALL_TIMEOUT,
 };
-use crate::secret_switch_preflight::CARD_FEATURES;
+use crate::{
+    secret_call_route::browser_reads_sign_in, secret_switch_preflight::CARD_FEATURES,
+    supervisor_catalog::declares,
+};
 use serde_json::{json, Value};
 use std::{future::Future, sync::Arc, time::Duration};
 
@@ -18,25 +21,11 @@ const SIGN_IN_FEATURE: &str = "secret-sign-in";
 /// secret, and the browser asks again before it presses the button.
 const APP_FEATURES_WAIT_LIMIT: Duration = Duration::from_secs(3);
 
-/// Whether the installed Approvals declares every one of `required`.
-fn declares(catalog: &Value, required: &[&str]) -> bool {
-    catalog["modules"].as_array().is_some_and(|modules| {
-        modules.iter().any(|entry| {
-            entry["module_id"] == "cingulate"
-                && entry["capabilities"]["provides"]
-                    .as_array()
-                    .is_some_and(|provides| {
-                        required
-                            .iter()
-                            .all(|required| provides.iter().any(|cap| cap == *required))
-                    })
-        })
-    })
-}
-
-/// Whether the installed Approvals takes a card that also covers signing in.
+/// Whether a card may also cover signing in: the installed Approvals takes it, and the
+/// installed browser module can read the reply that such a permission gets. Otherwise the
+/// person would say yes to something that the browser can't use.
 pub(super) fn takes_sign_in(catalog: &Value) -> bool {
-    declares(catalog, &[SIGN_IN_CAPABILITY])
+    declares(catalog, "cingulate", &[SIGN_IN_CAPABILITY]) && browser_reads_sign_in(catalog)
 }
 
 /// Read a `consent.app_features` reply. At least one app has looked at cards lately, and none
@@ -75,6 +64,7 @@ impl Cingulate<'_> {
 fn advertised(catalog: &Value) -> bool {
     declares(
         catalog,
+        "cingulate",
         &[
             "grant-card-alternatives/v1",
             "secret-use-envelope/v1",
@@ -138,7 +128,7 @@ async fn detach_unasked_cards(cingulate: &Cingulate<'_>, store: &Arc<EncryptedSt
             .control_request(&json!({"op":"catalog.list"}), CALL_TIMEOUT)
             .await
             .as_ref()
-            .is_ok_and(|catalog| declares(catalog, &["consent-detach-vault/v1"]))
+            .is_ok_and(|catalog| declares(catalog, "cingulate", &["consent-detach-vault/v1"]))
     {
         return;
     }
@@ -315,12 +305,24 @@ mod tests {
     }
 
     #[test]
-    fn a_card_covers_signing_in_only_at_an_approvals_that_declares_it() {
-        let catalog = |module: &str, provides: &[&str]| json!({"modules":[{"module_id":module, "capabilities":{"provides":provides}}]});
-        assert!(takes_sign_in(&catalog("cingulate", &[SIGN_IN_CAPABILITY])));
+    fn a_card_covers_signing_in_only_if_approvals_and_the_browser_module_declare_it() {
+        let entry = |module: &str, provides: &[&str]| json!({"module_id":module, "capabilities":{"provides":provides}});
+        let catalog = |entries: &[Value]| json!({"modules":entries});
+        let approvals = entry("cingulate", &["other/v1", SIGN_IN_CAPABILITY]);
+        let browser = entry("cerebellum", &["other/v1", "saved-login-sign-in/v1"]);
+        assert!(takes_sign_in(&catalog(&[
+            approvals.clone(),
+            browser.clone()
+        ])));
         for other in [
-            catalog("cingulate", &["secret-use-envelope/v1"]),
-            catalog("aft", &[SIGN_IN_CAPABILITY]),
+            catalog(&[entry("cingulate", &["other/v1"]), browser.clone()]),
+            catalog(&[entry("aft", &[SIGN_IN_CAPABILITY]), browser]),
+            catalog(slice::from_ref(&approvals)),
+            catalog(&[
+                approvals.clone(),
+                entry("cerebellum", &["secret-use-fleet/v1"]),
+            ]),
+            catalog(&[approvals, entry("aft", &["saved-login-sign-in/v1"])]),
             json!({}),
         ] {
             assert!(!takes_sign_in(&other), "{other}");

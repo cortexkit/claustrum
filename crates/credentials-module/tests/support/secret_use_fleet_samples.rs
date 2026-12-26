@@ -45,7 +45,10 @@ struct Story {
 
 impl Story {
     async fn new(caller: &'static str, method: &'static str, params: Value) -> Self {
-        let mut t = Answers::new().await;
+        Self::on(Answers::new().await, caller, method, params)
+    }
+
+    fn on(mut t: Answers, caller: &'static str, method: &'static str, params: Value) -> Self {
         t.now = NOW;
         seed_sudo(&t.f);
         seed_ssh_key(&t.f);

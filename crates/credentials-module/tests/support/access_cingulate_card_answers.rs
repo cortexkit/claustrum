@@ -171,7 +171,10 @@ impl Answers {
     }
 
     async fn with_machine(machine: &'static str) -> Self {
-        let f = Fixture::new().await;
+        Self::with_fixture(Fixture::new().await, machine).await
+    }
+
+    async fn with_fixture(f: Fixture, machine: &'static str) -> Self {
         fleet_agent_card_seed(&f);
         // The vault has switched and caught up, so the guard settles secret grants.
         f.rig

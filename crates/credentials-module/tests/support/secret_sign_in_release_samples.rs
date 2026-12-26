@@ -9,6 +9,8 @@ use credentials_core::store::FleetPageInputs;
 const SAMPLES: &str = "tests/fixtures/secret-sign-in-release-v1";
 const CAPABILITY: &str = "secret-sign-in/v1";
 const FEATURE: &str = "secret-sign-in";
+/// What the browser module declares when it reads `sign_in` in the reply.
+const BROWSER_CAPABILITY: &str = "saved-login-sign-in/v1";
 /// The saved login that `seed_site_login` stores.
 const LOGIN: &str = "review-login";
 
@@ -17,16 +19,21 @@ fn login_params() -> Value {
         "target":{"origin":"https://x.test"}})
 }
 
-/// From now on Approvals takes cards that cover signing in, and the person's one app shows
-/// them.
-fn everyone_shows_sign_in(t: &Answers) {
-    let capabilities: Vec<_> = FLEET_AGENT_CARD_CAPABILITIES
-        .iter()
-        .copied()
-        .chain([CAPABILITY])
-        .collect();
+/// Install an Approvals and a browser module that declare signing in or don't.
+fn install(t: &Answers, approvals: bool, browser: bool) {
+    let mut capabilities = FLEET_AGENT_CARD_CAPABILITIES.to_vec();
+    capabilities.extend(approvals.then_some(CAPABILITY));
+    let mut provides = vec!["secret-use-fleet/v1"];
+    provides.extend(browser.then_some(BROWSER_CAPABILITY));
+    let browser = json!({"module_id":"cerebellum", "capabilities":{"provides":provides}});
     t.f.stand
-        .set_catalog_modules(fleet_agent_catalog(&capabilities));
+        .set_catalog_modules(switch_catalog(&capabilities, &[browser]));
+}
+
+/// From now on Approvals takes cards that cover signing in, the browser module reads it in a
+/// reply, and the person's one app shows it.
+fn everyone_shows_sign_in(t: &Answers) {
+    install(t, true, true);
     t.f.answer(APP_FEATURES, apps(&[("phone", &[])]));
 }
 
@@ -169,23 +176,24 @@ fn card_signs_in(card: &Value) -> bool {
 }
 
 /// One card for a login asks once about the apps, in the same pass that reads the catalog. It
-/// covers signing in only if Approvals takes that and every app seen can show it.
+/// covers signing in only if Approvals takes that, the browser module reads it and every app
+/// seen can show it.
 #[tokio::test]
-async fn a_login_card_covers_signing_in_only_if_approvals_and_every_app_can_show_it() {
+async fn a_login_card_covers_signing_in_only_if_every_module_and_app_can() {
     let _clock = FixedClock::new();
     let refused = || Reply::Ok(json!({"error":{"code":"unknown_method","class":"permanent"}}));
     let lacks: &[&str] = &[FEATURE];
-    for (declared, reply, expected) in [
-        (true, apps(&[("phone", &[]), ("desktop", &[])]), true),
-        (false, apps(&[("phone", &[])]), false),
-        (true, apps(&[("phone", &[]), ("desktop", lacks)]), false),
-        (true, apps(&[]), false),
-        (true, refused(), false),
+    let both = (true, true);
+    for ((approvals, browser), reply, expected) in [
+        (both, apps(&[("phone", &[]), ("desktop", &[])]), true),
+        ((false, true), apps(&[("phone", &[])]), false),
+        ((true, false), apps(&[("phone", &[])]), false),
+        (both, apps(&[("phone", &[]), ("desktop", lacks)]), false),
+        (both, apps(&[]), false),
+        (both, refused(), false),
     ] {
         let mut story = login_story().await;
-        if declared {
-            everyone_shows_sign_in(&story.t);
-        }
+        install(&story.t, approvals, browser);
         story.t.f.answer(APP_FEATURES, reply);
         let (_, card) = story.asked().await;
         assert_eq!(card_signs_in(&card), expected);
@@ -202,6 +210,49 @@ async fn a_login_card_covers_signing_in_only_if_approvals_and_every_app_can_show
         assert_eq!(story.t.f.requests(APP_FEATURES).len(), 1);
         assert_eq!(story.t.filings(), 1);
     }
+}
+
+/// A browser module from before the member refuses the whole reply that has it. The permission
+/// may be older than that module, so what is installed at the time of the use decides.
+#[tokio::test]
+async fn an_installed_browser_module_that_cannot_read_sign_in_does_not_get_it() {
+    let _clock = FixedClock::new();
+    let fixture = Fixture::on_machine(MIGRATION_MACHINE).await;
+    let t = Answers::with_fixture(fixture, MIGRATION_MACHINE).await;
+    let mut story = Story::on(t, "cerebellum", "secret.use", login_params());
+    everyone_shows_sign_in(&story.t);
+    let (_, card) = story.asked().await;
+    allow_until_removed(&mut story, &card).await;
+    let browser = Principal::Reserved {
+        module_id: "cerebellum".into(),
+    };
+    let rig = &story.t.f.rig;
+    let params = login_params();
+    let released = || async {
+        let answer = crate::secret_call_route::serve_secret_call(
+            &rig.surface,
+            &rig.admin,
+            Some(&browser),
+            "secret.use",
+            &params,
+        )
+        .await;
+        let Ok(crate::secret_use::UseAnswer::Reply(reply)) = answer else {
+            panic!("expected a secret.use reply");
+        };
+        assert_eq!(reply["status"], "released", "{reply}");
+        assert!(reply["password"].is_string());
+        reply.get("sign_in").cloned()
+    };
+    assert_eq!(released().await, Some(json!(true)));
+    // The module is put back to an earlier version, and later updated again.
+    install(&story.t, true, false);
+    assert_eq!(released().await, None);
+    install(&story.t, true, true);
+    assert_eq!(released().await, Some(json!(true)));
+    // The supervisor's list says nothing about the module.
+    story.t.f.stand.set_catalog_modules(vec![]);
+    assert_eq!(released().await, None);
 }
 
 #[tokio::test]

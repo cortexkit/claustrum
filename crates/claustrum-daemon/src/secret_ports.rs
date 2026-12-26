@@ -6,10 +6,7 @@ use std::{sync::Arc, time::Duration};
 use credentials_core::{agent_secret::PORT_RULE_CAPABILITY, store::EncryptedStore};
 use serde_json::{json, Value};
 
-use crate::{
-    federation::OutboundClient,
-    supervisor_catalog::{module_id, modules, provides},
-};
+use crate::{federation::OutboundClient, supervisor_catalog::declares};
 
 /// How long to wait for the supervisor's list of modules.
 pub(crate) const CATALOG_WAIT: Duration = Duration::from_millis(500);
@@ -20,21 +17,23 @@ const READERS: [&str; 2] = ["cingulate", "aft"];
 
 /// Whether every reader declares the capability.
 fn declared(catalog: &Value) -> bool {
-    let modules = modules(catalog).unwrap_or_default();
-    READERS.iter().all(|reader| {
-        modules
-            .iter()
-            .filter(|entry| module_id(entry) == Some(*reader))
-            .filter_map(provides)
-            .flatten()
-            .any(|capability| capability == PORT_RULE_CAPABILITY)
-    })
+    READERS
+        .iter()
+        .all(|reader| declares(catalog, reader, &[PORT_RULE_CAPABILITY]))
 }
 
 /// Record what a `catalog.list` reply that was read for another reason says.
 #[allow(dead_code, reason = "the federation probe library reads no catalog")]
 pub(crate) fn note_catalog(store: &EncryptedStore, catalog: Option<&Value>) {
     store.set_port_rules_ready(catalog.is_some_and(declared));
+}
+
+/// The supervisor's list of modules now, or `None` without an answer in time.
+pub(crate) async fn read_catalog(outbound: Option<&OutboundClient>) -> Option<Value> {
+    outbound?
+        .control_request(&json!({"op": "catalog.list"}), CATALOG_WAIT)
+        .await
+        .ok()
 }
 
 /// Ask the supervisor now and record the answer. Without an answer the store keeps
@@ -44,14 +43,7 @@ pub(crate) async fn refresh(
     store: &Arc<EncryptedStore>,
     outbound: Option<&OutboundClient>,
 ) -> bool {
-    let catalog = match outbound {
-        Some(outbound) => outbound
-            .control_request(&json!({"op": "catalog.list"}), CATALOG_WAIT)
-            .await
-            .ok(),
-        None => None,
-    };
-    let ready = catalog.as_ref().is_some_and(declared);
+    let ready = read_catalog(outbound).await.as_ref().is_some_and(declared);
     store.set_port_rules_ready(ready);
     ready
 }

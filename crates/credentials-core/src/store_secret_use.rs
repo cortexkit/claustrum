@@ -1726,7 +1726,8 @@ fn release(record: &Record, now: i64) -> Result<Value, SecretError> {
 
 /// [`release`] under a permission of a fleet vault. The reply has `sign_in: true` when that
 /// permission also covers pressing the website's sign-in button, and no such member otherwise.
-/// A reader then asks the person, as it did before.
+/// A reader then asks the person, as it did before. The daemon takes the member out again for a
+/// browser module that can't read it.
 fn release_with_sign_in(record: &Record, sign_in: bool, now: i64) -> Result<Value, SecretError> {
     let mut reply = release(record, now)?;
     if sign_in && record.scope.is_site_login() {

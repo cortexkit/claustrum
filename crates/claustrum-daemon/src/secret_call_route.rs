@@ -6,11 +6,21 @@ use crate::{
     read_surface::ReadSurface,
     secret_ports,
     secret_use::{sender_call, UseAnswer},
+    supervisor_catalog::declares,
     ModuleError,
 };
 use serde_json::Value;
 use std::sync::Arc;
 use subc_protocol::Principal;
+
+/// What the browser module declares when it reads `sign_in` in the reply that releases a
+/// login. An older one refuses a reply with a member it doesn't know, and the login with it.
+const READS_SIGN_IN: &str = "saved-login-sign-in/v1";
+
+/// Whether the installed browser module can read that a permission also covers signing in.
+pub(crate) fn browser_reads_sign_in(catalog: &Value) -> bool {
+    declares(catalog, "cerebellum", &[READS_SIGN_IN])
+}
 
 /// `secret.targets` for Code Tools: answered here, or by the vault holding the secrets.
 pub(crate) async fn serve_secret_targets(
@@ -86,6 +96,20 @@ pub(crate) async fn serve_secret_call(
         && secret_ports::refresh(surface.store(), admin.home().outbound()).await
     {
         answer = attempt().await;
+    }
+    // A permission can be older than the browser module, which may have been put back to an
+    // earlier version since. Nothing on its route says which version asks, and a list of
+    // modules from an earlier look may be out of date, so the supervisor is asked now.
+    // Without the member the browser only asks the person once more.
+    if let Ok(UseAnswer::Reply(Value::Object(reply))) = &mut answer {
+        if reply.contains_key("sign_in")
+            && !secret_ports::read_catalog(admin.home().outbound())
+                .await
+                .as_ref()
+                .is_some_and(browser_reads_sign_in)
+        {
+            reply.remove("sign_in");
+        }
     }
     if pending(&answer)
         && matches!(principal, Some(Principal::Reserved { module_id }) if matches!(module_id.as_str(), "aft" | "cerebellum"))

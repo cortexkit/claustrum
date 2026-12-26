@@ -18,3 +18,17 @@ pub fn provides(entry: &Value) -> Option<&[Value]> {
         .as_array()
         .map(Vec::as_slice)
 }
+
+/// Whether the module declares every one of `required`.
+pub fn declares(reply: &Value, module: &str, required: &[&str]) -> bool {
+    modules(reply)
+        .unwrap_or_default()
+        .iter()
+        .filter(|entry| module_id(entry) == Some(module))
+        .filter_map(provides)
+        .any(|declared| {
+            required
+                .iter()
+                .all(|required| declared.iter().any(|one| one == *required))
+        })
+}

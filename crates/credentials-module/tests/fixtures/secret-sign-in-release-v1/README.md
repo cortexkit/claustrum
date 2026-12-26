@@ -13,6 +13,11 @@ website's sign-in button. The reply that releases the login then has `"sign_in":
 - **Without the member** ask the person before you press the button, as before. The vault never
   writes `false`.
 
+Declare `saved-login-sign-in/v1` in `capabilities.provides` once your reader accepts the member.
+Without that declaration in the supervisor's `catalog.list` the vault sends no card that covers
+signing in, and leaves the member out of every reply, also for a permission that covers it. The
+vaults of these cases have a `cerebellum` that declares it.
+
 The member is absent for a permission from a card that spoke only of using the secret. Such a
 permission never gets it later, also when every app and Approvals are newer. To change it, the
 person removes the permission and allows the login again. It is also absent for automations, for

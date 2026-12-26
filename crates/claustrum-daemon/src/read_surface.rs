@@ -2474,7 +2474,7 @@ pub struct ReadSurface {
     account_tokens: account_token::AccountTokens,
     pub(crate) policy_tokens: Arc<crate::policy_token::PolicyTokens>,
     pub(crate) watches: crate::watch_scoped::WatchHub,
-    started: std::time::Instant,
+    started: Instant,
     pub(crate) usage: Arc<crate::usage_forwarder::UsageForwarder>,
     /// Serves the remote records (rotating logins whose home is another member's
     /// vault). Every op that can see a remote id asks it first.
@@ -3264,7 +3264,7 @@ impl ReadSurface {
             account_tokens: account_token::AccountTokens::new(),
             policy_tokens: Arc::default(),
             watches: crate::watch_scoped::WatchHub::default(),
-            started: std::time::Instant::now(),
+            started: Instant::now(),
             usage: Arc::new(crate::usage_forwarder::UsageForwarder::default()),
             remote,
             limiter: Mutex::new(limiter),
@@ -5675,12 +5675,12 @@ impl ReadSurface {
         self.health_snapshot_with_refresh_age(age)
     }
 
-    #[cfg(test)]
     /// How long this vault runs already.
-    pub(crate) fn uptime(&self) -> std::time::Duration {
+    pub(crate) fn uptime(&self) -> Duration {
         self.started.elapsed()
     }
 
+    #[cfg(test)]
     pub fn health_snapshot(&self) -> VaultHealth {
         self.health_snapshot_for_probe().vault
     }

@@ -1283,7 +1283,7 @@ fn producer_list_scoped_decodes_mcp_grants_and_sign_in_times() {
     assert_eq!(listing.undecodable_credentials.len(), 1);
 }
 
-/// The same account on this computer and as a copy, as Model Routing gets it.
+/// A copy of a login, and a login of this computer for the same account.
 #[test]
 fn producer_list_scoped_says_which_row_is_a_copy() {
     let vectors: Value = serde_json::from_slice(include_bytes!(

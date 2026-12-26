@@ -3330,6 +3330,7 @@ mod connectors_contract {
             wrap_result(json!({"error":{"code":"phone_access_off","class":"permanent"}}))
         );
     }
+
     const STUDIO: &str = "fed-computer:22222222222222222222222222222222";
 
     fn shared_login(id: &str, adapter: &str) -> credentials_core::federation::RemoteWatchRow {
@@ -3409,7 +3410,7 @@ mod connectors_contract {
 
         let mut other = shared_login("oauth:anthropic", "anthropic");
         other.identity.account_id = Some("account-2".into());
-        computer_lists(&store, STUDIO, 1, &[other.clone()]);
+        computer_lists(&store, STUDIO, 1, std::slice::from_ref(&other));
         let hidden = reply(&surface, &admin).await;
         assert_eq!(
             hidden["hidden_logins"],

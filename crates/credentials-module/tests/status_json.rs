@@ -8,7 +8,7 @@ mod recovery_fleet_fixture;
 #[path = "common/route_daemon.rs"]
 mod route_daemon;
 
-use cortexkit_store::{open_sqlite, Isolation, StorageBackend, StorageDescriptor};
+use cortexkit_store::{Isolation, StorageBackend, StorageDescriptor};
 use cortexkit_test_support::{ckdev_binary, dev_command};
 use credentials_core::{
     contract::{vault_id_for, MODULE_ID, STORAGE_NAMESPACE},
@@ -53,7 +53,7 @@ impl Vault {
         let wrap = dir
             .join("recovery")
             .join(format!("master-key.{}.wrapped", master.key_id().to_hex()));
-        let sqlite = open_sqlite(&StorageDescriptor {
+        let sqlite = credentials_core::test_support::open_ready_sqlite(&StorageDescriptor {
             module_id: MODULE_ID.into(),
             storage_namespace: STORAGE_NAMESPACE.into(),
             isolation: Isolation::Module,

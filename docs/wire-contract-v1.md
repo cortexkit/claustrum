@@ -10208,8 +10208,8 @@ deletion write one audit row; a signature's row (`approver_tap_signed`) holds th
 of `input`.
 
 Recorded calls:
-[`approver-tap-key-v1`](../crates/credentials-module/tests/fixtures/approver-tap-key-v1/).
-The SHA-256 of its `SHA256SUMS` is `247c33c14635d73d996e4df452c4c370936bf9278603fd51e9454fedf4ff74ef`.
+[`approver-tap-key-v1.1`](../crates/credentials-module/tests/fixtures/approver-tap-key-v1.1/).
+The SHA-256 of its `SHA256SUMS` is `453198d43068307fa236c7464af569a59c2b1c2e6e5248286c823fba3fd790d5`.
 
 ### Fleet record guard (`fleet-guard/v1`)
 
@@ -10390,7 +10390,7 @@ For verification, startup, a key change and a retry, the vault calls
 first supplies `devices` rows identified by `class`, `fingerprint` and
 `pairing_id`; approval-key rows carry `approval_key_fingerprint`,
 `approval_key_source`, `fleet_records`, `fleet_since_ms` and optional
-`vouched_by`. The vault accepts paired-devices v7 (and older replies). `attested_by`
+`vouched_by`. The vault accepts paired-devices v9 (and older replies). `attested_by`
 on a `phone` row does not change which keys count for fleet verification.
 The object `self` names this computer: `{"static_public_key_hex": "…"}`. While the account
 service says that this computer was removed from the person's account, `self` also has

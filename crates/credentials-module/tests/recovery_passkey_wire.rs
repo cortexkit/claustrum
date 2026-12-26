@@ -68,7 +68,7 @@ impl Vault {
             },
         };
         let master = resolver::bootstrap(&config).unwrap();
-        let sqlite = open_sqlite(&descriptor).unwrap();
+        let sqlite = credentials_core::test_support::open_ready_sqlite(&descriptor).unwrap();
         EncryptedStore::migrate_with_key(&sqlite, &master).unwrap();
         drop(EncryptedStore::open(sqlite, master).unwrap());
         Self {

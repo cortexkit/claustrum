@@ -1088,7 +1088,15 @@ impl GrantCliVault {
         out
     }
 
+    /// Gives the vault its key. Its store has every schema step done, so the test's next
+    /// command doesn't run them.
     fn bootstrap(&self) {
+        self.bootstrap_without_schema();
+        credentials_core::test_support::write_ready_store(&self.data_dir);
+    }
+
+    /// What `ck auth bootstrap` alone leaves.
+    fn bootstrap_without_schema(&self) {
         let out = self.run(&["bootstrap"]);
         assert!(
             out.status.success(),
@@ -9803,7 +9811,8 @@ fn material_file(root: &std::path::Path, mode: u32, body: &str) -> PathBuf {
 #[test]
 fn secret_put_scope_validation_names_invalid_fields_without_storing() {
     let vault = GrantCliVault::new("secret-put-scope-validation");
-    vault.bootstrap();
+    // A refused put must not even run the schema steps, so start without them.
+    vault.bootstrap_without_schema();
     let file = material_file(&vault.root, 0o600, MATERIAL_CANARY);
     let long_prefix = format!("/{}", "a".repeat(1024));
     let long_name = "a".repeat(65);

@@ -1,6 +1,6 @@
 #![forbid(unsafe_code)]
 
-use cortexkit_store::{open_sqlite, Isolation, StorageBackend, StorageDescriptor};
+use cortexkit_store::{Isolation, StorageBackend, StorageDescriptor};
 use credentials_core::{
     contract::{MODULE_ID, STORAGE_NAMESPACE},
     recovery::{
@@ -32,7 +32,7 @@ impl Vault {
         let wrap = dir
             .join("recovery")
             .join(format!("master-key.{}.wrapped", master.key_id().to_hex()));
-        let sqlite = open_sqlite(&StorageDescriptor {
+        let sqlite = credentials_core::test_support::open_ready_sqlite(&StorageDescriptor {
             module_id: MODULE_ID.into(),
             storage_namespace: STORAGE_NAMESPACE.into(),
             isolation: Isolation::Module,

@@ -695,6 +695,25 @@ mod local_statement_tests {
         unsigned[42] = 0;
         assert!(SshUserauth::parse(unsigned).is_err());
         assert!(SshUserauth::parse(b"SSHSIG".to_vec()).is_err());
+        // Anything but an Ed25519 public-key sign-in to a shell connection would make the
+        // enrolled key sign a request that the approval card didn't describe.
+        for (at, part) in [
+            (0, "ssh-connection"),
+            (0, "publickey"),
+            (0, "ssh-ed25519"),
+            (1, "ssh-ed25519"),
+        ] {
+            let mut other = userauth(1);
+            let start = other
+                .windows(part.len())
+                .enumerate()
+                .filter(|(_, bytes)| *bytes == part.as_bytes())
+                .nth(at)
+                .expect("the part is in the request")
+                .0;
+            other[start] ^= 1;
+            assert!(SshUserauth::parse(other).is_err(), "{part} {at}");
+        }
     }
 }
 

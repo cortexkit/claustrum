@@ -5,8 +5,8 @@ use super::*;
 use crate::tests::phone_build_bind;
 use credentials_core::federation::{ApproverClass, ApproverDevice};
 
-const PAIRED_DEVICES_V8: &[u8] =
-    include_bytes!("../fixtures/callosum/paired-devices-v8/cases.json");
+const PAIRED_DEVICES_V9: &[u8] =
+    include_bytes!("../fixtures/callosum/paired-devices-v9/cases.json");
 
 fn public(key: &SigningKey) -> Vec<u8> {
     key.verifying_key()
@@ -262,7 +262,7 @@ async fn iphone_and_older_rows_keep_create_only_keys() {
 
 #[tokio::test]
 async fn callosum_v8_phone_rows_drive_registration() {
-    let vectors: Value = serde_json::from_slice(PAIRED_DEVICES_V8).unwrap();
+    let vectors: Value = serde_json::from_slice(PAIRED_DEVICES_V9).unwrap();
     let case = |name: &str| {
         vectors["cases"]
             .as_array()

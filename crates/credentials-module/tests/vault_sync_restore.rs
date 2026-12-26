@@ -21,7 +21,7 @@ use credentials_core::{
     signing::{public_key_ed25519, sign_ed25519},
     store::{sync_key::SYNC_KEY_RECORD_ID, EncryptedStore, StoreOpError},
     sync_seal,
-    test_support::TestTempDir,
+    test_support::{open_ready_sqlite, TestTempDir},
 };
 use rusqlite::{Connection, OptionalExtension, Params};
 use serde_json::{json, Value};
@@ -35,16 +35,20 @@ const Z: &str = "opaque:restore-z";
 const WATCH: &str = "callosum.paired_devices_watch";
 const KEYS: &str = "callosum.peer_keys_watch";
 
-fn sqlite(path: &Path) -> cortexkit_store::SqliteStore {
-    cortexkit_store::open_sqlite(&cortexkit_store::StorageDescriptor {
+fn descriptor(path: &Path) -> cortexkit_store::StorageDescriptor {
+    cortexkit_store::StorageDescriptor {
         module_id: credentials_core::contract::MODULE_ID.into(),
         storage_namespace: credentials_core::contract::STORAGE_NAMESPACE.into(),
         isolation: cortexkit_store::Isolation::Module,
         backend: cortexkit_store::StorageBackend::Sqlite {
             path: path.to_str().unwrap().into(),
         },
-    })
-    .unwrap()
+    }
+}
+
+/// Reopens the store at `path`, or makes an empty one without any schema step.
+fn sqlite(path: &Path) -> cortexkit_store::SqliteStore {
+    cortexkit_store::open_sqlite(&descriptor(path)).unwrap()
 }
 
 fn open(db: cortexkit_store::SqliteStore) -> Arc<EncryptedStore> {
@@ -101,12 +105,13 @@ impl Vault {
         let callosum = SharedCallosumStandIn::start(&root).await;
         let fixture = VaultFixture::new(&root, "data", &fp, &callosum);
         let path = fixture.store_path();
-        let db = sqlite(&path);
-        if presync {
+        let db = if presync {
+            let db = sqlite(&path);
             credentials_core::store::migrate_through_for_test(&db, 69).unwrap();
+            db
         } else {
-            EncryptedStore::migrate(&db).unwrap();
-        }
+            open_ready_sqlite(&descriptor(&path)).unwrap()
+        };
         let store = open(db);
         prepare(&store, &fixture.member.member_id);
         let signer = signer(&store);

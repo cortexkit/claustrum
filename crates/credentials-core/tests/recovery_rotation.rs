@@ -52,7 +52,7 @@ impl Vault {
             db,
             _root: root,
         };
-        let sqlite = open_sqlite(&vault.db).unwrap();
+        let sqlite = credentials_core::test_support::open_ready_sqlite(&vault.db).unwrap();
         EncryptedStore::migrate(&sqlite).unwrap();
         let opened = resolver::resolve_for_db(&vault.config, master.key_id()).unwrap();
         let store = EncryptedStore::open(sqlite, opened).unwrap();

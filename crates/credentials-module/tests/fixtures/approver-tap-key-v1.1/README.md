@@ -1,4 +1,4 @@
-# The key for everyday permissions: producer samples v1
+# The key for everyday permissions: producer samples v1.1
 
 Every computer can have a second approval key. It signs everyday permissions after one press,
 without the question "Verify it's you". The vault makes and keeps this key on macOS, Windows and
@@ -10,6 +10,11 @@ Linux, also if the app keeps the first key itself. A vault that can do this list
 them. Test doubles give the answers of the person and of Connected Devices. All names are
 invented. The contract is in the
 [wire contract](../../../../../docs/wire-contract-v1.md#the-key-for-everyday-permissions).
+
+Since version 1, one thing changed: all public websites are an everyday permission now
+(`sign-all-websites`). An app does not decide this itself. It asks the function `everyday` of the
+library `cingulate-grant`, version 0.6.5 or later. With an older version it uses the first key
+for this permission, and that stays correct.
 
 ## How to start using the key
 
@@ -57,6 +62,7 @@ Each entry of `cases` has:
 |---|---|
 | `sign-a-connection` | A Fonso may read email in a connected account. |
 | `sign-a-website` | A Fonso may use one website, with everything below it. |
+| `sign-all-websites` | A Fonso may use all public websites. |
 
 ## Refused
 
@@ -65,7 +71,7 @@ The vault asks nobody in these cases.
 | Case | Code | What is wrong |
 |---|---|---|
 | `refused-sign-without-a-key` | `approver_key_missing` | The vault holds no second key. |
-| `refused-sign-a-bot`, `refused-sign-all-websites` | `not_everyday` | These permissions need the first key. |
+| `refused-sign-a-bot` | `not_everyday` | This permission needs the first key. |
 | `refused-sign-one-row-of-two` | `not_everyday` | Each row must be everyday, and one is not. |
 | `refused-sign-for-the-vault-itself` | `not_everyday` | A press never gives a permission of the vault. |
 | `refused-sign-for-the-first-key` | `text_not_signable` | The signing input has the fingerprint of the first key. |
@@ -85,8 +91,7 @@ The vault asks nobody in these cases.
 ## Check or write the samples again
 
 ```sh
-cargo test --locked -p credentials-module --features credentials-core/test-support \
-  --bin ck-claustrum approver_tap_key_pins_producer_samples
+cargo test --locked -p claustrum-daemon --lib approver_tap_key_pins_producer_samples
 ```
 
 This test compares `samples.json` and `SHA256SUMS` byte for byte. To write both files again, set

@@ -6,7 +6,7 @@ use super::*;
 
 const DIR: &str = "tests/fixtures/approver-key-v1";
 const LIFT_DIR: &str = "tests/fixtures/approver-sign-lift-v1";
-const TAP_DIR: &str = "tests/fixtures/approver-tap-key-v1";
+const TAP_DIR: &str = "tests/fixtures/approver-tap-key-v1.1";
 
 #[derive(Default)]
 struct Recorder(Vec<Value>);
@@ -398,6 +398,10 @@ async fn approver_tap_key_pins_producer_samples() {
             "sign-a-website",
             with_rows(vec![texts::website_row("domain:x.test")]),
         ),
+        (
+            "sign-all-websites",
+            with_rows(vec![texts::website_row("public")]),
+        ),
     ] {
         let params = tap_params(&tap, input, at);
         let input = URL_SAFE_NO_PAD
@@ -414,16 +418,11 @@ async fn approver_tap_key_pins_producer_samples() {
     own.issuer = "claustrum".into();
     let mut keep = connection();
     keep.decision = texts::GrantDecision::KeepExisting;
-    let beside = vec![connection().rows.remove(0), texts::website_row("public")];
+    let beside = vec![connection().rows.remove(0), bot.rows[0].clone()];
     let mut spaced = tap_params(&tap, connection(), at);
     spaced["statement_b64url"] = tap_params(&tap, own.clone(), at)["statement_b64url"].clone();
     for (case, params, code) in [
         ("a-bot", tap_params(&tap, bot, at), "not_everyday"),
-        (
-            "all-websites",
-            tap_params(&tap, with_rows(vec![texts::website_row("public")]), at),
-            "not_everyday",
-        ),
         (
             "one-row-of-two",
             tap_params(&tap, with_rows(beside), at),
@@ -503,7 +502,7 @@ async fn approver_tap_key_pins_producer_samples() {
     pin(
         TAP_DIR,
         &json!({
-            "format": "approver-tap-key-v1",
+            "format": "approver-tap-key-v1.1",
             "approval_public_key_b64url": URL_SAFE_NO_PAD.encode(&public_key),
             "approval_key_fingerprint": fp,
             "tap_public_key_b64url": URL_SAFE_NO_PAD.encode(&tap_key),

@@ -232,6 +232,7 @@ impl JsonVault {
             "bootstrap failed: {}",
             String::from_utf8_lossy(&out.stderr)
         );
+        credentials_core::test_support::write_ready_store(&self.data_dir);
     }
 
     /// Import a minimal opencode OAuth record for `id` (a Claude-style

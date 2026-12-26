@@ -43,6 +43,7 @@ impl Vault {
         std::fs::write(root.join("key.txt"), KEY).unwrap();
         let vault = Self(root);
         checked(vault.command(&["bootstrap"]).output().unwrap());
+        credentials_core::test_support::write_ready_store(&vault.0.join("vault"));
         vault
     }
 

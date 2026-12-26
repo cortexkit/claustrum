@@ -24,7 +24,17 @@ pub(crate) struct Home {
 }
 
 impl Home {
+    /// The home of a new vault. Its empty store has every schema step done, so the first
+    /// start doesn't run them.
     pub(crate) fn new() -> Self {
+        let home = Self::fresh();
+        let store = credentials_core::test_support::open_ready_sqlite(&home.descriptor());
+        drop(store.unwrap());
+        home
+    }
+
+    /// The home of a vault that has a key and no store yet.
+    fn fresh() -> Self {
         static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         let root = TestTempDir::new(format!(
             "new-vault-mode-{}-{}",
@@ -229,7 +239,7 @@ impl Start {
 
 #[tokio::test(start_paused = true)]
 async fn startup_records_grants_before_serving_the_first_route_without_asking_for_a_root() {
-    let home = Home::new();
+    let home = Home::fresh();
     for previous in [None, Some("policy"), Some("unknown")] {
         drop(home.open().await);
         home.sql("DELETE FROM settings WHERE name = 'authorization.mode'");

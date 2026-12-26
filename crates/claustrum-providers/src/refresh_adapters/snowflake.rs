@@ -311,6 +311,28 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_callback_from_another_sign_in_never_sends_its_code() {
+        let http = FixtureTransport::ok(200, SUCCESS);
+        let callback = Callback {
+            code: "code-of-another-sign-in".into(),
+            state: "state-of-another-sign-in".into(),
+            iss: None,
+        };
+        let result = exchange_authorization_code(
+            &http,
+            &token_url("acme").unwrap(),
+            "http://127.0.0.1:41723/",
+            &callback,
+            "state",
+            "verifier",
+            10,
+        )
+        .await;
+        assert!(matches!(result, Err(LoginError::StateMismatch)));
+        assert!(http.requests().is_empty());
+    }
+
+    #[tokio::test]
     async fn refresh_reuses_absent_rotated_token() {
         let http = FixtureTransport::ok(200, br#"{"access_token":"new","expires_in":60}"#.to_vec());
         let result = SnowflakeAdapter::new()

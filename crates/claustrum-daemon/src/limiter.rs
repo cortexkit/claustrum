@@ -283,11 +283,14 @@ mod tests {
     fn distinct_connections_are_independent() {
         let mut l = FetchLimiter::new(caps());
         let now = Instant::now();
-        l.admit(1, "a", now);
-        l.admit(1, "b", now);
-        l.admit(1, "c", now);
+        // Connection 1 is over the ceiling, so any counter it shared would flag the next
+        // fetch too.
+        for key in ["a", "b", "c", "d"] {
+            l.admit(1, key, now);
+        }
+        assert_eq!(l.admit(1, "e", now), Admission::Anomaly { first: false });
         // Connection 2 is fresh — its own counters, not connection 1's.
-        assert_eq!(l.admit(2, "a", now), Admission::Ok);
+        assert_eq!(l.admit(2, "f", now), Admission::Ok);
     }
 
     #[test]
@@ -338,12 +341,13 @@ mod tests {
     fn drop_connection_forgets_state() {
         let mut l = FetchLimiter::new(caps());
         let now = Instant::now();
-        l.admit(1, "a", now);
-        l.admit(1, "b", now);
-        l.admit(1, "c", now);
+        for key in ["a", "b", "c", "d"] {
+            l.admit(1, key, now);
+        }
+        assert_eq!(l.admit(1, "e", now), Admission::Anomaly { first: false });
         l.drop_connection(1);
         // Reconnect (same id, fresh state): Ok again. This is the documented
         // reconnect-evasion — acceptable because each anomaly is a durable alarm.
-        assert_eq!(l.admit(1, "a", now), Admission::Ok);
+        assert_eq!(l.admit(1, "f", now), Admission::Ok);
     }
 }

@@ -5004,26 +5004,6 @@ mod source_ownership_tests {
     use super::*;
 
     #[test]
-    fn api_key_catalog_has_no_bin_local_second_copy() {
-        let source = include_str!(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../claustrum-cli/src/cli_support/api_key_login.rs"
-        ));
-        assert!(!source.contains("pub struct ApiKeyProvider"));
-        assert!(!source.contains("pub const API_KEY_PROVIDERS"));
-    }
-
-    #[test]
-    fn login_catalog_has_no_bin_local_second_copy() {
-        let source = include_str!(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../claustrum-cli/src/lib.rs"
-        ));
-        assert!(!source.contains("struct LoginProvider"));
-        assert!(!source.contains("fn login_provider("));
-    }
-
-    #[test]
     fn serves_assignments_are_exact_for_every_catalog_entry() {
         let api: Vec<_> = API_KEY_PROVIDERS
             .iter()

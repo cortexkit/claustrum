@@ -1,4 +1,4 @@
-use cortexkit_store::{open_sqlite, Isolation, StorageBackend, StorageDescriptor};
+use cortexkit_store::{Isolation, StorageBackend, StorageDescriptor};
 use credentials_core::{
     admin_ops::{apply, AdminOpBody},
     audit::AlarmReason,
@@ -21,7 +21,7 @@ fn store() -> (TestTempDir, EncryptedStore) {
         std::process::id(),
         SEQ.fetch_add(1, Ordering::Relaxed)
     ));
-    let raw = open_sqlite(&StorageDescriptor {
+    let raw = credentials_core::test_support::open_ready_sqlite(&StorageDescriptor {
         module_id: credentials_core::contract::MODULE_ID.into(),
         storage_namespace: credentials_core::contract::STORAGE_NAMESPACE.into(),
         isolation: Isolation::Module,

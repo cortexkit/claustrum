@@ -10,9 +10,9 @@ use super::{
     commit_login_admin, google_login, has_flag, login_listener, login_provider, login_shared,
     optional, parse_credential_id, parse_gateway_header, parse_inventory, preflight_login,
     preflight_login_with_resource, print_unknown_charge_basis_note, provider_id_flags,
-    provider_login, put_prompt, request_admin_status, store_op, tokio_block_on, AdminAuditOp,
-    AdminOpBody, CliError, CredentialKind, DeviceKind, GlobalArgs, LoginProvider, RecordIdentity,
-    StoreMode, VaultRecord, ADMIN_OP_SCHEMA_V1, ADMIN_OP_SCHEMA_V2,
+    provider_login, put_prompt, request_admin_status, shared_copy_cli, store_op, tokio_block_on,
+    AdminAuditOp, AdminOpBody, CliError, CredentialKind, DeviceKind, GlobalArgs, LoginProvider,
+    RecordIdentity, StoreMode, VaultRecord, ADMIN_OP_SCHEMA_V1, ADMIN_OP_SCHEMA_V2,
 };
 #[cfg(test)]
 use super::{help_verb, parse_plan_since, usage_short, windows_browser_command};
@@ -22,6 +22,7 @@ use credentials_core::catalog::{
 use credentials_core::device_flow::{DeviceClock, SystemDeviceClock};
 use credentials_core::granted_scopes::{self, MoreAccess};
 use credentials_core::refresh_adapters::{mcp, HttpTransport};
+use credentials_core::shared_copy::SharedCopy;
 use credentials_core::store::StoreOpError;
 use std::time::Duration;
 use tokio::time::Instant;
@@ -307,8 +308,28 @@ fn inventory_for_picker(global: &GlobalArgs) -> Option<Vec<(String, String)>> {
         },
     )
     .ok()?;
-    picker_inventory(&result, chrono::Utc::now().timestamp_millis())
+    let mut logins = picker_inventory(&result, chrono::Utc::now().timestamp_millis())?;
+    logins.extend(
+        shared_copy_cli::listed(global)
+            .iter()
+            .map(|copy| (copy.credential_id.clone(), state_elsewhere(copy))),
+    );
+    logins.sort_by(|a, b| a.0.cmp(&b.0));
+    Some(logins)
 }
+
+/// What the picker says of a login that lives on another computer, in place of a state. No
+/// state of a login of this vault looks like it.
+fn state_elsewhere(copy: &SharedCopy) -> String {
+    let ended = if copy.needs_sign_in {
+        ", needs signing in again"
+    } else {
+        ""
+    };
+    format!("{ELSEWHERE}{}{ended}", copy.computer())
+}
+
+const ELSEWHERE: &str = "on ";
 
 /// The id and the state to show for each row of an `admin.status` report at the time
 /// `now_ms`. A login that can't be renewed stays `active` in the store after its end until a
@@ -362,8 +383,9 @@ fn picker_line(name: &str, logins: &[(&str, &str)]) -> String {
     }
 }
 
-fn login_state_text(state: &str) -> &'static str {
+fn login_state_text(state: &str) -> &str {
     match state {
+        elsewhere if elsewhere.starts_with(ELSEWHERE) => elsewhere,
         "active" => "logged in",
         "retired" => "signed out",
         "needs_reauth" => "needs signing in again",
@@ -371,13 +393,17 @@ fn login_state_text(state: &str) -> &'static str {
     }
 }
 
-/// The choices for a provider with saved logins: another account first, then the
-/// replacement of each login in the order of `logins`.
+/// The choices for a provider with saved logins: another account first, then a new sign-in to
+/// each login in the order of `logins`. For a login on another computer the answer to that is
+/// where and how to do it.
 fn account_choices(default_id: &str, logins: &[(&str, &str)]) -> Vec<String> {
     let mut choices = vec![format!(
         "Add another account (a new labeled id like {default_id}:work)"
     )];
     choices.extend(logins.iter().map(|(id, state)| {
+        if state.starts_with(ELSEWHERE) {
+            return format!("Sign in to {id} again  ● {state}");
+        }
         let state = login_state_text(state);
         format!("Replace {id}  ● {state} (re-login; keeps its handles)")
     }));
@@ -949,6 +975,7 @@ fn cmd_gateway_login(global: &GlobalArgs, args: &[String]) -> Result<Option<Stri
         ) {
             Ok(key) => break (id, vec![provider], key),
             Err(CliError::Usage(message)) => println!("{message}"),
+            Err(error) if shared_copy_cli::is_refusal(&error) => println!("{error}"),
             Err(error) => return Err(error),
         }
     };
@@ -1133,6 +1160,9 @@ pub(super) fn cmd_login(global: &GlobalArgs, args: &[String]) -> Result<Option<S
         google_login::cmd_own_client(global, args, target_id.clone(), provider)?;
         return Ok(Some(target_id));
     }
+
+    // Before the question about the provider's rules, whose answer would be for nothing.
+    shared_copy_cli::refuse(global, &target_id)?;
 
     if !route_api_key && !login_replace(args, interactive.replace) {
         if login_provider(&provider).is_some_and(|wire| !new_sign_in_offered(wire.default_id)) {
@@ -1822,6 +1852,26 @@ mod login_regressions {
             [
                 "Replace apikey:xai  ● logged in (re-login; keeps its handles)",
                 "Replace apikey:xai:work  ● needs signing in again (re-login; keeps its handles)",
+            ]
+        );
+    }
+
+    #[test]
+    fn the_picker_offers_a_shared_login_as_one_that_lives_elsewhere() {
+        let logins = [
+            ("oauth:anthropic", "on Mac Studio, needs signing in again"),
+            ("oauth:anthropic:work", "active"),
+        ];
+        assert_eq!(
+            picker_line("Name", &logins[..1]),
+            "Name  ● on Mac Studio, needs signing in again"
+        );
+        assert_eq!(
+            account_choices("oauth:anthropic", &logins),
+            [
+                "Add another account (a new labeled id like oauth:anthropic:work)",
+                "Sign in to oauth:anthropic again  ● on Mac Studio, needs signing in again",
+                "Replace oauth:anthropic:work  ● logged in (re-login; keeps its handles)",
             ]
         );
     }

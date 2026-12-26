@@ -117,6 +117,9 @@ both directions.
 
 For `kind_mismatch`, `admin.op` returns the existing `admin_refused` route Error with
 message `kind_mismatch/permanent: '<id>' holds a <kind>; remove it first with ck auth remove --id <id> to store a different kind.`
+For `credential_id_is_remote`, that message is `credential_id_is_remote/permanent: ` and then
+the text for the person that [`login.start`](#loginstart) sends too. Older vaults sent the
+code and class alone.
 Older `ck auth` clients display that message without decoding the code. A replace that
 already supported repairing unreadable records still does: there is no readable kind to compare.
 
@@ -778,6 +781,7 @@ fields; no existing Status field changes:
 | `admin.status` (`Status`) | Optional `declared_grants_incomplete: true` if the table cannot be read or any stored `grants_json` fails to parse. Unreadable rows are omitted with a WARN; a table failure omits `declared_grants`, without hiding existing status or hand grants. |
 | `admin.status` (`Status`) | Optional `settings_grants`: last-seen rows `{module_id, selector_kind:"exact", selector, operation:"read", first_seen_ms, source:"settings"}`, sorted by module and id; omitted when empty. `first_seen_ms` is the arrival time of the last changed snapshot. |
 | `admin.status` (`Status`) | Optional `settings_grants_incomplete: true` if the table cannot be read or a stored snapshot fails validation. Unreadable snapshots are omitted without hiding other status fields. |
+| `admin.status` (`Status`) | `remote_credentials` rows, one for each shared copy, carry beside `id` and `categories`: `state` (`active`, `needs_reauth` or `corrupt`, as the home last said it), `home_computer` (`fed-computer:<32 lowercase hex>`, as in `connectors.list`), optional `home_computer_name` (what the person calls that computer; absent when the vault doesn't know it) and optional `needs_sign_in: true`. The last is present only when a new sign-in on the home is what helps: a home that refuses this computer leaves `needs_reauth` too. None of them changes `status`, the counts or `needs_reauth_ids`. |
 | `admin.grant_create_v2` (`GrantCreateV2`) | Optional `declared_covers: true` when the module's last-seen stored set already contains the tuple; the hand grant is still created normally. |
 | `admin.grant_revoke_v2` (`GrantRevokeV2`) | Optional success field `declared_still_listed: true` when a matching hand-made row was revoked but the stored declaration still lists the tuple. |
 
@@ -12062,7 +12066,7 @@ Codes in the mapper are not necessarily reachable by every allowed body.
 | `invalid_principal` | The grant principal is invalid. |
 | `transfer_key_reserved`, `transfer_key_protected` | This operation is not permitted on the transfer key. |
 | `condition_home_owned`, `remote_record_home_watch` | This item is managed by its home vault. |
-| `credential_id_is_remote` | This credential belongs to another vault. |
+| `credential_id_is_remote` | For a save under the id of a login on another computer, the text and the `detail` of [`login.start`](#loginstart); `apikey.create` and `gateway.create` answer the same. If the vault can't read the copy: This credential belongs to another vault. |
 | All other mapped codes | The vault refused the operation. |
 
 ## 20a. Desktop access approvals (`operator.request`, `operator.request_status`, `access.approve`)
@@ -12606,8 +12610,9 @@ show the same for a second Antigravity account.
 
 **Signing in again by id.** `provider` may be omitted to sign in again to a
 stored login. Then `id` and `replace: true` are both required (otherwise
-`invalid_params`), and the record must exist in this vault (otherwise the uniform
-`not_found` `Response`). The vault derives the provider from the one catalog entry,
+`invalid_params`), and the record must exist in this vault. An id that exists nowhere here
+gets the uniform `not_found` `Response`; the id of a shared copy gets
+`credential_id_is_remote`, as below. The vault derives the provider from the one catalog entry,
 in either the login or the API-key table, whose default id the stored id matches,
 then starts exactly as if that `provider` had been sent with the same `id`,
 `device`, `account_id` and `resource`: `device: true` on an API-key row is still
@@ -12618,6 +12623,25 @@ browser login. An id that matches no entry or more
 than one, or whose entry the desktop cannot sign in to (Snowflake and
 the other proprietary drivers), is `provider_required` (`permanent`): ask the
 person to choose the provider. With `provider` given, behavior is unchanged.
+
+**A login that lives on another computer.** A shared copy can't be signed in to on the
+computer that borrows it. For such an id, in every mode, with and without `provider` and
+whatever `replace` says, `login.start` refuses with `credential_id_is_remote` (`permanent`)
+before a session, a listener or provider I/O:
+
+```json
+{"error":{"code":"credential_id_is_remote","class":"permanent",
+ "message":"The login oauth:anthropic lives on Mac Studio. …",
+ "detail":{"home_computer":"fed-computer:<32 hex>","home_computer_name":"Mac Studio"}}}
+```
+
+`message` is a text for the person. It says on which computer the login lives, the `ck auth
+login` command that signs in to it again there, and an id under which another account can be
+saved here. `home_computer_name` is absent when the vault doesn't know the name; the message
+then says "another of your computers". Older vaults opened the browser and ended the session
+with `store_error`, or answered `not_found` when signing in again by id. If the copy arrives
+while a session is running, the session still ends with
+`{event:"failed",reason:"store_error"}`, which then also carries that `message` and `detail`.
 
 The success result is `{session, mode, url?, url_complete?, user_code?}`. `session`
 is an opaque 32-character lowercase hex string bound to the starting channel
@@ -13017,7 +13041,8 @@ A retained ended session sends only the terminal event. Data frames are
 - `{"event":"waiting"}`
 - `{"event":"done","id":…, "identity":{account_id?,person_id?,org_id?,email?,org_name?},"notes":[…]}`
 - `{"event":"failed","reason":<code>}`; with reason `scope_not_granted` also
-  `"missing_scopes":[…]`, sorted
+  `"missing_scopes":[…]`, sorted; with reason `store_error` also `message` and `detail` when
+  the id now belongs to a login on another computer
 
 The terminal event is followed by an empty `StreamEnd`. A second watch on the
 same session ends the first with `StreamEnd`. A transport `CANCEL` ends a live
@@ -13046,7 +13071,8 @@ The closed list of notes is ordered as follows:
    `llm-provider` record has no ids. A failed metadata read omits that note.
 
 A failure to add ids after deposit does not undo the deposit. Failure reasons
-carry no diagnostic text or class:
+carry no diagnostic text or class, except for the `store_error` of an id that lives on
+another computer:
 
 | Reason | Meaning |
 |---|---|
@@ -13073,6 +13099,7 @@ are listed separately in § 20. A refused `login.watch` does not open a stream.
 | `invalid_params` | `permanent` | The login parameters are invalid. |
 | `connect_ref_bound` | `permanent` | This connection already has a key. |
 | `exists` | `permanent` | A credential already exists for this id. |
+| `credential_id_is_remote` | `permanent` | Not fixed: it names the computer that holds the login and the way on. `error.detail` names the computer for the app. |
 | `login_provider_unknown` | `permanent` | The login provider is unknown. |
 | `login_provider_unsupported` | `permanent` | The provider does not support desktop login. |
 | `provider_required` | `permanent` | The vault cannot tell which provider signs in to this id; name the provider. |

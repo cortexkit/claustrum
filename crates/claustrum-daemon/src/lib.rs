@@ -1109,6 +1109,17 @@ where
         admin.fleet_recovery(),
         admin.sync_outgoing(),
     );
+    let names_from = outbound.clone();
+    let _computer_names_guard = AbortOnDrop(tokio::spawn(hub_tasks::keep_computer_names(
+        Arc::clone(surface.store()),
+        move || {
+            let outbound = names_from.clone();
+            async move {
+                let deadline = tokio::time::Instant::now() + federation::ADMIN_OP_BUDGET;
+                manage_phone::read_computer_names(Some(&outbound), deadline).await
+            }
+        },
+    )));
     let _open_move_guard = AbortOnDrop(tokio::spawn(agent_move_settle::run(
         open_moves,
         Arc::clone(surface.store()),

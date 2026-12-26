@@ -44,16 +44,23 @@ pub fn validate_display_name(value: &str) -> Result<String, &'static str> {
     if value.is_empty() || value.chars().count() > MAX_DISPLAY_NAME_CHARS {
         return Err("display_name must contain 1 to 40 Unicode scalar values");
     }
-    if value.chars().any(|c| {
-        c.is_control()
-            || matches!(c,
-                '\u{2028}' | '\u{2029}' | '\u{061c}' | '\u{200e}' | '\u{200f}'
-                | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}'
-                | '\u{200b}'..='\u{200d}' | '\u{feff}')
-    }) {
+    if !is_displayable(value) {
         return Err("display_name contains a forbidden character");
     }
     Ok(value.to_owned())
+}
+
+/// Whether a name can be shown in a line of text: it isn't blank, and nothing in it is
+/// invisible, breaks the line or changes the writing direction.
+pub fn is_displayable(value: &str) -> bool {
+    !value.trim().is_empty()
+        && !value.chars().any(|c| {
+            c.is_control()
+                || matches!(c,
+                    '\u{2028}' | '\u{2029}' | '\u{061c}' | '\u{200e}' | '\u{200f}'
+                    | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}'
+                    | '\u{200b}'..='\u{200d}' | '\u{feff}')
+        })
 }
 
 #[cfg(test)]

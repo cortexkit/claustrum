@@ -20,8 +20,8 @@ use super::cli_support::import_detect::{
 use super::media_choice::{MediaChoice, Question};
 use super::{
     attach_import_identity, build_import_record, commit_admin, created_id_is_already_reachable,
-    login_cli, login_id_is_valid, no_covering_grant_note, resolve_store_key, CliError, GlobalArgs,
-    IdentityFlags,
+    login_cli, login_id_is_valid, no_covering_grant_note, resolve_store_key, shared_copy_cli,
+    CliError, GlobalArgs, IdentityFlags,
 };
 use credentials_core::admin_ops::{AdminAuditOp, AdminOpBody, ADMIN_OP_SCHEMA_V1};
 
@@ -348,8 +348,11 @@ fn resolve_selection(
     Ok((selectable, dropped))
 }
 
+/// `refuse` says why nothing can be saved under an id that names a login on another computer.
+/// The person can then give the account another name.
 fn prompt_id(
     prompts: &mut impl PromptSeam<Error = CliError>,
+    refuse: &dyn Fn(&str) -> Result<(), CliError>,
     row_index: usize,
     row: &mut PickerRow,
 ) -> Result<Option<String>, CliError> {
@@ -376,7 +379,11 @@ fn prompt_id(
             row: row_index,
             initial,
         })? {
-            PromptResponse::Id(id) if login_id_is_valid(base_id, &id) => return Ok(Some(id)),
+            PromptResponse::Id(id) if login_id_is_valid(base_id, &id) => match refuse(&id) {
+                Ok(()) => return Ok(Some(id)),
+                Err(error) if shared_copy_cli::is_refusal(&error) => eprintln!("{error}"),
+                Err(error) => return Err(error),
+            },
             PromptResponse::Id(_) => {
                 eprintln!(
                     "invalid credential id; keep the fixed '{base_id}' prefix and optionally append one label"
@@ -394,11 +401,12 @@ fn prompt_id(
 
 fn edit_ids(
     prompts: &mut impl PromptSeam<Error = CliError>,
+    refuse: &dyn Fn(&str) -> Result<(), CliError>,
     rows: &mut [PickerRow],
     selected: &[usize],
 ) -> Result<bool, CliError> {
     for &index in selected {
-        let Some(id) = prompt_id(prompts, index, &mut rows[index])? else {
+        let Some(id) = prompt_id(prompts, refuse, index, &mut rows[index])? else {
             return Ok(false);
         };
         rows[index].final_id = Some(id);
@@ -432,7 +440,7 @@ fn edit_ids(
                 .join(", ");
             eprintln!("duplicate final id '{id}' for rows: {names}");
             for index in indices {
-                let Some(new_id) = prompt_id(prompts, index, &mut rows[index])? else {
+                let Some(new_id) = prompt_id(prompts, refuse, index, &mut rows[index])? else {
                     return Ok(false);
                 };
                 rows[index].final_id = Some(new_id);
@@ -537,7 +545,8 @@ where
             "no selected account was importable".to_string(),
         ));
     }
-    if !edit_ids(prompts, &mut rows, &selected)? {
+    let refuse = |id: &str| shared_copy_cli::refuse(global, id);
+    if !edit_ids(prompts, &refuse, &mut rows, &selected)? {
         return Ok(());
     }
 
@@ -689,8 +698,20 @@ pub fn run(global: &GlobalArgs) -> Result<(), CliError> {
     let inventory = inventory(global)?;
     let detected = import_detect::enumerate(&import_detect::ImportPaths::from_process_env());
     let mut rows = Vec::with_capacity(detected.len());
+    let elsewhere = shared_copy_cli::listed(global);
     for detected in detected {
-        let (label, initial_action) = render_row(&detected, &inventory);
+        let (mut label, mut initial_action) = render_row(&detected, &inventory);
+        let copy = initial_action.and(
+            elsewhere
+                .iter()
+                .find(|copy| detected.metadata.proposed_id.as_ref() == Some(&copy.credential_id)),
+        );
+        // Not chosen beforehand: it can be imported only under another name.
+        if let Some(copy) = copy {
+            let source = detected.metadata.source.token();
+            label = format!("{source}: {} — on {}", copy.credential_id, copy.computer());
+            initial_action = None;
+        }
         rows.push(PickerRow {
             detected,
             label,
@@ -843,14 +864,15 @@ mod selection_tests {
 
         let mut row = importable_row("at-limit");
         let (mut prompts, base_id) = script(&row, limit - 1);
-        let accepted = prompt_id(&mut prompts, 0, &mut row).expect("the last open is allowed");
+        let accepted =
+            prompt_id(&mut prompts, &|_| Ok(()), 0, &mut row).expect("the last open is allowed");
         assert_eq!(accepted, Some(base_id));
         assert_eq!(prompts.opened, limit);
         assert_eq!(row.prompt_opens, limit);
 
         let mut row = importable_row("past-limit");
         let (mut prompts, _) = script(&row, limit);
-        let error = prompt_id(&mut prompts, 0, &mut row).unwrap_err();
+        let error = prompt_id(&mut prompts, &|_| Ok(()), 0, &mut row).unwrap_err();
         assert!(
             matches!(&error, CliError::Usage(message) if message.contains("id prompt exhausted")),
             "{error:?}"

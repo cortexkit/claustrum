@@ -580,6 +580,7 @@ pub(super) fn remove_remote_watch_tx(
         bump_grants_generation_tx(tx)?;
     }
     if deleted > 0 {
+        shared_copies::forget_lost_login_tx(tx, &record.credential_id)?;
         audit_remote_watch_tx(
             tx,
             audit_key,
@@ -1084,6 +1085,7 @@ impl EncryptedStore {
                 "DELETE FROM remote_records WHERE credential_id = ?1",
                 [credential_id],
             )?;
+            shared_copies::forget_lost_login_tx(tx, credential_id)?;
             tx.execute(
                 "DELETE FROM auth_events WHERE credential_id = ?1",
                 [credential_id],
@@ -1443,7 +1445,8 @@ impl EncryptedStore {
     }
 
     /// Pairing loss removes automatic copies from the lost pairing and forgets
-    /// collision and restoration state, but never the accepted generation.
+    /// collision and restoration state, but never the accepted generation. Without a pairing
+    /// to keep, the computer is gone, and its logins are noted for `ck auth status`.
     /// The caller serializes this with hub applies and drops its pending value.
     pub fn remove_hub_login_home_audited(
         &self,
@@ -1456,6 +1459,10 @@ impl EncryptedStore {
         }
         Ok(self.fenced_write(|tx| {
             let records = self.remove_remote_watch_home_tx(tx, home_member, keep_pairing)?;
+            // Under a new pairing the computer shares its logins again.
+            if keep_pairing.is_none() {
+                shared_copies::note_lost_logins_tx(tx, &records)?;
+            }
             tx.execute("UPDATE hub_login_homes SET pairing_id = NULL, skipped_ids_json = '[]', reapply = 0 \
                 WHERE home_member = ?1 AND pairing_id IS NOT NULL AND (?2 IS NULL OR pairing_id != ?2)",
                 rusqlite::params![home_member, keep_pairing])?;

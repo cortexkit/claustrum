@@ -1713,7 +1713,7 @@ impl Transfers {
                 StoreOpError::AlreadyExists => {
                     TransferRefusal::new("credential_exists", "permanent")
                 }
-                StoreOpError::CredentialIdIsRemote => {
+                StoreOpError::CredentialIdIsRemote(_) => {
                     TransferRefusal::new("credential_id_is_remote", "permanent")
                 }
                 StoreOpError::PolicyRootProtected => {

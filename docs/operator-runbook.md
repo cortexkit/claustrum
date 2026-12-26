@@ -1229,6 +1229,42 @@ Older binaries can read the sealed record but drop operator permission if they
 rewrite it. Consumer bus signing, grants and capability handles otherwise retain
 their existing behavior.
 
+### A login that lives on another computer
+
+A shared login has one home, the computer that renews it. You sign in to it only there.
+On the other computers, `ck auth login`, `ck auth put` and `ck auth import` refuse its id
+before they open a browser or ask for a code or a key:
+
+```
+error: The login oauth:anthropic lives on Mac Studio. To sign in to it again, run this on Mac Studio: ck auth login --provider anthropic --id oauth:anthropic --replace
+You can save another account on this computer under another name, for example oauth:anthropic:work: ck auth login --provider anthropic --id oauth:anthropic:work
+```
+
+For a copy that somebody added with `ck auth remote add`, a third line names
+`ck auth remote remove --id <id>`. An automatic copy can't be removed that way. The picker of
+`ck auth login` shows such a login as "on Mac Studio"; choosing it gives the same answer, and
+another account can be added beside it.
+
+When the login ends on its home, `ck auth status` and `ck auth list` on the other computers
+say so in one line with the command to run there:
+
+```
+needs re-login: oauth:anthropic on Mac Studio. To sign in to it again, run this on Mac Studio: ck auth login --provider anthropic --id oauth:anthropic --replace
+```
+
+The other computers stay healthy: the home reports the fault. An automatic copy learns from
+the home's login list, within seconds while both are on, that the login ended or works again.
+A program that asks for a token there can learn it earlier. A copy that was added by hand
+learns both only when a program next asks for its token.
+
+When a computer is no longer paired, the shared copies of its logins go. For 30 days,
+`ck auth status` names them, the computer, and the command to sign in to each one here. The
+line goes as soon as the login is back, signed in here or shared by another computer.
+
+The vault reads the computers' names from Connected Devices about once an hour while it holds
+a shared copy, and keeps them in its store. A computer whose name it doesn't know is "another
+of your computers".
+
 ### Which providers rotate refresh tokens
 
 Whether a second holder of the same login is a hazard depends on the provider, not on the
@@ -2065,6 +2101,9 @@ For scripts, `ck auth status --json` prints one object on stdout: `status`, `ser
 or `unreadable` when a recovery key is kept, otherwise `null`),
 `fleet_recovery_key_id`, `fleet_recovery_key_conflict`, and `fleet_recovery_key_known`,
 in that order.
+Logins that live on other computers follow in `remote_credentials`, as in
+[`admin.status`](wire-contract-v1.md#optional-adminop-grant-inventory-fields), and logins
+that went with a removed computer in `lost_logins`; each is left out when there is none.
 When saved keys and secrets sync is off, the JSON also includes `"secrets_sync": false`
 after `safety`. Health detail says `saved keys and secrets sync is off` without
 degrading health for that choice alone. Both report the applied setting, not a file edit.
@@ -3632,8 +3671,8 @@ fetch outcome; `remote remove --id <id>` removes it. Re-homing is remove then ad
 Pairing a computer turns its vault-sharing switch on, and so does re-pairing it; the
 switch covers operations the vault declares later too. Turn it off per peer to stop sharing.
 After a re-pair or trust-backup restore, re-grant manual rows: old pairings do not apply.
-Repair a home login on A, then poll B's `get_scoped`; remote status alone cannot observe
-the repair. A cached access token can remain usable for at most 300 s after grant revocation.
+Repair a home login on A, then poll B's `get_scoped`: a copy that you added by hand learns
+of the repair only at its next use. An automatic copy learns it from A's login list. A cached access token can remain usable for at most 300 s after grant revocation.
 
 For Fonso secrets, one vault is the home for the whole account. On each vault run
 `ck auth secret home show` to see the stored setting and the role it resolves to, and on

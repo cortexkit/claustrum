@@ -12,6 +12,7 @@ use std::collections::HashMap;
 use std::sync::Mutex;
 
 use credentials_core::admin_ops::AdminOpBody;
+use credentials_core::shared_copy::SharedCopy;
 use credentials_core::store::StoreOpError;
 use serde_json::{json, Value};
 use subc_protocol::{
@@ -338,6 +339,9 @@ pub(crate) fn store_refusal(error: &StoreOpError) -> Value {
     if let E::SecretKeyUnusable(reason) = error {
         return credentials_core::agent_secret::SecretError::UnusableKey(*reason).body();
     }
+    if let E::CredentialIdIsRemote(Some(copy)) = error {
+        return shared_copy_refusal(copy);
+    }
     if let Some((code, class)) = error.wire_code().zip(error.wire_class()) {
         return refusal(code, class);
     }
@@ -416,7 +420,7 @@ pub(crate) fn store_refusal(error: &StoreOpError) -> Value {
         | E::DeclaredGrant { .. }
         | E::SettingsGrant { .. }
         | E::EnrollmentNameHasGrants { .. }
-        | E::CredentialIdIsRemote
+        | E::CredentialIdIsRemote(_)
         | E::CredentialIdIsLocal
         | E::InvalidMemberId
         | E::MemberGrantSharingSwitch { .. }
@@ -443,6 +447,25 @@ pub(crate) fn store_refusal(error: &StoreOpError) -> Value {
         | E::LoginMove(_) => ("store_error", "transient"),
     };
     refusal(code, class)
+}
+
+/// The refusal to save something under the id of a login that lives on another computer.
+pub(crate) fn shared_copy_refusal(copy: &SharedCopy) -> Value {
+    json!({"error": {
+        "code": "credential_id_is_remote",
+        "class": "permanent",
+        "message": copy.refusal(),
+        "detail": shared_copy_detail(copy),
+    }})
+}
+
+/// Which computer holds the login: its member id, and its name if this vault knows it.
+pub(crate) fn shared_copy_detail(copy: &SharedCopy) -> Value {
+    let mut detail = json!({"home_computer": copy.home_member});
+    if let Some(name) = &copy.computer {
+        detail["home_computer_name"] = json!(name);
+    }
+    detail
 }
 
 pub(crate) fn refusal(code: &str, class: &str) -> Value {
@@ -741,7 +764,7 @@ mod tests {
                 "Sign in again to use this credential.",
             ),
             (
-                E::CredentialIdIsRemote,
+                E::CredentialIdIsRemote(None),
                 "credential_id_is_remote",
                 P,
                 "This credential belongs to another vault.",

@@ -69,6 +69,7 @@ pub use claustrum_providers::refresh_adapters;
 pub mod resolver;
 pub use claustrum_model::secret;
 pub mod settings;
+pub mod shared_copy;
 pub mod signing;
 pub use claustrum_providers::slack;
 pub mod store;

@@ -7,9 +7,9 @@ use super::{
     default_refresh_adapter, deposit_provider_ids, finish_provider_deposit, github_apps, has_flag,
     hex_lower, import_picker, login_cli, no_covering_grant_note, optional, parse_credential_id,
     print_unknown_charge_basis_note, provider_id_flags, provider_id_values, put_prompt, required,
-    store_op, AdminAuditOp, AdminOpBody, AuthMethod, CliError, CredentialKind, GlobalArgs,
-    ParsedOptions, RecordIdentity, SetCategoryMode, StoreMode, VaultRecord, ADMIN_OP_SCHEMA_V1,
-    ADMIN_OP_SCHEMA_V2, ADMIN_OP_SCHEMA_V3,
+    shared_copy_cli, store_op, AdminAuditOp, AdminOpBody, AuthMethod, CliError, CredentialKind,
+    GlobalArgs, ParsedOptions, RecordIdentity, SetCategoryMode, StoreMode, VaultRecord,
+    ADMIN_OP_SCHEMA_V1, ADMIN_OP_SCHEMA_V2, ADMIN_OP_SCHEMA_V3,
 };
 use credentials_core::gateway::{
     gateway_provider_vendor, normalize_gateway_base_url, normalize_gateway_header_name,
@@ -407,6 +407,7 @@ pub(super) fn cmd_put(
     }
     let id = options.required("--id")?;
     credentials_core::store::check_github_app_companion_id(&id).map_err(CliError::Store)?;
+    shared_copy_cli::refuse(global, &id)?;
     let parsed = parse_credential_id(&id);
     let is_cookie = matches!(parsed.method, Some(AuthMethod::Cookie));
     if !categories.is_empty() && (is_cookie || id.starts_with("github_app:")) {
@@ -881,6 +882,7 @@ pub(super) fn cmd_import(global: &GlobalArgs, args: &[String]) -> Result<(), Cli
     let source = required(args, "--source")?;
     let id = required(args, "--id")?;
     let json_path = required(args, "--json")?;
+    shared_copy_cli::refuse(global, &id)?;
     let requested_identity = identity_flags(args, "--clear-identity", false)?;
     let clear_identity = requested_identity.clear;
     let raw =

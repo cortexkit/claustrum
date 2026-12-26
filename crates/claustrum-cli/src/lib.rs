@@ -101,6 +101,9 @@ mod status_cli;
 #[path = "cli_support/login_move_cli.rs"]
 mod login_move_cli;
 
+#[path = "cli_support/shared_copy_cli.rs"]
+mod shared_copy_cli;
+
 use status_cli::{
     cmd_audit, cmd_events, cmd_list, cmd_status, cmd_usable, cmd_verify_audit,
     cmd_verify_audit_store, format_ts_ms, parse_inventory, print_store_behind_note,
@@ -635,7 +638,13 @@ impl std::fmt::Display for CliError {
             CliError::Store(e) => write!(f, "{e}"),
             CliError::StoreOpen(e) => write!(f, "{e}"),
             CliError::Io(m) => write!(f, "{m}"),
-            CliError::RouteRefused(m) => write!(f, "the running module refused the op: {m}"),
+            CliError::RouteRefused(m) => {
+                // This refusal is a text for the person; the code before it is for programs.
+                match m.strip_prefix("credential_id_is_remote/permanent: ") {
+                    Some(text) => f.write_str(text),
+                    None => write!(f, "the running module refused the op: {m}"),
+                }
+            }
             CliError::StatusReportInvalid(m) => {
                 write!(f, "the status report failed this CLI's check: {m}")
             }
@@ -1786,7 +1795,11 @@ fn help_verb(verb: &str) -> String {
              \n\
              MULTIPLE ACCOUNTS per provider — give each its own labeled id: ck auth login\n\
              --provider anthropic --id oauth:anthropic:work (label freely chosen; each\n\
-             labeled id is an independent credential with its own refresh chain and handles)."
+             labeled id is an independent credential with its own refresh chain and handles).\n\
+             \n\
+             A login that lives on another of your computers can't be signed in to here.\n\
+             The picker shows it with that computer's name, and login names the command\n\
+             to run there. Another account can be added here under its own labeled id."
         }
         "logout" => {
             "ck auth logout [--provider <p> | --id <id>]\n\
@@ -1825,6 +1838,8 @@ fn help_verb(verb: &str) -> String {
              table says degraded. Shows provider login conditions and links when set.\n\
               Local logins that the vault can't renew show when the token ends (UTC).\n\
               Once it has ended, the row names the command to sign in again.\n\
+              Names a login of another of your computers that needs a new sign-in, and\n\
+              for 30 days the logins that went with a computer you removed.\n\
                Shows the safety settings recorded in the store, not the settings file.\n\
                JSON includes secrets_sync: false when saved keys and secrets sync is off.\n\
                Reads the running daemon when one is up, otherwise the offline store.\n\
@@ -3266,6 +3281,7 @@ fn preflight_login_with_resource(
     already_exists_message: String,
     resource: Option<&str>,
 ) -> Result<MasterKey, CliError> {
+    shared_copy_cli::refuse(global, id)?;
     let path = store_path(global);
     let key = resolve_store_key(global)?;
 

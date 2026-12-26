@@ -646,6 +646,114 @@ async fn abandoned_before_claim_never_deposits_even_with_a_token_request_in_flig
     }
 }
 
+/// Starts an OpenAI device sign-in whose code ends after six seconds and approves it after
+/// five. Returns the request that redeems the approval, still without an answer.
+async fn approved_a_second_before_the_end(
+    device: &mut DeviceRig,
+) -> (Value, oneshot::Sender<HttpResponse>) {
+    let started = device
+        .start(
+            "openai",
+            json!({"device_auth_id":"inert-private", "user_code":"TEST-LOGIN", "expires_in": 6}),
+        )
+        .await;
+    let poll = device.poll(Duration::from_secs(5)).await;
+    respond(
+        poll,
+        200,
+        json!({"authorization_code":"inert-code", "code_verifier":"inert-verifier"}),
+    );
+    let exchange = device.next_outbound("redeeming the approval").await;
+    (started, exchange)
+}
+
+#[tokio::test]
+async fn a_timely_device_approval_is_saved_after_the_code_has_ended() {
+    let mut device = DeviceRig::new().await;
+    let (started, exchange) = approved_a_second_before_the_end(&mut device).await;
+    let session = id(&started);
+    let mut early = watch_waiting(&device.rig, session, 61).await;
+    device.clock.step(Duration::from_secs(3));
+
+    // The session is still open: a new watch waits, and a call that brings it nothing
+    // doesn't end it.
+    let mut late = watch_waiting(&device.rig, session, 62).await;
+    watch_end(&mut early, 61).await;
+    error(
+        &call(
+            &device.rig,
+            "login.complete",
+            json!({"session":session,"callback":"inert"}),
+        )
+        .await,
+        "invalid_params",
+        "permanent",
+    );
+    respond(exchange, 200, browser_tokens());
+    watch_event(&mut late, 62, done()).await;
+    watch_end(&mut late, 62).await;
+    assert_eq!(device.rig.store.meta(BROWSER_ID).unwrap().record_version, 1);
+    assert_eq!(device.count.load(Ordering::SeqCst), 3);
+}
+
+#[tokio::test]
+async fn redeeming_a_device_approval_can_be_cancelled_and_has_its_own_limit() {
+    for (end, reason) in [
+        ("cancel", Some("cancelled")),
+        ("thirty seconds", Some("provider_error")),
+        ("close", None),
+    ] {
+        let mut device = DeviceRig::new().await;
+        let before = audit_count(&device.rig);
+        let (started, mut exchange) = approved_a_second_before_the_end(&mut device).await;
+        let session = id(&started);
+        device.clock.step(Duration::from_millis(29_999));
+        // The code ended long ago, but the request that redeems the approval still runs.
+        let mut watched = watch_waiting(&device.rig, session, 64).await;
+        assert!(!exchange.is_closed(), "{end}");
+        match end {
+            "cancel" => assert_eq!(
+                call(&device.rig, "login.cancel", json!({"session":session})).await,
+                json!({})
+            ),
+            "close" => goodbye(&device.rig).await,
+            _ => device.clock.step(Duration::from_millis(1)),
+        }
+        match reason {
+            Some(reason) => {
+                watch_event(&mut watched, 64, failure(reason)).await;
+                watch_end(&mut watched, 64).await;
+            }
+            None => expect_closed(&mut watched, "old route's watcher to close").await,
+        }
+        wait_for_event("redeeming request to be dropped", exchange.closed()).await;
+        assert!(matches!(
+            device.rig.store.meta(BROWSER_ID),
+            Err(StoreOpError::NotFound)
+        ));
+        assert_eq!(audit_count(&device.rig), before, "{end}");
+        assert_eq!(device.rig.routes.3.registry().active, 0);
+    }
+}
+
+#[tokio::test]
+async fn an_openai_device_code_without_an_approval_expires_at_its_end() {
+    let mut device = DeviceRig::new().await;
+    let started = device
+        .start(
+            "openai",
+            json!({"device_auth_id":"inert-private", "user_code":"TEST-LOGIN", "expires_in": 6}),
+        )
+        .await;
+    let mut watched = watch_waiting(&device.rig, id(&started), 65).await;
+    let mut poll = device.poll(Duration::from_secs(5)).await;
+    device.clock.step(Duration::from_secs(1));
+    watch_event(&mut watched, 65, failure("expired")).await;
+    watch_end(&mut watched, 65).await;
+    wait_for_event("device poll to be dropped", poll.closed()).await;
+    assert_eq!(device.count.load(Ordering::SeqCst), 2);
+}
+
 #[tokio::test]
 async fn login_commit_keeps_the_id_lock_across_deposit_and_provider_ids() {
     let reached = Arc::new(Notify::new());

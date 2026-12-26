@@ -12724,7 +12724,10 @@ the deposit. After the claim the commit finishes; route close then prevents
 delivery and retention of its outcome, not the write.
 
 Live sessions other than device expire after five minutes. A device session
-uses the provider's `expires_in` (900 seconds when absent). Terminal entries
+uses the provider's `expires_in` (900 seconds when absent), which is the time to
+approve. An approval that came in time still gets up to 30 seconds per provider
+request to become a login, also when `expires_in` ends meanwhile. Too slow an answer
+to such a request ends the session as `provider_error`. Terminal entries
 keep only the outcome, not the port, slot or secrets. At most four are retained
 per route, oldest evicted first. Route close or rebind drops that route's
 entries. An evicted, never-issued or other-route id is `login_session_unknown`.

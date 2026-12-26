@@ -240,7 +240,7 @@ mod tests {
         assert_eq!(id.len(), 32);
         for (agent, actor, id) in [
             (OTHER, ROUTE_ADMIN_ACTOR, id.as_str()),
-            (AGENT, "another-actor", &id),
+            (AGENT, "another-actor", id.as_str()),
             (AGENT, ROUTE_ADMIN_ACTOR, "00000000000000000000000000000000"),
         ] {
             assert!(!approvals.holds(agent, actor, id));

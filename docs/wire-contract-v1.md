@@ -8369,7 +8369,9 @@ which ones wait.
 
 A card the person declines puts its repositories on the bot's declined list. A repository
 leaves that list when a call for this bot comes without it. So taking a repository off the
-App at GitHub and adding it again asks again. An expired card is no decline, and the next
+App at GitHub and adding it again asks again, also when the vault reads the decline only
+after the list without it: a late decline counts for the repositories of the card that
+have been in every list since. An expired card is no decline, and the next
 call asks again.
 
 The result is exactly:
@@ -8390,7 +8392,8 @@ the App has no installation at all.
 
 The vault takes a card back with `consent.withdraw` on the route that files cards, and the
 card disappears on every device. If the person answered it first, the answer counts: an
-approval applies when its signed record arrives, and a decline reaches the declined list.
+approval applies when its signed record arrives, and a decline reaches the declined list
+for the repositories that no list has left out since.
 The vault repeats a withdrawal that did not get through until the card's own delivery
 deadline. If the filing reply of such a card was lost, the vault reads the answer feed and
 sends the same filing again to learn the card's id, and then withdraws it.

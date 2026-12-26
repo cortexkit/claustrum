@@ -203,6 +203,7 @@ impl EncryptedStore {
 
         expire_bot_grant_proposals(tx, now)?;
         let declined = keep_declined(tx, bot.app_id, &names)?;
+        mark_dropped(tx, bot.app_id, &names)?;
         let inventory =
             fleet_inventory_for(&records, &fleet, now.try_into().map_err(|_| invalid())?)?;
         let mut statuses = Vec::with_capacity(input.repos.len());
@@ -652,6 +653,34 @@ fn keep_declined(
     Ok(kept)
 }
 
+/// Mark the repositories on this bot's unanswered cards that are missing from the list. A
+/// list without a repository clears a no to it, and the person may have said no before that
+/// list came, on a card whose answer the vault reads only later. Cards that the vault took
+/// back are marked too, because an answer given before they disappeared still counts.
+fn mark_dropped(
+    tx: &Transaction<'_>,
+    app_id: i64,
+    names: &BTreeMap<String, InstallationRepository>,
+) -> rusqlite::Result<()> {
+    let asked: Vec<(String, String)> = tx
+        .prepare(
+            "SELECT grant_id, repo FROM bot_grant_proposals
+             JOIN bot_grant_proposal_repos USING (grant_id)
+             WHERE app_id = ?1 AND card_state IN ('none', 'open') AND dropped = 0",
+        )?
+        .query_map([app_id], |row| Ok((row.get(0)?, row.get(1)?)))?
+        .collect::<rusqlite::Result<_>>()?;
+    let mut mark = tx.prepare(
+        "UPDATE bot_grant_proposal_repos SET dropped = 1 WHERE grant_id = ?1 AND repo = ?2",
+    )?;
+    for (grant_id, repo) in asked {
+        if !names.contains_key(&repo) {
+            mark.execute([grant_id, repo])?;
+        }
+    }
+    Ok(())
+}
+
 /// Whether a grant row can name this lower-case repository. One row that the grant library
 /// refuses makes it refuse the whole card. The library decides, so a version that accepts
 /// more names needs no change here. The holder and the bot in the key are fixed valid ones,
@@ -975,6 +1004,8 @@ pub(super) fn expire_bot_grant_proposals(tx: &Transaction<'_>, now: i64) -> rusq
     Ok(())
 }
 
+/// Record what the person did with a card. A no is remembered for each repository of the card
+/// that has been in every list since the card was made.
 pub(super) fn bot_grant_card_answer(
     tx: &Transaction<'_>,
     card: &str,
@@ -1000,7 +1031,8 @@ pub(super) fn bot_grant_card_answer(
         for (grant_id, app_id, _) in answered.iter().filter(|(_, _, s)| s != "superseded") {
             tx.execute(
                 "INSERT OR IGNORE INTO bot_grant_declined_repos (app_id, repo)
-                 SELECT ?1, repo FROM bot_grant_proposal_repos WHERE grant_id = ?2 AND ?1 IS NOT NULL",
+                 SELECT ?1, repo FROM bot_grant_proposal_repos
+                 WHERE grant_id = ?2 AND dropped = 0 AND ?1 IS NOT NULL",
                 params![app_id, grant_id],
             )?;
             tx.execute(

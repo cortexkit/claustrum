@@ -940,6 +940,39 @@ async fn a_no_on_a_replaced_card_still_counts() {
     assert_eq!(rig.open_cards(), [card("card-3", &[BETA])]);
 }
 
+/// The person says no, and the repository leaves the list before the vault has read the
+/// answer. The list without it has cleared that no.
+#[tokio::test]
+async fn a_late_no_doesnt_count_for_a_repository_that_left_the_list() {
+    let rig = Rig::new().await;
+    rig.look(ONE, &[ALPHA]).await;
+    rig.settle("card-1", "answered", Some("decline"));
+    assert_eq!(rig.look(ONE, &[]).await["status"], "none");
+    rig.pass().await;
+    let again = rig.look(ONE, &[ALPHA]).await;
+    assert_eq!(statuses(&again), ["pending"]);
+    assert_eq!(rig.open_cards(), [card("card-2", &[ALPHA])]);
+
+    // It is back before the answer is read, and the new card stays.
+    let rig = Rig::new().await;
+    rig.look(ONE, &[ALPHA]).await;
+    rig.settle("card-1", "answered", Some("decline"));
+    rig.look(ONE, &[]).await;
+    let again = rig.look(ONE, &[ALPHA]).await;
+    assert_eq!(again["card_id"], "card-2");
+    rig.pass().await;
+    assert_eq!(rig.look(ONE, &[ALPHA]).await, again);
+
+    // The no still counts for the repository of the same card that stayed.
+    let rig = Rig::new().await;
+    rig.look(ONE, &[ALPHA, BETA]).await;
+    rig.settle("card-1", "answered", Some("decline"));
+    rig.look(ONE, &[BETA]).await;
+    rig.pass().await;
+    let again = rig.look(ONE, &[ALPHA, BETA]).await;
+    assert_eq!(statuses(&again), ["pending", "declined"]);
+}
+
 #[tokio::test]
 async fn github_trouble_leaves_the_open_card_as_it_is() {
     let rig = Rig::new().await;

@@ -1463,6 +1463,13 @@ pub(super) const MIGRATIONS: &[Migration] = &[
         version: super::APPROVER_TAP_KEY_SCHEMA_VERSION,
         statements: include_str!("approver_tap_key.sql"),
     },
+    // Existing rows start at 0: an older vault didn't record which repositories a later list
+    // left out, so a late no counts for all of them, as before.
+    Migration {
+        version: super::BOT_CARD_DROPPED_REPOS_SCHEMA_VERSION,
+        statements: "ALTER TABLE bot_grant_proposal_repos \
+                     ADD COLUMN dropped INTEGER NOT NULL DEFAULT 0;",
+    },
 ];
 
 /// The newest store migration THIS BINARY knows how to apply.

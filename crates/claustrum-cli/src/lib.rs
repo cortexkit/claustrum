@@ -83,6 +83,8 @@ mod command_paths;
 mod credential_cli;
 #[path = "cli_support/help_pages.rs"]
 mod help_pages;
+#[cfg(test)]
+mod printed_commands_tests;
 
 use credential_cli::{
     attach_import_identity, build_import_record, cmd_import, cmd_invalidate, cmd_put,
@@ -848,23 +850,7 @@ fn run_args(args: Vec<String>, version: &str) -> Result<(), CliError> {
     } = parse_invocation(args)?;
 
     if command == "help" {
-        let page = match args.as_slice() {
-            [] => usage_short(),
-            [verb] if verb == "overrides" => usage_short(),
-            [topic] if topic == "windows-roaming" => WINDOWS_ROAMING_HELP.into(),
-            [flag, ..] if flag.starts_with('-') => return Err(unexpected_arg("help", flag)),
-            [verb, rest @ ..] => {
-                check_verb(verb)?;
-                let mut path = verb.clone();
-                for arg in rest {
-                    if !append_subcommand(&mut path, arg) {
-                        return Err(unexpected_arg(&path, arg));
-                    }
-                }
-                help_verb(&path)
-            }
-        };
-        println!("{page}");
+        println!("{}", explicit_help_page(&args)?);
         return Ok(());
     }
 
@@ -1197,6 +1183,25 @@ fn requested_help(args: &[String]) -> Option<Result<String, CliError>> {
         "" => usage_short(),
         _ => help_verb(&path),
     }))
+}
+
+fn explicit_help_page(args: &[String]) -> Result<String, CliError> {
+    Ok(match args {
+        [] => usage_short(),
+        [verb] if verb == "overrides" => usage_short(),
+        [topic] if topic == "windows-roaming" => WINDOWS_ROAMING_HELP.into(),
+        [flag, ..] if flag.starts_with('-') => return Err(unexpected_arg("help", flag)),
+        [verb, rest @ ..] => {
+            check_verb(verb)?;
+            let mut path = verb.clone();
+            for arg in rest {
+                if !append_subcommand(&mut path, arg) {
+                    return Err(unexpected_arg(&path, arg));
+                }
+            }
+            help_verb(&path)
+        }
+    })
 }
 
 fn append_subcommand(path: &mut String, word: &str) -> bool {

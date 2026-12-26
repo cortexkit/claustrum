@@ -1219,6 +1219,33 @@ async fn a_read_that_waits_while_its_copy_goes_on_is_told_to_come_back() {
     }
 }
 
+/// The same for a program's report of a refused token. "Not found" would say that the login
+/// is gone.
+#[tokio::test]
+async fn a_report_about_a_copy_that_went_on_is_told_to_come_back() {
+    let elsewhere = format!(
+        "UPDATE remote_records SET home_member = '{}', incarnation = '{}'",
+        member('b'),
+        "f".repeat(32)
+    );
+    for (change, heard) in [
+        (elsewhere.as_str(), ("credential_moving", "transient")),
+        ("DELETE FROM remote_records", ("not_found", "permanent")),
+    ] {
+        let net = Net::with_login(&['a', 'b', 'c']);
+        let c = net.vault('c');
+        let copy = c.store().remote_record(ID).unwrap().unwrap();
+        net.sql('c', change);
+        let refusal = c
+            .reader
+            .report(&copy, 1, 401, None, None)
+            .await
+            .unwrap_err();
+        assert_eq!((refusal.code, refusal.class), heard);
+        assert_eq!(net.count("federation.report_auth_failure"), 0);
+    }
+}
+
 /// The background task takes up a move that was open when the vault stopped, and tries
 /// again after pauses that grow to a minute.
 #[tokio::test(start_paused = true)]

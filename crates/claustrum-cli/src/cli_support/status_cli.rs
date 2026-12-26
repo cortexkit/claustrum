@@ -1781,6 +1781,12 @@ fn usable_report(rows: &[credentials_core::usable::RecordUsability], now: i64) -
                         let mins = (exp - now) / 60_000;
                         if mins >= 0 {
                             format!("access good for {mins}m")
+                        } else if row.leaving {
+                            format!(
+                                "access expired {}m ago. It is on its way to another computer, \
+                                 which renews it. ck auth status says where",
+                                -mins
+                            )
                         } else if refresh_reachable {
                             format!("access expired {}m ago, refreshes on next get", -mins)
                         } else {
@@ -2507,6 +2513,70 @@ mod tests {
                 .unwrap();
             assert!(line.ends_with(end), "{line}");
         }
+    }
+
+    /// This vault renews a login no more once it is on its way to another computer.
+    #[test]
+    fn usable_promises_no_renewal_of_a_login_that_is_on_its_way() {
+        use credentials_core::{
+            audit::{AuditCtx, AuditOp},
+            store::NewLoginMove,
+            usable, OAuthCredential, VaultRecord,
+        };
+
+        const END: i64 = 1_924_992_000_000;
+        let (_root, global) = test_vault("usable-leaving");
+        let store = super::super::open_for_admin(&global, false).unwrap();
+        for id in ["oauth:xai:here", "oauth:xai:leaving"] {
+            let record = VaultRecord::new_oauth(
+                "test",
+                "xai",
+                OAuthCredential {
+                    access_token: "synthetic-access".to_owned().into(),
+                    refresh_token: "synthetic-refresh".to_owned().into(),
+                    expires_at_ms: Some(END),
+                    token_url: String::new(),
+                    client_id: None,
+                    client_secret: None,
+                    service_resource: None,
+                    scopes: vec![],
+                },
+                b"synthetic-access".to_vec(),
+            );
+            store.create(id, &record).unwrap();
+        }
+        let own = "fed-computer:0123456789abcdef0123456789abcdef";
+        store
+            .set_federation_self_member_audited(own, AuditCtx::vault(AuditOp::FederationSelfSet))
+            .unwrap();
+        let new = NewLoginMove {
+            move_id: &"a".repeat(32),
+            credential_id: "oauth:xai:leaving",
+            to: "fed-computer:fedcba9876543210fedcba9876543210",
+            drop_handles: false,
+        };
+        store.begin_login_move_audited(&new, "test").unwrap();
+        drop(store);
+
+        let conn = usable::open_store_read_only(&store_path(&global)).unwrap();
+        let rows = usable::scan(&conn, &resolve_store_key(&global).unwrap()).unwrap();
+        let report = usable_report(&rows, END + 300_000);
+        for (id, end) in [
+            (
+                "oauth:xai:here",
+                "access expired 5m ago, refreshes on next get",
+            ),
+            (
+                "oauth:xai:leaving",
+                "access expired 5m ago. It is on its way to another computer, which renews it. \
+                 ck auth status says where",
+            ),
+        ] {
+            let line = report.lines().find(|line| line.contains(id)).unwrap();
+            assert!(line.ends_with(end), "{line}");
+        }
+        let good = usable_report(&rows, END - 300_000);
+        assert_eq!(good.matches("access good for 5m").count(), 2, "{good}");
     }
 
     #[test]

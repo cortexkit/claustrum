@@ -466,6 +466,53 @@ fn a_moved_login_is_whole_at_the_new_home_and_a_copy_at_the_old_one() {
     new.verify_audit_chain().unwrap();
 }
 
+/// The provider refused the token to a program on the new home, and the old home never heard
+/// of it. The new home may renew now, so it must not serve that token once more.
+#[test]
+fn a_report_that_never_left_the_new_home_goes_along_with_the_login() {
+    // The login is renewed once before it leaves, so version 1 is an earlier token.
+    for (reported, refused) in [(None, false), (Some(1), false), (Some(2), true)] {
+        let (old, new) = pair();
+        old.renew("second");
+        if let Some(version) = reported {
+            let copy = new.remote_record(ID).unwrap().unwrap();
+            new.remote_record_raise_reported_version(ID, &copy.incarnation, version)
+                .unwrap();
+        }
+        begin(&old, MOVE).unwrap();
+        let body = old.login_move_body(MOVE).unwrap().unwrap();
+        assert_eq!((body.version, body.token_refused), (2, false));
+        take(&new, OLD, MOVE, &body).unwrap();
+        assert_eq!(new.meta(ID).unwrap().stale_pending, refused, "{reported:?}");
+    }
+}
+
+/// Each side notes whose login a record is where health and the lists read it: with the
+/// login, and no longer once it is only a copy, there and back.
+#[test]
+fn whose_login_it_is_follows_the_login_there_and_back() {
+    let (old, new) = pair();
+    let noted = |vault: &Vault| {
+        let rows = vault.list_meta().unwrap();
+        let row = rows.into_iter().find(|(id, _)| id == ID);
+        row.map(|(_, meta)| meta.refresh_adapter)
+    };
+    let here = Some(Some("stub".to_owned()));
+    let total = |vault: &Vault| vault.health_snapshot_at(now_ms()).credentials_total;
+    begin(&old, MOVE).unwrap();
+    assert_eq!((noted(&old), noted(&new)), (here.clone(), None));
+    let while_leaving = old.health_snapshot_at(now_ms());
+    assert_eq!((while_leaving.active, while_leaving.needs_reauth), (1, 0));
+    let body = old.login_move_body(MOVE).unwrap().unwrap();
+    take(&new, OLD, MOVE, &body).unwrap();
+    old.finish_login_move_audited(MOVE, PAIR).unwrap();
+    assert_eq!((noted(&old), noted(&new)), (None, here.clone()));
+    assert_eq!((total(&old), total(&new)), (0, 1));
+    go(&new, NEW, &old, OLD, SECOND_MOVE);
+    assert_eq!((noted(&old), noted(&new)), (here, None));
+    assert_eq!((total(&old), total(&new)), (1, 0));
+}
+
 #[test]
 fn a_repeated_delivery_stores_nothing_whatever_its_bytes() {
     let (old, new) = pair();

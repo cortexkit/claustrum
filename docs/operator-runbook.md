@@ -2993,11 +2993,13 @@ request until Connected Devices confirms its approval key, and a device this vau
 first time can answer only requests made after the recovery.
 
 `recover` also forgets this vault's member id. The vault learns it again from Connected
-Devices, so a vault recovered on a new computer works under the new computer's id without
-`ck auth federation self`. If you restored the folder and its key without running
-`recover`, set the id yourself with `ck auth federation self <member>`. For what happens
-to saved keys, see
-[Recover a vault on another computer](vault-sync-runbook.md#recover-a-vault-on-another-computer).
+Devices, without `ck auth federation self`. If you restored the folder and its key without
+running `recover`, set the id yourself with `ck auth federation self <member>`.
+
+**Restore a vault only on the computer that it comes from,** or together with everything else
+of that computer. It holds the computer's identity, and Connected Devices doesn't start on
+another one with it. See
+[The vault of another computer](vault-sync-runbook.md#the-vault-of-another-computer).
 
 ### Backup timing and recovery-key replacement
 

@@ -187,22 +187,51 @@ clear `handover_unavailable` until you've accounted for the affected rows.
 
 ## A paired computer with a new, empty vault
 
-If a computer loses its vault folder and starts with an empty vault, leave it paired. The
-others keep the keys it had shared, take them over, and send them back to it. This also
-works if they were off at the time. Keys that no other computer had received are gone, and
-so are keys kept on the lost computer only.
+Connected Devices keeps this computer's identity in the vault. If the vault folder is lost
+and an empty vault takes its place, Connected Devices doesn't start: "this computer's
+identity is missing from the vault". Put the old vault folder back if you have a copy of
+it from this computer. Otherwise let the computer start as a new one:
+
+1. Stop CortexKit: `ck stack stop`.
+2. Move the folder of Connected Devices aside: `~/.local/share/cortexkit/callosum`, or
+   `callosum` in `$XDG_DATA_HOME/cortexkit`; on Windows `%LOCALAPPDATA%\cortexkit\callosum`.
+3. Start CortexKit again: `ck stack start`.
+4. Sign in with `ck account login --pair`, and pair your other devices again.
+5. Remove the computer's old entry on another computer in Connected Devices.
+
+The other computers keep the keys it had shared, take them over, and send them back to it,
+also if they were off at the time. Keys that no other computer had received are gone, and so
+are keys kept on the lost computer only.
 
 Update all computers. A computer with an earlier version can still read the empty vault's
 first list as a deletion if the hub has lost the old vault's entries.
 
-## Recover a vault on another computer
+## The vault of another computer
 
-Follow [Restore the vault](operator-runbook.md#restore-the-vault) on the new computer and
-pair it in Connected Devices. At its first exchange the vault notices the new computer: it
-shares its keys as a new participant and receives the others' keys. Remove the lost
-computer in Connected Devices, before or after. Until you do, a key that was changed on the
-lost computer after the backup can be missing on the new one, although another computer has
-it.
+Don't put the vault of a lost computer in the place of a new computer's own. It holds the
+lost computer's identity, so Connected Devices doesn't start with it: "identity differs from
+recorded public identity". Moving the folder of Connected Devices aside doesn't help here:
+the new computer would take the lost one's identity, and two computers with the same one
+push each other out.
+
+On a new computer, sign in to your account, pair it, and let the others send it their shared
+keys. Sign in again to the services, and add the keys that nobody else has. To look into the
+old vault without using it, open the folder where it is:
+`ck auth recover --data-dir <folder>`, then `ck auth list --data-dir <folder>`. If you have a
+full backup of the lost computer, you can restore that computer as a whole instead, with its
+vault, its keys and all of CortexKit's folders.
+
+If you already put such a vault in place, the new computer's own vault can come back. Its key
+is kept for the folder that `recover --set-aside` printed, so its files belong in there:
+
+1. Stop the vault: `ck module stop claustrum`.
+2. If that vault has no recovery key yet, make one:
+   `ck auth recovery-key create --data-dir <that folder>`.
+3. Move the lost computer's vault folder away, and give the new computer's folder the usual
+   name, `claustrum`.
+4. Run `ck auth recover --set-aside` and enter the recovery key of step 2. The lost computer's
+   key stays kept as well.
+5. Start the vault again: `ck module start claustrum`.
 
 ## Go back to an older vault version
 

@@ -602,6 +602,10 @@ fn custody_with_room(
             Room::Key
                 .make(data_dir)
                 .map_err(|_| RecoveryCustodyError::Unavailable)?;
+            eprintln!(
+                "If the vault here comes from another computer, Connected Devices won't start \
+                 with it on this one, because the vault holds the other computer's identity."
+            );
             look()
         }
         second => second,

@@ -70,6 +70,7 @@ fn list(story: &mut Story, at: i64) {
             row["id"] = json!(format!("{:032x}", n + 1));
             // The vault notes the time of its own clock here.
             row["granted_at_ms"] = json!(NOW);
+            row["card_ref"] = json!(format!("{:064x}", n + 1));
         }
     }
     story.steps.push(json!({

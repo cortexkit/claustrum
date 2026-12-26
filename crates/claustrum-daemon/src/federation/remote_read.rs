@@ -2107,10 +2107,6 @@ fn retryable(outcome: &Result<Value, OutboundError>) -> bool {
 }
 
 impl RemoteReader {
-    pub fn outbound_client(&self) -> Option<OutboundClient> {
-        self.outbound.get().cloned()
-    }
-
     /// Serve a sender's secret call by this vault's role, read on every call. A vault
     /// that serves its own secrets answers [`SecretRoute::Local`] and the caller serves
     /// it as before. A remote-role vault serves local entry calls and forwards agent-secret

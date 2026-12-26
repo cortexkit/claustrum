@@ -955,7 +955,11 @@ Remove a bot’s permission on the Permissions page.
 
 Run `ck auth github-app create --agent <id>` on the computer running the vault.
 The Fonso must be live in Agents and Projects to create a new App.
-Approve the creation in a browser on that computer. Add `--org <login>` to
+If the safety level wants a check for access changes, the command asks "Verify it's you"
+before it opens GitHub. At Locked the check is refused, and the command stops with nothing
+created. The vault remembers a yes for this Fonso for up to an hour, in memory only, and
+uses it once. After a longer pause or a restart of the vault it asks again when the App
+is saved. Approve the creation in a browser on that computer. Add `--org <login>` to
 create the App in an organization. The default name uses the Fonso's display
 name with `-alfonso` appended (for example, `striatum-alfonso`); `--name <name>`
 overrides it. If GitHub says a name is taken, edit it on GitHub's page.
@@ -1600,8 +1604,8 @@ an SSH key only.
 
 | When an admin operation widens | Operations |
 |---|---|
-| Never | Reads, status and previews; invalidating, logging out, removing credentials or remote copies, revoking handles or grants, denying or revoking enrollments, denying SSH use, deleting secrets and rejecting a transfer. Also enrollment labels, setting identity or plan, clearing conditions, operator signing, setting the federation self id, sending/resuming/receiving a transfer, preparing a GitHub App manifest, opening/retrying a relay slot and rotating the App webhook. Old prefix-grant create/revoke requests are refused before approval. |
-| Always | Creating a grant, approving or reissuing enrollment, minting a handle, completing GitHub App creation, accepting a transfer, recovering the transfer key, adding a remote credential, granting member access and moving module secrets. |
+| Never | Reads, status and previews; invalidating, logging out, removing credentials or remote copies, revoking handles or grants, denying or revoking enrollments, denying SSH use, deleting secrets and rejecting a transfer. Also enrollment labels, setting identity or plan, clearing conditions, operator signing, setting the federation self id, sending/resuming/receiving a transfer, preparing a GitHub App manifest, asking ahead for a new App, opening/retrying a relay slot and rotating the App webhook. Old prefix-grant create/revoke requests are refused before approval. |
+| Always | Creating a grant, approving or reissuing enrollment, minting a handle, creating a GitHub App (asked before GitHub opens), accepting a transfer, recovering the transfer key, adding a remote credential, granting member access and moving module secrets. |
 | When a switch changes | Turning on multi-host secrets, Basic sign-in, local-program secrets or desktop confirmation. Changing the phone gate or federation gate widens in **either** direction. Turning on the federation gate can activate stored member grants; the summary lists them as `may activate`. |
 | When the operation meets a condition | Reactivating a record that is not active; initializing a transfer key when none exists; adding an SSH target; putting a secret under a new name; setting secret home to a target other than this vault or unset. An invalid secret put or one using an existing name is refused without a confirmation. |
 | When a provider descriptor changes for a service with an active or needs-reauth key | Editing `auth_header`, `auth_scheme` or `fusiform_provider_id` (including clearing one), adding or replacing hosts, clearing all hosts, or removing a registration that has a descriptor. Removing hosts while leaving a nonempty subset, editing only category or route defaults, and removing a registration without a descriptor do not widen. |

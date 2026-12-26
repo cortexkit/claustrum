@@ -203,6 +203,10 @@ pub enum AdminOpBody {
     GitHubAppInstallCheck { v: u32, agent: String },
     #[serde(rename = "admin.github_app_relay_slot_open")]
     GitHubAppRelaySlotOpen { v: u32 },
+    /// Ask the person before anything is made at GitHub. The completion then carries the
+    /// approval's id instead of asking after the App exists.
+    #[serde(rename = "admin.github_app_create_approve")]
+    GitHubAppCreateApprove { v: u32, agent: String },
     #[serde(rename = "admin.github_app_create_complete")]
     GitHubAppCreateComplete {
         v: u32,
@@ -210,6 +214,8 @@ pub enum AdminOpBody {
         agent: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         slot: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        approval_id: Option<String>,
     },
     #[serde(rename = "admin.github_app_relay_retry")]
     GitHubAppRelayRetry { v: u32, slug: String },
@@ -973,6 +979,7 @@ impl std::fmt::Debug for AdminOpBody {
             | AdminOpBody::GitHubAppInstallCheck { v, .. }
             | AdminOpBody::GitHubAppRelayRetry { v, .. }
             | AdminOpBody::GitHubAppWebhookRotate { v, .. }
+            | AdminOpBody::GitHubAppCreateApprove { v, .. }
             | AdminOpBody::GitHubAppCreateComplete { v, .. } => f
                 .debug_struct(self.op_name())
                 .field("v", v)
@@ -1585,6 +1592,7 @@ impl AdminOpBody {
             | AdminOpBody::RecoveryKeyCreatePrepare { v, .. }
             | AdminOpBody::RecoveryPasswordFileCreate { v, .. }
             | AdminOpBody::RecoveryKeyCreateConfirm { v, .. }
+            | AdminOpBody::GitHubAppCreateApprove { v, .. }
             | AdminOpBody::GitHubAppCreateComplete { v, .. }
             | AdminOpBody::GitHubAppRelayRetry { v, .. }
             | AdminOpBody::GitHubAppWebhookRotate { v, .. }
@@ -1759,6 +1767,7 @@ impl AdminOpBody {
             | AdminOpBody::GitHubAppManifestPrepare { .. }
             | AdminOpBody::GitHubAppInstallCheck { .. }
             | AdminOpBody::GitHubAppRelaySlotOpen { .. }
+            | AdminOpBody::GitHubAppCreateApprove { .. }
             | AdminOpBody::GitHubAppCreateComplete { .. }
             | AdminOpBody::GitHubAppRelayRetry { .. }
             | AdminOpBody::GitHubAppWebhookRotate { .. }
@@ -1909,6 +1918,7 @@ impl AdminOpBody {
             | AdminOpBody::GitHubAppManifestPrepare { .. }
             | AdminOpBody::GitHubAppInstallCheck { .. }
             | AdminOpBody::GitHubAppRelaySlotOpen { .. }
+            | AdminOpBody::GitHubAppCreateApprove { .. }
             | AdminOpBody::GitHubAppCreateComplete { .. }
             | AdminOpBody::GitHubAppRelayRetry { .. }
             | AdminOpBody::GitHubAppWebhookRotate { .. }
@@ -2021,6 +2031,7 @@ impl AdminOpBody {
             AdminOpBody::RecoveryKeyCreatePrepare { .. } => "recovery.key_create_prepare",
             AdminOpBody::RecoveryPasswordFileCreate { .. } => "recovery.password_file_create",
             AdminOpBody::RecoveryKeyCreateConfirm { .. } => "recovery.key_create_confirm",
+            AdminOpBody::GitHubAppCreateApprove { .. } => "admin.github_app_create_approve",
             AdminOpBody::GitHubAppCreateComplete { .. } => "admin.github_app_create_complete",
             AdminOpBody::GitHubAppRelayRetry { .. } => "admin.github_app_relay_retry",
             AdminOpBody::GitHubAppWebhookRotate { .. } => "admin.github_app_webhook_rotate",
@@ -2210,6 +2221,7 @@ impl AdminOpBody {
             | AdminOpBody::RecoveryKeyCreatePrepare { .. }
             | AdminOpBody::RecoveryPasswordFileCreate { .. }
             | AdminOpBody::RecoveryKeyCreateConfirm { .. }
+            | AdminOpBody::GitHubAppCreateApprove { .. }
             | AdminOpBody::GitHubAppCreateComplete { .. }
             | AdminOpBody::GitHubAppRelayRetry { .. }
             | AdminOpBody::GitHubAppWebhookRotate { .. }
@@ -3621,6 +3633,7 @@ fn apply_op(
         | AdminOpBody::RecoveryKeyCreatePrepare { .. }
         | AdminOpBody::RecoveryPasswordFileCreate { .. }
         | AdminOpBody::RecoveryKeyCreateConfirm { .. }
+        | AdminOpBody::GitHubAppCreateApprove { .. }
         | AdminOpBody::GitHubAppCreateComplete { .. }
         | AdminOpBody::GitHubAppInstallCheck { .. }
         | AdminOpBody::GitHubAppRelayRetry { .. }
@@ -4648,6 +4661,21 @@ mod admin_schema_v2_tests {
                 let body: AdminOpBody = serde_json::from_value(wrong_version).unwrap();
                 assert!(!body.has_valid_schema_version());
             }
+        }
+    }
+
+    #[test]
+    fn an_app_approval_id_is_optional_and_never_in_debug_output() {
+        for raw in [
+            r#"{"op":"admin.github_app_create_approve","v":1,"agent":"fixture"}"#,
+            r#"{"op":"admin.github_app_create_complete","v":1,"code":"fixture","agent":"fixture"}"#,
+            r#"{"op":"admin.github_app_create_complete","v":1,"code":"fixture","agent":"fixture","approval_id":"fixture"}"#,
+        ] {
+            let body: AdminOpBody = serde_json::from_str(raw).unwrap();
+            assert!(body.to_bytes().unwrap() == raw.as_bytes());
+            assert!(body.has_valid_schema_version());
+            assert!(body.requires_daemon());
+            assert!(!format!("{body:?}").contains("fixture"));
         }
     }
 

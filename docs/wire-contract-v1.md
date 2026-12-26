@@ -9626,7 +9626,8 @@ use `v: 1` and create a Fonso’s GitHub App or manage its webhook relay:
 |---|---|---|
 | `admin.github_app_manifest_prepare` | `agent` | `{status: "absent", default_permissions, default_events}`, with `replaces` if the new App takes the place of another (below), or `{status: "pending" \| "installed", slug}` |
 | `admin.github_app_relay_slot_open` | None | `{slot, webhook_url, expires_at}` |
-| `admin.github_app_create_complete` | `code`, `agent`, optional `slot` | `{outcome: "created", slug, app_id, install_url, policy_token_granted: true}` or a result with a failure outcome (below) |
+| `admin.github_app_create_approve` | `agent` | `{approval_id}`: 32 lowercase hex characters, or `null` if no check is needed (below) |
+| `admin.github_app_create_complete` | `code`, `agent`, optional `slot`, optional `approval_id` | `{outcome: "created", slug, app_id, install_url, policy_token_granted: true}` or a result with a failure outcome (below) |
 | `admin.github_app_install_check` | `agent` | `{status: "pending" \| "retry"}` or `{status: "installed", identity_error}` |
 | `admin.github_app_relay_retry` | `slug` | `{slug}` |
 | `admin.github_app_webhook_rotate` | `slug` | `{slug, repeated_put}` |
@@ -9660,6 +9661,32 @@ of a computer that does not share its Fonsos. Otherwise prepare refuses:
 | `gone` | permanent | Agents and Projects knows no live Fonso with this id |
 | `caller_forbidden` | permanent | Agents and Projects did not allow the read |
 | `identity_unavailable` | transient | Agents and Projects or the daemon did not answer in time |
+
+**Ask before GitHub.** GitHub makes the App as soon as the person confirms its form, so
+send `admin.github_app_create_approve` first, before the slot and the browser. At
+`terminal_widening: "approve"` the vault asks for the check that create complete needs,
+with the same sentence, `Create a GitHub App for <agent>`. The op itself changes nothing
+and is never a widening. Its refusals are `agent_invalid` and the approval codes of every
+widening change. `admin.approval_preview` of this op says whether the vault will ask.
+
+```json
+{"result":{"approval_id":"00112233445566778899aabbccddeeff"}}
+```
+
+If the safety level needs no check, nothing is asked or kept:
+
+```json
+{"result":{"approval_id":null}}
+```
+
+Send the id in `approval_id` of `admin.github_app_create_complete`; leave the member out
+for `null`. The vault then asks nobody again. It keeps the yes in memory only, for this
+Fonso, this operation and the `ck auth` admin route. The yes serves one completion, lasts
+at most 3,600,000 ms and ends at a restart. A newer one replaces the older one of the same
+Fonso. A completion whose id is unknown, used, expired or for another Fonso isn't refused
+for that: the vault asks as if there were no id. Send the id only in the signed
+body, and never log it. An older vault answers this op with an unknown-variant refusal;
+go on without an id, and it asks at create complete.
 
 Slot open requires the serving daemon, which makes the relay request after
 admin admission. It only confirms a `201` reply that supplies a valid slot,

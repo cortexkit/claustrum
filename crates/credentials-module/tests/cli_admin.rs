@@ -8982,7 +8982,10 @@ impl ProviderRoutePeer {
                                      }, "route-cli-test").unwrap();
                                      break;
                                  }
-                                 if refuse_gateway && matches!(op, AdminOpBody::GatewayCreate { .. }) {
+                                 if matches!(op, AdminOpBody::GitHubAppCreateApprove { .. }) {
+                                     // Only the daemon answers this op. Here nobody has to be asked.
+                                     (FrameType::Response, serde_json::json!({"result":{"approval_id":null}}))
+                                 } else if refuse_gateway && matches!(op, AdminOpBody::GatewayCreate { .. }) {
                                     (FrameType::Error, serde_json::json!({"message":"unsupported admin.gateway_create"}))
                                 } else {
                                     let is_gateway_create = matches!(op, AdminOpBody::GatewayCreate { .. });
@@ -9225,6 +9228,7 @@ fn github_app_cli_reconciles_when_route_peer_commits_and_disconnects() {
         ops,
         [
             "admin.github_app_manifest_prepare",
+            "admin.github_app_create_approve",
             "admin.github_app_create_complete",
             "admin.github_app_manifest_prepare"
         ]

@@ -1950,6 +1950,7 @@ fn the_manifest_shows_no_read_surface_op_can_trigger_a_send() {
         "account_warnings_tests.rs",
         "error_class.rs",
         "github_app_admin.rs",
+        "github_app_approval.rs",
         "github_app_admin_tests.rs",
         "github_app_identity.rs", // Sends identities to Agents and Projects only.
         "github_app_identity_tests.rs",

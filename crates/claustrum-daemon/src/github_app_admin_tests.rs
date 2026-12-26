@@ -925,6 +925,7 @@ fn create_body(code: &str, agent: &str, slot: Option<&str>) -> String {
         code: code.into(),
         agent: agent.into(),
         slot: slot.map(str::to_owned),
+        approval_id: None,
     };
     assert_redacted(&format!("{op:?}"));
     serde_json::to_string(&op).unwrap()
@@ -2343,6 +2344,124 @@ async fn github_app_admission_survives_route_close_or_setting_raise_during_excha
                 .waiting_for_install
         );
     }
+}
+
+fn approve_body(agent: &str) -> String {
+    json!({"op":"admin.github_app_create_approve","v":1,"agent":agent}).to_string()
+}
+
+fn with_approval_id(body: &str, id: &str) -> String {
+    let mut body: Value = serde_json::from_str(body).unwrap();
+    body["approval_id"] = json!(id);
+    body.to_string()
+}
+
+fn preview_body(body: &str) -> String {
+    let body: Value = serde_json::from_str(body).unwrap();
+    json!({"op":"admin.approval_preview","v":2,"body":body}).to_string()
+}
+
+fn ask_for_widening(rig: &Rig) {
+    use credentials_core::settings::{SafetySettings, TerminalWidening};
+    rig.store
+        .record_safety_raises(SafetySettings {
+            terminal_widening: TerminalWidening::Approve,
+            ..Default::default()
+        })
+        .unwrap();
+}
+
+#[tokio::test]
+async fn github_app_approval_is_asked_before_github_and_serves_one_completion() {
+    use crate::operator_confirmation::{confirmed, StandIn};
+
+    let rig = Rig::new(
+        vec![
+            reply(201, conversion("early-yes-app")),
+            reply(201, conversion("asked-again-app")),
+        ],
+        false,
+    );
+    ask_for_widening(&rig);
+    let confirmer = StandIn::attach(&rig.admin, Ok(confirmed()), None);
+    let asked = || confirmer.requests.lock().unwrap().len();
+    let summary = format!("Create a GitHub App for {AGENT}");
+
+    // The command says the same sentence that the vault then asks.
+    assert_result(
+        rig.call(&preview_body(&approve_body(AGENT))).await,
+        json!({"confirm":true, "summary":summary}),
+    );
+    assert_eq!(asked(), 0);
+    let (_, mut approved) = rig.call(&approve_body(AGENT)).await;
+    assert_eq!(asked(), 1);
+    assert_eq!(confirmer.requests.lock().unwrap()[0].summary, summary);
+    assert!(rig.http.requests.lock().unwrap().is_empty());
+    let result = approved["result"].take();
+    let id = result["approval_id"].as_str().unwrap().to_owned();
+    assert_eq!(result, json!({"approval_id":id}));
+    assert!(id.len() == 32 && id.bytes().all(|b| b.is_ascii_hexdigit()));
+
+    // Looking at the completion doesn't use the yes up, and the completion asks nobody.
+    let complete = with_approval_id(&create_body(CODE, AGENT, None), &id);
+    assert_result(
+        rig.call(&preview_body(&complete)).await,
+        json!({"confirm":false}),
+    );
+    assert_result(rig.call(&complete).await, created("early-yes-app"));
+    assert_eq!(asked(), 1);
+
+    // For another Fonso, or a second time, the id is worth nothing: the vault asks again
+    // instead of refusing.
+    let other = with_approval_id(&create_body(CODE, "agent_0000000000000001", None), &id);
+    assert_eq!(rig.call(&other).await.0, FrameType::Response);
+    assert_eq!(asked(), 2);
+    assert!(rig.http.steps.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn github_app_approval_that_nobody_must_give_is_not_asked_or_kept() {
+    use crate::operator_confirmation::{confirmed, StandIn};
+
+    let rig = Rig::new(vec![], false);
+    let confirmer = StandIn::attach(&rig.admin, Ok(confirmed()), None);
+    assert_result(
+        rig.call(&preview_body(&approve_body(AGENT))).await,
+        json!({"confirm":false}),
+    );
+    assert_result(
+        rig.call(&approve_body(AGENT)).await,
+        json!({"approval_id":null}),
+    );
+    assert!(confirmer.requests.lock().unwrap().is_empty());
+    let (frame, refused) = rig.call(&approve_body("fixture")).await;
+    assert_eq!(frame, FrameType::Error);
+    assert_eq!(refused["message"], "agent_invalid/permanent");
+}
+
+#[tokio::test]
+async fn github_app_approval_refused_by_the_safety_level_comes_before_github() {
+    use crate::operator_confirmation::{refused, StandIn};
+
+    let rig = Rig::new(vec![], false);
+    ask_for_widening(&rig);
+    StandIn::attach(
+        &rig.admin,
+        Ok(refused(
+            "operator_presence_unavailable",
+            json!({"reason":"app_only"}),
+        )),
+        None,
+    );
+    let before = rig.counts();
+    let (frame, reply) = rig.call(&approve_body(AGENT)).await;
+    assert_eq!(frame, FrameType::Error);
+    assert_eq!(
+        reply["message"],
+        "approval_unavailable/transient: reason=app_only"
+    );
+    assert_eq!(rig.counts(), before);
+    assert!(rig.http.requests.lock().unwrap().is_empty());
 }
 
 #[tokio::test(start_paused = true)]

@@ -183,6 +183,7 @@ use health_check::{health_report_with_usage, spawn_health_refresher};
 use limiter::{Caps, FetchLimiter};
 mod usage_forwarder;
 mod wall_deadline;
+use read_surface::copilot_usage;
 use read_surface::{
     DepositCookieParams, EnrollPollParams, EnrollProposeParams, EnrollRotateParams, GetManyParams,
     GetParams, GetScopedParams, ListScopedParams, PublicKeyParams, ReadSurface,
@@ -2524,6 +2525,13 @@ async fn dispatch_request(
             }
         };
     }
+    if method
+        .as_ref()
+        .is_some_and(|r| r.method == copilot_usage::OP)
+        && !matches!(caller, federation::RouteCaller::Principal(_))
+    {
+        return send_route_result(writer, header, uniform_not_found()).await;
+    }
     // Sender admission precedes even phone/member parameter preflight.
     if method.as_ref().is_some_and(|r| {
         matches!(
@@ -3448,6 +3456,33 @@ async fn serve_read_request_inner(
                 return invalid_params(writer, ver, channel, epoch, corr, &e.to_string()).await
             }
         },
+        copilot_usage::OP if request.params.is_object() => {
+            match serde_json::from_value::<copilot_usage::Params>(request.params) {
+                Ok(params) => wrap_result(copilot_usage::serve(surface, caller, params).await),
+                Err(_) => {
+                    return invalid_params(
+                        writer,
+                        ver,
+                        channel,
+                        epoch,
+                        corr,
+                        "invalid Copilot usage parameters",
+                    )
+                    .await;
+                }
+            }
+        }
+        copilot_usage::OP => {
+            return invalid_params(
+                writer,
+                ver,
+                channel,
+                epoch,
+                corr,
+                "invalid Copilot usage parameters",
+            )
+            .await
+        }
         OP_USAGE_REPORT_SCOPED => {
             match serde_json::from_value::<read_surface::UsageReportScopedParams>(request.params) {
                 Ok(params) if usage_forwarder::valid_reading(&params.reading) => {
@@ -4225,6 +4260,7 @@ fn manifest(module_id: &str, launch_nonce_source: Option<LaunchNonceSource>) -> 
             "policy-token-action/v1".to_owned(),
             "policy-token-mode/v1".to_owned(),
             "installation-repositories/v1".to_owned(),
+            copilot_usage::CAPABILITY.to_owned(),
             // `manifest.propose_bindings` takes lists of up to 1,000 repositories.
             "bot-binding-proposals-1000/v1".to_owned(),
             "bot-group-proposals/v1".to_owned(),
@@ -4663,6 +4699,11 @@ fn manifest(module_id: &str, launch_nonce_source: Option<LaunchNonceSource>) -> 
                 kind: ManagementOperationKind::Query,
             },
             ManagementOperation {
+                name: copilot_usage::OP.to_string(),
+                description: Some("Read GitHub Copilot usage limits without returning the sign-in.".into()),
+                kind: ManagementOperationKind::Query,
+            },
+            ManagementOperation {
                 name: OP_USAGE_REPORT_SCOPED.to_string(),
                 description: Some("Send a provider usage reading for a sign-in this caller may use.".to_string()),
                 kind: ManagementOperationKind::Query,
@@ -4938,6 +4979,9 @@ mod tests {
     mod usage_report_tests {
         include!("usage_report_tests.rs");
     }
+    mod copilot_usage_tests {
+        include!("copilot_usage_tests.rs");
+    }
     mod fleet_ops_tests {
         include!("fleet_ops_tests.rs");
     }
@@ -5197,6 +5241,7 @@ mod tests {
                 "policy-token-action/v1",
                 "policy-token-mode/v1",
                 "installation-repositories/v1",
+                "copilot-usage/v1",
                 "bot-binding-proposals-1000/v1",
                 "bot-group-proposals/v1",
                 "flow-install-grants/v1",
@@ -5567,6 +5612,10 @@ mod tests {
                 "Mark permission changes as caught up",
             ),
             ("credential.get_scoped", "Read an allowed sign-in or key"),
+            (
+                "credential.copilot_usage",
+                "Read GitHub Copilot usage limits",
+            ),
             ("usage.report_scoped", "Report usage limits"),
             ("credential.list_scoped", "List sign-ins and keys"),
             ("auth.watch_scoped", "Watch allowed sign-ins and keys"),

@@ -10,6 +10,8 @@ use serde::Deserialize;
 use super::{HttpTransport, RefreshAdapter, RefreshError, RefreshedTokens};
 use crate::oauth::OAuthCredential;
 
+pub mod usage;
+
 /// GitHub's Copilot bearer exchange endpoint.
 pub const TOKEN_URL: &str = "https://api.github.com/copilot_internal/v2/token";
 /// The public GitHub device-flow client id used by Copilot clients.
@@ -20,6 +22,12 @@ pub const DEVICE_CODE_URL: &str = "https://github.com/login/device/code";
 pub const DEVICE_TOKEN_URL: &str = "https://github.com/login/oauth/access_token";
 /// The adapter name stored on Copilot records.
 pub const ADAPTER_NAME: &str = "github-copilot";
+
+const USER_AGENT: &str = "cortexkit-credentials";
+
+fn authorization(cred: &OAuthCredential) -> String {
+    format!("token {}", cred.refresh_token.expose())
+}
 
 #[derive(Debug, Deserialize)]
 struct CopilotTokenResponse {
@@ -80,13 +88,13 @@ impl RefreshAdapter for GithubCopilotAdapter {
         cred: &OAuthCredential,
         http: &dyn HttpTransport,
     ) -> Result<RefreshedTokens, RefreshError> {
-        let authorization = format!("token {}", cred.refresh_token.expose());
+        let authorization = authorization(cred);
         let response = http
             .get(
                 TOKEN_URL,
                 &[
                     ("Authorization", authorization.as_str()),
-                    ("User-Agent", "cortexkit-credentials"),
+                    ("User-Agent", USER_AGENT),
                 ],
             )
             .await?;

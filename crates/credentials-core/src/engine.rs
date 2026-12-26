@@ -86,6 +86,9 @@ pub use renewals::{EARLY_RENEWAL_LIMIT_MS, EARLY_RENEWAL_MIN_AGE_MS};
 #[path = "engine_rate_limits.rs"]
 mod rate_limits;
 use rate_limits::{RateLimits, RenewalHttp};
+#[path = "engine_copilot_usage.rs"]
+mod copilot_usage;
+pub use copilot_usage::{CopilotUsageError, CopilotUsageReading};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ProfileAfterRefresh {

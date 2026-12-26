@@ -579,6 +579,7 @@ mod tests {
         );
         for (after, before) in after.0.iter_mut().zip(&before.0) {
             for column in [
+                "Copilot usage attempt time",
                 "sign-in name",
                 "renewal adapter",
                 "sign-in time",

@@ -150,6 +150,12 @@ const LOGIN_MOVES_SCHEMA_VERSION: u32 = 94;
 const LOST_CARDS_SCHEMA_VERSION: u32 = 95;
 /// When a signed grant first arrived, and when a join's list was first asked about.
 const FLEET_RECORD_ARRIVALS_SCHEMA_VERSION: u32 = 96;
+/// The last attempt to read a local GitHub Copilot login's quota.
+const COPILOT_USAGE_SCHEMA_VERSION: u32 = 97;
+#[path = "store_copilot_usage.rs"]
+mod copilot_usage;
+pub use copilot_usage::CopilotUsageTarget;
+pub(crate) use copilot_usage::UsageAttempt;
 #[path = "store_login_moves.rs"]
 mod login_moves;
 pub use login_moves::{

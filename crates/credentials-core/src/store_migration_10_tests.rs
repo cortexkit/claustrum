@@ -1207,6 +1207,7 @@ fn migration_45_adds_only_an_empty_declaration_inventory_and_preserves_every_row
     }
     for row in after.get_mut("credentials").unwrap() {
         for column in [
+            "Copilot usage attempt time",
             "sign-in name",
             "renewal adapter",
             "sign-in time",
@@ -1379,6 +1380,7 @@ fn migration_52_seeds_an_active_legacy_root_and_preserves_step_51_rows_on_a_copy
         );
         for row in after.get_mut("credentials").unwrap() {
             for column in [
+                "Copilot usage attempt time",
                 "sign-in name",
                 "renewal adapter",
                 "sign-in time",
@@ -3224,6 +3226,7 @@ fn the_new_tables_carry_the_columns_defaults_and_nullability_the_schema_declares
         column("signed_in_at_ms", "INTEGER", false, None, false),
         column("refresh_adapter", "TEXT", false, None, false),
         column("sign_in_id", "TEXT", false, None, false),
+        column("copilot_usage_attempt_ms", "INTEGER", false, None, false),
     ]));
     assert!(
         columns_of(&store, "agent_secrets").ends_with(&[column(

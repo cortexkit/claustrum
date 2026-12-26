@@ -1,0 +1,132 @@
+use rusqlite::{params, OptionalExtension};
+
+use super::{credentials::open_credential_read_only, EncryptedStore, StoreOpError};
+use crate::oauth_login::login_id_is_valid;
+use crate::refresh_adapters::github_copilot::ADAPTER_NAME;
+use crate::{CredentialKind, OAuthCredential, VaultRecord};
+
+const COPILOT_ID: &str = "copilot:github";
+
+// Wait 15 minutes after each committed attempt, irrespective of its result.
+const COPILOT_USAGE_MIN_INTERVAL_MS: i64 = 900_000;
+
+const ACTIVE_LOCAL: &str =
+    "credential_id = ?1 AND state = 'active' AND github_app_install_pending = 0
+    AND NOT EXISTS (SELECT 1 FROM remote_records WHERE credential_id = ?1)
+    AND NOT EXISTS (SELECT 1 FROM login_moves WHERE credential_id = ?1 AND state = 'leaving')";
+
+/// Non-secret identity sampled before scoped authorization and compared again at handoff.
+#[derive(Clone, PartialEq, Eq)]
+pub struct CopilotUsageTarget {
+    id: String,
+    incarnation: String,
+    version: i64,
+}
+
+pub(crate) enum UsageAttempt {
+    Reserved(OAuthCredential),
+    RateLimited(u64),
+}
+
+impl EncryptedStore {
+    pub fn copilot_usage_target(&self, id: &str) -> Result<CopilotUsageTarget, StoreOpError> {
+        if !login_id_is_valid(COPILOT_ID, id) {
+            return Err(StoreOpError::NotFound);
+        }
+        self.store
+            .with_read(|conn| {
+                conn.query_row(
+                    &format!(
+                        "SELECT incarnation, record_version FROM credentials WHERE {ACTIVE_LOCAL}"
+                    ),
+                    [id],
+                    |row| {
+                        Ok(CopilotUsageTarget {
+                            id: id.into(),
+                            incarnation: row.get(0)?,
+                            version: row.get(1)?,
+                        })
+                    },
+                )
+                .optional()
+            })?
+            .ok_or(StoreOpError::NotFound)
+    }
+
+    pub(crate) fn reserve_copilot_usage(
+        &self,
+        target: &CopilotUsageTarget,
+        clock: impl FnOnce() -> i64,
+    ) -> Result<UsageAttempt, StoreOpError> {
+        let CopilotUsageTarget {
+            id,
+            incarnation,
+            version,
+        } = target;
+        let exact_row = format!("{ACTIVE_LOCAL} AND incarnation = ?2 AND record_version = ?3");
+        let envelope: Vec<u8> = self
+            .store
+            .with_read(|conn| {
+                conn.query_row(
+                    &format!("SELECT envelope FROM credentials WHERE {exact_row}"),
+                    params![id, incarnation, version],
+                    |row| row.get(0),
+                )
+                .optional()
+            })?
+            .ok_or(StoreOpError::NotFound)?;
+        // Check the sealed record, not a category or the id alone. An auxiliary
+        // quota query must not quarantine, invalidate or renew a login.
+        let plaintext = open_credential_read_only(&self.key, id, *version, &envelope)?;
+        let record = VaultRecord::decode(&plaintext)
+            .map_err(|_| StoreOpError::Corrupt("invalid credential record".into()))?;
+        if record.kind != CredentialKind::Oauth
+            || record.refresh_adapter.as_deref() != Some(ADAPTER_NAME)
+        {
+            return Err(StoreOpError::NotFound);
+        }
+        let oauth = record
+            .oauth
+            .filter(|oauth| !oauth.refresh_token.expose().is_empty())
+            .ok_or(StoreOpError::NotFound)?;
+
+        // The row may have changed since we opened the snapshot. Check the same
+        // identity and eligibility in the transaction that records the attempt.
+        self.fenced_write_with_change_count(
+            |tx| {
+                let last: Option<Option<i64>> = tx
+                    .query_row(
+                        &format!(
+                            "SELECT copilot_usage_attempt_ms FROM credentials WHERE {exact_row}"
+                        ),
+                        params![id, incarnation, version],
+                        |row| row.get(0),
+                    )
+                    .optional()?;
+                let Some(last) = last else {
+                    return Ok((Err(StoreOpError::NotFound), false));
+                };
+                let now = clock();
+                if let Some(last) = last {
+                    let elapsed = now.saturating_sub(last);
+                    if elapsed < COPILOT_USAGE_MIN_INTERVAL_MS {
+                        let retry = COPILOT_USAGE_MIN_INTERVAL_MS.saturating_sub(elapsed) as u64;
+                        return Ok((Ok(UsageAttempt::RateLimited(retry)), false));
+                    }
+                }
+                let updated = tx.execute(
+                    &format!(
+                        "UPDATE credentials SET copilot_usage_attempt_ms = ?4 WHERE {exact_row}"
+                    ),
+                    params![id, incarnation, version, now],
+                )?;
+                if updated != 1 {
+                    return Ok((Err(StoreOpError::NotFound), false));
+                }
+                // This metadata is not part of the credential inventory or grants.
+                Ok((Ok(UsageAttempt::Reserved(oauth)), false))
+            },
+            |_| {},
+        )?
+    }
+}

@@ -795,8 +795,8 @@ async fn peer_condition_reports_lost_replies_without_dispatching_report_or_clear
 
 #[tokio::test]
 async fn peer_condition_malformed_rows_keep_their_marks_and_do_not_end_the_watch() {
-    let logs = Logged::default();
-    let _capture = tracing::subscriber::set_default(logs.clone());
+    let logs = CapturedLogs::new();
+    let _capture = logs.on_this_thread();
     let rig = PeerRig::new("peer-condition-invalid-rows", "antigravity").await;
     let link = verification_link();
     let disallowed = format!("{link}#fragment");
@@ -854,15 +854,9 @@ async fn peer_condition_malformed_rows_keep_their_marks_and_do_not_end_the_watch
     assert_eq!(rig.copy_mark().unwrap().reason, "future_reason");
     assert_eq!(rig.copy_mark().unwrap().since_ms, 9_007_199_254_740_991);
     assert_eq!(hub.watch_opens(SHARED_LOGINS), 1);
-    {
-        let logs = logs.0.lock().unwrap();
-        assert_eq!(
-            logs.matches("hub login row rejected; existing row unchanged")
-                .count(),
-            malformed.len()
-        );
-        no_query(&logs);
-    }
+    let rejected = "hub login row rejected; existing row unchanged";
+    assert_eq!(logs.text().matches(rejected).count(), malformed.len());
+    logs.assert_never_logged(rejected, [QUERY]);
 
     rig.publish_rows(&hub, 3, vec![row(ID, None)]);
     wait_until(|| rig.copy_mark().is_none()).await;

@@ -1151,33 +1151,8 @@ async fn gate_lowering_write_failure_keeps_both_values_but_not_prior_sharing() {
 
 #[test]
 fn gate_warns_once_per_fixed_code_and_never_logs_unknown_codes() {
-    struct Capture(Arc<Mutex<Vec<String>>>);
-    struct Fields(String);
-    impl tracing::field::Visit for Fields {
-        fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
-            self.0.push_str(&format!("{field}={value:?};"));
-        }
-    }
-    impl tracing::Subscriber for Capture {
-        fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
-            true
-        }
-        fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
-            tracing::span::Id::from_u64(1)
-        }
-        fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
-        fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
-        fn enter(&self, _: &tracing::span::Id) {}
-        fn exit(&self, _: &tracing::span::Id) {}
-        fn event(&self, event: &tracing::Event<'_>) {
-            assert_eq!(*event.metadata().level(), tracing::Level::WARN);
-            let mut fields = Fields(String::new());
-            event.record(&mut fields);
-            self.0.lock().unwrap().push(fields.0);
-        }
-    }
-    let logs = Arc::new(Mutex::new(vec![]));
-    tracing::subscriber::with_default(Capture(Arc::clone(&logs)), || {
+    let logs = credentials_core::test_support::log_capture::CapturedLogs::new();
+    logs.during(|| {
         let mut warned = HashSet::new();
         for code in [
             "config_gated",
@@ -1190,17 +1165,18 @@ fn gate_warns_once_per_fixed_code_and_never_logs_unknown_codes() {
             warn_once(&mut warned, code);
         }
     });
-    let logs = logs.lock().unwrap();
-    assert!(
-        logs.iter()
-            .all(|line| !line.contains("approve")
-                && !line.contains("unrecognized-config-diagnostic")),
-        "an unknown daemon code reached the log"
+    // `daemon_refused` stands for the codes that the vault doesn't know.
+    logs.assert_never_logged(
+        "daemon_refused",
+        ["approve", "unrecognized-config-diagnostic"],
     );
-    assert_eq!(logs.len(), 3);
-    assert!(logs[0].contains("config_gated"));
-    assert!(logs[1].contains("not_delivery_target"));
-    assert!(logs[2].contains("daemon_refused"));
+    let lines = logs.lines();
+    assert!(lines.iter().all(|line| line.level == tracing::Level::WARN));
+    let lines: Vec<_> = lines.iter().map(|line| line.fields_text()).collect();
+    assert_eq!(lines.len(), 3);
+    assert!(lines[0].contains("config_gated"));
+    assert!(lines[1].contains("not_delivery_target"));
+    assert!(lines[2].contains("daemon_refused"));
 }
 
 #[tokio::test(start_paused = true)]

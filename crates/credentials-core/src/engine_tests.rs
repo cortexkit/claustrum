@@ -25,6 +25,7 @@ use crate::refresh_adapters::{
     HttpTransport, RefreshAdapter, RefreshError, RefreshedTokens, ValidityOutcome,
 };
 use crate::store::{AuthObservation, EncryptedStore, StoreOpError};
+use crate::test_support::log_capture::{CapturedLogs, LogLine};
 use crate::test_support::TestTempDir;
 use cortexkit_store::{open_sqlite, Isolation, StorageBackend, StorageDescriptor};
 
@@ -1126,9 +1127,9 @@ fn assert_transport_failure(result: Result<VaultRecord, EngineError>) {
     );
 }
 
-enum RefreshLogs {
-    Disabled,
-    Capture(Arc<Mutex<Vec<BTreeMap<String, String>>>>),
+/// The lines about refreshes in a capture.
+fn refresh_lines(logs: &CapturedLogs) -> Vec<LogLine> {
+    logs.lines_where(|line| line.target == "claustrum.refresh")
 }
 
 fn hosted_mcp_engine(store: EncryptedStore, http: Arc<dyn HttpTransport>) -> RefreshEngine {
@@ -1269,9 +1270,8 @@ async fn hosted_mcp_invalid_grant_latches_and_does_not_log_provider_token_text()
         Ok(HttpResponse { status: 400, body: br#"{"error":"invalid_grant","error_description":"mcp-test-refresh-initial mcp-test-access-echo"}"#.to_vec() }),
     ]));
     let engine = hosted_mcp_engine(open_store(&descriptor, 19), http.clone());
-    let _disabled = tracing::Dispatch::new(RefreshLogs::Disabled);
-    let logs = Arc::default();
-    let _capture = tracing::subscriber::set_default(RefreshLogs::Capture(Arc::clone(&logs)));
+    let logs = CapturedLogs::new();
+    let _capture = logs.on_this_thread();
     let id = "oauth:notion:work";
     let transient = engine.get(id, None, false).await.unwrap_err();
     assert!(matches!(
@@ -1297,52 +1297,18 @@ async fn hosted_mcp_invalid_grant_latches_and_does_not_log_provider_token_text()
         2,
         "latched reauth must not retry the token"
     );
-    let logs = logs.lock().unwrap();
-    assert!(!logs.is_empty(), "the test must capture a refresh event");
-    let rendered = format!("{logs:?} {transient:?} {rejected:?}");
-    for sentinel in [
+    let echoes = [
         "mcp-test-transport-echo",
         "mcp-test-refresh-initial",
         "mcp-test-access-echo",
-    ] {
+    ];
+    logs.assert_never_logged("claustrum.refresh", echoes);
+    let errors = format!("{transient:?} {rejected:?}");
+    for echo in echoes {
         assert!(
-            !rendered.contains(sentinel),
-            "refresh diagnostics included a provider echo"
+            !errors.contains(echo),
+            "refresh errors included a provider echo"
         );
-    }
-}
-
-impl tracing::Subscriber for RefreshLogs {
-    fn enabled(&self, metadata: &tracing::Metadata<'_>) -> bool {
-        matches!(self, Self::Capture(_)) && metadata.target() == "claustrum.refresh"
-    }
-
-    fn max_level_hint(&self) -> Option<tracing::metadata::LevelFilter> {
-        matches!(self, Self::Disabled).then_some(tracing::metadata::LevelFilter::OFF)
-    }
-
-    fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::Id {
-        tracing::Id::from_u64(1)
-    }
-    fn record(&self, _: &tracing::Id, _: &tracing::span::Record<'_>) {}
-    fn record_follows_from(&self, _: &tracing::Id, _: &tracing::Id) {}
-    fn enter(&self, _: &tracing::Id) {}
-    fn exit(&self, _: &tracing::Id) {}
-
-    fn event(&self, event: &tracing::Event<'_>) {
-        let Self::Capture(logs) = self else { return };
-        struct Fields(BTreeMap<String, String>);
-        impl tracing::field::Visit for Fields {
-            fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
-                self.0.insert(field.name().into(), format!("{value:?}"));
-            }
-            fn record_str(&mut self, field: &tracing::field::Field, value: &str) {
-                self.0.insert(field.name().into(), value.into());
-            }
-        }
-        let mut fields = Fields(BTreeMap::new());
-        event.record(&mut fields);
-        logs.lock().unwrap().push(fields.0);
     }
 }
 
@@ -1350,12 +1316,8 @@ impl tracing::Subscriber for RefreshLogs {
 async fn auth_events_refresh_outage_logs_onset_and_recovery_across_restarts() {
     let (_root, descriptor) = tmp_descriptor();
     let id = "oauth:stub";
-    // With just one registered dispatcher, tracing caches new callsites using
-    // the registering thread's own default. Register a disabled dispatcher
-    // first so logging stays off until both dispatchers are in the registry.
-    let _disabled = tracing::Dispatch::new(RefreshLogs::Disabled);
-    let logs = Arc::default();
-    let _capture = tracing::subscriber::set_default(RefreshLogs::Capture(Arc::clone(&logs)));
+    let logs = CapturedLogs::new();
+    let _capture = logs.on_this_thread();
 
     // Let a thread without the capture hit the onset callsite first, as a
     // parallel test could. Use a separate runtime so the test's own spawned
@@ -1392,7 +1354,7 @@ async fn auth_events_refresh_outage_logs_onset_and_recovery_across_restarts() {
     for _ in 0..100 {
         assert_transport_failure(first.get(id, None, false).await);
     }
-    assert_eq!(logs.lock().unwrap().len(), 1);
+    assert_eq!(refresh_lines(&logs).len(), 1);
     drop(first);
 
     let mut adapter = StubAdapter::new("stub");
@@ -1406,7 +1368,7 @@ async fn auth_events_refresh_outage_logs_onset_and_recovery_across_restarts() {
             Err(EngineError::RefreshFailed(RefreshError::Decode(_)))
         ));
     }
-    assert_eq!(logs.lock().unwrap().len(), 1);
+    assert_eq!(refresh_lines(&logs).len(), 1);
     let recorded: (i64, i64, String) = restarted.store().with_raw_conn(|conn| conn.query_row(
         "SELECT started_at_ms, attempts, first_error_kind FROM refresh_outages WHERE credential_id = ?1", [id],
         |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
@@ -1451,17 +1413,17 @@ async fn auth_events_refresh_outage_logs_onset_and_recovery_across_restarts() {
             b"refreshed-access"
         );
     }
-    let lines = logs.lock().unwrap();
+    let lines = refresh_lines(&logs);
     assert_eq!(
         lines.len(),
         2,
         "expected one onset and one recovery: {lines:?}"
     );
-    assert_eq!(lines[0]["error_kind"], "transport");
-    assert_eq!(lines[0]["credential_id"], id);
-    assert_eq!(lines[1]["credential_id"], id);
-    assert_eq!(lines[1]["attempts"], "200");
-    assert_eq!(lines[1]["duration_ms"], "75000");
+    assert_eq!(lines[0].field("error_kind"), "transport");
+    assert_eq!(lines[0].field("credential_id"), id);
+    assert_eq!(lines[1].field("credential_id"), id);
+    assert_eq!(lines[1].field("attempts"), "200");
+    assert_eq!(lines[1].field("duration_ms"), "75000");
 }
 
 #[tokio::test]

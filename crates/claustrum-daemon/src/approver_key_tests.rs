@@ -1722,51 +1722,11 @@ async fn approver_signature_makes_the_guard_apply_a_permission() {
     );
 }
 
-/// Every field of every log line, at every level.
-#[derive(Clone, Default)]
-struct Lines(Arc<Mutex<Vec<String>>>);
-
-impl tracing::Subscriber for Lines {
-    fn register_callsite(
-        &self,
-        _: &'static tracing::Metadata<'static>,
-    ) -> tracing::subscriber::Interest {
-        tracing::subscriber::Interest::always()
-    }
-    fn max_level_hint(&self) -> Option<tracing::metadata::LevelFilter> {
-        Some(tracing::metadata::LevelFilter::TRACE)
-    }
-    fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
-        true
-    }
-    fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
-        tracing::span::Id::from_u64(1)
-    }
-    fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
-    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
-    fn enter(&self, _: &tracing::span::Id) {}
-    fn exit(&self, _: &tracing::span::Id) {}
-    fn event(&self, event: &tracing::Event<'_>) {
-        struct Fields(String);
-        impl tracing::field::Visit for Fields {
-            fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
-                self.0.push_str(&format!(" {field}={value:?}"));
-            }
-        }
-        let mut fields = Fields(event.metadata().target().to_owned());
-        event.record(&mut fields);
-        self.0.lock().unwrap().push(fields.0);
-    }
-}
-
 /// Neither the key nor what it signs is written to the log.
 #[tokio::test]
 async fn approver_log_lines_name_no_key_text_or_signature() {
-    let lines = Lines::default();
-    // With only one subscriber alive, a log line that another test's thread reaches first
-    // is switched off for all threads.
-    let _second = tracing::Dispatch::new(Lines::default());
-    let _capture = tracing::subscriber::set_default(lines.clone());
+    let logs = credentials_core::test_support::log_capture::CapturedLogs::new();
+    let _capture = logs.on_this_thread();
     let mut rig = Rig::new(117);
     let public_key = rig.create().await;
     let fp = fingerprint(&public_key);
@@ -1799,9 +1759,5 @@ async fn approver_log_lines_name_no_key_text_or_signature() {
     let text = texts::permission(&fp, texts::one_bot());
     rig.sign(&text).await;
     rig.call(DELETE, json!({})).await;
-    let logged = lines.0.lock().unwrap().join("\n");
-    assert!(logged.contains("approver.sign"), "{logged}");
-    for text in forbidden {
-        assert!(!logged.contains(&text), "{text}");
-    }
+    logs.assert_never_logged("approver.sign", forbidden);
 }

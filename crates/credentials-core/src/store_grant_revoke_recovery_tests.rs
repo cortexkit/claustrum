@@ -5,8 +5,8 @@ use crate::{
         RecoveryKey,
     },
     store::fleet_records::LocalRevokeSubmission,
+    test_support::log_capture::CapturedLogs,
 };
-use std::sync::{Arc, Mutex};
 
 fn recover(root: &Path, store: EncryptedStore) -> Result<EncryptedStore, PreflightError> {
     let root = root.canonicalize().unwrap();
@@ -27,35 +27,17 @@ fn recover(root: &Path, store: EncryptedStore) -> Result<EncryptedStore, Preflig
         .map(|(store, _, _)| store)
 }
 
-#[derive(Clone, Default)]
-struct Logs(Arc<Mutex<Vec<String>>>);
-
-impl tracing::Subscriber for Logs {
-    fn enabled(&self, metadata: &tracing::Metadata<'_>) -> bool {
-        metadata.target() == "credentials_core::recovery::recover"
-    }
-    fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::Id {
-        tracing::Id::from_u64(1)
-    }
-    fn record(&self, _: &tracing::Id, _: &tracing::span::Record<'_>) {}
-    fn record_follows_from(&self, _: &tracing::Id, _: &tracing::Id) {}
-    fn enter(&self, _: &tracing::Id) {}
-    fn exit(&self, _: &tracing::Id) {}
-    fn event(&self, event: &tracing::Event<'_>) {
-        self.0
-            .lock()
-            .unwrap()
-            .push(format!("{} {event:?}", event.metadata().level()));
-    }
-}
-
 fn capture_recovery(
     root: &Path,
     store: EncryptedStore,
 ) -> (Result<EncryptedStore, PreflightError>, Vec<String>) {
-    let logs = Logs::default();
-    let result = tracing::subscriber::with_default(logs.clone(), || recover(root, store));
-    let events = logs.0.lock().unwrap().clone();
+    let logs = CapturedLogs::new();
+    let result = logs.during(|| recover(root, store));
+    let events = logs
+        .lines_where(|line| line.target == "credentials_core::recovery::recover")
+        .iter()
+        .map(ToString::to_string)
+        .collect();
     (result, events)
 }
 

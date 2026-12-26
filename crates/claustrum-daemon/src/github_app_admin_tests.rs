@@ -8,7 +8,7 @@ use credentials_core::{
     record::{CredentialKind, VaultRecord},
     refresh_adapters::{RefreshAdapter, RefreshError, RefreshedTokens},
     store::{EncryptedStore, SECRET_HOME_SETTING},
-    test_support::TestTempDir,
+    test_support::{log_capture::CapturedLogs, TestTempDir},
 };
 use serde_json::{json, Value};
 use subc_protocol::{FrameType, Principal};
@@ -572,39 +572,25 @@ fn assert_refused((frame, reply): (FrameType, Value), prefix: &str) {
     );
 }
 
-#[derive(Clone, Default)]
-struct Capture(Arc<Mutex<String>>);
-
-impl tracing::Subscriber for Capture {
-    fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
-        true
-    }
-    fn new_span(&self, attrs: &tracing::span::Attributes<'_>) -> tracing::span::Id {
-        self.0.lock().unwrap().push_str(&format!("{attrs:?}"));
-        tracing::span::Id::from_u64(1)
-    }
-    fn record(&self, _: &tracing::span::Id, values: &tracing::span::Record<'_>) {
-        self.0.lock().unwrap().push_str(&format!("{values:?}"));
-    }
-    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
-    fn event(&self, event: &tracing::Event<'_>) {
-        struct Fields<'a>(&'a mut String);
-        impl tracing::field::Visit for Fields<'_> {
-            fn record_debug(&mut self, _: &tracing::field::Field, value: &dyn std::fmt::Debug) {
-                use std::fmt::Write;
-                write!(self.0, "{value:?}").unwrap();
-            }
-        }
-        event.record(&mut Fields(&mut self.0.lock().unwrap()));
-    }
-    fn enter(&self, _: &tracing::span::Id) {}
-    fn exit(&self, _: &tracing::span::Id) {}
+/// Check that the capture has none of the secrets of these tests. Most of the code under test
+/// logs nothing, so a refused exchange of the account token runs last: its line shows that the
+/// capture sees what the vault logs on this thread.
+async fn assert_logs_redacted(logs: &CapturedLogs) {
+    let refused = Rig::new(
+        vec![reply(
+            400,
+            json!({"error":"invalid_request", "detail": TOKEN_MARKER}),
+        )],
+        true,
+    );
+    assert_refused(refused.call(OPEN).await, "relay_unavailable/transient");
+    logs.assert_never_logged("account worker exchange refused permanently", private_texts());
 }
 
 #[tokio::test]
 async fn github_app_relay_slot_open_needs_no_grant_and_audits_only_confirmed_open() {
-    let capture = Capture::default();
-    let _capture = tracing::subscriber::set_default(capture.clone());
+    let logs = CapturedLogs::new();
+    let _capture = logs.on_this_thread();
     let mut steps = exchange();
     steps.push(reply(201, slot_reply()));
     let rig = Rig::new(steps, true);
@@ -633,13 +619,13 @@ async fn github_app_relay_slot_open_needs_no_grant_and_audits_only_confirmed_ope
     assert_ne!(audit.2, unkeyed);
     assert!(!audit.2.contains(TOKEN_MARKER));
     assert_eq!(rig.store.verify_audit_chain().unwrap(), None);
-    assert!(!capture.0.lock().unwrap().contains(TOKEN_MARKER));
+    assert_logs_redacted(&logs).await;
 }
 
 #[tokio::test]
 async fn github_app_relay_slot_open_refusal_table_is_secret_free_and_never_audits_open() {
-    let capture = Capture::default();
-    let _capture = tracing::subscriber::set_default(capture.clone());
+    let logs = CapturedLogs::new();
+    let _capture = logs.on_this_thread();
     for (status, code) in [
         (401, "relay_unavailable_for_account/permanent"),
         (403, "relay_unavailable_for_account/permanent"),
@@ -695,7 +681,7 @@ async fn github_app_relay_slot_open_refusal_table_is_secret_free_and_never_audit
     assert_refused(relay_error.call(OPEN).await, "relay_unavailable/transient");
     assert_eq!(relay_error.counts(), before);
     relay_error.assert_slot_sequence();
-    assert!(!capture.0.lock().unwrap().contains(TOKEN_MARKER));
+    assert_logs_redacted(&logs).await;
 }
 
 #[tokio::test]
@@ -941,15 +927,19 @@ fn create_body(code: &str, agent: &str, slot: Option<&str>) -> String {
     serde_json::to_string(&op).unwrap()
 }
 
-fn assert_redacted(text: &str) {
-    for secret in [
+fn private_texts() -> [&'static str; 6] {
+    [
         CODE,
         WEBHOOK_SECRET,
         CLIENT_SECRET,
         PEM_ARMOUR,
         TOKEN_MARKER,
         PKCS1_PEM.lines().nth(1).unwrap(),
-    ] {
+    ]
+}
+
+fn assert_redacted(text: &str) {
+    for secret in private_texts() {
         assert!(!text.contains(secret), "secret appeared in an output");
     }
 }
@@ -1017,8 +1007,8 @@ fn assert_conversion_audit_redacted(rig: &Rig) {
 
 #[tokio::test]
 async fn github_app_create_complete_commits_record_grant_and_audits_before_put() {
-    let capture = Capture::default();
-    let _capture = tracing::subscriber::set_default(capture.clone());
+    let logs = CapturedLogs::new();
+    let _capture = logs.on_this_thread();
     let mut steps = vec![reply(201, conversion("created-app"))];
     steps.extend(exchange());
     steps.push(reply(200, json!({"echo": WEBHOOK_SECRET})));
@@ -1094,7 +1084,7 @@ async fn github_app_create_complete_commits_record_grant_and_audits_before_put()
     assert!(current == json!({"current":WEBHOOK_SECRET}));
     assert_eq!(rig.http.requests.lock().unwrap().len(), 4);
     assert_conversion_audit_redacted(&rig);
-    assert_redacted(&capture.0.lock().unwrap());
+    assert_logs_redacted(&logs).await;
 
     let before = rig.counts();
     assert_result(
@@ -1591,8 +1581,8 @@ async fn github_app_install_records_the_exact_identity_and_rerun_does_not_create
 
 #[tokio::test]
 async fn github_app_create_complete_validates_reply_and_flattens_failures() {
-    let capture = Capture::default();
-    let _capture = tracing::subscriber::set_default(capture.clone());
+    let logs = CapturedLogs::new();
+    let _capture = logs.on_this_thread();
     let bad_pem = format!("-----BEGIN {PEM_ARMOUR}-----\nAAA=\n-----END {PEM_ARMOUR}-----");
     let mut cases = vec![
         ("id", json!(-1)),
@@ -1644,7 +1634,7 @@ async fn github_app_create_complete_validates_reply_and_flattens_failures() {
     }
     assert_eq!(rig.http.requests.lock().unwrap().len(), cases.len());
     assert_conversion_audit_redacted(&rig);
-    assert_redacted(&capture.0.lock().unwrap());
+    assert_logs_redacted(&logs).await;
 }
 
 #[tokio::test]
@@ -1746,8 +1736,8 @@ fn github_app_admin_shares_one_production_transport() {
 
 #[tokio::test]
 async fn github_app_create_complete_conversion_status_table_never_retries() {
-    let capture = Capture::default();
-    let _capture = tracing::subscriber::set_default(capture.clone());
+    let logs = CapturedLogs::new();
+    let _capture = logs.on_this_thread();
     let responses = [
         (
             reply(422, conversion("echo")),
@@ -1805,7 +1795,7 @@ async fn github_app_create_complete_conversion_status_table_never_retries() {
         assert_eq!(rig.counts(), before);
         assert_eq!(rig.http.requests.lock().unwrap().len(), 1);
     }
-    assert_redacted(&capture.0.lock().unwrap());
+    assert_logs_redacted(&logs).await;
 }
 
 #[tokio::test]
@@ -1860,8 +1850,8 @@ fn github_app_create_complete_reply_accepts_64_kib_and_refuses_one_byte_more() {
 
 #[tokio::test]
 async fn github_app_create_complete_put_failure_table_keeps_app_and_companion() {
-    let capture = Capture::default();
-    let _capture = tracing::subscriber::set_default(capture.clone());
+    let logs = CapturedLogs::new();
+    let _capture = logs.on_this_thread();
     let mut cases: Vec<_> = [
         (401, "relay_unavailable_for_account"),
         (403, "relay_unavailable_for_account"),
@@ -1914,7 +1904,7 @@ async fn github_app_create_complete_put_failure_table_keeps_app_and_companion() 
     );
     assert_eq!(rig.counts(), (before.0 + 2, before.1 + 2, before.2));
     assert_eq!(rig.http.requests.lock().unwrap().len(), 1);
-    assert_redacted(&capture.0.lock().unwrap());
+    assert_logs_redacted(&logs).await;
 }
 
 #[test]
@@ -1987,8 +1977,8 @@ async fn github_app_create_complete_rejects_local_companion_and_remote_collision
 
 #[tokio::test]
 async fn github_app_create_complete_rolls_back_rows_if_audit_fails() {
-    let capture = Capture::default();
-    let _capture = tracing::subscriber::set_default(capture.clone());
+    let logs = CapturedLogs::new();
+    let _capture = logs.on_this_thread();
     let rig = Rig::new(vec![reply(201, conversion("audit-rollback"))], true);
     rig.db
         .execute_batch(
@@ -2011,7 +2001,7 @@ async fn github_app_create_complete_rolls_back_rows_if_audit_fails() {
     );
     assert_eq!(rig.http.requests.lock().unwrap().len(), 1);
     assert_conversion_audit_redacted(&rig);
-    assert_redacted(&capture.0.lock().unwrap());
+    assert_logs_redacted(&logs).await;
 }
 
 #[tokio::test]
@@ -2623,8 +2613,8 @@ async fn github_app_rotation_resumes_unconfirmed_and_confirmed_without_a_third_s
     ]);
     let rig = Rig::new(steps, true);
     seed_app(&rig, true);
-    let logs = Arc::new(Mutex::new(String::new()));
-    let _capture = tracing::subscriber::set_default(Capture(logs.clone()));
+    let logs = CapturedLogs::new();
+    let _capture = logs.on_this_thread();
     let first = rig.call(ROTATE).await;
     assert_redacted(&first.1.to_string());
     assert_refused(first, "relay_reply_invalid/permanent");
@@ -2670,7 +2660,7 @@ async fn github_app_rotation_resumes_unconfirmed_and_confirmed_without_a_third_s
     );
     assert_eq!(audit_count(&rig, "github_app.webhook_rotate"), 3);
     assert!(rig.http.steps.lock().unwrap().is_empty());
-    assert_redacted(&logs.lock().unwrap());
+    assert_logs_redacted(&logs).await;
     assert_conversion_audit_redacted(&rig);
 }
 

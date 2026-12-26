@@ -502,22 +502,20 @@ async fn github_app_removal_keeps_the_identity_when_the_fonso_is_not_here() {
 
 #[tokio::test]
 async fn github_app_removal_without_the_capability_sends_nothing_and_logs_no_id() {
-    let capture = Capture::default();
-    let _capture = tracing::subscriber::set_default(capture.clone());
     let world = World::new(vec![]).await;
     world.capability(false);
     world.seed_bot();
-    capture.0.lock().unwrap().clear();
+    let logs = CapturedLogs::new();
+    let _capture = logs.on_this_thread();
     let (frame, _) = world.rig.call(&remove(MANAGED_ID)).await;
     assert_eq!(frame, FrameType::Response);
     let line = "could not clear a removed bot's GitHub identity";
-    support::wait_until(|| capture.0.lock().unwrap().contains(line)).await;
-    let log = capture.0.lock().unwrap().clone();
-    assert_eq!(log.matches(line).count(), 1);
-    assert!(log.contains("identity_replace_unsupported"));
-    for id in [AGENT, MANAGED, &LARGE_APP_ID.to_string()] {
-        assert!(!log.contains(id), "the log names {id}");
-    }
+    support::wait_until(|| logs.text().contains(line)).await;
+    assert_eq!(logs.text().matches(line).count(), 1);
+    logs.assert_never_logged(
+        "identity_replace_unsupported",
+        [AGENT, MANAGED, &LARGE_APP_ID.to_string()],
+    );
     assert!(world.writes().is_empty());
 }
 

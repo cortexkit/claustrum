@@ -8,10 +8,10 @@ the session, open the watch, then complete the session with the new key.
 - `confirmed-replacement.json`: the person confirms at the computer that the
   automation goes on with the new key. The `done` event carries
   `automations_kept: 1`.
-- `unavailable-replacement.json`: the computer reports `no_presence`. The key is
-  replaced all the same, and the automation needs a new approval. The `done`
-  event carries `automations_waiting: 1`. A person who says no gets the same
-  event.
+- `unavailable-replacement.json`: the computer couldn't ask anybody, because
+  nobody was at it (`no_presence`). The key is replaced all the same, and the
+  automation needs a new approval. The `done` event carries
+  `automations_waiting: 1`. If the person says no, the event is the same.
 
 `done` never carries both members, and carries neither if no automation used the
 key. `operator.confirm` shows the summary the person was asked with and how the

@@ -7177,7 +7177,9 @@ renewing the grants. Outstanding approval requests for the old key do not carry.
 Deleting a key and creating one at the same id never carries pins.
 
 A signed record names the key by its id, not by its value, so it stays as the person signed
-it. The vault keeps the pin beside the record and moves only the pin, on this computer.
+it. Beside the record the vault keeps a pin: the key's incarnation and a fingerprint of its
+value, which every use compares with the current key. A carry moves only this pin, on this
+computer.
 A permission that is held, removed or already marked replaced isn't counted and isn't
 carried.
 

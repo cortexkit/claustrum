@@ -2366,6 +2366,44 @@ async fn a_failed_early_renewal_leaves_b_with_the_old_token() {
     );
 }
 
+/// The provider refuses the early renewal for good. The home ends the login at once, although
+/// its token had minutes left. A person at B sees nothing of it while B's cached token lasts,
+/// and then that somebody has to sign in at the home.
+#[tokio::test(start_paused = true)]
+async fn a_login_refused_at_its_early_renewal_ends_on_b_with_the_cached_token() {
+    let rig = rig_with_an_ending_token("remote-early-refusal", SIX_MINUTES_MS).await;
+    rig.grant_b_module(TOKEN_ID);
+    rig.a.refuse_upstream();
+    assert_eq!(rig.served(TOKEN_ID, None).await.payload, b"access-0");
+    wait_until(|| {
+        rig.a.store.meta(TOKEN_ID).unwrap().state
+            == credentials_core::record::RecordState::NeedsReauth
+    })
+    .await;
+
+    rig.vaults.b.clock.advance(240_000);
+    assert_eq!(rig.served(TOKEN_ID, None).await.payload, b"access-0");
+    assert_eq!(rig.fetches(), 1, "B hasn't asked the home again");
+    assert_effect(&rig, TOKEN_ID, "active", Value::Null, "while B's token lasts");
+
+    rig.vaults.b.clock.advance(60_000);
+    let refusal = rig.refused(TOKEN_ID, None).await;
+    let home = rig.home_member();
+    assert_eq!(
+        code(&refusal),
+        ("needs_reauth", "auth_required", Some(home.as_str()))
+    );
+    assert_eq!(rig.fetches(), 2);
+    assert_effect(
+        &rig,
+        TOKEN_ID,
+        "needs_reauth",
+        json!("needs_reauth"),
+        "after B's token",
+    );
+    assert_eq!(rig.a.upstream_calls(), 1, "nothing asked the provider again");
+}
+
 // ---------------------------------------------------------------------------------
 // The consumer table
 // ---------------------------------------------------------------------------------

@@ -3689,14 +3689,24 @@ question the same way. Forwarded reports are never repeated.
 token that has less than 10 minutes left, it renews the login in the background, so B's next
 question finds the new token stored (B asks again within 5 minutes while the login is in
 use, and then for 62.5 s more than its consumer's `min_ttl_ms`, so this holds for consumers
-that ask for up to 237.5 s). The answer never waits for this, and its failure doesn't change
-the answer: the stored token stays in service, and a later question starts another try. The
-home starts no early renewal for a token it stored less than 10 minutes ago (so never for a
+that ask for up to 237.5 s). The answer never waits for this, and a failure doesn't change the
+answer that was already given. What comes after a failure depends on its kind:
+
+- If the provider can't be reached or gives no usable answer, the stored token stays in
+  service, and a later question starts another try.
+- If the provider refuses the login for good (`invalid_grant`, or a missing subscription), or
+  if the home can't save the new token, the login needs a new sign-in from that moment, up to
+  10 minutes before its old token would have ended. The home answers the next question with
+  `needs_reauth`. B serves the token it has in its cache until that runs out, at most 5
+  minutes, and then passes on `needs_reauth` with the home as `remedy_member`.
+
+The home starts no early renewal for a token it stored less than 10 minutes ago (so never for a
 provider whose tokens live 10 minutes or less), for a login it can't renew (a long-lived
-Claude login, for example), or while one is already running for the login. The renewal uses the login's ordinary lock and durable intent, so one refresh token is never
-sent twice at the same time. While it runs, reads at the home and from other computers keep
-getting the old token at once; only a read that itself needs a new token (`force_refresh`, a
-larger `min_ttl_ms`, or a token reported as refused) waits for it and shares its result.
+Claude login, for example), or while one is already running for the login. The renewal uses
+the login's ordinary lock and durable intent, so one refresh token is never sent twice at the
+same time. While it runs, reads at the home and from other computers keep getting the old
+token at once; only a read that itself needs a new token (`force_refresh`, a larger
+`min_ttl_ms`, or a token reported as refused) waits for it and shares its result.
 Some providers end the old access token at that moment. A consumer then sees a 401 and
 reports it with the old `record_version`, which doesn't mark the new token.
 

@@ -96,8 +96,9 @@ fn run_cursor(
         Some("the Cursor account"),
     )?;
     println!("Waiting for browser sign-in…");
-    let poller = cursor::ReqwestCursorPollTransport::new()
-        .map_err(|e| CliError::Io(format!("starting Cursor login poll: {e}")))?;
+    let poller = ReqwestTransport::new().map_err(|_| {
+        CliError::Io("starting Cursor login poll: Cursor login poll transport failed".into())
+    })?;
     let tokens = block_on(cursor::run_cursor_login(
         &poller,
         &start.uuid,

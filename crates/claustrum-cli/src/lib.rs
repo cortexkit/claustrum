@@ -149,6 +149,8 @@ mod github_apps;
 mod google_login;
 #[path = "cli_support/import_picker.rs"]
 mod import_picker;
+#[path = "cli_support/line_end.rs"]
+mod line_end;
 #[path = "cli_support/login_harness.rs"]
 mod login_harness;
 #[path = "cli_support/login_listener.rs"]

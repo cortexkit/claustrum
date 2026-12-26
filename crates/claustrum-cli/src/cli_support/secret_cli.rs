@@ -839,8 +839,7 @@ fn read_material_file(path: &str, kind: &str) -> Result<Material, CliError> {
     let text = std::fs::read_to_string(path)
         .map_err(|_| CliError::Usage(format!("material file {path} is not readable UTF-8 text")))?;
     // A trailing newline is the editor's, not the operator's; anything else is content.
-    let text = text.strip_suffix('\n').unwrap_or(&text);
-    parse_material(text, kind).map_err(|rule| {
+    parse_material(crate::line_end::cut(&text), kind).map_err(|rule| {
         CliError::Usage(format!(
             "material file {path} does not hold a {kind} payload: {rule}"
         ))
@@ -858,7 +857,7 @@ fn parse_material(text: &str, kind: &str) -> Result<Material, &'static str> {
             Ok(Material::ApiKey(text.as_bytes().to_vec()))
         }
         _ => {
-            let mut lines = text.split('\n');
+            let mut lines = crate::line_end::lines(text);
             let username = lines.next().unwrap_or_default();
             let password = lines.next().unwrap_or_default();
             if username.is_empty() || password.is_empty() {
@@ -877,6 +876,15 @@ fn parse_material(text: &str, kind: &str) -> Result<Material, &'static str> {
     }
 }
 
+/// One line of piped or visible input.
+fn read_field(mut input: impl std::io::BufRead) -> Result<String, CliError> {
+    let mut line = String::new();
+    input
+        .read_line(&mut line)
+        .map_err(|_| CliError::Usage("cannot read from stdin".into()))?;
+    Ok(crate::line_end::cut(&line).to_owned())
+}
+
 fn prompt_material(kind: &str) -> Result<Material, CliError> {
     use std::io::IsTerminal;
     // At a terminal a secret field is read with echo off, so the key never appears on
@@ -889,14 +897,8 @@ fn prompt_material(kind: &str) -> Result<Material, CliError> {
                 .map_err(|_| CliError::Usage("cannot read from the terminal".into()));
         }
         eprint!("{label}: ");
-        use std::io::{BufRead, Write};
-        let _ = std::io::stderr().flush();
-        let mut line = String::new();
-        std::io::stdin()
-            .lock()
-            .read_line(&mut line)
-            .map_err(|_| CliError::Usage("cannot read from stdin".into()))?;
-        Ok(line.trim_end_matches('\n').to_owned())
+        let _ = std::io::Write::flush(&mut std::io::stderr());
+        read_field(std::io::stdin().lock())
     };
     match kind {
         "api-key" | "sudo_password" => {
@@ -1489,5 +1491,62 @@ mod address_tests {
             explain_put_refusal(CliError::RouteRefused(unrelated.clone())),
             CliError::RouteRefused(message) if message == unrelated
         ));
+    }
+}
+
+#[cfg(test)]
+mod line_end_tests {
+    use super::*;
+
+    fn fields(material: Material) -> Vec<String> {
+        match material {
+            Material::ApiKey(key) => vec![String::from_utf8(key).unwrap()],
+            Material::SiteLogin {
+                username,
+                password,
+                otpauth,
+            } => [Some(username), Some(password), otpauth]
+                .into_iter()
+                .flatten()
+                .collect(),
+        }
+    }
+
+    #[test]
+    fn a_windows_line_end_never_gets_into_a_secret() {
+        let root = credentials_core::test_support::TestTempDir::new(format!(
+            "material-line-ends-{}",
+            std::process::id()
+        ));
+        let file = root.join("material");
+        let read = |text: &str, kind: &str| {
+            std::fs::write(&file, text).unwrap();
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
+            }
+            fields(read_material_file(file.to_str().unwrap(), kind).unwrap())
+        };
+        let login = "ann\r\npass\rword\r\notpauth://totp/x";
+        for end in ["", "\n", "\r\n"] {
+            assert_eq!(
+                read(&format!("{login}{end}"), "site-login"),
+                ["ann", "pass\rword", "otpauth://totp/x"]
+            );
+            // Inside a key it stays, also when the key has several lines.
+            assert_eq!(read(&format!("one\r\ntwo{end}"), "api-key"), ["one\r\ntwo"]);
+        }
+        assert_eq!(read("key\r", "api-key"), ["key\r"]);
+    }
+
+    #[test]
+    fn piped_fields_end_at_either_line_end() {
+        let mut input = std::io::Cursor::new("ann\r\npa\rss\nlast\r");
+        let mut next = || read_field(&mut input).unwrap();
+        assert_eq!(
+            [next(), next(), next(), next()],
+            ["ann", "pa\rss", "last\r", ""]
+        );
     }
 }

@@ -756,6 +756,18 @@ impl FleetRecordTransaction<'_, '_> {
         }
     }
 
+    /// The ids of the accepted grants whose saved secret is gone. A damaged secret still
+    /// counts as there, and a grant for a credential never counts.
+    pub(crate) fn grants_of_missing_secrets(&self) -> rusqlite::Result<BTreeSet<String>> {
+        let mut stmt = self.tx.prepare(
+            "SELECT u.grant_id FROM fleet_secret_grant_use u
+             WHERE u.credential_id IS NULL
+               AND NOT EXISTS (SELECT 1 FROM agent_secrets s WHERE s.incarnation = u.incarnation)",
+        )?;
+        let ids = stmt.query_map([], |row| row.get(0))?;
+        ids.collect()
+    }
+
     pub(crate) fn accepted_secret_use(
         &self,
         id: &str,

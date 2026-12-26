@@ -1709,7 +1709,7 @@ async fn secret_worker_ignores_head_style_agent_id() {
 }
 
 #[tokio::test]
-async fn secret_head_and_ephemeral_agent_attribution_and_head_coverage_are_unchanged() {
+async fn secret_head_and_ephemeral_are_named_and_the_workers_choice_takes_no_other_away() {
     let flow = SecretFlow::new(233).await;
     flow.deposit_both().await;
     let mut head = secret_golden("use.request.api_key");
@@ -1726,11 +1726,22 @@ async fn secret_head_and_ephemeral_agent_attribution_and_head_coverage_are_uncha
     assert_eq!(statement["agent_id"], "ephemeral-agent");
     assert_eq!(statement["scope"]["kind"], "head");
     head["coverage"] = json!("agent_and_workers");
+    // This vault hasn't switched to fleet permissions, so the card is the one for the head
+    // alone, with every choice on it, and its worker still asks for itself.
     let asked = flow.use_secret("aft", &head);
+    let statement = secret_asking_statement(&asked);
+    assert_eq!(statement["coverage"], "scope");
+    assert_eq!(
+        statement["durations"],
+        json!(["once", "hour", "session", "permanent"])
+    );
     let approved = flow.approve(&asked, "permanent", false).await;
     assert_eq!(approved["results"][0]["outcome"], "granted", "{approved}");
     let worker = secret_worker_call(json!({"on_behalf_of_agent":"agent_x"}));
-    assert_eq!(flow.use_secret("aft", &worker)["status"], "released");
+    assert_eq!(
+        flow.use_secret("aft", &worker)["status"],
+        "approval_required"
+    );
 }
 
 #[test]

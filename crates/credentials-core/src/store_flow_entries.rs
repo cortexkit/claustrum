@@ -225,8 +225,8 @@ impl EntryPin {
 }
 
 /// A snapshot of the live grants, fleet permissions and bindings presented for operator
-/// confirmation.
-/// The recording transaction compares it with the pins that actually precede the write.
+/// confirmation. The recording transaction compares it with the pins that actually precede
+/// the write.
 #[derive(PartialEq, Eq)]
 pub struct FlowPinCarryPlan {
     pin: EntryPin,

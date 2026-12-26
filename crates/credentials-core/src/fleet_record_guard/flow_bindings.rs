@@ -84,9 +84,9 @@ pub(crate) fn applied_flow_rows(
     Ok(applied)
 }
 
-/// The rows of [`applied_flow_rows`], of every install, that a use here releases the key `pin`
-/// from. A row that is held, or whose key was replaced before, is left out: it needs a new
-/// approval, whatever happens to the key next.
+/// The rows of [`applied_flow_rows`], of every install, that let an automation use the key with
+/// exactly this pin. A row that is held, or whose key was replaced before, is left out: it needs
+/// a new approval, whatever happens to the key next.
 pub(crate) fn flow_rows_with_pin(
     tx: &FleetRecordTransaction<'_, '_>,
     pin: &EntryPin,

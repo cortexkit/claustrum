@@ -96,6 +96,10 @@ fn is_flow_addressed(params: &Value) -> bool {
             })
 }
 
+/// Declared by a vault where the coverage `agent_and_workers` only ever adds a choice to the
+/// card. An older one could offer nothing but a lasting yes for it.
+pub(crate) const WORKERS_CHOICE_CAPABILITY: &str = "secret-workers-choice/v1";
+
 /// The closed `secret.use` key set. There is deliberately no caller-supplied agent name:
 /// a sender has no trusted human name for an agent, and the approval statement is
 /// signed, so the statement names the agent only by the stamp's attribution: a worker's
@@ -942,11 +946,23 @@ fn parse_use(
         store.record_secret_use_refusal(sender, None, "coverage");
         return Err(UseAnswer::InvalidParams.into());
     }
+    // Until this vault switches to fleet permissions, a yes that covers the workers can only be
+    // a lasting one, so asking for it would take the shorter choices off the card. A caller asks
+    // for an additional choice and can't tell the two modes apart.
+    let coverage = if params.coverage == "agent_and_workers"
+        && !store
+            .secret_release_mode_is_fleet()
+            .map_err(|error| UseAnswer::Reply(error.body()))?
+    {
+        default_coverage()
+    } else {
+        params.coverage
+    };
     let call = SecretUseByTarget {
         sender,
         scope,
         worker_parent,
-        coverage: params.coverage,
+        coverage,
         // Worker attribution names its head for display, without inheriting the
         // head's identity or changing the scope to which approval is bound.
         agent_id: stamp_agent(&stamp).map(str::to_owned),

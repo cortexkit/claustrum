@@ -35,7 +35,6 @@ use claustrum_daemon::test_access::federation::{
     CONSUMER_FACING_DEADLINE, HOME_OP_DEADLINE,
 };
 use credentials_core::audit::{AuditCtx, AuditOp};
-use credentials_core::engine::EARLY_RENEWAL_LIMIT_MS;
 use credentials_core::federation::{
     MemberGrantOperation, MemberGrantSelector, NewRemoteRecord, RemoteHomeState, RemoteRecord,
     VAULT_TRANSFER_ID,
@@ -2265,12 +2264,11 @@ async fn every_joined_read_gets_the_result_of_the_second_question() {
 
 const SIX_MINUTES_MS: i64 = 360_000;
 
-/// A login whose token has `left_ms` left and which A stored long enough ago that a renewal
+/// A login whose token has `left_ms` left and which A stored ten minutes ago, so a renewal
 /// may come early.
 async fn rig_with_an_ending_token(tag: &str, left_ms: i64) -> Rig {
     let rig = Rig::new(tag).await;
-    rig.engine_offset
-        .store(EARLY_RENEWAL_LIMIT_MS, Ordering::SeqCst);
+    rig.engine_offset.store(600_000, Ordering::SeqCst);
     rig.login(
         TOKEN_ID,
         oauth_record("anthropic", "access-0", "refresh-0", Some(left_ms)),
@@ -2319,22 +2317,83 @@ async fn a_token_with_six_minutes_left_is_served_and_the_next_question_finds_the
     assert_eq!(rig.a.upstream_calls(), 1);
 }
 
-/// B's program wants at least 120 seconds. Five minutes after its first question a token that
-/// had 425 seconds left has 125, but B's next question asks the home for 120 + 62.5. So the
-/// renewal must have started at the first question, or B would have to wait for the provider.
+/// A program on B reads a login every five minutes and wants 120 seconds. Whatever the token's
+/// age is at its first read, every read gets a token that A had stored before, so none waits
+/// for the provider.
+///
+/// The time goes on at both computers. A read a millisecond before the five minutes still
+/// gets B's cached token, so B then asks A only every ten minutes.
 #[tokio::test(start_paused = true)]
-async fn a_program_that_wants_120_seconds_never_waits_for_a_token_that_had_425_left() {
-    const WANTED_MS: Option<i64> = Some(120_000);
-    let rig = rig_with_an_ending_token("remote-early-usage", 425_000).await;
-    assert_eq!(rig.served(TOKEN_ID, WANTED_MS).await.payload, b"access-0");
-    wait_until(|| rig.home_version() == 2).await;
-    assert_eq!(rig.a.upstream_calls(), 1);
+async fn a_program_that_reads_every_five_minutes_never_waits_for_the_provider() {
+    const WANTED_MS: i64 = 120_000;
+    let rig = Rig::new("remote-early-table").await;
+    let clock = rig.vaults.b.clock.clone();
+    let mut a_now = wall_ms();
+    let mut case = 0;
+    // The life of the provider's tokens and what is left of the first one at the first read.
+    for (life_s, left_s) in [
+        // Just issued, too young for an early renewal, and older.
+        (900, 900),
+        (900, 870),
+        (900, 780),
+        (900, 600),
+        (900, 400),
+        // Around the limit of fifteen minutes, and close to the end.
+        (3_600, 901),
+        (3_600, 700),
+        (3_600, 600),
+        (3_600, 425),
+        (28_800, 900),
+        (28_800, 700),
+        (28_800, 600),
+    ] {
+        for every_ms in [300_000, 299_999] {
+            case += 1;
+            let id = format!("oauth:anthropic:case-{case}");
+            let life_ms = life_s * 1_000;
+            let mut record = oauth_record("anthropic", "access-0", "refresh-0", None);
+            record.expires_at_ms = Some(a_now + left_s * 1_000);
+            record.oauth.as_mut().unwrap().expires_at_ms = record.expires_at_ms;
+            rig.login(&id, record);
+            rig.a.token_life_ms.store(life_ms, Ordering::SeqCst);
 
-    rig.vaults.b.clock.advance(300_000);
-    let next = rig.served(TOKEN_ID, WANTED_MS).await;
-    assert_eq!(next.payload, b"access-refreshed-1");
-    assert_eq!(rig.a.upstream_calls(), 1, "this question renewed nothing");
-    assert_eq!(rig.fetches(), 2);
+            let mut age_ms = life_ms - left_s * 1_000;
+            let (mut stored, mut cached) = (1, 1);
+            for read in 1..=4 {
+                let why = format!(
+                    "life {life_s} s, first {left_s} s left, every {every_ms} ms, read {read}"
+                );
+                rig.a.pinned_now.store(a_now, Ordering::SeqCst);
+                // A stamps its rows with real time, so this offset is the token's age.
+                rig.engine_offset.store(age_ms, Ordering::SeqCst);
+
+                let questions = rig.fetches();
+                let got = rig.served(&id, Some(WANTED_MS)).await;
+                let asked = rig.fetches() > questions;
+                if asked {
+                    cached = stored;
+                }
+                assert_eq!(got.record_version, cached, "it waited for a renewal: {why}");
+                let left_ms = got.expires_at_ms.unwrap() - clock.wall_ms();
+                assert!(left_ms >= WANTED_MS, "{why}");
+
+                // A begins an early renewal before B gets the answer.
+                wait_until(|| !rig.a.engine.renews_ahead_for_test(&id)).await;
+                let now_stored = rig.a.store.get(&id).unwrap().record_version;
+                // Vaults before this rule renewed every login under these two conditions.
+                if asked && left_ms < 420_000 && age_ms >= 420_000 {
+                    assert_eq!(now_stored, stored + 1, "it is renewed too late: {why}");
+                }
+                if now_stored != stored {
+                    stored = now_stored;
+                    age_ms = 0;
+                }
+                clock.advance(every_ms);
+                a_now += every_ms;
+                age_ms += every_ms;
+            }
+        }
+    }
 }
 
 #[tokio::test(start_paused = true)]

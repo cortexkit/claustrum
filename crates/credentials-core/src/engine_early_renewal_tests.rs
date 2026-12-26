@@ -8,11 +8,12 @@
 use std::time::Duration;
 
 use super::*;
-use crate::engine::{GetWithRefreshStatus, EARLY_RENEWAL_LIMIT_MS};
+use crate::engine::{GetWithRefreshStatus, EARLY_RENEWAL_MIN_AGE_MS};
 use crate::store::RecordState;
 
 const ID: &str = "oauth:stub";
 const SIX_MINUTES_MS: i64 = 360_000;
+const TEN_MINUTES_MS: i64 = 600_000;
 
 fn six_minutes_left() -> VaultRecord {
     let mut record = stale_oauth_record();
@@ -36,7 +37,7 @@ impl Rig {
         let store = open_store(&descriptor, 155);
         store.create(ID, &six_minutes_left()).unwrap();
         let written_at_ms = written_at(&store, ID);
-        let clock = Arc::new(AtomicI64::new(written_at_ms + EARLY_RENEWAL_LIMIT_MS));
+        let clock = Arc::new(AtomicI64::new(written_at_ms + TEN_MINUTES_MS));
         let (engine, calls) = engine(store, adapter);
         Self {
             _root: root,
@@ -137,18 +138,20 @@ async fn a_token_ending_in_six_minutes_is_renewed_before_a_read_needs_it() {
 }
 
 #[tokio::test]
-async fn a_token_stored_less_than_ten_minutes_ago_is_not_renewed_early() {
+async fn a_token_stored_less_than_a_minute_ago_is_not_renewed_early() {
     let rig = Rig::new(StubAdapter::new("stub"));
     // A negative age is a clock that was set back after the token was stored.
-    for age_ms in [-1, 0, 60_000, EARLY_RENEWAL_LIMIT_MS - 1] {
+    for age_ms in [-1, 0, EARLY_RENEWAL_MIN_AGE_MS - 1] {
         rig.clock
             .store(rig.written_at_ms + age_ms, Ordering::SeqCst);
         rig.renew_ahead().await;
         assert_eq!(rig.calls(), 0, "{age_ms}");
         rig.assert_untouched(&age_ms.to_string());
     }
-    rig.clock
-        .store(rig.written_at_ms + EARLY_RENEWAL_LIMIT_MS, Ordering::SeqCst);
+    rig.clock.store(
+        rig.written_at_ms + EARLY_RENEWAL_MIN_AGE_MS,
+        Ordering::SeqCst,
+    );
     rig.renew_ahead().await;
     assert_eq!(rig.calls(), 1);
 }
@@ -284,6 +287,41 @@ async fn a_login_whose_grant_was_refused_is_not_renewed_early_again() {
     assert_eq!(rig.calls(), 1);
 }
 
+/// An MCP server answers with success but without usable tokens. It may have used up the old
+/// refresh token, so the MCP adapter takes this for a refusal for good.
+#[tokio::test]
+async fn an_mcp_login_ends_at_an_early_renewal_with_an_unusable_success() {
+    const MCP_ID: &str = "oauth:notion:work";
+    let (_root, descriptor) = tmp_descriptor();
+    let http = Arc::new(crate::refresh_adapters::fixture::FixtureTransport::ok(
+        200,
+        b"not JSON".to_vec(),
+    ));
+    let clock = Arc::new(AtomicI64::new(now_ms() + TEN_MINUTES_MS));
+    let engine = hosted_mcp_engine(open_store(&descriptor, 157), http.clone())
+        .with_clock(pinned_clock(&clock));
+    let mut login = engine.store().get(MCP_ID).unwrap();
+    login.oauth.as_mut().unwrap().expires_at_ms = Some(now_ms() + SIX_MINUTES_MS);
+    engine
+        .store()
+        .overwrite_unconditional_audited(MCP_ID, &login, AuditCtx::admin(AuditOp::Overwrite))
+        .unwrap();
+    let served = engine.get(MCP_ID, None, false).await.unwrap();
+    assert_eq!(served.payload.expose(), b"old-access");
+
+    let incarnation = engine.store().credential_incarnation(MCP_ID).unwrap();
+    engine.renew_ahead(MCP_ID, &incarnation).await;
+    assert_eq!(
+        engine.store().meta(MCP_ID).unwrap().state,
+        RecordState::NeedsReauth
+    );
+    assert!(matches!(
+        engine.get(MCP_ID, None, false).await,
+        Err(EngineError::Store(StoreOpError::NeedsReauth))
+    ));
+    assert_eq!(http.requests().len(), 1);
+}
+
 /// Neither a call to a provider nor any change, even when the token has already ended:
 /// ending such a login is left to a read.
 #[tokio::test]
@@ -320,7 +358,7 @@ async fn a_login_that_cannot_be_renewed_is_left_alone() {
     for (id, record) in &logins {
         store.create(id, record).unwrap();
     }
-    let clock = Arc::new(AtomicI64::new(now_ms() + EARLY_RENEWAL_LIMIT_MS));
+    let clock = Arc::new(AtomicI64::new(now_ms() + TEN_MINUTES_MS));
     let engine = RefreshEngine::new(
         Arc::new(store),
         crate::refresh_adapters::registered_refresh_adapters(Default::default()),

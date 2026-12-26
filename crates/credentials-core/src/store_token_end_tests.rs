@@ -533,6 +533,7 @@ fn a_login_that_cannot_be_renewed_needs_a_sign_in_from_its_end_and_not_before() 
 
     for (adapter, id) in [
         ("devin", "oauth:devin"),
+        ("devin", "devin:work"),
         ("digitalocean", "oauth:digitalocean:work"),
     ] {
         let (_root, store) = tmp_store(59);
@@ -555,9 +556,80 @@ fn a_login_that_cannot_be_renewed_needs_a_sign_in_from_its_end_and_not_before() 
         assert_eq!(store.meta(id).unwrap().state, RecordState::Active);
         // The status report counts from the listed rows and must agree.
         let rows = store.list_meta().unwrap();
-        let status = VaultHealth::summarize(&rows, 0, false);
-        assert_eq!((status.active, status.token_ends_soon), (1, 0), "{id}");
+        for (now, counts) in [(END - 1, (1, 0, 0)), (END, (0, 1, 0))] {
+            let status = VaultHealth::summarize_at(&rows, 0, false, now);
+            assert_eq!(
+                (status.active, status.needs_reauth, status.token_ends_soon),
+                counts,
+                "{id}"
+            );
+        }
     }
+}
+
+/// Too long for the list of ids, but the count and the kind of notice still depend on it.
+#[test]
+fn a_very_long_id_counts_an_ended_login_like_a_short_one() {
+    use crate::health::VaultHealth;
+
+    let (_root, store) = tmp_store(59);
+    let label = "x".repeat(2_000);
+    for (id, record) in [
+        (
+            format!("oauth:devin:{label}"),
+            login_without_renewal("devin", END),
+        ),
+        (format!("oauth:anthropic:{label}"), long_lived_record(END)),
+    ] {
+        store.create(&id, &record).unwrap();
+    }
+    let rows = store.list_meta().unwrap();
+    for health in [
+        store.health_snapshot_at(END),
+        VaultHealth::summarize_at(&rows, 0, false, END),
+    ] {
+        assert_eq!(
+            (health.active, health.needs_reauth, health.token_ends_soon),
+            (1, 1, 1)
+        );
+        assert!(health.needs_reauth_ids.is_empty());
+        assert!(health.token_ends_soon_ids.is_empty());
+    }
+}
+
+/// Health and the lists know only the id. With a date they would send the person to the
+/// provider that the id names, and that is the wrong one here.
+#[test]
+fn a_login_under_the_id_of_another_provider_gets_no_end_date() {
+    use crate::health::VaultHealthStatus;
+
+    let (_root, store) = tmp_store(59);
+    let logins = [
+        ("oauth:digitalocean:work", "devin"),
+        ("oauth:anthropic:work", "digitalocean"),
+        ("devin:work", "anthropic"),
+    ];
+    for (id, adapter) in logins {
+        store
+            .create(id, &login_without_renewal(adapter, END))
+            .unwrap();
+    }
+    let ends = || logins.map(|(id, _)| store.meta(id).unwrap().token_ends_at_ms);
+    assert_eq!(ends(), [None; 3]);
+    let health = store.health_snapshot_at(END);
+    assert_eq!(health.status, VaultHealthStatus::Ok);
+    assert_eq!((health.active, health.token_ends_soon), (3, 0));
+
+    // Nor does the pass over logins that an earlier version stored.
+    assert_eq!(store.fill_in_token_ends().unwrap(), 0);
+    assert_eq!(ends(), [None; 3]);
+
+    // The same login under an id that names no provider keeps its date.
+    let own_name = "a name of my own";
+    store
+        .create(own_name, &login_without_renewal("devin", END))
+        .unwrap();
+    assert_eq!(store.meta(own_name).unwrap().token_ends_at_ms, Some(END));
 }
 
 #[test]

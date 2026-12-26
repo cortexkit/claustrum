@@ -36,8 +36,8 @@ impl EncryptedStore {
             let install_pending = super::github_app_store::install_pending_column(schema);
             let (resource, token_end) = (mcp_resource_column(schema), token_ends_at_column(schema));
             let mut stmt = tx.prepare(&format!(
-                "SELECT CASE WHEN (state <> 'active' OR ended) \
-                  AND length(CAST(credential_id AS BLOB)) <= ?1 THEN credential_id END, \
+                "SELECT CASE WHEN ended OR (state <> 'active' \
+                  AND length(CAST(credential_id AS BLOB)) <= ?1) THEN credential_id END, \
                   state, COALESCE(ended, 0), mcp FROM (SELECT credential_id, state, \
                     {token_end} <= ?2 AS ended, {resource} IS NOT NULL AS mcp \
                   FROM credentials WHERE {install_pending} = 0) ORDER BY credential_id",
@@ -47,7 +47,9 @@ impl EncryptedStore {
             while let Some(row) = rows.next()? {
                 let id: Option<String> = row.get(0)?;
                 let mut state = RecordState::from_str(&row.get::<_, String>(1)?);
-                // Such a login needs a new sign-in even if no program has read it since.
+                // Such a login needs a new sign-in even if no program has read it since. Its id
+                // decides that, so it is read at any length. One too long for the sample is
+                // counted and not listed.
                 if state == RecordState::Active
                     && row.get::<_, bool>(2)?
                     && crate::health::stops_at_its_end(id.as_deref(), row.get(3)?)
@@ -83,24 +85,21 @@ fn collect_ending_tokens(
     now_ms: i64,
     summary: &mut crate::health::HealthAccumulator,
 ) -> rusqlite::Result<()> {
-    use crate::health::{token_end_cutoff, MAX_LISTED_ID_BYTES};
-
     let token_end = token_ends_at_column(schema);
     let resource = mcp_resource_column(schema);
     let mut stmt = conn.prepare(&format!(
-        "SELECT CASE WHEN length(CAST(credential_id AS BLOB)) <= ?2 THEN credential_id END, ends_at_ms \
+        "SELECT credential_id, ends_at_ms \
          FROM (SELECT credential_id, {token_end} AS ends_at_ms FROM credentials \
                WHERE state = 'active' AND {resource} IS NULL) \
          WHERE ends_at_ms <= ?1 ORDER BY ends_at_ms, credential_id"
     ))?;
-    let mut rows = stmt.query(rusqlite::params![
-        token_end_cutoff(now_ms),
-        super::sql_i64(MAX_LISTED_ID_BYTES)?
-    ])?;
+    let mut rows = stmt.query([crate::health::token_end_cutoff(now_ms)])?;
     while let Some(row) = rows.next()? {
-        let id: Option<String> = row.get(0)?;
-        if !crate::health::stops_at_its_end(id.as_deref(), false) {
-            summary.add_token_end(id.as_deref(), row.get(1)?, now_ms);
+        // The id decides which login this is, so it is read at any length. The sample
+        // leaves out one that is too long.
+        let id: String = row.get(0)?;
+        if !crate::health::stops_at_its_end(Some(&id), false) {
+            summary.add_token_end(Some(&id), row.get(1)?, now_ms);
         }
     }
     Ok(())
@@ -305,7 +304,7 @@ pub(super) fn write_token_end_tx(
     id: &str,
     sealed: &VaultRecord,
 ) -> rusqlite::Result<()> {
-    if let Some(ends_at_ms) = known_end(sealed) {
+    if let Some(ends_at_ms) = known_end(id, sealed) {
         if read_schema_version(tx)? >= TOKEN_END_SCHEMA_VERSION {
             tx.execute(
                 "INSERT INTO credential_token_ends (credential_id, incarnation, record_version, ends_at_ms) \
@@ -322,7 +321,14 @@ pub(super) fn write_token_end_tx(
 }
 
 /// The end of a login that the vault can't renew, as its provider's adapter decides.
-fn known_end(record: &VaultRecord) -> Option<i64> {
+///
+/// `None` if the id names another provider than the login is from. Health and the lists don't
+/// open records, so with a date they would tell the person to sign in to the wrong provider.
+/// Without one, the first read after the end finds that the login is over.
+fn known_end(id: &str, record: &VaultRecord) -> Option<i64> {
+    if crate::health::id_names_another_provider(id, record.refresh_adapter.as_deref()?) {
+        return None;
+    }
     crate::refresh_adapters::record_renewal(record)?.ends_at_ms()
 }
 
@@ -381,7 +387,7 @@ impl EncryptedStore {
             let ends_at_ms = open_credential_envelope(&self.key, &blob, &binding)
                 .ok()
                 .and_then(|plain| VaultRecord::decode(&plain).ok())
-                .and_then(|record| known_end(&record));
+                .and_then(|record| known_end(&id, &record));
             if let Some(ends_at_ms) = ends_at_ms {
                 found.push((id, incarnation, version, ends_at_ms));
             }

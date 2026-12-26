@@ -1274,7 +1274,9 @@ a signed integer in Unix milliseconds: a long-lived Claude token, a Devin or Dig
 login, or a generic MCP login whose server gave no refresh token. The vault serves a Claude
 token after that date until Anthropic refuses it. Every other such login is over then: the
 next read answers `needs_reauth`, and the vault's health already counts it as needing a new
-sign-in, while `state` stays `active` until that read. It appears only when the vault has an end-date row matching the credential's incarnation and record version and the caller may `read`
+sign-in, while `state` stays `active` until that read. A login whose id names another
+provider than the one it is from has no date here, because its id would send the person
+to the wrong sign-in; it needs a new sign-in from its first read after the end. The date appears only when the vault has an end-date row matching the credential's incarnation and record version and the caller may `read`
 or `list` the credential. Reduced projections (such as sign/open-only), remote copies,
 and refreshing logins omit the field rather than returning `null`. A vault gives logins
 stored by an earlier release their date once, shortly after its first start. The date is
@@ -2569,7 +2571,10 @@ sign-in-again group. Any other login that can't be renewed (Devin, DigitalOcean,
 generic MCP login without a refresh token) never counts as ending soon, because some of
 them last only hours or a month; when its end has passed, it counts as
 `needs_reauth` in the health report and in `admin.status`, even if its row still says
-`active` because nothing has read it since. Ending soon raises `ok` to `degraded` and never lowers `failing`.
+`active` because nothing has read it since. Health reads only the id here, not the record. An
+id that names no provider (a name of the operator's own) counts like a Claude token's, and a
+login whose id names another provider than its own has no end date and counts only once a read
+has marked it. Ending soon raises `ok` to `degraded` and never lowers `failing`.
 `metrics.tokenEndsSoon` and `metrics.tokenEndsSoonIds` report the count and a bounded
 sample of IDs in deadline order (ties by ID). Both are present on a readable store, with
 `0` and `[]` when no rows qualify; both are absent on an unreadable store.
@@ -11701,7 +11706,8 @@ grants unchanged. There is no setting for this check, and it does not apply to
 `ck auth remove` or authenticated `admin.op` requests.
 
 An `admin.status` credential row includes `token_ends_at_ms` only for a local
-login that the vault can't renew, with a current end-date row. The same result carries `token_ends_soon`
+login that the vault can't renew, with a current end-date row, under the same rule for an id
+that names another provider as in [list_scoped](#credentiallist_scoped). The same result carries `token_ends_soon`
 and `token_ends_soon_ids` alongside the existing health fields when the count is
 positive. The count and bounded ID sample have the supervisor [health](#6-health)
 semantics above. At zero, both keys are omitted from `admin.status` (unlike the

@@ -543,7 +543,10 @@ material is moved.
 `apikey:deepseek`, `antigravity:google`, `oauth:anthropic:work`). The `<method>` selects the
 credential kind and the refresh adapter stored with the record: `oauth` → the
 provider-named adapter, `antigravity` → the `antigravity` adapter, `apikey` → a static key
-with no adapter. `--adapter <name>` overrides the method default. A legacy
+with no adapter. `--adapter <name>` overrides the method default for an import. The import
+is refused if the id names one sign-in provider and the adapter belongs to another, for
+example `--id oauth:digitalocean:work --adapter devin`; use an id of the login's own
+provider, such as `oauth:devin:work`. A name of your own stays allowed. A legacy
 `<provider>[:<label>]` id (first segment not a known method) defaults to the provider's
 OAuth adapter. Ids beginning with `category:` or containing `|` are refused.
 
@@ -2170,8 +2173,8 @@ so require both terms on one line.
 
 ### Is anything unrecoverable?
 
-The health probe and `ck auth list` read metadata only; they never open an envelope. One tool
-answers whether every record can still serve, by decrypting each record in memory:
+The health probe reads metadata only; it never opens an envelope. `ck auth list` doesn't say
+whether a record's contents still work. One tool answers whether every record can still serve, by decrypting each record in memory:
 
 ```sh
 ck auth usable
@@ -2184,6 +2187,13 @@ no `get` can recover it without a re-login. It deliberately does not score acces
 expiry, which is the routine state of a healthy credential. It also flags an identity that
 renders a value while resolving nothing (an email with no account id). `stranded: 0` is the
 expected reading.
+
+A login or key that is signed out (`retired`) or damaged (`corrupt`) is shown as `not in use`
+and counted apart, because the vault gives it to no program. For a login that can't be renewed,
+`usable` takes the provider from the record itself. If the id names another provider, or none,
+it gives a sign-in command for a new id and never one with `--replace`: that would put another
+provider's login where programs read this one. `ck auth list` and the health probe see only the
+id, so they show no end date for a login whose id names another provider.
 
 ---
 

@@ -1,9 +1,9 @@
 //! Status, inventory, audit, event, and usability-report commands.
 
 use super::{
-    admin_client, has_flag, optional, print_read_grants, resolve_data_dir, resolve_store_key,
-    resolver, resolver_config, store_path, store_path_in, AdminOpBody, CliError, EncryptedStore,
-    GlobalArgs, MasterKey, ParsedOptions, StoreOpError, ADMIN_OP_SCHEMA_V1,
+    admin_client, has_flag, login_id_is_valid, optional, print_read_grants, resolve_data_dir,
+    resolve_store_key, resolver, resolver_config, store_path, store_path_in, AdminOpBody, CliError,
+    EncryptedStore, GlobalArgs, MasterKey, ParsedOptions, StoreOpError, ADMIN_OP_SCHEMA_V1,
 };
 use credentials_core::store::{StoreAuditCheckError, StoreDatabaseCheck};
 
@@ -425,16 +425,16 @@ pub(super) fn render_inventory_row(
 /// token, which is served until Anthropic refuses it, and an MCP login, which often lasts
 /// only hours.
 fn token_end_note(id: &str, state: &str, ends_at_ms: i64, now_ms: i64) -> String {
-    use credentials_core::{catalog, health, refresh_adapters::mcp};
+    use credentials_core::{
+        health,
+        refresh_adapters::{anthropic, mcp},
+    };
 
     let date = health::token_end_date_utc(ends_at_ms);
-    let mcp = catalog::login_provider_for_id(id)
-        .is_some_and(|provider| provider.adapter_name == mcp::GENERIC_ADAPTER_NAME);
-    if now_ms >= ends_at_ms
-        && matches!(state, "active" | "needs_reauth")
-        && !mcp
-        && health::stops_at_its_end(Some(id), false)
-    {
+    let keeps_date = health::provider_named_by(id).is_some_and(|provider| {
+        [anthropic::ADAPTER_NAME, mcp::GENERIC_ADAPTER_NAME].contains(&provider.adapter_name)
+    });
+    if now_ms >= ends_at_ms && matches!(state, "active" | "needs_reauth") && !keeps_date {
         format!(
             "token ended {date}, sign in again: {}",
             sign_in_again_command(id)
@@ -444,9 +444,12 @@ fn token_end_note(id: &str, state: &str, ends_at_ms: i64, now_ms: i64) -> String
     }
 }
 
-/// The command that signs in again to `id`, as a person can paste it.
+/// The command that signs in again to `id`, as a person can paste it. An id that no sign-in
+/// can save gets the general form.
 fn sign_in_again_command(id: &str) -> String {
-    let Some(provider) = credentials_core::catalog::login_provider_for_id(id) else {
+    let provider = credentials_core::catalog::login_provider_for_id(id)
+        .filter(|provider| login_id_is_valid(provider.default_id, id));
+    let Some(provider) = provider else {
         return "ck auth login --provider <provider> --id <id> --replace".to_owned();
     };
     let plain = |b: u8| b.is_ascii_alphanumeric() || b"._:@+-".contains(&b);
@@ -462,18 +465,49 @@ fn sign_in_again_command(id: &str) -> String {
 }
 
 /// What `ck auth usable` says about a login that the vault can't renew, and whether it still
-/// works.
-fn sign_in_end_note(id: &str, state: &str, ends_at_ms: i64, now_ms: i64) -> (String, bool) {
+/// works. The record is open here, so the provider comes from its own renewal adapter. If a
+/// sign-in there can't save under this id, `--replace` would put another provider's login in
+/// its place. Then the note names the provider and the command makes a new id.
+fn sign_in_end_note(
+    id: &str,
+    state: &str,
+    refresh_adapter: &str,
+    ends_at_ms: i64,
+    now_ms: i64,
+) -> (String, bool) {
     let date = credentials_core::health::token_end_date_utc(ends_at_ms);
-    let command = sign_in_again_command(id);
+    let id_fits = credentials_core::LOGIN_PROVIDERS.iter().any(|provider| {
+        provider.adapter_name == refresh_adapter && login_id_is_valid(provider.default_id, id)
+    });
+    let (whose, how) = if id_fits {
+        (
+            String::new(),
+            format!("in again: {}", sign_in_again_command(id)),
+        )
+    } else if let Some(provider) = credentials_core::health::provider_of_adapter(refresh_adapter) {
+        (
+            format!(
+                "This login is from {}, and its id doesn't fit. ",
+                provider.connector_display_name.unwrap_or(provider.key)
+            ),
+            format!(
+                "in under a new id: ck auth login --provider {} --id {}:<label>",
+                provider.key, provider.default_id
+            ),
+        )
+    } else {
+        (
+            String::new(),
+            "in under a new id: ck auth login --provider <provider>".to_owned(),
+        )
+    };
     if now_ms >= ends_at_ms {
-        (format!("ended on {date}. Sign in again: {command}"), false)
+        (format!("ended on {date}. {whose}Sign {how}"), false)
     } else if state == "needs_reauth" {
         // The provider refused the token before its date.
-        (format!("no longer works. Sign in again: {command}"), false)
+        (format!("no longer works. {whose}Sign {how}"), false)
     } else {
-        let note =
-            format!("works until {date} and can't be renewed. Then sign in again: {command}");
+        let note = format!("works until {date} and can't be renewed. {whose}Then sign {how}");
         (note, true)
     }
 }
@@ -1422,6 +1456,202 @@ fn read_inventory<T>(
     })
 }
 
+/// One line for each record at the time `now`, and then how many there are of each kind.
+fn usable_report(rows: &[credentials_core::usable::RecordUsability], now: i64) -> String {
+    use credentials_core::usable::Usability;
+
+    let mut report = String::new();
+    let mut line = |text: String| {
+        report.push_str(&text);
+        report.push('\n');
+    };
+    let (mut serviceable, mut stranded, mut unreadable, mut bad_identity) = (0, 0, 0, 0);
+    let mut declared_expired = 0;
+    let mut unsupported_refresh = 0;
+    let mut sign_in_again = 0;
+    let mut not_in_use = 0;
+    for row in rows {
+        let id = &row.credential_id;
+        let claude_identity = match (&row.person_id, &row.org_id) {
+            (Some(person), Some(org)) => format!(" person={person} org={org}"),
+            _ => String::new(),
+        };
+        if row.unservable_identity {
+            line(format!(
+                "  {id:34} IDENTITY    email with no account_id: serves a label that \
+                 resolves nothing (re-login or re-import to repair)"
+            ));
+            bad_identity += 1;
+        }
+        // A read refuses such a login or key whatever its record holds, so say nothing about
+        // how long it works or how to replace it.
+        let served = matches!(row.state.as_str(), "active" | "needs_reauth");
+        if !served && !matches!(row.usability, Usability::Unreadable { .. }) {
+            let kind = match row.usability {
+                Usability::Static { .. } => "static",
+                Usability::Cookie { .. } => "cookie",
+                _ => "oauth",
+            };
+            let account = row
+                .account_id
+                .as_deref()
+                .map(|account| format!("  account={account}"))
+                .unwrap_or_default();
+            line(format!(
+                "  {id:34} {kind:<7} {}{account}  not in use: the vault gives it to no program",
+                row.state
+            ));
+            not_in_use += 1;
+            continue;
+        }
+        match &row.usability {
+            Usability::Unreadable { why } => {
+                line(format!("  {id:34} UNREADABLE  {why}"));
+                unreadable += 1;
+            }
+            Usability::SignInEnds {
+                ends_at_ms,
+                refresh_adapter,
+            } => {
+                let (note, works) =
+                    sign_in_end_note(id, &row.state, refresh_adapter, *ends_at_ms, now);
+                line(format!(
+                    "  {id:34} oauth   {}  account={}  {note}",
+                    row.state,
+                    row.account_id.as_deref().unwrap_or("none")
+                ));
+                if works {
+                    serviceable += 1;
+                } else {
+                    sign_in_again += 1;
+                }
+            }
+            Usability::Stranded => {
+                line(format!(
+                    "  {id:34} oauth   {}  account={}{claude_identity}  STRANDED: no access token and no refresh token",
+                    row.state,
+                    row.account_id.as_deref().unwrap_or("none")
+                ));
+                stranded += 1;
+            }
+            Usability::UnsupportedRefreshConfiguration => {
+                line(format!(
+                    "  {id:34} oauth   {}  unsupported refresh configuration",
+                    row.state
+                ));
+                unsupported_refresh += 1;
+            }
+            Usability::Static {
+                expires_at_ms,
+                written_at_ms,
+            } => {
+                // AGE, not a lifetime claim. For a static record nothing but an
+                // operator write moves this column -- no refresh touches the row -- so
+                // elapsed time since it is exactly "how long since a human last put
+                // this". It says nothing about whether the provider still honours the
+                // credential, and deliberately does not try to.
+                let age_days = (now - written_at_ms) / 86_400_000;
+                // A declared expiry is the ONLY forward-looking signal a
+                // non-refreshable credential can carry, and it is the operator's own
+                // statement rather than the provider's -- so a key past it is called
+                // out as DECLARED dead, not proven dead. Counted separately from
+                // serviceable because an audit that folds it in tells an operator
+                // everything is fine while a credential they themselves marked
+                // short-lived sits a day past its date.
+                if credentials_core::usable::static_past_declared_expiry(*expires_at_ms, now) {
+                    let mins = (now - expires_at_ms.unwrap_or(now)) / 60_000;
+                    line(format!(
+                        "  {id:34} static  {}  DECLARED EXPIRED {mins}m ago: no refresh \
+                         path, so only a re-put replaces it",
+                        row.state
+                    ));
+                    declared_expired += 1;
+                } else {
+                    let ttl = match expires_at_ms {
+                        Some(exp) => format!("declared good for {}m", (exp - now) / 60_000),
+                        None => "no expiry declared".to_string(),
+                    };
+                    line(format!(
+                        "  {id:34} static  {}  written {age_days}d ago, {ttl}",
+                        row.state
+                    ));
+                    serviceable += 1;
+                }
+            }
+            Usability::Cookie { written_at_ms } => {
+                let age_days = (now - written_at_ms) / 86_400_000;
+                line(format!(
+                    "  {id:34} cookie  {}  session cookie captured {age_days}d ago; \
+                     age is a staleness signal, re-capture after provider rejection",
+                    row.state
+                ));
+                serviceable += 1;
+            }
+            Usability::Serviceable { expires_at_ms } => {
+                // Expiry is printed as context and never scored: an expired access
+                // token is the routine state of a healthy credential, so counting it
+                // would report normal operation as a problem.
+                // "refreshes on next get" is TRUE OF THE MATERIAL AND FALSE OF THE
+                // RECORD once the state is needs_reauth. EncryptedStore::get refuses at
+                // the state check, before decrypting and long before the engine could
+                // attempt a refresh -- so there is no next get, and the phrase invites
+                // an operator to wait for a recovery that cannot arrive.
+                //
+                // Live instance: one login sat needs_reauth for five hours
+                // reading "refreshes on next get", while three sibling anthropic
+                // accounts refreshed normally around it.
+                let refresh_reachable = row.state != "needs_reauth";
+                let ttl = match expires_at_ms {
+                    Some(exp) => {
+                        let mins = (exp - now) / 60_000;
+                        if mins >= 0 {
+                            format!("access good for {mins}m")
+                        } else if refresh_reachable {
+                            format!("access expired {}m ago, refreshes on next get", -mins)
+                        } else {
+                            format!(
+                                "access expired {}m ago; refresh material is intact but \
+                                 UNREACHABLE while the state is {} -- only a login clears it",
+                                -mins, row.state
+                            )
+                        }
+                    }
+                    None => "no expiry recorded".to_string(),
+                };
+                line(format!(
+                    "  {id:34} oauth   {}  account={}{}{claude_identity}  {ttl}",
+                    row.state,
+                    row.account_id.as_deref().unwrap_or("none"),
+                    // Only when it says something the account id does not -- the scan
+                    // suppresses an email equal to it, so this appends exactly where a
+                    // provider uuid would otherwise leave five accounts indistinguishable.
+                    row.email
+                        .as_deref()
+                        .map(|email| format!(" ({email})"))
+                        .unwrap_or_default()
+                ));
+                serviceable += 1;
+            }
+        }
+    }
+
+    let sign_in_again = match sign_in_again {
+        0 => String::new(),
+        count => format!("   sign in again: {count}"),
+    };
+    let not_in_use = match not_in_use {
+        0 => String::new(),
+        count => format!("   not in use: {count}"),
+    };
+    line(String::new());
+    line(format!(
+        "  serviceable: {serviceable}   declared expired: {declared_expired}   \
+         stranded: {stranded}   unreadable: {unreadable}   \
+         unservable identity: {bad_identity}   unsupported refresh configuration: {unsupported_refresh}{sign_in_again}{not_in_use}"
+    ));
+    report
+}
+
 /// Report whether each credential still holds material the engine can work with.
 ///
 /// The only command that OPENS EVERY ENVELOPE. `status` and `list` read plaintext
@@ -1433,7 +1663,7 @@ fn read_inventory<T>(
 /// useless exactly when it is needed. Unlike `events` this needs the master key, so it
 /// resolves one WITHOUT opening an `EncryptedStore` (which would take the lease).
 pub(super) fn cmd_usable(global: &GlobalArgs) -> Result<(), CliError> {
-    use credentials_core::usable::{self, ScanError, Usability};
+    use credentials_core::usable::{self, ScanError};
 
     let db = store_path(global);
     if !db.exists() {
@@ -1472,160 +1702,7 @@ pub(super) fn cmd_usable(global: &GlobalArgs) -> Result<(), CliError> {
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_millis() as i64)
         .unwrap_or(0);
-    let (mut serviceable, mut stranded, mut unreadable, mut bad_identity) = (0, 0, 0, 0);
-    let mut declared_expired = 0;
-    let mut unsupported_refresh = 0;
-    let mut sign_in_again = 0;
-    for row in &rows {
-        let id = &row.credential_id;
-        let claude_identity = match (&row.person_id, &row.org_id) {
-            (Some(person), Some(org)) => format!(" person={person} org={org}"),
-            _ => String::new(),
-        };
-        if row.unservable_identity {
-            println!(
-                "  {id:34} IDENTITY    email with no account_id: serves a label that \
-                 resolves nothing (re-login or re-import to repair)"
-            );
-            bad_identity += 1;
-        }
-        match &row.usability {
-            Usability::Unreadable { why } => {
-                println!("  {id:34} UNREADABLE  {why}");
-                unreadable += 1;
-            }
-            Usability::SignInEnds { ends_at_ms } => {
-                let (note, works) = sign_in_end_note(id, &row.state, *ends_at_ms, now);
-                println!(
-                    "  {id:34} oauth   {}  account={}  {note}",
-                    row.state,
-                    row.account_id.as_deref().unwrap_or("none")
-                );
-                if works {
-                    serviceable += 1;
-                } else {
-                    sign_in_again += 1;
-                }
-            }
-            Usability::Stranded => {
-                println!(
-                    "  {id:34} oauth   {}  account={}{claude_identity}  STRANDED: no access token and no refresh token",
-                    row.state,
-                    row.account_id.as_deref().unwrap_or("none")
-                );
-                stranded += 1;
-            }
-            Usability::UnsupportedRefreshConfiguration => {
-                println!(
-                    "  {id:34} oauth   {}  unsupported refresh configuration",
-                    row.state
-                );
-                unsupported_refresh += 1;
-            }
-            Usability::Static {
-                expires_at_ms,
-                written_at_ms,
-            } => {
-                // AGE, not a lifetime claim. For a static record nothing but an
-                // operator write moves this column -- no refresh touches the row -- so
-                // elapsed time since it is exactly "how long since a human last put
-                // this". It says nothing about whether the provider still honours the
-                // credential, and deliberately does not try to.
-                let age_days = (now - written_at_ms) / 86_400_000;
-                // A declared expiry is the ONLY forward-looking signal a
-                // non-refreshable credential can carry, and it is the operator's own
-                // statement rather than the provider's -- so a key past it is called
-                // out as DECLARED dead, not proven dead. Counted separately from
-                // serviceable because an audit that folds it in tells an operator
-                // everything is fine while a credential they themselves marked
-                // short-lived sits a day past its date.
-                if credentials_core::usable::static_past_declared_expiry(*expires_at_ms, now) {
-                    let mins = (now - expires_at_ms.unwrap_or(now)) / 60_000;
-                    println!(
-                        "  {id:34} static  {}  DECLARED EXPIRED {mins}m ago: no refresh \
-                         path, so only a re-put replaces it",
-                        row.state
-                    );
-                    declared_expired += 1;
-                } else {
-                    let ttl = match expires_at_ms {
-                        Some(exp) => format!("declared good for {}m", (exp - now) / 60_000),
-                        None => "no expiry declared".to_string(),
-                    };
-                    println!(
-                        "  {id:34} static  {}  written {age_days}d ago, {ttl}",
-                        row.state
-                    );
-                    serviceable += 1;
-                }
-            }
-            Usability::Cookie { written_at_ms } => {
-                let age_days = (now - written_at_ms) / 86_400_000;
-                println!(
-                    "  {id:34} cookie  {}  session cookie captured {age_days}d ago; \
-                     age is a staleness signal, re-capture after provider rejection",
-                    row.state
-                );
-                serviceable += 1;
-            }
-            Usability::Serviceable { expires_at_ms } => {
-                // Expiry is printed as context and never scored: an expired access
-                // token is the routine state of a healthy credential, so counting it
-                // would report normal operation as a problem.
-                // "refreshes on next get" is TRUE OF THE MATERIAL AND FALSE OF THE
-                // RECORD once the state is needs_reauth. EncryptedStore::get refuses at
-                // the state check, before decrypting and long before the engine could
-                // attempt a refresh -- so there is no next get, and the phrase invites
-                // an operator to wait for a recovery that cannot arrive.
-                //
-                // Live instance: one login sat needs_reauth for five hours
-                // reading "refreshes on next get", while three sibling anthropic
-                // accounts refreshed normally around it.
-                let refresh_reachable = row.state != "needs_reauth";
-                let ttl = match expires_at_ms {
-                    Some(exp) => {
-                        let mins = (exp - now) / 60_000;
-                        if mins >= 0 {
-                            format!("access good for {mins}m")
-                        } else if refresh_reachable {
-                            format!("access expired {}m ago, refreshes on next get", -mins)
-                        } else {
-                            format!(
-                                "access expired {}m ago; refresh material is intact but \
-                                 UNREACHABLE while the state is {} -- only a login clears it",
-                                -mins, row.state
-                            )
-                        }
-                    }
-                    None => "no expiry recorded".to_string(),
-                };
-                println!(
-                    "  {id:34} oauth   {}  account={}{}{claude_identity}  {ttl}",
-                    row.state,
-                    row.account_id.as_deref().unwrap_or("none"),
-                    // Only when it says something the account id does not -- the scan
-                    // suppresses an email equal to it, so this appends exactly where a
-                    // provider uuid would otherwise leave five accounts indistinguishable.
-                    row.email
-                        .as_deref()
-                        .map(|email| format!(" ({email})"))
-                        .unwrap_or_default()
-                );
-                serviceable += 1;
-            }
-        }
-    }
-
-    let sign_in_again = match sign_in_again {
-        0 => String::new(),
-        count => format!("   sign in again: {count}"),
-    };
-    println!();
-    println!(
-        "  serviceable: {serviceable}   declared expired: {declared_expired}   \
-         stranded: {stranded}   unreadable: {unreadable}   \
-         unservable identity: {bad_identity}   unsupported refresh configuration: {unsupported_refresh}{sign_in_again}"
-    );
+    print!("{}", usable_report(&rows, now));
     println!();
     println!("  Serviceable means the record decrypts under the current master key and");
     println!("  holds material the engine can either serve or refresh from. It is NOT a");
@@ -1786,6 +1863,30 @@ fn verify_store_tells_operator_to_retry_after_rotation() {
 mod tests {
     use super::*;
 
+    /// A new vault with a key file. The folder goes when the first value is dropped.
+    fn test_vault(name: &str) -> (credentials_core::test_support::TestTempDir, GlobalArgs) {
+        let root = credentials_core::test_support::TestTempDir::new(name);
+        let data_dir = root.join("vault");
+        let key_path = root.join("master.key");
+        super::super::run_args(
+            vec![
+                "bootstrap".into(),
+                "--data-dir".into(),
+                data_dir.display().to_string(),
+                "--key-path".into(),
+                key_path.display().to_string(),
+            ],
+            "test",
+        )
+        .unwrap();
+        let global = GlobalArgs {
+            data_dir,
+            key_source: credentials_core::resolver::KeySource::OperatorPath { path: key_path },
+            subc_conn: None,
+        };
+        (root, global)
+    }
+
     #[test]
     fn token_end_inventory_preserves_json_millis_and_renders_every_utc_date() {
         use super::super::{open_for_admin, run_args};
@@ -1909,6 +2010,27 @@ mod tests {
                  ck auth login --provider digitalocean --id oauth:digitalocean:work --replace",
             ),
             ("oauth:devin", "retired", END + 1, "token ends 2031-01-01"),
+            // These ids don't say which sign-in can save under them.
+            (
+                "devin:work",
+                "active",
+                END,
+                "token ended 2031-01-01, sign in again: \
+                 ck auth login --provider <provider> --id <id> --replace",
+            ),
+            (
+                "a name of my own",
+                "active",
+                END,
+                "token ended 2031-01-01, sign in again: \
+                 ck auth login --provider <provider> --id <id> --replace",
+            ),
+            (
+                "a name of my own",
+                "active",
+                END - 1,
+                "token ends 2031-01-01",
+            ),
             // These two keep their text.
             (
                 "oauth:anthropic",
@@ -1960,12 +2082,121 @@ mod tests {
                 (format!("no longer works. Sign in again: {command}"), false),
             ),
         ] {
-            assert_eq!(sign_in_end_note("oauth:devin", state, END, now), expected);
+            assert_eq!(
+                sign_in_end_note("oauth:devin", state, "devin", END, now),
+                expected
+            );
         }
+        // Devin's sign-in refuses two labels, so there is no command that replaces this one.
         assert_eq!(
-            sign_in_again_command("a name of my own"),
+            sign_in_again_command("oauth:devin:one:two"),
             "ck auth login --provider <provider> --id <id> --replace"
         );
+    }
+
+    /// The same Devin login under three ids that no Devin sign-in saves to. A `--replace`
+    /// command for the first would put a DigitalOcean login where programs read this one.
+    #[test]
+    fn usable_never_offers_to_replace_a_login_with_one_of_another_provider() {
+        const END: i64 = 1_924_992_000_000;
+        let whose = "This login is from Devin, and its id doesn't fit.";
+        let command = "in under a new id: ck auth login --provider devin --id oauth:devin:<label>";
+        for id in ["oauth:digitalocean:work", "devin:work", "a name of my own"] {
+            for (state, now, expected) in [
+                (
+                    "active",
+                    END - 1,
+                    format!(
+                        "works until 2031-01-01 and can't be renewed. {whose} Then sign {command}"
+                    ),
+                ),
+                (
+                    "active",
+                    END,
+                    format!("ended on 2031-01-01. {whose} Sign {command}"),
+                ),
+                (
+                    "needs_reauth",
+                    END - 1,
+                    format!("no longer works. {whose} Sign {command}"),
+                ),
+            ] {
+                let (note, _) = sign_in_end_note(id, state, "devin", END, now);
+                assert_eq!(note, expected, "{id} {state}");
+            }
+        }
+        // Several services share this adapter, so it doesn't say which one the login is from.
+        let (note, _) = sign_in_end_note("oauth:devin", "active", "hosted-mcp", END, END);
+        assert_eq!(
+            note,
+            "ended on 2031-01-01. Sign in under a new id: ck auth login --provider <provider>"
+        );
+    }
+
+    #[test]
+    fn a_login_that_is_not_in_use_is_neither_said_to_work_nor_to_be_replaced() {
+        use credentials_core::{
+            audit::{AuditCtx, AuditOp},
+            usable, OAuthCredential, VaultRecord,
+        };
+
+        const END: i64 = 1_924_992_000_000;
+        let (_root, global) = test_vault("usable-not-in-use");
+        let store = super::super::open_for_admin(&global, false).unwrap();
+        for id in ["oauth:devin", "oauth:devin:parked"] {
+            let record = VaultRecord::new_oauth(
+                "test",
+                "devin",
+                OAuthCredential {
+                    access_token: "synthetic-access".to_owned().into(),
+                    refresh_token: "synthetic-access".to_owned().into(),
+                    expires_at_ms: Some(END),
+                    token_url: String::new(),
+                    client_id: None,
+                    client_secret: None,
+                    service_resource: None,
+                    scopes: vec![],
+                },
+                b"synthetic-access".to_vec(),
+            );
+            store.create(id, &record).unwrap();
+        }
+        store
+            .retire_and_revoke_all_audited(
+                "oauth:devin:parked",
+                AuditCtx::admin(AuditOp::Invalidate),
+            )
+            .unwrap();
+        // The vault refuses to read it, so the report may not say that it works.
+        assert!(store.get("oauth:devin:parked").is_err());
+        drop(store);
+
+        let conn = usable::open_store_read_only(&store_path(&global)).unwrap();
+        let rows = usable::scan(&conn, &resolve_store_key(&global).unwrap()).unwrap();
+        for (now, counts) in [
+            (END - 1, "serviceable: 1 "),
+            (END, "serviceable: 0 "),
+            (END + 1, "serviceable: 0 "),
+        ] {
+            let report = usable_report(&rows, now);
+            let parked = report
+                .lines()
+                .find(|line| line.contains("oauth:devin:parked"))
+                .unwrap();
+            assert!(
+                parked.ends_with("oauth   retired  not in use: the vault gives it to no program"),
+                "{parked}"
+            );
+            let summary = report.lines().last().unwrap();
+            assert!(summary.contains(counts), "{summary}");
+            let again = if now < END { "" } else { "   sign in again: 1" };
+            assert!(
+                summary.ends_with(&format!(
+                    "unsupported refresh configuration: 0{again}   not in use: 1"
+                )),
+                "{summary}"
+            );
+        }
     }
 
     #[test]

@@ -5,7 +5,7 @@ use std::io::IsTerminal;
 
 use credentials_core::deposit_cookie::valid_deposit_cookie_id;
 use credentials_core::store::validate_deposit_credential_id;
-use dialoguer::{theme::ColorfulTheme, Confirm, Input, MultiSelect, Password, Select};
+use dialoguer::{theme::ColorfulTheme, Confirm, Input, MultiSelect, Select};
 
 use super::{
     api_key_login, login_shared::api_key_id, parse_inventory, request_admin_status, CliError,
@@ -185,11 +185,9 @@ pub(super) fn payload(is_cookie: bool, note: Option<&str>) -> Result<Vec<u8>, Cl
         eprintln!("{note}");
     }
     loop {
-        let value = Password::with_theme(&ColorfulTheme::default())
-            .with_prompt("Value (hidden)")
-            .allow_empty_password(true)
-            .interact()
-            .map_err(prompt_error)?;
+        let value =
+            super::browser_login::password(&ColorfulTheme::default(), "Value (hidden)", true)
+                .map_err(prompt_error)?;
         let value = if is_cookie {
             value.as_str()
         } else {

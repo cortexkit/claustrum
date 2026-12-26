@@ -1323,8 +1323,6 @@ struct HiddenRecoveryInput {
     stdin: io::StdinLock<'static>,
     #[cfg(unix)]
     _echo: super::browser_login::HiddenPaste,
-    #[cfg(not(unix))]
-    term: console::Term,
 }
 
 impl HiddenRecoveryInput {
@@ -1344,16 +1342,8 @@ impl HiddenRecoveryInput {
         #[cfg(not(unix))]
         {
             let _ = unreadable;
-            let err = console::Term::stderr();
-            let out = console::Term::stdout();
-            let term = if err.is_term() {
-                err
-            } else if out.is_term() {
-                out
-            } else {
-                return Err(RecoveryRefusal::NeedsTerminal.into());
-            };
-            Ok(Self { term })
+            crate::console_input::output().map_err(|_| RecoveryRefusal::NeedsTerminal)?;
+            Ok(Self {})
         }
     }
 
@@ -1365,8 +1355,8 @@ impl HiddenRecoveryInput {
         let bytes = io::BufRead::read_line(&mut self.stdin, line)?;
         #[cfg(not(unix))]
         let bytes = {
-            *line = self.term.read_secure_line()?;
-            // The console reader strips the line ending; an empty line is not EOF.
+            crate::console_input::read_hidden_line(line)?;
+            // The reader leaves out the line ending; an empty line is not EOF.
             line.len() + 1
         };
         writeln!(stderr)?;

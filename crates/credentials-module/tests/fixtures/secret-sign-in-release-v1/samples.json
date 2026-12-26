@@ -45,9 +45,9 @@
         "rows_of_permissions_list": [
           {
             "agent_id": "review-agent",
-            "card_ref": "fced8af5c1c1d278d96ed9bbab94788186ec2f71da19775628c5cd6f5dacb796",
+            "card_ref": "0000000000000000000000000000000000000000000000000000000000000001",
             "expires_at_ms": 1766000600000,
-            "granted_at_ms": 1798283948749,
+            "granted_at_ms": 1766000000000,
             "holder": {
               "agent_id": "review-agent",
               "kind": "agent",
@@ -192,9 +192,9 @@
         "rows_of_permissions_list": [
           {
             "agent_id": "review-agent",
-            "card_ref": "b93dca1c3b16c29cd2dfd3b9683842b9432160f479a98aebc516e09df4d38827",
+            "card_ref": "0000000000000000000000000000000000000000000000000000000000000001",
             "expires_at_ms": 1766086400000,
-            "granted_at_ms": 1798283948957,
+            "granted_at_ms": 1766000000000,
             "holder": {
               "agent_id": "review-agent",
               "kind": "agent",

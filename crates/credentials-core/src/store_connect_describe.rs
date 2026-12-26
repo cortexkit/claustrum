@@ -9,6 +9,8 @@ use std::collections::BTreeSet;
 pub struct CatalogConnections {
     pub providers: BTreeSet<String>,
     pub resources: BTreeSet<String>,
+    /// Whether a key saved now is kept out of the voice-and-media group.
+    pub media_keys_for_new_keys: crate::settings::MediaKeysForNewKeys,
 }
 
 impl EncryptedStore {
@@ -41,6 +43,8 @@ impl EncryptedStore {
         let mut connected = CatalogConnections {
             providers: BTreeSet::new(),
             resources: BTreeSet::new(),
+            media_keys_for_new_keys: crate::settings::SafetySettings::read(conn)?
+                .media_keys_for_new_keys,
         };
         let mut stmt = conn.prepare(
             "SELECT credential_id, record_version, envelope, resource FROM credentials AS c \

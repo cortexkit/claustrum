@@ -6296,10 +6296,10 @@ runs local checks only, not a network probe.
 |---|---|---|
 | 1 | Closed request grammar, decoded sizes, catalog lookup | `invalid_params` (transport Error, no class); `limit_exceeded` (`context_overflow`); `unknown_provider`, `wrong_provider_mode` (sign-in only), or `account_id_required` (key row needs a separate account id), all permanent |
 | 2 | Shared phone admission: uncached pairing lookup, observation, current pairing, secrets-home role, registered keys | `pairing_unavailable` (transient), `phone_not_registered` or the role refusal (permanent) |
-| 3 | Consult the shared deposit tombstone before checking or opening the destination envelope | Identical digest and current member, with the credential's original incarnation still present: original `{id, incarnation, media_dropped?}`. Any other use of the same id, including across operations: `deposit_conflict` (permanent) |
+| 3 | Consult the shared deposit tombstone before checking or opening the destination envelope | Identical digest and current member, with the credential's original incarnation still present: original `{id, incarnation}`. Any other use of the same id, including across operations: `deposit_conflict` (permanent) |
 | 4 | Require the current member and open the envelope for that member | `not_found` for a wrong member or unopenable envelope; `secret_setup_incomplete` if the vault's member id or deposit key is unusable (permanent) |
 | 5 | Verify the plaintext, exact field names and values | `invalid_fields` or `invalid_field` (permanent; `field` names only the catalog field) |
-| 6 | Check the connection reference, then create at the catalog default id, with `:<label>` if present | `connect_ref_bound` (permanent) if the flow-usable key's reference has a live binding; otherwise `exists` (permanent) if any record occupies the id, or `{id, incarnation, media_dropped?}` |
+| 6 | Check the connection reference, then create at the catalog default id, with `:<label>` if present | `connect_ref_bound` (permanent) if the flow-usable key's reference has a live binding; otherwise `exists` (permanent) if any record occupies the id, or `{id, incarnation}` |
 | any | Store or audit failure | `store_error` (transient) |
 
 The digest covers `deposit_id`, `enc`, ciphertext and AAD, with the same framing
@@ -6312,10 +6312,9 @@ the refused deposit id is not consumed. A successful creation audits `Put` with 
 `fed-phone:<fingerprint>` and one `FlowGrantBind` per grant bound. A single-field key creates `api_key`, a
 multi-field token key creates `token_key`, and neither makes a token on deposit.
 With media keys set to `ask`, a deposited key isn't added to the voice-and-media
-group. Then, and only then, the result carries `media_dropped: true`; otherwise the member
-is absent. An identical resend carries it too, as long as the key isn't in the group. The
-member is new in v0.7.0. Tell the person that voice and media can't use the key yet. To add
-it, use [`admin.set_category`](#20-operatorop--desktop-vault-operations) on the desktop or
+group. The result doesn't say so: `media_choice` of [`connect.describe`](#connectdescribe)
+tells the app before it seals the key. Tell the person that voice and media can't use the key
+yet. To add it, use [`admin.set_category`](#20-operatorop--desktop-vault-operations) on the desktop or
 `ck auth set-category <id> --add media-provider`.
 
 The [key-deposit-v1 vectors](../crates/credentials-module/tests/vectors/key-deposit-v1/README.md)
@@ -6354,6 +6353,10 @@ makes the key. It is absent where that row has none.
 `note` is copied beside `key_url` from a chosen `key` row that carries one (today only
 `apikey:google`). It is absent for every other provider. Show it above the key field, as it is.
 Recorded replies with `note`: [connect-flow-v1.7](../crates/credentials-module/tests/fixtures/connect-flow-v1.7/).
+`media_choice` (new in v0.7.0) is copied as well. It is `true` for a `key` row whose key the
+vault would keep out of the voice-and-media group, because `media_keys_for_new_keys` is
+`"ask"`, and absent otherwise. On the desktop, offer the choice and send it as `media`. A
+phone's `key.deposit` can't carry it, so say there that voice and media can't use the key yet.
 `connected` counts active, local `api_key`, `token_key` or `oauth` records with
 that catalog key; remote copies, gateways, uncatalogued records and inactive
 records do not count. A non-token record at a reserved `tokenkey:` id does not

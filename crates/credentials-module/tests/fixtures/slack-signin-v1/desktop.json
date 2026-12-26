@@ -175,7 +175,13 @@
         },
         {
           "body": {
+            "detail": {
+              "difference": "account",
+              "new_name": "Example Workspace",
+              "saved_name": "Example Workspace"
+            },
             "event": "failed",
+            "message": "'oauth:slack' belongs to another account than the one you signed in with. Both have the name Example Workspace.",
             "reason": "account_changed"
           },
           "frame": "StreamData"
@@ -212,7 +218,13 @@
         },
         {
           "body": {
+            "detail": {
+              "difference": "account",
+              "new_name": "Example Workspace",
+              "saved_name": "Example Workspace"
+            },
             "event": "failed",
+            "message": "'oauth:slack' belongs to another account than the one you signed in with. Both have the name Example Workspace.",
             "reason": "account_changed"
           },
           "frame": "StreamData"

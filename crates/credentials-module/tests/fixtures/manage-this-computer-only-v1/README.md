@@ -4,7 +4,8 @@ On the computer, a person can keep a saved key or a Fonso's secret "on this comp
 only", or share it with their other computers again. These samples show the paired phone
 doing the same. The tag for this set is `manage-this-computer-only-v1.1`. It differs from
 `manage-this-computer-only-v1` in the titles and descriptions, which no longer say "phone",
-and in the caller of `not_found.caller`. The phone apps
+in the caller of `not_found.caller`, and in `sync_not_ready`, which now says which setting is
+off. The phone apps
 read the requests, replies and refusals, and Connected Devices reads the manifest entries
 and titles. The desktop app on another paired computer sends the same requests, see
 [`manage-desktop-v1`](../manage-desktop-v1/README.md). The rules are in

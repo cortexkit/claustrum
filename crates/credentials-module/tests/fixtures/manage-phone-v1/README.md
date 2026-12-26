@@ -6,11 +6,12 @@ the phone is asked. Connected Devices reads the manifest entries and titles. The
 app on another paired computer sends the same requests; what differs for it is in
 [`manage-desktop-v1`](../manage-desktop-v1/README.md).
 
-The tag for this set is `manage-phone-v1.2`. It differs from `manage-phone-v1.1` in three
-places: the titles and descriptions in `manifest` no longer say "phone", because a paired
-desktop app can now be meant; `routes` has the answers for a `fed-app:` route, which is now
-served, and for a `fed-computer:` route; and `not_found.caller` is a `fed-computer:` caller.
-No request, reply or summary of the phone changed.
+The tag for this set is `manage-phone-v1.2`. It differs from `manage-phone-v1.1` in these
+places: `manage.set_charge_basis` never asks the phone; `sync_not_ready` says which setting
+is off, and only a change that travels by sync gets it; the titles and descriptions in
+`manifest` no longer say "phone", because a paired desktop app can now be meant; `routes` has
+the answers for a `fed-app:` route, which is now served, and for a `fed-computer:` route; and
+`not_found.caller` is a `fed-computer:` caller.
 
 The vault answers each `manage.*` request with a `Response` frame. `cases.json`
 holds:

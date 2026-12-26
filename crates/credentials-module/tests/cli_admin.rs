@@ -71,6 +71,9 @@ mod generate_hex_put_cli;
 #[path = "support/create_collision_cli.rs"]
 mod create_collision_cli;
 
+#[path = "support/put_bodies_cli.rs"]
+mod put_bodies_cli;
+
 #[path = "support/flow_pin_replace_cli.rs"]
 mod flow_pin_replace_cli;
 

@@ -123,7 +123,7 @@ windows_ci
         self.assertEqual(labels, [
             # Cheap refusals come first: a scan that fails after a build costs the train minutes.
             "Windows setup", "Inbound contract check", "Endpoint hosts", "File size", "Path rendering",
-            "Check development binary execution names", "Design doc status claims",
+            "Windows release paths", "Check development binary execution names", "Design doc status claims",
             "Fixture line endings", "Threshold boundary controls", "Format check", "Outside path deps",
             "Bun install", "Bun build", "Bun typecheck", "Bun test packages",
             "Clippy", "Clippy (conformance seams)", "Windows Credential Manager round trips",
@@ -132,6 +132,8 @@ windows_ci
         commands = {label: row[3:] if row[0] == "expect" else row[2:] for label, row in zip(labels, rows)}
         self.assertEqual([row[1] for row in rows if row[0] == "git-check"], ["File size", "Fixture line endings"])
         self.assertEqual(commands["Bun install"], ["bun", "install", "--frozen-lockfile", "--offline"])
+        self.assertEqual(commands["Windows release paths"], [
+            "python3", "-B", "scripts/tests/test_release_paths.py", "-v"])
         self.assertEqual(commands["Inbound contract check"], [
             "bash", "scripts/check-inbound-contracts.sh",
             os.environ.get("CRED_SUBCONSCIOUS_ROOT", "../subconscious") + "/docs/push-sealed-payload.md"])

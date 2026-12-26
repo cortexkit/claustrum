@@ -4,6 +4,7 @@ import os
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import patch
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -36,6 +37,14 @@ class ReleasePathsTests(unittest.TestCase):
             with self.subTest(text=text):
                 self.assertEqual(len(PATHS.remaining(text, renames)), 1)
         self.assertEqual(PATHS.remaining(b"/cargo/registry /claustrum/crates", renames), [])
+
+    def test_short_name_is_checked_even_on_a_volume_without_aliases(self):
+        root = Path.cwd()
+        home = str(root / "a long cargo folder")
+        short = str(root / "ALONGC~1")
+        with patch.object(PATHS, "short_name", side_effect=lambda path: short if path == home else path):
+            renames = PATHS.folders(root, str(root), {"CARGO_HOME": home})
+        self.assertIn(short, PATHS.remaining(f"x {short}\\registry".encode(), renames))
 
     @unittest.skipUnless(os.name == "nt", "only Windows has 8.3 names")
     def test_windows_short_names_are_found(self):

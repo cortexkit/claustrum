@@ -69,6 +69,8 @@ windows_pre_test_checks() {
   run_check "Endpoint hosts" python3 scripts/endpoint-hosts.py
   windows_git_check "File size" python3 scripts/check-file-size.py
   run_check "Path rendering" python3 scripts/check-path-rendering.py
+  # Only Windows can check the short folder names (8.3 aliases) that compilers can embed in a release.
+  run_check "Windows release paths" python3 -B scripts/tests/test_release_paths.py -v
   run_check "Check development binary execution names" python3 scripts/check-ckdev-execution.py
   run_check "Design doc status claims" python3 scripts/check-doc-status.py
   windows_git_check "Fixture line endings" python3 scripts/check-fixture-line-endings.py

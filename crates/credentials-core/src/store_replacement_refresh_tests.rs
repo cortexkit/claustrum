@@ -95,6 +95,94 @@ async fn changed_sign_in_after_locked_snapshot_cannot_admit_or_overwrite_intent(
 }
 
 #[test]
+fn refresh_checks_each_identity_even_when_the_version_matches() {
+    let (_root, desc) = tmp_descriptor();
+    let store = open_store(&desc, SEED);
+    let original = login("stub", "old-access", "old-refresh");
+    store.create(ID, &original).unwrap();
+    let hash = refresh_token_hash("old-refresh");
+
+    // Vary one field at a time: an actual new sign-in also changes the version or
+    // the incarnation, so those checks alone could hide a missing identity check.
+    let stale = |changed_sign_in: bool| {
+        let mut read = store.get_with_stale_pending_and_digest(ID).unwrap();
+        if changed_sign_in {
+            read.sign_in_id.push('x');
+        } else {
+            read.incarnation.push('x');
+        }
+        read
+    };
+    for changed_sign_in in [false, true] {
+        let old = stale(changed_sign_in);
+        assert!(matches!(
+            refusal(&store, || store.open_intent_for_snapshot(ID, &old, &hash)),
+            StoreOpError::CasMismatch
+        ));
+    }
+    let current = store.get_with_stale_pending_and_digest(ID).unwrap();
+    let intent = store.open_intent_for_snapshot(ID, &current, &hash).unwrap();
+    for changed_sign_in in [false, true] {
+        let old = stale(changed_sign_in);
+        assert!(matches!(
+            refusal(&store, || store.commit_refresh_with_previous(
+                &old,
+                &intent,
+                original.clone(),
+                None
+            )),
+            StoreOpError::CasMismatch
+        ));
+    }
+    store
+        .commit_refresh_with_previous(&current, &intent, original, None)
+        .unwrap();
+    assert!(store.read_intent(ID).unwrap().is_none());
+}
+
+#[test]
+fn refresh_checks_each_identity_before_applying_a_hold() {
+    let (_root, desc) = tmp_descriptor();
+    let store = open_store(&desc, SEED);
+    let original = login("stub", "old-access", "old-refresh");
+    store.create(ID, &original).unwrap();
+    let hash = refresh_token_hash("old-refresh");
+    let current = store.get_with_stale_pending_and_digest(ID).unwrap();
+    let mut other_row = store.get_with_stale_pending_and_digest(ID).unwrap();
+    other_row.incarnation.push('x');
+    let mut other_login = store.get_with_stale_pending_and_digest(ID).unwrap();
+    other_login.sign_in_id.push('x');
+    let intent = store.open_intent_for_snapshot(ID, &current, &hash).unwrap();
+    assert_eq!(apply(&store, A, 10, Replaced), Applied);
+
+    // The final UPDATE also checks the incarnation. Before any attempted write,
+    // only a snapshot matching both the row and the sign-in should see the hold.
+    let commit = |snapshot| {
+        refusal(&store, || {
+            store.commit_refresh_with_previous(snapshot, &intent, original.clone(), None)
+        })
+    };
+    assert!(matches!(commit(&current), StoreOpError::NeedsReauth));
+    for stale in [&other_row, &other_login] {
+        assert!(matches!(commit(stale), StoreOpError::CasMismatch));
+        assert!(matches!(
+            refusal(&store, || store.open_intent_for_snapshot(ID, stale, &hash)),
+            StoreOpError::CasMismatch
+        ));
+    }
+    assert!(matches!(
+        refusal(&store, || store.commit_refresh(
+            ID,
+            1,
+            &other_row.incarnation,
+            &original,
+            None
+        )),
+        StoreOpError::CasMismatch
+    ));
+}
+
+#[test]
 fn refresh_admission_rechecks_activity_version_and_unresolved_intent() {
     let (_root, desc) = tmp_descriptor();
     let store = open_store(&desc, SEED);

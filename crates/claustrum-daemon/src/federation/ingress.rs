@@ -1420,11 +1420,6 @@ impl HomeVault {
         let _ = self.fleet_machine.set(machine.to_owned());
     }
 
-    /// Whether an outbound client is attached.
-    pub fn has_outbound(&self) -> bool {
-        self.callosum.get().is_some()
-    }
-
     /// The outbound client attached at startup, shared with this vault's admin ops
     /// (they make their own callosum lookups and deliveries with it). It reaches no
     /// part of [`Self::serve`]: a federation op still goes through every check there.

@@ -2309,7 +2309,7 @@ async fn reconcile_dangling_intent_no_check_is_needs_reauth() {
     // Open an intent and DON'T commit (simulates crash before txn2).
     let old_hash = crate::store::refresh_token_hash(rec.oauth.unwrap().refresh_token.expose());
     store.open_intent("id", 1, &old_hash).unwrap();
-    let (eng, _calls) = engine(store, StubAdapter::new("stub"));
+    let (eng, calls) = engine(store, StubAdapter::new("stub"));
 
     let outcomes = eng.reconcile().await.expect("reconcile");
     assert_eq!(outcomes.len(), 1);
@@ -2324,6 +2324,12 @@ async fn reconcile_dangling_intent_no_check_is_needs_reauth() {
         Err(StoreOpError::NeedsReauth) => {}
         other => panic!("expected NeedsReauth after reconcile, got {other:?}"),
     }
+    // A caller asking for a fresh token must not restart the interrupted exchange.
+    assert!(matches!(
+        eng.get("id", None, false).await,
+        Err(EngineError::Store(StoreOpError::NeedsReauth))
+    ));
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
     assert!(
         eng.store().read_intent("id").unwrap().is_none(),
         "intent cleared"

@@ -1520,6 +1520,29 @@ async fn a_join_card_waits_with_its_whole_list_while_the_computer_is_out_of_the_
 }
 
 #[test]
+fn a_new_owner_never_gets_the_previous_owners_open_card() {
+    let rig = Rig::new();
+    secret_release_tests::set_scope(&rig.store, "header:X-Api-Key");
+    let Ok(crate::store::FleetAgentUse::ApprovalRequired {
+        card: Some(card), ..
+    }) = secret_release_tests::ask_for_sample(&rig.store, JOIN - 1)
+    else {
+        panic!("the first owner must have a card");
+    };
+    rig.store
+        .record_agent_card_filing(&card.request_id, Some("old-card"), false, false)
+        .unwrap();
+    rig.store.record_removal_from_account(true).unwrap();
+    assert!(rig.store.agent_card_withdrawals(JOIN).unwrap().is_empty());
+    rig.joined();
+    rig.store.record_removal_from_account(false).unwrap();
+    assert_eq!(
+        rig.store.agent_card_withdrawals(JOIN + 1).unwrap(),
+        ["old-card"]
+    );
+}
+
+#[test]
 fn a_new_owner_cannot_resume_temporary_approvals() {
     for removed in [false, true] {
         let rig = Rig::new();

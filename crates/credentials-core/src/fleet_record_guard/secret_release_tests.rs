@@ -12,7 +12,7 @@ use secret_preparation_tests::flow_call;
 const ORIGINAL: &str = "authorization_basic:user-x";
 const DRIFTED: &str = "authorization_basic:user-y";
 
-fn set_scope(store: &EncryptedStore, location: &str) {
+pub(super) fn set_scope(store: &EncryptedStore, location: &str) {
     seed_secret(store);
     let scope = SecretScope::ApiKey {
         host: "x.test".into(),
@@ -814,18 +814,10 @@ fn a_removed_computer_uses_no_permission_for_a_day_or_one_use_until_it_returns()
     }
 }
 
-#[test]
-fn a_card_saved_before_the_removal_is_sent_only_after_the_return() {
-    let (_dir, _, store) = secret_rig();
-    set_scope(&store, ORIGINAL);
-    store
-        .with_fleet_record_transaction(|tx| {
-            tx.test_execute(
-                "INSERT INTO settings (name, value, updated_at_ms) VALUES ('federation.self_member', ?1, 0)",
-                [format!("fed-computer:{MACHINE}")],
-            )
-        })
-        .unwrap();
+pub(super) fn ask_for_sample(
+    store: &EncryptedStore,
+    now: i64,
+) -> Result<FleetAgentUse, SecretUseRefusal> {
     let asking = AskingScope {
         owner: "reserved:prefrontal".into(),
         kind: "head".into(),
@@ -845,7 +837,22 @@ fn a_card_saved_before_the_removal_is_sent_only_after_the_return() {
         target: flow_call().target,
     }
     .with_name("sample".into());
-    let ask = |now| store.fleet_agent_use_for_card(MACHINE, stamp, &asking, &call, || now);
+    store.fleet_agent_use_for_card(MACHINE, stamp, &asking, &call, || now)
+}
+
+#[test]
+fn a_card_saved_before_the_removal_is_sent_only_after_the_return() {
+    let (_dir, _, store) = secret_rig();
+    set_scope(&store, ORIGINAL);
+    store
+        .with_fleet_record_transaction(|tx| {
+            tx.test_execute(
+                "INSERT INTO settings (name, value, updated_at_ms) VALUES ('federation.self_member', ?1, 0)",
+                [format!("fed-computer:{MACHINE}")],
+            )
+        })
+        .unwrap();
+    let ask = |now| ask_for_sample(&store, now);
     let Ok(FleetAgentUse::ApprovalRequired {
         card: Some(card), ..
     }) = ask(3)

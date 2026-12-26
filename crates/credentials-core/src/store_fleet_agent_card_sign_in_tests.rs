@@ -165,7 +165,7 @@ impl Vault {
         let (id, _) = open_card(&self.store);
         let attempt = self
             .store
-            .claim_agent_card_filing(&id, NOW, false, sign_in, false)
+            .claim_agent_card_filing(&id, NOW, false, sign_in)
             .unwrap()
             .unwrap();
         self.store
@@ -425,7 +425,7 @@ fn a_repeated_filing_sends_the_same_card() {
         let claim = |vault: &Vault, feed_read, sign_in| {
             vault
                 .store
-                .claim_agent_card_filing(&id, NOW, feed_read, sign_in, false)
+                .claim_agent_card_filing(&id, NOW, feed_read, sign_in)
                 .unwrap()
         };
         let sent = claim(&vault, false, first).unwrap();

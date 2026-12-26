@@ -13,6 +13,9 @@ use rusqlite::params;
 use subc_protocol::{error_codes::OPERATOR_DECLINED, Frame, FrameType};
 use tokio::sync::mpsc;
 
+#[path = "secret_card_day_samples.rs"]
+mod card_day_samples;
+
 const SET: &str = "desktop-fleet-local-v1.1";
 const NOW: i64 = 1_766_000_000_000;
 const INCARNATION: &str = "d35c0000000000000000000000000001";

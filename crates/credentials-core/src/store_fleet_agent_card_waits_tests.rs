@@ -1,5 +1,5 @@
-//! A card for a saved secret that the person answers hours later: how long it waits, what a
-//! late yes gives, and which card gives way when too many are open. Every clock is given.
+//! A card for a saved secret that the person answers hours later: which cards wait that long,
+//! what a late yes gives, and which card gives way when too many are open. Every clock is given.
 
 use super::*;
 use std::time::Duration;
@@ -9,12 +9,11 @@ const HOUR: i64 = 60 * MINUTE;
 const DAY: i64 = 24 * HOUR;
 const TEN_MINUTES: i64 = 10 * MINUTE;
 
-/// Send the only open card at `now`. `sign_in` and `day` are what the daemon found out about
-/// Approvals and the apps.
-fn send_at(store: &EncryptedStore, card_id: &str, now: i64, sign_in: bool, day: bool) -> Value {
+/// Send the only open card at `now`.
+fn send_at(store: &EncryptedStore, card_id: &str, now: i64) -> Value {
     let (id, _) = open_card(store);
     let attempt = store
-        .claim_agent_card_filing(&id, now, false, sign_in, day)
+        .claim_agent_card_filing(&id, now, false, false)
         .unwrap()
         .unwrap();
     store
@@ -125,129 +124,92 @@ fn end_of_card(store: &EncryptedStore) -> i64 {
     card
 }
 
+/// A card with prepared permissions offers an hour that began with the card, so it can't wait
+/// for a day. The local choices of the other cards begin with the yes.
 #[test]
-fn a_card_with_prepared_permissions_waits_a_day_only_if_approvals_can_show_it() {
-    for sign_in in [false, true] {
-        for day in [false, true] {
-            let vault = Vault::new("day-card-gate", Asks::Head);
-            assert_eq!(vault.ask(NOW, false), None);
-            let (id, end) = waits_for(&vault, NOW);
-            assert_eq!(end, NOW + TEN_MINUTES);
-            // Approvals can come back some time after the call. The end counts from the call.
-            let sent_at = NOW + 5 * MINUTE;
-            let body = send_at(&vault.store, "card", sent_at, sign_in, day);
-            let end = NOW + if day { DAY } else { TEN_MINUTES };
-            assert_eq!(end_of_card(&vault.store), end);
-            assert_eq!(waits_for(&vault, sent_at), (id.clone(), end));
-            let statement = parsed(&local_statement(&body));
-            assert_eq!(statement["request_expires_at_ms"], end);
-            assert_eq!(statement["request_id"], id.as_str());
-            let action = if sign_in { "sign_in" } else { "use" };
-            assert_eq!(asked_for(&body).0, [action, action]);
-            for index in 0..2 {
-                let (record, payload) = alternative(&body, index);
-                let (record, payload) = (parsed(&record), parsed(&payload));
-                // Approvals ends a card when the first of its records can't be delivered.
-                if day {
-                    assert_eq!(record["deliver_until_ms"], sent_at + DAY);
-                }
-                let written_at = if day || sign_in { sent_at } else { NOW };
-                let hour = (index == 0).then_some(written_at + HOUR);
-                assert_eq!(payload["expires_at_ms"], json!(hour));
-            }
-
-            // A later attempt sends the same card, whatever Approvals can do by then.
-            let vault = vault.restarted();
-            execute(
-                &vault.store,
-                "UPDATE secret_agent_cards SET card_id=NULL, recovery_attempted=1",
-            );
-            let again = vault
-                .store
-                .claim_agent_card_filing(&id, sent_at + 1, true, !sign_in, !day)
-                .unwrap()
-                .unwrap();
-            assert!(again.retry);
-            assert_eq!(again.body, body);
-            assert_eq!(end_of_card(&vault.store), end);
-        }
+fn only_a_card_without_prepared_permissions_waits_a_day() {
+    for (asks, kind, wait) in [
+        (Asks::Head, "grant", TEN_MINUTES),
+        (Asks::Worker, "secret_use", DAY),
+    ] {
+        let vault = Vault::new("day-card-kinds", asks);
+        let (id, end) = waits_for(&vault, NOW);
+        assert_eq!(end, NOW + wait);
+        // The end counts from the call, also when Approvals comes back some time later.
+        let body = send_at(&vault.store, "card", NOW + MINUTE);
+        assert_eq!(body["kind"], kind);
+        assert_eq!(end_of_card(&vault.store), end);
+        assert_eq!(waits_for(&vault, end - 1), (id.clone(), end));
+        assert_ne!(waits_for(&vault, end).0, id);
     }
-}
-
-/// Only what is prepared with the card can run out before a late yes. The statement alone needs
-/// nothing new from Approvals.
-#[test]
-fn a_workers_card_waits_a_day_and_ssh_and_sudo_cards_wait_ten_minutes() {
-    let vault = Vault::new("day-card-worker", Asks::Worker);
-    assert_eq!(waits_for(&vault, NOW).1, NOW + DAY);
-    let body = send_at(&vault.store, "card", NOW, false, false);
-    assert_eq!(body["kind"], "secret_use");
-    assert_eq!(end_of_card(&vault.store), NOW + DAY);
 
     let (_root, store) = setup("day-card-ssh", SSH_MACHINE);
     assert_eq!(sign(&store), approval_required());
-    send_at(&store, "card", NOW, true, true);
     assert_eq!(end_of_card(&store), NOW + TEN_MINUTES);
 
     let (_root, store) = setup("day-card-sudo", SUDO_MACHINE);
     seed_sudo(&store);
     assert_eq!(use_sudo(&store), None);
-    send_at(&store, "card", NOW, true, true);
     assert_eq!(end_of_card(&store), NOW + TEN_MINUTES);
 }
 
 #[test]
 fn a_use_finds_its_card_until_a_day_has_passed_and_after_a_restart() {
-    for asks in [Asks::Head, Asks::Worker] {
-        let mut vault = Vault::new("day-card-repeat", asks);
-        let (id, _) = waits_for(&vault, NOW);
-        let body = send_at(&vault.store, "card", NOW, false, true);
-        let filed = open_card(&vault.store);
-        for at in [NOW + 1, NOW + TEN_MINUTES, NOW + 5 * HOUR, NOW + DAY - 1] {
-            // The passes of the daemon close and delete what is over.
-            vault.store.closed_card_step_done(NOW - 2 * DAY);
-            vault.store.sweep_agent_card_filings(at, true).unwrap();
-            assert_eq!(waits_for(&vault, at), (id.clone(), NOW + DAY));
-            assert_eq!(open_card(&vault.store), filed);
-            vault = vault.restarted();
-        }
-        let prepared = count(
-            &vault.store,
-            "SELECT COUNT(*) FROM secret_prepared_records WHERE active = 1",
-        );
-        assert_eq!(
-            prepared,
-            body["grant"]["alternatives"]
-                .as_array()
-                .map_or(0, |choices| choices.len() as i64)
-        );
-        let next = waits_for(&vault, NOW + DAY);
-        assert_ne!(next.0, id);
-        assert_eq!(count(&vault.store, "SELECT COUNT(*) FROM secret_agent_cards"), 2);
+    let mut vault = Vault::new("day-card-repeat", Asks::Worker);
+    let (id, _) = waits_for(&vault, NOW);
+    send_at(&vault.store, "card", NOW);
+    let filed = open_card(&vault.store);
+    for at in [NOW + 1, NOW + TEN_MINUTES, NOW + 5 * HOUR, NOW + DAY - 1] {
+        // The passes of the daemon close and delete what is over.
+        vault.store.closed_card_step_done(NOW - 2 * DAY);
+        vault.store.sweep_agent_card_filings(at, true).unwrap();
+        assert_eq!(waits_for(&vault, at), (id.clone(), NOW + DAY));
+        assert_eq!(open_card(&vault.store), filed);
+        vault = vault.restarted();
     }
+    assert_ne!(waits_for(&vault, NOW + DAY).0, id);
+    assert_eq!(count(&vault.store, "SELECT COUNT(*) FROM secret_agent_cards"), 2);
+}
+
+/// Approvals went back to an earlier copy of its store. The card is sent again as it was.
+#[test]
+fn a_card_that_approvals_lost_keeps_its_end() {
+    let vault = Vault::new("day-card-lost", Asks::Worker);
+    let (id, end) = waits_for(&vault, NOW);
+    let body = send_at(&vault.store, "card", NOW);
+    let at = NOW + 5 * HOUR;
+    let [card] = &vault.store.filed_cards(at).unwrap()[..] else {
+        panic!("one card is open");
+    };
+    assert!(vault.store.forget_lost_card(card, at).unwrap());
+    let again = vault
+        .store
+        .claim_agent_card_filing(&id, at, true, false)
+        .unwrap()
+        .unwrap();
+    assert_eq!(again.body, body);
+    assert_eq!(end_of_card(&vault.store), end);
 }
 
 #[test]
 fn a_yes_after_five_hours_counts_from_the_yes() {
     let yes = NOW + 5 * HOUR;
-    for asks in [Asks::Head, Asks::Worker] {
-        for (duration, length) in [("once", TEN_MINUTES), ("session", DAY)] {
-            let vault = Vault::new("day-card-late-yes", asks);
+    for (duration, length) in [("once", TEN_MINUTES), ("session", DAY)] {
+        let late = |now| {
+            let vault = Vault::new("day-card-late-yes", Asks::Worker);
             waits_for(&vault, NOW);
-            let body = send_at(&vault.store, "card", NOW, false, true);
+            let body = send_at(&vault.store, "card", NOW);
             answer_at(&vault, "card", &body, duration, yes, yes);
             assert_eq!(
                 count(&vault.store, "SELECT expires_at_ms FROM secret_grants"),
                 yes + length,
                 "{duration}"
             );
-            assert_eq!(vault.released(yes + length - 1)["status"], "released");
-            let vault = Vault::new("day-card-late-yes-over", asks);
-            waits_for(&vault, NOW);
-            let body = send_at(&vault.store, "card", NOW, false, true);
-            answer_at(&vault, "card", &body, duration, yes, yes);
-            assert_eq!(vault.ask(yes + length, false), None, "{duration}");
-        }
+            vault.ask(now, false)
+        };
+        let released = late(yes + length - 1).expect("the yes still counts");
+        assert_eq!(released["status"], "released");
+        assert_eq!(late(yes + length), None, "{duration}");
     }
 }
 
@@ -255,38 +217,24 @@ fn a_yes_after_five_hours_counts_from_the_yes() {
 /// lengths of a card tell when it was asked for.
 #[test]
 fn an_answer_may_be_dated_120_seconds_before_the_request_and_not_earlier() {
-    for (day, now) in [(false, NOW), (true, NOW), (true, NOW + 5 * HOUR)] {
+    for (asks, now) in [
+        (Asks::Head, NOW),
+        (Asks::Worker, NOW),
+        (Asks::Worker, NOW + 5 * HOUR),
+    ] {
         for (behind, counts) in [(120_000, true), (120_001, false)] {
-            let vault = Vault::new("day-card-issue-time", Asks::Head);
+            let vault = Vault::new("day-card-issue-time", asks);
             waits_for(&vault, NOW);
-            let body = send_at(&vault.store, "card", NOW, false, day);
+            let body = send_at(&vault.store, "card", NOW);
             answer_at(&vault, "card", &body, "session", NOW - behind, now);
             assert_eq!(
                 count(&vault.store, "SELECT COUNT(*) FROM secret_grants"),
                 i64::from(counts),
-                "waits a day: {day}, {behind} ms before the request"
+                "a Fonso's own card: {}, {behind} ms before the request",
+                asks == Asks::Head
             );
         }
     }
-}
-
-/// The hour of the prepared permission began when the card was filed.
-#[tokio::test]
-async fn a_late_lasting_yes_counts_and_a_late_hour_gives_nothing() {
-    let yes = NOW + 5 * HOUR;
-    let vault = Vault::new("day-card-late-lasting", Asks::Head);
-    waits_for(&vault, NOW);
-    let body = send_at(&vault.store, "card", NOW, false, true);
-    allow_at(&vault, "card", &body, 1, yes).await;
-    assert_eq!(vault.released(yes + 30 * DAY)["status"], "released");
-
-    let vault = Vault::new("day-card-late-hour", Asks::Head);
-    let (id, _) = waits_for(&vault, NOW);
-    let body = send_at(&vault.store, "card", NOW, false, true);
-    allow_at(&vault, "card", &body, 0, yes).await;
-    // The person is asked again.
-    assert_eq!(vault.ask(yes, false), None);
-    assert_ne!(open_card(&vault.store).0, id);
 }
 
 #[test]
@@ -297,9 +245,9 @@ fn a_late_yes_gives_nothing_after_the_secret_changed() {
         "UPDATE agent_secrets SET state='corrupt'",
         "DELETE FROM agent_secrets",
     ] {
-        let vault = Vault::new("day-card-changed", Asks::Head);
+        let vault = Vault::new("day-card-changed", Asks::Worker);
         waits_for(&vault, NOW);
-        let body = send_at(&vault.store, "card", NOW, false, true);
+        let body = send_at(&vault.store, "card", NOW);
         execute(&vault.store, change);
         let yes = NOW + 5 * HOUR;
         answer_at(&vault, "card", &body, "session", yes, yes);
@@ -313,17 +261,19 @@ fn a_late_yes_gives_nothing_after_the_secret_changed() {
     }
 }
 
-/// 10:00 the card, 10:30 the removal of an older permission, 11:00 "Until you revoke it".
+/// The card, the removal of an older permission for the same Fonso and secret, and only then
+/// "Until you revoke it". The new permission counts, although its record was prepared with the
+/// card, before the removal.
 #[tokio::test]
 async fn a_removal_between_question_and_answer_does_not_take_the_new_permission() {
     let vault = Vault::new("day-card-removal", Asks::Head);
     waits_for(&vault, NOW - DAY);
-    let older = send_at(&vault.store, "older", NOW - DAY, false, true);
+    let older = send_at(&vault.store, "older", NOW - DAY);
     allow_at(&vault, "older", &older, 1, NOW - DAY + MINUTE).await;
     let removed_id = vault.listed()[0]["grant_id"].as_str().unwrap().to_owned();
 
     assert_eq!(vault.ask(NOW, true), None);
-    let body = send_at(&vault.store, "newer", NOW, false, true);
+    let body = send_at(&vault.store, "newer", NOW);
     let removed = vault
         .store
         .with_fleet_record_transaction(|tx| {
@@ -331,16 +281,52 @@ async fn a_removal_between_question_and_answer_does_not_take_the_new_permission(
                 tx,
                 &removed_id,
                 Some(SSH_MACHINE),
-                (NOW + 30 * MINUTE) as u64,
+                (NOW + 3 * MINUTE) as u64,
             )
         })
         .unwrap();
     assert_eq!(removed, crate::fleet_record_guard::SecretRemoval::Removed);
-    allow_at(&vault, "newer", &body, 1, NOW + HOUR).await;
-    for vault in [vault.restarted()] {
-        assert_eq!(vault.released(NOW + HOUR + 1)["status"], "released");
-        assert_eq!(vault.listed().len(), 1);
-    }
+    // The older one no longer counts, and the question is still open.
+    let newer = parsed(&local_statement(&body))["request_id"].clone();
+    assert_eq!(newer, waits_for(&vault, NOW + 4 * MINUTE).0.as_str());
+    allow_at(&vault, "newer", &body, 1, NOW + 6 * MINUTE).await;
+    let vault = vault.restarted();
+    assert_eq!(vault.released(NOW + 30 * DAY)["status"], "released");
+    let new_id = parsed(&alternative(&body, 1).0)["id"].clone();
+    assert!(vault.listed().iter().any(|grant| {
+        grant["grant_id"]
+            .as_str()
+            .is_some_and(|id| id.contains(new_id.as_str().unwrap()))
+    }));
+}
+
+/// The same for a local answer, hours later.
+#[tokio::test]
+async fn a_removal_does_not_take_a_late_yes_for_a_day() {
+    let vault = Vault::new("day-card-removal-local", Asks::Worker);
+    waits_for(&vault, NOW - HOUR);
+    let older = send_at(&vault.store, "older", NOW - HOUR);
+    answer_at(&vault, "older", &older, "session", NOW - HOUR, NOW - HOUR);
+    let removed_id: String = vault
+        .store
+        .store
+        .with_conn(|conn| conn.query_row("SELECT grant_id FROM secret_grants", [], |r| r.get(0)))
+        .unwrap();
+    assert_eq!(vault.ask(NOW, true), None);
+    let body = send_at(&vault.store, "newer", NOW);
+    let removed = vault
+        .store
+        .secret_permissions_revoke_on_machine(
+            &removed_id,
+            "reserved:cingulate",
+            NOW + 30 * MINUTE,
+            Some(SSH_MACHINE),
+        )
+        .unwrap();
+    assert_eq!(removed["outcome"], "revoked");
+    assert_eq!(vault.ask(NOW + 31 * MINUTE, false), None);
+    answer_at(&vault, "newer", &body, "session", NOW + HOUR, NOW + HOUR);
+    assert_eq!(vault.released(NOW + HOUR + DAY - 1)["status"], "released");
 }
 
 /// The open cards by the command that each one asks for, in the order of filing.
@@ -367,13 +353,15 @@ fn open_steps(store: &EncryptedStore) -> Vec<String> {
         .collect()
 }
 
-async fn seconds(millis: u64) {
+async fn millis(millis: u64) {
     tokio::time::advance(Duration::from_millis(millis)).await;
 }
 
 #[tokio::test(start_paused = true)]
 async fn the_oldest_card_that_no_call_waited_for_during_30_seconds_gives_way() {
     let (_root, store) = setup("card-gives-way", SSH_MACHINE);
+    // The vault has been running for a while.
+    millis(120_000).await;
     let ask = |scope, step, at| sign_at(&store, &request_from(scope, step), NOW + at);
     let refused = Err(agent_secret::SecretError::PendingLimit.into());
     let open = Ok(approval_required());
@@ -396,10 +384,10 @@ async fn the_oldest_card_that_no_call_waited_for_during_30_seconds_gives_way() {
             .record_agent_card_filing(id, Some(&format!("card-{index}")), false, false)
             .unwrap();
     }
-    seconds(29_999).await;
+    millis(29_999).await;
     assert_eq!(ask(0, 8, 20), refused);
     assert_eq!(ask(0, 0, 20), open);
-    seconds(1).await;
+    millis(1).await;
     // Step 0 has just been asked for again, so step 1 is the oldest that nobody waits for.
     assert_eq!(ask(0, 8, 21), open);
     let steps = |expected: &[&str]| assert_eq!(open_steps(&store), expected);
@@ -429,23 +417,89 @@ async fn the_oldest_card_that_no_call_waited_for_during_30_seconds_gives_way() {
     steps(&["H1.0", "H0.0", "H0.2", "H0.5", "H0.6", "H0.7", "H0.8", "H0.9", "H0.1"]);
 }
 
-#[tokio::test(start_paused = true)]
-async fn after_a_start_an_open_card_counts_as_asked_for_during_30_seconds() {
-    let (root, store) = setup("card-gives-way-restart", SSH_MACHINE);
+/// Eight open cards of one scope that nobody asks for again, in a vault that has been running
+/// for `running` milliseconds.
+async fn eight_cards(tag: &str, running: u64) -> Vault {
+    let (root, store) = setup(tag, SSH_MACHINE);
+    millis(running).await;
     for step in 0..8 {
         sign_at(&store, &request_from(0, step), NOW + step as i64).unwrap();
     }
-    seconds(60_000).await;
-    let vault = Vault {
+    Vault {
         root,
         store,
         asks: Asks::Head,
     }
-    .restarted();
-    let ask = || sign_at(&vault.store, &request_from(0, 8), NOW + 10);
-    seconds(29_999).await;
-    assert_eq!(ask(), Err(agent_secret::SecretError::PendingLimit.into()));
-    seconds(1).await;
-    assert_eq!(ask(), Ok(approval_required()));
-    assert_eq!(open_steps(&vault.store)[0], "H0.1");
+}
+
+/// Whether a ninth request gets its card at `now`.
+fn ninth_gets_a_card(vault: &Vault, now: i64) -> bool {
+    match sign_at(&vault.store, &request_from(0, 8), now) {
+        Ok(_) => {
+            assert_eq!(open_steps(&vault.store)[0], "H0.1");
+            true
+        }
+        Err(refusal) => {
+            assert_eq!(refusal, agent_secret::SecretError::PendingLimit.into());
+            assert_eq!(open_steps(&vault.store)[0], "H0.0");
+            false
+        }
+    }
+}
+
+/// Let time pass on both clocks with the daemon's passes, and return the time then.
+async fn passes(vault: &Vault, mut now: i64, mut left: u64) -> i64 {
+    while left > 0 {
+        let step = left.min(10_000);
+        millis(step).await;
+        now += step as i64;
+        left -= step;
+        vault.store.unasked_agent_cards(now).unwrap();
+    }
+    now
+}
+
+/// Nobody could ask while the vault was stopped, so it waits before it takes a card back.
+#[tokio::test(start_paused = true)]
+async fn no_card_gives_way_during_two_minutes_after_a_start() {
+    let vault = eight_cards("card-gives-way-start", 0).await;
+    let now = passes(&vault, NOW, 119_999).await;
+    assert!(!ninth_gets_a_card(&vault, now));
+    let now = passes(&vault, now, 1).await;
+    assert!(ninth_gets_a_card(&vault, now));
+
+    let vault = eight_cards("card-gives-way-restart", 120_000).await;
+    let now = passes(&vault, NOW, 60_000).await;
+    let vault = vault.restarted();
+    // The first pass after the start sees the cards, whenever they were filed.
+    vault.store.unasked_agent_cards(now + HOUR).unwrap();
+    let now = passes(&vault, now + HOUR, 119_999).await;
+    assert!(!ninth_gets_a_card(&vault, now));
+    let now = passes(&vault, now, 1).await;
+    assert!(ninth_gets_a_card(&vault, now));
+}
+
+/// The computer slept. On some systems the clock that never goes back stands still then, and
+/// on others it goes on.
+#[tokio::test(start_paused = true)]
+async fn no_card_gives_way_during_two_minutes_after_the_computer_woke_up() {
+    for (slept, on_steady_clock, stood_still) in [
+        (60_000, false, false),
+        (60_001, false, true),
+        (60_001, true, true),
+        (8 * HOUR, false, true),
+    ] {
+        let vault = eight_cards("card-gives-way-wake", 120_000).await;
+        let now = passes(&vault, NOW, 60_000).await + slept;
+        if on_steady_clock {
+            millis(slept as u64).await;
+        }
+        assert_eq!(ninth_gets_a_card(&vault, now), !stood_still, "{slept}");
+        if stood_still {
+            let now = passes(&vault, now, 119_999).await;
+            assert!(!ninth_gets_a_card(&vault, now), "{slept}");
+            let now = passes(&vault, now, 1).await;
+            assert!(ninth_gets_a_card(&vault, now), "{slept}");
+        }
+    }
 }

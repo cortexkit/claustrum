@@ -377,7 +377,7 @@ fn adopt_request_id(store: &EncryptedStore, id: &str) -> Vec<u8> {
 /// registration generation, and return the body sent.
 fn file_with_approvals(store: &EncryptedStore, id: &str, card_id: &str) -> Value {
     let attempt = store
-        .claim_agent_card_filing(id, NOW, false, false, false)
+        .claim_agent_card_filing(id, NOW, false, false)
         .unwrap()
         .unwrap();
     store
@@ -2171,6 +2171,8 @@ async fn past_8_open_cards_per_scope_or_256_in_total_the_answer_is_pending_limit
     // Too many open cards is not a decline, so no reason is given.
     let refused = Err(agent_secret::SecretError::PendingLimit.into());
     let (_root, store) = setup("fleet-card-limits", SSH_MACHINE);
+    // The vault has been running for a while.
+    tokio::time::advance(std::time::Duration::from_secs(120)).await;
     for scope in 0..32 {
         for use_index in 0..8 {
             assert_eq!(

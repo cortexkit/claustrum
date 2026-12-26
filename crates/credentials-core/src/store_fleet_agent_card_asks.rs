@@ -20,19 +20,63 @@ use tokio::time::Instant;
 /// THRESHOLD: how long after its last call an open card still counts as waited for.
 pub const CARD_WAIT_LIMIT: Duration = Duration::from_secs(30);
 
-/// The open agent cards by request id.
-pub(in crate::store) struct CardAsks {
-    asks: Mutex<HashMap<String, Ask>>,
-    /// A card that no call has asked for since then counts as last asked for at this time.
-    started: Instant,
+/// THRESHOLD: how long the vault must have been running, since its start or since the computer
+/// woke up, before an open card can give way. Until then the programs that wait may not have
+/// had the time to ask again.
+const RUNNING_MIN_BEFORE_GIVING_WAY: Duration = Duration::from_secs(120);
+/// THRESHOLD: a longer time between two looks at the open cards means that the vault stood
+/// still, for example because the computer slept. While a card is open, a pass looks at them
+/// about every ten seconds.
+const LOOK_GAP_LIMIT: Duration = Duration::from_secs(60);
+
+/// When the open agent cards were last asked for.
+#[derive(Default)]
+pub(in crate::store) struct CardAsks(Mutex<Asks>);
+
+struct Asks {
+    /// The open cards by request id.
+    cards: HashMap<String, Ask>,
+    /// Since when the vault has been running without standing still.
+    running_since: Instant,
+    /// The last look at the cards, on both clocks. A sleeping computer stops the first one on
+    /// some systems, and the second one can be set.
+    looked: (Instant, i64),
 }
 
-impl Default for CardAsks {
+impl Default for Asks {
     fn default() -> Self {
+        let now = Instant::now();
         Self {
-            asks: Mutex::default(),
-            started: Instant::now(),
+            cards: HashMap::new(),
+            running_since: now,
+            looked: (now, 0),
         }
+    }
+}
+
+impl Asks {
+    /// Note that the vault is running at `now_ms`, and whether it stood still before. Without an
+    /// open card nothing had to happen since the last look, so a pause says nothing.
+    fn look(&mut self, now_ms: i64) {
+        let now = Instant::now();
+        let (last, last_ms) = self.looked;
+        let on_wall_clock =
+            Duration::from_millis(u64::try_from(now_ms.saturating_sub(last_ms)).unwrap_or(0));
+        if !self.cards.is_empty() && now.duration_since(last).max(on_wall_clock) > LOOK_GAP_LIMIT {
+            self.running_since = now;
+        }
+        self.looked = (now, now_ms);
+    }
+
+    /// Whether a call may still be waiting for this card. One that no call has asked for in
+    /// this process was last asked for before the start.
+    fn may_be_waited_for(&self, request_id: &str) -> bool {
+        let now = Instant::now();
+        now < self.running_since + RUNNING_MIN_BEFORE_GIVING_WAY
+            || self
+                .cards
+                .get(request_id)
+                .is_some_and(|ask| now < ask.last + CARD_WAIT_LIMIT)
     }
 }
 
@@ -70,30 +114,26 @@ impl Ask {
 }
 
 impl CardAsks {
-    fn lock(&self) -> MutexGuard<'_, HashMap<String, Ask>> {
-        self.asks.lock().unwrap_or_else(PoisonError::into_inner)
+    fn lock(&self) -> MutexGuard<'_, Asks> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Whether one more card may be filed beside `open`, which is in the order of filing.
-    /// At a limit, the oldest one that no call has asked for during [`CARD_WAIT_LIMIT`] gives
-    /// way: the caller ends the one that is returned. If every one is still being asked
+    /// Whether one more card may be filed at `now_ms` beside `open`, which is in the order of
+    /// filing. At a limit, the oldest one that no call has asked for during [`CARD_WAIT_LIMIT`]
+    /// gives way: the caller ends the one that is returned. If every one may still be waited
     /// for, the new one is refused.
-    pub fn room(&self, open: &[CountedCard]) -> Result<Option<String>, SecretError> {
-        let in_scope = open.iter().filter(|request| request.same_scope).count();
+    pub fn room(&self, open: &[CountedCard], now_ms: i64) -> Result<Option<String>, SecretError> {
+        let mut asks = self.lock();
+        asks.look(now_ms);
+        let in_scope = open.iter().filter(|card| card.same_scope).count();
         let scope_full = in_scope >= MAX_SECRET_PENDING_PER_SCOPE;
         if !scope_full && open.len() < MAX_SECRET_PENDING_TOTAL {
             return Ok(None);
         }
-        let asks = self.lock();
-        let now = Instant::now();
-        let waited_for = |id: &str| {
-            let last = asks.get(id).map_or(self.started, |ask| ask.last);
-            now < last + CARD_WAIT_LIMIT
-        };
         open.iter()
-            .filter(|request| (request.same_scope || !scope_full) && !request.answered)
-            .find(|request| !waited_for(&request.request_id))
-            .map(|request| Some(request.request_id.clone()))
+            .filter(|card| (card.same_scope || !scope_full) && !card.answered)
+            .find(|card| !asks.may_be_waited_for(&card.request_id))
+            .map(|card| Some(card.request_id.clone()))
             .ok_or(SecretError::PendingLimit)
     }
 }
@@ -106,11 +146,12 @@ pub struct UnaskedAgentCard {
 }
 
 impl EncryptedStore {
-    /// Note that a call found or filed this card.
-    pub(in crate::store) fn note_agent_card_ask(&self, card: Option<&OpenCard>) {
+    /// Note that a call found or filed this card at `now_ms`.
+    pub(in crate::store) fn note_agent_card_ask(&self, card: Option<&OpenCard>, now_ms: i64) {
         if let Some(card) = card {
-            self.agent_card_asks
-                .lock()
+            let mut asks = self.agent_card_asks.lock();
+            asks.look(now_ms);
+            asks.cards
                 .entry(card.request_id.clone())
                 .or_insert_with(Ask::now)
                 .last = Instant::now();
@@ -135,11 +176,12 @@ impl EncryptedStore {
             })
             .map_err(store_error)?;
         let mut asks = self.agent_card_asks.lock();
-        asks.retain(|id, _| open.contains_key(id));
+        asks.look(now);
+        asks.cards.retain(|id, _| open.contains_key(id));
         let now = Instant::now();
         let mut unasked = Vec::new();
         for (request_id, card_id) in open {
-            let ask = asks.entry(request_id.clone()).or_insert_with(Ask::now);
+            let ask = asks.cards.entry(request_id.clone()).or_insert_with(Ask::now);
             if let Some(card_id) = card_id.filter(|_| ask.unasked(now)) {
                 unasked.push(UnaskedAgentCard {
                     request_id,
@@ -155,20 +197,21 @@ impl EncryptedStore {
     pub fn agent_card_is_unasked(&self, request_id: &str) -> bool {
         self.agent_card_asks
             .lock()
+            .cards
             .get(request_id)
             .is_some_and(|ask| ask.unasked(Instant::now()))
     }
 
     /// Never offer this card for detaching again.
     pub fn agent_card_detached(&self, request_id: &str) {
-        if let Some(ask) = self.agent_card_asks.lock().get_mut(request_id) {
+        if let Some(ask) = self.agent_card_asks.lock().cards.get_mut(request_id) {
             ask.detached = true;
         }
     }
 
     /// Approvals has lost the card, and the next one hasn't heard yet that no call waits.
     pub(in crate::store) fn agent_card_unsent(&self, request_id: &str) {
-        if let Some(ask) = self.agent_card_asks.lock().get_mut(request_id) {
+        if let Some(ask) = self.agent_card_asks.lock().cards.get_mut(request_id) {
             ask.detached = false;
         }
     }
@@ -178,6 +221,7 @@ impl EncryptedStore {
     pub fn next_unasked_agent_card(&self, after: Instant) -> Option<Instant> {
         self.agent_card_asks
             .lock()
+            .cards
             .values()
             .filter_map(Ask::deadline)
             .filter(|deadline| *deadline > after)

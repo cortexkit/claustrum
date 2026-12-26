@@ -14,9 +14,6 @@ use std::{future::Future, sync::Arc, time::Duration};
 /// What Approvals declares when it takes a card whose yes also covers pressing a website's
 /// sign-in button.
 const SIGN_IN_CAPABILITY: &str = "secret-sign-in/v1";
-/// What Approvals declares when it leaves a choice that has run out off an open card. Then a
-/// card with prepared permissions can wait for a day.
-const CARD_WAITS_CAPABILITY: &str = "grant-card-waits/v1";
 /// What an app names when it can show and answer such a card.
 const SIGN_IN_FEATURE: &str = "secret-sign-in";
 /// THRESHOLD: how long a card waits for Approvals to say whether the person's apps can show
@@ -203,9 +200,6 @@ pub(super) async fn run_pass(
         )
     };
     let sign_in = apps_show_sign_in && catalog.as_ref().is_some_and(takes_sign_in);
-    let waits_a_day = catalog
-        .as_ref()
-        .is_some_and(|catalog| declares(catalog, "cingulate", &[CARD_WAITS_CAPABILITY]));
     if let Some(catalog) = &catalog {
         // Approvals may have been replaced by an older version since the last look.
         crate::secret_ports::note_catalog(store, Some(catalog));
@@ -215,7 +209,7 @@ pub(super) async fn run_pass(
             let claim_id = id.clone();
             let clock = approval_clock();
             let Ok(Some(attempt)) = store_call(store, move |store| {
-                store.claim_agent_card_filing(&claim_id, clock(), feed_read, sign_in, waits_a_day)
+                store.claim_agent_card_filing(&claim_id, clock(), feed_read, sign_in)
             })
             .await
             else {

@@ -2,10 +2,10 @@
 use super::{SecretScope, ValidationError};
 use crate::secret::SecretString;
 
-/// How long a request for an SSH signature, for `sudo` or for a deletion waits for its answer.
-/// The card of a head starts with this end too, until Approvals is known to show a longer one.
+/// How long a request for an SSH signature, for `sudo` or for a deletion waits for its answer,
+/// and a card with prepared permissions.
 pub const SECRET_PENDING_LIFETIME_LIMIT_MS: i64 = 600_000;
-/// How long a request of a Fonso or a worker to use an API key or a site login waits.
+/// How long every other request to use an API key or a site login waits.
 pub const USE_SECRET_PENDING_LIFETIME_LIMIT_MS: i64 = 86_400_000;
 /// How many requests may be open. Uses, SSH signatures and `sudo` count together. In fleet mode
 /// a new one takes the place of the oldest that no call has asked for lately.

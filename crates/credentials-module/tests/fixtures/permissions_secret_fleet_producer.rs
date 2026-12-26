@@ -372,7 +372,7 @@ impl Vault {
         for request_id in cards {
             let body = self
                 .store
-                .claim_agent_card_filing(&request_id, LOCAL_AT, false, false, false)
+                .claim_agent_card_filing(&request_id, LOCAL_AT, false, false)
                 .unwrap()
                 .unwrap()
                 .body;

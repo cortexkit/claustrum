@@ -322,7 +322,7 @@ impl EncryptedStore {
                             now,
                         )? {
                             Ok(open) => {
-                                self.note_agent_card_ask(open.as_ref());
+                                self.note_agent_card_ask(open.as_ref(), now);
                                 card = open;
                             }
                             // Without a reason of its own, `not_found` means that the call names no
@@ -434,7 +434,7 @@ impl EncryptedStore {
         )?;
         Ok(filed
             .map(|open| {
-                self.note_agent_card_ask(open.as_ref());
+                self.note_agent_card_ask(open.as_ref(), now);
                 FleetSsh::Asked(open)
             })
             // The callers of SSH signing get every `not_found` without a reason.

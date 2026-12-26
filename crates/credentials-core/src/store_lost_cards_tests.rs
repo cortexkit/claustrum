@@ -273,7 +273,7 @@ fn every_filing_step_sends_a_forgotten_card_again() {
         );
     }
     let secret = store
-        .claim_agent_card_filing("secret", NOW, true, true, false)
+        .claim_agent_card_filing("secret", NOW, true, true)
         .unwrap()
         .expect("an earlier attempt doesn't stand in the way");
     // As a retry it repeats the stored bytes and reads the feed once more after the reply.
@@ -307,7 +307,7 @@ fn every_filing_step_sends_a_forgotten_card_again() {
     // It can be lost and filed as often as Approvals goes back.
     assert!(store.forget_lost_card(&again, NOW).unwrap());
     assert!(store
-        .claim_agent_card_filing("secret", NOW, true, false, false)
+        .claim_agent_card_filing("secret", NOW, true, false)
         .unwrap()
         .is_some());
 }
@@ -324,7 +324,7 @@ fn a_request_that_ends_before_its_lost_card_is_sent_again_sends_nothing() {
     sql(&store, "UPDATE secret_agent_cards SET active = 0");
     assert!(store.agent_card_filing_candidates(NOW).unwrap().is_empty());
     assert!(store
-        .claim_agent_card_filing("secret", NOW, true, false, false)
+        .claim_agent_card_filing("secret", NOW, true, false)
         .unwrap()
         .is_none());
 
@@ -366,7 +366,7 @@ fn a_lost_card_is_not_shown_again_on_a_computer_that_left_the_account() {
         );
     }
     assert!(store
-        .claim_agent_card_filing("secret", NOW, true, false, false)
+        .claim_agent_card_filing("secret", NOW, true, false)
         .unwrap()
         .is_none());
     assert!(store.claim_fleet_join_card(NOW, true).unwrap().is_none());

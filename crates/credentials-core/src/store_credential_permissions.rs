@@ -438,7 +438,7 @@ pub(super) fn permission_rows(conn: &rusqlite::Connection) -> rusqlite::Result<V
                     grant.operation,
                 )
             {
-                row["if_removed"] = json!(BUILT_IN_TOO);
+                row["removal_note"] = json!(BUILT_IN_TOO);
             }
             Ok(row)
         })
@@ -798,7 +798,7 @@ mod tests {
             credential_permission_id(["reserved", "broca", "category", "llm-gateway", "read"]);
         for row in rows {
             let expected = (row["id"] == built_in).then(|| json!(BUILT_IN_TOO));
-            assert_eq!(row.get("if_removed"), expected.as_ref(), "{row}");
+            assert_eq!(row.get("removal_note"), expected.as_ref(), "{row}");
         }
     }
 

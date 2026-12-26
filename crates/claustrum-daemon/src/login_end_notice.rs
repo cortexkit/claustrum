@@ -94,6 +94,7 @@ async fn look(
 ) -> Duration {
     let mut calls = wanted(logins, now_ms);
     let keys: Vec<String> = logins.iter().map(|login| notice_key(&login.id)).collect();
+    said.retain(|key, notice| keys.contains(key) || *notice != Notice::Closed);
     for key in said.keys().filter(|key| !keys.contains(key)) {
         let params = json!({"key": key, "resolution": "Removed"});
         calls.insert(key.clone(), (Notice::Closed, "notice.resolve", params));
@@ -256,6 +257,10 @@ mod tests {
         assert_eq!(stand_in.methods("prefrontal"), ["notice.post"]);
         look(&[claude(NOW + 300 * DAY_MS)], NOW, &client, &mut said).await;
         look(&[], NOW, &client, &mut said).await;
+        assert!(said.is_empty(), "a closed notice needs nothing more");
+        // A login that is removed while its notice stands.
+        look(&ending, NOW, &client, &mut said).await;
+        look(&[], NOW, &client, &mut said).await;
         look(&[], NOW, &client, &mut said).await;
         let keys: Vec<Value> = stand_in
             .ledger()
@@ -267,7 +272,12 @@ mod tests {
             .collect();
         assert_eq!(
             stand_in.methods("prefrontal"),
-            ["notice.post", "notice.resolve", "notice.resolve"]
+            [
+                "notice.post",
+                "notice.resolve",
+                "notice.post",
+                "notice.resolve"
+            ]
         );
         assert!(keys.iter().all(|key| *key == keys[0]));
         assert!(said.is_empty());

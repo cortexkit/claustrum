@@ -179,6 +179,73 @@ fn restore_receipt_refuses_damaged_rows_on_connection_and_in_transaction() {
 }
 
 #[test]
+fn restore_receipt_only_names_modules_the_plan_can_admit() {
+    use crate::store::module_secrets::ModuleSecretOwner;
+    let (_root, store) = taxonomy_tests::rig("restore-receipt-module", 40);
+    let allowed = original();
+    let owner = ModuleSecretOwner::new("slack").unwrap();
+    let mut builder = RestoreSummaryBuilder::default();
+    builder
+        .record(
+            RestoreItemType::ModuleItem,
+            1,
+            RestoreOutcome::Restored,
+            None,
+            RestoreEntryDetail::ModuleId(&owner),
+        )
+        .unwrap();
+    let summary = builder.finish().unwrap();
+    let too_long = format!("{}.", "a".repeat(64));
+    for rejected in [
+        context(RUN, 1, 2, SOURCE, TARGET, &[]),
+        context(RUN, 1, 2, SOURCE, TARGET, &[("slack", &[&too_long])]),
+    ] {
+        assert_eq!(
+            store
+                .fenced_write_or_rollback(|tx| Ok(insert(tx, &rejected, &summary)))
+                .unwrap(),
+            Err(RestoreReceiptError::Damaged)
+        );
+    }
+    save(&store, &allowed, &summary);
+    store
+        .with_raw_conn(|conn| {
+            assert_eq!(lookup(conn, &allowed), Ok(Some(RestoreReplay(summary))));
+            // Change just the optional module id, preserving the valid receipt binding.
+            let mut bytes: Vec<u8> =
+                conn.query_row("SELECT summary FROM restore_receipts", [], |row| row.get(0))?;
+            let start = bytes.len() - 5;
+            assert_eq!(&bytes[start..], b"slack");
+            bytes[start..].copy_from_slice(b"other");
+            assert_eq!(
+                conn.execute("UPDATE restore_receipts SET summary = ?1", [bytes])?,
+                1
+            );
+            assert_eq!(lookup(conn, &allowed), Err(RestoreReceiptError::Damaged));
+            Ok(())
+        })
+        .unwrap();
+}
+
+#[test]
+fn restore_receipt_insert_requires_one_saved_row() {
+    let (_root, store) = taxonomy_tests::rig("restore-receipt-ignored", 41);
+    store.with_raw_conn(|conn| conn.execute_batch(
+        "CREATE TRIGGER skip_receipt BEFORE INSERT ON restore_receipts BEGIN SELECT RAISE(IGNORE); END;"
+    )).unwrap();
+    let run = original();
+    let summary = non_empty_summary();
+    let result = store
+        .fenced_write_or_rollback(|tx| Ok(insert(tx, &run, &summary)))
+        .unwrap();
+    assert_eq!(result, Err(RestoreReceiptError::Storage));
+    assert_eq!(
+        store.with_raw_conn(|conn| Ok(lookup(conn, &run))).unwrap(),
+        Ok(None)
+    );
+}
+
+#[test]
 fn restore_receipt_rolls_back_with_a_late_refusal() {
     let (_root, store) = taxonomy_tests::rig("restore-receipt-rollback", 36);
     let context = original();

@@ -224,17 +224,34 @@ impl RestoreRunContext {
         self.binding.expose()
     }
 
+    fn module(&self, module_id: &str) -> Option<&ModulePrefixes> {
+        let modules = &self.module_prefixes.0;
+        let index = modules
+            .binary_search_by(|module| module.owner.as_str().cmp(module_id))
+            .ok()?;
+        Some(&modules[index])
+    }
+
+    // Receipts omit the name. A module can still be ruled out if none of its
+    // approved prefixes could fit a name stored by the vault.
+    pub(super) fn allows_module_detail(&self, module_id: &str) -> bool {
+        use crate::store::module_secrets::MODULE_SECRET_MAX_NAME_BYTES;
+        self.module(module_id).is_some_and(|module| {
+            module
+                .prefixes
+                .iter()
+                .any(|prefix| prefix.expose().len() <= MODULE_SECRET_MAX_NAME_BYTES)
+        })
+    }
+
     #[allow(dead_code)] // Used by the source module-item visitor.
     pub(crate) fn allows_module_item(&self, module_id: &str, name: &str) -> bool {
-        let modules = &self.module_prefixes.0;
-        let Ok(index) = modules.binary_search_by(|module| module.owner.as_str().cmp(module_id))
-        else {
-            return false;
-        };
-        modules[index]
-            .prefixes
-            .iter()
-            .any(|prefix| name.as_bytes().starts_with(prefix.expose().as_bytes()))
+        self.module(module_id).is_some_and(|module| {
+            module
+                .prefixes
+                .iter()
+                .any(|prefix| name.as_bytes().starts_with(prefix.expose().as_bytes()))
+        })
     }
 }
 

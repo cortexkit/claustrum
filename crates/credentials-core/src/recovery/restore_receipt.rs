@@ -62,7 +62,23 @@ fn read_receipt(
     if !bool::from(binding.ct_eq(context.receipt_binding())) {
         return Err(RestoreReceiptError::BindingMismatch);
     }
+    check_details(context, &summary)?;
     Ok(RestoreReplay(summary))
+}
+
+fn check_details(
+    context: &RestoreRunContext,
+    summary: &RestoreSummary,
+) -> Result<(), RestoreReceiptError> {
+    for entry in summary.entries() {
+        if entry
+            .module_id()
+            .is_some_and(|id| !context.allows_module_detail(id))
+        {
+            return Err(RestoreReceiptError::Damaged);
+        }
+    }
+    Ok(())
 }
 
 /// The caller inserts only after the transaction's lookup returns a miss. A uniqueness
@@ -72,14 +88,19 @@ pub(crate) fn insert(
     context: &RestoreRunContext,
     summary: &RestoreSummary,
 ) -> Result<(), RestoreReceiptError> {
-    tx.execute(
-        "INSERT INTO restore_receipts (restore_run_id, binding, summary) VALUES (?1, ?2, ?3)",
-        params![
-            context.restore_run_id(),
-            context.receipt_binding().as_slice(),
-            summary.encode_receipt_summary()
-        ],
-    )
-    .map_err(|_| RestoreReceiptError::Storage)?;
+    check_details(context, summary)?;
+    let inserted = tx
+        .execute(
+            "INSERT INTO restore_receipts (restore_run_id, binding, summary) VALUES (?1, ?2, ?3)",
+            params![
+                context.restore_run_id(),
+                context.receipt_binding().as_slice(),
+                summary.encode_receipt_summary()
+            ],
+        )
+        .map_err(|_| RestoreReceiptError::Storage)?;
+    if inserted != 1 {
+        return Err(RestoreReceiptError::Storage);
+    }
     Ok(())
 }

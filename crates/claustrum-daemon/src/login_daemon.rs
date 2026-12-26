@@ -1318,12 +1318,15 @@ async fn create_key(
     let Some(worker) = worker else {
         return uniform_not_found();
     };
-    let reply = match worker.await {
+    let mut reply = match worker.await {
         Ok(Ok(reply)) => reply,
         Ok(Err(StoreOpError::InvalidGatewaySettings { rule })) => gateway_refusal(rule),
         Ok(Err(error)) => store_refusal(&error),
         Err(_) => json!({"error":{"code":"store_error", "class":"transient"}}),
     };
+    if matches!(method, Method::GatewayCreate) {
+        crate::catalog_copy::note_created_gateway(admin.home().outbound(), &mut reply).await;
+    }
     wrap_result(reply)
 }
 

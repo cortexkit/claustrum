@@ -11,6 +11,34 @@ use crate::federation::sync_status::HealthNotice;
 use crate::hub_nats;
 use crate::read_surface::{HealthSnapshot, ReadSurface};
 
+/// What a person reads for a state that has no advice about a login. `ck health` and the
+/// status page show only `summary`, and say that the problem wasn't described if it's missing.
+fn sentence_for_other_states(
+    health: &credentials_core::health::VaultHealth,
+    bus: Option<&str>,
+) -> &'static str {
+    if health.refresher_stalled {
+        "The vault stopped checking itself. Restart it: `ck module restart claustrum`"
+    } else if health.fenced_out {
+        "Another program took over the vault's data, so this vault saves nothing any more. \
+         Restart it: `ck module restart claustrum`"
+    } else if !health.store_readable {
+        "The vault can't read its data. Check that the disk isn't full, then restart the vault: \
+         `ck module restart claustrum`"
+    } else if health.token_ends_soon > 0 {
+        "A Claude login ends soon. To see which one, run `ck auth status`"
+    } else if health.overdue_intents > 0 {
+        "The renewal of a login was cut off. Restart the vault, and it says whether you have to \
+         sign in again: `ck module restart claustrum`"
+    } else if bus.is_some_and(|bus| bus.contains("bus_unreachable")) {
+        "Your computers can't share right now. Everything on this computer works. If it stays \
+         so, run `ck doctor`"
+    } else {
+        "New permissions from approval cards wait until the vault knows which ones you removed \
+         while it was off. If it stays so, run `ck doctor`"
+    }
+}
+
 /// Map the wire-agnostic core [`VaultHealth`] onto the subc health-report wire
 /// shape. Readers take the next step from `summary`; `detail` is operator text
 /// with no next-step command. `bus` names what the vault could not do over the bus.
@@ -75,6 +103,9 @@ pub(crate) fn health_report(
             }
             None => detail = Some(suffix.to_string()),
         }
+    }
+    if status != HealthStatus::Ok && summary.is_none() {
+        summary = Some(sentence_for_other_states(health, bus).into());
     }
     // The counts are OMITTED when the store could not be read, rather than reported as
     // zero.

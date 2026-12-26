@@ -18359,7 +18359,7 @@ mod tests {
     }
 
     #[test]
-    fn health_summary_is_absent_for_other_states() {
+    fn every_other_state_has_a_sentence_for_a_person() {
         use credentials_core::health::VaultHealth;
 
         let healthy = VaultHealth::summarize(&[], 0, false);
@@ -18371,20 +18371,50 @@ mod tests {
         overdue_only.status = credentials_core::health::VaultHealthStatus::Degraded;
         overdue_only.overdue_intents = 1;
         overdue_only.overdue_intent_ids = vec!["overdue:sample".to_string()];
-        for (name, health, hub) in [
-            ("ok", &healthy, None),
-            ("stalled", &stalled, None),
-            ("fenced", &fenced, None),
-            ("unreadable", &unreadable, None),
-            ("overdue only", &overdue_only, None),
-            ("hub only", &healthy, Some("bus_unreachable (hub)")),
+        let restart = "`ck module restart claustrum`";
+        for (health, bus, begins, ends) in [
+            (
+                &stalled,
+                None,
+                "The vault stopped checking itself.",
+                restart,
+            ),
+            (&fenced, None, "Another program took over", restart),
+            (&unreadable, None, "The vault can't read its data.", restart),
+            (
+                &overdue_only,
+                None,
+                "The renewal of a login was cut off.",
+                restart,
+            ),
+            (
+                &healthy,
+                Some("bus_unreachable (hub)"),
+                "Your computers can't share right now.",
+                "`ck doctor`",
+            ),
+            (
+                &healthy,
+                Some("permission_removals_unread"),
+                "New permissions from approval cards wait",
+                "`ck doctor`",
+            ),
         ] {
-            let ModuleControlResponse::HealthCheck { summary, .. } = health_report(health, hub)
+            let ModuleControlResponse::HealthCheck { summary, .. } = health_report(health, bus)
             else {
                 panic!("expected HealthCheck");
             };
-            assert_eq!(summary, None, "{name}");
+            let summary = summary.unwrap();
+            assert!(summary.starts_with(begins), "{summary}");
+            // `ck doctor` offers a command at the end as the next step.
+            assert!(summary.ends_with(ends), "{summary}");
+            assert!(crate::health_summary::fits(&summary), "{summary}");
         }
+        let ModuleControlResponse::HealthCheck { summary, .. } = health_report(&healthy, None)
+        else {
+            panic!("expected HealthCheck");
+        };
+        assert_eq!(summary, None);
     }
 
     #[test]

@@ -1554,9 +1554,9 @@ or non-JSON reply, no outbound client attached, or the deadline passing. The key
 is already committed and the operation still succeeds (`stored: true`, exit 0 on
 `ck auth put`); the check writes nothing and never fails or rolls back the write.
 A refused creation and every non-`admin.gateway_create` operation omit the
-member and send no Fusiform query. `gateway.create` (`{id, incarnation}`),
-`operator.op` (which refuses `admin.gateway_create`) and phone `manage.*` replies
-never carry `gateway_model_coverage`. `ck auth` decodes the `admin.op` `Response`
+member and send no Fusiform query. The desktop's `gateway.create` answers
+`{id, incarnation}` and carries `gateway_model_coverage` under the same rule from vault 0.7.0
+on. `operator.op` (which refuses `admin.gateway_create`) and phone `manage.*` replies never do. `ck auth` decodes the `admin.op` `Response`
 body and its `result` member as untyped JSON rather than a closed struct, so an
 older CLI ignores the member from a new daemon and a new CLI treats an absent or
 unrecognized member from an older daemon as silence.
@@ -2563,6 +2563,10 @@ a module keep working. The reason clears as soon as they are read.
 
 A `failing` store or refresher still takes precedence. The vault starts and continues to
 serve operations that don't need the hub.
+
+Every answer that isn't `ok` carries a `summary`, one plain sentence for a person with the
+next step at the end, because `ck health` and the status page show only that. The names above
+stay in `detail` for support and for programs.
 
 The `summary` for `needs_reauth`/`corrupt` names logins that need signing in again and ends
 with the next step for doctor: a `ck auth login` command with `--replace`. A single ID that
@@ -13329,6 +13333,8 @@ operation always constructs a static API-key record. See the
 [admin gateway rules](#company-ai-gateway-credentials) for validation details.
 A key that is empty after trimming gives the permanent refusal `empty_key`
 with `message: "Enter the API key."` before any store work.
+If Model Catalog says that no model uses gateway keys of this vendor yet, the reply also has
+`"gateway_model_coverage": "none"`. The key is saved all the same.
 
 ### `apikey.create`
 

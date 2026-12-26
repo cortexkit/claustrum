@@ -582,9 +582,11 @@ fn gateway_fusiform_provider(op: &AdminOpBody) -> Option<&'static str> {
     let AdminOpBody::GatewayCreate { provider_ids, .. } = op else {
         return None;
     };
-    let vendor = provider_ids
-        .first()
-        .and_then(|id| credentials_core::gateway::gateway_provider_vendor(id))?;
+    fusiform_provider_of_gateway(provider_ids.first()?)
+}
+
+fn fusiform_provider_of_gateway(provider_id: &str) -> Option<&'static str> {
+    let vendor = credentials_core::gateway::gateway_provider_vendor(provider_id)?;
     credentials_core::catalog::MODEL_VENDOR_FUSIFORM_IDS
         .iter()
         .find_map(|(candidate, id)| (*candidate == vendor).then_some(*id))
@@ -639,14 +641,29 @@ pub(crate) async fn attach_gateway_model_coverage(
     if reply.get("stored").and_then(Value::as_bool) != Some(true) {
         return reply;
     }
-    let Some(client) = client else {
-        return reply;
-    };
-    let Some(provider_id) = serde_json::from_str::<AdminOpBody>(op_body)
+    let provider_id = serde_json::from_str::<AdminOpBody>(op_body)
         .ok()
-        .and_then(|op| gateway_fusiform_provider(&op))
-    else {
-        return reply;
+        .and_then(|op| gateway_fusiform_provider(&op));
+    note_coverage(client, provider_id, &mut reply).await;
+    reply
+}
+
+/// The same for the desktop's `gateway.create`, whose answer names the new key in `id`.
+pub(crate) async fn note_created_gateway(client: Option<&OutboundClient>, reply: &mut Value) {
+    let provider_id = reply["id"]
+        .as_str()
+        .and_then(|id| id.strip_prefix("apikey:"))
+        .and_then(fusiform_provider_of_gateway);
+    note_coverage(client, provider_id, reply).await;
+}
+
+async fn note_coverage(
+    client: Option<&OutboundClient>,
+    provider_id: Option<&'static str>,
+    reply: &mut Value,
+) {
+    let (Some(client), Some(provider_id)) = (client, provider_id) else {
+        return;
     };
     if gateway_plane_has_no_models(client, provider_id).await {
         if let Some(object) = reply.as_object_mut() {
@@ -656,7 +673,6 @@ pub(crate) async fn attach_gateway_model_coverage(
             );
         }
     }
-    reply
 }
 
 struct PollOutcome {
@@ -1583,6 +1599,29 @@ mod gateway_coverage_tests {
 
         // Never arriving: resolves at the deadline as unknown, never later.
         assert!(!gateway_plane_has_no_models_from(pending()).await);
+    }
+
+    #[tokio::test]
+    async fn the_desktops_gateway_reply_names_a_vendor_without_models() {
+        for (id, asked) in [
+            ("apikey:openai-gw-acme", true),
+            ("apikey:openai", false),
+            ("oauth:anthropic", false),
+        ] {
+            let stand_in = FusiformToolStandIn::start(
+                None,
+                FusiformReplyScript::Body(FrameType::Error, no_coverage_error_body()),
+            );
+            let rig = OnlineRig::new(Some(stand_in), true);
+            let mut reply = json!({"id": id, "incarnation": "a"});
+            note_created_gateway(rig.admin.home().outbound(), &mut reply).await;
+            assert_eq!(reply.get("gateway_model_coverage").is_some(), asked, "{id}");
+            let requests = rig.stand_in.as_ref().unwrap().requests();
+            assert_eq!(requests.len(), usize::from(asked), "{id}");
+        }
+        let mut refused = json!({"error": {"code": "exists"}});
+        note_created_gateway(None, &mut refused).await;
+        assert_eq!(refused, json!({"error": {"code": "exists"}}));
     }
 
     #[tokio::test]

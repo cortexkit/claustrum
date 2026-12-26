@@ -196,8 +196,8 @@ The vault's commands are `ck auth <verb>`; `ck auth help <verb>` shows each one'
 | A login needs signing in again | `ck auth login --provider <provider> --id <id> --replace` |
 | A login couldn't be renewed for more than a day | Check the internet connection. `ck auth events` shows the provider's answer. |
 | A login "is on its way to" another computer | Turn that computer on. The move then ends by itself. To stop it: `ck auth move --cancel --id <id>`. If that computer is gone for good, sign in again here with `--replace`. |
-| `bus_unreachable (hub)` | Your computers can't share right now. Everything on this computer works. If it stays, run `ck doctor`. |
-| `permission_removals_unread` | Permissions from approval cards wait until the vault knows which ones you removed while it was off. Run `ck doctor`: the Message Bus module, which carries these messages, must run. |
+| "Your computers can't share right now" | Everything on this computer works, and sharing goes on by itself once the computers reach each other again. If it stays so, run `ck doctor`. |
+| "New permissions from approval cards wait" | The vault doesn't know yet which ones you removed while it was off. Run `ck doctor`: the Message Bus module, which carries these messages, must run. |
 | `failing` | The vault can't read its data. Check that the disk isn't full, then run `ck module restart claustrum`. |
 
 **`ck doctor`** checks that the vault's program is installed and that it runs healthy. When logins need signing in again, it names up to three of them and ends with the `ck auth login … --replace` command to run. Fill in any `<provider>` or `<id>` from `ck auth list`. If it shows `ck auth usable` instead, run that: it looks into each login and says how to sign in again. Credentials it says can't be read must be added again.

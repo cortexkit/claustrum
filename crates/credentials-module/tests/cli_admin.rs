@@ -8989,6 +8989,10 @@ impl ProviderRoutePeer {
                                  if matches!(op, AdminOpBody::GitHubAppCreateApprove { .. }) {
                                      // Only the daemon answers this op. Here nobody has to be asked.
                                      (FrameType::Response, serde_json::json!({"result":{"approval_id":null}}))
+                                 } else if drop_create_reply && matches!(op, AdminOpBody::GitHubAppRelaySlotOpen { .. }) {
+                                     (FrameType::Error, serde_json::json!({"message":"relay_unavailable_for_account/permanent: fixture"}))
+                                 } else if drop_create_reply && matches!(op, AdminOpBody::GitHubAppInstallCheck { .. }) {
+                                     (FrameType::Response, serde_json::json!({"result":{"status":"installed","identity_error":null}}))
                                  } else if refuse_gateway && matches!(op, AdminOpBody::GatewayCreate { .. }) {
                                     (FrameType::Error, serde_json::json!({"message":"unsupported admin.gateway_create"}))
                                 } else {
@@ -9236,6 +9240,155 @@ fn github_app_cli_reconciles_when_route_peer_commits_and_disconnects() {
             "admin.github_app_create_complete",
             "admin.github_app_manifest_prepare"
         ]
+    );
+}
+
+/// The lines of the published sample `case`, for the App and the port of this run.
+fn github_bot_create_sample(case: &str, slug: &str, start: &str) -> Vec<serde_json::Value> {
+    let samples: Vec<serde_json::Value> = serde_json::from_str(include_str!(
+        "fixtures/github-bot-create-json-v1/samples.json"
+    ))
+    .unwrap();
+    let sample = samples
+        .iter()
+        .find(|sample| sample["case"] == case)
+        .unwrap();
+    let lines = sample["lines"]
+        .to_string()
+        .replace("mira-alfonso", slug)
+        .replace("http://127.0.0.1:49152/start", start);
+    serde_json::from_str(&lines).unwrap()
+}
+
+#[test]
+fn github_bot_create_json_streams_from_the_real_command_and_resumes_after_a_lost_reply() {
+    use std::{
+        io::{BufRead, BufReader, Read, Write},
+        net::TcpStream,
+        process::Stdio,
+    };
+
+    if std::env::var_os(CLI_BIN_ENV).is_some() {
+        return;
+    }
+    let vault = GrantCliVault::new("github-bot-json");
+    vault.bootstrap();
+    let peer = ProviderRoutePeer::start_inner(&vault, false, true);
+    let command = |extra: &[&str]| {
+        let mut cmd = cli();
+        cmd.args(["github-app", "create", "--agent", "agent_0000000000000001"])
+            .arg("--json")
+            .args(extra)
+            .arg("--data-dir")
+            .arg(&vault.data_dir)
+            .arg("--key-path")
+            .arg(&vault.key_path)
+            .arg("--subc")
+            .arg(&peer.connection)
+            .env("HOME", &*vault.root)
+            .env("CORTEXKIT_TEST_BYPASS_VALIDATION", "1")
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        cmd
+    };
+    let lines = |stdout: &[u8]| -> Vec<serde_json::Value> {
+        let text = std::str::from_utf8(stdout).unwrap();
+        text.lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect()
+    };
+
+    let refused = command(&["--no-relay"]).output().unwrap();
+    assert_eq!(refused.status.code(), Some(1));
+    assert!(refused.stderr.is_empty(), "{refused:?}");
+    assert_eq!(
+        lines(&refused.stdout),
+        github_bot_create_sample("refused-invalid-request", "", "")
+    );
+    assert!(peer.observed.lock().unwrap().is_empty());
+
+    let mut child = command(&[]).spawn().unwrap();
+    let mut stdout = BufReader::new(child.stdout.take().unwrap());
+    let (first_out, first_in) = std::sync::mpsc::sync_channel(1);
+    let reader = std::thread::spawn(move || {
+        let mut all = String::new();
+        stdout.read_line(&mut all).unwrap();
+        first_out.send(all.clone()).unwrap();
+        stdout.read_to_string(&mut all).unwrap();
+        all
+    });
+    // The command now waits for the browser, so only a flushed line can arrive.
+    let first = match first_in.recv_timeout(HANG_GUARD) {
+        Ok(first) => lines(first.as_bytes()).remove(0),
+        Err(_) => {
+            let _ = child.kill();
+            panic!("no first line: {:?}", child.wait_with_output().unwrap());
+        }
+    };
+    let start = first["url"].as_str().expect("a link to open");
+    let address = start
+        .strip_prefix("http://")
+        .unwrap()
+        .strip_suffix("/start")
+        .unwrap();
+    let request = |path: &str| {
+        let mut socket = TcpStream::connect(address).unwrap();
+        socket.set_read_timeout(Some(HANG_GUARD)).unwrap();
+        write!(socket, "GET {path} HTTP/1.1\r\nHost: {address}\r\n\r\n").unwrap();
+        let mut response = String::new();
+        socket.read_to_string(&mut response).unwrap();
+        response
+    };
+    let form = request("/start");
+    assert_eq!(
+        request("/start"),
+        form,
+        "the app can open the same page again"
+    );
+    let state = form
+        .split_once("/settings/apps/new?state=")
+        .unwrap()
+        .1
+        .split('"')
+        .next()
+        .unwrap();
+    request(&format!(
+        "/auth/github-app/callback?code=manifest-fixture-canary&state={state}"
+    ));
+    let output = child.wait_with_output().unwrap();
+    assert_eq!(output.status.code(), Some(5));
+    assert!(output.stderr.is_empty(), "{output:?}");
+    assert_eq!(
+        lines(reader.join().unwrap().as_bytes()),
+        github_bot_create_sample("reply-lost-bot-saved", "saved-app", start)
+    );
+
+    let resumed = command(&[]).output().unwrap();
+    assert!(resumed.status.success(), "{resumed:?}");
+    assert!(resumed.stderr.is_empty(), "{resumed:?}");
+    assert_eq!(
+        lines(&resumed.stdout),
+        github_bot_create_sample("saved-not-installed", "saved-app", "")
+    );
+
+    let observed = peer.observed.lock().unwrap();
+    let ops: Vec<_> = observed
+        .iter()
+        .map(|value| value["op"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        ops,
+        [
+            "admin.github_app_manifest_prepare",
+            "admin.github_app_create_approve",
+            "admin.github_app_relay_slot_open",
+            "admin.github_app_create_complete",
+            "admin.github_app_manifest_prepare",
+            "admin.github_app_manifest_prepare",
+            "admin.github_app_install_check",
+        ],
+        "the second run creates nothing"
     );
 }
 

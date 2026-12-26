@@ -11,6 +11,8 @@
 # and the failure looks like an ordinary dead login.
 crates/claustrum-cli/src/cli_support/github_app_cli.rs GITHUB_ORIGIN github.com
 crates/claustrum-cli/src/cli_support/github_app_cli.rs MANIFEST_APP_URL cortexkit.io
+crates/claustrum-cli/src/cli_support/github_app_json_tests.rs INLINE_001 hooks.cortexkit.io
+crates/claustrum-cli/src/cli_support/github_app_json_tests.rs INLINE_002 127.0.0.1:80
 crates/claustrum-daemon/src/account_token_confirmed.rs ACCOUNT_PROFILE_URL account.cortexkit.io
 crates/claustrum-daemon/src/account_token_mint.rs CHALLENGE_URL account.cortexkit.io
 crates/claustrum-daemon/src/account_token_mint.rs TOKEN_URL account.cortexkit.io

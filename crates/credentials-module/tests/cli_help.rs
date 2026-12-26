@@ -297,6 +297,28 @@ fn every_command_path_handles_json_or_names_it_in_the_refusal() {
                     assert_eq!(json["mode"], "forwarded", "{path}: {json}");
                 }
             }
+            "github-app create" => {
+                // Its --json output ends with a refusal line, and stderr stays empty.
+                let output = home.run(AUTH, &args);
+                assert_eq!(output.status.code(), Some(1), "{output:?}");
+                assert!(output.stderr.is_empty(), "{output:?}");
+                let json = serde_json::from_slice::<serde_json::Value>(&output.stdout).unwrap();
+                assert_eq!(json["event"], "refused");
+                assert_eq!(json["code"], "invalid_params");
+
+                // The same holds for a vault that can't even be named. Exit 4 is the code
+                // for a key problem; without --json the reason stays on stderr.
+                let unusable = [args.as_slice(), &["--key-path", ""]].concat();
+                let output = home.run(AUTH, &unusable);
+                assert_eq!(output.status.code(), Some(4), "{output:?}");
+                assert!(output.stderr.is_empty(), "{output:?}");
+                let json = serde_json::from_slice::<serde_json::Value>(&output.stdout).unwrap();
+                assert_eq!(json["code"], "vault_unavailable");
+                let output = home.run(AUTH, &["github-app", "create", "--key-path", ""]);
+                assert_eq!(output.status.code(), Some(4), "{output:?}");
+                assert!(output.stdout.is_empty(), "{output:?}");
+                assert!(String::from_utf8_lossy(&output.stderr).contains("key path"));
+            }
             "login" => {
                 // --json selects the sign-in's JSON reply. Without a terminal, login
                 // still needs --provider, so it refuses on that, never on the flag.

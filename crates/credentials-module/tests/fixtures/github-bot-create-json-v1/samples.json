@@ -1,0 +1,269 @@
+[
+  {
+    "case": "personal-account",
+    "args": ["--agent","agent_ab64ea0873bbee0c","--json"],
+    "exit": 0,
+    "lines": [
+      {"event":"open","step":"create","url":"http://127.0.0.1:49152/start","sensitive":true},
+      {"event":"created","slug":"mira-alfonso","name":"mira-alfonso"},
+      {"event":"open","step":"install","url":"https://github.com/apps/mira-alfonso/installations/new"},
+      {"event":"installed","slug":"mira-alfonso"},
+      {"event":"done","slug":"mira-alfonso","notices":true}
+    ]
+  },
+  {
+    "case": "organization",
+    "args": ["--agent","agent_ab64ea0873bbee0c","--org","acme","--json"],
+    "exit": 0,
+    "lines": [
+      {"event":"open","step":"create","url":"http://127.0.0.1:49152/start","sensitive":true},
+      {"event":"created","slug":"mira-alfonso","name":"mira-alfonso"},
+      {"event":"open","step":"install","url":"https://github.com/apps/mira-alfonso/installations/new"},
+      {"event":"installed","slug":"mira-alfonso"},
+      {"event":"done","slug":"mira-alfonso","notices":true}
+    ]
+  },
+  {
+    "case": "replaces-named-bot",
+    "args": ["--agent","agent_ab64ea0873bbee0c","--json"],
+    "exit": 0,
+    "lines": [
+      {"event":"open","step":"create","url":"http://127.0.0.1:49152/start","sensitive":true,"replaces":"fern-bot"},
+      {"event":"created","slug":"mira-alfonso","name":"mira-alfonso"},
+      {"event":"open","step":"install","url":"https://github.com/apps/mira-alfonso/installations/new"},
+      {"event":"installed","slug":"mira-alfonso"},
+      {"event":"done","slug":"mira-alfonso","notices":true}
+    ]
+  },
+  {
+    "case": "replaces-unnamed-bot",
+    "args": ["--agent","agent_ab64ea0873bbee0c","--json"],
+    "exit": 0,
+    "lines": [
+      {"event":"open","step":"create","url":"http://127.0.0.1:49152/start","sensitive":true,"replaces":true},
+      {"event":"created","slug":"mira-alfonso","name":"mira-alfonso"},
+      {"event":"open","step":"install","url":"https://github.com/apps/mira-alfonso/installations/new"},
+      {"event":"installed","slug":"mira-alfonso"},
+      {"event":"done","slug":"mira-alfonso","notices":true}
+    ]
+  },
+  {
+    "case": "notices-not-connected",
+    "args": ["--agent","agent_ab64ea0873bbee0c","--json"],
+    "exit": 0,
+    "lines": [
+      {"event":"open","step":"create","url":"http://127.0.0.1:49152/start","sensitive":true},
+      {"event":"created","slug":"mira-alfonso","name":"mira-alfonso"},
+      {"event":"open","step":"install","url":"https://github.com/apps/mira-alfonso/installations/new"},
+      {"event":"installed","slug":"mira-alfonso"},
+      {"event":"done","slug":"mira-alfonso","notices":false}
+    ]
+  },
+  {
+    "case": "notices-unknown",
+    "args": ["--agent","agent_ab64ea0873bbee0c","--json"],
+    "exit": 0,
+    "lines": [
+      {"event":"open","step":"create","url":"http://127.0.0.1:49152/start","sensitive":true},
+      {"event":"created","slug":"mira-alfonso","name":"mira-alfonso"},
+      {"event":"open","step":"install","url":"https://github.com/apps/mira-alfonso/installations/new"},
+      {"event":"installed","slug":"mira-alfonso"},
+      {"event":"done","slug":"mira-alfonso","notices":null}
+    ]
+  },
+  {
+    "case": "no-destination",
+    "args": ["--agent","agent_ab64ea0873bbee0c","--json"],
+    "exit": 0,
+    "lines": [
+      {"event":"open","step":"create","url":"http://127.0.0.1:49152/start","sensitive":true},
+      {"event":"created","slug":"mira-alfonso","name":"mira-alfonso"},
+      {"event":"open","step":"install","url":"https://github.com/apps/mira-alfonso/installations/new"},
+      {"event":"installed","slug":"mira-alfonso"},
+      {"event":"done","slug":"mira-alfonso","notices":null,"notice_issue":"no_relay"}
+    ]
+  },
+  {
+    "case": "saved-not-installed",
+    "args": ["--agent","agent_ab64ea0873bbee0c","--json"],
+    "exit": 0,
+    "lines": [
+      {"event":"open","step":"install","url":"https://github.com/apps/mira-alfonso/installations/new"},
+      {"event":"installed","slug":"mira-alfonso"},
+      {"event":"done","slug":"mira-alfonso","notices":null}
+    ]
+  },
+  {
+    "case": "saved-and-installed",
+    "args": ["--agent","agent_ab64ea0873bbee0c","--json"],
+    "exit": 0,
+    "lines": [
+      {"event":"installed","slug":"mira-alfonso"},
+      {"event":"done","slug":"mira-alfonso","notices":null}
+    ]
+  },
+  {
+    "case": "refused-other-computer",
+    "args": ["--agent","agent_ab64ea0873bbee0c","--json"],
+    "exit": 1,
+    "lines": [
+      {"event":"refused","code":"agent_held_elsewhere","message":"This Fonso lives on another computer. GitHub wasn't opened."}
+    ]
+  },
+  {
+    "case": "refused-check-declined",
+    "args": ["--agent","agent_ab64ea0873bbee0c","--json"],
+    "exit": 7,
+    "lines": [
+      {"event":"refused","code":"approval_declined","message":"The check that it's you was declined. GitHub wasn't opened."}
+    ]
+  },
+  {
+    "case": "refused-notices-full",
+    "args": ["--agent","agent_ab64ea0873bbee0c","--json"],
+    "exit": 1,
+    "lines": [
+      {"event":"refused","code":"relay_slot_limit","message":"This account has no room for the notices of another bot. GitHub wasn't opened."}
+    ]
+  },
+  {
+    "case": "refused-vault-not-running",
+    "args": ["--agent","agent_ab64ea0873bbee0c","--json"],
+    "exit": 1,
+    "lines": [
+      {"event":"refused","code":"vault_unavailable","message":"The vault didn't answer or can't work right now. GitHub wasn't opened."}
+    ]
+  },
+  {
+    "case": "refused-unlisted-reason",
+    "args": ["--agent","agent_ab64ea0873bbee0c","--json"],
+    "exit": 1,
+    "lines": [
+      {"event":"refused","code":"github_app_failed","message":"The bot couldn't be finished. GitHub wasn't opened."}
+    ]
+  },
+  {
+    "case": "create-not-finished",
+    "args": ["--agent","agent_ab64ea0873bbee0c","--json"],
+    "exit": 1,
+    "lines": [
+      {"event":"open","step":"create","url":"http://127.0.0.1:49152/start","sensitive":true},
+      {"event":"refused","code":"create_not_finished","message":"GitHub didn't send back a usable answer. The bot may exist at GitHub all the same. Check there before you start again."}
+    ]
+  },
+  {
+    "case": "code-refused",
+    "args": ["--agent","agent_ab64ea0873bbee0c","--json"],
+    "exit": 1,
+    "lines": [
+      {"event":"open","step":"create","url":"http://127.0.0.1:49152/start","sensitive":true},
+      {"event":"refused","code":"github_app_code_invalid","message":"GitHub didn't accept the code for the new bot. The bot may exist at GitHub all the same. Check there before you start again."}
+    ]
+  },
+  {
+    "case": "check-declined-after-github",
+    "args": ["--agent","agent_ab64ea0873bbee0c","--json"],
+    "exit": 7,
+    "lines": [
+      {"event":"open","step":"create","url":"http://127.0.0.1:49152/start","sensitive":true},
+      {"event":"refused","code":"approval_declined","message":"The check that it's you was declined. The bot may exist at GitHub all the same. Check there before you start again."}
+    ]
+  },
+  {
+    "case": "creation-unknown",
+    "args": ["--agent","agent_ab64ea0873bbee0c","--json"],
+    "exit": 1,
+    "lines": [
+      {"event":"open","step":"create","url":"http://127.0.0.1:49152/start","sensitive":true},
+      {"event":"refused","code":"github_app_conversion_unknown","message":"The answer about the new bot was lost or unclear. The bot may exist at GitHub all the same. Check there before you start again."}
+    ]
+  },
+  {
+    "case": "reply-lost-bot-saved",
+    "args": ["--agent","agent_ab64ea0873bbee0c","--json"],
+    "exit": 5,
+    "lines": [
+      {"event":"open","step":"create","url":"http://127.0.0.1:49152/start","sensitive":true},
+      {"event":"refused","code":"github_app_conversion_unknown","message":"The answer about the new bot was lost or unclear. The bot is saved here.","slug":"mira-alfonso"}
+    ]
+  },
+  {
+    "case": "reply-lost-bot-not-found",
+    "args": ["--agent","agent_ab64ea0873bbee0c","--json"],
+    "exit": 5,
+    "lines": [
+      {"event":"open","step":"create","url":"http://127.0.0.1:49152/start","sensitive":true},
+      {"event":"refused","code":"github_app_conversion_unknown","message":"The answer about the new bot was lost or unclear. The bot may exist at GitHub all the same. Check there before you start again."}
+    ]
+  },
+  {
+    "case": "bot-not-saved",
+    "args": ["--agent","agent_ab64ea0873bbee0c","--json"],
+    "exit": 1,
+    "lines": [
+      {"event":"open","step":"create","url":"http://127.0.0.1:49152/start","sensitive":true},
+      {"event":"refused","code":"github_app_unsaved","message":"The vault couldn't save the bot. The bot may exist at GitHub all the same. Check there before you start again.","slug":"mira-alfonso"}
+    ]
+  },
+  {
+    "case": "install-not-finished",
+    "args": ["--agent","agent_ab64ea0873bbee0c","--json"],
+    "exit": 1,
+    "lines": [
+      {"event":"open","step":"create","url":"http://127.0.0.1:49152/start","sensitive":true},
+      {"event":"created","slug":"mira-alfonso","name":"mira-alfonso"},
+      {"event":"open","step":"install","url":"https://github.com/apps/mira-alfonso/installations/new"},
+      {"event":"refused","code":"install_not_finished","message":"GitHub didn't confirm the installation in time. The bot is saved here.","slug":"mira-alfonso"}
+    ]
+  },
+  {
+    "case": "vault-restarting-during-install",
+    "args": ["--agent","agent_ab64ea0873bbee0c","--json"],
+    "exit": 3,
+    "lines": [
+      {"event":"open","step":"install","url":"https://github.com/apps/mira-alfonso/installations/new"},
+      {"event":"refused","code":"vault_unavailable","message":"The vault didn't answer or can't work right now. The bot is saved here.","slug":"mira-alfonso"}
+    ]
+  },
+  {
+    "case": "bot-removed-during-install",
+    "args": ["--agent","agent_ab64ea0873bbee0c","--json"],
+    "exit": 1,
+    "lines": [
+      {"event":"open","step":"install","url":"https://github.com/apps/mira-alfonso/installations/new"},
+      {"event":"refused","code":"not_found","message":"The vault no longer has this bot. Check GitHub before you start again."}
+    ]
+  },
+  {
+    "case": "identity-not-recorded",
+    "args": ["--agent","agent_ab64ea0873bbee0c","--json"],
+    "exit": 1,
+    "lines": [
+      {"event":"open","step":"create","url":"http://127.0.0.1:49152/start","sensitive":true},
+      {"event":"created","slug":"mira-alfonso","name":"mira-alfonso"},
+      {"event":"open","step":"install","url":"https://github.com/apps/mira-alfonso/installations/new"},
+      {"event":"installed","slug":"mira-alfonso"},
+      {"event":"refused","code":"github_identity_conflict","message":"This Fonso already has another GitHub identity. The bot is saved here and installed at GitHub.","slug":"mira-alfonso"}
+    ]
+  },
+  {
+    "case": "notices-not-registered",
+    "args": ["--agent","agent_ab64ea0873bbee0c","--json"],
+    "exit": 1,
+    "lines": [
+      {"event":"open","step":"create","url":"http://127.0.0.1:49152/start","sensitive":true},
+      {"event":"created","slug":"mira-alfonso","name":"mira-alfonso"},
+      {"event":"open","step":"install","url":"https://github.com/apps/mira-alfonso/installations/new"},
+      {"event":"installed","slug":"mira-alfonso"},
+      {"event":"refused","code":"relay_registration_failed","message":"GitHub's notices don't reach this bot. The bot is saved here and installed at GitHub.","slug":"mira-alfonso"}
+    ]
+  },
+  {
+    "case": "refused-invalid-request",
+    "args": ["--agent","agent_ab64ea0873bbee0c","--json","--no-relay"],
+    "exit": 1,
+    "lines": [
+      {"event":"refused","code":"invalid_params","message":"The request isn't valid. GitHub wasn't opened."}
+    ]
+  }
+]

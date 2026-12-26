@@ -22,12 +22,17 @@ use crate::{
     CliError, GlobalArgs,
 };
 
+#[path = "github_app_json.rs"]
+mod json_lines;
+
 // GitHub Docs, "Registering a GitHub App": names may have at most 34 characters.
 const MAX_APP_NAME_CHARS: usize = 34;
 const MAX_GITHUB_ORG_CHARS: usize = 39;
 const GITHUB_ORIGIN: &str = "https://github.com";
 const MANIFEST_APP_URL: &str = "https://cortexkit.io";
 const INSTALL_WAIT_LIMIT: Duration = Duration::from_secs(5 * 60);
+/// An app can wait in the background, so a person gets more time to choose repositories.
+const JSON_INSTALL_WAIT_LIMIT: Duration = Duration::from_secs(30 * 60);
 const INSTALL_POLL_INTERVAL: Duration = Duration::from_secs(5);
 
 struct CreateArgs {
@@ -36,6 +41,135 @@ struct CreateArgs {
     name: Option<String>,
     no_relay: bool,
     browser: BrowserAction,
+    json: bool,
+}
+
+impl CreateArgs {
+    fn install_wait_limit(&self) -> Duration {
+        if self.json {
+            JSON_INSTALL_WAIT_LIMIT
+        } else {
+            INSTALL_WAIT_LIMIT
+        }
+    }
+}
+
+/// Why the creation stopped. The code is for `--json`; the error has the terminal's
+/// sentence and the exit code of both. They are chosen together, where the step fails.
+#[derive(Debug)]
+struct Refused {
+    code: &'static str,
+    /// The slug of an App that GitHub made and the vault couldn't save.
+    unsaved: Option<String>,
+    error: Box<CliError>,
+}
+
+impl Refused {
+    /// A code that `--json` has no sentence for becomes the general one.
+    fn new(code: &str, error: CliError) -> Self {
+        Self {
+            code: json_lines::known_code(code),
+            unsaved: None,
+            error: Box::new(error),
+        }
+    }
+
+    fn map_error(self, change: impl FnOnce(CliError) -> CliError) -> Self {
+        Self {
+            error: Box::new(change(*self.error)),
+            ..self
+        }
+    }
+}
+
+impl From<Refused> for CliError {
+    fn from(refused: Refused) -> Self {
+        *refused.error
+    }
+}
+
+/// A step of the creation. The terminal and `--json` each have their own way to show it.
+enum Progress<'a> {
+    /// The new App takes the place of an earlier one. `None` if that one's recorded name is
+    /// no valid slug.
+    Replaces(Option<&'a str>),
+    WithoutRelay,
+    /// The loopback page that sends the person on to GitHub's form is ready.
+    OpenCreate(&'a str),
+    /// The vault already has this App.
+    AlreadySaved(&'a str),
+    Created {
+        slug: &'a str,
+        app_id: &'a str,
+        /// The name on GitHub's form. The person can change it there.
+        name: &'a str,
+    },
+    /// The App is saved, but no notice arrives. The text says so.
+    RelayNotRegistered(&'a str),
+    /// GitHub's install page of this App, built from its checked slug.
+    OpenInstall(&'a str),
+    Installed(&'a str),
+    IdentityRecorded,
+    Done {
+        slug: &'a str,
+        notices: Notices,
+    },
+}
+
+/// What is known about GitHub's notices when the creation ends.
+enum Notices {
+    /// The new App was made without a destination for them.
+    NoDestination,
+    /// Whether this computer has the connection that receives them, if the vault could say.
+    Connection(Option<bool>),
+    /// An App from an earlier run: the vault doesn't say whether its destination is registered.
+    Unknown,
+}
+
+fn show_in_terminal(
+    progress: Progress<'_>,
+    browser: BrowserAction,
+    present: &mut impl FnMut(BrowserAction, &str),
+    emit: &mut impl FnMut(&str),
+) {
+    match progress {
+        Progress::Replaces(old) => {
+            let old = old.unwrap_or("its earlier bot");
+            emit(&format!("The new bot takes the place of {old}."));
+        }
+        Progress::WithoutRelay => {
+            emit("Warning: this App has no relay; GitHub webhook events will not reach this vault.")
+        }
+        Progress::OpenCreate(start) => {
+            if browser != BrowserAction::Open {
+                emit(start);
+            }
+            present(browser, start);
+        }
+        Progress::AlreadySaved(_) => {}
+        Progress::Created { slug, app_id, .. } => {
+            emit(&format!("Slug: {slug}"));
+            emit(&format!("App id: {app_id}"));
+            emit("Service Connections can now get limited GitHub tokens for this bot.");
+        }
+        Progress::RelayNotRegistered(message) => emit(message),
+        Progress::OpenInstall(url) => {
+            emit(&format!("Install: {url}"));
+            emit("Choose \"Only select repositories\" when installing the App.");
+            present(browser, url);
+            emit("Waiting for GitHub to confirm the installation.");
+        }
+        Progress::Installed(slug) => emit(&format!("GitHub App {slug} is installed.")),
+        Progress::IdentityRecorded => emit("GitHub identity is recorded in Agents and Projects."),
+        Progress::Done { slug, notices } => {
+            if matches!(notices, Notices::Connection(Some(false))) {
+                emit(&format!(
+                    "GitHub's notices don't reach this computer yet, so {slug} won't see new comments."
+                ));
+                emit("Connect them once: ck account relay connect github-apps");
+            }
+        }
+    }
 }
 
 fn valid_name(name: &str) -> bool {
@@ -70,14 +204,14 @@ fn default_app_name(display_name: &str) -> Result<String, CliError> {
     Ok(format!("{}{suffix}", name.trim_end_matches('-')))
 }
 
-async fn agent_display_name(outbound: &OutboundClient, agent: &str) -> Result<String, CliError> {
+async fn agent_display_name(outbound: &OutboundClient, agent: &str) -> Result<String, Refused> {
     let call = |method, params| RouteCall {
         target: management_surface("entorhinal"),
         prelude: None,
         request: json!({"method": method, "params": params}),
     };
     let unavailable = || {
-        CliError::Io("Could not read Fonso names from Agents and Projects. Check that the module is running and re-run the command.".into())
+        Refused::new("identity_unavailable", CliError::Io("Could not read Fonso names from Agents and Projects. Check that the module is running and re-run the command.".into()))
     };
     let reply = outbound
         .call(
@@ -105,16 +239,23 @@ async fn agent_display_name(outbound: &OutboundClient, agent: &str) -> Result<St
         )
         .await
         .map_err(|_| unavailable())?;
-    Err(CliError::Io(
-        match reply["status"].as_str() {
-            Some("retired") => "The Fonso is retired. Use the ID of a live Fonso.",
-            Some("merged") => "The Fonso was merged. Use the ID of the surviving Fonso.",
-            Some("unknown") => "The Fonso ID is unknown. Check the ID and re-run the command.",
-            Some("live") => "The Fonso is not in the live list yet. Re-run the command.",
-            _ => return Err(unavailable()),
-        }
-        .into(),
-    ))
+    let (code, message) = match reply["status"].as_str() {
+        Some("retired") => ("gone", "The Fonso is retired. Use the ID of a live Fonso."),
+        Some("merged") => (
+            "gone",
+            "The Fonso was merged. Use the ID of the surviving Fonso.",
+        ),
+        Some("unknown") => (
+            "gone",
+            "The Fonso ID is unknown. Check the ID and re-run the command.",
+        ),
+        Some("live") => (
+            "identity_unavailable",
+            "The Fonso is not in the live list yet. Re-run the command.",
+        ),
+        _ => return Err(unavailable()),
+    };
+    Err(Refused::new(code, CliError::Io(message.into())))
 }
 
 fn valid_org(org: &str) -> bool {
@@ -123,7 +264,10 @@ fn valid_org(org: &str) -> bool {
 }
 
 const CREATE_VALUE_FLAGS: &[&str] = &["--agent", "--org", "--name", "--approve-on", "--browser"];
-const CREATE_SWITCHES: &[&str] = &["--no-relay", "--no-browser"];
+const JSON_FLAG: &str = "--json";
+const CREATE_SWITCHES: &[&str] = &["--no-relay", "--no-browser", JSON_FLAG];
+/// The flags of `create` that `--json` allows beside itself.
+const JSON_VALUE_FLAGS: &[&str] = &["--agent", "--org"];
 
 pub(crate) fn flag_spec(verb: &str) -> (&'static [&'static str], &'static [&'static str]) {
     match verb {
@@ -157,6 +301,10 @@ fn create_args(args: &[String]) -> Result<CreateArgs, CliError> {
             }
             _ => return Err(usage("unexpected argument for github-app create")),
         }
+    }
+    let json = switches.contains(JSON_FLAG);
+    if json && (switches.len() > 1 || values.keys().any(|flag| !JSON_VALUE_FLAGS.contains(flag))) {
+        return Err(usage("--json works only with --agent and --org"));
     }
     match values.get("--approve-on").copied() {
         None | Some("this") => {}
@@ -194,12 +342,33 @@ fn create_args(args: &[String]) -> Result<CreateArgs, CliError> {
         org: org.map(str::to_owned),
         name: name.map(str::to_owned),
         no_relay: switches.contains("--no-relay"),
-        browser: browser_login::browser_action(&browser_flags, ApproveOn::This)?,
+        browser: if json {
+            // The program that reads the lines opens the pages. Nobody is asked here.
+            BrowserAction::Show
+        } else {
+            browser_login::browser_action(&browser_flags, ApproveOn::This)?
+        },
+        json,
     })
 }
 
 fn usage(message: impl Into<String>) -> CliError {
     CliError::Usage(message.into())
+}
+
+fn wants_json(args: &[String]) -> bool {
+    args.iter().any(|arg| arg == JSON_FLAG)
+}
+
+/// A failure before the command itself starts, such as a vault folder that can't be used.
+/// `create --json` reports it on its one line; every other form keeps the error.
+pub(super) fn could_not_start(args: &[String], error: CliError) -> CliError {
+    match args.split_first() {
+        Some((verb, args)) if verb == "create" && wants_json(args) => {
+            json_lines::refuse(std::io::stdout(), Refused::new("vault_unavailable", error))
+        }
+        _ => error,
+    }
 }
 
 pub(super) fn cmd(global: &GlobalArgs, args: &[String]) -> Result<(), CliError> {
@@ -221,41 +390,55 @@ pub(super) fn cmd(global: &GlobalArgs, args: &[String]) -> Result<(), CliError> 
     let verb = verb.as_str();
     match verb {
         "create" => {
-            let args = create_args(args)?;
+            let args = match create_args(args) {
+                Err(error) if wants_json(args) => {
+                    let refused = Refused::new("invalid_params", error);
+                    return Err(json_lines::refuse(std::io::stdout(), refused));
+                }
+                args => args?,
+            };
             let config = crate::resolver_config(global);
             let mut resolved_key = None;
+            let display_name = |agent: &str| {
+                let Some(path) = &global.subc_conn else {
+                    return Err(Refused::new(
+                        "vault_unavailable",
+                        CliError::Io("Fonso lookup requires a running daemon.".into()),
+                    ));
+                };
+                let outbound = OutboundClient::new(path, None);
+                crate::tokio_block_on(agent_display_name(&outbound, agent))
+            };
+            let poll = |op: AdminOpBody, remaining: Duration| {
+                let Some(path) = &global.subc_conn else {
+                    return Some(RouteCommit::NoLiveModule(String::new()));
+                };
+                crate::tokio_block_on(async {
+                    tokio::time::timeout(
+                        remaining,
+                        admin_client::commit_async(
+                            &global.data_dir,
+                            path,
+                            &op,
+                            None,
+                            &mut resolved_key,
+                            |key_id| admin_client::resolve_signing_key(&config, key_id),
+                        ),
+                    )
+                    .await
+                    .ok()
+                })
+            };
+            let notices = || notices_reach_this_computer(commit(AdminOpBody::Status { v: 1 }));
+            if args.json {
+                let out = std::io::stdout();
+                return json_lines::run_create(&args, commit, display_name, poll, notices, out);
+            }
             run_create(
                 args,
                 commit,
-                |agent| {
-                    let Some(path) = &global.subc_conn else {
-                        return Err(CliError::Io(
-                            "Fonso lookup requires a running daemon.".into(),
-                        ));
-                    };
-                    let outbound = OutboundClient::new(path, None);
-                    crate::tokio_block_on(agent_display_name(&outbound, agent))
-                },
-                |op, remaining| {
-                    let Some(path) = &global.subc_conn else {
-                        return Some(RouteCommit::NoLiveModule(String::new()));
-                    };
-                    crate::tokio_block_on(async {
-                        tokio::time::timeout(
-                            remaining,
-                            admin_client::commit_async(
-                                &global.data_dir,
-                                path,
-                                &op,
-                                None,
-                                &mut resolved_key,
-                                |key_id| admin_client::resolve_signing_key(&config, key_id),
-                            ),
-                        )
-                        .await
-                        .ok()
-                    })
-                },
+                display_name,
+                poll,
                 browser_login::pasted_lines,
                 |action, url| {
                     browser_login::present(
@@ -265,7 +448,7 @@ pub(super) fn cmd(global: &GlobalArgs, args: &[String]) -> Result<(), CliError> 
                         browser_login::copy_link,
                     )
                 },
-                || notices_reach_this_computer(commit(AdminOpBody::Status { v: 1 })),
+                notices,
                 |line| println!("{line}"),
             )
         }
@@ -301,7 +484,7 @@ fn run_maintenance(
         }
     }))?;
     if result["slug"].as_str() != Some(slug) {
-        return Err(bad_reply());
+        return Err(bad_reply().into());
     }
     if rotate && result["repeated_put"].as_bool().ok_or_else(bad_reply)? {
         emit("Warning: the relay accepts the old secret for only 10 minutes from its first acceptance of the candidate.");
@@ -338,14 +521,40 @@ struct RelaySlot {
 #[allow(clippy::too_many_arguments)] // Each step outside this process is its own test seam.
 fn run_create(
     args: CreateArgs,
-    mut commit: impl FnMut(AdminOpBody) -> RouteCommit,
-    display_name: impl FnOnce(&str) -> Result<String, CliError>,
-    mut poll: impl FnMut(AdminOpBody, Duration) -> Option<RouteCommit>,
+    commit: impl FnMut(AdminOpBody) -> RouteCommit,
+    display_name: impl FnOnce(&str) -> Result<String, Refused>,
+    poll: impl FnMut(AdminOpBody, Duration) -> Option<RouteCommit>,
     pasted: impl FnOnce() -> browser_login::PastedLines,
     mut present: impl FnMut(BrowserAction, &str),
     notices: impl FnOnce() -> Option<bool>,
     mut emit: impl FnMut(&str),
 ) -> Result<(), CliError> {
+    create(
+        &args,
+        commit,
+        display_name,
+        poll,
+        pasted,
+        notices,
+        |progress| {
+            show_in_terminal(progress, args.browser, &mut present, &mut emit);
+            Ok(())
+        },
+    )
+    .map_err(CliError::from)
+}
+
+/// Create, install and record the App, or finish one that the vault already has. `tell`
+/// shows each step; its error ends the creation at once.
+fn create(
+    args: &CreateArgs,
+    mut commit: impl FnMut(AdminOpBody) -> RouteCommit,
+    display_name: impl FnOnce(&str) -> Result<String, Refused>,
+    mut poll: impl FnMut(AdminOpBody, Duration) -> Option<RouteCommit>,
+    pasted: impl FnOnce() -> browser_login::PastedLines,
+    notices: impl FnOnce() -> Option<bool>,
+    mut tell: impl FnMut(Progress<'_>) -> Result<(), Refused>,
+) -> Result<(), Refused> {
     let prepare = || AdminOpBody::GitHubAppManifestPrepare {
         v: 1,
         agent: args.agent.clone(),
@@ -362,34 +571,34 @@ fn run_create(
             if !valid_app_slug(slug) {
                 return Err(bad_reply());
             }
+            tell(Progress::AlreadySaved(slug))?;
             wait_for_install(
-                &args,
+                args,
                 slug,
                 matches!(prepared, Prepared::Pending { .. }),
                 &mut poll,
-                &mut present,
-                &mut emit,
-                INSTALL_WAIT_LIMIT,
+                &mut tell,
+                args.install_wait_limit(),
             )?;
-            if !args.no_relay {
-                report_missing_notices(slug, notices, emit);
-            }
-            return Ok(());
+            let notices = if args.no_relay || args.json {
+                Notices::Unknown
+            } else {
+                Notices::Connection(notices())
+            };
+            return tell(Progress::Done { slug, notices });
         }
     };
     let display = display_name(&args.agent)?;
     let name = match &args.name {
         Some(name) => name.clone(),
-        None => default_app_name(&display)?,
+        None => default_app_name(&display)
+            .map_err(|error| Refused::new(json_lines::UNNAMED_FAILURE, error))?,
     };
     if let Some(old) = replaces {
-        // Agents and Projects keeps this name as text, so print only a valid slug.
-        let old = if valid_app_slug(&old) {
-            &old
-        } else {
-            "its earlier bot"
-        };
-        emit(&format!("The new bot takes the place of {old}."));
+        // Agents and Projects keeps this name as text, so show only a valid slug.
+        tell(Progress::Replaces(
+            valid_app_slug(&old).then_some(old.as_str()),
+        ))?;
     }
     // GitHub makes the App as soon as the person confirms its form. A no after that would
     // leave an App there that nothing can use.
@@ -411,19 +620,21 @@ fn run_create(
     };
     let has_relay = relay.is_some();
     if !has_relay {
-        emit("Warning: this App has no relay; GitHub webhook events will not reach this vault.");
+        tell(Progress::WithoutRelay)?;
     }
 
-    let listener = ManifestListener::bind()
-        .ok_or_else(|| CliError::Io("Could not bind a loopback listener.".into()))?;
+    let not_ready =
+        |message: &str| Refused::new(json_lines::UNNAMED_FAILURE, CliError::Io(message.into()));
+    let listener =
+        ManifestListener::bind().ok_or_else(|| not_ready("Could not bind a loopback listener."))?;
     let start = listener
         .start_url()
-        .map_err(|_| CliError::Io("Could not read the loopback address.".into()))?;
+        .map_err(|_| not_ready("Could not read the loopback address."))?;
     let redirect = listener
         .redirect_url()
-        .map_err(|_| CliError::Io("Could not read the loopback address.".into()))?;
+        .map_err(|_| not_ready("Could not read the loopback address."))?;
     let state = generate_state()
-        .map_err(|_| CliError::Io("Could not generate a GitHub App callback state.".into()))?;
+        .map_err(|_| not_ready("Could not generate a GitHub App callback state."))?;
     let org_path = args
         .org
         .as_deref()
@@ -442,14 +653,18 @@ fn run_create(
         manifest["hook_attributes"] = json!({"url": relay.webhook_url, "active": true});
     }
     let callback = {
-        let _hidden = browser_login::HiddenPaste::begin()
-            .map_err(|error| CliError::Io(format!("hiding callback input: {error}")))?;
-        if args.browser != BrowserAction::Open {
-            emit(&start);
-        }
-        present(args.browser, &start);
+        // Nothing can be pasted with `--json`, so the terminal stays as it is.
+        let _hidden = if args.json {
+            None
+        } else {
+            Some(
+                browser_login::HiddenPaste::begin()
+                    .map_err(|error| not_ready(&format!("hiding callback input: {error}")))?,
+            )
+        };
+        tell(Progress::OpenCreate(&start))?;
         crate::tokio_block_on(listener.wait(&action, &manifest, &state, pasted()))
-            .map_err(|message| CliError::Io(message.into()))?
+            .map_err(|message| Refused::new("create_not_finished", CliError::Io(message.into())))?
     };
     let completion = commit(AdminOpBody::GitHubAppCreateComplete {
         v: 1,
@@ -462,12 +677,18 @@ fn run_create(
     // code and saved the App, so only the read-only agent check is safe here.
     if matches!(completion, RouteCommit::Indeterminate(_)) {
         let guidance = match result(commit(prepare())).ok().and_then(|reply| serde_json::from_value(reply).ok()) {
-            Some(Prepared::Pending { .. } | Prepared::Installed { .. }) => {
+            Some(Prepared::Pending { slug } | Prepared::Installed { slug }) => {
+                if valid_app_slug(&slug) {
+                    tell(Progress::AlreadySaved(&slug))?;
+                }
                 format!("The vault could not confirm whether this request attempted a write. An App is saved for this Fonso. Check GitHub and `ck auth list`, then re-run `ck auth github-app create --agent {}`.", args.agent)
             }
             _ => format!("github_app_conversion_unknown: The vault could not confirm whether it attempted a write. Check GitHub for the App named {name:?} and check `ck auth list` before starting again."),
         };
-        return Err(CliError::RouteIndeterminate(guidance));
+        return Err(Refused::new(
+            "github_app_conversion_unknown",
+            CliError::RouteIndeterminate(guidance),
+        ));
     }
     if let RouteCommit::Refused(message) = &completion {
         let guidance = match code(message) {
@@ -477,53 +698,72 @@ fn run_create(
             _ => None,
         };
         if let Some(guidance) = guidance {
-            return Err(CliError::RouteRefused(guidance));
+            return Err(Refused::new(
+                code(message),
+                CliError::RouteRefused(guidance),
+            ));
         }
     }
     let no_write =
         format!("No vault write was attempted. Check GitHub for the App named {name:?}.");
-    let reply = result(completion).map_err(|error| match error {
-        CliError::RouteRefused(reason) => CliError::RouteRefused(format!("{reason}. {no_write}")),
-        CliError::LocalFailure(reason) => CliError::LocalFailure(format!("{reason}. {no_write}")),
-        // The vault asked again, because the first yes ran out or the vault restarted.
-        error @ CliError::Approval(_) => error.with_hint(format!(
-            "The App isn't saved here. Delete the GitHub App named {name:?}, then run the \
-             command again."
-        )),
-        error => error,
+    let reply = result(completion).map_err(|refused| {
+        refused.map_error(|error| match error {
+            CliError::RouteRefused(reason) => {
+                CliError::RouteRefused(format!("{reason}. {no_write}"))
+            }
+            CliError::LocalFailure(reason) => {
+                CliError::LocalFailure(format!("{reason}. {no_write}"))
+            }
+            // The vault asked again, because the first yes ran out or the vault restarted.
+            error @ CliError::Approval(_) => error.with_hint(format!(
+                "The App isn't saved here. Delete the GitHub App named {name:?}, then run the \
+                 command again."
+            )),
+            error => error,
+        })
     })?;
-    let (slug, relay_warning) = report_creation(reply, &name, &mut emit)?;
+    let (slug, relay_warning) = report_creation(reply, &name, &mut tell)?;
     wait_for_install(
-        &args,
+        args,
         &slug,
         true,
         &mut poll,
-        &mut present,
-        &mut emit,
-        INSTALL_WAIT_LIMIT,
+        &mut tell,
+        args.install_wait_limit(),
     )?;
     if let Some(warning) = relay_warning {
-        return Err(CliError::Io(warning));
+        return Err(Refused::new(
+            "relay_registration_failed",
+            CliError::Io(warning),
+        ));
     }
-    // Without a relay slot the warning above already said that no notice arrives, and
-    // connecting this computer would not change it.
-    if has_relay {
-        report_missing_notices(&slug, notices, emit);
-    }
-    Ok(())
+    // Without a relay slot no notice arrives, and connecting this computer would not change it.
+    let notices = if has_relay {
+        Notices::Connection(notices())
+    } else {
+        Notices::NoDestination
+    };
+    tell(Progress::Done {
+        slug: &slug,
+        notices,
+    })
 }
 
 /// The id of the yes that the completion brings along, or `None` when it brings none: this
 /// safety level asks nobody, or an older vault asks only when the App is saved.
-fn approval_id(reply: RouteCommit) -> Result<Option<String>, CliError> {
+fn approval_id(reply: RouteCommit) -> Result<Option<String>, Refused> {
     if let RouteCommit::Refused(message) = &reply {
         if AdminRefusal::read(message).unknown_op() == Some("admin.github_app_create_approve") {
             return Ok(None);
         }
     }
-    let reply = result(reply).map_err(|error| match error {
-        error @ CliError::Approval(_) => error.with_hint("Nothing was created at GitHub.".into()),
-        error => error,
+    let reply = result(reply).map_err(|refused| {
+        refused.map_error(|error| match error {
+            error @ CliError::Approval(_) => {
+                error.with_hint("Nothing was created at GitHub.".into())
+            }
+            error => error,
+        })
     })?;
     match reply.get("approval_id") {
         Some(Value::Null) => Ok(None),
@@ -549,24 +789,11 @@ fn notices_reach_this_computer(status: RouteCommit) -> Option<bool> {
     )
 }
 
-fn report_missing_notices(
-    slug: &str,
-    notices: impl FnOnce() -> Option<bool>,
-    mut emit: impl FnMut(&str),
-) {
-    if notices() == Some(false) {
-        emit(&format!(
-            "GitHub's notices don't reach this computer yet, so {slug} won't see new comments."
-        ));
-        emit("Connect them once: ck account relay connect github-apps");
-    }
-}
-
 fn report_creation(
     reply: Value,
     name: &str,
-    mut emit: impl FnMut(&str),
-) -> Result<(String, Option<String>), CliError> {
+    tell: &mut impl FnMut(Progress<'_>) -> Result<(), Refused>,
+) -> Result<(String, Option<String>), Refused> {
     let slug = reply["slug"].as_str().filter(|slug| valid_app_slug(slug));
     let app_id = reply["app_id"].as_str().filter(|id| {
         id.parse::<u64>()
@@ -585,14 +812,20 @@ fn report_creation(
             }
             _ => "The vault did not report whether it attempted a write.",
         };
-        return Err(CliError::Io(format!(
-            "github_app_unsaved: {write} Delete the unsaved GitHub App {target}."
-        )));
+        return Err(Refused {
+            unsaved: slug.map(str::to_owned),
+            ..Refused::new(
+                "github_app_unsaved",
+                CliError::Io(format!(
+                    "github_app_unsaved: {write} Delete the unsaved GitHub App {target}."
+                )),
+            )
+        });
     }
     let invalid_completion = || {
-        CliError::Io(format!(
+        Refused::new("github_app_conversion_unknown", CliError::Io(format!(
         "The daemon did not confirm whether it attempted a write. Check `ck auth list` and check GitHub for the App named {name:?} before starting again."
-    ))
+    )))
     };
     if !matches!(outcome, Some("created" | "relay_registration_failed")) {
         return Err(invalid_completion());
@@ -606,9 +839,7 @@ fn report_creation(
     {
         return Err(invalid_completion());
     }
-    emit(&format!("Slug: {slug}"));
-    emit(&format!("App id: {app_id}"));
-    emit("Service Connections can now get limited GitHub tokens for this bot.");
+    tell(Progress::Created { slug, app_id, name })?;
     let relay_warning = if outcome == Some("relay_registration_failed") {
         let mut message = format!("relay_registration_failed: The App is saved (GitHub name {name:?}), but webhook events will not arrive without relay registration.");
         if reply["cause"].as_str() == Some("relay_unavailable") {
@@ -616,7 +847,7 @@ fn report_creation(
                 " Try `ck auth github-app relay-retry --slug {slug}`."
             ));
         }
-        emit(&message);
+        tell(Progress::RelayNotRegistered(&message))?;
         Some(message)
     } else {
         None
@@ -629,20 +860,16 @@ fn wait_for_install(
     slug: &str,
     mut show_install: bool,
     poll: &mut impl FnMut(AdminOpBody, Duration) -> Option<RouteCommit>,
-    present: &mut impl FnMut(BrowserAction, &str),
-    emit: &mut impl FnMut(&str),
+    tell: &mut impl FnMut(Progress<'_>) -> Result<(), Refused>,
     budget: Duration,
-) -> Result<(), CliError> {
+) -> Result<(), Refused> {
     let deadline = Instant::now() + budget;
     let mut showed_install = false;
     let rerun = format!("ck auth github-app create --agent {}", args.agent);
     loop {
         if show_install && !showed_install {
             let url = format!("{GITHUB_ORIGIN}/apps/{slug}/installations/new");
-            emit(&format!("Install: {url}"));
-            emit("Choose \"Only select repositories\" when installing the App.");
-            present(args.browser, &url);
-            emit("Waiting for GitHub to confirm the installation.");
+            tell(Progress::OpenInstall(&url))?;
             showed_install = true;
         }
         let Some(remaining) = remaining_install_time(deadline, Instant::now()) else {
@@ -657,18 +884,17 @@ fn wait_for_install(
         };
         let reply = match reply {
             RouteCommit::Indeterminate(_) => json!({"status": "retry"}),
-            reply => result(reply).map_err(|error| {
-                error.with_hint(format!("The App is saved. Re-run `{rerun}` to finish."))
+            reply => result(reply).map_err(|refused| {
+                refused.map_error(|error| {
+                    error.with_hint(format!("The App is saved. Re-run `{rerun}` to finish."))
+                })
             })?,
         };
         match reply["status"].as_str() {
             Some("installed") => {
-                emit(&format!("GitHub App {slug} is installed."));
+                tell(Progress::Installed(slug))?;
                 return match reply.get("identity_error") {
-                    Some(Value::Null) => {
-                        emit("GitHub identity is recorded in Agents and Projects.");
-                        Ok(())
-                    }
+                    Some(Value::Null) => tell(Progress::IdentityRecorded),
                     Some(Value::String(code)) => Err(identity_failure(code, &rerun)),
                     _ => Err(bad_reply()),
                 };
@@ -684,9 +910,9 @@ fn wait_for_install(
             INSTALL_POLL_INTERVAL.min(deadline.saturating_duration_since(Instant::now())),
         );
     }
-    Err(CliError::Io(format!(
+    Err(Refused::new("install_not_finished", CliError::Io(format!(
         "The App is saved and waiting for install. The running vault goes on looking for the installation for a week and then uses the bot by itself. Re-run `{rerun}` to check at once."
-    )))
+    ))))
 }
 
 fn remaining_install_time(deadline: Instant, now: Instant) -> Option<Duration> {
@@ -694,7 +920,7 @@ fn remaining_install_time(deadline: Instant, now: Instant) -> Option<Duration> {
     (!remaining.is_zero()).then_some(remaining)
 }
 
-fn identity_failure(code: &str, rerun: &str) -> CliError {
+fn identity_failure(code: &str, rerun: &str) -> Refused {
     let reason = match code {
         "gone" => "Agents and Projects says the Fonso is gone (retired or merged). Check the Fonso's status before retrying.",
         "github_identity_conflict" => "The Fonso already has a different GitHub identity. Nothing was overwritten. Resolve the conflict in Agents and Projects.",
@@ -708,34 +934,48 @@ fn identity_failure(code: &str, rerun: &str) -> CliError {
         "bot_user_unavailable" => "GitHub did not confirm the App's bot user. Check the App on GitHub before retrying.",
         _ => "Could not confirm the identity in Agents and Projects. Check that the module is reachable.",
     };
-    CliError::Io(format!(
-        "The App remains installed. {reason} To retry the identity write, re-run `{rerun}`."
-    ))
+    let code = match json_lines::known_code(code) {
+        json_lines::UNNAMED_FAILURE => "identity_unavailable",
+        known => known,
+    };
+    Refused::new(
+        code,
+        CliError::Io(format!(
+            "The App remains installed. {reason} To retry the identity write, re-run `{rerun}`."
+        )),
+    )
 }
 
 fn code(reason: &str) -> &str {
     reason.split_once('/').map_or("", |(code, _)| code)
 }
 
-fn bad_reply() -> CliError {
-    CliError::Io("The daemon returned an invalid GitHub App reply. Check `ck auth list`.".into())
+fn bad_reply() -> Refused {
+    Refused::new(
+        json_lines::UNNAMED_FAILURE,
+        CliError::Io(
+            "The daemon returned an invalid GitHub App reply. Check `ck auth list`.".into(),
+        ),
+    )
 }
 
-fn result(reply: RouteCommit) -> Result<Value, CliError> {
+fn result(reply: RouteCommit) -> Result<Value, Refused> {
+    let unavailable = |error| Err(Refused::new("vault_unavailable", error));
     match reply {
         RouteCommit::Committed(value) => Ok(value),
-        RouteCommit::NoLiveModule(_) => Err(CliError::LocalFailure("GitHub App commands require the running vault daemon on this computer".into())),
-        RouteCommit::VaultRestarting(message) => Err(CliError::VaultRestarting(message)),
-        RouteCommit::VaultClosed(message) => Err(CliError::VaultClosed(message)),
-        RouteCommit::LocalFailure(_) => Err(CliError::LocalFailure("could not authorize the GitHub App request; check the local vault key".into())),
-        RouteCommit::Indeterminate(_) => Err(CliError::RouteIndeterminate("The daemon did not confirm the GitHub App operation. Check the vault before repeating it.".into())),
+        RouteCommit::NoLiveModule(_) => unavailable(CliError::LocalFailure("GitHub App commands require the running vault daemon on this computer".into())),
+        RouteCommit::VaultRestarting(message) => unavailable(CliError::VaultRestarting(message)),
+        RouteCommit::VaultClosed(message) => unavailable(CliError::VaultClosed(message)),
+        RouteCommit::LocalFailure(_) => unavailable(CliError::LocalFailure("could not authorize the GitHub App request; check the local vault key".into())),
+        RouteCommit::Indeterminate(_) => unavailable(CliError::RouteIndeterminate("The daemon did not confirm the GitHub App operation. Check the vault before repeating it.".into())),
         // Relay and GitHub can return arbitrary text. Only render the daemon's
         // known codes, never raw refusal messages or transport errors.
         RouteCommit::Refused(message) => {
+            let code = code(&message);
             if let Some(error) = CliError::route_approval_refusal(&message) {
-                return Err(error);
+                return Err(Refused::new(code, error));
             }
-            Err(CliError::RouteRefused(match code(&message) {
+            Err(Refused::new(code, CliError::RouteRefused(match code {
             known @ ("agent_invalid" | "policy_unavailable"
                 | "invalid_params" | "not_found" | "github_app_inactive" | "github_app_no_relay"
                 | "relay_slot_limit" | "relay_unavailable" | "relay_unavailable_for_account"
@@ -755,7 +995,7 @@ fn result(reply: RouteCommit) -> Result<Value, CliError> {
             "github_app_rotation_pending" => "github_app_rotation_pending: Run `rotate-webhook-secret` for this App to resume rotation.".into(),
             "github_app_hook_update_failed" => "github_app_hook_update_failed: If the relay accepted the new secret, deliveries using the old secret stop about 10 minutes after acceptance. Rerun `rotate-webhook-secret` now to resume this rotation.".into(),
             _ => "the GitHub App operation was not admitted".into(),
-            }))
+            })))
         }
     }
 }
@@ -764,14 +1004,17 @@ pub(super) fn help(verb: &str) -> &'static str {
     match verb {
         "github-app create" => {
             "ck auth github-app create --agent <id> [--org <login>] [--name <name>]\n\
-            \x20 [--no-relay] [--browser open|copy|show] [--no-browser] [--approve-on this]\n\n\
+            \x20 [--no-relay] [--browser open|copy|show] [--no-browser] [--approve-on this]\n\
+            ck auth github-app create --agent <id> [--org <login>] --json\n\n\
             \x20 --agent <id>        registry ID of your Fonso\n\
             \x20 --org <login>       register the App in a GitHub organization\n\
             \x20 --name <name>       override the default <fonso-name>-alfonso\n\
             \x20 --no-relay          create without webhook relay delivery\n\
             \x20 --browser <action>  open, copy or show the create and install URLs\n\
             \x20 --no-browser        show the URL without opening a browser\n\
-            \x20 --approve-on this   approve on this computer (the only supported place)\n\n\
+            \x20 --approve-on this   approve on this computer (the only supported place)\n\
+            \x20 --json              print one JSON object per line for an app that opens\n\
+            \x20                     the links itself; only with --agent and --org\n\n\
             NOTES\n\
             Create a private GitHub App for a Fonso (your long-lived AI partner).\n\
             At the safety level Careful, the vault checks that it's you before GitHub\n\
@@ -787,7 +1030,11 @@ pub(super) fn help(verb: &str) -> &'static str {
             Re-run for the same Fonso to finish installation or retry the identity\n\
             write. No second App is created.\n\
             If the key of the Fonso's earlier bot is no longer in the vault, the new bot\n\
-            takes its place. The Fonso must live on this computer."
+            takes its place. The Fonso must live on this computer.\n\
+            With --json the command opens, copies and reads nothing. Each line has an\n\
+            \"event\": open, created, installed, then done or refused as the last one. It\n\
+            waits 30 minutes for the install, not 5. The create link is private: don't\n\
+            show it or save it."
         }
         "github-app relay-retry" => {
             "ck auth github-app relay-retry --slug <slug>\n\n\
@@ -1083,10 +1330,10 @@ mod tests {
             "created-app",
             true,
             &mut |_, _| panic!("poll after timeout"),
-            &mut |_, _| {},
-            &mut |_| {},
+            &mut |_| Ok(()),
             Duration::ZERO,
         )
+        .map_err(CliError::from)
         .unwrap_err();
         assert_eq!(error.exit_code(), std::process::ExitCode::from(1));
         let message = error.to_string();
@@ -1230,7 +1477,7 @@ mod tests {
 
     #[test]
     fn github_app_create_goes_on_without_an_early_yes_only_where_there_is_none() {
-        let early = |reply| approval_id(reply).map_err(|error| error.to_string());
+        let early = |reply| approval_id(reply).map_err(|error| CliError::from(error).to_string());
         assert_eq!(
             early(RouteCommit::Committed(json!({"approval_id": null}))),
             Ok(None)
@@ -1410,7 +1657,7 @@ mod tests {
             ("identity_unavailable", "module is reachable"),
         ] {
             let error = identity_failure(code, "ck auth github-app create --agent agent_x");
-            let message = error.to_string();
+            let message = CliError::from(error).to_string();
             assert!(message.contains("App remains installed") && message.contains(guidance));
             assert!(message.contains("retry the identity write"));
         }
@@ -1506,11 +1753,12 @@ mod tests {
                         .remove("policy_token_granted");
                 }
             }
-            let mut lines = Vec::new();
-            let error = report_creation(reply.clone(), NAME, |line| lines.push(line.to_owned()))
-                .unwrap_err();
+            let error = report_creation(reply.clone(), NAME, &mut |_| {
+                panic!("an unconfirmed creation must not be reported")
+            })
+            .map_err(CliError::from)
+            .unwrap_err();
             assert!(error.to_string().contains("did not confirm"));
-            assert!(lines.is_empty());
         }
     }
 
@@ -1639,6 +1887,7 @@ mod tests {
         let error = result(RouteCommit::Refused(
             "github_app_hook_update_failed/transient".into(),
         ))
+        .map_err(CliError::from)
         .unwrap_err()
         .to_string();
         assert!(error.contains("10 minutes"));

@@ -5469,6 +5469,59 @@ fn auth_events_merge_200_consecutive_failures_without_evicting_an_older_event() 
 }
 
 #[test]
+fn auth_events_by_last_seen_put_a_repeated_old_row_first() {
+    let (root, store) = tmp_store(64);
+    let path = root.join("store.db");
+    let failed = |id: &str, now: i64| {
+        store
+            .fenced_write(|tx| {
+                audit_store::append_secret_auth_event_at_tx(
+                    tx,
+                    id,
+                    &AuthObservation {
+                        kind: AuthEventKind::RefreshFailed.as_str(),
+                        provider_status: Some(503),
+                        detail: Some("status"),
+                        reporter_source: None,
+                        principal: None,
+                    },
+                    Some(1),
+                    false,
+                    now,
+                )
+            })
+            .unwrap()
+    };
+    let ids = |events: Vec<AuthEvent>| -> Vec<_> {
+        events
+            .into_iter()
+            .map(|event| (event.credential_id, event.repeat_count))
+            .collect()
+    };
+    failed("a", 1_000);
+    failed("b", 2_000);
+    failed("a", 3_000);
+    let newest = read_auth_events_by_last_seen_read_only(&path, 1).unwrap();
+    assert_eq!((newest[0].ts_ms, newest[0].last_seen_ms), (1_000, 3_000));
+    assert_eq!(ids(newest), [("a".to_owned(), 2)]);
+    // The other readers keep the order of insertion.
+    assert_eq!(
+        ids(read_auth_events_read_only(&path, 1).unwrap()),
+        [("b".to_owned(), 1)]
+    );
+    assert_eq!(
+        ids(store.recent_auth_events(1).unwrap()),
+        [("b".to_owned(), 1)]
+    );
+    // Of two rows seen at the same time, the one inserted later comes first.
+    failed("c", 3_000);
+    assert_eq!(
+        ids(read_auth_events_by_last_seen_read_only(&path, 2).unwrap()),
+        [("c".to_owned(), 1), ("a".to_owned(), 2)]
+    );
+}
+
+#[test]
 fn auth_events_merge_only_consecutive_identical_rows() {
     let (_root, store) = tmp_store(64);
     for status in [401, 403, 401, 403, 403, 401] {
@@ -5542,6 +5595,12 @@ fn auth_events_migration_backfills_repeats_and_still_refuses_a_newer_store() {
         .map(|e| (e.repeat_count, e.ts_ms, e.last_seen_ms))
         .collect();
     assert_eq!(legacy, [(1, 456, 456), (1, 123, 123)]);
+    let by_last_seen: Vec<_> = read_auth_events_by_last_seen_read_only(&path, 5)
+        .unwrap()
+        .iter()
+        .map(|e| e.last_seen_ms)
+        .collect();
+    assert_eq!(by_last_seen, [456, 123]);
     EncryptedStore::migrate(&store).unwrap();
     let rows = store
         .with_conn(|c| {

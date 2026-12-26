@@ -52,6 +52,28 @@ const FAILURE: &str =
     "1000, 1000, 1, 'apikey:one', 'refresh_failed', 'status', 0, NULL, NULL";
 
 #[test]
+fn a_repeated_event_comes_before_a_newer_row_that_was_seen_earlier() {
+    let vault = vault_with(
+        "events-order",
+        &[
+            "1000, 3000, 2, 'apikey:again', 'refresh_failed', 'status', 0, NULL, NULL",
+            "2000, 2000, 1, 'apikey:once', 'refresh_failed', 'status', 0, NULL, NULL",
+        ],
+    );
+    let text = shown(&vault, "1");
+    assert!(!text.contains("apikey:once"), "{text}");
+    let row = text
+        .lines()
+        .find(|line| line.contains("apikey:again"))
+        .unwrap();
+    assert!(row.starts_with("1970-01-01 00:00:03  "), "{row}");
+    assert!(
+        row.ends_with("(2 times, 1970-01-01 00:00:01 to 1970-01-01 00:00:03)"),
+        "{row}"
+    );
+}
+
+#[test]
 fn a_limit_of_zero_is_refused_and_only_an_empty_table_is_called_empty() {
     let vault = vault_with("events-limit", &[FAILURE]);
     let refused = vault.run(&["events", "--limit", "0"]);

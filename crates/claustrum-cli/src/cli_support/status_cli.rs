@@ -780,7 +780,7 @@ pub(super) fn cmd_events(global: &GlobalArgs, args: &[String]) -> Result<(), Cli
         )));
     }
 
-    let events = match credentials_core::store::read_auth_events_read_only(&db, limit) {
+    let events = match credentials_core::store::read_auth_events_by_last_seen_read_only(&db, limit) {
         Ok(events) => events,
         // The table is absent, not empty: this store predates the migration that adds
         // it. Distinguished because "no events" would claim nothing has gone wrong,
@@ -847,7 +847,7 @@ pub(super) fn cmd_events(global: &GlobalArgs, args: &[String]) -> Result<(), Cli
     );
     let mut rows: Vec<EventRow> = Vec::with_capacity(events.len());
     for e in &events {
-        let when = format_ts_ms(e.ts_ms);
+        let when = format_ts_ms(e.last_seen_ms);
         let what = match (e.provider_status, e.detail.as_deref()) {
             (Some(s), Some(d)) => format!("{s} {d}"),
             (Some(s), None) => s.to_string(),
@@ -872,9 +872,9 @@ pub(super) fn cmd_events(global: &GlobalArgs, args: &[String]) -> Result<(), Cli
             .unwrap_or_default();
         let repeats = if e.repeat_count > 1 {
             format!(
-                " ({} times, {when} to {})",
+                " ({} times, {} to {when})",
                 e.repeat_count,
-                format_ts_ms(e.last_seen_ms)
+                format_ts_ms(e.ts_ms)
             )
         } else {
             String::new()

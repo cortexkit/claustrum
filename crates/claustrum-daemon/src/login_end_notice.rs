@@ -8,7 +8,6 @@ use std::time::Duration;
 use credentials_core::health::{is_claude, token_end_words_utc};
 use credentials_core::store::{EncryptedStore, RecordState};
 use serde_json::{json, Value};
-use sha2::{Digest, Sha256};
 
 use crate::federation::{management_surface, OutboundClient, OutboundError, RouteCall};
 
@@ -78,8 +77,8 @@ fn wanted(logins: &[Login], now_ms: i64) -> BTreeMap<String, (Notice, &'static s
 
 /// A key takes fewer characters than an id does.
 fn notice_key(id: &str) -> String {
-    let digest = Sha256::digest(id.as_bytes());
-    let hex: String = digest[..16]
+    let digest = ring::digest::digest(&ring::digest::SHA256, id.as_bytes());
+    let hex: String = digest.as_ref()[..16]
         .iter()
         .map(|byte| format!("{byte:02x}"))
         .collect();
@@ -144,7 +143,7 @@ pub(crate) async fn run(store: Arc<EncryptedStore>, client: OutboundClient) {
                         ends_at_ms: meta.token_ends_at_ms,
                     })
                     .collect();
-                let now = credentials_core::store::now_ms();
+                let now = chrono::Utc::now().timestamp_millis();
                 look(&logins, now, &client, &mut said).await
             }
             _ => LOOK_INTERVAL,

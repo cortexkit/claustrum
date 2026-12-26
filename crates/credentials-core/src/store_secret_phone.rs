@@ -498,7 +498,7 @@ impl EncryptedStore {
     }
 
     /// Add `sync`, and `sync_conflict` while the values differ, to each listed secret that
-    /// has live sync items. A caller that can change a synced secret sends the listed set
+    /// has live sync items. A device that changes a synced secret sends the listed set
     /// back as the versions the person reviewed. Also list the secrets for local programs
     /// that belong to other computers.
     fn attach_secret_sync(
@@ -519,9 +519,7 @@ impl EncryptedStore {
         }
         let elsewhere = sync::elsewhere_from_snapshot(tx, &self.key)?;
         if !elsewhere.is_empty() {
-            let listed = reply["other_computers"].take();
-            reply["other_computers"] =
-                fleet_listing::with_other_computers_secrets(listed, elsewhere, page);
+            reply["programs_elsewhere"] = json!(fleet_listing::programs_elsewhere(elsewhere, page));
         }
         Ok(())
     }
@@ -781,11 +779,7 @@ impl EncryptedStore {
                 PhoneOperation::ConnectedProviders(catalog, providers, resources) => self.connected_catalog_entries_conn(tx, *catalog, providers, resources.as_deref().unwrap_or_default()).map(|ids| Ok(json!(ids))),
                 PhoneOperation::List => {
                     let mut reply = self.secret_list_tx(tx, op_now, page)?;
-                    // Only a phone can change a synced secret on this route; a paired
-                    // desktop app's reply stays without the set.
-                    if device.class == ApproverClass::Phone {
-                        self.attach_secret_sync(tx, page, &mut reply)?;
-                    }
+                    self.attach_secret_sync(tx, page, &mut reply)?;
                     Ok(Ok(reply))
                 }
                 // A list names its signer by the key's own fingerprint. Before the switch to fleet

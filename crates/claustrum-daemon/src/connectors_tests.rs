@@ -2599,6 +2599,13 @@ mod connectors_contract {
             ),
             (
                 Some(reserved("callosum")),
+                "fed-app:11111111111111111111111111111111",
+                None,
+                BindScope::Plain,
+                "phone",
+            ),
+            (
+                Some(reserved("callosum")),
                 "fed-phone:11111111111111111111111111111111",
                 None,
                 BindScope::Federated,
@@ -2725,7 +2732,7 @@ mod connectors_contract {
                 }
             }
         }
-        assert_eq!(cells, 378);
+        assert_eq!(cells, 396);
     }
 
     #[tokio::test]

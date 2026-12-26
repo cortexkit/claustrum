@@ -2,9 +2,13 @@
 
 On the computer, a person can keep a saved key or a Fonso's secret "on this computer
 only", or share it with their other computers again. These samples show the paired phone
-doing the same. The tag for this set is `manage-this-computer-only-v1`. The phone apps
+doing the same. The tag for this set is `manage-this-computer-only-v1.1`. It differs from
+`manage-this-computer-only-v1` in the titles and descriptions, which no longer say "phone",
+in the caller of `not_found.caller`, and in `sync_not_ready`, which now says which setting is
+off. The phone apps
 read the requests, replies and refusals, and Connected Devices reads the manifest entries
-and titles. The rules are in
+and titles. The desktop app on another paired computer sends the same requests, see
+[`manage-desktop-v1`](../manage-desktop-v1/README.md). The rules are in
 [the wire contract](../../../../../docs/wire-contract-v1.md#phone-changes-manage).
 
 There are two operations, and both work the same way:
@@ -72,7 +76,7 @@ vault answers success without asking and changes nothing.
 | `approval_unavailable` | `approval_unavailable` | nobody answered in time |
 | `store_error` | `store_error` | the confirmation service refused the vault's question |
 | `sync_not_ready` | `sync_not_ready` | sharing while sync is off on this computer. `reason` and `message` say which setting is off. Keeping never gets this. |
-| `not_found.caller` | `not_found` | the caller is paired but isn't a phone |
+| `not_found.caller` | `not_found` | the caller is the vault of a paired computer, not a phone or a desktop app |
 | `pairing_unavailable`, `phone_not_registered`, `phone_not_attested` | as named | the phone's pairing can't be read, is missing, or its app isn't a released build |
 
 These two operations never answer `this_computer_only_synced` or `this_computer_only_busy`,
@@ -91,7 +95,7 @@ A test compares the samples with what the handler answers now and checks `SHA256
 which covers this file too. Make both files again from the handler, never by hand:
 
 ```sh
-CK_EMIT_SECRET_VECTORS=1 cargo test --locked -p credentials-module \
-  --features credentials-core/test-support --bin ck-claustrum \
+CK_EMIT_SECRET_VECTORS=1 cargo test --locked -p claustrum-daemon \
+  --features credentials-core/test-support --lib \
   this_computer_only_phone_samples_are_producer_generated_and_pinned
 ```

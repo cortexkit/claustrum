@@ -590,6 +590,21 @@ impl EncryptedStore {
         Ok(saved)
     }
 
+    /// Whether `id` already has exactly this charge setting, so that setting it would write
+    /// nothing.
+    pub(crate) fn has_charge_setting(
+        &self,
+        id: &str,
+        basis: Option<ChargeBasis>,
+        allowance: Option<&ChargeAllowance>,
+    ) -> Result<bool, StoreOpError> {
+        let stored = self.store.with_read(|conn| sync_charge_setting(conn, id))?;
+        let (stored_basis, stored_allowance) = stored.map_or((None, None), |stored| {
+            (Some(stored.basis), stored.allowance)
+        });
+        Ok(stored_basis == basis && stored_allowance.as_ref() == allowance)
+    }
+
     pub(crate) fn set_charge_basis_approved(
         &self,
         id: &str,

@@ -344,52 +344,52 @@
   },
   "manifest": [
     {
-      "description": "Sign out of a sign-in held on this computer, after the phone confirms.",
+      "description": "Sign out of a sign-in held on this computer, after the device confirms.",
       "kind": "mutate",
       "name": "manage.logout",
-      "title": "Sign out from the phone"
+      "title": "Sign out of a sign-in"
     },
     {
-      "description": "Delete a sign-in or key from this vault, after the phone confirms.",
+      "description": "Delete a sign-in or key from this vault, after the device confirms.",
       "kind": "mutate",
       "name": "manage.remove",
-      "title": "Remove a sign-in or key from the phone"
+      "title": "Remove a sign-in or key"
     },
     {
-      "description": "Turn a signed-out sign-in back on, after the phone confirms.",
+      "description": "Turn a signed-out sign-in back on, after the device confirms.",
       "kind": "mutate",
       "name": "manage.reactivate",
-      "title": "Turn a sign-in back on from the phone"
+      "title": "Turn a sign-in back on"
     },
     {
-      "description": "Set or clear the plan label of a sign-in or key from the phone.",
+      "description": "Set or clear the plan label of a sign-in or key from a paired device.",
       "kind": "mutate",
       "name": "manage.set_plan",
-      "title": "Set a plan from the phone"
+      "title": "Set a plan"
     },
     {
-      "description": "Set how a saved key is charged from the phone.",
+      "description": "Set how a saved key is charged from a paired device.",
       "kind": "mutate",
       "name": "manage.set_charge_basis",
-      "title": "Set how a key is charged from the phone"
+      "title": "Set how a key is charged"
     },
     {
-      "description": "Clear a sign-in problem, after the phone confirms.",
+      "description": "Clear a sign-in problem, after the device confirms.",
       "kind": "mutate",
       "name": "manage.clear_condition",
-      "title": "Clear a sign-in problem from the phone"
+      "title": "Clear a sign-in problem"
     },
     {
-      "description": "Remove a permission to use a sign-in or key, after the phone confirms.",
+      "description": "Remove a permission to use a sign-in or key, after the device confirms.",
       "kind": "mutate",
       "name": "manage.revoke_grant",
-      "title": "Remove access from the phone"
+      "title": "Remove access to a sign-in or key"
     },
     {
-      "description": "Keep one version of a synced key, after the phone confirms.",
+      "description": "Keep one version of a synced key, after the device confirms.",
       "kind": "mutate",
       "name": "manage.sync_resolve",
-      "title": "Keep one synced key copy from the phone"
+      "title": "Keep one synced key copy"
     }
   ],
   "ops": {
@@ -522,7 +522,7 @@
           }
         },
         "not_found.caller": {
-          "given": "A fed-app: approver is paired like a phone but is not a phone.",
+          "given": "A paired computer's vault (fed-computer:) asks, not a phone or desktop app.",
           "reply": {
             "body": {
               "result": {
@@ -836,7 +836,7 @@
           }
         },
         "not_found.caller": {
-          "given": "A fed-app: approver is paired like a phone but is not a phone.",
+          "given": "A paired computer's vault (fed-computer:) asks, not a phone or desktop app.",
           "reply": {
             "body": {
               "result": {
@@ -1152,7 +1152,7 @@
           }
         },
         "not_found.caller": {
-          "given": "A fed-app: approver is paired like a phone but is not a phone.",
+          "given": "A paired computer's vault (fed-computer:) asks, not a phone or desktop app.",
           "reply": {
             "body": {
               "result": {
@@ -1465,7 +1465,7 @@
           }
         },
         "not_found.caller": {
-          "given": "A fed-app: approver is paired like a phone but is not a phone.",
+          "given": "A paired computer's vault (fed-computer:) asks, not a phone or desktop app.",
           "reply": {
             "body": {
               "result": {
@@ -1852,7 +1852,7 @@
           }
         },
         "not_found.caller": {
-          "given": "A fed-app: approver is paired like a phone but is not a phone.",
+          "given": "A paired computer's vault (fed-computer:) asks, not a phone or desktop app.",
           "reply": {
             "body": {
               "result": {
@@ -2119,7 +2119,7 @@
           }
         },
         "not_found.caller": {
-          "given": "A fed-app: approver is paired like a phone but is not a phone.",
+          "given": "A paired computer's vault (fed-computer:) asks, not a phone or desktop app.",
           "reply": {
             "body": {
               "result": {
@@ -2546,7 +2546,7 @@
           }
         },
         "not_found.caller": {
-          "given": "A fed-app: approver is paired like a phone but is not a phone.",
+          "given": "A paired computer's vault (fed-computer:) asks, not a phone or desktop app.",
           "reply": {
             "body": {
               "result": {
@@ -2922,7 +2922,7 @@
           }
         },
         "not_found.caller": {
-          "given": "A fed-app: approver is paired like a phone but is not a phone.",
+          "given": "A paired computer's vault (fed-computer:) asks, not a phone or desktop app.",
           "reply": {
             "body": {
               "result": {
@@ -3244,7 +3244,28 @@
       }
     },
     "fed_app": {
-      "given": "A fed-app: approver route.",
+      "given": "A paired desktop app's route (fed-app:) on a daemon with no Callosum client.",
+      "reply": {
+        "body": {
+          "result": {
+            "error": {
+              "class": "transient",
+              "code": "pairing_unavailable"
+            }
+          }
+        },
+        "frame": "Response"
+      },
+      "request": {
+        "method": "manage.logout",
+        "params": {
+          "id": "apikey:manage-absent",
+          "incarnation": "00000000000000000000000000000000"
+        }
+      }
+    },
+    "fed_computer": {
+      "given": "A paired computer's vault route (fed-computer:).",
       "reply": {
         "body": {
           "result": {

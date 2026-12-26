@@ -3413,9 +3413,7 @@ fn apply_op(
             items,
             ..
         } => {
-            let since_ms = since_ms
-                .map(|value| value.as_u64().ok_or(StoreOpError::InvalidPlanTier))
-                .transpose()?;
+            let since_ms = plan_since_ms(since_ms.as_ref())?;
             let resulting = store.set_plan_since_reviewed(
                 &credential_id,
                 plan_tier.as_deref(),
@@ -3424,7 +3422,7 @@ fn apply_op(
                 crate::store::SyncChangeReview::Person(items.as_deref()),
                 fence,
             )?;
-            Ok(serde_json::json!({ "plan_tier": resulting }))
+            Ok(plan_reply(resulting.as_deref()))
         }
         AdminOpBody::SetChargeBasis {
             credential_id,
@@ -3444,12 +3442,7 @@ fn apply_op(
                     fence,
                 ),
             )?;
-            let mut reply = serde_json::json!({ "charge_basis": charge_basis });
-            if let Some(allowance) = allowance {
-                reply["allowance"] =
-                    serde_json::to_value(allowance).expect("serialize allowance strings");
-            }
-            Ok(reply)
+            Ok(charge_basis_reply(charge_basis, allowance.as_ref()))
         }
         AdminOpBody::ClearCondition { credential_id, .. } => {
             let cleared = store.clear_condition_fenced(
@@ -3817,6 +3810,61 @@ pub const FEDERATION_REQUIRES_DAEMON: &str = "federation_requires_daemon";
 
 /// The refusal code for minting a capability handle on a remote record.
 pub const REMOTE_RECORD_CODE: &str = "remote_record";
+
+fn plan_since_ms(since_ms: Option<&serde_json::Value>) -> Result<Option<u64>, StoreOpError> {
+    since_ms
+        .map(|value| value.as_u64().ok_or(StoreOpError::InvalidPlanTier))
+        .transpose()
+}
+
+fn plan_reply(plan_tier: Option<&str>) -> serde_json::Value {
+    serde_json::json!({ "plan_tier": plan_tier })
+}
+
+fn charge_basis_reply(
+    charge_basis: Option<ChargeBasis>,
+    allowance: Option<&ChargeAllowance>,
+) -> serde_json::Value {
+    let mut reply = serde_json::json!({ "charge_basis": charge_basis });
+    if let Some(allowance) = allowance {
+        reply["allowance"] = serde_json::to_value(allowance).expect("serialize allowance strings");
+    }
+    reply
+}
+
+/// The reply that [`apply`] gives to a plan or charge label the row already has. `None` for a
+/// label that would change the row, and for every other operation. It only reads, so a caller
+/// can answer without asking a person first.
+pub fn unchanged_label_reply(
+    store: &EncryptedStore,
+    op: &AdminOpBody,
+) -> Result<Option<serde_json::Value>, StoreOpError> {
+    match op {
+        AdminOpBody::SetPlan {
+            credential_id,
+            plan_tier,
+            since_ms,
+            ..
+        } => {
+            let since_ms = plan_since_ms(since_ms.as_ref())?;
+            let tier = plan_tier.as_deref();
+            Ok(store
+                .has_plan(credential_id, tier, since_ms)?
+                .then(|| plan_reply(tier)))
+        }
+        AdminOpBody::SetChargeBasis {
+            credential_id,
+            charge_basis,
+            ..
+        } => {
+            let allowance = op.charge_allowance()?;
+            Ok(store
+                .has_charge_setting(credential_id, *charge_basis, allowance.as_ref())?
+                .then(|| charge_basis_reply(*charge_basis, allowance.as_ref())))
+        }
+        _ => Ok(None),
+    }
+}
 
 fn requires_daemon_refusal(op: &AdminOpBody) -> StoreOpError {
     StoreOpError::Encode(format!(

@@ -1,6 +1,7 @@
 //! `manage.*` on a phone route: admission order, guards, the phone's confirmation at
 //! each safety level, and summaries. The phone's answer comes from the vault's
-//! `operator.confirm` stand-in, which records every request the vault sends.
+//! `operator.confirm` stand-in, which records every request the vault sends. What differs
+//! on a paired desktop app's route is in `manage_desktop_tests.rs`.
 
 use super::*;
 use crate::operator_confirmation::{confirmed, refused, StandIn};
@@ -25,6 +26,9 @@ mod sync_fixture;
 
 #[path = "../../credentials-module/tests/support/manage_phone_samples.rs"]
 mod samples;
+
+#[path = "manage_desktop_tests.rs"]
+mod desktop;
 
 const PHONE: &str = "11111111111111111111111111111111";
 const CHANNEL: u16 = 9;
@@ -203,6 +207,7 @@ async fn call_with(
         channel: CHANNEL,
         epoch: EPOCH,
         epochs: &rig.epochs,
+        class: phone.class,
     };
     let deadline = tokio::time::Instant::now() + crate::secret_phone::PHONE_OP_DEADLINE;
     let roster = (std::future::ready(roster), deadline);
@@ -452,9 +457,12 @@ fn the_operation_names_are_declared_mutations_with_titles() {
         assert!(manifest.contains(title), "{name}");
     }
     let capabilities = crate::manifest("claustrum", None).capabilities.unwrap();
-    assert!(capabilities
-        .provides
-        .contains(&"manage-this-computer-only/v1".to_owned()));
+    for capability in ["manage-this-computer-only/v1", "manage-desktop/v1"] {
+        assert!(
+            capabilities.provides.contains(&capability.to_owned()),
+            "{capability}"
+        );
+    }
 }
 
 /// Each check answers before the later ones run, and none of them prompts or writes.
@@ -464,8 +472,8 @@ async fn refusals_follow_the_evaluation_order_and_change_nothing() {
     let incarnation = key(&rig.store);
     let good = json!({"id":ID,"incarnation":incarnation});
     let before = audit_len(&rig.store);
-    let app = PhoneCaller {
-        class: ApproverClass::App,
+    let unmarked = PhoneCaller {
+        peer_build: None,
         ..phone()
     };
     let development = PhoneCaller {
@@ -476,7 +484,6 @@ async fn refusals_follow_the_evaluation_order_and_change_nothing() {
     let unpaired = || Ok(json!({"devices":[]}));
     for op in OPS {
         let cases = [
-            (&app, unavailable(), json!("not an object"), "not_found"),
             (
                 &development,
                 unavailable(),
@@ -485,6 +492,7 @@ async fn refusals_follow_the_evaluation_order_and_change_nothing() {
             ),
             (&development, unpaired(), json!({}), "phone_not_registered"),
             (&development, Ok(roster()), json!({}), "phone_not_attested"),
+            (&unmarked, Ok(roster()), json!({}), "phone_not_attested"),
         ];
         for (caller, roster, params, expected) in cases {
             let reply = call_as(&rig, caller, roster, op, params).await.unwrap();
@@ -496,6 +504,7 @@ async fn refusals_follow_the_evaluation_order_and_change_nothing() {
         channel: CHANNEL,
         epoch: EPOCH,
         epochs: &rig.epochs,
+        class: ApproverClass::Phone,
     };
     let late = (std::future::pending(), tokio::time::Instant::now());
     let names = (

@@ -177,7 +177,7 @@ impl Vault {
     fn elsewhere(&self) -> Vec<(String, String)> {
         let list = self.list();
         let text = |value: &Value| value.as_str().unwrap().to_owned();
-        list.get("other_computers")
+        list.get("programs_elsewhere")
             .and_then(Value::as_array)
             .into_iter()
             .flatten()
@@ -192,7 +192,7 @@ impl Vault {
     }
 
     fn copy(&self) -> Value {
-        self.list()["other_computers"][0]["secrets"][0].clone()
+        self.list()["programs_elsewhere"][0]["secrets"][0].clone()
     }
 
     fn copy_items(&self) -> Vec<SyncResolveCandidate> {
@@ -342,6 +342,35 @@ fn each_computer_keeps_its_own_password_of_the_same_name() {
         assert_eq!(vault.ask("sudo").unwrap().as_deref(), Some(password));
         assert!(vault.store.active_sync_conditions().unwrap().is_empty());
     }
+}
+
+/// Released apps draw a card for every computer in `other_computers`, so a password without a
+/// permission must not put one there.
+#[test]
+fn a_password_without_a_permission_adds_nothing_to_other_computers() {
+    let (a, b) = pair("no-card");
+    a.put("sudo", "password of a");
+    a.send(&b).unwrap();
+    let before = b.list();
+    b.store
+        .fenced_write(|tx| tx.execute("UPDATE secret_permission_state SET mode = 'fleet'", []))
+        .unwrap();
+    let after = b.list();
+    assert_eq!(after["mode"], "fleet");
+    for list in [&before, &after] {
+        assert!(list.get("other_computers").is_none(), "{list}");
+        let elsewhere = &list["programs_elsewhere"];
+        assert_eq!(elsewhere.as_array().unwrap().len(), 1, "{list}");
+        assert_eq!(elsewhere[0]["computer"], computer(A));
+        let entry = elsewhere[0]["secrets"][0].as_object().unwrap();
+        let mut members: Vec<_> = entry.keys().map(String::as_str).collect();
+        members.sort_unstable();
+        assert_eq!(
+            members,
+            ["kind", "name", "program", "sync", "targets", "use"]
+        );
+    }
+    assert_eq!(before["programs_elsewhere"], after["programs_elsewhere"]);
 }
 
 /// The samples that the apps read. They are made by the vault, never by hand.

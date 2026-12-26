@@ -109,24 +109,15 @@ pub(super) fn fleet_list(
     Ok(reply)
 }
 
-/// Add the secrets for local programs that belong to other computers to `listed`, the
-/// `other_computers` array or `null`. This vault holds these copies itself, so their `sync`
-/// is what a change of them here has to name, whatever that computer reported.
-pub(super) fn with_other_computers_secrets(
-    listed: Value,
+/// The `programs_elsewhere` entries: the secrets for local programs that belong to other
+/// computers, by computer and then by name. This vault holds these copies itself, so their
+/// `sync` is what a change of them here has to name, whatever that computer reported. Their
+/// permissions, if this vault knows any, stand in `other_computers`.
+pub(super) fn programs_elsewhere(
     secrets: Vec<OtherComputerSecret>,
     page: FleetPageInputs<'_>,
-) -> Value {
+) -> Vec<Value> {
     let mut computers = BTreeMap::<String, BTreeMap<String, Value>>::new();
-    for entry in listed.as_array().into_iter().flatten() {
-        let names = computers
-            .entry(entry["computer"].as_str().unwrap_or_default().to_owned())
-            .or_default();
-        for secret in entry["secrets"].as_array().into_iter().flatten() {
-            let name = secret["name"].as_str().unwrap_or_default();
-            names.insert(name.to_owned(), secret.clone());
-        }
-    }
     for secret in secrets {
         let computer = page
             .paired
@@ -134,24 +125,23 @@ pub(super) fn with_other_computers_secrets(
             .map_or(secret.computer, |fingerprint| {
                 format!("{}{fingerprint}", crate::federation::MEMBER_ID_PREFIX)
             });
-        let entry = computers
-            .entry(computer)
-            .or_default()
-            .entry(secret.name.clone())
-            .or_insert_with(|| json!({"name": secret.name, "fleet_grants": []}));
-        entry["kind"] = json!(secret.scope.kind());
+        let mut entry = json!({
+            "name": secret.name,
+            "kind": secret.scope.kind(),
+            "sync": secret.sync,
+        });
         if let Value::Object(fields) = secret.scope.use_fields() {
             for (key, field) in fields {
                 entry[key] = field;
             }
         }
-        entry["sync"] = json!(secret.sync);
         if let Some(conflict) = secret.sync_conflict {
             entry["sync_conflict"] = json!(conflict);
         }
-        if let Some(fields) = entry.as_object_mut() {
-            fields.remove("local");
-        }
+        computers
+            .entry(computer)
+            .or_default()
+            .insert(secret.name, entry);
     }
     computers
         .into_iter()

@@ -2,16 +2,16 @@
   "capability": "manage-this-computer-only/v1",
   "manifest": [
     {
-      "description": "Keep a saved key on this computer only or share it again, after the phone confirms.",
+      "description": "Keep a saved key on this computer only or share it again, after the device confirms.",
       "kind": "mutate",
       "name": "manage.set_this_computer_only",
-      "title": "Keep a key on one computer by phone"
+      "title": "Keep a key on one computer"
     },
     {
-      "description": "Keep a Fonso's secret on this computer only or share it again, after the phone confirms.",
+      "description": "Keep a Fonso's secret on this computer only or share it again, after the device confirms.",
       "kind": "mutate",
       "name": "manage.secret_set_this_computer_only",
-      "title": "Keep a secret on one computer by phone"
+      "title": "Keep a secret on one computer"
     }
   ],
   "ops": {
@@ -142,7 +142,7 @@
           }
         },
         "not_found.caller": {
-          "given": "A fed-app: approver is paired like a phone but is not a phone.",
+          "given": "A paired computer's vault (fed-computer:) asks, not a phone or desktop app.",
           "reply": {
             "body": {
               "result": {
@@ -848,7 +848,7 @@
           }
         },
         "not_found.caller": {
-          "given": "A fed-app: approver is paired like a phone but is not a phone.",
+          "given": "A paired computer's vault (fed-computer:) asks, not a phone or desktop app.",
           "reply": {
             "body": {
               "result": {

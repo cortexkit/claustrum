@@ -1,12 +1,11 @@
 {
   "replies": {
     "before_the_switch_to_fleet_permissions": {
-      "other_computers": [
+      "programs_elsewhere": [
         {
           "computer": "fed-computer:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
           "secrets": [
             {
-              "fleet_grants": [],
               "kind": "local_program",
               "name": "sudo",
               "program": "sudo",
@@ -65,12 +64,11 @@
         "complete": false
       },
       "mode": "fleet",
-      "other_computers": [
+      "programs_elsewhere": [
         {
           "computer": "fed-computer:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
           "secrets": [
             {
-              "fleet_grants": [],
               "kind": "local_program",
               "name": "sudo",
               "program": "sudo",

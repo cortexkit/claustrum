@@ -151,14 +151,14 @@ async fn a_start_on_another_computer_takes_the_first_ones_sudo_password_out_of_u
     store.secret_put_audited(&put, "operator").unwrap();
     let list = store.secret_desktop_list(|| 0).unwrap();
     assert_eq!(list["secrets"][0]["name"], "sudo");
-    assert!(list.get("other_computers").is_none(), "{list}");
+    assert!(list.get("programs_elsewhere").is_none(), "{list}");
     drop(first);
 
     ack.machine_id = Some(PEER_BOX.into());
     let second = crate::build_surface(&ack, config).await.unwrap();
     let list = second.0.store().secret_desktop_list(|| 0).unwrap();
     assert_eq!(list["secrets"], json!([]));
-    let elsewhere = &list["other_computers"][0];
+    let elsewhere = &list["programs_elsewhere"][0];
     assert_eq!(elsewhere["computer"], format!("fed-computer:{OWN_BOX}"));
     assert_eq!(elsewhere["secrets"][0]["name"], "sudo");
 }

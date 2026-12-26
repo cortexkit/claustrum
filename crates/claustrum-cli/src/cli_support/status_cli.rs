@@ -999,14 +999,17 @@ pub(super) fn format_ts_ms(ts_ms: i64) -> String {
     format!("{year:04}-{month:02}-{d:02} {h:02}:{m:02}:{s:02}")
 }
 
-/// The report behind `ck auth list` for a person. With `--json`, [`inventory_json_rows`]
-/// reads the sync state itself.
-fn request_list_report(
+/// The report behind `ck auth list` for a person, with the sync state of each row. With
+/// `--json`, [`inventory_json_rows`] reads the sync state itself. `read` gets the report.
+fn list_report(
     global: &GlobalArgs,
+    mut read: impl FnMut() -> Result<(serde_json::Value, StoreSchemaVersion, bool), CliError>,
 ) -> Result<(serde_json::Value, StoreSchemaVersion, bool), CliError> {
-    let (mut result, store_schema, conflicts_without_key) = request_inventory_report(global, true)?;
-    attach_sync_state(global, &mut result)?;
-    Ok((result, store_schema, conflicts_without_key))
+    read_until_unchanged(|| {
+        let (mut result, store_schema, conflicts_without_key) = read()?;
+        let unchanged = attach_sync_state(global, &mut result)?;
+        Ok(unchanged.then_some((result, store_schema, conflicts_without_key)))
+    })
 }
 
 /// Say of each row in the report whether it stays on this computer only, or else which
@@ -1015,12 +1018,18 @@ fn request_list_report(
 ///
 /// Without the master key the values can't be compared. Then the conflicts stay as a running
 /// vault reported them, except on a row that has the mark by now: its sync items are gone.
-fn attach_sync_state(global: &GlobalArgs, result: &mut serde_json::Value) -> Result<(), CliError> {
+///
+/// `false` when a row was changed, replaced or removed after the report was made. The sync
+/// state read here would then belong to another credential than the rest of the row.
+fn attach_sync_state(
+    global: &GlobalArgs,
+    result: &mut serde_json::Value,
+) -> Result<bool, CliError> {
     use credentials_core::store;
 
     // A new vault has no table to read until something is saved.
     if result["credentials"].as_array().is_none_or(Vec::is_empty) {
-        return Ok(());
+        return Ok(true);
     }
     let db = store_path(global);
     let local = match resolve_store_key(global) {
@@ -1028,6 +1037,12 @@ fn attach_sync_state(global: &GlobalArgs, result: &mut serde_json::Value) -> Res
         Err(CliError::MasterKey(_)) => None,
         Err(error) => return Err(error),
     };
+    if local
+        .as_ref()
+        .is_some_and(|local| !rows_unchanged(result, &local.auth))
+    {
+        return Ok(false);
+    }
     let (sync, this_computer_only) = match local {
         Some(local) => (Some(local.sync), local.this_computer_only),
         None => (
@@ -1053,7 +1068,7 @@ fn attach_sync_state(global: &GlobalArgs, result: &mut serde_json::Value) -> Res
     if let Some(sync) = &sync {
         credentials_core::admin_ops::attach_sync_inventory(result, sync);
     }
-    Ok(())
+    Ok(true)
 }
 
 pub(super) fn cmd_list(global: &GlobalArgs, args: &[String]) -> Result<(), CliError> {
@@ -1066,7 +1081,8 @@ pub(super) fn cmd_list(global: &GlobalArgs, args: &[String]) -> Result<(), CliEr
         print_inventory_store_behind_note(store_schema);
         return Ok(());
     }
-    let (result, store_schema, conflicts_without_key) = request_list_report(global)?;
+    let (result, store_schema, conflicts_without_key) =
+        list_report(global, || request_inventory_report(global, true))?;
     let rows = parse_inventory(&result)?;
     print_inventory(&rows, &result, true);
     if conflicts_without_key {
@@ -1116,6 +1132,20 @@ pub(super) fn print_sync_conflict(
 /// How often the whole list is read again when a row changed between its two reads.
 const MAX_LIST_REREADS: usize = 3;
 
+/// Read a list again as long as `read` says with `None` that a row changed meanwhile.
+fn read_until_unchanged<T>(
+    mut read: impl FnMut() -> Result<Option<T>, CliError>,
+) -> Result<T, CliError> {
+    for _ in 0..=MAX_LIST_REREADS {
+        if let Some(list) = read()? {
+            return Ok(list);
+        }
+    }
+    Err(CliError::Io(
+        "The vault is changing right now, so there is no list. Try again.".into(),
+    ))
+}
+
 /// The rows of the stable machine-readable inventory for operator scripts.
 ///
 /// One JSON document on stdout, `{"v":1,"credentials":[...]}`, rows sorted by
@@ -1131,15 +1161,10 @@ fn consistent_json_rows(
     global: &GlobalArgs,
     mut read: impl FnMut() -> Result<(serde_json::Value, StoreSchemaVersion), CliError>,
 ) -> Result<(Vec<serde_json::Value>, StoreSchemaVersion), CliError> {
-    for _ in 0..=MAX_LIST_REREADS {
+    read_until_unchanged(|| {
         let (result, store_schema) = read()?;
-        if let Some(rows) = inventory_json_rows(&result, global)? {
-            return Ok((rows, store_schema));
-        }
-    }
-    Err(CliError::Io(
-        "The vault is changing right now, so there is no list. Try again.".into(),
-    ))
+        Ok(inventory_json_rows(&result, global)?.map(|rows| (rows, store_schema)))
+    })
 }
 
 /// Build the `--json` rows from the `admin.status` report.
@@ -1171,13 +1196,7 @@ fn inventory_json_rows(
         read_inventory(global, credentials_core::store::listed_local_read_only)?
     };
     let methods = &local.auth;
-    let mut report_rows = result["credentials"].as_array().into_iter().flatten();
-    let unchanged = report_rows.all(|row| {
-        let id = row["id"].as_str();
-        id.and_then(|id| methods.get(id))
-            .is_some_and(|read| same_record(row, read))
-    });
-    if !unchanged {
+    if !rows_unchanged(result, methods) {
         return Ok(None);
     }
     let mut out: Vec<serde_json::Value> = rows
@@ -1277,6 +1296,19 @@ fn inventory_json_rows(
         .collect();
     out.sort_by(|a, b| a["id"].as_str().cmp(&b["id"].as_str()));
     Ok(Some(out))
+}
+
+/// Whether every row of the report still has the record that was read after it.
+fn rows_unchanged(
+    result: &serde_json::Value,
+    read: &std::collections::BTreeMap<String, credentials_core::store::ListedAuth>,
+) -> bool {
+    let mut rows = result["credentials"].as_array().into_iter().flatten();
+    rows.all(|row| {
+        let id = row["id"].as_str();
+        id.and_then(|id| read.get(id))
+            .is_some_and(|read| same_record(row, read))
+    })
 }
 
 /// Whether a row of the report and the record read after it are the same version of the
@@ -2470,7 +2502,7 @@ mod tests {
             result
         };
         let shown = |mut result: serde_json::Value| {
-            attach_sync_state(&global, &mut result).unwrap();
+            assert!(attach_sync_state(&global, &mut result).unwrap());
             let rows = parse_inventory(&result).unwrap();
             assert_eq!(rows.len(), 1);
             let conflict = inventory_sync_conflict(Some(&result["credentials"][0]));
@@ -2513,11 +2545,54 @@ mod tests {
             },
             subc_conn: None,
         };
-        let mut result = two_values;
-        attach_sync_state(&without_key, &mut result).unwrap();
+        let mut result = two_values.clone();
+        assert!(attach_sync_state(&without_key, &mut result).unwrap());
         let row = &result["credentials"][0];
         assert_eq!(row["this_computer_only"], true);
         assert!(row.get("sync_conflict").is_none(), "{row}");
+
+        // Another credential takes the id after the report. Its mark and its conflicts don't
+        // belong to the row that was reported, so everything is read again.
+        let remove = || {
+            let actor =
+                credentials_core::audit::AuditCtx::admin(credentials_core::audit::AuditOp::Remove);
+            store.remove_audited(id, actor).unwrap();
+        };
+        let record = credentials_core::VaultRecord::new_static(
+            credentials_core::record::CredentialKind::ApiKey,
+            "test",
+            b"another".to_vec(),
+            None,
+        );
+        let list = |changes: usize| {
+            let mut reads = 0;
+            let result = list_report(&global, || {
+                let report = request_inventory_report(&global, true)?;
+                reads += 1;
+                if reads <= changes {
+                    remove();
+                    store.create(id, &record).unwrap();
+                }
+                Ok(report)
+            });
+            (result.map(|(result, _, _)| result), reads)
+        };
+        let (result, reads) = list(3);
+        assert_eq!(reads, 4);
+        let result = result.unwrap();
+        let row = &result["credentials"][0];
+        assert_eq!(
+            row["incarnation"].as_str().unwrap(),
+            store.credential_incarnation(id).unwrap()
+        );
+        assert!(row.get("this_computer_only").is_none(), "{row}");
+        assert!(row.get("sync_conflict").is_none(), "{row}");
+        let (refused, reads) = list(usize::MAX);
+        assert_eq!(reads, 4);
+        assert_eq!(
+            refused.unwrap_err().to_string(),
+            "The vault is changing right now, so there is no list. Try again."
+        );
     }
 
     /// The categories note fires only on a store that lacks categories. A store past the

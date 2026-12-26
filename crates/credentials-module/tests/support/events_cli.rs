@@ -61,11 +61,16 @@ fn a_first_use_beside_its_failed_renewal_is_not_shown_as_a_success() {
         ],
     );
     let text = shown(&vault, "20");
-    assert!(
-        text.lines()
-            .any(|line| line.contains("apikey:used") && line.contains("scoped_first_use")),
-        "{text}"
-    );
+    // Without the row of the failed renewal the output would say nothing against a success.
+    for kind in ["scoped_first_use", "refresh_failed"] {
+        assert_eq!(
+            text.lines()
+                .filter(|line| line.contains("apikey:used") && line.contains(kind))
+                .count(),
+            1,
+            "{kind}: {text}"
+        );
+    }
     assert!(
         text.contains(
             "A scoped_first_use row is\n\

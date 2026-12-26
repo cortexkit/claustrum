@@ -1635,7 +1635,9 @@ creation time, sorted by principal, selector, then operation. An empty table pri
 on the same selector in place.
 
 To verify a grant took effect, the module's next scoped call succeeds, and `ck auth events`
-shows one `scoped_first_use` row for the (credential, principal, operation) tuple.
+normally shows one `scoped_first_use` row for the (credential, principal, operation) tuple.
+The vault ignores a failure to write that row, so the call itself is the proof, and a missing
+row is none.
 
 ### Declared grants
 
@@ -2577,7 +2579,7 @@ The active outage survives daemon restarts and does not depend on diagnostic ret
 | `consumer_report_condition` | An admitted consumer condition report with its applied or unapplied outcome. No detail. |
 | `consumer_clear_condition` | An admitted consumer condition clear with its applied or unapplied outcome. No detail. |
 | `scoped_read_refusal` | A principal-scoped read was refused; `detail` names the internal refusal reason. |
-| `scoped_first_use` | The first time a principal used a grant over a credential. It is recorded before the credential is renewed or fetched, so it doesn't say that the read worked. Written once per (principal, credential, operation) and never again, so its absence shows a grant that has never been exercised. |
+| `scoped_first_use` | The first time a principal used a grant over a credential. For a program on this computer it is recorded before the credential is renewed or fetched, so it doesn't say that the read worked. For another of your computers it is recorded after the token was sealed for it. Written at most once per (principal, credential, operation), and a failure to write it is ignored. So a missing row doesn't prove that the grant was never used. |
 | `reconcile_needs_reauth` | Startup reconciliation forced a credential to `needs_reauth`. |
 | `github_app_permissions_changed` | A successful GitHub App mint observed changed installation permissions. |
 | `stale_refresh_deferred` | A read found a consumer's stale mark but served the current token without refreshing, because that version was written less than `REPORT_REFRESH_COOLDOWN_MS` (60 s) ago. Written at most once per credential version, so one row stands for every held-back read in that window; `record_version` names the version that kept serving. The mark stays set and the first read after the window refreshes. |

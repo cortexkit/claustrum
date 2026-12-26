@@ -12,13 +12,14 @@ use rusqlite::{config::DbConfig, Connection, OpenFlags};
 use std::ffi::OsString;
 use std::fs::{self, File, Metadata};
 use std::io::{self, Read};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
 const MANIFEST: &str = include_str!("../../credentials-module/doctor-manifest.json");
 const KEY_SOURCE: &str = "key-source";
 const STORE: &str = "store.db";
+const RECOVERY: &str = "recovery";
 
 pub(crate) fn run(args: &[OsString]) -> ExitCode {
     // The operator makes changes outside this process. With no automatic fix
@@ -63,10 +64,12 @@ fn check(home: &Path, mode: Mode) -> Result<Vec<Finding>, CheckError> {
     let fleet = home.join("cortexkit");
     let vault = fleet.join(MODULE_ID);
     for dir in [&fleet, &vault] {
-        let Some(meta) = metadata(dir)? else {
+        if metadata(dir)?.is_none() {
             return Ok(vec![]);
-        };
-        if !meta.is_dir() || is_link(&meta) {
+        }
+        // A person may keep the folder on another disk and leave a link here. The vault
+        // follows it, and so does this check.
+        if !fs::metadata(dir).is_ok_and(|meta| meta.is_dir()) {
             return Err(CheckError);
         }
     }
@@ -229,15 +232,22 @@ fn permissions(vault: &Path, deadline: Instant) -> Result<Option<Finding>, Local
     }
     // The writer's lease is the only *.lease in a default vault. Do not copy
     // the lease implementation's filename derivation or open any lease file.
-    for entry in fs::read_dir(vault).map_err(|_| LocalError)? {
-        if Instant::now() >= deadline {
-            return Err(LocalError);
+    let leases = files_in(vault, deadline)?
+        .into_iter()
+        .filter(|path| path.extension().is_some_and(|ext| ext == "lease"));
+    // A backup often brings this folder back open to others. It holds the key's copy that the
+    // recovery key opens.
+    let recovery = vault.join(RECOVERY);
+    let mut copies = Vec::new();
+    if metadata(&recovery)?.is_some_and(|meta| meta.is_dir()) {
+        if let Some(mode) = non_private_mode(&recovery, true)? {
+            affected.push((recovery.clone(), mode));
         }
-        let path = entry.map_err(|_| LocalError)?.path();
-        if path.extension().is_some_and(|ext| ext == "lease") {
-            if let Some(mode) = non_private_mode(&path, false)? {
-                affected.push((path, mode));
-            }
+        copies = files_in(&recovery, deadline)?;
+    }
+    for path in leases.chain(copies) {
+        if let Some(mode) = non_private_mode(&path, false)? {
+            affected.push((path, mode));
         }
     }
     if affected.is_empty() {
@@ -275,6 +285,17 @@ fn permissions(vault: &Path, deadline: Instant) -> Result<Option<Finding>, Local
     )))
 }
 
+fn files_in(folder: &Path, deadline: Instant) -> Result<Vec<PathBuf>, LocalError> {
+    let mut paths = Vec::new();
+    for entry in fs::read_dir(folder).map_err(|_| LocalError)? {
+        if Instant::now() >= deadline {
+            return Err(LocalError);
+        }
+        paths.push(entry.map_err(|_| LocalError)?.path());
+    }
+    Ok(paths)
+}
+
 fn path_evidence(name: String, path: &Path) -> Option<Evidence> {
     Evidence::new(
         name,
@@ -289,6 +310,12 @@ fn path_evidence(name: String, path: &Path) -> Option<Evidence> {
 fn non_private_mode(path: &Path, directory: bool) -> Result<Option<Option<u32>>, LocalError> {
     let Some(meta) = metadata(path)? else {
         return Ok(None);
+    };
+    // A link's own mode says nothing. Only the vault's folder itself may be one.
+    let meta = if is_link(&meta) && directory {
+        fs::metadata(path).map_err(|_| LocalError)?
+    } else {
+        meta
     };
     if is_link(&meta) || (directory && !meta.is_dir()) || (!directory && !meta.is_file()) {
         return Ok(None);

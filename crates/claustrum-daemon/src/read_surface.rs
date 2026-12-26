@@ -37,6 +37,7 @@
 //! reads (`force_refresh` / a tight `min_ttl_ms`) and `report_auth_failure` are the
 //! rate-sensitive paths the limiter watches.
 
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
@@ -2486,6 +2487,8 @@ pub struct ReadSurface {
     health: std::sync::Mutex<HealthSnapshot>,
     // Recovery maintenance runs before serving; its advice survives health refreshes.
     recovery_health_details: std::sync::Mutex<[Option<&'static str>; 2]>,
+    // Said while an earlier recovery key counts again. It names the key's id.
+    earlier_recovery_key: std::sync::Mutex<Option<String>>,
     // Monotonic instant of the last completed health refresh. Read LIVE on the probe path
     // (never frozen into the snapshot — an age baked into the cached
     // content would let a wedged refresher keep reporting a healthy-but-stale snapshot
@@ -3259,6 +3262,7 @@ impl ReadSurface {
             live_routes: OnceLock::new(),
             health: std::sync::Mutex::new(initial),
             recovery_health_details: Default::default(),
+            earlier_recovery_key: Default::default(),
             last_refresh: std::sync::Mutex::new(Instant::now()),
             #[cfg(test)]
             scoped_grant_lookup_error_for_test: std::sync::atomic::AtomicBool::new(false),
@@ -3322,12 +3326,27 @@ impl ReadSurface {
         details[1] = no_key;
     }
 
-    pub(crate) fn recovery_health_details(&self) -> impl Iterator<Item = &'static str> {
+    /// Look again whether an earlier recovery key counts, at the start and after a change.
+    pub(crate) fn note_earlier_recovery_key(&self, data_dir: &std::path::Path) {
+        let detail = credentials_core::recovery::earlier_key_health_detail(data_dir);
+        *self
+            .earlier_recovery_key
+            .lock()
+            .unwrap_or_else(|p| p.into_inner()) = detail;
+    }
+
+    pub(crate) fn recovery_health_details(&self) -> impl Iterator<Item = Cow<'static, str>> {
         let details = *self
             .recovery_health_details
             .lock()
             .unwrap_or_else(|p| p.into_inner());
-        details.into_iter().flatten()
+        let earlier = self
+            .earlier_recovery_key
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone();
+        let fixed = details.into_iter().flatten().map(Cow::Borrowed);
+        fixed.chain(earlier.map(Cow::Owned))
     }
 
     /// The remote reader, so the daemon can attach its outbound client at startup.

@@ -199,9 +199,9 @@ fn report_for(surface: &ReadSurface, snapshot: &HealthSnapshot) -> ModuleControl
             match detail {
                 Some(detail) => {
                     detail.push_str("; ");
-                    detail.push_str(suffix);
+                    detail.push_str(&suffix);
                 }
-                None => *detail = Some(suffix.to_string()),
+                None => *detail = Some(suffix.into_owned()),
             }
         }
         let metrics = metrics.as_object_mut().expect("health metrics object");

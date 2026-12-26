@@ -108,7 +108,12 @@ fn a_newer_linux_without_a_keyring_encrypts_the_key_by_itself() {
     assert!(output.status.success(), "{}", stderr(&output));
     let cortexkit = computer.data_home().join("cortexkit");
     assert_eq!(names(&cortexkit), ["claustrum", "claustrum-key"]);
-    assert_eq!(names(&cortexkit.join("claustrum-key")), ["master-key.cred"]);
+    let key_files = ["master-key.cred", "master-key.cred.folder"];
+    assert_eq!(names(&cortexkit.join("claustrum-key")), key_files);
+    // In the open: a person whose folder moved needs to know where the key still opens.
+    let made_for = fs::read_to_string(cortexkit.join("claustrum-key/master-key.cred.folder"));
+    let vault = computer.vault().canonicalize().unwrap();
+    assert_eq!(made_for.unwrap(), format!("{}\n", vault.display()));
     let mode = fs::metadata(cortexkit.join("claustrum-key"))
         .unwrap()
         .permissions()
@@ -202,7 +207,7 @@ fn the_vault_works_with_a_key_that_the_system_encrypted() {
     assert!(String::from_utf8_lossy(&list.stdout).contains("operator:one"));
     assert_eq!(
         names(&computer.data_home().join("cortexkit/claustrum-key")),
-        ["master-key.cred"]
+        ["master-key.cred", "master-key.cred.folder"]
     );
 }
 

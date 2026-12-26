@@ -500,6 +500,62 @@ async fn a_locked_vault_does_not_finish_a_waiting_request_to_join_an_account() {
     assert_eq!(starts(), 1);
 }
 
+/// A backup never has the record of where the key is. The vault finds the file behind its
+/// password, waits for the password, and writes the record when it starts.
+#[cfg(target_os = "linux")]
+#[tokio::test(start_paused = true)]
+async fn a_restored_vault_finds_its_key_and_records_where_it_is() {
+    let (root, dir) = folder("restored");
+    let store = PasswordStore::system();
+    let key = store.bootstrap(&dir, &password()).unwrap();
+    let key_id = key.key_id();
+    let sqlite = credentials_core::test_support::open_ready_sqlite(&descriptor(&dir)).unwrap();
+    EncryptedStore::migrate_with_key(&sqlite, &key).unwrap();
+    drop(EncryptedStore::open(sqlite, key).unwrap());
+    store.restart_computer_for_test(&dir);
+    std::fs::remove_file(dir.join("key-source")).unwrap();
+
+    let mut vault = LockedVault::run(root, dir, None).await;
+    let health = vault.health().await;
+    assert_eq!(health["metrics"]["locked"], "password_needed");
+    assert_eq!(health["summary"], SENTENCE);
+    assert!(!vault.dir.join("key-source").exists());
+
+    store.unlock(&vault.dir, &password(), Some(key_id)).unwrap();
+    // The vault may answer this one still locked; the next answer comes after its start.
+    let mut corr = 21;
+    loop {
+        let (_, health) = vault.control(corr, json!({"op": "health.check"})).await;
+        if health["metrics"].get("locked").is_none() {
+            break;
+        }
+        corr += 1;
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    }
+    assert_eq!(
+        resolver::read_key_source(&vault.dir).unwrap(),
+        Some(KeySource::Password)
+    );
+}
+
+/// The service drops a longer summary, and a person would read nothing.
+#[tokio::test(start_paused = true)]
+async fn a_long_path_leaves_room_for_what_to_do() {
+    let (root, _) = folder("long-path");
+    let deep = root.canonicalize().unwrap().join("d".repeat(200));
+    let dir = deep.join("claustrum");
+    std::fs::create_dir_all(&dir).unwrap();
+    let key_file = KeyFile::new(&dir);
+    let sentence = key_file.sentence();
+    let mut vault = LockedVault::run(root, dir, None).await;
+    let health = vault.health().await;
+    assert_eq!(health["detail"], *sentence);
+    assert_eq!(
+        health["summary"],
+        "The vault's key file can't be found or doesn't fit this vault. Put it back."
+    );
+}
+
 #[tokio::test(start_paused = true)]
 async fn a_vault_without_its_key_says_what_to_do_and_opens_when_the_key_is_back() {
     let (log, _guard) = Log::capture();

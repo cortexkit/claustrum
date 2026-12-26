@@ -529,6 +529,7 @@ pub(crate) fn keep_key(
     let no_key = no_key_detail(data_dir);
     let result = require_lease(store).and(result);
     surface.update_recovery_health_details(no_key, heal_detail, result.is_ok());
+    surface.note_earlier_recovery_key(data_dir);
     result
 }
 
@@ -757,6 +758,39 @@ mod tests {
         MasterKey::from_bytes([SEED; MASTER_KEY_LEN])
     }
 
+    #[test]
+    fn health_names_an_earlier_recovery_key_until_the_desktop_makes_a_new_one() {
+        let rig = Rig::new(ConfirmHooks::default());
+        let id = rig.seed_key();
+        assert!(!rig.health().contains("counts again"));
+        // The store of today's folder was put back: the wrap belongs to a newer key.
+        credentials_core::recovery::write_wrap_file(
+            rig.dir(),
+            &RecoveryKey::new([43; 32]),
+            &master_key(),
+        )
+        .unwrap();
+        let rig = rig.restart();
+        let said = format!("The recovery key with the ID {id} counts again");
+        assert!(rig.health().contains(&said), "{}", rig.health());
+
+        let baseline = confirmed_baseline(&rig.store).unwrap_or_else(|_| panic!("no baseline"));
+        let kept = keep_key(
+            &rig.surface,
+            &rig.routes,
+            rig.dir(),
+            &RecoveryKey::new([44; 32]),
+            &baseline,
+            RecoveryChange::Replaced,
+            KeepAudit {
+                actor: RecoveryChangeActor::AlfonsoDesktop,
+                files: &[],
+            },
+        );
+        assert!(kept.is_ok());
+        assert!(!rig.health().contains("counts again"));
+    }
+
     fn wrap_path(dir: &Path, master: &MasterKey) -> PathBuf {
         dir.join("recovery")
             .join(format!("master-key.{}.wrapped", master.key_id().to_hex()))
@@ -828,6 +862,7 @@ mod tests {
             .with_login_data_dir(root.path().to_path_buf());
             let surface =
                 surface.with_recovery_health_details([heal_detail, no_key_detail(root.path())]);
+            surface.note_earlier_recovery_key(root.path());
             let rig = Self {
                 surface: Arc::new(surface),
                 admin: Arc::new(admin),

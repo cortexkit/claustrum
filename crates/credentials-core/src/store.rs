@@ -2512,7 +2512,9 @@ impl EncryptedStore {
         data_dir: &std::path::Path,
         key: &recovery::RecoveryKey,
     ) -> std::io::Result<()> {
-        recovery::write_wrap_file(data_dir, key, &self.key)
+        recovery::write_wrap_file(data_dir, key, &self.key)?;
+        recovery::earlier_key::remove(data_dir);
+        Ok(())
     }
 
     /// Re-establish the confirmed wrap (if possible) before deleting the unfinished change.

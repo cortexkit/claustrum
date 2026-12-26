@@ -617,6 +617,10 @@ struct StatusJson<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
     secrets_sync: Option<bool>,
     recovery_key_id: Option<&'a str>,
+    /// True while an earlier recovery key counts again because an older store was put back;
+    /// absent otherwise.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    earlier_recovery_key_counts: Option<bool>,
     recovery_change_pending: bool,
     recovery_wrap: Option<&'a str>,
     fleet_recovery_key_id: Option<&'a str>,
@@ -713,6 +717,7 @@ pub(super) fn cmd_status(global: &GlobalArgs, args: &[String]) -> Result<(), Cli
                     .filter(|enabled| !enabled)
             }),
             recovery_key_id: recovery.key_id.as_deref(),
+            earlier_recovery_key_counts: recovery.earlier_key_counts.then_some(true),
             recovery_change_pending: recovery.change_pending,
             recovery_wrap: recovery.wrap.map(|wrap| wrap.as_str()),
             fleet_recovery_key_id,

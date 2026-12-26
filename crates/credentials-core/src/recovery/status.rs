@@ -1,6 +1,6 @@
 use super::{
-    has_pending_recovery_key, has_recovery_key, read_recovery_key, read_wrap_file, recovery_key_id,
-    RecoveryRowError, WrapRead,
+    earlier_key, has_pending_recovery_key, has_recovery_key, read_recovery_key, read_wrap_file,
+    recovery_key_id, RecoveryRowError, WrapRead,
 };
 use crate::{audit::AuditOp, federation::is_lower_hex_16_bytes, usable, MasterKey};
 use rusqlite::{params, Connection};
@@ -8,6 +8,8 @@ use std::{io, path::Path};
 
 pub struct RecoveryStatus {
     pub key_id: Option<String>,
+    /// The key is an earlier one that counts again since an older store was put back.
+    pub earlier_key_counts: bool,
     pub change_pending: bool,
     pub wrap: Option<RecoveryWrapStatus>,
     pub unreadable: bool,
@@ -97,6 +99,9 @@ pub(crate) fn read_status_with_context(
         }
     });
     Ok(RecoveryStatus {
+        earlier_key_counts: key_id
+            .as_deref()
+            .is_some_and(|id| earlier_key::is_noted(data_dir, id)),
         key_id,
         change_pending,
         wrap,
@@ -110,6 +115,14 @@ pub(crate) fn read_status_with_context(
             .map(str::to_owned),
         fleet_key_conflict,
     })
+}
+
+/// The id of the recovery key that the store lists, or `None` if it lists none or can't tell.
+pub(super) fn listed_key_id(conn: &Connection) -> Option<String> {
+    has_recovery_key(conn).ok().filter(|listed| *listed)?;
+    last_kept_key_id(conn)
+        .ok()
+        .filter(|id| is_lower_hex_16_bytes(id))
 }
 
 fn last_kept_key_id(conn: &Connection) -> rusqlite::Result<String> {
@@ -183,6 +196,9 @@ impl RecoveryStatus {
             Some(id) => format!("recovery key id {id}"),
             None => "no recovery key kept: run ck auth recovery-key create".into(),
         }];
+        if let Some(id) = self.key_id.as_deref().filter(|_| self.earlier_key_counts) {
+            lines.push(earlier_key::sentence(id));
+        }
         if self.change_pending {
             lines.push("recovery key change unfinished: it completes or is discarded when the vault next opens; \
                         if this persists, stop the vault module and run ck auth recovery-key create --replace --discard-pending".into());

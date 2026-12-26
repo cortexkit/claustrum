@@ -16,7 +16,7 @@ use credentials_core::{
     admin_ops::{AdminOpBody, ADMIN_OP_SCHEMA_V2},
     recovery::{
         self,
-        recover::{AuthenticatedRecovery, PreflightError, RecoveryPreflight},
+        recover::{AuthenticatedRecovery, PreflightError, RecoveryPreflight, WrongRecoveryKey},
     },
     resolver::{RecoveryCustody, RecoveryCustodyError},
     secret::Secret,
@@ -570,6 +570,7 @@ pub(super) fn recover_with_held_key(
     let (verified, custody) = preflight_recover_at(
         data_dir,
         key_path,
+        Entered::Words,
         move || Ok(held_key),
         |data_dir, key_path, key_id| custody_with_room(data_dir, key_path, key_id, false),
         // The key store was looked at before the download, so this key is a new one.
@@ -673,9 +674,17 @@ fn preflight_recover(
     if let Some(path) = key_path.as_deref() {
         check_key_path(&data_dir, path)?;
     }
+    let entered = if options.has_flag("--passkey-secret-stdin") {
+        Entered::ByProgram
+    } else if options.values.contains_key("--recovery-file") {
+        Entered::File
+    } else {
+        Entered::Words
+    };
     preflight_recover_at(
         &data_dir,
         key_path.as_deref(),
+        entered,
         || read_recovery_key_with_prompt(options, prompt),
         inspect_custody,
         || {
@@ -714,11 +723,21 @@ fn read_recovery_key_with_prompt(
     }
 }
 
+/// How the recovery key came in, so that a refusal can name it.
+#[derive(Clone, Copy)]
+enum Entered {
+    Words,
+    File,
+    /// The passkey's answer on stdin. A program reads the refusal and needs only its code.
+    ByProgram,
+}
+
 /// Open the existing store before asking for the key. The caller must have
 /// checked any operator key path with `check_key_path` before taking the lease.
 fn preflight_recover_at(
     data_dir: &Path,
     key_path: Option<&Path>,
+    entered: Entered,
     input: impl FnOnce() -> Result<RecoveryKey, CliError>,
     inspect_custody: impl FnOnce(
         &Path,
@@ -730,7 +749,10 @@ fn preflight_recover_at(
     require_existing_store(data_dir)?;
     let preflight = RecoveryPreflight::open(&descriptor_for(data_dir)).map_err(recover_error)?;
     let key = input()?;
-    let verified = preflight.authenticate(key).map_err(recover_error)?;
+    let verified = preflight.authenticate(key).map_err(|error| match error {
+        PreflightError::WrongKey(wrong) => wrong_key(&wrong, entered),
+        error => recover_error(error),
+    })?;
     let custody = match inspect_custody(data_dir, key_path, verified.key_id()) {
         // This Linux computer has no store for the key, so only a person's password is left.
         Err(RecoveryCustodyError::Unavailable)
@@ -746,6 +768,30 @@ fn preflight_recover_at(
     Ok((verified, custody))
 }
 
+/// Say which recovery key the vault needs. The ids are public: they stand in the store and
+/// on the person's paper.
+fn wrong_key(wrong: &WrongRecoveryKey, entered: Entered) -> CliError {
+    let (what, where_it_stands) = match entered {
+        Entered::Words => (
+            "These words belong",
+            ", which stands on your paper as Key ID",
+        ),
+        Entered::File => ("This file belongs", ""),
+        Entered::ByProgram => return RecoveryRefusal::RecoveryInputInvalid.into(),
+    };
+    RecoveryRefusal::RecoveryInputInvalid.with_detail(match &wrong.listed {
+        Some(listed) if *listed == wrong.entered => format!(
+            "The vault lists this recovery key ({listed}), but its key was last locked with \
+             another one. If you made a newer recovery key, use that one."
+        ),
+        Some(listed) => format!(
+            "{what} to another recovery key. This vault needs the one with the ID \
+             {listed}{where_it_stands}."
+        ),
+        None => format!("{what} to another recovery key than this vault's."),
+    })
+}
+
 fn recover_error(error: PreflightError) -> CliError {
     match error {
         PreflightError::DaemonRunning => {
@@ -753,10 +799,11 @@ fn recover_error(error: PreflightError) -> CliError {
                 route_path_exists: false,
             }
         }
+        PreflightError::FolderNotWritable(reason) => return CliError::FolderNotWritable(reason),
         PreflightError::StoreUnreadable => RecoveryRefusal::RecoveryStoreUnreadable,
         PreflightError::WrapMissing => RecoveryRefusal::RecoveryWrapMissing,
         PreflightError::WrapUnreadable => RecoveryRefusal::RecoveryWrapUnreadable,
-        PreflightError::InputInvalid => RecoveryRefusal::RecoveryInputInvalid,
+        PreflightError::WrongKey(_) => RecoveryRefusal::RecoveryInputInvalid,
         PreflightError::WrapStale => RecoveryRefusal::RecoveryWrapStale,
     }
     .into()
@@ -829,11 +876,9 @@ pub(super) fn open_offline(
 }
 
 fn offline_open_error(error: StoreError) -> CliError {
-    match error {
-        StoreError::Lease(_) => CliError::DaemonRunning {
-            route_path_exists: false,
-        },
-        _ => RecoveryRefusal::RecoveryStoreUnreadable.into(),
+    match CliError::opening(error, false) {
+        CliError::StoreOpen(_) => RecoveryRefusal::RecoveryStoreUnreadable.into(),
+        error => error,
     }
 }
 
@@ -1282,16 +1327,24 @@ fn open_passkey_input(file: &PasskeyFile) -> Result<RecoveryKey, CliError> {
         .map_err(|_| invalid.into())
 }
 
+/// Said to a person at the terminal. Neither says which word is wrong, because that would put
+/// a part of the secret on the screen.
+const NOT_RECOVERY_WORDS: &str =
+    "These aren't 24 valid recovery words. Check the spelling and the order of the words.";
+const FILE_DOES_NOT_OPEN: &str =
+    "This isn't the password of the recovery file, or the file is damaged.";
+
 fn prompt_recovery_input(file: Option<ExportFile>) -> Result<RecoveryKey, CliError> {
     let invalid = RecoveryRefusal::RecoveryInputInvalid;
     let mut hidden = HiddenRecoveryInput::begin(invalid)?;
     match file {
         Some(file) => {
             let password = hidden.password("Recovery file password (hidden)", invalid)?;
-            file.open(&password).map_err(|_| invalid.into())
+            file.open(&password)
+                .map_err(|_| invalid.with_detail(FILE_DOES_NOT_OPEN))
         }
         None => recovery::read_words(|line| hidden.read_line("Recovery words (hidden)", line))
-            .map_err(|_| invalid.into()),
+            .map_err(|_| invalid.with_detail(NOT_RECOVERY_WORDS)),
     }
 }
 

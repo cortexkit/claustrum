@@ -14,7 +14,7 @@ const TAG: &[u8; 20] = b"ck-recovery-wrap/v1\n";
 const NONCE_START: usize = TAG.len() + KEY_ID_LEN;
 const SEALED_START: usize = NONCE_START + NONCE_BYTES;
 const FILE_BYTES: usize = SEALED_START + SEALED_BYTES;
-const DIRECTORY: &str = "recovery";
+pub(super) const DIRECTORY: &str = "recovery";
 const FILE_PREFIX: &str = "master-key.";
 const FILE_SUFFIX: &str = ".wrapped";
 
@@ -268,9 +268,18 @@ fn publish_wrap(
     bytes: &[u8; FILE_BYTES],
     replace: impl FnOnce(&Path, &Path) -> io::Result<()>,
 ) -> io::Result<()> {
+    publish_file(data_dir, &file_name(key_id), bytes, replace)
+}
+
+/// Write a whole private file into `recovery/`, or leave the one that is there.
+pub(super) fn publish_file(
+    data_dir: &Path,
+    name: &str,
+    bytes: &[u8],
+    replace: impl FnOnce(&Path, &Path) -> io::Result<()>,
+) -> io::Result<()> {
     let folder = data_dir.join(DIRECTORY);
     prepare_directory(data_dir, &folder)?;
-    let name = file_name(key_id);
     let temporary = folder.join(format!(".{name}.tmp"));
     let destination = folder.join(name);
     // A previous write may have stopped before publishing. Never reuse its inode.
@@ -321,12 +330,17 @@ fn prepare_directory(data_dir: &Path, folder: &Path) -> io::Result<()> {
     let metadata = folder.symlink_metadata()?;
     if !metadata.is_dir()
         || metadata.uid() != rustix::process::geteuid().as_raw()
-        || metadata.mode() & 0o7777 != 0o700
+        || metadata.mode() & 0o700 != 0o700
     {
         return Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
-            "recovery directory must be owner-only (0700)",
+            "recovery directory must be a folder that this account owns and can write to",
         ));
+    }
+    if metadata.mode() & 0o7777 != 0o700 {
+        // A folder that came back from a backup is often open to others. The vault's folder
+        // around it is private, so nobody else could have put anything in.
+        fs::set_permissions(folder, fs::Permissions::from_mode(0o700))?;
     }
     Ok(())
 }
@@ -566,6 +580,36 @@ mod tests {
             subc_os::windows_acl::verify_private_dir(&folder).unwrap();
             subc_os::windows_acl::verify_owner_only(&File::open(&path).unwrap()).unwrap();
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn wrap_publish_narrows_a_restored_folder_and_refuses_a_link() {
+        use std::os::unix::fs::{symlink, PermissionsExt};
+        let dir = temp_dir("restored");
+        let (recovery_key, master_key) = key_pair();
+        let folder = dir.join(DIRECTORY);
+        fs::create_dir(&folder).unwrap();
+        for mode in [0o755, 0o750, 0o701, 0o700] {
+            fs::set_permissions(&folder, fs::Permissions::from_mode(mode)).unwrap();
+            write_wrap_file(dir.path(), &recovery_key, &master_key).unwrap();
+            let now = folder.metadata().unwrap().permissions().mode() & 0o7777;
+            assert_eq!(now, 0o700, "{mode:o}");
+        }
+
+        // Somebody closed it on purpose, so it isn't opened.
+        fs::set_permissions(&folder, fs::Permissions::from_mode(0o555)).unwrap();
+        assert!(write_wrap_file(dir.path(), &recovery_key, &master_key).is_err());
+        let closed = folder.metadata().unwrap().permissions().mode() & 0o7777;
+        assert_eq!(closed, 0o555);
+
+        let elsewhere = dir.join("elsewhere");
+        fs::rename(&folder, &elsewhere).unwrap();
+        fs::set_permissions(&elsewhere, fs::Permissions::from_mode(0o755)).unwrap();
+        symlink(&elsewhere, &folder).unwrap();
+        assert!(write_wrap_file(dir.path(), &recovery_key, &master_key).is_err());
+        let untouched = elsewhere.metadata().unwrap().permissions().mode() & 0o7777;
+        assert_eq!(untouched, 0o755);
     }
 
     #[test]

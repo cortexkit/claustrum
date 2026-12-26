@@ -192,6 +192,33 @@ impl Vault {
 }
 
 #[test]
+fn status_tells_that_an_earlier_recovery_key_counts_again() {
+    let vault = Vault::new("earlier-recovery-key");
+    vault.keep_recovery_key();
+    assert_eq!(vault.json_status().get("earlier_recovery_key_counts"), None);
+
+    // An older store was put back beside the wrap of a newer key, and the vault started.
+    let master = MasterKey::from_bytes([0x19; 32]);
+    let newer = RecoveryKey::new([0x32; 32]);
+    credentials_core::recovery::write_wrap_file(&vault.dir, &newer, &master).unwrap();
+    vault
+        .store
+        .heal_recovery(&vault.dir, RecoveryChangeActor::Vault)
+        .unwrap();
+    let status = vault.json_status();
+    assert_eq!(status["earlier_recovery_key_counts"], true);
+    let id = status["recovery_key_id"].as_str().unwrap();
+    let text = String::from_utf8(vault.status(&[]).stdout).unwrap();
+    assert!(
+        text.contains(&format!("The recovery key with the ID {id} counts again")),
+        "{text}"
+    );
+
+    vault.keep_recovery_key();
+    assert_eq!(vault.json_status().get("earlier_recovery_key_counts"), None);
+}
+
+#[test]
 fn status_names_a_login_that_could_not_be_renewed_for_more_than_a_day() {
     use credentials_core::{oauth::OAuthCredential, record::VaultRecord};
 

@@ -544,6 +544,41 @@ async fn daemon_serves_when_deleted_wrap_cannot_be_rewritten() {
     vault.assert_logged_once(IO_FAILURE);
 }
 
+/// As after `ck upgrade --undo`: the store is from before a new recovery key, and the folder
+/// has the new key's wrap.
+#[tokio::test]
+async fn daemon_names_an_earlier_recovery_key_until_a_new_one_is_made() {
+    let vault = Vault::new("earlier-recovery", false, keep_recovery);
+    let id = credentials_core::recovery::recovery_key_id(&RecoveryKey::new([0x52; 32]));
+    let master = resolver::resolve(&vault.config, None).unwrap();
+    let newer = RecoveryKey::new([0x54; 32]);
+    let data_dir = &vault.config.data_dir;
+    credentials_core::recovery::write_wrap_file(data_dir, &newer, &master).unwrap();
+    let sentence = format!(
+        "The recovery key with the ID {id} counts again, because an earlier state of the vault \
+         was put back. If you made a newer one, it no longer opens this vault: make a new one \
+         with ck auth recovery-key create --replace."
+    );
+    // It stays until a new key is made, and only the start that changed it logs it.
+    for _ in 0..2 {
+        vault.assert_serves_with_health(Some(&sentence)).await;
+    }
+    vault.assert_logged_once("an earlier recovery key counts again");
+    let status = vault.cli().arg("status").output().unwrap();
+    assert!(String::from_utf8_lossy(&status.stdout).contains(&sentence));
+
+    let store = vault.store();
+    store
+        .stage_recovery_key(RecoveryChange::Replaced, &newer)
+        .unwrap();
+    store.publish_recovery_wrap(data_dir, &newer).unwrap();
+    store
+        .confirm_recovery_key(RecoveryChangeActor::OfflineCli)
+        .unwrap();
+    drop(store);
+    vault.assert_serves_with_health(None).await;
+}
+
 #[tokio::test]
 async fn daemon_serves_without_a_recovery_key() {
     let vault = Vault::new("absent-recovery", false, |_, _| {});

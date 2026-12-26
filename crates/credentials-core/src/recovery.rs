@@ -6,6 +6,7 @@
 )]
 
 mod derive;
+pub(crate) mod earlier_key;
 mod export_file;
 mod heal;
 mod passkey_file;
@@ -32,6 +33,7 @@ pub use cortexkit_recovery_file::{
     PASSKEY_FILE_TAG, PASSKEY_RP_ID,
 };
 pub use derive::{derive_engram_key, derive_wrap_key};
+pub use earlier_key::earlier_key_health_detail;
 pub use export_file::{read_export_file, seal_export_file, ExportFile, ExportSealError};
 
 /// Seal a fixture using its published, synthetic salt and nonce.

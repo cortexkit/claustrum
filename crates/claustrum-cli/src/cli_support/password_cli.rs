@@ -336,12 +336,7 @@ fn require_vault(global: &GlobalArgs) -> Result<(), CliError> {
 }
 
 fn lease_error(error: StoreError) -> CliError {
-    match error {
-        StoreError::Lease(_) => CliError::DaemonRunning {
-            route_path_exists: false,
-        },
-        other => CliError::StoreOpen(other),
-    }
+    CliError::opening(error, false)
 }
 
 /// The place of a key in words that a person knows.

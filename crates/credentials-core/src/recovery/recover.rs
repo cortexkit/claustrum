@@ -2,8 +2,9 @@
 
 use super::{
     confirmed_recovery_key_matches, has_pending_recovery_key, has_recovery_key,
-    read_pending_recovery_key, read_wrap_file, recovery_key_id, RecoveryAudit, RecoveryChange,
-    RecoveryChangeActor, RecoveryKey, RecoveryRowError, WrapFile, WrapOpenError, WrapRead,
+    read_pending_recovery_key, read_wrap_file, recovery_key_id, status::listed_key_id,
+    RecoveryAudit, RecoveryChange, RecoveryChangeActor, RecoveryKey, RecoveryRowError, WrapFile,
+    WrapOpenError, WrapRead,
 };
 use crate::{
     resolver::{install_recovered, KeySlot, MasterKeyStore, RecoveryCustody, RecoveryCustodyError},
@@ -11,6 +12,7 @@ use crate::{
     usable::read_db_key_id_read_only,
     KeyId, MasterKey,
 };
+use cortexkit_lease::LeaseError;
 use cortexkit_store::{
     acquire_store_lease, SqliteOpenOptions, StorageBackend, StorageDescriptor, StoreError,
     StoreLease,
@@ -19,14 +21,27 @@ use rusqlite::{Connection, OpenFlags};
 use std::path::Path;
 use subtle::ConstantTimeEq;
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub enum PreflightError {
     DaemonRunning,
+    /// The writer lease can't be taken because the vault's folder can't be written to. It
+    /// holds the system's reason.
+    FolderNotWritable(String),
     StoreUnreadable,
     WrapMissing,
     WrapUnreadable,
-    InputInvalid,
+    /// The entered recovery key is valid, but doesn't open this vault's wrap.
+    WrongKey(WrongRecoveryKey),
     WrapStale,
+}
+
+/// The public ids around a recovery key that doesn't open the vault.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct WrongRecoveryKey {
+    pub entered: String,
+    /// The key that the store lists. It can be the entered one: after an older store was put
+    /// back, the wrap still belongs to a newer key until the vault starts.
+    pub listed: Option<String>,
 }
 
 /// A checked wrap and a store connection that cannot outlive the writer lease.
@@ -73,7 +88,8 @@ impl RecoveryPreflight {
             return Err(StoreUnreadable);
         };
         let lease = acquire_store_lease(descriptor).map_err(|error| match error {
-            StoreError::Lease(_) => DaemonRunning,
+            StoreError::Lease(LeaseError::Held { .. }) => DaemonRunning,
+            StoreError::Lease(LeaseError::Io(reason)) => FolderNotWritable(reason.to_string()),
             _ => StoreUnreadable,
         })?;
 
@@ -98,7 +114,10 @@ impl RecoveryPreflight {
         use PreflightError::*;
 
         let master_key = self.wrap.open(&key).map_err(|error| match error {
-            WrapOpenError::Authentication => InputInvalid,
+            WrapOpenError::Authentication => WrongKey(WrongRecoveryKey {
+                entered: recovery_key_id(&key),
+                listed: listed_key_id(&self.conn),
+            }),
             WrapOpenError::Stale => WrapStale,
         })?;
         let conn = &self.conn;

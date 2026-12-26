@@ -236,8 +236,9 @@ pub(super) async fn clear_identity(
 }
 
 /// Skip an unchanged identity. Replace the identity of another App only if
-/// [`check_replacement`] allows it, and only while that App is still the recorded one. With
-/// `only_if_missing` no other identity is ever replaced.
+/// [`check_replacement`] allows it, and only while that App is still the recorded one.
+/// At startup, stop if the second read finds a choice, even another installation of the
+/// same App. The writer compares App ids, not installations.
 pub(super) async fn record_entorhinal_identity(
     outbound: &OutboundClient,
     store: &Arc<EncryptedStore>,
@@ -250,11 +251,11 @@ pub(super) async fn record_entorhinal_identity(
     let condition = match read_identity(outbound, agent, deadline).await? {
         None => None,
         Some(current) if &current == identity => return Ok(()),
+        Some(_) if only_if_missing => return Err("github_identity_conflict"),
         Some(GithubIdentity::UserToken { .. }) => return Err("github_identity_conflict"),
         Some(GithubIdentity::App {
             app_id: current_id, ..
         }) if current_id == app_id => None,
-        Some(_) if only_if_missing => return Err("github_identity_conflict"),
         Some(GithubIdentity::App {
             app_id: old_id,
             app_slug,

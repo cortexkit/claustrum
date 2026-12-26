@@ -356,10 +356,28 @@ async fn an_installed_app_without_identity_is_kept_until_somebody_answers() {
 /// The person chooses another identity while the vault asks GitHub.
 #[tokio::test]
 async fn an_identity_chosen_during_the_look_after_a_start_is_not_replaced() {
+    let reads = entorhinal_records(ENTORHINAL_IDENTITY_READS);
+    let mut same_app = reads[0]["reply"].clone();
+    // The person chose another installation of the same GitHub App.
+    let identity = &mut same_app["result"]["github_identity"];
+    identity["app_id"] = json!(LARGE_APP_ID);
+    identity["app_slug"] = json!("created-app");
+    identity["credential_ref"] = json!(APP);
+    assert_ne!(identity["installation_id"], 42);
+    for chosen in [
+        reads[1]["reply"].clone(),
+        reads[2]["reply"].clone(),
+        same_app,
+    ] {
+        assert_start_leaves_choice(&reads[3]["reply"], chosen).await;
+    }
+}
+
+async fn assert_start_leaves_choice(empty: &Value, chosen: Value) {
     let looks = vec![app_installation(), reply(200, json!({"id":99}))];
     let (rig, created_ms, peer, _root) = installed_app_without_identity(looks).await;
-    let reads = entorhinal_records(ENTORHINAL_IDENTITY_READS);
-    let answers = [3, 1].map(|record| reads[record]["reply"].clone());
+    let writes_before = identity_writes(&peer);
+    let answers = [empty.clone(), chosen];
     let asked = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     peer.answer(
         support::TARGET_MODULE,
@@ -379,7 +397,7 @@ async fn an_identity_chosen_during_the_look_after_a_start_is_not_replaced() {
     )
     .await;
     assert_eq!(requests(&rig) - before, 2, "GitHub was asked");
-    assert_eq!(identity_writes(&peer), 1);
+    assert_eq!(identity_writes(&peer), writes_before, "the choice stays");
     assert_eq!(next, None, "and nothing is left to do");
 }
 

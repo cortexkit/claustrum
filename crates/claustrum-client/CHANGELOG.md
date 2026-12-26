@@ -40,10 +40,10 @@
   set none, and from older vaults. The vault doesn't count use or apply the credit. Code
   that builds a `ListedCredential` field by field must now set the member, hence a minor
   release.
-- `ListedCredential` carries `shared_copy: Option<bool>`: `Some(true)` on a login that lives
-  on another computer, which renews it. A program that has the same account on this computer
-  too can prefer that login, which works also while the other computer is off. `None` on every
-  other row, and from older vaults. Like `charge_allowance`, it is one more member to set.
+- `ListedCredential` carries `shared_copy: Option<bool>`: `Some(true)` when another computer
+  holds the login. Prefer a local login for the same account so it works even when the other
+  computer is off. `None` on every other row and on all rows from older vaults. Like
+  `charge_allowance`, it is one more member to set.
 
 ## 0.25.0
 

@@ -484,10 +484,9 @@ pub struct ListedCredential {
     /// milliseconds. A token renewal keeps it, so a changed value means that the person
     /// signed in again. `None` when unknown, which includes copies, keys and older vaults.
     pub signed_in_at_ms: Option<i64>,
-    /// `Some(true)` on a login that lives on another computer, which renews it. The vault
-    /// can't get a new token for it while that computer is off or can't be reached. If a login
-    /// of this computer has the same account, prefer that one. `None` on every other row, and
-    /// from older vaults.
+    /// `Some(true)` when another computer holds the login. This vault must reach that
+    /// computer to fetch a token. Prefer a local login for the same account if one is
+    /// available. `None` on every other row and on all rows from older vaults.
     pub shared_copy: Option<bool>,
     /// The vault credential ID, returned verbatim (for example `oauth:anthropic:team`).
     pub id: String,

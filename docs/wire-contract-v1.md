@@ -1397,12 +1397,12 @@ copies, on keys, and after `ck auth import` or an accepted transfer stored the
 tokens, also when that replaced a sign-in. The Rust client reads it as
 `signed_in_at_ms`, the TypeScript client as `signedInAtMs`.
 
-`credential.list_scoped` marks a shared copy with `shared_copy: true`: the login lives on
-another computer, which renews it, so this vault can't get a new token while that computer is
-off or can't be reached. A consumer that finds a login of this computer for the same account
-should take that one. Absent means a login or key of this computer; the vault never sends
-`false`. Older vaults send the member on no row. It is on every row the caller sees, whatever
-operation its grant allows, and names no computer: `connectors.list` has `home_computer` for
+`credential.list_scoped` marks a shared copy with `shared_copy: true`. This vault must reach
+the computer that holds the login to fetch a token, whether or not that login can be renewed.
+Prefer a local login for the same account if one is available. The member is absent on local
+rows, never `false`. Older vaults omit it even on copies, so absence alone does not prove a
+login is local. The mark is independent of the operation the grant allows. It names no
+computer: `connectors.list` has `home_computer` for
 people. The Rust client reads it as `shared_copy`, the TypeScript client as `sharedCopy`; a
 value that isn't a boolean makes both drop the row as undecodable. The member adds no bytes to
 `view`, because a login that becomes a copy, or stops being one, gets another `incarnation`,
@@ -4398,7 +4398,7 @@ versions JSON numbers, and reasons refusal codes.
 | `transfer_reject` | id | sender on receiver, receiver on abandoned outgoing | `{transfer_id, reason}` |
 | `login_move_out` | id | the operator | `{move_id, peer_member, version}` |
 | `login_move_in` | id | the vault that gave it | `{move_id, peer_member, version}` |
-| `login_moved` | id | the vault that renews it now | `{move_id, peer_member, version}` |
+| `login_moved` | id | the vault that holds it now | `{move_id, peer_member, version}` |
 | `login_move_cancel` | id, or none on the vault that would have taken it | the operator, or the vault that asks | `{move_id, peer_member, version}`, version 0 if never seen |
 | `member_grant_create` / `member_grant_revoke` (operator) | exact selector id, otherwise none | member | `{operation, selector_kind, selector, pairing_id}` |
 | `member_grant_create` / `member_grant_revoke` (sharing switch) | exact selector id, otherwise none | vault | `{member_id, operation, selector_kind, selector, pairing_id, source}` (`source` is `sharing_switch`) |

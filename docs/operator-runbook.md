@@ -1310,7 +1310,8 @@ their existing behavior.
 
 ### A login that lives on another computer
 
-A shared login has one home, the computer that renews it. You sign in to it only there.
+A shared login has one home, the computer that holds it. Sign in there. If the provider
+allows renewal, only that computer renews the login.
 On the other computers, `ck auth login`, `ck auth put` and `ck auth import` refuse its id
 before they open a browser or ask for a code or a key:
 
@@ -3682,7 +3683,7 @@ a re-seed.
 
 #### Move a sign-in to another computer
 
-Each sign-in is held by one computer, which renews it, and the others get access from it.
+One computer holds each sign-in and renews it if possible. The others get access from it.
 Before that computer goes away for a while, for example for a repair, let another one hold
 its sign-ins:
 

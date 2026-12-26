@@ -866,10 +866,9 @@ export interface ScopedInventoryRow {
    * A token renewal keeps it, so a changed value means that the person signed in again.
    * Absent when unknown, which includes copies, keys and older vaults. */
   readonly signedInAtMs?: number
-  /** `true` on a login that lives on another computer, which renews it. The vault can't get a
-   * new token for it while that computer is off or can't be reached. If a login of this
-   * computer has the same account, prefer that one. Absent on every other row, and from older
-   * vaults. */
+  /** `true` when another computer holds the login. This vault must reach that computer
+   * to fetch a token. Prefer a local login for the same account if one is available.
+   * Absent on every other row and on all rows from older vaults. */
   readonly sharedCopy?: boolean
   /** A provider condition separate from state. Future reasons are open strings. */
   readonly condition?: { readonly reason: string; readonly sinceMs: number }

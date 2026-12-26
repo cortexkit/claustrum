@@ -819,19 +819,17 @@ fn approver_tap_sign_signs_one_everyday_permission_and_audits_it() {
     let own = tapped(&tap, |input| input.issuer = MODULE_ID.into(), now);
     assert_eq!(sign(&own), Err(TapRefusal::NotEveryday));
     assert_eq!(rig.tap_audit().len(), audited);
-    // The library's answer decides the rest: one website is, all of them aren't, nor is a bot,
-    // also beside a row that would be.
+    // The library's answer decides the rest: websites are, also all public ones, and a bot
+    // isn't, also beside a row that would be.
     let changed = |change: &dyn Fn(&mut GrantInput)| sign(&tapped(&tap, change, now));
-    assert!(changed(&|input| input.rows = vec![texts::website_row("domain:x.test")]).is_ok());
-    for row in [
-        texts::website_row("public"),
-        texts::one_bot().rows.remove(0),
-    ] {
-        let alone = changed(&|input| input.rows = vec![row.clone()]);
-        assert_eq!(alone, Err(TapRefusal::NotEveryday));
-        let beside = changed(&|input| input.rows.push(row.clone()));
-        assert_eq!(beside, Err(TapRefusal::NotEveryday));
+    for sites in ["domain:x.test", "public"] {
+        assert!(changed(&|input| input.rows = vec![texts::website_row(sites)]).is_ok());
     }
+    let bot = texts::one_bot().rows.remove(0);
+    let alone = changed(&|input| input.rows = vec![bot.clone()]);
+    assert_eq!(alone, Err(TapRefusal::NotEveryday));
+    let beside = changed(&|input| input.rows.push(bot.clone()));
+    assert_eq!(beside, Err(TapRefusal::NotEveryday));
 
     // Without its audit row the signature doesn't leave the vault.
     let audited = rig.tap_audit().len();

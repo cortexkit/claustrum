@@ -10126,10 +10126,10 @@ none of this before the manifest lists it.
 
 **Everyday** is what one function of the library `cingulate-grant` says, `everyday`, which
 every guard calls, too. It is true only if every row lets an agent or a project use a plugin,
-an account that is connected through a plugin or a place in it, or one website or a domain
-with everything below it in the agent's browser. Secrets, saved keys, bots, email addresses,
-all public websites, folders, other abilities and automations need the first key. A later
-version of the library can say yes to more. A permission that only some vaults and guards
+an account that is connected through a plugin or a place in it, or websites in the agent's
+browser: one, a domain with everything below it, or, since library version 0.6.5, all public
+ones. Secrets, saved keys, bots, email addresses, folders, other abilities and automations
+need the first key. A later version of the library can say yes to more. A permission that only some vaults and guards
 find everyday is not refused for good by the others: they wait for their update.
 
 **Making it** asks nobody and registers nothing. The key is worth nothing until the first

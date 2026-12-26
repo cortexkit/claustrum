@@ -1671,7 +1671,8 @@ where
 }
 
 /// A bind may wait for a durable commit. Ingress stays ordered across that wait,
-/// except that a channel-0 Ping can use the control lane immediately.
+/// except that a ping and a health check on channel 0 are answered at once. Both come from
+/// memory, and nothing in them depends on the bind.
 async fn handle_ingress_frame(
     frame: Frame,
     egress: &Egress,
@@ -1692,7 +1693,7 @@ async fn handle_ingress_frame(
             biased;
             result = &mut handling => return result,
             next = ingress.recv() => match next {
-                Some(Ok(frame)) if frame.header.channel == 0 && frame.header.ty == FrameType::Ping => {
+                Some(Ok(frame)) if passes_a_waiting_bind(&frame) => {
                     handle_frame(frame, egress, surface, admin, routes).await?;
                 }
                 Some(frame) => deferred.push_back(frame),
@@ -1702,6 +1703,18 @@ async fn handle_ingress_frame(
     }
     // A full inbox applies backpressure instead of accumulating more deferred frames.
     handling.await
+}
+
+fn passes_a_waiting_bind(frame: &Frame) -> bool {
+    frame.header.channel == 0
+        && match frame.header.ty {
+            FrameType::Ping => true,
+            FrameType::Request => matches!(
+                serde_json::from_slice(&frame.body),
+                Ok(ModuleControlRequest::HealthCheck {})
+            ),
+            _ => false,
+        }
 }
 
 /// Returns `Ok(false)` to stop the loop (graceful goodbye / EOF). Channel-0 control
@@ -16323,7 +16336,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn slow_declaration_bind_answers_ping_before_commit_and_preserves_ingress_order() {
+    async fn slow_declaration_bind_answers_ping_and_health_before_commit_and_keeps_other_order() {
         let (surface, admin, store, db_path, _root) = scoped_rig_with_db(172);
         let routes = Arc::new(RouteEpochs::default());
         let (control, mut replies) = mpsc::channel(8);
@@ -16363,11 +16376,17 @@ mod tests {
             "approved_declarations_digest": "approved",
             "declaration_digest": "current",
         });
+        let mut next_bind = bind.clone();
+        next_bind["route_channel"] = json!(8);
+        let next_bind = serde_json::to_vec(&next_bind).unwrap();
         let health = serde_json::to_vec(&ModuleControlRequest::HealthCheck {}).unwrap();
         for next in [
-            frame(FrameType::Request, 2, health.clone()),
-            frame(FrameType::Ping, 3, Vec::new()),
-            frame(FrameType::Request, 4, health),
+            frame(FrameType::Request, 2, next_bind),
+            frame(FrameType::Request, 3, health.clone()),
+            frame(FrameType::Ping, 4, Vec::new()),
+            // The vault can't read this request, so its answer is a refusal.
+            frame(FrameType::Request, 5, b"{}".to_vec()),
+            frame(FrameType::Request, 6, health),
         ] {
             incoming.try_send(Ok(next)).unwrap();
         }
@@ -16388,12 +16407,24 @@ mod tests {
                 &mut deferred,
             );
             tokio::pin!(handling);
-            let pong = tokio::select! {
-                biased;
-                result = &mut handling => panic!("bind completed before Pong: {result:?}"),
-                reply = replies.recv() => reply.unwrap(),
-            };
-            assert_eq!((pong.header.ty, pong.header.corr), (FrameType::Pong, 3));
+            for expected in [
+                (FrameType::Response, 3),
+                (FrameType::Pong, 4),
+                (FrameType::Response, 6),
+            ] {
+                let reply = tokio::select! {
+                    biased;
+                    result = &mut handling => panic!("bind completed before {expected:?}: {result:?}"),
+                    reply = replies.recv() => reply.unwrap(),
+                };
+                assert_eq!((reply.header.ty, reply.header.corr), expected);
+                if expected.0 == FrameType::Response {
+                    assert!(matches!(
+                        serde_json::from_slice(&reply.body).unwrap(),
+                        ModuleControlResponse::HealthCheck { .. }
+                    ));
+                }
+            }
             assert_eq!(routes.expected(7), None);
             assert!(
                 replies.try_recv().is_err(),
@@ -16411,14 +16442,16 @@ mod tests {
             Some("current")
         );
 
-        for corr in [2, 4] {
+        for expected in [(FrameType::Response, 2), (FrameType::Error, 5)] {
             let next = deferred.pop_front().unwrap().unwrap();
             assert!(handle_frame(next, &egress, &surface, &admin, &routes)
                 .await
                 .unwrap());
-            assert_eq!(replies.try_recv().unwrap().header.corr, corr);
+            let reply = replies.try_recv().unwrap();
+            assert_eq!((reply.header.ty, reply.header.corr), expected);
         }
         assert!(deferred.is_empty());
+        assert_eq!(routes.expected(8), Some(1));
     }
 
     #[test]

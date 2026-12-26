@@ -257,36 +257,28 @@ pub struct RoutedReply {
     pub body: Value,
 }
 
-/// The vault's production management catalogue: every operation its manifest declares,
-/// with its kind, in declaration order.
-///
-/// The catalogue is built by the daemon's private `fn manifest` in its `src/lib.rs`, so it
-/// is read from that source: each `ManagementOperation { .. }`
-/// between the manifest's `operations: vec![` and its `config_schema:`. A name written
-/// as a constant is resolved from that file's own `const` lines, from
-/// `src/callosum_fleet.rs` for `callosum_fleet::` constants, or, for the
-/// `federation::ingress::` constants, from the library this test links. Anything the
-/// reader cannot resolve fails the test rather than being guessed.
-/// Resolve a `callosum_fleet::NAME` operation constant from that module's source.
-fn callosum_fleet_constant(name: &str) -> String {
-    let path =
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../claustrum-daemon/src/callosum_fleet.rs");
-    let source = std::fs::read_to_string(&path).expect("read src/callosum_fleet.rs");
-    let marker = format!("const {name}: &str = \"");
-    let at = source
-        .find(&marker)
-        .unwrap_or_else(|| panic!("callosum_fleet.rs declares no `const {name}: &str`"))
-        + marker.len();
-    let close = source[at..].find('"').expect("closing quote");
-    source[at..at + close].to_string()
-}
-
+/// Use the actual announced operations. Their source spelling and the module that
+/// defines a name must not affect what our stand-in records.
 pub fn production_catalogue() -> &'static [(String, OpKind)] {
+    use subc_protocol::manifest::ManagementOperationKind;
     static CATALOGUE: std::sync::OnceLock<Vec<(String, OpKind)>> = std::sync::OnceLock::new();
     CATALOGUE.get_or_init(|| {
-        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../claustrum-daemon/src/lib.rs");
-        let source = std::fs::read_to_string(&path).expect("read claustrum-daemon/src/lib.rs");
-        parse_catalogue(&source)
+        let mut names = std::collections::HashSet::new();
+        claustrum_daemon::test_access::management_operations()
+            .into_iter()
+            .map(|op| {
+                assert!(
+                    names.insert(op.name.clone()),
+                    "operation {} is declared twice",
+                    op.name
+                );
+                let kind = match op.kind {
+                    ManagementOperationKind::Query => OpKind::Query,
+                    ManagementOperationKind::Mutate => OpKind::Mutate,
+                };
+                (op.name, kind)
+            })
+            .collect()
     })
 }
 
@@ -296,117 +288,6 @@ pub fn catalogue_kind(method: &str) -> Option<OpKind> {
         .iter()
         .find(|(name, _)| name == method)
         .map(|(_, kind)| *kind)
-}
-
-fn parse_catalogue(source: &str) -> Vec<(String, OpKind)> {
-    use claustrum_daemon::test_access::federation::ingress;
-    let start = source
-        .find("operations: manage_phone::with_operations(vec![")
-        .or_else(|| source.find("operations: vec!["))
-        .expect("the manifest lists its operations");
-    let end = start
-        + source[start..]
-            .find("config_schema:")
-            .expect("the operations list ends before config_schema");
-    let region = &source[start..end];
-    let library_constants = [
-        ("OP_REMOTE_TOKEN", ingress::OP_REMOTE_TOKEN),
-        ("OP_REPORT_AUTH_FAILURE", ingress::OP_REPORT_AUTH_FAILURE),
-        ("OP_REPORT_CONDITION", ingress::OP_REPORT_CONDITION),
-        ("OP_CLEAR_CONDITION", ingress::OP_CLEAR_CONDITION),
-        ("OP_TRANSFER_DELIVER", ingress::OP_TRANSFER_DELIVER),
-        ("OP_SECRET_USE", ingress::OP_SECRET_USE),
-        ("OP_SECRET_TARGETS", ingress::OP_SECRET_TARGETS),
-        ("OP_SECRET_SSH_SIGN", ingress::OP_SECRET_SSH_SIGN),
-        (
-            "OP_SECRET_REQUEST_FLOW_APPROVAL",
-            ingress::OP_SECRET_REQUEST_FLOW_APPROVAL,
-        ),
-        (
-            "OP_SECRET_REVOKE_FLOW_GRANTS",
-            ingress::OP_SECRET_REVOKE_FLOW_GRANTS,
-        ),
-        ("OP_SECRET_GRANT_STATES", ingress::OP_SECRET_GRANT_STATES),
-        ("OP_LOGIN_MOVE_READY", ingress::OP_LOGIN_MOVE_READY),
-        ("OP_LOGIN_MOVE_TAKE", ingress::OP_LOGIN_MOVE_TAKE),
-        ("OP_LOGIN_MOVE_CANCEL", ingress::OP_LOGIN_MOVE_CANCEL),
-    ];
-    let main_constant = |name: &str| -> String {
-        let marker = format!("\nconst {name}: &str = \"");
-        let at = source
-            .find(&marker)
-            .unwrap_or_else(|| panic!("main.rs declares no `const {name}: &str`"))
-            + marker.len();
-        let close = source[at..].find('"').expect("closing quote");
-        source[at..at + close].to_string()
-    };
-    let entries: Vec<&str> = region.split("ManagementOperation {").skip(1).collect();
-    let mut catalogue = Vec::new();
-    for entry in entries {
-        let name_at = entry.find("name: ").expect("an operation names itself") + 6;
-        let name_text = entry[name_at..]
-            .split(',')
-            .next()
-            .expect("name field")
-            .trim();
-        let name = if let Some(literal) = name_text
-            .strip_prefix('"')
-            .and_then(|rest| rest.strip_suffix("\".into()"))
-        {
-            literal.to_string()
-        } else if let Some(path) = name_text.strip_suffix(".to_string()") {
-            match path.strip_prefix("federation::ingress::") {
-                Some(constant) => library_constants
-                    .iter()
-                    .find(|(known, _)| *known == constant)
-                    .unwrap_or_else(|| panic!("unknown ingress constant {constant}"))
-                    .1
-                    .to_string(),
-                None => main_constant(path),
-            }
-        } else if let Some(constant) = name_text
-            .strip_prefix("callosum_fleet::")
-            .and_then(|rest| rest.strip_suffix(".into()"))
-        {
-            callosum_fleet_constant(constant)
-        } else {
-            panic!("cannot read the operation name `{name_text}`");
-        };
-        let kind = if entry.contains("kind: ManagementOperationKind::Query") {
-            OpKind::Query
-        } else if entry.contains("kind: ManagementOperationKind::Mutate") {
-            OpKind::Mutate
-        } else {
-            panic!("operation {name} declares no kind");
-        };
-        assert!(
-            catalogue.iter().all(|(seen, _)| *seen != name),
-            "operation {name} is declared twice"
-        );
-        catalogue.push((name, kind));
-    }
-    // `manage_phone::with_operations` appends the phone's `manage.*` mutations, each
-    // named by a `manage.` constant in that file.
-    if region.starts_with("operations: manage_phone::with_operations(") {
-        let path =
-            Path::new(env!("CARGO_MANIFEST_DIR")).join("../claustrum-daemon/src/manage_phone.rs");
-        let manage = std::fs::read_to_string(&path).expect("read src/manage_phone.rs");
-        for line in manage.lines() {
-            let name = line
-                .strip_prefix("pub(crate) const ")
-                .and_then(|rest| rest.split_once(": &str = \""))
-                .and_then(|(_, value)| value.strip_suffix("\";"))
-                .filter(|name| name.starts_with("manage."));
-            if let Some(name) = name {
-                assert!(
-                    catalogue.iter().all(|(seen, _)| seen != name),
-                    "operation {name} is declared twice"
-                );
-                catalogue.push((name.to_string(), OpKind::Mutate));
-            }
-        }
-    }
-    catalogue
 }
 
 /// Who records a route reply: the stand-in's state, and the route and method the reply

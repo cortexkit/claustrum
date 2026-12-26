@@ -5,6 +5,19 @@
 //! This module exists only for tests: a release build has no feature `test-support`, so
 //! the crate's public API there is that one function.
 
+/// The management operations in the order the vault advertises them, including those
+/// added by the phone module.
+pub fn management_operations() -> Vec<subc_protocol::manifest::ManagementOperation> {
+    let manifest = crate::manifest("claustrum", None);
+    let mut surfaces = manifest.provides.into_iter().filter_map(|role| match role {
+        crate::ProviderRole::ManagementSurface { operations, .. } => Some(operations),
+        _ => None,
+    });
+    let operations = surfaces.next().expect("missing management surface");
+    assert!(surfaces.next().is_none(), "multiple management surfaces");
+    operations
+}
+
 pub mod admin_surface {
     pub use crate::admin_surface::*;
 }

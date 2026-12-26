@@ -1408,9 +1408,12 @@ async fn the_catalogue_kinds_hold_and_the_member_route_serves_only_the_secret_op
     assert_eq!(catalogue_kind("secret.home"), Some(OpKind::Query));
     // The grant-state report writes nothing and holds no material.
     assert_eq!(catalogue_kind(OP_SECRET_GRANT_STATES), Some(OpKind::Query));
-    // Controls that the reader parsed the real list: kinds the earlier federation ops
-    // were declared with, the local `secret.use` (a mutate, unlike its federation
-    // form), and the catalogue's size.
+    // Include a name from another module and an operation added by the phone module.
+    assert_eq!(
+        catalogue_kind("credential.copilot_usage"),
+        Some(OpKind::Query)
+    );
+    assert_eq!(catalogue_kind("manage.remove"), Some(OpKind::Mutate));
     assert_eq!(catalogue_kind(OP_REMOTE_TOKEN), Some(OpKind::Query));
     assert_eq!(catalogue_kind(OP_TRANSFER_DELIVER), Some(OpKind::Mutate));
     assert_eq!(catalogue_kind("secret.use"), Some(OpKind::Mutate));

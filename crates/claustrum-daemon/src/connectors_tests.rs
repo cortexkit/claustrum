@@ -1334,6 +1334,10 @@ mod connectors_contract {
                     assert!(matches!(op.kind, ManagementOperationKind::Query));
                     Some((GrantOperation::AccountIdentity, "audience cortexkit-account", false))
                 }
+                crate::copilot_usage::OP => {
+                    assert!(matches!(op.kind, ManagementOperationKind::Query));
+                    Some((GrantOperation::Read, "local Copilot credential_id for Usage Limits", false))
+                }
                 "credential.policy_token" | "credential.installation_repositories" => {
                     Some((GrantOperation::PolicyToken, "exact identity (not handle)", false))
                 }
@@ -1461,7 +1465,7 @@ mod connectors_contract {
                 scoped.push((op.name.as_str(), classification));
             }
         }
-        assert_eq!(scoped.len(), 18);
+        assert_eq!(scoped.len(), 19);
     }
 
     /// Connected Devices once bound its record route as `callosum-fleet`. Every call was

@@ -352,6 +352,47 @@ async fn replacement_write_hold_and_keep_survive_reopen() {
 }
 
 #[test]
+fn replacement_write_preserves_inactive_cas_and_checks_active_edits() {
+    let (_root, desc) = tmp_descriptor();
+    let store = open_store(&desc, SEED);
+    let id = "oauth:edit";
+    let original = login("stub", "access", "old-refresh");
+    let next = login("stub", "fresh", "new-refresh");
+    let hash = payload_hash(original.payload.expose());
+    let edit = || {
+        store.set_identity_audited(
+            id,
+            RecordIdentity {
+                account_id: Some("fixture-account".into()),
+                ..Default::default()
+            },
+            AuditCtx::admin(AuditOp::SetIdentity),
+        )
+    };
+    store.create(id, &original).unwrap();
+    let saved = saved_bytes(&store, id);
+    assert_eq!(apply(&store, A, 10, Replaced), Applied);
+    replace_bytes(&store, id, &[0]);
+    assert!(matches!(
+        refusal(&store, || store.overwrite_cas(id, &next, &hash)),
+        StoreOpError::NeedsReauth
+    ));
+    replace_bytes(&store, id, &saved);
+    assert_eq!(apply(&store, A, 10, Kept), Applied);
+    assert!(matches!(refusal(&store, edit), StoreOpError::NeedsReauth));
+    store
+        .overwrite_unconditional_audited(id, &next, AuditCtx::admin(AuditOp::Login))
+        .unwrap();
+    edit().unwrap();
+    let hash = payload_hash(next.payload.expose());
+    assert!(matches!(
+        refusal(&store, || store.overwrite_cas(id, &original, &hash)),
+        StoreOpError::NeedsReauth
+    ));
+    store.overwrite_cas(id, &next, &hash).unwrap();
+}
+
+#[test]
 fn replacement_write_fails_closed_on_first_ledger_or_fence_read_after_reopen() {
     use rusqlite::hooks::{AuthAction, AuthContext, Authorization};
 

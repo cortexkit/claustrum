@@ -1283,9 +1283,12 @@ impl EncryptedStore {
             let Some((current_version, incarnation, state, existing)) = existing else {
                 return Ok(Err(StoreOpError::NotFound));
             };
-            let state = RecordState::from_str(&state);
-            if state == RecordState::Corrupt {
-                return Ok(Err(StoreOpError::Quarantined));
+            // A conditional overwrite cannot recover a sign-in. Refuse an inactive
+            // record before opening its envelope, even if the envelope is damaged.
+            match RecordState::from_str(&state) {
+                RecordState::Corrupt => return Ok(Err(StoreOpError::Quarantined)),
+                RecordState::NeedsReauth | RecordState::Retired => return Ok(Err(StoreOpError::NeedsReauth)),
+                RecordState::Active => {}
             }
             let existing_record = match open_credential_read_only(&self.key, credential_id, current_version, &existing)
                 .and_then(|bytes| VaultRecord::decode(&bytes).map_err(|error| StoreOpError::Corrupt(error.to_string())))
@@ -1293,7 +1296,7 @@ impl EncryptedStore {
                 Ok(record) => record,
                 Err(error) => return Ok(Err(error)),
             };
-            if state == RecordState::Active && &payload_hash(existing_record.payload.expose()) != expected_payload_hash {
+            if &payload_hash(existing_record.payload.expose()) != expected_payload_hash {
                 return Ok(Err(StoreOpError::CasMismatch));
             }
             if (incoming.kind != CredentialKind::ApiKey || incoming.refresh_adapter.is_some())
@@ -1313,9 +1316,6 @@ impl EncryptedStore {
             record.record_version = next_version;
             if let Err(error) = self.check_replacement_overwrite_tx(tx, credential_id, Some(&existing_record), &record)? {
                 return Ok(Err(error));
-            }
-            if state != RecordState::Active {
-                return Ok(Err(StoreOpError::NeedsReauth));
             }
             if mcp_login_id_in_use(tx, credential_id, &record, ctx.op)? {
                 return Ok(Err(StoreOpError::McpIdInUse));

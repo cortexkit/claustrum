@@ -15,6 +15,7 @@ const OVERWRITE: &str = "UPDATE credentials \
 const KNOWN: &[Writer<'_>] = &[
     ("store.rs", "rotate_master_key_with_report", "UPDATE credentials SET state = ?2 WHERE credential_id = ?1", "Only marks unreadable rows corrupt."),
     ("store.rs", "rotate_master_key_with_report", "UPDATE credentials SET envelope = ?2, key_id = ?3 WHERE credential_id = ?1", "Rewraps the same bytes; neither material nor serving state changes."),
+    ("store_agent_moves/app.rs", "restore_record", "UPDATE credentials SET incarnation = ?2, created_at_ms = ?3, state = ?4 WHERE credential_id = ?1", "Restores only a moved GitHub App or its companion key."),
     ("store_agent_secrets.rs", "ensure_secret_deposit_key", "INSERT INTO credentials (credential_id, record_version, key_id, envelope, state, updated_at_ms, created_at_ms, created_by) VALUES (?1, 1, ?2, ?3, 'active', ?4, ?4, 'vault')", "Creates only the vault's deposit key."),
     ("store_credential_permissions.rs", "connector_inventory_keeps_coherent_rows_across_replacement_and_removal", "UPDATE credentials SET envelope=?1,incarnation=?2,state='retired' WHERE credential_id=?3", "Test fixture substitutes a retired row."),
     ("store_credential_permissions.rs", "connector_naming_opens_only_the_record_it_names", "UPDATE credentials SET envelope = x'00' WHERE credential_id = 'opaque:broken'", "Test fixture damages an envelope."),
@@ -149,17 +150,28 @@ fn expected(writers: &[Writer<'_>]) -> Inventory {
     result
 }
 
+fn scan_tree(root: &std::path::Path, relative: &str, found: &mut Inventory) {
+    for entry in std::fs::read_dir(root.join(relative)).unwrap() {
+        let entry = entry.unwrap();
+        let name = entry.file_name().into_string().unwrap();
+        let file = format!("{relative}{name}");
+        if entry.file_type().unwrap().is_dir() {
+            scan_tree(root, &format!("{file}/"), found);
+        } else if name.ends_with(".rs") && !name.ends_with("tests.rs") {
+            scan(
+                &file,
+                &std::fs::read_to_string(entry.path()).unwrap(),
+                found,
+            );
+        }
+    }
+}
+
 #[test]
 fn every_statement_that_replaces_a_stored_record_is_known() {
     let source = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
     let mut found = Inventory::new();
-    for entry in std::fs::read_dir(source).unwrap() {
-        let path = entry.unwrap().path();
-        let name = path.file_name().unwrap().to_str().unwrap();
-        if name.ends_with(".rs") && !name.ends_with("tests.rs") {
-            scan(name, &std::fs::read_to_string(&path).unwrap(), &mut found);
-        }
-    }
+    scan_tree(&source, "", &mut found);
     let expected = expected(KNOWN);
     let extra: Vec<_> = found
         .iter()

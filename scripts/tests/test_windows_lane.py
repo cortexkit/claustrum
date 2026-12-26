@@ -159,7 +159,7 @@ windows_ci
         self.assertGreater(floors["Test"], 0)
         self.assertEqual(floors["Windows Credential Manager round trips"], 1)
         self.assertEqual(floors["Windows operator filesystem workflows"], 4)
-        self.assertEqual(floors["Security-conformance suite (crash-safety seams)"], 5)
+        self.assertEqual(floors["Security-conformance suite (crash-safety seams)"], 2)
 
     def test_windows_ci_shards_run_every_command_once(self):
         full = self.windows_rows(github="true", forced="")

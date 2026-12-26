@@ -34,28 +34,9 @@ login-test-seam = ["test-support"]
 # vault. The feature exists solely to keep the test binary out of a normal build.
 rotate-test-seam = ["test-support"]
 
-# Gates the module-rename ceremony one-shots (ck_key_move, ck_key_verify) out of
-# normal builds. Compiles NO code into the library — both drive the shipped resolver
-# API only.
-#
-# The keychain is the real capability here, not the binary: every one of these tools
-# fails closed for anyone who cannot already resolve the master key as the vault
-# owner. So this is defence in depth rather than a security boundary. It earns its
-# place on ACCIDENT rather than attack: ck_key_move WRITES master-key material, it is
-# run roughly once per rename against two directory arguments, and a normal build
-# putting it on PATH is how a wrong-argument run becomes reachable years after anyone
-# remembers what it does.
+# Build the read-only key verification tool on demand for the restore runbook.
+# Normal builds ship neither the tool nor the test support its integration tests need.
 migration-tools = ["test-support"]
-
-# The two rename-ceremony one-shots. Gated together because they are used at the same
-# moment and never afterwards, and they WRITE master-key material -- so they must not
-# be built into an ordinary `cargo install`. The ongoing operator diagnostic that used
-# to sit beside them is now `ck auth usable`, in the deployed CLI: gating a routine
-# check behind a feature flag, or behind a source tree, is how it stops being run.
-[[bin]]
-name = "ck_key_move"
-path = "src/bin/ck_key_move.rs"
-required-features = ["migration-tools"]
 
 [[bin]]
 name = "ck_key_verify"

@@ -52,11 +52,11 @@ windows_ci() {
   fi
   if [[ -z "$shard" || "$shard" = rest ]]; then
     run_check "Client without transport" windows_client_without_transport
-    # The kill-9, rotation and login targets are Unix-gated; Windows runs the migration
-    # tools' tests in key_verify_takes_nothing and ck_key_move_lease from this command.
-    run_expect 5 "Security-conformance suite (crash-safety seams)" \
+    # The kill-9, rotation and login targets are Unix-gated; on Windows only the
+    # key verification target runs tests.
+    run_expect 2 "Security-conformance suite (crash-safety seams)" \
       bash scripts/ci-test-step.sh 6 cargo test --locked "${packages[@]}" --features credentials-core/test-support,credentials-core/kill9-test-seam,credentials-core/rotate-test-seam,credentials-core/login-test-seam,credentials-core/migration-tools \
-      --test kill9_mid_refresh --test rotate_crash_cut --test login_crash_cut --test key_verify_takes_nothing --test ck_key_move_lease
+      --test kill9_mid_refresh --test rotate_crash_cut --test login_crash_cut --test key_verify_takes_nothing
   fi
 }
 

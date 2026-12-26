@@ -26,7 +26,7 @@ are easy to break. The consumer-facing wire surface is specified in
 | `cortexkit-claustrum-client` | `crates/claustrum-client` | The Rust client for supervised modules. |
 | `cortexkit-recovery-file` | `crates/recovery-file` | The recovery key and its 24 words, the file a passkey opens, and the answer an app sends for a phone recovery card. No storage, network or clock. `credentials-core` uses it for its own formats, and apps outside this repository build on it. |
 | `@cortexkit/claustrum-client` | `packages/client` | The TypeScript client. Both clients live here so their decoders are tested against the producer's own serialized replies. |
-| `ck_key_verify`, `ck_key_move` | `crates/credentials-core/src/bin/` | Feature-gated operator tools for checking and moving the master key. |
+| `ck_key_verify` | `crates/credentials-core/src/bin/` | Feature-gated, read-only operator tool for checking the master key. |
 
 The two programs share one data directory, `<data_home>/cortexkit/claustrum/`, which
 holds `store.db` (SQLite, WAL mode), the lease file, the non-secret `key-source`

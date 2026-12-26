@@ -26,7 +26,6 @@ ALSO_NAMED = {
     'rotate_crash_cut': 'compiles to nothing without rotate-test-seam',
     'login_crash_cut': 'compiles to nothing without login-test-seam',
     'key_verify_takes_nothing': 'compiles to nothing without migration-tools',
-    'ck_key_move_lease': 'compiles to nothing without migration-tools',
     'import_picker': 'compiles to nothing without import-prompt-seam',
     'windows_runtime': 'runs again with windows-runtime-test-seam, one test at a time',
 }
@@ -34,7 +33,6 @@ ALSO_NAMED = {
 # Programs that `--all-targets` leaves out because they need a feature. They hold no tests
 # of their own; the named tests start them.
 FEATURE_PROGRAMS = {
-    'ck_key_move': 'ck_key_move_lease',
     'ck_key_verify': 'key_verify_takes_nothing',
     'kill9_refresh_helper': 'kill9_mid_refresh',
     'login_cut_helper': 'login_crash_cut',

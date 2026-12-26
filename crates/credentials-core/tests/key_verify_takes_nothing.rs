@@ -219,26 +219,3 @@ fn key_verify_accepts_the_next_slot_without_changing_keys_or_taking_a_lease() {
     }
     std::fs::write(&path, original).unwrap();
 }
-
-#[test]
-fn key_move_refuses_fixed_operator_path_before_checking_destination() {
-    let root = rig();
-    let path = root.join("secrets/master.key");
-    std::fs::write(&path, "invalid").unwrap();
-    let before = std::fs::read(&path).unwrap();
-    let data = root.join("data");
-    std::fs::write(data.join("key-source"), "invalid").unwrap();
-    let out = std::process::Command::new(env!("CARGO_BIN_EXE_ck_key_move"))
-        .arg(root.join("missing-old"))
-        .arg(data)
-        .env("CK_MASTER_KEY_PATH", &path)
-        .output()
-        .unwrap();
-    assert_eq!(out.status.code(), Some(2));
-    let stderr = String::from_utf8_lossy(&out.stderr);
-    assert!(
-        stderr.contains("one fixed key file") && stderr.contains("nothing to move"),
-        "{stderr}"
-    );
-    assert_eq!(std::fs::read(&path).unwrap(), before);
-}

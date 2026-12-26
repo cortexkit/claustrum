@@ -71,20 +71,48 @@ pub(crate) fn token_end_cutoff(now_ms: i64) -> i64 {
     now_ms.saturating_add(MAX_TOKEN_END_NOTICE_MS)
 }
 
+/// The login provider that a credential id names: `oauth:devin:work`, or the older form
+/// `devin:work`. `None` for a name that says nothing about the provider.
+pub fn provider_named_by(id: &str) -> Option<&'static crate::LoginProvider> {
+    let older_form = || {
+        let parsed = crate::parse_credential_id(id);
+        let provider = parsed.method.is_none().then_some(parsed.provider)?;
+        crate::login_provider(&provider)
+    };
+    crate::catalog::login_provider_for_id(id).or_else(older_form)
+}
+
+/// The one login provider whose logins this adapter renews. `None` for an adapter that the
+/// catalog doesn't know, and for the one that several MCP services share.
+pub fn provider_of_adapter(refresh_adapter: &str) -> Option<&'static crate::LoginProvider> {
+    let mut providers = crate::LOGIN_PROVIDERS
+        .iter()
+        .filter(|provider| provider.adapter_name == refresh_adapter);
+    let first = providers.next();
+    first.filter(|_| providers.next().is_none())
+}
+
+/// Whether the id names one provider and the login is renewed as another one's. A person
+/// can choose both for an import. What the id says about such a login is wrong, so nothing
+/// may be told or counted by it.
+pub fn id_names_another_provider(id: &str, refresh_adapter: &str) -> bool {
+    provider_named_by(id).is_some_and(|provider| provider.adapter_name != refresh_adapter)
+}
+
 /// Whether a login with a stored end date is over at that moment and needs a new sign-in.
 ///
 /// A one-year Claude token isn't: the vault serves it until Anthropic refuses it, and warns
 /// before its end. Health doesn't open records, so it can't ask the login's adapter as a
 /// read does (`Renewal`). It goes by what is stored in the open: a server address marks an
-/// MCP login, and the id of any other login names its provider. An id that names none is
-/// taken for a Claude token, which an operator can store under a name of their choice.
+/// MCP login, and the id of any other login names its provider. The vault stores no end date
+/// for a login whose id names another provider ([`id_names_another_provider`]), so the id is
+/// right here. An id that names none is taken for a Claude token, which an operator can
+/// store under a name of their choice.
 pub fn stops_at_its_end(id: Option<&str>, has_server_address: bool) -> bool {
     has_server_address
-        || id
-            .and_then(crate::catalog::login_provider_for_id)
-            .is_some_and(|provider| {
-                provider.adapter_name != crate::refresh_adapters::anthropic::ADAPTER_NAME
-            })
+        || id.and_then(provider_named_by).is_some_and(|provider| {
+            provider.adapter_name != crate::refresh_adapters::anthropic::ADAPTER_NAME
+        })
 }
 
 /// The wire-agnostic domain health status. The module maps this onto the subc
@@ -225,7 +253,7 @@ impl VaultHealth {
         Self::summarize_at(metas, open_intents, fenced_out, crate::store::now_ms())
     }
 
-    fn summarize_at(
+    pub(crate) fn summarize_at(
         metas: &[(String, RecordMeta)],
         open_intents: usize,
         fenced_out: bool,
@@ -468,6 +496,8 @@ mod tests {
             "oauth:digitalocean",
             "oauth:slack",
             "oauth:mcp:mcp.example.test",
+            "devin:work",
+            "digitalocean",
         ] {
             assert!(stops_at_its_end(Some(id), false), "{id}");
         }
@@ -476,12 +506,40 @@ mod tests {
             "oauth:anthropic",
             "oauth:anthropic:work",
             "oauth:devinci",
+            "anthropic:work",
             "old",
         ] {
             assert!(!stops_at_its_end(Some(id), false), "{id}");
         }
         assert!(!stops_at_its_end(None, false));
         assert!(stops_at_its_end(None, true));
+    }
+
+    #[test]
+    fn an_id_names_another_provider_only_when_it_names_one_that_the_login_is_not_from() {
+        for (id, adapter) in [
+            ("oauth:digitalocean:work", "devin"),
+            ("oauth:devin", "anthropic"),
+            ("oauth:anthropic:work", "digitalocean"),
+            ("devin:work", "digitalocean"),
+            ("chatgpt:openai", "xai"),
+        ] {
+            assert!(id_names_another_provider(id, adapter), "{id} {adapter}");
+        }
+        for (id, adapter) in [
+            ("oauth:devin:work", "devin"),
+            ("devin:work", "devin"),
+            ("chatgpt:openai:work", "openai"),
+            ("oauth:mcp:mcp.example.test", "mcp"),
+            ("a name of my own", "devin"),
+            ("oauth:devinci", "devin"),
+        ] {
+            assert!(!id_names_another_provider(id, adapter), "{id} {adapter}");
+        }
+        assert_eq!(provider_of_adapter("devin").unwrap().key, "devin");
+        for adapter in ["hosted-mcp", "no such adapter"] {
+            assert!(provider_of_adapter(adapter).is_none(), "{adapter}");
+        }
     }
 
     #[test]

@@ -104,7 +104,12 @@ pub enum Usability {
     /// A sign-in that the vault can't renew and that is over at a known time: from then on,
     /// or once the provider has refused it, the person signs in again. Only logins that last
     /// for weeks or more: one with an MCP server often lasts hours, and stays `Serviceable`.
-    SignInEnds { ends_at_ms: i64 },
+    /// `refresh_adapter` is the one in the record. It says whose login this is, also when the
+    /// credential id names another provider.
+    SignInEnds {
+        ends_at_ms: i64,
+        refresh_adapter: String,
+    },
     /// Neither a usable access token nor refresh material: cannot serve, cannot
     /// recover on its own, and needs an operator login.
     Stranded,
@@ -362,7 +367,10 @@ pub fn scan(conn: &Connection, key: &MasterKey) -> Result<Vec<RecordUsability>, 
                 !usable_access(oauth, now_ms) && !oauth.refresh_token.expose().is_empty()
             });
         let usability = if let Some(ends_at_ms) = sign_in_end {
-            Usability::SignInEnds { ends_at_ms }
+            Usability::SignInEnds {
+                ends_at_ms,
+                refresh_adapter: record.refresh_adapter.clone().unwrap_or_default(),
+            }
         } else if unsupported_configuration {
             Usability::UnsupportedRefreshConfiguration
         } else if !is_serviceable_at(oauth, refresh_supported, now_ms) {

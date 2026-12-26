@@ -543,7 +543,10 @@ material is moved.
 `apikey:deepseek`, `antigravity:google`, `oauth:anthropic:work`). The `<method>` selects the
 credential kind and the refresh adapter stored with the record: `oauth` → the
 provider-named adapter, `antigravity` → the `antigravity` adapter, `apikey` → a static key
-with no adapter. `--adapter <name>` overrides the method default. A legacy
+with no adapter. `--adapter <name>` overrides the method default for an import. The import
+is refused if the id names one sign-in provider and the adapter belongs to another, for
+example `--id oauth:digitalocean:work --adapter devin`; use an id of the login's own
+provider, such as `oauth:devin:work`. A name of your own stays allowed. A legacy
 `<provider>[:<label>]` id (first segment not a known method) defaults to the provider's
 OAuth adapter. Ids beginning with `category:` or containing `|` are refused.
 
@@ -744,7 +747,9 @@ client flags, the CLI prompts for the app credentials on first sign-in.
 Desktop and CLI with the daemon stopped can reuse the sealed app on re-sign-in;
 CLI with the daemon running needs both client flags again. To add scopes, sign in
 to the same id; the vault asks for the new and previously granted scopes together.
-Use `--id oauth:slack:<label>` for a different workspace, user, or app. Slack
+Use `--id oauth:slack:<label>` for a different workspace, user, or app. If another
+credential takes the id while you are in the browser, nothing is saved, and the CLI
+says whether to run the command again or to use a new id. Slack
 token rotation is optional. If Slack revokes a rotating token, sign in again.
 
 ### Import an existing login
@@ -1630,7 +1635,9 @@ creation time, sorted by principal, selector, then operation. An empty table pri
 on the same selector in place.
 
 To verify a grant took effect, the module's next scoped call succeeds, and `ck auth events`
-shows one `scoped_first_use` row for the (credential, principal, operation) tuple.
+normally shows one `scoped_first_use` row for the (credential, principal, operation) tuple.
+The vault ignores a failure to write that row, so the call itself is the proof, and a missing
+row is none.
 
 ### Declared grants
 
@@ -2170,8 +2177,8 @@ so require both terms on one line.
 
 ### Is anything unrecoverable?
 
-The health probe and `ck auth list` read metadata only; they never open an envelope. One tool
-answers whether every record can still serve, by decrypting each record in memory:
+The health probe reads metadata only; it never opens an envelope. `ck auth list` doesn't say
+whether a record's contents still work. One tool answers whether every record can still serve, by decrypting each record in memory:
 
 ```sh
 ck auth usable
@@ -2184,6 +2191,13 @@ no `get` can recover it without a re-login. It deliberately does not score acces
 expiry, which is the routine state of a healthy credential. It also flags an identity that
 renders a value while resolving nothing (an email with no account id). `stranded: 0` is the
 expected reading.
+
+A login or key that is signed out (`retired`) or damaged (`corrupt`) is shown as `not in use`
+and counted apart, because the vault gives it to no program. For a login that can't be renewed,
+`usable` takes the provider from the record itself. If the id names another provider, or none,
+it gives a sign-in command for a new id and never one with `--replace`: that would put another
+provider's login where programs read this one. `ck auth list` and the health probe see only the
+id, so they show no end date for a login whose id names another provider.
 
 ---
 
@@ -2565,7 +2579,7 @@ The active outage survives daemon restarts and does not depend on diagnostic ret
 | `consumer_report_condition` | An admitted consumer condition report with its applied or unapplied outcome. No detail. |
 | `consumer_clear_condition` | An admitted consumer condition clear with its applied or unapplied outcome. No detail. |
 | `scoped_read_refusal` | A principal-scoped read was refused; `detail` names the internal refusal reason. |
-| `scoped_first_use` | The first time a principal used a grant over a credential. It is recorded before the credential is renewed or fetched, so it doesn't say that the read worked. Written once per (principal, credential, operation) and never again, so its absence shows a grant that has never been exercised. |
+| `scoped_first_use` | The first time a principal used a grant over a credential. For a program on this computer it is recorded before the credential is renewed or fetched, so it doesn't say that the read worked. For another of your computers it is recorded after the token was sealed for it. Written at most once per (principal, credential, operation), and a failure to write it is ignored. So a missing row doesn't prove that the grant was never used. |
 | `reconcile_needs_reauth` | Startup reconciliation forced a credential to `needs_reauth`. |
 | `github_app_permissions_changed` | A successful GitHub App mint observed changed installation permissions. |
 | `stale_refresh_deferred` | A read found a consumer's stale mark but served the current token without refreshing, because that version was written less than `REPORT_REFRESH_COOLDOWN_MS` (60 s) ago. Written at most once per credential version, so one row stands for every held-back read in that window; `record_version` names the version that kept serving. The mark stays set and the first read after the window refreshes. |

@@ -6,8 +6,9 @@
 //! is downloaded; the move comes last, when the recovered vault is ready to take the place.
 
 use crate::{
-    descriptor_for, recovery_cli::RecoveryRefusal, resolver, status_cli::format_ts_ms,
-    store_path_in, CliError, ParsedOptions,
+    cli_support::backup_recover::flow::CANT_FINISH_YET, descriptor_for,
+    recovery_cli::RecoveryRefusal, resolver, status_cli::format_ts_ms, store_path_in, CliError,
+    ParsedOptions,
 };
 use cortexkit_store::{acquire_store_lease, StoreError, StoreLease};
 use credentials_core::{
@@ -105,12 +106,13 @@ impl Place<'_> {
         text
     }
 
-    /// Both ways out, each as a command to paste.
+    /// Both ways out, each as a command to paste. Only `--from-backup` asks for them.
     fn ways(&self, found: String) -> String {
         let new = free_name(self.data_dir, "-recovered");
         let aside = aside_folder(self.data_dir, &today());
         format!(
-            "{found}Nothing was changed. There are two ways to get your backup.\n\
+            "{found}Nothing was changed. Once a recovery from Backup and Restore can finish, there \
+             are two ways to get your backup.\n\
              Leave everything here as it is and recover into a new folder:\n  {}\n\
              Or move what is here to {}{}, and recover here:\n  {}",
             self.command(Some(&new), false),
@@ -157,7 +159,7 @@ impl Place<'_> {
         if !io::stdin().is_terminal() || !io::stderr().is_terminal() {
             return Ok(false);
         }
-        eprintln!("refused: {}\n{refusal}\n", code.name());
+        eprintln!("refused: {}\n{refusal}\n{CANT_FINISH_YET}\n", code.name());
         let aside = shell_quoted(&aside_folder(self.data_dir, &today()));
         eprint!("{QUESTION} Your current vault stays in {aside}. [y/N] ");
         let read = |error: io::Error| CliError::Io(error.to_string());

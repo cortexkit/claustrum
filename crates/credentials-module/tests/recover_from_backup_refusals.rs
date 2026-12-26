@@ -1618,20 +1618,31 @@ mod on_a_computer_that_is_set_up {
         with_password(&fixture, &["bootstrap"]);
         put_something(&fixture);
         let snapshot = Snapshot::new(&fixture);
-        let output = paste(
-            &fixture,
-            &recover_line(&fixture),
-            vec![],
-            None,
-            NO_TO_MOVING,
-        );
-        refused(&output, 32, "backup_vault_exists");
-        let stderr = text(&output.stderr);
-        assert!(
-            stderr.contains(" (it opens again once it has its old name back), and recover here:"),
-            "{stderr}"
-        );
-        assert!(!stderr.contains("still opens"), "{stderr}");
+        // Also without the record of where the key is, which a backup never brings back.
+        let record = fixture.data.join("key-source");
+        let put_away = fixture.root.join("key-source");
+        for recorded in [false, true] {
+            if recorded {
+                fs::rename(&put_away, &record).unwrap();
+            } else {
+                fs::rename(&record, &put_away).unwrap();
+            }
+            let output = paste(
+                &fixture,
+                &recover_line(&fixture),
+                vec![],
+                None,
+                NO_TO_MOVING,
+            );
+            refused(&output, 32, "backup_vault_exists");
+            let stderr = text(&output.stderr);
+            assert!(
+                stderr
+                    .contains(" (it opens again once it has its old name back), and recover here:"),
+                "{stderr}"
+            );
+            assert!(!stderr.contains("still opens"), "{stderr}");
+        }
 
         let output = paste(
             &fixture,

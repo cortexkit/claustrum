@@ -380,11 +380,12 @@ fn stopped_vault(data_dir: &Path) -> Result<StoreLease, CliError> {
 }
 
 /// Whether the vault's key is behind a password. Its sealed file names the vault's folder, so
-/// it doesn't open under another folder name.
+/// it doesn't open under another folder name. A vault that came back from a backup has no
+/// record of where its key is, so the key itself is looked for.
 fn has_password(data_dir: &Path) -> bool {
     matches!(
-        resolver::read_key_source(data_dir),
-        Ok(Some(KeySource::Password))
+        resolver::key_source_with_overrides(data_dir, None, None),
+        Ok(KeySource::Password)
     )
 }
 

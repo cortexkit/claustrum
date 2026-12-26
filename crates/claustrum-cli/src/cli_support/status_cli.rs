@@ -1,9 +1,9 @@
 //! Status, inventory, audit, event, and usability-report commands.
 
 use super::{
-    admin_client, has_flag, login_id_is_valid, optional, print_read_grants, resolve_data_dir,
-    resolve_store_key, resolver, resolver_config, store_path, store_path_in, AdminOpBody, CliError,
-    EncryptedStore, GlobalArgs, MasterKey, ParsedOptions, StoreOpError, ADMIN_OP_SCHEMA_V1,
+    admin_client, has_flag, optional, print_read_grants, resolve_data_dir, resolve_store_key,
+    resolver, resolver_config, store_path, store_path_in, AdminOpBody, CliError, EncryptedStore,
+    GlobalArgs, MasterKey, ParsedOptions, StoreOpError, ADMIN_OP_SCHEMA_V1,
 };
 use credentials_core::store::{StoreAuditCheckError, StoreDatabaseCheck};
 
@@ -61,6 +61,7 @@ fn request_inventory_report(
                     credentials_core::store::list_meta_read_only_with_schema(&store_path(global))
                 {
                     attach_inventory_creators(&mut v, &metas);
+                    attach_refresh_adapters(&mut v, &metas);
                 }
                 return Ok((v, None, false));
             }
@@ -167,6 +168,7 @@ fn request_inventory_report(
         .attach(&mut result);
     }
     attach_inventory_creators(&mut result, &metas);
+    attach_refresh_adapters(&mut result, &metas);
     credentials_core::admin_ops::attach_declared_grants(
         &mut result,
         credentials_core::store::declared_grant_sets_read_only(&db),
@@ -251,6 +253,28 @@ pub(super) fn attach_inventory_creators(
                 .find(|(id, _)| row["id"].as_str() == Some(id.as_str()))
                 .and_then(|(_, meta)| meta.created_by.as_deref());
             row["created_by"] = serde_json::json!(creator);
+        }
+    }
+}
+
+/// Say of each row whose login it is, as the store on this computer has it in the open, for
+/// the texts of this command. No output for scripts includes it. A row that has changed since
+/// the report stays without it.
+fn attach_refresh_adapters(
+    result: &mut serde_json::Value,
+    metas: &[(String, credentials_core::store::RecordMeta)],
+) {
+    for row in result["credentials"].as_array_mut().into_iter().flatten() {
+        let adapter = metas
+            .iter()
+            .find(|(id, meta)| {
+                row["id"].as_str() == Some(id.as_str())
+                    && row["record_version"].as_u64() == Some(meta.record_version)
+                    && row["incarnation"].as_str() == meta.incarnation.as_deref()
+            })
+            .and_then(|(_, meta)| meta.refresh_adapter.as_deref());
+        if let Some(adapter) = adapter {
+            row["refresh_adapter"] = serde_json::json!(adapter);
         }
     }
 }
@@ -405,7 +429,11 @@ pub(super) fn render_inventory_row(
         .and_then(|row| row["token_ends_at_ms"].as_i64())
         .map(|ends_at_ms| {
             let now_ms = chrono::Utc::now().timestamp_millis();
-            format!("  {}", token_end_note(id, state, ends_at_ms, now_ms))
+            let adapter = entry.and_then(|row| row["refresh_adapter"].as_str());
+            format!(
+                "  {}",
+                token_end_note(id, adapter, state, ends_at_ms, now_ms)
+            )
         })
         .unwrap_or_default();
     let install_note = if entry.is_some_and(|row| row["waiting_for_install"] == true) {
@@ -422,69 +450,78 @@ pub(super) fn render_inventory_row(
 }
 
 /// When a login's token ends. Once a login that the vault can't renew is over, the note says
-/// so with the command to sign in again. Two kinds keep the plain date: a one-year Claude
-/// token, which is served until Anthropic refuses it, and an MCP login, which often lasts
-/// only hours.
-fn token_end_note(id: &str, state: &str, ends_at_ms: i64, now_ms: i64) -> String {
-    use credentials_core::{
-        health,
-        refresh_adapters::{anthropic, mcp},
-    };
+/// so with the command to sign in again, or, when the id doesn't tell whose login it is, with
+/// the command that does. Two kinds keep the plain date: a one-year Claude token, which is
+/// served until Anthropic refuses it, and an MCP login, which often lasts only hours.
+fn token_end_note(
+    id: &str,
+    refresh_adapter: Option<&str>,
+    state: &str,
+    ends_at_ms: i64,
+    now_ms: i64,
+) -> String {
+    use credentials_core::{health, refresh_adapters::mcp};
 
     let date = health::token_end_date_utc(ends_at_ms);
-    let keeps_date = health::provider_named_by(id).is_some_and(|provider| {
-        [anthropic::ADAPTER_NAME, mcp::GENERIC_ADAPTER_NAME].contains(&provider.adapter_name)
-    });
-    if now_ms >= ends_at_ms && matches!(state, "active" | "needs_reauth") && !keeps_date {
-        format!(
-            "token ended {date}, sign in again: {}",
-            sign_in_again_command(id)
-        )
-    } else {
-        format!("token ends {date}")
+    let keeps_date =
+        health::is_claude(refresh_adapter) || refresh_adapter == Some(mcp::GENERIC_ADAPTER_NAME);
+    if now_ms < ends_at_ms || !matches!(state, "active" | "needs_reauth") || keeps_date {
+        return format!("token ends {date}");
+    }
+    match refresh_adapter.and_then(|adapter| sign_in_again_command(id, adapter, None)) {
+        Some(command) => format!("token ended {date}, sign in again: {command}"),
+        None => format!("token ended {date}, see ck auth usable"),
     }
 }
 
-/// The command that signs in again to `id`, as a person can paste it. An id that no sign-in
-/// can save gets the general form.
-fn sign_in_again_command(id: &str) -> String {
-    let provider = credentials_core::catalog::login_provider_for_id(id)
-        .filter(|provider| login_id_is_valid(provider.default_id, id));
-    let Some(provider) = provider else {
-        return "ck auth login --provider <provider> --id <id> --replace".to_owned();
+/// The command that signs in again to `id`, as a person can paste it. `None` if a sign-in
+/// at the record's own provider can't save under this id. `--replace` would then put another
+/// provider's login in its place.
+fn sign_in_again_command(
+    id: &str,
+    refresh_adapter: &str,
+    resource: Option<&str>,
+) -> Option<String> {
+    use credentials_core::{health::sign_in_saves_under, refresh_adapters::mcp};
+
+    let provider = credentials_core::LOGIN_PROVIDERS.iter().find(|provider| {
+        provider.adapter_name == refresh_adapter && sign_in_saves_under(provider, id)
+    })?;
+    let argument = |text: &str| {
+        let plain = |b: u8| b.is_ascii_alphanumeric() || b"._:@+-/".contains(&b);
+        if text.bytes().all(plain) {
+            text.to_owned()
+        } else {
+            resolver::shell_quoted(std::path::Path::new(text))
+        }
     };
-    let plain = |b: u8| b.is_ascii_alphanumeric() || b"._:@+-".contains(&b);
-    let id = if id.bytes().all(plain) {
-        id.to_owned()
+    // Without its address the server can't be found again.
+    let resource = if refresh_adapter == mcp::GENERIC_ADAPTER_NAME {
+        format!(
+            " --resource {}",
+            resource.map_or("<server-url>".to_owned(), argument)
+        )
     } else {
-        resolver::shell_quoted(std::path::Path::new(id))
+        String::new()
     };
-    format!(
-        "ck auth login --provider {} --id {id} --replace",
-        provider.key
-    )
+    Some(format!(
+        "ck auth login --provider {}{resource} --id {} --replace",
+        provider.key,
+        argument(id)
+    ))
 }
 
-/// What `ck auth usable` says about a login that the vault can't renew, and whether it still
-/// works. The record is open here, so the provider comes from its own renewal adapter. If a
-/// sign-in there can't save under this id, `--replace` would put another provider's login in
-/// its place. Then the note names the provider and the command makes a new id.
-fn sign_in_end_note(
+/// How `ck auth usable` tells a person to sign in again. The record is open here, so the
+/// provider comes from its own renewal adapter. If the id doesn't fit, the sentence names the
+/// provider and the command makes a new id. The first part is empty or ends with a space, the
+/// second one follows the word "Sign".
+fn how_to_sign_in_again(
     id: &str,
-    state: &str,
     refresh_adapter: &str,
-    ends_at_ms: i64,
-    now_ms: i64,
-) -> (String, bool) {
-    let date = credentials_core::health::token_end_date_utc(ends_at_ms);
-    let id_fits = credentials_core::LOGIN_PROVIDERS.iter().any(|provider| {
-        provider.adapter_name == refresh_adapter && login_id_is_valid(provider.default_id, id)
-    });
-    let (whose, how) = if id_fits {
-        (
-            String::new(),
-            format!("in again: {}", sign_in_again_command(id)),
-        )
+    resource: Option<&str>,
+) -> (String, String) {
+    if let Some(command) = sign_in_again_command(id, refresh_adapter, resource) {
+        (String::new(), format!("in again: {command}"))
     } else if let Some(provider) = credentials_core::health::provider_of_adapter(refresh_adapter) {
         (
             format!(
@@ -501,7 +538,21 @@ fn sign_in_end_note(
             String::new(),
             "in under a new id: ck auth login --provider <provider>".to_owned(),
         )
-    };
+    }
+}
+
+/// What `ck auth usable` says about a login that the vault can't renew and that is over at
+/// its end, and whether it still works.
+fn sign_in_end_note(
+    id: &str,
+    state: &str,
+    refresh_adapter: &str,
+    resource: Option<&str>,
+    ends_at_ms: i64,
+    now_ms: i64,
+) -> (String, bool) {
+    let date = credentials_core::health::token_end_date_utc(ends_at_ms);
+    let (whose, how) = how_to_sign_in_again(id, refresh_adapter, resource);
     if now_ms >= ends_at_ms {
         (format!("ended on {date}. {whose}Sign {how}"), false)
     } else if state == "needs_reauth" {
@@ -999,14 +1050,17 @@ pub(super) fn format_ts_ms(ts_ms: i64) -> String {
     format!("{year:04}-{month:02}-{d:02} {h:02}:{m:02}:{s:02}")
 }
 
-/// The report behind `ck auth list` for a person. With `--json`, [`inventory_json_rows`]
-/// reads the sync state itself.
-fn request_list_report(
+/// The report behind `ck auth list` for a person, with the sync state of each row. With
+/// `--json`, [`inventory_json_rows`] reads the sync state itself. `read` gets the report.
+fn list_report(
     global: &GlobalArgs,
+    mut read: impl FnMut() -> Result<(serde_json::Value, StoreSchemaVersion, bool), CliError>,
 ) -> Result<(serde_json::Value, StoreSchemaVersion, bool), CliError> {
-    let (mut result, store_schema, conflicts_without_key) = request_inventory_report(global, true)?;
-    attach_sync_state(global, &mut result)?;
-    Ok((result, store_schema, conflicts_without_key))
+    read_until_unchanged(|| {
+        let (mut result, store_schema, conflicts_without_key) = read()?;
+        let unchanged = attach_sync_state(global, &mut result)?;
+        Ok(unchanged.then_some((result, store_schema, conflicts_without_key)))
+    })
 }
 
 /// Say of each row in the report whether it stays on this computer only, or else which
@@ -1015,12 +1069,18 @@ fn request_list_report(
 ///
 /// Without the master key the values can't be compared. Then the conflicts stay as a running
 /// vault reported them, except on a row that has the mark by now: its sync items are gone.
-fn attach_sync_state(global: &GlobalArgs, result: &mut serde_json::Value) -> Result<(), CliError> {
+///
+/// `false` when a row was changed, replaced or removed after the report was made. The sync
+/// state read here would then belong to another credential than the rest of the row.
+fn attach_sync_state(
+    global: &GlobalArgs,
+    result: &mut serde_json::Value,
+) -> Result<bool, CliError> {
     use credentials_core::store;
 
     // A new vault has no table to read until something is saved.
     if result["credentials"].as_array().is_none_or(Vec::is_empty) {
-        return Ok(());
+        return Ok(true);
     }
     let db = store_path(global);
     let local = match resolve_store_key(global) {
@@ -1028,6 +1088,12 @@ fn attach_sync_state(global: &GlobalArgs, result: &mut serde_json::Value) -> Res
         Err(CliError::MasterKey(_)) => None,
         Err(error) => return Err(error),
     };
+    if local
+        .as_ref()
+        .is_some_and(|local| !rows_unchanged(result, &local.auth))
+    {
+        return Ok(false);
+    }
     let (sync, this_computer_only) = match local {
         Some(local) => (Some(local.sync), local.this_computer_only),
         None => (
@@ -1053,7 +1119,7 @@ fn attach_sync_state(global: &GlobalArgs, result: &mut serde_json::Value) -> Res
     if let Some(sync) = &sync {
         credentials_core::admin_ops::attach_sync_inventory(result, sync);
     }
-    Ok(())
+    Ok(true)
 }
 
 pub(super) fn cmd_list(global: &GlobalArgs, args: &[String]) -> Result<(), CliError> {
@@ -1066,7 +1132,8 @@ pub(super) fn cmd_list(global: &GlobalArgs, args: &[String]) -> Result<(), CliEr
         print_inventory_store_behind_note(store_schema);
         return Ok(());
     }
-    let (result, store_schema, conflicts_without_key) = request_list_report(global)?;
+    let (result, store_schema, conflicts_without_key) =
+        list_report(global, || request_inventory_report(global, true))?;
     let rows = parse_inventory(&result)?;
     print_inventory(&rows, &result, true);
     if conflicts_without_key {
@@ -1116,6 +1183,20 @@ pub(super) fn print_sync_conflict(
 /// How often the whole list is read again when a row changed between its two reads.
 const MAX_LIST_REREADS: usize = 3;
 
+/// Read a list again as long as `read` says with `None` that a row changed meanwhile.
+fn read_until_unchanged<T>(
+    mut read: impl FnMut() -> Result<Option<T>, CliError>,
+) -> Result<T, CliError> {
+    for _ in 0..=MAX_LIST_REREADS {
+        if let Some(list) = read()? {
+            return Ok(list);
+        }
+    }
+    Err(CliError::Io(
+        "The vault is changing right now, so there is no list. Try again.".into(),
+    ))
+}
+
 /// The rows of the stable machine-readable inventory for operator scripts.
 ///
 /// One JSON document on stdout, `{"v":1,"credentials":[...]}`, rows sorted by
@@ -1131,15 +1212,10 @@ fn consistent_json_rows(
     global: &GlobalArgs,
     mut read: impl FnMut() -> Result<(serde_json::Value, StoreSchemaVersion), CliError>,
 ) -> Result<(Vec<serde_json::Value>, StoreSchemaVersion), CliError> {
-    for _ in 0..=MAX_LIST_REREADS {
+    read_until_unchanged(|| {
         let (result, store_schema) = read()?;
-        if let Some(rows) = inventory_json_rows(&result, global)? {
-            return Ok((rows, store_schema));
-        }
-    }
-    Err(CliError::Io(
-        "The vault is changing right now, so there is no list. Try again.".into(),
-    ))
+        Ok(inventory_json_rows(&result, global)?.map(|rows| (rows, store_schema)))
+    })
 }
 
 /// Build the `--json` rows from the `admin.status` report.
@@ -1171,13 +1247,7 @@ fn inventory_json_rows(
         read_inventory(global, credentials_core::store::listed_local_read_only)?
     };
     let methods = &local.auth;
-    let mut report_rows = result["credentials"].as_array().into_iter().flatten();
-    let unchanged = report_rows.all(|row| {
-        let id = row["id"].as_str();
-        id.and_then(|id| methods.get(id))
-            .is_some_and(|read| same_record(row, read))
-    });
-    if !unchanged {
+    if !rows_unchanged(result, methods) {
         return Ok(None);
     }
     let mut out: Vec<serde_json::Value> = rows
@@ -1277,6 +1347,19 @@ fn inventory_json_rows(
         .collect();
     out.sort_by(|a, b| a["id"].as_str().cmp(&b["id"].as_str()));
     Ok(Some(out))
+}
+
+/// Whether every row of the report still has the record that was read after it.
+fn rows_unchanged(
+    result: &serde_json::Value,
+    read: &std::collections::BTreeMap<String, credentials_core::store::ListedAuth>,
+) -> bool {
+    let mut rows = result["credentials"].as_array().into_iter().flatten();
+    rows.all(|row| {
+        let id = row["id"].as_str();
+        id.and_then(|id| read.get(id))
+            .is_some_and(|read| same_record(row, read))
+    })
 }
 
 /// Whether a row of the report and the record read after it are the same version of the
@@ -1544,17 +1627,50 @@ fn usable_report(rows: &[credentials_core::usable::RecordUsability], now: i64) -
             not_in_use += 1;
             continue;
         }
-        match &row.usability {
+        let adapter = row.refresh_adapter.as_deref().unwrap_or_default();
+        let resource = row.resource.as_deref();
+        let refused = row.state == "needs_reauth";
+        // Health sends the person here when it can't name the provider itself. A GitHub App
+        // has an adapter, too, but no sign-in.
+        let signs_in = credentials_core::LOGIN_PROVIDERS
+            .iter()
+            .any(|provider| provider.adapter_name == adapter);
+        let again = if refused && signs_in {
+            let (whose, how) = how_to_sign_in_again(id, adapter, resource);
+            format!(". {whose}Sign {how}")
+        } else {
+            String::new()
+        };
+        // Two kinds that can't be renewed are shown like any other token as long as it is
+        // good: a one-year Claude token, and an MCP login, which often lasts only hours.
+        let good_until = match row.usability {
+            Usability::SignInEnds { ends_at_ms } if resource.is_some() => Some(ends_at_ms),
+            Usability::ServedUntilRefused { ends_at_ms } => Some(ends_at_ms),
+            _ => None,
+        }
+        .filter(|end| now < *end && !refused);
+        let still_good = good_until.map(|end| Usability::Serviceable {
+            expires_at_ms: Some(end),
+        });
+        match still_good.as_ref().unwrap_or(&row.usability) {
             Usability::Unreadable { why } => {
                 line(format!("  {id:34} UNREADABLE  {why}"));
                 unreadable += 1;
             }
-            Usability::SignInEnds {
-                ends_at_ms,
-                refresh_adapter,
-            } => {
+            Usability::ServedUntilRefused { ends_at_ms } if !refused => {
+                let date = credentials_core::health::token_end_date_utc(*ends_at_ms);
+                let (whose, how) = how_to_sign_in_again(id, adapter, resource);
+                line(format!(
+                    "  {id:34} oauth   {}  account={}{claude_identity}  its announced end was {date}. \
+                     It is served until the provider refuses it. {whose}Sign {how}",
+                    row.state,
+                    row.account_id.as_deref().unwrap_or("none")
+                ));
+                serviceable += 1;
+            }
+            Usability::SignInEnds { ends_at_ms } | Usability::ServedUntilRefused { ends_at_ms } => {
                 let (note, works) =
-                    sign_in_end_note(id, &row.state, refresh_adapter, *ends_at_ms, now);
+                    sign_in_end_note(id, &row.state, adapter, resource, *ends_at_ms, now);
                 line(format!(
                     "  {id:34} oauth   {}  account={}  {note}",
                     row.state,
@@ -1568,7 +1684,7 @@ fn usable_report(rows: &[credentials_core::usable::RecordUsability], now: i64) -
             }
             Usability::Stranded => {
                 line(format!(
-                    "  {id:34} oauth   {}  account={}{claude_identity}  STRANDED: no access token and no refresh token",
+                    "  {id:34} oauth   {}  account={}{claude_identity}  STRANDED: no access token that works and no refresh token{again}",
                     row.state,
                     row.account_id.as_deref().unwrap_or("none")
                 ));
@@ -1576,7 +1692,7 @@ fn usable_report(rows: &[credentials_core::usable::RecordUsability], now: i64) -
             }
             Usability::UnsupportedRefreshConfiguration => {
                 line(format!(
-                    "  {id:34} oauth   {}  unsupported refresh configuration",
+                    "  {id:34} oauth   {}  unsupported refresh configuration{again}",
                     row.state
                 ));
                 unsupported_refresh += 1;
@@ -1611,8 +1727,13 @@ fn usable_report(rows: &[credentials_core::usable::RecordUsability], now: i64) -
                         Some(exp) => format!("declared good for {}m", (exp - now) / 60_000),
                         None => "no expiry declared".to_string(),
                     };
+                    let again = if refused {
+                        ". It no longer works: save a new one with ck auth put --replace"
+                    } else {
+                        ""
+                    };
                     line(format!(
-                        "  {id:34} static  {}  written {age_days}d ago, {ttl}",
+                        "  {id:34} static  {}  written {age_days}d ago, {ttl}{again}",
                         row.state
                     ));
                     serviceable += 1;
@@ -1659,7 +1780,7 @@ fn usable_report(rows: &[credentials_core::usable::RecordUsability], now: i64) -
                     None => "no expiry recorded".to_string(),
                 };
                 line(format!(
-                    "  {id:34} oauth   {}  account={}{}{claude_identity}  {ttl}",
+                    "  {id:34} oauth   {}  account={}{}{claude_identity}  {ttl}{again}",
                     row.state,
                     row.account_id.as_deref().unwrap_or("none"),
                     // Only when it says something the account id does not -- the scan
@@ -2033,10 +2154,17 @@ mod tests {
     #[test]
     fn a_login_that_cannot_be_renewed_shows_its_end_and_then_the_command_to_sign_in_again() {
         const END: i64 = 1_924_992_000_000;
-        for (id, state, now, expected) in [
-            ("oauth:devin", "active", END - 1, "token ends 2031-01-01"),
+        for (id, adapter, state, now, expected) in [
             (
                 "oauth:devin",
+                Some("devin"),
+                "active",
+                END - 1,
+                "token ends 2031-01-01",
+            ),
+            (
+                "oauth:devin",
+                Some("devin"),
                 "active",
                 END,
                 "token ended 2031-01-01, sign in again: \
@@ -2044,51 +2172,76 @@ mod tests {
             ),
             (
                 "oauth:digitalocean:work",
+                Some("digitalocean"),
                 "needs_reauth",
                 END + 1,
                 "token ended 2031-01-01, sign in again: \
                  ck auth login --provider digitalocean --id oauth:digitalocean:work --replace",
             ),
-            ("oauth:devin", "retired", END + 1, "token ends 2031-01-01"),
-            // These ids don't say which sign-in can save under them.
+            (
+                "oauth:devin",
+                Some("devin"),
+                "retired",
+                END + 1,
+                "token ends 2031-01-01",
+            ),
+            // A Devin sign-in can't save under these ids, and the last one hasn't been looked
+            // at yet. No provider is named then.
             (
                 "devin:work",
+                Some("devin"),
                 "active",
                 END,
-                "token ended 2031-01-01, sign in again: \
-                 ck auth login --provider <provider> --id <id> --replace",
+                "token ended 2031-01-01, see ck auth usable",
             ),
             (
                 "a name of my own",
+                Some("devin"),
                 "active",
                 END,
-                "token ended 2031-01-01, sign in again: \
-                 ck auth login --provider <provider> --id <id> --replace",
+                "token ended 2031-01-01, see ck auth usable",
             ),
             (
                 "a name of my own",
+                Some("devin"),
                 "active",
                 END - 1,
                 "token ends 2031-01-01",
             ),
-            // These two keep their text.
+            (
+                "oauth:devin",
+                None,
+                "active",
+                END,
+                "token ended 2031-01-01, see ck auth usable",
+            ),
+            // These two kinds keep their text, whatever the id is.
             (
                 "oauth:anthropic",
+                Some("anthropic"),
+                "active",
+                END + 1,
+                "token ends 2031-01-01",
+            ),
+            (
+                "a name of my own",
+                Some("anthropic"),
                 "active",
                 END + 1,
                 "token ends 2031-01-01",
             ),
             (
                 "oauth:mcp:mcp.example.test",
+                Some("mcp"),
                 "active",
                 END + 1,
                 "token ends 2031-01-01",
             ),
         ] {
             assert_eq!(
-                token_end_note(id, state, END, now),
+                token_end_note(id, adapter, state, END, now),
                 expected,
-                "{id} {state}"
+                "{id} {adapter:?} {state}"
             );
         }
     }
@@ -2123,14 +2276,19 @@ mod tests {
             ),
         ] {
             assert_eq!(
-                sign_in_end_note("oauth:devin", state, "devin", END, now),
+                sign_in_end_note("oauth:devin", state, "devin", None, END, now),
                 expected
             );
         }
         // Devin's sign-in refuses two labels, so there is no command that replaces this one.
         assert_eq!(
-            sign_in_again_command("oauth:devin:one:two"),
-            "ck auth login --provider <provider> --id <id> --replace"
+            sign_in_again_command("oauth:devin:one:two", "devin", None),
+            None
+        );
+        // A Snowflake id has the account before the label.
+        assert_eq!(
+            sign_in_again_command("oauth:snowflake:acct-1:work", "snowflake", None).unwrap(),
+            "ck auth login --provider snowflake --id oauth:snowflake:acct-1:work --replace"
         );
     }
 
@@ -2161,16 +2319,180 @@ mod tests {
                     format!("no longer works. {whose} Sign {command}"),
                 ),
             ] {
-                let (note, _) = sign_in_end_note(id, state, "devin", END, now);
+                let (note, _) = sign_in_end_note(id, state, "devin", None, END, now);
                 assert_eq!(note, expected, "{id} {state}");
             }
         }
         // Several services share this adapter, so it doesn't say which one the login is from.
-        let (note, _) = sign_in_end_note("oauth:devin", "active", "hosted-mcp", END, END);
+        let (note, _) = sign_in_end_note("oauth:devin", "active", "hosted-mcp", None, END, END);
         assert_eq!(
             note,
             "ended on 2031-01-01. Sign in under a new id: ck auth login --provider <provider>"
         );
+    }
+
+    /// The same rows a moment before their end and at it. The vault's own reads follow the
+    /// same rule: from the end on it serves the Claude tokens and no other of these logins.
+    #[test]
+    fn usable_never_takes_a_known_end_for_a_missing_token() {
+        use credentials_core::{usable, OAuthCredential, VaultRecord};
+
+        const END: i64 = 1_924_992_000_000;
+        let (_root, global) = test_vault("usable-known-end");
+        let store = super::super::open_for_admin(&global, false).unwrap();
+        for (id, adapter, access, resource) in [
+            ("oauth:anthropic:year", "anthropic", "access", None),
+            ("a name of my own", "anthropic", "access", None),
+            ("another name", "devin", "access", None),
+            (
+                "oauth:mcp:mcp.example.test",
+                "mcp",
+                "access",
+                Some("https://mcp.example.test/mcp"),
+            ),
+            ("oauth:anthropic:empty", "anthropic", "", None),
+        ] {
+            let mut record = VaultRecord::new_oauth(
+                "test",
+                adapter,
+                OAuthCredential {
+                    access_token: access.to_owned().into(),
+                    refresh_token: String::new().into(),
+                    expires_at_ms: Some(END),
+                    token_url: String::new(),
+                    client_id: None,
+                    client_secret: None,
+                    service_resource: None,
+                    scopes: vec![],
+                },
+                access.as_bytes().to_vec(),
+            );
+            record.resource = resource.map(str::to_owned);
+            store.create(id, &record).unwrap();
+        }
+        drop(store);
+        let conn = usable::open_store_read_only(&store_path(&global)).unwrap();
+        let rows = usable::scan(&conn, &resolve_store_key(&global).unwrap()).unwrap();
+        let end_of = |report: &str, id: &str| {
+            let line = report.lines().find(|line| line.contains(id)).unwrap();
+            line.split("account=none  ").nth(1).unwrap().to_owned()
+        };
+
+        let before = usable_report(&rows, END - 60_000);
+        for id in ["oauth:anthropic:year", "a name of my own", "oauth:mcp:"] {
+            assert_eq!(end_of(&before, id), "access good for 1m", "{id}");
+        }
+        assert!(before.contains("serviceable: 4 "), "{before}");
+
+        let at_the_end = usable_report(&rows, END);
+        let served =
+            "its announced end was 2031-01-01. It is served until the provider refuses it.";
+        for (id, expected) in [
+            (
+                "oauth:anthropic:year",
+                format!(
+                    "{served} Sign in again: ck auth login --provider anthropic \
+                     --id oauth:anthropic:year --replace"
+                ),
+            ),
+            (
+                "a name of my own",
+                format!(
+                    "{served} This login is from Claude, and its id doesn't fit. Sign in under a \
+                     new id: ck auth login --provider anthropic --id oauth:anthropic:<label>"
+                ),
+            ),
+            (
+                "another name",
+                "ended on 2031-01-01. This login is from Devin, and its id doesn't fit. Sign in \
+                 under a new id: ck auth login --provider devin --id oauth:devin:<label>"
+                    .to_owned(),
+            ),
+            (
+                "oauth:mcp:",
+                "ended on 2031-01-01. Sign in again: ck auth login --provider mcp \
+                 --resource https://mcp.example.test/mcp --id oauth:mcp:mcp.example.test --replace"
+                    .to_owned(),
+            ),
+        ] {
+            assert_eq!(end_of(&at_the_end, id), expected);
+        }
+        for report in [&before, &at_the_end] {
+            assert_eq!(
+                end_of(report, "oauth:anthropic:empty"),
+                "STRANDED: no access token that works and no refresh token"
+            );
+            assert!(report.contains("stranded: 1 "), "{report}");
+        }
+        assert!(at_the_end.contains("serviceable: 2 "), "{at_the_end}");
+        assert!(at_the_end.ends_with("sign in again: 2\n"), "{at_the_end}");
+    }
+
+    /// Health names no provider when the id doesn't tell whose login it is, and sends the
+    /// person here instead. So every login that needs a sign-in says how.
+    #[test]
+    fn usable_says_how_to_sign_in_again_to_every_refused_login() {
+        use credentials_core::{
+            audit::{AuditCtx, AuditOp},
+            record::CredentialKind,
+            usable, OAuthCredential, VaultRecord,
+        };
+
+        const END: i64 = 1_924_992_000_000;
+        let (_root, global) = test_vault("usable-refused");
+        let store = super::super::open_for_admin(&global, false).unwrap();
+        let login = |refresh_token: &str| {
+            VaultRecord::new_oauth(
+                "test",
+                "xai",
+                OAuthCredential {
+                    access_token: "access".to_owned().into(),
+                    refresh_token: refresh_token.to_owned().into(),
+                    expires_at_ms: Some(END),
+                    token_url: String::new(),
+                    client_id: None,
+                    client_secret: None,
+                    service_resource: None,
+                    scopes: vec![],
+                },
+                b"access".to_vec(),
+            )
+        };
+        let key = VaultRecord::new_static(CredentialKind::Opaque, "test", b"k".to_vec(), None);
+        for (id, record) in [
+            ("oauth:xai", login("refresh")),
+            ("oauth:openai:work", login("refresh")),
+            ("dsn:warehouse", key),
+        ] {
+            store.create(id, &record).unwrap();
+            let report = AuditCtx::admin(AuditOp::ReportAuthFailure);
+            store.invalidate_if_version_audited(id, 1, report).unwrap();
+        }
+        drop(store);
+        let conn = usable::open_store_read_only(&store_path(&global)).unwrap();
+        let rows = usable::scan(&conn, &resolve_store_key(&global).unwrap()).unwrap();
+        let report = usable_report(&rows, END);
+        for (id, end) in [
+            (
+                "oauth:xai",
+                ". Sign in again: ck auth login --provider xai --id oauth:xai --replace",
+            ),
+            (
+                "oauth:openai:work",
+                "and its id doesn't fit. Sign in under a new id: \
+                 ck auth login --provider xai --id oauth:xai:<label>",
+            ),
+            (
+                "dsn:warehouse",
+                ". It no longer works: save a new one with ck auth put --replace",
+            ),
+        ] {
+            let line = report
+                .lines()
+                .find(|line| line.contains(&format!("  {id} ")))
+                .unwrap();
+            assert!(line.ends_with(end), "{line}");
+        }
     }
 
     #[test]
@@ -2470,7 +2792,7 @@ mod tests {
             result
         };
         let shown = |mut result: serde_json::Value| {
-            attach_sync_state(&global, &mut result).unwrap();
+            assert!(attach_sync_state(&global, &mut result).unwrap());
             let rows = parse_inventory(&result).unwrap();
             assert_eq!(rows.len(), 1);
             let conflict = inventory_sync_conflict(Some(&result["credentials"][0]));
@@ -2513,11 +2835,54 @@ mod tests {
             },
             subc_conn: None,
         };
-        let mut result = two_values;
-        attach_sync_state(&without_key, &mut result).unwrap();
+        let mut result = two_values.clone();
+        assert!(attach_sync_state(&without_key, &mut result).unwrap());
         let row = &result["credentials"][0];
         assert_eq!(row["this_computer_only"], true);
         assert!(row.get("sync_conflict").is_none(), "{row}");
+
+        // Another credential takes the id after the report. Its mark and its conflicts don't
+        // belong to the row that was reported, so everything is read again.
+        let remove = || {
+            let actor =
+                credentials_core::audit::AuditCtx::admin(credentials_core::audit::AuditOp::Remove);
+            store.remove_audited(id, actor).unwrap();
+        };
+        let record = credentials_core::VaultRecord::new_static(
+            credentials_core::record::CredentialKind::ApiKey,
+            "test",
+            b"another".to_vec(),
+            None,
+        );
+        let list = |changes: usize| {
+            let mut reads = 0;
+            let result = list_report(&global, || {
+                let report = request_inventory_report(&global, true)?;
+                reads += 1;
+                if reads <= changes {
+                    remove();
+                    store.create(id, &record).unwrap();
+                }
+                Ok(report)
+            });
+            (result.map(|(result, _, _)| result), reads)
+        };
+        let (result, reads) = list(3);
+        assert_eq!(reads, 4);
+        let result = result.unwrap();
+        let row = &result["credentials"][0];
+        assert_eq!(
+            row["incarnation"].as_str().unwrap(),
+            store.credential_incarnation(id).unwrap()
+        );
+        assert!(row.get("this_computer_only").is_none(), "{row}");
+        assert!(row.get("sync_conflict").is_none(), "{row}");
+        let (refused, reads) = list(usize::MAX);
+        assert_eq!(reads, 4);
+        assert_eq!(
+            refused.unwrap_err().to_string(),
+            "The vault is changing right now, so there is no list. Try again."
+        );
     }
 
     /// The categories note fires only on a store that lacks categories. A store past the

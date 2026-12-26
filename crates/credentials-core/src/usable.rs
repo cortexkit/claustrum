@@ -102,14 +102,11 @@ pub enum Usability {
     /// carried for display; expiry alone is harmless when refresh is possible.
     Serviceable { expires_at_ms: Option<i64> },
     /// A sign-in that the vault can't renew and that is over at a known time: from then on,
-    /// or once the provider has refused it, the person signs in again. Only logins that last
-    /// for weeks or more: one with an MCP server often lasts hours, and stays `Serviceable`.
-    /// `refresh_adapter` is the one in the record. It says whose login this is, also when the
-    /// credential id names another provider.
-    SignInEnds {
-        ends_at_ms: i64,
-        refresh_adapter: String,
-    },
+    /// or once the provider has refused it, the person signs in again.
+    SignInEnds { ends_at_ms: i64 },
+    /// A sign-in that the vault can't renew and serves until the provider refuses it, also
+    /// after the end that the provider announced.
+    ServedUntilRefused { ends_at_ms: i64 },
     /// Neither a usable access token nor refresh material: cannot serve, cannot
     /// recover on its own, and needs an operator login.
     Stranded,
@@ -127,6 +124,11 @@ pub struct RecordUsability {
     /// carried verbatim so the caller need not re-read the column.
     pub state: String,
     pub usability: Usability,
+    /// The renewal adapter in the record. It says whose login this is, also when the
+    /// credential id names another provider.
+    pub refresh_adapter: Option<String>,
+    /// The server address of an MCP login. A new sign-in there needs it.
+    pub resource: Option<String>,
     /// True when the record claims an identity that resolves nothing -- an email with
     /// no account id. The sink in [`crate::record::VaultRecord::with_identity`]
     /// normalises this away at WRITE time, but a record sealed BEFORE that landed
@@ -320,6 +322,8 @@ pub fn scan(conn: &Connection, key: &MasterKey) -> Result<Vec<RecordUsability>, 
                     usability: Usability::Unreadable {
                         why: format!("{e:?}"),
                     },
+                    refresh_adapter: None,
+                    resource: None,
                     // No identity claims on a record that would not open: the fields
                     // live INSIDE the envelope, so absent here means unread rather than
                     // unset, and rendering either as empty would assert something this
@@ -342,6 +346,8 @@ pub fn scan(conn: &Connection, key: &MasterKey) -> Result<Vec<RecordUsability>, 
                     usability: Usability::Unreadable {
                         why: format!("undecodable: {e}"),
                     },
+                    refresh_adapter: None,
+                    resource: None,
                     unservable_identity: false,
                     account_id: None,
                     person_id: None,
@@ -356,9 +362,13 @@ pub fn scan(conn: &Connection, key: &MasterKey) -> Result<Vec<RecordUsability>, 
         let renewal = record_renewal(&record);
         let refresh_supported = renewal == Some(Renewal::Renewable);
         let has_token = oauth.is_some_and(|oauth| !oauth.access_token.expose().is_empty());
-        let sign_in_end = match renewal {
-            Some(Renewal::SignInAgainAt(end)) if has_token && record.resource.is_none() => {
-                Some(end)
+        // The date alone must not make such a login look like one that lost its token.
+        let known_end = match renewal {
+            Some(Renewal::SignInAgainAt(ends_at_ms)) if has_token => {
+                Some(Usability::SignInEnds { ends_at_ms })
+            }
+            Some(Renewal::UntilReported(Some(ends_at_ms))) if has_token => {
+                Some(Usability::ServedUntilRefused { ends_at_ms })
             }
             _ => None,
         };
@@ -366,11 +376,8 @@ pub fn scan(conn: &Connection, key: &MasterKey) -> Result<Vec<RecordUsability>, 
             && oauth.is_some_and(|oauth| {
                 !usable_access(oauth, now_ms) && !oauth.refresh_token.expose().is_empty()
             });
-        let usability = if let Some(ends_at_ms) = sign_in_end {
-            Usability::SignInEnds {
-                ends_at_ms,
-                refresh_adapter: record.refresh_adapter.clone().unwrap_or_default(),
-            }
+        let usability = if let Some(known_end) = known_end {
+            known_end
         } else if unsupported_configuration {
             Usability::UnsupportedRefreshConfiguration
         } else if !is_serviceable_at(oauth, refresh_supported, now_ms) {
@@ -405,6 +412,8 @@ pub fn scan(conn: &Connection, key: &MasterKey) -> Result<Vec<RecordUsability>, 
             credential_id: id,
             state,
             usability,
+            refresh_adapter: record.refresh_adapter,
+            resource: record.resource,
             unservable_identity: unservable_identity || invalid_account_id || invalid_email,
             account_id,
             person_id: if claude_identity {

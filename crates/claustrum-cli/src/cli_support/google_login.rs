@@ -62,8 +62,9 @@ fn already_exists_message(default_id: &str, id: &str) -> String {
 }
 
 /// What to do when a sign-in with the person's own app finds its id taken. `--replace` can't
-/// help: a login of the same app is replaced without it, and every other credential is
-/// refused with it.
+/// help: a login of the same app and account is replaced without it, and every other
+/// credential is refused with it. Whose account the saved login is can't be told here, so the
+/// person decides that.
 fn own_client_id_taken(
     global: &GlobalArgs,
     args: &[String],
@@ -78,15 +79,17 @@ fn own_client_id_taken(
             .and_then(|(_, meta)| meta.own_client)
             .is_some_and(|saved| saved.client_matches(&client_id))
     });
-    if same_app {
-        return format!(
-            "another sign-in with the same app saved '{id}' in the meantime. To replace it, run \
-             the same command again (keeps its handles)."
-        );
-    }
     let default_id = credentials_core::catalog::login_provider(provider.name())
         .expect("own-client catalog row")
         .default_id;
+    if same_app {
+        return format!(
+            "another sign-in with the same app saved '{id}' in the meantime. This one wasn't \
+             saved. If both are for the same account, run the same command again to replace the \
+             saved one (keeps its handles). Otherwise run it with a new id: \
+             --id {default_id}:<label>"
+        );
+    }
     format!(
         "'{id}' already holds another credential. Nothing was saved. Run the same command with \
          a new id: --id {default_id}:<label>"

@@ -130,6 +130,7 @@ pub(super) fn policy_result(bytes: &[u8]) -> Result<&RawValue, CredentialResolve
             missing,
             established_route_dead: false,
             sdk_route_credit_exhausted: false,
+            wire_class: None,
         });
     }
     Ok(result)

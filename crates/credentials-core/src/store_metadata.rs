@@ -8,7 +8,7 @@ impl EncryptedStore {
         self.health_snapshot_at(now_ms())
     }
 
-    pub(super) fn health_snapshot_at(&self, now: i64) -> crate::health::VaultHealth {
+    pub(crate) fn health_snapshot_at(&self, now: i64) -> crate::health::VaultHealth {
         use crate::health::{
             HealthAccumulator, VaultHealth, MAX_LISTED_ID_BYTES, MAX_REFRESH_INTENT_AGE_MS,
         };
@@ -16,6 +16,8 @@ impl EncryptedStore {
         let snapshot = self.store.with_conn(|conn| {
             let tx = conn.unchecked_transaction()?;
             let mut summary = HealthAccumulator::new();
+            let schema = read_schema_version(&tx)?;
+            let adapter = refresh_adapter_column(schema);
             // Intent diagnostics are optional. Keep state counts even if the intent
             // table cannot be read, as the credential table may still be serviceable.
             if let Ok((open, overdue)) = tx.query_row(
@@ -31,15 +33,22 @@ impl EncryptedStore {
             // Optional too: an older store has no table of failing renewals.
             if let Ok(failing) = super::refresh::failing_renewals_from_conn(&tx) {
                 summary.add_failing_renewals(&failing);
+                for id in summary.health.failing_renewal_ids.clone() {
+                    let whose: Option<String> = tx.query_row(
+                        &format!("SELECT {adapter} FROM credentials WHERE credential_id = ?1"),
+                        [&id],
+                        |row| row.get(0),
+                    )?;
+                    summary.note_whose(&id, whose.as_deref());
+                }
             }
-            let schema = read_schema_version(&tx)?;
             let install_pending = super::github_app_store::install_pending_column(schema);
-            let (resource, token_end) = (mcp_resource_column(schema), token_ends_at_column(schema));
+            let token_end = token_ends_at_column(schema);
             let mut stmt = tx.prepare(&format!(
-                "SELECT CASE WHEN ended OR (state <> 'active' \
-                  AND length(CAST(credential_id AS BLOB)) <= ?1) THEN credential_id END, \
-                  state, COALESCE(ended, 0), mcp FROM (SELECT credential_id, state, \
-                    {token_end} <= ?2 AS ended, {resource} IS NOT NULL AS mcp \
+                "SELECT CASE WHEN (ended OR state <> 'active') \
+                  AND length(CAST(credential_id AS BLOB)) <= ?1 THEN credential_id END, \
+                  state, COALESCE(ended, 0), adapter FROM (SELECT credential_id, state, \
+                    {token_end} <= ?2 AS ended, {adapter} AS adapter \
                   FROM credentials WHERE {install_pending} = 0) ORDER BY credential_id",
             ))?;
             let mut rows =
@@ -47,16 +56,15 @@ impl EncryptedStore {
             while let Some(row) = rows.next()? {
                 let id: Option<String> = row.get(0)?;
                 let mut state = RecordState::from_str(&row.get::<_, String>(1)?);
-                // Such a login needs a new sign-in even if no program has read it since. Its id
-                // decides that, so it is read at any length. One too long for the sample is
-                // counted and not listed.
+                let whose: Option<String> = row.get(3)?;
+                // Such a login needs a new sign-in even if no program has read it since.
                 if state == RecordState::Active
                     && row.get::<_, bool>(2)?
-                    && crate::health::stops_at_its_end(id.as_deref(), row.get(3)?)
+                    && crate::health::over_at_its_end(whose.as_deref())
                 {
                     state = RecordState::NeedsReauth;
                 }
-                summary.add_record(id.as_deref(), state);
+                summary.add_record(id.as_deref(), whose.as_deref(), state);
             }
             if schema >= TOKEN_END_SCHEMA_VERSION {
                 collect_ending_tokens(&tx, schema, now, &mut summary)?;
@@ -86,19 +94,18 @@ fn collect_ending_tokens(
     summary: &mut crate::health::HealthAccumulator,
 ) -> rusqlite::Result<()> {
     let token_end = token_ends_at_column(schema);
-    let resource = mcp_resource_column(schema);
+    let adapter = refresh_adapter_column(schema);
     let mut stmt = conn.prepare(&format!(
-        "SELECT credential_id, ends_at_ms \
-         FROM (SELECT credential_id, {token_end} AS ends_at_ms FROM credentials \
-               WHERE state = 'active' AND {resource} IS NULL) \
+        "SELECT credential_id, ends_at_ms, adapter \
+         FROM (SELECT credential_id, {token_end} AS ends_at_ms, {adapter} AS adapter \
+               FROM credentials WHERE state = 'active') \
          WHERE ends_at_ms <= ?1 ORDER BY ends_at_ms, credential_id"
     ))?;
     let mut rows = stmt.query([crate::health::token_end_cutoff(now_ms)])?;
     while let Some(row) = rows.next()? {
-        // The id decides which login this is, so it is read at any length. The sample
-        // leaves out one that is too long.
-        let id: String = row.get(0)?;
-        if !crate::health::stops_at_its_end(Some(&id), false) {
+        // The sample leaves out an id that is too long, and the login is counted all the same.
+        let (id, whose): (String, Option<String>) = (row.get(0)?, row.get(2)?);
+        if crate::health::is_claude(whose.as_deref()) {
             summary.add_token_end(Some(&id), row.get(1)?, now_ms);
         }
     }
@@ -201,6 +208,16 @@ pub(super) fn token_ends_at_column(schema_version: u32) -> &'static str {
     }
 }
 
+/// The adapter's name as the vault noted it from the sealed record, see
+/// [`RecordMeta::refresh_adapter`].
+pub(super) fn refresh_adapter_column(schema_version: u32) -> &'static str {
+    if schema_version >= RECORD_ADAPTER_SCHEMA_VERSION {
+        "credentials.refresh_adapter"
+    } else {
+        "NULL"
+    }
+}
+
 fn mcp_resource_column(schema_version: u32) -> &'static str {
     if schema_version >= MCP_RESOURCE_SCHEMA_VERSION {
         "resource"
@@ -297,15 +314,23 @@ fn mcp_granted_scopes(
         })
 }
 
-/// Synchronize the stored deadline after a successful versioned envelope write,
-/// using the incarnation and version of the row just written in this transaction.
+/// Keep in the open what health and the lists need to know of the sealed record: whose login
+/// it is and when it ends. Called after a successful versioned envelope write, for the
+/// incarnation and version of the row just written in this transaction.
 pub(super) fn write_token_end_tx(
     tx: &rusqlite::Transaction<'_>,
     id: &str,
     sealed: &VaultRecord,
 ) -> rusqlite::Result<()> {
+    let schema = read_schema_version(tx)?;
+    if schema >= RECORD_ADAPTER_SCHEMA_VERSION {
+        tx.execute(
+            "UPDATE credentials SET refresh_adapter = ?2 WHERE credential_id = ?1",
+            [id, open_adapter(sealed)],
+        )?;
+    }
     if let Some(ends_at_ms) = known_end(id, sealed) {
-        if read_schema_version(tx)? >= TOKEN_END_SCHEMA_VERSION {
+        if schema >= TOKEN_END_SCHEMA_VERSION {
             tx.execute(
                 "INSERT INTO credential_token_ends (credential_id, incarnation, record_version, ends_at_ms) \
                  SELECT credential_id, incarnation, record_version, ?2 FROM credentials WHERE credential_id = ?1 \
@@ -320,11 +345,16 @@ pub(super) fn write_token_end_tx(
     Ok(())
 }
 
+/// What [`RecordMeta::refresh_adapter`] keeps of a record.
+fn open_adapter(record: &VaultRecord) -> &str {
+    record.refresh_adapter.as_deref().unwrap_or_default()
+}
+
 /// The end of a login that the vault can't renew, as its provider's adapter decides.
 ///
-/// `None` if the id names another provider than the login is from. Health and the lists don't
-/// open records, so with a date they would tell the person to sign in to the wrong provider.
-/// Without one, the first read after the end finds that the login is over.
+/// `None` if the id names another provider than the login is from. Programs that get the date
+/// know only the id, so they would tell the person to sign in to the wrong provider. Without
+/// one, the first read after the end finds that the login is over.
 fn known_end(id: &str, record: &VaultRecord) -> Option<i64> {
     if crate::health::id_names_another_provider(id, record.refresh_adapter.as_deref()?) {
         return None;
@@ -332,31 +362,40 @@ fn known_end(id: &str, record: &VaultRecord) -> Option<i64> {
     crate::refresh_adapters::record_renewal(record)?.ends_at_ms()
 }
 
-/// Which rule the vault has filled in missing end dates by. Raise [`TOKEN_ENDS_RULE`] when
-/// an adapter starts to give an end to logins that had none.
+/// Which rule the vault has noted adapters and end dates by. Raise [`TOKEN_ENDS_RULE`] when
+/// either would be another one for a record that is stored already.
 pub(super) const TOKEN_ENDS_FILLED_SETTING: &str = "token_ends.filled";
-pub(super) const TOKEN_ENDS_RULE: &str = "1";
+pub(super) const TOKEN_ENDS_RULE: &str = "2";
+
+/// What a stored record says about itself, for the row with this incarnation and version.
+struct OpenedRecord {
+    credential_id: String,
+    incarnation: String,
+    record_version: u64,
+    refresh_adapter: String,
+    ends_at_ms: Option<i64>,
+}
 
 impl EncryptedStore {
-    /// Give logins that were stored before the vault kept end dates their date, and return
-    /// how many got one. Every later write of a login stores its date by itself, so this
-    /// opens the records once: the next start finds the note that it is done.
+    /// Note the adapter and the end date of records that an earlier version stored, and
+    /// return how many have a date. Every later write does that by itself, so this opens the
+    /// records once: the next start finds the note that it is done.
     ///
-    /// Only a sealed record says whether its login has an end. A record that can't be opened
-    /// is left as it is and doesn't stop the others.
+    /// A date that the record doesn't confirm is removed. Earlier versions also stored one
+    /// for a login under the id of another provider. A record that can't be opened keeps what
+    /// it has and doesn't stop the others.
     pub fn fill_in_token_ends(&self) -> Result<usize, StoreOpError> {
         let candidates: Option<Vec<String>> = self.store.with_read(|conn| {
             let filled = super::federation_store::read_setting(conn, TOKEN_ENDS_FILLED_SETTING)?;
-            if filled.as_deref() == Some(TOKEN_ENDS_RULE) {
+            if filled.as_deref() == Some(TOKEN_ENDS_RULE)
+                || read_schema_version(conn)? < RECORD_ADAPTER_SCHEMA_VERSION
+            {
                 return Ok(None);
             }
-            let token_end = token_ends_at_column(read_schema_version(conn)?);
-            // An API key never has an end that a provider set.
-            let mut stmt = conn.prepare(&format!(
+            let mut stmt = conn.prepare(
                 "SELECT credential_id FROM credentials WHERE state <> 'corrupt' \
-                   AND credential_id NOT GLOB 'apikey:*' AND {token_end} IS NULL \
-                 ORDER BY credential_id"
-            ))?;
+                 ORDER BY credential_id",
+            )?;
             let ids = stmt
                 .query_map([], |row| row.get(0))?
                 .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -384,25 +423,51 @@ impl EncryptedStore {
                 credential_id: &id,
                 record_version: version,
             };
-            let ends_at_ms = open_credential_envelope(&self.key, &blob, &binding)
+            let record = open_credential_envelope(&self.key, &blob, &binding)
                 .ok()
-                .and_then(|plain| VaultRecord::decode(&plain).ok())
-                .and_then(|record| known_end(&id, &record));
-            if let Some(ends_at_ms) = ends_at_ms {
-                found.push((id, incarnation, version, ends_at_ms));
+                .and_then(|plain| VaultRecord::decode(&plain).ok());
+            if let Some(record) = record {
+                found.push(OpenedRecord {
+                    refresh_adapter: open_adapter(&record).to_owned(),
+                    ends_at_ms: known_end(&id, &record),
+                    credential_id: id,
+                    incarnation,
+                    record_version: version,
+                });
             }
         }
         Ok(self.fenced_write(|tx| {
             let mut stored = 0;
-            for (id, incarnation, version, ends_at_ms) in found {
-                // A write since the look above has stored the date of the newer record.
+            for record in found {
+                // A write since the look above has noted what the newer record says.
+                let unchanged: bool = tx.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM credentials WHERE credential_id = ?1 \
+                       AND incarnation = ?2 AND record_version = ?3)",
+                    rusqlite::params![
+                        record.credential_id,
+                        record.incarnation,
+                        sql_i64(record.record_version)?
+                    ],
+                    |row| row.get(0),
+                )?;
+                if !unchanged {
+                    continue;
+                }
+                tx.execute(
+                    "UPDATE credentials SET refresh_adapter = ?2 WHERE credential_id = ?1",
+                    [&record.credential_id, &record.refresh_adapter],
+                )?;
+                let Some(ends_at_ms) = record.ends_at_ms else {
+                    delete_token_end_tx(tx, &record.credential_id)?;
+                    continue;
+                };
                 stored += tx.execute(
                     "INSERT INTO credential_token_ends (credential_id, incarnation, record_version, ends_at_ms) \
-                     SELECT credential_id, incarnation, record_version, ?4 FROM credentials \
-                     WHERE credential_id = ?1 AND incarnation = ?2 AND record_version = ?3 \
+                     SELECT credential_id, incarnation, record_version, ?2 FROM credentials \
+                     WHERE credential_id = ?1 \
                      ON CONFLICT(credential_id) DO UPDATE SET incarnation = excluded.incarnation, \
                         record_version = excluded.record_version, ends_at_ms = excluded.ends_at_ms",
-                    rusqlite::params![id, incarnation, sql_i64(version)?, ends_at_ms],
+                    rusqlite::params![record.credential_id, ends_at_ms],
                 )?;
             }
             super::federation_store::write_setting_tx(
@@ -963,10 +1028,11 @@ pub(super) fn list_meta_from_conn(
     let mcp_resource = mcp_resource_column(schema_version);
     let own_client = own_client_columns(schema_version);
     let mcp_grant = mcp_granted_scopes_column(schema_version);
+    let adapter = refresh_adapter_column(schema_version);
     let sql = sql.replace(
         "FROM credentials ORDER BY",
         &format!(
-            ", {creator}, {providers}, {}, {}, {}, {}, {token_end}, {install_pending}, {mcp_resource}, {own_client}, {mcp_grant} FROM credentials ORDER BY",
+            ", {creator}, {providers}, {}, {}, {}, {}, {token_end}, {install_pending}, {mcp_resource}, {own_client}, {mcp_grant}, {adapter} FROM credentials ORDER BY",
             plan_tier_column(schema_version),
             if schema_version >= 33 {
                 "incarnation"
@@ -1001,6 +1067,7 @@ pub(super) fn list_meta_from_conn(
                     resource: row.get(14)?,
                     own_client: own_client_metadata(row, 15)?,
                     mcp_granted_scopes: mcp_granted_scopes(row, 17)?,
+                    refresh_adapter: row.get(18)?,
                 },
             ))
         })?
@@ -1188,7 +1255,7 @@ impl EncryptedStore {
                     &format!("SELECT record_version, key_id, state, stale_pending, \
                      COALESCE((SELECT group_concat(category, ',') FROM (\
                          SELECT category FROM credential_categories WHERE credential_id = ?1 ORDER BY category\
-                        )), ''), created_by, {}, {}, {}, {}, {}, {}, {}, {} \
+                        )), ''), created_by, {}, {}, {}, {}, {}, {}, {}, {}, {} \
                        FROM credentials WHERE credential_id = ?1",
                       if schema_version >= 33 { "incarnation" } else { "NULL" },
                       plan_tier_observed_column(schema_version),
@@ -1197,7 +1264,8 @@ impl EncryptedStore {
                         super::github_app_store::install_pending_column(schema_version),
                          mcp_resource_column(schema_version),
                          own_client_columns(schema_version),
-                         mcp_granted_scopes_column(schema_version)),
+                         mcp_granted_scopes_column(schema_version),
+                         refresh_adapter_column(schema_version)),
                     rusqlite::params![credential_id],
                     |row| {
                         let categories: String = row.get(4)?;
@@ -1219,6 +1287,7 @@ impl EncryptedStore {
                              resource: row.get(11)?,
                              own_client: own_client_metadata(row, 12)?,
                              mcp_granted_scopes: mcp_granted_scopes(row, 14)?,
+                             refresh_adapter: row.get(15)?,
                         })
                     },
                 )

@@ -2548,7 +2548,10 @@ serve operations that don't need the hub.
 The `summary` for `needs_reauth`/`corrupt` names logins that need signing in again and ends
 with the next step for doctor: a `ck auth login` command with `--replace`. A single ID that
 matches the login catalog supplies the command's values; otherwise it uses literal
-`<provider>` and `<id>` placeholders. Unreadable records are named first, before the login
+`<provider>` and `<id>` placeholders. If an ID doesn't tell which provider its login is from
+(it names another one, or none, or the vault hasn't opened the record yet), nothing is offered
+for it: the summary ends with `ck auth usable` if no other listed login has a command. That
+command opens the records and says for each how to sign in again. Unreadable records are named first, before the login
 sentence when both states are present, with no command of their own. Each list shows at most
 three IDs. The summary has no control characters and fits within the protocol's summary
 bound; to fit, the vault may omit IDs, use the placeholder command, or compact the counts.
@@ -2571,10 +2574,12 @@ sign-in-again group. Any other login that can't be renewed (Devin, DigitalOcean,
 generic MCP login without a refresh token) never counts as ending soon, because some of
 them last only hours or a month; when its end has passed, it counts as
 `needs_reauth` in the health report and in `admin.status`, even if its row still says
-`active` because nothing has read it since. Health reads only the id here, not the record. An
-id that names no provider (a name of the operator's own) counts like a Claude token's, and a
-login whose id names another provider than its own has no end date and counts only once a read
-has marked it. Ending soon raises `ok` to `degraded` and never lowers `failing`.
+`active` because nothing has read it since. Health doesn't open the record. It goes by the
+name of the record's renewal adapter, which the vault keeps beside it in the open, and not by
+the id, so a name of the operator's own changes nothing. A login whose id names another
+provider than its own has no end date and counts only once a read has marked it. Shortly after
+an update the vault notes the adapter of every stored record once; until then no login counts
+by its date. Ending soon raises `ok` to `degraded` and never lowers `failing`.
 `metrics.tokenEndsSoon` and `metrics.tokenEndsSoonIds` report the count and a bounded
 sample of IDs in deadline order (ties by ID). Both are present on a readable store, with
 `0` and `[]` when no rows qualify; both are absent on an unreadable store.
@@ -2972,7 +2977,7 @@ Clients distinguish three endings:
   `grant_revocations_pending`, may pass without a person: pause, longer each time, re-read
   the scoped account list and re-subscribe. How long it lasts is not promised; look at the
   vault's health if it goes on. Every other class is final: stop and do not reconnect for
-  that refusal.
+  that refusal. The class as sent decides, whatever the code is.
   `not_found` before the first notice may also mean that the cap is reached or the vault is
   draining, so confirm it with one `credential.list_scoped`: if that answers, pause and
   re-subscribe.
@@ -2998,7 +3003,7 @@ process; every other byte is what the vault sent. They are pinned by
 `watch_scoped_wire_fixture_is_producer_generated`. Request-path tests in
 `watch_scoped_tests.rs` cover both flag forms, metadata/key changes, refresh silence,
 coalescing, per-caller visibility, uniform refusals, revocation, immediate snapshots,
-replacement/grant loss, the 64/65 boundary and cancellation/close capacity recovery,
+replacement/grant loss, the 512/513 boundary and cancellation/close capacity recovery,
 and termination before drain/shutdown.
 
 ## 12. Account worker token (`credential.account_token`)
@@ -3702,7 +3707,8 @@ B has admitted the call and covers everything after that: opening the route, the
 home (also when another read has already asked), the lookups of B's own copy, and the wait
 until B has stored a report. If the time ends during that last wait, the caller is answered
 `home_unreachable` (`transient`). B stores the report all the same, but doesn't send it to the
-home. The home has 1.5 s including lookups/refresh. A timed-out refresh
+home. B's own diagnostic row (`ck auth events`) then has the detail `stored_not_sent` instead of
+`forwarded_to_home`. The home has 1.5 s including lookups/refresh. A timed-out refresh
 continues detached and persists rotated material; the next read can use it. Route
 failure/deadline drops the binding so the next call can reconnect. Outbound admin work shares
 one 10 s budget per op.
@@ -8129,8 +8135,8 @@ A store failure is `result.error {code:"store_error", class:"transient"}`.
 
 ### Watching
 
-`connectors.watch {}` uses the same held watch registry, 64-subscription budget,
-blocking-snapshot budget, 250 ms commit-burst coalescing, cancellation, replacement,
+`connectors.watch {}` uses the same held watch registry, the same limits (512 open
+watches together, of which 64 read the store at a time), 250 ms commit-burst coalescing, cancellation, replacement,
 route teardown and drain/shutdown behavior as `auth.watch_scoped`. The first
 `StreamData` notice has `seq:1`; subsequent notices increment `seq` only if the
 projected version changes:

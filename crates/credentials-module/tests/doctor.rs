@@ -164,7 +164,9 @@ fn seed(home: &Path) -> io::Result<Connection> {
          CREATE TABLE cortexkit_schema_version (
            namespace TEXT, version INTEGER, applied_at_unix INTEGER
          );
-         CREATE TABLE credentials (credential_id TEXT PRIMARY KEY, state TEXT);
+         CREATE TABLE credentials (
+           credential_id TEXT PRIMARY KEY, state TEXT, refresh_adapter TEXT
+         );
          CREATE TABLE refresh_intent (credential_id TEXT PRIMARY KEY);",
     )
     .map_err(io::Error::other)?;
@@ -369,13 +371,13 @@ fn login_needs_reauth_maps_real_provider_and_id_without_exposing_key_rows() {
     let conn = vault.seed();
     conn.execute_batch(
         "INSERT INTO credentials VALUES
-        ('oauth:anthropic:work', 'needs_reauth'),
-        ('antigravity:google:personal', 'needs_reauth'),
-        ('apikey:openai:work', 'needs_reauth'),
-        ('chatgpt:openai:work', 'needs_reauth'),
-        ('oauth:anthropic:ignored', 'active'),
-        ('kem:local', 'needs_reauth'),
-        ('signing:local', 'needs_reauth');",
+        ('oauth:anthropic:work', 'needs_reauth', 'anthropic'),
+        ('antigravity:google:personal', 'needs_reauth', 'antigravity'),
+        ('apikey:openai:work', 'needs_reauth', ''),
+        ('chatgpt:openai:work', 'needs_reauth', 'openai'),
+        ('oauth:anthropic:ignored', 'active', 'anthropic'),
+        ('kem:local', 'needs_reauth', ''),
+        ('signing:local', 'needs_reauth', '');",
     )
     .unwrap();
     drop(conn);
@@ -398,13 +400,60 @@ fn login_needs_reauth_maps_real_provider_and_id_without_exposing_key_rows() {
     );
 }
 
+/// Such an id would name the wrong provider, and the command would replace the login with one
+/// of that provider. A store that a vault hasn't upgraded yet can't tell, so it says as little.
+#[test]
+fn login_needs_reauth_shows_no_command_when_the_id_does_not_tell_whose_login_it_is() {
+    let detail =
+        Some("Where no command is shown, run ck auth usable. It says how to sign in again.");
+    let vault = Vault::new();
+    let conn = vault.seed();
+    conn.execute_batch(
+        "INSERT INTO credentials VALUES
+        ('oauth:digitalocean:work', 'needs_reauth', 'devin'),
+        ('oauth:xai', 'needs_reauth', 'xai');
+        INSERT INTO refresh_intent VALUES ('oauth:digitalocean:work');",
+    )
+    .unwrap();
+    let evidence = |id: &str| {
+        let output = vault.check(Mode::Quick);
+        let finding = get(&output, id, Severity::Warning);
+        assert_eq!(finding.detail(), detail);
+        let found = finding.evidence().iter();
+        found
+            .map(|e| (e.name().to_owned(), e.value().clone()))
+            .collect::<Vec<_>>()
+    };
+    let id = |n: usize, id: &str| (format!("login_{n}"), EvidenceValue::Ref(id.into()));
+    let xai = "ck auth login --provider xai --id oauth:xai --replace";
+    assert_eq!(
+        evidence("login.needs_reauth"),
+        [
+            id(1, "oauth:digitalocean:work"),
+            ("command_2".to_owned(), EvidenceValue::Ref(xai.into())),
+        ]
+    );
+    assert_eq!(
+        evidence("refresh.intent_left"),
+        [id(1, "oauth:digitalocean:work")]
+    );
+
+    conn.execute_batch("ALTER TABLE credentials DROP COLUMN refresh_adapter")
+        .unwrap();
+    drop(conn);
+    assert_eq!(
+        evidence("login.needs_reauth"),
+        [id(1, "oauth:digitalocean:work"), id(2, "oauth:xai")]
+    );
+}
+
 #[test]
 fn login_needs_reauth_bounds_evidence_and_quotes_labels() {
     let vault = Vault::new();
     let conn = vault.seed();
     for i in 0..15 {
         conn.execute(
-            "INSERT INTO credentials VALUES (?1, 'needs_reauth')",
+            "INSERT INTO credentials VALUES (?1, 'needs_reauth', 'anthropic')",
             [format!("oauth:anthropic:work {i:02}")],
         )
         .unwrap();
@@ -422,7 +471,7 @@ fn login_needs_reauth_bounds_evidence_and_quotes_labels() {
 
     let conn = Connection::open(vault.dir().join("store.db")).unwrap();
     conn.execute(
-        "INSERT INTO credentials VALUES ('oauth:anthropic:work 15', 'needs_reauth')",
+        "INSERT INTO credentials VALUES ('oauth:anthropic:work 15', 'needs_reauth', 'anthropic')",
         [],
     )
     .unwrap();
@@ -438,9 +487,9 @@ fn login_needs_reauth_bounds_evidence_and_quotes_labels() {
 fn refresh_intent_left_lists_the_real_login_command() {
     let vault = Vault::new();
     let conn = vault.seed();
-    conn.execute(
-        "INSERT INTO refresh_intent VALUES ('oauth:anthropic:stalled')",
-        [],
+    conn.execute_batch(
+        "INSERT INTO credentials VALUES ('oauth:anthropic:stalled', 'active', 'anthropic');
+         INSERT INTO refresh_intent VALUES ('oauth:anthropic:stalled');",
     )
     .unwrap();
     drop(conn);
@@ -460,7 +509,7 @@ fn refresh_intent_left_lists_the_real_login_command() {
 fn store_corrupt_rows_points_to_replacement_in_place() {
     let vault = Vault::new();
     let conn = vault.seed();
-    conn.execute_batch("INSERT INTO credentials VALUES ('apikey:openai', 'corrupt'), ('oauth:anthropic', 'active')").unwrap();
+    conn.execute_batch("INSERT INTO credentials VALUES ('apikey:openai', 'corrupt', NULL), ('oauth:anthropic', 'active', 'anthropic')").unwrap();
     drop(conn);
     let output = vault.check(Mode::Quick);
     let finding = get(&output, "store.corrupt_rows", Severity::Warning);
@@ -639,7 +688,7 @@ fn doctor_check_creates_no_files_in_stopped_wal_store() {
     let vault = Vault::new();
     let conn = vault.seed();
     conn.execute(
-        "INSERT INTO credentials VALUES ('oauth:anthropic:work', 'needs_reauth')",
+        "INSERT INTO credentials VALUES ('oauth:anthropic:work', 'needs_reauth', 'anthropic')",
         [],
     )
     .unwrap();
@@ -708,7 +757,7 @@ impl Adapter for DoctorAdapter {
     fn seed(&mut self, data: &Path, _: &Path) -> io::Result<()> {
         let conn = seed(data)?;
         conn.execute(
-            "INSERT INTO credentials VALUES ('oauth:anthropic:work', 'needs_reauth')",
+            "INSERT INTO credentials VALUES ('oauth:anthropic:work', 'needs_reauth', 'anthropic')",
             [],
         )
         .map_err(io::Error::other)?;

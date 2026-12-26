@@ -186,6 +186,50 @@ fn changed(ids: &[&str]) -> Result<(), SecretSwitchRefusal> {
     })
 }
 
+/// While a start waits for another write to end, the command that asked for it may give up. So
+/// the start reads the time only once it holds the store. If it is too late by then, it
+/// changes nothing, not even an earlier run that is still open.
+#[test]
+fn a_start_reads_the_time_once_it_holds_the_store_and_a_late_one_changes_nothing() {
+    let (dir, _, store) = forwarded_rig();
+    let guard = FleetRecordGuard::new(MACHINE.into());
+    agent_grant(
+        &store,
+        "a-head",
+        "permanent",
+        "head",
+        "agent_and_workers",
+        Some(AGENT),
+        "",
+    );
+    let earlier = prepare_switch(&guard, &store, 1).unwrap();
+
+    let probe = rusqlite::Connection::open(dir.join("store.db")).unwrap();
+    probe.busy_timeout(std::time::Duration::ZERO).unwrap();
+    let store_is_held = || {
+        let competing_write = probe.execute_batch("BEGIN IMMEDIATE; ROLLBACK;");
+        assert_eq!(
+            competing_write.err().and_then(|e| e.sqlite_error_code()),
+            Some(rusqlite::ErrorCode::DatabaseBusy)
+        );
+    };
+    let late = guard.prepare_secret_switch_in_time(
+        &store,
+        || {
+            store_is_held();
+            None
+        },
+        &heads(),
+    );
+    assert_eq!(late.unwrap(), None);
+    card_body(&store, &earlier.run_id);
+    assert_eq!(check(&guard, &store, &earlier.run_id, 2), Ok(()));
+
+    let in_time = guard.prepare_secret_switch_in_time(&store, || Some(2), &heads());
+    let started = in_time.unwrap().expect("it is in time").unwrap();
+    assert_eq!(check(&guard, &store, &started.run_id, 2), Ok(()));
+}
+
 #[test]
 fn inventory_maps_live_head_permissions_and_leaves_the_rest_off_the_card() {
     let (_dir, _, store) = forwarded_rig();

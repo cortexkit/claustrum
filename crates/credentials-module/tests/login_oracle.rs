@@ -667,7 +667,7 @@ fn own_client_sign_in_that_loses_its_id_in_the_browser_gives_advice_that_works()
     ];
     let other_kind =
         || VaultRecord::new_static(CredentialKind::Opaque, "test", b"winner".to_vec(), None);
-    let slack_login = |client_id: &str| {
+    let slack_login = |client_id: &str, account: &str| {
         let oauth = OAuthCredential {
             access_token: "winner".to_owned().into(),
             refresh_token: String::new().into(),
@@ -680,37 +680,64 @@ fn own_client_sign_in_that_loses_its_id_in_the_browser_gives_advice_that_works()
         };
         VaultRecord::new_oauth("test", slack::PROVIDER, oauth, b"winner".to_vec()).with_identity(
             RecordIdentity {
-                account_id: Some("TFIXTURE:UFIXTURE".into()),
+                account_id: Some(account.into()),
                 ..Default::default()
             },
         )
     };
     let workspace_id = workspace::DEFAULT_ID;
     let slack_id = "oauth:slack:work";
-    for (name, id, winner, json_output, replaced) in [
+    let account = "TFIXTURE:UFIXTURE";
+    // `same_app` decides the advice. Only for the same account does the first half of it work.
+    for (name, id, winner, json_output, same_app, replaced) in [
         (
             "workspace-other-kind",
             workspace_id,
             other_kind(),
             false,
             false,
+            false,
         ),
-        ("workspace-json", workspace_id, other_kind(), true, false),
-        ("slack-other-kind", slack_id, other_kind(), false, false),
-        ("slack-json", slack_id, other_kind(), true, false),
+        (
+            "workspace-json",
+            workspace_id,
+            other_kind(),
+            true,
+            false,
+            false,
+        ),
+        (
+            "slack-other-kind",
+            slack_id,
+            other_kind(),
+            false,
+            false,
+            false,
+        ),
+        ("slack-json", slack_id, other_kind(), true, false, false),
         (
             "slack-other-app",
             slack_id,
-            slack_login("other-client"),
+            slack_login("other-client", account),
+            false,
             false,
             false,
         ),
         (
             "slack-same-app",
             slack_id,
-            slack_login("fixture-client"),
+            slack_login("fixture-client", account),
             false,
             true,
+            true,
+        ),
+        (
+            "slack-same-app-other-account",
+            slack_id,
+            slack_login("fixture-client", "TOTHER:UOTHER"),
+            false,
+            true,
+            false,
         ),
     ] {
         let (provider, default_id, authorize_url, scopes, replies) = if id == workspace_id {
@@ -764,10 +791,12 @@ fn own_client_sign_in_that_loses_its_id_in_the_browser_gives_advice_that_works()
         });
         let stderr = String::from_utf8(output.stderr).unwrap();
         assert_eq!(output.status.code(), Some(1), "{name}: {stderr}");
-        let advice = if replaced {
+        let advice = if same_app {
             format!(
-                "error: another sign-in with the same app saved '{id}' in the meantime. To \
-                 replace it, run the same command again (keeps its handles).\n"
+                "error: another sign-in with the same app saved '{id}' in the meantime. This \
+                 one wasn't saved. If both are for the same account, run the same command again \
+                 to replace the saved one (keeps its handles). Otherwise run it with a new id: \
+                 --id {default_id}:<label>\n"
             )
         } else {
             format!(

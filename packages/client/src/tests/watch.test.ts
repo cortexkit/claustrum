@@ -327,6 +327,37 @@ test('watch stops with an error on a final reply or a confirming list that canno
   }
 })
 
+// Readable refusals with the code and class that the vault could send, whether one is confirmed
+// with a list before the first notice, and what follows. The class alone decides, also where the
+// code sounds final. `crates/claustrum-client/src/watch/tests.rs` has the same list.
+const JUDGED_REFUSALS = [
+  ['not_found', 'permanent', true, 'stop'],
+  ['not_found', 'transient', true, 'reopen_after_pause'],
+  ['auth_required', 'auth_required', false, 'stop'],
+  ['auth_required', 'permanent', false, 'stop'],
+  ['auth_required', 'transient', false, 'reopen_after_pause'],
+  ['grant_revocations_pending', 'transient', false, 'reopen_after_pause'],
+  ['grant_revocations_pending', 'permanent', false, 'stop'],
+  ['any_code', 'context_overflow', false, 'stop'],
+] as const
+
+test('the class that the vault sent decides what follows a refused watch', async () => {
+  for (const [code, errorClass, confirmed, next] of JUDGED_REFUSALS) {
+    const refused = { result: { error: { code, class: errorClass } } }
+    for (const [script, listReads] of [
+      [{ notices: [], reply: refused }, confirmed ? 1 : 0],
+      [{ notices: [encode(notice())], reply: refused }, 0],
+      [{ notices: [] }, 1],
+    ] as [Script, number][]) {
+      const daemon = new WatchDaemon(); daemon.scripts = [script]; daemon.reply = refused
+      const outcome = await (await clientWith(daemon)).watchScoped(() => {}).closed
+      expect(outcome).toMatchObject({ kind: 'refused', error: { code, class: errorClass } })
+      expect({ code, errorClass, next: scopedWatchNext(outcome) }).toEqual({ code, errorClass, next })
+      expect(daemon.reads).toHaveLength(listReads)
+    }
+  }
+})
+
 test('watch calls a confirming list that fails without an answer a lost connection', async () => {
   const daemon = new WatchDaemon(); daemon.scripts = [{ notices: [] }]
   const failure = new SubcCallError('outcome_unknown', 'no answer', 'deadline_exceeded_no_drop_observed')

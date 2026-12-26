@@ -43,11 +43,18 @@ pub enum WatchAction {
 
 impl WatchAction {
     /// What a refused watch or a refused scoped list means for the caller, judged by the
-    /// error's class: a passing refusal gives `RetryLater` (pause, longer each time, read the
-    /// list, open a new watch), and nobody can say when it passes. Every other refusal needs a
-    /// person and gives `Stop`.
+    /// class that the vault sent with it: a passing refusal gives `RetryLater` (pause, longer
+    /// each time, read the list, open a new watch), and nobody can say when it passes. Every
+    /// other refusal needs a person and gives `Stop`.
+    ///
+    /// The error's own `class` can differ from the vault's: it calls every `not_found` and
+    /// `auth_required` final. The TypeScript client goes by the vault's class, too.
     pub fn after_refusal(error: &CredentialResolverError) -> Self {
-        if error.retryable() {
+        let passing = match error.wire_class {
+            Some(class) => class == CredentialErrorClass::Transient,
+            None => error.retryable(),
+        };
+        if passing {
             Self::RetryLater
         } else {
             Self::Stop
@@ -328,8 +335,7 @@ async fn read_scoped_watch(
                 }
             }
             transport::WatchFrame::Response(body) => {
-                let value = serde_json::from_slice(&body).unwrap_or(Value::Null);
-                let error = match decode_refusal(value) {
+                let error = match decode_watch_refusal(&body) {
                     Ok(error) => error,
                     Err(unreadable) => return ScopedWatchOutcome::InvalidResponse(unreadable),
                 };
@@ -356,10 +362,16 @@ async fn read_scoped_watch(
     }
 }
 
-/// The refusal in an answer of the vault. `Err` is an answer that a caller can't act on: it
-/// isn't a refusal, or it lacks a code or one of the four classes that the vault sends. The
-/// TypeScript client draws the same line, so that both give the same advice.
-#[cfg(feature = "transport")]
+/// The refusal in the final reply of a watch, or in the reply to its confirming list, for
+/// [`WatchTracker::refusal`]. `Err` is an answer that a caller can't act on: it isn't a
+/// refusal, or it lacks a code or one of the four classes that the vault sends. Then stop and
+/// report the error. The TypeScript client draws the same line, so both give the same advice.
+pub fn decode_watch_refusal(
+    body: &[u8],
+) -> Result<CredentialResolverError, CredentialResolverError> {
+    decode_refusal(serde_json::from_slice(body).unwrap_or(Value::Null))
+}
+
 fn decode_refusal(value: Value) -> Result<CredentialResolverError, CredentialResolverError> {
     let refused = value.pointer("/result/error").is_some();
     let said = |member| value.pointer(member).and_then(Value::as_str);

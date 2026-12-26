@@ -541,12 +541,22 @@ struct Live {
     /// provider's code ends that, and the poll itself keeps the time. The poll also
     /// redeems an approval, which may go on after the code has ended.
     deadline: Option<Instant>,
+    /// The person has approved the device in time. If the login still isn't there at the
+    /// deadline, the provider was slow and the person wasn't late.
+    approved: bool,
     listener: Option<TcpListener>,
 }
 
 impl Live {
-    fn expired(&self, now: Instant) -> bool {
-        self.deadline.is_some_and(|deadline| now >= deadline)
+    /// Why the session is over by now, or `None` while its time still runs.
+    fn too_late(&self, now: Instant) -> Option<&'static str> {
+        let reason = if self.approved {
+            "provider_error"
+        } else {
+            "expired"
+        };
+        let over = self.deadline.is_some_and(|deadline| now >= deadline);
+        over.then_some(reason)
     }
 }
 
@@ -770,6 +780,7 @@ impl Registry {
             target,
             input: Some(input),
             deadline,
+            approved: false,
             listener,
         }));
         Some(())
@@ -813,11 +824,7 @@ impl Registry {
     fn cancel(&mut self, route: Route, id: &str, now: Instant) -> Result<(), Refusal> {
         let entry = self.owned(route, id)?;
         if let Phase::Live(live) = &entry.phase {
-            let reason = if live.expired(now) {
-                "expired"
-            } else {
-                "cancelled"
-            };
+            let reason = live.too_late(now).unwrap_or("cancelled");
             self.terminal(id, failure(reason));
         }
         Ok(())
@@ -876,11 +883,7 @@ impl Registry {
             ..
         }) = self.entry(key)
         {
-            let event = if live.expired(now) {
-                failure("expired")
-            } else {
-                event
-            };
+            let event = live.too_late(now).map_or(event, failure);
             self.terminal(&key.id, event);
         }
     }
@@ -950,6 +953,7 @@ impl Registry {
         }) = self.entry(key)
         {
             live.deadline = Some(deadline);
+            live.approved = true;
         }
     }
 
@@ -958,8 +962,8 @@ impl Registry {
         let Phase::Live(live) = &entry.phase else {
             return None;
         };
-        if live.expired(now) {
-            self.terminal(&key.id, failure("expired"));
+        if let Some(reason) = live.too_late(now) {
+            self.terminal(&key.id, failure(reason));
             return None;
         }
         let Phase::Live(live) = std::mem::replace(
@@ -2076,13 +2080,18 @@ async fn complete_claimed(routes: Arc<RouteEpochs>, admin: Arc<AdminSurface>, cl
         mut abort,
         deadline,
     } = claimed;
+    let too_late = match &input {
+        // The approval came in time, so only the provider can have been slow.
+        ClaimedInput::Device(..) => "provider_error",
+        _ => "expired",
+    };
     let prepared = {
         let stopped = abort.clone();
         let aborted = || stopped.has_changed().is_err() || routes.3.clock().now() >= deadline;
         tokio::select! {
             biased;
             _ = abort.changed() => return,
-            _ = routes.3.clock().sleep_until(deadline) => Err("expired".into()),
+            _ = routes.3.clock().sleep_until(deadline) => Err(too_late.into()),
             result = prepare_record(&routes.3, input, &aborted) => result,
         }
     };

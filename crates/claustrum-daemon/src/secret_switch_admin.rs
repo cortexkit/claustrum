@@ -347,8 +347,8 @@ impl AdminSurface {
     /// `inventory_changed` commit discards its own run, and any other failed commit is
     /// followed by discarding the open run here. On success the mode is `fleet`, the old
     /// grant rows are retired, and the re-approval card waits for the Approvals pass,
-    /// which this op wakes but does not wait for. Nothing is prepared after `deadline`; what
-    /// began before it is finished.
+    /// which this op wakes but does not wait for. Nothing is prepared after `deadline`, also when
+    /// the start had to wait for a thread or for the store; what began before it is finished.
     pub(super) async fn secret_switch_start(
         &self,
         readers: Vec<String>,
@@ -374,19 +374,16 @@ impl AdminSurface {
         };
         let store = Arc::clone(self.engine.store());
         let switched = tokio::task::spawn_blocking(move || {
-            // The list may have come at the last moment, or this task may have waited for a
-            // thread. Whoever asked could be gone by the time a start from now on ends.
-            if Instant::now() >= deadline {
-                return Ok(None);
-            }
             let guard = FleetRecordGuard::new(machine);
-            let now = crate::secret_phone::wall_now_ms();
-            let preparation = match guard.prepare_secret_switch(&store, now, &heads)? {
-                Ok(preparation) => preparation,
-                Err(refusal) => return Ok(Some(Err(refusal))),
+            let wall_now = || u64::try_from(crate::secret_phone::wall_now_ms()).unwrap_or(0);
+            // Whoever asked could be gone by the time a start after the deadline ends.
+            let in_time = || (Instant::now() < deadline).then(wall_now);
+            let preparation = match guard.prepare_secret_switch_in_time(&store, in_time, &heads)? {
+                Some(Ok(preparation)) => preparation,
+                Some(Err(refusal)) => return Ok(Some(Err(refusal))),
+                None => return Ok(None),
             };
-            let at = u64::try_from(now)
-                .map_err(|_| StoreOpError::Store("switch commit time is negative".into()))?;
+            let at = wall_now();
             let committed = guard.commit_secret_switch(&store, &preparation.run_id, at);
             if !matches!(
                 committed,

@@ -169,6 +169,23 @@ async fn a_second_early_renewal_does_not_start_while_one_runs() {
     }
 }
 
+/// The answer to the other computer is on its way before the background task runs. Whoever
+/// looks in between must not take the renewal for ended.
+#[tokio::test]
+async fn an_early_renewal_counts_as_begun_before_its_task_has_run() {
+    let rig = Rig::new(StubAdapter::new("stub"));
+    let incarnation = rig.engine.store().credential_incarnation(ID).unwrap();
+    let renewal = rig.engine.renew_ahead(ID, &incarnation);
+    assert!(rig.engine.renews_ahead_for_test(ID));
+    renewal.await;
+    assert!(!rig.engine.renews_ahead_for_test(ID));
+    assert_eq!(rig.calls(), 1);
+
+    // A task that is thrown away before it ran doesn't block the next renewal.
+    drop(rig.engine.renew_ahead(ID, &incarnation));
+    assert!(!rig.engine.renews_ahead_for_test(ID));
+}
+
 #[tokio::test(start_paused = true)]
 async fn a_read_during_an_early_renewal_gets_the_old_token_at_once() {
     for fail in [None, Some("transport")] {

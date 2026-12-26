@@ -602,23 +602,33 @@ impl RefreshEngine {
     /// the login, or if the new token can't be saved, the login needs a new sign-in from then
     /// on, although its old token still had minutes left. An MCP adapter does that also for a
     /// success without usable tokens, because the old refresh token may be used up.
-    pub async fn renew_ahead(
+    ///
+    /// The login counts as being renewed from this call on, not only once the returned future
+    /// is polled. The vault calls this before it hands a token to another computer, so once
+    /// that computer has the token, a renewal that isn't under way any more has ended.
+    pub fn renew_ahead(
         &self,
         credential_id: &str,
         incarnation: &str,
-    ) -> Option<UnmappedPlanObservation> {
-        let _claim = self.renewals.claim_early(credential_id)?;
-        self.get_for_incarnation(
-            credential_id,
-            Some(incarnation),
-            None,
-            None,
-            RenewWhen::Early,
-            ProfileAfterRefresh::Hold,
-        )
-        .await
-        .ok()?
-        .unmapped_plan
+    ) -> impl Future<Output = Option<UnmappedPlanObservation>> + Send {
+        let claim = self.renewals.claim_early(credential_id);
+        let engine = self.clone();
+        let (id, incarnation) = (credential_id.to_owned(), incarnation.to_owned());
+        async move {
+            let _claim = claim?;
+            engine
+                .get_for_incarnation(
+                    &id,
+                    Some(&incarnation),
+                    None,
+                    None,
+                    RenewWhen::Early,
+                    ProfileAfterRefresh::Hold,
+                )
+                .await
+                .ok()?
+                .unmapped_plan
+        }
     }
 
     /// Whether a [`Self::renew_ahead`] of this login is under way, also one that will find

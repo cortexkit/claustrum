@@ -1300,7 +1300,7 @@ mod tls_trust {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("http://{}/token", listener.local_addr().unwrap());
         let server = tokio::spawn(async move {
-            for connection in 1.. {
+            for connection in 1..=i32::MAX {
                 let (mut stream, _) = listener.accept().await.unwrap();
                 tokio::spawn(async move {
                     let mut buffer = [0; 4096];

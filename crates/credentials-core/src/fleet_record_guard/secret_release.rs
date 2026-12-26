@@ -1,7 +1,6 @@
 //! Select only effective, accepted rows. Callers must still check the concrete use.
 
-use super::secret_delivery::PUBLISHED_ACTION;
-use super::secret_preparation::{is_checked_use, serves_on};
+use super::secret_preparation::{action_survives, is_checked_use, serves_on, signs_in};
 use super::{effect, FleetRecordGuard, FleetSecretUse};
 use crate::agent_secret::{FlowIdentity, SecretScope, UseTarget};
 use crate::store::fleet_records::{
@@ -47,12 +46,7 @@ impl FleetRecordGuard {
             for row in &grant.rows {
                 if !includes(grant, row)
                     || !is_checked_use(row)
-                    || !effect::includes_action(
-                        &actions,
-                        &grant.key.id,
-                        &row.row_key,
-                        &PUBLISHED_ACTION.id,
-                    )
+                    || !action_survives(&actions, &grant.key.id, row)
                 {
                     continue;
                 }
@@ -86,6 +80,11 @@ pub(crate) fn flow_matches(row: &GrantRow, flow: &FlowIdentity, machine: &str) -
 }
 
 impl FleetSecretUse {
+    /// Whether the person's yes also covers pressing the website's sign-in button.
+    pub(crate) fn signs_in(&self) -> bool {
+        signs_in(&self.row)
+    }
+
     pub(super) fn binding(&self) -> PreparedSecret {
         PreparedSecret {
             answer_request_id: None,

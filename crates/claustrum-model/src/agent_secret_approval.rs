@@ -800,6 +800,26 @@ pub fn fleet_approval_statement(
     Ok(statement)
 }
 
+/// Add to a fleet card's statement that the yes also covers pressing the website's sign-in
+/// button. Only the statement for a saved login can say so; a statement without the member
+/// says no, so it is never written as `false`.
+pub fn statement_with_sign_in(
+    mut statement: serde_json::Value,
+) -> Result<serde_json::Value, SecretError> {
+    if statement["v"] != USE_STATEMENT_FLEET || statement["secret"]["kind"] != "site_login" {
+        return Err(SecretError::InvalidParams);
+    }
+    statement["sign_in"] = serde_json::json!(true);
+    Ok(statement)
+}
+
+/// Whether a stored statement covers pressing the website's sign-in button.
+pub fn statement_signs_in(statement: &serde_json::Value) -> bool {
+    statement["v"] == USE_STATEMENT_FLEET
+        && statement["secret"]["kind"] == "site_login"
+        && statement["sign_in"] == true
+}
+
 /// A fleet card's local-program statement: the v1 local statement's members under the
 /// v2 tag, with `mode: "fleet"` and no asker. An SSH statement names the vault's
 /// enrolled key by `fingerprint` and offers only `once`.

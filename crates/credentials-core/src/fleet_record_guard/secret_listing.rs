@@ -7,9 +7,8 @@ use serde_json::{json, Value};
 
 use super::{
     effect,
-    secret_delivery::PUBLISHED_ACTION,
     secret_permission::secret_destination,
-    secret_preparation::{is_checked_use, serves_on},
+    secret_preparation::{action_survives, is_checked_use, serves_on, signs_in},
 };
 use crate::store::fleet_records::{secrets::SecretPin, FleetRecordTransaction, RecordKey};
 
@@ -47,6 +46,8 @@ pub(crate) struct OwnSecretGrant {
     pub methods: Option<Vec<String>>,
     pub last_use_ms: Option<i64>,
     pub state: OwnGrantState,
+    /// Whether it also covers pressing the website's sign-in button.
+    pub sign_in: bool,
 }
 
 /// This computer's accepted secret grant rows: not replaced, not expired, not cancelled by
@@ -78,9 +79,7 @@ pub(crate) fn own_secret_grants(
             continue;
         }
         for row in &grant.rows {
-            let in_set = |set| {
-                effect::includes_action(set, &grant.key.id, &row.row_key, &PUBLISHED_ACTION.id)
-            };
+            let in_set = |set| action_survives(set, &grant.key.id, row);
             if row.subject["kind"] != "secret" || !is_checked_use(row) || !in_set(&surviving) {
                 continue;
             }
@@ -111,6 +110,7 @@ pub(crate) fn own_secret_grants(
                 methods: usage.methods,
                 last_use_ms: usage.last_use_ms,
                 state,
+                sign_in: signs_in(row),
             });
         }
     }

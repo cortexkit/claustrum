@@ -4,21 +4,37 @@
 
 use std::{collections::BTreeSet, sync::LazyLock};
 
-use cingulate_grant::{Action, GrantPayload, SecretKind, SubjectKind};
+use cingulate_grant::{Action, GrantPayload, Holder, Row, SecretKind, SubjectKind};
 use cortexkit_fleet_records::Grant;
 
 use super::{
     answer, applied, delivery::accepted_grant, flow_bindings::applied_flow_binding,
     secret_preparation::flow_of, Evaluation,
 };
+use crate::agent_policy::secret_vocabulary::{self, SecretActions};
 use crate::store::fleet_records::{
     secrets::SubjectStatus, FleetRecordTransaction, GrantRow, HeldContainer, RecordAnswer,
     RecordHeader, RecordKey, SecretCatchUpStatus,
 };
 
-pub(super) static PUBLISHED_ACTION: LazyLock<Action> = LazyLock::new(|| {
-    crate::agent_policy::secret_vocabulary::load().expect("valid built-in secret vocabulary")
-});
+pub(crate) static SECRET_ACTIONS: LazyLock<SecretActions> =
+    LazyLock::new(|| secret_vocabulary::load().expect("valid built-in secret vocabulary"));
+
+/// Whether a payload's row may have the action that also covers pressing a website's sign-in
+/// button. Only a saved login has such a button, and an automation has nobody who would
+/// otherwise be asked a second time.
+fn can_sign_in(row: &Row) -> bool {
+    row.subject()
+        .destination
+        .as_ref()
+        .is_some_and(|destination| destination.kind == SecretKind::SiteLogin)
+        && matches!(row.holder(), Holder::Agent { .. })
+}
+
+/// Whether a signed row covers pressing the website's sign-in button.
+pub(super) fn signed_sign_in(row: &Row) -> bool {
+    can_sign_in(row) && row.actions().contains(&SECRET_ACTIONS.sign_in)
+}
 
 pub(super) fn is_secret(payload: &GrantPayload) -> bool {
     payload.rows().iter().all(|row| {
@@ -97,9 +113,16 @@ pub(super) fn settle_verified(
     for row in payload.rows() {
         unknown |= !row.groups().is_empty();
         for action in row.actions() {
-            if action.id != env.secret_action.id {
+            let sign_in = &SECRET_ACTIONS.sign_in;
+            let fits = if action.id == sign_in.id {
+                action == sign_in && can_sign_in(row)
+            } else if action.id == env.secret_action.id {
+                action == env.secret_action
+            } else {
                 unknown = true;
-            } else if action != env.secret_action {
+                continue;
+            };
+            if !fits {
                 return finalize(tx, key, hash, "display_mismatch");
             }
         }
@@ -131,6 +154,8 @@ pub(super) fn settle_verified(
     }
 
     let accepted_before = env.accepted_before(key);
+    // The preparation holds the bytes that the person was asked about, action included. A
+    // record with the other action therefore finds no preparation, also after a restart.
     let Some(prepared) = tx.prepared_secret(
         key,
         record_bytes,

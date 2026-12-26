@@ -55,7 +55,7 @@ fn decode_built(built: &BuiltSecretPermission) -> (cortexkit_fleet_records::Gran
     assert!(payload.rows()[0].resource().is_none());
     assert_eq!(
         payload.rows()[0].actions(),
-        [crate::agent_policy::secret_vocabulary::load().unwrap()]
+        [crate::agent_policy::secret_vocabulary::load().unwrap().only_use]
     );
     (grant, payload)
 }
@@ -119,6 +119,7 @@ fn permission_agent_records_pin_holder_keys_and_lifetimes() {
                     agent_id: AGENT,
                     duration,
                     destination: &scope,
+                    sign_in: false,
                 },
             )
             .unwrap();
@@ -143,6 +144,47 @@ fn permission_agent_records_pin_holder_keys_and_lifetimes() {
         assert_eq!(row.subject().destination.as_ref(), Some(&built.destination));
         assert_eq!(built.destination.r#use, scope.use_fields());
     }
+}
+
+/// Only a saved login has a website to sign in to. Its row then has the one action that
+/// covers both, in the place of `use` and under the same row key.
+#[test]
+fn a_permission_covers_signing_in_only_for_a_saved_login() {
+    let guard = FleetRecordGuard::new(MACHINE.into());
+    let build = |scope: &SecretScope, sign_in| {
+        guard.build_secret_permission(
+            FLEET,
+            1,
+            vec![],
+            SecretPermissionInput::Agent {
+                name: "sample",
+                agent_id: AGENT,
+                duration: AgentPermissionDuration::Permanent { workers: false },
+                destination: scope,
+                sign_in,
+            },
+        )
+    };
+    let published = crate::agent_policy::secret_vocabulary::load().unwrap();
+    let several = SecretScope::SiteLoginOrigins {
+        origins: vec!["https://a.example".into(), "https://b.example".into()],
+    };
+    for scope in [login_scope(), several] {
+        for (sign_in, action) in [(true, &published.sign_in), (false, &published.only_use)] {
+            let built = build(&scope, sign_in).unwrap();
+            let payload: Value = serde_json::from_slice(&built.payload_bytes).unwrap();
+            assert_eq!(payload["rows"][0]["actions"], json!([action]));
+            assert_eq!(
+                payload["rows"][0]["subject"]["destination"]["use"],
+                scope.use_fields()
+            );
+        }
+    }
+    assert!(build(&api_scope(), false).is_ok());
+    assert!(matches!(
+        build(&api_scope(), true),
+        Err(SecretError::InvalidParams)
+    ));
 }
 
 #[test]
@@ -494,6 +536,7 @@ async fn permission_local_program_bounds_match_decoder_but_valid_rows_are_never_
                 agent_id: AGENT,
                 duration: AgentPermissionDuration::Hour,
                 destination: &local_scope,
+                sign_in: false,
             }
         ),
         Err(SecretError::InvalidParams)

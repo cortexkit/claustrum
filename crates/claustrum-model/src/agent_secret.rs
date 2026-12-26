@@ -410,6 +410,16 @@ fn is_address(host: &str) -> bool {
     host.parse::<std::net::IpAddr>().is_ok()
 }
 
+/// "a", "a and b" or "a, b and c", as the permission cards list websites.
+pub fn joined_with_and<S: AsRef<str>>(items: &[S]) -> String {
+    let items: Vec<&str> = items.iter().map(AsRef::as_ref).collect();
+    match items.split_last() {
+        Some((last, [])) => (*last).to_owned(),
+        Some((last, rest)) => format!("{} and {last}", rest.join(", ")),
+        None => String::new(),
+    }
+}
+
 impl SecretScope {
     pub fn is_basic_auth(&self) -> bool {
         matches!(self, Self::ApiKey { location, .. } | Self::ApiKeyRules { location, .. }
@@ -421,6 +431,19 @@ impl SecretScope {
             Self::ApiKey { .. } | Self::ApiKeyRules { .. } => "agent_api_key",
             Self::SiteLogin { .. } | Self::SiteLoginOrigins { .. } => "site_login",
             Self::LocalProgram { .. } => "local_program",
+        }
+    }
+
+    pub fn is_site_login(&self) -> bool {
+        matches!(self, Self::SiteLogin { .. } | Self::SiteLoginOrigins { .. })
+    }
+
+    /// The websites of a saved login; empty for any other secret.
+    pub fn sites(&self) -> &[String] {
+        match self {
+            Self::SiteLogin { origin } => std::slice::from_ref(origin),
+            Self::SiteLoginOrigins { origins } => origins,
+            _ => &[],
         }
     }
 

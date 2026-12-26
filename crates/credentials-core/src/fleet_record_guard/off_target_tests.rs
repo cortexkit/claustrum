@@ -651,3 +651,41 @@ async fn an_off_target_copy_signed_in_a_list_keeps_its_bytes_until_it_verifies()
     keys.sort();
     assert_eq!(keys, made.map(|(key, _)| key));
 }
+
+/// A copy whose permission also covers signing in is listed as such, and a removal of its
+/// action takes it away as a removal of `use` does for any other one.
+#[tokio::test]
+async fn a_copy_that_covers_signing_in_is_listed_and_removed_like_any_other() {
+    let (_dir, _, store) = secret_rig();
+    let signer = key(52);
+    let book = Book {
+        keys: vec![public(&signer, None)],
+        calls: &Cell::new(0),
+    };
+    let guard = FleetRecordGuard::new(MACHINE.into());
+    let mut input = remote_input(8, OTHER);
+    input.rows[0].subject.destination = Some(cingulate_grant::SecretDestination {
+        kind: cingulate_grant::SecretKind::SiteLogin,
+        r#use: json!({"origin":"https://x.test"}),
+        machine_id: None,
+    });
+    input.rows[0].actions = vec![
+        crate::agent_policy::secret_vocabulary::load()
+            .unwrap()
+            .sign_in,
+    ];
+    let (_, bytes) = fixtures::device_grant(input, FLEET, 1, UNTIL, &signer);
+    off_target(&guard, &store, &bytes, 3, &book).await;
+    assert!(listed(&store)[0].rows[0].sign_in);
+    for (n, action, removed) in [(9, "use", false), (10, "sign_in", true)] {
+        let cancel = Cancel::Grant {
+            grant_id: id(8),
+            row_key: None,
+            action_id: Some(action.into()),
+        };
+        let revoke = remote_revoke(n, FLEET, &[OTHER], vec![cancel]);
+        let bytes = signed(&revoke, None, &device(&signer), &signer);
+        off_target(&guard, &store, &bytes, 3, &book).await;
+        assert_eq!(listed(&store)[0].removed, removed, "{action}");
+    }
+}

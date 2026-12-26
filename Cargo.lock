@@ -1257,7 +1257,6 @@ dependencies = [
  "cortexkit-test-support",
  "cortexkit-windows-program-info",
  "credentials-core",
- "dialoguer",
  "libc",
  "ml-kem",
  "p256",

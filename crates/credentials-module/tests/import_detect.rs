@@ -20,10 +20,9 @@ use credentials_core::secret::SecretBytes;
 use credentials_core::store::EncryptedStore;
 use import_detect::{
     adapter_is_registered, antigravity_default_auth_path, classify_inventory_row, derive_entry,
-    enumerate, enumerate_with_registry, first_selectable_rendered_index,
-    gemini_cli_default_auth_path, opencode_default_auth_path, parse_inventory,
-    pi_default_auth_path, slice2_contract, DetectionFailure, EntryKind, EntrySelection,
-    ImportAction, ImportPaths, ImportSource,
+    enumerate, enumerate_with_registry, gemini_cli_default_auth_path, opencode_default_auth_path,
+    parse_inventory, pi_default_auth_path, slice2_contract, DetectionFailure, EntryKind,
+    EntrySelection, ImportAction, ImportPaths, ImportSource,
 };
 use serde_json::{json, Value};
 
@@ -223,7 +222,6 @@ fn explicit_fixture_set_yields_exactly_six_selectable_literal_ids() {
             "antigravity:google:b",
         ]
     );
-    assert_eq!(first_selectable_rendered_index(&rows), Some(2));
     assert!(rows
         .iter()
         .filter_map(|row| row.metadata.refresh_adapter.as_deref())
@@ -846,7 +844,6 @@ fn inventory_tuple_order_and_create_replace_classification_are_named() {
 
 #[test]
 fn slice_two_seams_have_ordering_exhaustion_precedence_and_attempt_contracts() {
-    assert_eq!(slice2_contract::FEATURE_NAME, "import-prompt-seam");
     assert_eq!(
         slice2_contract::PROMPT_SCRIPT_ENV,
         "CK_AUTH_IMPORT_PROMPT_SCRIPT"
@@ -854,10 +851,6 @@ fn slice_two_seams_have_ordering_exhaustion_precedence_and_attempt_contracts() {
     assert_eq!(
         slice2_contract::COMMIT_SCRIPT_ENV,
         "CK_AUTH_IMPORT_COMMIT_SCRIPT"
-    );
-    assert_eq!(
-        slice2_contract::SHIPPED_BINARY_ENV,
-        "CK_AUTH_IMPORT_SHIPPED_BINARY"
     );
     assert_eq!(slice2_contract::ID_PROMPT_OPEN_LIMIT_PER_ROW, 3);
     assert_eq!(
@@ -876,57 +869,4 @@ fn slice_two_seams_have_ordering_exhaustion_precedence_and_attempt_contracts() {
         slice2_contract::ScriptExhausted { seam: "prompt" }.to_string(),
         "prompt script exhausted before the next ordered response"
     );
-
-    fn prompt_typechecks<T: slice2_contract::PromptSeam>() {}
-    fn commit_typechecks<T: slice2_contract::CommitSeam>() {}
-    let _ = prompt_typechecks::<NeverPrompt>;
-    let _ = commit_typechecks::<NeverCommit>;
-}
-
-struct NeverPrompt;
-
-impl slice2_contract::PromptSeam for NeverPrompt {
-    type Error = slice2_contract::ScriptExhausted;
-
-    fn prompt(
-        &mut self,
-        _request: slice2_contract::PromptRequest,
-    ) -> Result<slice2_contract::PromptResponse, Self::Error> {
-        Err(slice2_contract::ScriptExhausted { seam: "prompt" })
-    }
-}
-
-struct NeverCommit;
-
-impl slice2_contract::CommitSeam for NeverCommit {
-    type Error = slice2_contract::ScriptExhausted;
-
-    fn commit(
-        &mut self,
-        _final_id: &str,
-        _record: credentials_core::record::VaultRecord,
-        _action: slice2_contract::CommitAction,
-    ) -> Result<Value, Self::Error> {
-        Err(slice2_contract::ScriptExhausted { seam: "commit" })
-    }
-}
-
-#[allow(dead_code)]
-fn dialoguer_capability_compile_probe() {
-    let multi = dialoguer::MultiSelect::new();
-    let _: dialoguer::Result<Option<Vec<usize>>> = multi.interact_opt();
-    let input = dialoguer::Input::<String>::new();
-    let _: dialoguer::Result<String> = input.interact_text();
-}
-
-#[test]
-fn dialoguer_multiselect_cancellable_capability_and_amendment_are_compiled() {
-    let _compiled_probe: fn() = dialoguer_capability_compile_probe;
-    assert!(import_detect::SLICE_1_AMENDMENT
-        .contains("MultiSelect and its cancellable interact_opt method are reachable"));
-    assert!(import_detect::SLICE_1_AMENDMENT
-        .contains("Input has no interact_text_opt-shaped cancellable method"));
-    for gate in ["G1 —", "G2 —", "G3 —", "G4 —", "G5 —", "G6 —", "G7 —"] {
-        assert!(import_detect::SLICE_1_AMENDMENT.contains(gate));
-    }
 }

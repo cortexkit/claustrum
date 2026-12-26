@@ -51,20 +51,10 @@ export function openScopedWatch(
   options: ScopedWatchOptions,
   readScoped: () => Promise<unknown>,
 ): ScopedWatch {
-  return openWatch(client, identity, {
+  const request = {
     method: 'auth.watch_scoped',
     params: options.enrollmentToken === undefined ? {} : { enrollment_token: options.enrollmentToken },
-  }, decodeScopedWatchNotice, onNotice, readScoped)
-}
-
-function openWatch<Notice>(
-  client: Pick<SubcClient, 'routeOpen' | 'subscribe' | 'closeRoute'>,
-  identity: BindIdentity,
-  request: { method: string; params: Record<string, string> },
-  decodeNotice: (bytes: Uint8Array) => Notice,
-  onNotice: (notice: Notice) => void,
-  confirm: () => Promise<unknown>,
-): ScopedWatch {
+  }
   let settled = false
   let notices = 0
   let subscription: ReturnType<SubcClient['subscribe']> | undefined
@@ -88,8 +78,8 @@ function openWatch<Notice>(
       if (settled) { await client.closeRoute(route); return }
       subscription = client.subscribe(route, request, (bytes) => {
         if (settled) return
-        let notice: Notice
-        try { notice = decodeNotice(bytes) }
+        let notice: ScopedWatchNotice
+        try { notice = decodeScopedWatchNotice(bytes) }
         catch { finish(new ScopedWatchError('invalid_notice')); return }
         notices++
         try { onNotice(notice) }
@@ -103,7 +93,7 @@ function openWatch<Notice>(
       // read; after notices, the caller reopens once to discover a revocation.
       if (notices > 0) finish({ kind: 'ended' })
       else {
-        try { await confirm(); finish({ kind: 'not_accepting' }) }
+        try { await readScoped(); finish({ kind: 'not_accepting' }) }
         catch (error) {
           if (error instanceof ClaustrumCredentialError && error.code !== 'invalid_response') {
             finish({ kind: 'refused', error })

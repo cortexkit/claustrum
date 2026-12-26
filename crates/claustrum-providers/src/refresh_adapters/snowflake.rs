@@ -9,7 +9,7 @@ use async_trait::async_trait;
 use serde::Deserialize;
 use url::Url;
 
-use super::{form_urlencode, HttpTransport, RefreshAdapter, RefreshError, RefreshedTokens};
+use super::{form_urlencode, now_ms, HttpTransport, RefreshAdapter, RefreshError, RefreshedTokens};
 use crate::oauth::OAuthCredential;
 use crate::oauth_login::{Callback, LoginError, LoginTokens};
 
@@ -211,14 +211,6 @@ impl RefreshAdapter for SnowflakeAdapter {
             )),
         }
     }
-}
-
-fn now_ms() -> i64 {
-    use std::time::{SystemTime, UNIX_EPOCH};
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_millis() as i64)
-        .unwrap_or(0)
 }
 
 #[cfg(test)]

@@ -698,14 +698,6 @@ fn email_local_part(value: &str) -> Option<&str> {
     (!local.is_empty()).then_some(local)
 }
 
-/// The picker reserves rendered indices 0 and 1 for `[all]` and `[none]`, so detected
-/// entries are offset by two.
-pub fn first_selectable_rendered_index(rows: &[DetectedRow]) -> Option<usize> {
-    rows.iter()
-        .position(DetectedRow::is_selectable)
-        .map(|index| index + 2)
-}
-
 /// `(state, record_version, id)`, matching the existing CLI parser.
 pub type InventoryTuple = (String, u64, String);
 
@@ -762,10 +754,8 @@ pub fn classify_inventory_row(inventory: &[InventoryTuple], proposed_id: &str) -
 pub mod slice2_contract {
     use super::*;
 
-    pub const FEATURE_NAME: &str = "import-prompt-seam";
     pub const PROMPT_SCRIPT_ENV: &str = "CK_AUTH_IMPORT_PROMPT_SCRIPT";
     pub const COMMIT_SCRIPT_ENV: &str = "CK_AUTH_IMPORT_COMMIT_SCRIPT";
-    pub const SHIPPED_BINARY_ENV: &str = "CK_AUTH_IMPORT_SHIPPED_BINARY";
     pub const ID_PROMPT_OPEN_LIMIT_PER_ROW: usize = 3;
 
     #[derive(Debug, Clone, PartialEq, Eq)]
@@ -849,24 +839,6 @@ pub mod slice2_contract {
         }
     }
 }
-
-/// Verified implementation facts the import flow relies on: inventory tuple order,
-/// version visibility, online test reach, argument handling, replacement identity,
-/// refusal rendering, and reachability reads.
-///
-/// Commit identifiers and line anchors are included so later changes can distinguish
-/// intentional behavior changes from source drift.
-pub const SLICE_1_AMENDMENT: &str = r#"Slice 1 amendment (re-verified against 1686f53ca295; implementation baseline 6a53dd54b7b02353c58be69a0289c1a99636e03e):
-G1 — parse_inventory still returns (state, record_version, id), now at credentials_cli.rs:2949-2989. The 6c9de1795ba4 anchor drifted +4 lines; behavior did not drift.
-G2 — take the version-present branch. list_meta_read_only returns (String, RecordMeta), and RecordMeta.record_version is public (store.rs:284-297,3096-3137), so offline reads expose each id's version. The earlier no-version evidence was incomplete, not a product limitation.
-G3 — take the online-harness branch. real_daemon_e2e::start_vault_with_seed starts subc-core plus ck-claustrum over a temp store, and real_daemon_admin_op_over_route_while_offline_refused drives ck-auth with --subc through admin.status and an admin write. The harness is ignored outside its explicit gate because it builds ../subconscious and binds loopback ports.
-G4 — take the stripped-leading-global branch. run calls hoist_leading_global_flags, removes the verb, then parse_global removes globals before passing &args to cmd_import (credentials_cli.rs:270-315,344-367); a pre-import --data-dir does not enter cmd_import's tail. The cited cmd_import anchor drifted +4 lines to 1422-1531.
-G5 — take the no-refusal-for-this-row branch. The check is EncryptedStore::overwrite_unconditional_with_identity_policy_audited (store.rs:1205-1349), reached from admin_ops::apply with preserve_existing_identity = !clear_identity. Its exact AccountIdentityMismatch Display format is: incoming material names account '{incoming_account_id}', but identity preservation would retain account '{retained_account_id}'; pass `--account-id <new>` with '{incoming_account_id}' or `--clear-identity`; or afterwards: ck auth set-identity {credential_id} --account-id {incoming_account_id}. It does not fire for the specified picker antigravity replacement: the shared identity step puts imported_email into the incoming record, so incoming.identity is not empty, and antigravity's opaque access token has no derivable account claim. That row commits as an ordinary replace.
-G6 — take the fixed-refusal-vocabulary branch. The shared commit path returns Result<serde_json::Value, CliError>; offline store failures are CliError::Store(StoreOpError), while route refusals are free-form CliError::RouteRefused(String). Display can carry serde or other unconstrained text through StoreOpError::Corrupt/Encode/Store and the route refusal string. No inspected branch formats record bytes, and no inspected branch formats a token, but serde text is possible; slice 2 therefore must not reproduce this unconstrained Display per row.
-G7 — created_id_is_already_reachable reads request_admin_status: with --subc it reads authenticated admin.status over the route plane and otherwise falls back to list_meta_read_only/list_read_grants_read_only. The online G3 driver can reach the guard's route plane. The cited create-arm anchor drifted +4 lines; the guard is now credentials_cli.rs:2825-2886.
-Anchor drift — opencode_files::default_auth_path remains 233-244; oauth.rs import_provider, antigravity, and api-key readers remain 96-120, 210-288, and 309-342. credentials_cli::cmd_import and its construction/identity subranges moved +4 to 1422-1531, 1435-1487, and 1489-1505; parse_inventory moved +4 to 2949-2989; the create advisory call moved +4 to 1310 and its guard is 2825-2886. preflight_login is now 934-971 (its cited key-resolution body moved +4 to 943-955); login_id_is_valid is 1838-1847; the Input validation example is at 1989-1993; and import help is 608-632. dialoguer remains Cargo.toml:45-47, credential_id default_refresh_adapter remains 172-180, and store identity policy is 1205-1349. No cited behavior was silently adapted.
-Dialoguer capability — compile checks under the crate's existing features prove MultiSelect and its cancellable interact_opt method are reachable. Input has no interact_text_opt-shaped cancellable method in dialoguer 0.12; the id prompt therefore exits only through an accepted id or the shared per-row bound of three opens. No disabled-item API is assumed.
-Slice 2 seam contract — module import_picker implements slice2_contract::PromptSeam and CommitSeam behind non-default feature import-prompt-seam. CK_AUTH_IMPORT_PROMPT_SCRIPT and CK_AUTH_IMPORT_COMMIT_SCRIPT name ordered scripts; one response/outcome is consumed per prompt/attempted row, in order, and exhaustion returns ScriptExhausted. An injected prompt script wins before TTY checks; without the feature its env var is ignored. CK_AUTH_IMPORT_SHIPPED_BINARY names the default-feature binary gate builds. ID prompts have three opens per row across every trigger."#;
 
 #[cfg(test)]
 mod platform_path_tests {

@@ -36,8 +36,7 @@ name = "ckdev-claustrum-consumer"
 path = "tests/support/consumer_module.rs"
 required-features = ["consumer-e2e"]
 
-# Sets the environment a supervised module's shell inherits, so it must own its whole
-# process: no libtest worker threads, no other tests. See the file's header.
+# Standalone supervised-shell regression; its summary is counted with the other tests.
 [[test]]
 name = "route_open_identity"
 path = "tests/route_open_identity.rs"
@@ -110,7 +109,6 @@ async-trait = { workspace = true }
 tracing = { workspace = true }
 rusqlite = { workspace = true, features = ["hooks"] }
 chrono = { workspace = true }
-dialoguer = { version = "0.12", features = ["fuzzy-select"] }
 cortexkit-doctor = "=0.7.2"
 cortexkit-test-support = { workspace = true }
 cortexkit-doctor-conformance = "=0.7.2"

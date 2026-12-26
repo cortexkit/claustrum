@@ -20,7 +20,7 @@
 use async_trait::async_trait;
 use serde::Deserialize;
 
-use super::{HttpTransport, RefreshAdapter, RefreshError, RefreshedTokens};
+use super::{now_ms, HttpTransport, RefreshAdapter, RefreshError, RefreshedTokens};
 use crate::oauth::OAuthCredential;
 
 /// Anthropic's current OAuth token endpoint for the refresh-token grant (the
@@ -191,14 +191,6 @@ impl RefreshAdapter for AnthropicAdapter {
             scope: Default::default(),
         })
     }
-}
-
-fn now_ms() -> i64 {
-    use std::time::{SystemTime, UNIX_EPOCH};
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_millis() as i64)
-        .unwrap_or(0)
 }
 
 #[cfg(test)]

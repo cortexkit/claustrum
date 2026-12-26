@@ -1586,7 +1586,8 @@ mod connectors_contract {
         const CHILD: &str = "CK_BIND_ATTESTATION_LOG_CAPTURE_CHILD";
         const TEST: &str = "tests::connectors_contract::bind_attestation_logs_each_change_per_module_and_claim_without_the_declaration";
         if std::env::var(CHILD).as_deref() != Ok("1") {
-            // A child process gives the process-wide log memory a clean start.
+            // A bind is logged only when it differs from the last one that this process saw, so
+            // a child process starts without any.
             let output = std::process::Command::new(std::env::current_exe().unwrap())
                 .args(["--exact", TEST, "--nocapture", "--test-threads=1"])
                 .env(CHILD, "1")

@@ -244,6 +244,30 @@ mod dispatch {
         write_frame(stream, &frame).await.unwrap();
     }
 
+    /// A frame meant for another request must never be taken as this one's credential.
+    #[tokio::test]
+    async fn a_reply_to_another_request_is_never_returned_as_this_credential() {
+        let (listener, resolver) = rig().await;
+        let serve = async {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let (frame, _) = request(&mut stream).await;
+            let credential = |byte: u8| json!({"result": {"payload": [byte], "record_version": 1}});
+            for change in 0..3 {
+                let mut other = frame.clone();
+                match change {
+                    0 => other.header.channel += 1,
+                    1 => other.header.epoch += 1,
+                    _ => other.header.corr += 1,
+                }
+                reply(&mut stream, &other, FrameType::Response, &credential(b'X')).await;
+            }
+            reply(&mut stream, &frame, FrameType::Response, &credential(b'A')).await;
+            stream
+        };
+        let (_stream, answer) = tokio::join!(serve, resolver.get_scoped("id"));
+        assert!(answer.unwrap().expose() == b"A");
+    }
+
     #[tokio::test]
     async fn legacy_request_can_receive_a_reply_after_the_open_timeout() {
         let (listener, resolver) = rig().await;

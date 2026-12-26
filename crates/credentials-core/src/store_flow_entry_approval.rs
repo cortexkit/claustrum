@@ -11,6 +11,7 @@ use crate::store::flow_entries::{
     EntryChoice, EntryFlowError, EntryPin, FlowBindingSubject, FlowProvider, GrantSource,
     TOKEN_SCOPE_MAX_ENTRY_BYTES,
 };
+use crate::store::flow_entry_release::local_grant_serves;
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use claustrum_providers::catalog::ProviderCatalog;
 use rusqlite::{params, Connection, OptionalExtension, Transaction};
@@ -42,27 +43,48 @@ pub enum EntryApprovalSelector {
 #[derive(Clone)]
 enum RequestSource {
     Credential(EntryPin),
+    /// A connection that already has its key. The person approves that exact key, as for
+    /// `Credential`, and the grant stays the connection's: `reference` isn't signed, and the
+    /// vault keeps it beside the request.
+    Bound {
+        pin: EntryPin,
+        reference: String,
+    },
     Connect(String),
 }
 
 impl RequestSource {
-    fn connect_ref(&self) -> Option<&str> {
+    /// The reference that the statement signs.
+    fn signed_reference(&self) -> Option<&str> {
         match self {
-            Self::Credential(_) => None,
+            Self::Credential(_) | Self::Bound { .. } => None,
             Self::Connect(reference) => Some(reference),
         }
     }
 
+    /// The reference of a connection that had its key when it was asked for.
+    fn bound_reference(&self) -> Option<&str> {
+        match self {
+            Self::Bound { reference, .. } => Some(reference),
+            Self::Credential(_) | Self::Connect(_) => None,
+        }
+    }
+
+    /// The connection that the grant belongs to, with or without its key.
+    fn connection(&self) -> Option<&str> {
+        self.signed_reference().or(self.bound_reference())
+    }
+
     fn pin(&self) -> Option<&EntryPin> {
         match self {
-            Self::Credential(pin) => Some(pin),
+            Self::Credential(pin) | Self::Bound { pin, .. } => Some(pin),
             Self::Connect(_) => None,
         }
     }
 
     fn grant_source<'a>(&'a self, binding: Option<&'a EntryPin>) -> GrantSource<'a> {
         match (self, binding) {
-            (Self::Credential(pin), _) => GrantSource::Credential(pin),
+            (Self::Credential(pin) | Self::Bound { pin, .. }, _) => GrantSource::Credential(pin),
             (Self::Connect(_), Some(pin)) => GrantSource::BoundConnect(pin),
             (Self::Connect(reference), None) => GrantSource::Connect(reference),
         }
@@ -89,11 +111,13 @@ impl EntryRequest {
         fleet: bool,
     ) -> Result<Vec<u8>, agent_secret::ValidationError> {
         let selector = match &self.source {
-            RequestSource::Credential(pin) => FlowCredentialSelector::Credential {
-                id: &pin.id,
-                incarnation: &pin.incarnation,
-                fleet,
-            },
+            RequestSource::Credential(pin) | RequestSource::Bound { pin, .. } => {
+                FlowCredentialSelector::Credential {
+                    id: &pin.id,
+                    incarnation: &pin.incarnation,
+                    fleet,
+                }
+            }
             RequestSource::Connect(reference) => FlowCredentialSelector::Connect {
                 provider: &self.provider,
                 connect_ref: reference,
@@ -121,7 +145,7 @@ impl EntryRequest {
         store: &EncryptedStore,
         conn: &Connection,
     ) -> rusqlite::Result<Option<EntryPin>> {
-        match self.source.connect_ref() {
+        match self.source.signed_reference() {
             Some(reference) => store.live_connect_binding(conn, &self.provider, reference),
             None => Ok(None),
         }
@@ -259,8 +283,9 @@ impl EncryptedStore {
             // named by the caller or the provider's single saved key is a saved-key item.
             let (source, saved_key) = if let Some(pin) = named {
                 (RequestSource::Credential(pin), true)
-            } else if let Some(pin) = bound {
-                (RequestSource::Credential(pin), false)
+            } else if let (Some(pin), Some(reference)) = (bound, reference) {
+                let reference = reference.to_owned();
+                (RequestSource::Bound { pin, reference }, false)
             } else {
                 let mut entries = self.provider_flow_entries(tx, catalog, provider)?;
                 match entries.len() {
@@ -401,11 +426,11 @@ fn entry_pending(
          WHERE flow_install_id=?1 AND flow_version=?2 AND flow_id=?3 AND flow_code_hash=?4 AND provider=?5 \
          AND name=?6 AND host=?7 AND path_prefix=?8 AND methods=?9 AND connect_ref IS ?10 \
          AND credential_id IS ?11 AND incarnation IS ?12 AND fingerprint IS ?13 AND replaced=0 \
-         AND consumed=0 AND request_expires_at_ms>?14 AND member_id=?15",
+         AND consumed=0 AND request_expires_at_ms>?14 AND member_id=?15 AND bound_connect_ref IS ?16",
         params![request.flow.install_id, version, request.flow.flow_id, request.flow.code_hash,
-            request.provider, request.name, request.host, request.path_prefix, methods, request.source.connect_ref(),
+            request.provider, request.name, request.host, request.path_prefix, methods, request.source.signed_reference(),
             pin.map(|pin| &pin.id), pin.map(|pin| &pin.incarnation), pin.map(|pin| &pin.fingerprint),
-            now, member.as_ref().ok()],
+            now, member.as_ref().ok(), request.source.bound_reference()],
         |r| Ok((r.get::<_, String>(0)?, r.get::<_, Vec<u8>>(1)?, r.get::<_, i64>(2)?, r.get::<_, String>(3)?)),
     ).optional()?;
     if let (Some((id, bytes, expiry, location)), Ok(member)) = (&prior, &member) {
@@ -445,11 +470,12 @@ fn entry_pending(
         .map_err(|_| rusqlite_err("entry statement encoding failed"))?;
     tx.execute(
         "INSERT INTO flow_entry_requests (request_id, flow_install_id, flow_version, flow_id, flow_code_hash, provider, name, \
-             host, path_prefix, methods, connect_ref, credential_id, incarnation, fingerprint, location, member_id, statement_bytes, request_expires_at_ms) \
-         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18)",
+             host, path_prefix, methods, connect_ref, credential_id, incarnation, fingerprint, location, member_id, statement_bytes, request_expires_at_ms, bound_connect_ref) \
+         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19)",
         params![id, request.flow.install_id, version, request.flow.flow_id, request.flow.code_hash, request.provider,
-            request.name, request.host, request.path_prefix, methods, request.source.connect_ref(), pin.map(|pin| &pin.id),
-            pin.map(|pin| &pin.incarnation), pin.map(|pin| &pin.fingerprint), request.location, member, bytes, expiry],
+            request.name, request.host, request.path_prefix, methods, request.source.signed_reference(), pin.map(|pin| &pin.id),
+            pin.map(|pin| &pin.incarnation), pin.map(|pin| &pin.fingerprint), request.location, member, bytes, expiry,
+            request.source.bound_reference()],
     )?;
     super::approval::record_entry_filing(tx, &id, &bytes, expiry)?;
     Ok(Ok(approval_required(&id, &bytes, expiry)))
@@ -490,12 +516,19 @@ impl PendingEntry {
         conn.query_row(
             "SELECT connect_ref, credential_id, incarnation, fingerprint, replaced, provider, name, \
              flow_id, flow_version, flow_code_hash, flow_install_id, host, path_prefix, location, methods, \
-             member_id, statement_bytes, request_expires_at_ms, consumed FROM flow_entry_requests WHERE request_id=?1",
+             member_id, statement_bytes, request_expires_at_ms, consumed, bound_connect_ref \
+             FROM flow_entry_requests WHERE request_id=?1",
             [id],
             |r| {
                 let source = match r.get::<_, Option<String>>(0)? {
                     Some(reference) => RequestSource::Connect(reference),
-                    None => RequestSource::Credential(EntryPin::read_optional(r, 1)?.ok_or(rusqlite_err("missing request pin"))?),
+                    None => {
+                        let pin = EntryPin::read_optional(r, 1)?.ok_or(rusqlite_err("missing request pin"))?;
+                        match r.get::<_, Option<String>>(19)? {
+                            Some(reference) => RequestSource::Bound { pin, reference },
+                            None => RequestSource::Credential(pin),
+                        }
+                    }
                 };
                 Ok(Self {
                     request: EntryRequest {
@@ -519,16 +552,18 @@ pub(super) struct CheckedEntryApproval<'a> {
 }
 
 impl CheckedEntryApproval<'_> {
-    /// The commit-time half of the connection fence. Only one source becomes live for a
-    /// binding, so a connection row is refused `GrantConflict` while an applied fleet grant
-    /// holds either fence key. Preparations do not block it: committing the row retires them.
+    /// The check at the commit that a connection doesn't compete with a signed fleet grant.
+    /// Only one of the two may serve an automation under one name, or for one provider in one
+    /// version. A connection row, with or without its key, is therefore refused
+    /// `GrantConflict` while an applied fleet grant has that name or that provider. A fleet
+    /// grant that is only prepared does not block it: committing the row retires it.
     pub(super) fn check_fleet_fence(
         self,
         store: &EncryptedStore,
         tx: &Transaction<'_>,
         now: i64,
     ) -> EntryResult<Self> {
-        if self.request.source.connect_ref().is_none() {
+        if self.request.source.connection().is_none() {
             return Ok(Ok(self));
         }
         let held = crate::fleet_record_guard::fleet_holds_connection_fence(
@@ -550,7 +585,7 @@ impl CheckedEntryApproval<'_> {
     pub(super) fn summary(&self) -> String {
         let flow = &self.request.flow.flow_id;
         match &self.request.source {
-            RequestSource::Credential(pin) => summary(
+            RequestSource::Credential(pin) | RequestSource::Bound { pin, .. } => summary(
                 &["Allow the automation ", " to use the key ", "."],
                 &[flow, &pin.id],
             ),
@@ -591,13 +626,14 @@ impl CheckedEntryApproval<'_> {
         )?;
         tx.execute(
             "INSERT INTO flow_entry_grants (grant_id, flow_install_id, flow_version, flow_id, flow_code_hash, provider, name, \
-             host, path_prefix, methods, connect_ref, credential_id, incarnation, fingerprint, location, granted_at_ms, envelope_sha256, card_ref, provenance) \
-             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,'card')",
+             host, path_prefix, methods, connect_ref, credential_id, incarnation, fingerprint, location, granted_at_ms, envelope_sha256, card_ref, bound_at_request, provenance) \
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,'card')",
             params![id, request.flow.install_id, version, request.flow.flow_id, request.flow.code_hash, request.provider,
-                request.name, request.host, request.path_prefix, methods, request.source.connect_ref(), pin.map(|pin| &pin.id),
-                pin.map(|pin| &pin.incarnation), pin.map(|pin| &pin.fingerprint), request.location, now, envelope_hash, card_ref],
+                request.name, request.host, request.path_prefix, methods, request.source.connection(), pin.map(|pin| &pin.id),
+                pin.map(|pin| &pin.incarnation), pin.map(|pin| &pin.fingerprint), request.location, now, envelope_hash, card_ref,
+                request.source.bound_reference().is_some()],
         )?;
-        if request.source.connect_ref().is_some() {
+        if request.source.connection().is_some() {
             super::fleet_records::secrets::invalidate_connection_fence(
                 tx,
                 &request.flow,
@@ -619,7 +655,9 @@ impl CheckedEntryApproval<'_> {
                 alarm: None,
             },
         )?;
-        if let (Some(reference), Some(pin)) = (request.source.connect_ref(), self.binding.as_ref())
+        // A connection that had its key already was recorded as bound when it got the key.
+        if let (Some(reference), Some(pin)) =
+            (request.source.signed_reference(), self.binding.as_ref())
         {
             crate::store::flow_entries::audit_flow_binding(
                 tx,
@@ -684,6 +722,11 @@ impl EncryptedStore {
             }));
         }
         let request = p.request;
+        // A request from before the vault kept the reference would replace a connection's
+        // working grant with one that is never released. The automation has to ask again.
+        if !local_grant_serves(fleet, request.source.connection().is_some()) {
+            return Ok(Err(invalid()));
+        }
         let binding = request.binding(self, conn)?;
         let pin = request.source.pin().or(binding.as_ref());
         let Some(provider) = FlowProvider::by_key(catalog, &request.provider)

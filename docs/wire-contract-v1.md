@@ -1253,7 +1253,8 @@ Only `subscription_included` means an app may skip its spend check.
 `charge_allowance` is `{ "amount": "1000", "unit": "request" }` when the local
 credential's `metered_api` override has a monthly free allowance. It is omitted
 otherwise, including on rows the caller can neither `read` nor `list`. It is
-never `null`. `ck auth list --json` carries the same member when present. The
+never `null`. `ck auth list --json` carries the same member when present. The Rust
+client has it as `charge_allowance`, the TypeScript client as `chargeAllowance`. The
 vault stores the setting; it does not count usage or apply the credit.
 
 The vault uses the credential override first. Otherwise, it looks up the exact
@@ -1269,13 +1270,16 @@ or whose trust can't be checked, are treated as absent, so both fields are omitt
 unless there is an override. Watches fire when this changes. `credential.get_scoped`
 is unchanged.
 
-`token_ends_at_ms` is the optional end date of a local long-lived Claude token, or of a
-local generic MCP login whose server gave no refresh token, as a signed integer in Unix
-milliseconds. It appears only when the vault has an end-date row matching the credential's incarnation and record version and the caller may `read`
+`token_ends_at_ms` is the optional end date of a local login that the vault can't renew, as
+a signed integer in Unix milliseconds: a long-lived Claude token, a Devin or DigitalOcean
+login, or a generic MCP login whose server gave no refresh token. The vault serves a Claude
+token after that date until Anthropic refuses it. Every other such login is over then: the
+next read answers `needs_reauth`, and the vault's health already counts it as needing a new
+sign-in, while `state` stays `active` until that read. It appears only when the vault has an end-date row matching the credential's incarnation and record version and the caller may `read`
 or `list` the credential. Reduced projections (such as sign/open-only), remote copies,
-and refreshing logins omit the field rather than returning `null`. Migration 59 adds the
-end-date table without a backfill, so pre-existing long-lived records may omit the field
-until the next sealed write. `ck auth list --json` carries the same integer when present
+and refreshing logins omit the field rather than returning `null`. A vault gives logins
+stored by an earlier release their date once, shortly after its first start. The date is
+part of the listing's `view` digest, so a watch gets one notice then. `ck auth list --json` carries the same integer when present
 in the operator inventory. The Rust client exposes `token_ends_at_ms`; TypeScript exposes
 `tokenEndsAtMs` as a number, which may round dates outside JavaScript's safe integer range.
 
@@ -2511,6 +2515,12 @@ The supervisor's health probe reports a cached snapshot recomputed every 5 s off
 probe path, so it never contends with serving. Worst-case staleness is ~35 s when
 combined with the prober's own cadence.
 
+A `route.bind` and the Goodbye of a route can wait for a write to reach the disk. A ping or
+a `health.check` that arrives meanwhile is answered without waiting, so these two may
+overtake the bind or the Goodbye. All other frames keep their order and wait behind it. Once
+64 of them wait, the vault reads no further frame until the bind or the Goodbye is done, so a
+ping or a `health.check` that comes after those 64 frames waits, too.
+
 If the vault has been unable to connect to the federation hub continuously for at least
 60 s, health is `degraded` and `detail` includes `bus_unreachable (hub)`. The timer starts
 on the first failed initial connection attempt or the first poll that sees an established
@@ -2551,10 +2561,11 @@ before any other advice; without other advice it ends with the sign-in command. 
 the summary bound, the vault may give only their number or leave them out. There is no
 metric for them. `admin.status` reports the same `status`, without naming the logins.
 
-An active local row with a current token end date counts as ending soon when the end is
+An active local Claude token with a current end date counts as ending soon when the end is
 within 30 days (inclusive) or has already passed. A `needs_reauth` row counts only in the
-sign-in-again group. A generic MCP login without a refresh token never counts as ending
-soon, because its token may last only hours; when its end has passed, it counts as
+sign-in-again group. Any other login that can't be renewed (Devin, DigitalOcean, or a
+generic MCP login without a refresh token) never counts as ending soon, because some of
+them last only hours or a month; when its end has passed, it counts as
 `needs_reauth` in the health report and in `admin.status`, even if its row still says
 `active` because nothing has read it since. Ending soon raises `ok` to `degraded` and never lowers `failing`.
 `metrics.tokenEndsSoon` and `metrics.tokenEndsSoonIds` report the count and a bounded
@@ -2948,7 +2959,12 @@ A channel-0 `PUSH` `module.draining` command ends all watches with
 Clients distinguish three endings:
 
 - A `RESPONSE` with a refusal settles the subscription. Decode it with the existing
-  `credential.list_scoped` refusal decoder: stop and do not reconnect for that refusal.
+  `credential.list_scoped` refusal decoder and judge it by its class. `transient`, such as
+  `grant_revocations_pending`, passes by itself: pause, re-read the scoped account list and
+  re-subscribe. Every other class is final: stop and do not reconnect for that refusal.
+  `not_found` before the first notice may also mean that the cap is reached or the vault is
+  draining, so confirm it with one `credential.list_scoped`: if that answers, pause and
+  re-subscribe.
 - `STREAM_END` means the vault ended the watch (for example, drain or shutdown).
   Re-subscribe and re-read the scoped account list.
 - A subscription rejected with `route_closed` means the route was lost. Reconnect,
@@ -3645,19 +3661,66 @@ ids and operator tier. No capability handle is available for a remote id.
 
 B forwards caller `min_ttl_ms` (negative or absent means zero) plus 62,500 ms, saturating at
 `i64::MAX`. A cached token must have conservative lifetime
-`expires_in_ms - 60,000 - monotonic_elapsed_since_fetch_start` positive and at least the
+`expires_in_ms - 60,000 - time_elapsed_on_B_since_fetch_start` positive and at least the
 caller's demand. The time origin is fetch-task start, before setup, peer-key lookup and
 request transmission; using that earlier origin errs on the side of shorter validity.
 Cache residence is at most 300 s from that origin, shortened by
 `recheck_in_ms` when present. There is no cross-machine wall-clock comparison; consumer
 `expires_at_ms` is B's wall clock at that origin plus `expires_in_ms`. A fresh but insufficient
-reply is `ttl_unsatisfiable` after one home fetch. A still-servable cached token works during
-a partition; no-expiry tokens are still bounded by the 300 s residence cap.
+reply is `ttl_unsatisfiable` without another question to the home. Reads at the same time share
+one question only when they forward the same `min_ttl_ms`, so a lifetime that the home can't
+give is refused to the reads that asked for it and to no other. A still-servable cached
+token works during a partition; no-expiry tokens are still bounded by the 300 s residence cap.
 
-B's forwarded read/report has a 2.5 s end-to-end budget including route open and flight
-wait; the home has 1.5 s including lookups/refresh. A timed-out refresh continues detached
+Both limits count real time, also while B's computer sleeps. B measures the elapsed time on its
+own wall clock and on its own running time, which stands still during sleep on Linux and
+macOS, and takes the longer one. When the two differ by more than 5 s, the computer slept or a
+person set its clock, forward or back. Then B drops the cached token and asks the home again
+at the next read, so `expires_at_ms` fits the clock as it is now. If the home can't be reached
+then, the read is refused, although the old token might still work. A read that was waiting for
+the home at that moment is answered `home_unreachable`. Small corrections of the clock change
+nothing. If the clock was set back by about as long as the computer slept, B can't notice it.
+
+B's forwarded read/report has a 2.5 s end-to-end budget including route open, flight wait
+and a read's two lookups of its own copy; the home has 1.5 s including lookups/refresh. A timed-out refresh continues detached
 and persists rotated material; the next read can use it. Route failure/deadline drops the
 binding so the next call can reconnect. Outbound admin work shares one 10 s budget per op.
+
+**A repeated token question.** When the home answers `federation.remote_token` with the
+refusal `home_unavailable`, B sends the same request (same `aad` bytes) once more after
+100 ms, inside the budget it already has. A home whose provider needed a little longer than
+1.5 s has stored the new token by then. If the second question gets no answer in time, B's
+result is the first answer, `home_unavailable`. A read whose own time ends before that result
+is stored hears `home_unavailable`, too, once the home has given that first answer. B never
+repeats a token question after anything else: another refusal, an Error frame, a route failure
+or a missing answer. Both questions are one fetch: one `last_fetch_outcome`, at most one
+diagnostic row, and one result for every read that joined it. `ck auth remote add` repeats its
+question the same way. Forwarded reports are never repeated.
+
+**Early renewal at the home.** After the home has answered `federation.remote_token` with a
+token that has less than 10 minutes left, it renews the login in the background, so B's next
+question finds the new token stored (B asks again within 5 minutes while the login is in
+use, and then for 62.5 s more than its consumer's `min_ttl_ms`, so this holds for consumers
+that ask for up to 237.5 s). The answer never waits for this, and a failure doesn't change the
+answer that was already given. What comes after a failure depends on its kind:
+
+- If the provider can't be reached or gives no usable answer, the stored token stays in
+  service, and a later question starts another try.
+- If the provider refuses the login for good (`invalid_grant`, or a missing subscription), or
+  if the home can't save the new token, the login needs a new sign-in from that moment, up to
+  10 minutes before its old token would have ended. The home answers the next question with
+  `needs_reauth`. B serves the token it has in its cache until that runs out, at most 5
+  minutes, and then passes on `needs_reauth` with the home as `remedy_member`.
+
+The home starts no early renewal for a token it stored less than 10 minutes ago (so never for a
+provider whose tokens live 10 minutes or less), for a login it can't renew (a long-lived
+Claude login, for example), or while one is already running for the login. The renewal uses
+the login's ordinary lock and durable intent, so one refresh token is never sent twice at the
+same time. While it runs, reads at the home and from other computers keep getting the old
+token at once; only a read that itself needs a new token (`force_refresh`, a larger
+`min_ttl_ms`, or a token reported as refused) waits for it and shares its result.
+Some providers end the old access token at that moment. A consumer then sees a 401 and
+reports it with the old `record_version`, which doesn't mark the new token.
 
 ### Remote verdicts and recovery
 
@@ -6893,8 +6956,10 @@ The new refusal codes above are `permanent` Result errors, with `provider` and
 `candidates` inside `error` where present. Store failures remain `store_error`
 (`transient`). Reuse includes the full flow identity, name, selector, host, path
 prefix and sorted methods. For `cred`, the selector includes the id and
-incarnation, and the request also pins the material fingerprint privately. A
-`connect` selector includes the provider and connection reference. Changes to a
+incarnation, and the request also pins the material fingerprint privately. If the
+request came with a `connect_ref` that already has its key, that reference is part of
+the selector too: the vault keeps it with the request, and the statement doesn't show
+it. A `connect` selector includes the provider and connection reference. Changes to a
 signed catalog location require a fresh request.
 See the [pending-request conflict sample](../crates/credentials-module/tests/fixtures/connect-flow-v1.3/README.md).
 
@@ -6902,7 +6967,9 @@ A `cred` statement signs the exact `credential` object `{id,incarnation,name}`;
 a `connect` statement signs `{connect_ref,name,provider}` in `connect` instead.
 Both are canonical JSON, with `durations:["version"]` and
 `use:{host,location,methods,path_prefix}` for the single requested host. The
-fingerprint is not signed. The approval envelope must name the request id and
+fingerprint is not signed. An approved `cred` for a connection leaves the grant with
+its connection reference, so the automation keeps its connected key when it is approved
+again or gets a new version. The approval envelope must name the request id and
 hash of those exact bytes. All four tags below are reserved as flow ids only on
 selector-form requests. At run time, `secret.use` can select an entry grant by
 its pinned credential id, whether the approval request used `provider` or `credential`.
@@ -6917,7 +6984,8 @@ writes `ck-secret-flow-connect-statement/v2` for a new connection and
 `ck-secret-flow-credential-statement/v2` when the `connect_ref` already has a
 live binding. The v2 statements add `"mode":"fleet"` to the corresponding v1
 members. A saved key requested without a live binding comes back as a signed
-grant row on a fleet vault.
+grant row on a fleet vault. An unanswered `cred` item that a fleet vault filed before
+it kept the reference is refused with `approval_invalid`; the automation asks again.
 
 A vault that has not switched verifies an envelope against the device's
 registered approval key and refuses v2 items with `mode_changed`. A fleet vault
@@ -7017,7 +7085,7 @@ checks entry calls in this order:
 
 | Step | Check | Refusal or outcome |
 |---|---|---|
-| 1 | Find the grant matching all four stamped flow attributes and the selector. `provider` matches the grant's catalog key; `credential` matches only its exact pinned id, not its provider or name. | `not_found` if no grant matches |
+| 1 | Find the grant matching all four stamped flow attributes and the selector. On a fleet vault, a local grant counts only if it belongs to a connection; one without a connection reference, which older vaults could leave behind, needs a new approval. `provider` matches the grant's catalog key; `credential` matches only its exact pinned id, not its provider or name. | `not_found` if no grant matches |
 | 2 | Require the signed host, HTTPS on port 443, a signed method and a path equal to the signed prefix or starting with that prefix followed by `/`. Prefix `/` matches every valid path. | `not_found` on mismatch |
 | 3 | Resolve the provider stored in the grant. It must still be listed, allow the signed host, and match the signed `location` and the pinned entry's catalog provider, if pinned. | `provider_not_flow_usable` (permanent) |
 | 4 | Check that the grant is bound and the credential pin still matches. | `needs_connect` for an unbound grant (only reachable by `provider`); `credential_replaced` for a stale pin (both permanent) |
@@ -7111,36 +7179,40 @@ corresponding flow identity fields. Any other shape or value is `invalid_params`
 The result is `{"items":[…]}`, one item per distinct `(kind, name)` the vault still holds
 for that exact install id, version and code hash. An unknown identity returns `{"items":[]}`.
 Each item has `kind`, `name` and `state`. A fleet flow-secret or saved-key record has
-`kind: "grant"` and `record_id`; an entry has `kind: "connect"` or `"credential"` and
-`request_id` if the row deciding its state carries that id. A granted entry has no request id,
-so the member is omitted. An item can also carry `bound: true`, only for `kind: "connect"`.
+`kind: "grant"` and `record_id`; an entry has `kind: "connect"` or `"credential"`, like the
+statement that asks for it, and keeps that kind after the approval. It has `request_id` if the
+row deciding its state carries that id. A granted entry has no request id, so the member is
+omitted. An item can also carry `bound: true`, only for `kind: "connect"`.
 The vault omits `bound` rather than returning `false`. Items sort by kind, then id (no id first),
 then name. If more than 64 distinct pairs match, the vault returns `limit_exceeded`
 (`context_overflow`), not a truncated list.
 
 Each pair gets the first applicable state:
 
-- `granted`: a current fleet record was accepted by the fleet guard, a credential entry
-  grant exists, or a connection grant can use its bound key (see below). A revoked or
-  superseded fleet record does not count as a current grant.
+- `granted`: a current fleet record was accepted by the fleet guard, or an entry grant can
+  use its key now (see below). A revoked or superseded fleet record does not count as a
+  current grant.
 - `pending`: not granted, but an active, uncancelled prepared record is still within
   its delivery window (`now <= deliver_until_ms`), or an entry request is unconsumed and
-  unexpired (`now < request_expires_at_ms`), or a connection grant is pending (see below).
+  unexpired (`now < request_expires_at_ms`), or an entry grant is pending (see below).
   A refused fleet signature does not end an otherwise deliverable preparation: a valid
   answer can still arrive.
 - `ended`: rows remain, but none is granted or pending, for example after expiry, cancellation,
   revocation, or consumption without a grant. Older rows do not override a better state.
 
-For a connection grant, the vault checks the grant's own pin, not the current
-binding for the reference:
+For an entry grant the vault makes the checks of `secret.use`, so a grant that
+`secret.use` refuses for good is never `granted`. It checks the grant's own pin, not the
+current binding for the reference. A `connect` item with a pin has `bound: true` in every
+state:
 
-- No pin: `pending`, with no `bound` member.
-- The pin still names the current key and the key can serve: `granted`, with `bound: true`.
+- No pin: `pending`, with no `bound` member. Only a `connect` item can have none.
+- The pin still names the current key and the key can serve: `granted`.
 - The pin still names the current key but the key cannot currently serve,
-  for example if it needs re-sign-in: `pending`, with `bound: true`.
+  for example if it needs re-sign-in: `pending`.
 - The key was removed, the grant is marked replaced, or the pin no longer
-  matches the current key: `ended`, with `bound: true`. Reusing the reference
-  does not revive that grant or let it release the new key.
+  matches the current key: `ended`. Reusing the reference does not revive that grant or let it release the new key.
+- On a fleet vault, a `credential` grant or request without a connection reference, from
+  before the vault kept it: `ended`. The automation has to ask again.
 
 Only a `connect` item that is `pending` without `bound` can take a new key; add it on this
 vault with the same `provider` and `connect_ref` (phone `key.deposit` with `connect_ref`, or
@@ -8384,10 +8456,9 @@ completed the secrets switch to fleet mode. Admission precedes parameter decodin
 #### One card for each bot
 
 `manifest.propose_bindings` keeps one approval card for each bot and makes it ask for
-exactly the repositories that still need a permission. Service Connections calls it
-for every bot each time it compares the bot's repositories with its permissions, also
-with an empty list and without a change. It does not
-call when it could not read the installation or when the Fonso lives on another
+the repositories that still need a permission, at most 64 at a time. Service Connections
+calls it for every bot each time it compares the bot's repositories with its permissions,
+also with an empty list and without a change. It does not call when it could not read the installation or when the Fonso lives on another
 computer, so an empty list always means that there are none.
 
 The parameters are exactly:
@@ -8396,9 +8467,18 @@ The parameters are exactly:
 - `app_id`: a positive integer.
 - `app_slug`: 1–100 bytes from `[a-z0-9-]`.
 - `repos`: the complete list of `owner/name`, each time: every repository that the App
-  can see and that has no permission yet, without archived ones. 0 to 64 names. Two
-  names that differ only in case are the same name, and a repeated name is
-  `invalid_params`, as is a 65th.
+  can see and that has no permission yet, without archived ones. 0 to 1,000 names, as
+  many as the vault reads of an installation. The list must never be cut to what fits on
+  one card, because a declined repository that is missing from it is forgotten and asked
+  again. Two names that differ only in case are the same name, and a repeated name is
+  `invalid_params`, as is a 1,001st.
+
+A vault that accepts more than 64 names advertises `bot-binding-proposals-1000/v1`. An
+older vault answers `invalid_params` to a 65th.
+
+The operation has no size limit of its own below the frame's. A name has at most 201 bytes,
+so the longest valid list takes about 204 KB; a request frame can carry 64 MiB. The longest
+reply takes about 300 KB of the 4 MiB that a reply frame can have.
 
 The vault checks Entorhinal’s `agent.github_identity` for the supplied Fonso. The
 reply must be an App identity with the same id, slug and `github_app:<app_slug>`
@@ -8420,16 +8500,22 @@ Each repository gets the first status that fits:
 | `refused`, `code: "repository_unsupported"` | Permission cards can't name this repository yet. | no |
 | `refused`, `code: "bound_to_other_agent"` | Another Fonso has it. | no |
 | `refused`, `code: "repository_pending_other_agent"` | The open card of another Fonso's bot asks for it. | no |
-| `pending` | It is asked on the card that the reply names, or by a later call when that card is already answered. | yes |
+| `pending` | It is asked on the card that the reply names, or by a later call when that card is already answered or full. | yes, if it fits |
 
 Every `refused` entry has `class: "permanent"`. A refused repository does not affect the
 others.
 
-For the `pending` repositories the vault keeps at most one open card for each `app_id`:
+For the `pending` repositories the vault keeps at most one open card for each `app_id`. A
+card asks for at most 64 repositories, the first ones in the byte order of their lower-case
+names. The others wait for the next card and are `pending` as well; the reply doesn't say
+which ones wait.
 
-- The same repositories as on the open card: that card, and nothing new.
-- Other repositories: a new card for the new list, and the old card is withdrawn.
-- None: the open card is withdrawn.
+- No `pending` repository: the open card is withdrawn.
+- The open card asks for the same repositories as a new one would: that card, and nothing
+  new.
+- The open card is full and all its repositories are still `pending`: that card, also when
+  a new repository comes before them by name.
+- Otherwise: a new card, and the old card is withdrawn.
 - A card that the person has answered but whose signed record has not arrived is neither
   replaced nor withdrawn. The reply names it, also for an empty list.
 - While a card asks to [keep the permissions from before a join](#keeping-permissions-after-a-join)
@@ -8438,7 +8524,9 @@ For the `pending` repositories the vault keeps at most one open card for each `a
 
 A card the person declines puts its repositories on the bot's declined list. A repository
 leaves that list when a call for this bot comes without it. So taking a repository off the
-App at GitHub and adding it again asks again. An expired card is no decline, and the next
+App at GitHub and adding it again asks again, also when the vault reads the decline only
+after the list without it: a late decline counts for the repositories of the card that
+have been in every list since. An expired card is no decline, and the next
 call asks again.
 
 The result is exactly:
@@ -8459,12 +8547,14 @@ the App has no installation at all.
 
 The vault takes a card back with `consent.withdraw` on the route that files cards, and the
 card disappears on every device. If the person answered it first, the answer counts: an
-approval applies when its signed record arrives, and a decline reaches the declined list.
+approval applies when its signed record arrives, and a decline reaches the declined list
+for the repositories that no list has left out since.
 The vault repeats a withdrawal that did not get through until the card's own delivery
 deadline. If the filing reply of such a card was lost, the vault reads the answer feed and
 sends the same filing again to learn the card's id, and then withdraws it.
 
-See the [recorded replies](../crates/credentials-module/tests/fixtures/manifest-propose-bindings-v1/).
+See the [recorded replies](../crates/credentials-module/tests/fixtures/manifest-propose-bindings-v1/)
+and those [for more than 64 names](../crates/credentials-module/tests/fixtures/manifest-propose-bindings-1000-v1/).
 
 #### One card for new groups
 
@@ -11748,7 +11838,7 @@ grants unchanged. There is no setting for this check, and it does not apply to
 `ck auth remove` or authenticated `admin.op` requests.
 
 An `admin.status` credential row includes `token_ends_at_ms` only for a local
-long-lived token, or an MCP login without a refresh token, with a current end-date row. The same result carries `token_ends_soon`
+login that the vault can't renew, with a current end-date row. The same result carries `token_ends_soon`
 and `token_ends_soon_ids` alongside the existing health fields when the count is
 positive. The count and bounded ID sample have the supervisor [health](#6-health)
 semantics above. At zero, both keys are omitted from `admin.status` (unlike the
@@ -12460,7 +12550,8 @@ Google's fixed authorization and token endpoints use PKCE S256, a loopback
 redirect, offline access, `prompt=consent` (including on replacement) and
 `include_granted_scopes=true`. The vault requests the union of `openid`, `email`,
 the caller's requested scopes and any previously granted scopes. The union is
-at most 64 distinct scopes. Each is `openid`, `email`, `profile`, or
+at most 64 distinct scopes, where `email` and `profile` are the same scope as Google's
+`userinfo.email` and `userinfo.profile`. Each is `openid`, `email`, `profile`, or
 `https://www.googleapis.com/auth/<name>` with `name` matching `[a-z0-9._-]{1,128}`.
 A bad scope or too many scopes gives `scope_not_allowed` (permanent) before
 browser authorization. Workspace starts in the usual `loopback` mode.

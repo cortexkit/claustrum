@@ -142,27 +142,51 @@ On every notice, re-read if `view` differs from the last listing actually read,
 `keys` matters only to consumers that announce vault-held public keys: re-read
 those keys when that digest changes, independently of the inventory view.
 
-`@cortexkit/subc-client` 0.22 reports Response (including refusal) and STREAM_END
-frames as the same successful subscription close, without the Response body.
-Every accepted vault watch immediately sends notice seq 1, so the client uses
-whether any notices arrived to interpret that ambiguous close:
+**`scopedWatchNext(outcome)` says what to do after a watch has ended.** It judges a refusal
+by its class: `transient` passes by itself within seconds, `permanent` and `auth_required`
+need a person. The original error stays in `outcome.error`.
 
-| `closed` outcome | Caller action |
-| --- | --- |
-| `ended` (closed after notices) | Re-read and re-subscribe once for this close. A mid-watch revocation may take this extra round trip to discover. |
-| `refused`, with the existing typed credential `error` | Stop. Never reconnect for that refusal. |
-| `not_accepting` | Zero notices, then one successful `listScoped` confirmation. The vault may be draining: wait for reconnect or a caller-chosen delay, not a tight re-subscribe loop. |
-| `transport_lost`, with the original SDK `error` (including `route_closed`) | Reconnect, re-read, then re-watch. |
-| `unsupported` (`unknown_method`) | Fall back to polling `listScoped`. |
+| `closed` outcome | `scopedWatchNext` | Caller action |
+| --- | --- | --- |
+| `ended` (the vault closed the watch after notices) | `reopen` | Re-read and open one new watch. |
+| `refused`, with a `transient` `error`, such as `grant_revocations_pending` | `reopen_after_pause` | Pause, re-read and open a new watch. |
+| `refused`, with any other `error` | `stop` | Stop. Never open again for that refusal. |
+| `not_accepting` (no notice, but `listScoped` answers) | `reopen_after_pause` | The vault is stopping or has no room for another watch. Pause, re-read and open a new watch, never in a tight loop. |
+| `transport_lost`, with the original SDK `error` (including `route_closed`) | `reconnect` | Reconnect, re-read, then open a new watch. |
+| `unsupported` (`unknown_method`) | `poll` | Fall back to polling `listScoped`. |
+| `stopped` | `stop` | You called `stop()`. |
 
-A zero-notice close performs exactly one `listScoped` using the same enrollment
-token: its refusal becomes `refused`, its success becomes `not_accepting`. There is
-no automatic retry or reconnection in that confirmation read. Malformed replies
-reject `closed` with `ScopedWatchError('invalid_response')`.
+The client reads the vault's final reply, so a revocation in the middle of a watch is
+`refused` at once. An ending before the first notice can be unclear: a stream end without a
+reply, or `not_found`, which a vault without room for another watch also answers. Only then
+the client makes exactly one `listScoped` read with the same enrollment token: its refusal
+becomes `refused`, its success becomes `not_accepting`. There is no automatic retry or
+reconnection in that read. A malformed list rejects `closed` with
+`ScopedWatchError('invalid_response')`.
 
 ```ts
 let client = await ClaustrumClient.connect(connectionOptions)
 for (;;) {
+  let outcome: ScopedWatchOutcome
+  try { outcome = await followOnce(client, token) }
+  catch (error) {
+    if (!(error instanceof ClaustrumCredentialError)) throw error // malformed notice, own bug
+    outcome = { kind: 'refused', error } // a refused list is judged like a refused watch
+  }
+  const next = scopedWatchNext(outcome)
+  if (next === 'reopen') continue // one new watch per close, never hidden retries
+  if (next === 'reopen_after_pause') { await callerBackoff(); continue }
+  if (next === 'reconnect') {
+    client.close()
+    client = await ClaustrumClient.connect(connectionOptions)
+    continue
+  }
+  if (next === 'poll') await pollScopedInventory(client, token)
+  if (outcome.kind === 'refused') reportRefusal(outcome.error)
+  break
+}
+
+async function followOnce(client: ClaustrumClient, token?: string): Promise<ScopedWatchOutcome> {
   let lastView = (await client.listScoped(token)).view // read on every connect/reopen
   let epoch: string | undefined
   let seq = 0
@@ -181,18 +205,10 @@ for (;;) {
     }).catch((error) => { readError = error; watch.stop() })
     // Key-announcing callers separately compare notice.keys and re-read held keys.
   }, { enrollmentToken: token })
-  let outcome
-  try { outcome = await watch.closed; await reads; if (readError) throw readError }
-  catch (error) { watch.stop(); throw error } // malformed notice/read/callback failure
-  if (outcome.kind === 'ended') continue // one new watch per close, never hidden retries
-  if (outcome.kind === 'transport_lost') {
-    client.close()
-    client = await ClaustrumClient.connect(connectionOptions)
-    continue
-  }
-  if (outcome.kind === 'not_accepting') { await callerBackoff(); continue }
-  if (outcome.kind === 'unsupported') await pollScopedInventory(client, token)
-  break // refused or explicitly stopped
+  const outcome = await watch.closed
+  await reads
+  if (readError) throw readError
+  return outcome
 }
 ```
 

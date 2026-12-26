@@ -140,6 +140,8 @@ fn own_settings(conn: &rusqlite::Connection) -> rusqlite::Result<bool> {
             // Nobody has answered an access request yet.
             ("access.answers_cursor", "0") => true,
             (super::federation_store::LOGIN_SHARING_SETTING, "true") => true,
+            // A note about the vault's own work at a start.
+            (super::metadata::TOKEN_ENDS_FILLED_SETTING, _) => true,
             (name, "true") => ACCESS_SWITCHES.iter().any(|(switch, _)| *switch == name),
             _ => false,
         };

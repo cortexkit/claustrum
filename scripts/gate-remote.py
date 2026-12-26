@@ -97,6 +97,8 @@ def forget_binaries_from_another_copy(checkout, target):
 
 
 COPY_IGNORED = {".git", "target", "node_modules", ".cortexkit", "__pycache__"}
+# The files that were stamped since the last successful run, beside gate-source-hashes.json.
+UNPROVEN_SOURCES = "gate-unproven-sources.json"
 
 
 def mark_changed_sources(checkout, target):
@@ -109,13 +111,21 @@ def mark_changed_sources(checkout, target):
     code. Content is the only reliable signal, so the cache keeps a hash per file and
     any file that differs (or is new) is stamped now, which makes cargo rebuild the
     crates that use it and nothing else.
+
+    A run that fails after compiling leaves binaries of its edited sources behind. When the
+    edit is then undone, the files match the last successful run again, but the cache
+    doesn't. So every file that was stamped since that success is listed beside the hashes
+    before anything is built, and is stamped again until a run succeeds. A cache without
+    the list may hold such binaries already, so everything is stamped once.
     """
     target.mkdir(parents=True, exist_ok=True)
     manifest = target / "gate-source-hashes.json"
+    unproven = target / UNPROVEN_SOURCES
     try:
         previous = json.loads(manifest.read_text())
+        stamped = set(json.loads(unproven.read_text()))
     except (FileNotFoundError, ValueError):
-        previous = {}
+        previous, stamped = {}, set()
     current = {}
     now = time.time()
     for root, dirs, files in os.walk(checkout):
@@ -126,17 +136,25 @@ def mark_changed_sources(checkout, target):
             relative = path.relative_to(checkout).as_posix()
             digest = hashlib.sha256(path.read_bytes()).hexdigest()
             current[relative] = digest
-            if previous.get(relative) != digest:
+            if relative in stamped or previous.get(relative) != digest:
+                stamped.add(relative)
                 os.utime(path, (now, now))
+    # A file that is gone comes back with its old time, too.
+    write_whole(unproven, sorted(stamped | previous.keys() - current.keys()))
     return current
+
+
+def write_whole(path, value):
+    staged = path.with_suffix(".tmp")
+    staged.write_text(json.dumps(value, sort_keys=True))
+    os.replace(staged, path)
 
 
 def save_source_hashes(target, current):
     """Commit invalidations only after the command has successfully consumed them."""
-    manifest = target / "gate-source-hashes.json"
-    staged = manifest.with_suffix(".tmp")
-    staged.write_text(json.dumps(current, sort_keys=True))
-    os.replace(staged, manifest)
+    write_whole(target / "gate-source-hashes.json", current)
+    # In this order: a run that ends in between only stamps more than it must.
+    write_whole(target / UNPROVEN_SOURCES, [])
 
 
 def main(argv=None):

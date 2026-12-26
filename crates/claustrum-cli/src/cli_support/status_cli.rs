@@ -3,7 +3,7 @@
 use super::{
     admin_client, has_flag, optional, print_read_grants, resolve_data_dir, resolve_store_key,
     resolver, resolver_config, store_path, store_path_in, AdminOpBody, CliError, EncryptedStore,
-    GlobalArgs, ParsedOptions, StoreOpError, ADMIN_OP_SCHEMA_V1,
+    GlobalArgs, MasterKey, ParsedOptions, StoreOpError, ADMIN_OP_SCHEMA_V1,
 };
 use credentials_core::store::{StoreAuditCheckError, StoreDatabaseCheck};
 
@@ -403,10 +403,8 @@ pub(super) fn render_inventory_row(
     let token_end = entry
         .and_then(|row| row["token_ends_at_ms"].as_i64())
         .map(|ends_at_ms| {
-            format!(
-                "  token ends {}",
-                credentials_core::health::token_end_date_utc(ends_at_ms)
-            )
+            let now_ms = chrono::Utc::now().timestamp_millis();
+            format!("  {}", token_end_note(id, state, ends_at_ms, now_ms))
         })
         .unwrap_or_default();
     let install_note = if entry.is_some_and(|row| row["waiting_for_install"] == true) {
@@ -420,6 +418,60 @@ pub(super) fn render_inventory_row(
         ""
     };
     format!("{state:<14} v{version:<4} {id}  {categories}  {providers}{plan}{creator}{gateway}{condition}{token_end}{install_note}{local_note}")
+}
+
+/// When a login's token ends. Once a login that the vault can't renew is over, the note says
+/// so with the command to sign in again. Two kinds keep the plain date: a one-year Claude
+/// token, which is served until Anthropic refuses it, and an MCP login, which often lasts
+/// only hours.
+fn token_end_note(id: &str, state: &str, ends_at_ms: i64, now_ms: i64) -> String {
+    use credentials_core::{catalog, health, refresh_adapters::mcp};
+
+    let date = health::token_end_date_utc(ends_at_ms);
+    let mcp = catalog::login_provider_for_id(id)
+        .is_some_and(|provider| provider.adapter_name == mcp::GENERIC_ADAPTER_NAME);
+    if now_ms >= ends_at_ms
+        && matches!(state, "active" | "needs_reauth")
+        && !mcp
+        && health::stops_at_its_end(Some(id), false)
+    {
+        format!(
+            "token ended {date}, sign in again: {}",
+            sign_in_again_command(id)
+        )
+    } else {
+        format!("token ends {date}")
+    }
+}
+
+/// The command that signs in again to `id`, as a person can paste it.
+fn sign_in_again_command(id: &str) -> String {
+    let Some(provider) = credentials_core::catalog::login_provider_for_id(id) else {
+        return "ck auth login --provider <provider> --id <id> --replace".to_owned();
+    };
+    let plain = |b: u8| b.is_ascii_alphanumeric() || b"._:@+-".contains(&b);
+    let id = if id.bytes().all(plain) {
+        id.to_owned()
+    } else {
+        resolver::shell_quoted(std::path::Path::new(id))
+    };
+    format!("ck auth login --provider {} --id {id} --replace", provider.key)
+}
+
+/// What `ck auth usable` says about a login that the vault can't renew, and whether it still
+/// works.
+fn sign_in_end_note(id: &str, state: &str, ends_at_ms: i64, now_ms: i64) -> (String, bool) {
+    let date = credentials_core::health::token_end_date_utc(ends_at_ms);
+    let command = sign_in_again_command(id);
+    if now_ms >= ends_at_ms {
+        (format!("ended on {date}. Sign in again: {command}"), false)
+    } else if state == "needs_reauth" {
+        // The provider refused the token before its date.
+        (format!("no longer works. Sign in again: {command}"), false)
+    } else {
+        let note = format!("works until {date} and can't be renewed. Then sign in again: {command}");
+        (note, true)
+    }
 }
 
 fn inventory_condition_text(row: &serde_json::Value) -> Option<String> {
@@ -743,45 +795,17 @@ pub(super) fn cmd_audit(global: &GlobalArgs, args: &[String]) -> Result<(), CliE
 
 /// Print recent authentication events.
 ///
-/// Deliberately does NOT go through `open_for_admin`, which takes the single-writer
-/// lease and therefore requires the daemon stopped. These rows exist to explain a
-/// credential that just stopped working, and the moment an operator wants them is the
-/// moment the vault is running -- a diagnostic that requires an outage to read would
-/// be useless exactly when it is needed.
-///
-/// Every column is plaintext (no envelope, no master key), so a read-only connection
-/// is sufficient and takes nothing the daemon holds.
-///
-/// *** AN EMPTY RESULT IS AMBIGUOUS, AND IT READS LIKE GOOD NEWS. ***
-///
-/// This table fills only when a consumer calls `credential.report_auth_failure`. So
-/// "no rows for this credential" is equally consistent with:
-///
-///   - the credential works and no consumer has ever been refused, and
-///   - the credential is dead and its consumer does not report.
-///
-/// The vault cannot tell those apart from here. It never observes a provider's verdict
-/// -- it hands over bytes, and only the consumer that spends them learns whether they
-/// were honoured. Nothing readable in the store distinguishes a live credential from
-/// one revoked an hour ago.
-///
-/// So an empty result establishes something about a credential ONLY for consumers
-/// KNOWN to report. Establishing that is a question for the consumer's source, not for
-/// this table: the reporting hook is a trait method that a consumer can leave
-/// unimplemented and still compile and run, which fails silently in exactly this
-/// direction. When it matters, ask the consumer and get the answer from their call
-/// site rather than inferring from this table's silence.
-///
-/// Recorded because I nearly made that inference myself while investigating whether a
-/// credential was behind a downstream failure: the empty table was the first thing I
-/// reached for, and reading it as "fine" would have been wrong for a reason invisible
-/// in the output.
+/// It reads the store without the writer lease and without the master key, so it also works
+/// while the vault runs. That is when a person asks why a login stopped working.
 pub(super) fn cmd_events(global: &GlobalArgs, args: &[String]) -> Result<(), CliError> {
     let limit: u32 = optional(args, "--limit")
         .map(|s| s.parse::<u32>())
         .transpose()
         .map_err(|e| CliError::Usage(format!("--limit not an integer: {e}")))?
         .unwrap_or(20);
+    if limit == 0 {
+        return Err(CliError::Usage("--limit must be at least 1".into()));
+    }
 
     let db = store_path(global);
     if !db.exists() {
@@ -791,58 +815,32 @@ pub(super) fn cmd_events(global: &GlobalArgs, args: &[String]) -> Result<(), Cli
         )));
     }
 
-    let events = match credentials_core::store::read_auth_events_read_only(&db, limit) {
+    let events = match credentials_core::store::read_auth_events_by_last_seen_read_only(&db, limit) {
         Ok(events) => events,
-        // The table is absent, not empty: this store predates the migration that adds
-        // it. Distinguished because "no events" would claim nothing has gone wrong,
-        // when in fact nothing CAN be recorded until the daemon restarts and migrates.
+        // An older store has no table. That isn't the same as a table without events.
         Err(credentials_core::store::StoreOpError::NotFound) => {
             println!("this vault has no authentication-event table yet");
-            println!("  (it arrives with a schema migration the daemon applies on restart;");
-            println!("   until then no events can be recorded, which is not the same as none)");
+            println!("  The vault creates it the next time it starts. Until then it records no events.");
             return Ok(());
         }
         Err(e) => return Err(CliError::Store(e)),
     };
 
-    // AN EMPTY TABLE READS AS GOOD NEWS AND IS NOT. It fills only when a consumer
-    // calls report_auth_failure, so silence here is equally consistent with a working
-    // credential and with a dead one whose consumer does not report -- and the vault
-    // cannot tell those apart, because it never sees a provider's verdict. Said in the
-    // OUTPUT rather than only in the source, since an operator reads this at the
-    // moment they are deciding whether a credential is the cause of something.
+    // The vault never sees a provider's answer, so no rows doesn't mean that all is well. A
+    // person reads this while looking for a cause, so the output has to say it.
     if events.is_empty() {
         println!("no authentication events recorded");
         println!();
-        println!("  This is NOT evidence that every credential is being honoured. Rows");
-        println!("  appear only when a consumer reports a refusal, so an empty table");
-        println!("  also describes a dead credential whose consumer never reports. The");
-        println!("  vault hands over bytes and never learns the provider's verdict.");
-        println!();
-        println!("  To rule a credential in or out, ask the consumer that spends it");
-        println!("  whether it calls credential.report_auth_failure -- the hook can be");
-        println!("  left unimplemented and still compile and run.");
+        println!("  That doesn't show that every login works. A provider can refuse a login or key");
+        println!("  without the vault seeing it. The vault learns it only from the program that got");
+        println!("  the refusal. To check a login, ask the program that uses it.");
         return Ok(());
     }
 
-    // *** THIS TABLE RECORDS FAILURES. A SUCCESSFUL REFRESH IS INVISIBLE HERE. ***
-    //
-    // Said in the OUTPUT because the empty-table caveats above do not cover it, and a
-    // NON-empty table is the more misleading case: rows are present, so the reader
-    // trusts the view, and then reasons from which kinds are absent.
-    //
-    // That is not hypothetical. An external operator ran this verb on my advice, saw
-    // consumer_report rows and no refresh_failed rows for a credential, and concluded
-    // the vault had never attempted a refresh -- a claim this table cannot support. A
-    // refresh that SUCCEEDS writes `refresh_commit` to the audit chain and nothing
-    // here. Absence of refresh rows means "no refresh FAILED", never "no refresh ran".
-    //
-    // The fault was mine: I handed over an instrument without saying what it cannot
-    // contain, which is the half of a recommendation that decides what conclusions it
-    // licenses.
-    println!("these are FAILURES and state transitions only -- a refresh that succeeded");
-    println!("writes refresh_commit to the audit chain and appears nowhere below, so the");
-    println!("absence of a refresh row means 'none failed', not 'none was attempted'.");
+    println!("Most rows show why a login or key stopped working. A scoped_first_use row is");
+    println!("no error: a program used its permission for a login or key for the first time. The row");
+    println!("doesn't say whether the program then got what it asked for.");
+    println!("Renewals that worked aren't shown. ck auth audit lists them as refresh_commit.");
     println!();
 
     type EventRow = (
@@ -858,7 +856,7 @@ pub(super) fn cmd_events(global: &GlobalArgs, args: &[String]) -> Result<(), Cli
     );
     let mut rows: Vec<EventRow> = Vec::with_capacity(events.len());
     for e in &events {
-        let when = format_ts_ms(e.ts_ms);
+        let when = format_ts_ms(e.last_seen_ms);
         let what = match (e.provider_status, e.detail.as_deref()) {
             (Some(s), Some(d)) => format!("{s} {d}"),
             (Some(s), None) => s.to_string(),
@@ -874,8 +872,7 @@ pub(super) fn cmd_events(global: &GlobalArgs, args: &[String]) -> Result<(), Cli
             .record_version
             .map(|v| format!("v{v}"))
             .unwrap_or_else(|| "-".into());
-        // The consumer-asserted source rides at the end and only when present, so
-        // legacy NULL rows render exactly as before this column existed.
+        // Only what the reporting program says about itself, so it is shown only when present.
         let source = e
             .reporter_source
             .as_deref()
@@ -883,9 +880,9 @@ pub(super) fn cmd_events(global: &GlobalArgs, args: &[String]) -> Result<(), Cli
             .unwrap_or_default();
         let repeats = if e.repeat_count > 1 {
             format!(
-                " ({} times, {when} to {})",
+                " ({} times, {} to {when})",
                 e.repeat_count,
-                format_ts_ms(e.last_seen_ms)
+                format_ts_ms(e.ts_ms)
             )
         } else {
             String::new()
@@ -903,10 +900,7 @@ pub(super) fn cmd_events(global: &GlobalArgs, args: &[String]) -> Result<(), Cli
         ));
     }
 
-    // MEASURED WIDTHS, for the same reason as `grants`. The fixed `{:34} {:16} {:24} {:22}`
-    // this replaced rendered every row at 155 columns against 90 of actual content -- 65
-    // columns of padding for values that are never that wide. At 155 the row wraps on any
-    // ordinary terminal, and a wrapped table is harder to read than an unaligned one.
+    // Fixed widths would make every row wrap in an ordinary terminal.
     let w = |f: &dyn Fn(&EventRow) -> &str, head: &str| {
         rows.iter()
             .map(|r| f(r).chars().count())
@@ -928,9 +922,7 @@ pub(super) fn cmd_events(global: &GlobalArgs, args: &[String]) -> Result<(), Cli
             "{when}  {cred:wc$} {kind:wk$} {principal:wp$} {what:ww$} {version:wv$} applied={applied}{source}{repeats}"
         );
     }
-    // DISCLOSE THE TRIM. The per-credential cap is enforced by a silent DELETE, so a
-    // reader cannot otherwise distinguish "this is everything that happened" from "this
-    // is what survived" -- and those close an investigation in opposite directions.
+    // Old rows are deleted without a trace, so say where some may be missing.
     match credentials_core::store::auth_events_at_cap_read_only(&db) {
         Ok(ids) if !ids.is_empty() => {
             println!();
@@ -944,19 +936,9 @@ pub(super) fn cmd_events(global: &GlobalArgs, args: &[String]) -> Result<(), Cli
                 println!("        {id}");
             }
         }
-        // Absent table or a read problem is not worth failing the command over: the
-        // events themselves already printed, and this is a footnote about them.
+        // The events are already printed, so a problem with this note isn't an error.
         Ok(_) | Err(_) => {}
     }
-
-    // To see whether refreshes are happening at all, read the chain rather than this
-    // table -- named here because the reader asking that question is looking at this
-    // output, not at a runbook.
-    println!();
-    println!("to see whether a credential is being REFRESHED (as opposed to failing),");
-    println!("read the audit chain for refresh_commit rows:");
-    println!("  ck auth audit --limit 100     (lease-free; safe against a running vault)");
-
     Ok(())
 }
 
@@ -983,7 +965,11 @@ pub(super) fn format_ts_ms(ts_ms: i64) -> String {
     format!("{year:04}-{month:02}-{d:02} {h:02}:{m:02}:{s:02}")
 }
 
-pub(super) fn cmd_list(global: &GlobalArgs, args: &[String]) -> Result<(), CliError> {
+/// The report behind `ck auth list` for a person, including which credentials stay on this
+/// computer only. With `--json`, [`inventory_json_rows`] reads that itself.
+fn request_list_report(
+    global: &GlobalArgs,
+) -> Result<(serde_json::Value, StoreSchemaVersion, bool), CliError> {
     let (mut result, store_schema, conflicts_without_key) = request_inventory_report(global, true)?;
     let local_only = credentials_core::store::this_computer_only_ids_read_only(&store_path(global))
         .map_err(CliError::Store)?;
@@ -994,11 +980,20 @@ pub(super) fn cmd_list(global: &GlobalArgs, args: &[String]) -> Result<(), CliEr
             }
         }
     }
+    Ok((result, store_schema, conflicts_without_key))
+}
+
+pub(super) fn cmd_list(global: &GlobalArgs, args: &[String]) -> Result<(), CliError> {
     if has_flag(args, "--json") {
-        print_inventory_json(&result, global)?;
+        let (rows, store_schema) = consistent_json_rows(global, || {
+            let (result, store_schema, _) = request_inventory_report(global, true)?;
+            Ok((result, store_schema))
+        })?;
+        println!("{}", serde_json::json!({ "v": 1, "credentials": rows }));
         print_inventory_store_behind_note(store_schema);
         return Ok(());
     }
+    let (result, store_schema, conflicts_without_key) = request_list_report(global)?;
     let rows = parse_inventory(&result)?;
     print_inventory(&rows, &result, true);
     if conflicts_without_key {
@@ -1045,7 +1040,10 @@ pub(super) fn print_sync_conflict(
     println!("  {} versions from different computers; pick one with `ck auth sync resolve --id {domain}:{id} --keep <item_id>`: {candidates}", conflict.candidates.len());
 }
 
-/// Print the stable machine-readable inventory for operator scripts.
+/// How often the whole list is read again when a row changed between its two reads.
+const MAX_LIST_REREADS: usize = 3;
+
+/// The rows of the stable machine-readable inventory for operator scripts.
 ///
 /// One JSON document on stdout, `{"v":1,"credentials":[...]}`, rows sorted by
 /// id. The existing keys keep their order and absent optionals render null.
@@ -1053,10 +1051,22 @@ pub(super) fn print_sync_conflict(
 /// ordinary rows omit both keys. Nothing secret is printed: the rows
 /// come from the same `admin.status` report the human table renders, plus the
 /// `auth_method` derived below without exposing any payload.
-fn print_inventory_json(result: &serde_json::Value, global: &GlobalArgs) -> Result<(), CliError> {
-    let rows = inventory_json_rows(result, global)?;
-    println!("{}", serde_json::json!({ "v": 1, "credentials": rows }));
-    Ok(())
+///
+/// `read` gets that report. The report and the rest of a row are read one after the other,
+/// so another command can change a row in between. Then everything is read again.
+fn consistent_json_rows(
+    global: &GlobalArgs,
+    mut read: impl FnMut() -> Result<(serde_json::Value, StoreSchemaVersion), CliError>,
+) -> Result<(Vec<serde_json::Value>, StoreSchemaVersion), CliError> {
+    for _ in 0..=MAX_LIST_REREADS {
+        let (result, store_schema) = read()?;
+        if let Some(rows) = inventory_json_rows(&result, global)? {
+            return Ok((rows, store_schema));
+        }
+    }
+    Err(CliError::Io(
+        "The vault is changing right now, so there is no list. Try again.".into(),
+    ))
 }
 
 /// Build the `--json` rows from the `admin.status` report.
@@ -1065,10 +1075,16 @@ fn print_inventory_json(result: &serde_json::Value, global: &GlobalArgs) -> Resu
 /// refused the same way in both renderings; `plan_tier_source` and `creator` are
 /// passed through as strings with null for unset, matching the report's own
 /// vocabulary (`created_by` on the wire is `creator` here).
+///
+/// `None` when a row was changed, replaced or removed after the report was made. Its auth
+/// method would then belong to another credential than the rest of the row.
+///
+/// The sync items and the mark for this computer only don't come from the report, but both
+/// from one reading of the store. They can change without a new version of the record.
 fn inventory_json_rows(
     result: &serde_json::Value,
     global: &GlobalArgs,
-) -> Result<Vec<serde_json::Value>, CliError> {
+) -> Result<Option<Vec<serde_json::Value>>, CliError> {
     let rows = parse_inventory(result)?;
     let registered = credentials_core::store::registered_providers_read_only(&store_path(global))
         .map_err(CliError::Store)?;
@@ -1076,11 +1092,21 @@ fn inventory_json_rows(
         credentials_core::store::charge_basis_inventory_read_only(&store_path(global))
             .unwrap_or_default();
     let now_ms = charge_basis_now();
-    let methods = if rows.is_empty() {
-        std::collections::BTreeMap::new()
+    let local = if rows.is_empty() {
+        credentials_core::store::ListedLocal::default()
     } else {
-        inventory_auth(global)?
+        read_inventory(global, credentials_core::store::listed_local_read_only)?
     };
+    let methods = &local.auth;
+    let mut report_rows = result["credentials"].as_array().into_iter().flatten();
+    let unchanged = report_rows.all(|row| {
+        let id = row["id"].as_str();
+        id.and_then(|id| methods.get(id))
+            .is_some_and(|read| same_record(row, read))
+    });
+    if !unchanged {
+        return Ok(None);
+    }
     let mut out: Vec<serde_json::Value> = rows
         .iter()
         .map(
@@ -1159,25 +1185,34 @@ fn inventory_json_rows(
                  if entry.is_some_and(|entry| entry["waiting_for_install"] == true) {
                      row["waiting_for_install"] = serde_json::json!(true);
                  }
-                 if entry.is_some_and(|entry| entry["this_computer_only"] == true) {
+                 if local.this_computer_only.contains(id) {
                      row["this_computer_only"] = serde_json::json!(true);
                  }
                 if let Some(gateway) = entry.filter(|row| row.get("base_url").is_some()) {
                     row["base_url"] = gateway["base_url"].clone();
                     row["headers"] = gateway["headers"].clone();
                 }
-                if let Some(conflict) = inventory_sync_conflict(entry) {
-                    row["sync_conflict"] = serde_json::json!(conflict);
-                }
-                if let Some(sync) = entry.and_then(|entry| entry.get("sync")) {
-                    row["sync"] = sync.clone();
+                if let Some(sync) = local.sync.get(id) {
+                    if let Some(conflict) = &sync.conflict {
+                        row["sync_conflict"] = serde_json::json!(conflict);
+                    }
+                    row["sync"] = serde_json::json!(sync.live);
                 }
                 row
             },
         )
         .collect();
     out.sort_by(|a, b| a["id"].as_str().cmp(&b["id"].as_str()));
-    Ok(out)
+    Ok(Some(out))
+}
+
+/// Whether a row of the report and the record read after it are the same version of the
+/// same credential. A store from before incarnations has none, and then neither has the row.
+fn same_record(row: &serde_json::Value, read: &credentials_core::store::ListedAuth) -> bool {
+    row["record_version"].as_u64() == Some(read.record_version)
+        && row["incarnation"]
+            .as_str()
+            .is_none_or(|incarnation| read.incarnation.as_deref() == Some(incarnation))
 }
 
 fn charge_basis_now() -> u64 {
@@ -1366,6 +1401,13 @@ pub(super) fn print_unknown_charge_basis_note(global: &GlobalArgs, id: &str) {
 pub(super) fn inventory_auth(
     global: &GlobalArgs,
 ) -> Result<std::collections::BTreeMap<String, credentials_core::store::ListedAuth>, CliError> {
+    read_inventory(global, credentials_core::store::listed_auth_read_only)
+}
+
+fn read_inventory<T>(
+    global: &GlobalArgs,
+    read: fn(&std::path::Path, &MasterKey) -> Result<T, StoreOpError>,
+) -> Result<T, CliError> {
     let db = store_path(global);
     if !db.exists() {
         return Err(CliError::Usage(format!(
@@ -1374,7 +1416,7 @@ pub(super) fn inventory_auth(
         )));
     }
     let key = resolve_store_key(global)?;
-    credentials_core::store::listed_auth_read_only(&db, &key).map_err(|error| {
+    read(&db, &key).map_err(|error| {
         CliError::Usage(format!(
             "--json could not read auth_method from the store: {error}"
         ))
@@ -1434,6 +1476,7 @@ pub(super) fn cmd_usable(global: &GlobalArgs) -> Result<(), CliError> {
     let (mut serviceable, mut stranded, mut unreadable, mut bad_identity) = (0, 0, 0, 0);
     let mut declared_expired = 0;
     let mut unsupported_refresh = 0;
+    let mut sign_in_again = 0;
     for row in &rows {
         let id = &row.credential_id;
         let claude_identity = match (&row.person_id, &row.org_id) {
@@ -1451,6 +1494,19 @@ pub(super) fn cmd_usable(global: &GlobalArgs) -> Result<(), CliError> {
             Usability::Unreadable { why } => {
                 println!("  {id:34} UNREADABLE  {why}");
                 unreadable += 1;
+            }
+            Usability::SignInEnds { ends_at_ms } => {
+                let (note, works) = sign_in_end_note(id, &row.state, *ends_at_ms, now);
+                println!(
+                    "  {id:34} oauth   {}  account={}  {note}",
+                    row.state,
+                    row.account_id.as_deref().unwrap_or("none")
+                );
+                if works {
+                    serviceable += 1;
+                } else {
+                    sign_in_again += 1;
+                }
             }
             Usability::Stranded => {
                 println!(
@@ -1561,11 +1617,15 @@ pub(super) fn cmd_usable(global: &GlobalArgs) -> Result<(), CliError> {
         }
     }
 
+    let sign_in_again = match sign_in_again {
+        0 => String::new(),
+        count => format!("   sign in again: {count}"),
+    };
     println!();
     println!(
         "  serviceable: {serviceable}   declared expired: {declared_expired}   \
          stranded: {stranded}   unreadable: {unreadable}   \
-         unservable identity: {bad_identity}   unsupported refresh configuration: {unsupported_refresh}"
+         unservable identity: {bad_identity}   unsupported refresh configuration: {unsupported_refresh}{sign_in_again}"
     );
     println!();
     println!("  Serviceable means the record decrypts under the current master key and");
@@ -1810,7 +1870,7 @@ mod tests {
         }
 
         let (report, _) = request_admin_status_with_schema(&global).unwrap();
-        let json_rows = inventory_json_rows(&report, &global).unwrap();
+        let json_rows = inventory_json_rows(&report, &global).unwrap().unwrap();
         let human_rows = parse_inventory(&report).unwrap();
         assert_eq!(json_rows.len(), cases.len());
         assert_eq!(human_rows.len(), cases.len());
@@ -1828,6 +1888,259 @@ mod tests {
                 assert!(!display.contains("token ends"));
             }
         }
+    }
+
+    #[test]
+    fn a_login_that_cannot_be_renewed_shows_its_end_and_then_the_command_to_sign_in_again() {
+        const END: i64 = 1_924_992_000_000;
+        for (id, state, now, expected) in [
+            ("oauth:devin", "active", END - 1, "token ends 2031-01-01"),
+            (
+                "oauth:devin",
+                "active",
+                END,
+                "token ended 2031-01-01, sign in again: \
+                 ck auth login --provider devin --id oauth:devin --replace",
+            ),
+            (
+                "oauth:digitalocean:work",
+                "needs_reauth",
+                END + 1,
+                "token ended 2031-01-01, sign in again: \
+                 ck auth login --provider digitalocean --id oauth:digitalocean:work --replace",
+            ),
+            ("oauth:devin", "retired", END + 1, "token ends 2031-01-01"),
+            // These two keep their text.
+            ("oauth:anthropic", "active", END + 1, "token ends 2031-01-01"),
+            (
+                "oauth:mcp:mcp.example.test",
+                "active",
+                END + 1,
+                "token ends 2031-01-01",
+            ),
+        ] {
+            assert_eq!(token_end_note(id, state, END, now), expected, "{id} {state}");
+        }
+    }
+
+    #[test]
+    fn usable_says_until_when_such_a_login_works_and_how_to_sign_in_again() {
+        const END: i64 = 1_924_992_000_000;
+        let command = "ck auth login --provider devin --id oauth:devin --replace";
+        for (state, now, expected) in [
+            (
+                "active",
+                END - 1,
+                (
+                    format!(
+                        "works until 2031-01-01 and can't be renewed. Then sign in again: {command}"
+                    ),
+                    true,
+                ),
+            ),
+            (
+                "active",
+                END,
+                (
+                    format!("ended on 2031-01-01. Sign in again: {command}"),
+                    false,
+                ),
+            ),
+            (
+                "needs_reauth",
+                END - 1,
+                (format!("no longer works. Sign in again: {command}"), false),
+            ),
+        ] {
+            assert_eq!(sign_in_end_note("oauth:devin", state, END, now), expected);
+        }
+        assert_eq!(
+            sign_in_again_command("a name of my own"),
+            "ck auth login --provider <provider> --id <id> --replace"
+        );
+    }
+
+    #[test]
+    fn a_json_list_reads_again_three_times_when_a_row_changes_and_not_a_fourth_time() {
+        use super::super::{open_for_admin, run_args};
+        use credentials_core::{
+            record::CredentialKind, resolver::KeySource, test_support::TestTempDir, VaultRecord,
+        };
+
+        let root = TestTempDir::new("list-json-changing");
+        let data_dir = root.join("vault");
+        let key_path = root.join("master.key");
+        run_args(
+            vec![
+                "bootstrap".into(),
+                "--data-dir".into(),
+                data_dir.display().to_string(),
+                "--key-path".into(),
+                key_path.display().to_string(),
+            ],
+            "test",
+        )
+        .unwrap();
+        let global = GlobalArgs {
+            data_dir,
+            key_source: KeySource::OperatorPath { path: key_path },
+            subc_conn: None,
+        };
+        let store = open_for_admin(&global, false).unwrap();
+        let record = VaultRecord::new_static(CredentialKind::ApiKey, "test", b"k".to_vec(), None);
+        let ids = ["apikey:kept", "apikey:replaced", "apikey:removed"];
+        for id in ids {
+            store.create(id, &record).unwrap();
+        }
+        let remove = |id: &str| {
+            let actor = credentials_core::audit::AuditCtx::admin(
+                credentials_core::audit::AuditOp::Remove,
+            );
+            store.remove_audited(id, actor).unwrap();
+        };
+        let list = |changes: usize, change: &dyn Fn()| {
+            let mut reads = 0;
+            let rows = consistent_json_rows(&global, || {
+                let report = request_inventory_report(&global, true)?;
+                reads += 1;
+                if reads <= changes {
+                    change();
+                }
+                Ok((report.0, report.1))
+            });
+            (rows.map(|(rows, _)| rows), reads)
+        };
+
+        // The same id and version again, but another credential.
+        let replace = || {
+            remove("apikey:replaced");
+            store.create("apikey:replaced", &record).unwrap();
+        };
+        let (rows, reads) = list(3, &replace);
+        assert_eq!(reads, 4);
+        let rows = rows.unwrap();
+        assert_eq!(rows.len(), 3);
+        for row in &rows {
+            assert_eq!(row["auth_method"], "apikey", "{row}");
+            let id = row["id"].as_str().unwrap();
+            assert_eq!(
+                row["incarnation"].as_str().unwrap(),
+                store.credential_incarnation(id).unwrap()
+            );
+        }
+
+        let (refused, reads) = list(usize::MAX, &replace);
+        assert_eq!(reads, 4);
+        assert_eq!(
+            refused.unwrap_err().to_string(),
+            "The vault is changing right now, so there is no list. Try again."
+        );
+
+        let (rows, reads) = list(1, &|| remove("apikey:removed"));
+        assert_eq!(reads, 2);
+        let left: Vec<_> = rows
+            .unwrap()
+            .into_iter()
+            .map(|row| row["id"].clone())
+            .collect();
+        assert_eq!(left, ["apikey:kept", "apikey:replaced"]);
+    }
+
+    #[test]
+    fn a_json_row_never_mixes_the_mark_for_this_computer_with_sync_items_of_another_moment() {
+        use super::super::{open_for_admin, run_args};
+        use credentials_core::{
+            admin_approval::ApprovalContext,
+            admin_ops::{apply, AdminOpBody, ADMIN_OP_SCHEMA_V2},
+            resolver::KeySource,
+            store::{SyncApplyOutcome, SyncReadContext},
+            test_support::TestTempDir,
+        };
+
+        let root = TestTempDir::new("list-json-kept-here");
+        let data_dir = root.join("vault");
+        let key_path = root.join("master.key");
+        run_args(
+            vec![
+                "bootstrap".into(),
+                "--data-dir".into(),
+                data_dir.display().to_string(),
+                "--key-path".into(),
+                key_path.display().to_string(),
+            ],
+            "test",
+        )
+        .unwrap();
+        let global = GlobalArgs {
+            data_dir,
+            key_source: KeySource::OperatorPath { path: key_path },
+            subc_conn: None,
+        };
+        let store = open_for_admin(&global, false).unwrap();
+        let id = "apikey:sync-listing";
+        let other = "a".repeat(32);
+        let list = serde_json::json!({
+            "kind": "list", "generation": "1", "notes": [],
+            "items": [{
+                "item_id": "1".repeat(32), "owner": other, "version": 1,
+                "name": {"domain": "credential", "id": id}, "created_at_ms": 1_700_000_000_000_i64,
+                "value": {"kind": "api_key", "payload": "Zml4dHVyZQ==", "provider_ids": []}
+            }],
+            "for_you": {"floor": "0", "held": [], "deleted": [], "regressed": [], "notes_done": []}
+        });
+        let context = SyncReadContext {
+            fingerprint: &other,
+            stream_key: "fixture",
+            writer_box: &other,
+            own_box: &"c".repeat(32),
+            generation: 1,
+        };
+        assert_eq!(
+            store
+                .apply_verified_sync_list(&context, &serde_json::to_vec(&list).unwrap())
+                .unwrap(),
+            SyncApplyOutcome::Applied
+        );
+        let set_mark = |this_computer_only: bool| {
+            let items = this_computer_only
+                .then(|| store.sync_items_for("credential", id).unwrap())
+                .flatten();
+            apply(
+                &store,
+                AdminOpBody::SetThisComputerOnly {
+                    v: ADMIN_OP_SCHEMA_V2,
+                    credential_id: id.into(),
+                    this_computer_only,
+                    incarnation: None,
+                    items,
+                },
+                "test",
+                ApprovalContext::Exempt,
+            )
+            .unwrap();
+        };
+        let report = || request_inventory_report(&global, true).unwrap().0;
+        let row = |report: &serde_json::Value| {
+            let mut rows = inventory_json_rows(report, &global).unwrap().unwrap();
+            assert_eq!(rows.len(), 1);
+            rows.remove(0)
+        };
+
+        let synced = report();
+        assert_eq!(synced["credentials"][0]["sync"]["items"][0]["in_use"], true);
+        assert_eq!(row(&synced)["sync"], synced["credentials"][0]["sync"]);
+
+        // The mark changes after the report, without a new version of the record.
+        set_mark(true);
+        let kept = row(&synced);
+        assert_eq!(kept["this_computer_only"], true);
+        assert!(kept.get("sync").is_none(), "{kept}");
+
+        let kept_report = report();
+        set_mark(false);
+        let synced_again = row(&kept_report);
+        assert!(synced_again.get("this_computer_only").is_none());
+        assert_eq!(synced_again["sync"]["items"][0]["in_use"], true);
     }
 
     /// The categories note fires only on a store that lacks categories. A store past the

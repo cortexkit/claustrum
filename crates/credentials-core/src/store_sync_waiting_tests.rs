@@ -855,33 +855,26 @@ fn a_sender_that_starts_over_keeps_what_the_older_vault_only_holds() {
     assert_eq!(count(&older, "sync_owned_items"), 1);
 }
 
-#[derive(Clone, Default)]
-struct Logs(std::sync::Arc<std::sync::Mutex<String>>);
-
-impl tracing::Subscriber for Logs {
-    fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
-        true
-    }
-    fn new_span(&self, attributes: &tracing::span::Attributes<'_>) -> tracing::Id {
-        self.0.lock().unwrap().push_str(&format!("{attributes:?}"));
-        tracing::Id::from_u64(1)
-    }
-    fn record(&self, _: &tracing::Id, values: &tracing::span::Record<'_>) {
-        self.0.lock().unwrap().push_str(&format!("{values:?}"));
-    }
-    fn record_follows_from(&self, _: &tracing::Id, _: &tracing::Id) {}
-    fn enter(&self, _: &tracing::Id) {}
-    fn exit(&self, _: &tracing::Id) {}
-    fn event(&self, event: &tracing::Event<'_>) {
-        self.0.lock().unwrap().push_str(&format!("{event:?}\n"));
-    }
-}
-
 #[test]
 fn nothing_of_a_waiting_item_but_its_id_is_shown_or_logged() {
     UNREADABLE_MEMBER.set(Some("label"));
-    let logs = Logs::default();
-    let shown = tracing::subscriber::with_default(logs.clone(), || {
+    let logs = crate::test_support::log_capture::CapturedLogs::new();
+    let shown = logs.during(|| {
+        // An item that is ignored because of its name has a log line, also when its value
+        // can't be read. The line comes once per name and process.
+        const KEPT: &str = "apikey:kept-here-by-the-quiet-test";
+        let (_kept_root, keeps) = setup("sync-waiting-quiet-kept");
+        keeps.create(KEPT, &record(b"kept")).unwrap();
+        keeps
+            .fenced_write(|tx| {
+                tx.execute(
+                    "UPDATE credentials SET this_computer_only = 1 WHERE credential_id = ?1",
+                    [KEPT],
+                )
+            })
+            .unwrap();
+        receive(&keeps, A, 1, &[labelled(Z, A, KEPT, 1)], &[]);
+
         let (root, store) = setup("sync-waiting-quiet");
         receive(&store, A, 1, &[item(X, A, KEY, 1, b"earlier")], &[]);
         let mut unknown = item(Y, A, "name-canary", 1, NEWER);
@@ -918,10 +911,12 @@ fn nothing_of_a_waiting_item_but_its_id_is_shown_or_logged() {
         ]
         .concat()
     });
-    let logged = logs.0.lock().unwrap().clone();
+    let newer = STANDARD.encode(NEWER);
+    logs.assert_never_logged(
+        "apikey:kept-here-by-the-quiet-test",
+        ["canary", newer.as_str()],
+    );
     assert!(shown.contains(X), "the id may be shown");
-    for text in [shown, logged] {
-        assert!(!text.contains("canary"), "{text}");
-        assert!(!text.contains(&STANDARD.encode(NEWER)), "{text}");
-    }
+    assert!(!shown.contains("canary"), "{shown}");
+    assert!(!shown.contains(&newer), "{shown}");
 }

@@ -146,31 +146,38 @@ fn xai_login_records_a_plan_only_when_the_token_names_one() {
 
 #[test]
 fn anthropic_mapping_is_exact_not_a_suffix_guess() {
-    for (raw, tier) in [
-        ("default_claude_max_20x", Some("max_20x")),
-        ("default_claude_max_5x", Some("max_5x")),
-        ("default_claude_pro", Some("pro")),
-        ("future_max_20x", None),
-        ("default_claude_max_100x", None),
-        ("", None),
+    let max = Some("claude_max");
+    let pro = Some("claude_pro");
+    for (organization_type, rate_limit, tier) in [
+        (max, Some("default_claude_max_20x"), Some("max_20x")),
+        (max, Some("default_claude_max_5x"), Some("max_5x")),
+        (max, Some("default_claude_pro"), Some("pro")),
+        (max, Some("future_max_20x"), None),
+        (max, Some("default_claude_max_100x"), None),
+        (max, Some(""), None),
+        (pro, None, Some("pro")),
+        (None, None, None),
+        (None, pro, None),
+        (Some("default_claude_max_20x"), None, None),
+        (Some("default_claude_max_5x"), None, None),
+        (Some("default_claude_pro"), None, None),
+        (None, Some("unknown"), None),
+        (Some("unknown"), None, None),
+        (pro, Some("unknown"), None),
     ] {
-        let body = serde_json::to_vec(&serde_json::json!({"organization":{"organization_type":"claude_max","rate_limit_tier":raw}})).unwrap();
-        let plan = anthropic_profile(&body).unwrap();
-        assert_eq!(plan.tier.as_deref(), tier, "{raw}");
-        assert_eq!(plan.raw.as_deref(), Some(raw));
+        let mut profile = serde_json::json!({"organization": {}});
+        if let Some(value) = organization_type {
+            profile["organization"]["organization_type"] = serde_json::json!(value);
+        }
+        if let Some(value) = rate_limit {
+            profile["organization"]["rate_limit_tier"] = serde_json::json!(value);
+        }
+        let body = serde_json::to_vec(&profile).unwrap();
+        let plan = decode_anthropic_profile(&body).unwrap().plan;
+        assert_eq!(plan.tier.as_deref(), tier, "{profile}");
+        assert_eq!(plan.raw.as_deref(), rate_limit.or(organization_type));
     }
-    assert_eq!(
-        anthropic_profile(br#"{"organization":{"organization_type":"claude_pro"}}"#)
-            .unwrap()
-            .tier
-            .as_deref(),
-        Some("pro")
-    );
-    assert_eq!(
-        anthropic_profile(br#"{"organization":{}}"#).unwrap().tier,
-        None
-    );
-    assert!(anthropic_profile(br#"{"organization":{"rate_limit_tier":42}}"#).is_err());
+    assert!(decode_anthropic_profile(br#"{"organization":{"rate_limit_tier":42}}"#).is_err());
 }
 
 #[test]
@@ -186,14 +193,15 @@ fn claude_company_organisations_never_get_a_personal_plan() {
             ("claude_enterprise", Some("enterprise")),
             ("claude_team", None),
         ] {
-            let plan = anthropic_profile(
+            let plan = decode_anthropic_profile(
                 &serde_json::to_vec(&serde_json::json!({"organization": {
                     "organization_type": organization_type,
                     "rate_limit_tier": rate_limit,
                 }}))
                 .unwrap(),
             )
-            .unwrap();
+            .unwrap()
+            .plan;
             assert_eq!(
                 plan.tier.as_deref(),
                 tier,
@@ -203,7 +211,7 @@ fn claude_company_organisations_never_get_a_personal_plan() {
         }
     }
     // A personal Max profile names its organisation type too, and keeps its tier.
-    let personal = anthropic_profile(PROFILE).unwrap();
+    let personal = decode_anthropic_profile(PROFILE).unwrap().plan;
     assert_eq!(personal.tier.as_deref(), Some("max_20x"));
     assert_eq!(personal.raw.as_deref(), Some("default_claude_max_20x"));
 }
@@ -318,7 +326,7 @@ async fn anthropic_profile_failure_preserves_login_tokens_and_old_detection() {
     ] {
         let http = FixtureTransport::new(vec![response]);
         let mut record = record("anthropic", "access".into());
-        record.detected_plan = Some(anthropic_profile(PROFILE).unwrap());
+        record.detected_plan = Some(decode_anthropic_profile(PROFILE).unwrap().plan);
         let before = record.clone();
         assert!(detect_login_plan(&http, &mut record).await.is_err());
         assert_eq!(record, before);

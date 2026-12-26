@@ -253,54 +253,8 @@ mod tests {
         assert_eq!(identity.org_id.as_deref(), Some(ORGANIZATION));
     }
 
-    #[derive(Clone, Default)]
-    struct Logs(Arc<std::sync::Mutex<Vec<(tracing::Level, String)>>>);
-
-    impl tracing::Subscriber for Logs {
-        fn register_callsite(
-            &self,
-            metadata: &'static tracing::Metadata<'static>,
-        ) -> tracing::subscriber::Interest {
-            if self.enabled(metadata) {
-                tracing::subscriber::Interest::always()
-            } else {
-                tracing::subscriber::Interest::never()
-            }
-        }
-        fn max_level_hint(&self) -> Option<tracing::metadata::LevelFilter> {
-            Some(tracing::metadata::LevelFilter::WARN)
-        }
-        fn enabled(&self, metadata: &tracing::Metadata<'_>) -> bool {
-            metadata.target() == "claustrum.profile"
-        }
-        fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
-            tracing::span::Id::from_u64(1)
-        }
-        fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
-        fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
-        fn enter(&self, _: &tracing::span::Id) {}
-        fn exit(&self, _: &tracing::span::Id) {}
-        fn event(&self, event: &tracing::Event<'_>) {
-            struct Fields(String);
-            impl tracing::field::Visit for Fields {
-                fn record_debug(&mut self, _: &tracing::field::Field, value: &dyn std::fmt::Debug) {
-                    use std::fmt::Write as _;
-                    write!(self.0, "{value:?} ").unwrap();
-                }
-            }
-            let mut fields = Fields(String::new());
-            event.record(&mut fields);
-            self.0
-                .lock()
-                .unwrap()
-                .push((*event.metadata().level(), fields.0));
-        }
-    }
-
     #[tokio::test]
     async fn startup_claude_identity_converts_bare_skips_combined_and_warns_on_refusals() {
-        use tracing::instrument::WithSubscriber;
-
         const ALREADY: &str = "oauth:anthropic:already";
         const BARE: &str = "oauth:anthropic:bare";
         const FORBIDDEN: &str = "oauth:anthropic:forbidden";
@@ -334,8 +288,8 @@ mod tests {
             http.clone(),
         ));
         let reader = PlanReader::new(engine, http.clone());
-        let logs = Logs::default();
-        reader.pass(true).with_subscriber(logs.clone()).await;
+        let logs = credentials_core::test_support::log_capture::CapturedLogs::new();
+        logs.follow(reader.pass(true)).await;
         assert_eq!(http.requests().len(), 4);
         assert_eq!(store.get(ALREADY).unwrap(), complete);
         assert_eq!(store.get(FORBIDDEN).unwrap(), legacy);
@@ -358,15 +312,17 @@ mod tests {
                 .collect::<std::collections::BTreeSet<_>>(),
             std::collections::BTreeSet::from([Some(BARE), Some(MISSING_PERSON)])
         );
-        let captured = logs.0.lock().unwrap();
+        let captured = logs.lines_where(|line| line.target == "claustrum.profile");
         assert_eq!(captured.len(), 2, "{captured:?}");
-        assert_eq!(captured[0].0, tracing::Level::WARN);
-        assert!(captured[0].1.contains(FORBIDDEN) && captured[0].1.contains("403"));
-        assert_eq!(captured[1].0, tracing::Level::WARN);
-        assert!(captured[1].1.contains(MISMATCH) && captured[1].1.contains("identity mismatch"));
-        assert!(captured
-            .iter()
-            .all(|(_, fields)| !fields.contains("fixture-plan-at")));
+        for (line, id, reason) in [
+            (&captured[0], FORBIDDEN, "403"),
+            (&captured[1], MISMATCH, "identity mismatch"),
+        ] {
+            assert_eq!(line.level, tracing::Level::WARN);
+            let fields = line.fields_text();
+            assert!(fields.contains(id) && fields.contains(reason), "{fields}");
+        }
+        logs.assert_never_logged(FORBIDDEN, ["fixture-plan-at"]);
     }
 
     #[tokio::test]

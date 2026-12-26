@@ -92,6 +92,10 @@ def scope(base, metadata):
         directory = Path(package["manifest_path"]).parent.relative_to(ROOT).as_posix() + "/"
         if shared or any(p.startswith(directory) for p in paths):
             crates.append(package["name"])
+    # Release code embeds the data in this folder. The provider catalog's tests compare
+    # its rows with the provider list there, so a new list must run them too.
+    if any(p.startswith("crates/claustrum-model/data/") for p in paths):
+        crates.append("claustrum-providers")
     # Include core with its extracted crates so lint/test commands can enable
     # credentials-core/test-support and credentials-core/migration-tools.
     if {"claustrum-model", "claustrum-providers"} & set(crates) and "credentials-core" not in crates:
@@ -99,7 +103,7 @@ def scope(base, metadata):
     if VAULT_CRATES & set(crates):
         members_named = {package["name"] for package in members}
         crates = [*set(crates) | (VAULT_CRATES & members_named)]
-    return sorted(crates), paths, members
+    return sorted(set(crates)), paths, members
 
 
 def run(label, command, tests=False, cwd=ROOT):
@@ -175,7 +179,7 @@ def typescript_checks(paths):
     run("TypeScript consumer wire contract", [bun, "test", "packages/client/src/tests/handle-wire.test.ts",
         "packages/client/src/tests/scoped-wire.test.ts", "packages/client/src/tests/scoped.test.ts",
         "packages/client/src/tests/scoped-decode.test.ts"], tests=True)
-    if any(p.startswith("packages/") or p in {"package.json", "bun.lock", "tsconfig.json"} for p in paths):
+    if any(p.startswith("packages/") or p in {"package.json", "bun.lock", "tsconfig.base.json"} for p in paths):
         run("changed TypeScript package tests (hermetic)", [bun, "run", "test:hermetic"], tests=True)
     else:
         print("SKIPPED unchanged TypeScript package suites (consumer wire tests ran)", flush=True)

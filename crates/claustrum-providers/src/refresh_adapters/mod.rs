@@ -43,6 +43,14 @@ pub mod openai;
 pub mod snowflake;
 pub mod xai;
 
+fn now_ms() -> i64 {
+    use std::time::{SystemTime, UNIX_EPOCH};
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_millis() as i64)
+        .unwrap_or(0)
+}
+
 /// The provider registry shared by the daemon and offline diagnostics.
 pub fn registered_refresh_adapters(
     kimi_device_id_file: std::path::PathBuf,
@@ -98,6 +106,47 @@ pub struct RefreshedTokens {
     /// What the reply said about the granted scopes. Only the MCP adapters read it;
     /// every other provider leaves it omitted, which keeps the recorded grant.
     pub scope: crate::granted_scopes::ReportedScope,
+}
+
+/// How a stored sign-in goes on when its access token ends. The provider's adapter decides
+/// it for each login ([`RefreshAdapter::renewal`]); every part of the vault that acts on
+/// the end of a login or tells a person about it uses this one answer.
+///
+/// It doesn't say whether the login may be shared with another computer: that is
+/// [`VaultRecord::is_refreshable`](crate::record::VaultRecord::is_refreshable).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Renewal {
+    /// The vault gets a new token by itself.
+    Renewable,
+    /// No renewal: the login is over at this time (Unix ms), and the person signs in again.
+    SignInAgainAt(i64),
+    /// No renewal, but the vault serves the token until the provider refuses it. The date,
+    /// if known, is the end that the provider announced; the vault only warns of it.
+    UntilReported(Option<i64>),
+}
+
+impl Renewal {
+    /// The known end (Unix ms) of a login that the vault can't renew.
+    pub fn ends_at_ms(self) -> Option<i64> {
+        match self {
+            Self::Renewable => None,
+            Self::SignInAgainAt(end) => Some(end),
+            Self::UntilReported(end) => end,
+        }
+    }
+}
+
+/// The renewal of a stored record, as the adapter that it names decides. `None` for a record
+/// that isn't a sign-in, and for an adapter that this version doesn't have.
+pub fn record_renewal(record: &crate::record::VaultRecord) -> Option<Renewal> {
+    // The decision never uses the device id file, so any path will do.
+    static ADAPTERS: std::sync::LazyLock<Vec<std::sync::Arc<dyn RefreshAdapter>>> =
+        std::sync::LazyLock::new(|| registered_refresh_adapters(Default::default()));
+    let oauth = record.oauth.as_ref().filter(|_| record.is_refreshable())?;
+    ADAPTERS
+        .iter()
+        .find(|adapter| record.refresh_adapter.as_deref() == Some(adapter.name()))
+        .map(|adapter| adapter.renewal(oauth))
 }
 
 /// The outcome of a non-mutating validity check (the recovery probe).
@@ -463,6 +512,16 @@ pub trait RefreshAdapter: Send + Sync {
         self.can_refresh()
     }
 
+    /// How this login goes on when its token ends. See [`Renewal`].
+    fn renewal(&self, credential: &OAuthCredential) -> Renewal {
+        if self.can_refresh_credential(credential) {
+            return Renewal::Renewable;
+        }
+        credential
+            .expires_at_ms
+            .map_or(Renewal::UntilReported(None), Renewal::SignInAgainAt)
+    }
+
     /// Exchange the credential's refresh token for new tokens. ROTATES — never
     /// called during crash recovery.
     async fn refresh(
@@ -502,6 +561,71 @@ pub trait RefreshAdapter: Send + Sync {
         _http: &dyn HttpTransport,
     ) -> Option<Result<ValidityOutcome, RefreshError>> {
         None
+    }
+}
+
+#[cfg(test)]
+mod renewal_tests {
+    use super::*;
+    use crate::record::VaultRecord;
+
+    const END: i64 = 1_924_992_000_000;
+
+    fn login(adapter: &str, refresh_token: &str, end: Option<i64>) -> VaultRecord {
+        VaultRecord::new_oauth(
+            "test",
+            adapter,
+            OAuthCredential {
+                access_token: "access".to_owned().into(),
+                refresh_token: refresh_token.to_owned().into(),
+                expires_at_ms: end,
+                token_url: String::new(),
+                client_id: None,
+                client_secret: None,
+                service_resource: None,
+                scopes: vec![],
+            },
+            b"access".to_vec(),
+        )
+    }
+
+    #[test]
+    fn each_adapter_decides_how_its_logins_go_on() {
+        use Renewal::{Renewable, SignInAgainAt, UntilReported};
+        for (adapter, refresh_token, end, expected) in [
+            // Devin's one token is stored as both; the second copy renews nothing.
+            ("devin", "access", Some(END), SignInAgainAt(END)),
+            ("digitalocean", "", Some(END), SignInAgainAt(END)),
+            ("digitalocean", "", None, UntilReported(None)),
+            ("mcp", "", Some(END), SignInAgainAt(END)),
+            ("mcp", "", None, UntilReported(None)),
+            ("mcp", "r", Some(END), Renewable),
+            ("slack", "", None, UntilReported(None)),
+            // A one-year Claude token is served until Anthropic refuses it.
+            ("anthropic", "", Some(END), UntilReported(Some(END))),
+            ("anthropic", "", None, Renewable),
+            ("anthropic", "r", Some(END), Renewable),
+            ("openai", "r", Some(END), Renewable),
+            ("openai", "", Some(END), Renewable),
+        ] {
+            assert_eq!(
+                record_renewal(&login(adapter, refresh_token, end)),
+                Some(expected),
+                "{adapter} {refresh_token:?} {end:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_record_that_is_no_sign_in_or_has_an_unknown_adapter_has_no_answer() {
+        assert_eq!(record_renewal(&login("unknown", "r", Some(END))), None);
+        let key = VaultRecord::new_static(
+            crate::record::CredentialKind::ApiKey,
+            "test",
+            b"key".to_vec(),
+            Some(END),
+        );
+        assert_eq!(record_renewal(&key), None);
     }
 }
 

@@ -9,7 +9,7 @@ use async_trait::async_trait;
 use serde::Deserialize;
 use url::Url;
 
-use super::{HttpTransport, RefreshAdapter, RefreshError, RefreshedTokens};
+use super::{now_ms, HttpTransport, RefreshAdapter, RefreshError, RefreshedTokens};
 use crate::oauth::OAuthCredential;
 use crate::oauth_login::{decode_jwt_claims, LoginTokens, Pkce};
 
@@ -69,15 +69,8 @@ fn generate_uuid_v4() -> Result<String, getrandom::Error> {
     ))
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct CursorPollResponse {
-    pub status: u16,
-    pub body: Vec<u8>,
-}
-
 #[derive(Debug)]
 pub enum CursorPollError {
-    Transport(String),
     Decode(String),
     TerminalStatus(u16),
     TerminalTransport,
@@ -87,7 +80,6 @@ pub enum CursorPollError {
 impl std::fmt::Display for CursorPollError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::Transport(_) => f.write_str("Cursor login poll transport failed"),
             Self::Decode(_) => f.write_str("Cursor login poll response was invalid"),
             Self::TerminalStatus(status) => write!(f, "Cursor login poll returned status {status}"),
             Self::TerminalTransport => f.write_str("Cursor login poll transport failed repeatedly"),
@@ -97,40 +89,6 @@ impl std::fmt::Display for CursorPollError {
 }
 
 impl std::error::Error for CursorPollError {}
-
-/// The small GET seam keeps the browser-poll logic deterministic in conformance tests.
-#[async_trait]
-pub trait CursorPollTransport: Send + Sync {
-    async fn get(&self, url: &str) -> Result<CursorPollResponse, CursorPollError>;
-}
-
-/// A production GET transport for Cursor's poll endpoint.
-pub struct ReqwestCursorPollTransport {
-    transport: crate::http::ReqwestTransport,
-}
-
-impl ReqwestCursorPollTransport {
-    pub fn new() -> Result<Self, CursorPollError> {
-        let transport = crate::http::ReqwestTransport::new()
-            .map_err(|e| CursorPollError::Transport(e.to_string()))?;
-        Ok(Self { transport })
-    }
-}
-
-#[async_trait]
-impl CursorPollTransport for ReqwestCursorPollTransport {
-    async fn get(&self, url: &str) -> Result<CursorPollResponse, CursorPollError> {
-        let response = self
-            .transport
-            .get(url, &[])
-            .await
-            .map_err(|e| CursorPollError::Transport(e.to_string()))?;
-        Ok(CursorPollResponse {
-            status: response.status,
-            body: response.body,
-        })
-    }
-}
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -147,8 +105,8 @@ pub struct CursorTokens {
 
 /// Run the bounded browser-poll flow. A 404 means that the browser has not finished;
 /// every other non-200 response counts toward the three-error terminal threshold.
-pub async fn run_cursor_login<T: CursorPollTransport + ?Sized>(
-    transport: &T,
+pub async fn run_cursor_login(
+    transport: &dyn HttpTransport,
     uuid: &str,
     verifier: &str,
 ) -> Result<LoginTokens, CursorPollError> {
@@ -165,8 +123,8 @@ pub async fn run_cursor_login<T: CursorPollTransport + ?Sized>(
     })
 }
 
-pub async fn poll_for_tokens<T: CursorPollTransport + ?Sized>(
-    transport: &T,
+pub async fn poll_for_tokens(
+    transport: &dyn HttpTransport,
     uuid: &str,
     verifier: &str,
 ) -> Result<CursorTokens, CursorPollError> {
@@ -180,14 +138,13 @@ pub async fn poll_for_tokens<T: CursorPollTransport + ?Sized>(
 /// tests pass a sleeper that records each requested delay and returns at once, so the
 /// attempt limit and the backoff ceiling can be driven to their exact boundaries
 /// without minutes of real waiting.
-async fn poll_for_tokens_with_sleep<T, S, F>(
-    transport: &T,
+async fn poll_for_tokens_with_sleep<S, F>(
+    transport: &dyn HttpTransport,
     uuid: &str,
     verifier: &str,
     sleep: S,
 ) -> Result<CursorTokens, CursorPollError>
 where
-    T: CursorPollTransport + ?Sized,
     S: Fn(u64) -> F,
     F: std::future::Future<Output = ()>,
 {
@@ -195,9 +152,9 @@ where
     let mut consecutive_errors = 0usize;
     for attempt in 0..MAX_ATTEMPTS {
         let url = poll_url(uuid, verifier).map_err(|e| CursorPollError::Decode(e.to_string()))?;
-        let response = match transport.get(&url).await {
+        let response = match transport.get(&url, &[]).await {
             Ok(response) => response,
-            Err(error) => {
+            Err(_) => {
                 consecutive_errors += 1;
                 if consecutive_errors >= 3 {
                     return Err(CursorPollError::TerminalTransport);
@@ -205,7 +162,6 @@ where
                 sleep(delay_ms).await;
                 delay_ms = ((delay_ms as f64) * 1.2).ceil() as u64;
                 delay_ms = delay_ms.min(MAX_BACKOFF_MS);
-                let _ = error;
                 continue;
             }
         };
@@ -325,30 +281,38 @@ impl RefreshAdapter for CursorAdapter {
     }
 }
 
-fn now_ms() -> i64 {
-    use std::time::{SystemTime, UNIX_EPOCH};
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_millis() as i64)
-        .unwrap_or(0)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::refresh_adapters::fixture::FixtureTransport;
+    use crate::refresh_adapters::HttpResponse;
     use std::sync::Mutex;
 
     struct PollFixture {
-        responses: Mutex<Vec<CursorPollResponse>>,
+        responses: Mutex<Vec<Result<HttpResponse, RefreshError>>>,
         urls: Mutex<Vec<String>>,
     }
 
     #[async_trait]
-    impl CursorPollTransport for PollFixture {
-        async fn get(&self, url: &str) -> Result<CursorPollResponse, CursorPollError> {
+    impl HttpTransport for PollFixture {
+        async fn post(
+            &self,
+            _url: &str,
+            _headers: &[(&str, &str)],
+            _content_type: &str,
+            _body: Vec<u8>,
+        ) -> Result<HttpResponse, RefreshError> {
+            panic!("a Cursor login poll must use GET");
+        }
+
+        async fn get(
+            &self,
+            url: &str,
+            headers: &[(&str, &str)],
+        ) -> Result<HttpResponse, RefreshError> {
+            assert!(headers.is_empty());
             self.urls.lock().unwrap().push(url.to_string());
-            Ok(self.responses.lock().unwrap().remove(0))
+            self.responses.lock().unwrap().remove(0)
         }
     }
 
@@ -363,87 +327,6 @@ mod tests {
             service_resource: None,
             scopes: vec![],
         }
-    }
-
-    async fn poll_response_limit(chunked: bool) {
-        use tokio::io::{AsyncReadExt, AsyncWriteExt};
-        use tokio::net::TcpListener;
-
-        let transport = ReqwestCursorPollTransport::new().unwrap();
-        for status in [200, 503] {
-            for size in [1_048_576, 1_048_577] {
-                let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-                let address = listener.local_addr().unwrap();
-                let server = tokio::spawn(async move {
-                    let (mut socket, _) = listener.accept().await.unwrap();
-                    let mut request = Vec::new();
-                    let mut byte = [0];
-                    while !request.ends_with(b"\r\n\r\n") {
-                        socket.read_exact(&mut byte).await.unwrap();
-                        request.push(byte[0]);
-                    }
-                    let framing = if chunked {
-                        "Transfer-Encoding: chunked".to_owned()
-                    } else {
-                        format!("Content-Length: {size}")
-                    };
-                    socket
-                        .write_all(
-                            format!(
-                                "HTTP/1.1 {status} Test\r\n{framing}\r\nConnection: close\r\n\r\n"
-                            )
-                            .as_bytes(),
-                        )
-                        .await
-                        .unwrap();
-                    let bytes = [b'x'; 8192];
-                    let mut remaining = size;
-                    while remaining > 0 {
-                        let len = remaining.min(bytes.len());
-                        if chunked
-                            && socket
-                                .write_all(format!("{len:x}\r\n").as_bytes())
-                                .await
-                                .is_err()
-                        {
-                            return;
-                        }
-                        if socket.write_all(&bytes[..len]).await.is_err() {
-                            return;
-                        }
-                        if chunked && socket.write_all(b"\r\n").await.is_err() {
-                            return;
-                        }
-                        remaining -= len;
-                    }
-                    if chunked {
-                        let _ = socket.write_all(b"0\r\n\r\n").await;
-                    }
-                });
-                let response = transport.get(&format!("http://{address}/poll")).await;
-                server.await.unwrap();
-                if size == 1_048_576 {
-                    let response = response.unwrap();
-                    assert_eq!(response.status, status);
-                    assert_eq!(response.body, vec![b'x'; size]);
-                } else {
-                    assert!(
-                        matches!(response, Err(CursorPollError::Transport(ref why)) if why.contains("provider response body exceeds one MiB")),
-                        "oversized poll reply accepted: chunked={chunked}, status={status}"
-                    );
-                }
-            }
-        }
-    }
-
-    #[tokio::test]
-    async fn cursor_poll_fixed_length_response_limit() {
-        poll_response_limit(false).await;
-    }
-
-    #[tokio::test]
-    async fn cursor_poll_chunked_response_limit() {
-        poll_response_limit(true).await;
     }
 
     #[test]
@@ -463,10 +346,10 @@ mod tests {
     #[tokio::test]
     async fn poll_shape_and_response_are_conformant() {
         let fixture = PollFixture {
-            responses: Mutex::new(vec![CursorPollResponse {
+            responses: Mutex::new(vec![Ok(HttpResponse {
                 status: 200,
                 body: br#"{"accessToken":"new-access","refreshToken":"new-refresh"}"#.to_vec(),
-            }]),
+            })]),
             urls: Mutex::new(Vec::new()),
         };
         let tokens = poll_for_tokens(&fixture, "uuid-123", "verifier-xyz")
@@ -484,14 +367,11 @@ mod tests {
     async fn poll_404_then_success_resets_pending_state() {
         let fixture = PollFixture {
             responses: Mutex::new(vec![
-                CursorPollResponse {
-                    status: 404,
-                    body: Vec::new(),
-                },
-                CursorPollResponse {
+                not_yet(),
+                Ok(HttpResponse {
                     status: 200,
                     body: br#"{"accessToken":"a","refreshToken":"r"}"#.to_vec(),
-                },
+                }),
             ]),
             urls: Mutex::new(Vec::new()),
         };
@@ -499,18 +379,55 @@ mod tests {
         assert_eq!(tokens.access_token, "a");
     }
 
-    fn not_yet() -> CursorPollResponse {
-        CursorPollResponse {
-            status: 404,
-            body: Vec::new(),
+    #[tokio::test]
+    async fn poll_classifies_the_third_consecutive_error() {
+        let transport_failure = || Err(RefreshError::Transport("offline".into()));
+        let unavailable = || {
+            Ok(HttpResponse {
+                status: 503,
+                body: Vec::new(),
+            })
+        };
+        for last_is_transport in [false, true] {
+            let fixture = PollFixture {
+                responses: Mutex::new(vec![
+                    transport_failure(),
+                    unavailable(),
+                    not_yet(),
+                    transport_failure(),
+                    unavailable(),
+                    if last_is_transport {
+                        transport_failure()
+                    } else {
+                        unavailable()
+                    },
+                ]),
+                urls: Mutex::new(Vec::new()),
+            };
+            let error = poll_for_tokens_with_sleep(&fixture, "u", "v", |_| std::future::ready(()))
+                .await
+                .unwrap_err();
+            assert_eq!(fixture.urls.lock().unwrap().len(), 6);
+            assert!(matches!(
+                (last_is_transport, error),
+                (true, CursorPollError::TerminalTransport)
+                    | (false, CursorPollError::TerminalStatus(503))
+            ));
         }
     }
 
-    fn finished() -> CursorPollResponse {
-        CursorPollResponse {
+    fn not_yet() -> Result<HttpResponse, RefreshError> {
+        Ok(HttpResponse {
+            status: 404,
+            body: Vec::new(),
+        })
+    }
+
+    fn finished() -> Result<HttpResponse, RefreshError> {
+        Ok(HttpResponse {
             status: 200,
             body: br#"{"accessToken":"late-access","refreshToken":"late-refresh"}"#.to_vec(),
-        }
+        })
     }
 
     /// `pending` not-yet-finished answers followed by a finished login.
@@ -559,10 +476,10 @@ mod tests {
         let error_last = pending_then_finished(MAX_ATTEMPTS - 1);
         error_last.responses.lock().unwrap().insert(
             MAX_ATTEMPTS - 1,
-            CursorPollResponse {
+            Ok(HttpResponse {
                 status: 500,
                 body: Vec::new(),
-            },
+            }),
         );
         let err = poll_for_tokens_with_sleep(&error_last, "u", "v", no_wait)
             .await

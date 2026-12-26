@@ -1,5 +1,8 @@
 use super::*;
-use credentials_core::test_support::TestTempDir;
+use credentials_core::test_support::{
+    log_capture::{CapturedLogs, LogLine},
+    TestTempDir,
+};
 use std::{
     collections::VecDeque,
     sync::{
@@ -8,7 +11,6 @@ use std::{
     },
 };
 use tokio::task::JoinHandle;
-use tracing::instrument::WithSubscriber;
 
 const SECOND: Duration = Duration::from_secs(1);
 const MINUTE: Duration = Duration::from_secs(60);
@@ -31,6 +33,9 @@ struct Script {
     missing: bool,
     /// The step writes this file while it runs.
     writes: Option<PathBuf>,
+    /// Another program writes this file once, just after the step's run of this number has
+    /// ended, counted from 1.
+    replaced: Option<(usize, PathBuf)>,
 }
 
 struct Fake(Arc<Mutex<Script>>);
@@ -56,7 +61,12 @@ impl Step for Fake {
             (script.takes, answer.unwrap())
         };
         sleep(takes).await;
-        self.0.lock().unwrap().active -= 1;
+        let mut script = self.0.lock().unwrap();
+        script.active -= 1;
+        let runs = script.runs.len();
+        if let Some((_, path)) = script.replaced.take_if(|(run, _)| *run == runs) {
+            touch(&path);
+        }
         Some(Outcome {
             answer,
             stderr_bytes: 7,
@@ -72,38 +82,10 @@ fn touch(path: &Path) {
     file.set_modified(SystemTime::UNIX_EPOCH + age).unwrap();
 }
 
-/// Every log line, with its level and fields.
-#[derive(Clone, Default)]
-struct Logs(Arc<Mutex<Vec<String>>>);
-
-impl tracing::Subscriber for Logs {
-    fn enabled(&self, metadata: &tracing::Metadata<'_>) -> bool {
-        metadata.target().starts_with("claustrum")
-    }
-    fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
-        tracing::span::Id::from_u64(1)
-    }
-    fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
-    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
-    fn enter(&self, _: &tracing::span::Id) {}
-    fn exit(&self, _: &tracing::span::Id) {}
-    fn event(&self, event: &tracing::Event<'_>) {
-        struct Fields(String);
-        impl tracing::field::Visit for Fields {
-            fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
-                self.0.push_str(&format!(" {}={value:?}", field.name()));
-            }
-        }
-        let mut fields = Fields(event.metadata().level().to_string());
-        event.record(&mut fields);
-        self.0.lock().unwrap().push(fields.0);
-    }
-}
-
 struct Rig {
     root: TestTempDir,
     script: Arc<Mutex<Script>>,
-    logs: Logs,
+    logs: CapturedLogs,
     /// How far the computer's clock is ahead of the timers.
     jump_ms: Arc<AtomicI64>,
 }
@@ -117,7 +99,7 @@ impl Rig {
         let rig = Self {
             root: folder("schedule"),
             script: Arc::new(Mutex::new(script)),
-            logs: Logs::default(),
+            logs: CapturedLogs::new(),
             jump_ms: Arc::default(),
         };
         touch(&rig.request());
@@ -133,7 +115,7 @@ impl Rig {
         let clock =
             move || START_MS + start.elapsed().as_millis() as i64 + jump.load(Ordering::Relaxed);
         let watch = Watch::new(self.request(), Fake(Arc::clone(&self.script)), clock);
-        Task(tokio::spawn(watch.run().with_subscriber(self.logs.clone())))
+        Task(tokio::spawn(self.logs.follow(watch.run())))
     }
 
     fn runs(&self) -> Vec<Instant> {
@@ -142,14 +124,16 @@ impl Rig {
 
     /// The states in the log. Every line has to be an INFO line about a state.
     fn states(&self) -> Vec<String> {
-        let state = |line: &String| {
-            let rest = line.strip_prefix("INFO message=").unwrap();
-            let (_, rest) = rest.split_once(" state=\"").unwrap();
-            let (state, rest) = rest.split_once('"').unwrap();
-            assert_eq!(rest, " stderr_bytes=7");
-            state.to_owned()
+        let state = |line: &LogLine| {
+            assert_eq!(line.level, tracing::Level::INFO, "{line}");
+            assert_eq!(line.field("stderr_bytes"), "7", "{line}");
+            line.field("state").to_owned()
         };
-        self.logs.0.lock().unwrap().iter().map(state).collect()
+        self.logs
+            .lines_where(|line| line.target.starts_with("claustrum"))
+            .iter()
+            .map(state)
+            .collect()
     }
 }
 
@@ -303,13 +287,66 @@ async fn none_finished_and_cancelled_are_final_until_the_file_changes() {
     }
 }
 
+/// The watcher can't tell a file that the step wrote from a new request, so it never stops
+/// looking. But it looks less and less often.
 #[tokio::test(start_paused = true)]
-async fn a_file_that_the_step_writes_itself_is_no_new_request() {
+async fn a_file_that_the_step_always_writes_itself_is_soon_looked_at_only_once_an_hour() {
     let rig = Rig::new([Answer::Cancelled]);
     rig.script.lock().unwrap().writes = Some(rig.request());
     let _task = rig.start();
-    sleep(HOUR).await;
-    assert_eq!(rig.runs().len(), 1);
+    sleep(5 * HOUR).await;
+    let waits = [
+        LOOK_INTERVAL,
+        10 * MINUTE,
+        20 * MINUTE,
+        HOUR,
+        HOUR,
+        HOUR,
+        HOUR,
+    ];
+    assert_waits(&rig.runs(), &waits);
+    assert_eq!(rig.states(), ["cancelled"]);
+
+    // Once it leaves the file alone, it comes to rest.
+    rig.script.lock().unwrap().writes = None;
+    sleep(72 * HOUR).await;
+    assert_eq!(rig.runs().len(), waits.len() + 2);
+}
+
+/// The first run of the step writes the file while it ends a request, so the watcher runs the
+/// step once more. Just after that second run a person starts a new request.
+#[tokio::test(start_paused = true)]
+async fn a_request_written_just_after_the_second_look_is_finished_too() {
+    for answer in [Answer::None, Answer::Finished, Answer::Cancelled] {
+        let rig = Rig::new([answer, answer, WAITING]);
+        {
+            let mut script = rig.script.lock().unwrap();
+            script.writes = Some(rig.request());
+            script.replaced = Some((2, rig.request()));
+        }
+        let _task = rig.start();
+        // The step stops writing the file before its second run.
+        sleep(LOOK_INTERVAL / 2).await;
+        rig.script.lock().unwrap().writes = None;
+        sleep(35 * MINUTE).await;
+        assert_waits(
+            &rig.runs(),
+            &[LOOK_INTERVAL, 10 * MINUTE, 10 * MINUTE, 10 * MINUTE],
+        );
+        assert_eq!(rig.states(), [answer.name(), "waiting"]);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_request_written_just_after_the_step_ended_the_old_one_is_finished_too() {
+    for answer in [Answer::None, Answer::Finished, Answer::Cancelled] {
+        let rig = Rig::new([answer, WAITING]);
+        rig.script.lock().unwrap().replaced = Some((1, rig.request()));
+        let _task = rig.start();
+        sleep(25 * MINUTE).await;
+        assert_waits(&rig.runs(), &[LOOK_INTERVAL, 10 * MINUTE, 10 * MINUTE]);
+        assert_eq!(rig.states(), [answer.name(), "waiting"]);
+    }
 }
 
 #[tokio::test(start_paused = true)]
@@ -355,10 +392,11 @@ async fn a_missing_program_gives_one_line_and_a_later_one_is_used() {
     rig.script.lock().unwrap().missing = true;
     let _task = rig.start();
     sleep(3 * HOUR).await;
-    let lines = rig.logs.0.lock().unwrap().split_off(0);
+    let lines = rig.logs.take_lines();
     assert_eq!(lines.len(), 1, "{lines:?}");
+    assert_eq!(lines[0].level, tracing::Level::INFO);
     assert!(
-        lines[0].starts_with("INFO") && lines[0].contains("isn't installed"),
+        lines[0].message().contains("isn't installed"),
         "{lines:?}"
     );
     rig.script.lock().unwrap().missing = false;

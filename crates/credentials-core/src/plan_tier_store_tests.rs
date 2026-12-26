@@ -6,6 +6,7 @@ use crate::admin_ops::{
     apply, AdminAuditOp, AdminOpBody, StoreMode, ADMIN_OP_SCHEMA_V1, ADMIN_OP_SCHEMA_V2,
 };
 use crate::store::taxonomy_tests::{api_record, rig, sqlite};
+use crate::store::tests::EXPECTED_LATEST_SCHEMA;
 
 const ID: &str = "apikey:plan";
 
@@ -421,7 +422,7 @@ fn migration_16_adds_only_an_empty_tier_table_and_behind_readers_tolerate_absenc
     assert_eq!(store.list_meta().unwrap(), before);
     assert_eq!(store.read_audit(None).unwrap(), audit_before);
     assert_eq!(audit.len(), 1);
-    assert_eq!(newest_migration_version(), 91);
+    assert_eq!(newest_migration_version(), EXPECTED_LATEST_SCHEMA);
     assert_eq!(store.verify_audit_chain().unwrap(), None);
 }
 

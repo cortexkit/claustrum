@@ -319,6 +319,27 @@ impl BackupRig {
     }
 }
 
+/// Turning backup on needs the person's answer to a prompt. The ordinary token path shows
+/// none, so it refuses that service even to the module that holds the grant for it.
+#[tokio::test]
+async fn the_ordinary_token_path_never_gives_the_token_that_needs_a_confirmation() {
+    // No reply of the account service is prepared: a request to it would fail the test.
+    let subject = BackupRig::new(Vec::new());
+    subject.grant(ENABLE);
+    let caller = crate::federation::ingress::ScopedCaller::hand_only(Some(Principal::Reserved {
+        module_id: "engram".into(),
+    }));
+    let wanted = AccountTokenParams {
+        audience: ENABLE.into(),
+        ..params()
+    };
+    let refusal = error(subject.rig.surface.account_token(&caller, &wanted).await);
+    assert_eq!(
+        (refusal.code, refusal.class),
+        ("not_found", ErrorClass::Permanent)
+    );
+}
+
 #[tokio::test]
 async fn backup_enable_token_samples_regenerate_byte_for_byte() {
     let mut cases = Vec::new();

@@ -195,7 +195,7 @@ mod success {
 
     use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
     use common::route_daemon::{spawn_route_server, TestDaemon};
-    use cortexkit_store::{open_sqlite, Isolation, StorageBackend, StorageDescriptor};
+    use cortexkit_store::{Isolation, StorageBackend, StorageDescriptor};
     use cortexkit_test_support::{ckdev_binary, dev_command};
     use credentials_core::{
         contract::{MODULE_ID, STORAGE_NAMESPACE},
@@ -566,7 +566,7 @@ mod success {
         let data = root.join("source-vault");
         create_private_directory_exclusive(&data).unwrap();
         let db = data.join("store.db");
-        let sqlite = open_sqlite(&StorageDescriptor {
+        let sqlite = credentials_core::test_support::open_ready_sqlite(&StorageDescriptor {
             module_id: MODULE_ID.into(),
             storage_namespace: STORAGE_NAMESPACE.into(),
             isolation: Isolation::Module,

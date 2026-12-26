@@ -7,11 +7,15 @@ use std::os::unix::process::CommandExt;
 use std::process::{Command, ExitStatus, Stdio};
 use std::time::{Duration, Instant};
 
+/// Ends a wait that would never end. It isn't a measurement: a machine that runs two test
+/// programs at once may take seconds to start one more process.
+const HANG_GUARD: Duration = Duration::from_secs(60);
+
 /// Wait for each prompt before sending its answer. Hidden answers also wait for
 /// terminal echo to be disabled, so the harness cannot echo a value before the
 /// password widget has started reading it.
 pub fn run(command: Command, steps: &[(&str, &[u8], bool)]) -> (ExitStatus, String) {
-    let (status, terminal, _) = run_terminal(command, steps, false, Duration::from_secs(8), |_| {});
+    let (status, terminal, _) = run_terminal(command, steps, false, HANG_GUARD, |_| {});
     (status, terminal)
 }
 

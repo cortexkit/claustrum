@@ -54,6 +54,10 @@ pub fn scope_flags(args: &[String]) -> Vec<String> {
         .collect()
 }
 
+fn already_exists_message(id: &str) -> String {
+    format!("'{id}' already holds a credential. To replace it, pass --replace (keeps its handles).")
+}
+
 /// Drive a Google authorization-code login, commit the resulting record and return its id.
 pub fn cmd_login(
     global: &GlobalArgs,
@@ -75,14 +79,7 @@ pub fn cmd_login(
 
     let approve_on = super::browser_login::approve_on(args)?;
     let replace = has_flag(args, "--replace") || replace_override;
-    let preflighted_key = preflight_login(
-        global,
-        &id,
-        replace,
-        format!(
-            "'{id}' already holds a credential. To replace it, pass --replace (keeps its handles)."
-        ),
-    )?;
+    let preflighted_key = preflight_login(global, &id, replace, already_exists_message(&id))?;
 
     let state = generate_state().map_err(|error| CliError::Io(format!("csprng: {error}")))?;
     let (authorize_endpoint, token_endpoint, redirect_uri) =
@@ -178,9 +175,7 @@ pub fn cmd_login(
     );
     let already_exists = result.as_ref().is_err_and(CliError::is_already_exists);
     if already_exists {
-        return Err(CliError::Usage(format!(
-            "'{id}' already holds a credential. To replace it, pass --replace (keeps its handles)."
-        )));
+        return Err(CliError::Usage(already_exists_message(&id)));
     }
     result?;
     println!("logged in and stored {id}");
@@ -233,7 +228,15 @@ pub(super) fn cmd_own_client(
         }
         println!("{reply}");
     }
-    result
+    // Another sign-in saved the same id while this one waited for the browser. The JSON reply
+    // above keeps the code of the refusal; the sentence is for the person.
+    result.map_err(|error| {
+        if error.is_already_exists() {
+            CliError::Usage(already_exists_message(&id))
+        } else {
+            error
+        }
+    })
 }
 
 fn own_client_login(
@@ -300,12 +303,7 @@ fn own_client_login(
         .map_err(CliError::OwnClient)?;
 
     let replace = previous.is_some() || has_flag(args, "--replace");
-    let key = preflight_login(
-        global,
-        id,
-        replace,
-        format!("'{id}' already holds a credential"),
-    )?;
+    let key = preflight_login(global, id, replace, already_exists_message(id))?;
     let approve_on = browser_login::approve_on(args)?;
     let capture = approve_on == browser_login::ApproveOn::This && !has_flag(args, "--no-listener");
     let (client, stored_client) = if let Some((client_id, file)) = client_flags {

@@ -20,7 +20,7 @@
 use std::collections::HashMap;
 use std::net::Ipv4Addr;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -1991,17 +1991,33 @@ pub fn fed_provider_name(member_id: &str) -> String {
 // ---------------------------------------------------------------------------------
 
 /// A fake provider for the home's refresh engine: counts upstream calls, mints a
-/// fresh access token each time, and can be made slow.
+/// fresh access token each time, and can be made slow or made to fail.
 pub struct FakeProvider {
     name: String,
     calls: Arc<AtomicU64>,
     delay: Arc<Mutex<Duration>>,
+    failing: Arc<AtomicBool>,
+    refusing: Arc<AtomicBool>,
 }
 
 #[async_trait::async_trait]
 impl credentials_core::refresh_adapters::RefreshAdapter for FakeProvider {
     fn name(&self) -> &str {
         &self.name
+    }
+
+    /// As the provider's own adapter decides, so that a one-year Claude token isn't renewed.
+    fn renewal(
+        &self,
+        credential: &credentials_core::oauth::OAuthCredential,
+    ) -> credentials_core::refresh_adapters::Renewal {
+        credentials_core::refresh_adapters::registered_refresh_adapters(Default::default())
+            .iter()
+            .find(|adapter| adapter.name() == self.name)
+            .map_or(
+                credentials_core::refresh_adapters::Renewal::Renewable,
+                |adapter| adapter.renewal(credential),
+            )
     }
 
     async fn refresh(
@@ -2016,6 +2032,18 @@ impl credentials_core::refresh_adapters::RefreshAdapter for FakeProvider {
         let delay = *self.delay.lock().unwrap_or_else(|p| p.into_inner());
         if !delay.is_zero() {
             tokio::time::sleep(delay).await;
+        }
+        if self.failing.load(Ordering::SeqCst) {
+            return Err(credentials_core::refresh_adapters::RefreshError::Transport(
+                "the fake provider was told to fail".into(),
+            ));
+        }
+        if self.refusing.load(Ordering::SeqCst) {
+            return Err(
+                credentials_core::refresh_adapters::RefreshError::InvalidGrant(
+                    "the fake provider was told to refuse".into(),
+                ),
+            );
         }
         Ok(credentials_core::refresh_adapters::RefreshedTokens {
             access_token: format!("access-refreshed-{call}").into(),
@@ -2086,6 +2114,8 @@ pub struct HomeStore {
     pub engine: Arc<credentials_core::engine::RefreshEngine>,
     pub upstream_calls: Arc<AtomicU64>,
     pub upstream_delay: Arc<Mutex<Duration>>,
+    pub upstream_failing: Arc<AtomicBool>,
+    pub upstream_refusing: Arc<AtomicBool>,
 }
 
 impl HomeStore {
@@ -2125,6 +2155,8 @@ impl HomeStore {
         );
         let upstream_calls = Arc::new(AtomicU64::new(0));
         let upstream_delay = Arc::new(Mutex::new(Duration::ZERO));
+        let upstream_failing = Arc::new(AtomicBool::new(false));
+        let upstream_refusing = Arc::new(AtomicBool::new(false));
         let adapters: Vec<Arc<dyn credentials_core::refresh_adapters::RefreshAdapter>> =
             FAKE_ADAPTERS
                 .iter()
@@ -2133,6 +2165,8 @@ impl HomeStore {
                         name: name.to_string(),
                         calls: Arc::clone(&upstream_calls),
                         delay: Arc::clone(&upstream_delay),
+                        failing: Arc::clone(&upstream_failing),
+                        refusing: Arc::clone(&upstream_refusing),
                     })
                         as Arc<dyn credentials_core::refresh_adapters::RefreshAdapter>
                 })
@@ -2151,12 +2185,24 @@ impl HomeStore {
             engine,
             upstream_calls,
             upstream_delay,
+            upstream_failing,
+            upstream_refusing,
         }
     }
 
     /// How many times the fake provider was asked to refresh.
     pub fn upstream_calls(&self) -> u64 {
         self.upstream_calls.load(Ordering::SeqCst)
+    }
+
+    /// Make every refresh fail from now on, or succeed again.
+    pub fn fail_upstream(&self, failing: bool) {
+        self.upstream_failing.store(failing, Ordering::SeqCst);
+    }
+
+    /// Refuse every login for good from now on, as a provider does after it ended the login.
+    pub fn refuse_upstream(&self) {
+        self.upstream_refusing.store(true, Ordering::SeqCst);
     }
 
     /// Make every later refresh take `delay`.

@@ -65,7 +65,8 @@ impl Rig {
             .unwrap()
             .join("share/cortexkit/claustrum");
         let key = resolver::bootstrap(&vault.config).unwrap();
-        let sqlite = open_sqlite(&vault.descriptor()).unwrap();
+        let sqlite =
+            credentials_core::test_support::open_ready_sqlite(&vault.descriptor()).unwrap();
         EncryptedStore::migrate_with_key(&sqlite, &key).unwrap();
         drop(EncryptedStore::open(sqlite, key).unwrap());
         let key = resolver::resolve(&vault.config, None).unwrap();

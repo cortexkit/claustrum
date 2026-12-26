@@ -436,6 +436,29 @@ mod tests {
         );
     }
 
+    /// A Devin or DigitalOcean login that has ended is counted with the logins that need a
+    /// sign-in, so it gets that sentence and is never called a Claude login.
+    #[test]
+    fn a_login_of_another_provider_that_has_ended_names_its_own_sign_in() {
+        for (id, provider) in [
+            ("oauth:devin", "devin"),
+            ("oauth:digitalocean:work", "digitalocean"),
+        ] {
+            let health = VaultHealth {
+                status: VaultHealthStatus::Degraded,
+                needs_reauth: 1,
+                needs_reauth_ids: vec![id.into()],
+                ..VaultHealth::summarize(&[], 0, false)
+            };
+            let command = format!("ck auth login --provider {provider} --id {id} --replace");
+            assert_summary(
+                &health,
+                &format!("1 login needs signing in again: {id}. Signing in again usually fixes it: run `{command}`"),
+                Some(&command),
+            );
+        }
+    }
+
     #[test]
     fn token_end_health_uses_a_labeled_create_then_remove_for_non_login_ids() {
         for (old, shown, arg) in [("old", "old", "old"), ("`", "�", "<id>")] {

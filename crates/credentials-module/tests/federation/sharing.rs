@@ -8,7 +8,7 @@ use credentials_core::federation::{
     MemberGrantOperation, MemberGrantSelector, MemberGrantSource, VAULT_TRANSFER_ID,
 };
 use credentials_core::store::{GrantOperation, SelectorKind};
-use credentials_core::test_support::TestTempDir;
+use credentials_core::test_support::{log_capture::CapturedLogs, TestTempDir};
 use serde_json::{json, Value};
 
 use crate::support::{
@@ -764,41 +764,10 @@ async fn fleet_removal_write_failure_does_not_block_sharing_and_retries_on_next_
 #[tokio::test(start_paused = true)]
 async fn login_sharing_invalid_startup_edits_warn_once_and_poll_on_tokio_clock() {
     use claustrum_daemon::test_access::federation::login_sharing::ConfigPoll;
-    use std::{sync::Mutex, time::Duration};
-    struct Capture(Arc<Mutex<Vec<String>>>);
-    struct Fields(String);
-    impl tracing::field::Visit for Fields {
-        fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
-            self.0.push_str(&format!("{}={value:?};", field.name()));
-        }
-    }
-    impl tracing::Subscriber for Capture {
-        fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
-            true
-        }
-        fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
-            tracing::span::Id::from_u64(1)
-        }
-        fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
-        fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
-        fn event(&self, event: &tracing::Event<'_>) {
-            if event
-                .metadata()
-                .module_path()
-                .is_some_and(|p| p.ends_with("login_sharing"))
-            {
-                assert_eq!(*event.metadata().level(), tracing::Level::WARN);
-                let mut fields = Fields(String::new());
-                event.record(&mut fields);
-                self.0.lock().unwrap().push(fields.0);
-            }
-        }
-        fn enter(&self, _: &tracing::span::Id) {}
-        fn exit(&self, _: &tracing::span::Id) {}
-    }
+    use std::time::Duration;
     let rig = Rig::new("login-sharing-poll", snapshot("all_classes")).await;
-    let logs = Arc::new(Mutex::new(Vec::new()));
-    let _capture = tracing::subscriber::set_default(Capture(Arc::clone(&logs)));
+    let logs = CapturedLogs::new();
+    let _capture = logs.on_this_thread();
     let path = rig._root.join("claustrum.jsonc");
     std::fs::write(&path, "private-marker-one").unwrap();
     let mut poll = ConfigPoll::new(path.clone(), Arc::clone(&rig.home.store));
@@ -824,19 +793,18 @@ async fn login_sharing_invalid_startup_edits_warn_once_and_poll_on_tokio_clock()
             "invalid edit keeps last valid value"
         );
     }
-    {
-        let logs = logs.lock().unwrap();
-        assert_eq!(
-            logs.len(),
-            2,
-            "one WARN per distinct invalid content, even after a valid edit"
-        );
-        for log in logs.iter() {
-            assert!(log.contains(&path.display().to_string()));
-            assert!(log.contains("reason="));
-            assert!(!log.contains("private-marker"));
-        }
+    let lines = logs.lines_of("login_sharing");
+    assert_eq!(
+        lines.len(),
+        2,
+        "one WARN per distinct invalid content, even after a valid edit"
+    );
+    for line in &lines {
+        assert_eq!(line.level, tracing::Level::WARN);
+        assert_eq!(line.field("path"), path.display().to_string());
+        assert!(!line.field("reason").is_empty());
     }
+    logs.assert_never_logged(&path.display().to_string(), ["private-marker"]);
     let (ready, started) = tokio::sync::oneshot::channel();
     let task = tokio::spawn(async move {
         ready.send(()).unwrap();
@@ -855,41 +823,13 @@ async fn login_sharing_invalid_startup_edits_warn_once_and_poll_on_tokio_clock()
     assert!(wait_for_signal(task).await.unwrap_err().is_cancelled());
 }
 
-/// Collects WARN events logged by one daemon module, as `name=value;` fields.
-struct WarnCapture {
-    logs: Arc<std::sync::Mutex<Vec<String>>>,
-    module: &'static str,
-}
-
-impl tracing::Subscriber for WarnCapture {
-    fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
-        true
-    }
-    fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
-        tracing::span::Id::from_u64(1)
-    }
-    fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
-    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
-    fn event(&self, event: &tracing::Event<'_>) {
-        struct Fields(String);
-        impl tracing::field::Visit for Fields {
-            fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
-                self.0.push_str(&format!("{}={value:?};", field.name()));
-            }
-        }
-        if *event.metadata().level() == tracing::Level::WARN
-            && event
-                .metadata()
-                .module_path()
-                .is_some_and(|path| path.ends_with(self.module))
-        {
-            let mut fields = Fields(String::new());
-            event.record(&mut fields);
-            self.logs.lock().unwrap().push(fields.0);
-        }
-    }
-    fn enter(&self, _: &tracing::span::Id) {}
-    fn exit(&self, _: &tracing::span::Id) {}
+/// The fields of each warning that one daemon module logged, as `name=value;`.
+fn warnings_of(logs: &CapturedLogs, module: &str) -> Vec<String> {
+    logs.lines_of(module)
+        .iter()
+        .filter(|line| line.level == tracing::Level::WARN)
+        .map(|line| line.fields_text())
+        .collect()
 }
 
 type Published = Arc<std::sync::Mutex<Vec<Option<Vec<String>>>>>;
@@ -919,24 +859,23 @@ async fn roster_learns_self_once_and_warns_once_without_overwriting() {
     use claustrum_daemon::test_access::federation::sharing::{
         run_with_retry_timing_for_test, RetryTimingForTest,
     };
-    use tracing::instrument::WithSubscriber;
 
     let own = "fed-computer:72cd6e8422c407fb6d098690f1130b7d";
     let first = json!({"devices": [], "self": {"static_public_key_hex": "01".repeat(32)}});
     let other = json!({"devices": [], "self": {"static_public_key_hex": "02".repeat(32)}});
     let rig = Rig::new("sharing-learn-self", first).await;
-    let warnings = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let logs = CapturedLogs::new();
     let store = &rig.home.store;
     let before = store.read_audit(None).unwrap();
     assert_eq!(store.federation_self_member().unwrap(), None);
 
     let (timing, mut retries) = tokio::sync::mpsc::unbounded_channel();
     let task = tokio::spawn(
-        run_with_retry_timing_for_test(Arc::clone(store), rig.vault.outbound.clone(), timing)
-            .with_subscriber(WarnCapture {
-                logs: Arc::clone(&warnings),
-                module: "federation::sharing",
-            }),
+        logs.follow(run_with_retry_timing_for_test(
+            Arc::clone(store),
+            rig.vault.outbound.clone(),
+            timing,
+        )),
     );
     wait_until(|| rig.callosum.saw_method(WATCH)).await;
     assert_eq!(
@@ -967,7 +906,7 @@ async fn roster_learns_self_once_and_warns_once_without_overwriting() {
     );
     assert_eq!(store.read_audit(None).unwrap(), learned);
     assert_eq!(
-        *warnings.lock().unwrap(),
+        warnings_of(&logs, "federation::sharing"),
         ["message=Callosum self member differs from the vault setting; keeping the stored member;"]
     );
 }
@@ -1021,22 +960,17 @@ async fn paired_device_read_warning(reply: Reply) -> String {
     use claustrum_daemon::test_access::federation::sharing::{
         run_with_retry_timing_for_test, RetryTimingForTest,
     };
-    use tracing::instrument::WithSubscriber;
 
-    let warnings = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let logs = CapturedLogs::new();
     let rig = Rig::new("sharing-refused-read", snapshot("all_classes")).await;
     rig.callosum.answer(TARGET_MODULE, READ, reply);
     let (timing, mut retries) = tokio::sync::mpsc::unbounded_channel();
     let task = tokio::spawn(
-        run_with_retry_timing_for_test(
+        logs.follow(run_with_retry_timing_for_test(
             Arc::clone(&rig.home.store),
             rig.vault.outbound.clone(),
             timing,
-        )
-        .with_subscriber(WarnCapture {
-            logs: Arc::clone(&warnings),
-            module: "federation::sharing",
-        }),
+        )),
     );
     assert!(matches!(
         wait_for_signal(retries.recv()).await,
@@ -1046,7 +980,7 @@ async fn paired_device_read_warning(reply: Reply) -> String {
     assert!(wait_for_signal(task).await.unwrap_err().is_cancelled());
     assert_eq!(method_count(&rig, READ), 1);
     assert_eq!(method_count(&rig, WATCH), 0);
-    let warnings = warnings.lock().unwrap();
+    let warnings = warnings_of(&logs, "federation::sharing");
     assert_eq!(warnings.len(), 1, "{warnings:?}");
     warnings[0].clone()
 }
@@ -1088,9 +1022,8 @@ async fn a_refused_watch_backs_off_and_warns_once_with_its_code() {
         run_with_retry_timing_for_test, RetryTimingForTest,
     };
     use std::time::Duration;
-    use tracing::instrument::WithSubscriber;
 
-    let warnings = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let logs = CapturedLogs::new();
     let rig = Rig::new("sharing-refused-watch", snapshot("all_classes")).await;
     rig.callosum.answer(
         TARGET_MODULE,
@@ -1102,15 +1035,11 @@ async fn a_refused_watch_backs_off_and_warns_once_with_its_code() {
     );
     let (timing, mut retries) = tokio::sync::mpsc::unbounded_channel();
     let task = tokio::spawn(
-        run_with_retry_timing_for_test(
+        logs.follow(run_with_retry_timing_for_test(
             Arc::clone(&rig.home.store),
             rig.vault.outbound.clone(),
             timing,
-        )
-        .with_subscriber(WarnCapture {
-            logs: Arc::clone(&warnings),
-            module: "federation::sharing",
-        }),
+        )),
     );
     let mut gaps = Vec::new();
     for round in 1..=5 {
@@ -1140,7 +1069,7 @@ async fn a_refused_watch_backs_off_and_warns_once_with_its_code() {
     task.abort();
     assert!(wait_for_signal(task).await.unwrap_err().is_cancelled());
     // Repeating the same refusal does not log one WARN per round.
-    let warnings = warnings.lock().unwrap();
+    let warnings = warnings_of(&logs, "federation::sharing");
     assert_eq!(warnings.len(), 1, "{warnings:?}");
     assert!(warnings[0].contains("fed_not_ready"), "{warnings:?}");
 }
@@ -1287,11 +1216,9 @@ async fn a_roster_reaches_hub_workers_only_after_it_validates_and_its_grants_com
 #[tokio::test]
 async fn login_sharing_apply_failures_warn_once_per_error_and_recover() {
     use claustrum_daemon::test_access::federation::login_sharing::ConfigPoll;
-    let warnings = Arc::new(std::sync::Mutex::new(Vec::new()));
-    let _capture = tracing::subscriber::set_default(WarnCapture {
-        logs: Arc::clone(&warnings),
-        module: "federation::login_sharing",
-    });
+    let logs = CapturedLogs::new();
+    let _capture = logs.on_this_thread();
+    let warnings = || warnings_of(&logs, "federation::login_sharing");
     let rig = Rig::new("login-sharing-apply-failure", snapshot("empty")).await;
     rig.home
         .store
@@ -1305,14 +1232,11 @@ async fn login_sharing_apply_failures_warn_once_per_error_and_recover() {
     for _ in 0..3 {
         assert!(poll.poll_logged().await.is_err());
     }
-    {
-        let warnings = warnings.lock().unwrap();
-        assert_eq!(warnings.len(), 1, "{warnings:?}");
-    }
+    assert_eq!(warnings().len(), 1, "{:?}", warnings());
     conn.execute_batch("DROP TRIGGER fail_audit").unwrap();
     poll.poll_logged().await.unwrap();
     assert!(rig.home.store.login_sharing().unwrap());
-    assert_eq!(warnings.lock().unwrap().len(), 1);
+    assert_eq!(warnings().len(), 1);
 }
 
 #[tokio::test]

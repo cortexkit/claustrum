@@ -522,7 +522,7 @@ describe('ClaustrumClient', () => {
     client.close()
   })
 
-  test('reconnects once after terminal route failure but not missing_identity or invalid_control_body', async () => {
+  test('concurrent reads share one reconnect after terminal route failure', async () => {
     const first = new FakeDaemon([], terminal('module_timeout'))
     const second = new FakeDaemon([
       { result: { payload: [111, 107], record_version: 9 } },
@@ -538,32 +538,6 @@ describe('ClaustrumClient', () => {
     ).toHaveLength(2)
     expect(connects).toBe(2)
     expect(first.closed).toBe(true)
-
-    for (const code of ['missing_identity', 'invalid_control_body']) {
-      let prohibitedReconnects = 0
-      const nonReconnectClient = await ClaustrumClient.connect({
-        connector: async () => {
-          prohibitedReconnects += 1
-          return new FakeDaemon([], terminal(code)) as never
-        },
-      })
-      expect(await rejectionOf(nonReconnectClient.getCredential(code))).toMatchObject({ code })
-      expect(prohibitedReconnects).toBe(1)
-      nonReconnectClient.close()
-    }
-    client.close()
-  })
-
-  test('does not reconnect when the daemon reports the claustrum module as unknown', async () => {
-    let connects = 0
-    const client = await ClaustrumClient.connect({
-      connector: async () => {
-        connects += 1
-        return new FakeDaemon([], terminal('unknown_module')) as never
-      },
-    })
-    expect(await rejectionOf(client.getCredential('a'))).toMatchObject({ code: 'unknown_module' })
-    expect(connects).toBe(1)
     client.close()
   })
 

@@ -28,6 +28,7 @@ impl Fixture {
         std::fs::create_dir_all(&root).unwrap();
         let fixture = Self(root);
         fixture.success(&["bootstrap"]);
+        credentials_core::test_support::write_ready_store(&fixture.0.join("vault"));
         fixture
     }
 

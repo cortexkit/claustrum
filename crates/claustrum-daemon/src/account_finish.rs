@@ -40,6 +40,9 @@ const FAILURE_WAITS: [Duration; 3] = [
     Duration::from_secs(20 * 60),
     Duration::from_secs(60 * 60),
 ];
+/// When the file changed while the step ended a request, the step looks again at once. If the
+/// same happens then, these are the waits before the next looks. The last one repeats.
+const CHANGED_WAITS: [Duration; 3] = FAILURE_WAITS;
 /// How long after the announced time the service is asked: its clock may be a bit behind.
 const BY_ITSELF_MARGIN_MS: i64 = 60 * 1000;
 
@@ -259,6 +262,8 @@ struct Watch<S, C> {
     /// By the computer's clock, when the request was new.
     since_ms: Option<i64>,
     due: Due,
+    /// Runs in a row that ended a request and left a changed file behind.
+    changed: usize,
     /// Answers in a row that said unfinished.
     unfinished: usize,
     /// Answers in a row that said unreachable or failed.
@@ -277,6 +282,7 @@ impl<S: Step, C: Fn() -> i64 + Send> Watch<S, C> {
             seen: None,
             since_ms: None,
             due: Due::default(),
+            changed: 0,
             unfinished: 0,
             failures: 0,
             logged: None,
@@ -311,21 +317,37 @@ impl<S: Step, C: Fn() -> i64 + Send> Watch<S, C> {
             return;
         };
         self.note(&outcome, started_ms);
-        // The step itself may write the file, and that is no new request. It can't be the
-        // work of a `ck account login` that a person runs meanwhile: beside one, the step
-        // answers `busy` and is asked again anyway.
+        // The step itself may write the file, and that is no new request. But after an
+        // answer that ends a request, the file can also hold a new one that the step didn't
+        // see: `ck account login` can write it just after the step let go of the old one.
+        // Nothing tells the two apart without reading the file, so the step looks again: at
+        // once the first time, and then less and less often, down to once an hour. A new
+        // request can also come during such a look, so there is always a next one. A step
+        // that always writes the file is never at rest, but it doesn't run often either.
         if let Ok(modified) = self::modified(&self.request) {
+            if self.due.never() && modified.is_some() && modified != self.seen {
+                let wait = match self.changed {
+                    0 => Duration::ZERO,
+                    before => CHANGED_WAITS[(before - 1).min(CHANGED_WAITS.len() - 1)],
+                };
+                self.changed += 1;
+                self.since_ms = modified.map(epoch_ms);
+                self.due.at = Some(Instant::now() + wait);
+            } else {
+                self.changed = 0;
+            }
             self.seen = modified;
         }
     }
 
     /// The file appeared, changed or went away.
     fn start_over(&mut self, modified: Option<SystemTime>) {
-        // A finished, cancelled or missing request isn't asked for again, so a file that
-        // changes after such an answer holds another request, whose state is logged anew.
+        // A finished, cancelled or missing request isn't asked for again, except to look at a
+        // file that changed meanwhile. So a file that changes after such an answer holds
+        // another request, whose state is logged anew.
         // Otherwise the same state isn't logged again: a `ck account` that is too old for
         // this step gives one line and not one for each request.
-        if self.seen.is_some() && self.due.never() {
+        if self.seen.is_some() && (self.due.never() || self.changed > 0) {
             self.logged = None;
         }
         self.seen = modified;
@@ -334,6 +356,7 @@ impl<S: Step, C: Fn() -> i64 + Send> Watch<S, C> {
             at: modified.map(|_| Instant::now()),
             wall_ms: None,
         };
+        self.changed = 0;
         self.unfinished = 0;
         self.failures = 0;
     }

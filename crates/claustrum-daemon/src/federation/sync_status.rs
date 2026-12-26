@@ -9,6 +9,7 @@ use std::{
 
 use credentials_core::store::EncryptedStore;
 
+#[derive(Clone, Copy)]
 pub(crate) enum HealthNotice {
     Degraded(&'static str),
     WaitingForKey,

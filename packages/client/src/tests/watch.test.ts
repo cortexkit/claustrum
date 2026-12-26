@@ -1,6 +1,6 @@
 import { expect, test } from 'bun:test'
 import { readFileSync } from 'node:fs'
-import { ClaustrumClient, ClaustrumCredentialError, ScopedWatchError, type ScopedWatchNotice } from '../index'
+import { ClaustrumClient, ClaustrumCredentialError, ScopedWatchError, scopedWatchNext, type ScopedWatchNotice, type ScopedWatchOutcome } from '../index'
 import { decodeScopedWatchNotice } from '../watch'
 import { rejectionOf } from './settle'
 
@@ -10,9 +10,11 @@ const samples: string[] = fixture.operations.find((op: { op: string }) => op.op 
 const encode = (value: unknown) => new TextEncoder().encode(JSON.stringify(value))
 const notice = (seq = 1, epoch = 'epoch-a'): ScopedWatchNotice => ({ kind: 'changed', epoch, seq, view: 'view', keys: 'keys' })
 const refusal = { result: { error: { code: 'not_found', class: 'permanent' } } }
+const pending = { result: { error: { code: 'grant_revocations_pending', class: 'transient' } } }
+const goodList = { result: { credentials: [], view: 'view' } }
 type WatchFailure = { kind: 'error' | 'route_dead'; code: string; message: string; detail?: unknown }
-type WatchEnd = WatchFailure | { kind: 'stream_end' | 'cancelled' }
-type Script = { notices: Uint8Array[]; failure?: WatchFailure; hold?: boolean }
+type WatchEnd = WatchFailure | { kind: 'stream_end' | 'cancelled' } | { kind: 'response'; body: Uint8Array }
+type Script = { notices: Uint8Array[]; failure?: WatchFailure; hold?: boolean; reply?: unknown }
 
 function isReadRequest(body: unknown): boolean {
   if (body === null || typeof body !== 'object' || Array.isArray(body)) return false
@@ -29,7 +31,9 @@ class WatchDaemon {
   cancels = 0
   routesClosed = 0
   scripts: Script[] = []
-  reply: unknown = { result: { credentials: [], view: 'view' } }
+  reply: unknown = goodList
+  /** Replies for the next list reads, before `reply` is used again. */
+  replies: unknown[] = []
   async routeOpen(...args: unknown[]) { this.opens.push(args); return { channel: this.opens.length, epoch: 1 } }
   subscribe(_route: unknown, body: unknown, onEvent: (bytes: Uint8Array) => void) {
     this.requests.push(body)
@@ -50,6 +54,7 @@ class WatchDaemon {
         }
         for (const bytes of script.notices) onEvent(bytes)
         if (script.failure) fail(script.failure)
+        else if (script.reply !== undefined) { end({ kind: 'response', body: encode(script.reply) }); yes() }
         else if (!script.hold) { end({ kind: 'stream_end' }); yes() }
       })
     })
@@ -60,7 +65,7 @@ class WatchDaemon {
     if (!isReadRequest({ method: args[1], params: args[2] })) {
       throw Object.assign(new Error('request body not decodable'), { code: 'invalid_request' })
     }
-    return this.reply
+    return this.replies.length > 0 ? this.replies.shift() : this.reply
   }
   async closeRoute() { this.routesClosed++ }
   close() {}
@@ -202,6 +207,32 @@ test('watch immediate refusal confirms listScoped once and never reopens', async
   expect(daemon.opens).toHaveLength(1)
 })
 
+test('watch confirms with the enrollment it was opened with after the caller changed its options', async () => {
+  const daemon = new WatchDaemon(); daemon.scripts = [{ notices: [] }]
+  const options = { enrollmentToken: 'first' }
+  const watch = (await clientWith(daemon)).watchScoped(() => {}, options)
+  options.enrollmentToken = 'second'
+  expect(await watch.closed).toEqual({ kind: 'not_accepting' })
+  expect(daemon.requests).toEqual([{ method: 'auth.watch_scoped', params: { enrollment_token: 'first' } }])
+  expect(daemon.reads.map((read) => read[2])).toEqual([{ enrollment_token: 'first' }])
+})
+
+test('watch reads an enrollment token from a class getter once and uses it for both requests', async () => {
+  const daemon = new WatchDaemon(); daemon.scripts = [{ notices: [] }]
+  class Options {
+    token = 'first'
+    reads = 0
+    get enrollmentToken(): string { this.reads++; return this.token }
+  }
+  const options = new Options()
+  const watch = (await clientWith(daemon)).watchScoped(() => {}, options)
+  options.token = 'second'
+  expect(await watch.closed).toEqual({ kind: 'not_accepting' })
+  expect(options.reads).toBe(1)
+  expect(daemon.requests).toEqual([{ method: 'auth.watch_scoped', params: { enrollment_token: 'first' } }])
+  expect(daemon.reads.map((read) => read[2])).toEqual([{ enrollment_token: 'first' }])
+})
+
 test('watch mid-stream revocation is terminal after the caller reopens once', async () => {
   const daemon = new WatchDaemon(); daemon.reply = refusal
   daemon.scripts = [{ notices: [encode(notice())] }, { notices: [] }]
@@ -212,6 +243,66 @@ test('watch mid-stream revocation is terminal after the caller reopens once', as
   expect(final).toMatchObject({ kind: 'refused', error: { code: 'not_found' } })
   expect(daemon.opens).toHaveLength(2)
   expect(daemon.reads).toHaveLength(1)
+})
+
+/** A caller's loop: opens one watch per script for as long as `scopedWatchNext` says so. */
+async function follow(daemon: WatchDaemon) {
+  const client = await clientWith(daemon)
+  const outcomes: ScopedWatchOutcome[] = []
+  let notices = 0, pauses = 0, stopped = false
+  try {
+    while (daemon.scripts.length > 0 && !stopped) {
+      const outcome = await client.watchScoped(() => { notices++ }).closed
+      outcomes.push(outcome)
+      const next = scopedWatchNext(outcome)
+      if (next === 'reopen_after_pause') pauses++
+      else if (next !== 'reopen' && next !== 'reconnect') stopped = true
+    }
+  } finally { client.close() }
+  return { outcomes, seen: { opened: daemon.requests.length, notices, pauses, stopped, listReads: daemon.reads.length } }
+}
+
+test('watch opens again after a passing refusal, from the final reply or the confirming list', async () => {
+  const daemon = new WatchDaemon()
+  daemon.scripts = [{ notices: [], reply: pending }, { notices: [] }, { notices: [encode(notice())] }]
+  daemon.replies = [pending]
+  const { outcomes, seen } = await follow(daemon)
+  expect(seen).toEqual({ opened: 3, notices: 1, pauses: 2, stopped: false, listReads: 1 })
+  const refused = { kind: 'refused', error: { code: 'grant_revocations_pending', class: 'transient' } }
+  expect(outcomes).toMatchObject([refused, refused, { kind: 'ended' }])
+})
+
+test('watch opens nothing again after a final refusal that follows a notice', async () => {
+  const daemon = new WatchDaemon()
+  daemon.scripts = [{ notices: [encode(notice())], reply: refusal }, { notices: [encode(notice())] }]
+  const { outcomes, seen } = await follow(daemon)
+  expect(seen).toEqual({ opened: 1, notices: 1, pauses: 0, stopped: true, listReads: 0 })
+  expect(outcomes).toMatchObject([{ kind: 'refused', error: { code: 'not_found', class: 'permanent' } }])
+})
+
+test('watch opens again after a vault without room, which answers the list', async () => {
+  const daemon = new WatchDaemon()
+  daemon.scripts = [{ notices: [], reply: refusal }, { notices: [encode(notice())] }]
+  const { outcomes, seen } = await follow(daemon)
+  expect(seen).toEqual({ opened: 2, notices: 1, pauses: 1, stopped: false, listReads: 1 })
+  expect(outcomes).toEqual([{ kind: 'not_accepting' }, { kind: 'ended' }])
+})
+
+test('watch treats a final reply without a refusal like an ending without a reason', async () => {
+  for (const reply of [null, { result: { ok: true } }, { result: { error: { class: 'permanent' } } }]) {
+    const daemon = new WatchDaemon(); daemon.scripts = [{ notices: [], reply }]
+    expect((await follow(daemon)).outcomes).toEqual([{ kind: 'not_accepting' }])
+    expect(daemon.reads).toHaveLength(1)
+  }
+})
+
+test('scopedWatchNext judges a refusal by its class and names every other ending', () => {
+  const refused = (errorClass: ClaustrumCredentialError['class']): ScopedWatchOutcome =>
+    ({ kind: 'refused', error: new ClaustrumCredentialError('any_code', errorClass, 'retry') })
+  expect(([refused('transient'), refused('permanent'), refused('auth_required'), refused('context_overflow'),
+    { kind: 'ended' }, { kind: 'not_accepting' }, { kind: 'transport_lost', error: null },
+    { kind: 'unsupported' }, { kind: 'stopped' }] as ScopedWatchOutcome[]).map(scopedWatchNext)).toEqual([
+    'reopen_after_pause', 'stop', 'stop', 'stop', 'reopen', 'reopen_after_pause', 'reconnect', 'poll', 'stop'])
 })
 
 test('watch draining zero-notice close reports not_accepting after one successful list', async () => {

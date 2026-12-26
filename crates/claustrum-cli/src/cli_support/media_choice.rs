@@ -121,17 +121,25 @@ impl MediaChoice {
         ))
     }
 
+    /// Whether voice and media may use the new key, or `None` when its default groups
+    /// decide. No answer counts as no.
+    pub(super) fn answer(&self) -> Option<bool> {
+        match self {
+            Self::Unasked => None,
+            Self::ProviderPick => Some(true),
+            Self::Unanswered => Some(false),
+            Self::Answered(answer) => Some(*answer),
+        }
+    }
+
     pub(super) fn create_op(
         &self,
         id: &str,
         record: VaultRecord,
         audit_op: AdminAuditOp,
     ) -> AdminOpBody {
-        let media = match self {
-            Self::Unasked => return store_op(id, record, audit_op, StoreMode::Create),
-            Self::ProviderPick => true,
-            Self::Unanswered => false,
-            Self::Answered(answer) => *answer,
+        let Some(media) = self.answer() else {
+            return store_op(id, record, audit_op, StoreMode::Create);
         };
         AdminOpBody::StoreWithMediaChoice {
             this_computer_only: None,

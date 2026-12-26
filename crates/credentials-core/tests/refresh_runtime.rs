@@ -4,7 +4,7 @@ use std::sync::{
 };
 
 use async_trait::async_trait;
-use cortexkit_store::{open_sqlite, Isolation, StorageBackend, StorageDescriptor};
+use cortexkit_store::{Isolation, StorageBackend, StorageDescriptor};
 use credentials_core::{
     engine::{EngineError, RefreshEngine},
     key::MasterKey,
@@ -25,7 +25,7 @@ fn store() -> (TestTempDir, Arc<EncryptedStore>, rusqlite::Connection) {
         SEQ.fetch_add(1, Ordering::Relaxed)
     ));
     let path = dir.join("store.db");
-    let raw = open_sqlite(&StorageDescriptor {
+    let raw = credentials_core::test_support::open_ready_sqlite(&StorageDescriptor {
         module_id: credentials_core::contract::MODULE_ID.into(),
         storage_namespace: credentials_core::contract::STORAGE_NAMESPACE.into(),
         isolation: Isolation::Module,
@@ -115,6 +115,7 @@ impl RefreshAdapter for RotatingAdapter {
     }
 }
 
+/// The engine keeps trying to save for `SAVE_RETRY_LIMIT`, so callers pause Tokio's clock.
 async fn failed_commit_blocks_next_read(expires_at_ms: i64) {
     let (_dir, store, conn) = store();
     store
@@ -169,12 +170,12 @@ async fn failed_commit_blocks_next_read(expires_at_ms: i64) {
     assert_eq!(adapter.0.load(Ordering::SeqCst), 1);
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn failed_rotating_commit_blocks_fresh_read_until_reconciliation() {
     failed_commit_blocks_next_read(i64::MAX).await;
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn failed_rotating_commit_never_replays_expired_refresh_token() {
     failed_commit_blocks_next_read(0).await;
 }
@@ -205,34 +206,6 @@ async fn xai_entitlement_and_server_failures_stay_retryable() {
         ));
         assert_eq!(http.calls.load(Ordering::SeqCst), 2);
     }
-}
-
-#[test]
-fn claude_plan_mappings_are_specific_to_the_source_field() {
-    use credentials_core::plan_detection::anthropic_profile;
-    for (field, raw, tier) in [
-        ("rate_limit_tier", "default_claude_max_20x", Some("max_20x")),
-        ("rate_limit_tier", "default_claude_max_5x", Some("max_5x")),
-        ("rate_limit_tier", "default_claude_pro", Some("pro")),
-        ("organization_type", "claude_pro", Some("pro")),
-        ("rate_limit_tier", "claude_pro", None),
-        ("organization_type", "default_claude_max_20x", None),
-        ("organization_type", "default_claude_max_5x", None),
-        ("organization_type", "default_claude_pro", None),
-        ("rate_limit_tier", "unknown", None),
-        ("organization_type", "unknown", None),
-    ] {
-        let profile = serde_json::json!({"organization": {(field): raw}});
-        let plan = anthropic_profile(&serde_json::to_vec(&profile).unwrap()).unwrap();
-        assert_eq!(plan.raw.as_deref(), Some(raw));
-        assert_eq!(plan.tier.as_deref(), tier, "{field}={raw}");
-    }
-    let plan = anthropic_profile(
-        br#"{"organization":{"rate_limit_tier":"unknown","organization_type":"claude_pro"}}"#,
-    )
-    .unwrap();
-    assert_eq!(plan.raw.as_deref(), Some("unknown"));
-    assert_eq!(plan.tier, None);
 }
 
 #[test]

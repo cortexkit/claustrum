@@ -649,6 +649,96 @@ fn slack_cli_samples_and_offline_client_reuse() {
 }
 
 #[test]
+fn own_client_sign_in_that_loses_its_id_in_the_browser_says_how_to_replace_the_winner() {
+    use credentials_core::record::{CredentialKind, VaultRecord};
+    use credentials_core::{google_workspace as workspace, slack};
+
+    let inputs: Inputs = serde_json::from_str(INPUTS).unwrap();
+    let slack_reply = json!({"method":"POST", "url":slack::TOKEN_URL, "status":200, "body":{
+        "ok":true, "access_token":"fixture-access", "token_type":"Bearer", "scope":"search:read",
+        "user_id":"UFIXTURE", "app_id":"AFIXTURE", "team":{"id":"TFIXTURE","name":"Example Workspace"},
+        "enterprise":null, "is_enterprise_install":false}});
+    let workspace_replies = vec![
+        json!({"method":"POST", "url":workspace::TOKEN_URL, "status":200, "body":{
+            "access_token":"fixture-access", "refresh_token":"fixture-refresh",
+            "scope":"openid email"}}),
+        json!({"method":"GET", "url":workspace::USERINFO_URL, "status":200, "body":{
+            "sub":"fixture-subject", "email":"fixture@example.test", "email_verified":true}}),
+    ];
+    for (provider, id, authorize_url, scopes, replies) in [
+        (
+            workspace::PROVIDER,
+            workspace::DEFAULT_ID,
+            workspace::AUTHORIZE_URL,
+            &[][..],
+            workspace_replies,
+        ),
+        (
+            slack::PROVIDER,
+            "oauth:slack:work",
+            slack::AUTHORIZE_URL,
+            &["--scope", "search:read"][..],
+            vec![slack_reply],
+        ),
+    ] {
+        for json_output in [false, true] {
+            let name = format!("own-client-collision-{provider}-{json_output}");
+            let vault = Vault::new(&name, &inputs);
+            let case = Case {
+                name,
+                provider: provider.into(),
+                id: id.into(),
+                device: false,
+                browser: None,
+                key: None,
+                account_id: None,
+                replies: replies.clone(),
+            };
+            let secret = vault.root.join("client-secret");
+            std::fs::write(&secret, "fixture-secret\n").unwrap();
+            let open = || EncryptedStore::open(vault.sqlite(), inputs.master_key()).unwrap();
+            let mut command = vault.login_command(&case, inputs.wall_ms);
+            command
+                .env_remove("CK_AUTH_TEST_LOGIN_WIRE")
+                .args(["--id", id, "--client-id", "fixture-client"])
+                .arg("--client-secret-file")
+                .arg(&secret)
+                .args(scopes);
+            if json_output {
+                command.arg("--json");
+            }
+            // The other sign-in saves the id while this one waits for the browser.
+            let output = run_pasted_callback(command, authorize_url, json_output, |state| {
+                let payload = b"winner".to_vec();
+                let winner = VaultRecord::new_static(CredentialKind::Opaque, "test", payload, None);
+                open().create(id, &winner).unwrap();
+                format!("fixture-code#{state}")
+            });
+            let stderr = String::from_utf8(output.stderr).unwrap();
+            assert_eq!(output.status.code(), Some(1), "{provider}: {stderr}");
+            assert!(
+                stderr.ends_with(&format!(
+                    "error: '{id}' already holds a credential. To replace it, pass --replace \
+                     (keeps its handles).\n"
+                )),
+                "{provider}: {stderr}"
+            );
+            if json_output {
+                // Scripts still get the code of the store's own refusal.
+                assert_eq!(
+                    serde_json::from_slice::<Value>(&output.stdout).unwrap(),
+                    json!({"error":{"code":"store_error", "class":"transient"}}),
+                    "{provider}"
+                );
+            }
+            let kept = open().get(id).unwrap();
+            assert_eq!(kept.record_version, 1);
+            assert!(kept.payload.expose() == b"winner");
+        }
+    }
+}
+
+#[test]
 fn cli_hosted_mcp_sign_in_saves_public_and_confidential_profiles_without_printing_secrets() {
     let inputs: Inputs = serde_json::from_str(INPUTS).unwrap();
     let inert_secret = "cli-inert-mcp-client-secret-marker";
@@ -743,15 +833,24 @@ fn cli_hosted_mcp_sign_in_saves_public_and_confidential_profiles_without_printin
 #[test]
 fn legacy_login_oracle_matches_durable_cli_outputs() {
     let inputs: Inputs = serde_json::from_str(INPUTS).unwrap();
-    let mut actual = Map::new();
-    for case in &inputs.cases {
-        assert!(case
-            .replies
+    // Each device sign-in really waits 5 s before it asks again, so the cases run at once.
+    let actual: Map<String, Value> = std::thread::scope(|scope| {
+        let runs: Vec<_> = inputs
+            .cases
             .iter()
-            .all(|reply| reply["body"].get("expires_in").is_none()));
-        let projection = Vault::new(&case.name, &inputs).capture(case, inputs.wall_ms);
-        assert!(actual.insert(case.name.clone(), projection).is_none());
-    }
+            .map(|case| {
+                assert!(case
+                    .replies
+                    .iter()
+                    .all(|reply| reply["body"].get("expires_in").is_none()));
+                let vault = Vault::new(&case.name, &inputs);
+                let wall_ms = inputs.wall_ms;
+                scope.spawn(move || (case.name.clone(), vault.capture(case, wall_ms)))
+            })
+            .collect();
+        runs.into_iter().map(|run| run.join().unwrap()).collect()
+    });
+    assert_eq!(actual.len(), inputs.cases.len());
     let expected: Map<String, Value> = serde_json::from_str(EXPECTED).unwrap();
     assert_eq!(actual.len(), expected.len());
     for (name, projection) in actual {

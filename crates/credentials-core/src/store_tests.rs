@@ -1037,16 +1037,20 @@ fn migration_enables_full_sync_for_commits_and_checkpoints() {
         .unwrap();
 }
 
-/// Without this, a full test run on a Mac stalls the disk for every other program.
-#[cfg(target_vendor = "apple")]
+/// Without this, tests spend most of their time waiting for the disk, and a full test run
+/// on a Mac stalls it for every other program.
 #[test]
-fn test_stores_do_not_flush_the_drive() {
+fn test_stores_do_not_wait_for_the_drive() {
     let (_dir, store) = tmp_store(0x58);
-    let flush: i64 = store
-        .store
-        .with_conn(|conn| conn.pragma_query_value(None, "fullfsync", |row| row.get(0)))
-        .unwrap();
-    assert_eq!(flush, 0);
+    let read = |pragma| {
+        store
+            .store
+            .with_conn(|conn| conn.pragma_query_value(None, pragma, |row| row.get::<_, i64>(0)))
+            .unwrap()
+    };
+    assert_eq!(read("synchronous"), 0);
+    #[cfg(target_vendor = "apple")]
+    assert_eq!(read("fullfsync"), 0);
 }
 
 #[test]
@@ -5469,6 +5473,59 @@ fn auth_events_merge_200_consecutive_failures_without_evicting_an_older_event() 
 }
 
 #[test]
+fn auth_events_by_last_seen_put_a_repeated_old_row_first() {
+    let (root, store) = tmp_store(64);
+    let path = root.join("store.db");
+    let failed = |id: &str, now: i64| {
+        store
+            .fenced_write(|tx| {
+                audit_store::append_secret_auth_event_at_tx(
+                    tx,
+                    id,
+                    &AuthObservation {
+                        kind: AuthEventKind::RefreshFailed.as_str(),
+                        provider_status: Some(503),
+                        detail: Some("status"),
+                        reporter_source: None,
+                        principal: None,
+                    },
+                    Some(1),
+                    false,
+                    now,
+                )
+            })
+            .unwrap()
+    };
+    let ids = |events: Vec<AuthEvent>| -> Vec<_> {
+        events
+            .into_iter()
+            .map(|event| (event.credential_id, event.repeat_count))
+            .collect()
+    };
+    failed("a", 1_000);
+    failed("b", 2_000);
+    failed("a", 3_000);
+    let newest = read_auth_events_by_last_seen_read_only(&path, 1).unwrap();
+    assert_eq!((newest[0].ts_ms, newest[0].last_seen_ms), (1_000, 3_000));
+    assert_eq!(ids(newest), [("a".to_owned(), 2)]);
+    // The other readers keep the order of insertion.
+    assert_eq!(
+        ids(read_auth_events_read_only(&path, 1).unwrap()),
+        [("b".to_owned(), 1)]
+    );
+    assert_eq!(
+        ids(store.recent_auth_events(1).unwrap()),
+        [("b".to_owned(), 1)]
+    );
+    // Of two rows seen at the same time, the one inserted later comes first.
+    failed("c", 3_000);
+    assert_eq!(
+        ids(read_auth_events_by_last_seen_read_only(&path, 2).unwrap()),
+        [("c".to_owned(), 1), ("a".to_owned(), 2)]
+    );
+}
+
+#[test]
 fn auth_events_merge_only_consecutive_identical_rows() {
     let (_root, store) = tmp_store(64);
     for status in [401, 403, 401, 403, 403, 401] {
@@ -5542,6 +5599,12 @@ fn auth_events_migration_backfills_repeats_and_still_refuses_a_newer_store() {
         .map(|e| (e.repeat_count, e.ts_ms, e.last_seen_ms))
         .collect();
     assert_eq!(legacy, [(1, 456, 456), (1, 123, 123)]);
+    let by_last_seen: Vec<_> = read_auth_events_by_last_seen_read_only(&path, 5)
+        .unwrap()
+        .iter()
+        .map(|e| e.last_seen_ms)
+        .collect();
+    assert_eq!(by_last_seen, [456, 123]);
     EncryptedStore::migrate(&store).unwrap();
     let rows = store
         .with_conn(|c| {
@@ -5854,6 +5917,10 @@ fn workspace_login_transaction_checks_newer_scope_grant_and_keeps_refresh_token(
     assert_eq!(store.read_audit(None).unwrap(), audit);
 }
 
+/// The newest migration step, written down once for every test of this store. It is not
+/// derived from the migration list: each new step must change it by hand.
+pub(super) const EXPECTED_LATEST_SCHEMA: u32 = 93;
+
 /// PINS THE LITERAL, deliberately, so adding a migration REDDENS rather than
 /// silently changing what this binary declares to the supervisor.
 ///
@@ -5865,7 +5932,7 @@ fn workspace_login_transaction_checks_newer_scope_grant_and_keeps_refresh_token(
 fn the_newest_migration_version_is_pinned_because_the_manifest_declares_it() {
     assert_eq!(
         newest_migration_version(),
-        91,
+        EXPECTED_LATEST_SCHEMA,
         "the newest migration changed. This value is DECLARED in the module manifest \
              as store_schema_version, so a supervisor comparing declared-against-actual \
              sees it. Update the literal, and note the manifest consequence."

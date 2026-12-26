@@ -829,6 +829,40 @@ async fn agent_move_import_and_cross_agent_conversion_exclude_one_another_until_
     assert!(!target.github_app_creation_check(OTHER_AGENT).unwrap());
 }
 
+#[tokio::test]
+async fn a_caller_that_may_not_move_agent_data_changes_nothing() {
+    let (surface, admin, store, _db, _root) = crate::tests::scoped_rig_with_db(158);
+    store
+        .seed_agent_move_epoch_for_tests(fixtures::BOX)
+        .unwrap();
+    let before = store.audit_tip().unwrap();
+    let body = json!({"method": Op::Release.method(), "params": move_params(&[fixtures::AGENT])});
+    for (admitted, refused) in [(false, true), (true, false)] {
+        let frame = Frame::build_with_version(
+            subc_protocol::PROTOCOL_VERSION,
+            FrameType::Request,
+            crate::control_flags(),
+            2,
+            1,
+            7,
+            serde_json::to_vec(&body).unwrap(),
+        )
+        .unwrap();
+        let (writer, mut replies) = mpsc::channel(1);
+        serve(frame, writer, surface.clone(), admin.clone(), admitted)
+            .await
+            .unwrap();
+        let reply = replies.recv().await.unwrap();
+        let code = serde_json::from_slice::<Value>(&reply.body).unwrap()["code"].clone();
+        // The admitted caller gets past the gate, whatever the vault then answers.
+        assert_eq!(code == "caller_forbidden", refused, "{admitted}: {code}");
+        if refused {
+            assert_eq!(reply.header.ty, FrameType::Error);
+            assert_eq!(store.audit_tip().unwrap(), before);
+        }
+    }
+}
+
 #[test]
 fn agent_move_manifest_and_bind_limit_the_service_to_entorhinal() {
     let m = crate::manifest("claustrum", None);

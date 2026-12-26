@@ -513,7 +513,7 @@ mod daemon_tests {
             read_status, read_wrap_file, seal_export_file, seal_passkey_file, write_wrap_file,
             RecoveryChangeActor, RecoveryHealError, WrapFileFault, WrapRead,
         },
-        test_support::TestTempDir,
+        test_support::{log_capture::CapturedLogs, TestTempDir},
         RefreshEngine,
     };
     use subc_protocol::{
@@ -1872,44 +1872,22 @@ mod daemon_tests {
         restarted.assert_wrap_opens(&old);
     }
 
-    struct PruneWarning(Arc<AtomicUsize>);
-
-    impl tracing::Subscriber for PruneWarning {
-        fn enabled(&self, meta: &tracing::Metadata<'_>) -> bool {
-            meta.target() == "claustrum.recovery" && *meta.level() == tracing::Level::WARN
-        }
-
-        fn event(&self, event: &tracing::Event<'_>) {
-            if self.enabled(event.metadata()) {
-                self.0.fetch_add(1, Ordering::SeqCst);
-            }
-        }
-
-        fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
-            tracing::span::Id::from_u64(1)
-        }
-        fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
-        fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
-        fn enter(&self, _: &tracing::span::Id) {}
-        fn exit(&self, _: &tracing::span::Id) {}
-    }
-
     thread_local! {
         static PRUNE_SUBSCRIBER: RefCell<Option<tracing::dispatcher::DefaultGuard>> = const { RefCell::new(None) };
     }
 
     #[tokio::test]
     async fn prune_failure_leaves_an_obsolete_wrap_but_warns_and_returns_success() {
-        let warnings = Arc::new(AtomicUsize::new(0));
+        let logs = CapturedLogs::new();
         let mut rig = Rig::with_hooks(|_| {
-            let subscriber = tracing::Dispatch::new(PruneWarning(Arc::clone(&warnings)));
+            let logs = logs.clone();
             // The stage and status hooks delimit warning capture on the blocking commit thread.
             let mut hooks = ConfirmHooks::default();
             hooks.after_stage = Some(Box::new(move |_| {
                 PRUNE_SUBSCRIBER.with(|slot| {
                     assert!(slot
                         .borrow_mut()
-                        .replace(tracing::dispatcher::set_default(&subscriber))
+                        .replace(logs.on_this_thread())
                         .is_none());
                 })
             }));
@@ -1933,7 +1911,10 @@ mod daemon_tests {
         let audit_count = rig.audit_count();
         let call = rig.approved_import(words(&key), REPLACE).await;
         assert_success(&rig.no_prompt(call.result()).await, &id);
-        assert_eq!(warnings.load(Ordering::SeqCst), 1);
+        let warnings = logs.lines_where(|line| {
+            line.target == "claustrum.recovery" && line.level == tracing::Level::WARN
+        });
+        assert_eq!(warnings.len(), 1, "{warnings:?}");
         assert!(obsolete.is_dir());
         rig.assert_single_keep(audit_count, AuditOp::RecoveryKeyReplaced, &id);
         rig.assert_cli_status(Some(&id), false);

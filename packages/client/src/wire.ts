@@ -448,15 +448,22 @@ export class ClaustrumClient {
     return decodeScopedInventory(response, this.#logger)
   }
 
-  /** One watch on a dedicated route. Reopen/reconnect policy belongs to the caller. */
+  /**
+   * One watch on a dedicated route. It never reopens or reconnects by itself: after it has
+   * ended, `scopedWatchNext(outcome)` says what the caller does.
+   */
   watchScoped(onNotice: (notice: ScopedWatchNotice) => void, options: ScopedWatchOptions = {}): ScopedWatch {
     const client = this.#client
-    return openScopedWatch(client, this.#identity, onNotice, options, async () => {
+    // Read the token only once: a caller may change its options for the next watch, or supply the
+    // token through a getter. This watch keeps it, also for the confirming read after its end.
+    const { enrollmentToken } = options
+    const opened: ScopedWatchOptions = enrollmentToken === undefined ? {} : { enrollmentToken }
+    return openScopedWatch(client, this.#identity, onNotice, opened, async () => {
       const response = await client.call('claustrum', 'credential.list_scoped',
-        options.enrollmentToken === undefined ? {} : { enrollment_token: options.enrollmentToken },
+        enrollmentToken === undefined ? {} : { enrollment_token: enrollmentToken },
         { identity: this.#identity, consumerIdentity: null })
       return decodeScopedInventory(response, this.#logger)
-    })
+    }, this.#logger)
   }
 
   /** Request a policy-narrowed token without retrying or falling back to a broad token. */
@@ -824,7 +831,9 @@ export interface ScopedInventoryRow {
   readonly planTierObservedAtMs?: number
   /** Operator's effective start; fall back to planTierObservedAtMs when absent. */
   readonly planTierSinceMs?: number
-  /** End of a local long-lived token in Unix milliseconds, when known and visible.
+  /** End of a local login that the vault can't renew, in Unix milliseconds, when known and
+   * visible: a one-year Claude token, a Devin or DigitalOcean login, or an MCP login without a
+   * refresh token. After it, only a Claude token may still be served.
    * Values outside JavaScript's safe integer range may be rounded. */
   readonly tokenEndsAtMs?: number
   /** When a person's sign-in was last saved on the vault's computer, in Unix milliseconds.
@@ -855,6 +864,11 @@ export interface ScopedInventoryRow {
   /** Absent or unrecognised values decode as `unknown`. */
   readonly chargeBasis: 'metered_api' | 'subscription_included' | 'unknown'
   readonly chargeBasisSource: 'override' | 'plan' | 'method' | 'unknown'
+  /** The monthly free allowance of a key that is billed per use, exactly as a person entered
+   * it: a decimal `amount` and what it counts, for example `request`. The vault only keeps
+   * the setting; it doesn't count use or apply the credit. Absent when none is set, and from
+   * older vaults. */
+  readonly chargeAllowance?: { readonly amount: string; readonly unit: string }
   readonly authMethod?: 'apikey' | 'chatgpt' | 'antigravity' | 'oauth' | 'gateway'
   /**
    * Which provider protocol this credential speaks. Absent for static keys.
@@ -1052,6 +1066,15 @@ export function decodeScopedInventory(
       ? rawChargeBasis : 'unknown'
     const chargeBasisSource = rawChargeBasisSource === 'override' || rawChargeBasisSource === 'plan' || rawChargeBasisSource === 'method'
       ? rawChargeBasisSource : 'unknown'
+    const rawAllowance = row.charge_allowance ?? undefined
+    let chargeAllowance: ScopedInventoryRow['chargeAllowance']
+    if (rawAllowance !== undefined) {
+      if (!isRecord(rawAllowance) || typeof rawAllowance.amount !== 'string' || rawAllowance.amount.length === 0 ||
+        typeof rawAllowance.unit !== 'string' || rawAllowance.unit.length === 0) {
+        throw asCredentialError(response, 'invalid_response', logUnknownClass)
+      }
+      chargeAllowance = { amount: rawAllowance.amount, unit: rawAllowance.unit }
+    }
     if (
       authMethod !== undefined &&
       authMethod !== 'apikey' && authMethod !== 'chatgpt' &&
@@ -1102,6 +1125,7 @@ export function decodeScopedInventory(
       planTierSource,
       chargeBasis,
       chargeBasisSource,
+      ...(chargeAllowance === undefined ? {} : { chargeAllowance }),
       state: row.state,
       refreshAdapter: row.refresh_adapter,
       recordVersion,

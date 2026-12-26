@@ -9,6 +9,8 @@ use crate::store::{
 };
 use claustrum_providers::catalog::{AuthDescriptor, AuthScheme, PROVIDER_CATALOG};
 
+#[path = "store_flow_bound_connection_tests.rs"]
+mod bound_connection_tests;
 #[path = "store_flow_install_grant_tests.rs"]
 mod install_grant_tests;
 
@@ -518,6 +520,110 @@ fn a_saved_key_answer_dated_up_to_120_seconds_before_the_request_counts() {
     }
 }
 
+/// Each answer below is wrong in one way only, so only the condition for that can refuse it.
+/// The accepted answers beside the time limits show that nothing else is wrong with them.
+#[test]
+fn an_answer_to_a_saved_key_request_counts_once_in_time_and_for_its_own_vault() {
+    const SKEW: i64 = SECRET_ISSUE_SKEW_LIMIT_MS;
+    const END: i64 = NOW + FLOW_SECRET_PENDING_LIFETIME_LIMIT_MS;
+    let filed = |label: &str| {
+        let (root, store) = setup(&format!("single-entry-{label}"));
+        let entry = request(
+            &store,
+            &call("openai", "/apps"),
+            &provider("openai", Some("new-key")),
+        );
+        (root, store, entry)
+    };
+    let answer = |store: &EncryptedStore, entry: &Value, duration: &str, issued: i64, now: i64| {
+        let mut approval = envelope(vec![entry_item(entry)]);
+        approval.issued_at_ms = issued as u64;
+        approval.duration = duration.into();
+        let reply = submit_paired_at(store, &approval, now);
+        match reply["results"][0]["outcome"].as_str() {
+            Some("granted") => true,
+            Some("refused") => {
+                assert_eq!(reply["results"][0]["code"], "approval_invalid", "{reply}");
+                false
+            }
+            _ => panic!("{reply}"),
+        }
+    };
+    let grants = |store: &EncryptedStore| {
+        store
+            .store
+            .with_conn(|conn| {
+                conn.query_row("SELECT COUNT(*) FROM flow_entry_grants", [], |r| {
+                    r.get::<_, i64>(0)
+                })
+            })
+            .unwrap()
+    };
+
+    // The first answer uses the request up; a new one, signed a moment later, finds it used.
+    let (_root, store, entry) = filed("used");
+    assert!(answer(&store, &entry, "version", NOW, NOW));
+    store
+        .fenced_write(|tx| tx.execute("DELETE FROM flow_entry_grants", []))
+        .unwrap();
+    assert!(!answer(&store, &entry, "version", NOW + 1, NOW + 1));
+    assert_eq!(grants(&store), 0);
+
+    for (label, duration, issued, now, counts) in [
+        ("last-moment", "version", END - 1, END - 1, true),
+        ("request-over", "version", END - 1, END, false),
+        ("signed-after-the-end", "version", END, END - 1, false),
+        ("in-the-window", "version", NOW, NOW + SKEW, true),
+        ("after-the-window", "version", NOW, NOW + SKEW + 1, false),
+        ("before-the-window", "version", NOW + SKEW + 1, NOW, false),
+        ("other-duration", "permanent", NOW, NOW, false),
+    ] {
+        let (_root, store, entry) = filed(label);
+        assert_eq!(
+            answer(&store, &entry, duration, issued, now),
+            counts,
+            "{label}"
+        );
+        assert_eq!(grants(&store), i64::from(counts), "{label}");
+    }
+
+    // A request that this vault filed under another member id, or one it has no id for now.
+    for (label, sql) in [
+        (
+            "other-member",
+            "UPDATE settings SET value='fed-computer:00000000000000000000000000000022'
+              WHERE name='federation.self_member'",
+        ),
+        (
+            "no-member",
+            "DELETE FROM settings WHERE name='federation.self_member'",
+        ),
+    ] {
+        let (_root, store, entry) = filed(label);
+        let changed = store.fenced_write(|tx| tx.execute(sql, [])).unwrap();
+        assert_eq!(changed, 1, "{label}");
+        assert!(!answer(&store, &entry, "version", NOW, NOW), "{label}");
+        assert_eq!(grants(&store), 0, "{label}");
+    }
+
+    // `version` belongs to `allow` and has no end of its own. The envelope's own reading
+    // refuses any other pair, so an answer that passes the duration check always has both.
+    let other_pairs: [fn(&mut ApprovalEnvelope); 2] = [
+        |approval| approval.decision = "delete".into(),
+        |approval| approval.grant_expires_at_ms = 1,
+    ];
+    for change in other_pairs {
+        let (_root, _store, entry) = filed("envelope");
+        let mut approval = envelope(vec![entry_item(&entry)]);
+        let read = |approval: &ApprovalEnvelope| {
+            ApprovalEnvelope::parse_canonical(&approval.canonical_bytes().unwrap(), FP).err()
+        };
+        assert_eq!(read(&approval), None);
+        change(&mut approval);
+        assert_eq!(read(&approval), Some(SecretError::ApprovalInvalid));
+    }
+}
+
 /// A lone connection request takes its own path through the approval.
 #[test]
 fn single_entry_resend_is_answered_until_a_day_after_the_flow_request_expires() {
@@ -936,6 +1042,75 @@ async fn grant_revoke_barrier_flow_token_rechecks_full_candidate_count_at_commit
     assert_eq!(consumed, 0);
 }
 
+/// A token is signed outside the transaction, so its grant is checked once more before the
+/// token is handed over. Each change below happens while the token is being signed and leaves
+/// alone everything else that is checked, so only its own condition can stop the release.
+#[tokio::test]
+async fn flow_entry_release_stops_when_the_grant_or_its_key_changes_during_signing() {
+    type Change = fn(&EncryptedStore);
+    let cases: [(&str, Change, Option<EntryFlowError>); 4] = [
+        ("nothing", |_| {}, None),
+        (
+            "removals-arrive",
+            |store| store.grant_revoke_barrier().arm(),
+            Some(EntryFlowError::GrantRevocationsPending),
+        ),
+        (
+            // The approved key is marked replaced on the grant; the stored key is the same.
+            "grant-marked",
+            |store| {
+                let changed = store.fenced_write(|tx| {
+                    tx.execute("UPDATE flow_entry_grants SET replaced=1", [])
+                });
+                assert_eq!(changed.unwrap(), 1);
+            },
+            Some(EntryFlowError::CredentialReplaced),
+        ),
+        (
+            // The stored key has other bytes; its lifetime and the grant are the same.
+            "other-bytes",
+            |store| {
+                store.replace_envelope_for_test(
+                    row("appstoreconnect").default_id,
+                    record(CredentialKind::TokenKey, b"another-key"),
+                );
+            },
+            Some(EntryFlowError::CredentialReplaced),
+        ),
+    ];
+    for (label, change, refusal) in cases {
+        let (_root, store) = setup(&format!("flow-entry-signing-{label}"));
+        let store = std::sync::Arc::new(store);
+        let key = "appstoreconnect";
+        create_release_token_key(&store);
+        let approval = call(key, "/apps");
+        approve(&store, &request(&store, &approval, &provider(key, None)));
+        let use_call = release_call(&approval, key, "/apps/18");
+
+        let (changed, was_changed) = std::sync::mpsc::channel();
+        let during = std::sync::Arc::clone(&store);
+        store.before_token_commit(move || {
+            change(&during);
+            changed.send(()).unwrap();
+        });
+        let answer = store
+            .use_flow_entry(&use_call, PROVIDER_CATALOG, || NOW)
+            .await;
+        was_changed
+            .try_recv()
+            .unwrap_or_else(|_| panic!("{label}: no token was signed"));
+        let released = usize::from(refusal.is_none());
+        assert_eq!(
+            answer.map(|reply| reply["status"].clone()),
+            refusal.map_or(Ok(json!("released")), Err),
+            "{label}"
+        );
+        for op in [AuditOp::TokenKeyMint, AuditOp::SecretFirstRelease] {
+            assert_eq!(release_audit(&store, op).len(), released, "{label}");
+        }
+    }
+}
+
 #[tokio::test]
 async fn flow_entry_release_first_use_and_token_mint_roll_back_together() {
     let (_root, store) = setup("flow-entry-release-atomic");
@@ -984,6 +1159,36 @@ async fn flow_entry_release_first_use_and_token_mint_roll_back_together() {
     );
     assert_eq!(release_audit(&store, AuditOp::SecretFirstRelease).len(), 1);
     assert_eq!(release_audit(&store, AuditOp::TokenKeyMint).len(), 1);
+}
+
+#[test]
+fn a_flow_never_asks_to_send_a_providers_key_to_another_address() {
+    let (_root, store) = setup("flow-entry-other-address");
+    let selector = provider("openai", Some("card"));
+    let asked = |scheme: &str, host: &str, port: u16| {
+        let mut call = call("openai", "/apps");
+        call.target = UseTarget::ApiKey {
+            scheme: scheme.into(),
+            query: None,
+            port,
+            host: host.into(),
+            path: "/apps".into(),
+        };
+        store.request_entry_flow_approval(&call, &selector, PROVIDER_CATALOG, || NOW)
+    };
+    let host = row("openai").hosts[0];
+    for (scheme, other, port) in [
+        ("https", "evil.test", 443),
+        ("http", host, 443),
+        ("https", host, 8443),
+    ] {
+        assert_eq!(
+            asked(scheme, other, port),
+            Err(EntryFlowError::HostNotAllowed),
+            "{scheme}://{other}:{port}"
+        );
+    }
+    assert!(asked("https", host, 443).is_ok());
 }
 
 #[test]
@@ -2269,7 +2474,7 @@ fn flow_entry_approval_remote_role_keeps_only_single_local_entry_on_the_desktop(
     );
 }
 
-/// A binary must keep approving, serving and removing on a store one migration
+/// A binary must keep serving and removing on a store one migration
 /// behind the secret permission tables. On a current store each step below also
 /// reads or updates those tables. On the older store it must skip them instead:
 /// no preparation or fleet secret grant can exist there, and the vault is in
@@ -2291,31 +2496,31 @@ async fn entry_serving_and_removal_work_one_migration_behind_secret_permissions(
     let id = row(key).default_id;
     let approval = call(key, "/apps");
 
-    // Seed the approved connection using the old row format, before flow entry grants
-    // recorded their origin. There are no preparations to deactivate at this schema.
-    let reply = request(&store, &approval, &provider(key, Some("card")));
-    let item = entry_item(&reply);
-    let request_id = item.request_id.clone();
-    let bytes = envelope(vec![item]).canonical_bytes().unwrap();
-    let hash = phone::hex(&payload_hash(&bytes));
+    // Seed the approved connection in the old row format. Filing and approving write columns
+    // that this schema doesn't have yet.
+    let hash = "0c".repeat(32);
     store
         .fenced_write(|tx| {
-            let grant_id = super::next_secret_grant_id(tx, NOW)?;
             let inserted = tx.execute(
                 "INSERT INTO flow_entry_grants (grant_id, flow_install_id, flow_version, flow_id,
                  flow_code_hash, provider, name, host, path_prefix, methods, connect_ref,
-                 credential_id, incarnation, fingerprint, location, granted_at_ms, envelope_sha256)
-                 SELECT ?1, flow_install_id, flow_version, flow_id, flow_code_hash, provider,
-                 name, host, path_prefix, methods, connect_ref, credential_id, incarnation,
-                 fingerprint, location, ?2, ?3 FROM flow_entry_requests
-                 WHERE request_id=?4 AND consumed=0",
-                params![grant_id, NOW, hash, request_id],
+                 location, granted_at_ms, envelope_sha256)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, '/apps', '[\"GET\"]', 'card',
+                 'authorization_bearer', ?9, ?10)",
+                params![
+                    super::next_secret_grant_id(tx, NOW)?,
+                    approval.flow.install_id,
+                    sql_i64(approval.flow.version)?,
+                    approval.flow.flow_id,
+                    approval.flow.code_hash,
+                    key,
+                    approval.name,
+                    row(key).hosts[0],
+                    NOW,
+                    hash
+                ],
             )?;
             assert_eq!(inserted, 1);
-            tx.execute(
-                "UPDATE flow_entry_requests SET consumed=1 WHERE request_id=?1",
-                [&request_id],
-            )?;
             append_audit_tx(
                 tx,
                 &store.audit_key,

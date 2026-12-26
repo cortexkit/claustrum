@@ -21,6 +21,9 @@ use subc_transport::{
 use tokio::sync::oneshot;
 
 static SEQUENCE: AtomicU64 = AtomicU64::new(0);
+/// Ends a wait that would never end. It isn't a measurement: a machine that runs two test
+/// programs at once may take seconds to start one more process.
+const HANG_GUARD: std::time::Duration = std::time::Duration::from_secs(60);
 const KEY: &str = "media-fixture-key-canary";
 const KEY_ANSWER: &[u8] = b"media-fixture-key-canary\r";
 const KEY_QUESTION: &str = "Let voice and media use this key? They are billed to it. [y/N]";
@@ -40,6 +43,7 @@ impl Vault {
         std::fs::write(root.join("key.txt"), KEY).unwrap();
         let vault = Self(root);
         checked(vault.command(&["bootstrap"]).output().unwrap());
+        credentials_core::test_support::write_ready_store(&vault.0.join("vault"));
         vault
     }
 
@@ -592,7 +596,7 @@ impl Route {
                             &transport_key,
                             &daemon_id,
                             "test",
-                            std::time::Duration::from_secs(3),
+                            HANG_GUARD,
                         )
                         .await
                         .unwrap();

@@ -6,7 +6,7 @@ members = ["crates/claustrum-model", "crates/claustrum-providers", "crates/crede
 requires_core = "0.25.37"
 # The newest store migration. `ck upgrade` copies store.db before an update, and can put
 # program and store back together, only because the release declares this number.
-store_format = 91
+store_format = 93
 
 # cortexkit-credentials — a subc-supervised module that holds credentials
 # (OAuth tokens, API keys, DSNs) encrypted at rest and serves each consumer the
@@ -170,4 +170,33 @@ opt-level = 3
 [profile.dev.package.argon2]
 opt-level = 3
 [profile.dev.package.blake2]
+opt-level = 3
+
+# SQLite and the rest of the cryptography that the tests spend their time in. All tests
+# together take 9 to 22 percent less, and building these 12 crates optimised costs about a
+# minute once. Overflow checks and debug assertions stay on: only `opt-level` changes.
+# Optimising every dependency gained little more and cost three times as much.
+[profile.dev.package.libsqlite3-sys]
+opt-level = 3
+[profile.dev.package.chacha20]
+opt-level = 3
+[profile.dev.package.crypto-bigint]
+opt-level = 3
+[profile.dev.package.curve25519-dalek]
+opt-level = 3
+[profile.dev.package.elliptic-curve]
+opt-level = 3
+[profile.dev.package.hmac]
+opt-level = 3
+[profile.dev.package.keccak]
+opt-level = 3
+[profile.dev.package.ml-kem]
+opt-level = 3
+[profile.dev.package.p256]
+opt-level = 3
+[profile.dev.package.poly1305]
+opt-level = 3
+[profile.dev.package.primeorder]
+opt-level = 3
+[profile.dev.package.sha1]
 opt-level = 3

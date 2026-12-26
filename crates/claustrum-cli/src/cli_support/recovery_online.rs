@@ -10,6 +10,7 @@ use super::{
 };
 use crate::{ApprovalRefusal, ADMIN_OP_SCHEMA_V1};
 use base64::Engine as _;
+use claustrum_outbound::admin_refusal::{AdminRefusal, RecoveryReason};
 use serde_json::Value;
 use std::{
     io::{self, Write},
@@ -297,26 +298,24 @@ fn refusal(method: &str, message: String) -> CliError {
             _ => error,
         };
     }
-    if message
-        .strip_prefix("admin op body not decodable: unknown variant `")
-        .and_then(|tail| tail.split_once('`'))
-        .is_some_and(|(unknown, _)| unknown == method)
-    {
+    let refusal = AdminRefusal::read(&message);
+    if refusal.unknown_op() == Some(method) {
         return RecoveryRefusal::VaultTooOld.into();
     }
-    use RecoveryRefusal::*;
-    match message.split_once('/').map(|(code, _)| code) {
-        Some("recovery_key_exists") => RecoveryKeyExists,
-        Some("no_recovery_key") => NoRecoveryKey,
-        Some("recovery_key_unreadable") => RecoveryKeyUnreadable,
-        Some("recovery_key_mismatch") => RecoveryKeyMismatch,
-        Some("password_rejected") => PasswordRejected,
-        Some("recovery_change_unfinished") => RecoveryChangeUnfinished,
-        Some("recovery_busy") => RecoveryBusy,
-        Some("request_unknown") => RequestUnknown,
-        Some("file_limit_reached") => FileLimitReached,
-        Some("recovery_key_changed") => RecoveryKeyChanged,
-        _ => return CliError::RouteRefused(message),
+    let AdminRefusal::Recovery(reason) = refusal else {
+        return CliError::RouteRefused(message);
+    };
+    match reason {
+        RecoveryReason::KeyExists => RecoveryRefusal::RecoveryKeyExists,
+        RecoveryReason::NoKey => RecoveryRefusal::NoRecoveryKey,
+        RecoveryReason::KeyUnreadable => RecoveryRefusal::RecoveryKeyUnreadable,
+        RecoveryReason::KeyMismatch => RecoveryRefusal::RecoveryKeyMismatch,
+        RecoveryReason::KeyChanged => RecoveryRefusal::RecoveryKeyChanged,
+        RecoveryReason::PasswordRejected => RecoveryRefusal::PasswordRejected,
+        RecoveryReason::ChangeUnfinished => RecoveryRefusal::RecoveryChangeUnfinished,
+        RecoveryReason::Busy => RecoveryRefusal::RecoveryBusy,
+        RecoveryReason::RequestUnknown => RecoveryRefusal::RequestUnknown,
+        RecoveryReason::FileLimitReached => RecoveryRefusal::FileLimitReached,
     }
     .into()
 }

@@ -9,6 +9,7 @@ use crate::provider_ids::{
     ProviderIdRule, MAX_PROVIDER_IDS_PER_CREDENTIAL, MAX_PROVIDER_ID_LEN, MIN_PROVIDER_ID_LEN,
 };
 use crate::store::taxonomy_tests::{api_record, rig, sqlite};
+use crate::store::tests::EXPECTED_LATEST_SCHEMA;
 
 const ID: &str = "apikey:zai";
 
@@ -105,7 +106,7 @@ fn oauth_record() -> VaultRecord {
 #[test]
 fn migration_15_adds_only_the_provider_id_table_and_conserves_every_row() {
     assert_eq!(PROVIDER_ID_SCHEMA_VERSION, 15);
-    assert_eq!(newest_migration_version(), 91);
+    assert_eq!(newest_migration_version(), EXPECTED_LATEST_SCHEMA);
     let (root, sqlite) = sqlite("provider-migration", 160);
     migrate_through_for_test(&sqlite, PROVIDER_ID_SCHEMA_VERSION - 1).unwrap();
     let store = EncryptedStore::open(sqlite, MasterKey::from_bytes([160; 32])).unwrap();

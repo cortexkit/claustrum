@@ -241,3 +241,113 @@ describe('enrollment poll decoding', () => {
     expect(await throwerOf(client.enrollPoll({ requestId: 'r', requestSecret: 's' }))).toThrow()
   })
 })
+
+type Json = Record<string, unknown>
+
+const LIST_SCOPED_MEMBERS = JSON.parse(readFileSync(join(
+  import.meta.dir, '../../../../crates/credentials-module/tests/fixtures/list_scoped_members.json',
+), 'utf8')) as { result: Json; typescript: { shown: string[]; left_out_because: Record<string, string> } }
+
+/** The paths of every member under `value`, as the shared member list names them. */
+function memberPaths(value: unknown, path = ''): string[] {
+  const nested = Array.isArray(value) ? value[0] : value
+  if (typeof nested !== 'object' || nested === null) return [path]
+  const parent = Array.isArray(value) ? `${path}[]` : path
+  return Object.entries(nested).flatMap(([name, member]) =>
+    memberPaths(member, parent === '' ? name : `${parent}.${name}`))
+}
+
+/** Where the value that `path` names is kept. `[]` stands for the first entry of a list. */
+function locate(root: unknown, path: string): { parent: Json; name: string } {
+  const steps = path.replaceAll('[]', '.0').split('.')
+  const name = steps.pop()!
+  const parent = steps.reduce((value, step) => value[step] as Json, root as Json)
+  return { parent, name }
+}
+
+function withValue<T>(root: T, path: string, value: unknown): T {
+  const copy = structuredClone(root)
+  const { parent, name } = locate(copy, path)
+  expect(Object.hasOwn(parent, name)).toBe(true)
+  parent[name] = value
+  return copy
+}
+
+/** The public name of a wire member: `credentials[].plan_tier` is `rows[].planTier`. */
+function publicPath(path: string): string {
+  if (path === 'credentials[].type') return 'rows[].credentialType'
+  return path.replace(/^credentials/, 'rows').replace(/_([a-z])/g, (_, letter: string) => letter.toUpperCase())
+}
+
+/** Members for which the client accepts only certain values, or where the spelling matters. */
+const OTHER_VALUES: Record<string, string> = {
+  'credentials[].auth_method': 'apikey',
+  'credentials[].plan_tier': 'pro_200',
+  'credentials[].plan_tier_source': 'detected',
+  'credentials[].charge_basis': 'subscription_included',
+  'credentials[].charge_basis_source': 'plan',
+  'credentials[].charge_allowance.amount': '2500.00',
+}
+
+function otherValue(path: string, value: unknown): unknown {
+  if (typeof value === 'number') return value + 1
+  return OTHER_VALUES[path] ?? (Array.isArray(value) ? ['another-value'] : 'another-value')
+}
+
+// A watch wakes its reader when one of these members changes. A member that this client
+// drops must say so, or the reader finds nothing changed and cannot learn why.
+test('every list_scoped member is shown with its value, or left out with a reason', () => {
+  const { result, typescript } = LIST_SCOPED_MEMBERS
+  const decode = (reply: Json) => decodeScopedInventory({ result: reply }, () => {})
+  const whole = decode(result)
+  expect(whole.rows).toHaveLength(1)
+
+  const paths = memberPaths(result)
+  // Each member must be in exactly one list for this client in list_scoped_members.json:
+  // `shown`, or `left_out_because` with a reason.
+  const leftOut = Object.entries(typescript.left_out_because)
+  expect(leftOut.filter(([, reason]) => reason === '')).toEqual([])
+  expect([...typescript.shown, ...leftOut.map(([path]) => path)].sort()).toEqual([...paths].sort())
+  // The lists must tell the truth: another valid value of a shown member appears in its
+  // public field and changes nothing else. One of a member that is left out changes nothing.
+  for (const path of paths) {
+    const { parent, name } = locate(result, path)
+    const other = otherValue(path, parent[name])
+    const changed = decode(withValue(result, path, other))
+    if (typescript.shown.includes(path)) {
+      const shown = locate(whole, publicPath(path))
+      expect(shown.parent[shown.name]).toEqual(parent[name])
+      expect(changed).toEqual(withValue(whole, publicPath(path), other))
+    } else {
+      expect(changed).toEqual(whole)
+    }
+  }
+})
+
+describe('the monthly allowance of a listed key', () => {
+  const samples = JSON.parse(readFileSync(join(
+    import.meta.dir, '../../../../crates/credentials-module/tests/fixtures/charge-allowance-v1/scoped.json',
+  ), 'utf8')) as { list_scoped_row: Json; watch_changed: { view: string } }
+  const list = async (row: Json) => {
+    const { client } = await clientWith([{ result: { credentials: [row], view: samples.watch_changed.view } }])
+    return client.listScoped()
+  }
+
+  test('a recorded row carries the amount and the unit, and an older row carries neither', async () => {
+    const { rows } = await list(samples.list_scoped_row)
+    expect(rows[0]?.chargeAllowance).toEqual({ amount: '1000', unit: 'request' })
+
+    const { charge_allowance: _, ...older } = samples.list_scoped_row
+    const legacy = await list(older)
+    expect(legacy.rows[0]).not.toHaveProperty('chargeAllowance')
+    expect({ ...legacy.rows[0], chargeAllowance: rows[0]?.chargeAllowance }).toEqual({ ...rows[0] })
+  })
+
+  test('a malformed allowance costs only its own row', async () => {
+    for (const malformed of ['1000', { amount: 1000, unit: 'request' }, { amount: '1000' }]) {
+      const inventory = await list({ ...samples.list_scoped_row, charge_allowance: malformed })
+      expect(inventory.rows).toEqual([])
+      expect(inventory.undecodableRows).toHaveLength(1)
+    }
+  })
+})

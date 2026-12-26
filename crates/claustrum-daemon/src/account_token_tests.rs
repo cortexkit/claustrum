@@ -677,6 +677,21 @@ async fn hub_audience_enrolled_token_cannot_borrow_ckbus_identity() {
     }
 }
 
+/// The recorded accepted token, with one claim replaced.
+fn success_claiming(claim: &str, value: &str) -> Value {
+    let mut token = success();
+    let parts: Vec<_> = token["jwt"].as_str().unwrap().split('.').collect();
+    let mut claims: Value = serde_json::from_slice(&decode(parts[1]).unwrap()).unwrap();
+    claims[claim] = json!(value);
+    token["jwt"] = json!(format!(
+        "{}.{}.{}",
+        parts[0],
+        URL_SAFE_NO_PAD.encode(serde_json::to_vec(&claims).unwrap()),
+        parts[2]
+    ));
+    token
+}
+
 fn exchange_for_audience(audience: &str) -> Vec<Result<HttpResponse, RefreshError>> {
     let mut challenge = challenge();
     let (payload, mac) = challenge["challenge"]
@@ -690,17 +705,48 @@ fn exchange_for_audience(audience: &str) -> Vec<Result<HttpResponse, RefreshErro
         "{}.{mac}",
         URL_SAFE_NO_PAD.encode(serde_json::to_vec(&payload).unwrap())
     ));
-    let mut token = success();
-    let parts: Vec<_> = token["jwt"].as_str().unwrap().split('.').collect();
-    let mut claims: Value = serde_json::from_slice(&decode(parts[1]).unwrap()).unwrap();
-    claims["aud"] = json!(audience);
-    token["jwt"] = json!(format!(
-        "{}.{}.{}",
-        parts[0],
-        URL_SAFE_NO_PAD.encode(serde_json::to_vec(&claims).unwrap()),
-        parts[2]
-    ));
-    vec![reply(200, challenge), reply(200, token)]
+    vec![
+        reply(200, challenge),
+        reply(200, success_claiming("aud", audience)),
+    ]
+}
+
+/// A token for another account, computer or service is never handed on or kept, even though
+/// the account service sent it in answer to this computer's own proof.
+#[tokio::test]
+async fn account_token_for_another_account_device_or_audience_is_refused_and_not_kept() {
+    for (claim, other) in [
+        ("account", "01K00000000000000000000081"),
+        ("device", "01MCC5RM006NDK01XD1WTB7Z1Q"),
+        ("aud", "cortexkit-account"),
+    ] {
+        let mut replies = vec![
+            reply(200, challenge()),
+            reply(200, success_claiming(claim, other)),
+        ];
+        replies.extend(exchange());
+        let rig = Rig::new(replies);
+        let refusal = error(rig.call().await);
+        assert_eq!(
+            (refusal.code, refusal.class),
+            ("account_exchange_invalid", ErrorClass::Permanent),
+            "{claim}"
+        );
+        assert_eq!(
+            rig.http.requests().len(),
+            2,
+            "{claim}: the token was refused, not the challenge"
+        );
+
+        // The next caller asks the service again and gets this computer's token.
+        let token = rig.call().await.unwrap();
+        assert_eq!(
+            token.jwt.expose(),
+            success()["jwt"].as_str().unwrap(),
+            "{claim}"
+        );
+        assert_eq!(rig.http.requests().len(), 4, "{claim}");
+    }
 }
 
 #[tokio::test]

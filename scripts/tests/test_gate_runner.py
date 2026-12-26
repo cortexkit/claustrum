@@ -471,6 +471,8 @@ exec "$REAL_PYTHON" "$@"
         cached_output_time = snapshot_time + 100
         manifest = target / "gate-source-hashes.json"
         manifest.write_text(json.dumps({"lib.rs": hashlib.sha256(old).hexdigest()}))
+        # Without this list everything would be stamped, whatever changed.
+        (target / "gate-unproven-sources.json").write_text("[]")
         for attempt in ("aborted before compilation", "retry"):
             with self.subTest(attempt=attempt):
                 source.write_bytes(new)
@@ -478,6 +480,64 @@ exec "$REAL_PYTHON" "$@"
                 remote.mark_changed_sources(checkout, target)
                 self.assertGreater(source.stat().st_mtime, cached_output_time,
                                    "retry discarded source invalidation before a build consumed the change")
+
+    def test_an_undone_change_is_rebuilt_after_a_run_that_failed(self):
+        spec = importlib.util.spec_from_file_location("gate_remote", ROOT / "scripts/gate-remote.py")
+        assert spec is not None and spec.loader is not None
+        remote = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(remote)
+        source, sibling = self.bin / "gate", self.bin / "gate-sibling"
+        (source / "src").mkdir(parents=True)
+        (sibling / "docs").mkdir(parents=True)
+        (sibling / "docs/push-sealed-payload.md").write_text("contract")
+        fixed = 1_600_000_000
+        artifact = source / "target/program"
+        clock = [fixed + 1000]
+
+        def gate(status, **files):
+            """Run the gate on these sources, and return what its worker finds in the cache."""
+            for path in (source / "src").iterdir():
+                path.unlink()
+            for name, text in files.items():
+                (source / "src" / name).write_text(text)
+                os.utime(source / "src" / name, (fixed, fixed))
+            clock[0] += 1000
+            stale = []
+
+            def worker(command, cwd):
+                # Like Cargo: build again only when a source is newer than the program.
+                built = artifact.stat().st_mtime if artifact.exists() else 0
+                stale.extend(path.name for path in sorted((cwd / "src").iterdir()) if path.stat().st_mtime > built)
+                if stale:
+                    artifact.write_text(json.dumps(files))
+                    os.utime(artifact, (clock[0] + 1, clock[0] + 1))
+                self.assertEqual(json.loads(artifact.read_text()), files, "the gate tested another source than its own")
+                return subprocess.CompletedProcess(command, status)
+
+            def copy(tree, destination, _target):
+                shutil.copytree(tree, destination, ignore=shutil.ignore_patterns("target"))
+
+            with patch.dict(os.environ), patch.object(remote.Path, "cwd", return_value=source), \
+                    patch.object(remote, "copy_windows_snapshot", side_effect=copy), \
+                    patch.object(remote, "forget_binaries_from_another_copy"), \
+                    patch.object(remote.time, "time", side_effect=lambda: clock[0]), \
+                    patch.object(remote.subprocess, "run", side_effect=worker):
+                self.assertEqual(remote.main(["windows", "--sibling", str(sibling)]), status)
+            return stale
+
+        self.assertEqual(gate(0, lib="A", other="same"), ["lib", "other"])
+        self.assertEqual(gate(0, lib="A", other="same"), [])
+        self.assertEqual(gate(1, lib="B", other="same"), ["lib"])
+        # Undone, and undone again after one more failure. Then the cache is proven.
+        self.assertEqual(gate(1, lib="A", other="same"), ["lib"])
+        self.assertEqual(gate(0, lib="A", other="same"), ["lib"])
+        self.assertEqual(gate(0, lib="A", other="same"), [])
+        # A file that the failed run didn't have comes back with its old time.
+        self.assertEqual(gate(1, lib="C"), ["lib"])
+        self.assertEqual(gate(0, lib="A", other="same"), ["lib", "other"])
+        # A cache that an earlier version of this script left may hold a failed run's programs.
+        (source / "target/gate-unproven-sources.json").unlink()
+        self.assertEqual(gate(0, lib="A", other="same"), ["lib", "other"])
 
     def test_remote_hash_manifests_commit_only_after_success(self):
         spec = importlib.util.spec_from_file_location("gate_remote", ROOT / "scripts/gate-remote.py")

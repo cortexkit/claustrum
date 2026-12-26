@@ -52,7 +52,7 @@
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use claustrum_outbound::{data_home, engram_catalog, login_shared};
+use claustrum_outbound::{admin_refusal::AdminRefusal, data_home, engram_catalog, login_shared};
 #[path = "cli_support/module_secret_cli.rs"]
 mod module_secret_cli;
 #[path = "cli_support/provider_cli.rs"]
@@ -477,12 +477,19 @@ impl CliError {
         }
     }
 
-    fn is_already_exists(&self) -> bool {
+    /// Why the admin op was refused, the same whether the running vault or this command
+    /// itself applied it. `None` when nothing refused the op, or when no reader singles
+    /// this store error out.
+    fn admin_refusal(&self) -> Option<AdminRefusal> {
         match self {
-            Self::Store(StoreOpError::AlreadyExists) => true,
-            Self::RouteRefused(message) => *message == StoreOpError::AlreadyExists.to_string(),
-            _ => false,
+            Self::Store(error) => AdminRefusal::of_store(error),
+            Self::RouteRefused(message) => Some(AdminRefusal::read(message)),
+            _ => None,
         }
+    }
+
+    fn is_already_exists(&self) -> bool {
+        self.admin_refusal() == Some(AdminRefusal::AlreadyExists)
     }
 
     fn exit_code(&self) -> ExitCode {
@@ -1814,7 +1821,8 @@ fn help_verb(verb: &str) -> String {
              NOTES\n\
              Vault health + per-credential inventory (no secrets) — run this when the health\n\
              table says degraded. Shows provider login conditions and links when set.\n\
-              Long-lived local logins with a stored end date show when the token ends (UTC).\n\
+              Local logins that the vault can't renew show when the token ends (UTC).\n\
+              Once it has ended, the row names the command to sign in again.\n\
                Shows the safety settings recorded in the store, not the settings file.\n\
                JSON includes secrets_sync: false when saved keys and secrets sync is off.\n\
                Reads the running daemon when one is up, otherwise the offline store.\n\
@@ -1840,7 +1848,7 @@ fn help_verb(verb: &str) -> String {
              condition: an object with reason, since_ms and, when there is one,\n\
              action_url; other rows omit it. The human table also shows conditions\n\
              on shared copies.\n\
-             A long-lived local login with a stored end date carries token_ends_at_ms\n\
+             A local login that the vault can't renew carries token_ends_at_ms\n\
              in JSON. The human table prints the token's end date in UTC.\n\
              auth_method is apikey, chatgpt, antigravity, oauth or gateway, and null when the\n\
              credential has no subscription or API plane. plan_tier and plan_tier_source\n\
@@ -2445,19 +2453,20 @@ fn help_verb(verb: &str) -> String {
              payload hash when the row carries one (sign rows carry the plain\n\
              SHA-256 of the signed bytes). Rows without a hash print as before.\n\
              \n\
-             This is where a SUCCESSFUL refresh appears, as refresh_commit. 'ck auth events'\n\
-             records failures only, so read the chain to answer whether a credential is being\n\
-             refreshed at all."
+             This is where a refresh that worked appears, as refresh_commit. 'ck auth events'\n\
+             doesn't show those, so look here to see whether a credential is refreshed."
         }
         "events" => {
             "ck auth events [--limit <N>]\n\
              \n\
-             \x20 --limit <N>  maximum recent events to print; defaults to 20\n\
+             \x20 --limit <N>  print at most this many events, at least 1; defaults to 20\n\
              \n\
              NOTES\n\
              Print recent authentication events: why a credential stopped working. Records a\n\
              consumer's reported provider status (401 vs 403) and refresh failures, neither\n\
-             of which the audit chain can carry.\n\
+             of which the audit chain can carry. A scoped_first_use row is no error: a\n\
+             program used its permission for a credential for the first time. The row doesn't\n\
+             say whether the program then got what it asked for.\n\
              \n\
              `applied` says whether the event changed the credential. A report naming a\n\
              record_version the vault had already replaced is a deliberate no-op -- shown\n\
@@ -2482,6 +2491,8 @@ fn help_verb(verb: &str) -> String {
              Expiry alone is normal for an active record that can refresh on the next read.\n\
              If a record needs a refresh but its adapter cannot use the stored material,\n\
              the report says 'unsupported refresh configuration'.\n\
+             A login that can't be renewed shows its end date and, after it, the\n\
+             command to sign in again.\n\
              \n\
              Safe while the daemon runs: read-only, takes no lease, writes nothing.\n\
              \n\
@@ -4048,8 +4059,7 @@ fn tokio_block_on<F: std::future::Future>(fut: F) -> F::Output {
 /// True on Linux when no graphical session is present (neither `DISPLAY` nor
 /// `WAYLAND_DISPLAY` is set), as on a headless server or a plain SSH login. No
 /// browser is likely to work there, and another device cannot reach this machine's
-/// loopback listener. Auth-code login defaults to approving on another device;
-/// the provider-specific callback drivers use this to disable their listener.
+/// loopback listener. A browser login then defaults to approving on another device.
 fn no_local_display() -> bool {
     no_local_display_from(
         cfg!(target_os = "linux"),
@@ -4065,12 +4075,6 @@ fn no_local_display_from(
 ) -> bool {
     let unset = |v: Option<std::ffi::OsString>| v.is_none_or(|v| v.is_empty());
     linux && unset(display) && unset(wayland)
-}
-
-/// Use only the paste flow: asked for with `--no-listener`, or forced because this
-/// machine has no display.
-fn paste_only(args: &[String]) -> bool {
-    has_flag(args, "--no-listener") || no_local_display()
 }
 
 /// Open only after an explicit browser action has been selected.
@@ -4207,12 +4211,6 @@ mod tests {
         assert!(!headless(true, None, set("wayland-0")));
         // macOS and Windows always have a way to open a browser for the signed-in user.
         assert!(!headless(false, None, None));
-    }
-
-    #[test]
-    fn no_listener_flag_forces_the_paste_flow() {
-        assert!(super::paste_only(&["--no-listener".to_string()]));
-        assert_eq!(super::paste_only(&[]), super::no_local_display());
     }
 
     /// A client-side failure must not speak in the module's voice.
@@ -4354,9 +4352,13 @@ mod tests {
     #[test]
     fn deposit_already_exists_requires_the_exact_store_error() {
         assert!(CliError::Store(StoreOpError::AlreadyExists).is_already_exists());
-        let message = StoreOpError::AlreadyExists.to_string();
-        assert!(CliError::RouteRefused(message.clone()).is_already_exists());
-        assert!(!CliError::RouteRefused(format!("invalid label: {message}")).is_already_exists());
+        // The body of the error frame a running vault sends for a create that lost to
+        // another one.
+        let frame = br#"{"code":"admin_refused","message":"credential already exists"}"#;
+        let message = route_client::error_reason(frame);
+        assert!(CliError::route_refused(message.clone()).is_already_exists());
+        assert!(!CliError::route_refused(format!("invalid label: {message}")).is_already_exists());
+        assert!(!CliError::RouteIndeterminate(message).is_already_exists());
     }
 
     fn v(args: &[&str]) -> Vec<String> {

@@ -111,8 +111,12 @@ fn migration_77_preserves_legacy_grants_requests_and_bot_revokes() {
     let [_, flow_grants, entry_grants, _, _, intents, _] = expected.as_mut_slice() else {
         panic!("expected one snapshot per legacy table");
     };
-    for row in flow_grants.iter_mut().chain(entry_grants) {
+    for row in flow_grants.iter_mut().chain(entry_grants.iter_mut()) {
         row.push(unproved.clone());
+    }
+    for row in entry_grants {
+        // `bound_at_request`: nothing in an old row says that it was.
+        row.push(Value::Integer(0));
     }
     intents[0].extend([
         Value::Text("local".into()),
@@ -195,6 +199,9 @@ fn migration_77_pins_new_table_columns_and_retired_row_shapes() {
             if with_provenance && table.starts_with("retired_") {
                 expected.push("provenance");
             }
+            if with_provenance && table == "retired_flow_entry_grants" {
+                expected.push("bound_at_request");
+            }
             let actual: Vec<String> = columns
                 .query_map([table], |row| row.get(0))?
                 .collect::<rusqlite::Result<_>>()?;
@@ -222,17 +229,14 @@ fn migration_77_pins_new_table_columns_and_retired_row_shapes() {
             let live = describe(table.to_owned())?;
             assert_eq!(live, describe(format!("retired_{table}"))?, "{table}");
             if with_provenance {
-                assert_eq!(
-                    live.last().unwrap(),
-                    &[
-                        Value::Text("provenance".into()),
-                        Value::Text("TEXT".into()),
-                        Value::Integer(1),
-                        Value::Text("'legacy_unproved'".into()),
-                        Value::Integer(0),
-                    ],
-                    "{table}"
-                );
+                let provenance = vec![
+                    Value::Text("provenance".into()),
+                    Value::Text("TEXT".into()),
+                    Value::Integer(1),
+                    Value::Text("'legacy_unproved'".into()),
+                    Value::Integer(0),
+                ];
+                assert!(live.contains(&provenance), "{table}: {live:?}");
             }
         }
         Ok(())

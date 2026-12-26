@@ -36,7 +36,7 @@ Revision `2b875148e286d14c2747cf29ddcf1ec7ebebd63a` contains 255 providers.
 It added the manually maintained `kimi-for-coding`
 web-search offering, "Kimi Code". The existing Kimi Code key keeps its
 `kimi-code-plan-global` model identity and routing defaults. The search offering is
-recorded in `FUSIFORM_PROVIDER_SKIPS` in `src/catalog.rs`. Search routing does not
+recorded in `FUSIFORM_PROVIDER_SKIPS` in `claustrum-providers`. Search routing does not
 select credentials by provider id, so the key does not need the search offering id.
 
 The current refresh copies 101,618 bytes unmodified and contains 401 providers.

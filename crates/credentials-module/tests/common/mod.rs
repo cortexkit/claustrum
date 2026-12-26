@@ -30,6 +30,27 @@ pub const READ_TIMEOUT: Duration = Duration::from_secs(15);
 
 static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
+/// `cargo` for a build that a test starts itself.
+///
+/// Cargo describes the running test's own package to it: `OUT_DIR`, `CARGO_PKG_*` and
+/// `CARGO_MANIFEST_*`. ring's build script asks Cargo to watch those, so a build that
+/// inherits them compiles ring and every crate above it again, and so does the next build
+/// without them. In CI that built the daemon and the release program twice.
+pub fn nested_cargo() -> process::Command {
+    let mut cargo = process::Command::new(env!("CARGO"));
+    for (name, _) in std::env::vars_os() {
+        let describes_this_package = name.to_str().is_some_and(|name| {
+            name == "OUT_DIR"
+                || name.starts_with("CARGO_PKG_")
+                || name.starts_with("CARGO_MANIFEST_")
+        });
+        if describes_this_package {
+            cargo.env_remove(name);
+        }
+    }
+    cargo
+}
+
 /// A fresh directory for one test, unique across PROCESSES and not merely within one.
 ///
 /// The previous version keyed on `pid + tag + seq` and called `create_dir_all`, which
@@ -96,7 +117,7 @@ pub async fn connect_consumer(connection_file_path: &Path) -> TcpStream {
     let mut stream = TcpStream::connect((endpoint.host.as_str(), endpoint.port))
         .await
         .unwrap();
-    authenticate_client(&mut stream, &conn, Duration::from_secs(2))
+    authenticate_client(&mut stream, &conn, SETUP_TIMEOUT)
         .await
         .unwrap();
     stream

@@ -38,6 +38,43 @@ pub fn open_ready_sqlite(descriptor: &StorageDescriptor) -> Result<SqliteStore, 
     lease.open_live(SqliteOpenOptions::default())
 }
 
+/// Give the vault in `data_dir`, which `ck auth bootstrap` has just made, a ready-made
+/// store. Bootstrap leaves a store without any schema step, so otherwise the next command
+/// runs them all, and does so again for each vault a test makes.
+///
+/// Tests about a vault's first commands don't call this. It can't go before bootstrap,
+/// which refuses to make a key for a vault that already has a schema.
+pub fn write_ready_store(data_dir: &Path) {
+    let path = data_dir.join("store.db");
+    let made = rusqlite::Connection::open(&path).expect("open the store bootstrap made");
+    let used: bool = made
+        .query_row(
+            "SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE name = 'credentials')",
+            [],
+            |row| row.get(0),
+        )
+        .expect("read the store bootstrap made");
+    assert!(!used, "the vault's store already has its schema");
+    drop(made);
+    for name in ["store.db", "store.db-wal", "store.db-shm"] {
+        match std::fs::remove_file(data_dir.join(name)) {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => panic!("remove {name}: {error}"),
+        }
+    }
+    let store = open_ready_sqlite(&StorageDescriptor {
+        module_id: crate::contract::MODULE_ID.into(),
+        storage_namespace: crate::contract::STORAGE_NAMESPACE.into(),
+        isolation: Isolation::Module,
+        backend: StorageBackend::Sqlite {
+            path: path.to_string_lossy().into_owned(),
+        },
+    })
+    .expect("put a ready-made store in the vault's folder");
+    drop(store);
+}
+
 /// The bytes of an empty store with every schema step done.
 fn ready_store() -> &'static [u8] {
     static READY: OnceLock<Vec<u8>> = OnceLock::new();

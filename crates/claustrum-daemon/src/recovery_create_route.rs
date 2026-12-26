@@ -6,6 +6,7 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
+use claustrum_outbound::admin_refusal::RecoveryReason;
 use credentials_core::{
     recovery::{
         encode_words, generate_recovery_key, has_recovery_key, prune_other_wraps, recovery_key_id,
@@ -55,17 +56,17 @@ impl Refusal {
     pub(crate) fn parts(&self) -> (&'static str, &'static str, Option<&str>) {
         let (code, class) = match self {
             Self::InvalidParams => ("invalid_params", "permanent"),
-            Self::RequestUnknown => ("request_unknown", "permanent"),
-            Self::KeyMismatch => ("recovery_key_mismatch", "permanent"),
-            Self::Unfinished => ("recovery_change_unfinished", "transient"),
-            Self::KeyExists => ("recovery_key_exists", "permanent"),
-            Self::NoRecoveryKey => ("no_recovery_key", "permanent"),
+            Self::RequestUnknown => RecoveryReason::RequestUnknown.parts(),
+            Self::KeyMismatch => RecoveryReason::KeyMismatch.parts(),
+            Self::Unfinished => RecoveryReason::ChangeUnfinished.parts(),
+            Self::KeyExists => RecoveryReason::KeyExists.parts(),
+            Self::NoRecoveryKey => RecoveryReason::NoKey.parts(),
             Self::NoRecoveryChange => ("no_recovery_change", "permanent"),
-            Self::KeyChanged => ("recovery_key_changed", "permanent"),
-            Self::Unreadable => ("recovery_key_unreadable", "permanent"),
-            Self::PasswordRejected => ("password_rejected", "permanent"),
-            Self::Busy => ("recovery_busy", "transient"),
-            Self::FileLimitReached => ("file_limit_reached", "permanent"),
+            Self::KeyChanged => RecoveryReason::KeyChanged.parts(),
+            Self::Unreadable => RecoveryReason::KeyUnreadable.parts(),
+            Self::PasswordRejected => RecoveryReason::PasswordRejected.parts(),
+            Self::Busy => RecoveryReason::Busy.parts(),
+            Self::FileLimitReached => RecoveryReason::FileLimitReached.parts(),
             Self::Store => ("store_error", "transient"),
             Self::Approval(refusal) => return refusal.parts(),
             Self::RouteClosed => {

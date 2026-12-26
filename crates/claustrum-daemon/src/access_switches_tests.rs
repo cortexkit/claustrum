@@ -1,8 +1,8 @@
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use cortexkit_store::{Isolation, StorageBackend, StorageDescriptor};
-use credentials_core::test_support::TestTempDir;
+use credentials_core::test_support::{log_capture::CapturedLogs, TestTempDir};
 use serde_json::{json, Value};
 use subc_protocol::peer::{OperatorApp, RouteBindPeer};
 use subc_protocol::session::ModuleControlRequest;
@@ -122,51 +122,19 @@ async fn the_switches_are_on_before_any_route_can_be_served_and_stay_as_they_are
     assert_eq!((switches(&db), vault_audits(&db)), (all("false"), 6));
 }
 
-/// Records the level and the fields of this step's own log lines.
-#[derive(Clone, Default)]
-struct Lines(Arc<Mutex<Vec<(tracing::Level, String)>>>);
-
-impl tracing::Subscriber for Lines {
-    fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
-        true
-    }
-    fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
-        tracing::span::Id::from_u64(1)
-    }
-    fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
-    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
-    fn enter(&self, _: &tracing::span::Id) {}
-    fn exit(&self, _: &tracing::span::Id) {}
-    fn event(&self, event: &tracing::Event<'_>) {
-        struct Text(String);
-        impl tracing::field::Visit for Text {
-            fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
-                self.0.push_str(&format!("{}={value:?};", field.name()));
-            }
-        }
-        if !event
-            .metadata()
-            .module_path()
-            .is_some_and(|path| path.ends_with("::access_switches"))
-        {
-            return;
-        }
-        let mut text = Text(String::new());
-        event.record(&mut text);
-        self.0
-            .lock()
-            .unwrap()
-            .push((*event.metadata().level(), text.0));
-    }
-}
-
 #[tokio::test]
 async fn a_failed_write_is_one_warning_and_the_next_start_tries_again() {
     let (root, db, ack) = fresh_home("refused");
-    let lines = Lines::default();
-    let _logs = tracing::subscriber::set_default(lines.clone());
-    tracing::callsite::rebuild_interest_cache();
-    let take = || std::mem::take(&mut *lines.0.lock().unwrap());
+    let logs = CapturedLogs::new();
+    let _capture = logs.on_this_thread();
+    // The level and the fields of this step's own new log lines.
+    let take = || -> Vec<_> {
+        logs.take_lines()
+            .iter()
+            .filter(|line| line.module.ends_with("::access_switches"))
+            .map(|line| (line.level, line.fields_text()))
+            .collect()
+    };
 
     start(&ack, &root).await;
     let logged = take();

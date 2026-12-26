@@ -232,6 +232,7 @@ impl JsonVault {
             "bootstrap failed: {}",
             String::from_utf8_lossy(&out.stderr)
         );
+        credentials_core::test_support::write_ready_store(&self.data_dir);
     }
 
     /// Import a minimal opencode OAuth record for `id` (a Claude-style
@@ -839,14 +840,10 @@ fn list_json_reports_the_exact_key_set_sorted_by_id() {
     let rows = vault.list_json();
     assert_eq!(rows.len(), 3, "three seeded credentials");
 
-    let mut ids: Vec<&str> = rows
+    let ids: Vec<&str> = rows
         .iter()
         .map(|row| row["id"].as_str().expect("id is a string"))
         .collect();
-    let mut sorted = ids.clone();
-    sorted.sort_unstable();
-    assert_eq!(ids, sorted, "rows are sorted by id: {ids:?}");
-    ids.clone_from(&sorted);
     assert_eq!(ids, ["apikey:deepseek", "oauth:anthropic", "opaque:notes"]);
 
     for row in &rows {

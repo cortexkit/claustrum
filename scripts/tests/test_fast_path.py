@@ -104,6 +104,30 @@ class FastScope(unittest.TestCase):
             with patch.object(fast, 'DAEMON_FILTERS', ['key_set']):
                 fast.verify_registration(['tests::credential_get_request_key_set_is_pinned'])
 
+    def test_every_shared_typescript_setting_selects_the_package_suite(self):
+        def commands(path):
+            ran = []
+            with patch.object(fast, 'run', lambda label, command, **kwargs: ran.append(command[1:])), \
+                    patch.object(fast, 'output', return_value='1.0'), contextlib.redirect_stdout(io.StringIO()):
+                fast.typescript_checks([path])
+            self.assertIn(['run', 'typecheck'], ran)
+            return ran
+
+        # The files that the package's own settings build on, read from the settings.
+        shared, waiting = set(), [ROOT / 'packages/client/tsconfig.build.json']
+        while waiting:
+            path = waiting.pop()
+            shared.add(path.relative_to(ROOT).as_posix())
+            if base := json.loads(path.read_text(encoding='utf-8')).get('extends'):
+                waiting.append((path.parent / base).resolve())
+        self.assertIn('tsconfig.base.json', shared)
+        for path in sorted(shared | {'package.json', 'bun.lock'}):
+            with self.subTest(changed=path):
+                self.assertTrue((ROOT / path).is_file())
+                self.assertIn(['run', 'test:hermetic'], commands(path))
+        for path in ('docs/operator-runbook.md', 'crates/credentials-core/src/lib.rs'):
+            self.assertNotIn(['run', 'test:hermetic'], commands(path))
+
 
 class ReleaseFastPath(unittest.TestCase):
     def setUp(self):

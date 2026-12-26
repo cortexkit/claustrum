@@ -71,6 +71,22 @@ pub(crate) fn token_end_cutoff(now_ms: i64) -> i64 {
     now_ms.saturating_add(MAX_TOKEN_END_NOTICE_MS)
 }
 
+/// Whether a login with a stored end date is over at that moment and needs a new sign-in.
+///
+/// A one-year Claude token isn't: the vault serves it until Anthropic refuses it, and warns
+/// before its end. Health doesn't open records, so it can't ask the login's adapter as a
+/// read does (`Renewal`). It goes by what is stored in the open: a server address marks an
+/// MCP login, and the id of any other login names its provider. An id that names none is
+/// taken for a Claude token, which an operator can store under a name of their choice.
+pub fn stops_at_its_end(id: Option<&str>, has_server_address: bool) -> bool {
+    has_server_address
+        || id
+            .and_then(crate::catalog::login_provider_for_id)
+            .is_some_and(|provider| {
+                provider.adapter_name != crate::refresh_adapters::anthropic::ADAPTER_NAME
+            })
+}
+
 /// The wire-agnostic domain health status. The module maps this onto the subc
 /// protocol `HealthStatus`; core never depends on the protocol crate.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -219,18 +235,18 @@ impl VaultHealth {
         let cutoff = token_end_cutoff(now_ms);
         let mut ending_soon = Vec::new();
         for (id, meta) in metas {
-            // An MCP login that can't be renewed needs a new sign-in once it has ended.
-            // Its server decides how long it lasts, so there is no warning in advance.
+            // A login that stops at its end needs a new sign-in from then on. There is no
+            // warning in advance: it would always be on for logins that last hours or weeks.
             let end = meta
                 .token_ends_at_ms
                 .filter(|_| meta.state == RecordState::Active);
-            let mcp = meta.resource.is_some();
-            if mcp && end.is_some_and(|end| end <= now_ms) {
+            let stops = stops_at_its_end(Some(id), meta.resource.is_some());
+            if stops && end.is_some_and(|end| end <= now_ms) {
                 accumulator.add_record(Some(id), RecordState::NeedsReauth);
                 continue;
             }
             accumulator.add_record(Some(id), meta.state);
-            if let Some(end) = end.filter(|&end| !mcp && end <= cutoff) {
+            if let Some(end) = end.filter(|&end| !stops && end <= cutoff) {
                 ending_soon.push((end, id));
             }
         }
@@ -442,6 +458,42 @@ mod tests {
         assert_eq!(ended.status, VaultHealthStatus::Degraded);
         assert_eq!((ended.active, ended.token_ends_soon), (0, 0));
         assert_eq!(ended.needs_reauth_ids, [id]);
+    }
+
+    #[test]
+    fn only_a_claude_token_outlives_its_end() {
+        for id in [
+            "oauth:devin",
+            "oauth:devin:work",
+            "oauth:digitalocean",
+            "oauth:slack",
+            "oauth:mcp:mcp.example.test",
+        ] {
+            assert!(stops_at_its_end(Some(id), false), "{id}");
+        }
+        // An operator may have stored a Claude token under a name of their own.
+        for id in ["oauth:anthropic", "oauth:anthropic:work", "oauth:devinci", "old"] {
+            assert!(!stops_at_its_end(Some(id), false), "{id}");
+        }
+        assert!(!stops_at_its_end(None, false));
+        assert!(stops_at_its_end(None, true));
+    }
+
+    #[test]
+    fn a_devin_or_digitalocean_login_needs_a_sign_in_when_it_has_ended_and_not_before() {
+        const END: i64 = 1_924_992_000_000;
+        for id in ["oauth:devin", "oauth:digitalocean:work"] {
+            let (id, mut row) = meta_id(id, RecordState::Active);
+            row.token_ends_at_ms = Some(END);
+            let metas = [(id.clone(), row)];
+            let before = VaultHealth::summarize_at(&metas, 0, false, END - 1);
+            assert_eq!(before.status, VaultHealthStatus::Ok);
+            assert_eq!((before.active, before.token_ends_soon), (1, 0));
+            let ended = VaultHealth::summarize_at(&metas, 0, false, END);
+            assert_eq!(ended.status, VaultHealthStatus::Degraded);
+            assert_eq!((ended.active, ended.token_ends_soon), (0, 0));
+            assert_eq!(ended.needs_reauth_ids, [id]);
+        }
     }
 
     #[test]

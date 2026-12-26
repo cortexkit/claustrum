@@ -18,7 +18,9 @@
 //! If the store refuses step 3, the engine tries again for a few seconds while it still
 //! holds the tokens. A commit that fails for good leaves the same uncertainty. Reads that observe
 //! an intent recheck it under the single-flight lock and refuse until reconciliation
-//! or an admin replacement resolves it, even if the access token has not expired.
+//! or an admin replacement resolves it, even if the access token has not expired. One read
+//! need not wait: when the intent belongs to an early renewal (below) that is still
+//! running, and the read itself wants no renewal, it is served the stored token at once.
 //!
 //! ## Single-flight
 //!
@@ -28,6 +30,16 @@
 //! version and returns the fresh record without a second upstream call. After a
 //! retryable failure, queued reads share the refusal if the record is unchanged.
 //! A read arriving after that attempt can retry.
+//!
+//! ## Early renewal
+//!
+//! A token that was just served to another computer and ends in a few minutes is renewed
+//! in the background (`RefreshEngine::renew_ahead`), so that the computer's next question
+//! doesn't have to wait for the provider. It takes the same lock, intent and commit as a
+//! read's renewal, so no refresh token is ever sent twice at once. A read that wants a
+//! renewal meanwhile joins it and shares its result. Every other read keeps getting the
+//! old token, which is good for minutes: an early renewal must not delay or fail a read
+//! that would have worked without it.
 //!
 //! ## Startup reconciliation (boot gate)
 //!
@@ -49,7 +61,9 @@ use crate::audit::{AlarmReason, AuditCtx, AuditOp, AuthEventKind};
 use crate::granted_scopes::ReportedScope;
 use crate::oauth::OAuthCredential;
 use crate::record::{ClaudeOrgIdentity, VaultRecord};
-use crate::refresh_adapters::{HttpTransport, RefreshAdapter, RefreshError, ValidityOutcome};
+use crate::refresh_adapters::{
+    record_renewal, HttpTransport, RefreshAdapter, RefreshError, Renewal, ValidityOutcome,
+};
 use crate::store::{
     refresh_token_hash, AuthObservation, ClaudeProfileProbe, EncryptedStore, RefreshIntent,
     StoreOpError,
@@ -57,12 +71,35 @@ use crate::store::{
 
 #[path = "engine_renewals.rs"]
 mod renewals;
-use renewals::Renewals;
+use renewals::{RenewedRow, Renewals};
+pub use renewals::EARLY_RENEWAL_LIMIT_MS;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ProfileAfterRefresh {
     Hold,
     Skip,
+}
+
+/// When a read renews the token before it answers.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RenewWhen {
+    /// The token is ending, too short for the caller, or reported as refused.
+    Needed,
+    /// Always, if the login can be renewed.
+    Forced,
+    /// The token ends within [`EARLY_RENEWAL_LIMIT_MS`] and isn't new. Nobody waits for
+    /// the answer.
+    Early,
+}
+
+impl RenewWhen {
+    fn forced(force_refresh: bool) -> Self {
+        if force_refresh {
+            Self::Forced
+        } else {
+            Self::Needed
+        }
+    }
 }
 
 /// Default clock skew (ms) treated as "about to expire": a token within this of
@@ -247,10 +284,10 @@ pub struct RefreshEngine {
     adapters: Arc<HashMap<String, Arc<dyn RefreshAdapter>>>,
     http: Arc<dyn HttpTransport>,
     skew_ms: i64,
-    // The wall clock used for report cooldown and outage diagnostics. Real time in
-    // production; replaceable through `with_clock` so a test can stand at an exact
-    // offset from a record's write time. Only the cooldown reads it: expiry checks
-    // keep the real clock, so a test pinning the cooldown cannot move expiry.
+    // The wall clock used for a record's age (report cooldown, early renewal) and outage
+    // diagnostics. Real time in production; replaceable through `with_clock` so a test
+    // can stand at an exact offset from a record's write time. Expiry checks keep the
+    // real clock, so a test pinning the age cannot move expiry.
     clock: Arc<dyn Fn() -> i64 + Send + Sync>,
     // Per-credential single-flight locks, created on demand. The map mutex is held
     // only to prune/look up/insert a lock handle (never across an await); the per-id
@@ -403,7 +440,7 @@ impl RefreshEngine {
         self
     }
 
-    /// Replace the clock for report cooldown and outage diagnostics (for tests). It
+    /// Replace the clock for a record's age and outage diagnostics (for tests). It
     /// returns Unix milliseconds, the unit of the store's `updated_at_ms`.
     pub fn with_clock(mut self, clock: Arc<dyn Fn() -> i64 + Send + Sync>) -> Self {
         self.clock = clock;
@@ -492,10 +529,62 @@ impl RefreshEngine {
             None,
             None,
             min_ttl_ms,
-            force_refresh,
+            RenewWhen::forced(force_refresh),
             ProfileAfterRefresh::Hold,
         )
         .await
+    }
+
+    /// Whether [`Self::renew_ahead`] may have work for a token just served from `record`:
+    /// the login can be renewed and the token ends within [`EARLY_RENEWAL_LIMIT_MS`].
+    pub fn ends_soon(&self, record: &VaultRecord) -> bool {
+        self.renewal(record) == Some(Renewal::Renewable) && renewals::ends_soon(record, now_ms())
+    }
+
+    /// How a sign-in goes on when its token ends, or `None` for any other record. An adapter
+    /// that nobody knows reads as renewable: the renewal then says that it is missing.
+    fn renewal(&self, record: &VaultRecord) -> Option<Renewal> {
+        let oauth = record.oauth.as_ref().filter(|_| record.is_refreshable())?;
+        let own = record
+            .refresh_adapter
+            .as_ref()
+            .and_then(|name| self.adapters.get(name))
+            .map(|adapter| adapter.renewal(oauth));
+        Some(
+            own.or_else(|| record_renewal(record))
+                .unwrap_or(Renewal::Renewable),
+        )
+    }
+
+    /// Renew a login whose token ends soon, before a read needs it.
+    ///
+    /// Does nothing unless the token ends within [`EARLY_RENEWAL_LIMIT_MS`] and was stored
+    /// at least that long ago, nor while another early renewal of the login is under way,
+    /// nor once the vault is stopping. Returns a plan the renewal reported that the vault
+    /// doesn't know, which the caller logs as after a read.
+    ///
+    /// A failure is recorded as any renewal's is, and has the same consequences. If the
+    /// provider couldn't be reached or gave no usable answer, the stored token stays in
+    /// service. But if the provider refuses the login for good, or if the new token can't be
+    /// saved, the login needs a new sign-in from then on, although its old token still had
+    /// minutes left.
+    pub async fn renew_ahead(
+        &self,
+        credential_id: &str,
+        incarnation: &str,
+    ) -> Option<UnmappedPlanObservation> {
+        let _claim = self.renewals.claim_early(credential_id)?;
+        self.get_for_incarnation(
+            credential_id,
+            Some(incarnation),
+            None,
+            None,
+            RenewWhen::Early,
+            ProfileAfterRefresh::Hold,
+        )
+        .await
+        .ok()?
+        .unmapped_plan
     }
 
     /// Serve only the row lifetime admitted by handle resolution or authorization.
@@ -511,7 +600,7 @@ impl RefreshEngine {
             Some(incarnation),
             None,
             min_ttl_ms,
-            force_refresh,
+            RenewWhen::forced(force_refresh),
             ProfileAfterRefresh::Hold,
         )
         .await
@@ -528,7 +617,7 @@ impl RefreshEngine {
             Some(&pin.incarnation),
             Some(pin),
             min_ttl_ms,
-            false,
+            RenewWhen::Needed,
             ProfileAfterRefresh::Hold,
         )
         .await
@@ -551,8 +640,7 @@ impl RefreshEngine {
         if probe.record.identity.has_claude_org_identity() {
             return Ok(None);
         }
-        if probe.record.is_refreshable()
-            && !probe.record.is_long_lived()
+        if self.renewal(&probe.record) == Some(Renewal::Renewable)
             && self.is_stale(&probe.record, None)
         {
             let result = self
@@ -561,7 +649,7 @@ impl RefreshEngine {
                     Some(&probe.incarnation),
                     None,
                     None,
-                    false,
+                    RenewWhen::Needed,
                     ProfileAfterRefresh::Skip,
                 )
                 .await?;
@@ -598,7 +686,7 @@ impl RefreshEngine {
         expected_incarnation: Option<&str>,
         settings_read: Option<&crate::store::SettingsReadPin>,
         min_ttl_ms: Option<i64>,
-        force_refresh: bool,
+        renew: RenewWhen,
         profile: ProfileAfterRefresh,
     ) -> Result<GetWithRefreshStatus, EngineError> {
         // Retain the entry before reading SQLite so a refresh that finishes
@@ -629,14 +717,22 @@ impl RefreshEngine {
         if initial.leaving {
             // No lock: nothing can start a renewal of this login, so there is nothing to
             // wait for.
-            return self.serve_leaving(initial, min_ttl_ms, force_refresh);
+            return self.serve_leaving(initial, min_ttl_ms, renew);
         }
         let incarnation = initial.incarnation.clone();
         // Use the intent from the record snapshot: a later lookup could observe it
         // cleared by a refresh that just invalidated the record we read.
-        let wants_refresh =
-            force_refresh || initial.mark.pending || self.is_stale(&initial.record, min_ttl_ms);
-        if !initial.has_refresh_intent && !wants_refresh {
+        let wants_refresh = self.wants_renewal(&initial, min_ttl_ms, renew);
+        let row = RenewedRow {
+            incarnation: incarnation.clone(),
+            version: initial.record.record_version,
+        };
+        // An intent normally puts the stored token in doubt, so the read must wait for its
+        // outcome. An early renewal still running from this very row is the exception: it
+        // began while the token had minutes left, and serving that token calls no provider.
+        if !wants_refresh
+            && (!initial.has_refresh_intent || self.renewals.runs_early(credential_id, &row))
+        {
             return Ok(GetWithRefreshStatus {
                 incarnation,
                 record: initial.record,
@@ -694,7 +790,7 @@ impl RefreshEngine {
                     flight,
                     settings_read,
                     min_ttl_ms,
-                    force_refresh,
+                    renew,
                     profile,
                 )
                 .await
@@ -709,7 +805,7 @@ impl RefreshEngine {
         flight: GetFlight,
         settings_read: Option<crate::store::SettingsReadPin>,
         min_ttl_ms: Option<i64>,
-        force_refresh: bool,
+        renew: RenewWhen,
         profile: ProfileAfterRefresh,
     ) -> Result<GetWithRefreshStatus, EngineError> {
         let GetFlight {
@@ -728,7 +824,7 @@ impl RefreshEngine {
             .await?;
         // The login may have started its way while this read waited for the lock.
         if initial.leaving {
-            return self.serve_leaving(initial, min_ttl_ms, force_refresh);
+            return self.serve_leaving(initial, min_ttl_ms, renew);
         }
         // An intent surviving the prior holder is unresolved just as it would be
         // at boot; a fresh access token cannot prove its refresh token survived.
@@ -759,27 +855,11 @@ impl RefreshEngine {
             });
         }
         let stale_pending = initial.mark.pending;
-        let can_refresh = initial.record.is_refreshable()
-            && !initial.record.is_long_lived()
-            && initial
-                .record
-                .refresh_adapter
-                .as_ref()
-                .and_then(|name| self.adapters.get(name))
-                .zip(initial.record.oauth.as_ref())
-                .is_none_or(|(adapter, oauth)| adapter.can_refresh_credential(oauth));
-        // A token that can't be renewed and has reached its known end is dead. A 1-year
-        // Claude token is the exception: the vault warns before its end, and it is served
-        // until a consumer reports a refusal.
-        let ended = initial.record.is_refreshable()
-            && !can_refresh
-            && !initial.record.is_long_lived()
-            && initial
-                .record
-                .oauth
-                .as_ref()
-                .is_some_and(|oauth| oauth.is_access_expired(now_ms(), 0));
-        if ended || (stale_pending && !can_refresh) {
+        let renewal = self.renewal(&initial.record);
+        let can_refresh = renewal == Some(Renewal::Renewable);
+        let ended = matches!(renewal, Some(Renewal::SignInAgainAt(end)) if now_ms() >= end);
+        // An early renewal only ever renews; ending the login is left to a read.
+        if renew != RenewWhen::Early && (ended || (stale_pending && !can_refresh)) {
             // A stale marker means a consumer already refused this exact token. A
             // non-refreshable record cannot replace it, so defer to the existing
             // version-fenced terminal transition rather than serving it again.
@@ -821,9 +901,7 @@ impl RefreshEngine {
         let served = initial;
 
         let refresh_requested_by_min_ttl = self.is_below_min_ttl(&served.record, min_ttl_ms);
-        let wants_refresh =
-            force_refresh || stale_pending || self.is_stale(&served.record, min_ttl_ms);
-        if !wants_refresh || !can_refresh {
+        if !self.wants_renewal(&served, min_ttl_ms, renew) || !can_refresh {
             return Ok(GetWithRefreshStatus {
                 incarnation,
                 record: served.record,
@@ -839,7 +917,7 @@ impl RefreshEngine {
         // the caller's `min_ttl_ms`. The mark stays set, so the first read after the
         // window refreshes.
         if stale_pending
-            && !force_refresh
+            && renew == RenewWhen::Needed
             && !self.is_stale(&served.record, min_ttl_ms)
             && self.within_report_cooldown(record_written_at_ms)
         {
@@ -864,7 +942,7 @@ impl RefreshEngine {
         }
 
         let result = self
-            .do_refresh(credential_id, &incarnation, &served.record, profile)
+            .do_refresh(credential_id, &incarnation, &served.record, renew, profile)
             .await;
         self.finish_refresh(credential_id, &incarnation, locked_version, &result);
         let (record, stored_digest_hex) = result?;
@@ -886,9 +964,9 @@ impl RefreshEngine {
         &self,
         read: crate::store::StoredRead,
         min_ttl_ms: Option<i64>,
-        force_refresh: bool,
+        renew: RenewWhen,
     ) -> Result<GetWithRefreshStatus, EngineError> {
-        let usable = !force_refresh
+        let usable = renew != RenewWhen::Forced
             && !read.mark.pending
             && !self.is_below_min_ttl(&read.record, min_ttl_ms)
             && read.record.oauth.as_ref().is_some_and(|oauth| {
@@ -910,6 +988,25 @@ impl RefreshEngine {
     /// Whether this vault can renew a login of this kind.
     pub fn knows_adapter(&self, name: &str) -> bool {
         self.adapters.contains_key(name)
+    }
+
+    /// Whether this read of a login wants its token renewed before the answer.
+    fn wants_renewal(
+        &self,
+        read: &crate::store::StoredRead,
+        min_ttl_ms: Option<i64>,
+        renew: RenewWhen,
+    ) -> bool {
+        match renew {
+            RenewWhen::Forced => true,
+            RenewWhen::Needed => read.mark.pending || self.is_stale(&read.record, min_ttl_ms),
+            RenewWhen::Early => {
+                self.ends_soon(&read.record)
+                    && renewals::old_enough(
+                        (self.clock)().saturating_sub(read.mark.record_written_at_ms),
+                    )
+            }
+        }
     }
 
     /// Whether a record written at `written_at_ms` is still inside
@@ -996,6 +1093,7 @@ impl RefreshEngine {
         credential_id: &str,
         incarnation: &str,
         record: &VaultRecord,
+        renew: RenewWhen,
         profile: ProfileAfterRefresh,
     ) -> Result<(VaultRecord, String), EngineError> {
         let oauth = record
@@ -1012,7 +1110,11 @@ impl RefreshEngine {
             .ok_or_else(|| EngineError::UnknownAdapter(adapter_name.to_string()))?;
 
         // Counted before the intent exists, until the result is saved or given up.
-        let Some(_renewal) = self.renewals.begin(credential_id) else {
+        let early_from = (renew == RenewWhen::Early).then(|| RenewedRow {
+            incarnation: incarnation.to_owned(),
+            version: record.record_version,
+        });
+        let Some(_renewal) = self.renewals.begin(credential_id, early_from) else {
             return Err(EngineError::RefreshFailed(RefreshError::Transport(
                 "the vault is stopping".into(),
             )));
@@ -1302,14 +1404,14 @@ impl RefreshEngine {
         }
 
         // The resolution NEVER calls the rotating refresh endpoint — recovery has
-        // access only to the adapter's optional non-mutating check. A long-lived
-        // record has no refresh grant to check, even if an old intent exists.
+        // access only to the adapter's optional non-mutating check. A login that can't
+        // be renewed has no refresh grant to check, even if an old intent exists.
         let adapter = record
             .refresh_adapter
             .as_deref()
             .and_then(|n| self.adapters.get(n));
         let check = match (adapter, record.oauth.as_ref()) {
-            (Some(adapter), Some(oauth)) if !record.is_long_lived() => {
+            (Some(adapter), Some(oauth)) if self.renewal(&record) == Some(Renewal::Renewable) => {
                 adapter.non_mutating_check(oauth, &*self.http).await
             }
             _ => None,
@@ -1370,7 +1472,8 @@ impl RefreshEngine {
     /// per-id lock makes admin-write and refresh-for-the-same-credential strictly
     /// mutually exclusive end-to-end, so an admin replace can never interleave with a
     /// refresh's commit. Gets that observe an intent also take this lock before
-    /// serving, so they cannot bypass an unresolved intent from a failed commit.
+    /// serving, so they cannot bypass an unresolved intent from a failed commit; only a
+    /// get that finds a running early renewal behind the intent is served without it.
     /// Fresh reads with no intent do not wait for admin operations on the same id.
     ///
     /// The closure receives the store; it must perform exactly one credential-scoped

@@ -6,7 +6,7 @@
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 
-use super::{HttpTransport, RefreshAdapter, RefreshError, RefreshedTokens};
+use super::{now_ms, HttpTransport, RefreshAdapter, RefreshError, RefreshedTokens};
 use crate::device_flow::{DeviceBodyEncoding, DeviceFlowConfig, DeviceTokens};
 use crate::oauth::OAuthCredential;
 use crate::record::{RecordIdentity, VaultRecord};
@@ -290,14 +290,6 @@ fn response_field_names(body: &[u8]) -> String {
 
 #[derive(Default)]
 pub struct MetaAdapter;
-
-fn now_ms() -> i64 {
-    use std::time::{SystemTime, UNIX_EPOCH};
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|duration| duration.as_millis() as i64)
-        .unwrap_or(0)
-}
 
 #[async_trait]
 impl RefreshAdapter for MetaAdapter {

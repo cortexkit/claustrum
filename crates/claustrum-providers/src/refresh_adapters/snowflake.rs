@@ -9,7 +9,7 @@ use async_trait::async_trait;
 use serde::Deserialize;
 use url::Url;
 
-use super::{form_urlencode, HttpTransport, RefreshAdapter, RefreshError, RefreshedTokens};
+use super::{form_urlencode, now_ms, HttpTransport, RefreshAdapter, RefreshError, RefreshedTokens};
 use crate::oauth::OAuthCredential;
 use crate::oauth_login::{Callback, LoginError, LoginTokens};
 
@@ -213,14 +213,6 @@ impl RefreshAdapter for SnowflakeAdapter {
     }
 }
 
-fn now_ms() -> i64 {
-    use std::time::{SystemTime, UNIX_EPOCH};
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_millis() as i64)
-        .unwrap_or(0)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -308,6 +300,28 @@ mod tests {
             String::from_utf8(request.body.clone()).unwrap(),
             "grant_type=authorization_code&code=code%2Fwith+space&redirect_uri=http%3A%2F%2F127.0.0.1%3A41723%2F&code_verifier=verifier%2Fvalue"
         );
+    }
+
+    #[tokio::test]
+    async fn a_callback_from_another_sign_in_never_sends_its_code() {
+        let http = FixtureTransport::ok(200, SUCCESS);
+        let callback = Callback {
+            code: "code-of-another-sign-in".into(),
+            state: "state-of-another-sign-in".into(),
+            iss: None,
+        };
+        let result = exchange_authorization_code(
+            &http,
+            &token_url("acme").unwrap(),
+            "http://127.0.0.1:41723/",
+            &callback,
+            "state",
+            "verifier",
+            10,
+        )
+        .await;
+        assert!(matches!(result, Err(LoginError::StateMismatch)));
+        assert!(http.requests().is_empty());
     }
 
     #[tokio::test]

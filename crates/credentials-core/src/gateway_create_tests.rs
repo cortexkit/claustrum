@@ -3,6 +3,7 @@ use super::taxonomy_tests::{api_record, rig, sqlite};
 use super::*;
 use crate::admin_ops::{apply, AdminAuditOp, AdminOpBody, ADMIN_OP_SCHEMA_V2};
 use crate::gateway::{GatewayAuth, GatewayHeader, GatewaySettings, GatewaySettingsRule};
+use crate::store::tests::EXPECTED_LATEST_SCHEMA;
 
 const ID: &str = "apikey:anthropic-gw-acme:eu";
 const PROVIDER: &str = "anthropic-gw-acme";
@@ -694,7 +695,7 @@ fn store_at_descriptor_schema_upgrades_to_gateway_settings_and_conserves_every_r
         store.with_raw_conn(read_schema_version).unwrap(),
         newest_migration_version()
     );
-    assert_eq!(newest_migration_version(), 91);
+    assert_eq!(newest_migration_version(), EXPECTED_LATEST_SCHEMA);
     let mut added: Vec<_> = table_names(&store)
         .into_iter()
         .filter(|name| !tables_before.contains(name))

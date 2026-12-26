@@ -74,29 +74,39 @@ pub(in crate::store) fn flow_release_provider(
     })
 }
 
+/// Whether a grant stored on this vault can serve in its permission mode. With fleet
+/// permissions a saved key is served from a signed record, and only a connection keeps its
+/// grant here; the reference is what marks one. Approval, release and install status all ask
+/// this, so status never reports a grant as usable that release would not accept.
+pub(in crate::store) fn local_grant_serves(fleet: bool, has_reference: bool) -> bool {
+    !fleet || has_reference
+}
+
 fn entry_grants(
     conn: &Connection,
     call: &EntryFlowUse,
-    connection_only: bool,
+    fleet: bool,
 ) -> rusqlite::Result<Vec<Grant>> {
     let (column, value) = match &call.selector {
         EntryFlowUseSelector::Provider(key) => ("provider", key),
         EntryFlowUseSelector::Credential(id) => ("credential_id", id),
     };
-    let mut statement = conn.prepare(&format!("SELECT grant_id,host,path_prefix,methods,location,credential_id,incarnation,fingerprint,replaced,first_released,provider \
+    let mut statement = conn.prepare(&format!("SELECT grant_id,host,path_prefix,methods,location,credential_id,incarnation,fingerprint,replaced,first_released,provider,connect_ref IS NOT NULL \
          FROM flow_entry_grants WHERE flow_install_id=?1 AND flow_version=?2 AND flow_id=?3 \
-         AND flow_code_hash=?4 AND {column}=?5 AND (?6=0 OR connect_ref IS NOT NULL) LIMIT 2"))?;
+         AND flow_code_hash=?4 AND {column}=?5"))?;
     let rows = statement.query_map(
         params![
             call.flow.install_id,
             sql_i64(call.flow.version)?,
             call.flow.flow_id,
             call.flow.code_hash,
-            value,
-            connection_only
+            value
         ],
         |r| {
-            Ok(Grant {
+            if !local_grant_serves(fleet, r.get(11)?) {
+                return Ok(None);
+            }
+            Ok(Some(Grant {
                 id: r.get(0)?,
                 provider: r.get(10)?,
                 host: r.get(1)?,
@@ -106,10 +116,10 @@ fn entry_grants(
                 pin: EntryPin::read_optional(r, 5)?,
                 first: r.get(9)?,
                 source: GrantSource::Local,
-            })
+            }))
         },
     )?;
-    rows.collect()
+    rows.filter_map(Result::transpose).collect()
 }
 
 fn fleet_entry_grants(

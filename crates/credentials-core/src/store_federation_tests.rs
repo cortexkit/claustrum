@@ -11,6 +11,7 @@ use crate::federation::{
 };
 use crate::secret::Secret;
 use crate::store::taxonomy_tests::{api_record, rig, sqlite};
+use crate::store::tests::EXPECTED_LATEST_SCHEMA;
 
 const HOME: &str = "fed-computer:0123456789abcdef0123456789abcdef";
 const OTHER: &str = "fed-computer:fedcba9876543210fedcba9876543210";
@@ -3674,6 +3675,45 @@ fn an_accept_that_fails_part_way_writes_nothing() {
     assert!(store.verify_audit_chain().is_ok());
 }
 
+/// What is accepted has to be the transfer that waits, and so the one that was shown: the same
+/// sealed bytes and the same key name. Otherwise a key that nobody looked at would be stored
+/// under a decision about another one.
+#[test]
+fn an_accept_for_other_bytes_or_another_key_than_the_waiting_transfer_writes_nothing() {
+    let (_root, store) = rig("federation-accept-shown", 235);
+    store
+        .insert_incoming_transfer(&new_incoming(HOME, TRANSFER_ID, 7))
+        .unwrap();
+    let shown = || acceptance(TRANSFER_ID, 7, vec![]);
+    let mut other_bytes = shown();
+    other_bytes.body_hash = sealed(8).body_hash();
+    let mut other_key = shown();
+    other_key.credential_id = "apikey:openai:another".into();
+    for (label, acceptance) in [("other bytes", other_bytes), ("another key", other_key)] {
+        let result = store.accept_incoming_transfer_audited(&acceptance);
+        assert!(
+            matches!(result, Err(StoreOpError::CasMismatch)),
+            "{label}: {result:?}"
+        );
+        assert_eq!(local_rows(&store, &acceptance.credential_id), 0, "{label}");
+        let row = store.incoming_transfer(HOME, TRANSFER_ID).unwrap().unwrap();
+        assert_eq!(
+            row.state,
+            crate::federation::IncomingTransferState::Pending,
+            "{label}"
+        );
+        assert_eq!(row.sealed, Some(sealed(7)), "{label}");
+        assert!(
+            audit_rows(&store, AuditOp::TransferIn).is_empty(),
+            "{label}"
+        );
+    }
+    assert!(matches!(
+        store.accept_incoming_transfer_audited(&shown()),
+        Ok(crate::federation::TransferAcceptOutcome::Accepted { .. })
+    ));
+}
+
 #[test]
 fn media_setting_does_not_change_categories_on_an_incoming_copy() {
     let (_root, store) = rig("federation-accept-media", 234);
@@ -4155,7 +4195,7 @@ fn remote_record_source_readers_default_to_operator_at_schema_38() {
         store.store.with_conn(read_schema_version).unwrap(),
         newest_migration_version()
     );
-    assert_eq!(newest_migration_version(), 91);
+    assert_eq!(newest_migration_version(), EXPECTED_LATEST_SCHEMA);
     for record in &expected {
         assert_eq!(
             store.remote_record(&record.credential_id).unwrap().as_ref(),

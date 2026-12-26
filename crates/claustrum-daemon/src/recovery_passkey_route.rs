@@ -681,11 +681,6 @@ mod tests {
         assert_eq!(reply, json!({"error": {"code": code, "class": class}}));
     }
 
-    #[test]
-    fn passkey_prepare_pins_the_rp_id() {
-        assert_eq!(PASSKEY_RP_ID, "recovery.cortexkit.io");
-    }
-
     #[tokio::test]
     async fn passkey_request_alive_below_600000_ms_and_fifth_prepare_evicts() {
         let start = Instant::now();
@@ -926,7 +921,7 @@ mod tests {
             .unwrap()
             .as_millis();
         assert_eq!(reply.as_object().unwrap().len(), 5);
-        assert_eq!(reply["rp_id"], PASSKEY_RP_ID);
+        assert_eq!(reply["rp_id"], "recovery.cortexkit.io");
         assert_eq!(reply["recovery_key_id"], id);
         let expires_at = u128::from(reply["expires_at_ms"].as_u64().unwrap()) - 600_000;
         assert!((wall_start..=wall_end).contains(&expires_at));

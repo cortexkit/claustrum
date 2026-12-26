@@ -64,6 +64,7 @@ use credentials_core::store::{
 use credentials_core::StoredGatewaySettings;
 use subc_protocol::Principal;
 
+use crate::federation::sync_status::{self, HealthNotice};
 use crate::limiter::{Admission, FetchLimiter, GET_MANY_MAX};
 
 #[path = "account_token.rs"]
@@ -2482,7 +2483,7 @@ pub struct ReadSurface {
     // this cached snapshot, never a fresh store scan. std::sync::Mutex (not the
     // tokio one) because every critical section here is a trivial clone/swap with
     // no await held across the lock.
-    health: std::sync::Mutex<(VaultHealth, Option<crate::hub_nats::HubHealthStatus>)>,
+    health: std::sync::Mutex<HealthSnapshot>,
     // Recovery maintenance runs before serving; its advice survives health refreshes.
     recovery_health_details: std::sync::Mutex<[Option<&'static str>; 2]>,
     // Monotonic instant of the last completed health refresh. Read LIVE on the probe path
@@ -2516,6 +2517,16 @@ pub struct ReadSurface {
     seal_ephemeral_ikm_for_test: std::sync::Mutex<Option<[u8; 32]>>,
     #[cfg(test)]
     incarnation_hooks: std::sync::Mutex<IncarnationHooks>,
+}
+
+/// What the background task last read for the health reply. The reply never opens the
+/// store, so a change of the sync setting shows after the next refresh.
+#[derive(Clone)]
+pub struct HealthSnapshot {
+    pub(crate) vault: VaultHealth,
+    pub(crate) hub: Option<crate::hub_nats::HubHealthStatus>,
+    pub(crate) sync_notice: Option<HealthNotice>,
+    pub(crate) sync_setting: Option<&'static str>,
 }
 
 /// If the cached health snapshot has not been refreshed within this window, the probe
@@ -3226,7 +3237,7 @@ impl ReadSurface {
         // Compute the initial snapshot once at construction (boot time, off any
         // probe path) so the very first health.check has real data, not a
         // placeholder. The background refresher keeps it fresh thereafter.
-        let initial = Self::compute_health(&engine);
+        let initial = Self::compute_health(&engine, None);
         let remote = Arc::new(crate::federation::RemoteReader::new(
             Arc::clone(engine.store()),
             Vec::<String>::new(),
@@ -3246,7 +3257,7 @@ impl ReadSurface {
             limiter: Mutex::new(limiter),
             open_refusals: std::sync::Mutex::new(HashMap::new()),
             live_routes: OnceLock::new(),
-            health: std::sync::Mutex::new((initial, None)),
+            health: std::sync::Mutex::new(initial),
             recovery_health_details: Default::default(),
             last_refresh: std::sync::Mutex::new(Instant::now()),
             #[cfg(test)]
@@ -5615,9 +5626,7 @@ impl ReadSurface {
     /// probe path, so it must be cheap and in-memory — it does NOT touch
     /// the store, keychain, or lease. The snapshot is kept current by
     /// [`Self::refresh_health_with_hub`] on a background cadence off this path.
-    pub fn health_snapshot_with_hub(
-        &self,
-    ) -> (VaultHealth, Option<crate::hub_nats::HubHealthStatus>) {
+    pub fn health_snapshot_for_probe(&self) -> HealthSnapshot {
         // Liveness is measured on the monotonic clock, LIVE on every probe (never
         // stored in the snapshot), so a wall-clock jump cannot fake a fresh refresher.
         let age = self
@@ -5630,16 +5639,13 @@ impl ReadSurface {
 
     #[cfg(test)]
     pub fn health_snapshot(&self) -> VaultHealth {
-        self.health_snapshot_with_hub().0
+        self.health_snapshot_for_probe().vault
     }
 
-    /// [`Self::health_snapshot_with_hub`] judged for a given time since the last completed
+    /// [`Self::health_snapshot_for_probe`] judged for a given time since the last completed
     /// refresh. Production passes the live monotonic age; tests pass ages exactly at
     /// and just past the stale limit, which a real clock cannot hit precisely.
-    fn health_snapshot_with_refresh_age(
-        &self,
-        age: Duration,
-    ) -> (VaultHealth, Option<crate::hub_nats::HubHealthStatus>) {
+    fn health_snapshot_with_refresh_age(&self, age: Duration) -> HealthSnapshot {
         // The lock guards a trivial clone with no await held; poisoning can only
         // happen if a refresher panicked mid-write, in which case the last-good
         // snapshot under the guard is still a valid read.
@@ -5654,7 +5660,7 @@ impl ReadSurface {
         // possibly-healthy frozen snapshot. This is what turns a silent refresher
         // death into an alert instead of a mask.
         if age > HEALTH_STALE_LIMIT {
-            snapshot.0.mark_refresher_stalled();
+            snapshot.vault.mark_refresher_stalled();
         }
         snapshot
     }
@@ -5683,8 +5689,8 @@ impl ReadSurface {
     /// so the live store reads here never block a health.check reply. Stamps the
     /// last-refresh clock on success so the probe can detect a wedged/dead refresher.
     pub(crate) fn refresh_health_with_hub(&self, hub: Option<crate::hub_nats::HubHealthStatus>) {
-        let fresh = Self::compute_health(&self.engine);
-        *self.health.lock().unwrap_or_else(|p| p.into_inner()) = (fresh, hub);
+        let fresh = Self::compute_health(&self.engine, hub);
+        *self.health.lock().unwrap_or_else(|p| p.into_inner()) = fresh;
         *self.last_refresh.lock().unwrap_or_else(|p| p.into_inner()) = Instant::now();
     }
 
@@ -5693,9 +5699,18 @@ impl ReadSurface {
         self.refresh_health_with_hub(None);
     }
 
-    /// Recompute from lifecycle states and intent counts, off the probe path.
-    fn compute_health(engine: &RefreshEngine) -> VaultHealth {
-        engine.store().health_snapshot()
+    /// Read everything that the health reply needs from the store, off the probe path.
+    fn compute_health(
+        engine: &RefreshEngine,
+        hub: Option<crate::hub_nats::HubHealthStatus>,
+    ) -> HealthSnapshot {
+        let store = engine.store();
+        HealthSnapshot {
+            vault: store.health_snapshot(),
+            hub,
+            sync_notice: sync_status::health_notice(store),
+            sync_setting: sync_status::setting_detail(store),
+        }
     }
 
     /// Run the per-connection limiter for one probe, keyed by `probe_key` (the
@@ -6469,11 +6484,9 @@ mod error_class_tests {
     /// contract's code table agrees in both directions.
     ///
     /// The codes come from `serde(rename_all)`, so renaming a variant silently renames
-    /// the wire string -- and consumers branch on that string (`ck auth`'s own
-    /// `credential_client::map_error` matches `refresh_unsupported`, `vault_locked` and
-    /// the rest literally). Renaming `RefreshUnsupported` and `VaultLocked` once left
-    /// the whole suite green. The literals below are the contract; the doc table is
-    /// what consumers read.
+    /// the wire string that consumers branch on. A previous rename of
+    /// `RefreshUnsupported` and `VaultLocked` left the whole suite green. The literals
+    /// below pin those strings, and the doc table is what consumers read.
     #[test]
     fn read_error_wire_codes_are_golden_and_match_the_doc_table() {
         for &(error, code, class) in READ_ERROR_GOLDEN {
@@ -6986,6 +6999,80 @@ mod list_scoped_tests {
         assert_eq!(result.grants, 0);
         assert_eq!(result.grant_tuples, []);
         assert_eq!(result.view, "vGTW0lomfgTvnoZoEYxkS/nUmfm76KhATUyAQCXGpPY=");
+    }
+
+    /// The clients test themselves against this list, so that a member which wakes a watch is
+    /// never dropped by accident. A new field does not compile here until it has a value,
+    /// then fails this test until the list has it, and each client's test until the list
+    /// says what that client does with it.
+    #[test]
+    fn list_scoped_members_are_all_in_the_list_the_clients_check() {
+        use credentials_core::charge_basis::{ChargeAllowance, ChargeBasis, ChargeBasisSource};
+        use credentials_core::store::{GitHubAppAttestation, ListedGitHubApp};
+        let result = ListScopedResult {
+            credentials: vec![ListScopedCredential {
+                id: "oauth:example:work".into(),
+                provider: Some("example".into()),
+                incarnation: "0123456789abcdef0123456789abcdef".into(),
+                plan_tier_observed_at_ms: Some(1755000000001),
+                plan_tier_since_ms: Some(1755000000002),
+                condition: Some(ScopedCondition {
+                    reason: "reauth_required".into(),
+                    since_ms: 1755000000003,
+                }),
+                github_app: Some(ListedGitHubApp {
+                    app_id: "321".into(),
+                    slug: "example-app".into(),
+                    attestation: Some(GitHubAppAttestation::Vault {
+                        created_at_ms: 1755000000004,
+                        agent: "agent_0000000000000001".into(),
+                    }),
+                }),
+                categories: vec!["llm-provider".into()],
+                credential_type: "oauth".into(),
+                serves: vec!["anthropic".into()],
+                refresh_adapter: Some("anthropic".into()),
+                state: "active".into(),
+                record_version: 7,
+                operations: vec!["list".into(), "read".into()],
+                account_id: Some("example-account".into()),
+                person_id: Some("example-person".into()),
+                email: Some("consumer@example.invalid".into()),
+                org_name: Some("Example Org".into()),
+                org_id: Some("example-org".into()),
+                provider_ids: vec!["anthropic".into()],
+                plan_tier: Some("max_5x".into()),
+                plan_tier_source: Some("operator".into()),
+                charge_basis: Some(ChargeBasis::MeteredApi),
+                charge_basis_source: Some(ChargeBasisSource::Override),
+                charge_allowance: Some(
+                    ChargeAllowance::new("1000".into(), "request".into()).unwrap(),
+                ),
+                token_ends_at_ms: Some(1755000000005),
+                auth_method: Some("oauth".into()),
+                fusiform_provider_id: Some("anthropic".into()),
+                hosts: Some(vec!["api.example.invalid".into()]),
+                resource: Some("https://server.example.invalid/mcp".into()),
+                scopes: Some(vec!["user:read".into()]),
+                signed_in_at_ms: Some(1755000000006),
+            }],
+            grants: 1,
+            grant_tuples: vec![GrantTuple {
+                selector_kind: "category".into(),
+                selector: "llm-provider".into(),
+                operation: "list".into(),
+            }],
+            view: "example-view".into(),
+        };
+        let members: serde_json::Value = serde_json::from_str(include_str!(
+            "../../credentials-module/tests/fixtures/list_scoped_members.json"
+        ))
+        .unwrap();
+        assert_eq!(
+            serde_json::to_value(&result).unwrap(),
+            members["result"],
+            "add the member to `result` in list_scoped_members.json, and to one list of each client"
+        );
     }
 
     /// The view bytes for one row, assembled by hand rather than through the production
@@ -7607,7 +7694,9 @@ mod health_staleness_tests {
     fn a_refresh_exactly_at_the_stale_limit_is_trusted_and_one_tick_past_is_stalled() {
         let (surface, _root) = healthy_surface();
 
-        let (at_limit, _) = surface.health_snapshot_with_refresh_age(HEALTH_STALE_LIMIT);
+        let at_limit = surface
+            .health_snapshot_with_refresh_age(HEALTH_STALE_LIMIT)
+            .vault;
         assert!(
             !at_limit.refresher_stalled,
             "a refresh exactly at the stale limit is not stalled"
@@ -7617,8 +7706,9 @@ mod health_staleness_tests {
             credentials_core::health::VaultHealthStatus::Failing
         );
 
-        let (past_limit, _) =
-            surface.health_snapshot_with_refresh_age(HEALTH_STALE_LIMIT + Duration::from_nanos(1));
+        let past_limit = surface
+            .health_snapshot_with_refresh_age(HEALTH_STALE_LIMIT + Duration::from_nanos(1))
+            .vault;
         assert!(
             past_limit.refresher_stalled,
             "a refresh one tick past the stale limit is stalled"

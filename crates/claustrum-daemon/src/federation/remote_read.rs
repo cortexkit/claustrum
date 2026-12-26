@@ -4,24 +4,35 @@
 //! A remote record (`remote_records`) holds no token and no refresh token. When a
 //! consumer reads one, this vault asks the home for a short-lived access token over
 //! `federation.remote_token`, opens the sealed reply with its own transfer key, checks
-//! it, and serves it. The token lives only in memory, in a small cache whose every
-//! decision runs on this machine's monotonic clock: two machines' wall clocks are
-//! never compared.
+//! it, and serves it. The token lives only in memory, in a small cache. Its times are
+//! counted from one moment to another on this machine alone: two machines' wall clocks
+//! are never compared.
 //!
 //! What is here, in the order a read meets it:
 //!
-//! - **Cache residence and token lifetime.** A cached token is reused only while
-//!   monotonic time is before `t0 + min(300 s, recheck_in_ms)`, where `t0` is when the
-//!   fetch was sent, and only while its conservative remaining life
-//!   (`expires_in_ms − 60 s − (now − t0)`) is positive and covers the caller's
-//!   `min_ttl_ms`. Measuring from the send time errs early, never late.
+//! - **Cache residence and token lifetime.** A cached token is reused only before
+//!   `t0 + min(300 s, recheck_in_ms)`, where `t0` is when the fetch was sent, and only
+//!   while its conservative remaining life (`expires_in_ms − 60 s − (now − t0)`) is
+//!   positive and covers the caller's `min_ttl_ms`. Measuring from the send time errs
+//!   early, never late.
+//! - **A computer that sleeps, a clock that is set.** The monotonic clock stands still
+//!   while a Linux computer or a Mac sleeps, and the wall clock moves when a person sets
+//!   it. So each time span is measured on both, and the longer one counts. If they differ
+//!   by more than [`CLOCK_GAP_LIMIT_MS`], in either direction, the token is dropped and
+//!   the home is asked again (see [`Moment`]).
 //! - **Home demand.** The home is asked for the caller's `min_ttl_ms` plus 62.5 s (the
 //!   60 s skew and this vault's 2.5 s budget), saturating rather than wrapping, so a
 //!   reply the home considers fresh also passes the lifetime test here.
-//! - **Single-flight.** Concurrent reads of one id share one fetch when their demand is
-//!   no larger than the fetch's, keyed on (id, incarnation, cache generation). The
+//! - **Single-flight.** Concurrent reads of one id share one fetch when they demand the
+//!   same lifetime, keyed on (id, incarnation, cache generation, demand). A read with a
+//!   smaller demand doesn't join: the home answers a demand that it can't meet with a
+//!   refusal instead of a token, although the token would do for the other read. The
 //!   generation moves on every failure report and every applied verdict that is not
 //!   `active`, so no read joins a fetch started before either.
+//! - **One repeated question.** When the home answers `home_unavailable`, the fetch asks it
+//!   once more inside the same budget: a home whose provider needed longer than the home
+//!   may take has the new token a moment later. No other answer is asked about again, and
+//!   the fetch still has one sequence number and one result.
 //! - **Result ordering.** Each fetch takes a sequence number when it is sent. The last
 //!   fetch outcome moves only forward in sequence; the authoritative fields (the
 //!   home's description, the state, the unresolved report and the cache) move only for
@@ -33,8 +44,8 @@
 //!
 //! The consumer-facing answers and their stored effects follow the federation spec's
 //! table, one [`Failure`] constructor per row. Every forwarded call finishes inside
-//! [`CONSUMER_FACING_DEADLINE`], because the Rust consumer client waits 3 s for the
-//! reply.
+//! [`CONSUMER_FACING_DEADLINE`], this vault's own lookups included, because the Rust
+//! consumer client waits 3 s for the reply.
 //!
 //! The other surfaces on a remote id (`list_scoped`, `watch_scoped`, `status`) read only
 //! this vault's own storage and never call the home.
@@ -43,6 +54,7 @@
 //! on nothing in the daemon outside `federation`.
 
 use std::collections::{BTreeSet, HashMap};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
@@ -83,10 +95,15 @@ pub const EXPIRY_SKEW_MS: i64 = 60_000;
 /// passes this vault's lifetime test when it arrives.
 pub const HOME_DEMAND_MARGIN_MS: i64 = EXPIRY_SKEW_MS + 2_500;
 
-/// The longest a cached token is reused, on this vault's monotonic clock. It bounds a
+/// The longest a cached token is reused, in real time on this computer. It bounds a
 /// token with no expiry, and it bounds how long a revoked grant on the home can still
 /// be served from here.
 pub const CACHE_RESIDENCE_CAP_MS: u64 = 300_000;
+
+/// How far this vault's wall clock and its monotonic clock may move apart while a token is
+/// kept. The network's time service corrects a clock by fractions of a second in five
+/// minutes, so more than this means that the computer slept or that a person set the clock.
+const CLOCK_GAP_LIMIT_MS: u64 = 5_000;
 
 /// How much earlier than its leader's deadline a fetch gives up. The fetch then
 /// records its own outcome and publishes it before any waiter's deadline fires, so a
@@ -568,31 +585,60 @@ enum Fetched {
 // Per-id state
 // ---------------------------------------------------------------------------------
 
-/// A cached token and the instants its fetch was sent at.
+/// One moment on both clocks of this computer.
+///
+/// Neither clock alone tells how much real time has passed. The monotonic one stands still
+/// while a Linux computer or a Mac sleeps, and the wall clock is moved by whoever sets it.
+#[derive(Debug, Clone, Copy)]
+struct Moment {
+    mono: u64,
+    wall: i64,
+}
+
+impl Moment {
+    /// The milliseconds from this moment to `now`: the longer of what the two clocks say, so
+    /// even a short sleep counts. `None` when they differ by more than
+    /// [`CLOCK_GAP_LIMIT_MS`]. Then the computer slept, or its clock was set forward or back,
+    /// and an expiry worked out from the old wall time may be wrong, too.
+    fn elapsed_ms(self, now: Self) -> Option<i64> {
+        let mono = i64::try_from(now.mono.saturating_sub(self.mono)).unwrap_or(i64::MAX);
+        let wall = now.wall.saturating_sub(self.wall);
+        (wall.abs_diff(mono) <= CLOCK_GAP_LIMIT_MS).then(|| wall.max(mono))
+    }
+}
+
+/// A cached token and the moment its fetch was sent at.
 #[derive(Debug, Clone)]
 struct CacheEntry {
     reply: Arc<TokenReply>,
-    t0_mono: u64,
-    t0_wall: i64,
+    t0: Moment,
 }
 
-/// Whether a reply fetched at `t0_mono` may be served now to a caller demanding
-/// `min_ttl_ms`: its conservative remaining life, `expires_in_ms − skew − (now − t0)`,
-/// must be positive and at least the demand. A token with no expiry passes.
-fn lifetime_ok(reply: &TokenReply, t0_mono: u64, now_mono: u64, min_ttl_ms: i64) -> bool {
+/// Whether a reply may be served `elapsed_ms` after its fetch was sent to a caller
+/// demanding `min_ttl_ms`: its conservative remaining life,
+/// `expires_in_ms − skew − elapsed_ms`, must be positive and at least the demand. A token
+/// with no expiry passes.
+fn lifetime_ok(reply: &TokenReply, elapsed_ms: i64, min_ttl_ms: i64) -> bool {
     let Some(expires_in_ms) = reply.expires_in_ms else {
         return true;
     };
-    let elapsed = i64::try_from(now_mono.saturating_sub(t0_mono)).unwrap_or(i64::MAX);
     let left = expires_in_ms
         .saturating_sub(EXPIRY_SKEW_MS)
-        .saturating_sub(elapsed);
+        .saturating_sub(elapsed_ms);
     left > 0 && left >= min_ttl_ms
 }
 
 impl CacheEntry {
-    /// Whether the entry may still be reused: before `t0 + min(300 s, recheck_in_ms)`.
-    fn resident(&self, now_mono: u64) -> bool {
+    /// Whether the entry may be served now to a caller demanding `min_ttl_ms`.
+    fn usable(&self, now: Moment, min_ttl_ms: i64) -> bool {
+        self.t0.elapsed_ms(now).is_some_and(|elapsed_ms| {
+            self.resident(elapsed_ms) && lifetime_ok(&self.reply, elapsed_ms, min_ttl_ms)
+        })
+    }
+
+    /// Whether the entry may still be reused `elapsed_ms` after its fetch was sent: before
+    /// `min(300 s, recheck_in_ms)`.
+    fn resident(&self, elapsed_ms: i64) -> bool {
         let window = self
             .reply
             .recheck_in_ms
@@ -601,7 +647,7 @@ impl CacheEntry {
                     .unwrap_or(0)
                     .min(CACHE_RESIDENCE_CAP_MS)
             });
-        now_mono < self.t0_mono.saturating_add(window)
+        u64::try_from(elapsed_ms).unwrap_or(0) < window
     }
 }
 
@@ -624,16 +670,19 @@ fn served(reply: &TokenReply, t0_wall: i64) -> RemoteGet {
 #[derive(Debug)]
 struct FlightResult {
     fetched: Fetched,
-    t0_mono: u64,
-    t0_wall: i64,
+    t0: Moment,
 }
 
 /// A fetch in progress that later readers may join.
 struct Flight {
     seq: u64,
     generation: u64,
+    /// The lifetime asked of the home. Only a read that asks for the same one joins.
     demand: i64,
     done: watch::Receiver<Option<Arc<FlightResult>>>,
+    /// Set as soon as the home has answered `home_unavailable` once. The result comes only
+    /// after its outcome is stored, so a read that runs out of time first looks here.
+    home_busy: Arc<AtomicBool>,
 }
 
 /// Everything this vault keeps in memory for one remote id. Reset when the stored
@@ -741,7 +790,7 @@ pub type RouteStub = Arc<
 >;
 
 #[cfg(any(test, feature = "test-support"))]
-type BeforeRemoteApply = Arc<dyn Fn(&str) + Send + Sync>;
+type StoreHook = Arc<dyn Fn(&str) + Send + Sync>;
 
 /// This vault in its role as requester: it serves its consumers the remote records
 /// it holds, fetching tokens from their home vaults.
@@ -751,7 +800,12 @@ pub struct RemoteReader {
     #[cfg(any(test, feature = "test-support"))]
     route_stub: OnceLock<RouteStub>,
     #[cfg(any(test, feature = "test-support"))]
-    before_apply: OnceLock<BeforeRemoteApply>,
+    before_apply: OnceLock<StoreHook>,
+    #[cfg(any(test, feature = "test-support"))]
+    before_lookup: OnceLock<StoreHook>,
+    /// How many pauses before a repeated question have begun, and how many are over.
+    #[cfg(any(test, feature = "test-support"))]
+    retry_pauses: [std::sync::atomic::AtomicUsize; 2],
     /// The refresh adapters this vault itself registers. A home reply naming any other
     /// adapter is refused: this vault would list a protocol it cannot describe.
     adapters: BTreeSet<String>,
@@ -780,6 +834,10 @@ impl RemoteReader {
             route_stub: OnceLock::new(),
             #[cfg(any(test, feature = "test-support"))]
             before_apply: OnceLock::new(),
+            #[cfg(any(test, feature = "test-support"))]
+            before_lookup: OnceLock::new(),
+            #[cfg(any(test, feature = "test-support"))]
+            retry_pauses: Default::default(),
             adapters: adapters.into_iter().collect(),
             wall: real_wall(),
             mono: real_mono(),
@@ -813,8 +871,37 @@ impl RemoteReader {
 
     /// Pause at the store boundary with the id's ordering slot held.
     #[cfg(any(test, feature = "test-support"))]
-    pub fn before_apply_for_test(&self, hook: BeforeRemoteApply) -> bool {
+    pub fn before_apply_for_test(&self, hook: StoreHook) -> bool {
         self.before_apply.set(hook).is_ok()
+    }
+
+    /// Pause each time a read looks whether its copy of the login still exists.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn before_lookup_for_test(&self, hook: StoreHook) -> bool {
+        self.before_lookup.set(hook).is_ok()
+    }
+
+    /// How many pauses before a repeated question have begun, and how many are over. A pause
+    /// has its end time once it has begun.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn retry_pauses_for_test(&self) -> (usize, usize) {
+        let [begun, over] = &self.retry_pauses;
+        (begun.load(Ordering::SeqCst), over.load(Ordering::SeqCst))
+    }
+
+    /// How many reads wait for the newest running fetch of `id`. Each of them holds the
+    /// fetch's `home_busy`, and so do the fetch's own task and its entry in the list.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn reads_waiting_for_test(&self, id: &str) -> usize {
+        let Some(slot) = self.lock().get(id).cloned() else {
+            return 0;
+        };
+        let Ok(state) = slot.try_lock() else {
+            return 0;
+        };
+        state.flights.last().map_or(0, |flight| {
+            Arc::strong_count(&flight.home_busy).saturating_sub(2)
+        })
     }
 
     /// One route call within `left`, through the outbound client or the test stub.
@@ -877,16 +964,26 @@ impl RemoteReader {
         }
     }
 
-    fn expire_idle_ids(&self, now: u64) {
+    /// This moment on both clocks.
+    fn now(&self) -> Moment {
+        Moment {
+            mono: (self.mono)(),
+            wall: (self.wall)(),
+        }
+    }
+
+    fn expire_idle_ids(&self, now: Moment) {
         // Never wait for a slot with the map locked. A busy slot cannot make a
         // cached read of another id wait behind its store writes.
         self.lock().retain(|_, slot| {
             let Ok(mut state) = slot.try_lock() else {
                 return true;
             };
-            if state.cache.as_ref().is_some_and(|entry| {
-                !entry.resident(now) || !lifetime_ok(&entry.reply, entry.t0_mono, now, 0)
-            }) {
+            if state
+                .cache
+                .as_ref()
+                .is_some_and(|entry| !entry.usable(now, 0))
+            {
                 state.cache = None;
             }
             Arc::strong_count(slot) > 1 || !state.idle()
@@ -894,48 +991,54 @@ impl RemoteReader {
     }
 
     /// Serve a consumer's read of the remote record `record`, already authorized by
-    /// the caller's grants. At most one home fetch is made for this call, and the call
-    /// finishes inside the consumer-facing deadline.
+    /// the caller's grants. At most one home fetch is made for this call, which asks the
+    /// home a second time only after `home_unavailable`, and the call finishes inside the
+    /// consumer-facing deadline, both of its lookups of the copy included.
     pub async fn get(
         self: &Arc<Self>,
         record: &RemoteRecord,
         min_ttl_ms: Option<i64>,
     ) -> RemoteAnswer {
-        if let Err(refusal) = self.check_incarnation(record, false).await {
-            return RemoteAnswer::Refused(refusal);
-        }
         let budget = tokio::time::Instant::now() + self.deadline;
+        match tokio::time::timeout_at(budget, self.check_incarnation(record, false)).await {
+            Ok(Ok(())) => {}
+            Ok(Err(refusal)) => return RemoteAnswer::Refused(refusal),
+            Err(_) => return RemoteAnswer::Refused(Failure::home_unreachable().refusal),
+        }
         let min_ttl = min_ttl_ms.unwrap_or(0).max(0);
         let demand = home_demand(min_ttl_ms);
-        self.expire_idle_ids((self.mono)());
+        self.expire_idle_ids(self.now());
         let lease = self.lease(record);
-        let (mut done, joined_at) = {
-            let now = (self.mono)();
+        let (mut done, home_busy, joined_at) = {
             let Ok(mut state) = tokio::time::timeout_at(budget, lease.slot().lock()).await else {
                 return RemoteAnswer::Refused(Failure::home_unreachable().refusal);
             };
+            // Only after the wait for the slot: the computer can sleep during it.
+            let now = self.now();
             Self::reset_incarnation(&mut state, &record.incarnation);
             if let Some(entry) = state.cache.as_ref() {
-                if entry.resident(now) && lifetime_ok(&entry.reply, entry.t0_mono, now, min_ttl) {
-                    return RemoteAnswer::Served(served(&entry.reply, entry.t0_wall));
+                if entry.usable(now, min_ttl) {
+                    return RemoteAnswer::Served(served(&entry.reply, entry.t0.wall));
                 }
             }
             let generation = state.generation;
             let joinable = state
                 .flights
                 .iter()
-                .find(|flight| flight.generation == generation && flight.demand >= demand);
-            let done = match joinable {
-                Some(flight) => flight.done.clone(),
+                .find(|flight| flight.generation == generation && flight.demand == demand);
+            let (done, home_busy) = match joinable {
+                Some(flight) => (flight.done.clone(), Arc::clone(&flight.home_busy)),
                 None => {
                     let seq = state.next_seq;
                     state.next_seq += 1;
                     let (publish, done) = watch::channel(None);
+                    let home_busy = Arc::new(AtomicBool::new(false));
                     state.flights.push(Flight {
                         seq,
                         generation,
                         demand,
                         done: done.clone(),
+                        home_busy: Arc::clone(&home_busy),
                     });
                     // The fetch runs on its own task so a caller that goes away does
                     // not cancel it for everyone who joined.
@@ -947,12 +1050,22 @@ impl RemoteReader {
                         generation,
                         demand,
                         flight_budget,
+                        Arc::clone(&home_busy),
                         publish,
                     ));
-                    done
+                    (done, home_busy)
                 }
             };
-            (done, state.verdicts)
+            (done, home_busy, state.verdicts)
+        };
+        // What this caller hears when its time is over: that the home was reached and could
+        // not finish, if it said so, even if the fetch's result isn't stored yet.
+        let too_late = || {
+            RemoteAnswer::Refused(if home_busy.load(Ordering::SeqCst) {
+                Failure::home_unavailable().refusal
+            } else {
+                Failure::home_unreachable().refusal
+            })
         };
 
         let result = match tokio::time::timeout_at(budget, done.wait_for(Option::is_some)).await {
@@ -962,22 +1075,25 @@ impl RemoteReader {
             Ok(Err(_)) | Err(_) => None,
         };
         let Some(result) = result else {
-            return RemoteAnswer::Refused(Failure::home_unreachable().refusal);
+            return too_late();
         };
 
         // A removed mapping can leave an old flight and its waiters in memory. The
-        // durable incarnation, not successful cache application, decides delivery.
-        if let Err(refusal) = self.check_incarnation(record, false).await {
-            return RemoteAnswer::Refused(refusal);
+        // durable incarnation, not successful cache application, decides delivery. A token
+        // is never served without this check, however little time is left for it.
+        match tokio::time::timeout_at(budget, self.check_incarnation(record, false)).await {
+            Ok(Ok(())) => {}
+            Ok(Err(refusal)) => return RemoteAnswer::Refused(refusal),
+            Err(_) => return too_late(),
         }
         let Ok(state) = tokio::time::timeout_at(budget, lease.slot().lock()).await else {
-            return RemoteAnswer::Refused(Failure::home_unreachable().refusal);
+            return too_late();
         };
         if state.incarnation != record.incarnation {
             // The record was removed (and perhaps added again) while this call waited.
             return RemoteAnswer::Refused(RemoteRefusal::new("not_found", "permanent"));
         }
-        Self::answer_from(&state, joined_at, &result, (self.mono)(), min_ttl)
+        Self::answer_from(&state, joined_at, &result, self.now(), min_ttl)
     }
 
     /// The answer for a caller that joined at `joined_at` verdicts, from its flight's
@@ -986,7 +1102,7 @@ impl RemoteReader {
         state: &IdState,
         joined_at: u64,
         result: &FlightResult,
-        now: u64,
+        now: Moment,
         min_ttl: i64,
     ) -> RemoteAnswer {
         if state.verdicts > joined_at {
@@ -996,8 +1112,13 @@ impl RemoteReader {
         }
         match &result.fetched {
             Fetched::Token(reply) => {
-                if lifetime_ok(reply, result.t0_mono, now, min_ttl) {
-                    RemoteAnswer::Served(served(reply, result.t0_wall))
+                let Some(elapsed_ms) = result.t0.elapsed_ms(now) else {
+                    // The computer slept during the fetch, or its clock was set. This caller is
+                    // told that no answer came in time, and its next read asks again.
+                    return RemoteAnswer::Refused(Failure::home_unreachable().refusal);
+                };
+                if lifetime_ok(reply, elapsed_ms, min_ttl) {
+                    RemoteAnswer::Served(served(reply, result.t0.wall))
                 } else {
                     // A fresh reply from this call's own fetch still misses the
                     // demand: the local read surface's answer, with its class.
@@ -1018,15 +1139,23 @@ impl RemoteReader {
     ) -> Result<(), RemoteRefusal> {
         let store = Arc::clone(&self.store);
         let record = record.clone();
-        tokio::task::spawn_blocking(move || match store.remote_record(&record.credential_id) {
-            Ok(Some(current))
-                if current.incarnation == record.incarnation
-                    && (!check_home || current.home_member == record.home_member) =>
-            {
-                Ok(())
+        #[cfg(any(test, feature = "test-support"))]
+        let hook = self.before_lookup.get().cloned();
+        tokio::task::spawn_blocking(move || {
+            #[cfg(any(test, feature = "test-support"))]
+            if let Some(hook) = hook {
+                hook(&record.credential_id);
             }
-            Ok(_) => Err(RemoteRefusal::new("not_found", "permanent")),
-            Err(_) => Err(Failure::store_error().refusal),
+            match store.remote_record(&record.credential_id) {
+                Ok(Some(current))
+                    if current.incarnation == record.incarnation
+                        && (!check_home || current.home_member == record.home_member) =>
+                {
+                    Ok(())
+                }
+                Ok(_) => Err(RemoteRefusal::new("not_found", "permanent")),
+                Err(_) => Err(Failure::store_error().refusal),
+            }
         })
         .await
         .map_err(|_| Failure::store_error().refusal)?
@@ -1034,6 +1163,7 @@ impl RemoteReader {
 
     /// One fetch, start to finish: fetch, write its diagnostic, apply it under the two
     /// watermarks, retire the flight, then publish to every waiter.
+    #[allow(clippy::too_many_arguments)]
     async fn run_flight(
         lease: IdLease,
         record: RemoteRecord,
@@ -1041,21 +1171,13 @@ impl RemoteReader {
         generation: u64,
         demand: i64,
         budget: tokio::time::Instant,
+        home_busy: Arc<AtomicBool>,
         publish: watch::Sender<Option<Arc<FlightResult>>>,
     ) {
         let reader = &lease.reader;
-        let t0_mono = (reader.mono)();
-        let t0_wall = (reader.wall)();
-        let fetched =
-            match tokio::time::timeout_at(budget, reader.fetch(&record, demand, budget)).await {
-                Ok(fetched) => fetched,
-                Err(_) => Fetched::Failed(Failure::home_unreachable()),
-            };
-        let result = Arc::new(FlightResult {
-            fetched,
-            t0_mono,
-            t0_wall,
-        });
+        let t0 = reader.now();
+        let fetched = reader.fetch(&record, demand, budget, &home_busy).await;
+        let result = Arc::new(FlightResult { fetched, t0 });
         let state = Arc::clone(lease.slot()).lock_owned().await;
         let apply_result = Arc::clone(&result);
         let applied = tokio::task::spawn_blocking(move || {
@@ -1136,8 +1258,7 @@ impl RemoteReader {
                 state.last_auth_seq = seq;
                 state.cache = Some(CacheEntry {
                     reply: Arc::clone(reply),
-                    t0_mono: result.t0_mono,
-                    t0_wall: result.t0_wall,
+                    t0: result.t0,
                 });
             }
             Fetched::Failed(failure) => {
@@ -1253,15 +1374,17 @@ impl RemoteReader {
         }
     }
 
-    /// Fetch a token for `record` from its home.
+    /// Fetch a token for `record` from its home, within `budget`.
     async fn fetch(
         &self,
         record: &RemoteRecord,
         demand: i64,
         budget: tokio::time::Instant,
+        home_busy: &AtomicBool,
     ) -> Fetched {
+        let (id, home) = (&record.credential_id, &record.home_member);
         match self
-            .fetch_inner(&record.credential_id, &record.home_member, demand, budget)
+            .fetch_inner(id, home, demand, budget, home_busy)
             .await
         {
             Ok(reply) => Fetched::Token(Arc::new(reply)),
@@ -1270,10 +1393,11 @@ impl RemoteReader {
     }
 
     /// `remote add`'s one home fetch, for an id this vault does not hold yet: the same
-    /// request, opening and reply validation a read makes, against `home`'s announced
-    /// key, within `budget`. Writes nothing (no record, no outcome, no diagnostic); the
-    /// caller stores the returned description only once it has it. The token in the
-    /// reply is dropped here and never leaves this function.
+    /// request (repeated once after `home_unavailable`), opening and reply validation a
+    /// read makes, against `home`'s announced key, within `budget`. Writes nothing (no
+    /// record, no outcome, no diagnostic); the caller stores the returned description only
+    /// once it has it. The token in the reply is dropped here and never leaves this
+    /// function.
     pub async fn fetch_for_add(
         &self,
         credential_id: &str,
@@ -1284,7 +1408,13 @@ impl RemoteReader {
             return Err(RemoteRefusal::new("invalid_params", "permanent"));
         }
         let reply = self
-            .fetch_inner(credential_id, home, home_demand(None), budget)
+            .fetch_inner(
+                credential_id,
+                home,
+                home_demand(None),
+                budget,
+                &AtomicBool::new(false),
+            )
             .await
             .map_err(|failure| failure.refusal)?;
         Ok(NewRemoteRecord {
@@ -1299,18 +1429,27 @@ impl RemoteReader {
         })
     }
 
+    /// One fetch, ending at `budget` at the latest. A home that answers
+    /// `home_unavailable` is asked a second time, with the same request; that is still one
+    /// fetch with one result. `home_busy` is set at that first answer.
     async fn fetch_inner(
         &self,
         credential_id: &str,
         home: &str,
         demand: i64,
         budget: tokio::time::Instant,
+        home_busy: &AtomicBool,
     ) -> Result<TokenReply, Failure> {
         let store = Arc::clone(&self.store);
-        let (self_id, pem, key_id) = tokio::task::spawn_blocking(move || Self::own_setup(&store))
+        let setup = async {
+            let own = tokio::task::spawn_blocking(move || Self::own_setup(&store))
+                .await
+                .map_err(|_| Failure::store_error())??;
+            Ok::<_, Failure>((own, self.home_key_for_token(home, budget).await?))
+        };
+        let ((self_id, pem, key_id), home_key) = tokio::time::timeout_at(budget, setup)
             .await
-            .map_err(|_| Failure::store_error())??;
-        let home_key = self.home_key_for_token(home, budget).await?;
+            .map_err(|_| Failure::home_unreachable())??;
         let nonce = random_nonce().ok_or_else(Failure::store_error)?;
         let aad = serde_json::to_string(&TokenAad {
             credential_id,
@@ -1320,23 +1459,31 @@ impl RemoteReader {
             recipient_key_id: &key_id,
         })
         .map_err(|_| Failure::store_error())?;
-        let left = Self::left(budget).ok_or_else(Failure::home_unreachable)?;
-        let reply = self
-            .call_route(
-                &home_route_key(home),
-                RouteCall {
-                    target: management_surface(&fed_provider_module(home)),
-                    prelude: None,
-                    request: json!({
-                        "method": OP_REMOTE_TOKEN,
-                        "params": { "aad": aad, "min_ttl_ms": demand },
-                    }),
-                },
-                left,
-            )
-            .await
-            .map_err(map_outbound_error)?;
-        self.classify_reply(&reply, &aad, pem.expose(), &home_key.public, home, &self_id)
+        let request = json!({
+            "method": OP_REMOTE_TOKEN,
+            "params": { "aad": aad, "min_ttl_ms": demand },
+        });
+        let asked = self.ask_home(home, &request, budget, |outcome| {
+            home_answered_unavailable(outcome) && !home_busy.swap(true, Ordering::SeqCst)
+        });
+        let outcome = match tokio::time::timeout_at(budget, asked).await {
+            Ok(outcome) => outcome.map_err(map_outbound_error),
+            Err(_) => Err(Failure::home_unreachable()),
+        };
+        let fetched = outcome.and_then(|reply| {
+            self.classify_reply(&reply, &aad, pem.expose(), &home_key.public, home, &self_id)
+        });
+        match fetched {
+            // The second question got no answer, so the home's first one stands: it was
+            // reached, and it said that it could not finish.
+            Err(failure)
+                if home_busy.load(Ordering::SeqCst)
+                    && failure.refusal.code == "home_unreachable" =>
+            {
+                Err(Failure::home_unavailable())
+            }
+            fetched => fetched,
+        }
     }
 
     /// Turn the home's answer into a validated reply or a consumer-table row.
@@ -1659,10 +1806,10 @@ impl RemoteReader {
 const _: () =
     assert!((SECRET_FORWARD_DEADLINE.as_millis() as i64) < SECRET_RELEASE_RECEIPT_LIFETIME_MS);
 
-/// The pause before a forwarded secret call is retried after a transport fault, so a
-/// home that is restarting is not called in a tight loop. A retry is made only while
-/// at least this much of the call's budget is left.
-const SECRET_FORWARD_RETRY_PAUSE: Duration = Duration::from_millis(100);
+/// The pause before the home is asked the same question again, so a home that is
+/// restarting or still renewing is not called in a tight loop. The question is repeated
+/// only while more than this is left of the call's budget.
+pub const HOME_RETRY_PAUSE: Duration = Duration::from_millis(100);
 
 /// A secret call a local sender made on this vault while its secret home is another
 /// member. The sender was admitted by this vault, exactly as for a local call; the
@@ -1862,8 +2009,19 @@ fn classify_secret_refusal(reply: &Value, home: &str, self_id: &str) -> SecretFa
     }
 }
 
-/// Whether a home call's outcome is a transport fault worth one more try with the
-/// same request bytes: the home could not be reached, or it could not finish a lookup.
+/// Whether the home itself answered that it could not finish in its time.
+fn home_answered_unavailable(outcome: &Result<Value, OutboundError>) -> bool {
+    outcome.as_ref().is_ok_and(|reply| {
+        reply
+            .get("error")
+            .and_then(|error| error.get("code"))
+            .and_then(Value::as_str)
+            == Some("home_unavailable")
+    })
+}
+
+/// Whether a forwarded secret call's outcome is a transport fault worth one more try with
+/// the same request bytes: the home could not be reached, or it could not finish a lookup.
 fn retryable(outcome: &Result<Value, OutboundError>) -> bool {
     match outcome {
         Err(OutboundError::Unavailable(_)) => true,
@@ -1871,11 +2029,7 @@ fn retryable(outcome: &Result<Value, OutboundError>) -> bool {
             map_frame_code(code).refusal.code == "home_unreachable"
         }
         Ok(reply) => {
-            reply
-                .get("error")
-                .and_then(|error| error.get("code"))
-                .and_then(Value::as_str)
-                == Some("home_unavailable")
+            home_answered_unavailable(outcome)
                 || reply
                     .get("code")
                     .and_then(Value::as_str)
@@ -2190,16 +2344,37 @@ impl RemoteReader {
         }
     }
 
-    /// Send `request` to the home, retrying a transport fault with the same request
-    /// bytes while `budget` allows. The last outcome is returned as it is.
+    /// Send a forwarded secret call to the home, retrying a transport fault while
+    /// `budget` allows.
     async fn call_home(
         &self,
         home: &str,
         request: &Value,
         budget: tokio::time::Instant,
     ) -> Result<Value, SecretFault> {
+        self.ask_home(home, request, budget, retryable)
+            .await
+            .map_err(|error| match error {
+                OutboundError::ModuleRefused { ref code, .. } if code == "invalid_params" => {
+                    SecretFault::InvalidParams
+                }
+                _ => map_outbound_error(error).into(),
+            })
+    }
+
+    /// Send `request` to the home, and the same request bytes again after
+    /// [`HOME_RETRY_PAUSE`] while `again` says so for the outcome and `budget` has room.
+    /// The last outcome is returned as it is.
+    async fn ask_home(
+        &self,
+        home: &str,
+        request: &Value,
+        budget: tokio::time::Instant,
+        mut again: impl FnMut(&Result<Value, OutboundError>) -> bool + Send,
+    ) -> Result<Value, OutboundError> {
         loop {
-            let left = Self::left(budget).ok_or_else(Failure::home_unreachable)?;
+            let left = Self::left(budget)
+                .ok_or_else(|| OutboundError::Unavailable("no time left for the home".into()))?;
             let outcome = self
                 .call_route(
                     &home_route_key(home),
@@ -2211,16 +2386,18 @@ impl RemoteReader {
                     left,
                 )
                 .await;
-            let room = Self::left(budget).is_some_and(|left| left > SECRET_FORWARD_RETRY_PAUSE);
-            if !retryable(&outcome) || !room {
-                return outcome.map_err(|error| match error {
-                    OutboundError::ModuleRefused { ref code, .. } if code == "invalid_params" => {
-                        SecretFault::InvalidParams
-                    }
-                    _ => map_outbound_error(error).into(),
-                });
+            // `again` also takes note of the outcome, so it is asked even without room.
+            let wanted = again(&outcome);
+            let room = Self::left(budget).is_some_and(|left| left > HOME_RETRY_PAUSE);
+            if !wanted || !room {
+                return outcome;
             }
-            tokio::time::sleep(SECRET_FORWARD_RETRY_PAUSE).await;
+            let pause = tokio::time::sleep(HOME_RETRY_PAUSE);
+            #[cfg(any(test, feature = "test-support"))]
+            self.retry_pauses[0].fetch_add(1, Ordering::SeqCst);
+            pause.await;
+            #[cfg(any(test, feature = "test-support"))]
+            self.retry_pauses[1].fetch_add(1, Ordering::SeqCst);
         }
     }
 }
@@ -2424,13 +2601,12 @@ mod tests {
             .unwrap();
         let origin = tokio::time::Instant::now();
         let reader = Arc::new(RemoteReader::new(store, ["anthropic".into()]).with_clocks(
-            real_wall(),
+            Arc::new(move || origin.elapsed().as_millis() as i64),
             Arc::new(move || origin.elapsed().as_millis() as u64),
         ));
         let make_entry = |expires, recheck| CacheEntry {
             reply: Arc::new(reply(expires, recheck)),
-            t0_mono: 0,
-            t0_wall: 0,
+            t0: Moment { mono: 0, wall: 0 },
         };
         let mut expired_replies = Vec::new();
         let waiting_record = RemoteRecord {
@@ -2480,34 +2656,55 @@ mod tests {
     #[test]
     fn the_lifetime_test_measures_from_the_send_time_and_subtracts_the_skew() {
         let hour = reply(Some(3_600_000), None);
-        assert!(lifetime_ok(&hour, 1_000, 1_000, 600_000));
+        assert!(lifetime_ok(&hour, 0, 600_000));
         // 3600 s − 60 s skew − 2940 s elapsed = 600 s left: exactly the demand.
-        assert!(lifetime_ok(&hour, 0, 2_940_000, 600_000));
-        assert!(!lifetime_ok(&hour, 0, 2_940_001, 600_000));
+        assert!(lifetime_ok(&hour, 2_940_000, 600_000));
+        assert!(!lifetime_ok(&hour, 2_940_001, 600_000));
         // Nothing left past the skew is never served, whatever the demand.
-        assert!(!lifetime_ok(&reply(Some(60_000), None), 0, 0, 0));
+        assert!(!lifetime_ok(&reply(Some(60_000), None), 0, 0));
         // No expiry: no lifetime bound (the residence cap bounds it instead).
-        assert!(lifetime_ok(&reply(None, None), 0, u64::MAX, i64::MAX));
+        assert!(lifetime_ok(&reply(None, None), i64::MAX, i64::MAX));
     }
 
     #[test]
     fn residence_is_capped_at_300_s_and_by_recheck_in_ms() {
         let entry = |recheck| CacheEntry {
             reply: Arc::new(reply(None, recheck)),
-            t0_mono: 10_000,
-            t0_wall: 0,
+            t0: Moment { mono: 0, wall: 0 },
         };
-        assert!(entry(None).resident(10_000 + 299_999));
-        assert!(!entry(None).resident(10_000 + 300_000));
-        assert!(!entry(None).resident(10_000 + 300_001));
-        assert!(entry(Some(300_000)).resident(10_000 + 299_999));
-        assert!(!entry(Some(300_000)).resident(10_000 + 300_000));
-        assert!(entry(Some(300_001)).resident(10_000 + 299_999));
-        assert!(!entry(Some(300_001)).resident(10_000 + 300_000));
-        assert!(entry(Some(40_000)).resident(10_000 + 39_999));
-        assert!(!entry(Some(40_000)).resident(10_000 + 40_000));
-        assert!(!entry(Some(900_000)).resident(10_000 + 300_000));
-        assert!(!entry(Some(0)).resident(10_000));
+        assert!(entry(None).resident(299_999));
+        assert!(!entry(None).resident(300_000));
+        assert!(!entry(None).resident(300_001));
+        assert!(entry(Some(300_000)).resident(299_999));
+        assert!(!entry(Some(300_000)).resident(300_000));
+        assert!(entry(Some(300_001)).resident(299_999));
+        assert!(!entry(Some(300_001)).resident(300_000));
+        assert!(entry(Some(40_000)).resident(39_999));
+        assert!(!entry(Some(40_000)).resident(40_000));
+        assert!(!entry(Some(900_000)).resident(300_000));
+        assert!(!entry(Some(0)).resident(0));
+    }
+
+    #[test]
+    fn the_two_clocks_may_move_5000_ms_apart_and_not_5001() {
+        let start = Moment {
+            mono: 10_000,
+            wall: 1_800_000_000_000,
+        };
+        let elapsed = |mono_ms: u64, wall_ms: i64| {
+            start.elapsed_ms(Moment {
+                mono: start.mono + mono_ms,
+                wall: start.wall + wall_ms,
+            })
+        };
+        assert_eq!(elapsed(60_000, 60_000), Some(60_000));
+        // The longer time counts, so a short sleep isn't lost.
+        assert_eq!(elapsed(60_000, 65_000), Some(65_000));
+        assert_eq!(elapsed(60_000, 65_001), None);
+        assert_eq!(elapsed(60_000, 55_000), Some(60_000));
+        assert_eq!(elapsed(60_000, 54_999), None);
+        // The clock was set back to before the start.
+        assert_eq!(elapsed(1_000, -3_600_000), None);
     }
 
     #[test]

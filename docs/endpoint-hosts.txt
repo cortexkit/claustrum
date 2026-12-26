@@ -1436,6 +1436,7 @@ crates/claustrum-providers/src/refresh_adapters/xai.rs DEVICE_TOKEN_URL auth.x.a
 crates/claustrum-providers/src/refresh_adapters/xai.rs TOKEN_URL auth.x.ai
 crates/claustrum-providers/src/slack.rs AUTHORIZE_URL slack.com
 crates/claustrum-providers/src/slack.rs TOKEN_URL slack.com
+crates/credentials-core/src/engine_early_renewal_tests.rs INLINE_001 mcp.example.test
 crates/credentials-core/src/settings.rs INLINE_001 json-schema.org
 crates/credentials-core/src/store_approver_key_tests.rs INLINE_001 hetzner.com
 crates/credentials-core/src/store_condition_tests.rs INLINE_001 ACCOUNTS.GOOGLE.COM

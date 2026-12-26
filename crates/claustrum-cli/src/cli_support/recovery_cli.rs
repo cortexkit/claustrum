@@ -279,6 +279,9 @@ pub(super) fn help_text(verb: &str) -> &'static str {
             Without --data-dir, this is the usual vault of this computer. If\n\
             that vault opens with its own key, it is left as it is. With --data-dir, it\n\
             is a vault that you restored to another folder.\n\n\
+            --from-backup can't finish yet: it needs a stopped vault, and Backup and\n\
+            Restore needs a running one. A vault folder that you have, from a disk backup\n\
+            or another computer, opens with ck auth recover --data-dir <folder>.\n\n\
             --from-backup needs Backup and Restore with private restore support. It puts the\n\
             vault into --data-dir or the default vault directory. A vault there that\n\
             never held anything moves aside by itself. One that holds something stays,\n\
@@ -1764,13 +1767,12 @@ mod tests {
         use super::{
             descriptor_for, fs, preflight_recover, recovery, EncryptedStore, ParsedOptions,
         };
-        use cortexkit_store::open_sqlite;
         use credentials_core::{recovery::WrapFileFault, test_support::TestTempDir, MasterKey};
 
         let root = TestTempDir::new(format!("recover-cli-input-order-{}", std::process::id()));
         let data_dir = root.canonicalize().unwrap().join("vault");
         let descriptor = descriptor_for(&data_dir);
-        let sqlite = open_sqlite(&descriptor).unwrap();
+        let sqlite = credentials_core::test_support::open_ready_sqlite(&descriptor).unwrap();
         let master = MasterKey::from_bytes([0x61; 32]);
         EncryptedStore::migrate_with_key(&sqlite, &master).unwrap();
         let store = EncryptedStore::open(sqlite, master).unwrap();
@@ -1843,7 +1845,6 @@ mod tests {
             complete_recover, descriptor_for, fs, preflight_recover, recovery, resolver,
             EncryptedStore, ParsedOptions,
         };
-        use cortexkit_store::open_sqlite;
         use credentials_core::{
             resolver::{KeySlot, MasterKeyStore},
             test_support::TestTempDir,
@@ -1889,7 +1890,8 @@ mod tests {
         let root = TestTempDir::new(format!("recover-cli-wrong-readback-{}", std::process::id()));
         let root = root.canonicalize().unwrap();
         let data_dir = root.join("vault");
-        let sqlite = open_sqlite(&descriptor_for(&data_dir)).unwrap();
+        let sqlite =
+            credentials_core::test_support::open_ready_sqlite(&descriptor_for(&data_dir)).unwrap();
         let master = MasterKey::from_bytes([0x61; 32]);
         let expected = master.key_id();
         EncryptedStore::migrate_with_key(&sqlite, &master).unwrap();
@@ -1953,7 +1955,7 @@ mod tests {
             CreateForm, CreateOutput, EncryptedStore, ExportPhase, RecoveryKey, RecoveryRefusal,
             Secret,
         };
-        use cortexkit_store::{open_sqlite, Isolation, StorageBackend, StorageDescriptor};
+        use cortexkit_store::{Isolation, StorageBackend, StorageDescriptor};
         use credentials_core::{
             audit::AuditOp,
             contract::{MODULE_ID, STORAGE_NAMESPACE},
@@ -1980,15 +1982,16 @@ mod tests {
                 let db = root.join("store.db");
                 let folder = root.join("publication");
                 fs::create_dir(&folder).unwrap();
-                let sqlite = open_sqlite(&StorageDescriptor {
-                    module_id: MODULE_ID.into(),
-                    storage_namespace: STORAGE_NAMESPACE.into(),
-                    isolation: Isolation::Module,
-                    backend: StorageBackend::Sqlite {
-                        path: db.to_str().unwrap().into(),
-                    },
-                })
-                .unwrap();
+                let sqlite =
+                    credentials_core::test_support::open_ready_sqlite(&StorageDescriptor {
+                        module_id: MODULE_ID.into(),
+                        storage_namespace: STORAGE_NAMESPACE.into(),
+                        isolation: Isolation::Module,
+                        backend: StorageBackend::Sqlite {
+                            path: db.to_str().unwrap().into(),
+                        },
+                    })
+                    .unwrap();
                 let key = MasterKey::from_bytes([0x61; 32]);
                 EncryptedStore::migrate_with_key(&sqlite, &key).unwrap();
                 let store = EncryptedStore::open(sqlite, key).unwrap();

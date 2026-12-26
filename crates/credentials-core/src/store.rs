@@ -133,8 +133,12 @@ const FLEET_ACTION_REMOVALS_SCHEMA_VERSION: u32 = 88;
 const FLEET_JOIN_SCHEMA_VERSION: u32 = 89;
 /// A second approval key, which signs everyday permissions without a check of the person.
 const APPROVER_TAP_KEY_SCHEMA_VERSION: u32 = 90;
+/// Which repositories of a bot's card a later list no longer had.
+const BOT_CARD_DROPPED_REPOS_SCHEMA_VERSION: u32 = 91;
+/// The reference of a connection that an automation asks for after it has its key.
+const BOUND_CONNECT_REF_SCHEMA_VERSION: u32 = 92;
 /// Which vault may renew a login while it moves between two of a person's computers.
-const LOGIN_MOVES_SCHEMA_VERSION: u32 = 91;
+const LOGIN_MOVES_SCHEMA_VERSION: u32 = 93;
 #[path = "store_login_moves.rs"]
 mod login_moves;
 pub use login_moves::{
@@ -205,8 +209,8 @@ use audit_store::{
     trim_auth_events_tx,
 };
 pub use audit_store::{
-    auth_events_at_cap_read_only, read_audit_read_only, read_auth_events_read_only,
-    verify_audit_chain_read_only, verify_store_snapshot, StoreAuditCheckError, StoreDatabaseCheck,
+    auth_events_at_cap_read_only, read_audit_read_only, read_auth_events_by_last_seen_read_only,
+    read_auth_events_read_only, verify_audit_chain_read_only, verify_store_snapshot, StoreAuditCheckError, StoreDatabaseCheck,
     StoreVerification,
 };
 pub(crate) use credentials::LoginReplacement;
@@ -224,8 +228,8 @@ pub use handles::{handle_hash, mint_handle, other_live_handles_read_only};
 pub use metadata::{
     auth_methods_read_only, check_replacement_kind_read_only, count_refresh_intents_read_only,
     credential_inventory_read_only, detected_plans_read_only, list_meta_read_only,
-    list_meta_read_only_with_schema, listed_auth_read_only, restore_resurrection_read_only,
-    ListedAuth, OwnClientMetadata,
+    list_meta_read_only_with_schema, listed_auth_read_only, listed_local_read_only,
+    restore_resurrection_read_only, ListedAuth, ListedLocal, OwnClientMetadata,
 };
 use metadata::{
     delete_token_end_tx, detected_plans_from_conn, home_watch_candidates_from_conn,
@@ -604,7 +608,7 @@ pub struct RecordMeta {
     pub provider_ids: Vec<String>,
     /// Operator-asserted subscription tier, unknown when absent.
     pub plan_tier: Option<String>,
-    /// End date of the current non-refreshing Anthropic OAuth token, if recorded.
+    /// End date of a login that the vault can't renew, if known.
     pub token_ends_at_ms: Option<i64>,
     /// A GitHub App created by `ck auth github-app create` whose installation GitHub
     /// has not confirmed yet; only operator inventory shows it.
@@ -2237,7 +2241,7 @@ pub(crate) use bot_grant_proposals::bot_grant_row;
 pub use bot_grant_proposals::{
     BotGrantCard, BotGrantList, BotGrantListInput, BotGrantProposal, BotGrantProposalError,
     BotGrantRepositoryStatus, BotGroupCard, BotLackingGroups, InstallationPermissions,
-    InstallationRepository, MAX_BOT_GRANT_REPOSITORIES,
+    InstallationRepository,
 };
 
 #[path = "store_approver_key.rs"]

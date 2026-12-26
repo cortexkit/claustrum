@@ -103,29 +103,12 @@ pub fn shared_login_identity(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::log_capture::{CapturedLogs, LogLine};
     use base64::Engine as _;
-    use std::sync::{Arc, Mutex};
 
-    #[derive(Clone, Default)]
-    struct Logs(Arc<Mutex<Vec<String>>>);
-
-    impl tracing::Subscriber for Logs {
-        fn enabled(&self, metadata: &tracing::Metadata<'_>) -> bool {
-            metadata.target() == "claustrum.identity"
-        }
-        fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::Id {
-            tracing::Id::from_u64(1)
-        }
-        fn record(&self, _: &tracing::Id, _: &tracing::span::Record<'_>) {}
-        fn record_follows_from(&self, _: &tracing::Id, _: &tracing::Id) {}
-        fn enter(&self, _: &tracing::Id) {}
-        fn exit(&self, _: &tracing::Id) {}
-        fn event(&self, event: &tracing::Event<'_>) {
-            self.0
-                .lock()
-                .unwrap()
-                .push(format!("{} {event:?}", event.metadata().level()));
-        }
+    fn warnings(logs: &CapturedLogs) -> Vec<String> {
+        let lines = logs.lines_where(|line| line.target == "claustrum.identity");
+        lines.iter().map(LogLine::to_string).collect()
     }
 
     fn jwt(auth: serde_json::Value) -> String {
@@ -159,28 +142,24 @@ mod tests {
         .into_iter()
         .enumerate()
         {
-            let logs = Logs::default();
+            let logs = CapturedLogs::new();
             let token = jwt(auth);
-            {
-                let _capture = tracing::subscriber::set_default(logs.clone());
-                assert_eq!(
-                    person_id_for_adapter(
-                        "chatgpt:openai:synthetic-log",
-                        index as u64 + 1,
-                        "openai",
-                        &token,
-                    ),
-                    Err(expected)
-                );
-            }
-            let events = logs.0.lock().unwrap();
+            let person = logs.during(|| {
+                person_id_for_adapter(
+                    "chatgpt:openai:synthetic-log",
+                    index as u64 + 1,
+                    "openai",
+                    &token,
+                )
+            });
+            assert_eq!(person, Err(expected));
+            let events = warnings(&logs);
             assert_eq!(events.len(), 1, "one inconsistent token emits one WARN");
             assert!(events[0].starts_with("WARN "));
-            assert!(events[0].contains("chatgpt:openai:synthetic-log"));
-            assert!(!events[0].contains(&token));
-            for sentinel in sentinels {
-                assert!(!events[0].contains(sentinel), "claim value reached a log");
-            }
+            logs.assert_never_logged(
+                "chatgpt:openai:synthetic-log",
+                sentinels.into_iter().chain([token.as_str()]),
+            );
         }
     }
 
@@ -207,31 +186,29 @@ mod tests {
         );
         record.record_version = 71;
         let id = "chatgpt:openai:dedup-synthetic";
-        let logs = Logs::default();
+        let logs = CapturedLogs::new();
         {
-            let _capture = tracing::subscriber::set_default(logs.clone());
+            let _capture = logs.on_this_thread();
             assert_eq!(person_id_for_record(id, &record), None);
-            assert_eq!(logs.0.lock().unwrap().len(), 1);
+            assert_eq!(warnings(&logs).len(), 1);
             assert_eq!(person_id_for_record(id, &record), None);
             assert_eq!(
-                logs.0.lock().unwrap().len(),
+                warnings(&logs).len(),
                 1,
                 "reading the same version again must not repeat the WARN"
             );
             record.record_version = 72;
             assert_eq!(person_id_for_record(id, &record), None);
-            assert_eq!(logs.0.lock().unwrap().len(), 2);
+            assert_eq!(warnings(&logs).len(), 2);
             record.record_version = 71;
             assert_eq!(person_id_for_record(id, &record), None);
         }
-        let events = logs.0.lock().unwrap();
+        let events = warnings(&logs);
         assert_eq!(events.len(), 2, "a new record version permits one new WARN");
         assert!(events
             .iter()
             .all(|event| event.starts_with("WARN ") && event.contains(id)));
-        assert!(events
-            .iter()
-            .all(|event| !event.contains("synthetic/person")));
+        logs.assert_never_logged(id, ["synthetic/person"]);
     }
 
     #[test]

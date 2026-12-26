@@ -425,6 +425,30 @@ pub fn read_auth_events_read_only(
     store_path: &std::path::Path,
     limit: u32,
 ) -> Result<Vec<AuthEvent>, StoreOpError> {
+    read_auth_events_in(EventOrder::Inserted, store_path, limit)
+}
+
+/// As [`read_auth_events_read_only`], with the row that was seen last first. A repeated
+/// event stays in its old row, so the order of insertion can hide one that still happens.
+pub fn read_auth_events_by_last_seen_read_only(
+    store_path: &std::path::Path,
+    limit: u32,
+) -> Result<Vec<AuthEvent>, StoreOpError> {
+    read_auth_events_in(EventOrder::LastSeen, store_path, limit)
+}
+
+/// Which event rows come first. Both orders put the newer one first.
+#[derive(Clone, Copy)]
+enum EventOrder {
+    Inserted,
+    LastSeen,
+}
+
+fn read_auth_events_in(
+    order: EventOrder,
+    store_path: &std::path::Path,
+    limit: u32,
+) -> Result<Vec<AuthEvent>, StoreOpError> {
     let map = |e: rusqlite::Error| StoreOpError::from(StoreError::Backend(e.to_string()));
     let conn = rusqlite::Connection::open_with_flags(
         store_path,
@@ -443,7 +467,9 @@ pub fn read_auth_events_read_only(
         return Err(StoreOpError::NotFound);
     }
 
-    let mut stmt = conn.prepare(&auth_events_select(&columns)).map_err(map)?;
+    let mut stmt = conn
+        .prepare(&auth_events_select(&columns, order))
+        .map_err(map)?;
     let rows = stmt
         .query_map(rusqlite::params![limit], auth_event_from_row)
         .map_err(map)?;
@@ -458,7 +484,7 @@ fn auth_events_columns(conn: &rusqlite::Connection) -> rusqlite::Result<Vec<Stri
 
 // A read-only CLI can run before the daemon applies a migration. Supply the same
 // positional projection to both readers, substituting defaults for absent columns.
-fn auth_events_select(columns: &[String]) -> String {
+fn auth_events_select(columns: &[String], order: EventOrder) -> String {
     let present = |name: &'static str, fallback| {
         if columns.iter().any(|c| c == name) {
             name
@@ -475,10 +501,14 @@ fn auth_events_select(columns: &[String]) -> String {
     } else {
         "ts_ms"
     };
+    let first = match order {
+        EventOrder::Inserted => String::new(),
+        EventOrder::LastSeen => format!("{last} DESC, "),
+    };
     format!(
         "SELECT ts_ms, credential_id, kind, provider_status, detail, {source}, record_version, applied, \
                 {principal_kind}, {principal_id}, {repeat}, {last} \
-         FROM auth_events ORDER BY seq DESC LIMIT ?1"
+         FROM auth_events ORDER BY {first}seq DESC LIMIT ?1"
     )
 }
 
@@ -972,7 +1002,10 @@ impl EncryptedStore {
     pub fn recent_auth_events(&self, limit: u32) -> Result<Vec<AuthEvent>, StoreOpError> {
         self.store
             .with_conn(|c| {
-                let mut stmt = c.prepare(&auth_events_select(&auth_events_columns(c)?))?;
+                let mut stmt = c.prepare(&auth_events_select(
+                    &auth_events_columns(c)?,
+                    EventOrder::Inserted,
+                ))?;
                 let rows = stmt.query_map(rusqlite::params![limit], auth_event_from_row)?;
                 rows.collect::<rusqlite::Result<Vec<_>>>()
             })

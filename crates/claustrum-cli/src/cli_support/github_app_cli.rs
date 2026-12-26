@@ -1153,14 +1153,16 @@ mod tests {
             NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
         ));
         let path = root.join("store.db");
-        let db = cortexkit_store::open_sqlite(&cortexkit_store::StorageDescriptor {
-            module_id: credentials_core::MODULE_ID.into(),
-            storage_namespace: credentials_core::STORAGE_NAMESPACE.into(),
-            isolation: cortexkit_store::Isolation::Module,
-            backend: cortexkit_store::StorageBackend::Sqlite {
-                path: path.to_string_lossy().into_owned(),
+        let db = credentials_core::test_support::open_ready_sqlite(
+            &cortexkit_store::StorageDescriptor {
+                module_id: credentials_core::MODULE_ID.into(),
+                storage_namespace: credentials_core::STORAGE_NAMESPACE.into(),
+                isolation: cortexkit_store::Isolation::Module,
+                backend: cortexkit_store::StorageBackend::Sqlite {
+                    path: path.to_string_lossy().into_owned(),
+                },
             },
-        })
+        )
         .unwrap();
         EncryptedStore::migrate(&db).unwrap();
         let store = EncryptedStore::open(db, MasterKey::from_bytes([19; 32])).unwrap();

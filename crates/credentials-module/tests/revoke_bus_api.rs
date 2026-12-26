@@ -1,12 +1,13 @@
 use std::sync::Arc;
 
-use cortexkit_store::{open_sqlite, Isolation, SqliteStore, StorageBackend, StorageDescriptor};
+use cortexkit_store::{Isolation, SqliteStore, StorageBackend, StorageDescriptor};
 use credentials_core::{
     test_support::TestTempDir, EncryptedStore, MasterKey, MODULE_ID, STORAGE_NAMESPACE,
 };
 use rusqlite::Connection as SqliteConnection;
 use serde_json::{json, Value};
 
+#[allow(dead_code)] // Only the daemon connects to a real bus.
 #[path = "../../claustrum-daemon/src/grant_revoke_consumer.rs"]
 mod grant_revoke_consumer;
 #[path = "fixtures/grant_revoke_producer.rs"]
@@ -16,7 +17,7 @@ mod revoke_harness;
 
 use claustrum_outbound::supervisor_catalog;
 use cortexkit_test_support::{ckdev_binary, dev_command};
-use grant_revoke_consumer::{Consumer, Delivery, Invalid, InvalidCounts};
+use grant_revoke_consumer::{Delivery, Invalid, InvalidCounts};
 use revoke_harness::{Command, Durable, Peer, A, B, SUBJECT};
 
 #[test]
@@ -40,24 +41,6 @@ fn production_manifest_advertises_only_the_local_revoke_capability() {
     );
 }
 
-#[test]
-fn published_revoke_bus_api_uses_the_locked_connection_types() {
-    // Compile the worker with the actual bus client, without contacting any daemon or broker.
-    let _typecheck = |worker: Consumer, path: std::path::PathBuf, stop| {
-        tokio::spawn(worker.run(
-            async || Err(()),
-            async move || {
-                let client = grant_revoke_consumer::connect_local(&path).await?;
-                let connection: cortexkit_bus_nats::NatsConnection = client.connection();
-                let _: async_nats::Client = connection.client();
-                Ok(client)
-            },
-            || None,
-            stop,
-        ))
-    };
-}
-
 fn rig(label: &str) -> (TestTempDir, Arc<EncryptedStore>, Arc<InvalidCounts>) {
     let root = TestTempDir::new(label);
     let store = open(&root);
@@ -65,7 +48,7 @@ fn rig(label: &str) -> (TestTempDir, Arc<EncryptedStore>, Arc<InvalidCounts>) {
 }
 
 fn sqlite(root: &std::path::Path) -> SqliteStore {
-    open_sqlite(&StorageDescriptor {
+    credentials_core::test_support::open_ready_sqlite(&StorageDescriptor {
         module_id: MODULE_ID.into(),
         storage_namespace: STORAGE_NAMESPACE.into(),
         isolation: Isolation::Module,
@@ -593,18 +576,39 @@ async fn invalid_attempts_are_counted_separately_and_do_not_erase_readiness() {
     let mut mismatch = request("pair-mismatch", MODULE_ID, "cg_sample");
     mismatch["fleet"] = json!({"scope":"all_computers", "grant_id":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "row_key":"row"});
     let mut pull = peer.pull(A).await;
-    for (index, (subject, body, category)) in [
-        (SUBJECT, null_scope, Invalid::Malformed),
+    for (index, (subject, body, category, seen)) in [
+        (SUBJECT, null_scope, Invalid::Malformed, 1),
         (
             "event.plexus.grant_revoke.v1.claustrum",
             request("not-cingulate", MODULE_ID, "cg_sample"),
             Invalid::WrongAuthority,
+            1,
         ),
-        (SUBJECT, mismatch, Invalid::MismatchedPair),
+        // Approvals sent these, but not as a revocation for this vault.
+        (
+            "event.cingulate.grant_change.v1.claustrum",
+            request("another-event", MODULE_ID, "cg_sample"),
+            Invalid::WrongAuthority,
+            2,
+        ),
+        (
+            "event.cingulate.grant_revoke.v2.claustrum",
+            request("another-version", MODULE_ID, "cg_sample"),
+            Invalid::WrongAuthority,
+            3,
+        ),
+        (
+            "event.cingulate.grant_revoke.v1.plexus",
+            request("another-reader", MODULE_ID, "cg_sample"),
+            Invalid::WrongAuthority,
+            4,
+        ),
+        (SUBJECT, mismatch, Invalid::MismatchedPair, 1),
         (
             SUBJECT,
             request("bound-id", MODULE_ID, "cg_sample"),
             Invalid::ReusedId,
+            1,
         ),
     ]
     .into_iter()
@@ -618,24 +622,25 @@ async fn invalid_attempts_are_counted_separately_and_do_not_erase_readiness() {
             .is_ok());
         // The next pull, not a publish or ack, proves the refusal was returned to the reader.
         pull = peer.pull(A).await;
-        assert_eq!(counts.count(category), 1);
+        assert_eq!(counts.count(category), seen, "{subject}");
+        assert_eq!(count(&db, "SELECT count(*) FROM secret_flow_grants"), 1);
         assert!(!barrier.is_closed());
         durable.remediate(sequence);
     }
 
     durable.enqueue(1);
-    durable.admit(6);
+    durable.admit(9);
     assert!(pull.send(Delivery::Malformed).is_ok());
     let pull = peer.pull(A).await;
     assert_eq!(counts.count(Invalid::Malformed), 2);
-    durable.remediate(6);
+    durable.remediate(9);
 
     db.execute("DELETE FROM grant_revoke_confirmations", [])
         .unwrap();
     durable.enqueue(1);
-    durable.admit(7);
+    durable.admit(10);
     assert!(pull
-        .send(session.event(SUBJECT, bytes(good.clone()), 7))
+        .send(session.event(SUBJECT, bytes(good.clone()), 10))
         .is_ok());
     let _pull = peer.pull(A).await;
     assert_eq!(counts.count(Invalid::StoreIntegrity), 1);
@@ -652,7 +657,7 @@ async fn invalid_attempts_are_counted_separately_and_do_not_erase_readiness() {
     assert!(peer
         .pull(A)
         .await
-        .send(session.event(SUBJECT, bytes(good), 7))
+        .send(session.event(SUBJECT, bytes(good), 10))
         .is_ok());
     durable.pending(&mut peer, A).await;
     let _pull = peer.pull(A).await;

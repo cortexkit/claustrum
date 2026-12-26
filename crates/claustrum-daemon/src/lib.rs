@@ -181,6 +181,7 @@ use health_check::health_report;
 use health_check::{health_report_with_usage, spawn_health_refresher};
 use limiter::{Caps, FetchLimiter};
 mod usage_forwarder;
+mod wall_deadline;
 use read_surface::{
     DepositCookieParams, EnrollPollParams, EnrollProposeParams, EnrollRotateParams, GetManyParams,
     GetParams, GetScopedParams, ListScopedParams, PublicKeyParams, ReadSurface,
@@ -1087,6 +1088,10 @@ where
     let _automatic_secret_switch = automatic_secret_switch::start(&surface, &admin)
         .await
         .map(|task| AbortOnDrop(tokio::spawn(task)));
+    // The start doesn't wait for this: the first time, it opens many records. If it fails,
+    // the next start tries again.
+    let dates = Arc::clone(surface.store());
+    tokio::task::spawn_blocking(move || drop(dates.fill_in_token_ends()));
     let config_uses_channel = claims.is_some();
     let hub_health = Arc::new(hub_nats::HubHealth::default());
     let hub = start_hub(Arc::clone(&hub_health));
@@ -1671,8 +1676,11 @@ where
     }
 }
 
-/// A bind may wait for a durable commit. Ingress stays ordered across that wait,
-/// except that a channel-0 Ping can use the control lane immediately.
+/// A bind may wait for a durable commit, and so may the end of one when a route closes.
+/// Ingress stays ordered across that wait, except that a ping and a health check on channel 0
+/// are answered meanwhile. Both come from memory, and nothing in them depends on the bind.
+/// That holds until [`EGRESS_BUFFER`] other frames wait: then nothing more is read, a ping
+/// included, before the wait is over.
 async fn handle_ingress_frame(
     frame: Frame,
     egress: &Egress,
@@ -1682,9 +1690,13 @@ async fn handle_ingress_frame(
     ingress: &mut mpsc::Receiver<Result<Frame, ModuleError>>,
     deferred: &mut std::collections::VecDeque<Result<Frame, ModuleError>>,
 ) -> Result<bool, ModuleError> {
-    let control_request = frame.header.channel == 0 && frame.header.ty == FrameType::Request;
+    let may_wait = match frame.header.ty {
+        FrameType::Request => frame.header.channel == 0,
+        FrameType::Goodbye => frame.header.channel != 0,
+        _ => false,
+    };
     let handling = handle_frame(frame, egress, surface, admin, routes);
-    if !control_request {
+    if !may_wait {
         return handling.await;
     }
     tokio::pin!(handling);
@@ -1693,7 +1705,7 @@ async fn handle_ingress_frame(
             biased;
             result = &mut handling => return result,
             next = ingress.recv() => match next {
-                Some(Ok(frame)) if frame.header.channel == 0 && frame.header.ty == FrameType::Ping => {
+                Some(Ok(frame)) if passes_a_waiting_change(&frame) => {
                     handle_frame(frame, egress, surface, admin, routes).await?;
                 }
                 Some(frame) => deferred.push_back(frame),
@@ -1703,6 +1715,32 @@ async fn handle_ingress_frame(
     }
     // A full inbox applies backpressure instead of accumulating more deferred frames.
     handling.await
+}
+
+fn passes_a_waiting_change(frame: &Frame) -> bool {
+    frame.header.channel == 0
+        && match frame.header.ty {
+            FrameType::Ping => true,
+            FrameType::Request => matches!(
+                serde_json::from_slice(&frame.body),
+                Ok(ModuleControlRequest::HealthCheck {})
+            ),
+            _ => false,
+        }
+}
+
+/// Forget the bind that `channel` has now, off the frame loop's thread, because this can wait
+/// for a write of another caller. The epoch is taken before the wait, so even a late removal
+/// never ends the channel's next bind.
+async fn forget_bind(
+    admin: &Arc<admin_surface::AdminSurface>,
+    channel: u16,
+) -> Result<(), ModuleError> {
+    let Some(epoch) = admin.bound_epoch(channel) else {
+        return Ok(());
+    };
+    let admin = Arc::clone(admin);
+    blocking_task(move || admin.drop_bind_at(channel, epoch)).await
 }
 
 /// Returns `Ok(false)` to stop the loop (graceful goodbye / EOF). Channel-0 control
@@ -1786,7 +1824,7 @@ async fn handle_frame(
                     frame.header.epoch,
                 ))
                 .await;
-            admin.drop_bind(frame.header.channel);
+            forget_bind(admin, frame.header.channel).await?;
             Ok(true)
         }
         FrameType::Request if frame.header.channel == 0 => {
@@ -2025,7 +2063,7 @@ async fn handle_control_request(
             let peer = match peer {
                 Ok(peer) => peer,
                 Err(_) => {
-                    admin.drop_bind(route_channel);
+                    forget_bind(admin, route_channel).await?;
                     return send_route_error(
                         writer,
                         frame.header.ver,
@@ -2064,21 +2102,11 @@ async fn handle_control_request(
             ModuleControlResponse::RouteBindAck {}
         }
         ModuleControlRequest::HealthCheck {} => {
-            // L3 domain health: a cheap no-decrypt metadata scan. `Failing` only
+            // L3 domain health, from the snapshot the background task took. `Failing` only
             // when the store is unreadable (real serving inability); a credential
             // needing re-auth is `degraded` detail, never `failing`, so a healthy
             // vault is never restart-flapped.
-            let store = Arc::clone(surface.store());
-            let (sync_notice, sync_setting) = blocking_task(move || {
-                (
-                    federation::sync_status::health_notice(&store),
-                    federation::sync_status::setting_detail(&store),
-                )
-            })
-            .await?;
-            let mut report = health_report_with_usage(surface);
-            health_check::add_sync_health(&mut report, sync_notice, sync_setting);
-            report
+            health_check::probe_report(surface)
         }
     };
     let body = serde_json::to_vec(&response_body).map_err(ModuleError::Json)?;
@@ -4170,6 +4198,8 @@ fn manifest(module_id: &str, launch_nonce_source: Option<LaunchNonceSource>) -> 
             "policy-token-action/v1".to_owned(),
             "policy-token-mode/v1".to_owned(),
             "installation-repositories/v1".to_owned(),
+            // `manifest.propose_bindings` takes lists of up to 1,000 repositories.
+            "bot-binding-proposals-1000/v1".to_owned(),
             "bot-group-proposals/v1".to_owned(),
             // Accepts `client_features` on `secret.request_flow_approval`.
             "flow-install-grants/v1".to_owned(),
@@ -5137,6 +5167,7 @@ mod tests {
                 "policy-token-action/v1",
                 "policy-token-mode/v1",
                 "installation-repositories/v1",
+                "bot-binding-proposals-1000/v1",
                 "bot-group-proposals/v1",
                 "flow-install-grants/v1",
                 "secret-flow-install-status/v1",
@@ -16374,7 +16405,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn slow_declaration_bind_answers_ping_before_commit_and_preserves_ingress_order() {
+    async fn slow_declaration_bind_answers_ping_and_health_before_commit_and_keeps_other_order() {
         let (surface, admin, store, db_path, _root) = scoped_rig_with_db(172);
         let routes = Arc::new(RouteEpochs::default());
         let (control, mut replies) = mpsc::channel(8);
@@ -16414,11 +16445,17 @@ mod tests {
             "approved_declarations_digest": "approved",
             "declaration_digest": "current",
         });
+        let mut next_bind = bind.clone();
+        next_bind["route_channel"] = json!(8);
+        let next_bind = serde_json::to_vec(&next_bind).unwrap();
         let health = serde_json::to_vec(&ModuleControlRequest::HealthCheck {}).unwrap();
         for next in [
-            frame(FrameType::Request, 2, health.clone()),
-            frame(FrameType::Ping, 3, Vec::new()),
-            frame(FrameType::Request, 4, health),
+            frame(FrameType::Request, 2, next_bind),
+            frame(FrameType::Request, 3, health.clone()),
+            frame(FrameType::Ping, 4, Vec::new()),
+            // The vault can't read this request, so its answer is a refusal.
+            frame(FrameType::Request, 5, b"{}".to_vec()),
+            frame(FrameType::Request, 6, health),
         ] {
             incoming.try_send(Ok(next)).unwrap();
         }
@@ -16439,12 +16476,24 @@ mod tests {
                 &mut deferred,
             );
             tokio::pin!(handling);
-            let pong = tokio::select! {
-                biased;
-                result = &mut handling => panic!("bind completed before Pong: {result:?}"),
-                reply = replies.recv() => reply.unwrap(),
-            };
-            assert_eq!((pong.header.ty, pong.header.corr), (FrameType::Pong, 3));
+            for expected in [
+                (FrameType::Response, 3),
+                (FrameType::Pong, 4),
+                (FrameType::Response, 6),
+            ] {
+                let reply = tokio::select! {
+                    biased;
+                    result = &mut handling => panic!("bind completed before {expected:?}: {result:?}"),
+                    reply = replies.recv() => reply.unwrap(),
+                };
+                assert_eq!((reply.header.ty, reply.header.corr), expected);
+                if expected.0 == FrameType::Response {
+                    assert!(matches!(
+                        serde_json::from_slice(&reply.body).unwrap(),
+                        ModuleControlResponse::HealthCheck { .. }
+                    ));
+                }
+            }
             assert_eq!(routes.expected(7), None);
             assert!(
                 replies.try_recv().is_err(),
@@ -16462,14 +16511,16 @@ mod tests {
             Some("current")
         );
 
-        for corr in [2, 4] {
+        for expected in [(FrameType::Response, 2), (FrameType::Error, 5)] {
             let next = deferred.pop_front().unwrap().unwrap();
             assert!(handle_frame(next, &egress, &surface, &admin, &routes)
                 .await
                 .unwrap());
-            assert_eq!(replies.try_recv().unwrap().header.corr, corr);
+            let reply = replies.try_recv().unwrap();
+            assert_eq!((reply.header.ty, reply.header.corr), expected);
         }
         assert!(deferred.is_empty());
+        assert_eq!(routes.expected(8), Some(1));
     }
 
     #[test]
@@ -16772,6 +16823,7 @@ mod tests {
                 rusqlite::params![reason, count],
             )
             .unwrap();
+            surface.refresh_health();
         };
 
         let (_, sign_in, _) = probe().await;
@@ -16814,6 +16866,119 @@ mod tests {
             assert!(advice.chars().count() <= HEALTH_SUMMARY_MAX_CHARS);
             assert!(detail.is_none());
         }
+    }
+
+    /// The probe answers while another operation holds the store, both with a fresh
+    /// snapshot and with one that is too old, which it reports as a stalled refresher.
+    ///
+    /// The probe runs on its own task and thread: if it waited for the store, this test would
+    /// notice, give the store free and fail, instead of waiting with it.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_health_check_is_answered_while_the_store_is_held() {
+        let (surface, store, db, _root) = tmp_surface_with_store(7);
+        let (admin, _admin_store, _admin_root) = tmp_admin(7);
+        let routes = Arc::new(RouteEpochs::default());
+        store
+            .remove_audited("apikey:dead", AuditCtx::admin(AuditOp::Remove))
+            .unwrap();
+        rusqlite::Connection::open(db)
+            .unwrap()
+            .execute_batch(
+                "INSERT INTO sync_conditions (fingerprint, stream_key, reason, count, active)
+                 VALUES ('', '', 'update_needed', 1, 1);
+                 INSERT OR REPLACE INTO settings (name, value, updated_at_ms)
+                 VALUES ('secrets_sync', 'false', 0);",
+            )
+            .unwrap();
+        surface.refresh_health();
+        surface.pin_fresh_refresher_for_test();
+
+        let events = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let (held, holding) = std::sync::mpsc::channel();
+        let (release, released) = std::sync::mpsc::channel::<()>();
+        let holder = std::thread::spawn({
+            let (store, events) = (Arc::clone(&store), Arc::clone(&events));
+            move || {
+                store.record_sync_status_bindings(Vec::new(), || {
+                    held.send(()).unwrap();
+                    // Dropping the sender releases the store too, so a failed check can't hang.
+                    let _ = released.recv();
+                    events.lock().unwrap().push("released");
+                    false
+                })
+            }
+        });
+        holding.recv().unwrap();
+        // This reads what the probe once read from the store itself. It has to wait.
+        let (asking, asked) = std::sync::mpsc::channel();
+        let reader = std::thread::spawn({
+            let events = Arc::clone(&events);
+            move || {
+                asking.send(()).unwrap();
+                let degraded = store.sync_degraded();
+                events.lock().unwrap().push("read");
+                degraded
+            }
+        });
+        asked.recv().unwrap();
+
+        let probe = || async {
+            let (tx, mut rx) = mpsc::channel::<Frame>(1);
+            let frame = Frame::build_with_version(
+                PROTOCOL_VERSION,
+                FrameType::Request,
+                control_flags(),
+                0,
+                0,
+                42,
+                serde_json::to_vec(&ModuleControlRequest::HealthCheck {}).unwrap(),
+            )
+            .unwrap();
+            let handled = tokio::spawn({
+                let (surface, admin, routes) = (
+                    Arc::clone(&surface),
+                    Arc::clone(&admin),
+                    Arc::clone(&routes),
+                );
+                async move { handle_control_request(frame, &tx, &surface, &admin, &routes).await }
+            });
+            federation_fixture_support::wait_for_signal(handled)
+                .await
+                .unwrap()
+                .unwrap();
+            let response = rx.try_recv().expect("health response");
+            let ModuleControlResponse::HealthCheck {
+                status,
+                summary,
+                detail,
+                ..
+            } = serde_json::from_slice(&response.body).unwrap()
+            else {
+                panic!("expected a HealthCheck response");
+            };
+            (status, summary, detail.unwrap_or_default())
+        };
+        let (status, summary, detail) = probe().await;
+        assert_eq!(status, HealthStatus::Degraded);
+        assert!(summary.unwrap().contains("Update CortexKit here."));
+        assert_eq!(detail, "saved keys and secrets sync is off");
+
+        surface.force_stale_refresher_for_test();
+        let (status, _, detail) = probe().await;
+        assert_eq!(status, HealthStatus::Failing);
+        assert!(
+            detail.starts_with("health refresher stalled"),
+            "a stale snapshot must say so: {detail}"
+        );
+
+        release.send(()).unwrap();
+        holder.join().unwrap().unwrap();
+        assert!(reader.join().unwrap().unwrap());
+        assert_eq!(
+            *events.lock().unwrap(),
+            ["released", "read"],
+            "the store was free during a probe"
+        );
     }
 
     /// The first cached snapshot must expose exactly the same tip pair as the store.
@@ -19294,14 +19459,16 @@ mod tests {
             aad_b64: String::new(),
             enrollment_token: None,
         };
-        for field in 0..4 {
+        for (field, malformed) in
+            (0..4).flat_map(|field| NON_CANONICAL_BASE64.map(|text| (field, text)))
+        {
             let fields = [
                 &mut params.enc_b64,
                 &mut params.ciphertext_b64,
                 &mut params.info_b64,
                 &mut params.aad_b64,
             ];
-            *fields.into_iter().nth(field).unwrap() = "!".into();
+            *fields.into_iter().nth(field).unwrap() = malformed.into();
             let code = surface
                 .open(
                     95,
@@ -19317,7 +19484,7 @@ mod tests {
                 serde_json::json!({"result": {"error": {
                     "code": "malformed_encoding", "class": "permanent"
                 }}}),
-                "malformed field index {field}"
+                "malformed field index {field}: {malformed}"
             );
             let fields = [
                 &mut params.enc_b64,
@@ -19880,10 +20047,12 @@ mod tests {
             "aad_b64",
             "plaintext_b64",
         ] {
-            let mut params = seal_params("kem:unknown", &recipient, b"push");
-            params[field] = json!("!");
-            let reply = scoped_route_request(&surface, &admin, 194, OP_SEAL, params).await;
-            assert_eq!(code(&reply), "malformed_encoding", "{field}");
+            for malformed in NON_CANONICAL_BASE64 {
+                let mut params = seal_params("kem:unknown", &recipient, b"push");
+                params[field] = json!(malformed);
+                let reply = scoped_route_request(&surface, &admin, 194, OP_SEAL, params).await;
+                assert_eq!(code(&reply), "malformed_encoding", "{field}: {malformed}");
+            }
         }
         assert_eq!(store.read_audit(None).unwrap().len(), audit_before);
         // Unknown fields, `handle` included, are a transport refusal like `open`'s.
@@ -22335,6 +22504,114 @@ mod tests {
                 .is_null()
         );
         ROUTE_DECODE_COUNT.with(|count| assert_eq!(count.get(), 1));
+    }
+
+    /// An approved write can wait for the disk. Requests from other callers and pings still
+    /// get through, and a bind or a close waits until the write is over.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn requests_pass_an_approved_write_and_changes_of_a_bind_wait_for_it() {
+        use federation_fixture_support::wait_for_signal;
+
+        let (surface, admin, _store, routes) = granted_scoped_rig(23, "callosum");
+        bind_reserved_route(&surface, &admin, &routes, 9, 2, "callosum", "local").await;
+        admin.record_bind_at(11, 1, reserved("closing"), "");
+        let events = Arc::new(std::sync::Mutex::new(Vec::new()));
+
+        let (started, writing) = tokio::sync::oneshot::channel();
+        // Dropping the sender ends the write too, so a failed check can't hang.
+        let (finish, finished) = std::sync::mpsc::channel::<()>();
+        let write = std::thread::spawn({
+            let (admin, events) = (Arc::clone(&admin), Arc::clone(&events));
+            move || {
+                admin.approved_write_for_test(|| {
+                    started.send(()).unwrap();
+                    let _ = finished.recv();
+                    events.lock().unwrap().push("written");
+                });
+            }
+        });
+        writing.await.unwrap();
+        let changes = [
+            std::thread::spawn({
+                let (admin, events) = (Arc::clone(&admin), Arc::clone(&events));
+                move || {
+                    admin.record_bind_at(10, 1, reserved("new"), "");
+                    events.lock().unwrap().push("changed");
+                }
+            }),
+            std::thread::spawn({
+                let (admin, events) = (Arc::clone(&admin), Arc::clone(&events));
+                move || {
+                    admin.drop_bind(11);
+                    events.lock().unwrap().push("changed");
+                }
+            }),
+        ];
+
+        let (control, mut pongs) = mpsc::channel(1);
+        let (route, mut replies) = mpsc::channel(1);
+        let egress = Egress { control, route };
+        let serve = |frame: Frame| {
+            let (egress, surface, admin, routes) = (
+                Egress {
+                    control: egress.control.clone(),
+                    route: egress.route.clone(),
+                },
+                Arc::clone(&surface),
+                Arc::clone(&admin),
+                Arc::clone(&routes),
+            );
+            // On its own task: if it blocks its thread, this test can still say so.
+            tokio::spawn(
+                async move { handle_frame(frame, &egress, &surface, &admin, &routes).await },
+            )
+        };
+        let read = Frame::build_with_version(
+            PROTOCOL_VERSION,
+            FrameType::Request,
+            Flags::new(false, Priority::Interactive, false),
+            9,
+            2,
+            52,
+            serde_json::to_vec(
+                &json!({"method":OP_GET_SCOPED, "params":{"credential_id":FORWARDED_TEST_ID}}),
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        assert!(wait_for_signal(serve(read)).await.unwrap().unwrap());
+        let reply = wait_for_signal(replies.recv()).await.unwrap();
+        assert_eq!(reply.header.corr, 52);
+        let reply: serde_json::Value = serde_json::from_slice(&reply.body).unwrap();
+        assert!(reply["result"]["error"].is_null(), "{reply}");
+        let ping = Frame::build_with_version(
+            PROTOCOL_VERSION,
+            FrameType::Ping,
+            control_flags(),
+            0,
+            0,
+            53,
+            Vec::new(),
+        )
+        .unwrap();
+        assert!(wait_for_signal(serve(ping)).await.unwrap().unwrap());
+        let pong = wait_for_signal(pongs.recv()).await.unwrap();
+        assert_eq!((pong.header.ty, pong.header.corr), (FrameType::Pong, 53));
+
+        assert!(admin.principal(10).is_none(), "a bind must wait");
+        assert!(admin.principal(11).is_some(), "a close must wait");
+        finish.send(()).unwrap();
+        write.join().unwrap();
+        for change in changes {
+            change.join().unwrap();
+        }
+        assert_eq!(
+            *events.lock().unwrap(),
+            ["written", "changed", "changed"],
+            "no bind changes before the write is over"
+        );
+        assert!(admin.principal(10).is_some());
+        assert!(admin.principal(11).is_none());
     }
 
     /// Wire v2 layer-2 validation (spec §3.3): a route frame whose epoch does not

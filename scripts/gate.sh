@@ -494,9 +494,9 @@ run_expect 5 "master-key rotation crash cuts" \
   cargo test --locked --workspace --features credentials-core/test-support,credentials-core/kill9-test-seam,credentials-core/rotate-test-seam,credentials-core/login-test-seam,credentials-core/migration-tools --test rotate_crash_cut
 run_expect 2 "login crash cut" \
   cargo test --locked --workspace --features credentials-core/test-support,credentials-core/kill9-test-seam,credentials-core/rotate-test-seam,credentials-core/login-test-seam,credentials-core/migration-tools --test login_crash_cut
-# Keep kill9_mid_refresh, rotate_crash_cut, login_crash_cut and key_verify_takes_nothing
+# Keep kill9_mid_refresh, rotate_crash_cut, login_crash_cut and the key verification tests
 # adjacent so Cargo can reuse their identical enabled-feature configuration.
-run_expect 3 "migration tools" \
+run_expect 2 "migration tools" \
   cargo test --locked --workspace --features credentials-core/test-support,credentials-core/kill9-test-seam,credentials-core/rotate-test-seam,credentials-core/login-test-seam,credentials-core/migration-tools \
   --test key_verify_takes_nothing
 # Rebuild the shipped CLI with default features so every later check and the caller use

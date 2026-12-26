@@ -611,7 +611,8 @@ impl FleetRecordTransaction<'_, '_> {
                  SELECT 1 FROM flow_entry_grants WHERE connect_ref IS NOT NULL AND flow_install_id = ?1
                    AND (name = ?2 OR (provider = ?3 AND flow_id = ?4 AND flow_version = ?5 AND flow_code_hash = ?6))
                  UNION ALL
-                 SELECT 1 FROM flow_entry_requests WHERE connect_ref IS NOT NULL AND flow_install_id = ?1
+                 SELECT 1 FROM flow_entry_requests
+                   WHERE (connect_ref IS NOT NULL OR bound_connect_ref IS NOT NULL) AND flow_install_id = ?1
                    AND consumed = 0 AND request_expires_at_ms > ?7
                    AND (name = ?2 OR (provider = ?3 AND flow_id = ?4 AND flow_version = ?5 AND flow_code_hash = ?6))
              )", params![flow.install_id, name, provider, flow.flow_id, version, flow.code_hash, pending_at],

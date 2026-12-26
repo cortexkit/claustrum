@@ -1614,11 +1614,31 @@ impl HomeVault {
             AuthEventPrincipal::Member(member),
             GrantOperation::Read,
         );
+        // The answer is complete, so nothing from here on can delay or change it.
+        self.renew_ahead(&aad.credential_id, &served);
         let b64 = base64::engine::general_purpose::STANDARD;
         Ok(json!({
             "enc": b64.encode(enc),
             "ciphertext": b64.encode(ciphertext),
         }))
+    }
+
+    /// Start renewing the login in the background when the token just served ends soon.
+    ///
+    /// Some providers take longer to renew than this home has for an answer. The other
+    /// computer asks again within minutes; by then the new token is stored. A failure
+    /// never reaches the answer just given. If it ends the login, the next question hears it.
+    fn renew_ahead(&self, credential_id: &str, served: &GetWithRefreshStatus) {
+        if !self.engine.ends_soon(&served.record) {
+            return;
+        }
+        let engine = Arc::clone(&self.engine);
+        let id = credential_id.to_string();
+        let incarnation = served.incarnation.clone();
+        tokio::spawn(async move {
+            let unmapped_plan = engine.renew_ahead(&id, &incarnation).await;
+            crate::plan_warnings::report(unmapped_plan.as_ref());
+        });
     }
 
     /// `federation.report_auth_failure`: the same pairing, grant and eligibility checks
@@ -2437,7 +2457,8 @@ impl HomeVault {
     /// Step 10's read: the engine's get with refresh, on a task of its own. If it runs
     /// past the budget the home answers `home_unavailable` and the task keeps going: a
     /// refresh that has already spent the old refresh token must persist the rotated
-    /// one, so it is never cancelled, and the next read is served from it.
+    /// one, so it is never cancelled, and the next read is served from it. The asking
+    /// computer repeats its question once inside its own budget for this reason.
     async fn read_with_refresh(
         &self,
         credential_id: &str,

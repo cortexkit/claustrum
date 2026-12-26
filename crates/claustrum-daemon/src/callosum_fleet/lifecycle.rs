@@ -1,5 +1,5 @@
 use std::{
-    future::{pending, ready},
+    future::ready,
     sync::{
         atomic::{AtomicBool, Ordering},
         Arc, Mutex,
@@ -20,6 +20,7 @@ use tokio::{
 
 use crate::{
     federation::{management_surface, OutboundClient, OutboundError, RouteCall},
+    wall_deadline::reached,
     ReadSurface,
 };
 
@@ -470,7 +471,6 @@ impl Carrier {
         let mut answers_waiting = false;
         let mut resync_at = None;
         loop {
-            let now = now_ms();
             // A wake after a deadline must not make that deadline disappear
             // from the schedule before evaluation notices the elapsed time.
             let work = guard.recheck_work(surface.store(), last_rechecked);
@@ -489,12 +489,7 @@ impl Carrier {
                 resync_at = None;
                 Instant::now()
             };
-            let deadline = work
-                .ok()
-                .and_then(|work| work.next_deadline_ms)
-                .and_then(|ms| {
-                    Instant::now().checked_add(Duration::from_millis(ms.saturating_sub(now)))
-                });
+            let deadline = work.ok().and_then(|work| work.next_deadline_ms);
             let retry = if needs_retry {
                 *retry_at.get_or_insert_with(|| Instant::now() + retry_interval)
             } else {
@@ -513,7 +508,7 @@ impl Carrier {
                     retry_at = None;
                     Recheck::Retry
                 }
-                _ = wait_deadline(deadline) => Recheck::LocalChange,
+                _ = reached(deadline, now_ms) => Recheck::LocalChange,
                 changed = writes.changed() => {
                     if changed.is_err() { return }
                     Recheck::LocalChange
@@ -589,13 +584,6 @@ impl Carrier {
             return true;
         }
         retry
-    }
-}
-
-async fn wait_deadline(deadline: Option<Instant>) {
-    match deadline {
-        Some(at) => sleep_until(at).await,
-        None => pending().await,
     }
 }
 

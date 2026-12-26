@@ -4,6 +4,7 @@
 //! The command must not depend on `claustrum-daemon`, so whatever both need stands here.
 #![forbid(unsafe_code)]
 
+pub mod admin_refusal;
 pub mod data_home;
 pub mod desktop_confirm;
 pub mod engram_catalog;

@@ -9,7 +9,7 @@ use subc_protocol::session::{HealthStatus, ModuleControlResponse};
 
 use crate::federation::sync_status::HealthNotice;
 use crate::hub_nats;
-use crate::read_surface::ReadSurface;
+use crate::read_surface::{HealthSnapshot, ReadSurface};
 
 /// Map the wire-agnostic core [`VaultHealth`] onto the subc health-report wire
 /// shape. Readers take the next step from `summary`; `detail` is operator text
@@ -132,10 +132,23 @@ pub(crate) fn health_report(
     }
 }
 
+/// The whole answer to one probe. It is built from the cached snapshot and from counters
+/// in memory; it never opens the store, so a stalled store can't delay it.
+pub(crate) fn probe_report(surface: &ReadSurface) -> ModuleControlResponse {
+    let snapshot = surface.health_snapshot_for_probe();
+    let mut report = report_for(surface, &snapshot);
+    add_sync_health(&mut report, snapshot.sync_notice, snapshot.sync_setting);
+    report
+}
+
 pub(crate) fn health_report_with_usage(surface: &ReadSurface) -> ModuleControlResponse {
+    report_for(surface, &surface.health_snapshot_for_probe())
+}
+
+fn report_for(surface: &ReadSurface, snapshot: &HealthSnapshot) -> ModuleControlResponse {
     use hub_nats::HubHealthStatus;
 
-    let (health, hub) = surface.health_snapshot_with_hub();
+    let hub = snapshot.hub;
     let hub_detail = match hub {
         Some(HubHealthStatus::Unreachable(Some(reason))) => {
             Some(format!("bus_unreachable (hub: {})", reason.as_str()))
@@ -154,7 +167,7 @@ pub(crate) fn health_report_with_usage(surface: &ReadSurface) -> ModuleControlRe
         .flatten()
         .collect::<Vec<_>>();
     let mut report = health_report(
-        &health,
+        &snapshot.vault,
         (!reasons.is_empty()).then(|| reasons.join("; ")).as_deref(),
     );
     if let ModuleControlResponse::HealthCheck {
@@ -217,7 +230,7 @@ pub(crate) fn health_report_with_usage(surface: &ReadSurface) -> ModuleControlRe
 
 /// Sync advice comes after sign-in and account advice, so the summary still has just
 /// one next step. As with account warnings, moved advice loses its command backticks.
-pub(crate) fn add_sync_health(
+fn add_sync_health(
     report: &mut ModuleControlResponse,
     notice: Option<HealthNotice>,
     setting: Option<&str>,

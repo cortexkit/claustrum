@@ -553,37 +553,12 @@ async fn a_seal_with_a_phones_secret_is_refused_unless_everything_fits() {
     assert_eq!(audit(), before);
 }
 
-#[derive(Clone, Default)]
-struct Capture(Arc<std::sync::Mutex<String>>);
-
-impl tracing::Subscriber for Capture {
-    fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
-        true
-    }
-    fn new_span(&self, attrs: &tracing::span::Attributes<'_>) -> tracing::span::Id {
-        self.0.lock().unwrap().push_str(&format!("{attrs:?}"));
-        tracing::span::Id::from_u64(1)
-    }
-    fn record(&self, _: &tracing::span::Id, values: &tracing::span::Record<'_>) {
-        self.0.lock().unwrap().push_str(&format!("{values:?}"));
-    }
-    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
-    fn event(&self, event: &tracing::Event<'_>) {
-        self.0.lock().unwrap().push_str(&format!("{event:?}"));
-    }
-    fn enter(&self, _: &tracing::span::Id) {}
-    fn exit(&self, _: &tracing::span::Id) {}
-}
-
 /// Marked secrets are followed through every reply, log line and stored text. Only the
 /// phone's own reply holds one, and never the root.
 #[tokio::test]
 async fn a_push_root_or_secret_is_in_no_other_reply_log_or_row() {
-    let capture = Capture::default();
-    // With only one subscriber alive, a log line that another test's thread reaches first
-    // is switched off for all threads.
-    let _second = tracing::Dispatch::new(Capture::default());
-    let _capture = tracing::subscriber::set_default(capture.clone());
+    let logs = credentials_core::test_support::log_capture::CapturedLogs::new();
+    let _capture = logs.on_this_thread();
     let rig = Rig::new(226).await;
     rig.store.create(FIRST, &fixed_key(0x31, Some(0xc1))).unwrap();
     rig.store.fix_next_push_record_for_test(fixed_key(0x32, Some(0xc2)));
@@ -616,8 +591,6 @@ async fn a_push_root_or_secret_is_in_no_other_reply_log_or_row() {
             others.push_str(&text);
         }
     }
-    let logged = capture.0.lock().unwrap().clone();
-    assert!(logged.contains("a phone read its alert secrets"), "{logged}");
     let stored = format!(
         "{:?}{:?}",
         rig.store.read_audit(None).unwrap(),
@@ -642,9 +615,10 @@ async fn a_push_root_or_secret_is_in_no_other_reply_log_or_row() {
         }
         let raw = URL_SAFE_NO_PAD.decode(psk).unwrap();
         for form in forms(&raw).iter().chain(&forms(&[root; ROOT_LEN])) {
-            for (place, text) in [("reply", &others), ("log", &logged), ("row", &stored)] {
+            for (place, text) in [("reply", &others), ("row", &stored)] {
                 assert!(!text.contains(form.as_str()), "found in a {place}");
             }
+            logs.assert_never_logged("a phone read its alert secrets", [form]);
         }
     }
 }

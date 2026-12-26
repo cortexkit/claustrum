@@ -28,6 +28,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
+use claustrum_outbound::admin_refusal::AdminRefusal;
 use credentials_core::admin_approval::{ApprovalContext, ApprovalGuard};
 use credentials_core::admin_auth::{AdminMacKey, TranscriptParts, ADMIN_NONCE_LEN, VAULT_ID_LEN};
 #[cfg(test)]
@@ -248,7 +249,29 @@ struct BindState {
     nonce: Option<Nonce>,
 }
 
-type AdminBinds = Mutex<HashMap<u16, BindState>>;
+/// Who is bound to each route channel.
+///
+/// An approved write compares who can use each credential before and after it, so the
+/// declarations must not change until it is on disk. But the loop that takes in every
+/// request reads the binds, too, and must not wait for the disk. So there are two locks,
+/// always taken in this order.
+#[derive(Default)]
+struct AdminBinds {
+    /// Held during a whole approved write, and to add, replace or remove a bind.
+    changes: Mutex<()>,
+    /// Held only for a moment. A nonce can change with this lock alone: no write compares it.
+    state: Mutex<HashMap<u16, BindState>>,
+}
+
+impl AdminBinds {
+    fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<u16, BindState>> {
+        self.state.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    fn lock_changes(&self) -> std::sync::MutexGuard<'_, ()> {
+        self.changes.lock().unwrap_or_else(|p| p.into_inner())
+    }
+}
 
 pub(crate) enum AdminAdmission<'a> {
     Exempt(Option<(&'a OperatorBind, &'a RouteEpochMap)>),
@@ -344,7 +367,7 @@ fn advisory_plan(
     {
         return None;
     }
-    let live = live_declarations(&binds.lock().unwrap_or_else(|p| p.into_inner()));
+    let live = live_declarations(&binds.lock());
     Some(store.plan_admin_widening_with_flow_pins(op, &live, automations))
 }
 
@@ -382,8 +405,8 @@ fn with_approval<T>(
     };
     // Keep live grant declarations stable while the transaction compares who can
     // use each credential before and after the write.
-    let binds = binds.lock().unwrap_or_else(|p| p.into_inner());
-    let live = live_declarations(&binds);
+    let _unchanged = binds.lock_changes();
+    let live = live_declarations(&binds.lock());
     apply(ApprovalContext::Confirmed {
         effects,
         live: &live,
@@ -899,7 +922,8 @@ impl AdminSurface {
         ) {
             refused_callosum_route_warn_once(harness);
         }
-        let mut binds = self.binds.lock().unwrap_or_else(|p| p.into_inner());
+        let _change = self.binds.lock_changes();
+        let mut binds = self.binds.lock();
         if let Some(prev) = binds.get(&channel) {
             // Draining the replaced bind's nonce keeps the global counter honest.
             if prev.nonce.is_some() {
@@ -1034,7 +1058,7 @@ impl AdminSurface {
 
     pub fn connector_admission(&self, channel: u16, epoch: u32) -> ConnectorAdmission {
         use ConnectorAdmission as Admission;
-        let binds = self.binds.lock().unwrap_or_else(|p| p.into_inner());
+        let binds = self.binds.lock();
         let Some(bound) = binds.get(&channel).filter(|bound| bound.epoch == epoch) else {
             return Admission::Denied;
         };
@@ -1065,7 +1089,7 @@ impl AdminSurface {
     /// gate refusal is not a desktop admission failure.
     #[allow(dead_code)] // Only the daemon dispatch uses the carrier classification.
     pub(crate) fn is_phone_bind(&self, channel: u16, epoch: u32) -> bool {
-        let binds = self.binds.lock().unwrap_or_else(|p| p.into_inner());
+        let binds = self.binds.lock();
         binds
             .get(&channel)
             .is_some_and(|bound| bound.epoch == epoch && Self::is_phone_carrier(bound))
@@ -1093,7 +1117,7 @@ impl AdminSurface {
     /// as expired, without sleeping through the real window.
     #[cfg(test)]
     fn backdate_nonce_for_test(&self, channel: u16, by: Duration) {
-        let mut binds = self.binds.lock().unwrap_or_else(|p| p.into_inner());
+        let mut binds = self.binds.lock();
         if let Some(state) = binds.get_mut(&channel) {
             if let Some(nonce) = state.nonce.as_mut() {
                 nonce.issued = Instant::now() - by;
@@ -1103,7 +1127,7 @@ impl AdminSurface {
 
     /// Capture operator authority from the bind that accepted this frame.
     pub fn capture_operator_bind(&self, channel: u16, epoch: u32) -> Option<OperatorBind> {
-        let binds = self.binds.lock().unwrap_or_else(|p| p.into_inner());
+        let binds = self.binds.lock();
         let bound = binds.get(&channel).filter(|bound| bound.epoch == epoch)?;
         OperatorBind::capture(
             channel,
@@ -1128,7 +1152,7 @@ impl AdminSurface {
     /// unbound channel speaks for no one.
     pub fn route_caller(&self, channel: u16) -> crate::federation::RouteCaller {
         let bound = {
-            let binds = self.binds.lock().unwrap_or_else(|p| p.into_inner());
+            let binds = self.binds.lock();
             binds.get(&channel).map(|state| {
                 (
                     state.principal.clone(),
@@ -1246,14 +1270,39 @@ impl AdminSurface {
         self
     }
 
-    /// Forget a channel's admin state on route Goodbye. Idempotent.
+    /// The epoch of the bind that `channel` has now. Never waits for a write.
+    pub(crate) fn bound_epoch(&self, channel: u16) -> Option<u32> {
+        self.binds.lock().get(&channel).map(|bound| bound.epoch)
+    }
+
+    /// Forget a channel's admin state. Idempotent.
+    #[allow(dead_code)] // Tests have no frame loop. The loop calls `drop_bind_at`.
     pub fn drop_bind(&self, channel: u16) {
-        let mut binds = self.binds.lock().unwrap_or_else(|p| p.into_inner());
+        if let Some(epoch) = self.bound_epoch(channel) {
+            self.drop_bind_at(channel, epoch);
+        }
+    }
+
+    /// Forget the bind that `channel` had at `epoch`, and leave a later one alone. An
+    /// approved write can make this wait for the disk, so the frame loop must not call it on
+    /// its own thread.
+    pub(crate) fn drop_bind_at(&self, channel: u16, epoch: u32) {
+        let _change = self.binds.lock_changes();
+        let mut binds = self.binds.lock();
+        if binds.get(&channel).map(|bound| bound.epoch) != Some(epoch) {
+            return;
+        }
         if let Some(prev) = binds.remove(&channel) {
             if prev.nonce.is_some() {
                 self.outstanding_nonces.fetch_sub(1, Ordering::SeqCst);
             }
         }
+    }
+
+    /// Call `during` in the middle of an approved write.
+    #[cfg(test)]
+    pub fn approved_write_for_test(&self, during: impl FnOnce()) {
+        with_approval(&self.binds, Some(&WideningEffects::new()), |_| during());
     }
 
     #[cfg(test)]
@@ -1284,7 +1333,7 @@ impl AdminSurface {
             Err(e) => return AdminOutcome::Refused(format!("csprng: {e}")),
         };
 
-        let mut binds = self.binds.lock().unwrap_or_else(|p| p.into_inner());
+        let mut binds = self.binds.lock();
         // Sweep only expired challenges: a quiet peer must not hold a capacity slot
         // forever, and a flood must never evict another peer's live challenge.
         for state in binds.values_mut() {
@@ -1370,7 +1419,7 @@ impl AdminSurface {
         // concurrent replays of the same (nonce, tag) cannot both pass — exactly one
         // claims the nonce; the other sees it already taken.
         let claimed_nonce = {
-            let mut binds = self.binds.lock().unwrap_or_else(|p| p.into_inner());
+            let mut binds = self.binds.lock();
             let Some(state) = binds.get_mut(&channel) else {
                 return AdminOutcome::Refused("admin ops require a direct bind".into());
             };
@@ -1444,7 +1493,9 @@ impl AdminSurface {
         // Parse-AFTER-verify: the body is opaque until the MAC proves possession.
         let op: AdminOpBody = match serde_json::from_slice(op_body) {
             Ok(op) => op,
-            Err(e) => return AdminOutcome::Refused(format!("admin op body not decodable: {e}")),
+            Err(e) => {
+                return AdminOutcome::Refused(AdminRefusal::Undecodable(e.to_string()).to_string())
+            }
         };
         let version = validate_op(&op);
         let op = RecoveryAdminOp::split(op);
@@ -1646,7 +1697,7 @@ impl AdminSurface {
         epoch: u32,
         start: impl FnOnce() -> T,
     ) -> Option<T> {
-        let binds = self.binds.lock().unwrap_or_else(|p| p.into_inner());
+        let binds = self.binds.lock();
         if !binds
             .get(&channel)
             .is_some_and(|bind| bind.epoch == epoch && matches!(bind.principal, Principal::Direct))
@@ -2544,7 +2595,10 @@ pub(crate) fn encoded_refusal(message: &str) -> Option<(&'static str, &str)> {
 /// Map a store error to a non-secret refusal. Admin ops are authenticated, so a bit
 /// more detail than the anonymous read surface is acceptable (the caller holds the
 /// master key), but never secret material.
-fn store_err(e: StoreOpError) -> AdminOutcome {
+pub(crate) fn store_err(e: StoreOpError) -> AdminOutcome {
+    if let Some(refusal) = AdminRefusal::of_store(&e) {
+        return AdminOutcome::Refused(refusal.to_string());
+    }
     if matches!(e, StoreOpError::MemberGrantSharingSwitch { .. }) {
         return AdminOutcome::Refused(format!("member_grant_sharing_switch/permanent: {e}"));
     }
@@ -2577,7 +2631,6 @@ fn store_err(e: StoreOpError) -> AdminOutcome {
         StoreOpError::SecretHomeElsewhere { .. }
             | StoreOpError::SecretRemoteSetupIncomplete { .. }
             | StoreOpError::SecretHomeNotEmpty { .. }
-            | StoreOpError::SecretKeyUnusable(_)
             | StoreOpError::PolicyRootProtected
             | StoreOpError::GitHubAppCompanionProtected
             | StoreOpError::PolicyRootAbsent
@@ -2604,7 +2657,6 @@ fn store_err(e: StoreOpError) -> AdminOutcome {
     let reason = match e {
         StoreOpError::NotFound => "credential not found".to_string(),
         StoreOpError::CasMismatch => "version/hash mismatch (concurrent change)".to_string(),
-        StoreOpError::AlreadyExists => "credential already exists".to_string(),
         StoreOpError::Fenced { .. } => "fenced out by a newer writer".to_string(),
         e @ (StoreOpError::AccountIdentityMismatch { .. }
         | StoreOpError::SuppliedIdentityContradictsClaim { .. }) => e.to_string(),
@@ -2638,39 +2690,12 @@ mod tests {
 
     #[tokio::test]
     async fn declared_inventory_incomplete_warns_once_without_stored_or_request_values() {
-        #[derive(Clone)]
-        struct Capture(Arc<Mutex<Vec<String>>>);
-        struct Fields(String);
-        impl tracing::field::Visit for Fields {
-            fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
-                self.0.push_str(&format!("{}={value:?};", field.name()));
-            }
-        }
-        impl tracing::Subscriber for Capture {
-            fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
-                true
-            }
-            fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
-                tracing::span::Id::from_u64(1)
-            }
-            fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
-            fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
-            fn event(&self, event: &tracing::Event<'_>) {
-                if *event.metadata().level() == tracing::Level::WARN {
-                    let mut fields = Fields(String::new());
-                    event.record(&mut fields);
-                    self.0.lock().unwrap().push(fields.0);
-                }
-            }
-            fn enter(&self, _: &tracing::span::Id) {}
-            fn exit(&self, _: &tracing::span::Id) {}
-        }
         let r = rig(176);
         r.admin.record_bind(1, Principal::Direct);
         let conn = rusqlite::Connection::open(r._root.join("store.db")).unwrap();
         conn.execute("INSERT INTO declared_grant_sets (module_id, declaration_digest, grants_json, skipped_count, first_seen_ms) VALUES ('module-canary', 'digest-canary', 'raw-json-canary', 0, 1)", []).unwrap();
-        let events = Arc::new(Mutex::new(Vec::new()));
-        let _capture = tracing::subscriber::set_default(Capture(events.clone()));
+        let logs = credentials_core::test_support::log_capture::CapturedLogs::new();
+        let _capture = logs.on_this_thread();
         for missing_table in [false, true] {
             if missing_table {
                 conn.execute("DROP TABLE declared_grant_sets", []).unwrap();
@@ -2682,9 +2707,55 @@ mod tests {
             };
             assert_eq!(result["declared_grants_incomplete"], true);
             assert!(result.get("declared_grants").is_none());
+            let warnings: Vec<_> = logs
+                .take_lines()
+                .iter()
+                .filter(|line| line.level == tracing::Level::WARN)
+                .map(|line| line.fields_text())
+                .collect();
             assert_eq!(
-                events.lock().unwrap().drain(..).collect::<Vec<_>>(),
-                vec!["message=declared grants could not be read completely;"]
+                warnings,
+                ["message=declared grants could not be read completely;"]
+            );
+        }
+        logs.assert_never_logged(
+            "declared grants could not be read completely",
+            ["module-canary", "digest-canary", "raw-json-canary"],
+        );
+    }
+
+    /// Released commands compare these texts byte by byte, so they are written out here
+    /// instead of being made with the function under test.
+    #[test]
+    fn refusals_a_command_acts_on_keep_their_exact_error_frame() {
+        use credentials_core::agent_secret::UnusableKeyReason;
+        for (error, message) in [
+            (StoreOpError::AlreadyExists, "credential already exists"),
+            (
+                StoreOpError::SecretPortUnsupported,
+                "secret_port_unsupported/permanent",
+            ),
+            (
+                StoreOpError::SecretKeyUnusable(UnusableKeyReason::TooShort),
+                "secret_key_unusable/permanent: reason=too_short min_length=16",
+            ),
+        ] {
+            let AdminOutcome::Refused(reason) = store_err(error) else {
+                panic!("expected refusal");
+            };
+            let frame = crate::route_error_frame(
+                subc_protocol::PROTOCOL_VERSION,
+                7,
+                3,
+                101,
+                "admin_refused",
+                &reason,
+            )
+            .unwrap();
+            assert_eq!(frame.header.ty, subc_protocol::FrameType::Error);
+            assert_eq!(
+                serde_json::from_slice::<serde_json::Value>(&frame.body).unwrap(),
+                serde_json::json!({"code": "admin_refused", "message": message})
             );
         }
     }
@@ -4934,7 +5005,7 @@ mod tests {
             r.admin.outstanding_nonces.load(Ordering::SeqCst),
             MAX_OUTSTANDING_NONCES as u64
         );
-        let binds = r.admin.binds.lock().unwrap();
+        let binds = r.admin.binds.lock();
         assert!(binds[&0].nonce.is_none());
         assert!(binds[&1].nonce.is_some());
     }

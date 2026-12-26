@@ -61,6 +61,20 @@ async fn wait_for_event<T>(event: &str, future: impl Future<Output = T>) -> T {
         .unwrap_or_else(|_| panic!("timed out waiting for {event}"))
 }
 
+/// The line that [`log_from_the_commit`] logs.
+const COMMITTED: &str = "the sign-in was saved";
+
+/// Logs a line on the thread that saves a sign-in. Saving logs nothing by itself, so a test
+/// that looks for a secret in the log requires this line: without it the capture doesn't have
+/// what that thread logs.
+fn log_from_the_commit() -> Arc<DepositHook> {
+    let test = std::thread::current().id();
+    Arc::new(move |_: &EncryptedStore| {
+        assert_ne!(std::thread::current().id(), test);
+        tracing::info!(target: "test.capture", "{COMMITTED}");
+    })
+}
+
 async fn bind_desktop(rig: &Rig) {
     wait_for_event("desktop route bind", rig.bind_desktop()).await;
 }

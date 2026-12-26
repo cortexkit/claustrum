@@ -2,6 +2,7 @@ use super::*;
 use crate::agent_secret::{SecretMaterial, SecretScope};
 use crate::secret::Secret;
 use crate::store::taxonomy_tests::rig;
+use crate::store::tests::EXPECTED_LATEST_SCHEMA;
 
 fn scope() -> SecretScope {
     SecretScope::ApiKey {
@@ -28,7 +29,7 @@ fn insert_secret(store: &EncryptedStore, name: &str, incarnation: &str) {
 #[test]
 fn secret_migrations_create_the_pinned_secret_tables() {
     let (_root, store) = rig("secret-schema", 50);
-    assert_eq!(newest_migration_version(), 91);
+    assert_eq!(newest_migration_version(), EXPECTED_LATEST_SCHEMA);
     let tables = store.store.with_conn(|conn| {
         let mut stmt = conn.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND (name = 'agent_secrets' OR name LIKE 'secret_%') ORDER BY name")?;
         let rows = stmt.query_map([], |r| r.get::<_, String>(0))?;

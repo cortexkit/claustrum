@@ -236,8 +236,13 @@ self-initialize: run `ck auth bootstrap` before enabling the module, or the daem
 exits with `no master key has been provisioned` (see
 [section 2](#2-bootstrap-the-master-key)).
 
-The CI run for every commit that lands on master (`ci.yml`) runs the native test suites
-on Apple Silicon macOS, Linux x64, and Windows x64.
+Before a commit lands on master, `ci.yml` runs the native test suites for it on Apple
+Silicon macOS, Linux x64, and Windows x64. After the landing, the run on master takes over
+the train's result when every job of it succeeded, and links to it. It runs everything
+itself when the push changes `Cargo.lock`, a `Cargo.toml` or `ci.yml`, and once a day.
+A rehearsal and a release both ask for a run in which every job succeeded, and refuse
+without one. `python3 scripts/green-run.py require <commit>` answers the same question; it
+needs `GITHUB_REPOSITORY=cortexkit/claustrum`.
 A release rehearsal runs the native suites for Linux ARM64 and Windows ARM64.
 
 A release publishes the packages of a rehearsal byte for byte and builds nothing itself:
@@ -2332,8 +2337,11 @@ ck auth events --limit 100
 WHEN                 CREDENTIAL      KIND                   PRINCIPAL DETAIL     VER  APPLIED
 2026-01-01 07:58:09  apikey:openai   consumer_report_latch  -         401        v3   applied=yes
 2026-01-01 07:57:50  chatgpt:openai  consumer_report_stale  -         401        v5   applied=no
-2026-01-01 06:12:03  oauth:xai       refresh_failed         -         503 status v2   applied=no (62 times, 2026-01-01 06:12:03 to 2026-01-01 07:25:00)
+2026-01-01 07:25:00  oauth:xai       refresh_failed         -         503 status v2   applied=no (62 times, 2026-01-01 06:12:03 to 2026-01-01 07:25:00)
 ```
+
+`WHEN` is the last time that the event was seen, and the newest comes first. A repeated event
+stays in one row, which also gives the count and the first time.
 
 Column widths are measured from the rows, so the header is the only stable way to read a
 column. `PRINCIPAL` is `-` on consumer reports because the read surface does not record one.
@@ -2556,7 +2564,7 @@ The active outage survives daemon restarts and does not depend on diagnostic ret
 | `consumer_report_condition` | An admitted consumer condition report with its applied or unapplied outcome. No detail. |
 | `consumer_clear_condition` | An admitted consumer condition clear with its applied or unapplied outcome. No detail. |
 | `scoped_read_refusal` | A principal-scoped read was refused; `detail` names the internal refusal reason. |
-| `scoped_first_use` | The first time a principal successfully exercised a grant over a credential. Written once per (principal, credential, operation) and never again, so its absence shows a grant that has never been exercised. |
+| `scoped_first_use` | The first time a principal used a grant over a credential. It is recorded before the credential is renewed or fetched, so it doesn't say that the read worked. Written once per (principal, credential, operation) and never again, so its absence shows a grant that has never been exercised. |
 | `reconcile_needs_reauth` | Startup reconciliation forced a credential to `needs_reauth`. |
 | `github_app_permissions_changed` | A successful GitHub App mint observed changed installation permissions. |
 | `stale_refresh_deferred` | A read found a consumer's stale mark but served the current token without refreshing, because that version was written less than `REPORT_REFRESH_COOLDOWN_MS` (60 s) ago. Written at most once per credential version, so one row stands for every held-back read in that window; `record_version` names the version that kept serving. The mark stays set and the first read after the window refreshes. |

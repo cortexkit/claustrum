@@ -20,7 +20,7 @@
 use async_trait::async_trait;
 use serde::Deserialize;
 
-use super::{HttpTransport, RefreshAdapter, RefreshError, RefreshedTokens};
+use super::{now_ms, HttpTransport, RefreshAdapter, RefreshError, RefreshedTokens};
 use crate::oauth::OAuthCredential;
 
 /// Anthropic's current OAuth token endpoint for the refresh-token grant (the
@@ -141,6 +141,18 @@ impl RefreshAdapter for AnthropicAdapter {
         ADAPTER_NAME
     }
 
+    /// A one-year token has no refresh token and an end date. Anthropic decides when it
+    /// stops working, so the vault warns before the date and serves the token until a
+    /// program reports a refusal.
+    fn renewal(&self, cred: &OAuthCredential) -> super::Renewal {
+        match cred.expires_at_ms {
+            Some(end) if cred.refresh_token.expose().is_empty() => {
+                super::Renewal::UntilReported(Some(end))
+            }
+            _ => super::Renewal::Renewable,
+        }
+    }
+
     async fn refresh(
         &self,
         cred: &OAuthCredential,
@@ -191,14 +203,6 @@ impl RefreshAdapter for AnthropicAdapter {
             scope: Default::default(),
         })
     }
-}
-
-fn now_ms() -> i64 {
-    use std::time::{SystemTime, UNIX_EPOCH};
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_millis() as i64)
-        .unwrap_or(0)
 }
 
 #[cfg(test)]

@@ -30,6 +30,14 @@ pub mod secret_use {
     pub use crate::secret_use::*;
 }
 
+/// The `message` with which the signed admin route refuses an op after this store error.
+pub fn admin_refusal_message(error: credentials_core::store::StoreOpError) -> String {
+    match crate::admin_surface::store_err(error) {
+        crate::admin_surface::AdminOutcome::Refused(message) => message,
+        _ => unreachable!("a store error is always a refusal"),
+    }
+}
+
 /// Expose only mapped member IDs to the external Callosum test harness.
 pub async fn observe_hub_bindings_for_test(
     store: std::sync::Arc<credentials_core::store::EncryptedStore>,

@@ -29,13 +29,6 @@ mod sync_conflict_fixture;
 #[path = "support/sync_conflict_listing_cli.rs"]
 mod sync_conflict_listing_cli;
 
-#[allow(dead_code)]
-#[path = "../../claustrum-cli/src/cli_support/credential_client.rs"]
-mod credential_client;
-#[allow(dead_code)]
-#[path = "../../claustrum-cli/src/cli_support/route_client.rs"]
-mod route_client;
-
 /// Point this suite at a specific `ck-auth` instead of the one cargo just built.
 ///
 /// `CARGO_BIN_EXE_*` resolves per-profile and cargo rebuilds before running, so
@@ -49,6 +42,10 @@ mod route_client;
 /// `scripts/release-build.sh` sets this after staging.
 const CLI_BIN_ENV: &str = "CRED_CLI_BIN";
 
+/// Ends a wait that would never end. It isn't a measurement: a machine that runs two test
+/// programs at once may take seconds to start one more process.
+const HANG_GUARD: std::time::Duration = std::time::Duration::from_secs(60);
+
 #[path = "support/isolated_cli.rs"]
 mod isolated_cli;
 
@@ -58,6 +55,9 @@ mod secret_multi_host_cli;
 #[path = "support/secret_desktop_cli.rs"]
 mod secret_desktop_cli;
 
+#[path = "support/events_cli.rs"]
+mod events_cli;
+
 #[path = "support/gateway_put_cli.rs"]
 mod gateway_put_cli;
 
@@ -66,6 +66,13 @@ mod charge_basis_note_cli;
 
 #[path = "support/generate_hex_put_cli.rs"]
 mod generate_hex_put_cli;
+
+#[cfg(all(unix, debug_assertions))]
+#[path = "support/create_collision_cli.rs"]
+mod create_collision_cli;
+
+#[path = "support/put_bodies_cli.rs"]
+mod put_bodies_cli;
 
 #[path = "support/flow_pin_replace_cli.rs"]
 mod flow_pin_replace_cli;
@@ -803,9 +810,7 @@ fn verify_github_apps_releases_the_wal_snapshot_before_contacting_github() {
         .stderr(std::process::Stdio::null())
         .spawn()
         .unwrap();
-    entered
-        .recv_timeout(std::time::Duration::from_secs(5))
-        .unwrap();
+    entered.recv_timeout(HANG_GUARD).unwrap();
     store.create("github_app:other", &record).unwrap();
     let conn = rusqlite::Connection::open(vault.data_dir.join("store.db")).unwrap();
     conn.busy_timeout(std::time::Duration::ZERO).unwrap();
@@ -1086,7 +1091,15 @@ impl GrantCliVault {
         out
     }
 
+    /// Gives the vault its key. Its store has every schema step done, so the test's next
+    /// command doesn't run them.
     fn bootstrap(&self) {
+        self.bootstrap_without_schema();
+        credentials_core::test_support::write_ready_store(&self.data_dir);
+    }
+
+    /// What `ck auth bootstrap` alone leaves.
+    fn bootstrap_without_schema(&self) {
         let out = self.run(&["bootstrap"]);
         assert!(
             out.status.success(),
@@ -1238,7 +1251,8 @@ fn usable_reports_an_unsupported_refresh_adapter_separately() {
     for (id, adapter) in [
         ("oauth:unknown", "unknown-fixture"),
         ("oauth:known", "anthropic"),
-        ("oauth:static-adapter", "digitalocean"),
+        ("oauth:digitalocean", "digitalocean"),
+        ("oauth:devin", "devin"),
     ] {
         let record = credentials_core::record::VaultRecord::new_oauth(
             "test",
@@ -1270,11 +1284,97 @@ fn usable_reports_an_unsupported_refresh_adapter_separately() {
     assert!(stdout
         .lines()
         .any(|line| line.contains("oauth:known") && line.contains("refreshes on next get")));
-    assert!(stdout
+    // These two providers never renew a login: its end is no fault of the configuration.
+    for (id, provider) in [("oauth:digitalocean", "digitalocean"), ("oauth:devin", "devin")] {
+        let line = stdout.lines().find(|line| line.contains(id)).unwrap();
+        assert!(
+            line.ends_with(&format!(
+                "ended on 1970-01-01. Sign in again: \
+                 ck auth login --provider {provider} --id {id} --replace"
+            )),
+            "{line}"
+        );
+    }
+    let summary = stdout
         .lines()
-        .any(|line| line.contains("oauth:static-adapter")
-            && line.contains("unsupported refresh configuration")));
-    assert!(stdout.contains("serviceable: 1"));
+        .find(|line| line.contains("serviceable: "))
+        .unwrap();
+    assert!(summary.contains("serviceable: 1 "), "{summary}");
+    assert!(summary.contains("stranded: 0 "), "{summary}");
+    assert!(
+        summary.ends_with("unsupported refresh configuration: 1   sign in again: 2"),
+        "{summary}"
+    );
+}
+
+/// The same command shortly before the end of such a login, beside a one-year Claude token
+/// and a login that is about to be renewed, which keep their words.
+#[test]
+fn usable_says_when_a_login_that_cannot_be_renewed_ends() {
+    let vault = GrantCliVault::new("usable-login-ends");
+    vault.bootstrap();
+    let end = chrono::Utc::now().timestamp_millis() + 3_600_000;
+    let store = open_leased_store(&vault.data_dir, &vault.key_path);
+    for (id, adapter, refresh_token) in [
+        ("oauth:anthropic:renewed", "anthropic", "sample"),
+        ("oauth:anthropic:year", "anthropic", ""),
+        ("oauth:devin", "devin", "access"),
+        ("oauth:digitalocean", "digitalocean", ""),
+    ] {
+        let record = credentials_core::record::VaultRecord::new_oauth(
+            "test",
+            adapter,
+            credentials_core::oauth::OAuthCredential {
+                access_token: "access".to_owned().into(),
+                refresh_token: refresh_token.to_owned().into(),
+                expires_at_ms: Some(end),
+                token_url: String::new(),
+                client_id: None,
+                client_secret: None,
+                service_resource: None,
+                scopes: Vec::new(),
+            },
+            b"access".to_vec(),
+        );
+        store.create(id, &record).unwrap();
+    }
+    drop(store);
+    let date = credentials_core::health::token_end_date_utc(end);
+
+    let result = vault.run(&["usable"]);
+    assert!(result.status.success());
+    let usable = String::from_utf8(result.stdout).unwrap();
+    let line = |text: &str, id: &str| {
+        text.lines()
+            .find(|line| line.contains(id))
+            .unwrap()
+            .to_owned()
+    };
+    for provider in ["devin", "digitalocean"] {
+        let line = line(&usable, &format!("oauth:{provider}"));
+        assert!(
+            line.ends_with(&format!(
+                "works until {date} and can't be renewed. Then sign in again: \
+                 ck auth login --provider {provider} --id oauth:{provider} --replace"
+            )),
+            "{line}"
+        );
+    }
+    for id in ["oauth:anthropic:renewed", "oauth:anthropic:year"] {
+        let line = line(&usable, id);
+        assert!(line.contains("access good for "), "{line}");
+    }
+    assert!(usable.contains("serviceable: 4 "), "{usable}");
+    assert!(!usable.contains("sign in again: 0"), "{usable}");
+
+    let result = vault.run(&["status"]);
+    assert!(result.status.success());
+    let status = String::from_utf8(result.stdout).unwrap();
+    for id in ["oauth:anthropic:year", "oauth:devin", "oauth:digitalocean"] {
+        let line = line(&status, id);
+        assert!(line.ends_with(&format!("  token ends {date}")), "{line}");
+    }
+    assert!(!line(&status, "oauth:anthropic:renewed").contains("token ends"));
 }
 
 #[test]
@@ -1588,62 +1688,6 @@ fn grant_row_fields<'a>(stdout: &'a str, credential_prefix: &str) -> Vec<&'a str
         .unwrap_or_else(|| panic!("grant row for {credential_prefix} missing from:\n{stdout}"))
         .split_whitespace()
         .collect()
-}
-
-mod capability_reads {
-    use super::credential_client;
-    use crate::common::{route_daemon::spawn_route_daemon, tmp_root};
-    use serde_json::json;
-    use std::sync::{Arc, Mutex};
-
-    #[test]
-    fn an_online_get_uses_an_owned_capability_without_an_admin_read() {
-        let root = tmp_root("online-get");
-        let observed = Arc::new(Mutex::new(Vec::new()));
-        let conn = spawn_route_daemon(
-            &root,
-            observed.clone(),
-            json!({
-                "result": {"payload": [115, 101, 99, 114, 101, 116], "record_version": 12, "expires_at_ms": 99}
-            }),
-        );
-
-        let served = credential_client::get_online(&conn, "ckh_owned_capability")
-            .expect("capability read succeeds");
-        assert_eq!(served.payload, b"secret");
-        assert_eq!(served.record_version, 12);
-        assert_eq!(served.expires_at_ms, Some(99));
-        let methods = observed.lock().expect("methods").clone();
-        assert_eq!(methods, vec!["route.open", "credential.get"]);
-        let _ = std::fs::remove_dir_all(root);
-    }
-
-    #[test]
-    fn an_online_get_maps_needs_reauth_without_returning_material() {
-        let root = tmp_root("needs-reauth");
-        let observed = Arc::new(Mutex::new(Vec::new()));
-        let conn = spawn_route_daemon(
-            &root,
-            observed,
-            json!({
-                "result": {"error": {"class":"auth_required", "code":"needs_reauth"}}
-            }),
-        );
-
-        let err = credential_client::get_online(&conn, "ckh_owned_capability")
-            .expect_err("needs reauth is typed");
-        assert!(matches!(
-            err,
-            credential_client::CredentialReadError::NeedsReauth
-        ));
-        let text = format!("{err:?} {err}");
-        assert!(
-            !text.contains("ckh_owned_capability"),
-            "handle leaked: {text}"
-        );
-        assert!(!text.contains("secret"), "payload leaked: {text}");
-        let _ = std::fs::remove_dir_all(root);
-    }
 }
 
 #[test]
@@ -5282,7 +5326,7 @@ fn test_escape_hatches_are_absent_from_a_release_build() {
         .parent()
         .and_then(|p| p.parent())
         .expect("workspace root");
-    let built = Command::new(env!("CARGO"))
+    let built = common::nested_cargo()
         .args([
             "build",
             "--locked",
@@ -5353,6 +5397,22 @@ fn test_escape_hatches_are_absent_from_a_release_build() {
             "test hatch {hatch} is present in the release ck-auth binary; it must be \
              compiled out under #[cfg(debug_assertions)] rather than gated at runtime"
         );
+    }
+}
+
+/// A build that a test starts must not carry this test's package: ring's build script
+/// watches these variables, and a changed one compiles ring and everything above it again.
+#[test]
+fn a_nested_cargo_build_does_not_carry_the_running_tests_package() {
+    let cargo = common::nested_cargo();
+    let removed: Vec<_> = cargo
+        .get_envs()
+        .filter(|(_, value)| value.is_none())
+        .map(|(name, _)| name)
+        .collect();
+    for name in ["OUT_DIR", "CARGO_MANIFEST_DIR", "CARGO_PKG_NAME"] {
+        assert!(std::env::var_os(name).is_some(), "Cargo sets {name}");
+        assert!(removed.iter().any(|gone| *gone == name), "{name}");
     }
 }
 
@@ -8869,9 +8929,9 @@ impl ProviderRoutePeer {
                         _ = &mut stopped => break,
                         accepted = listener.accept() => accepted.unwrap(),
                     };
-                    authenticate_server(&mut stream, &transport_key, &daemon_id, "test", std::time::Duration::from_secs(3)).await.unwrap();
+                    authenticate_server(&mut stream, &transport_key, &daemon_id, "test", HANG_GUARD).await.unwrap();
                     loop {
-                        let request = match tokio::time::timeout(std::time::Duration::from_secs(3), read_frame(&mut stream)).await {
+                        let request = match tokio::time::timeout(HANG_GUARD, read_frame(&mut stream)).await {
                             Ok(Ok(Some(frame))) => frame,
                             Ok(Ok(None)) => break,
                             other => panic!("route read: {other:?}"),
@@ -8937,7 +8997,7 @@ impl ProviderRoutePeer {
                                             }
                                             (FrameType::Response, serde_json::json!({"result":result}))
                                         }
-                                        Err(error) => (FrameType::Error, serde_json::json!({"message":error.to_string()})),
+                                        Err(error) => (FrameType::Error, serde_json::json!({"code":"admin_refused","message":claustrum_daemon::test_access::admin_refusal_message(error)})),
                                     }
                                 }
                             }
@@ -9053,7 +9113,6 @@ fn github_app_cli_reconciles_when_route_peer_commits_and_disconnects() {
         io::{BufRead, BufReader, Read, Write},
         net::TcpStream,
         process::Stdio,
-        time::Duration,
     };
 
     if std::env::var_os(CLI_BIN_ENV).is_some() {
@@ -9090,7 +9149,7 @@ fn github_app_cli_reconciles_when_route_peer_commits_and_disconnects() {
         }
         output
     });
-    let start = match address_in.recv_timeout(Duration::from_secs(10)) {
+    let start = match address_in.recv_timeout(HANG_GUARD) {
         Ok(start) => start,
         Err(_) => {
             let _ = child.kill();
@@ -9108,9 +9167,7 @@ fn github_app_cli_reconciles_when_route_peer_commits_and_disconnects() {
         .unwrap();
     let request = |path: &str| {
         let mut socket = TcpStream::connect(address).unwrap();
-        socket
-            .set_read_timeout(Some(Duration::from_secs(5)))
-            .unwrap();
+        socket.set_read_timeout(Some(HANG_GUARD)).unwrap();
         write!(socket, "GET {path} HTTP/1.1\r\nHost: {address}\r\n\r\n").unwrap();
         let mut response = String::new();
         socket.read_to_string(&mut response).unwrap();
@@ -9788,7 +9845,8 @@ fn material_file(root: &std::path::Path, mode: u32, body: &str) -> PathBuf {
 #[test]
 fn secret_put_scope_validation_names_invalid_fields_without_storing() {
     let vault = GrantCliVault::new("secret-put-scope-validation");
-    vault.bootstrap();
+    // A refused put must not even run the schema steps, so start without them.
+    vault.bootstrap_without_schema();
     let file = material_file(&vault.root, 0o600, MATERIAL_CANARY);
     let long_prefix = format!("/{}", "a".repeat(1024));
     let long_name = "a".repeat(65);
@@ -11143,9 +11201,7 @@ fn drive_anthropic_oauth_login(
         let (mut stream, _) = token_listener
             .accept()
             .expect("token exchange was not reached");
-        stream
-            .set_read_timeout(Some(Duration::from_secs(5)))
-            .unwrap();
+        stream.set_read_timeout(Some(HANG_GUARD)).unwrap();
         let mut reader = BufReader::new(stream.try_clone().unwrap());
         let mut request_line = String::new();
         reader.read_line(&mut request_line).unwrap();
@@ -11212,7 +11268,7 @@ fn drive_anthropic_oauth_login(
     });
 
     let mut output = String::new();
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now() + HANG_GUARD;
     let mut state: Option<String> = None;
     while Instant::now() < deadline {
         match rx.recv_timeout(Duration::from_millis(100)) {

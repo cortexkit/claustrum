@@ -217,14 +217,18 @@ impl Vault {
         body: &Value,
         info: &[u8],
     ) -> Value {
-        let aad = serde_json::to_string(&TransferAad {
+        let aad = TransferAad {
             transfer_id: transfer_id.to_string(),
             credential_id: credential_id.to_string(),
             sender: self.member.clone(),
             receiver: to.member.clone(),
             recipient_key_id: to.key_id(),
-        })
-        .unwrap();
+        };
+        self.hand_seal_aad(to, &aad, body, info)
+    }
+
+    fn hand_seal_aad(&self, to: &Vault, aad: &TransferAad, body: &Value, info: &[u8]) -> Value {
+        let aad = serde_json::to_string(aad).unwrap();
         let (enc, ciphertext) = credentials_core::kem::seal_auth(
             &self.pem,
             &to.public,
@@ -1046,6 +1050,67 @@ impl Rig {
     fn c_seal(&self, c: &Vault, transfer_id: &str, id: &str, secret: &[u8]) -> Value {
         c.hand_seal(&self.b, transfer_id, id, &body(id, "api_key", secret))
     }
+}
+
+/// A key goes only where its header says: a paired computer that seals to B's real key,
+/// but names another sender, receiver, receiver's key or credential in the header, gets
+/// nothing into B.
+#[tokio::test]
+async fn an_envelope_whose_header_names_something_else_is_refused_without_a_row() {
+    let rig = Rig::new("transfer-other-header").await;
+    let (_c_fixture, c) = rig.vault_c();
+    let honest = |index| TransferAad {
+        transfer_id: tid(index),
+        credential_id: API_ID.into(),
+        sender: rig.a.member.clone(),
+        receiver: rig.b.member.clone(),
+        recipient_key_id: rig.b.key_id(),
+    };
+    let sealed_body = body(API_ID, "api_key", b"sk-for-b");
+    for (case, aad) in [
+        (
+            "sender",
+            TransferAad {
+                sender: c.member.clone(),
+                ..honest(1)
+            },
+        ),
+        (
+            "receiver",
+            TransferAad {
+                receiver: c.member.clone(),
+                ..honest(2)
+            },
+        ),
+        (
+            "receiver's key",
+            TransferAad {
+                recipient_key_id: c.key_id(),
+                ..honest(3)
+            },
+        ),
+        (
+            "credential",
+            TransferAad {
+                credential_id: "apikey:anthropic".into(),
+                ..honest(4)
+            },
+        ),
+    ] {
+        let params = rig
+            .a
+            .hand_seal_aad(&rig.b, &aad, &sealed_body, TRANSFER_INFO);
+        assert_eq!(
+            rig.serve_b(&rig.a.member, &params).await,
+            "remote_seal_invalid",
+            "{case}"
+        );
+        assert!(rig.b.incoming().is_empty(), "{case}");
+    }
+    let params = rig
+        .a
+        .hand_seal_aad(&rig.b, &honest(5), &sealed_body, TRANSFER_INFO);
+    assert_eq!(rig.serve_b(&rig.a.member, &params).await, "pending");
 }
 
 /// The envelope A sealed for B, replayed to a third vault, does not open there.

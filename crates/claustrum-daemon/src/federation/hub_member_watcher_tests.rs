@@ -1058,37 +1058,6 @@ fn mcp_row(resource: Option<Value>) -> Value {
     row
 }
 
-/// Collects the text of every warning the watcher logs.
-#[derive(Clone, Default)]
-struct Warnings(Arc<std::sync::Mutex<Vec<String>>>);
-
-impl tracing::field::Visit for Warnings {
-    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
-        let mut lines = self.0.lock().unwrap();
-        let line = lines.last_mut().unwrap();
-        line.push_str(&format!("{}={value:?} ", field.name()));
-    }
-}
-
-impl tracing::Subscriber for Warnings {
-    fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
-        true
-    }
-    fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
-        tracing::span::Id::from_u64(1)
-    }
-    fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
-    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
-    fn event(&self, event: &tracing::Event<'_>) {
-        if *event.metadata().level() == tracing::Level::WARN {
-            self.0.lock().unwrap().push(String::new());
-            event.record(&mut self.clone());
-        }
-    }
-    fn enter(&self, _: &tracing::span::Id) {}
-    fn exit(&self, _: &tracing::span::Id) {}
-}
-
 #[tokio::test(start_paused = true)]
 async fn each_snapshot_sets_moves_or_clears_the_server_address_and_logs_a_bad_one_once() {
     let mut rig = Rig::new(true);
@@ -1098,8 +1067,8 @@ async fn each_snapshot_sets_moves_or_clears_the_server_address_and_logs_a_bad_on
     let first = rig.row(MCP).unwrap();
     assert_eq!(first.resource, None, "an older home sends no address");
 
-    let warnings = Warnings::default();
-    let _capture = tracing::subscriber::set_default(warnings.clone());
+    let logs = credentials_core::test_support::log_capture::CapturedLogs::new();
+    let _capture = logs.on_this_thread();
     let moved = "https://server.example.test/other/mcp";
     for (generation, sent, stored) in [
         (2, Some(json!(ADDRESS)), Some(ADDRESS)),
@@ -1119,13 +1088,9 @@ async fn each_snapshot_sets_moves_or_clears_the_server_address_and_logs_a_bad_on
         assert_eq!(copy.resource.as_deref(), stored, "generation {generation}");
         assert_eq!(copy.incarnation, first.incarnation);
     }
-    let lines = warnings.0.lock().unwrap();
-    assert_eq!(lines.len(), 1, "{lines:?}");
-    assert!(lines[0].contains(MCP), "{lines:?}");
-    assert!(
-        !lines[0].contains("workspace-synthetic") && !lines[0].contains("://"),
-        "the address must not reach a log: {lines:?}"
-    );
+    let warnings = logs.lines_where(|line| line.level == tracing::Level::WARN);
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+    logs.assert_never_logged(MCP, ["workspace-synthetic", "://"]);
 }
 
 /// A member vault as an older version left it: on the schema before copies stored a

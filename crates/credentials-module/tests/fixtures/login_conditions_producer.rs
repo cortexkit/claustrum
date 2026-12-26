@@ -1,6 +1,7 @@
 use super::*;
 use credentials_core::record::RecordState;
 use credentials_core::store::Condition;
+use credentials_core::test_support::log_capture::{log_a_failed_refresh, CapturedLogs};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
@@ -217,49 +218,39 @@ async fn grant_revoke_barrier_report_and_clear_conditions_leave_no_trace() {
     assert_eq!(tokio::time::Instant::now(), start);
 }
 
-#[derive(Default, Clone)]
-struct Logged(Arc<std::sync::Mutex<String>>);
-
-struct Fields<'a>(&'a mut String);
-
-impl tracing::field::Visit for Fields<'_> {
-    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
-        use std::fmt::Write as _;
-        writeln!(self.0, "{}={value:?}", field.name()).unwrap();
-    }
-}
-
-impl tracing::Subscriber for Logged {
-    fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
-        true
-    }
-    fn new_span(&self, attrs: &tracing::span::Attributes<'_>) -> tracing::span::Id {
-        attrs.record(&mut Fields(&mut self.0.lock().unwrap()));
-        tracing::span::Id::from_u64(1)
-    }
-    fn record(&self, _: &tracing::span::Id, values: &tracing::span::Record<'_>) {
-        values.record(&mut Fields(&mut self.0.lock().unwrap()));
-    }
-    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
-    fn enter(&self, _: &tracing::span::Id) {}
-    fn exit(&self, _: &tracing::span::Id) {}
-    fn event(&self, event: &tracing::Event<'_>) {
-        event.record(&mut Fields(&mut self.0.lock().unwrap()));
-    }
-}
+/// Where the vault works on a report on another thread, and the line that the test logs there.
+const WORKERS: [(&str, &str); 2] = [
+    ("admitted", "the reporter was admitted"),
+    ("condition-written", "the mark was written"),
+];
 
 #[tokio::test]
 async fn consumer_condition_producer_replies_and_local_outcomes_are_pinned() {
-    let logs = Logged::default();
-    let _capture = tracing::subscriber::set_default(logs.clone());
-    tracing::warn!("condition log capture control");
+    let logs = CapturedLogs::new();
+    let _capture = logs.on_this_thread();
 
     let mut samples = BTreeMap::new();
     applied_and_noop_samples(&mut samples).await;
     refusal_samples(&mut samples).await;
-    let logs = logs.0.lock().unwrap();
-    assert!(logs.contains("condition log capture control"));
-    no_query(&logs);
+    // The reports themselves log nothing, and the threads that handle them are not this one.
+    // A line from each of these threads shows that the capture has what they log.
+    let rig = Rig::new();
+    rig.login(&oauth_record_with_adapter("antigravity"));
+    let test = std::thread::current().id();
+    for (point, line) in WORKERS {
+        rig.surface.set_incarnation_hook(point, move || {
+            assert_ne!(std::thread::current().id(), test, "{point}");
+            tracing::info!(target: "test.capture", "{line}");
+        });
+    }
+    let link = action("accounts.google.com");
+    let marked = report(1, VERIFY, 403, Some(&link));
+    assert_eq!(rig.call(OP_REPORT_CONDITION, marked).await.0, FrameType::Response);
+    // A refresh of a login that has a mark logs something by itself.
+    log_a_failed_refresh(&rig.store, ID).await;
+    for line in WORKERS.map(|(_, line)| line).into_iter().chain([ID]) {
+        logs.assert_never_logged(line, [QUERY]);
+    }
 
     pin_samples("consumer-ops.json", &samples);
 }

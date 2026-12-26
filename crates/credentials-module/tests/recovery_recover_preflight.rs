@@ -5,9 +5,7 @@ mod isolated_cli;
 #[path = "support/terminal_cli.rs"]
 mod terminal_cli;
 
-use cortexkit_store::{
-    acquire_store_lease, open_sqlite, Isolation, StorageBackend, StorageDescriptor,
-};
+use cortexkit_store::{acquire_store_lease, Isolation, StorageBackend, StorageDescriptor};
 use cortexkit_test_support::{ckdev_binary, dev_command};
 use credentials_core::{
     contract::{MODULE_ID, STORAGE_NAMESPACE},
@@ -53,7 +51,8 @@ impl Vault {
 
     fn initialized(label: &str) -> Self {
         let vault = Self::new(label);
-        let sqlite = open_sqlite(&vault.descriptor()).unwrap();
+        let sqlite =
+            credentials_core::test_support::open_ready_sqlite(&vault.descriptor()).unwrap();
         let master = master_key();
         EncryptedStore::migrate_with_key(&sqlite, &master).unwrap();
         let store = EncryptedStore::open(sqlite, master).unwrap();
@@ -671,6 +670,11 @@ fn recover_preflight_help_and_usage_do_not_expose_misplaced_words() {
     let help = String::from_utf8(help.stdout).unwrap();
     assert!(help.starts_with("ck auth recover [--data-dir <folder>] [--key-path <file>]"));
     assert!(help.contains("--recovery-file <file>"));
+    assert!(help.contains(
+        "--from-backup can't finish yet: it needs a stopped vault, and Backup and\n\
+         Restore needs a running one."
+    ));
+    assert!(help.contains("opens with ck auth recover --data-dir <folder>."));
     assert!(help.lines().all(|line| line.chars().count() <= 80));
 
     let misplaced = Secret::new("misplacedrecoveryword".to_string());

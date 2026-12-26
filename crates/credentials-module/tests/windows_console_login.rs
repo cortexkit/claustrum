@@ -102,6 +102,52 @@ impl Fixture {
         command
     }
 
+    /// `command` as a program starts it that collects both outputs in files, here through a
+    /// batch file. Its input stays the console.
+    fn collected(&self, command: &Command) -> Command {
+        let quoted = |text: &std::ffi::OsStr| format!("\"{}\"", text.to_str().unwrap());
+        let words: Vec<_> = std::iter::once(command.get_program())
+            .chain(command.get_args())
+            .map(quoted)
+            .collect();
+        let script = self.root.join("login.cmd");
+        std::fs::write(
+            &script,
+            format!(
+                "@{} 1>{} 2>{}\r\n",
+                words.join(" "),
+                quoted(self.root.join("out.txt").as_os_str()),
+                quoted(self.root.join("errors.txt").as_os_str())
+            ),
+        )
+        .unwrap();
+        let mut wrapper = Command::new(std::env::var_os("ComSpec").unwrap());
+        wrapper.args(["/d", "/c"]).arg(script);
+        for (name, value) in command.get_envs() {
+            match value {
+                Some(value) => wrapper.env(name, value),
+                None => wrapper.env_remove(name),
+            };
+        }
+        wrapper
+    }
+
+    /// Wait for `needle` in the collected standard output.
+    fn collected_until(&self, needle: &str) -> String {
+        let deadline = Instant::now() + HANG_GUARD;
+        loop {
+            let shown = std::fs::read_to_string(self.root.join("out.txt")).unwrap_or_default();
+            if shown.contains(needle) {
+                return shown;
+            }
+            if Instant::now() >= deadline {
+                let errors = std::fs::read_to_string(self.root.join("errors.txt"));
+                panic!("no {needle:?} in {shown}; errors: {errors:?}");
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+    }
+
     /// Answer one token exchange as `user` and return the request's body.
     fn exchange_as(&self, user: &str) -> thread::JoinHandle<String> {
         let part = |value: Value| {
@@ -556,6 +602,39 @@ fn a_browser_sign_in_ends_while_the_console_read_still_waits() {
     assert!(shown.contains("logged in and stored oauth:xai"), "{shown}");
     assert!(tokens.join().unwrap().contains("from-browser"));
     assert_eq!(fixture.stored_version(), Some(1));
+}
+
+/// Nothing can be pasted then, but the browser can still answer.
+#[test]
+fn a_browser_sign_in_waits_in_a_console_whose_outputs_are_both_collected() {
+    let fixture = Fixture::new();
+    let tokens = fixture.exchange_as("user-anna");
+    let console =
+        Console::start(&fixture.collected(&fixture.login(&["--approve-on", "this"])));
+    let url = authorize_url(&fixture.collected_until(PASTE_PROMPT));
+    // An answer with a wrong state is refused, and the sign-in goes on waiting.
+    browser(&url, "from-browser", "another-state");
+    fixture.collected_until("callback state does not match");
+    browser(&url, "from-browser", &param(&url, "state"));
+    let (code, shown) = console.finish();
+    assert_eq!(code, 0, "{shown}");
+    fixture.collected_until("logged in and stored oauth:xai");
+    assert!(tokens.join().unwrap().contains("from-browser"));
+    assert_eq!(fixture.stored_version(), Some(1));
+}
+
+#[test]
+fn a_sign_in_that_needs_a_paste_says_why_it_can_not_read_one() {
+    let fixture = Fixture::new();
+    let console =
+        Console::start(&fixture.collected(&fixture.login(&["--approve-on", "other"])));
+    let (code, shown) = console.finish();
+    assert_ne!(code, 0, "{shown}");
+    let errors = std::fs::read_to_string(fixture.root.join("errors.txt")).unwrap();
+    assert!(
+        errors.contains("hidden callback input needs a console output"),
+        "{errors}"
+    );
 }
 
 /// A code through a pipe is how [`Fixture::with_anna`] signs in, so this covers the browser.

@@ -54,6 +54,11 @@ pub(crate) mod flow {
     const BACKUP_MAX_BROWSES: usize = 5;
     const STORE_ENTRY: &str = "claustrum/store";
     const RECOVERY_ENTRY: &str = "claustrum/recovery";
+    /// Said with every refusal that this conflict can cause.
+    const CANT_FINISH_YET: &str =
+        "Recovery from Backup and Restore can't finish yet: this command needs a stopped \
+         vault, and Backup and Restore needs a running one. A vault folder that you have, \
+         from a disk backup or another computer, opens with ck auth recover --data-dir <folder>.";
     const OPTIONAL_ENTRIES: [&str; 2] = ["claustrum/signed-payloads", "claustrum/signed-envelopes"];
 
     pub(crate) struct PreparedBackup {
@@ -268,7 +273,8 @@ pub(crate) mod flow {
         ) {
             return Err(CliError::DaemonRunning {
                 route_path_exists: false,
-            });
+            }
+            .with_hint(CANT_FINISH_YET.into()));
         }
         match route_client::catalog_module_presence(stream, ENGRAM_MODULE_ID)
             .await
@@ -287,7 +293,9 @@ pub(crate) mod flow {
     }
 
     fn engram_unavailable(detail: &'static str) -> CliError {
-        RecoveryRefusal::BackupEngramUnavailable.with_detail(detail)
+        RecoveryRefusal::BackupEngramUnavailable
+            .with_detail(detail)
+            .with_hint(CANT_FINISH_YET.into())
     }
 
     async fn recover_engram(
@@ -395,14 +403,19 @@ pub(crate) mod flow {
 
     fn backup_refused(code: &str) -> CliError {
         // Fallback error messages are not protocol codes and may contain operator input.
-        let detail = if code == "restored_database_damaged" {
-            "the vault in this computer's newest backup is damaged. Nothing was changed".into()
-        } else if is_protocol_code(code) {
+        if code == "restored_database_damaged" {
+            return RecoveryRefusal::BackupRestoreFailed.with_detail(
+                "the vault in this computer's newest backup is damaged. Nothing was changed",
+            );
+        }
+        let detail = if is_protocol_code(code) {
             format!("Backup and Restore refused the request: {code}")
         } else {
             "Backup and Restore refused the request".into()
         };
-        RecoveryRefusal::BackupRestoreFailed.with_detail(detail)
+        RecoveryRefusal::BackupRestoreFailed
+            .with_detail(detail)
+            .with_hint(CANT_FINISH_YET.into())
     }
 
     fn is_protocol_code(code: &str) -> bool {
@@ -923,6 +936,21 @@ pub(crate) mod flow {
             catalog
         }
 
+        async fn check_with_catalog(
+            catalog: Value,
+            expected_requests: usize,
+        ) -> Result<(), CliError> {
+            let (mut client, mut server) = loopback_streams().await;
+            let body = serde_json::to_vec(&catalog).unwrap();
+            let (result, ()) = tokio::join!(check_catalog(&mut client), async {
+                for _ in 0..expected_requests {
+                    let request = read_request(&mut server, 0, 0).await;
+                    reply(&mut server, &request, FrameType::Response, &body).await;
+                }
+            });
+            result
+        }
+
         #[tokio::test]
         async fn backup_catalog_restarting_vault_and_engram_refuse_with_try_again() {
             // A restarting vault counts as running for the "vault must be
@@ -935,18 +963,11 @@ pub(crate) mod flow {
                 vendored_catalog(CATALOG_WARMING, "claustrum"),
                 json!({"modules":[{"module_id":"claustrum","state":"starting"}]}),
             ] {
-                let (mut client, mut server) = loopback_streams().await;
-                let (result, ()) = tokio::join!(check_catalog(&mut client), async {
-                    let request = read_request(&mut server, 0, 0).await;
-                    reply(
-                        &mut server,
-                        &request,
-                        FrameType::Response,
-                        &serde_json::to_vec(&catalog).unwrap(),
-                    )
-                    .await;
-                });
-                refusal(result, 3, "can only run offline");
+                refusal(
+                    check_with_catalog(catalog, 1).await,
+                    3,
+                    "can only run offline",
+                );
             }
 
             // A restarting or starting Engram gets the try-again refusal, not
@@ -957,57 +978,22 @@ pub(crate) mod flow {
                 vendored_catalog(CATALOG_WARMING, "engram"),
                 json!({"modules":[{"module_id":"engram","state":"starting"}]}),
             ] {
-                let (mut client, mut server) = loopback_streams().await;
-                let (result, ()) = tokio::join!(check_catalog(&mut client), async {
-                    for _ in 0..2 {
-                        let request = read_request(&mut server, 0, 0).await;
-                        reply(
-                            &mut server,
-                            &request,
-                            FrameType::Response,
-                            &serde_json::to_vec(&catalog).unwrap(),
-                        )
-                        .await;
-                    }
-                });
-                refusal(result, 33, "is restarting; try again");
+                refusal(
+                    check_with_catalog(catalog, 2).await,
+                    33,
+                    "is restarting; try again",
+                );
             }
 
             // A running Engram with the vault stopped still proceeds, and a
             // stopped or absent Engram still reports "isn't running".
-            let (mut client, mut server) = loopback_streams().await;
             let running = vendored_catalog(CATALOG_REPLACED, "engram");
-            let (result, ()) = tokio::join!(check_catalog(&mut client), async {
-                for _ in 0..2 {
-                    let request = read_request(&mut server, 0, 0).await;
-                    reply(
-                        &mut server,
-                        &request,
-                        FrameType::Response,
-                        &serde_json::to_vec(&running).unwrap(),
-                    )
-                    .await;
-                }
-            });
-            result.unwrap();
+            check_with_catalog(running, 2).await.unwrap();
             for catalog in [
                 json!({"modules":[{"module_id":"engram","state":"stopped"}]}),
                 json!({"modules":[]}),
             ] {
-                let (mut client, mut server) = loopback_streams().await;
-                let (result, ()) = tokio::join!(check_catalog(&mut client), async {
-                    for _ in 0..2 {
-                        let request = read_request(&mut server, 0, 0).await;
-                        reply(
-                            &mut server,
-                            &request,
-                            FrameType::Response,
-                            &serde_json::to_vec(&catalog).unwrap(),
-                        )
-                        .await;
-                    }
-                });
-                refusal(result, 33, "isn't running");
+                refusal(check_with_catalog(catalog, 2).await, 33, "isn't running");
             }
         }
 

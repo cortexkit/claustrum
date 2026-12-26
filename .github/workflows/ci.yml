@@ -44,10 +44,44 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
+  # A train moves master to the commit that it has just tested. This job looks for that run,
+  # and the tests are skipped when every job of it succeeded. scripts/green-run.py decides
+  # what counts, and what always runs: changes that the caches depend on. When anything is
+  # unclear, everything runs. Only a push to master looks: a train, a pull request, the daily
+  # run and one started by hand test everything. The condition names trains instead of
+  # master, because train-push.sh refuses a workflow with a job that a train can never run.
+  takeover:
+    name: Look for the train's run
+    if: github.event_name == 'push' && !startsWith(github.ref, 'refs/heads/train/')
+    # A failure here says nothing about the code. The run stays green, and everything runs.
+    continue-on-error: true
+    permissions:
+      actions: read
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      run: ${{ steps.look.outputs.run }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          # The whole history, to see what the push changed.
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Look for a complete green run of this commit
+        id: look
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BEFORE: ${{ github.event.before }}
+        run: python3 scripts/green-run.py takeover "$BEFORE" "$GITHUB_SHA"
+
   # Run natively on GitHub-hosted Linux, Windows, and Apple Silicon macOS.
   # The Windows and macOS legs cover OS-specific paths and credential stores.
   test:
     name: Test (${{ matrix.label || matrix.os }})
+    needs: takeover
+    # GitHub skips a job after a skipped one, unless its condition calls a status function.
+    if: ${{ !cancelled() && needs.takeover.outputs.run == '' }}
     # Fork PRs need no secrets. The public subconscious checkout supplies only
     # the e2e daemon and inbound-contract spec; Rust dependencies come from crates.io, and
     # cortexkit-push-seal from the public commons repository.
@@ -56,25 +90,66 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
+        # `tests` names the part of scripts/test-parts.py that a job runs. `checks` runs
+        # everything else: scans, lints, native key stores and the release checks.
+        # `minutes` limits the job's test step: about twice what it takes when nothing comes
+        # from a cache. When a limit strikes, scripts/ci-test-step.sh names the tests that were
+        # still running.
         include:
             - os: ubuntu
               runner: ubuntu-latest
+              tests: all
+              minutes: 30
+            - os: ubuntu
+              label: ubuntu-checks
+              runner: ubuntu-latest
+              checks: true
             - os: windows
               runner: windows-latest
-              windows_shard: core
+              tests: rest
+              minutes: 20
             - os: windows
+              label: windows-checks
               runner: windows-latest
-              windows_shard: module
+              checks: true
+              minutes: 25
+            - os: windows
               label: windows-module
-            # The oldest macOS that CortexKit supports. This job also reads the login
-            # Keychain, which changes between versions; the other one runs on the newest.
+              runner: windows-latest
+              tests: module-unit
+              minutes: 15
+            - os: windows
+              label: windows-module-cli
+              cache: windows-module
+              runner: windows-latest
+              tests: module-integration
+              minutes: 20
+            # Two macOS jobs, because the organization's number of Macs at once is limited.
+            # This one runs on the oldest macOS that CortexKit supports. It also reads the
+            # login Keychain, which changes between versions; the other runs on the newest.
             - os: macos
               runner: macos-15
-              macos_shard: core
+              tests: rest
+              minutes: 10
+              checks: true
             - os: macos
-              runner: macos-latest
-              macos_shard: module
               label: macos-module
+              runner: macos-latest
+              tests: module
+              minutes: 25
+    env:
+      # Every commit of a test store waits until the disk has it, and GitHub's Windows
+      # runners have a slow one. Without the wait a computer that loses power could lose
+      # data. The tests end processes, never the computer, so they check the same as before.
+      # Only for tests: a contract test fails when release.yml or a script that builds what
+      # people install names this flag.
+      LIBSQLITE3_FLAGS: ${{ matrix.os == 'windows' && '-DSQLITE_NO_SYNC' || '' }}
+      # Line tables keep file and line in a backtrace. The rest of the debug info serves an
+      # interactive debugger, which no job runs, and made up over a third of the compile time
+      # of our own crates. GitHub's Macs have so little memory that even the line tables are
+      # left out there; a panic's own message still names its file and line.
+      # Only test builds use this profile; released programs don't.
+      CARGO_PROFILE_DEV_DEBUG: ${{ matrix.os == 'macos' && '0' || 'line-tables-only' }}
     defaults:
       run:
         working-directory: claustrum
@@ -84,24 +159,198 @@ jobs:
         with:
           path: claustrum
 
+      # CHEAP REFUSALS FIRST: the scans need no compiler, then come format, Bun and the script
+      # tests, then the lints, and only then the builds that take minutes.
+
+      # Pins the HOST every provider endpoint constant reaches. A population check
+      # rather than a unit test: a per-constant assertion cannot fail when a NEW
+      # endpoint appears, and comparing a constant to itself proves nothing about the
+      # value. A wrong host receives a live refresh token and the failure looks like
+      # an ordinary dead login, so it is worth failing the build over.
+      # The shared Windows lane also uses Bash for these repository scans.
+      - name: Endpoint hosts
+        if: matrix.checks && runner.os != 'Windows'
+        shell: bash
+        run: python3 scripts/endpoint-hosts.py
+
+      - name: File size
+        if: matrix.checks && runner.os != 'Windows'
+        shell: bash
+        run: python3 scripts/check-file-size.py
+
+      - name: Cortexkit layout
+        if: matrix.checks && runner.os != 'Windows'
+        # Only the allowlisted .cortexkit paths may be tracked; internal docs never are.
+        shell: bash
+        run: bash scripts/check-cortexkit-layout.sh
+
+      - name: Path rendering
+        if: matrix.checks && runner.os != 'Windows'
+        # The scripts compare paths against posix literals in manifests. str(Path)
+        # renders backslashes on Windows, which has broken this build twice --
+        # both times in a script whose author had just fixed the other one.
+        shell: bash
+        run: python3 scripts/check-path-rendering.py
+
+      - name: Check development binary execution names
+        if: matrix.checks && runner.os != 'Windows'
+        run: python3 scripts/check-ckdev-execution.py
+
+      - name: Design doc status claims
+        if: matrix.checks && runner.os != 'Windows'
+        run: python3 scripts/check-doc-status.py
+
+      - name: Fixture line endings
+        if: matrix.checks && runner.os != 'Windows'
+        # Guards a defect only the Windows job can see: git rewrites LF to CRLF on
+        # checkout, so a byte-exact assertion against a fixture fails there and only
+        # there. Runs on every platform because the CHECK is about .gitattributes
+        # coverage, not about the running host.
+        shell: bash
+        run: python3 scripts/check-fixture-line-endings.py
+
+      - name: Threshold boundary controls
+        if: matrix.checks && runner.os != 'Windows'
+        # Bash-pinned to match its siblings. NOTE the path rendering is handled in
+        # the script via as_posix(), not by this pin: the separator comes from
+        # Python, so the shell choice does not affect it.
+        shell: bash
+        run: python3 scripts/threshold-controls.py
+
+      # The public subconscious checkout supplies the real-daemon e2e binary
+      # and inbound-contract spec, not a Cargo dependency.
+      - name: Checkout subconscious
+        uses: actions/checkout@v5
+        with:
+          repository: cortexkit/subconscious
+          path: subconscious
+          # Only the Linux checks build and run ck-subc; the other jobs read the contract.
+          sparse-checkout: ${{ !(matrix.checks && runner.os == 'Linux') && 'docs/push-sealed-payload.md' || '' }}
+          sparse-checkout-cone-mode: false
+
+      # Compare the wire facts this repo transcribes against the document that owns
+      # them. Runs here rather than as a test because it reads a sibling checkout,
+      # which `cargo test` has no business depending on -- and because a drift is a
+      # contract question for a human rather than a failing assertion to fix locally.
+      - name: Inbound contract check
+        if: matrix.checks && runner.os != 'Windows'
+        # The Windows copy runs inside the shared Bash lane above.
+        shell: bash
+        run: ./scripts/check-inbound-contracts.sh ../subconscious/docs/push-sealed-payload.md
+
+      # A pinned compiler, so that a new Rust release can't fail the checks on its own day.
+      # Raise it here and in release.yml together.
+      - uses: dtolnay/rust-toolchain@1.100.1
+        with:
+          components: clippy, rustfmt
+
+      - name: Format check
+        if: matrix.checks && runner.os != 'Windows'
+        # Scoped to workspace members. Before dependencies moved to crates.io,
+        # --all also checked sibling sources no commit here could fix.
+        # Their formatting is their CI's job. Members are DERIVED rather than typed,
+        # so adding a crate cannot silently drop it from the check, and an empty
+        # derivation refuses rather than passing vacuously.
+        shell: bash
+        run: |
+          set -euo pipefail
+          pkgs=$(cargo metadata --no-deps --format-version 1 \
+            | python3 -c 'import json,sys; print(" ".join("-p "+p["name"] for p in json.load(sys.stdin)["packages"]))')
+          test -n "$pkgs" || { echo "empty format scope; refusing" >&2; exit 1; }
+          echo "format scope: $pkgs"
+          # shellcheck disable=SC2086
+          cargo fmt $pkgs -- --check
+
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: 1.3.14
 
       # Cache Bun packages on Windows to avoid repeating network fetches.
       - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
-        if: runner.os == 'Windows'
+        if: matrix.checks && runner.os == 'Windows'
         with:
           path: ~/.bun/install/cache
           key: bun-packages-${{ runner.os }}-${{ hashFiles('claustrum/bun.lock') }}
           restore-keys: bun-packages-${{ runner.os }}-
 
       - name: Bun install
-        if: runner.os != 'Windows'
+        if: matrix.checks && runner.os != 'Windows'
         run: bun install --frozen-lockfile
 
+      - name: Bun typecheck
+        if: matrix.checks && runner.os != 'Windows'
+        run: bun run typecheck
+
+      - name: Bun test packages
+        if: matrix.checks && runner.os != 'Windows'
+        # A hung test once held this step for over four hours on Windows, and with it every
+        # train waiting on CI. A healthy one takes about 12 seconds.
+        timeout-minutes: 5
+        # Windows runs the client's Bun tests from windows-ci.sh, with the same hermetic
+        # environment.
+        shell: bash
+        run: bun run test:hermetic
+
+      # Operator shell scripts use POSIX subprocess paths and macOS deploy tooling.
+      - name: Script contracts
+        if: matrix.checks && runner.os != 'Windows'
+        timeout-minutes: 5
+        run: python3 -m unittest discover -s scripts/tests -v
+
+      # Cargo now keeps a package's builds in `build/<package>/<hash>`. Versions of this action
+      # before 2.9 cut such a name at its last hyphen and deleted the package before saving, and
+      # 2.8.1 saved nothing at all on macOS, while the log still said "full match: true".
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          # The action's own key covers Cargo.lock and the crates' manifests, but not the build
+          # profiles in the root Cargo.toml. Without them in the key, a changed profile would
+          # find the old cache, build everything anew in every run and never save it.
+          # A contract test prints the value to put here.
+          prefix-key: v0-rust-36d2010a
+          # SQLite built with other flags is another SQLite, so they are part of the key too.
+          env-vars: LIBSQLITE3_FLAGS
+          # Jobs build with different features, and of two jobs with one key only the first
+          # saves. A job with `cache` in the matrix compiles the same crates as the job it
+          # names, so it reads that one's cache and saves none.
+          key: ${{ matrix.cache || matrix.label || matrix.os }}
+          # A branch can't read another branch's caches, only master's. A cache saved on one
+          # train/** branch is therefore of no use to the next, takes minutes, and pushes
+          # master's out of the repository's 10 GB. No pull request can write what master reads.
+          save-if: ${{ github.ref == 'refs/heads/master' && !matrix.cache }}
+          workspaces: |
+            claustrum -> target
+            ${{ runner.os == 'Linux' && 'subconscious -> target' || '' }}
+
+      - name: Outside path deps
+        if: matrix.checks && runner.os != 'Windows'
+        run: python3 scripts/check-outside-path-deps.py
+
+      # One command list for GitHub and the local gate's native Windows runner. Only GitHub
+      # splits it over jobs: one runs the checks, the others a part of the tests each.
+      - name: Windows CI checks
+        if: runner.os == 'Windows'
+        timeout-minutes: ${{ matrix.minutes }}
+        shell: bash
+        env:
+          CK_WINDOWS_CI_SHARD: ${{ matrix.tests || 'checks' }}
+          TEST_MINUTES: ${{ matrix.minutes }}
+        run: exec bash scripts/ci-test-step.sh "$TEST_MINUTES" bash scripts/gate.sh --lane windows-ci
+
+      - name: Clippy
+        if: matrix.checks && runner.os != 'Windows'
+        run: cargo clippy --locked --workspace --all-targets -- -D warnings
+
+      # Lint the feature-gated code (the kill-9 pre-commit seam, the rotation and login
+      # crash-cut helpers, and the rename-ceremony one-shots) too, so it is held to the
+      # same -D warnings bar even though it is compiled out of the default build.
+      # Without this the gated binaries would rot unnoticed until the next rename, which
+      # is the worst moment to discover they no longer compile.
+      - name: Clippy (conformance seams)
+        if: matrix.checks && runner.os != 'Windows'
+        run: cargo clippy --locked --workspace --all-targets --features kill9-test-seam,rotate-test-seam,login-test-seam,migration-tools,import-prompt-seam,windows-runtime-test-seam -- -D warnings
+
       - name: Install Linux native store test services
-        if: runner.os == 'Linux'
+        if: matrix.checks && runner.os == 'Linux'
         # Refresh only Ubuntu's own archive. The runner image also lists third-party
         # repositories (Microsoft's among them) that these packages don't come from, and a
         # plain `apt-get update` fails the whole job when one of them is unreachable: on
@@ -114,137 +363,23 @@ jobs:
             -o APT::Get::List-Cleanup=0
           sudo apt-get install -y --no-install-recommends dbus gnome-keyring
 
-      - name: Bun typecheck
-        if: runner.os != 'Windows' && matrix.macos_shard != 'module'
-        run: bun run typecheck
-
-      - name: Bun test packages
-        if: runner.os != 'Windows' && matrix.macos_shard != 'module'
-        # A hung test held this step for over four hours on Windows (until the job's default
-        # 360-minute limit), and with it every train waiting on CI. The whole step takes
-        # under five minutes when healthy, so fail it well before then.
-        timeout-minutes: 20
-        # Windows runs the client's Bun tests from windows-ci.sh, with the same hermetic
-        # environment.
-        shell: bash
-        run: bun run test:hermetic
-
-      # The public subconscious checkout supplies the real-daemon e2e binary
-      # and inbound-contract spec, not a Cargo dependency.
-      - name: Checkout subconscious
-        uses: actions/checkout@v5
-        with:
-          repository: cortexkit/subconscious
-          path: subconscious
-          # Only Linux builds and runs ck-subc; the other legs read the contract.
-          sparse-checkout: ${{ runner.os != 'Linux' && 'docs/push-sealed-payload.md' || '' }}
-          sparse-checkout-cone-mode: false
-
-      # A pinned compiler, so that a new Rust release can't fail the checks on its own day.
-      # Raise it here and in release.yml together.
-      - uses: dtolnay/rust-toolchain@1.100.1
-        with:
-          components: clippy, rustfmt
-
-      - uses: Swatinem/rust-cache@bc2d2e71bd35c5549942babaa51a89c586b981d1 # v2.8.1
-        with:
-          workspaces: |
-            claustrum -> target
-            ${{ runner.os == 'Linux' && 'subconscious -> target' || '' }}
-
-      # One command list for GitHub and the local gate's native Windows runner.
-      # Only GitHub splits the all-targets test by package. Keep both matrix legs
-      # required; the core leg also runs the other checks in the shared lane.
-      # Green runs took 54-66 minutes in December 2026, so 75 left no room for new
-      # tests. A hang still ends here rather than at GitHub's six-hour job limit.
-      - name: Windows CI checks
-        if: runner.os == 'Windows'
-        timeout-minutes: 100
-        shell: bash
-        env:
-          CK_WINDOWS_CI_SHARD: ${{ matrix.windows_shard }}
-        run: bash scripts/gate.sh --lane windows-ci
-
-      # The real-daemon e2e rig spawns the subc daemon (exe `ck-subc`; the PACKAGE
-      # is still subc-core) as a subprocess. Build it from the sibling checkout so
-      # the rig finds it under ../subconscious/target/debug.
-      - name: Build subc binaries (real-daemon e2e)
-        if: runner.os == 'Linux'
-        working-directory: subconscious
-        run: cargo build --bin ck-subc
-
-      # Compare the wire facts this repo transcribes against the document that owns
-      # them. Runs here rather than as a test because it reads a sibling checkout,
-      # which `cargo test` has no business depending on -- and because a drift is a
-      # contract question for a human rather than a failing assertion to fix locally.
-      - name: Inbound contract check
-        if: runner.os != 'Windows' && matrix.macos_shard != 'module'
-        # The Windows copy runs inside the shared Bash lane above.
-        shell: bash
-        run: ./scripts/check-inbound-contracts.sh ../subconscious/docs/push-sealed-payload.md
-
-      # Pins the HOST every provider endpoint constant reaches. A population check
-      # rather than a unit test: a per-constant assertion cannot fail when a NEW
-      # endpoint appears, and comparing a constant to itself proves nothing about the
-      # value. A wrong host receives a live refresh token and the failure looks like
-      # an ordinary dead login, so it is worth failing the build over.
-      # The shared Windows lane also uses Bash for these repository scans.
-      - name: Endpoint hosts
-        if: runner.os != 'Windows' && matrix.macos_shard != 'module'
-        shell: bash
-        run: python3 scripts/endpoint-hosts.py
-
-      - name: File size
-        if: runner.os != 'Windows' && matrix.macos_shard != 'module'
-        shell: bash
-        run: python3 scripts/check-file-size.py
-
-      - name: Cortexkit layout
-        if: runner.os != 'Windows' && matrix.macos_shard != 'module'
-        # Only the allowlisted .cortexkit paths may be tracked; internal docs never are.
-        shell: bash
-        run: bash scripts/check-cortexkit-layout.sh
-
-      - name: Path rendering
-        if: runner.os != 'Windows' && matrix.macos_shard != 'module'
-        # The scripts compare paths against posix literals in manifests. str(Path)
-        # renders backslashes on Windows, which has broken this build twice --
-        # both times in a script whose author had just fixed the other one.
-        shell: bash
-        run: python3 scripts/check-path-rendering.py
-
-      - name: Outside path deps
-        if: runner.os != 'Windows' && matrix.macos_shard != 'module'
-        run: python3 scripts/check-outside-path-deps.py
-
-      - name: Check development binary execution names
-        if: runner.os != 'Windows' && matrix.macos_shard != 'module'
-        run: python3 scripts/check-ckdev-execution.py
-
-      - name: Design doc status claims
-        if: runner.os != 'Windows' && matrix.macos_shard != 'module'
-        run: python3 scripts/check-doc-status.py
-
-      # Operator shell scripts use POSIX subprocess paths and macOS deploy tooling.
-      - name: Script contracts
-        if: runner.os != 'Windows' && matrix.macos_shard != 'module'
-        run: python3 -m unittest discover -s scripts/tests -v
-
       - name: Linux Secret Service round trips and locked refusal
-        if: runner.os == 'Linux'
+        if: matrix.checks && runner.os == 'Linux'
         timeout-minutes: 8
         env:
           CK_NATIVE_STORE_TESTS: '1'
-        run: bash scripts/test-native-store.sh
+        run: exec bash scripts/ci-test-step.sh 8 bash scripts/test-native-store.sh
 
       - name: macOS Keychain round trips
-        if: runner.os == 'macOS' && matrix.macos_shard != 'module'
+        if: matrix.checks && runner.os == 'macOS'
         env:
           CK_NATIVE_STORE_TESTS: '1'
+          TEST_PART: ${{ matrix.tests }}
         timeout-minutes: 8
         shell: bash
         run: |
           set -euo pipefail
+          PACKAGES=$(python3 scripts/test-parts.py packages "$TEST_PART")
           scratch=$(mktemp -d "$RUNNER_TEMP/claustrum-native-store.XXXXXX")
           printf 'CK_NATIVE_STORE_SCRATCH=%s\n' "$scratch" >> "$GITHUB_ENV"
           keychain="$scratch/claustrum-native.keychain-db"
@@ -327,8 +462,9 @@ jobs:
           # the system's unlock prompt, which nobody can answer on a headless runner.
           probe_delete 'delete Current' 0 master-key
 
+          # The packages and features of the Test step, which then builds nothing twice.
           CK_NATIVE_STORE_KEYCHAIN="$keychain" \
-            cargo test --locked -p credentials-core --test native_store -- --ignored
+            exec bash scripts/ci-test-step.sh 8 cargo test --locked $PACKAGES --test native_store -- --ignored
 
       - name: Restore macOS Keychain settings
         if: always() && runner.os == 'macOS'
@@ -357,53 +493,6 @@ jobs:
           rm -r -- "$scratch"
           exit "$result"
 
-      - name: Fixture line endings
-        if: runner.os != 'Windows' && matrix.macos_shard != 'module'
-        # Guards a defect only the Windows job can see: git rewrites LF to CRLF on
-        # checkout, so a byte-exact assertion against a fixture fails there and only
-        # there. Runs on every platform because the CHECK is about .gitattributes
-        # coverage, not about the running host.
-        shell: bash
-        run: python3 scripts/check-fixture-line-endings.py
-
-      - name: Threshold boundary controls
-        if: runner.os != 'Windows' && matrix.macos_shard != 'module'
-        # Bash-pinned to match its siblings. NOTE the path rendering is handled in
-        # the script via as_posix(), not by this pin: the separator comes from
-        # Python, so the shell choice does not affect it.
-        shell: bash
-        run: python3 scripts/threshold-controls.py
-
-      - name: Format check
-        if: runner.os != 'Windows' && matrix.macos_shard != 'module'
-        # Scoped to workspace members. Before dependencies moved to crates.io,
-        # --all also checked sibling sources no commit here could fix.
-        # Their formatting is their CI's job. Members are DERIVED rather than typed,
-        # so adding a crate cannot silently drop it from the check, and an empty
-        # derivation refuses rather than passing vacuously.
-        shell: bash
-        run: |
-          set -euo pipefail
-          pkgs=$(cargo metadata --no-deps --format-version 1 \
-            | python3 -c 'import json,sys; print(" ".join("-p "+p["name"] for p in json.load(sys.stdin)["packages"]))')
-          test -n "$pkgs" || { echo "empty format scope; refusing" >&2; exit 1; }
-          echo "format scope: $pkgs"
-          # shellcheck disable=SC2086
-          cargo fmt $pkgs -- --check
-
-      - name: Clippy
-        if: runner.os != 'Windows' && matrix.macos_shard != 'module'
-        run: cargo clippy --locked --workspace --all-targets -- -D warnings
-
-      # Lint the feature-gated code (the kill-9 pre-commit seam, the rotation and login
-      # crash-cut helpers, and the rename-ceremony one-shots) too, so it is held to the
-      # same -D warnings bar even though it is compiled out of the default build.
-      # Without this the gated binaries would rot unnoticed until the next rename, which
-      # is the worst moment to discover they no longer compile.
-      - name: Clippy (conformance seams)
-        if: runner.os != 'Windows' && matrix.macos_shard != 'module'
-        run: cargo clippy --locked --workspace --all-targets --features kill9-test-seam,rotate-test-seam,login-test-seam,migration-tools,import-prompt-seam,windows-runtime-test-seam -- -D warnings
-
       - name: Select OpenSSL for the Ed25519 vector verifier
         if: runner.os == 'macOS'
         shell: bash
@@ -415,34 +504,21 @@ jobs:
           printf '%s\n' "$openssl_bin" >> "$GITHUB_PATH"
 
       - name: Test
-        if: runner.os != 'Windows'
-        # Leave about twice the time of the slowest healthy platform's full job.
-        timeout-minutes: 75
-        # One run names every failing test, not only those in the first failing target.
-        # On macOS one job needed more than 75 minutes in December 2026, so two share the
-        # tests, split like the Windows jobs. The module's dev-dependency enables core's
-        # test-support in a full workspace run; the core job must ask for it.
-        shell: bash
+        if: matrix.tests && runner.os != 'Windows'
+        timeout-minutes: ${{ matrix.minutes }}
+        # Which packages and targets belong to a part is decided in scripts/test-parts.py
+        # alone, and a contract test checks that each platform's parts cover everything once.
         env:
-          MACOS_SHARD: ${{ matrix.macos_shard }}
-        run: |
-          set -euo pipefail
-          case "$MACOS_SHARD" in
-            '') packages=(--workspace) ;;
-            core) packages=(--workspace --exclude credentials-module --exclude claustrum-daemon --exclude claustrum-cli --exclude claustrum-outbound --features credentials-core/test-support) ;;
-            module) packages=(-p credentials-module -p claustrum-daemon -p claustrum-cli -p claustrum-outbound) ;;
-            *) echo "unknown macOS shard: $MACOS_SHARD" >&2; exit 1 ;;
-          esac
-          cargo test --locked --no-fail-fast "${packages[@]}" --all-targets
+          TEST_PART: ${{ matrix.tests }}
+          TEST_MINUTES: ${{ matrix.minutes }}
+        run: exec bash scripts/ci-test-step.sh "$TEST_MINUTES" python3 scripts/test-parts.py run "$TEST_PART"
 
       - name: Client without transport
-        if: runner.os != 'Windows' && matrix.macos_shard != 'module'
-        timeout-minutes: 20
+        if: matrix.checks && runner.os != 'Windows'
+        timeout-minutes: 5
         shell: bash
         run: |
           set -euo pipefail
-          cargo build --locked -p cortexkit-claustrum-client --no-default-features
-          cargo test --locked -p cortexkit-claustrum-client --no-default-features
           tree="$(cargo tree --locked -p cortexkit-claustrum-client --no-default-features -e normal --prefix none --color never)"
           if forbidden="$(printf '%s\n' "$tree" | grep -E '^(subc-transport|subc-os|tokio) v')"; then
             echo "client_no_default_features_excludes_transport: FAILED" >&2
@@ -450,6 +526,16 @@ jobs:
             exit 1
           fi
           echo "client_no_default_features_excludes_transport: passed (3 forbidden packages absent)"
+          cargo build --locked -p cortexkit-claustrum-client --no-default-features
+          exec bash scripts/ci-test-step.sh 5 cargo test --locked -p cortexkit-claustrum-client --no-default-features
+
+      # The real-daemon e2e rig spawns the subc daemon (exe `ck-subc`; the PACKAGE
+      # is still subc-core) as a subprocess. Build it from the sibling checkout so
+      # the rig finds it under ../subconscious/target/debug.
+      - name: Build subc binaries (real-daemon e2e)
+        if: matrix.checks && runner.os == 'Linux'
+        working-directory: subconscious
+        run: cargo build --bin ck-subc
 
       # Run the #[ignore]'d real-daemon e2e (incl. the on-the-wire malicious-client
       # harness) under a real supervised subc-core. This is the ONLY layer that
@@ -462,11 +548,11 @@ jobs:
       # path mirrored from the llm-runner rig); the Windows leg covers the
       # cfg(windows) branches via the regular suite above.
       - name: Real-daemon e2e (ship gate, no silent skip)
-        if: matrix.os == 'ubuntu'
-        timeout-minutes: 75
+        if: matrix.checks && runner.os == 'Linux'
+        timeout-minutes: 10
         env:
           CRED_REQUIRE_DAEMON: "1"
-        run: cargo test --locked --workspace --features credentials-core/test-support --test real_daemon_e2e -- --ignored --test-threads=1
+        run: exec bash scripts/ci-test-step.sh 10 cargo test --locked --workspace --features credentials-core/test-support --test real_daemon_e2e -- --ignored --test-threads=1
 
       # Assert test-only environment hatches are absent from a REAL release binary. It
       # is #[ignore]'d because it builds the release profile, so without this step it
@@ -474,9 +560,9 @@ jobs:
       # is about the source gate, which is platform-independent, and the release build
       # is the expensive part.
       - name: Release-artifact assertions (ship gate)
-        if: matrix.os == 'ubuntu'
-        timeout-minutes: 75
-        run: cargo test --locked --workspace --features credentials-core/test-support --test cli_admin test_escape_hatches_are_absent -- --ignored
+        if: matrix.checks && runner.os == 'Linux'
+        timeout-minutes: 12
+        run: exec bash scripts/ci-test-step.sh 12 cargo test --locked --workspace --features credentials-core/test-support --test cli_admin test_escape_hatches_are_absent -- --ignored
 
       # The released v0.1.2 artifact must keep reading a store that carries every
       # later migration: it predates the store-ahead refusal, so it is the binary a
@@ -484,24 +570,29 @@ jobs:
       # #[ignore]'d and runs as its own step; the compiled matrix covers darwin-arm64
       # and linux-x64, the two the test knows how to fetch.
       - name: Released v0.1.2 reads a migration-N store
-        if: matrix.os == 'ubuntu'
-        timeout-minutes: 20
-        run: cargo test --locked --workspace --features credentials-core/test-support --test v012_release_compat -- --ignored --nocapture
+        if: matrix.checks && runner.os == 'Linux'
+        timeout-minutes: 5
+        run: exec bash scripts/ci-test-step.sh 5 cargo test --locked --workspace --features credentials-core/test-support --test v012_release_compat -- --ignored --nocapture
 
       # Keep feature variants after the default-feature suites to avoid relinking
       # back to default features. Run these additional test targets rather than
       # repeating the workspace suite.
       - name: Security-conformance suite (crash-safety seams)
-        if: runner.os != 'Windows' && matrix.macos_shard != 'module'
-        timeout-minutes: 75
-        run: cargo test --locked --workspace --features credentials-core/test-support,credentials-core/kill9-test-seam,credentials-core/rotate-test-seam,credentials-core/login-test-seam,credentials-core/migration-tools --test kill9_mid_refresh --test rotate_crash_cut --test login_crash_cut --test key_verify_takes_nothing
+        if: matrix.checks && runner.os != 'Windows'
+        timeout-minutes: 6
+        # The job's own packages: a second selection would build shared crates again.
+        env:
+          TEST_PART: ${{ matrix.tests || 'all' }}
+        run: |
+          PACKAGES=$(python3 scripts/test-parts.py packages "$TEST_PART")
+          exec bash scripts/ci-test-step.sh 6 cargo test --locked $PACKAGES --features credentials-core/test-support,credentials-core/kill9-test-seam,credentials-core/rotate-test-seam,credentials-core/login-test-seam,credentials-core/migration-tools --test kill9_mid_refresh --test rotate_crash_cut --test login_crash_cut --test key_verify_takes_nothing
 
       # Probe the separately built default-feature artifact, not the seam binary.
       - name: Interactive import picker + real-terminal smoke
-        if: matrix.os == 'ubuntu'
-        timeout-minutes: 75
+        if: matrix.checks && runner.os == 'Linux'
+        timeout-minutes: 10
         shell: bash
         run: |
           cargo build --release --locked -p credentials-module --bin ck-auth
           export CK_AUTH_IMPORT_SHIPPED_BINARY="$PWD/target/release/ck-auth"
-          cargo test --locked --workspace --features credentials-core/test-support,credentials-module/import-prompt-seam --test import_picker -- --test-threads=1
+          exec bash scripts/ci-test-step.sh 10 cargo test --locked --workspace --features credentials-core/test-support,credentials-module/import-prompt-seam --test import_picker -- --test-threads=1

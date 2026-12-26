@@ -15,7 +15,10 @@ use super::{
     grant_cards_advertised, read_feed, subject_names_advertised, switch_card_advertised, Cingulate,
     EncryptedStore, GrantFilingReply, OutboundClient, PhoneRequests, StoreOpError, CALL_TIMEOUT,
 };
-use crate::{admin_surface::secret_switch_admin::live_heads, ReadSurface};
+use crate::{
+    admin_surface::secret_switch_admin::live_heads, wall_deadline::CLOCK_CHECK_INTERVAL,
+    ReadSurface,
+};
 use serde_json::{json, Value};
 
 /// How long to wait after an attempt that another module kept from finishing: Approvals is
@@ -48,7 +51,10 @@ async fn run(surface: &Arc<ReadSurface>, outbound: &OutboundClient, phone: &Arc<
             Ok(JoinStep::Nothing | JoinStep::AwaitingRecords) => None,
             Ok(JoinStep::At(at_ms)) => {
                 let left = at_ms.saturating_sub(approval_clock()()).max(0);
-                Some(Instant::now() + Duration::from_millis(left.unsigned_abs()))
+                // The clock is read again after a while, because this timer stands still
+                // while the computer sleeps.
+                let left = Duration::from_millis(left.unsigned_abs());
+                Some(Instant::now() + left.min(CLOCK_CHECK_INTERVAL))
             }
             Ok(JoinStep::Due) if Instant::now() < retry_at => Some(retry_at),
             Ok(JoinStep::Due) => {

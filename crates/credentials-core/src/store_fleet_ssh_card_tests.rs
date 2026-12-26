@@ -785,6 +785,58 @@ fn an_answer_from_the_feed_by_a_returned_key_is_void_for_a_card_filed_while_it_w
     assert_eq!(open_cards(&store), 0);
 }
 
+/// The key book's own word on a removal is enough to void an answer. The vault's table still
+/// counts the key here, which is what it holds while a removal has reached only the key book.
+#[test]
+fn an_answer_by_a_device_that_the_key_book_lists_as_removed_is_void() {
+    use cortexkit_fleet_records::{DeviceKey, KeyBook};
+    struct Book {
+        registered_at_ms: u64,
+        removed_after: Option<u64>,
+    }
+    impl KeyBook for Book {
+        fn device(&self, fingerprint: &str) -> Option<DeviceKey> {
+            (fingerprint == approver_fingerprint()).then(|| DeviceKey {
+                public_key: approver_public(),
+                registered_at_ms: self.registered_at_ms,
+                removed_after: self.removed_after,
+            })
+        }
+        fn computer(&self, _: &str) -> Vec<[u8; 32]> {
+            Vec::new()
+        }
+    }
+    for (label, registered_at_ms, removed_after, granted) in [
+        ("never-removed", 10, None, 1),
+        ("removed", 10, Some(20), 0),
+        ("removed-when-registered", 10, Some(10), 0),
+        ("registered-again", 11, Some(10), 1),
+    ] {
+        let (_root, store, id, statement) = filed_card(&format!("fleet-ssh-book-{label}"));
+        let answer = envelope(&id, &statement, "once", &approver_fingerprint());
+        feed(&store, allow_record("card-1", &answer));
+        assert!(
+            store.fleet_card_answers_unverified(NOW).unwrap(),
+            "{label}"
+        );
+        assert_eq!(
+            count(
+                &store,
+                "SELECT COUNT(*) FROM fleet_counted_device_keys WHERE state='counting'"
+            ),
+            1,
+            "{label}"
+        );
+        let book = Book {
+            registered_at_ms,
+            removed_after,
+        };
+        store.settle_fleet_card_answers(&book, NOW).unwrap();
+        assert_eq!(once_grants(&store), granted, "{label}");
+        assert_eq!(open_cards(&store), 0, "{label}");
+    }
+}
+
 fn once_grants(store: &EncryptedStore) -> i64 {
     count(
         store,
@@ -2222,9 +2274,10 @@ fn a_closed_card_is_deleted_30_days_after_its_deadline_and_not_before() {
 }
 
 #[test]
-fn a_thousand_closed_requests_are_deleted_in_steps_and_what_recovery_needs_stays() {
-    const REQUESTS: i64 = 1_000;
-    let (_root, store) = agent_vault("card-clean-up-thousand");
+fn many_closed_requests_are_deleted_in_steps_and_what_recovery_needs_stays() {
+    // Two full steps of 200 cards and a last one of 10.
+    const REQUESTS: i64 = 410;
+    let (_root, store) = agent_vault("card-clean-up-many");
     let mut ids = Vec::new();
     for n in 0..REQUESTS {
         ids.push(file_agent_card_at(&store, NOW + n * LIFETIME_MS));
@@ -2273,8 +2326,8 @@ fn a_thousand_closed_requests_are_deleted_in_steps_and_what_recovery_needs_stays
         assert_eq!(now_left, (left - 200).max(0));
         left = now_left;
     }
-    // Two records for each request: five more steps, then one that finds nothing.
-    for _ in 0..6 {
+    // Two records for each request, 400 a step: three more steps, then one that finds nothing.
+    for _ in 0..4 {
         store.sweep_agent_card_filings(later, false).unwrap();
     }
     assert_eq!(CARD_TABLES.map(|table| rows(&store, table)), [0, 0, 3]);

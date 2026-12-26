@@ -100,16 +100,42 @@ fn choice_flag(args: &[String], flag: &str) -> Result<Option<String>, CliError> 
     }
 }
 
-pub fn approve_on(args: &[String]) -> Result<ApproveOn, CliError> {
-    let default = if no_local_display() {
+/// Where `--approve-on` says that the login is approved. `None` without the flag.
+fn named_location(args: &[String]) -> Result<Option<ApproveOn>, CliError> {
+    match choice_flag(args, "--approve-on")?.as_deref() {
+        Some("this") => Ok(Some(ApproveOn::This)),
+        Some("other") => Ok(Some(ApproveOn::Other)),
+        Some(_) => Err(CliError::Usage("--approve-on must be this or other".into())),
+        None => Ok(None),
+    }
+}
+
+/// Where a login is approved when neither a flag nor a person says so: a computer without a
+/// display has no browser.
+fn default_location() -> ApproveOn {
+    if no_local_display() {
         ApproveOn::Other
     } else {
         ApproveOn::This
+    }
+}
+
+/// Where the login is approved. Refuses a `--browser` that contradicts it before anything is
+/// opened. Only a sign-in that `asks` puts the question to a person at a terminal.
+pub(super) fn checked_location(args: &[String], asks: bool) -> Result<ApproveOn, CliError> {
+    let location = if asks {
+        approve_on(args)?
+    } else {
+        named_location(args)?.unwrap_or_else(default_location)
     };
-    match choice_flag(args, "--approve-on")?.as_deref() {
-        Some("this") => Ok(ApproveOn::This),
-        Some("other") => Ok(ApproveOn::Other),
-        Some(_) => Err(CliError::Usage("--approve-on must be this or other".into())),
+    named_action(args, location)?;
+    Ok(location)
+}
+
+pub fn approve_on(args: &[String]) -> Result<ApproveOn, CliError> {
+    let default = default_location();
+    match named_location(args)? {
+        Some(location) => Ok(location),
         None if !std::io::stdin().is_terminal() => Ok(default),
         None => Ok(
             if pick(
@@ -129,7 +155,8 @@ pub fn approve_on(args: &[String]) -> Result<ApproveOn, CliError> {
     }
 }
 
-pub fn browser_action(args: &[String], location: ApproveOn) -> Result<BrowserAction, CliError> {
+/// What the flags say to do with the link. `None` when the person has to be asked.
+fn named_action(args: &[String], location: ApproveOn) -> Result<Option<BrowserAction>, CliError> {
     if has_flag(args, "--no-browser")
         && choice_flag(args, "--browser")?.is_some_and(|value| value != "show")
     {
@@ -149,6 +176,19 @@ pub fn browser_action(args: &[String], location: ApproveOn) -> Result<BrowserAct
         None if has_flag(args, "--no-browser") || !std::io::stdin().is_terminal() => {
             BrowserAction::Show
         }
+        None => return Ok(None),
+    };
+    if location == ApproveOn::Other && action == BrowserAction::Open {
+        return Err(CliError::Usage(
+            "--browser open requires --approve-on this".into(),
+        ));
+    }
+    Ok(Some(action))
+}
+
+pub fn browser_action(args: &[String], location: ApproveOn) -> Result<BrowserAction, CliError> {
+    Ok(match named_action(args, location)? {
+        Some(action) => action,
         None if location == ApproveOn::This => match pick(
             "Open it in your browser, or copy the link?",
             &["Open in browser", "Copy link to clipboard", "Just show it"],
@@ -166,13 +206,7 @@ pub fn browser_action(args: &[String], location: ApproveOn) -> Result<BrowserAct
             0 => BrowserAction::Copy,
             _ => BrowserAction::Show,
         },
-    };
-    if location == ApproveOn::Other && action == BrowserAction::Open {
-        return Err(CliError::Usage(
-            "--browser open requires --approve-on this".into(),
-        ));
-    }
-    Ok(action)
+    })
 }
 
 pub fn choose_and_present(
@@ -357,6 +391,17 @@ pub(crate) fn confirm(question: &str) -> dialoguer::Result<bool> {
     crate::console_input::confirm(question)
 }
 
+/// Why nothing can be pasted, although the input is a console: Windows needs one of the
+/// outputs to be a console, too.
+fn unreadable_console() -> Option<std::io::Error> {
+    #[cfg(unix)]
+    return None;
+    #[cfg(not(unix))]
+    stdin_is_terminal()
+        .then(|| crate::console_input::output().err())
+        .flatten()
+}
+
 pub(super) fn pasted_lines() -> PastedLines {
     // Before the reader starts, see there.
     stdin_is_terminal();
@@ -366,25 +411,27 @@ pub(super) fn pasted_lines() -> PastedLines {
         return PastedLines {
             lines,
             reader: None,
-            console: Some(Default::default()),
+            // Without it `lines` has ended, so only the browser can answer.
+            console: unreadable_console().is_none().then(Default::default),
         };
     }
     let interruptible = stdin_can_be_polled();
-    let reader = std::thread::spawn(move || loop {
-        if tx.is_closed() {
-            break;
-        }
-        if interruptible && !stdin_has_input(STDIN_POLL_MS) {
-            continue;
-        }
-        let line = match read_pasted_line() {
-            Ok(Some(line)) => Ok(line),
-            Ok(None) => break,
-            Err(error) => Err(error),
-        };
-        let failed = line.is_err();
-        if tx.blocking_send(line).is_err() || failed {
-            break;
+    let reader = std::thread::spawn(move || {
+        let mut typed = Vec::new();
+        while !tx.is_closed() {
+            if interruptible && !stdin_has_input(STDIN_POLL_MS) {
+                continue;
+            }
+            let line = match read_pasted_piece(&mut typed) {
+                Ok(Pasted::Part) => continue,
+                Ok(Pasted::Line(line)) => Ok(line),
+                Ok(Pasted::End) => break,
+                Err(error) => Err(error),
+            };
+            let failed = line.is_err();
+            if tx.blocking_send(line).is_err() || failed {
+                break;
+            }
         }
     });
     PastedLines {
@@ -484,9 +531,42 @@ impl Drop for HiddenPaste {
     }
 }
 
-fn read_pasted_line() -> std::io::Result<Option<String>> {
-    let mut line = String::new();
-    Ok((std::io::stdin().read_line(&mut line)? != 0).then_some(line))
+enum Pasted {
+    /// Not a whole line yet.
+    Part,
+    Line(String),
+    End,
+}
+
+/// Add what stdin has now to `typed`, with at most one read. A terminal can hand over a
+/// line without its end: Ctrl-D does that. A second read would then wait for the person,
+/// and nothing could interrupt it.
+fn read_pasted_piece(typed: &mut Vec<u8>) -> std::io::Result<Pasted> {
+    use std::io::{BufRead, Error, ErrorKind};
+    let mut stdin = std::io::stdin().lock();
+    let piece = match stdin.fill_buf() {
+        Ok(piece) => piece,
+        Err(error) if error.kind() == ErrorKind::Interrupted => return Ok(Pasted::Part),
+        Err(error) => return Err(error),
+    };
+    let whole = if piece.is_empty() {
+        if typed.is_empty() {
+            return Ok(Pasted::End);
+        }
+        true
+    } else {
+        let end = piece.iter().position(|byte| *byte == b'\n');
+        let used = end.map_or(piece.len(), |end| end + 1);
+        typed.extend_from_slice(&piece[..used]);
+        stdin.consume(used);
+        end.is_some()
+    };
+    if !whole {
+        return Ok(Pasted::Part);
+    }
+    String::from_utf8(std::mem::take(typed))
+        .map(Pasted::Line)
+        .map_err(|_| Error::new(ErrorKind::InvalidData, "the input is not valid UTF-8"))
 }
 
 pub async fn read_callback(
@@ -598,7 +678,10 @@ async fn read_answer<T>(
                 None => {
                     stdin_closed = true;
                     if !listening {
-                        return Err(CliError::Usage("stdin closed before a valid login callback was received".into()));
+                        return Err(match unreadable_console() {
+                            Some(error) => CliError::Io(format!("reading pasted code: {error}")),
+                            None => CliError::Usage("stdin closed before a valid login callback was received".into()),
+                        });
                     }
                     continue;
                 }

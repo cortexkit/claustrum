@@ -2852,9 +2852,8 @@ mod tests {
 
 #[cfg(test)]
 mod permission_retry_tests {
-    use credentials_core::test_support::TestTempDir;
+    use credentials_core::test_support::{log_capture::CapturedLogs, TestTempDir};
     use tokio::sync::mpsc;
-    use tracing::instrument::WithSubscriber;
 
     use super::{tests::vault, *};
     use crate::federation::hub::HubWatch;
@@ -3003,83 +3002,49 @@ mod permission_retry_tests {
         }
     }
 
+    /// What `sync_writer` logs. A signal arrives for every line.
     #[derive(Clone)]
-    pub(super) struct Capture {
-        pub(super) logs: Arc<Mutex<Vec<(String, String)>>>,
-        signaled: mpsc::UnboundedSender<()>,
-    }
+    pub(super) struct Capture(CapturedLogs);
+
+    const MODULE: &str = "federation::sync_writer";
 
     impl Capture {
         pub(super) fn new() -> (Self, mpsc::UnboundedReceiver<()>) {
             let (signaled, signals) = mpsc::unbounded_channel();
-            (
-                Self {
-                    logs: Arc::default(),
-                    signaled,
-                },
-                signals,
-            )
+            let logs = CapturedLogs::watched_by(move |line| {
+                if line.module.ends_with(MODULE) {
+                    let _ = signaled.send(());
+                }
+            });
+            (Self(logs), signals)
+        }
+
+        pub(super) fn follow<F: std::future::Future>(
+            &self,
+            future: F,
+        ) -> tracing::instrument::WithDispatch<F> {
+            self.0.follow(future)
+        }
+
+        pub(super) fn on_this_thread(&self) -> tracing::subscriber::DefaultGuard {
+            self.0.on_this_thread()
+        }
+
+        /// The level and the fields of each line.
+        pub(super) fn lines(&self) -> Vec<(String, String)> {
+            self.0
+                .lines_of(MODULE)
+                .iter()
+                .map(|line| (line.level.to_string(), line.fields_text()))
+                .collect()
         }
 
         pub(super) fn count(&self, level: &str) -> usize {
-            self.logs
-                .lock()
-                .unwrap()
+            self.lines()
                 .iter()
                 .filter(|(seen, _)| seen == level)
                 .count()
         }
-    }
-
-    impl tracing::Subscriber for Capture {
-        fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
-            true
-        }
-
-        fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
-            tracing::span::Id::from_u64(1)
-        }
-
-        fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
-        fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
-
-        fn event(&self, event: &tracing::Event<'_>) {
-            if !event
-                .metadata()
-                .module_path()
-                .is_some_and(|path| path.ends_with("federation::sync_writer"))
-            {
-                return;
-            }
-            struct Fields(String);
-            impl tracing::field::Visit for Fields {
-                fn record_debug(
-                    &mut self,
-                    field: &tracing::field::Field,
-                    value: &dyn std::fmt::Debug,
-                ) {
-                    self.0.push_str(&format!("{}={value:?};", field.name()));
-                }
-
-                fn record_i64(&mut self, field: &tracing::field::Field, value: i64) {
-                    self.0.push_str(&format!("{}={value};", field.name()));
-                }
-
-                fn record_u64(&mut self, field: &tracing::field::Field, value: u64) {
-                    self.0.push_str(&format!("{}={value};", field.name()));
-                }
-            }
-            let mut fields = Fields(String::new());
-            event.record(&mut fields);
-            self.logs
-                .lock()
-                .unwrap()
-                .push((event.metadata().level().to_string(), fields.0));
-            let _ = self.signaled.send(());
-        }
-
-        fn enter(&self, _: &tracing::span::Id) {}
-        fn exit(&self, _: &tracing::span::Id) {}
     }
 
     fn refused() -> HubError {
@@ -3092,12 +3057,12 @@ mod permission_retry_tests {
         let (hub, mut attempts) = ScriptedHub::new(Some(refused()), None);
         let rig = Rig::new(&dir, hub);
         let (capture, mut signals) = Capture::new();
-        let task = tokio::spawn(rig.run().with_subscriber(capture.clone()));
+        let task = tokio::spawn(capture.follow(rig.run()));
 
         assert_eq!(attempts.recv().await, Some(Attempt::Watch(1)));
         signals.recv().await.unwrap();
         assert_eq!(capture.count("WARN"), 1);
-        let warning = capture.logs.lock().unwrap()[0].1.clone();
+        let warning = capture.lines()[0].1.clone();
         assert!(warning.contains(SUBJECT));
         assert!(warning.contains("retry_seconds=30"));
 
@@ -3121,7 +3086,7 @@ mod permission_retry_tests {
         let (hub, mut attempts) = ScriptedHub::new(None, Some(refused()));
         let rig = Rig::new(&dir, Arc::clone(&hub));
         let (capture, mut signals) = Capture::new();
-        let task = tokio::spawn(rig.run().with_subscriber(capture.clone()));
+        let task = tokio::spawn(capture.follow(rig.run()));
 
         assert_eq!(attempts.recv().await, Some(Attempt::Watch(1)));
         assert_eq!(attempts.recv().await, Some(Attempt::Read(1)));
@@ -3138,7 +3103,7 @@ mod permission_retry_tests {
         assert_eq!(attempts.recv().await, Some(Attempt::Read(4)));
         signals.recv().await.unwrap();
         assert_eq!(capture.count("INFO"), 1);
-        assert!(capture.logs.lock().unwrap()[1]
+        assert!(capture.lines()[1]
             .1
             .contains("hub synced-items bucket access restored"));
 
@@ -3150,7 +3115,7 @@ mod permission_retry_tests {
         assert_eq!(attempts.recv().await, Some(Attempt::Read(5)));
         signals.recv().await.unwrap();
         assert_eq!(capture.count("WARN"), 2);
-        assert!(capture.logs.lock().unwrap()[2]
+        assert!(capture.lines()[2]
             .1
             .contains("retry_seconds=30"));
         assert_eq!(capture.count("INFO"), 1);
@@ -3165,7 +3130,7 @@ mod permission_retry_tests {
         let (hub, mut attempts) = ScriptedHub::new(Some(HubError::Unavailable), None);
         let rig = Rig::new(&dir, hub);
         let (capture, mut signals) = Capture::new();
-        let task = tokio::spawn(rig.run().with_subscriber(capture.clone()));
+        let task = tokio::spawn(capture.follow(rig.run()));
 
         assert_eq!(attempts.recv().await, Some(Attempt::Watch(1)));
         for (attempt, seconds) in (2..).zip([1, 2, 4]) {
@@ -3189,7 +3154,6 @@ mod round_pace_tests {
 
     use credentials_core::{sync_seal::SecretsMode, test_support::TestTempDir};
     use tokio::{sync::mpsc, time::Instant};
-    use tracing::instrument::WithSubscriber;
 
     use super::{
         permission_retry_tests::Capture,
@@ -3215,14 +3179,10 @@ mod round_pace_tests {
         pace.again(now, reason).map(|next| next - now)
     }
 
-    /// Capture the pacing log lines on this thread. Every test that reaches a pacing
-    /// log site holds one. Tracing caches, for all threads, whether a log site is
-    /// enabled when the site is first reached; a test that first reached it with no
-    /// subscriber could leave it cached as disabled while another test captures.
+    /// Capture the pacing log lines on this thread.
     fn capture() -> (Capture, tracing::subscriber::DefaultGuard) {
         let (capture, _) = Capture::new();
-        let guard = tracing::subscriber::set_default(capture.clone());
-        tracing::callsite::rebuild_interest_cache();
+        let guard = capture.on_this_thread();
         (capture, guard)
     }
 
@@ -3279,7 +3239,7 @@ mod round_pace_tests {
     #[tokio::test(start_paused = true)]
     async fn round_pace_names_the_starting_reason_and_sums_reasons_at_most_once_a_minute() {
         let (capture, _default) = capture();
-        let lines = || capture.logs.lock().unwrap().clone();
+        let lines = || capture.lines();
         let start = Instant::now();
         let at = |seconds: u64| start + Duration::from_secs(seconds);
         let mut pace = RoundPace::default();
@@ -3289,7 +3249,7 @@ mod round_pace_tests {
         assert!(lines().is_empty());
         pace.again(start, RunAgain::RestoreStoreRetry);
         assert_eq!(capture.count("WARN"), 1);
-        assert!(lines()[0].1.contains("reason=\"restore_store_retry\""));
+        assert!(lines()[0].1.contains("reason=restore_store_retry;"));
 
         // Reasons are counted from the warning on, and summed no sooner than a
         // minute after the previous line.
@@ -3429,7 +3389,7 @@ mod round_pace_tests {
                 outgoing: Arc::default(),
             };
             let (capture, _signals) = Capture::new();
-            let task = tokio::spawn(worker.run().with_subscriber(capture.clone()));
+            let task = tokio::spawn(capture.follow(worker.run()));
             Self {
                 _dir: dir,
                 stand_in,
@@ -3478,11 +3438,11 @@ mod round_pace_tests {
         expected.extend(PACED_MS[..PACED_MS.len() - 1].iter().map(|&millis| ms(millis)));
         assert_eq!(gaps, expected, "rounds between starts");
 
-        let lines = rig.capture.logs.lock().unwrap().clone();
+        let lines = rig.capture.lines();
         let warnings: Vec<_> = lines.iter().filter(|(level, _)| level == "WARN").collect();
         assert_eq!(warnings.len(), 1, "{lines:?}");
         assert!(
-            warnings[0].1.contains("reason=\"restore_peer_key_moved\""),
+            warnings[0].1.contains("reason=restore_peer_key_moved;"),
             "{lines:?}"
         );
         // The first summary follows the warning by at least a minute; by then every

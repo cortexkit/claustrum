@@ -160,40 +160,11 @@ fn valid_fleet_open_params() -> serde_json::Value {
 #[tokio::test]
 async fn fleet_refusal_log_pins_only_op_code_and_class_once() {
     use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
-    use std::sync::Mutex;
-    use tracing::instrument::WithSubscriber;
-
-    struct Capture(Arc<Mutex<Vec<String>>>);
-    impl tracing::Subscriber for Capture {
-        fn enabled(&self, metadata: &tracing::Metadata<'_>) -> bool {
-            metadata.target() == "fleet"
-        }
-        fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
-            tracing::span::Id::from_u64(1)
-        }
-        fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
-        fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
-        fn enter(&self, _: &tracing::span::Id) {}
-        fn exit(&self, _: &tracing::span::Id) {}
-        fn event(&self, event: &tracing::Event<'_>) {
-            struct Fields(String);
-            impl tracing::field::Visit for Fields {
-                fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
-                    self.0.push_str(&format!("{}={value:?};", field.name()));
-                }
-            }
-            assert_eq!(*event.metadata().level(), tracing::Level::WARN);
-            let mut fields = Fields(String::new());
-            event.record(&mut fields);
-            self.0.lock().unwrap().push(fields.0);
-        }
-    }
-
     let (surface, admin, store) = scoped_rig(228);
     admin.record_bind_at(120, 1, reserved("entorhinal"), "");
     let own = "fed-computer:00000000000000000000000000000001";
-    let logs = Arc::new(Mutex::new(Vec::new()));
-    fleet_ops::TEST_REFUSAL_LOG
+    let logs = credentials_core::test_support::log_capture::CapturedLogs::new();
+    logs.follow(fleet_ops::TEST_REFUSAL_LOG
         .scope(Default::default(), async {
             let aad = URL_SAFE_NO_PAD.encode(b"test-only aad marker");
             let plaintext = URL_SAFE_NO_PAD.encode(b"test-only plaintext marker");
@@ -220,12 +191,13 @@ async fn fleet_refusal_log_pins_only_op_code_and_class_once() {
                 let missing = json!({"error":{"code":"fleet_epoch_unavailable","class":"transient"}});
                 assert_eq!(reply, json!({"result":{"items":[missing, missing]}}));
             }
-        })
-        .with_subscriber(Capture(Arc::clone(&logs)))
+        }))
         .await;
 
+    let refusals = logs.lines_where(|line| line.target == "fleet");
+    assert!(refusals.iter().all(|line| line.level == tracing::Level::WARN));
     assert_eq!(
-        *logs.lock().unwrap(),
+        refusals.iter().map(|line| line.fields_text()).collect::<Vec<_>>(),
         [
             "message=fleet operation refused;op=fleet.epoch_mint;code=not_found;class=permanent;",
             "message=fleet operation refused;op=fleet.epoch_seal;code=fleet_epoch_unavailable;class=transient;",

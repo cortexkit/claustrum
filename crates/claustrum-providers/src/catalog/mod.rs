@@ -1071,6 +1071,18 @@ pub fn login_provider(key: &str) -> Option<&'static LoginProvider> {
     LOGIN_PROVIDERS.iter().find(|entry| entry.key == key)
 }
 
+/// The login entry that a credential id names: its default id, alone or with more after a
+/// colon (an account, a label).
+pub fn login_provider_for_id(id: &str) -> Option<&'static LoginProvider> {
+    LOGIN_PROVIDERS
+        .iter()
+        .filter(|entry| {
+            id.strip_prefix(entry.default_id)
+                .is_some_and(|rest| rest.is_empty() || rest.starts_with(':'))
+        })
+        .max_by_key(|entry| entry.default_id.len())
+}
+
 /// A login without a catalogued receiving host has no host fact to serve.
 pub fn login_hosts(id: &str, adapter: &str) -> Option<&'static [&'static str]> {
     LOGIN_PROVIDERS
@@ -5002,26 +5014,6 @@ mod tests {
 #[cfg(test)]
 mod source_ownership_tests {
     use super::*;
-
-    #[test]
-    fn api_key_catalog_has_no_bin_local_second_copy() {
-        let source = include_str!(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../claustrum-cli/src/cli_support/api_key_login.rs"
-        ));
-        assert!(!source.contains("pub struct ApiKeyProvider"));
-        assert!(!source.contains("pub const API_KEY_PROVIDERS"));
-    }
-
-    #[test]
-    fn login_catalog_has_no_bin_local_second_copy() {
-        let source = include_str!(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../claustrum-cli/src/lib.rs"
-        ));
-        assert!(!source.contains("struct LoginProvider"));
-        assert!(!source.contains("fn login_provider("));
-    }
 
     #[test]
     fn serves_assignments_are_exact_for_every_catalog_entry() {

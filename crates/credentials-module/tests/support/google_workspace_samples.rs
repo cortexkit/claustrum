@@ -5,6 +5,7 @@ use credentials_core::google_workspace as workspace;
 use credentials_core::own_client::{self, Provider as OwnClientProvider};
 use credentials_core::refresh_adapters::fixture::FixtureTransport;
 use credentials_core::store::{GrantOperation, SelectorKind};
+use credentials_core::test_support::log_capture::{log_a_failed_refresh, CapturedLogs};
 use sha2::{Digest, Sha256};
 
 use super::*;
@@ -19,28 +20,6 @@ const GMAIL: &str = "https://www.googleapis.com/auth/gmail.send";
 const CALENDAR: &str = "https://www.googleapis.com/auth/calendar.events";
 const ALIAS: &str = "https://www.googleapis.com/auth/userinfo.email";
 const EMAIL: &str = "fixture@example.test";
-
-#[derive(Clone, Default)]
-pub(super) struct Logs(pub(super) Arc<Mutex<Vec<String>>>);
-
-impl tracing::Subscriber for Logs {
-    fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
-        true
-    }
-    fn new_span(&self, span: &tracing::span::Attributes<'_>) -> tracing::span::Id {
-        self.0.lock().unwrap().push(format!("{span:?}"));
-        tracing::span::Id::from_u64(1)
-    }
-    fn record(&self, _: &tracing::span::Id, fields: &tracing::span::Record<'_>) {
-        self.0.lock().unwrap().push(format!("{fields:?}"));
-    }
-    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
-    fn event(&self, event: &tracing::Event<'_>) {
-        self.0.lock().unwrap().push(format!("{event:?}"));
-    }
-    fn enter(&self, _: &tracing::span::Id) {}
-    fn exit(&self, _: &tracing::span::Id) {}
-}
 
 fn token(refresh: bool, calendar: bool) -> Result<HttpResponse, RefreshError> {
     let scopes = if calendar {
@@ -295,9 +274,8 @@ async fn workspace_scoped_identity_samples() {
 
 #[tokio::test]
 async fn workspace_desktop_wire_samples_and_read_scope_parity() {
-    let logs = Logs::default();
-    let _logs = tracing::subscriber::set_default(logs.clone());
-    tracing::info!("workspace log capture control");
+    let logs = CapturedLogs::new();
+    let _capture = logs.on_this_thread();
     let http = Arc::new(FixtureTransport::new(vec![
         token(false, false),
         token(true, false),
@@ -320,6 +298,7 @@ async fn workspace_desktop_wire_samples_and_read_scope_parity() {
         entropy: Some(Arc::new(move || {
             Some([entropy.fetch_add(1, Ordering::SeqCst) as u8; 16])
         })),
+        deposited: Some(log_from_the_commit()),
         ..Default::default()
     });
     let mut refusals = serde_json::Map::new();
@@ -464,16 +443,18 @@ async fn workspace_desktop_wire_samples_and_read_scope_parity() {
     );
     assert_eq!(get["body"]["result"]["payload"], json!(ACCESS.as_bytes()));
 
-    let captured = logs.0.lock().unwrap().join("\n");
-    assert!(captured.contains("workspace log capture control"));
     let encoded = format!(
-        "{listed} {connector} {get} {captured} {:?}",
+        "{listed} {connector} {get} {:?}",
         rig.store.read_audit(None).unwrap()
     );
     let fingerprint = format!("{:x}", Sha256::digest(CLIENT.as_bytes()));
-    for forbidden in [SECRET, REFRESH, CLIENT, &fingerprint[..16]] {
-        assert!(!encoded.contains(forbidden));
+    let forbidden = [SECRET, REFRESH, CLIENT, &fingerprint[..16]];
+    for text in forbidden {
+        assert!(!encoded.contains(text));
     }
+    log_a_failed_refresh(&rig.store, workspace::DEFAULT_ID).await;
+    logs.assert_never_logged(COMMITTED, forbidden);
+    logs.assert_never_logged(workspace::DEFAULT_ID, forbidden);
     let debug = format!(
         "{:?}",
         ReadRequest {

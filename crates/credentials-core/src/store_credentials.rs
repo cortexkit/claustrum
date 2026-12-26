@@ -1,5 +1,6 @@
 //! Credential reads, writes, identity updates, and lifecycle transitions.
 
+use super::account_change::account_change;
 use super::flow_entries::{FlowPinChange, FlowPinReplacement};
 use super::github_app_store::managed_github_app_companion;
 use super::*;
@@ -15,6 +16,9 @@ pub(crate) struct LoginReplacement {
     pub(crate) keep_granted_scopes: bool,
     /// A person said that another account may take the place of the saved one.
     pub(crate) replace_account: bool,
+    /// An import asks before it replaces another account, as a sign-in always does. Set for
+    /// the import that a person started, not for the vault's own writes.
+    pub(crate) import_asks: bool,
 }
 
 enum CreateCategories<'a> {
@@ -191,39 +195,6 @@ pub(super) fn write_signed_in_at(
     Ok(())
 }
 
-/// Whether two sign-ins are known to belong to different accounts. A Claude account can
-/// be in several organizations, so only the person counts there.
-fn is_other_account(old: &VaultRecord, new: &VaultRecord) -> bool {
-    let (Some(old_id), Some(new_id)) = (
-        old.identity.account_id.as_deref(),
-        new.identity.account_id.as_deref(),
-    ) else {
-        return false;
-    };
-    if old.is_claude_login() && new.is_claude_login() {
-        let person = |id: &str| id.split(':').next().map(str::to_owned);
-        return person(old_id) != person(new_id);
-    }
-    old_id != new_id
-}
-
-/// Name an account so that a person recognizes it and can tell two apart.
-fn account_label(identity: &RecordIdentity) -> String {
-    match (identity.email.as_deref(), identity.account_id.as_deref()) {
-        (Some(email), Some(id)) if email != id => format!("{email} ({id})"),
-        (_, Some(id)) => id.to_owned(),
-        (_, None) => "an unknown account".into(),
-    }
-}
-
-fn account_changed(credential_id: &str, old: &VaultRecord, new: &VaultRecord) -> StoreOpError {
-    StoreOpError::AccountChanged {
-        credential_id: credential_id.to_owned(),
-        saved: account_label(&old.identity),
-        signed_in: account_label(&new.identity),
-    }
-}
-
 fn merge_own_client_login(
     credential_id: &str,
     incoming: &mut VaultRecord,
@@ -233,15 +204,17 @@ fn merge_own_client_login(
     let Some(provider) = OwnClientProvider::for_record(incoming) else {
         return Ok(());
     };
-    let subject = incoming
+    if incoming
         .identity
         .account_id
-        .clone()
-        .filter(|s| !s.trim().is_empty())
-        .ok_or(StoreOpError::OwnClientIdentityMissing)?;
+        .as_deref()
+        .is_none_or(|subject| subject.trim().is_empty())
+    {
+        return Err(StoreOpError::OwnClientIdentityMissing);
+    }
     let changed = previous
-        .filter(|previous| previous.identity.account_id.as_ref() != Some(&subject))
-        .map(|previous| account_changed(credential_id, previous, incoming));
+        .and_then(|previous| account_change(credential_id, previous, incoming, false))
+        .map(|change| StoreOpError::AccountChanged(Box::new(change)));
     let oauth = incoming
         .oauth
         .as_mut()
@@ -1496,6 +1469,8 @@ impl EncryptedStore {
                 .filter(|identity| identity.validate().is_ok())
                 .map(RecordIdentity::normalized);
             let mut sealed = incoming.clone();
+            // Set before anything reads the person, whose warning is given once per version.
+            sealed.record_version = next_version;
             if ctx.op == AuditOp::Login && OwnClientProvider::for_record(&sealed).is_some() {
                 let Some(previous) = existing_record.as_ref() else {
                     return Ok(Err(StoreOpError::OwnClientIdInUse));
@@ -1506,9 +1481,16 @@ impl EncryptedStore {
                     return Ok(Err(error));
                 }
             }
-            if ctx.op == AuditOp::Login && sealed.kind == CredentialKind::Oauth && !login.replace_account {
-                if let Some(previous) = existing_record.as_ref().filter(|old| is_other_account(old, &sealed)) {
-                    return Ok(Err(account_changed(credential_id, previous, &sealed)));
+            let imported = ctx.op == AuditOp::Import && login.import_asks;
+            let mut account_replaced = false;
+            if (ctx.op == AuditOp::Login || imported) && sealed.kind == CredentialKind::Oauth {
+                if let Some(change) = existing_record.as_ref().and_then(|previous| {
+                    account_change(credential_id, previous, &sealed, imported)
+                }) {
+                    if !login.replace_account {
+                        return Ok(Err(StoreOpError::AccountChanged(Box::new(change))));
+                    }
+                    account_replaced = true;
                 }
             }
             if login.keep_granted_scopes {
@@ -1518,7 +1500,10 @@ impl EncryptedStore {
                     }
                 }
             }
-            if preserve_existing_identity && sealed.identity.is_empty() {
+            if preserve_existing_identity && sealed.identity.is_empty() && account_replaced {
+                // The person let another account in, so nothing of the old one stays.
+                sealed.identity.account_id = derived_account_id(&sealed);
+            } else if preserve_existing_identity && sealed.identity.is_empty() {
                 if let Some(identity) = existing_identity.clone() {
                     if let (Some(retained_account_id), Some(incoming_account_id)) =
                         (identity.account_id.as_ref(), incoming_account_id.as_ref())
@@ -1536,7 +1521,6 @@ impl EncryptedStore {
             // Derive only after the existing account-preservation decision: adding a
             // person must not make an otherwise identity-empty replacement look as if
             // the operator supplied identity or bypass the account-mismatch guard.
-            sealed.record_version = next_version;
             if sealed.refresh_adapter.as_deref() == Some("openai") {
                 sealed.identity.person_id =
                     crate::provider_identity::person_id_for_record(credential_id, &sealed);

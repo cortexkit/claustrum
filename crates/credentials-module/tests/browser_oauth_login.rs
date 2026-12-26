@@ -121,7 +121,7 @@ impl Fixture {
     }
 
     fn exchange(&self, success: bool) -> thread::JoinHandle<Value> {
-        self.exchange_with(success.then(|| "fake-access".to_owned()))
+        self.exchange_with(success.then(|| ("fake-access".to_owned(), None)))
     }
 
     /// Answer one token exchange as the given xAI user.
@@ -130,14 +130,18 @@ impl Fixture {
         let part = |value: Value| {
             base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(value.to_string())
         };
-        self.exchange_with(Some(format!(
-            "{}.{}.signature",
-            part(json!({"alg": "none"})),
-            part(json!({"sub": user}))
+        let token = |claims: Value| {
+            let header = part(json!({"alg": "none"}));
+            format!("{header}.{}.signature", part(claims))
+        };
+        self.exchange_with(Some((
+            token(json!({"sub": user})),
+            Some(token(json!({"email": format!("{user}@example.com")}))),
         )))
     }
 
-    fn exchange_with(&self, access_token: Option<String>) -> thread::JoinHandle<Value> {
+    /// Answers with an access token and perhaps an identity token, or refuses.
+    fn exchange_with(&self, tokens: Option<(String, Option<String>)>) -> thread::JoinHandle<Value> {
         let listener = self.token_server.try_clone().unwrap();
         listener.set_nonblocking(true).unwrap();
         thread::spawn(move || {
@@ -189,11 +193,12 @@ impl Fixture {
                 }
                 Value::Object(value)
             };
-            let (status, response) = if let Some(access_token) = access_token {
-                (
-                    "200 OK",
-                    json!({"access_token":access_token, "refresh_token":"fake-refresh", "expires_in":3600}),
-                )
+            let (status, response) = if let Some((access_token, id_token)) = tokens {
+                let mut reply = json!({"access_token":access_token, "refresh_token":"fake-refresh", "expires_in":3600});
+                if let Some(id_token) = id_token {
+                    reply["id_token"] = json!(id_token);
+                }
+                ("200 OK", reply)
             } else {
                 ("400 Bad Request", json!({"error":"fake_exchange_reached"}))
             };
@@ -910,8 +915,8 @@ fn another_account_needs_the_flag_without_a_terminal() {
     sign_in("user-anna", &[], true);
     let refused = sign_in("user-ben", &["--replace"], false);
     for part in [
-        "user-anna",
-        "user-ben",
+        "user-anna@example.com",
+        "user-ben@example.com",
         "--replace-account",
         "Nothing was saved.",
     ] {
@@ -970,7 +975,9 @@ fn a_terminal_asks_before_another_account_replaces_the_saved_one() {
         browser.join().unwrap();
         server.join().unwrap();
         let (accounts, _) = output.split_once("Replace it?").expect("the question");
-        assert!(accounts.contains("user-anna") && accounts.contains("user-ben"));
+        assert!(
+            accounts.contains("user-anna@example.com") && accounts.contains("user-ben@example.com")
+        );
         assert_eq!(status.success(), replaced, "{output}");
         let version = if replaced { 2 } else { 1 };
         assert_eq!(stored_version(&fixture, "oauth:xai"), version, "{output}");

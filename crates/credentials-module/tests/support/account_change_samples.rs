@@ -110,7 +110,10 @@ async fn account_change_samples_are_producer_generated_and_pinned() {
         userinfo(),
         work_userinfo(),
         false,
-        failure("account_changed"),
+        account_changed_end(
+            &format!("'{ID}' belongs to {EMAIL}, but you signed in as {WORK_EMAIL}."),
+            json!({"difference": "account", "saved_name": EMAIL, "new_name": WORK_EMAIL}),
+        ),
     )
     .await;
     assert_eq!(refused["connectors_before"], refused["connectors_after"]);
@@ -123,9 +126,19 @@ async fn account_change_samples_are_producer_generated_and_pinned() {
         no_userinfo(),
         work_userinfo(),
         false,
-        done(Some(WORK_EMAIL)),
+        account_changed_end(
+            &format!(
+                "The saved login doesn't say which account it belongs to. You signed in as \
+                 {WORK_EMAIL}."
+            ),
+            json!({"difference": "saved_unknown", "new_name": WORK_EMAIL}),
+        ),
     )
     .await;
+    let saved_unknown_allowed =
+        sign_in_twice(no_userinfo(), work_userinfo(), true, done(Some(WORK_EMAIL))).await;
+    // Nothing to compare on either side, so nobody is asked.
+    let both_unknown = sign_in_twice(no_userinfo(), no_userinfo(), false, done(None)).await;
 
     let rig = google_rig(
         Arc::new(FixtureTransport::new(vec![])),
@@ -162,6 +175,8 @@ async fn account_change_samples_are_producer_generated_and_pinned() {
         "same_account": same,
         "new_account_unknown": new_unknown,
         "saved_account_unknown": saved_unknown,
+        "saved_account_unknown_allowed": saved_unknown_allowed,
+        "both_accounts_unknown": both_unknown,
         "refusals": invalid,
     });
     let bytes = serde_json::to_string_pretty(&cases).unwrap() + "\n";

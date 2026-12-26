@@ -1093,7 +1093,7 @@ fn verb_flags(command: &str, subcommand: &str) -> FlagSpec {
         "mint-signing-key" => &["--replace", "--audit-each-signature", "--operator-sign"],
         "sign" => &["--audit-seq"],
         "mint-kem-key" => &["--replace"],
-        "import" => &["--replace", "--clear-identity"],
+        "import" => &["--replace", "--clear-identity", "--replace-account"],
         "set-identity" | "set-plan" | "set-charge-basis" => &["--clear"],
         "reclassify" => &["--from-registry", "--force"],
         "login" => &[
@@ -2299,7 +2299,7 @@ fn help_verb(verb: &str) -> String {
             "ck auth import --source <opencode|pi|gemini-cli|antigravity> --id <id>\n\
              ck auth import  pick detected accounts to import (no flags)\n\
              \x20              --json <file> [--provider <entry>] [--adapter <adapter>]\n\
-             \x20              [--replace]\n\
+             \x20              [--replace [--replace-account]]\n\
              \x20              [--account-id <id>] [--email <email>] [--org-name <name>]\n\
              \x20              [--clear-identity]\n\
              \n\
@@ -2312,6 +2312,8 @@ fn help_verb(verb: &str) -> String {
              \x20 --replace            overwrite an existing id, keeping its handles; keeps\n\
              \x20                      prior identity only when the incoming token belongs to\n\
              \x20                      the same account\n\
+             \x20 --replace-account    with --replace: let another account take the place of\n\
+             \x20                      the saved one. Without it, a terminal asks first\n\
              \x20 --account-id <id>    attach non-secret account metadata; required with email\n\
              \x20                      or org-name\n\
              \x20 --email <email>      account email metadata\n\
@@ -2329,8 +2331,8 @@ fn help_verb(verb: &str) -> String {
              Anthropic and Antigravity replace a login's token at each renewal and end the\n\
              login when two programs renew it. Use `ck auth login` instead: it gives the\n\
              vault its own login. API keys can be shared.\n\
-             A detectable account mismatch refuses until you pass identity flags to override\n\
-             or clear it.\n\
+             If the login belongs to another account than the saved one, --replace asks\n\
+             first. Without a terminal it changes nothing until you add --replace-account.\n\
              When media defaults are set to ask, each new key that would join the\n\
              group asks once (default No); without a terminal, skip the group."
         }
@@ -2813,6 +2815,10 @@ fn stored_login_provider_ids(global: &GlobalArgs, id: &str) -> Vec<String> {
     }
 }
 
+/// How a running vault begins its refusal of a login for another account. The rest is the
+/// text for the person.
+const ACCOUNT_CHANGED: &str = "account_changed/permanent: ";
+
 /// What to do when the person signed in with another account than the saved one.
 #[derive(Clone, Copy)]
 enum AccountSwitch {
@@ -2823,13 +2829,27 @@ enum AccountSwitch {
 
 impl AccountSwitch {
     fn from_args(args: &[String]) -> Self {
-        use std::io::IsTerminal as _;
         if has_flag(args, "--replace-account") {
             Self::Replace
-        } else if !has_flag(args, "--json")
-            && browser_login::stdin_is_terminal()
-            && std::io::stdout().is_terminal()
-        {
+        } else if has_flag(args, "--json") {
+            Self::Refuse
+        } else {
+            Self::on_a_terminal()
+        }
+    }
+
+    /// The same for `ck auth import`, whose `--json` names a file.
+    fn for_import(args: &[String]) -> Self {
+        if has_flag(args, "--replace-account") {
+            Self::Replace
+        } else {
+            Self::on_a_terminal()
+        }
+    }
+
+    fn on_a_terminal() -> Self {
+        use std::io::IsTerminal as _;
+        if browser_login::stdin_is_terminal() && std::io::stdout().is_terminal() {
             Self::Ask
         } else {
             Self::Refuse
@@ -2843,7 +2863,7 @@ impl AccountSwitch {
             return Ok(false);
         }
         let accounts = refusal
-            .split_once(" Nothing was saved.")
+            .rsplit_once(" Nothing was saved.")
             .map_or(refusal, |(accounts, _)| accounts);
         println!("{accounts}");
         let replace = browser_login::confirm("Replace it?")
@@ -2854,6 +2874,35 @@ impl AccountSwitch {
             Err(CliError::Usage("Nothing was saved.".into()))
         }
     }
+}
+
+/// Replace a saved login with an imported one. If they belong to different accounts, the
+/// vault refuses first, and the login is sent once more after a yes.
+fn commit_import_replacement(
+    global: &GlobalArgs,
+    mut op: AdminOpBody,
+    accounts: AccountSwitch,
+) -> Result<serde_json::Value, CliError> {
+    if matches!(accounts, AccountSwitch::Replace) {
+        login_shared::replace_account(&mut op);
+    }
+    let refused = match commit_admin(global, op.clone()) {
+        Err(refused) => refused,
+        stored => return stored,
+    };
+    let refusal = match &refused {
+        CliError::Store(refusal @ StoreOpError::AccountChanged(_)) => refusal.to_string(),
+        CliError::RouteRefused(message) => match message.strip_prefix(ACCOUNT_CHANGED) {
+            Some(refusal) => refusal.to_owned(),
+            None => return Err(refused),
+        },
+        _ => return Err(refused),
+    };
+    if !accounts.replaces_after(&refusal)? {
+        return Err(refused);
+    }
+    login_shared::replace_account(&mut op);
+    commit_admin(global, op)
 }
 
 /// Keep the preflighted key and offline lease for both writes: a successful login
@@ -2902,7 +2951,7 @@ fn commit_login_deposit(
             };
             let mut outcome = send(&op);
             if let RouteCommit::Refused(refusal) = &outcome {
-                if let Some(refusal) = refusal.strip_prefix("account_changed/permanent: ") {
+                if let Some(refusal) = refusal.strip_prefix(ACCOUNT_CHANGED) {
                     if accounts
                         .replaces_after(refusal)
                         .map_err(RouteDepositFailure::Other)?
@@ -2970,7 +3019,7 @@ fn commit_offline_login_deposit(
             )
         };
         let result = match send(op.clone()) {
-            Err(refusal @ StoreOpError::AccountChanged { .. })
+            Err(refusal @ StoreOpError::AccountChanged(_))
                 if accounts.replaces_after(&refusal.to_string())? =>
             {
                 login_shared::replace_account(&mut op);

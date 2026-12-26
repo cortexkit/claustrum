@@ -253,6 +253,10 @@ async fn anthropic_sign_in(rig: &Rig, paste: bool, replace: bool) -> (Value, Str
     } else {
         json!({"provider":"anthropic","replace":false})
     };
+    anthropic_sign_in_with(rig, paste, params).await
+}
+
+async fn anthropic_sign_in_with(rig: &Rig, paste: bool, params: Value) -> (Value, String) {
     let started = call(rig, "login.start", params).await;
     assert_eq!(started["mode"], if paste { "paste" } else { "loopback" });
     let url = reqwest::Url::parse(started["url"].as_str().unwrap()).unwrap();
@@ -308,7 +312,7 @@ async fn claude_token_fallback_sample_is_recorded_through_login_watch() {
 }
 
 #[tokio::test]
-async fn claude_sign_in_stamps_organization_and_replacement_switches_it() {
+async fn claude_sign_in_stamps_organization_and_another_one_needs_a_yes() {
     const PERSON: &str = "aaaaaaaa-2222-4333-8444-555555555555";
     const FIRST_ORG: &str = "bbbbbbbb-7777-4888-9999-000000000000";
     const NEXT_ORG: &str = "cccccccc-7777-4888-9999-000000000000";
@@ -323,13 +327,36 @@ async fn claude_sign_in_stamps_organization_and_replacement_switches_it() {
         vec![
             tokens(31_536_000, FIRST_ORG),
             anthropic_reply(oracle::anthropic_profile()),
+            tokens(31_536_000, FIRST_ORG),
+            anthropic_reply(oracle::anthropic_profile()),
+            tokens(28_800, NEXT_ORG),
+            anthropic_reply(oracle::anthropic_profile()),
             tokens(28_800, NEXT_ORG),
             anthropic_reply(oracle::anthropic_profile()),
         ],
     );
     bind_desktop(&rig).await;
-    for (replace, org, long_lived) in [(false, FIRST_ORG, true), (true, NEXT_ORG, false)] {
-        let (event, _) = anthropic_sign_in(&rig, true, replace).await;
+    let again = json!({"provider":"anthropic","id":ANTHROPIC_ID,"replace":true});
+    let mut allowed = again.clone();
+    allowed["replace_account"] = json!(true);
+    for (params, org, long_lived) in [
+        (
+            json!({"provider":"anthropic","replace":false}),
+            FIRST_ORG,
+            true,
+        ),
+        // A year is over: the same organization is renewed without a question.
+        (again.clone(), FIRST_ORG, true),
+        (allowed, NEXT_ORG, false),
+    ] {
+        if org == NEXT_ORG {
+            let saved = rig.store.get(ANTHROPIC_ID).unwrap();
+            let (event, _) = anthropic_sign_in(&rig, true, true).await;
+            assert_eq!(event["reason"], "account_changed", "{event}");
+            assert_eq!(event["detail"]["difference"], "organization", "{event}");
+            assert_eq!(rig.store.get(ANTHROPIC_ID).unwrap(), saved);
+        }
+        let (event, _) = anthropic_sign_in_with(&rig, true, params).await;
         assert_eq!(event["event"], "done");
         assert_eq!(event["identity"]["account_id"], format!("{PERSON}:{org}"));
         assert_eq!(event["identity"]["person_id"], PERSON);

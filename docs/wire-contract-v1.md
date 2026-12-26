@@ -12708,17 +12708,30 @@ result refusal `use_key_create`, whether `replace` is true, false or absent.
 This refusal does not look up the record.
 
 **Another account.** A browser or device sign-in with `replace: true` can end with
-another account than the saved one. If both account ids are known and differ, the session
-ends with `{event:"failed",reason:"account_changed"}` and nothing is saved. For Claude only
-the person counts: another organization of the same account is not another account. If one
-of the two ids is unknown, the sign-in is saved. Ask the person, and start the sign-in again
+another account than the saved one. The session then ends with
+`{event:"failed",reason:"account_changed",message,detail}` and nothing is saved. `message` is a
+text for the person that says what differs. `detail` has `difference`, and `saved_name` and
+`new_name` as far as the logins have a name that a person knows; an id is never given as one:
+
+| `difference` | The new sign-in is |
+|---|---|
+| `account` | another account |
+| `organization` | the same Claude person in another organization |
+| `workspace` | another ChatGPT workspace |
+| `person` | another person in the same ChatGPT workspace |
+| `saved_unknown` | a known account, but the saved login doesn't say which account it belongs to |
+
+Treat an unknown value like `account`. If the new sign-in doesn't say whose it is, or only one of
+the two names the organization or the ChatGPT person, there is nothing to compare and the sign-in
+is saved. Ask the person, and start the sign-in again
 with `replace_account: true` to let the new account take the place of the saved one. It
 counts for that session only. Handles and permissions stay; the plan, the organization and
 the person of the old account go. `false` is the same as leaving it out. `true` without
 `replace: true`, `true` in `key` mode, and `null` are `invalid_params`. The rule also holds
 for Google Workspace and Slack. `ck auth login --replace-account` does the same: its
 `admin.store_with_identity_policy` carries the optional `replace_account: true`, and without
-it the vault refuses a sign-in to another account with `account_changed` (`permanent`). The
+it the vault refuses a sign-in to another account with `account_changed` (`permanent`). It
+refuses an import (`audit_op: "import"`) of another account in the same way. The
 [samples](../crates/credentials-module/tests/fixtures/login-account-change-v1/README.md)
 show every case.
 
@@ -12854,7 +12867,7 @@ they do not store a credential or change the prior one on replacement:
 | `identity_missing` | permanent | Google's OIDC userinfo did not return a usable `sub`. |
 | `scope_not_granted` | permanent | Google did not grant the full requested set. The event also includes the sorted `missing_scopes` array. For comparison, Google's `userinfo.email` and `userinfo.profile` scope URIs are equivalent to `email` and `profile`, respectively. Listings keep the granted spelling. |
 | `client_mismatch` | permanent | The OAuth client differs from the one already bound to this id. |
-| `account_changed` | permanent | The Google `sub` differs from the one already bound to this id. Use another id for the other account, or start again with `replace_account: true`. The refresh token of the old account is never kept for the new one. |
+| `account_changed` | permanent | The Google `sub` differs from the one already bound to this id, or none is bound to it. The event carries `message` and `detail` as for every provider. Use another id for the other account, or start again with `replace_account: true`. The refresh token of the old account is never kept for the new one. |
 
 The [Google Workspace sign-in samples](../crates/credentials-module/tests/fixtures/google-workspace-signin-v1/README.md)
 show start, progress, refusals, inventory and CLI output. The [own-client start
@@ -13171,7 +13184,8 @@ A retained ended session sends only the terminal event. Data frames are
   after a key replacement also with
   [`automations_kept` or `automations_waiting`](#keeping-automations-on-a-replaced-key)
 - `{"event":"failed","reason":<code>}`; with reason `scope_not_granted` also
-  `"missing_scopes":[…]`, sorted; with reason `store_error` also `message` and `detail` when
+  `"missing_scopes":[…]`, sorted; with reason `account_changed` also `message` and `detail`,
+  see **Another account** under [`login.start`](#loginstart); with reason `store_error` also `message` and `detail` when
   the id now belongs to a login on another computer
 
 The terminal event is followed by an empty `StreamEnd`. A second watch on the
@@ -13201,15 +13215,15 @@ The closed list of notes is ordered as follows:
    `llm-provider` record has no ids. A failed metadata read omits that note.
 
 A failure to add ids after deposit does not undo the deposit. Failure reasons
-carry no diagnostic text or class, except for the `store_error` of an id that lives on
-another computer:
+carry no diagnostic text or class, except for `account_changed` and the `store_error` of an id
+that lives on another computer:
 
 | Reason | Meaning |
 |---|---|
 | `cancelled` | The session was cancelled. |
 | `expired` | The session deadline or a device `expired_token`. |
 | `provider_denied` | An accepted OAuth denial or a device `access_denied`. |
-| `account_changed` | The person signed in with another account than the saved one, and the start had no `replace_account: true`. Nothing was saved. |
+| `account_changed` | The person signed in with another account than the saved one, or the saved login doesn't say whose it is, and the start had no `replace_account: true`. Nothing was saved. |
 | `callback_invalid` | The token endpoint rejected the accepted code, or an MCP callback came from another server than the one the sign-in was started with. In the second case the code was not sent. |
 | `key_rejected` | The provider gave the answer that it gives for a wrong key. A 401 or 403 with another meaning, such as a key with limited permissions, saves the key with the note `key_check_incomplete`. |
 | `connect_ref_bound` | A live key took the connection reference before this session could save. |

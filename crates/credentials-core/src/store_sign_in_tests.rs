@@ -401,7 +401,7 @@ fn login_as(adapter: &str, account: Option<&str>) -> VaultRecord {
             person_id: parts.next().map(str::to_owned),
             org_id: parts.next().map(str::to_owned),
             org_name: Some(format!("team of {account}")),
-            email: None,
+            email: Some(format!("{account}@example.com")),
         }
     });
     let mut record = mcp_record(adapter, None).with_identity(identity);
@@ -447,21 +447,26 @@ fn a_sign_in_to_another_account_is_saved_only_after_a_yes() {
     let anna = format!("{ANNA}:{ORG}");
     let anna_elsewhere = format!("{ANNA}:{OTHER_ORG}");
     let ben = format!("{BEN}:{ORG}");
+    let anna = Some(anna.as_str());
+    let anna_elsewhere = Some(anna_elsewhere.as_str());
+    let ben = Some(ben.as_str());
+    use AccountDifference as Is;
     for (adapter, saved, signed_in, other) in [
-        ("xai", Some("anna"), Some("ben"), true),
-        ("xai", Some("anna"), Some("anna"), false),
-        ("xai", None, Some("ben"), false),
-        ("xai", Some("anna"), None, false),
-        ("anthropic", Some(anna.as_str()), Some(ben.as_str()), true),
-        ("anthropic", Some(ANNA), Some(ben.as_str()), true),
-        // Another organization of the same person is no other account.
-        (
-            "anthropic",
-            Some(anna.as_str()),
-            Some(anna_elsewhere.as_str()),
-            false,
-        ),
-        ("anthropic", Some(ANNA), Some(anna.as_str()), false),
+        ("xai", Some("anna"), Some("ben"), Some(Is::Account)),
+        ("xai", Some("anna"), Some("anna"), None),
+        ("xai", None, Some("ben"), Some(Is::SavedUnknown)),
+        ("xai", Some("anna"), None, None),
+        // Many MCP servers never say whose login it is.
+        ("mcp", None, None, None),
+        ("anthropic", anna, ben, Some(Is::Account)),
+        ("anthropic", Some(ANNA), ben, Some(Is::Account)),
+        // One person can have a private and a company organization.
+        ("anthropic", anna, anna_elsewhere, Some(Is::Organization)),
+        ("anthropic", anna, anna, None),
+        ("anthropic", Some(ANNA), anna, None),
+        // The helper takes the part before the colon as the person.
+        ("openai", Some("desk"), Some("other"), Some(Is::Workspace)),
+        ("openai", Some("desk"), Some("desk"), None),
     ] {
         let case = format!("{adapter} {saved:?} {signed_in:?}");
         let (_root, store) = rig("account-change", 88);
@@ -485,13 +490,22 @@ fn a_sign_in_to_another_account_is_saved_only_after_a_yes() {
         let before = (store.get(id).unwrap(), store.read_audit(None).unwrap());
 
         let first = sign_in_again(&store, id, &next, AdminAuditOp::Login, None);
-        if other {
+        if let Some(other) = other {
             let error = first.unwrap_err();
+            let StoreOpError::AccountChanged(change) = &error else {
+                panic!("{case}: {error:?}");
+            };
+            assert_eq!(change.difference, other, "{case}");
             assert_eq!(error.wire_code(), Some("account_changed"), "{case}");
             assert_eq!(error.wire_class(), Some("permanent"));
             let text = error.to_string();
-            assert!(text.contains(saved.unwrap()), "{text}");
-            assert!(text.contains(signed_in.unwrap()), "{text}");
+            let names = match other {
+                Is::Organization | Is::Workspace => |account: &str| format!("team of {account}"),
+                _ => |account: &str| format!("{account}@example.com"),
+            };
+            for account in [saved, signed_in].into_iter().flatten() {
+                assert!(text.contains(&names(account)), "{text}");
+            }
             assert!(text.contains("--replace-account"), "{text}");
             let after = (store.get(id).unwrap(), store.read_audit(None).unwrap());
             assert_eq!(after, before, "{case}");
@@ -510,14 +524,107 @@ fn a_sign_in_to_another_account_is_saved_only_after_a_yes() {
         assert_eq!(store.get(id).unwrap().record_version, 2, "{case}");
         assert_eq!(store.resolve_handle(&handle.raw).unwrap(), id);
     }
+}
 
-    // Only a sign-in asks: an import has its own check, and names the account itself.
+/// Two people in one ChatGPT workspace have the same account id.
+#[test]
+fn a_colleague_in_the_same_workspace_is_another_account() {
+    let seat = |person: Option<&str>| {
+        let mut record = login_as("openai", Some("workspace"));
+        record.identity.person_id = person.map(str::to_owned);
+        record.identity.email = person.map(|person| format!("{person}@example.com"));
+        record
+    };
+    for (saved, signed_in, asks) in [
+        (Some("anna"), Some("ben"), true),
+        (Some("anna"), Some("anna"), false),
+        (Some("anna"), None, false),
+        (None, Some("anna"), false),
+    ] {
+        let case = format!("{saved:?} {signed_in:?}");
+        let (_root, store) = rig("account-seat", 91);
+        let id = "chatgpt:openai";
+        store.create_audited(id, &seat(saved), login()).unwrap();
+        let next = seat(signed_in);
+        let first = sign_in_again(&store, id, &next, AdminAuditOp::Login, None);
+        if asks {
+            let text = first.unwrap_err().to_string();
+            assert!(
+                text.starts_with(
+                    "'chatgpt:openai' belongs to anna@example.com, but you signed in as \
+                     ben@example.com. Both are in the same workspace. Nothing was saved."
+                ),
+                "{text}"
+            );
+            assert_eq!(store.get(id).unwrap().record_version, 1);
+            sign_in_again(&store, id, &next, AdminAuditOp::Login, Some(true)).unwrap();
+        } else {
+            first.unwrap_or_else(|error| panic!("{case}: {error}"));
+        }
+        assert_eq!(store.get(id).unwrap().record_version, 2, "{case}");
+    }
+}
+
+/// The token of a login can say whose it is although the entry doesn't.
+#[test]
+fn an_import_asks_like_a_sign_in_and_keeps_nothing_of_the_old_account() {
+    use base64::Engine as _;
+
+    let imported = |workspace: &str| {
+        let claims = serde_json::json!({
+            "https://api.openai.com/auth": {"chatgpt_account_id": workspace},
+        });
+        let claims = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(claims.to_string());
+        let mut record = mcp_record("openai", None);
+        record.oauth.as_mut().unwrap().access_token = format!("e30.{claims}.sig").into();
+        record
+    };
+    let id = "chatgpt:openai";
     let (_root, store) = rig("account-import", 89);
-    store
-        .create_audited("oauth:example", &login_as("xai", Some("anna")), login())
-        .unwrap();
-    let ben = login_as("xai", Some("ben"));
-    sign_in_again(&store, "oauth:example", &ben, AdminAuditOp::Import, None).unwrap();
+    let mut saved = imported("first");
+    store.create_audited(id, &saved, login()).unwrap();
+    let import =
+        |record: &VaultRecord, yes| sign_in_again(&store, id, record, AdminAuditOp::Import, yes);
+    import(&imported("first"), None).unwrap();
+
+    saved.identity.email = Some("first@example.com".into());
+    saved.identity.account_id = Some("first".into());
+    import(&saved, None).unwrap();
+    let error = import(&imported("second"), None).unwrap_err();
+    assert_eq!(error.wire_code(), Some("account_changed"));
+    assert!(
+        error.to_string().contains("the login you import"),
+        "{error}"
+    );
+    assert_eq!(store.get(id).unwrap().identity, saved.identity);
+
+    import(&imported("second"), Some(true)).unwrap();
+    let identity = store.get(id).unwrap().identity;
+    assert_eq!(identity.account_id.as_deref(), Some("second"));
+    assert_eq!(identity.email, None);
+
+    // An import that doesn't say whose login it is can't be compared.
+    import(&mcp_record("openai", None), None).unwrap();
+}
+
+/// A one-year Claude login is signed in to again every year.
+#[test]
+fn a_long_lived_login_of_the_same_organization_is_renewed_without_a_question() {
+    let account = "11111111-1111-4111-8111-111111111111:33333333-3333-4333-8333-333333333333";
+    let year = |expires_at_ms: i64| {
+        let mut record = login_as("anthropic", Some(account));
+        record.expires_at_ms = Some(expires_at_ms);
+        let oauth = record.oauth.as_mut().unwrap();
+        oauth.refresh_token = String::new().into();
+        oauth.expires_at_ms = Some(expires_at_ms);
+        record
+    };
+    let (_root, store) = rig("account-year", 92);
+    let id = "oauth:anthropic";
+    store.create_audited(id, &year(1), login()).unwrap();
+    assert!(store.get(id).unwrap().is_long_lived());
+    sign_in_again(&store, id, &year(2), AdminAuditOp::Login, None).unwrap();
+    assert_eq!(store.get(id).unwrap().expires_at_ms, Some(2));
 }
 
 /// Google may answer without a refresh token. The one of the old account must not be

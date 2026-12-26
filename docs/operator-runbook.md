@@ -627,11 +627,20 @@ credential on an existing id and **keeps its handles**; it is the usual repair f
 `needs_reauth` credential. Without it, `login` is create-only. A native login records a
 `login` audit entry, distinct from `import`.
 
-If you signed in with another account than the saved one, `ck auth login` names both and asks
-**Replace it?**, default **No**. Without a terminal, or with `--json`, it refuses with
+If you signed in with another account than the saved one, `ck auth login` says what differs and
+asks **Replace it?**, default **No**. Without a terminal, or with `--json`, it refuses with
 `account_changed` and saves nothing; add `--replace-account` to let the new account take the
 place of the saved one. Handles and permissions stay; the plan and the organization of the old
-account go. Another organization of the same Claude account is not another account.
+account go. These count as another account, too:
+
+- another organization of the same Claude person, such as a private and a company one;
+- another ChatGPT workspace, or another person in the same workspace;
+- any account, if the saved login doesn't say which one it belongs to. After one yes the new
+  login says it, and the next sign-in has something to compare.
+
+Nobody is asked when the new sign-in doesn't say whose it is, or when only one of the two names
+the organization or the person. Signing in again for the same organization, as you do once a
+year with a long-lived Claude login, stays without a question.
 
 #### Programs that a plan needs
 
@@ -814,8 +823,10 @@ client id come from the refresh adapter, not the file.
   `needs_reauth`.
 - **Claustrum tombstones are not importable.** An ownership marker is not credential
   material; import an actual login instead.
-- `--replace` overwrites an existing id unconditionally (re-seal at version+1, reset to
-  `active`) and keeps its handles. Without it, `import` is create-only.
+- `--replace` overwrites an existing id in any state (re-seal at version+1, reset to
+  `active`) and keeps its handles. Without it, `import` is create-only. For a login of
+  [another account](#vault-native-login-the-preferred-path) it asks first, as `ck auth login` does. Without a
+  terminal, add `--replace-account`.
 - `--account-id <id>` attaches non-secret account metadata; `--email` and `--org-name`
   require it; `--clear-identity` is exclusive with all three. A token-only
   `import --replace` keeps the existing identity, which assumes the replacement token

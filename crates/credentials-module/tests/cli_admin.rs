@@ -7201,7 +7201,7 @@ fn import_help_page_is_byte_exact_with_the_bare_picker_line() {
     let expected = r#"ck auth import --source <opencode|pi|gemini-cli|antigravity> --id <id>
 ck auth import  pick detected accounts to import (no flags)
                --json <file> [--provider <entry>] [--adapter <adapter>]
-               [--replace]
+               [--replace [--replace-account]]
                [--account-id <id>] [--email <email>] [--org-name <name>]
                [--clear-identity]
 
@@ -7214,6 +7214,8 @@ ck auth import  pick detected accounts to import (no flags)
   --replace            overwrite an existing id, keeping its handles; keeps
                        prior identity only when the incoming token belongs to
                        the same account
+  --replace-account    with --replace: let another account take the place of
+                       the saved one. Without it, a terminal asks first
   --account-id <id>    attach non-secret account metadata; required with email
                        or org-name
   --email <email>      account email metadata
@@ -7231,8 +7233,8 @@ After you import a login, the other program must stop using it. OpenAI,
 Anthropic and Antigravity replace a login's token at each renewal and end the
 login when two programs renew it. Use `ck auth login` instead: it gives the
 vault its own login. API keys can be shared.
-A detectable account mismatch refuses until you pass identity flags to override
-or clear it.
+If the login belongs to another account than the saved one, --replace asks
+first. Without a terminal it changes nothing until you add --replace-account.
 When media defaults are set to ask, each new key that would join the
 group asks once (default No); without a terminal, skip the group.
 "#;
@@ -9649,7 +9651,7 @@ fn plan_cli_import_replace_keeps_same_account_but_clears_a_new_or_removed_accoun
         "old",
     ]);
     assert!(run(&["list"]).contains("max_20x"));
-    run(&[
+    let another = [
         "import",
         "--source",
         "opencode",
@@ -9660,7 +9662,22 @@ fn plan_cli_import_replace_keeps_same_account_but_clears_a_new_or_removed_accoun
         "--replace",
         "--account-id",
         "new",
-    ]);
+        "--email",
+        "new@example.com",
+    ];
+    // Nobody can be asked here, so nothing is replaced.
+    let refused = vault.run(&another);
+    assert_eq!(refused.status.code(), Some(1));
+    let text = String::from_utf8(refused.stderr).unwrap();
+    for part in [
+        "the login you import belongs to new@example.com",
+        "Nothing was saved.",
+        "--replace-account",
+    ] {
+        assert!(text.contains(part), "{text}");
+    }
+    assert!(run(&["list"]).contains("max_20x"));
+    run(&[&another[..], &["--replace-account"]].concat());
     assert!(!run(&["list"]).contains("PLAN_TIER"));
     run(&["set-plan", "--id", "oauth:anthropic", "--tier", "max_5x"]);
     run(&[

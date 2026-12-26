@@ -230,12 +230,13 @@ async fn slack_desktop_wire_samples_and_refresh() {
     other_client["client_id"] = json!(OTHER_CLIENT);
     other_client["client_secret"] = json!(SECRET);
     let audit = rig.store.read_audit(None).unwrap();
-    for (name, params, reason) in [
-        ("different_team", params(true, &[]), "account_changed"),
-        ("different_user", params(true, &[]), "account_changed"),
-        ("different_client", other_client, "client_mismatch"),
+    let other_account = account_changed_under_one_name(ID, "Example Workspace");
+    for (name, params, end) in [
+        ("different_team", params(true, &[]), other_account.clone()),
+        ("different_user", params(true, &[]), other_account),
+        ("different_client", other_client, failure("client_mismatch")),
     ] {
-        let attempt = capture(&rig, params, joined, failure(reason)).await;
+        let attempt = capture(&rig, params, joined, end).await;
         refusals.insert(name.into(), attempt.wire);
         assert_eq!(rig.store.get(ID).unwrap(), stored);
         assert_eq!(rig.store.read_audit(None).unwrap(), audit);

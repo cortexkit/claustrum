@@ -2647,7 +2647,7 @@ pub(crate) fn store_err(e: StoreOpError) -> AdminOutcome {
             e,
             StoreOpError::KindMismatch { .. }
                 | StoreOpError::OwnClientScopeNotGranted(_)
-                | StoreOpError::AccountChanged { .. }
+                | StoreOpError::AccountChanged(_)
                 | StoreOpError::SyncUpdateNeeded
                 | StoreOpError::SyncConflictUnresolved { .. }
                 | StoreOpError::CredentialIdIsRemote(_)
@@ -3904,7 +3904,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn connected_identity_mismatch_refusal_renders_both_accounts_and_remedies() {
+    async fn connected_import_of_another_account_is_refused_with_the_question_and_the_flag() {
         let r = rig(14);
         r.admin.record_bind(5, Principal::Direct);
         let existing = openai_record("acct-retained", b"old-token").with_identity(RecordIdentity {
@@ -3934,7 +3934,7 @@ mod tests {
         };
         assert_eq!(
             message,
-            "incoming material names account 'acct-incoming', but identity preservation would retain account 'acct-retained'; pass `--account-id <new>` with 'acct-incoming' or `--clear-identity`; or afterwards: ck auth set-identity oauth:openai --account-id acct-incoming"
+            "account_changed/permanent: 'oauth:openai' belongs to another workspace than the login you import. Nothing was saved. Use --replace-account to replace it, or another --id to keep both."
         );
     }
 

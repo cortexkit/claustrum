@@ -37,7 +37,7 @@ use credentials_core::settings::MediaKeysForNewKeys;
 use credentials_core::shared_copy::SharedCopy;
 use credentials_core::store::{
     flow_entries::{valid_connect_ref, FlowPinCarryPlan},
-    EncryptedStore, RecordMeta, StoreOpError,
+    AccountChange, EncryptedStore, RecordMeta, StoreOpError,
 };
 use ring::rand::{SecureRandom, SystemRandom};
 use serde::Deserialize;
@@ -990,6 +990,21 @@ impl Registry {
             self.terminal(&key.id, terminal);
         }
     }
+}
+
+/// The end of a session that signed in to another account than the saved one. The person is
+/// asked with `message`, and an app can build a question of its own from `detail`.
+fn account_changed(change: &AccountChange) -> Value {
+    let mut event = failure("account_changed");
+    event["message"] = json!(change.text());
+    let mut detail = json!({"difference": change.difference.as_str()});
+    for (member, name) in [("saved_name", &change.saved), ("new_name", &change.new)] {
+        if let Some(name) = name {
+            detail[member] = json!(name);
+        }
+    }
+    event["detail"] = detail;
+    event
 }
 
 /// The end of a session whose save failed. If the login arrived meanwhile as a copy from
@@ -2565,9 +2580,11 @@ fn commit_locked(
         ))) => {
             return missing_scope_event(missing);
         }
+        Err(DepositError::Store(AdminApplyError::Store(StoreOpError::AccountChanged(change)))) => {
+            return account_changed(&change)
+        }
         Err(DepositError::Store(AdminApplyError::Store(
             error @ (StoreOpError::OwnClientClientMismatch
-            | StoreOpError::AccountChanged { .. }
             | StoreOpError::OwnClientRefreshTokenMissing
             | StoreOpError::OwnClientIdentityMissing),
         ))) => return failure(error.wire_code().expect("sign-in refusals have codes")),

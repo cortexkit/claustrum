@@ -3,13 +3,14 @@
 use super::media_choice::{MediaChoice, Question};
 use super::put_prompt::ProviderPrompt;
 use super::{
-    check_deposit_provider_flags, commit_admin, created_id_is_already_reachable, decode_hash,
-    default_refresh_adapter, deposit_provider_ids, finish_provider_deposit, github_apps, has_flag,
-    hex_lower, import_picker, login_cli, no_covering_grant_note, optional, parse_credential_id,
-    print_unknown_charge_basis_note, provider_id_flags, provider_id_values, put_prompt, required,
-    shared_copy_cli, store_op, AdminAuditOp, AdminOpBody, AuthMethod, CliError, CredentialKind,
-    GlobalArgs, ParsedOptions, RecordIdentity, SetCategoryMode, StoreMode, VaultRecord,
-    ADMIN_OP_SCHEMA_V1, ADMIN_OP_SCHEMA_V2, ADMIN_OP_SCHEMA_V3,
+    check_deposit_provider_flags, commit_admin, commit_import_replacement,
+    created_id_is_already_reachable, decode_hash, default_refresh_adapter, deposit_provider_ids,
+    finish_provider_deposit, github_apps, has_flag, hex_lower, import_picker, login_cli,
+    no_covering_grant_note, optional, parse_credential_id, print_unknown_charge_basis_note,
+    provider_id_flags, provider_id_values, put_prompt, required, shared_copy_cli, store_op,
+    AccountSwitch, AdminAuditOp, AdminOpBody, AuthMethod, CliError, CredentialKind, GlobalArgs,
+    ParsedOptions, RecordIdentity, SetCategoryMode, StoreMode, VaultRecord, ADMIN_OP_SCHEMA_V1,
+    ADMIN_OP_SCHEMA_V2, ADMIN_OP_SCHEMA_V3,
 };
 use credentials_core::gateway::{
     gateway_provider_vendor, normalize_gateway_base_url, normalize_gateway_header_name,
@@ -897,12 +898,12 @@ pub(super) fn cmd_import(global: &GlobalArgs, args: &[String]) -> Result<(), Cli
     )?;
     let record = attach_import_identity(record, requested_identity, imported_email);
 
-    // `--replace` overwrites an existing credential UNCONDITIONALLY (re-seal at
-    // version+1, reset to active, keep the handle), for fixing a credential imported
-    // from the wrong source. Without it, import is CREATE-ONLY (an existing id is an
+    // `--replace` overwrites an existing credential in any state (re-seal at version+1,
+    // reset to active, keep the handle), for fixing a credential imported from the wrong
+    // source. Only a login of another account needs a yes first. Without it, import is CREATE-ONLY (an existing id is an
     // error), so a fresh credential can never be silently clobbered.
     if has_flag(args, "--replace") {
-        commit_admin(
+        commit_import_replacement(
             global,
             AdminOpBody::StoreWithIdentityPolicy {
                 items: None,
@@ -914,6 +915,7 @@ pub(super) fn cmd_import(global: &GlobalArgs, args: &[String]) -> Result<(), Cli
                 keep_granted_scopes: None,
                 replace_account: None,
             },
+            AccountSwitch::for_import(args),
         )?;
         println!("replaced {id}");
     } else {

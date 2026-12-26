@@ -528,6 +528,70 @@ async fn repaired_active_logins_still_hit_the_replacement_fence_and_reads_still_
 }
 
 #[test]
+fn replacement_fingerprint_follows_the_refresh_token_across_access_changes() {
+    let (_root, desc) = tmp_descriptor();
+    let store = open_store(&desc, SEED);
+    let fingerprint = |access: &str| {
+        login_fingerprint(&store.audit_key, &login("stub", access, "same-refresh")).unwrap()
+    };
+    assert_eq!(fingerprint("original"), fingerprint("renewed"));
+}
+
+#[tokio::test]
+async fn replacement_blocks_copilot_sampling_and_a_previously_authorized_attempt() {
+    use crate::engine::{CopilotUsageError, RefreshEngine};
+    use crate::refresh_adapters::{fixture::FixtureTransport, github_copilot::ADAPTER_NAME};
+    use std::sync::Arc;
+
+    const ID: &str = "copilot:github";
+    let (_root, desc) = tmp_descriptor();
+    let store = Arc::new(open_store(&desc, SEED));
+    store
+        .create(ID, &login(ADAPTER_NAME, "fixture", "durable"))
+        .unwrap();
+    let before = store.copilot_usage_target(ID).unwrap();
+    let http = Arc::new(FixtureTransport::ok(401, Vec::new()));
+    let engine = RefreshEngine::new(store.clone(), vec![], http.clone());
+
+    // An unreadable login stays active, but repairing it must not grant access
+    // to the old sign-in, even through the separate quota reader.
+    let original = saved_bytes(&store, ID);
+    replace_bytes(&store, ID, &[0]);
+    for state in [Replaced, Kept] {
+        assert_eq!(apply(&store, A, 10, state), Applied);
+        replace_bytes(&store, ID, &original);
+        assert_eq!(store.meta(ID).unwrap().state, RecordState::Active);
+        assert!(matches!(
+            store.copilot_usage_target(ID),
+            Err(StoreOpError::NotFound)
+        ));
+        assert!(matches!(
+            engine.copilot_usage(before.clone()).await,
+            Err(CopilotUsageError::Store(StoreOpError::NotFound))
+        ));
+        assert!(http.requests().is_empty());
+        let attempted = store
+            .with_raw_conn(|conn| {
+                conn.query_row(
+                    "SELECT copilot_usage_attempt_ms FROM credentials WHERE credential_id=?1",
+                    [ID],
+                    |r| r.get::<_, Option<i64>>(0),
+                )
+            })
+            .unwrap();
+        assert_eq!(attempted, None);
+        replace_bytes(&store, ID, &[0]);
+    }
+    let fresh = "copilot:github:fresh";
+    store
+        .create(fresh, &login(ADAPTER_NAME, "new", "fresh-durable"))
+        .unwrap();
+    let target = store.copilot_usage_target(fresh).unwrap();
+    assert!(engine.copilot_usage(target).await.is_ok());
+    assert_eq!(http.requests().len(), 1);
+}
+
+#[test]
 fn replacement_fingerprints_are_domain_separated_and_survive_key_rotation() {
     let (_root, desc) = tmp_descriptor();
     let mut store = open_store(&desc, SEED);

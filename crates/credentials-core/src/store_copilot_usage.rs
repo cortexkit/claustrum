@@ -15,6 +15,13 @@ const ACTIVE_LOCAL: &str =
     AND NOT EXISTS (SELECT 1 FROM remote_records WHERE credential_id = ?1)
     AND NOT EXISTS (SELECT 1 FROM login_moves WHERE credential_id = ?1 AND state = 'leaving')";
 
+// The quota reader opens the record itself rather than going through read_snapshot.
+// Apply the same replacement check at sampling, reservation and final handoff.
+fn eligible_login(conn: &rusqlite::Connection) -> rusqlite::Result<String> {
+    let blocked = super::replacement::blocked_column(super::read_schema_version(conn)?);
+    Ok(format!("{ACTIVE_LOCAL} AND NOT {blocked}"))
+}
+
 /// Non-secret identity sampled before scoped authorization and compared again at handoff.
 #[derive(Clone, PartialEq, Eq)]
 pub struct CopilotUsageTarget {
@@ -37,7 +44,8 @@ impl EncryptedStore {
             .with_read(|conn| {
                 conn.query_row(
                     &format!(
-                        "SELECT incarnation, record_version FROM credentials WHERE {ACTIVE_LOCAL}"
+                        "SELECT incarnation, record_version FROM credentials WHERE {}",
+                        eligible_login(conn)?
                     ),
                     [id],
                     |row| {
@@ -63,12 +71,20 @@ impl EncryptedStore {
             incarnation,
             version,
         } = target;
-        let exact_row = format!("{ACTIVE_LOCAL} AND incarnation = ?2 AND record_version = ?3");
+        let exact_row = |conn: &rusqlite::Connection| -> rusqlite::Result<String> {
+            Ok(format!(
+                "{} AND incarnation = ?2 AND record_version = ?3",
+                eligible_login(conn)?
+            ))
+        };
         let envelope: Vec<u8> = self
             .store
             .with_read(|conn| {
                 conn.query_row(
-                    &format!("SELECT envelope FROM credentials WHERE {exact_row}"),
+                    &format!(
+                        "SELECT envelope FROM credentials WHERE {}",
+                        exact_row(conn)?
+                    ),
                     params![id, incarnation, version],
                     |row| row.get(0),
                 )
@@ -94,6 +110,7 @@ impl EncryptedStore {
         // identity and eligibility in the transaction that records the attempt.
         self.fenced_write_with_change_count(
             |tx| {
+                let exact_row = exact_row(tx)?;
                 let last: Option<Option<i64>> = tx
                     .query_row(
                         &format!(

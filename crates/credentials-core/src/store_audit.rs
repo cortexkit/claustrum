@@ -70,6 +70,19 @@ fn load_audit_key(
         .with_conn(|c| {
             // Before the agent-secret migration, only the legacy tables can hold data.
             let schema_version = read_schema_version(c)?;
+            // Replacement fences outlive the logins they protect. A new audit
+            // key would no longer recognize the saved token fingerprints.
+            if schema_version >= REPLACEMENT_SCHEMA_VERSION
+                && c.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM replacement_ledger) \
+                     OR EXISTS(SELECT 1 FROM replacement_sign_in_fence) \
+                     OR EXISTS(SELECT 1 FROM replacement_token_fence)",
+                    [],
+                    |row| row.get::<_, bool>(0),
+                )?
+            {
+                return Ok(true);
+            }
             let flow_non_empty = schema_version >= FLOW_SECRET_SCHEMA_VERSION
                 && c.query_row("SELECT EXISTS(SELECT 1 FROM secret_flow_grants)", [], |r| {
                     r.get::<_, bool>(0)
@@ -1259,6 +1272,49 @@ mod verification_tests {
             EncryptedStore::open(sqlite, MasterKey::from_bytes(bytes)).unwrap(),
             key,
         )
+    }
+
+    #[test]
+    fn replacement_history_alone_prevents_audit_key_regeneration() {
+        for (index, insert) in [
+            "INSERT INTO replacement_ledger VALUES ('0123456789abcdef0123456789abcdef', 1, 'kept', 'kept')",
+            "INSERT INTO replacement_sign_in_fence VALUES ('login')",
+            // Simulate damage that left a fingerprint without its parent row.
+            "INSERT INTO replacement_token_fence VALUES ('login', zeroblob(32))",
+        ]
+        .iter()
+        .enumerate()
+        {
+            let root = TestTempDir::new(format!("replacement-audit-{index}"));
+            let path = root.join("store.db");
+            let (store, key) = vault(&path);
+            // Use a separate fixture connection, never the vault's writer.
+            let damage = Connection::open(&path).unwrap();
+            damage.execute_batch("PRAGMA foreign_keys=OFF; DELETE FROM vault_secrets; DELETE FROM audit_log;").unwrap();
+            assert_eq!(damage.execute(insert, []).unwrap(), 1);
+            assert!(matches!(
+                load_or_create_audit_key(&store.store, &key),
+                Err(StoreOpError::CorruptVault(_))
+            ), "{insert}");
+            assert_eq!(damage.query_row("SELECT count(*) FROM vault_secrets", [], |r| r.get::<_, i64>(0)).unwrap(), 0);
+        }
+    }
+
+    #[test]
+    fn an_unreadable_replacement_table_is_not_an_empty_vault() {
+        let root = TestTempDir::new("replacement-audit-missing-table");
+        let path = root.join("store.db");
+        let (store, key) = vault(&path);
+        let damage = Connection::open(&path).unwrap();
+        damage.execute_batch("DELETE FROM vault_secrets; DELETE FROM audit_log; DROP TABLE replacement_token_fence;").unwrap();
+        assert!(load_or_create_audit_key(&store.store, &key).is_err());
+        assert_eq!(
+            damage
+                .query_row("SELECT count(*) FROM vault_secrets", [], |r| r
+                    .get::<_, i64>(0))
+                .unwrap(),
+            0
+        );
     }
 
     #[test]

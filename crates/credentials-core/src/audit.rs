@@ -1217,6 +1217,8 @@ mod vocabulary_documentation_tests {
             AuditOp::FleetDesktopKeyRemove,
             AuditOp::FleetComputerRemoved,
             AuditOp::FleetComputerReturned,
+            AuditOp::ComputerReplaced,
+            AuditOp::ComputerKept,
             AuditOp::ApproverKeyCreate,
             AuditOp::ApproverKeySign,
             AuditOp::ApproverKeyDelete,

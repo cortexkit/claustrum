@@ -2044,16 +2044,20 @@ A secret that never synced is only marked, with no notes and no prompt.
 Clearing the mark requires the same confirmation as clearing a key's mark and
 then publishes the secret again. `items` is accepted only when setting the mark;
 otherwise it is `invalid_params/permanent`. A missing name, or an
-`incarnation` that does not match, is `not_found/permanent`. Local-program
-secrets never sync, and corrupt secrets cannot be compared with other copies:
-both refuse `this_computer_only_not_applicable/permanent`. Setting the current
+`incarnation` that does not match, is `not_found/permanent`. A corrupt secret
+cannot be compared with other copies and refuses
+`this_computer_only_not_applicable/permanent`. So does a secret for a local program that
+[belongs to another computer](#secrets-for-local-programs): it would be kept only where nothing
+can use it. That refusal says where to set the mark, on `operator.op` in `message`: `This
+secret works only on <computer>. Set "this computer only" there.` Setting the current
 value does nothing and writes no audit row. A change writes one audit row with op
 `set_this_computer_only` and target
 `this_computer_only:secret:<name>|<old 0/1>|<new 0/1>`.
 
 `admin.secret_put` stays create-only, so v3 only marks a create: with
 `this_computer_only: true` the secret is written and marked in the same
-transaction and is never published. A local-program secret with the mark refuses
+transaction and is never published. While the vault doesn't know the machine id of its
+computer, a local-program secret with the mark refuses
 `this_computer_only_not_applicable/permanent`. `ck auth secret put` sends v3
 only with `--this-computer-only`; `ck auth secret this-computer-only --name
 <name> [--off]` sends the setter and reads the reviewed set itself. A paired phone's
@@ -4413,7 +4417,8 @@ versions](#vaults-of-different-versions) is the way for everything else.
 
 * `capabilities` is a sorted array of distinct strings, at most **32**, each at most
   **64 bytes**. A reader ignores the ones it doesn't know. A vault declares
-  `secret-rule-port/v1`, `sync-account-id/v1` and `sync-item-hold/v1`. The last one says that
+  `secret-rule-port/v1`, `sync-account-id/v1`, `sync-item-hold/v1` and
+  `sync-local-program/v1`. `sync-item-hold/v1` says that
   this vault keeps a single item that it can't read and applies the rest of the list; nothing
   reads it yet.
 * This body may gain members, and a reader ignores those that it doesn't know.
@@ -4437,9 +4442,16 @@ A peer that doesn't declare `sync-account-id/v1` gets an API key's item at the s
 version without its [`account_id`](#synced-values-and-local-fields). The item isn't left
 out: a peer that only got the note that its own item was replaced would delete the key.
 
+A vault never puts a [secret for a local program](#secrets-for-local-programs) into the list
+for a peer that doesn't declare `sync-local-program/v1`, again except for one that the peer
+already holds. Such a peer isn't named in `waiting_computers`: it could not use the secret
+after an update either.
+
 **Going back to an older vault:** its features entry stays on the hub, so the others keep
 sending it such secrets, and it then refuses their lists. Before going back, delete every
-secret with a port or an IP address, or mark it "this computer only".
+secret with a port or an IP address, or mark it "this computer only". Secrets for local
+programs need nothing: a vault from v0.6.0 on holds such an item without using or deleting it,
+and shows `update_needed` until it is updated again.
 
 A sealed entry's body is `{aad, enc_b64, ciphertext_b64}`. `aad` is itself a
 JSON **string**; the writer encodes it once as compact JSON with these fields
@@ -4644,7 +4656,7 @@ to a backup from before the first exchange.
 |---|---|
 | `item_id` | Random 128-bit id, as 32 lowercase hex digits. Bound at first receipt to the writer's member fingerprint, not its box. A retired id is never used again. |
 | `owner` | Current box id of the vault that owns this item; must equal the writer's box. |
-| `name` | `{domain, id}`: `domain` is `secret` or `credential`; `id` is the secret name or credential id respectively. |
+| `name` | `{domain, id}`: `domain` is `secret` or `credential`; `id` is the secret name or credential id respectively. The `id` of a secret for a local program is `<name>@<machine id>`: see [below](#secrets-for-local-programs). |
 | `version` | Owner-raised integer in `1..=9007199254740991` (`2^53−1`). New items start at `1`. An edit at the maximum retires the id and creates a new item. |
 | `created_at_ms` | Creation time in Unix milliseconds, a nonnegative safe JSON integer. An edit does not change it. |
 | `from?` | `{owner, item_id, version}` of the source of a hand-over or kept-only item. Allowed only at version `1`; an edit or resolve that raises this item clears `from`. The source's owner box is the one the writer saw, not necessarily its current box. |
@@ -4744,23 +4756,59 @@ feedback is about the recipient, not a second list of values.
 
 #### Synced values and local fields
 
-`secret` values are `{kind, scope, material}`. `kind` is `agent_api_key` or
-`site_login`. `scope` is the canonical object emitted by
+`secret` values are `{kind, scope, material}`. `kind` is `agent_api_key`,
+`site_login` or `local_program`. `scope` is the canonical object emitted by
 [`SecretScope::use_fields`](../crates/claustrum-model/src/agent_secret_validation.rs#L215-L251):
 
 | `kind` | `scope` |
 |---|---|
 | `agent_api_key` | `{host, path_prefix, port?, location}` or `{rules: [{host, path_prefix, port?}], location}`. No path restriction is `path_prefix: ""`. Rules sort by `(host, path_prefix, port)`, where a missing port counts as 443. See [Ports and IP addresses](#ports-and-ip-addresses-in-api-key-rules). |
 | `site_login` | `{origin}` or `{origins: [...]}`, sorted by origin in the array form. |
+| `local_program` | `{program, use, targets}`, for example `{"program":"sudo","use":"sudo_password","targets":[{"user":"root"}]}`. |
 
 `material` is base64 of the framed plaintext in [§ 15, Binary byte layouts](#binary-byte-layouts):
-the plaintext tag and either the key bytes or the username, password and
-optional `otpauth` URI. Scope and material must pass the local create
-validation. No `local_program` secret is eligible. A removal or a change to
+the plaintext tag and either the key bytes, the username, password and
+optional `otpauth` URI, or the password for a local program. Scope and material must pass
+the local create validation. A removal or a change to
 kind, scope or material deletes the old row and its incarnation's grants and
 pending requests. A changed value is installed with a new incarnation. Switching
 the backing item without changing the value keeps the existing row, grants and
 pending requests.
+
+##### Secrets for local programs
+
+A sudo password is good on one computer only, and each computer usually has its own secret
+named `sudo`. So the item's `name.id` carries the computer: `<name>@<machine id>`, with the
+machine id as 32 lowercase hex digits, as in `sudo@11111111111111111111111111111111`. `@` can't
+occur in a secret name. The secrets of two computers are therefore two names, which never
+conflict with or replace each other. The id and the kind must fit: a `local_program` value under
+a plain name, and any other kind under a name with an `@`, make the item
+[wait](#vaults-of-different-versions).
+
+* **Only the computer in the name uses it.** The vault there keeps the secret as a row, like
+  any other. Every other vault keeps only the sealed item. It has no row, so
+  `secret.use` answers `not_found`, no card asks for it and no permission can name it. It is
+  listed in [`other_computers`](#secretlist) and can be deleted there with
+  `admin.secret_delete`, and that deletes it everywhere.
+* **The vault records the computer of each such row** and compares it with its own machine id
+  at each use. At every start, before it serves anything, it looks whether that id
+  changed, because the vault was restored on another computer or the computer got a new
+  identity. The rows of the earlier computer then stop answering. A synced one leaves
+  `secrets`, with its grants and pending requests, and is listed for its computer. One
+  marked "this computer only" stays listed with `unusable_reason: "other_computer"`. If the
+  first id comes back, both work again, and a synced one needs new permissions.
+* If the supervisor names no machine id at a start, no such secret of a known computer
+  answers until a later start has one. A row that was saved before the vault ever learned an
+  id works here and starts to sync once the vault learns it.
+* The hand-over keeps the secrets of a removed computer like every other value. They stay in
+  the list until somebody deletes them, and go back to that computer if it returns with the
+  same machine id.
+* A copy of a whole computer, made with Migration Assistant for example, has the same machine
+  id. A vault can't tell the two apart.
+
+A vault that doesn't use fleet permissions yet and is the
+[home of the others' secrets](#secret-home-one-vault-holds-every-fonso-secret) still answers their forwarded sudo requests with
+the secret saved on it.
 
 `credential` values have the following shape:
 
@@ -4968,7 +5016,12 @@ setting the mark (and so for their phone counterparts, which take the set in any
 replacement modes of `admin.store` (including a v3 marked replacement) and
 `admin.store_with_media_choice`, `admin.store_with_identity_policy`, and
 replacement `key.create` and key-mode `login.start`. CLI changes read and send the
-set themselves. Create-only operations (`admin.secret_put`, phone secret deposit,
+set themselves. `admin.secret_delete` v2 takes an optional `computer`, the `fed-computer:` id of an entry with
+`kind` in `other_computers`. It then deletes that computer's
+[secret for a local program](#secrets-for-local-programs), and never this computer's own one of
+the same name. `items` is then required and is that entry's `sync.items`. Different live
+values don't refuse it, because none of them is kept. An unknown name or computer is
+`not_found`. Create-only operations (`admin.secret_put`, phone secret deposit,
 `key.deposit`, `apikey.create`, `gateway.create`) still refuse an existing name.
 Gateway configuration is fixed at creation; label is selected at creation and
 stored expiry and resource changes ride on a record replacement. Local metadata
@@ -5947,7 +6000,7 @@ Every refusal is a `Response` whose result is `{"error":{"code","class",...}}`:
 | `manage_home_elsewhere` | `permanent` | the row is a copy; `error.detail` is `{"home_computer":"fed-computer:<32 hex>"}` |
 | `row_changed` | `permanent` | the row's `incarnation` differs from the request |
 | reviewed-set codes | as Desktop | a stale or conflicting set: `not_found`, `statement_outdated`, `sync_conflict_unresolved`; `sync_update_needed` |
-| `this_computer_only_not_applicable` | `permanent` | a this-computer-only operation on a row that sync never shares: a sign-in made in the browser, a signing key, a local-program secret |
+| `this_computer_only_not_applicable` | `permanent` | a this-computer-only operation on a row that sync never shares: a sign-in made in the browser, a signing key, or a local-program secret that belongs to another computer |
 | `approval_declined` | `permanent` | the person declined; `error.reason`, optional `error.retry_after_ms` |
 | `approval_unavailable` | `transient` | timed out, a non-`confirmed` outcome or no `operator.confirm`; `error.reason` |
 | `store_error` | `transient` | the confirmation path's store failure |
@@ -6415,8 +6468,10 @@ reviewed set of [`manage.secret_set_this_computer_only`](#phone-changes-manage).
 ids (`fed-computer:<32 hex>`): computers that are paired and share their secrets with this
 one at the moment, but don't have this secret yet, because their vault is too old to read
 its port or IP address. It is absent when there are none. `unusable_reason` stands only
-beside `state: "corrupt"`. Its one value so far is `address_refused`: the row was stored
-under earlier rules, and its address isn't allowed any more. Further values can come; a
+beside `state: "corrupt"`. Its values so far are `address_refused`, for a row that was stored
+under earlier rules and whose address isn't allowed any more, and `other_computer`, for a
+secret for a local program that came here with the vault of
+[another computer](#secrets-for-local-programs) and works only there. Further values can come; a
 reader shows a row with one that it doesn't know as damaged, like a `corrupt` row without
 the member. Such a row keeps its name, kind and incarnation, and in the flat form its
 `host`, `path_prefix` and `location`, and is deleted like any other. A Fonso grant always names its `agent_id`, `null` when
@@ -6425,6 +6480,26 @@ A flow grant appears in `flow_grants` with `flow` and duration `version` in plac
 asking scope and coverage, and carries `methods` only for an API key. A grant of either
 kind omits `last_use_ms` until it has served a call. Material, its digests and requested
 paths never appear.
+
+`secrets` holds a secret for a local program only on the computer it belongs to. The ones of
+the person's other computers are listed in
+
+```text
+other_computers?: [{computer: "fed-computer:<32 hex>", secrets: [{name, kind: "local_program",
+  program, use, targets, sync, sync_conflict?, fleet_grants}]}]
+```
+
+This is the member that [the fleet-mode reply](#secretlist-after-the-switch-to-fleet-permissions)
+uses for permissions on other computers, and there the two are one list: an entry can have both
+grants and these members. An entry with `kind` is a secret whose sealed copy this vault keeps.
+Its `fleet_grants` is empty if this vault knows no grant for it, and always before the switch.
+It can't be used here, and its `sync` is always present, with what this vault holds. The
+member is absent when there are none. It appears only on the routes that carry `sync`, and it
+needs no complete catch-up. An entry can name a computer that isn't paired any more: a computer
+that was removed for good keeps its secrets in the list until somebody deletes them. Such a
+computer is named by its machine id. The same `name` often stands in `secrets` and under
+several computers; these are different secrets. A paired phone can't delete another computer's
+secret yet, because a `secret.delete` statement doesn't name the computer.
 
 A local-program grant includes `local_use: {program, use, target}`. `ssh_keys` lists
 keys with live SSH signing grants and is omitted when none exist. Each key's `grants`
@@ -6464,7 +6539,7 @@ with `CK_EMIT_SECRET_VECTORS=1` and the
 
 Once this vault uses fleet permissions (`secret.home` reports `mode: "fleet"`), the
 reply keeps every member above and adds `mode: "fleet"` and `catch_up: {complete}`.
-Before the switch the reply is byte for byte the one above, with none of these members.
+Before the switch the reply is byte for byte the one above, with neither of these two members.
 Readers fail closed on a `mode` other than absent and `"fleet"`.
 
 ```text
@@ -6482,7 +6557,8 @@ computer that settled them). `ssh_keys` lists keys with local SSH signing grants
 omitted when there are none. `other_computers` lists the copies this vault keeps of grants
 that serve on other computers, by computer and then secret name, including names this
 computer has no secret for; it is omitted when there are none. Until `catch_up.complete`
-is true, every `fleet_grants` is empty and `ssh_keys` and `other_computers` are absent.
+is true, every `fleet_grants` is empty, `ssh_keys` is absent and `other_computers` lists only
+[secrets for local programs](#secrets-for-local-programs).
 
 `<grant>` is `{grant_id, holder, duration, expires_at_ms?, record_digest?, methods?,
 local_use?, last_use_ms?, sign_in?, state, removing?}`. `grant_id` is the record id (32 lowercase hex) of a
@@ -6514,7 +6590,8 @@ has received the signed revoke. For that time the copy carries `removing: true` 
 device, and a reader offers no second removal; the member is absent otherwise. Only another
 computer's grant has it. A copy is never `live` on an old or missing report. An `other_computers[].secrets[]` entry carries that computer's
 last fresh report about the name: its `sync` member when the name is synced there, or
-`local: true` when it is that computer's own unsynced secret. Without a fresh report it
+`local: true` when it is that computer's own unsynced secret. An entry with `kind` carries this
+vault's own `sync` instead, and never `local`. Without a fresh report it
 carries neither, and readers must not take it for the same secret as a local one of that
 name. Two copies with one record id and different digests are two entries.
 `computer` is the pairing's fingerprint, the id of every other `fed-computer:` member. A

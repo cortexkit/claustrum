@@ -26,9 +26,9 @@ computer, or bring a restored vault back into sync. For the on-wire format, see
    readable rows. Equal values converge to one item; different values under
    one name can become a [duplicate](#choose-between-duplicates).
 
-**What syncs:** agent secrets that are not local-program secrets, and `api_key`,
+**What syncs:** agent secrets, and `api_key`,
 `cookie`, `dsn`, `opaque` and `token_key` credentials without refresh adapters
-or OAuth. Sudo secrets, SSH signing keys, OAuth logins, other signing and KEM
+or OAuth. SSH signing keys, OAuth logins, other signing and KEM
 keys, module secrets, capability handles, enrollments, grants, pending requests,
 settings, deposit receipts, and master and recovery keys don't sync. Observed
 identity and plan details stay local too, except the account id of a key that is
@@ -36,6 +36,19 @@ useless without it (Cloudflare Workers AI). OAuth refresh and serving, `secret.u
 forwarding, `secret.home`, grants, approvals and phone deposit rules are unchanged.
 An incoming change applies without a local approval prompt; safety levels still
 govern local `ck auth` operations.
+
+**Sudo passwords** sync too, but each works only on the computer where it was saved. Every
+computer can have its own secret named `sudo`; they never become duplicates. The other
+computers list it with the computer it works on, and can't use it or ask for it:
+
+```sh
+ck auth secret list
+ck auth secret delete --name sudo --computer <computer=... from the list>
+```
+
+The second command deletes it everywhere, also on its own computer. To keep a sudo password on
+one computer only, run `ck auth secret this-computer-only --name sudo` there. Vaults before
+v0.7.0 don't get these passwords from the others until they are updated.
 
 **While a computer is offline:** local writes still take effect, including
 automatic imports. A vault publishes only the items it owns in a full list
@@ -173,7 +186,8 @@ The vaults take over the values even if another computer uses the former box by 
 
 A removed computer stops receiving updates. The vault can send an `ended`
 notice to its last verified key only if the former box is still unclaimed.
-Neither removal nor `ended` erases its local copies. If the computer was lost
+Neither removal nor `ended` erases its local copies. Its sudo passwords stay in the lists of the
+others until you delete them there. If the computer was lost
 or stolen, rotate credentials and secrets that it already had, using the
 provider's revocation or rotation procedure as appropriate.
 
@@ -221,6 +235,10 @@ old vault without using it, open the folder where it is:
 full backup of the lost computer, you can restore that computer as a whole instead, with its
 vault, its keys and all of CortexKit's folders.
 
+The lost computer's sudo passwords don't work on the new one. The vault notices the other
+computer at its start. It lists the synced ones for the lost computer. One that was kept there
+only stays in the list with a hint to delete it.
+
 If you already put such a vault in place, the new computer's own vault can come back. Its key
 is kept for the folder that `recover --set-aside` printed, so its files belong in there:
 
@@ -241,7 +259,8 @@ back they still do, because the newer vault's features entry stays on the hub. B
 installing an older version, delete every secret with a port or an IP address, or mark it
 with `ck auth secret this-computer-only --name <name>`. The same holds for a Cloudflare
 Workers AI key with its account id: delete it, or mark it with
-`ck auth this-computer-only --id <id>`.
+`ck auth this-computer-only --id <id>`. Sudo passwords of other computers need nothing: v0.6.0
+holds them back unread and shows `update_needed` until it is updated again.
 
 ## Restore a vault (abandonment)
 

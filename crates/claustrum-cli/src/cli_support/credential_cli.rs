@@ -13,7 +13,7 @@ use super::{
 };
 use credentials_core::gateway::{
     gateway_provider_vendor, normalize_gateway_base_url, normalize_gateway_header_name,
-    sort_gateway_headers, GatewayHeader,
+    sort_gateway_headers, GatewayHeader, GatewaySettings,
 };
 use credentials_core::secret::Secret;
 use ring::rand::{SecureRandom, SystemRandom};
@@ -57,8 +57,8 @@ fn put_option_values<'a>(args: &'a [String], name: &'static str) -> impl Iterato
 fn put_gateway_settings(
     args: &[String],
     options: &ParsedOptions,
-) -> Result<Option<credentials_core::gateway::GatewaySettings>, CliError> {
-    use credentials_core::gateway::{GatewayAuth, GatewaySettings};
+) -> Result<Option<GatewaySettings>, CliError> {
+    use credentials_core::gateway::GatewayAuth;
 
     if !has_gateway_flags(options) {
         return Ok(None);
@@ -256,67 +256,129 @@ fn gateway_no_models_note(
     ))
 }
 
-/// The same write with the "This computer only" mark. Every body that `put` builds is here.
-fn kept_on_this_computer(mut op: AdminOpBody) -> AdminOpBody {
-    match &mut op {
-        AdminOpBody::Store {
-            v,
-            mode,
-            this_computer_only,
-            ..
-        } => {
-            // A marked replacement uses v3, which keeps the key here and
-            // deletes it from the other computers; a create stays on v2.
-            *v = if matches!(mode, StoreMode::Create) {
-                ADMIN_OP_SCHEMA_V2
-            } else {
-                ADMIN_OP_SCHEMA_V3
-            };
-            *this_computer_only = Some(true);
-        }
-        // `--replace` sends the identity-aware body, which has no place for the mark.
-        // `admin.store` v3 replaces the same way and keeps the row's identity, too.
-        AdminOpBody::StoreWithIdentityPolicy {
-            id,
-            record,
-            audit_op,
-            clear_identity: false,
-            ..
-        } => {
-            return AdminOpBody::Store {
-                v: ADMIN_OP_SCHEMA_V3,
-                id: std::mem::take(id),
-                record: record.clone(),
-                audit_op: *audit_op,
-                mode: StoreMode::ReplaceUnconditional,
-                this_computer_only: Some(true),
+/// What a `put` asks the vault to do with its record.
+struct PutIntent {
+    write: PutWrite,
+    /// Keep the key on this computer, out of sync. For a replacement this also deletes it
+    /// from the other computers.
+    this_computer_only: bool,
+}
+
+enum PutWrite {
+    /// Give the new key its default groups.
+    Create,
+    /// As `Create`, with the person's answer on whether voice and media may use the key.
+    CreateWithMedia(bool),
+    /// Give the new key these groups instead of its defaults.
+    CreateWithCategories(Vec<String>),
+    CreateGateway {
+        settings: GatewaySettings,
+        provider_ids: Vec<String>,
+    },
+    /// Replace only if the saved value still has this hash.
+    ReplaceKnown {
+        expected_hash_hex: String,
+    },
+    ReplaceAny,
+}
+
+impl PutIntent {
+    /// The request for this write. Its name and version tell an older vault that it cannot
+    /// do what was asked, so each write uses the lowest version that carries it.
+    fn into_op(self, id: String, record: VaultRecord) -> AdminOpBody {
+        let record = Box::new(record);
+        let marked = self.this_computer_only;
+        let this_computer_only = marked.then_some(true);
+        match self.write {
+            PutWrite::Create => AdminOpBody::Store {
+                v: if marked {
+                    ADMIN_OP_SCHEMA_V2
+                } else {
+                    ADMIN_OP_SCHEMA_V1
+                },
+                id,
+                record,
+                audit_op: AdminAuditOp::Put,
+                mode: StoreMode::Create,
+                this_computer_only,
                 items: None,
-            };
+            },
+            PutWrite::CreateWithMedia(media) => AdminOpBody::StoreWithMediaChoice {
+                v: if marked {
+                    ADMIN_OP_SCHEMA_V3
+                } else {
+                    ADMIN_OP_SCHEMA_V2
+                },
+                id,
+                record,
+                audit_op: AdminAuditOp::Put,
+                mode: StoreMode::Create,
+                media,
+                this_computer_only,
+                items: None,
+            },
+            PutWrite::CreateWithCategories(categories) => AdminOpBody::StoreWithCategories {
+                v: if marked {
+                    ADMIN_OP_SCHEMA_V2
+                } else {
+                    ADMIN_OP_SCHEMA_V1
+                },
+                id,
+                record,
+                categories,
+                this_computer_only,
+            },
+            PutWrite::CreateGateway {
+                settings,
+                provider_ids,
+            } => AdminOpBody::GatewayCreate {
+                v: if marked {
+                    ADMIN_OP_SCHEMA_V3
+                } else {
+                    ADMIN_OP_SCHEMA_V2
+                },
+                id,
+                record,
+                audit_op: AdminAuditOp::Put,
+                base_url: settings.base_url,
+                auth_header: settings.auth.header,
+                auth_scheme: settings.auth.scheme,
+                headers: settings.headers,
+                provider_ids,
+                this_computer_only,
+            },
+            PutWrite::ReplaceKnown { expected_hash_hex } => AdminOpBody::Store {
+                v: if marked {
+                    ADMIN_OP_SCHEMA_V3
+                } else {
+                    ADMIN_OP_SCHEMA_V1
+                },
+                id,
+                record,
+                audit_op: AdminAuditOp::Overwrite,
+                mode: StoreMode::ReplaceCas { expected_hash_hex },
+                this_computer_only,
+                items: None,
+            },
+            // The request of an unmarked replacement has no member for the mark.
+            // `admin.store` v3 replaces the same way and keeps the saved account, too.
+            PutWrite::ReplaceAny if marked => AdminOpBody::Store {
+                v: ADMIN_OP_SCHEMA_V3,
+                id,
+                record,
+                audit_op: AdminAuditOp::Overwrite,
+                mode: StoreMode::ReplaceUnconditional,
+                this_computer_only,
+                items: None,
+            },
+            PutWrite::ReplaceAny => store_op(
+                &id,
+                *record,
+                AdminAuditOp::Overwrite,
+                StoreMode::ReplaceUnconditional,
+            ),
         }
-        AdminOpBody::StoreWithCategories {
-            v,
-            this_computer_only,
-            ..
-        } => {
-            *v = ADMIN_OP_SCHEMA_V2;
-            *this_computer_only = Some(true);
-        }
-        AdminOpBody::StoreWithMediaChoice {
-            v,
-            this_computer_only,
-            ..
-        }
-        | AdminOpBody::GatewayCreate {
-            v,
-            this_computer_only,
-            ..
-        } => {
-            *v = ADMIN_OP_SCHEMA_V3;
-            *this_computer_only = Some(true);
-        }
-        _ => unreachable!("put only constructs credential write operations"),
     }
-    op
 }
 
 pub(super) fn cmd_put(
@@ -359,17 +421,7 @@ pub(super) fn cmd_put(
         check_deposit_provider_flags(Some(&id), &explicit_ids)?;
     }
     let replace = options.has_flag("--replace");
-    let local_only = options.has_flag("--this-computer-only");
-    let commit_put = |op| {
-        commit_admin(
-            global,
-            if local_only {
-                kept_on_this_computer(op)
-            } else {
-                op
-            },
-        )
-    };
+    let this_computer_only = options.has_flag("--this-computer-only");
     let cas = options.optional("--expected-hash");
     let media_picked = if generate_hex.is_none()
         && options
@@ -507,20 +559,19 @@ pub(super) fn cmd_put(
             expires_at_ms,
         ),
     };
+    let commit_put = |write: PutWrite| {
+        let intent = PutIntent {
+            write,
+            this_computer_only,
+        };
+        commit_admin(global, intent.into_op(id.clone(), record))
+    };
     if let Some(settings) = gateway {
         let vendor = ids
             .first()
             .and_then(|provider_id| gateway_provider_vendor(provider_id));
-        let reply = commit_put(AdminOpBody::GatewayCreate {
-            this_computer_only: None,
-            v: ADMIN_OP_SCHEMA_V2,
-            id: id.clone(),
-            record: Box::new(record),
-            audit_op: AdminAuditOp::Put,
-            base_url: settings.base_url,
-            auth_header: settings.auth.header,
-            auth_scheme: settings.auth.scheme,
-            headers: settings.headers,
+        let reply = commit_put(PutWrite::CreateGateway {
+            settings,
             provider_ids: ids,
         })?;
         println!("created {id}");
@@ -547,38 +598,21 @@ pub(super) fn cmd_put(
         }
         (Some(hex), false) => {
             let expected = decode_hash(&hex)?;
-            commit_put(store_op(
-                &id,
-                record,
-                AdminAuditOp::Overwrite,
-                StoreMode::ReplaceCas {
-                    expected_hash_hex: hex_lower(&expected),
-                },
-            ))?;
+            commit_put(PutWrite::ReplaceKnown {
+                expected_hash_hex: hex_lower(&expected),
+            })?;
             println!("overwrote {id} (CAS ok)");
         }
         (None, true) => {
-            commit_put(store_op(
-                &id,
-                record,
-                AdminAuditOp::Overwrite,
-                StoreMode::ReplaceUnconditional,
-            ))?;
+            commit_put(PutWrite::ReplaceAny)?;
             println!("replaced {id} (unconditional)");
         }
         (None, false) => {
-            let op = if categories.is_empty() {
-                media.create_op(&id, record, AdminAuditOp::Put)
-            } else {
-                AdminOpBody::StoreWithCategories {
-                    this_computer_only: None,
-                    v: ADMIN_OP_SCHEMA_V1,
-                    id: id.clone(),
-                    record: Box::new(record),
-                    categories,
-                }
-            };
-            let result = commit_put(op)?;
+            let result = commit_put(match media.answer() {
+                _ if !categories.is_empty() => PutWrite::CreateWithCategories(categories),
+                Some(media) => PutWrite::CreateWithMedia(media),
+                None => PutWrite::Create,
+            })?;
             media.print_hint(&id, &result);
             println!("created {id}");
             // SAID ONLY ON THE CREATE ARM, and only when nothing already reaches the id.

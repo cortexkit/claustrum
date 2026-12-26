@@ -4,6 +4,10 @@
 
 - A watch that ends without a notice is confirmed with the `enrollmentToken` it was opened
   with, also when the caller has changed its options object since.
+- `listScoped` rows (`ScopedInventoryRow`) carry optional `chargeAllowance`: the monthly
+  free allowance (`amount` and `unit`, both text) of a key that is billed per use. A change
+  of it already woke `watchScoped`, but the rows did not show it. Absent when a person set
+  none, and from older vaults. The vault doesn't count use or apply the credit.
 
 ## 0.27.3
 

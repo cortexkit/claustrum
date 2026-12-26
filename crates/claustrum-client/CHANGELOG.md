@@ -8,6 +8,12 @@
 - A call that its caller drops in the middle of a reply no longer spoils the next call of a
   resolver made with `new`: the next call opens a new connection.
 - Decoding a reply no longer copies its result.
+- `ListedCredential` carries `charge_allowance: Option<ChargeAllowance>`: the monthly free
+  allowance (`amount` and `unit`, both text) of a key that is billed per use. A change of it
+  already woke `auth.watch_scoped`, but the listing did not show it. `None` when a person
+  set none, and from older vaults. The vault doesn't count use or apply the credit. Code
+  that builds a `ListedCredential` field by field must now set the member, hence a minor
+  release.
 
 ## 0.25.0
 

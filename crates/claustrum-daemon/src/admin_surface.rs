@@ -28,6 +28,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
+use claustrum_outbound::admin_refusal::AdminRefusal;
 use credentials_core::admin_approval::{ApprovalContext, ApprovalGuard};
 use credentials_core::admin_auth::{AdminMacKey, TranscriptParts, ADMIN_NONCE_LEN, VAULT_ID_LEN};
 #[cfg(test)]
@@ -1461,7 +1462,9 @@ impl AdminSurface {
         // Parse-AFTER-verify: the body is opaque until the MAC proves possession.
         let op: AdminOpBody = match serde_json::from_slice(op_body) {
             Ok(op) => op,
-            Err(e) => return AdminOutcome::Refused(format!("admin op body not decodable: {e}")),
+            Err(e) => {
+                return AdminOutcome::Refused(AdminRefusal::Undecodable(e.to_string()).to_string())
+            }
         };
         let version = validate_op(&op);
         let op = RecoveryAdminOp::split(op);
@@ -2528,7 +2531,10 @@ pub(crate) fn encoded_refusal(message: &str) -> Option<(&'static str, &str)> {
 /// Map a store error to a non-secret refusal. Admin ops are authenticated, so a bit
 /// more detail than the anonymous read surface is acceptable (the caller holds the
 /// master key), but never secret material.
-fn store_err(e: StoreOpError) -> AdminOutcome {
+pub(crate) fn store_err(e: StoreOpError) -> AdminOutcome {
+    if let Some(refusal) = AdminRefusal::of_store(&e) {
+        return AdminOutcome::Refused(refusal.to_string());
+    }
     if matches!(e, StoreOpError::MemberGrantSharingSwitch { .. }) {
         return AdminOutcome::Refused(format!("member_grant_sharing_switch/permanent: {e}"));
     }
@@ -2561,7 +2567,6 @@ fn store_err(e: StoreOpError) -> AdminOutcome {
         StoreOpError::SecretHomeElsewhere { .. }
             | StoreOpError::SecretRemoteSetupIncomplete { .. }
             | StoreOpError::SecretHomeNotEmpty { .. }
-            | StoreOpError::SecretKeyUnusable(_)
             | StoreOpError::PolicyRootProtected
             | StoreOpError::GitHubAppCompanionProtected
             | StoreOpError::PolicyRootAbsent
@@ -2588,7 +2593,6 @@ fn store_err(e: StoreOpError) -> AdminOutcome {
     let reason = match e {
         StoreOpError::NotFound => "credential not found".to_string(),
         StoreOpError::CasMismatch => "version/hash mismatch (concurrent change)".to_string(),
-        StoreOpError::AlreadyExists => "credential already exists".to_string(),
         StoreOpError::Fenced { .. } => "fenced out by a newer writer".to_string(),
         e @ (StoreOpError::AccountIdentityMismatch { .. }
         | StoreOpError::SuppliedIdentityContradictsClaim { .. }) => e.to_string(),
@@ -2669,6 +2673,42 @@ mod tests {
             assert_eq!(
                 events.lock().unwrap().drain(..).collect::<Vec<_>>(),
                 vec!["message=declared grants could not be read completely;"]
+            );
+        }
+    }
+
+    /// Released commands compare these texts byte by byte, so they are written out here
+    /// instead of being made with the function under test.
+    #[test]
+    fn refusals_a_command_acts_on_keep_their_exact_error_frame() {
+        use credentials_core::agent_secret::UnusableKeyReason;
+        for (error, message) in [
+            (StoreOpError::AlreadyExists, "credential already exists"),
+            (
+                StoreOpError::SecretPortUnsupported,
+                "secret_port_unsupported/permanent",
+            ),
+            (
+                StoreOpError::SecretKeyUnusable(UnusableKeyReason::TooShort),
+                "secret_key_unusable/permanent: reason=too_short min_length=16",
+            ),
+        ] {
+            let AdminOutcome::Refused(reason) = store_err(error) else {
+                panic!("expected refusal");
+            };
+            let frame = crate::route_error_frame(
+                subc_protocol::PROTOCOL_VERSION,
+                7,
+                3,
+                101,
+                "admin_refused",
+                &reason,
+            )
+            .unwrap();
+            assert_eq!(frame.header.ty, subc_protocol::FrameType::Error);
+            assert_eq!(
+                serde_json::from_slice::<serde_json::Value>(&frame.body).unwrap(),
+                serde_json::json!({"code": "admin_refused", "message": message})
             );
         }
     }

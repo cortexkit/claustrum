@@ -1,0 +1,173 @@
+{
+  "about": "Every member that the vault can put into a `credential.list_scoped` reply, and what each client does with it. A watch wakes its reader for changes in these members, so a member that a client drops without saying so leaves the reader with nothing to see. Names are paths; `[]` stands for each entry of a list. No real row has all of these members.",
+  "result": {
+    "credentials": [
+      {
+        "id": "oauth:example:work",
+        "provider": "example",
+        "incarnation": "0123456789abcdef0123456789abcdef",
+        "plan_tier_observed_at_ms": 1755000000001,
+        "plan_tier_since_ms": 1755000000002,
+        "condition": {
+          "reason": "reauth_required",
+          "since_ms": 1755000000003
+        },
+        "github_app": {
+          "app_id": "321",
+          "slug": "example-app",
+          "created_by": "vault",
+          "created_at_ms": 1755000000004,
+          "agent": "agent_0000000000000001"
+        },
+        "categories": [
+          "llm-provider"
+        ],
+        "type": "oauth",
+        "serves": [
+          "anthropic"
+        ],
+        "refresh_adapter": "anthropic",
+        "state": "active",
+        "record_version": 7,
+        "operations": [
+          "list",
+          "read"
+        ],
+        "account_id": "example-account",
+        "person_id": "example-person",
+        "email": "consumer@example.invalid",
+        "org_name": "Example Org",
+        "org_id": "example-org",
+        "provider_ids": [
+          "anthropic"
+        ],
+        "plan_tier": "max_5x",
+        "plan_tier_source": "operator",
+        "charge_basis": "metered_api",
+        "charge_basis_source": "override",
+        "charge_allowance": {
+          "amount": "1000",
+          "unit": "request"
+        },
+        "token_ends_at_ms": 1755000000005,
+        "auth_method": "oauth",
+        "fusiform_provider_id": "anthropic",
+        "hosts": [
+          "api.example.invalid"
+        ],
+        "resource": "https://server.example.invalid/mcp",
+        "scopes": [
+          "user:read"
+        ],
+        "signed_in_at_ms": 1755000000006
+      }
+    ],
+    "grants": 1,
+    "grant_tuples": [
+      {
+        "selector_kind": "category",
+        "selector": "llm-provider",
+        "operation": "list"
+      }
+    ],
+    "view": "example-view"
+  },
+  "rust": {
+    "shown": [
+      "credentials[].account_id",
+      "credentials[].auth_method",
+      "credentials[].categories",
+      "credentials[].charge_allowance.amount",
+      "credentials[].charge_allowance.unit",
+      "credentials[].charge_basis",
+      "credentials[].charge_basis_source",
+      "credentials[].condition.reason",
+      "credentials[].condition.since_ms",
+      "credentials[].email",
+      "credentials[].fusiform_provider_id",
+      "credentials[].github_app.agent",
+      "credentials[].github_app.app_id",
+      "credentials[].github_app.created_at_ms",
+      "credentials[].github_app.created_by",
+      "credentials[].github_app.slug",
+      "credentials[].hosts",
+      "credentials[].id",
+      "credentials[].incarnation",
+      "credentials[].operations",
+      "credentials[].org_id",
+      "credentials[].org_name",
+      "credentials[].person_id",
+      "credentials[].plan_tier",
+      "credentials[].plan_tier_observed_at_ms",
+      "credentials[].plan_tier_since_ms",
+      "credentials[].plan_tier_source",
+      "credentials[].provider",
+      "credentials[].provider_ids",
+      "credentials[].record_version",
+      "credentials[].refresh_adapter",
+      "credentials[].resource",
+      "credentials[].scopes",
+      "credentials[].serves",
+      "credentials[].signed_in_at_ms",
+      "credentials[].state",
+      "credentials[].token_ends_at_ms",
+      "credentials[].type",
+      "grant_tuples[].operation",
+      "grant_tuples[].selector",
+      "grant_tuples[].selector_kind",
+      "view"
+    ],
+    "left_out_because": {
+      "grants": "The length of `grant_tuples`, which this client shows."
+    }
+  },
+  "typescript": {
+    "shown": [
+      "credentials[].account_id",
+      "credentials[].auth_method",
+      "credentials[].categories",
+      "credentials[].charge_allowance.amount",
+      "credentials[].charge_allowance.unit",
+      "credentials[].charge_basis",
+      "credentials[].charge_basis_source",
+      "credentials[].condition.reason",
+      "credentials[].condition.since_ms",
+      "credentials[].email",
+      "credentials[].fusiform_provider_id",
+      "credentials[].github_app.app_id",
+      "credentials[].github_app.slug",
+      "credentials[].hosts",
+      "credentials[].id",
+      "credentials[].incarnation",
+      "credentials[].operations",
+      "credentials[].org_id",
+      "credentials[].org_name",
+      "credentials[].person_id",
+      "credentials[].plan_tier",
+      "credentials[].plan_tier_observed_at_ms",
+      "credentials[].plan_tier_since_ms",
+      "credentials[].plan_tier_source",
+      "credentials[].provider",
+      "credentials[].provider_ids",
+      "credentials[].record_version",
+      "credentials[].refresh_adapter",
+      "credentials[].resource",
+      "credentials[].scopes",
+      "credentials[].serves",
+      "credentials[].signed_in_at_ms",
+      "credentials[].state",
+      "credentials[].token_ends_at_ms",
+      "credentials[].type",
+      "grant_tuples[].operation",
+      "grant_tuples[].selector",
+      "grant_tuples[].selector_kind",
+      "grants",
+      "view"
+    ],
+    "left_out_because": {
+      "credentials[].github_app.agent": "This client names the App and nothing more. The Rust client also shows who created it.",
+      "credentials[].github_app.created_at_ms": "This client names the App and nothing more. The Rust client also shows who created it.",
+      "credentials[].github_app.created_by": "This client names the App and nothing more. The Rust client also shows who created it."
+    }
+  }
+}

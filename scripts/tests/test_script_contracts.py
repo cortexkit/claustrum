@@ -658,6 +658,24 @@ sys.exit(101)
                 patch.object(fast, 'output', side_effect=['Cargo.lock\0', '']):
             self.assertEqual(fast.scope('base', metadata)[0], sorted(names))
 
+    def test_fast_check_runs_the_pin_and_catalog_tests_for_a_new_provider_list(self):
+        from unittest.mock import patch
+        fast = module('fast-check')
+        names = ['claustrum-model', 'claustrum-providers', 'credentials-core', 'cortexkit-claustrum-client']
+        packages = [dict(id=name, name=name,
+                         manifest_path=str(self.root / 'crates' / name / 'Cargo.toml'))
+                    for name in names]
+        metadata = dict(packages=packages, workspace_members=names)
+        folder = 'crates/claustrum-model/data/fusiform/'
+        changed = [folder + 'VENDORED.md', folder + 'providers-v1.json']
+        for path in changed:
+            # The bytes that the release embeds must stay in the folder the selector knows.
+            self.assertTrue((ROOT / path).is_file(), path)
+        with patch.object(fast, 'ROOT', self.root), \
+                patch.object(fast, 'output', side_effect=['\0'.join(changed) + '\0', '']):
+            crates, _, _ = fast.scope('base', metadata)
+        self.assertEqual(crates, ['claustrum-model', 'claustrum-providers', 'credentials-core'])
+
     def test_release_starts_only_on_version_tags(self):
         # Sample tags (vault-access-approval-vectors-v1) also begin with "v"; a push of one
         # must not start a release. GitHub's tag filter treats [0-9] and * like fnmatch here.

@@ -707,7 +707,8 @@ async fn set_charge_basis_never_asks_the_phone() {
 async fn with_sync_off_only_a_change_that_travels_by_sync_is_refused() {
     use sync_fixture::{apply_copy, KEY_ID};
 
-    let off: [(&str, fn(&EncryptedStore)); 3] = [
+    type TurnOff = fn(&EncryptedStore);
+    let off: [(&str, TurnOff); 3] = [
         ("secrets_sync_off", |store| {
             store.record_secrets_sync(false).unwrap();
         }),

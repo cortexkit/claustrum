@@ -262,7 +262,7 @@ async fn no_other_card_asks_about_the_apps() {
     everyone_shows_sign_in(&story.t);
     let (_, card) = story.asked().await;
     assert!(!card_signs_in(&card));
-    let sudo = sudo_params(&fleet_agent_card_head("H", 1), "printf fixture");
+    let sudo = sudo_params(fleet_agent_card_head("H", 1), "printf fixture");
     serve(&story.t.f, "aft", "secret.use", &sudo, NOW);
     story.t.pass().await;
     assert_eq!(story.t.filings(), 2);

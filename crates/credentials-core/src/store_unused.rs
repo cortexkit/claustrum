@@ -142,6 +142,7 @@ fn own_settings(conn: &rusqlite::Connection) -> rusqlite::Result<bool> {
             (super::federation_store::LOGIN_SHARING_SETTING, "true") => true,
             // A note about the vault's own work at a start.
             (super::metadata::TOKEN_ENDS_FILLED_SETTING, _) => true,
+            (super::local_programs::OWN_COMPUTER, _) => true,
             (name, "true") => ACCESS_SWITCHES.iter().any(|(switch, _)| *switch == name),
             _ => false,
         };

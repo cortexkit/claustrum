@@ -144,6 +144,8 @@ fn omit_empty_prefix(fields: &mut serde_json::Map<String, Value>) {
 thread_local! {
     /// Makes this build read scopes as one from before ports and IP addresses did.
     pub(super) static WITHOUT_PORT_RULES: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Makes this build read items as one from before secrets for local programs synced.
+    pub(super) static WITHOUT_LOCAL_PROGRAMS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// Makes this build read values as one from before this (known) member did.
     pub(super) static UNREADABLE_MEMBER: std::cell::Cell<Option<&'static str>> = const { std::cell::Cell::new(None) };
 }
@@ -273,9 +275,18 @@ fn read_value(name: &ItemName, value: &Value) -> Option<SyncValue> {
         }
         Domain::Secret => {
             let fields = SecretFields::deserialize(value).ok()?;
-            if !matches!(fields.kind, "agent_api_key" | "site_login")
-                || agent_secret::validate_name(id).is_err()
-            {
+            #[cfg(test)]
+            if WITHOUT_LOCAL_PROGRAMS.get() && fields.kind == "local_program" {
+                return None;
+            }
+            // A secret for a local program is good on one computer only, so its name must
+            // say which. No other secret may look as if it belonged to one computer.
+            let name_fits = match fields.kind {
+                "local_program" => local_programs::split_address(id).is_some(),
+                "agent_api_key" | "site_login" => agent_secret::validate_name(id).is_ok(),
+                _ => false,
+            };
+            if !name_fits {
                 return None;
             }
             let frame = crate::secret::Secret::new(STANDARD.decode(fields.material).ok()?);
@@ -805,7 +816,7 @@ pub(in crate::store) fn own_box(conn: &Connection) -> rusqlite::Result<Option<St
     .map(Option::flatten)
 }
 
-fn backings(conn: &Connection) -> rusqlite::Result<BTreeMap<ItemName, String>> {
+pub(super) fn backings(conn: &Connection) -> rusqlite::Result<BTreeMap<ItemName, String>> {
     let mut stmt = conn.prepare("SELECT domain, name, item_id FROM sync_name_backing")?;
     let rows = stmt.query_map([], |r| {
         Ok((
@@ -850,46 +861,64 @@ pub(in crate::store) fn inventory_from_snapshot(
         let Some(backing) = backing.get(&name) else {
             continue;
         };
-        let blocks_person_change = refuse_person_change_on_conflict(&candidates);
-        let conflict = (has_different_values(&candidates)
-            && candidates.iter().any(|candidate| candidate.id == *backing))
-        .then(|| SyncConflict {
-            candidates: candidates
-                .iter()
-                .map(|candidate| SyncCandidate {
-                    in_use: candidate.id == *backing,
-                    item_id: candidate.id.clone(),
-                    version: candidate.version,
-                    owner: candidate.owner.to_owned(),
-                    created_at_ms: candidate.created_at_ms,
-                })
-                .collect(),
-        });
-        let mut items: Vec<_> = candidates
-            .into_iter()
-            .map(|candidate| SyncItem {
-                in_use: candidate.id == *backing,
-                item_id: candidate.id,
+        let update_needed = live.update_needed.contains(&name);
+        inventory.insert(name.id, row_inventory(candidates, backing, update_needed));
+    }
+    if domain == Domain::Secret {
+        // Callers look for the names of their rows. A row for a local program syncs under
+        // an address, and its plain name then has no items of its own.
+        for row in local_programs::rows(conn)? {
+            let Some(machine) = &row.computer else {
+                continue;
+            };
+            if let Some(items) = inventory.remove(&local_programs::address(&row.name, machine)) {
+                inventory.insert(row.name, items);
+            }
+        }
+    }
+    Ok(inventory)
+}
+
+/// What a listing shows about the live items of one name, of which `backing` is in use.
+pub(super) fn row_inventory(
+    candidates: Vec<Candidate<'_>>,
+    backing: &str,
+    update_needed: bool,
+) -> SyncRowInventory {
+    let blocks_person_change = refuse_person_change_on_conflict(&candidates);
+    let conflict = (has_different_values(&candidates)
+        && candidates.iter().any(|candidate| candidate.id == backing))
+    .then(|| SyncConflict {
+        candidates: candidates
+            .iter()
+            .map(|candidate| SyncCandidate {
+                in_use: candidate.id == backing,
+                item_id: candidate.id.clone(),
                 version: candidate.version,
                 owner: candidate.owner.to_owned(),
                 created_at_ms: candidate.created_at_ms,
             })
-            .collect();
-        items.sort_unstable_by(|a, b| a.item_id.cmp(&b.item_id));
-        let update_needed = live.update_needed.contains(&name);
-        inventory.insert(
-            name.id,
-            SyncRowInventory {
-                live: SyncInventory {
-                    items,
-                    update_needed,
-                },
-                conflict,
-                blocks_person_change,
-            },
-        );
+            .collect(),
+    });
+    let mut items: Vec<_> = candidates
+        .into_iter()
+        .map(|candidate| SyncItem {
+            in_use: candidate.id == backing,
+            item_id: candidate.id,
+            version: candidate.version,
+            owner: candidate.owner.to_owned(),
+            created_at_ms: candidate.created_at_ms,
+        })
+        .collect();
+    items.sort_unstable_by(|a, b| a.item_id.cmp(&b.item_id));
+    SyncRowInventory {
+        live: SyncInventory {
+            items,
+            update_needed,
+        },
+        conflict,
+        blocks_person_change,
     }
-    Ok(inventory)
 }
 
 /// What keeping a name on this computer only does on the person's other computers.
@@ -1266,14 +1295,10 @@ impl EncryptedStore {
         conn: &Connection,
         name: SyncName<'_>,
     ) -> rusqlite::Result<bool> {
-        let (domain, id) = name.parts();
-        let item_name = ItemName {
-            domain: Domain::from_db(domain)?,
-            id: id.into(),
-        };
+        let item_name = ItemName::of(conn, name)?;
         let retained = apply::load_retained(conn, &self.key)?;
         let live = read_live(conn, &self.key, "", &retained)?;
-        let current = sync_local::row_value(conn, &self.key, name)?;
+        let current = sync_local::row_value(conn, &self.key, item_name.as_name())?;
         Ok(live
             .by_name
             .get(&item_name)
@@ -1289,6 +1314,8 @@ impl EncryptedStore {
         name: SyncName<'_>,
         expected: Option<&[SyncResolveCandidate]>,
     ) -> rusqlite::Result<Result<(), StoreOpError>> {
+        let name = ItemName::of(tx, name)?;
+        let name = name.as_name();
         self.review_person_sync_change(tx, name, expected, true, |candidates, differ| {
             if differ {
                 rebuild_live_peer_refs(tx, name, [])
@@ -1312,11 +1339,7 @@ impl EncryptedStore {
         let Some(own_box) = own_box(conn)? else {
             return Ok(false);
         };
-        let (domain, id) = name.parts();
-        let item_name = ItemName {
-            domain: Domain::from_db(domain)?,
-            id: id.into(),
-        };
+        let item_name = ItemName::of(conn, name)?;
         let retained = apply::load_retained(conn, &self.key)?;
         let live = read_live(conn, &self.key, &own_box, &retained)?;
         if !live.needs_update(&item_name)
@@ -1328,7 +1351,7 @@ impl EncryptedStore {
             return Ok(false);
         }
         Ok(!matches!(
-            sync_local::row_value(conn, &self.key, name)?,
+            sync_local::row_value(conn, &self.key, item_name.as_name())?,
             sync_local::RowValue::Ineligible
         ))
     }
@@ -1339,6 +1362,8 @@ impl EncryptedStore {
         name: SyncName<'_>,
         expected: Option<&[SyncResolveCandidate]>,
     ) -> rusqlite::Result<Result<(), StoreOpError>> {
+        let name = ItemName::of(tx, name)?;
+        let name = name.as_name();
         self.review_person_sync_change(tx, name, expected, false, |candidates, _| {
             rebuild_live_peer_refs(tx, name, live_peers(candidates))
         })
@@ -1365,11 +1390,8 @@ impl EncryptedStore {
         let Some(own_box) = own_box(tx)? else {
             return Ok(unsynced());
         };
-        let (domain, id) = name.parts();
-        let item_name = ItemName {
-            domain: Domain::from_db(domain)?,
-            id: id.into(),
-        };
+        let item_name = ItemName::of(tx, name)?;
+        let name = item_name.as_name();
         let retained = apply::load_retained(tx, &self.key)?;
         let live = read_live(tx, &self.key, &own_box, &retained)?;
         if live.needs_update(&item_name) && self.row_syncs(tx, name)? {
@@ -1419,8 +1441,9 @@ impl EncryptedStore {
         conn: &Connection,
         name: SyncName<'_>,
     ) -> rusqlite::Result<bool> {
+        let name = ItemName::of(conn, name)?;
         Ok(!matches!(
-            sync_local::row_value(conn, &self.key, name)?,
+            sync_local::row_value(conn, &self.key, name.as_name())?,
             sync_local::RowValue::Ineligible
         ))
     }
@@ -1434,11 +1457,7 @@ impl EncryptedStore {
         if !sync_schema_present(conn)? || recorded_waiting(conn)?.is_empty() {
             return Ok(false);
         }
-        let (domain, id) = name.parts();
-        let item_name = ItemName {
-            domain: Domain::from_db(domain)?,
-            id: id.into(),
-        };
+        let item_name = ItemName::of(conn, name)?;
         let retained = apply::load_retained(conn, &self.key)?;
         Ok(read_live(conn, &self.key, "", &retained)?.needs_update(&item_name))
     }
@@ -1466,6 +1485,8 @@ impl EncryptedStore {
         conn: &Connection,
         name: SyncName<'_>,
     ) -> rusqlite::Result<Result<(), StoreOpError>> {
+        let name = ItemName::of(conn, name)?;
+        let name = name.as_name();
         let refused = self.sync_update_needed(conn, name)?
             && !matches!(
                 sync_local::row_value(conn, &self.key, name)?,
@@ -1725,7 +1746,10 @@ impl EncryptedStore {
                     }
                     credentials::remove_credential_rows_tx(self, tx, id)?.is_some()
                 }
-                Domain::Secret => delete_secret_tx(self, tx, id, apply.now)?,
+                Domain::Secret => match local_programs::row_name(tx, id)? {
+                    Some(row) => delete_secret_tx(self, tx, row, apply.now)?,
+                    None => false,
+                },
             };
             let sync_name = name.as_name();
             let (domain, id) = sync_name.parts();
@@ -1753,10 +1777,18 @@ impl EncryptedStore {
                     .is_some_and(|old| old.equal_group(&winner.value))
                 {
                     false
-                } else {
-                    delete_secret_tx(self, tx, id, apply.now)?;
-                    self.sync_create_secret_tx(tx, id, scope, material, apply.now)?;
+                } else if let Some(row) = local_programs::row_name(tx, id)? {
+                    delete_secret_tx(self, tx, row, apply.now)?;
+                    let incarnation =
+                        self.sync_create_secret_tx(tx, row, scope, material, apply.now)?;
+                    if let Some((_, machine)) = local_programs::split_address(id) {
+                        local_programs::bind_row_tx(tx, &incarnation, machine)?;
+                    }
                     true
+                } else {
+                    // Another computer's secret for a local program gets no row, so nothing
+                    // here can use it. It is listed from its item.
+                    false
                 }
             }
             // Never a candidate, so it can't be the one served.
@@ -1806,7 +1838,7 @@ impl EncryptedStore {
         scope: &SecretScope,
         material: &SecretMaterial,
         now: i64,
-    ) -> rusqlite::Result<()> {
+    ) -> rusqlite::Result<String> {
         let incarnation = mint_sync_id()?;
         let blob = agent_secret::seal(&self.key, &incarnation, name, scope, material)
             .map_err(|_| rusqlite_err("sync secret seal failed"))?;
@@ -1819,7 +1851,7 @@ impl EncryptedStore {
              record_version, key_id, envelope, created_at_ms, scope_json) VALUES (?1, ?2, ?3, 'active', ?4, ?5, ?6, ?7, 1, ?8, ?9, ?10, ?11)",
             params![name, scope.kind(), incarnation, host, prefix, location, origin, self.key_id.to_hex(), blob, now, scope_json],
         )?;
-        Ok(())
+        Ok(incarnation)
     }
 
     fn sync_credential_tx(

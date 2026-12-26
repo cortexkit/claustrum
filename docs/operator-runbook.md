@@ -2640,7 +2640,7 @@ remain visible in history and can still be verified; no new rows use this value.
 | `secret_phone_replace` | A paired desktop, or a phone whose Connected Devices row says `attested_by: "android_key"`, replaces keys after proof moves to a new approval key; target `secret-phone\|<fp>`, payload fields: pairing id, old approval public key, new deposit public key, new approval public key. |
 | `secret_store` | Phone or operator stores a secret; target `secret\|<name>`, payload fields: kind, incarnation, sealed scope fields, and the deposit id for a phone deposit. The operator's `ck auth secret put` payload omits the deposit id, because there is none. |
 | `secret_grant_create` | Phone approves a grant; target `secret\|<name>`, payload hash is the SHA-256 of the exact accepted envelope bytes. |
-| `secret_delete` | Phone or operator deletes a secret; target `secret\|<name>`, payload hash is the phone envelope SHA-256, or framed incarnation and request id for the operator. |
+| `secret_delete` | Phone or operator deletes a secret; target `secret\|<name>`, payload hash is the phone envelope SHA-256, or framed incarnation and request id for the operator. For another computer's sudo password the target is `secret\|<name>@<machine id>` and the payload fields are kind, machine id and request id. |
 | `secret_grant_revoke` | Phone, Cingulate or operator removes a grant; target `secret\|<name>`, payload fields: grant id, incarnation. |
 | `secret_grant_expire` | Vault sweeps an expired Fonso grant on an admitted Fonso use or a phone list, not on a flow release. Expired grants are never usable. Target `secret\|<name>`, payload fields: grant id, incarnation, expiry as u64 LE. |
 | `secret_first_release` | Sender module first exercises a grant; target `secret\|<name>`, payload fields: grant id, incarnation. The grant's `first_released` marker, not prunable diagnostics, deduplicates this transition. |
@@ -3691,7 +3691,8 @@ and deletes the key from your other computers (confirm at Careful and Locked). I
 computers have different values for it, each of the others keeps its own instead.
 For an agent secret, run `ck auth secret this-computer-only --name <name>`; it
 keeps the secret there and deletes it, with its grants and pending requests,
-from your other computers. `--off` lets either sync again.
+from your other computers. `--off` lets either sync again. Mark a sudo password on the
+computer where it was saved; [no other computer can use it](vault-sync-runbook.md#set-up-sync-and-check-it).
 
 #### Keep this computer's vault separate
 

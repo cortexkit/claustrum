@@ -96,14 +96,8 @@ impl EncryptedStore {
             .validated_name()
             .ok_or_else(SyncResolve::invalid_params)?;
         let (_, id) = name.parts();
-        let name = ItemName {
-            domain: match name {
-                SyncName::Credential(_) => apply::Domain::Credential,
-                SyncName::Secret(_) => apply::Domain::Secret,
-            },
-            id: id.into(),
-        };
         let changed = self.fenced_write_or_rollback(|tx| {
+            let name = ItemName::of(tx, name)?;
             let Some(own_box) = live::own_box(tx)? else {
                 return Ok(Err(StoreOpError::NotFound));
             };
@@ -183,7 +177,7 @@ impl EncryptedStore {
             )?;
             Ok(Ok(changed))
         })??;
-        if changed && name.domain == apply::Domain::Credential {
+        if changed && matches!(name, SyncName::Credential(_)) {
             self.prune_token_key_runtime(id);
         }
         Ok(())

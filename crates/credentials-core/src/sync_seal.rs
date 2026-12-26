@@ -159,6 +159,10 @@ pub const ACCOUNT_ID_CAPABILITY: &str = "sync-account-id/v1";
 /// list for one item.
 pub const SYNC_ITEM_HOLD_CAPABILITY: &str = "sync-item-hold/v1";
 
+/// The vault reads a synced secret for a local program, whose name carries the computer that
+/// it belongs to, and lets only that computer use it.
+pub const LOCAL_PROGRAM_CAPABILITY: &str = "sync-local-program/v1";
+
 /// Body of a features entry: what this vault can read in the others' lists.
 ///
 /// It is an entry of its own because vaults from before it refuse unknown members in a key
@@ -183,6 +187,7 @@ impl FeaturesEntry {
                 crate::agent_secret::PORT_RULE_CAPABILITY.into(),
                 ACCOUNT_ID_CAPABILITY.into(),
                 SYNC_ITEM_HOLD_CAPABILITY.into(),
+                LOCAL_PROGRAM_CAPABILITY.into(),
             ],
         }
     }

@@ -1,6 +1,6 @@
 //! Project local rows into sealed sync items, in the same transaction as the write.
 
-use super::sync::MAX_ITEM_VERSION;
+use super::sync::{SyncItemName, MAX_ITEM_VERSION};
 use super::*;
 use crate::agent_secret::{self, SecretScope};
 use base64::{engine::general_purpose::STANDARD, Engine as _};
@@ -19,8 +19,9 @@ pub(super) enum RowValue {
 
 /// A pre-write snapshot. Comparing two row projections (not two record envelopes)
 /// also detects a no-op on a peer-backed row without taking ownership of it.
-pub(super) struct LocalSyncWrite<'a> {
-    name: SyncName<'a>,
+pub(super) struct LocalSyncWrite {
+    /// Taken before the write, because the row that a delete removes decides it.
+    name: SyncItemName,
     before: Option<RowValue>,
     /// The row was marked for this computer only before the write.
     marked: bool,
@@ -176,7 +177,11 @@ fn credential_value(conn: &Connection, key: &MasterKey, id: &str) -> rusqlite::R
     )
 }
 
-fn secret_value(conn: &Connection, key: &MasterKey, name: &str) -> rusqlite::Result<RowValue> {
+fn secret_value(conn: &Connection, key: &MasterKey, id: &str) -> rusqlite::Result<RowValue> {
+    let Some(name) = local_programs::row_name(conn, id)? else {
+        return Ok(RowValue::Missing);
+    };
+    let machine = local_programs::split_address(id).map(|(_, machine)| machine);
     let row = conn.query_row(
         "SELECT kind, incarnation, state, envelope, created_at_ms, host, path_prefix, location, origin, scope_json
          FROM agent_secrets WHERE name = ?1",
@@ -201,7 +206,17 @@ fn secret_value(conn: &Connection, key: &MasterKey, name: &str) -> rusqlite::Res
     else {
         return Ok(RowValue::Missing);
     };
-    if kind == "local_program" || this_computer_only::secret_marked(conn, name)? {
+    // A secret for a local program syncs only under the address of its own computer. Any
+    // other row under the name stands in the way of the item and is left alone.
+    let row_machine = if kind == "local_program" {
+        match local_programs::row_computers(conn)?.remove(&incarnation) {
+            Some(machine) => Some(machine),
+            None => return Ok(RowValue::Ineligible),
+        }
+    } else {
+        None
+    };
+    if row_machine.as_deref() != machine || this_computer_only::secret_marked(conn, name)? {
         return Ok(RowValue::Ineligible);
     }
     if state != "active" {
@@ -258,17 +273,18 @@ impl EncryptedStore {
         Ok(())
     }
 
-    pub(super) fn sync_local_before_tx<'a>(
+    pub(super) fn sync_local_before_tx(
         &self,
         tx: &Transaction<'_>,
-        name: SyncName<'a>,
-    ) -> rusqlite::Result<LocalSyncWrite<'a>> {
+        name: SyncName<'_>,
+    ) -> rusqlite::Result<LocalSyncWrite> {
+        let name = SyncItemName::of(tx, name)?;
         let before = if sync_seeded_tx(tx)? {
-            Some(row_value(tx, &self.key, name)?)
+            Some(row_value(tx, &self.key, name.as_name())?)
         } else {
             None
         };
-        let marked = before.is_some() && name_marked(tx, name)?;
+        let marked = before.is_some() && name_marked(tx, name.as_name())?;
         Ok(LocalSyncWrite {
             name,
             before,
@@ -286,7 +302,7 @@ impl EncryptedStore {
         self.sync_local_finish_tx(
             tx,
             LocalSyncWrite {
-                name,
+                name: SyncItemName::of(tx, name)?,
                 before: sync_seeded_tx(tx)?.then_some(RowValue::Missing),
                 marked: false,
             },
@@ -296,24 +312,26 @@ impl EncryptedStore {
     pub(super) fn sync_local_finish_tx(
         &self,
         tx: &Transaction<'_>,
-        write: LocalSyncWrite<'_>,
+        write: LocalSyncWrite,
     ) -> rusqlite::Result<()> {
         let Some(before) = write.before else {
             return Ok(());
         };
-        let after = row_value(tx, &self.key, write.name)?;
-        if let SyncName::Credential(id) = write.name {
+        let name = write.name.as_name();
+        let after = row_value(tx, &self.key, name)?;
+        if let SyncName::Credential(id) = name {
             if !matches!(after, RowValue::Missing) {
                 sync::forget_switched_off_tx(tx, id)?;
             }
         }
-        if write.marked && !name_marked(tx, write.name)? {
+        if write.marked && !name_marked(tx, name)? {
             // The other computers' items of this name were ignored while the mark
             // stood, and nothing of them was kept here.
             sync::request_reread_tx(tx)?;
         }
         if matches!(before, RowValue::Ineligible) && matches!(after, RowValue::Missing) {
-            return self.sync_uncover_collision_tx(tx, write.name);
+            self.sync_uncover_collision_tx(tx, name)?;
+            return self.uncover_other_kind_tx(tx, &write.name);
         }
         let next = match (&before, &after) {
             (RowValue::Eligible { bytes: old, .. }, RowValue::Eligible { bytes: new, .. })
@@ -328,18 +346,47 @@ impl EncryptedStore {
             ) => None,
             _ => return Ok(()),
         };
-        if self.sync_update_needed(tx, write.name)? {
+        if self.sync_update_needed(tx, name)? {
             // Whatever way the write came, it must not replace what this build can't read.
             return Err(rusqlite_err(SYNC_UPDATE_NEEDED));
         }
-        local_change_tx(tx, &self.key, write.name, &before, next)
+        local_change_tx(tx, &self.key, name, &before, next)?;
+        if matches!(after, RowValue::Missing) {
+            self.uncover_other_kind_tx(tx, &write.name)?;
+        }
+        Ok(())
+    }
+
+    /// A row holds its name in `agent_secrets` for both synced ids of that name: the plain
+    /// one and the address of this computer. Once the row is gone, the other one can come.
+    fn uncover_other_kind_tx(
+        &self,
+        tx: &Transaction<'_>,
+        name: &SyncItemName,
+    ) -> rusqlite::Result<()> {
+        let SyncName::Secret(id) = name.as_name() else {
+            return Ok(());
+        };
+        if let Some((plain, _)) = local_programs::split_address(id) {
+            return self.sync_uncover_collision_tx(tx, SyncName::Secret(plain));
+        }
+        match local_programs::own_computer(tx)? {
+            Some(machine) => {
+                let address = local_programs::address(id, &machine);
+                self.sync_uncover_collision_tx(tx, SyncName::Secret(&address))
+            }
+            None => Ok(()),
+        }
     }
 }
 
 fn name_marked(conn: &Connection, name: SyncName<'_>) -> rusqlite::Result<bool> {
     match name {
         SyncName::Credential(id) => this_computer_only::marked(conn, id),
-        SyncName::Secret(name) => this_computer_only::secret_marked(conn, name),
+        SyncName::Secret(id) => match local_programs::row_name(conn, id)? {
+            Some(name) => this_computer_only::secret_marked(conn, name),
+            None => Ok(false),
+        },
     }
 }
 
@@ -370,11 +417,15 @@ fn seed_tx(tx: &Transaction<'_>, key: &MasterKey) -> rusqlite::Result<()> {
         let rows = stmt.query_map([], |r| r.get::<_, String>(0))?;
         for id in rows {
             let id = id?;
-            let name = if credentials {
-                SyncName::Credential(&id)
-            } else {
-                SyncName::Secret(&id)
-            };
+            let name = SyncItemName::of(
+                tx,
+                if credentials {
+                    SyncName::Credential(&id)
+                } else {
+                    SyncName::Secret(&id)
+                },
+            )?;
+            let name = name.as_name();
             if let RowValue::Eligible {
                 bytes,
                 created_at_ms,
@@ -1249,6 +1300,8 @@ pub(super) mod tests {
         assert_eq!(count(&store, "sync_owned_items"), 0);
     }
 
+    /// This vault doesn't know its computer yet, so the secret for a local program has no
+    /// name to sync under, and never one that could reach the retired item.
     #[test]
     fn operator_delete_then_put_as_local_program_retires_but_does_not_republish() {
         use base64::engine::general_purpose::URL_SAFE_NO_PAD;
@@ -1299,5 +1352,6 @@ pub(super) mod tests {
         store.secret_put_audited(&put, "operator:test").unwrap();
         assert_eq!(count(&store, "agent_secrets"), 1);
         assert!(item_meta(&store, name).is_none());
+        assert_eq!(count(&store, "sync_owned_items"), 0);
     }
 }

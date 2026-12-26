@@ -69,9 +69,22 @@ impl LocalOnly {
 }
 
 pub(super) fn local_only(conn: &Connection) -> rusqlite::Result<LocalOnly> {
+    let mut secrets = secret_names(conn)?;
+    if !secrets.is_empty() {
+        // A marked secret for a local program keeps back its own address only. A secret of
+        // that name on another computer is another secret.
+        for row in local_programs::rows(conn)? {
+            if secrets.remove(&row.name) {
+                secrets.extend(
+                    row.computer
+                        .map(|machine| local_programs::address(&row.name, &machine)),
+                );
+            }
+        }
+    }
     Ok(LocalOnly {
         credentials: ids(conn)?,
-        secrets: secret_names(conn)?,
+        secrets,
     })
 }
 
@@ -130,11 +143,13 @@ pub(super) fn target(
     Ok(Ok(marked(conn, id)?))
 }
 
-/// The secret counterpart of [`target`]. Local-program secrets never sync, so the mark
-/// does not apply to them; neither does it to a corrupt row, whose value cannot be
-/// compared with the copies on other computers.
+/// The secret counterpart of [`target`]. The mark does not apply to a corrupt row, whose
+/// value cannot be compared with the copies on other computers. Nor does it apply to a
+/// secret for a local program that belongs to another computer, because it would then be
+/// kept only where nothing can use it, or that names no computer yet and so never syncs.
 fn secret_target(
     conn: &Connection,
+    key: &MasterKey,
     name: &str,
     incarnation: Option<&str>,
 ) -> rusqlite::Result<Result<bool, StoreOpError>> {
@@ -152,15 +167,35 @@ fn secret_target(
         )
         .optional()?;
     let Some((kind, current, state)) = row else {
-        return Ok(Err(StoreOpError::NotFound));
+        let elsewhere = sync::elsewhere_named(conn, key, name)?;
+        return Ok(Err(match elsewhere {
+            Some(machine) => mark_elsewhere(conn, &machine)?,
+            None => StoreOpError::NotFound,
+        }));
     };
     if incarnation.is_some_and(|expected| expected != current) {
         return Ok(Err(StoreOpError::NotFound));
     }
-    if kind == "local_program" || state != "active" {
+    if state != "active" {
         return Ok(Err(StoreOpError::ThisComputerOnlyNotApplicable));
     }
+    if kind == "local_program" {
+        let Some(machine) = local_programs::row_computers(conn)?.remove(&current) else {
+            return Ok(Err(StoreOpError::ThisComputerOnlyNotApplicable));
+        };
+        if !local_programs::usable_here(conn, &current)? {
+            return Ok(Err(mark_elsewhere(conn, &machine)?));
+        }
+    }
     Ok(Ok(secret_marked(conn, name)?))
+}
+
+fn mark_elsewhere(conn: &Connection, machine: &str) -> rusqlite::Result<StoreOpError> {
+    let member = local_programs::member_id(conn, machine)?;
+    let computer = shared_copies::computer_names_conn(conn)?
+        .remove(&member)
+        .unwrap_or_else(|| format!("the computer {member}"));
+    Ok(StoreOpError::ThisComputerOnlyElsewhere { computer })
 }
 
 /// The row a change of the mark was reviewed against. The default checks nothing.
@@ -187,7 +222,7 @@ fn name_target(
     }
     match name {
         SyncName::Credential(id) => target(conn, key, id, row.incarnation),
-        SyncName::Secret(name) => secret_target(conn, name, row.incarnation),
+        SyncName::Secret(name) => secret_target(conn, key, name, row.incarnation),
     }
 }
 
@@ -492,7 +527,7 @@ impl EncryptedStore {
         incarnation: Option<&str>,
     ) -> Result<bool, StoreOpError> {
         self.store
-            .with_read(|conn| secret_target(conn, name, incarnation))?
+            .with_read(|conn| secret_target(conn, &self.key, name, incarnation))?
     }
 
     /// `admin.secret_set_this_computer_only`: setting the mark keeps the secret here

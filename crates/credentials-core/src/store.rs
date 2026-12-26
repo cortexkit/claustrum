@@ -73,12 +73,12 @@ mod migrations;
 #[path = "store_sync.rs"]
 mod sync;
 pub use sync::{
-    present_sync_items, valid_sync_items, KeepHereReach, ReservedSyncWrite, SyncAbandonOutcome,
-    SyncAbandonPeer, SyncApplyOutcome, SyncCandidate, SyncConflict, SyncFeedback, SyncHeldRow,
-    SyncInventory, SyncItem, SyncOff, SyncPeerStatus, SyncReadContext, SyncRejection,
-    SyncRemovalTarget, SyncResolve, SyncResolveCandidate, SyncRestoreFeedback, SyncRestoreOutcome,
-    SyncRowInventory, SyncStatus, SyncTransportCondition, SyncWrite, SyncWriteTarget,
-    SYNC_HANDOVER_UNAVAILABLE,
+    present_sync_items, valid_sync_items, KeepHereReach, OtherComputerSecret, ReservedSyncWrite,
+    SyncAbandonOutcome, SyncAbandonPeer, SyncApplyOutcome, SyncCandidate, SyncConflict,
+    SyncFeedback, SyncHeldRow, SyncInventory, SyncItem, SyncOff, SyncPeerStatus, SyncReadContext,
+    SyncRejection, SyncRemovalTarget, SyncResolve, SyncResolveCandidate, SyncRestoreFeedback,
+    SyncRestoreOutcome, SyncRowInventory, SyncStatus, SyncTransportCondition, SyncWrite,
+    SyncWriteTarget, SYNC_HANDOVER_UNAVAILABLE,
 };
 #[path = "store_sync_local.rs"]
 mod sync_local;
@@ -154,6 +154,8 @@ pub use login_moves::{
     LoginMoveState, LoginMoveTake, MovedFromHere, NewLoginMove, PastHome, PastHomes,
     LOGIN_MOVE_BODY_VERSION, MAX_PAST_HOMES,
 };
+#[path = "store_local_programs.rs"]
+mod local_programs;
 #[cfg(test)]
 #[path = "store_login_moves_tests.rs"]
 mod login_moves_tests;
@@ -1079,6 +1081,11 @@ pub enum StoreOpError {
     ThisComputerOnlySynced,
     ThisComputerOnlyBusy,
     ThisComputerOnlyNotApplicable,
+    /// The mark was asked for on a secret for a local program that belongs to another
+    /// computer. `computer` is what the person called that computer, or its id.
+    ThisComputerOnlyElsewhere {
+        computer: String,
+    },
     SigningKeyNotFound,
     NotSigningKey,
     /// The record or its provider does not admit the reported condition.
@@ -1292,6 +1299,11 @@ pub enum StoreOpError {
     Store(String),
 }
 
+/// What a person reads who marks the secret of another computer "this computer only".
+pub fn mark_there(computer: &str) -> String {
+    format!("This secret works only on {computer}. Set \"this computer only\" there.")
+}
+
 enum IdentityPolicyOverwriteOutcome {
     NotFound,
     GatewayFixedKind,
@@ -1365,6 +1377,7 @@ impl std::fmt::Display for StoreOpError {
             StoreOpError::ThisComputerOnlySynced => f.write_str("this_computer_only_synced/permanent: this vault may already have published this credential"),
             StoreOpError::ThisComputerOnlyBusy => f.write_str("this_computer_only_busy/transient: a send is in flight, try again shortly"),
             StoreOpError::ThisComputerOnlyNotApplicable => f.write_str("this_computer_only_not_applicable/permanent: this credential is not eligible for sync"),
+            StoreOpError::ThisComputerOnlyElsewhere { computer } => write!(f, "this_computer_only_not_applicable/permanent: {}", mark_there(computer)),
             StoreOpError::ConditionNotAdmitted => f.write_str("condition not admitted"),
             StoreOpError::ConditionStatusRefused => f.write_str("condition provider status refused"),
             StoreOpError::ConditionLinkRefused => f.write_str("condition action link refused"),
@@ -1526,7 +1539,9 @@ impl StoreOpError {
             Self::SyncConflictUnresolved { .. } => Some("sync_conflict_unresolved"),
             Self::ThisComputerOnlySynced => Some("this_computer_only_synced"),
             Self::ThisComputerOnlyBusy => Some("this_computer_only_busy"),
-            Self::ThisComputerOnlyNotApplicable => Some("this_computer_only_not_applicable"),
+            Self::ThisComputerOnlyNotApplicable | Self::ThisComputerOnlyElsewhere { .. } => {
+                Some("this_computer_only_not_applicable")
+            }
             StoreOpError::ModuleSecret(error) => Some(error.code()),
             StoreOpError::InvalidAgentSsh | StoreOpError::GrantIdAmbiguous => {
                 Some("invalid_params")

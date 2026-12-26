@@ -754,6 +754,14 @@ pub enum AdminOpBody {
     SecretDelete {
         v: u32,
         name: String,
+        /// Delete the secret for a local program that belongs to this other computer, as a
+        /// listing's `computer` names it, instead of this vault's own secret of the name.
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "present_string"
+        )]
+        computer: Option<String>,
         #[serde(
             default,
             skip_serializing_if = "Option::is_none",
@@ -1433,10 +1441,13 @@ impl std::fmt::Debug for AdminOpBody {
                 .field("from", from)
                 .field("to", to)
                 .finish(),
-            AdminOpBody::SecretDelete { v, name, .. } => f
+            AdminOpBody::SecretDelete {
+                v, name, computer, ..
+            } => f
                 .debug_struct("SecretDelete")
                 .field("v", v)
                 .field("name", name)
+                .field("computer", computer)
                 .finish(),
             AdminOpBody::SecretRevokeGrant { v, grant_id } => f
                 .debug_struct("SecretRevokeGrant")
@@ -2475,7 +2486,12 @@ impl AdminOpBody {
                 items,
                 ..
             }
-            | SecretDelete { name, items, .. } => Some(("secret", name, items)),
+            | SecretDelete {
+                name,
+                items,
+                computer: None,
+                ..
+            } => Some(("secret", name, items)),
             _ => None,
         }
     }
@@ -2534,6 +2550,17 @@ impl AdminOpBody {
             | SecretDelete { items, .. } => items.as_deref(),
             _ => None,
         };
+        if let SecretDelete {
+            computer: Some(computer),
+            ..
+        } = self
+        {
+            if !crate::federation::valid_member_id(computer) {
+                return Err(StoreOpError::Encode(
+                    "invalid_params: invalid computer".into(),
+                ));
+            }
+        }
         if items.is_some_and(|items| !crate::store::valid_sync_items(items)) {
             return Err(StoreOpError::Encode(
                 "invalid_params: invalid sync items".into(),
@@ -3552,6 +3579,12 @@ fn apply_op(
             )?;
             Ok(serde_json::json!({"this_computer_only": this_computer_only}))
         }
+        AdminOpBody::SecretDelete {
+            name,
+            computer: Some(computer),
+            items,
+            ..
+        } => store.delete_other_computers_secret(&name, &computer, items.as_deref(), actor),
         AdminOpBody::SecretDelete { name, items, .. } => store.secret_operator_delete_reviewed(
             &name,
             actor,
@@ -5186,6 +5219,7 @@ mod admin_schema_v2_tests {
                 "SecretDelete",
                 AdminOpBody::SecretDelete {
                     items: None,
+                    computer: None,
                     v: v2,
                     name: "key".into(),
                 },

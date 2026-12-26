@@ -453,7 +453,7 @@ impl EncryptedStore {
                 return Ok(refusal);
             }
             let mut reply = self.secret_list_tx(tx, clock(), page)?;
-            self.attach_secret_sync(tx, &mut reply)?;
+            self.attach_secret_sync(tx, page, &mut reply)?;
             Ok(Ok(reply))
         })
         .map_err(|_| SecretError::StoreError)?
@@ -499,10 +499,12 @@ impl EncryptedStore {
 
     /// Add `sync`, and `sync_conflict` while the values differ, to each listed secret that
     /// has live sync items. A caller that can change a synced secret sends the listed set
-    /// back as the versions the person reviewed.
+    /// back as the versions the person reviewed. Also list the secrets for local programs
+    /// that belong to other computers.
     fn attach_secret_sync(
         &self,
         tx: &rusqlite::Transaction<'_>,
+        page: FleetPageInputs<'_>,
         reply: &mut Value,
     ) -> rusqlite::Result<()> {
         let mut inventory =
@@ -514,6 +516,12 @@ impl EncryptedStore {
                     row["sync_conflict"] = json!(conflict);
                 }
             }
+        }
+        let elsewhere = sync::elsewhere_from_snapshot(tx, &self.key)?;
+        if !elsewhere.is_empty() {
+            let listed = reply["other_computers"].take();
+            reply["other_computers"] =
+                fleet_listing::with_other_computers_secrets(listed, elsewhere, page);
         }
         Ok(())
     }
@@ -776,7 +784,7 @@ impl EncryptedStore {
                     // Only a phone can change a synced secret on this route; a paired
                     // desktop app's reply stays without the set.
                     if device.class == ApproverClass::Phone {
-                        self.attach_secret_sync(tx, &mut reply)?;
+                        self.attach_secret_sync(tx, page, &mut reply)?;
                     }
                     Ok(Ok(reply))
                 }
@@ -952,6 +960,9 @@ impl EncryptedStore {
         let (host, prefix, location, origin) = columns(&scope);
         tx.execute("INSERT INTO agent_secrets (name,kind,incarnation,state,host,path_prefix,location,origin,record_version,key_id,envelope,created_at_ms,scope_json) VALUES (?1,?2,?3,'active',?4,?5,?6,?7,1,?8,?9,?10,?11)",
             rusqlite::params![d.name,scope.kind(),incarnation,host,prefix,location,origin,self.key_id.to_hex(),blob,now,scope_json])?;
+        if matches!(scope, SecretScope::LocalProgram { .. }) {
+            local_programs::bind_new_row_tx(tx, &incarnation)?;
+        }
         self.sync_local_create_tx(tx, SyncName::Secret(&d.name))?;
         tx.execute("INSERT INTO secret_deposit_tombstones (deposit_id,digest,member_id,incarnation) VALUES (?1,?2,?3,?4)", rusqlite::params![d.deposit_id,digest,member,incarnation])?;
         let mut fields = vec![scope.kind().as_bytes(), incarnation.as_bytes()];
@@ -1184,6 +1195,12 @@ fn listed_agent_grant(r: &rusqlite::Row<'_>) -> rusqlite::Result<Value> {
 /// state and its scope fields), ordered by name.
 fn secret_rows(tx: &rusqlite::Transaction<'_>) -> rusqlite::Result<Vec<Value>> {
     let local_only = super::this_computer_only::secret_names(tx)?;
+    let mut moved = BTreeSet::new();
+    for row in local_programs::rows(tx)? {
+        if !local_programs::usable_here(tx, &row.incarnation)? {
+            moved.insert(row.incarnation);
+        }
+    }
     let mut stmt = tx.prepare("SELECT name,kind,incarnation,state,host,path_prefix,location,origin,scope_json FROM agent_secrets ORDER BY name")?;
     let secrets = stmt.query_map([], |r| {
         let mut value = json!({"name":r.get::<_,String>(0)?,"kind":r.get::<_,String>(1)?,"incarnation":r.get::<_,String>(2)?,"state":r.get::<_,String>(3)?});
@@ -1204,6 +1221,10 @@ fn secret_rows(tx: &rusqlite::Transaction<'_>) -> rusqlite::Result<Vec<Value>> {
         if refused {
             value["state"] = json!("corrupt");
             value["unusable_reason"] = json!("address_refused");
+        }
+        if value["incarnation"].as_str().is_some_and(|id| moved.contains(id)) {
+            value["state"] = json!("corrupt");
+            value["unusable_reason"] = json!("other_computer");
         }
         match scope {
             Err(_) if scope_json.is_some() && !refused => {

@@ -967,6 +967,7 @@ async fn a_remote_role_vault_refuses_puts_and_deposits_but_allows_cleanup() {
     )
     .unwrap();
     ok(a.run(&AdminOpBody::SecretDelete {
+        computer: None,
         items: None,
         v: ADMIN_OP_SCHEMA_V2,
         name: "leftover".into(),

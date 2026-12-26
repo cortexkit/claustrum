@@ -345,6 +345,13 @@ pub(crate) fn store_refusal(error: &StoreOpError) -> Value {
     if let E::CredentialIdIsRemote(Some(copy)) = error {
         return shared_copy_refusal(copy);
     }
+    if let E::ThisComputerOnlyElsewhere { computer } = error {
+        return json!({"error": {
+            "code": "this_computer_only_not_applicable",
+            "class": "permanent",
+            "message": credentials_core::store::mark_there(computer),
+        }});
+    }
     if let Some((code, class)) = error.wire_code().zip(error.wire_class()) {
         return refusal(code, class);
     }
@@ -366,7 +373,8 @@ pub(crate) fn store_refusal(error: &StoreOpError) -> Value {
         | E::SyncConflictUnresolved { .. }
         | E::ThisComputerOnlySynced
         | E::ThisComputerOnlyBusy
-        | E::ThisComputerOnlyNotApplicable => {
+        | E::ThisComputerOnlyNotApplicable
+        | E::ThisComputerOnlyElsewhere { .. } => {
             unreachable!("typed sync refusal")
         }
         E::AlreadyExists => ("exists", "permanent"),

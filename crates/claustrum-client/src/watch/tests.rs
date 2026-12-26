@@ -158,14 +158,14 @@ fn producer_notices_decode_exactly() {
                 kind: ScopedWatchKind::Changed,
                 epoch: "00000000000000000000000000000000".into(),
                 seq: 1,
-                view: "rPhZ9o1s0Wch9jJpeg+26jdk2qZprdASbtIqmCl+UAs=".into(),
+                view: "pf/Fal9AN1rorkT9C4smf/u0/IwNjZ1zzSA2eUrf6Mk=".into(),
                 keys: "gWYprQh+NPmmtg2ZrKBrOv9X/F9BYAiK+6rtaHR2xxA=".into()
             },
             ScopedWatchNotice {
                 kind: ScopedWatchKind::Changed,
                 epoch: "00000000000000000000000000000000".into(),
                 seq: 2,
-                view: "JXPDNv9w8FmY4sWcMnCsBojYO47GMGxdKyWRcdJ16Ko=".into(),
+                view: "lHmJJxQNmWVksjL1q6FNwnDPNRHhl6De1FVMU5y3i2s=".into(),
                 keys: "gWYprQh+NPmmtg2ZrKBrOv9X/F9BYAiK+6rtaHR2xxA=".into()
             },
         ]

@@ -1435,7 +1435,12 @@ and byte 12 and a length-prefixed `charge_basis_source` only when present. Scope
 rows with `scopes` append byte 13, a u32 count and each length-prefixed scope in
 served order. Only rows with `charge_allowance` append byte 14, followed by its
 length-prefixed `amount` and `unit` strings, in that order. Only rows with
-`signed_in_at_ms` append byte 15 and its length-prefixed decimal string. A committed override,
+`signed_in_at_ms` append byte 15 and its length-prefixed decimal string. After that, append
+byte 16 and the length-prefixed decimal `record_version` only for local records whose
+record-derived `auth_method` is `apikey` or `gateway` and which have no renewal adapter.
+Do not infer the method from the id or categories. Remote copies and rows without a decoded
+record, including corrupt rows whose gateway settings still supply a method, add no bytes
+for this extension. A committed override,
 allowance change or catalog copy wakes `auth.watch_scoped` when a covered row's
 digest changes.
 The watch also recomputes when a winning claim on a covered row reaches its `until_ms`.
@@ -1636,7 +1641,7 @@ the vault's real handlers and CLI, with hashes in `SHA256SUMS`:
 | `gateway-get-scoped-v1.json` | Gateway key and descriptor with fixed headers. |
 | `gateway-get-scoped-empty-headers-v1.json` | Gateway descriptor with `headers: {}`. |
 | `get-scoped-non-gateway-baseline-v1.json` | Ordinary API-key reply, byte-identical to the pre-gateway capture. |
-| `list-scoped-non-gateway-baseline-v1.json` | Ordinary listing, byte-identical to the pre-gateway capture. |
+| `list-scoped-non-gateway-baseline-v1.json` | Ordinary API-key listing; only `view` differs from the pre-gateway capture, because it now includes the key's record version. |
 | `gateway-list-json-v1.json` | `ck auth list --json` inventory rows. |
 | `gateway-refusals-v1.json` | Every refusal row above, with code and rule or reason. |
 | `gateway-settings-digest-v1.json` | Normal-form settings input and expected digest. |
@@ -3013,7 +3018,9 @@ route channel and binding epoch. Each notice is sheddable (`ADMISSION=2`):
   pair or attestation changes `view`, not `keys`; recording the same pair again
   changes neither. The webhook companion enters neither digest. A visible
   `charge_allowance` change moves `view` but not `keys`; the notice carries
-  digests only, not the allowance itself.
+  digests only, not the allowance itself. Replacing a visible local static API or
+  gateway key moves `view`, not `keys`, even if the same value is written again.
+  Token-only OAuth renewal and remote-login version changes alone stay quiet.
 - `keys` is standard padded base64 SHA-256 over the bytes of
   `claustrum.watch_scoped.keys.v1`, byte `1`, a big-endian u32 row count, then each
   reachable signing/KEM row sorted by id bytes: its id as big-endian u32 UTF-8 byte

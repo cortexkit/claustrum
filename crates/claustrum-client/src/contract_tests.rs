@@ -865,7 +865,7 @@ fn producer_list_scoped_reply_decodes_every_metadata_field_and_grant() {
                     operation: "read".into()
                 },
             ],
-            view: "gyGJhZ7A+vipdbtx9m2FEVCifm74/pcp7RBIF7BeKDA=".into(),
+            view: "C4OA9nOwMurbIx0zCDLWRnSDbtrvdxM8ngd5b5CiM4k=".into(),
             undecodable_credentials: vec![],
             undecodable_grants: vec![],
         }

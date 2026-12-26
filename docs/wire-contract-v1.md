@@ -2683,6 +2683,9 @@ The closed state ends by itself. Once the password is entered, or a look finds t
 (every 5 seconds, on macOS every 30), the vault closes its open routes with a Goodbye and starts to
 serve in the same process. A consumer sees what it sees when the vault is updated: open the
 route again. Retry `vault_locked` with backoff, as before; it can take until a person comes.
+To go on as soon as the vault opens, keep the refused route open and wait for its end
+(`push_events` in subc-client-rs: its receiver closes with the route), then open a new one.
+Keep a slow retry beside it in case the notice is lost.
 (`locked_frames_tests.rs` checks each shape.)
 
 `storeReadable: false` **omits** the metric counts rather than reporting zeros — a

@@ -1740,7 +1740,7 @@ fn reuse_slug_for_another_agent(rig: &Rig) {
             GitHubAppCreation {
                 slug: APP.strip_prefix("github_app:").unwrap(),
                 app_id: 20,
-                agent: "agent_ab64ea0873bbee0c",
+                agent: "agent_0123456789abcdef",
                 pem: &oauth.refresh_token,
                 client_id: oauth.client_id.as_deref().unwrap(),
                 relay: None,

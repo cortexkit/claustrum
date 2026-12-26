@@ -37,12 +37,12 @@ const SLOT: &str = "01K00000000000000000000080.AAAAAAAAAAAAAAAAAAAAAA";
 const TOKEN_MARKER: &str = "fixture-machine-token-redaction-canary";
 const OPEN: &str = r#"{"op":"admin.github_app_relay_slot_open","v":1}"#;
 const PREPARE: &str =
-    r#"{"op":"admin.github_app_manifest_prepare","v":1,"agent":"agent_ab64ea0873bbee0c"}"#;
+    r#"{"op":"admin.github_app_manifest_prepare","v":1,"agent":"agent_0123456789abcdef"}"#;
 const CHECK_INSTALL: &str =
-    r#"{"op":"admin.github_app_install_check","v":1,"agent":"agent_ab64ea0873bbee0c"}"#;
+    r#"{"op":"admin.github_app_install_check","v":1,"agent":"agent_0123456789abcdef"}"#;
 const RETRY: &str = r#"{"op":"admin.github_app_relay_retry","v":1,"slug":"managed-app"}"#;
 const ROTATE: &str = r#"{"op":"admin.github_app_webhook_rotate","v":1,"slug":"managed-app"}"#;
-const AGENT: &str = "agent_ab64ea0873bbee0c";
+const AGENT: &str = "agent_0123456789abcdef";
 const CODE: &str = "manifest-code-redaction-canary";
 const WEBHOOK_SECRET: &str = "webhook-secret-redaction-canary";
 const CLIENT_SECRET: &str = "client-secret-redaction-canary";

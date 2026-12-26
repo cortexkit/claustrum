@@ -1,7 +1,8 @@
 # Lines of `ck auth github-app create --json` (v1)
 
 `samples.json` has one entry per outcome: the flags after `create`, the exit code and the
-lines on stdout. The command's own code wrote the lines. The answers of the vault, GitHub and
+lines on stdout. Every example uses the synthetic Fonso ID `agent_0123456789abcdef`.
+The command's own code wrote the lines. The answers of the vault, GitHub and
 the browser are synthetic: no App, key or account in here exists. Only the port of the create
 link was replaced, by `49152`. `SHA256SUMS` has the hash of the file.
 

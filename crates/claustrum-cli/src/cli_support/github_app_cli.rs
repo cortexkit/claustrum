@@ -1071,7 +1071,7 @@ mod tests {
 
     use super::*;
 
-    const AGENT: &str = "agent_ab64ea0873bbee0c";
+    const AGENT: &str = "agent_0123456789abcdef";
     const CODE: &str = "manifest-code-redaction-canary";
     const APPROVAL: &str = "00112233445566778899aabbccddeeff";
     const NAME: &str = "agent \"quoted\" <name> & more";

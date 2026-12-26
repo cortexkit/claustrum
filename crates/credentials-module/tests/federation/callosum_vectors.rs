@@ -1,9 +1,9 @@
 //! The vault's decoders for callosum's discovery replies, checked against callosum's
-//! own published vectors (see `tests/fixtures/callosum/VENDORED.md`).
+//! own recordings (see `tests/fixtures/callosum/VENDORED.md`).
 //!
 //! The decoders in `federation::ingress` were written from callosum's described format.
-//! These tests feed them bytes callosum's production code emitted, pinned at a callosum
-//! tag. A change to the vault's decoders that breaks callosum's format fails here. A
+//! These tests feed them bytes callosum's production code emitted, pinned by digest.
+//! A change to the vault's decoders that breaks callosum's format fails here. A
 //! change on callosum's side is caught when the vectors are refreshed from its next tag,
 //! which is the point to copy them again rather than let a live home read "not paired".
 
@@ -15,12 +15,10 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
 const PAIRED_DEVICES: &[u8] = include_bytes!("../fixtures/callosum/paired-devices/cases.json");
-const PEER_KEYS: &[u8] = include_bytes!("../fixtures/callosum/peer-keys/cases.json");
 const PAIRED_DEVICES_V2: &[u8] =
     include_bytes!("../fixtures/callosum/paired-devices-v2/cases.json");
-const PEER_KEYS_V3: &[u8] = include_bytes!("../fixtures/callosum/peer-keys-v3/cases.json");
-const PEER_KEYS_WATCH_V1: &[u8] =
-    include_bytes!("../fixtures/callosum/peer-keys-watch-v1/cases.json");
+const PEER_KEYS: &[u8] = include_bytes!("../fixtures/callosum/peer-keys-v4/cases.json");
+const PEER_KEYS_WATCH: &[u8] = include_bytes!("../fixtures/callosum/peer-keys-watch-v2/cases.json");
 
 /// The member id callosum's paired-devices README documents for the fixture's own key.
 const FIXTURE_SELF_MEMBER: &str = "fed-computer:300c9c9603b92a4b39ed3958bf924011";
@@ -53,11 +51,6 @@ fn the_vendored_vectors_are_the_bytes_callosum_published() {
             "../fixtures/callosum/paired-devices/README.md"
         )),
         "3e1e757f5676ec002ad5ce3cb12356d22da5c581ee7ef73c08928ae8c2743b06"
-    );
-    assert_eq!(
-        sha256_hex(PEER_KEYS),
-        "8b23d3ab3a9827e4d83584ca441ea84201979ca61cbcbf1560be0fca320ef805",
-        "peer-keys vectors must match VENDORED.md"
     );
     assert_eq!(
         sha256_hex(include_bytes!(
@@ -131,12 +124,26 @@ fn paired_devices_refusals_never_read_as_a_pairing() {
     }
 }
 
+// The original discovery replies had neither class nor pairing_id. Keep checking
+// that shape as well as running the unmodified current recordings below.
+fn legacy_peer_reply(name: &str) -> Value {
+    let mut body = reply(PEER_KEYS, name);
+    if let Some(peers) = body["peers"].as_array_mut() {
+        for peer in peers {
+            let fields = peer.as_object_mut().unwrap();
+            fields.remove("class");
+            fields.remove("pairing_id");
+        }
+    }
+    body
+}
+
 #[test]
 fn callosums_short_transfer_key_is_refused_and_a_64_hex_key_is_accepted() {
     let member = "fed-computer:72cd6e8422c407fb6d098690f1130b7d";
     // Callosum only bounds-checks `pub`, so its fixture announces a 4-hex key. The vault
     // must not treat that as a usable X25519 key.
-    let mut full = reply(PEER_KEYS, "all_optional_fields");
+    let mut full = legacy_peer_reply("all_optional_fields");
     assert_eq!(
         full["peers"][0]["key_record"]["keys"]["vault_transfer_x25519"]["pub"],
         "cc03"
@@ -163,7 +170,7 @@ fn peer_keys_without_a_transfer_key_and_not_ready_are_classified() {
         "no_optional_fields",
     ] {
         assert_eq!(
-            decode_peer_transfer_key(&reply(PEER_KEYS, name), member),
+            decode_peer_transfer_key(&legacy_peer_reply(name), member),
             Lookup::Absent,
             "case {name}"
         );
@@ -234,28 +241,28 @@ fn the_vendored_snapshot_and_peer_watch_vectors_are_the_bytes_callosum_published
             "f8bd11a8ee65c2c214c7c8da28313245b040c010e58b2979839c6cd576109097",
         ),
         (
-            PEER_KEYS_V3,
-            "b5243386c46b0551c21f24f45dd696fb8edaa2dcb260b71e0d4f7da7e880979c",
+            PEER_KEYS,
+            "ca3deafe53ee84449c26f43c66c975020289765ec7bc9ae468d32d73f10c4b8b",
         ),
         (
-            include_bytes!("../fixtures/callosum/peer-keys-v3/README.md").as_slice(),
-            "eaecef1ceec27a38bc542de7f17c71db7f368725dbc6b528f8107d985dfbd2ea",
+            include_bytes!("../fixtures/callosum/peer-keys-v4/README.md").as_slice(),
+            "7073768fd77230ec7f8a521b26ce2777b72e1097b6d612a1a66eea04c83f2137",
         ),
         (
-            include_bytes!("../fixtures/callosum/peer-keys-v3/SHA256SUMS").as_slice(),
-            "d9a3774670b45e1a81f69b738564fa0a5496d6de0b145477a6aa799ebfc71d16",
+            include_bytes!("../fixtures/callosum/peer-keys-v4/SHA256SUMS").as_slice(),
+            "9e919264c8798096ce5f41032af1e65725971a5d69332c03f45ffcbe59bd9a79",
         ),
         (
-            PEER_KEYS_WATCH_V1,
-            "11e987c87f461a3179ff096b1ccd457dab74ff2327e09eac6b754df762811ecd",
+            PEER_KEYS_WATCH,
+            "c8580b5f1395d38fe70d988b9d5ced2d8d4daff6779007d42acea133c25a2fa3",
         ),
         (
-            include_bytes!("../fixtures/callosum/peer-keys-watch-v1/README.md").as_slice(),
-            "4e4e890b5a984a70e5ec72c7f5c565da1cfe4a981e20fd7bc2dbd77524d5ea28",
+            include_bytes!("../fixtures/callosum/peer-keys-watch-v2/README.md").as_slice(),
+            "adac5f622e4889fbf750102f3e0a8a579930a789563e5a646fb84372774a8822",
         ),
         (
-            include_bytes!("../fixtures/callosum/peer-keys-watch-v1/SHA256SUMS").as_slice(),
-            "9bd33a0c087a164505369b04d104e349d5b08739e7a678f6554f082edab522e5",
+            include_bytes!("../fixtures/callosum/peer-keys-watch-v2/SHA256SUMS").as_slice(),
+            "e4bdc64e5662d8f48825da2ba3ff0770f6538007b0eb8b905e7be7cc150d4741",
         ),
     ] {
         assert_eq!(sha256_hex(bytes), checksum, "must match VENDORED.md");
@@ -331,8 +338,12 @@ fn every_paired_devices_v2_case_decodes_through_the_sharing_reader() {
 }
 
 #[test]
-fn every_peer_keys_v3_case_decodes_through_the_transfer_reader() {
-    let file: Value = serde_json::from_slice(PEER_KEYS_V3).unwrap();
+fn every_peer_keys_v4_case_decodes_through_the_transfer_reader() {
+    let file: Value = serde_json::from_slice(PEER_KEYS).unwrap();
+    assert_eq!(file["version"], 4);
+    let watch: Value = serde_json::from_slice(PEER_KEYS_WATCH).unwrap();
+    assert_eq!(watch["version"], 2);
+    assert_eq!(watch["cases"].as_array().unwrap().len(), 5);
     let cases = file["cases"].as_array().unwrap();
     assert_eq!(cases.len(), 14);
     let member = "fed-computer:72cd6e8422c407fb6d098690f1130b7d";

@@ -1126,7 +1126,7 @@ mod tests {
 
     #[test]
     fn a_fonsos_name_stands_with_the_end_of_its_id_that_is_never_cut() {
-        const BALCONY: &str = "agent_8de9a3585486d01e";
+        const BALCONY: &str = "agent_000000000000d01e";
         const CEDAR: &str = "agent_4444444444444444";
         let uses = |name: &str, id: &str, workers| DesktopSecretItem::Use {
             name: name.into(),

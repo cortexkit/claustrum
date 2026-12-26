@@ -987,7 +987,7 @@ fn the_trusted_desktop_claims_the_current_generation_unsigned_once() {
 /// person sees it.
 #[test]
 fn the_trusted_desktop_names_the_fonso_of_a_fleet_card() {
-    const BALCONY: &str = "agent_8de9a3585486d01e";
+    const BALCONY: &str = "agent_000000000000d01e";
     let (_root, store) = fleet_setup("fleet-desktop-name");
     store
         .set_secret_desktop_confirm_audited(true, AuditCtx::admin(AuditOp::SecretDesktopConfirmSet))

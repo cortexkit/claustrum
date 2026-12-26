@@ -54,8 +54,11 @@ pub(super) struct Candidates<'a> {
     /// Whether the record asks for a secret at all.
     pub any: bool,
     pub verified: BTreeSet<&'a str>,
+    /// The containers that came after the delivery window, checked or not.
+    pub late: BTreeSet<&'a str>,
     pub rejected: BTreeSet<&'a str>,
-    /// The first container that can't be checked yet, and whether it is already too late for it.
+    /// The first container that can't be checked yet, a timely one before a late one, and
+    /// whether it is already too late for it.
     pub waiting: Option<(&'a HeldContainer, bool)>,
     pub removed: bool,
     pub removed_delivery: bool,
@@ -218,6 +221,10 @@ pub(super) fn settle_verified(
     let hash = if let Some(request) = prepared.answer_request_id {
         let hashes = tx.pending_secret_answer_hashes(&request)?;
         match hashes.as_slice() {
+            // The answer itself came late. Another container of the record can't stand in for it.
+            [exact] if candidates.late.contains(exact.as_str()) => {
+                return finalize(tx, key, hash, "expired")
+            }
             [exact] if candidates.verified.contains(exact.as_str()) => exact.clone(),
             // The card is over and Approvals has passed on no answer to it.
             [] if env.now > grant.deliver_until_ms => return finalize(tx, key, hash, "expired"),

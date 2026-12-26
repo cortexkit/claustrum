@@ -213,7 +213,8 @@ fn encoded_alternatives(alternatives: &[BuiltSecretPermission]) -> Value {
 /// Returns the card the call waits for, new or already open, or `None` when none was saved:
 /// the group of computers has no name yet, or the caller's stamp is older than one already
 /// seen. A pending card for the same request is reused until it expires, also while its
-/// answer is being checked. At the pending limits, and for a minute after the person declined
+/// answer is being checked. After that a new card takes its place, even if the signed answer to
+/// it is still held; until then such an answer stays, whatever else is asked for. At the pending limits, and for a minute after the person declined
 /// (with the reason `declined`, whatever else is open), no card is filed and the answer is
 /// `pending_limit`, so an `approval_required` that names a card never stands for one nobody
 /// can see. A computer that was removed from the person's account files no card either.
@@ -268,17 +269,22 @@ pub(super) fn prepare(
         return Ok(Ok(None));
     }
     answers::close_ended_answers(tx, now)?;
-    // A head card whose local answer still awaits its signature check stays current.
+    // A head card whose local answer still awaits its signature check stays current. One whose
+    // signed record is held outlives its deadline, like in `sweep_agent_card_filings`.
     tx.execute(
-        "UPDATE secret_agent_cards SET active=0 WHERE active=1 AND (
+        concat!(
+            "UPDATE secret_agent_cards SET active=0 WHERE active=1 AND (
            (asking_owner=?1 AND asking_ref=?2 AND asking_kind=?3 AND asking_epoch<?4)
-           OR COALESCE(answer_until_ms,expires_at_ms)<=?5 OR fleet_id!=?6
+           OR (COALESCE(answer_until_ms,expires_at_ms)<=?5 AND NOT ",
+            answers::answer_is_held!("secret_agent_cards"),
+            ") OR fleet_id!=?6
            OR (head_agent_id IS NOT NULL AND NOT EXISTS (
                 SELECT 1 FROM secret_prepared_records p
                  WHERE p.request_id=secret_agent_cards.request_id AND p.active=1)
                AND NOT EXISTS (
                 SELECT 1 FROM secret_pending_answers a
-                 WHERE a.request_id=secret_agent_cards.request_id AND a.envelope IS NOT NULL)))",
+                 WHERE a.request_id=secret_agent_cards.request_id AND a.envelope IS NOT NULL)))"
+        ),
         params![
             asking.owner,
             asking.scope_ref,
@@ -288,6 +294,7 @@ pub(super) fn prepare(
             fleet
         ],
     )?;
+    let mut replaced = None;
     if let UseTarget::LocalProgram(local) = &call.target {
         let reviewed = subject.stored_local_use(&call.name, local);
         let open = answers::open_local_card(tx, machine, asking, call, incarnation, &reviewed)?;
@@ -314,6 +321,9 @@ pub(super) fn prepare(
             |r| Ok((OpenCard { request_id: r.get(0)?, expires_at_ms: r.get(1)? }, r.get(2)?)),
         ).optional()?;
         match prior {
+            // Its deadline is over and only its held answer keeps it. Nobody can answer it any
+            // more, so it goes, but not before the new card is certain.
+            Some((held, _)) if held.expires_at_ms <= now => replaced = Some(held.request_id),
             Some((open, true)) => return Ok(Ok(Some(open))),
             Some((other, false)) => close(tx, &other.request_id)?,
             None => {}
@@ -324,8 +334,8 @@ pub(super) fn prepare(
     }
     let (total, scope_count): (usize, usize) = tx.query_row(
         "SELECT COUNT(*), COALESCE(SUM(asking_owner=?1 AND asking_ref=?2 AND asking_kind=?3),0)
-           FROM secret_agent_cards WHERE active=1",
-        params![asking.owner, asking.scope_ref, asking.kind],
+           FROM secret_agent_cards WHERE active=1 AND COALESCE(answer_until_ms,expires_at_ms)>?4",
+        params![asking.owner, asking.scope_ref, asking.kind, now],
         |r| Ok((get_sql_uint(r, 0)?, get_sql_uint(r, 1)?)),
     )?;
     if total >= MAX_SECRET_PENDING_TOTAL || scope_count >= MAX_SECRET_PENDING_PER_SCOPE {
@@ -367,6 +377,9 @@ pub(super) fn prepare(
         Err(error) => return Ok(Err(error.into())),
     };
     let bytes = encode(&statement)?;
+    if let Some(replaced) = replaced {
+        close(tx, &replaced)?;
+    }
     let statement_b64url = BASE64_URL_SAFE_NO_PAD.encode(&bytes);
     let body = if let Some(head) = head {
         let generation: u64 = tx.query_row(

@@ -10999,7 +10999,9 @@ applies whenever the vault can check it, for example after an update that knows 
 grant that first arrives later is refused, also if it was held for a while first.
 
 - The time belongs to the exact container bytes. Bringing them again changes nothing. No
-  member of a delivery says when it arrived.
+  member of a delivery says when it arrived. If a record has several containers, one that came
+  in time counts before one that came late, and a late one doesn't end the record while a
+  timely one still waits for its check.
 - An arrival more than ten minutes before the signed `issued_at_ms` shows that the vault's
   clock was behind. It doesn't count, and the next look sets the time. A clock that was ahead
   never makes a late grant timely.
@@ -11013,7 +11015,7 @@ grant that first arrives later is refused, also if it was held for a while first
   the account. A secret's record whose card never got an answer through Approvals
   (`answer_pending`) ends `expired` with the window.
 - A Fonso that asks for the same secret again after the window gets a new card. The new request
-  takes the place of the held answer.
+  takes the place of the held answer. Requests for another secret or by another Fonso don't.
 - `fleet.records_held` still lists only grants whose window hasn't ended.
 - After a recovery the arrival times are gone with the held records. Only what the vault had
   [accepted before](#pause-after-recovery-and-adoption) needs no window.

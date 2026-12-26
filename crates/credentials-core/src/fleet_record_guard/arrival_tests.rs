@@ -196,8 +196,11 @@ async fn a_held_secret_permission_still_ends_with_its_time_its_secret_or_its_des
         let mut removed_after = None;
         match n {
             1 => {
-                look(&store, LAST + 10, vec![]).await;
+                look(&store, LAST + 9, vec![]).await;
                 assert_eq!(held(&store, &key), answer("signer_unknown"), "{case}");
+                // Over at that moment, like any permission with an end.
+                look(&store, LAST + 10, vec![public(&signer(), None)]).await;
+                assert_eq!(held(&store, &key), answer(expected), "{case}");
             }
             2 => {
                 sql(&store, "DELETE FROM agent_secrets");
@@ -457,6 +460,146 @@ async fn an_answered_card_waits_with_its_held_answer() {
         store.sweep_agent_card_filings(LATER as i64, false).unwrap();
         assert_eq!(cards(OPEN), 0);
         assert_eq!(cards("SELECT count(*) FROM secret_pending_answers"), 0);
+    }
+}
+
+/// Another signer of the same grants, so that one record has two different containers.
+fn second_signer() -> SigningKey {
+    key(53)
+}
+
+/// The same grant in a container that `second_signer` signed.
+fn second_container(bytes: &[u8]) -> Vec<u8> {
+    use base64::prelude::BASE64_URL_SAFE_NO_PAD;
+    let first: Value = serde_json::from_slice(bytes).unwrap();
+    let record = serde_json::to_vec(&first["record"]).unwrap();
+    let payload = BASE64_URL_SAFE_NO_PAD
+        .decode(first["payload"].as_str().unwrap())
+        .unwrap();
+    fixtures::sign_filed_grant(&record, &payload, &second_signer())
+}
+
+fn arrival(store: &EncryptedStore, bytes: &[u8]) -> Option<u64> {
+    let hash = crate::store::sha256_hex_of_bytes(bytes);
+    store
+        .with_fleet_record_transaction(|tx| tx.record_arrival(&hash))
+        .unwrap()
+}
+
+/// Hold `older` as an older vault left it, without a time, and then bring `noted`, whose first
+/// arrival in the window the vault wrote down while this computer had no machine id.
+async fn older_then_noted(
+    store: &EncryptedStore,
+    older: &[u8],
+    noted: &[u8],
+    keys: Vec<DeviceKey>,
+) -> RecordAnswer {
+    arrives_without(store, older, SIGNED + 1, Missing::Signer).await;
+    sql(store, "DELETE FROM fleet_record_arrivals");
+    note_early_arrival(store, noted, SIGNED + 1).unwrap();
+    let book = Book {
+        keys,
+        calls: &Cell::new(0),
+    };
+    let guard = FleetRecordGuard::new(MACHINE.into());
+    deliver(&guard, store, noted, LATER, &book, &Reports::default()).await
+}
+
+/// The saved time of the container that comes now says nothing about another one of the record.
+#[tokio::test]
+async fn a_container_never_takes_over_the_arrival_of_another_one() {
+    for secret in [false, true] {
+        let (_dir, _, store) = secret_rig();
+        app(&store, "demo", "20418", Some(AGENT));
+        let (key, first) = if secret {
+            secret_grant(&store, 1, None)
+        } else {
+            bot_grant(1)
+        };
+        let second = second_container(&first);
+        assert_eq!(
+            older_then_noted(&store, &first, &second, vec![]).await,
+            answer("signer_unknown")
+        );
+        assert_eq!(arrival(&store, &first), Some(LATER));
+        assert_eq!(arrival(&store, &second), Some(SIGNED + 1));
+
+        // Only the late one can be checked. The timely one still waits, so nothing is decided.
+        look(&store, LATER + 1, vec![public(&signer(), None)]).await;
+        assert_eq!(held(&store, &key), answer("signer_unknown"), "{secret}");
+        // The timely one turns out to be from a removed device. The late one is what is left.
+        let keys = vec![
+            public(&signer(), None),
+            public(&second_signer(), Some(SIGNED + 1)),
+        ];
+        look(&store, LATER + 2, keys).await;
+        let end = if secret { "expired" } else { "window_ended" };
+        assert_eq!(held(&store, &key), answer(end), "{secret}");
+    }
+}
+
+/// Both containers verify at once. The timely one counts, also when the late one stands first.
+#[tokio::test]
+async fn a_timely_container_counts_before_a_late_one_in_any_order() {
+    for secret in [false, true] {
+        for late_first in [false, true] {
+            let (_dir, _, store) = secret_rig();
+            app(&store, "demo", "20418", Some(AGENT));
+            let (key, first) = if secret {
+                secret_grant(&store, 1, None)
+            } else {
+                bot_grant(1)
+            };
+            let second = second_container(&first);
+            let both = || vec![public(&signer(), None), public(&second_signer(), None)];
+            let timely = if late_first {
+                older_then_noted(&store, &first, &second, both()).await;
+                second
+            } else {
+                arrives_without(&store, &first, LAST, Missing::Signer).await;
+                arrives_without(&store, &second, LAST + 1, Missing::Signer).await;
+                look(&store, LATER, both()).await;
+                first
+            };
+            assert_eq!(held(&store, &key), applied(), "{secret} {late_first}");
+            let kept = store
+                .with_fleet_record_transaction(|tx| tx.containers(&key))
+                .unwrap();
+            assert_eq!(kept.len(), 1);
+            assert!(kept[0].bytes == timely, "{secret} {late_first}");
+        }
+    }
+}
+
+/// The card's answer names one exact container. A timely other one can't lend it its time.
+#[tokio::test]
+async fn an_answer_counts_only_with_its_own_containers_arrival() {
+    for (answered_is_timely, expected) in [(true, applied()), (false, answer("expired"))] {
+        let (_dir, _, store) = secret_rig();
+        let input = secret_input(1);
+        let destination = json!(input.rows[0].subject.destination).to_string();
+        let (record, payload) = grant(input, SIGNED, LAST);
+        prepare(&store, &record, &payload, Some("request-1"), &destination);
+        let timely = signed(&record, Some(&payload), &device(&signer()), &signer());
+        let late = second_container(&timely);
+        pending_answer(
+            &store,
+            "request-1",
+            if answered_is_timely { &timely } else { &late },
+        );
+        arrives_without(&store, &timely, LAST, Missing::Signer).await;
+        arrives_without(&store, &late, LAST + 1, Missing::Signer).await;
+        look(
+            &store,
+            LATER,
+            vec![public(&signer(), None), public(&second_signer(), None)],
+        )
+        .await;
+        assert_eq!(
+            held(&store, &record_key(&record)),
+            expected,
+            "{answered_is_timely}"
+        );
     }
 }
 

@@ -19,6 +19,8 @@ use base64::Engine as _;
 use p256::ecdsa::{signature::Signer, Signature, SigningKey};
 use serde_json::{json, Value};
 
+#[path = "store_fleet_agent_card_held_tests.rs"]
+mod held_card_tests;
 #[path = "store_fleet_agent_card_sign_in_tests.rs"]
 mod sign_in_card_tests;
 

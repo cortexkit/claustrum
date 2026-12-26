@@ -244,10 +244,24 @@ pub(super) struct Delivered<'a> {
     pub first: bool,
 }
 
+/// A container whose signature counts.
+struct VerifiedContainer<'a, 'b> {
+    hash: &'a str,
+    header: RecordHeader,
+    raw: &'b [u8],
+    verified: records::Verified,
+    payload: Option<GrantPayload>,
+    late: bool,
+    ended: bool,
+}
+
 /// Evaluate a held record again with what the vault knows now.
 ///
 /// Whether a grant came in time is decided by the first arrival of its container, not by the
-/// time of this look: the vault may have needed until now to be able to check it.
+/// time of this look: the vault may have needed until now to be able to check it. A record can
+/// have several containers, each with its own arrival. A timely one counts before a late one,
+/// in whatever order they came, and a late one doesn't end the record while a timely one still
+/// waits for its check.
 pub(super) fn settle_held(
     tx: &FleetRecordTransaction<'_, '_>,
     key: &RecordKey,
@@ -256,12 +270,13 @@ pub(super) fn settle_held(
 ) -> rusqlite::Result<Option<RecordAnswer>> {
     let mut earliest = None;
     let mut bad_delivery = false;
-    let mut verified_candidate = None;
+    let mut verified_candidate: Option<VerifiedContainer<'_, '_>> = None;
+    let mut timely_waits = false;
     let mut final_candidate = None;
     let mut secret = secret_delivery::Candidates::default();
     let accepted_before = env.accepted_before(key);
     let first = delivered.is_some_and(|delivered| delivered.first);
-    let seen_at = delivered.map_or(env.now, |delivered| delivered.arrived_at);
+    let arrived_at = delivered.map(|delivered| (delivered.hash, delivered.arrived_at));
     let delivered = delivered.map(|delivered| delivered.hash);
     let containers = tx.containers(key)?;
     for container in &containers {
@@ -282,6 +297,11 @@ pub(super) fn settle_held(
         }
         let late = match &record.record {
             Record::Grant(grant) => {
+                // The delivery says when its own bytes came. For any other container without a
+                // saved time, all the vault knows is that it is here now.
+                let seen_at = arrived_at
+                    .filter(|(hash, _)| *hash == container.hash)
+                    .map_or(env.now, |(_, at)| at);
                 let arrived = tx.note_record_arrival(&container.hash, grant, seen_at)?;
                 !accepted_before && arrived > grant.deliver_until_ms
             }
@@ -292,7 +312,10 @@ pub(super) fn settle_held(
             && payload
                 .as_ref()
                 .and_then(GrantPayload::expires_at_ms)
-                .is_some_and(|end| i64::try_from(env.now).map_or(true, |now| now > end));
+                .is_some_and(|end| i64::try_from(env.now).map_or(true, |now| now >= end));
+        if is_secret && late {
+            secret.late.insert(container.hash.as_str());
+        }
         let waiting = if env.fleet.is_empty() {
             "no_current_fleet"
         } else if record.header.fleet_id != env.fleet {
@@ -323,15 +346,20 @@ pub(super) fn settle_held(
                     if is_secret {
                         secret.verified.insert(container.hash.as_str());
                     }
-                    verified_candidate.get_or_insert((
-                        container.hash.as_str(),
-                        record.header,
-                        record.raw,
-                        verified,
-                        payload,
-                        late,
-                        ended,
-                    ));
+                    if verified_candidate
+                        .as_ref()
+                        .is_none_or(|before| before.late && !late)
+                    {
+                        verified_candidate = Some(VerifiedContainer {
+                            hash: container.hash.as_str(),
+                            header: record.header,
+                            raw: record.raw,
+                            verified,
+                            payload,
+                            late,
+                            ended,
+                        });
+                    }
                     continue;
                 }
                 Err(Refusal::SignatureInvalid) => {
@@ -363,57 +391,73 @@ pub(super) fn settle_held(
         } else {
             "keybook_unavailable"
         };
-        if is_secret {
-            secret.waiting.get_or_insert((container, late || ended));
+        timely_waits |= !late && waiting != "signer_removed";
+        let over = late || ended;
+        if is_secret
+            && secret
+                .waiting
+                .is_none_or(|(_, before_over)| before_over && !over)
+        {
+            secret.waiting = Some((container, over));
         }
         earliest.get_or_insert_with(|| answer(waiting));
     }
+    let verified_candidate =
+        verified_candidate.filter(|found| !found.late || found.ended || !timely_waits);
     if secret.any {
         for hash in &secret.rejected {
             tx.invalidate_rejected_secret_answer(key, hash)?;
         }
-        let current =
-            if let Some((hash, header, raw, verified, payload, late, ended)) = verified_candidate {
-                let (Record::Grant(grant), Some(payload), Some(payload_bytes)) =
-                    (verified.record, payload, verified.payload)
-                else {
-                    return Err(rusqlite::Error::InvalidQuery);
-                };
-                if late || ended {
-                    let reason = if first && late {
-                        "window_ended"
-                    } else {
-                        "expired"
-                    };
-                    secret_delivery::finalize(tx, key, hash, reason)?
-                } else {
-                    secret_delivery::settle_verified(
-                        tx,
-                        env,
-                        &secret,
-                        secret_delivery::VerifiedSecret {
-                            header: &header,
-                            record_bytes: raw,
-                            grant,
-                            payload,
-                            payload_bytes,
-                            hash,
-                        },
-                    )?
-                }
-            } else if let Some((waiting, _)) = secret.waiting.filter(|(_, over)| *over) {
-                secret_delivery::finalize(tx, key, &waiting.hash, "expired")?
-            } else if let Some((hash, refusal)) = final_candidate {
-                tx.finalize(key, hash, &refusal)?;
-                refusal
-            } else if let Some(current) =
-                earliest.or_else(|| secret.removed.then(|| answer("signer_removed")))
-            {
-                tx.update_answer(key, &current)?;
-                current
-            } else {
-                return Ok(bad_delivery.then(|| answer("signature_invalid")));
+        let current = if let Some(VerifiedContainer {
+            hash,
+            header,
+            raw,
+            verified,
+            payload,
+            late,
+            ended,
+        }) = verified_candidate
+        {
+            let (Record::Grant(grant), Some(payload), Some(payload_bytes)) =
+                (verified.record, payload, verified.payload)
+            else {
+                return Err(rusqlite::Error::InvalidQuery);
             };
+            if late || ended {
+                let reason = if first && late {
+                    "window_ended"
+                } else {
+                    "expired"
+                };
+                secret_delivery::finalize(tx, key, hash, reason)?
+            } else {
+                secret_delivery::settle_verified(
+                    tx,
+                    env,
+                    &secret,
+                    secret_delivery::VerifiedSecret {
+                        header: &header,
+                        record_bytes: raw,
+                        grant,
+                        payload,
+                        payload_bytes,
+                        hash,
+                    },
+                )?
+            }
+        } else if let Some((waiting, _)) = secret.waiting.filter(|(_, over)| *over) {
+            secret_delivery::finalize(tx, key, &waiting.hash, "expired")?
+        } else if let Some((hash, refusal)) = final_candidate {
+            tx.finalize(key, hash, &refusal)?;
+            refusal
+        } else if let Some(current) =
+            earliest.or_else(|| secret.removed.then(|| answer("signer_removed")))
+        {
+            tx.update_answer(key, &current)?;
+            current
+        } else {
+            return Ok(bad_delivery.then(|| answer("signature_invalid")));
+        };
         return Ok(Some(if bad_delivery {
             answer("signature_invalid")
         } else if secret.removed_delivery {
@@ -422,7 +466,15 @@ pub(super) fn settle_held(
             current
         }));
     }
-    let current = if let Some((hash, header, raw, verified, payload, late, _)) = verified_candidate
+    let current = if let Some(VerifiedContainer {
+        hash,
+        header,
+        raw,
+        verified,
+        payload,
+        late,
+        ..
+    }) = verified_candidate
     {
         let unresolved_group = payload.as_ref().is_some_and(|payload| {
             payload

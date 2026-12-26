@@ -898,7 +898,10 @@ pub(super) fn format_ts_ms(ts_ms: i64) -> String {
     format!("{year:04}-{month:02}-{d:02} {h:02}:{m:02}:{s:02}")
 }
 
-pub(super) fn cmd_list(global: &GlobalArgs, args: &[String]) -> Result<(), CliError> {
+/// The report behind `ck auth list`, including which credentials stay on this computer only.
+fn request_list_report(
+    global: &GlobalArgs,
+) -> Result<(serde_json::Value, StoreSchemaVersion, bool), CliError> {
     let (mut result, store_schema, conflicts_without_key) = request_inventory_report(global, true)?;
     let local_only = credentials_core::store::this_computer_only_ids_read_only(&store_path(global))
         .map_err(CliError::Store)?;
@@ -909,11 +912,20 @@ pub(super) fn cmd_list(global: &GlobalArgs, args: &[String]) -> Result<(), CliEr
             }
         }
     }
+    Ok((result, store_schema, conflicts_without_key))
+}
+
+pub(super) fn cmd_list(global: &GlobalArgs, args: &[String]) -> Result<(), CliError> {
     if has_flag(args, "--json") {
-        print_inventory_json(&result, global)?;
+        let (rows, store_schema) = consistent_json_rows(global, || {
+            let (result, store_schema, _) = request_list_report(global)?;
+            Ok((result, store_schema))
+        })?;
+        println!("{}", serde_json::json!({ "v": 1, "credentials": rows }));
         print_inventory_store_behind_note(store_schema);
         return Ok(());
     }
+    let (result, store_schema, conflicts_without_key) = request_list_report(global)?;
     let rows = parse_inventory(&result)?;
     print_inventory(&rows, &result, true);
     if conflicts_without_key {
@@ -960,7 +972,10 @@ pub(super) fn print_sync_conflict(
     println!("  {} versions from different computers; pick one with `ck auth sync resolve --id {domain}:{id} --keep <item_id>`: {candidates}", conflict.candidates.len());
 }
 
-/// Print the stable machine-readable inventory for operator scripts.
+/// How often the whole list is read again when a row changed between its two reads.
+const MAX_LIST_REREADS: usize = 3;
+
+/// The rows of the stable machine-readable inventory for operator scripts.
 ///
 /// One JSON document on stdout, `{"v":1,"credentials":[...]}`, rows sorted by
 /// id. The existing keys keep their order and absent optionals render null.
@@ -968,10 +983,22 @@ pub(super) fn print_sync_conflict(
 /// ordinary rows omit both keys. Nothing secret is printed: the rows
 /// come from the same `admin.status` report the human table renders, plus the
 /// `auth_method` derived below without exposing any payload.
-fn print_inventory_json(result: &serde_json::Value, global: &GlobalArgs) -> Result<(), CliError> {
-    let rows = inventory_json_rows(result, global)?;
-    println!("{}", serde_json::json!({ "v": 1, "credentials": rows }));
-    Ok(())
+///
+/// `read` gets that report. The report and the auth methods are read one after the other,
+/// so another command can change a row in between. Then everything is read again.
+fn consistent_json_rows(
+    global: &GlobalArgs,
+    mut read: impl FnMut() -> Result<(serde_json::Value, StoreSchemaVersion), CliError>,
+) -> Result<(Vec<serde_json::Value>, StoreSchemaVersion), CliError> {
+    for _ in 0..=MAX_LIST_REREADS {
+        let (result, store_schema) = read()?;
+        if let Some(rows) = inventory_json_rows(&result, global)? {
+            return Ok((rows, store_schema));
+        }
+    }
+    Err(CliError::Io(
+        "The vault is changing right now, so there is no list. Try again.".into(),
+    ))
 }
 
 /// Build the `--json` rows from the `admin.status` report.
@@ -980,10 +1007,13 @@ fn print_inventory_json(result: &serde_json::Value, global: &GlobalArgs) -> Resu
 /// refused the same way in both renderings; `plan_tier_source` and `creator` are
 /// passed through as strings with null for unset, matching the report's own
 /// vocabulary (`created_by` on the wire is `creator` here).
+///
+/// `None` when a row was changed, replaced or removed after the report was made. Its auth
+/// method would then belong to another credential than the rest of the row.
 fn inventory_json_rows(
     result: &serde_json::Value,
     global: &GlobalArgs,
-) -> Result<Vec<serde_json::Value>, CliError> {
+) -> Result<Option<Vec<serde_json::Value>>, CliError> {
     let rows = parse_inventory(result)?;
     let registered = credentials_core::store::registered_providers_read_only(&store_path(global))
         .map_err(CliError::Store)?;
@@ -996,6 +1026,15 @@ fn inventory_json_rows(
     } else {
         inventory_auth(global)?
     };
+    let mut report_rows = result["credentials"].as_array().into_iter().flatten();
+    let unchanged = report_rows.all(|row| {
+        let id = row["id"].as_str();
+        id.and_then(|id| methods.get(id))
+            .is_some_and(|read| same_record(row, read))
+    });
+    if !unchanged {
+        return Ok(None);
+    }
     let mut out: Vec<serde_json::Value> = rows
         .iter()
         .map(
@@ -1092,7 +1131,16 @@ fn inventory_json_rows(
         )
         .collect();
     out.sort_by(|a, b| a["id"].as_str().cmp(&b["id"].as_str()));
-    Ok(out)
+    Ok(Some(out))
+}
+
+/// Whether a row of the report and the record read after it are the same version of the
+/// same credential. A store from before incarnations has none, and then neither has the row.
+fn same_record(row: &serde_json::Value, read: &credentials_core::store::ListedAuth) -> bool {
+    row["record_version"].as_u64() == Some(read.record_version)
+        && row["incarnation"]
+            .as_str()
+            .is_none_or(|incarnation| read.incarnation.as_deref() == Some(incarnation))
 }
 
 fn charge_basis_now() -> u64 {
@@ -1725,7 +1773,7 @@ mod tests {
         }
 
         let (report, _) = request_admin_status_with_schema(&global).unwrap();
-        let json_rows = inventory_json_rows(&report, &global).unwrap();
+        let json_rows = inventory_json_rows(&report, &global).unwrap().unwrap();
         let human_rows = parse_inventory(&report).unwrap();
         assert_eq!(json_rows.len(), cases.len());
         assert_eq!(human_rows.len(), cases.len());
@@ -1743,6 +1791,92 @@ mod tests {
                 assert!(!display.contains("token ends"));
             }
         }
+    }
+
+    #[test]
+    fn a_json_list_reads_again_three_times_when_a_row_changes_and_not_a_fourth_time() {
+        use super::super::{open_for_admin, run_args};
+        use credentials_core::{
+            record::CredentialKind, resolver::KeySource, test_support::TestTempDir, VaultRecord,
+        };
+
+        let root = TestTempDir::new("list-json-changing");
+        let data_dir = root.join("vault");
+        let key_path = root.join("master.key");
+        run_args(
+            vec![
+                "bootstrap".into(),
+                "--data-dir".into(),
+                data_dir.display().to_string(),
+                "--key-path".into(),
+                key_path.display().to_string(),
+            ],
+            "test",
+        )
+        .unwrap();
+        let global = GlobalArgs {
+            data_dir,
+            key_source: KeySource::OperatorPath { path: key_path },
+            subc_conn: None,
+        };
+        let store = open_for_admin(&global, false).unwrap();
+        let record = VaultRecord::new_static(CredentialKind::ApiKey, "test", b"k".to_vec(), None);
+        let ids = ["apikey:kept", "apikey:replaced", "apikey:removed"];
+        for id in ids {
+            store.create(id, &record).unwrap();
+        }
+        let remove = |id: &str| {
+            let actor = credentials_core::audit::AuditCtx::admin(
+                credentials_core::audit::AuditOp::Remove,
+            );
+            store.remove_audited(id, actor).unwrap();
+        };
+        let list = |changes: usize, change: &dyn Fn()| {
+            let mut reads = 0;
+            let rows = consistent_json_rows(&global, || {
+                let report = request_list_report(&global)?;
+                reads += 1;
+                if reads <= changes {
+                    change();
+                }
+                Ok((report.0, report.1))
+            });
+            (rows.map(|(rows, _)| rows), reads)
+        };
+
+        // The same id and version again, but another credential.
+        let replace = || {
+            remove("apikey:replaced");
+            store.create("apikey:replaced", &record).unwrap();
+        };
+        let (rows, reads) = list(3, &replace);
+        assert_eq!(reads, 4);
+        let rows = rows.unwrap();
+        assert_eq!(rows.len(), 3);
+        for row in &rows {
+            assert_eq!(row["auth_method"], "apikey", "{row}");
+            let id = row["id"].as_str().unwrap();
+            assert_eq!(
+                row["incarnation"].as_str().unwrap(),
+                store.credential_incarnation(id).unwrap()
+            );
+        }
+
+        let (refused, reads) = list(usize::MAX, &replace);
+        assert_eq!(reads, 4);
+        assert_eq!(
+            refused.unwrap_err().to_string(),
+            "The vault is changing right now, so there is no list. Try again."
+        );
+
+        let (rows, reads) = list(1, &|| remove("apikey:removed"));
+        assert_eq!(reads, 2);
+        let left: Vec<_> = rows
+            .unwrap()
+            .into_iter()
+            .map(|row| row["id"].clone())
+            .collect();
+        assert_eq!(left, ["apikey:kept", "apikey:replaced"]);
     }
 
     /// The categories note fires only on a store that lacks categories. A store past the

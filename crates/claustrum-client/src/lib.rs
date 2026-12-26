@@ -2686,8 +2686,11 @@ fn route_open_body_with_nonce(consumer_module_id: &str, launch_nonce: &str) -> V
     })
 }
 
-fn reply_result(value: Value) -> Result<Value, CredentialResolverError> {
-    let result = value.get("result").cloned().unwrap_or(value);
+fn reply_result(mut value: Value) -> Result<Value, CredentialResolverError> {
+    let result = match value.get_mut("result") {
+        Some(result) => result.take(),
+        None => value,
+    };
     if result.get("error").is_some() {
         return Err(classify_error_value(&result));
     }
@@ -3114,6 +3117,21 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     use super::*;
+
+    /// A payload arrives as one JSON number per byte, so a copy of it is large.
+    #[test]
+    fn a_reply_gives_its_result_away_without_a_copy() {
+        let bytes = |value: &Value| value["payload"].as_array().unwrap().as_ptr();
+        let wrapped = json!({"result": {"payload": [1, 2, 3], "record_version": 1}});
+        let before = bytes(&wrapped["result"]);
+        let result = reply_result(wrapped).unwrap();
+        assert_eq!(result, json!({"payload": [1, 2, 3], "record_version": 1}));
+        assert_eq!(bytes(&result), before);
+
+        let plain = json!({"payload": [1, 2, 3]});
+        let before = bytes(&plain);
+        assert_eq!(bytes(&reply_result(plain).unwrap()), before);
+    }
 
     #[cfg(feature = "transport")]
     #[derive(Debug)]

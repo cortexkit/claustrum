@@ -28,7 +28,7 @@ use tokio::{
 
 const VERB: &[&str] = &["recovery-key", "passkey-file"];
 const APPROVAL: &str = "Approve on your phone: Make a recovery passkey file for this computer\n";
-const FALLBACK: &str = "Make a password file instead: stop the vault, then run ck auth recovery-key export --to <file>";
+const FALLBACK: &str = "Make a password file instead: ck auth recovery-key export --to <file>";
 const MADE: &str = "Your phone made the passkey file (recovery key example-recovery-key). Check that it is saved in Files on your phone.\n";
 const VAULT_NOT_RUNNING: &str = "refused: vault_not_running: the vault module must be running; start it and run the command again\n";
 const LOST: &str = "Lost the vault while waiting; the phone may still save the file\n";

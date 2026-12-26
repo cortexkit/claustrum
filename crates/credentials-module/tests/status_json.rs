@@ -568,6 +568,16 @@ fn fleet_status_json_samples_are_recorded_online_and_offline() {
     assert_eq!(conflict["fleet_recovery_key_conflict"], true);
     assert_eq!(conflict["fleet_recovery_key_known"], true);
 
+    let human = vault.online_status(&[], Some(FLEET), false, Some(true));
+    assert!(
+        human.lines().any(|line| line
+            == format!(
+                "Your other computers have a recovery key (ID {FLEET}). Use the same one here: \
+                 ck auth recovery-key import --expect-id {FLEET}"
+            )),
+        "{human}"
+    );
+    assert!(!human.contains("ck auth recovery-key create"), "{human}");
     vault.keep_recovery_key();
     let local = vault.json_status();
     let human = vault.online_status(&[], local["recovery_key_id"].as_str(), false, Some(true));

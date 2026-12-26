@@ -2492,6 +2492,9 @@ pub struct ReadSurface {
     health: std::sync::Mutex<HealthSnapshot>,
     // Recovery maintenance runs before serving; its advice survives health refreshes.
     recovery_health_details: std::sync::Mutex<[Option<&'static str>; 2]>,
+    // What the person's other computers say about their recovery key. It is learned while the
+    // vault runs, so the advice for a missing key is chosen at each probe.
+    fleet_recovery: OnceLock<Arc<crate::federation::hub_recovery_key::FleetRecovery>>,
     // Said while an earlier recovery key counts again. It names the key's id.
     earlier_recovery_key: std::sync::Mutex<Option<String>>,
     // Monotonic instant of the last completed health refresh. Read LIVE on the probe path
@@ -3270,6 +3273,7 @@ impl ReadSurface {
             live_routes: OnceLock::new(),
             health: std::sync::Mutex::new(initial),
             recovery_health_details: Default::default(),
+            fleet_recovery: OnceLock::new(),
             earlier_recovery_key: Default::default(),
             last_refresh: std::sync::Mutex::new(Instant::now()),
             #[cfg(test)]
@@ -3343,18 +3347,36 @@ impl ReadSurface {
             .unwrap_or_else(|p| p.into_inner()) = detail;
     }
 
+    pub(crate) fn set_fleet_recovery(
+        &self,
+        fleet: Arc<crate::federation::hub_recovery_key::FleetRecovery>,
+    ) {
+        let _ = self.fleet_recovery.set(fleet);
+    }
+
     pub(crate) fn recovery_health_details(&self) -> impl Iterator<Item = Cow<'static, str>> {
-        let details = *self
+        let [heal_error, no_key] = *self
             .recovery_health_details
             .lock()
             .unwrap_or_else(|p| p.into_inner());
+        let no_key = no_key.map(|advice| {
+            match self.fleet_recovery.get().and_then(|fleet| fleet.status().0) {
+                Some(id) => Cow::Owned(credentials_core::recovery::use_fleet_key(&id)),
+                None => Cow::Borrowed(advice),
+            }
+        });
         let earlier = self
             .earlier_recovery_key
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .clone();
-        let fixed = details.into_iter().flatten().map(Cow::Borrowed);
-        fixed.chain(earlier.map(Cow::Owned))
+        [
+            heal_error.map(Cow::Borrowed),
+            no_key,
+            earlier.map(Cow::Owned),
+        ]
+        .into_iter()
+        .flatten()
     }
 
     /// The remote reader, so the daemon can attach its outbound client at startup.

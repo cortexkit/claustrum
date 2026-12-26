@@ -168,7 +168,9 @@ pub(crate) async fn serve_admin(
     let data_dir = admin.login_data_dir();
     let result = match op {
         RecoveryAdminOp::Prepare { replace } => {
-            prepare_request(surface, routes, data_dir, &route, replace).await
+            prepare_request(surface, routes, data_dir, &route, replace)
+                .await
+                .map(|reply| with_fleet_key(reply, admin))
         }
         RecoveryAdminOp::PasswordFile {
             password,
@@ -256,7 +258,20 @@ pub(crate) async fn prepare(
         header,
         confirmation: admin.desktop_confirmation(),
     };
-    desktop_reply(prepare_request(surface, routes, admin.login_data_dir(), &route, replace).await)
+    desktop_reply(
+        prepare_request(surface, routes, admin.login_data_dir(), &route, replace)
+            .await
+            .map(|reply| with_fleet_key(reply, admin)),
+    )
+}
+
+/// Name the recovery key that the person's other computers agree on. The key just made is
+/// always another one, so whoever shows it can say that the person will have two.
+fn with_fleet_key(mut reply: Value, admin: &AdminSurface) -> Value {
+    if let (Some(id), _) = admin.fleet_recovery().status() {
+        reply["fleet_recovery_key_id"] = json!(id);
+    }
+    reply
 }
 
 pub(crate) async fn prepare_request(
@@ -791,6 +806,39 @@ mod tests {
         assert!(!rig.health().contains("counts again"));
     }
 
+    /// The other computers' key arrives and goes while the vault runs, so nothing else than the
+    /// next probe may be needed for the right advice.
+    #[tokio::test]
+    async fn a_missing_key_points_to_the_key_of_the_other_computers() {
+        let rig = Rig::new(ConfirmHooks::default());
+        let fleet = rig.admin.fleet_recovery();
+        let other = "c".repeat(32);
+        assert!(rig.health().contains(NO_KEY_DETAIL));
+
+        fleet.set_for_test(Some(&other), false);
+        let health = rig.health();
+        assert!(
+            health.contains(&credentials_core::recovery::use_fleet_key(&other)),
+            "{health}"
+        );
+        assert!(!health.contains(NO_KEY_DETAIL), "{health}");
+
+        // The app may still make a second key, but the reply names the key it stands beside.
+        let mut prompts = rig.prompts();
+        let prepared = rig.prepare(false, &mut prompts).await;
+        assert_eq!(prepared["fleet_recovery_key_id"], other);
+        assert_ne!(prepared["recovery_key_id"], other);
+
+        fleet.set_for_test(None, false);
+        assert!(rig.health().contains(NO_KEY_DETAIL));
+        let prepared = rig.prepare(false, &mut prompts).await;
+        assert!(prepared.get("fleet_recovery_key_id").is_none());
+
+        fleet.set_for_test(Some(&other), false);
+        rig.seed_key();
+        assert!(!rig.health().contains(&other));
+    }
+
     fn wrap_path(dir: &Path, master: &MasterKey) -> PathBuf {
         dir.join("recovery")
             .join(format!("master-key.{}.wrapped", master.key_id().to_hex()))
@@ -863,6 +911,7 @@ mod tests {
             let surface =
                 surface.with_recovery_health_details([heal_detail, no_key_detail(root.path())]);
             surface.note_earlier_recovery_key(root.path());
+            surface.set_fleet_recovery(admin.fleet_recovery());
             let rig = Self {
                 surface: Arc::new(surface),
                 admin: Arc::new(admin),

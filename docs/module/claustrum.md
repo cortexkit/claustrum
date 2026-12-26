@@ -69,6 +69,14 @@ Use the other computer's name from Connected Devices, or `--id <id>` for a singl
 
 **Stop using a credential.** `ck auth logout --id <id>` stops serving it and keeps its history; `ck auth reactivate --id <id>` or signing in again brings it back, but a change made on another computer doesn't. `ck auth remove --id <id>` deletes it for good.
 
+**Make a recovery key.** It opens the vault if its own key or password is lost. Run `ck auth recovery-key create` once, and write the words and the Key ID on paper. Use the same key on all your computers: then one paper opens them all. If your other computers have a key already, `ck auth status` shows its ID. To use it here:
+
+1. Stop the vault: `ck module stop claustrum`.
+2. Run `ck auth recovery-key import --expect-id <Key ID>` and enter the words from the paper.
+3. Start the vault: `ck module start claustrum`.
+
+If you make a second key instead, you have two papers, and each opens only its own computer. After `ck auth recovery-key create --replace`, your other computers still have the earlier key. Give them the new one with the same three steps, and add `--replace` to the import.
+
 **Turn off access for your devices.** Your phone, the Alfonso app and your paired computers can use the vault from the start. Turn off what you don't want:
 
 - `ck auth secret phone-gate off`: your phone can't approve requests or save secrets, and the Alfonso app on your other computers can't approve requests.
@@ -177,6 +185,8 @@ The vault's commands are `ck auth <verb>`; `ck auth help <verb>` shows each one'
 | `transfer` | Send a static key to a paired computer, or accept one | `ck auth transfer send --id apikey:groq --to <member>` |
 | `secret` | Manage Fonso secrets and their grants | `ck auth secret list` |
 | `key status` | Where the vault keeps its master key, and whether it can be read now | `ck auth key status` |
+| `recovery-key create` | Make a recovery key, or replace it with `--replace` | `ck auth recovery-key create` |
+| `recovery-key import` | Use the recovery key of your other computers here | `ck auth recovery-key import --expect-id <Key ID>` |
 | `recover` | Open your vault with your recovery key, for example after a lost password. `--data-dir` names a vault folder that came from another computer | `ck auth recover` |
 | `events` | Why a credential stopped working | `ck auth events --limit 50` |
 | `verify-audit` | Check that nobody changed the log; with `--store`, also check the vault's database for damage | `ck auth verify-audit --store` |
@@ -191,6 +201,8 @@ The vault's commands are `ck auth <verb>`; `ck auth help <verb>` shows each one'
 | "The vault's key can't be found on this computer" | Run `ck auth recover` and enter your recovery key. You don't need to stop the vault: it opens a few seconds later. See below. |
 | "CortexKit's folder has moved" | The key opens only while the folder has its old path. Mount the new disk there; a link isn't enough. Or run `ck auth recover` with your recovery key. |
 | "The recovery key with the ID … counts again" | You took back an update or restored a backup from before your newest recovery key. If your paper has another Key ID, make a new key: `ck auth recovery-key create --replace`. |
+| "Your other computers have a recovery key (ID …)" | This computer has no recovery key yet. Use the same one: get the paper with that ID and follow the steps under **Make a recovery key** above. |
+| "At the safety level Locked, only the Alfonso app can make this change" | Make the change in Alfonso, or choose a lower safety level there. |
 | "The vault's folder can't be written to" | Check that the disk isn't full or read-only, then run the command again. |
 | "This computer's password store is locked or doesn't answer" | Unlock your keyring, on Linux by signing in at the desktop. The vault then opens by itself. |
 | A login needs signing in again | `ck auth login --provider <provider> --id <id> --replace` |

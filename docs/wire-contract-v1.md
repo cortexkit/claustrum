@@ -11298,6 +11298,7 @@ epoch has retired by delivery time.
 | `words` | 24 lowercase recovery words separated by single spaces. Treat them as a secret. |
 | `recovery_key_id` | The new key's 32-character lowercase hex id. |
 | `expires_at_ms` | Prepare's Unix wall-clock time in milliseconds plus 600,000, for display only. |
+| `fleet_recovery_key_id` | The id of the recovery key that the person's other computers agree on. Left out when the vault knows none or they differ. The new key is never that one, so the person gets a second key: say so before they keep it, and offer [the import](#19e-desktop-recovery-key-import-recoverykey_import) instead. |
 
 Prepare writes nothing to the store, audit log or `recovery/` directory. The
 vault holds at most four open create requests, separate from passkey requests;
@@ -11880,7 +11881,7 @@ methods or through `operator.op`. Use `v: 2` for all three.
 
 | `op` | Other members | Success `result` |
 |---|---|---|
-| `recovery.key_create_prepare` | `replace` (boolean) | `{request_id, words, recovery_key_id, expires_at_ms}` |
+| `recovery.key_create_prepare` | `replace` (boolean) | `{request_id, words, recovery_key_id, expires_at_ms}`, and `fleet_recovery_key_id` as in § 19c |
 | `recovery.password_file_create` | `password` (string), optional `create_request_id` (32 lowercase hex characters) | `{file_b64url, file_name, recovery_key_id}` |
 | `recovery.key_create_confirm` | `request_id` and `recovery_key_id` (both 32 lowercase hex characters) | `{recovery_key_id}` |
 

@@ -1516,6 +1516,7 @@ async fn build_surface(
     )
     .with_login_data_dir(resolver_config.data_dir)
     .with_fleet_machine(surface.fleet_record_guard().map(|guard| guard.machine_id()));
+    surface.set_fleet_recovery(admin.fleet_recovery());
     Ok((surface, admin, login_sharing, (org_learner, plan_reader)))
 }
 

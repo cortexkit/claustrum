@@ -40,7 +40,8 @@ const MIN_EXPORT_PASSWORD_SCALARS: usize = 12;
 const MAX_EXPORT_PASSWORD_BYTES: usize = 1_024;
 const MAX_RECOVERY_STDIN_BYTES: usize = 4096;
 const PHONE_POLL_INTERVAL: Duration = Duration::from_secs(2);
-const PHONE_FALLBACK: &str = "Make a password file instead: stop the vault, then run ck auth recovery-key export --to <file>";
+const PHONE_FALLBACK: &str =
+    "Make a password file instead: ck auth recovery-key export --to <file>";
 const PHONE_APPROVAL: &str =
     "Approve on your phone: Make a recovery passkey file for this computer";
 const VAULT_NOT_RUNNING: &str = "refused: vault_not_running: the vault module must be running; start it and run the command again";
@@ -323,6 +324,10 @@ pub(super) fn help_text(verb: &str) -> &'static str {
             wait for it to exit, start it, then run ck auth status to check the id.\n\
             --discard-pending requires --replace.\n\
             Previous words still open vault backups taken before replacement.\n\n\
+            One key can serve all your computers. If the running vault knows that your\n\
+            other computers have one, this asks before it makes a second key. It asks\n\
+            nothing with --json, --format lines or without a terminal on stdin. To use\n\
+            the same key here, see ck auth help recovery-key import.\n\n\
             With --format lines, the words appear on one line, then\n\
             \"recovery key id <id>\", then \"done <id>\" once the key is saved.\n\
             --format lines still needs a terminal and cannot be used with --to."
@@ -340,7 +345,7 @@ pub(super) fn help_text(verb: &str) -> &'static str {
         }
         "recovery-key import" => {
             "ck auth recovery-key import --expect-id <32 hex> [flags]\n\n\
-            \x20 --expect-id <32 hex>   key id from ck auth status on the first vault\n\
+            \x20 --expect-id <32 hex>   key id from ck auth status, or from your paper\n\
             \x20 --recovery-file <file> use a password or passkey file instead of words\n\
             \x20 --words-stdin          read words from stdin (no --recovery-file)\n\
             \x20 --password-stdin       read password from stdin (requires --recovery-file)\n\

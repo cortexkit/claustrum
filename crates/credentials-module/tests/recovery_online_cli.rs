@@ -45,6 +45,7 @@ const STATUS: &str = "admin.status";
 const REQUEST: &str = "b7aeb7aeb7aeb7aeb7aeb7aeb7aeb7ae";
 const PASSWORD: &str = "synthetic file password";
 const WAITING: &str = "waiting for you to verify it's you";
+const SAME_KEY: &str = "Use the same key? [Y/n] ";
 const CONNECTION_KEY: [u8; 32] = [9; 32];
 const DAEMON_ID: [u8; 16] = [4; 16];
 const DEADLINE: Duration = Duration::from_secs(30);
@@ -131,6 +132,8 @@ impl Rig {
 enum Ui {
     FilePassword,
     Words,
+    /// Answer the question about the key of the other computers.
+    SecondKey(&'static str),
     Piped,
 }
 
@@ -207,6 +210,11 @@ async fn run(command: process::Command, ui: Ui) -> Output {
             }
             Ui::Words => {
                 let (status, screen) = terminal_cli::run(command, &[]);
+                (status, screen, Vec::new())
+            }
+            Ui::SecondKey(answer) => {
+                let (status, screen) =
+                    terminal_cli::run(command, &[(SAME_KEY, answer.as_bytes(), false)]);
                 (status, screen, Vec::new())
             }
             Ui::Piped => unreachable!(),
@@ -590,6 +598,8 @@ async fn recovery_online_words_are_kept_only_when_confirm_is_unknown_or_succeeds
             rig.cli(&["recovery-key", "create"]),
             Ui::Words,
             vec![
+                // A person is asked first if the other computers have a key. These have none.
+                Step::success(status_op(), status(None, false, false)),
                 Step::success(prepare(false), reply.clone()),
                 Step::new(confirm(&id), answer),
                 Step::success(status_op(), status(None, false, false)),
@@ -602,6 +612,139 @@ async fn recovery_online_words_are_kept_only_when_confirm_is_unknown_or_succeeds
         assert!(!output.saw("Saved."));
         assert!(!output.saw("Throw these words away"));
     }
+}
+
+fn status_with_fleet(fleet: &str) -> Value {
+    let mut status = status(None, false, false);
+    status["fleet_recovery_key_id"] = json!(fleet);
+    status
+}
+
+#[tokio::test]
+async fn a_second_recovery_key_is_made_only_after_a_no_to_the_same_key() {
+    let rig = Rig::new("recovery-online-second-key").await;
+    let _lease = rig.hold_lease();
+    let fleet = "c".repeat(32);
+    let import = format!("ck auth recovery-key import --expect-id {fleet}");
+    // Enter keeps the default, and so does a yes. The script allows no other op than the
+    // status, so the vault was never asked to make a key.
+    for answer in ["\n", "y\n"] {
+        let output = script(
+            &rig,
+            rig.cli(&["recovery-key", "create"]),
+            Ui::SecondKey(answer),
+            vec![Step::success(status_op(), status_with_fleet(&fleet))],
+        )
+        .await;
+        output.assert_exit(1);
+        assert!(output.saw(&format!(
+            "Your other computers have a recovery key (ID {fleet})."
+        )));
+        assert!(output
+            .saw("With a second key you have two papers, and each opens only its own computer."));
+        assert!(output.saw("No new key was made."));
+        assert!(output.saw(&import));
+        assert!(!output.saw(WAITING));
+    }
+
+    let key = RecoveryKey::new([2; 32]);
+    let id = recovery::recovery_key_id(&key);
+    let mut reply = prepared(&id);
+    reply["words"] = json!(recovery::encode_words(&key).expose());
+    reply["fleet_recovery_key_id"] = json!(fleet);
+    let output = script(
+        &rig,
+        rig.cli(&["recovery-key", "create"]),
+        Ui::SecondKey("n\n"),
+        vec![
+            Step::success(status_op(), status_with_fleet(&fleet)),
+            Step::success(prepare(false), reply),
+            Step::success(confirm(&id), json!({"recovery_key_id":id})),
+        ],
+    )
+    .await;
+    output.assert_exit(0);
+    assert!(output.saw("Saved. These words now recover this vault's key."));
+    assert!(!output.saw("You have two keys now"), "said twice");
+}
+
+#[tokio::test]
+async fn scripts_get_no_question_about_a_second_key_but_are_told_about_it() {
+    let rig = Rig::new("recovery-online-second-key-script").await;
+    let _lease = rig.hold_lease();
+    let fleet = "c".repeat(32);
+    let key = RecoveryKey::new([2; 32]);
+    let id = recovery::recovery_key_id(&key);
+    let mut with_words = prepared(&id);
+    with_words["words"] = json!(recovery::encode_words(&key).expose());
+    with_words["fleet_recovery_key_id"] = json!(fleet);
+    let mut for_file = prepared(&id);
+    for_file["fleet_recovery_key_id"] = json!(fleet);
+
+    let lines = script(
+        &rig,
+        rig.cli(&["recovery-key", "create", "--format", "lines"]),
+        Ui::Words,
+        vec![
+            Step::success(prepare(false), with_words),
+            Step::success(confirm(&id), json!({"recovery_key_id":id})),
+        ],
+    )
+    .await;
+    lines.assert_exit(0);
+    let json_form = script(
+        &rig,
+        rig.file_cli("create"),
+        Ui::FilePassword,
+        vec![
+            Step::success(prepare(false), for_file),
+            Step::success(file_op(true), file_reply(&id, &sample_file(&key))),
+            Step::success(confirm(&id), json!({"recovery_key_id":id})),
+        ],
+    )
+    .await;
+    json_form.assert_receipt(&id, &rig.destination);
+    for output in [&lines, &json_form] {
+        assert!(!output.saw(SAME_KEY));
+        assert!(output.saw(&format!(
+            "Your other computers have another recovery key (ID {fleet})."
+        )));
+        assert!(output.saw(&format!(
+            "ck auth recovery-key import --replace --expect-id {fleet}"
+        )));
+    }
+}
+
+#[tokio::test]
+async fn a_replacement_says_that_the_other_computers_keep_the_earlier_key() {
+    let rig = Rig::new("recovery-online-replace-fleet").await;
+    let _lease = rig.hold_lease();
+    let fleet = "c".repeat(32);
+    let key = RecoveryKey::new([2; 32]);
+    let id = recovery::recovery_key_id(&key);
+    let mut reply = prepared(&id);
+    reply["words"] = json!(recovery::encode_words(&key).expose());
+    reply["fleet_recovery_key_id"] = json!(fleet);
+    let output = script(
+        &rig,
+        rig.cli(&["recovery-key", "create", "--replace"]),
+        Ui::Words,
+        vec![
+            Step::success(prepare(true), reply),
+            Step::success(confirm(&id), json!({"recovery_key_id":id})),
+        ],
+    )
+    .await;
+    output.assert_exit(0);
+    let screen = output.terminal.expose();
+    let saved = screen.find("These words replace your old recovery key.");
+    let others = screen.find(&format!(
+        "Your other computers still keep the recovery key with the ID {fleet}."
+    ));
+    assert!(saved.is_some() && saved < others);
+    assert!(output.saw(&format!(
+        "ck auth recovery-key import --replace --expect-id {id}"
+    )));
 }
 
 fn assert_create_unusable(output: &Output) {
@@ -697,6 +840,37 @@ async fn recovery_online_approval_unavailable_always_exits_eight_and_says_to_sto
         assert_ne!(output.terminal.expose().matches(WAITING).count(), 0);
         assert!(output.stdout.is_empty());
         assert!(!rig.destination.exists());
+    }
+}
+
+#[tokio::test]
+async fn a_refusal_that_the_person_chose_never_says_to_stop_the_vault() {
+    let rig = Rig::new("recovery-online-app-only").await;
+    let _lease = rig.hold_lease();
+    for (message, exit) in [
+        ("approval_unavailable/transient: reason=app_only", 8),
+        ("approval_declined/permanent: reason=person", 7),
+    ] {
+        for (verb, op) in [("create", prepare(false)), ("export", file_op(false))] {
+            let output = script(
+                &rig,
+                rig.file_cli(verb),
+                Ui::FilePassword,
+                vec![Step::new(op, Answer::Refusal(message.into()))],
+            )
+            .await;
+            output.assert_exit(exit);
+            assert!(!output.saw("Stop the vault"), "{verb}: {message}");
+            assert_eq!(
+                output.saw(
+                    "At the safety level Locked, only the Alfonso app can make this change. \
+                     Make it in Alfonso, or lower the safety level there."
+                ),
+                exit == 8,
+                "{verb}: {message}"
+            );
+            assert!(!rig.destination.exists());
+        }
     }
 }
 

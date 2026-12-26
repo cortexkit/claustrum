@@ -1540,7 +1540,7 @@ There are three ways a consumer reaches a credential. Pick by what the consumer 
 | `media_keys_for_new_keys` | `"automatic"`: keep the provider's default groups. | `"ask"`: a new key joins the default `media-provider` group only with an explicit Yes. |
 | `terminal_widening` | `"allowed"`: `ck auth` applies changes without the widening check. | `"approve"`: a live `ck auth` change that widens access needs you to verify it's you. |
 
-The Safety level picker sets `media_keys_for_new_keys` to "New provider keys can pay for voice and media" at Open, Balanced and Careful and to "Each new provider key asks before it pays for voice and media" at Locked, and sets `terminal_widening` to "Access changes from ck auth apply at once" at Open and Balanced and to "Access changes from ck auth wait until you verify it's you" at Careful and Locked.
+The Safety level picker sets `media_keys_for_new_keys` to "New provider keys can pay for voice and media" at Open, Balanced and Careful and to "Each new provider key asks before it pays for voice and media" at Locked, and sets `terminal_widening` to "Access changes from ck auth apply at once" at Open and Balanced to "Access changes from ck auth wait until you verify it's you" at Careful, and to "Access changes from ck auth are refused; only the Alfonso app can make them" at Locked. The vault records the same value, `"approve"`, for Careful and Locked. At Locked the service answers the vault's question with `app_only`, and `ck auth` exits 8 with that reason and says what to do.
 
 Both settings are fleet-wide. Until someone publishes a fleet value for a setting,
 each computer keeps its own value. A value in a computer's `claustrum.jsonc` overrides
@@ -1647,6 +1647,8 @@ refused: approval_requires_vault: this change gives something new access and nee
 
 Narrowing changes still work offline if the command otherwise supports offline
 operation. The existing refusal for commands that require the daemon comes first.
+At the safety level Locked the service refuses the check from `ck auth` with the reason
+`app_only`. The text then says that only the Alfonso app can make this change.
 Live declines exit 7 (`approval_declined`); an unavailable check (`approval_unavailable`)
 or a stale approval (`approval_stale`) exits 8. The requested change is not written.
 
@@ -2195,7 +2197,9 @@ have not reported keep it `false`; phones and apps do not count. The value can
 return to `false` after losing the hub connection or when pairings change.
 Offline, these fields are always `null`, `false`, and `false`; older live vaults
 that omit the new member also show `fleet_recovery_key_known: false` in the CLI.
-None carries the recovery key itself. The text view warns if the fleet id
+None carries the recovery key itself. If this vault keeps no key, the text view and the
+health detail say to use the key with the fleet id here, and name the import command.
+Without a fleet id they say to create a key. The text view also warns if the fleet id
 differs from a key kept locally, or if the verified peers disagree.
 
 `status` reports the same health the supervisor probes:
@@ -2867,10 +2871,22 @@ use its authenticated admin connection (`--subc`, or connection-file discovery
 with the default data directory). With an explicit `--data-dir` and no
 `--subc`, a running vault cannot be reached this way and the command exits 3.
 Online, create and export each ask you to verify it's you once. If that is
-unavailable, exit 8 tells you to stop the vault and run the command again.
+unavailable, exit 8 usually tells you to stop the vault and run the command again.
+It doesn't after a timeout (run the command again) or at the safety level Locked
+(`app_only`: make the change in the Alfonso app, or lower the safety level there).
 With the vault stopped, neither command asks for that check. `--replace`
 allows replacing a kept key, including an unreadable one. If there is no kept
 key, online `create --replace` refuses with exit 12; offline it creates one.
+
+**One key for all computers.** If the vault runs and knows the recovery key of your other
+computers, `create` without `--replace` asks before it makes a second one. The default is
+to use the same key: the command then prints the import steps, makes nothing and exits 1.
+It doesn't ask with `--format lines`, with `--json`, or when stdin isn't a terminal. It
+then creates the key, and stderr says afterwards that the other computers keep another
+one. After `--replace`, stderr says which key the others still keep and how to give them
+the new one. Exit codes and output on stdout are the same as without other computers. A
+stopped vault doesn't know the other computers' key, so the offline command says nothing
+about it.
 
 An older running daemon does not advertise support for these recovery ops.
 Online `export --to` can send its password before finding out the daemon is
@@ -2955,9 +2971,9 @@ Ctrl-C stops the wait (exit 130) but leaves the card on the phone. If the termin
 loses the vault after the request may have arrived, check your phone before asking again.
 
 If the card is declined or expires, the command exits 40 and offers the password-file
-fallback. Use the same fallback if phone approval is unavailable: stop the vault module,
-run `ck auth recovery-key export --data-dir "$DATA_DIR" --to "$RECOVERY_FILE"`, and
-start the module again as soon as the export finishes.
+fallback. Use the same fallback if phone approval is unavailable: run
+`ck auth recovery-key export --data-dir "$DATA_DIR" --to "$RECOVERY_FILE"`. With an
+explicit `--data-dir`, add `--subc <connection-file>` while the vault runs.
 
 ### Import a recovery key from another computer
 

@@ -1058,7 +1058,7 @@ What a `refused` line means for the bot; the first row that fits counts:
 The command opens no browser, copies nothing and reads no input; a closed stdin doesn't stop
 it. "Verify it's you" works as in the terminal. The wait for the installation lasts 30
 minutes and then ends with `install_not_finished`; the App stays saved. The exit codes are
-those of the command without `--json`. If the app stops reading, the command ends with exit
+those of the command without `--json`. If a write to stdout fails, the command ends with exit
 code 1 and asks the vault for nothing more. If it ends without a last line, the outcome isn't
 known: check `ck auth list` and GitHub before you start again. A flag that `ck auth` doesn't
 know, or one with a value given twice, is refused on stderr only.

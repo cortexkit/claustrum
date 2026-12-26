@@ -8265,8 +8265,8 @@ local admission and scope checks as well as relay refusals not in the recording.
 ## 17. GitHub bot approval cards
 
 `manifest.propose_bindings` and `manifest.propose_groups` are Mutations for
-`reserved:plexus`, on the vault that holds the Fonso secrets. Admission precedes
-parameter decoding. Invalid parameters are a transport `Error` with code
+`reserved:plexus`, on the vault that holds the Fonso secrets and on any vault that has
+completed the secrets switch to fleet mode. Admission precedes parameter decoding. Invalid parameters are a transport `Error` with code
 `invalid_params` and no class. Other refusals are `Response` frames with
 `result.error.{code, class}`. A non-admitted call receives uniform `not_found`.
 
@@ -8465,8 +8465,8 @@ requester/nonce occupied. Re-enrollment never restores old authority.
 ### Reading and watching bot grants
 
 `bot_grants.active {}` and `bot_grants.watch {}` admit only `reserved:plexus`,
-before decoding parameters, and are served only on Single and Home vaults.
-They do not relay. A non-serving role receives `not_found`/`permanent`. A watch uses
+before decoding parameters, and are served on Single and Home vaults and on any
+vault that has completed the secrets switch to fleet mode. They do not relay. A non-serving role receives `not_found`/`permanent`. A watch uses
 one subscription per route and the shared limit of 64, `STREAM_END` on replacement,
 terminal `cancelled` on `CANCEL`, approximately 250 ms coalescing and sheddable notices.
 

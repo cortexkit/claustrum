@@ -76,7 +76,7 @@ async fn frame(rig: &mut Rig) -> Frame {
 }
 
 #[tokio::test]
-async fn bot_grants_reads_admit_only_plexus_and_serve_only_single_or_home() {
+async fn bot_grants_reads_admit_only_plexus_and_serve_only_where_bots_are_kept() {
     let mut rig = Rig::new();
     let ingress = Ingress::new(&rig);
     let empty = json!({"mode":"grants", "generation":1, "bindings":[]});
@@ -142,6 +142,19 @@ async fn bot_grants_reads_admit_only_plexus_and_serve_only_single_or_home() {
         );
         assert_eq!(body(&refused), crate::uniform_not_found());
     }
+    // After the switch to fleet permissions the old setting names no home any more.
+    rig.sql("UPDATE secret_permission_state SET mode = 'fleet' WHERE singleton = 1");
+    assert_eq!(
+        rig.call("plexus", OP_BOT_GRANTS_ACTIVE, json!({})).await,
+        empty
+    );
+    ingress
+        .dispatch(&rig, request(OP_BOT_GRANTS_WATCH, json!({}), 1, 15))
+        .await;
+    assert_eq!(rig.notice(1, 15, 1).await["generation"], 1);
+    ingress.stop(&rig, FrameType::Cancel, 1, 15).await;
+    crate::assert_cancelled_watch(&frame(&mut rig).await, 1, 3, 15);
+    rig.sql("UPDATE secret_permission_state SET mode = 'forwarded' WHERE singleton = 1");
     rig.store
         .set_secret_home_audited(Some(SELF), AuditCtx::admin(AuditOp::SecretHomeSet))
         .unwrap();

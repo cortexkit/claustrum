@@ -11,8 +11,7 @@ use super::{
     fleet_records::{join, FleetRecordTransaction, GrantRow, RecordKey},
     grant_cards::{GrantCardFilingOutcome, GrantCardWithdrawal, GRANT_CARD_DELIVERY_WINDOW_MS},
     policy_token::bot_grant_row_key,
-    store_agent_secrets::secret_home_role_conn,
-    EncryptedStore, SecretHomeRole,
+    EncryptedStore, PolicyTokenError,
 };
 use crate::{
     agent_policy::github_vocabulary::{DEFAULT_GITHUB_VOCABULARY, START_RUNS_GROUP},
@@ -900,14 +899,14 @@ fn record_ended_card_filing(
     Ok(())
 }
 
-/// Bot approval cards are filed only on the secret home. Elsewhere the operation doesn't exist.
+/// Whether this vault files bot approval cards. Before the switch to fleet permissions only
+/// the vault that holds the secrets does, and elsewhere the operation doesn't exist. After
+/// it there is no secrets home, so every vault does.
 fn bot_grant_list_admitted(conn: &Connection) -> rusqlite::Result<Result<(), Error>> {
-    Ok(match secret_home_role_conn(conn) {
-        SecretHomeRole::Remote { .. } | SecretHomeRole::RemoteSetupIncomplete { .. } => {
-            Err(Error::NotFound)
-        }
-        SecretHomeRole::StoreError => Err(Error::StoreError),
-        SecretHomeRole::Single | SecretHomeRole::Home { .. } => Ok(()),
+    Ok(match super::policy_token::serving_role(conn) {
+        Ok(()) => Ok(()),
+        Err(PolicyTokenError::NotFound) => Err(Error::NotFound),
+        Err(_) => Err(Error::StoreError),
     })
 }
 

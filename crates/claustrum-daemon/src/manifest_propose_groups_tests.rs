@@ -349,6 +349,26 @@ async fn only_service_connections_reaches_manifest_propose_groups() {
     }
 }
 
+/// Before the switch to fleet permissions only the vault that holds the secrets files cards.
+#[tokio::test]
+async fn manifest_propose_groups_ignores_the_old_secrets_home_after_the_switch() {
+    let rig = Rig::upgraded(&[(ONE, &[ALPHA])]).await;
+    let mode = |mode: &str| {
+        rig.execute(&format!(
+            "INSERT OR REPLACE INTO settings (name, value, updated_at_ms)
+             VALUES ('secrets.home_member', 'fed-computer:{}', 0);
+             UPDATE secret_permission_state SET mode = '{mode}'",
+            "3".repeat(32)
+        ));
+    };
+    mode("forwarded");
+    let elsewhere = rig.groups().await;
+    assert_eq!(elsewhere["error"]["code"], "not_found");
+    assert_eq!(rig.open_cards(), []);
+    mode("fleet");
+    assert_eq!(rig.groups().await, pending("card-2", 1));
+}
+
 /// A yes must not outlive a permission that was removed while the vault was off.
 #[tokio::test]
 async fn manifest_propose_groups_waits_while_removals_may_be_on_their_way() {

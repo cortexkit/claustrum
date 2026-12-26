@@ -5,8 +5,7 @@ use serde::Serialize;
 
 use super::{
     fleet_records::FleetRecordTransaction, get_sql_uint, grant_revoke_barrier, read_schema_version,
-    sha256_hex_of_bytes, store_agent_secrets::secret_home_role_conn, EncryptedStore,
-    SecretHomeRole, StoreOpError,
+    sha256_hex_of_bytes, EncryptedStore, PolicyTokenError, StoreOpError,
 };
 use crate::fleet_record_guard::fleet_inventory;
 
@@ -185,12 +184,10 @@ impl EncryptedStore {
     ) -> Result<BotGrantsSnapshot, StoreOpError> {
         let closed_at_snapshot = self.grant_revoke_barrier().is_closed();
         let evaluate = |tx: &Transaction<'_>, write: bool| {
-            match secret_home_role_conn(tx) {
-                SecretHomeRole::Single | SecretHomeRole::Home { .. } => {}
-                SecretHomeRole::Remote { .. } | SecretHomeRole::RemoteSetupIncomplete { .. } => {
-                    return Ok(Err(StoreOpError::NotFound));
-                }
-                SecretHomeRole::StoreError => return Err(rusqlite::Error::InvalidQuery),
+            match super::policy_token::serving_role(tx) {
+                Ok(()) => {}
+                Err(PolicyTokenError::NotFound) => return Ok(Err(StoreOpError::NotFound)),
+                Err(_) => return Err(rusqlite::Error::InvalidQuery),
             }
             let view = match Projection::read(tx, self, clock(), !write && closed_at_snapshot)? {
                 Reading::Whole(view) => view,

@@ -162,6 +162,18 @@ pub(in crate::store) fn secret_home_role_conn(conn: &rusqlite::Connection) -> Se
     }
 }
 
+/// Whether this vault serves Fonso secrets itself, and which computer does otherwise. Once a
+/// vault uses permissions for all computers it always does, and the stored setting no longer
+/// counts. Everything that serves or refuses by the home asks here. [`secret_home_role_conn`]
+/// is only for the setting itself and for the move to these permissions.
+pub(in crate::store) fn serving_home_role_conn(conn: &rusqlite::Connection) -> SecretHomeRole {
+    match crate::store::fleet_records::secrets::permission_mode_is_fleet(conn) {
+        Ok(true) => SecretHomeRole::Single,
+        Ok(false) => secret_home_role_conn(conn),
+        Err(_) => SecretHomeRole::StoreError,
+    }
+}
+
 /// The `secret.home` reply as `conn` sees it. A vault that has switched to fleet
 /// permissions serves its own secrets whatever `secrets.home_member` names, so it answers
 /// the fleet form, which names no other computer. Before its own switch a vault answers
@@ -219,7 +231,15 @@ pub struct SecretHomeChange {
 }
 
 impl EncryptedStore {
-    /// This vault's role for agent secrets, from one read of the store.
+    /// Whether this vault serves Fonso secrets itself now, whatever the stored setting names
+    /// after the move to permissions for all computers.
+    pub fn secret_serving_role(&self) -> SecretHomeRole {
+        self.store
+            .with_conn(|conn| Ok(serving_home_role_conn(conn)))
+            .unwrap_or(SecretHomeRole::StoreError)
+    }
+
+    /// The role that the stored setting alone gives this vault, from one read of the store.
     pub fn secret_home_role(&self) -> SecretHomeRole {
         self.store
             .with_conn(|conn| Ok(secret_home_role_conn(conn)))
@@ -425,7 +445,7 @@ impl EncryptedStore {
         }
         let audit_key = self.audit_key.clone();
         self.fenced_write_or_refuse_approved(approval, |tx| {
-            if let Err(refusal) = secret_home_role_conn(tx).local_create_allowed() {
+            if let Err(refusal) = serving_home_role_conn(tx).local_create_allowed() {
                 return Ok(Err(refusal));
             }
             gate();

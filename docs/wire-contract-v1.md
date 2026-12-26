@@ -5612,7 +5612,7 @@ Each secret call resolves the vault's role from the setting and the live federat
 |---|---|---|---|---|
 | unset | single | served locally, exactly as today | `not_found` | `{"home":true,"home_member_id":null}` |
 | `self` | home | served locally | served (see §14); needs the self id | `{"home":true,"home_member_id":<self id or null>}` |
-| a member id ≠ self id | remote | sender ops forwarded; phone ops, desktop list and delete, and `admin.secret_put` refused `secret_home_elsewhere` (in fleet mode some of them are served locally; see below) | `not_found` | `{"home":false,"home_member_id":"<home id>"}` |
+| a member id ≠ self id | remote | sender ops forwarded; phone ops, desktop list and delete, and `admin.secret_put` refused `secret_home_elsewhere` (in fleet mode served locally; see below) | `not_found` | `{"home":false,"home_member_id":"<home id>"}` |
 | a member id with self id absent or equal to it, or store unreadable | — | `remote_setup_incomplete` (permanent; `remedy_member` names this vault only when its self id is known) or `store_error` (transient) | same | same refusal |
 
 Unset keeps every existing behaviour and golden vector byte for byte. On a remote-role vault
@@ -5621,8 +5621,8 @@ allowed, so leftover state can be inspected and cleaned up.
 
 **Fleet mode.** A vault that has switched to fleet permissions has no secrets home, so
 `secret.home` answers `{"home":true,"home_member_id":null,"mode":"fleet"}` on every
-computer. Whatever `secrets.home_member` names, such a vault serves these operations
-itself. It skips the role check for them, so `secret_home_elsewhere`,
+computer. Whatever `secrets.home_member` names, such a vault serves every operation
+itself. The setting no longer counts, so `secret_home_elsewhere`,
 `remote_setup_incomplete` and an unreadable setting refuse none of them:
 
 - the phone Secrets page: `secret.phone_keys_register`, `secret.deposit_keys`,
@@ -5635,13 +5635,15 @@ itself. It skips the role check for them, so `secret_home_elsewhere`,
   access request cards behind it (`operator.request` files them, keeps them open and
   resends them on this vault);
 - deletes and grant removals: the `secret.delete` statement and commit (phone and
-  desktop) and `secret.revoke_grant`.
+  desktop) and `secret.revoke_grant`;
+- `admin.secret_put`, so a secret can be saved in the terminal and in the desktop app of
+  every computer;
+- `secret.approve` (phone and confirmed desktop) and the recovery file for a passkey
+  (`recovery.passkey_seal_phone`). v0.6.0 still refused these and `admin.secret_put` when the
+  setting named another computer.
 
-On a remote-role vault the other operations still refuse with the role refusal in fleet
-mode: `secret.approve` (phone and confirmed desktop),
-`recovery.passkey_seal_phone` and `admin.secret_put`. Each operation reads the mode in
-the same transaction as its work. A vault still in forwarded mode answers exactly as the
-table above says.
+Each operation reads the mode in the same transaction as its work. A vault still in
+forwarded mode answers exactly as the table above says.
 
 `secret.home` is a phone-callable query with the same caller admission as `secret.list`:
 it needs a current pairing from callosum but no registered phone keys, because the phone
@@ -5686,7 +5688,7 @@ are read from one snapshot:
 The all-zero fingerprint is reserved and cannot identify a confirmed
 desktop. The reported mode describes the queried vault even when `home` is `false`;
 an approval sent there on an enabled path still gets `secret_home_elsewhere`, unless
-the vault is in fleet mode and the approval is one that fleet mode serves (see above).
+the vault is in fleet mode (see above).
 The phone reply does not include `desktop_approval`.
 
 A role that cannot decide answers the same refusal every other phone op gets on that vault,
@@ -11597,7 +11599,7 @@ as `failed`.
 | `pairing_unavailable` | `transient` | Pairing lookup or phone admission could not finish. |
 | `phone_not_registered` | `permanent` | Caller has no current pairing or no approval key registered for it, or this computer's local desktop key is absent. |
 | `approval_key_unproven` | `permanent` | The stored approval key of an app, or of a phone whose row says `attested_by: "android_key"`, lacks matching Callosum proof. |
-| `secret_home_elsewhere` | `permanent` | The vault's home is another member, named in `remedy_member`. In fleet mode only the operations that stay with the old home refuse this way (see "Secret home", fleet mode). |
+| `secret_home_elsewhere` | `permanent` | The vault's home is another member, named in `remedy_member`. Never in fleet mode (see "Secret home", fleet mode). |
 | `remote_setup_incomplete` | `permanent` | The vault's remote role setup is incomplete; `remedy_member` is present only if known. |
 | `approval_invalid` | `permanent` | Invalid envelope or signature, wrong fingerprint, payload hash mismatch, or a pending request's statement hash or issue window did not match. |
 | `request_unknown` | `permanent` | No matching pending request or identical resend of a sealing or sealed request. |
@@ -13516,8 +13518,7 @@ and fields as the phone, except omit `signature_b64url`: params are exactly
 optional `card_ref` only on `secret.approve`. For a `secret.approve` that the app signed
 itself, see [below](#an-answer-that-the-app-signed). A desktop on a vault whose Fonso
 secrets live elsewhere gets `secret_home_elsewhere` with `remedy_member` before
-any prompt. In fleet mode that vault serves `access.approve` and the `secret.delete`
-commit itself. `device_fingerprint` is the 32 hex characters in the vault's own
+any prompt. In fleet mode that vault serves all three itself. `device_fingerprint` is the 32 hex characters in the vault's own
 `federation.self_member` (`fed-computer:<32 hex>`); another fingerprint is
 `approval_invalid`, and a missing self member is `secret_setup_incomplete`.
 

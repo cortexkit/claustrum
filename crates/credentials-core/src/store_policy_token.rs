@@ -19,7 +19,7 @@ use crate::{
 
 use super::{
     audit_store::record_scoped_first_use_tx, fleet_records::FleetRecordTransaction,
-    sha256_hex_of_bytes, store_agent_secrets::secret_home_role_conn, EncryptedStore,
+    sha256_hex_of_bytes, store_agent_secrets::serving_home_role_conn, EncryptedStore,
     GrantOperation, SecretHomeRole, StoreOpError,
 };
 
@@ -291,12 +291,7 @@ impl EncryptedStore {
 }
 
 pub(super) fn serving_role(conn: &Connection) -> Result<(), PolicyTokenError> {
-    if super::fleet_records::secrets::permission_mode_is_fleet(conn)
-        .map_err(|_| PolicyTokenError::StoreError)?
-    {
-        return Ok(());
-    }
-    match secret_home_role_conn(conn) {
+    match serving_home_role_conn(conn) {
         SecretHomeRole::Single | SecretHomeRole::Home { .. } => Ok(()),
         SecretHomeRole::Remote { .. } | SecretHomeRole::RemoteSetupIncomplete { .. } => {
             Err(PolicyTokenError::NotFound)

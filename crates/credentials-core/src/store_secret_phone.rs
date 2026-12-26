@@ -447,12 +447,10 @@ impl EncryptedStore {
         clock: impl FnOnce() -> i64,
     ) -> Result<Value, SecretError> {
         self.fenced_write(|tx| {
-            if !crate::store::fleet_records::secrets::permission_mode_is_fleet(tx)? {
-                if let Some(refusal) =
-                    super::operator::secret_home_role_conn(tx).phone_deposit_refusal()
-                {
-                    return Ok(refusal);
-                }
+            if let Some(refusal) =
+                super::operator::serving_home_role_conn(tx).phone_deposit_refusal()
+            {
+                return Ok(refusal);
             }
             let mut reply = self.secret_list_tx(tx, clock(), page)?;
             self.attach_secret_sync(tx, &mut reply)?;
@@ -467,12 +465,10 @@ impl EncryptedStore {
         clock: impl FnOnce() -> i64,
     ) -> Result<Value, SecretError> {
         self.fenced_write(|tx| {
-            if !super::removal::removal_on_any_vault(tx)? {
-                if let Some(refusal) =
-                    super::operator::secret_home_role_conn(tx).phone_deposit_refusal()
-                {
-                    return Ok(refusal);
-                }
+            if let Some(refusal) =
+                super::operator::serving_home_role_conn(tx).phone_deposit_refusal()
+            {
+                return Ok(refusal);
             }
             self.secret_delete_request_tx(tx, name, clock())
         })
@@ -558,7 +554,7 @@ impl EncryptedStore {
                 };
                 let read = conn.unchecked_transaction()?;
                 if let Some(refusal) =
-                    super::operator::secret_home_role_conn(&read).phone_deposit_refusal()
+                    super::operator::serving_home_role_conn(&read).phone_deposit_refusal()
                 {
                     return Ok(Err(refusal.unwrap_or_else(SecretError::body)));
                 }
@@ -675,11 +671,10 @@ impl EncryptedStore {
             }
             // A vault that refuses the operation based on its role must not change the
             // phone observation. A remote vault can still answer home discovery.
-            let role = super::operator::secret_home_role_conn(tx);
+            let role = super::operator::serving_home_role_conn(tx);
             let discovering_remote_home = matches!(op, PhoneOperation::Home)
                 && matches!(role, super::operator::SecretHomeRole::Remote { .. });
-            let served_on_any_vault = served_on_any_vault(tx, op)?;
-            let role_refusal = if discovering_remote_home || served_on_any_vault { None } else { role.phone_deposit_refusal() };
+            let role_refusal = if discovering_remote_home { None } else { role.phone_deposit_refusal() };
             if let (true, None, Some(pairing), PhoneOperation::Register { deposit_pub, approval_pub }) =
                 (admitted, &role_refusal, pairing, op)
             {
@@ -726,11 +721,10 @@ impl EncryptedStore {
                 return Ok(super::operator::secret_home_reply_conn(tx));
             }
             // Before the switch to fleet permissions, a vault whose secrets live on another
-            // member's vault serves no phone op (`served_on_any_vault` names what it serves
-            // after the switch), so a stray phone profile cannot build a second Secrets page
-            // here. The refusal
-            // names the home and comes before the registration check, so even a phone
-            // that never registered here learns where to go. `phone_deposit_refusal`
+            // member's vault serves no phone op, so a stray phone profile cannot build a
+            // second Secrets page here. The refusal names the home and comes before the
+            // registration check, so even a phone that never registered here learns where
+            // to go. `phone_deposit_refusal`
             // holds the refusal for every phone op, not only deposits. `SecretError`
             // names a code only, while this refusal must also name the home, so the full
             // refusal body is returned as the reply; the transport passes it through
@@ -1023,39 +1017,6 @@ fn registered_approval_key(
         Some(_) => Err(SecretError::ApprovalKeyUnproven),
         None => Err(SecretError::PhoneNotRegistered),
     })
-}
-
-/// Whether the phone serves `op` on this vault whatever `secrets.home_member` names, read in
-/// the caller's transaction. Once this vault uses fleet permissions there is no secrets home:
-/// every computer serves its own Secrets page (phone registration, the list, adding a secret
-/// or a key, and the Budgets labels from `connect.describe`) and plugin `access.approve`. A
-/// secret delete runs on every vault and the secret sync carries it to the others, and a
-/// grant removal becomes a signed revoke for the grant's computer. Secret and manifest
-/// approvals stay with the role checks. Before the switch every op keeps them.
-fn served_on_any_vault(conn: &rusqlite::Connection, op: &PhoneOperation) -> rusqlite::Result<bool> {
-    let page_op = matches!(
-        op,
-        PhoneOperation::Register { .. }
-            | PhoneOperation::DepositKeys
-            | PhoneOperation::Deposit(_)
-            | PhoneOperation::KeyDeposit(_)
-            | PhoneOperation::ConnectedProviders(..)
-            | PhoneOperation::List
-            | PhoneOperation::AccessApprove { .. }
-    );
-    let removal = matches!(
-        op,
-        PhoneOperation::DeleteRequest { .. }
-            | PhoneOperation::DeleteCommit { .. }
-            | PhoneOperation::Revoke { .. }
-    );
-    if page_op {
-        return crate::store::fleet_records::secrets::permission_mode_is_fleet(conn);
-    }
-    if removal {
-        return super::removal::removal_on_any_vault(conn);
-    }
-    Ok(false)
 }
 
 /// Build the shared role fields for `secret.home`. If the role is unknown,

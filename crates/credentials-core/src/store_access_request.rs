@@ -514,11 +514,8 @@ fn has_approver(conn: &Connection) -> rusqlite::Result<bool> {
 /// The role refusal for filing an access request, or `None` when this vault files it.
 /// Before the switch to fleet permissions only the vault that holds the secrets files
 /// and answers access requests. After it there is no secrets home, so every vault does.
-fn filing_role_refusal(conn: &Connection) -> rusqlite::Result<Option<Result<Value, SecretError>>> {
-    if super::fleet_records::secrets::permission_mode_is_fleet(conn)? {
-        return Ok(None);
-    }
-    Ok(store_agent_secrets::secret_home_role_conn(conn).phone_deposit_refusal())
+fn filing_role_refusal(conn: &Connection) -> Option<Result<Value, SecretError>> {
+    store_agent_secrets::serving_home_role_conn(conn).phone_deposit_refusal()
 }
 
 impl AccessTarget<'_> {
@@ -632,7 +629,7 @@ impl EncryptedStore {
                 let filing =
                     AccessRequestFiling::new(prior.request_id, &statement, prior.expires_at_ms);
                 if prior.live && prior.unfiled {
-                    if let Some(role) = filing_role_refusal(tx)? {
+                    if let Some(role) = filing_role_refusal(tx) {
                         return Ok(role.map(AccessRequestOutcome::Reply));
                     }
                     return Ok(Ok(AccessRequestOutcome::File(filing)));
@@ -648,7 +645,7 @@ impl EncryptedStore {
                 serde_json::from_str(&reply).map_err(json_error)?,
             )));
         }
-        if let Some(role) = filing_role_refusal(tx)? {
+        if let Some(role) = filing_role_refusal(tx) {
             return Ok(role.map(AccessRequestOutcome::Reply));
         }
         if !is_requestable(op) {

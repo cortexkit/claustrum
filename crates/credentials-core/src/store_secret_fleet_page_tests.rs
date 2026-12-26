@@ -1,11 +1,10 @@
 //! A vault whose `secrets.home_member` names another computer (the Remote role) serves the
-//! Secrets page, Budgets labels and plugin `access.approve` only after its switch to fleet
-//! permissions. Before the switch each of them still refuses `secret_home_elsewhere`, and the
-//! approvals the switch does not open keep refusing after it.
+//! Secrets page, Budgets labels, a secret saved here, and approvals only after its switch to
+//! fleet permissions. Before the switch each of them refuses `secret_home_elsewhere`.
 
 use super::*;
 use crate::admin_ops::ADMIN_OP_SCHEMA_V2;
-use crate::agent_secret::SecretMaterial;
+use crate::agent_secret::{SecretMaterial, SecretPut};
 use crate::gh_manifest::sha256_hex;
 use crate::store::store_agent_secrets::{
     DesktopApprovalCheck, DesktopApprovalOp, KeyDeposit, KeyDepositEnvelope,
@@ -300,22 +299,18 @@ fn the_phone_secrets_page_budgets_labels_and_access_approve_serve_on_a_remote_va
     assert_eq!(reply["state"], "approved", "{reply}");
     assert_eq!(count(&store, "enrolled_consumers"), 1);
 
-    // Approvals outside the Secrets page and plugin access still belong to the old home.
-    assert_eq!(
-        phone(
-            &store,
-            &PhoneOperation::Approve {
-                envelope: vec![],
-                signature: vec![],
-                digests: None,
-                card_ref: None,
-            }
-        ),
-        Ok(elsewhere())
-    );
+    // An approval of a saved secret is checked here, too, and not sent to the old home.
+    let approve = PhoneOperation::Approve {
+        envelope: vec![],
+        signature: vec![],
+        digests: None,
+        card_ref: None,
+    };
+    assert_ne!(phone(&store, &approve), Ok(elsewhere()));
 
     // Back in forwarded mode the same computer refuses every page op again.
     set_mode(&store, "forwarded");
+    assert_eq!(phone(&store, &approve), Ok(elsewhere()));
     for (name, op) in &page_ops {
         assert_eq!(phone(&store, op), Ok(elsewhere()), "{name}");
     }
@@ -371,6 +366,79 @@ fn the_desktop_secrets_list_and_access_answers_serve_on_a_remote_vault_only_afte
         confirm_reply(&store, b"{}".to_vec()).ok(),
         Some(elsewhere())
     );
+}
+
+/// Before the switch the setting decides where a new secret may be saved. After it every
+/// computer has its own copy, so the setting no longer refuses one saved in the terminal or
+/// the desktop app.
+#[test]
+fn a_secret_saved_at_a_computer_with_an_old_home_setting_is_kept_after_the_switch() {
+    let (_root, store) = remote_vault("fleet-page-put");
+    let material = SecretMaterial::ApiKey(crate::secret::Secret::new(
+        b"secret-canary-fixture".to_vec(),
+    ));
+    let put = |name: &str| SecretPut {
+        kind: "agent_api_key".into(),
+        name: name.into(),
+        host: Some("x.test".into()),
+        path_prefix: None,
+        port: None,
+        location: Some("authorization_bearer".into()),
+        origin: None,
+        rules: None,
+        origins: None,
+        program: None,
+        r#use: None,
+        targets: None,
+        material_b64url: BASE64_URL_SAFE_NO_PAD
+            .encode(agent_secret::deposit_plaintext(&material).expose()),
+    };
+    let refused = store
+        .secret_put_audited(&put("before"), "test")
+        .unwrap_err();
+    assert!(
+        matches!(&refused, StoreOpError::SecretHomeElsewhere { home_member } if home_member == HOME),
+        "{refused}"
+    );
+    assert_eq!(store.secret_serving_role().as_str(), "remote");
+
+    set_mode(&store, "fleet");
+    let stored = store.secret_put_audited(&put("after"), "test").unwrap();
+    assert_eq!(stored["status"], "stored");
+    assert_eq!(count(&store, "agent_secrets"), 1);
+    // The person's setting is still what it was; it just doesn't decide any more.
+    assert_eq!(store.secret_home_role().as_str(), "remote");
+    assert_eq!(store.secret_serving_role().as_str(), "single");
+
+    set_mode(&store, "forwarded");
+    assert!(store.secret_put_audited(&put("again"), "test").is_err());
+}
+
+/// A recovery file is sealed for a device of the person, on every computer after the switch.
+#[test]
+fn the_keys_for_a_recovery_file_are_read_on_a_remote_vault_only_after_the_switch() {
+    let (_root, store) = remote_vault("fleet-page-recovery");
+    let desktop = || store.recovery_passkey_desktop_key().unwrap_err();
+    let phone = || {
+        let device = ApproverDevice {
+            class: ApproverClass::Phone,
+            fingerprint: FP,
+        };
+        let pairing = ApproverPairing {
+            id: PAIRING.into(),
+            approval_key_fingerprint: None,
+            phone_proof: PhoneProof::Unreported,
+        };
+        store
+            .secret_approver_approval_key(device, Some(&pairing), || true)
+            .unwrap_err()
+    };
+    assert_eq!(desktop(), elsewhere());
+    assert_eq!(phone(), elsewhere());
+    set_mode(&store, "fleet");
+    // Neither has a key here yet, which is now the only reason left.
+    assert_eq!(desktop()["error"]["code"], "phone_not_registered");
+    assert_eq!(phone()["error"]["code"], "phone_not_registered");
 }
 
 #[test]

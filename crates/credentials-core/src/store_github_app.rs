@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 use rusqlite::{params, Connection, OptionalExtension, Transaction};
 use zeroize::Zeroizing;
 
-use super::store_agent_secrets::secret_home_role_conn;
+use super::store_agent_secrets::serving_home_role_conn;
 use super::{
     append_audit_tx, create_read_grant_audited_tx, grant_install_ms, hex32, now_ms,
     write_token_end_tx, AuditCtx, AuditOp, AuditRecord, EncryptedStore, GrantOperation,
@@ -25,7 +25,7 @@ const INSTALL_PENDING_SCHEMA: u32 = 66;
 pub(super) fn github_app_operator_role(conn: &Connection) -> Result<(), StoreOpError> {
     match super::policy_token::serving_role(conn) {
         Ok(()) => Ok(()),
-        Err(super::PolicyTokenError::NotFound) => match secret_home_role_conn(conn) {
+        Err(super::PolicyTokenError::NotFound) => match serving_home_role_conn(conn) {
             super::SecretHomeRole::Remote { home_member } => {
                 Err(StoreOpError::SecretHomeElsewhere { home_member })
             }

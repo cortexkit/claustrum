@@ -1100,7 +1100,9 @@ or the device absent, the keys read `superseded` — and never a validity checke
 ### Secret home: which vault holds the Fonso secrets
 
 This section is about vaults whose secret permissions are still `forwarded`. After
-[the move to `fleet`](#switching-secret-permissions) each vault uses its own copies.
+[the move to `fleet`](#switching-secret-permissions) each vault uses its own copies. The
+setting below then no longer counts, even if it still names another computer: a secret can be
+saved, approved and deleted on every computer.
 
 One vault holds every Fonso secret, every grant and every flow grant for the account.
 Other computers hold none. Each vault names that vault once:
@@ -1930,8 +1932,8 @@ Limits to know:
   plugin that is still asking to enroll gets its access with its enrollment card,
   from the grants it proposed. Approval is for the plugin that was reviewed: if it is
   revoked and the name enrolled again before approval, the request fails.
-- **Only the secrets home approves.** A vault whose Fonso secrets live on another
-  computer refuses desktop requests and approvals with `secret_home_elsewhere`,
+- **Only the secrets home approves**, until the vault has moved to permissions for all your
+  computers. Before that, a vault whose Fonso secrets live on another computer refuses desktop requests and approvals with `secret_home_elsewhere`,
   naming the home (`remote_setup_incomplete` while that setup is unfinished),
   because the phone's approval key is registered only on the home. Approve a plugin
   that enrolls on such a computer with `ck auth enroll approve` there.

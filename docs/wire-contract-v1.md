@@ -6100,9 +6100,8 @@ the vault that holds the row, over its own pairing with that computer, on a
 `manage-desktop/v1` under `capabilities.provides`; an older vault answers `not_found`.
 Bodies, order of checks, replies and refusals are the phone's, except for this:
 
-* **No build mark.** `peer_build` isn't checked on a `fed-app:` route, because a desktop has
-  none. It proved its hardware key when it was registered, and Connected Devices checks the
-  signature of each of its answers.
+* **No build mark.** Desktop apps have no `peer_build` on a `fed-app:` route. Connected
+  Devices checks each signed confirmation against the app's registered approval key.
 * **Every operation asks**, also `set_plan` and `set_charge_basis`, at every safety level,
   because no mark vouches for the app and only the person's confirmed answer does. The
   service shows "Verify it's you" on the desktop that opened the route, and only there.
@@ -6115,8 +6114,8 @@ Bodies, order of checks, replies and refusals are the phone's, except for this:
 
   | `reason` | when | `message` |
   |---|---|---|
-  | `no_key` | this computer has no approval key of that desktop app yet | `The computer you're using has no approval key yet on the computer this change is for.` |
-  | `not_connected` | Alfonso isn't connected on that desktop right now | `Alfonso isn't connected right now on the computer you're using. Try again when it is.` |
+  | `no_key` | the vault's computer has no approval key for that app yet | `The other computer doesn't have this app's approval key yet.` |
+  | `not_connected` | Alfonso isn't connected on the requesting desktop | `Alfonso is disconnected on this computer. Try again when it reconnects.` |
 
 A desktop reads the rows as the phone does: `connectors.list` with `permission_labels`, and
 [`secret.list`](#secretlist) with `sync` for the `items` of
@@ -6572,9 +6571,10 @@ programs_elsewhere?: [{computer: "fed-computer:<32 hex>", secrets: [{name, kind:
 sorted by `computer`, then `name`. Each is a secret whose sealed copy this vault keeps. It can't
 be used here, and its `sync` is always present, with what this vault holds. The member is the
 same before and after [the switch to fleet permissions](#secretlist-after-the-switch-to-fleet-permissions).
-Permissions for such a secret stand in the fleet-mode `other_computers`; join the two by
-`computer` and `name`. The
-member is absent when there are none. It appears only on the routes that carry `sync`, and it
+Local program approvals stay on their own computer. Never attach a signed permission from
+`other_computers` to a password by name, even on the same computer. It may refer to a key
+that used to have that name. `programs_elsewhere` is absent when there are no such passwords.
+It appears only on the routes that carry `sync`, and it
 needs no complete catch-up. An entry can name a computer that isn't paired any more: a computer
 that was removed for good keeps its secrets in the list until somebody deletes them. Such a
 computer is named by its machine id. The same `name` often stands in `secrets` and under

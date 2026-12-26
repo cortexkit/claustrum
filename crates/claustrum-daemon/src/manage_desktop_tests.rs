@@ -239,11 +239,11 @@ async fn a_desktop_reads_why_nobody_could_be_asked() {
     for (reason, message) in [
         (
             "no_key",
-            Some("The computer you're using has no approval key yet on the computer this change is for."),
+            Some("The other computer doesn't have this app's approval key yet."),
         ),
         (
             "not_connected",
-            Some("Alfonso isn't connected right now on the computer you're using. Try again when it is."),
+            Some("Alfonso is disconnected on this computer. Try again when it reconnects."),
         ),
         ("no_presence", None),
         ("something_new", None),

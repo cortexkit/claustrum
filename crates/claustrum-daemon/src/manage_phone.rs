@@ -92,7 +92,7 @@ pub(crate) fn is_op(method: &str) -> bool {
 
 /// The titles the phone and desktop show when a person chooses a device's operations.
 pub(crate) const TITLES: [(&str, &str); 10] = [
-    (LOGOUT, "Sign out of a sign-in"),
+    (LOGOUT, "Sign out of a service"),
     (REMOVE, "Remove a sign-in or key"),
     (REACTIVATE, "Turn a sign-in back on"),
     (SET_PLAN, "Set a plan"),
@@ -114,7 +114,7 @@ pub(crate) fn with_operations(
     let described = [
         (
             LOGOUT,
-            "Sign out of a sign-in held on this computer, after the device confirms.",
+            "Sign out of a service on this computer after you confirm on the paired device.",
         ),
         (
             REMOVE,
@@ -280,10 +280,8 @@ async fn admit(
         Lookup::Absent => return Err(SecretError::PhoneNotRegistered.body()),
         Lookup::Unavailable => return Err(SecretError::PairingUnavailable.body()),
     }
-    // The mark says that a phone runs a released app. A desktop has none, and none is
-    // missing: it proved its hardware key when it was registered, and Connected Devices
-    // checks the signature of each answer that its person gives. So a desktop is asked about
-    // every change, see `Change::prompts`.
+    // Only phones have a build mark. For a desktop, Connected Devices checks the signed
+    // confirmation instead. Every desktop change needs one; see `Change::prompts`.
     if phone.class == ApproverClass::Phone && phone.peer_build.as_deref() != Some("production") {
         return Err(SecretError::PhoneNotAttested.body());
     }
@@ -777,7 +775,7 @@ impl Change {
         if let Err(error) = crate::admin_surface::validate_op(&op) {
             return Some(apply_refusal(&error));
         }
-        if prompts {
+        if prompts && matches!(method, SET_PLAN | SET_CHARGE_BASIS) {
             let (store, op) = (std::sync::Arc::clone(admin.manage_store()), op.clone());
             let unchanged = tokio::task::spawn_blocking(move || {
                 credentials_core::admin_ops::unchanged_label_reply(&store, &op)
@@ -1045,10 +1043,10 @@ async fn confirm(
 fn not_asked_text(reason: &str) -> Option<&'static str> {
     match reason {
         "no_key" => Some(
-            "The computer you're using has no approval key yet on the computer this change is for.",
+            "The other computer doesn't have this app's approval key yet.",
         ),
         "not_connected" => Some(
-            "Alfonso isn't connected right now on the computer you're using. Try again when it is.",
+            "Alfonso is disconnected on this computer. Try again when it reconnects.",
         ),
         _ => None,
     }

@@ -5627,7 +5627,7 @@ mod tests {
                 "federation.secret_grant_states",
                 "Report permission states to a computer",
             ),
-            ("manage.logout", "Sign out of a sign-in"),
+            ("manage.logout", "Sign out of a service"),
             ("manage.remove", "Remove a sign-in or key"),
             ("manage.reactivate", "Turn a sign-in back on"),
             ("manage.set_plan", "Set a plan"),

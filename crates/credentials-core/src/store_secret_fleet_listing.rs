@@ -111,8 +111,9 @@ pub(super) fn fleet_list(
 
 /// The `programs_elsewhere` entries: the secrets for local programs that belong to other
 /// computers, by computer and then by name. This vault holds these copies itself, so their
-/// `sync` is what a change of them here has to name, whatever that computer reported. Their
-/// permissions, if this vault knows any, stand in `other_computers`.
+/// `sync` is what a change of them here has to name, whatever that computer reported.
+/// Local program approvals stay on their own computer. A signed permission of the same
+/// name in `other_computers` does not belong to this password.
 pub(super) fn programs_elsewhere(
     secrets: Vec<OtherComputerSecret>,
     page: FleetPageInputs<'_>,

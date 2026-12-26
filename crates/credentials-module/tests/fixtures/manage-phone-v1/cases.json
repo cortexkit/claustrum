@@ -344,10 +344,10 @@
   },
   "manifest": [
     {
-      "description": "Sign out of a sign-in held on this computer, after the device confirms.",
+      "description": "Sign out of a service on this computer after you confirm on the paired device.",
       "kind": "mutate",
       "name": "manage.logout",
-      "title": "Sign out of a sign-in"
+      "title": "Sign out of a service"
     },
     {
       "description": "Delete a sign-in or key from this vault, after the device confirms.",

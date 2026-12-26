@@ -371,6 +371,25 @@ fn a_password_without_a_permission_adds_nothing_to_other_computers() {
         );
     }
     assert_eq!(before["programs_elsewhere"], after["programs_elsewhere"]);
+
+    // The device picker names the computer by its current pairing, not the machine id
+    // stored with the password. A new pairing doesn't change the items under review.
+    let fingerprint = "0102030405060708090a0b0c0d0e0f10";
+    let paired = [(A.to_owned(), fingerprint.to_owned())].into();
+    let named = b
+        .store
+        .secret_desktop_list_with(
+            crate::store::FleetPageInputs {
+                machine: Some(B),
+                paired: Some(&paired),
+                reports: None,
+            },
+            || NOW,
+        )
+        .unwrap();
+    let mut expected = after;
+    expected["programs_elsewhere"][0]["computer"] = json!(computer(fingerprint));
+    assert_eq!(named, expected);
 }
 
 /// The samples that the apps read. They are made by the vault, never by hand.

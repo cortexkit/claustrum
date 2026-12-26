@@ -15,9 +15,9 @@ What a reader has to know:
 
 - The two secrets named `sudo` are different secrets. Tell them apart by the computer.
 - A secret in `programs_elsewhere` can't be used on this computer.
-- `other_computers` lists only permissions on other computers, as before, and is absent here
-  because there are none. A permission for one of these secrets stands there; the two belong
-  together by `computer` and `name`.
+- `other_computers` lists signed permissions and is absent here. A sudo approval stays on
+  its own computer. Do not attach a permission from `other_computers` to a password by name,
+  even on the same computer. It can refer to an earlier key that had that name.
 - `computer` can name a computer that isn't paired any more. Its secrets stay in the list
   until somebody deletes them.
 - The phone can't delete another computer's secret yet.

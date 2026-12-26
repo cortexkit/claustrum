@@ -18,8 +18,8 @@ A vault that serves the desktop app declares the capability `manage-desktop/v1` 
 
 - **Every change asks the person**, also `manage.set_plan` and
   `manage.set_charge_basis`, at every safety level. "Verify it's you" appears on the
-  desktop that sent the request. Nothing changes without its `confirmed` answer. A row that
-  already has the wanted value is answered with success, and nobody is asked.
+  desktop that sent the request. Nothing changes without a `confirmed` answer. Setting the
+  same plan, charge setting or “this computer only” mark succeeds without a question.
 - **No build mark.** A phone needs `peer_build: "production"` on its route. A desktop has
   none, and the vault doesn't look for one.
 - **`secret.list` has what a change of a secret needs.** From this version on, a desktop

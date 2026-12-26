@@ -89,7 +89,7 @@
             "error": {
               "class": "transient",
               "code": "approval_unavailable",
-              "message": "The computer you're using has no approval key yet on the computer this change is for.",
+              "message": "The other computer doesn't have this app's approval key yet.",
               "reason": "no_key"
             }
           }
@@ -122,7 +122,7 @@
             "error": {
               "class": "transient",
               "code": "approval_unavailable",
-              "message": "Alfonso isn't connected right now on the computer you're using. Try again when it is.",
+              "message": "Alfonso is disconnected on this computer. Try again when it reconnects.",
               "reason": "not_connected"
             }
           }

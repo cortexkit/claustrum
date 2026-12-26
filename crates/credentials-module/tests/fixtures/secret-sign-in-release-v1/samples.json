@@ -1,0 +1,605 @@
+[
+  {
+    "caller": "reserved:cerebellum",
+    "case": "signs_in_once",
+    "steps": [
+      {
+        "at_ms": 1766000000000,
+        "request": {
+          "method": "secret.use",
+          "params": {
+            "name": "review-login",
+            "stamp": {
+              "attributes": {
+                "agent_id": "review-agent"
+              },
+              "kind": "head",
+              "owner": {
+                "kind": "reserved",
+                "module_id": "prefrontal"
+              },
+              "owner_authorized": false,
+              "ref": "H",
+              "scope_epoch": 1
+            },
+            "target": {
+              "origin": "https://x.test"
+            }
+          }
+        },
+        "response": {
+          "result": {
+            "expires_at_ms": 1766000600000,
+            "request_id": "01KCPWTZ000000000000000001",
+            "status": "approval_required"
+          }
+        },
+        "step": "first_use"
+      },
+      {
+        "at_ms": 1766000000001,
+        "request": {
+          "method": "secret.list",
+          "params": {}
+        },
+        "rows_of_permissions_list": [
+          {
+            "agent_id": "review-agent",
+            "card_ref": "0000000000000000000000000000000000000000000000000000000000000001",
+            "expires_at_ms": 1766000600000,
+            "granted_at_ms": 1766000000000,
+            "holder": {
+              "agent_id": "review-agent",
+              "kind": "agent",
+              "scope_ref": "H"
+            },
+            "id": "00000000000000000000000000000001",
+            "module": "claustrum",
+            "scope": "site_login",
+            "scope_label": "sign in to https://x.test with review-login",
+            "subject_label": "review-login"
+          }
+        ],
+        "rows_of_the_login": [
+          {
+            "duration": "once",
+            "expires_at_ms": 1766000600000,
+            "grant_id": "00000000000000000000000000000001",
+            "holder": {
+              "agent_id": "review-agent",
+              "kind": "agent",
+              "workers": false
+            },
+            "sign_in": true,
+            "state": "live"
+          }
+        ],
+        "step": "listed"
+      },
+      {
+        "at_ms": 1766000002000,
+        "request": {
+          "method": "secret.use",
+          "params": {
+            "name": "review-login",
+            "stamp": {
+              "attributes": {
+                "agent_id": "review-agent"
+              },
+              "kind": "head",
+              "owner": {
+                "kind": "reserved",
+                "module_id": "prefrontal"
+              },
+              "owner_authorized": false,
+              "ref": "H",
+              "scope_epoch": 1
+            },
+            "target": {
+              "origin": "https://x.test"
+            }
+          }
+        },
+        "response": {
+          "result": {
+            "kind": "site_login",
+            "password": "fixture-password",
+            "sign_in": true,
+            "status": "released",
+            "username": "alice"
+          }
+        },
+        "step": "released"
+      },
+      {
+        "at_ms": 1766000004000,
+        "request": {
+          "method": "secret.use",
+          "params": {
+            "name": "review-login",
+            "stamp": {
+              "attributes": {
+                "agent_id": "review-agent"
+              },
+              "kind": "head",
+              "owner": {
+                "kind": "reserved",
+                "module_id": "prefrontal"
+              },
+              "owner_authorized": false,
+              "ref": "H",
+              "scope_epoch": 1
+            },
+            "target": {
+              "origin": "https://x.test"
+            }
+          }
+        },
+        "response": {
+          "result": {
+            "expires_at_ms": 1766000604000,
+            "request_id": "01KCPWV2X00000000000000002",
+            "status": "approval_required"
+          }
+        },
+        "step": "next_use"
+      }
+    ]
+  },
+  {
+    "caller": "reserved:cerebellum",
+    "case": "signs_in_for_a_day",
+    "steps": [
+      {
+        "at_ms": 1766000000000,
+        "request": {
+          "method": "secret.use",
+          "params": {
+            "name": "review-login",
+            "stamp": {
+              "attributes": {
+                "agent_id": "review-agent"
+              },
+              "kind": "head",
+              "owner": {
+                "kind": "reserved",
+                "module_id": "prefrontal"
+              },
+              "owner_authorized": false,
+              "ref": "H",
+              "scope_epoch": 1
+            },
+            "target": {
+              "origin": "https://x.test"
+            }
+          }
+        },
+        "response": {
+          "result": {
+            "expires_at_ms": 1766000600000,
+            "request_id": "01KCPWTZ000000000000000003",
+            "status": "approval_required"
+          }
+        },
+        "step": "first_use"
+      },
+      {
+        "at_ms": 1766000000001,
+        "request": {
+          "method": "secret.list",
+          "params": {}
+        },
+        "rows_of_permissions_list": [
+          {
+            "agent_id": "review-agent",
+            "card_ref": "0000000000000000000000000000000000000000000000000000000000000001",
+            "expires_at_ms": 1766086400000,
+            "granted_at_ms": 1766000000000,
+            "holder": {
+              "agent_id": "review-agent",
+              "kind": "agent",
+              "scope_ref": "H"
+            },
+            "id": "00000000000000000000000000000001",
+            "module": "claustrum",
+            "scope": "site_login",
+            "scope_label": "sign in to https://x.test with review-login",
+            "subject_label": "review-login"
+          }
+        ],
+        "rows_of_the_login": [
+          {
+            "duration": "session",
+            "expires_at_ms": 1766086400000,
+            "grant_id": "00000000000000000000000000000001",
+            "holder": {
+              "agent_id": "review-agent",
+              "kind": "agent",
+              "workers": false
+            },
+            "sign_in": true,
+            "state": "live"
+          }
+        ],
+        "step": "listed"
+      },
+      {
+        "at_ms": 1766000002000,
+        "request": {
+          "method": "secret.use",
+          "params": {
+            "name": "review-login",
+            "stamp": {
+              "attributes": {
+                "agent_id": "review-agent"
+              },
+              "kind": "head",
+              "owner": {
+                "kind": "reserved",
+                "module_id": "prefrontal"
+              },
+              "owner_authorized": false,
+              "ref": "H",
+              "scope_epoch": 1
+            },
+            "target": {
+              "origin": "https://x.test"
+            }
+          }
+        },
+        "response": {
+          "result": {
+            "kind": "site_login",
+            "password": "fixture-password",
+            "sign_in": true,
+            "status": "released",
+            "username": "alice"
+          }
+        },
+        "step": "released"
+      },
+      {
+        "at_ms": 1766000004000,
+        "request": {
+          "method": "secret.use",
+          "params": {
+            "name": "review-login",
+            "stamp": {
+              "attributes": {
+                "agent_id": "review-agent"
+              },
+              "kind": "head",
+              "owner": {
+                "kind": "reserved",
+                "module_id": "prefrontal"
+              },
+              "owner_authorized": false,
+              "ref": "H",
+              "scope_epoch": 1
+            },
+            "target": {
+              "origin": "https://x.test"
+            }
+          }
+        },
+        "response": {
+          "result": {
+            "kind": "site_login",
+            "password": "fixture-password",
+            "sign_in": true,
+            "status": "released",
+            "username": "alice"
+          }
+        },
+        "step": "next_use"
+      }
+    ]
+  },
+  {
+    "caller": "reserved:cerebellum",
+    "case": "signs_in_until_removed",
+    "steps": [
+      {
+        "at_ms": 1766000000000,
+        "request": {
+          "method": "secret.use",
+          "params": {
+            "name": "review-login",
+            "stamp": {
+              "attributes": {
+                "agent_id": "review-agent"
+              },
+              "kind": "head",
+              "owner": {
+                "kind": "reserved",
+                "module_id": "prefrontal"
+              },
+              "owner_authorized": false,
+              "ref": "H",
+              "scope_epoch": 1
+            },
+            "target": {
+              "origin": "https://x.test"
+            }
+          }
+        },
+        "response": {
+          "result": {
+            "expires_at_ms": 1766000600000,
+            "request_id": "01KCPWTZ000000000000000004",
+            "status": "approval_required"
+          }
+        },
+        "step": "first_use"
+      },
+      {
+        "at_ms": 1766000000001,
+        "request": {
+          "method": "secret.list",
+          "params": {}
+        },
+        "rows_of_permissions_list": [
+          {
+            "agent_id": "review-agent",
+            "fleet": {
+              "computers": [
+                "0000000000000000000000000000000a"
+              ],
+              "grant_id": "00000000000000000000000000000001",
+              "record_digest": "0000000000000000000000000000000000000000000000000000000000000001",
+              "row_key": "agent:review-agent|secret:review-login|*"
+            },
+            "granted_at_ms": 1766000000000,
+            "holder": {
+              "agent_id": "review-agent",
+              "kind": "agent",
+              "workers": false
+            },
+            "id": "fleet:agent:review-agent|secret:review-login|*",
+            "module": "claustrum",
+            "scope": "site_login",
+            "scope_label": "sign in to https://x.test with review-login",
+            "subject_label": "review-login"
+          }
+        ],
+        "rows_of_the_login": [
+          {
+            "duration": "permanent",
+            "grant_id": "00000000000000000000000000000001",
+            "holder": {
+              "agent_id": "review-agent",
+              "kind": "agent",
+              "workers": false
+            },
+            "record_digest": "0000000000000000000000000000000000000000000000000000000000000001",
+            "sign_in": true,
+            "state": "live"
+          }
+        ],
+        "step": "listed"
+      },
+      {
+        "at_ms": 1766000002000,
+        "request": {
+          "method": "secret.use",
+          "params": {
+            "name": "review-login",
+            "stamp": {
+              "attributes": {
+                "agent_id": "review-agent"
+              },
+              "kind": "head",
+              "owner": {
+                "kind": "reserved",
+                "module_id": "prefrontal"
+              },
+              "owner_authorized": false,
+              "ref": "H",
+              "scope_epoch": 1
+            },
+            "target": {
+              "origin": "https://x.test"
+            }
+          }
+        },
+        "response": {
+          "result": {
+            "kind": "site_login",
+            "password": "fixture-password",
+            "sign_in": true,
+            "status": "released",
+            "username": "alice"
+          }
+        },
+        "step": "released"
+      },
+      {
+        "at_ms": 1766000004000,
+        "request": {
+          "method": "secret.use",
+          "params": {
+            "name": "review-login",
+            "stamp": {
+              "attributes": {
+                "agent_id": "review-agent"
+              },
+              "kind": "head",
+              "owner": {
+                "kind": "reserved",
+                "module_id": "prefrontal"
+              },
+              "owner_authorized": false,
+              "ref": "H",
+              "scope_epoch": 1
+            },
+            "target": {
+              "origin": "https://x.test"
+            }
+          }
+        },
+        "response": {
+          "result": {
+            "kind": "site_login",
+            "password": "fixture-password",
+            "sign_in": true,
+            "status": "released",
+            "username": "alice"
+          }
+        },
+        "step": "next_use"
+      }
+    ]
+  },
+  {
+    "caller": "reserved:cerebellum",
+    "case": "older_permission_for_the_use_alone",
+    "steps": [
+      {
+        "at_ms": 1766000000000,
+        "request": {
+          "method": "secret.use",
+          "params": {
+            "name": "review-login",
+            "stamp": {
+              "attributes": {
+                "agent_id": "review-agent"
+              },
+              "kind": "head",
+              "owner": {
+                "kind": "reserved",
+                "module_id": "prefrontal"
+              },
+              "owner_authorized": false,
+              "ref": "H",
+              "scope_epoch": 1
+            },
+            "target": {
+              "origin": "https://x.test"
+            }
+          }
+        },
+        "response": {
+          "result": {
+            "expires_at_ms": 1766000600000,
+            "request_id": "01KCPWTZ000000000000000005",
+            "status": "approval_required"
+          }
+        },
+        "step": "first_use"
+      },
+      {
+        "at_ms": 1766000000001,
+        "request": {
+          "method": "secret.list",
+          "params": {}
+        },
+        "rows_of_permissions_list": [
+          {
+            "agent_id": "review-agent",
+            "fleet": {
+              "computers": [
+                "0000000000000000000000000000000a"
+              ],
+              "grant_id": "00000000000000000000000000000001",
+              "record_digest": "0000000000000000000000000000000000000000000000000000000000000001",
+              "row_key": "agent:review-agent|secret:review-login|*"
+            },
+            "granted_at_ms": 1766000000000,
+            "holder": {
+              "agent_id": "review-agent",
+              "kind": "agent",
+              "workers": false
+            },
+            "id": "fleet:agent:review-agent|secret:review-login|*",
+            "module": "claustrum",
+            "scope": "site_login",
+            "scope_label": "fill review-login on https://x.test",
+            "subject_label": "review-login"
+          }
+        ],
+        "rows_of_the_login": [
+          {
+            "duration": "permanent",
+            "grant_id": "00000000000000000000000000000001",
+            "holder": {
+              "agent_id": "review-agent",
+              "kind": "agent",
+              "workers": false
+            },
+            "record_digest": "0000000000000000000000000000000000000000000000000000000000000001",
+            "state": "live"
+          }
+        ],
+        "step": "listed"
+      },
+      {
+        "at_ms": 1766000002000,
+        "request": {
+          "method": "secret.use",
+          "params": {
+            "name": "review-login",
+            "stamp": {
+              "attributes": {
+                "agent_id": "review-agent"
+              },
+              "kind": "head",
+              "owner": {
+                "kind": "reserved",
+                "module_id": "prefrontal"
+              },
+              "owner_authorized": false,
+              "ref": "H",
+              "scope_epoch": 1
+            },
+            "target": {
+              "origin": "https://x.test"
+            }
+          }
+        },
+        "response": {
+          "result": {
+            "kind": "site_login",
+            "password": "fixture-password",
+            "status": "released",
+            "username": "alice"
+          }
+        },
+        "step": "released"
+      },
+      {
+        "at_ms": 1766000004000,
+        "request": {
+          "method": "secret.use",
+          "params": {
+            "name": "review-login",
+            "stamp": {
+              "attributes": {
+                "agent_id": "review-agent"
+              },
+              "kind": "head",
+              "owner": {
+                "kind": "reserved",
+                "module_id": "prefrontal"
+              },
+              "owner_authorized": false,
+              "ref": "H",
+              "scope_epoch": 1
+            },
+            "target": {
+              "origin": "https://x.test"
+            }
+          }
+        },
+        "response": {
+          "result": {
+            "kind": "site_login",
+            "password": "fixture-password",
+            "status": "released",
+            "username": "alice"
+          }
+        },
+        "step": "next_use"
+      }
+    ]
+  }
+]

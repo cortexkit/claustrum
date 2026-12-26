@@ -394,7 +394,7 @@ impl Login {
     }
 
     fn authorize_url(&mut self) -> String {
-        self.until("/authorize?");
+        self.until("\n  http");
         self.output
             .lines()
             .find(|line| line.starts_with("  http"))

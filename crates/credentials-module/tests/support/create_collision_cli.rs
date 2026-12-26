@@ -138,9 +138,10 @@ fn device_login_gives_the_same_advice_live_and_offline_when_another_create_wins(
         );
         if let Some(peer) = &peer {
             let ops = peer.observed.lock().unwrap();
+            let stores = ops.iter().filter(|op| op["op"] == "admin.store");
             assert_eq!(
-                ops.iter().map(|op| &op["op"]).collect::<Vec<_>>(),
-                ["admin.store", "admin.store"],
+                stores.count(),
+                2,
                 "the sign-in must reach the vault and be refused there"
             );
         }

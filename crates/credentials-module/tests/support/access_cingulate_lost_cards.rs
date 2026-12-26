@@ -303,9 +303,9 @@ async fn an_approvals_whose_feed_is_behind_is_followed_from_its_own_position() {
         .unwrap();
     standing(&f, Some("elicitation_not_owner"));
 
-    // Records behind the position that was asked for make no sense.
-    let stale = settled(PLUGIN_CARD, &filing.statement_b64url, "decline");
-    f.answer(ANSWERS, page(500, vec![stale]));
+    // A page that has nothing and promises more would never end.
+    let endless = json!({"records": [], "cursor": 500, "continuation": 500});
+    f.answer(ANSWERS, Reply::Ok(endless));
     let client = f.client();
     pass_on(&f, &client).await;
     assert_eq!(f.rig.store.access_answers_cursor().unwrap(), 900);

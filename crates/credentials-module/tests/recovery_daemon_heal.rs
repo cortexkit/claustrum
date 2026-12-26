@@ -683,9 +683,13 @@ async fn recover_beside_a_closed_vault_opens_the_same_process() {
     let health = daemon.health().await;
     assert_eq!(health["status"], "degraded");
     assert_eq!(health["metrics"], json!({"locked": "key_missing"}));
+    assert_eq!(health["detail"], json!(sentence));
+    // The path is left out of the shorter text if the two don't fit together.
+    let without_path = sentence.replace(&format!(" `{}`", path.display()), "");
+    let fits = sentence.chars().count() <= subc_protocol::session::HEALTH_SUMMARY_MAX_CHARS;
     assert_eq!(
-        (&health["summary"], &health["detail"]),
-        (&json!(sentence), &json!(sentence))
+        health["summary"],
+        json!(if fits { &sentence } else { &without_path })
     );
 
     // `status` needs no key: it reports the same as for a stopped vault, and why the vault

@@ -19,7 +19,9 @@ pub const MEMBERS: [&str; 4] = [
     TERMINAL_WIDENING,
 ];
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Deserialize)]
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Deserialize, serde::Serialize,
+)]
 #[serde(rename_all = "snake_case")]
 pub enum MediaKeysForNewKeys {
     #[default]

@@ -1685,7 +1685,7 @@
               },
               "created_at_ms": 3999999880000,
               "display_name": "Weather Notes",
-              "expires_at_ms": 4000003600000,
+              "expires_at_ms": 4000007200000,
               "proposed_name": "sample-weather",
               "request_id": "2d8db74e4b944b80ecf78615265892bb574ce8e709b57d65a49e31d0ba8f4adf",
               "requested_grants": [

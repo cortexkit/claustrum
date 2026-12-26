@@ -299,7 +299,10 @@ fn every_filing_step_sends_a_forgotten_card_again() {
         card_id: "el-again".into(),
         ..card(FiledCardKind::Secret)
     };
-    assert_eq!(store.filed_cards(NOW).unwrap(), [again.clone()]);
+    assert_eq!(
+        store.filed_cards(NOW).unwrap(),
+        std::slice::from_ref(&again)
+    );
     // What Approvals said about the first card doesn't touch the second one.
     assert!(!store
         .forget_lost_card(&card(FiledCardKind::Secret), NOW)

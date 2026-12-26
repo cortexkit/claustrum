@@ -416,13 +416,15 @@
           }
         },
         "sync_not_ready": {
-          "given": "This computer's secrets_sync is off.",
+          "given": "This computer's secrets_sync is off, and the change would travel by sync.",
           "reply": {
             "body": {
               "result": {
                 "error": {
-                  "class": "transient",
-                  "code": "sync_not_ready"
+                  "class": "permanent",
+                  "code": "sync_not_ready",
+                  "message": "Sync of saved keys is off on this computer.",
+                  "reason": "secrets_sync_off"
                 }
               }
             },
@@ -1120,13 +1122,15 @@
           }
         },
         "sync_not_ready": {
-          "given": "This computer's secrets_sync is off.",
+          "given": "This computer's secrets_sync is off, and the change would travel by sync.",
           "reply": {
             "body": {
               "result": {
                 "error": {
-                  "class": "transient",
-                  "code": "sync_not_ready"
+                  "class": "permanent",
+                  "code": "sync_not_ready",
+                  "message": "Sync of saved keys is off on this computer.",
+                  "reason": "secrets_sync_off"
                 }
               }
             },

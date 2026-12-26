@@ -1,5 +1,7 @@
 //! Durable card bookkeeping. The daemon calls Cingulate outside these transactions.
 
+use std::cmp::Ordering;
+
 use rusqlite::{params, Connection, OptionalExtension, Transaction};
 
 use super::access_request::{live_access_request, AccessRequestFiling};
@@ -304,16 +306,15 @@ impl EncryptedStore {
         clock: impl FnOnce() -> i64,
     ) -> Result<(), SecretError> {
         // A cursor behind `since` comes from an Approvals that went back to an earlier copy of
-        // its store. The cursor of a last page is the highest number Approvals has given out,
-        // so nothing lies behind it that the vault hasn't read, and every later answer gets a
-        // higher number. Keeping the old position would skip those answers.
-        if cursor < 0
-            || (cursor <= since
-                && (!is_final
-                    || !records.is_empty()
-                    || !grant_cards.is_empty()
-                    || !agent_cards.is_empty()))
-        {
+        // its store. It counts on from there, so keeping the old position would skip its next
+        // answers. Records that come a second time change nothing.
+        let is_empty = records.is_empty() && grant_cards.is_empty() && agent_cards.is_empty();
+        let is_a_step = match cursor.cmp(&since) {
+            Ordering::Greater => true,
+            Ordering::Equal => is_final && is_empty,
+            Ordering::Less => cursor >= 0 && (is_final || !is_empty),
+        };
+        if !is_a_step {
             return Err(SecretError::StoreError);
         }
         self.fenced_write(|tx| {

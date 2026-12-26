@@ -2003,6 +2003,7 @@ fn the_manifest_shows_no_read_surface_op_can_trigger_a_send() {
         "federation/hub_recovery_key_tests.rs",
         "federation/hub_nats.rs",
         "federation/hub_tasks.rs",
+        "federation/hub_tasks_tests.rs",
         "federation/hub_wire_tests.rs",
         "federation/hub_stand_in.rs",
         "federation/remote_read.rs",
@@ -2020,6 +2021,8 @@ fn the_manifest_shows_no_read_surface_op_can_trigger_a_send() {
         // It sends only what its own store lists as leaving, never a transfer.
         "federation/login_move.rs",
         "login_move_admin.rs",
+        // It names a login and the day of its end in a notice.
+        "login_end_notice.rs",
         "login_move_admin_tests.rs",
         "federation/login_move_tests.rs",
         "federation/home_watch_projection_tests.rs",

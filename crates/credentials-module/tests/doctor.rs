@@ -461,6 +461,8 @@ fn login_needs_reauth_shows_no_command_when_the_id_does_not_tell_whose_login_it_
         INSERT INTO refresh_intent VALUES ('oauth:digitalocean:work');",
     )
     .unwrap();
+    // Doctor reads nothing from a store that a program has open without the vault's lease.
+    drop(conn);
     let evidence = |id: &str| {
         let output = vault.check(Mode::Quick);
         let finding = get(&output, id, Severity::Warning);
@@ -484,6 +486,7 @@ fn login_needs_reauth_shows_no_command_when_the_id_does_not_tell_whose_login_it_
         [id(1, "oauth:digitalocean:work")]
     );
 
+    let conn = Connection::open(vault.dir().join("store.db")).unwrap();
     conn.execute_batch("ALTER TABLE credentials DROP COLUMN refresh_adapter")
         .unwrap();
     drop(conn);

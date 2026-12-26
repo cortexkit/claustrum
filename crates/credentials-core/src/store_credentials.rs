@@ -563,6 +563,7 @@ impl EncryptedStore {
                     rusqlite::params![credential_id, next, key_id_hex, blob, now, principal_str, version],
                 )?;
                 if changed != 1 { return Err(rusqlite::Error::InvalidQuery); }
+                self.end_transfers_if_value_changed_tx(tx, credential_id, existing_record.as_ref(), &incoming)?;
                 clear_plan_on_account_change_tx(tx, &self.audit_key, credential_id, existing_record.as_ref().filter(|_| existing_identity.is_some()), &incoming, AuditCtx::route_admin(AuditOp::SetPlan, principal_str))?;
                 (DepositCookieOutcome::Replaced { record_version: next as u64 }, AuditOp::DepositCookieReplace)
             };
@@ -1294,6 +1295,9 @@ impl EncryptedStore {
                     id: credential_id, old_incarnation: &incarnation, new_incarnation: &incarnation,
                     previous: Some(&existing_record), next: &record, actor: ctx.actor,
                 }, approval.confirmed_flow_pins())?;
+                self.end_transfers_if_value_changed_tx(
+                    tx, credential_id, Some(&existing_record), &record,
+                )?;
                 write_token_end_tx(tx, credential_id, &record)?;
                 write_mcp_resource(tx, credential_id, &record)?;
                 write_own_client_metadata(tx, credential_id, &record)?;
@@ -1569,6 +1573,9 @@ impl EncryptedStore {
                     id: credential_id, old_incarnation: &incarnation, new_incarnation: &incarnation,
                     previous: existing_record.as_ref(), next: &sealed, actor: ctx.actor,
                 }, approval.confirmed_flow_pins())?;
+                self.end_transfers_if_value_changed_tx(
+                    tx, credential_id, existing_record.as_ref(), &sealed,
+                )?;
                 write_token_end_tx(tx, credential_id, &sealed)?;
                 write_mcp_resource(tx, credential_id, &sealed)?;
                 write_own_client_metadata(tx, credential_id, &sealed)?;
@@ -2785,8 +2792,8 @@ fn record_frozen_app_report<'a>(
     Ok(())
 }
 
-/// Delete serving state, and end this computer's fleet permissions for the key, without
-/// appending an audit entry or creating a local sync item. Callers enforce admission and write
+/// Delete serving state, and end this computer's fleet permissions and open transfers of the
+/// key, without appending an audit entry for the deletion or creating a local sync item. Callers enforce admission and write
 /// their own audit entry in the same transaction.
 pub(super) fn remove_credential_rows_tx(
     store: &EncryptedStore,
@@ -2810,6 +2817,7 @@ pub(super) fn remove_credential_rows_tx(
     }
     super::shared_copies::forget_lost_login_tx(tx, credential_id)?;
     super::fleet_records::secrets::invalidate_credential_pin(tx, credential_id)?;
+    store.end_transfers_of_changed_credential_tx(tx, credential_id)?;
     // Not every caller knows this computer's machine id, so the revoke queue adds it before
     // it hands the record over.
     crate::fleet_record_guard::remove_deleted_credential_grants(

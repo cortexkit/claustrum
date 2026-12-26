@@ -1923,6 +1923,7 @@ impl EncryptedStore {
                 .map_err(|_| rusqlite_err("sync credential seal failed"))?;
             if !equal_payload {
                 super::fleet_records::secrets::invalidate_credential_pin(tx, id)?;
+                self.end_transfers_of_changed_credential_tx(tx, id)?;
             }
             // The state is this computer's own. Only a person here switches a key back
             // on, and only a new value ends `needs_reauth`.

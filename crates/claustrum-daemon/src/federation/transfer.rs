@@ -475,6 +475,19 @@ impl TransferRefusal {
         Self::new("transfer_expired", "permanent")
     }
 
+    fn abandoned(row: &OutgoingTransfer) -> Self {
+        Self {
+            admin_detail: Some(format!(
+                "Nothing was sent. Since the first try, {id} was deleted or replaced on this \
+                 computer, or this vault got a new transfer key. To send what is saved now, run: \
+                 ck auth transfer send --id {id} --to {to}",
+                id = row.credential_id,
+                to = row.receiver_member,
+            )),
+            ..Self::new("transfer_abandoned", "permanent")
+        }
+    }
+
     fn setup_incomplete(member: Option<String>) -> Self {
         Self {
             remedy_member: member,
@@ -1358,8 +1371,9 @@ impl Transfers {
 
     /// `ck auth transfer send --resume <transfer-id>`: redeliver the stored envelope,
     /// byte for byte. It never re-seals and writes no second `transfer_out`. A row
-    /// already deleted (a terminal reply, or seven days) answers `transfer_gone`; a row
-    /// abandoned by a key replacement answers `transfer_abandoned` and sends nothing.
+    /// already deleted (a terminal reply, or seven days) answers `transfer_gone`. A row
+    /// abandoned because the credential was deleted or replaced here, or this vault got
+    /// another transfer key, answers `transfer_abandoned` and sends nothing.
     pub async fn resume(&self, transfer_id: &str) -> Result<SendReport, TransferRefusal> {
         if !is_lower_hex_16_bytes(transfer_id) {
             return Err(TransferRefusal::invalid_params());
@@ -1372,7 +1386,7 @@ impl Transfers {
             .map_err(|_| TransferRefusal::store_error())?
             .ok_or(TransferRefusal::new("transfer_gone", "permanent"))?;
         if row.state == OutgoingTransferState::Abandoned {
-            return Err(TransferRefusal::new("transfer_abandoned", "permanent"));
+            return Err(TransferRefusal::abandoned(&row));
         }
         // The key can have been marked after the first attempt to send it.
         if self

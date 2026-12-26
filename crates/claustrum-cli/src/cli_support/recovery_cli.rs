@@ -16,7 +16,7 @@ use credentials_core::{
     admin_ops::{AdminOpBody, ADMIN_OP_SCHEMA_V2},
     recovery::{
         self,
-        recover::{AuthenticatedRecovery, PreflightError, RecoveryPreflight, WrongRecoveryKey},
+        recover::{AuthenticatedRecovery, CopiedAccess, PreflightError, RecoveryPreflight, WrongRecoveryKey},
     },
     resolver::{RecoveryCustody, RecoveryCustodyError},
     secret::Secret,
@@ -618,6 +618,56 @@ fn custody_with_room(
     }
 }
 
+/// How many keys the notice after `recover` names before it only counts the rest.
+const NAMED_HANDLE_KEYS: usize = 5;
+
+/// Said after `recover`. The vault can't tell whether it is an older copy, so the person has
+/// to look for access that they had already taken away. `None` when no program has any.
+fn copied_access_notice(access: &CopiedAccess, folder: &str) -> Option<String> {
+    let counted = |number: usize, one: &str, many: &str| match number {
+        1 => format!("1 {one}"),
+        _ => format!("{number} {many}"),
+    };
+    let mut lines = String::new();
+    let grants = access.counts.read_grants;
+    if grants > 0 {
+        let what = counted(grants, "permission", "permissions");
+        lines += &format!("\n  {what} of programs to use keys: ck auth grants{folder}");
+    }
+    let enrollments = access.counts.enrollments.unwrap_or(0);
+    if enrollments > 0 {
+        let what = counted(enrollments, "connected plugin", "connected plugins");
+        lines += &format!("\n  {what}: ck auth enroll list{folder}");
+    }
+    let keys = &access.keys_with_handles;
+    if !keys.is_empty() {
+        let what = counted(access.counts.live_handles, "access handle", "access handles");
+        let named = keys.len().min(NAMED_HANDLE_KEYS);
+        let mut names = keys[..named].join(", ");
+        if keys.len() > named {
+            names += &format!(" and {} more", keys.len() - named);
+        }
+        lines += &format!(
+            "\n  {what} for {names}. To end the handles of a key: \
+             ck auth revoke-all-handles --id <id>{folder}"
+        );
+    }
+    (!lines.is_empty()).then(|| {
+        format!(
+            "If this vault comes from a backup, access that you took away after the backup \
+             counts again. Check:{lines}"
+        )
+    })
+}
+
+/// The option that makes the other commands look at this vault, if it isn't the usual one.
+fn folder_option(data_dir: &Path) -> String {
+    match resolve_data_dir(&ParsedOptions::default()) {
+        Ok((usual, _)) if usual == data_dir => String::new(),
+        _ => format!(" --data-dir {}", resolver::shell_quoted(data_dir)),
+    }
+}
+
 fn complete_recover(
     verified: AuthenticatedRecovery,
     custody: RecoveryCustody,
@@ -628,6 +678,17 @@ fn complete_recover(
     mut stdout: impl Write,
 ) -> Result<(), CliError> {
     let master_id = verified.key_id().to_hex();
+    let notice = verified
+        .access
+        .as_ref()
+        .and_then(|access| copied_access_notice(access, &folder_option(&custody.config.data_dir)));
+    let finish = |stdout: &mut dyn Write, outcome: &str| {
+        writeln!(stdout, "{outcome} {master_id}").map_err(output_failed)?;
+        if let Some(notice) = &notice {
+            eprintln!("{notice}");
+        }
+        Ok(())
+    };
     if custody.current_matches && verified.confirmed_matches && !verified.pending_exists {
         custody
             .replace_source_record()
@@ -640,7 +701,7 @@ fn complete_recover(
                  restart this computer, then run this command again."
             );
         }
-        return writeln!(stdout, "already_recovered {master_id}").map_err(output_failed);
+        return finish(&mut stdout, "already_recovered");
     }
 
     let (store, master_key, adoption) = verified.commit().map_err(recover_error)?;
@@ -659,7 +720,7 @@ fn complete_recover(
         .replace_source_record()
         .map_err(CliError::MasterKey)?;
     drop(store);
-    writeln!(stdout, "recovered {master_id}").map_err(output_failed)
+    finish(&mut stdout, "recovered")
 }
 
 fn preflight_recover(

@@ -99,6 +99,8 @@ pub struct WideningPlan {
     pub summary: Option<String>,
 }
 
+const ENROLL_ACTION: &str = "Approve enrollment";
+
 fn item(action: &'static str, names: &[&str], id: Option<&str>) -> WideningEffect {
     WideningEffect::Item {
         action,
@@ -125,10 +127,29 @@ fn member_grant(
 enum Classification<'a> {
     Never,
     Always(WideningEffect),
+    EnrollApprove(EnrollApproval<'a>),
     EnrollReissue(&'a str),
     ModuleSecretMove { from: &'a str, to: &'a str },
     Conditional(Predicate<'a>),
     Reach(Change<'a>),
+}
+
+struct EnrollApproval<'a> {
+    request_id: &'a str,
+    final_name: &'a str,
+    keep_grants: bool,
+    grant_requested: bool,
+}
+
+impl EnrollApproval<'_> {
+    fn effect(&self) -> WideningEffect {
+        item(ENROLL_ACTION, &[self.request_id, self.final_name], None)
+    }
+
+    /// Whether the approval can give the plugin grants besides its name.
+    fn gives_grants(&self) -> bool {
+        self.keep_grants || self.grant_requested
+    }
 }
 
 enum Predicate<'a> {
@@ -344,8 +365,15 @@ fn classify(op: &AdminOpBody) -> Classification<'_> {
         EnrollApprove {
             request_id,
             final_name,
+            keep_grants,
+            grant_requested,
             ..
-        } => Always(item("Approve enrollment", &[request_id, final_name], None)),
+        } => Classification::EnrollApprove(EnrollApproval {
+            request_id,
+            final_name,
+            keep_grants: *keep_grants,
+            grant_requested: *grant_requested,
+        }),
         AdminOpBody::EnrollReissue { name, .. } => Classification::EnrollReissue(name),
         MintHandle { id, .. } => Always(item("Mint an access handle for", &[], Some(id))),
         Approval { credential_id, .. } => {
@@ -480,6 +508,7 @@ impl AdminOpBody {
         match classify(self) {
             Classification::Never => WideningClass::Never,
             Classification::Always(_)
+            | Classification::EnrollApprove(_)
             | Classification::EnrollReissue(_)
             | Classification::ModuleSecretMove { .. } => WideningClass::Always,
             Classification::Conditional(_) => WideningClass::Conditional,

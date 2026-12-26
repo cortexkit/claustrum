@@ -368,7 +368,8 @@ impl EncryptedStore {
     /// In a fleet vault, the local `once` grant a settled SSH card left for this exact
     /// request, key and asking scope. Without one, file a local-only card through the
     /// fleet card producer and return it. Outside fleet mode this files nothing, so the
-    /// forwarded path answers as before.
+    /// forwarded path answers as before. On a computer that was removed from the person's
+    /// account no grant signs, and the card producer refuses the call.
     pub(super) fn fleet_ssh_grant(
         &self,
         tx: &Transaction<'_>,
@@ -384,7 +385,7 @@ impl EncryptedStore {
         if !permission_mode_is_fleet(tx)? {
             return Ok(Ok(FleetSsh::ForwardedMode));
         }
-        let grant = if fresh_card {
+        let grant = if fresh_card || computer_was_removed(tx)? {
             None
         } else {
             tx.query_row(

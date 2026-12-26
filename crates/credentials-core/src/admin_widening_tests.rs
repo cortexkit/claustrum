@@ -1075,6 +1075,162 @@ fn giving_a_key_groups_asks_with_the_names_of_the_new_groups_only() {
     );
 }
 
+/// A plugin's pending request that asks for `requested`, and its approval.
+fn plugin_approval(store: &EncryptedStore, name: &str, requested: Value) -> AdminOpBody {
+    let requested: Vec<crate::enrollment::RequestedGrant> =
+        serde_json::from_value(requested).unwrap();
+    let request = store
+        .propose_enrollment_with_requested_grants_by(
+            None,
+            name,
+            &"a".repeat(64),
+            None,
+            Some(&requested),
+        )
+        .unwrap();
+    op(
+        "enroll_approve",
+        json!({"v":2,"request_id":request.request_id,"final_name":name}),
+    )
+}
+
+fn with_flags(approval: &AdminOpBody, keep_grants: bool, grant_requested: bool) -> AdminOpBody {
+    let mut approval = approval.clone();
+    let AdminOpBody::EnrollApprove {
+        keep_grants: keep,
+        grant_requested: requested,
+        ..
+    } = &mut approval
+    else {
+        panic!("an approval")
+    };
+    (*keep, *requested) = (keep_grants, grant_requested);
+    approval
+}
+
+fn plugin_grant(store: &EncryptedStore, name: &str, selector: &str) {
+    store
+        .create_read_grant_audited(
+            "enrolled",
+            name,
+            SelectorKind::Exact,
+            selector,
+            GrantOperation::Sign,
+            AuditCtx::admin(AuditOp::GrantCreate),
+        )
+        .unwrap();
+}
+
+#[test]
+fn approving_a_plugin_names_the_grants_that_it_asked_for_and_those_it_takes_over() {
+    let (_dir, store) = rig();
+    plugin_grant(&store, "notes-helper", "signing:old");
+    plugin_grant(&store, "other-plugin", "signing:other");
+    let plain = plugin_approval(
+        &store,
+        "notes-helper",
+        json!([
+            {"selector":{"category":"llm-provider"},"operation":"read"},
+            {"selector":{"exact":"apikey:one"},"operation":"list"},
+        ]),
+    );
+    let AdminOpBody::EnrollApprove { request_id, .. } = &plain else {
+        panic!("an approval")
+    };
+    let approval = item("Approve enrollment", &[request_id, "notes-helper"], None);
+    let grant = |selector_kind, selector: &str, operation| WideningEffect::Grant {
+        principal: Principal::new("enrolled", "notes-helper"),
+        selector_kind,
+        selector: selector.into(),
+        operation,
+        may_activate: false,
+    };
+    let requested = [
+        grant("category", "llm-provider", "read"),
+        grant("exact", "apikey:one", "list"),
+    ];
+    let kept = [grant("exact", "signing:old", "sign")];
+    let start = format!("Approve enrollment {request_id} notes-helper");
+    for (keep, grant_requested, grants, more) in [
+        (false, false, vec![], ""),
+        (
+            false,
+            true,
+            requested.to_vec(),
+            ". It can then read the group \"Model provider logins and keys\", list apikey:one",
+        ),
+        (true, false, kept.to_vec(), ". It can then sign with signing:old"),
+        (
+            true,
+            true,
+            [&requested[..], &kept[..]].concat(),
+            ". It can then read the group \"Model provider logins and keys\", list apikey:one \
+             and 1 more",
+        ),
+    ] {
+        let change = with_flags(&plain, keep, grant_requested);
+        let plan = store.plan_admin_widening(&change, &[]);
+        let mut expected = BTreeSet::from_iter(grants);
+        expected.insert(approval.clone());
+        assert_eq!(plan.effects, expected);
+        assert_eq!(plan.summary, Some(format!("{start}{more}")));
+        assert_eq!(
+            store
+                .fenced_write(|tx| Ok(store.admin_widening_effects_in_tx(tx, &change, &[])))
+                .unwrap(),
+            expected
+        );
+    }
+}
+
+#[test]
+fn a_grant_added_to_the_plugins_name_after_the_question_stops_the_approval() {
+    use crate::{admin_approval::ApprovalContext, store::StoreOpError};
+    let (_dir, store) = rig();
+    store
+        .record_safety_raises(crate::settings::SafetySettings::STRICT)
+        .unwrap();
+    plugin_grant(&store, "notes-helper", "signing:old");
+    let change = with_flags(
+        &plugin_approval(&store, "notes-helper", json!([])),
+        true,
+        false,
+    );
+    let approve = |effects: &WideningEffects| {
+        crate::admin_ops::apply(
+            &store,
+            change.clone(),
+            "operator",
+            ApprovalContext::Confirmed { effects, live: &[] },
+        )
+    };
+    let confirmed = store.plan_admin_widening(&change, &[]).effects;
+    plugin_grant(&store, "notes-helper", "signing:new");
+    assert!(matches!(
+        approve(&confirmed),
+        Err(StoreOpError::ApprovalStale)
+    ));
+    approve(&store.plan_admin_widening(&change, &[]).effects).unwrap();
+}
+
+#[test]
+fn the_question_for_a_plugin_with_many_grants_names_the_first_and_counts_the_rest() {
+    let (_dir, store) = rig();
+    let name = "notes-helper";
+    for n in 0..9 {
+        plugin_grant(&store, name, &format!("signing:key-number-{n}"));
+    }
+    let change = with_flags(&plugin_approval(&store, name, json!([])), true, false);
+    let question = store.plan_admin_widening(&change, &[]).summary.unwrap();
+    assert!(question.chars().count() <= 200, "{question}");
+    assert!(
+        question.ends_with(
+            ". It can then sign with signing:key-number-0, sign with signing:key-number-1 and 7 more"
+        ),
+        "{question}"
+    );
+}
+
 #[test]
 fn sending_a_key_to_another_computer_asks_and_resuming_a_send_does_not() {
     let (_dir, store) = rig();
@@ -1146,6 +1302,49 @@ fn provider_descriptor_adds_and_clears_widen_but_removing_a_host_or_changing_def
             .fenced_write(|tx| Ok(store.admin_widening_effects_in_tx(tx, &change, &[])))
             .unwrap();
         assert_eq!(offline, expected);
+    }
+}
+
+#[test]
+fn a_switched_off_or_damaged_key_counts_when_the_hosts_of_its_provider_change() {
+    let (_dir, store) = rig();
+    store.create(CUSTOM, &api_record()).unwrap();
+    crate::admin_ops::apply(
+        &store,
+        provider_set(&["first"], None, &["llm-provider"]),
+        "operator",
+        crate::admin_approval::ApprovalContext::Exempt,
+    )
+    .unwrap();
+    store
+        .retire_and_revoke_all_audited(CUSTOM, AuditCtx::admin(AuditOp::Logout))
+        .unwrap();
+    for state in ["retired", "corrupt"] {
+        store
+            .with_raw_conn(|conn| {
+                conn.execute(
+                    "UPDATE credentials SET state = ?2 WHERE credential_id = ?1",
+                    [CUSTOM, state],
+                )
+            })
+            .unwrap();
+        assert_eq!(
+            store
+                .plan_admin_widening(&provider_set(&["other"], None, &[]), &[])
+                .effects,
+            BTreeSet::from([WideningEffect::Descriptor {
+                service: "custom-work".into(),
+                field: "hosts"
+            }]),
+            "{state}"
+        );
+        assert_eq!(
+            store
+                .plan_admin_widening(&op("provider_remove", json!({"service":"custom-work"})), &[])
+                .effects,
+            BTreeSet::from([WideningEffect::DropDescriptor("custom-work".into())]),
+            "{state}"
+        );
     }
 }
 

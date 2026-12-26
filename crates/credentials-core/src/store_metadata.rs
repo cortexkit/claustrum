@@ -1215,6 +1215,22 @@ pub fn restore_resurrection_read_only(
     )
     .map_err(map)?;
 
+    restore_resurrection(&conn)
+}
+
+/// The keys of a store that have live handles. No command lists handles, so a person who
+/// restored a copy learns from this which keys to look at.
+pub(crate) fn keys_with_live_handles(conn: &rusqlite::Connection) -> rusqlite::Result<Vec<String>> {
+    conn.prepare("SELECT DISTINCT credential_id FROM handles WHERE revoked = 0 ORDER BY 1")?
+        .query_map([], |row| row.get(0))?
+        .collect()
+}
+
+/// [`restore_resurrection_read_only`] for a store that is already open.
+pub(crate) fn restore_resurrection(
+    conn: &rusqlite::Connection,
+) -> Result<RestoreResurrection, StoreOpError> {
+    let map = |e: rusqlite::Error| StoreOpError::from(StoreError::Backend(e.to_string()));
     let count = |sql: &str| -> Result<usize, StoreOpError> {
         conn.query_row(sql, [], |row| row.get::<_, i64>(0))
             .map(|n| n as usize)
@@ -1229,6 +1245,11 @@ pub fn restore_resurrection_read_only(
     let live_handles = count("SELECT COUNT(*) FROM handles WHERE revoked = 0")?;
     let open_intents = count("SELECT COUNT(*) FROM refresh_intent")?;
     let read_grants = count("SELECT COUNT(*) FROM read_grants")?;
+    let enrollments =
+        match count("SELECT COUNT(*) FROM enrolled_consumers WHERE revoked_at_ms IS NULL") {
+            Err(StoreOpError::NotFound) => None,
+            enrollments => Some(enrollments?),
+        };
     // ABSENT rather than zero when the table is missing. A store predating the fence table
     // has no epoch, which is a different fact from an epoch of 0 -- and reporting 0 would
     // tell an operator the placement is fence-safe when nothing was read.
@@ -1243,6 +1264,7 @@ pub fn restore_resurrection_read_only(
         open_intents,
         fence_epoch,
         read_grants,
+        enrollments,
     })
 }
 

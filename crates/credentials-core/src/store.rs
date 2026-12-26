@@ -247,6 +247,7 @@ use grants::{
 };
 pub use grants::{list_read_grants_read_only, list_read_grants_read_only_with_schema};
 pub use handles::{handle_hash, mint_handle, other_live_handles_read_only};
+pub(crate) use metadata::{keys_with_live_handles, restore_resurrection};
 pub use metadata::{
     auth_methods_read_only, check_replacement_kind_read_only, count_refresh_intents_read_only,
     credential_inventory_read_only, detected_plans_read_only, list_meta_read_only,
@@ -1925,6 +1926,9 @@ pub struct RestoreResurrection {
     /// Milder than the rest because a stale grant is visible in `ck auth grants`, which
     /// is a verb an operator actually runs.
     pub read_grants: usize,
+    /// Enrollments whose token the copy accepts, absent when the table is missing. Like a
+    /// handle, one that was revoked after the capture works again with its old token.
+    pub enrollments: Option<usize>,
 }
 
 /// What a compound lifecycle transition and handle revocation actually changed.

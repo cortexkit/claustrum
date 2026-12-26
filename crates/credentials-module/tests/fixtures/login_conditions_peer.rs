@@ -830,6 +830,12 @@ async fn peer_condition_malformed_rows_keep_their_marks_and_do_not_end_the_watch
     let task = rig.watch(&hub, false);
     let store = &rig.member.store;
     wait_until(|| store.remote_record(ids.last().unwrap()).unwrap().is_some()).await;
+    // Both the initial point read and the watch can supply the first list. Let
+    // the point read take that list before sending malformed rows to the watch:
+    // decoding logs rejections before it checks for a repeated generation.
+    let key = format!("{HOME_BOX}.{MEMBER_BOX}");
+    wait_until(|| hub.point_reads(SHARED_LOGINS, &key) > 0).await;
+    assert_eq!(hub.watch_opens(SHARED_LOGINS), 1);
     let condition = |id: &str| {
         let copy = store.remote_record(id).unwrap().unwrap();
         store
@@ -856,6 +862,15 @@ async fn peer_condition_malformed_rows_keep_their_marks_and_do_not_end_the_watch
     assert_eq!(hub.watch_opens(SHARED_LOGINS), 1);
     let rejected = "hub login row rejected; existing row unchanged";
     assert_eq!(logs.text().matches(rejected).count(), malformed.len());
+    let mut rejected_ids: Vec<_> = logs
+        .lines_where(|line| line.message() == rejected)
+        .iter()
+        .map(|line| line.field("id").to_owned())
+        .collect();
+    rejected_ids.sort();
+    let mut expected = ids.clone();
+    expected.sort();
+    assert_eq!(rejected_ids, expected);
     logs.assert_never_logged(rejected, [QUERY]);
 
     rig.publish_rows(&hub, 3, vec![row(ID, None)]);

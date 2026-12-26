@@ -123,8 +123,8 @@ windows_cargo_test_progress() {
       printf '%s\n' "$clean" >&3
     fi
     [[ "$reported" == 0 ]] || continue
-    # After a failure libtest prints what the failed tests wrote, and that may look like
-    # progress. Its own words come again at the end: `failures:`, the names, the result.
+    # After a failure the test harness prints what the failed tests wrote, and that may look
+    # like progress. Its own words come again at the end: `failures:`, the names, the result.
     # Only a result in that place ends the dump, and then the next program is followed.
     if [[ "$clean" == failures: || "$clean" == 'failures (time limit exceeded):' ]]; then
       failure_dump=$((failure_dump == 0 ? 1 : 2))

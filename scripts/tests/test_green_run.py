@@ -337,7 +337,8 @@ class GreenRun(unittest.TestCase):
         self.git('remote', 'add', 'origin', os.fspath(origin))
         self.git('fetch', '-q', 'origin')
         self.git('remote', 'set-head', 'origin', 'master')
-        # The trigger was proven before, so no probe is pushed.
+        # With this file train-push.sh knows that a push to a train/ branch starts the checks.
+        # Without it, it would first push an empty test branch to find out.
         (self.repo / '.git/train-push-proven').write_text('proven')
         landed = lambda: self.git('--git-dir', os.fspath(origin), 'rev-parse', 'refs/heads/master')
         self.state((self.run_of(), [self.job(LOOKUP), self.job(UNFILLED, 'skipped', steps=False)]))

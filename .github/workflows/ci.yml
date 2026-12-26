@@ -92,13 +92,14 @@ jobs:
       matrix:
         # `tests` names the part of scripts/test-parts.py that a job runs. `checks` runs
         # everything else: scans, lints, native key stores and the release checks.
-        # `minutes` limits the job's test step: about twice what it usually takes. When a limit
-        # strikes, scripts/ci-test-step.sh names the tests that were still running.
+        # `minutes` limits the job's test step: about twice what it takes when nothing comes
+        # from a cache. When a limit strikes, scripts/ci-test-step.sh names the tests that were
+        # still running.
         include:
             - os: ubuntu
               runner: ubuntu-latest
               tests: all
-              minutes: 45
+              minutes: 30
             - os: ubuntu
               label: ubuntu-checks
               runner: ubuntu-latest
@@ -106,36 +107,36 @@ jobs:
             - os: windows
               runner: windows-latest
               tests: rest
-              minutes: 40
+              minutes: 20
             - os: windows
               label: windows-checks
               runner: windows-latest
               checks: true
-              minutes: 40
+              minutes: 25
             - os: windows
               label: windows-module
               runner: windows-latest
               tests: module-unit
-              minutes: 45
+              minutes: 15
             - os: windows
               label: windows-module-cli
               cache: windows-module
               runner: windows-latest
               tests: module-integration
-              minutes: 45
+              minutes: 20
             # Two macOS jobs, because the organization's number of Macs at once is limited.
             # This one runs on the oldest macOS that CortexKit supports. It also reads the
             # login Keychain, which changes between versions; the other runs on the newest.
             - os: macos
               runner: macos-15
               tests: rest
-              minutes: 20
+              minutes: 10
               checks: true
             - os: macos
               label: macos-module
               runner: macos-latest
               tests: module
-              minutes: 45
+              minutes: 25
     env:
       # Every commit of a test store waits until the disk has it, and GitHub's Windows
       # runners have a slow one. Without the wait a computer that loses power could lose

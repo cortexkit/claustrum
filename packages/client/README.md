@@ -28,7 +28,8 @@ credential caching, refresh, account scheduling, and retry policy.
   as a version older than every real one.
 • Unknown server error classes are bounded to `transient`; callers must retry them
   rather than treating a forward-compatible class as permanent. A malformed success
-  reply is not retryable.
+  reply is not retryable. The end of a [watch](#watching-for-changes) is stricter: a class
+  that this client doesn't know stops it, because nobody can say when it would pass.
 • Account pools use the refresh adapter from `list_scoped` plus opaque `accountId`.
   Use `recordVersion` to invalidate cached material, never as part of a pool key:
   a token refresh must not split one account into a new pool.
@@ -155,14 +156,21 @@ need a person. The original error stays in `outcome.error`.
 | `transport_lost`, with the original SDK `error` (including `route_closed`) | `reconnect` | Reconnect, re-read, then open a new watch. |
 | `unsupported` (`unknown_method`) | `poll` | Fall back to polling `listScoped`. |
 | `stopped` | `stop` | You called `stop()`. |
+| `closed` rejects with `ScopedWatchError` | none, there is no outcome | Stop and report the error. A new watch or connection would meet the same bytes or the same bug. |
 
 The client reads the vault's final reply, so a revocation in the middle of a watch is
 `refused` at once. An ending before the first notice can be unclear: a stream end without a
 reply, or `not_found`, which a vault without room for another watch also answers. Only then
 the client makes exactly one `listScoped` read with the same enrollment token: its refusal
 becomes `refused`, its success becomes `not_accepting`. There is no automatic retry or
-reconnection in that read. A malformed list rejects `closed` with
-`ScopedWatchError('invalid_response')`.
+reconnection in that read. If it gets no answer in time, or the connection is lost under it,
+the watch is `transport_lost`.
+
+An answer that can't be read rejects `closed` with `ScopedWatchError('invalid_response')`:
+a final reply or list that isn't JSON, a final reply without a refusal, a refusal without a
+`code` or with a `class` that this client doesn't know, or a malformed list. The Rust client
+draws the same line, except that it accepts a list whose `view` is empty or whose grants are
+malformed.
 
 ```ts
 let client = await ClaustrumClient.connect(connectionOptions)
@@ -170,7 +178,7 @@ for (;;) {
   let outcome: ScopedWatchOutcome
   try { outcome = await followOnce(client, token) }
   catch (error) {
-    if (!(error instanceof ClaustrumCredentialError)) throw error // malformed notice, own bug
+    if (!(error instanceof ClaustrumCredentialError)) throw error // unreadable answer, own bug
     outcome = { kind: 'refused', error } // a refused list is judged like a refused watch
   }
   const next = scopedWatchNext(outcome)

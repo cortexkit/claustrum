@@ -461,12 +461,13 @@ export class ClaustrumClient {
     // token through a getter. This watch keeps it, also for the confirming read after its end.
     const { enrollmentToken } = options
     const opened: ScopedWatchOptions = enrollmentToken === undefined ? {} : { enrollmentToken }
-    return openScopedWatch(client, this.#identity, onNotice, opened, async () => {
-      const response = await client.call('claustrum', 'credential.list_scoped',
+    return openScopedWatch(client, this.#identity, onNotice, opened, {
+      readList: () => client.call(CLAUSTRUM_MODULE_ID, 'credential.list_scoped',
         enrollmentToken === undefined ? {} : { enrollment_token: enrollmentToken },
-        { identity: this.#identity, consumerIdentity: null })
-      return decodeScopedInventory(response, this.#logger)
-    }, this.#logger)
+        { identity: this.#identity, consumerIdentity: null }),
+      decodeList: (reply) => decodeScopedInventory(reply, this.#logger),
+      logUnknownClass: this.#logger,
+    })
   }
 
   /** Request a policy-narrowed token without retrying or falling back to a broad token. */

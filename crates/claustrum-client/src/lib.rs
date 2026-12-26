@@ -2045,9 +2045,16 @@ impl ClaustrumConsumer {
                 .ok_or_else(|| {
                     CredentialResolverError::transport("credential route closed before replying")
                 })?;
-            if frame.header.channel == channel
-                && frame.header.epoch == epoch
-                && frame.header.corr == correlation
+            if frame.header.channel != channel || frame.header.epoch != epoch {
+                continue;
+            }
+            // The daemon can close one route and keep the socket open. No answer follows.
+            if frame.header.ty == FrameType::Goodbye {
+                return Err(CredentialResolverError::transport(
+                    "credential route closed before replying",
+                ));
+            }
+            if frame.header.corr == correlation
                 && matches!(frame.header.ty, FrameType::Response | FrameType::Error)
             {
                 return Ok(frame);

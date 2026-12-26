@@ -9,6 +9,12 @@
 - A watch reads the vault's final reply. A refusal after notices now ends the watch as
   `refused` with its error at once; before, it was `ended` and only a second watch found it.
   The confirming `listScoped` read is made only when the ending gives no clear reason.
+- An answer that can't be read now ends a watch the same way in both client libraries: the
+  promise `closed` rejects with `ScopedWatchError('invalid_response')`, which means stop and
+  report. Before, a broken final reply looked like an ordinary end (`ended` or
+  `not_accepting`), a confirming list that isn't JSON looked like `transport_lost`, and a
+  refusal with a `class` that this client doesn't know looked like a passing one. **If your
+  loop opens a new watch whenever `closed` rejects, make it stop for this error.**
 - A watch that ends without a notice is confirmed with the `enrollmentToken` it was opened
   with, also when the caller has changed its options object since.
 - `listScoped` rows (`ScopedInventoryRow`) carry optional `chargeAllowance`: the monthly

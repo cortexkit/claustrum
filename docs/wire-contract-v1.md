@@ -2974,6 +2974,11 @@ Clients distinguish three endings:
 - A subscription rejected with `route_closed` means the route was lost. Reconnect,
   re-read the scoped account list and re-watch.
 
+An answer that can't be read is none of these: a `RESPONSE` without a refusal, a refusal
+without a `code` or without one of the four classes, or a confirming list that doesn't
+decode. Stop and report it. A confirming list that gets no answer in the ordinary time limit
+of a call, or whose route closes, is a lost route.
+
 Older vaults answer this unknown operation on the `ERROR` lane with code
 `unknown_method`. That unchanged response is the client's fallback signal to poll
 `credential.list_scoped` instead. Sheddable notices are not an event journal: on a

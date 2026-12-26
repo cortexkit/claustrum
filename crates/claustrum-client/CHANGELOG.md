@@ -12,6 +12,14 @@
 - A watch that is refused with `not_found` before its first notice is confirmed with one
   `list_scoped`. A vault without room for another watch answers the same, and now ends as
   `NotAccepting` instead of `Refused`.
+- A watch always reports why it ended. The confirming `list_scoped` had no time limit and
+  overlooked a closed route on a connection made with `new`, so `next()` and `closed()` could
+  wait forever. It now has the 10 seconds of every call, and both cases are `TransportLost`.
+  Other calls of such a resolver also notice a closed route at once, not after 10 seconds.
+- An answer that can't be read now ends a watch the same way in both client libraries, as
+  `InvalidResponse` with the action `Stop`. **Two endings changed:** a confirming list that
+  isn't JSON was `TransportLost`, and a refusal without a code or with an unknown class was
+  `Refused`. If you match on the outcomes yourself, treat `InvalidResponse` as stop and report.
 - Calls through one `with_consumer` resolver no longer wait for each other's answers. They
   overlap as far as the route's credit allows. A resolver made with `new` still sends one
   call at a time. No call is repeated that wasn't repeated before.

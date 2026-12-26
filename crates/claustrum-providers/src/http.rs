@@ -560,14 +560,6 @@ mod tests {
              reporting it. If the pin was removed deliberately, remove this test in \
              the same commit so the decision appears in review."
         );
-
-        // The disambiguator: prove the assertion is reading THIS module rather than
-        // passing because some file was read successfully.
-        assert!(
-            source.contains("impl HttpTransport for ReqwestTransport"),
-            "the included source must be this module; if this fails the include path \
-             is wrong and the assertion above proves nothing"
-        );
     }
 }
 

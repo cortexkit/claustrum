@@ -2560,7 +2560,7 @@ The active outage survives daemon restarts and does not depend on diagnostic ret
 | `consumer_report_condition` | An admitted consumer condition report with its applied or unapplied outcome. No detail. |
 | `consumer_clear_condition` | An admitted consumer condition clear with its applied or unapplied outcome. No detail. |
 | `scoped_read_refusal` | A principal-scoped read was refused; `detail` names the internal refusal reason. |
-| `scoped_first_use` | The first time a principal successfully exercised a grant over a credential. Written once per (principal, credential, operation) and never again, so its absence shows a grant that has never been exercised. |
+| `scoped_first_use` | The first time a principal used a grant over a credential. It is recorded before the credential is renewed or fetched, so it doesn't say that the read worked. Written once per (principal, credential, operation) and never again, so its absence shows a grant that has never been exercised. |
 | `reconcile_needs_reauth` | Startup reconciliation forced a credential to `needs_reauth`. |
 | `github_app_permissions_changed` | A successful GitHub App mint observed changed installation permissions. |
 | `stale_refresh_deferred` | A read found a consumer's stale mark but served the current token without refreshing, because that version was written less than `REPORT_REFRESH_COOLDOWN_MS` (60 s) ago. Written at most once per credential version, so one row stands for every held-back read in that window; `record_version` names the version that kept serving. The mark stays set and the first read after the window refreshes. |

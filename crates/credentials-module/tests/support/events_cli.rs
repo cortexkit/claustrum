@@ -52,10 +52,14 @@ const FAILURE: &str =
     "1000, 1000, 1, 'apikey:one', 'refresh_failed', 'status', 0, NULL, NULL";
 
 #[test]
-fn a_first_use_is_shown_as_a_success() {
+fn a_first_use_beside_its_failed_renewal_is_not_shown_as_a_success() {
+    // The vault records the use of the permission before it renews the login.
     let vault = vault_with(
         "events-first-use",
-        &["1000, 1000, 1, 'apikey:used', 'scoped_first_use', 'list', 1, 'reserved', 'probe'"],
+        &[
+            "1000, 1000, 1, 'apikey:used', 'scoped_first_use', 'read', 1, 'reserved', 'probe'",
+            "1001, 1001, 1, 'apikey:used', 'refresh_failed', 'status', 0, NULL, NULL",
+        ],
     );
     let text = shown(&vault, "20");
     assert!(
@@ -64,10 +68,14 @@ fn a_first_use_is_shown_as_a_success() {
         "{text}"
     );
     assert!(
-        text.contains("A scoped_first_use row is a\nsuccess:"),
+        text.contains(
+            "A scoped_first_use row is\n\
+             no error: a program used its permission for a login or key for the first time. \
+             The row\ndoesn't say whether the program then got what it asked for.\n"
+        ),
         "{text}"
     );
-    assert!(!text.to_lowercase().contains("failure"), "{text}");
+    assert!(!text.to_lowercase().contains("success"), "{text}");
     assert!(text.contains("Renewals that worked aren't shown."));
 }
 

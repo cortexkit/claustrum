@@ -771,8 +771,9 @@ pub(super) fn cmd_events(global: &GlobalArgs, args: &[String]) -> Result<(), Cli
         return Ok(());
     }
 
-    println!("Most rows show why a login or key stopped working. A scoped_first_use row is a");
-    println!("success: the first time that a program used a login or key with its permission.");
+    println!("Most rows show why a login or key stopped working. A scoped_first_use row is");
+    println!("no error: a program used its permission for a login or key for the first time. The row");
+    println!("doesn't say whether the program then got what it asked for.");
     println!("Renewals that worked aren't shown. ck auth audit lists them as refresh_commit.");
     println!();
 

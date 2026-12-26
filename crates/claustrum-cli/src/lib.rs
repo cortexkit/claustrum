@@ -2433,8 +2433,9 @@ fn help_verb(verb: &str) -> String {
              NOTES\n\
              Print recent authentication events: why a credential stopped working. Records a\n\
              consumer's reported provider status (401 vs 403) and refresh failures, neither\n\
-             of which the audit chain can carry. A scoped_first_use row is a success: the\n\
-             first time that a program used a credential with its permission.\n\
+             of which the audit chain can carry. A scoped_first_use row is no error: a\n\
+             program used its permission for a credential for the first time. The row doesn't\n\
+             say whether the program then got what it asked for.\n\
              \n\
              `applied` says whether the event changed the credential. A report naming a\n\
              record_version the vault had already replaced is a deliberate no-op -- shown\n\

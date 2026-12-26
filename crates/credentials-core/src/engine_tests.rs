@@ -2665,7 +2665,10 @@ async fn lease_handover_fences_commit_and_converges_with_a_crash() {
         EncryptedStore::open(reopened, MasterKey::from_bytes([8u8; MASTER_KEY_LEN])).expect("open");
     let (eng, _calls) = engine(new_store, StubAdapter::new("stub"));
     let outcomes = eng.reconcile().await.expect("reconcile");
-    assert!(matches!(&outcomes[0], Reconciliation::LeftToNextRead { .. }));
+    assert!(matches!(
+        &outcomes[0],
+        Reconciliation::LeftToNextRead { .. }
+    ));
     // The staged token was never, at any point, visible.
     assert_eq!(
         eng.store().get("id").unwrap().payload.expose(),

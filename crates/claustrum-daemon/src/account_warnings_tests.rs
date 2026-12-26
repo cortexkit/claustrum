@@ -985,7 +985,10 @@ async fn a_machine_file_that_can_not_be_read_drops_no_warning_and_is_logged_once
         assert_eq!(rig.summary(), shown);
         let lines = rig.lines()[before..].to_vec();
         let unknown = "reason=machine_file_unreadable";
-        assert!(lines.iter().all(|line| line.starts_with("WARN")), "{lines:?}");
+        assert!(
+            lines.iter().all(|line| line.starts_with("WARN")),
+            "{lines:?}"
+        );
         assert_eq!(
             lines
                 .iter()

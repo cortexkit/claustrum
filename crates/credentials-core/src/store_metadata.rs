@@ -754,7 +754,11 @@ pub(super) fn home_watch_candidates_from_conn(
         let condition = super::conditions::local_condition_conn(conn, &id, &incarnation)?;
         let resource =
             crate::refresh_adapters::mcp::generic_record_resource(&record).map(str::to_owned);
-        let state = crate::health::state_by_clock(RecordState::from_str(&state), over_from_ms(&record), now);
+        let state = crate::health::state_by_clock(
+            RecordState::from_str(&state),
+            over_from_ms(&record),
+            now,
+        );
         candidates.push(HomeWatchCandidate {
             resource,
             credential_id: id,

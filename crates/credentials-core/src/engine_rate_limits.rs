@@ -65,7 +65,13 @@ impl RateLimits {
         retry_after_ms: Option<u64>,
     ) {
         let lasts_ms = pause_ms(retry_after_ms);
-        self.insert(credential_id, row, now_ms, lasts_ms, RetryableRefusal::Status(429));
+        self.insert(
+            credential_id,
+            row,
+            now_ms,
+            lasts_ms,
+            RetryableRefusal::Status(429),
+        );
     }
 
     /// The renewal of `row` that began at `began_ms` was interrupted by the vault's own stop.
@@ -107,7 +113,9 @@ impl RateLimits {
         now_ms: i64,
     ) -> Option<RetryableRefusal> {
         let mut pauses = self.0.lock().unwrap_or_else(|p| p.into_inner());
-        let pause = pauses.get(credential_id).filter(|pause| pause.row == *row)?;
+        let pause = pauses
+            .get(credential_id)
+            .filter(|pause| pause.row == *row)?;
         let held = pause.covers(now_ms).then_some(pause.refusal);
         if held.is_none() {
             pauses.remove(credential_id);

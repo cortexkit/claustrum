@@ -249,11 +249,7 @@ async fn an_identity_that_was_never_recorded_is_found_by_the_next_start() {
     .await;
     let (peer, _root) = attach_agents_without_identity(&rig).await;
     let write = |reply| {
-        peer.answer(
-            support::TARGET_MODULE,
-            "agent.set_github_identity",
-            reply,
-        );
+        peer.answer(support::TARGET_MODULE, "agent.set_github_identity", reply);
     };
     write(Reply::Drop);
     let start = Instant::now();
@@ -287,10 +283,14 @@ async fn an_app_that_the_store_can_not_read_now_is_looked_at_again() {
     let (rig, created_ms) =
         created_app(vec![app_installation(), reply(200, json!({"id":99}))]).await;
     let slug = |value: &str| {
-        let set = format!("UPDATE credentials SET github_app_slug = {value} WHERE credential_id = ?1");
+        let set =
+            format!("UPDATE credentials SET github_app_slug = {value} WHERE credential_id = ?1");
         assert_eq!(rig.db.execute(&set, [APP]).unwrap(), 1);
     };
-    // Bytes where the store expects text: reading the row fails.
+    // Bytes where the store expects text: reading the row fails. The table itself refuses them.
+    rig.db
+        .pragma_update(None, "ignore_check_constraints", true)
+        .unwrap();
     slug("X'00'");
     let start = Instant::now();
     let mut watch = InstallWatch::default();

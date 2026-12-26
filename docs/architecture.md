@@ -53,7 +53,7 @@ Lifecycle states (`RecordState`) are a closed set:
 | state | meaning | health effect |
 |---|---|---|
 | `active` | served | none |
-| `needs_reauth` | the provider refused the credential, or a report latched it | `degraded` |
+| `needs_reauth` | the provider refused the credential, or a report latched it. The computer's clock alone never writes it (see [Refreshing](#refreshing-a-credential)) | `degraded` |
 | `corrupt` | the record failed to decrypt or parse and is quarantined | `degraded` |
 | `retired` | an operator stopped it on purpose with `ck auth logout` | none |
 
@@ -134,23 +134,37 @@ If the provider answers the renewal with 429 (too many requests) and its adapter
 that as a passing failure (`Status(429, _)`), the vault doesn't ask it again for that stored
 version of the login until the time in its `Retry-After`, at most an hour, or for 30 seconds
 if it names none. Reads that need a new token meanwhile get the same retryable `refresh_failed` without a request or an intent; a token that needs no
-renewal is served as usual. The pause is kept in memory only. No other failure starts one:
-after a lost or unreadable reply nobody knows whether the provider used up the refresh
-token
+renewal is served as usual. The pause is kept in memory only. No other failure of a running
+vault starts one: after a lost or unreadable reply nobody knows whether the provider used up
+the refresh token
 (`a_rate_limited_login_is_renewed_again_only_at_the_time_the_provider_named`,
 `no_other_failed_renewal_starts_a_pause`). An MCP server's 429 that says `invalid_grant`
 ends the login instead (`a_429_that_ends_the_login_still_ends_it`).
 
 On boot, a surviving intent means the process died mid-exchange and the provider may
-or may not have rotated the token. Reconciliation resolves it to `needs_reauth` unless a
-non-mutating provider check proves the stored refresh state is still valid; it never
-calls a rotating refresh endpoint during recovery
-(`engine_tests::reconcile_dangling_intent_no_check_is_needs_reauth`,
-`kill9_between_response_and_commit_resolves_to_needs_reauth`, which SIGKILLs the real
-helper process between the provider response and the commit). The old access token still
-working is not evidence, because it can outlive a rotated refresh token. The residual cost
-is stated rather than hidden: a crash in that narrow window costs one re-login, never a
-silently dead token.
+or may not have rotated the token. Reconciliation treats this like a reply that got lost
+while the vault was running: it clears the intent and leaves the login `active`. The next
+read that needs a new token renews once, and only the provider's clear refusal ends the
+login. Trying costs nothing: if the provider had already rotated the token, only the lost
+reply held the new one, and the login is dead either way. If it hadn't, the login goes on
+without a new sign-in. Reconciliation itself never calls a rotating refresh endpoint
+(`engine_tests::an_interrupted_renewal_is_tried_once_more_and_only_the_provider_ends_the_login`,
+`kill9_between_response_and_commit_leaves_the_login_to_the_next_read`, which SIGKILLs the real
+helper process between the provider response and the commit). Two cases are decided at the
+start. If the adapter can check a login without renewing it, the check decides. If the stored
+refresh token isn't the one that the intent names, something wrote the record without
+clearing the intent, and the login becomes `needs_reauth`.
+
+An interrupted renewal starts the same 30-second pause as a 429 without `Retry-After`, counted
+from the time when that renewal began. So a vault that is restarted again and again, and dies
+in each renewal, doesn't flood the provider
+(`starts_that_each_die_in_the_renewal_ask_the_provider_every_30_seconds_at_most`).
+
+A login that can't be renewed and has a known end (Devin, DigitalOcean, an MCP login without
+a refresh token) is refused with `needs_reauth` once the computer's clock has passed that end.
+Nothing is written, because the clock may be wrong; when it is right again, the login works
+as before. The lists, the health report, `ck doctor` and the login's copies on other computers
+compare the end with the clock in the same way (`health::state_by_clock`).
 
 The same intent gate applies without a restart: reads first check for an intent
 without taking the per-credential lock. Fresh reads with no intent serve without

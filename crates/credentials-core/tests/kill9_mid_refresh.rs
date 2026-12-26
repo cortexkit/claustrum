@@ -63,7 +63,7 @@ impl HttpTransport for NoHttp {
 }
 
 #[tokio::test]
-async fn kill9_between_response_and_commit_resolves_to_needs_reauth() {
+async fn kill9_between_response_and_commit_leaves_the_login_to_the_next_read() {
     // The SIGKILL'd helper's evidence is read below, inside this scope, so the guard is still
     // alive at every inspection. Holding the GUARD rather than calling keep() means the
     // directory is also removed when this test PANICS -- which is when a crash-cut test is

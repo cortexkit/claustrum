@@ -656,9 +656,9 @@ impl RecordMeta {
     /// The state to show at `now_ms`. A login that is over at its end needs a new sign-in from
     /// then on, although [`Self::state`] stays `active` ([`crate::health::state_by_clock`]).
     pub fn state_at(&self, now_ms: i64) -> RecordState {
-        let over_from_ms = self.token_ends_at_ms.filter(|_| {
-            crate::health::over_at_its_end(self.refresh_adapter.as_deref())
-        });
+        let over_from_ms = self
+            .token_ends_at_ms
+            .filter(|_| crate::health::over_at_its_end(self.refresh_adapter.as_deref()));
         crate::health::state_by_clock(self.state, over_from_ms, now_ms)
     }
 }
@@ -1030,7 +1030,8 @@ pub enum SetProvidersMode {
 /// for a credential, written before the provider's rotating endpoint is called and
 /// cleared in the same transaction that commits the new tokens. A row that
 /// survives a restart marks an INDETERMINATE refresh (the provider may or may not
-/// have rotated) that startup reconciliation resolves fail-safe.
+/// have rotated) that startup reconciliation clears, so that the next read asks the
+/// provider.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RefreshIntent {
     /// The credential being refreshed.

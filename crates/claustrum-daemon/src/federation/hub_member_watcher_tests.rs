@@ -1247,7 +1247,10 @@ async fn a_row_left_out_by_an_earlier_version_is_taken_from_the_same_list_after_
     until(|| rig.row(ID).is_some()).await;
     assert!(rig.row(MCP).is_none(), "this one is still unreadable");
     let state = rig.state().unwrap();
-    assert_eq!((state.generation.get(), state.unread_ids), (5, vec![MCP.to_owned()]));
+    assert_eq!(
+        (state.generation.get(), state.unread_ids),
+        (5, vec![MCP.to_owned()])
+    );
 
     // One that can't be read is no reason to apply the list again and again.
     let mut writes = rig.store.subscribe_writes();
@@ -1261,7 +1264,8 @@ async fn a_row_left_out_by_an_earlier_version_is_taken_from_the_same_list_after_
     assert!(!writes.has_changed().unwrap());
 
     // A newer list without such a row ends the note.
-    rig.put_seen(&login(6, vec![row(ID, 1), row(OTHER, 1)])).await;
+    rig.put_seen(&login(6, vec![row(ID, 1), row(OTHER, 1)]))
+        .await;
     assert!(rig.state().unwrap().unread_ids.is_empty());
 }
 

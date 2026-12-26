@@ -127,11 +127,7 @@ pub fn over_at_its_end(refresh_adapter: Option<&str>) -> bool {
 /// The state that every reader shows at `now_ms` for a login that is over from `over_from_ms`
 /// on. It needs a new sign-in from then on, but the stored state stays `active`, because the
 /// clock may be wrong: once it is right again, the login works as before.
-pub fn state_by_clock(
-    stored: RecordState,
-    over_from_ms: Option<i64>,
-    now_ms: i64,
-) -> RecordState {
+pub fn state_by_clock(stored: RecordState, over_from_ms: Option<i64>, now_ms: i64) -> RecordState {
     if stored == RecordState::Active && over_from_ms.is_some_and(|end| end <= now_ms) {
         RecordState::NeedsReauth
     } else {

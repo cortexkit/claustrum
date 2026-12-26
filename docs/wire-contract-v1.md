@@ -61,7 +61,7 @@ cannot be met; retrying unchanged buys another one against the provider's mint b
 | `seal_rate_limited` | transient | this connection has reached the scoped refusal threshold `credential.open` and `credential.seal` share |
 | `corrupt` | permanent | the record failed to decrypt or parse and has been quarantined |
 | `refresh_unsupported` | permanent | an operation that requires a refresh cannot run for this record |
-| `needs_reauth` | auth_required | the provider refused the stored login for good (for example `invalid_grant`, or a GitHub App that is no longer installed) and it stays refused until a new login, the credential was deliberately retired, or it has an unresolved refresh intent |
+| `needs_reauth` | auth_required | the provider refused the stored login for good (for example `invalid_grant`, or a GitHub App that is no longer installed) and it stays refused until a new login, the credential was deliberately retired, it has an unresolved refresh intent, or it can't be renewed and its known end has passed by the clock of the vault's computer (nothing is stored then, so a corrected clock ends the refusal) |
 | `refresh_failed` | transient | the provider refused or the exchange failed |
 | `credential_moving` | transient | the sign-in is on its way to another of the person's computers and its access token has ended, or is shorter than asked for; try again shortly |
 | `vault_locked` | transient | the master key could not be resolved, or the vault is closed and waits for its password or its key (§ 6) |
@@ -98,6 +98,10 @@ An unresolved refresh intent prevents reads with
 `needs_reauth`/`auth_required`: a storage failure after rotation must not cause the old
 refresh token to be sent again, even if its access token is still fresh. Reconciliation
 or an operator replacement must resolve that intent before the credential is served.
+Reconciliation runs at each start of the vault. It clears the intent of a renewal that nobody
+knows the end of and leaves the login `active`: the next read that needs a new token renews
+once, and the provider's answer decides. Within 30 seconds after the interrupted renewal
+began, such a read answers `refresh_failed`/`transient` without asking the provider.
 The vault first tries to save the new tokens for up to 10 seconds; reads of that
 credential wait. `credential.status` then agrees with reads: it answers `ready: false`
 with `needs_reauth`. While a renewal is still running, its intent doesn't change status.
@@ -1015,7 +1019,10 @@ see below.
   that can't be renewed (Devin, DigitalOcean, a 1-year Claude token, or an MCP login
   without a refresh token). Asking for a fresh token never ends such a login. Once its
   known end has passed, a read answers `needs_reauth`; only a 1-year Claude token is
-  served until a consumer reports a refusal.
+  served until a consumer reports a refusal. The end is compared with the clock at each read
+  and never stored as a state. `credential.status`, `credential.list_scoped` (for a caller
+  with `list` or `read` access), `connectors.list`, `admin.status` and the list for the person's other computers show
+  `needs_reauth` by the same comparison.
 - `min_ttl_ms: <n>` — exchange if the token has less than `n` remaining.
 
 `min_ttl_ms` is evaluated **only when you supply it**. There is no implicit floor, and
@@ -2605,11 +2612,11 @@ within 30 days (inclusive) or has already passed. A `needs_reauth` row counts on
 sign-in-again group. Any other login that can't be renewed (Devin, DigitalOcean, or a
 generic MCP login without a refresh token) never counts as ending soon, because some of
 them last only hours or a month; when its end has passed, it counts as
-`needs_reauth` in the health report and in `admin.status`, even if its row still says
-`active` because nothing has read it since. Health doesn't open the record. It goes by the
+`needs_reauth` in the health report and in `admin.status`, although the stored state stays
+`active`: the clock may be wrong. Health doesn't open the record. It goes by the
 name of the record's renewal adapter, which the vault keeps beside it in the open, and not by
 the id, so a name of the operator's own changes nothing. A login whose id names another
-provider than its own has no end date and counts only once a read has marked it. Shortly after
+provider than its own has no end date here and doesn't count, although reads refuse it. Shortly after
 an update the vault notes the adapter of every stored record once; until then no login counts
 by its date. Ending soon raises `ok` to `degraded` and never lowers `failing`.
 `metrics.tokenEndsSoon` and `metrics.tokenEndsSoonIds` report the count and a bounded
@@ -2632,7 +2639,11 @@ number of open requests. It is absent while nothing has been read since the star
 the last change of the sign-in. A request ends only by the service's word, never by the
 clock, because it can be held beyond its time. When the service answers `account_deleted`,
 `machine_revoked` or `machine_not_found`, the vault drops everything it has read, the metric
-is absent again, and the reading stops until the sign-in changes or 24 hours pass. An open
+is absent again, and the reading stops until the sign-in changes or 24 hours pass. The same
+wait follows a second 401 or 403 in a row, for which the vault took a fresh token. The 24 hours
+also pass while the computer sleeps. After any other failure, and after a first 401 or 403, the
+vault reads again after 5 minutes, and later after 10, 20 and 60. If the vault can't read
+`machine.json`, it doesn't know whether the computer is signed in, and what it has read stays. An open
 request raises `ok` to `degraded`, and the summary holds only the first of these sentences
 that applies:
 
@@ -3518,9 +3529,10 @@ application of the list the hub currently holds, at the generation already accep
 under the same pairing, key and sharing checks as any other.
 
 Members ignore unknown login-row fields. A row that a member can't read, for example with an
-unknown `state`, costs only that row: an existing copy stays unchanged and no new one is made
-until the home sends a list that the member can read, usually with the next token refresh
-after the member's update. The row still needs a `credential_id`; without one the whole list
+unknown `state`, costs only that row: an existing copy stays unchanged and no new one is made.
+The member keeps the ids of these rows with the accepted generation. Once an updated member can
+read one of them, it applies the list of that same generation again, so the home needn't send
+a new one. Until then `ck doctor` names them (`login.shared_unread`). The row still needs a `credential_id`; without one the whole list
 is refused. So a later version may add row fields and states, but whatever an earlier reader
 must not ignore needs a new `kind`. A member keeps `identity.person_id` only on a
 ChatGPT (`openai`) row whose value passes the local ChatGPT person-id validation; any
@@ -3830,6 +3842,14 @@ and status `last_error_code`:
 | opened reply fails validation | `remote_reply_invalid` / permanent | outcome only; one diagnostic; stored home fields and cache unchanged |
 | B lacks self id or active transfer key | `transfer_key_missing` / permanent, `remedy_member` = B when its self id is known (otherwise omitted) | outcome only |
 | B lacks home's announced key | `remote_setup_incomplete` / permanent, `remedy_member` = home | outcome only |
+
+B, and also the home for the requester's key and pairing, takes only an answer of Connected
+Devices for "none". A refusal counts as one only with `fed_not_authorized` or
+`fed_bad_request`; every other refusal code, also an unknown one, means that nobody could look,
+and is transient (`home_unreachable` at B, `home_unavailable` at the home). If the list from
+B's `callosum.peer_keys_watch` has no key for the home, B asks `callosum.peer_keys_read` once
+before it refuses. That answer serves all reads for up to 60 seconds, or until the watch sends
+a new list.
 
 Success stores `active`, clears the home error and updates home-owned fields. Non-active
 authoritative outcomes drop the cache; transient failures and invalid replies do not undo
@@ -9782,7 +9802,9 @@ use `v: 1` and create a Fonso’s GitHub App or manage its webhook relay:
 
 The running vault repeats the install check by itself for each App that waits for its
 installation: every minute in the first hour after the creation, every ten minutes in the
-first day, every hour in the first week, and once at each start. It records the same
+first day, every hour in the first week, and once at each start. At each start it also asks
+Agents and Projects about each App that is installed already, and records the identity if the
+Fonso has none. It records the same
 `github_app.installed` audit row, with the actor `vault`, and the same identity. A caller
 doesn't have to keep asking.
 

@@ -1,9 +1,8 @@
 use std::collections::HashMap;
 
 use super::{
-    conditions::local_condition_conn,
-    metadata::over_from_ms,
-    now_ms, EncryptedStore, HomeWatchCandidate, StoreOpError,
+    conditions::local_condition_conn, metadata::over_from_ms, now_ms, EncryptedStore,
+    HomeWatchCandidate, StoreOpError,
 };
 use crate::{envelope, envelope::RecordBinding, record::RecordState, record::VaultRecord};
 

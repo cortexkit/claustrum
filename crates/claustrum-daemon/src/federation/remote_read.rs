@@ -1428,7 +1428,10 @@ impl RemoteReader {
             .await
             .map_err(|_| Failure::home_unreachable())?;
         let asked_at = tokio::time::Instant::now();
-        if let Some(known) = confirmed.as_ref().filter(|known| known.stands(&watched, asked_at)) {
+        if let Some(known) = confirmed
+            .as_ref()
+            .filter(|known| known.stands(&watched, asked_at))
+        {
             return home_key_in(&known.answer, home);
         }
         // A question without an answer is asked again by the next read.

@@ -1535,58 +1535,58 @@ impl RefreshEngine {
         let now = (self.clock)();
         let (outcome, onset) = self
             .blocking_store(move |store| {
-            let id = intent.credential_id.as_str();
-            let mut onset = None;
-            let outcome = match check {
-                // There is no check, or it could not run. Clear the intent as after a reply
-                // that got lost while the vault was running, and record the failure alike.
-                None | Some(Err(_)) => {
-                    store.settle_refresh_intent(
-                        &intent,
-                        &incarnation,
-                        record.record_version,
-                    )?;
-                    if renewable {
-                        // Diagnostics only: they must not keep the vault from starting.
-                        onset = store
-                            .record_transient_refresh_failure(
-                                id,
-                                &incarnation,
-                                record.record_version,
-                                INTERRUPTED,
-                                None,
-                                now,
-                            )
-                            .ok();
+                let id = intent.credential_id.as_str();
+                let mut onset = None;
+                let outcome = match check {
+                    // There is no check, or it could not run. Clear the intent as after a reply
+                    // that got lost while the vault was running, and record the failure alike.
+                    None | Some(Err(_)) => {
+                        store.settle_refresh_intent(
+                            &intent,
+                            &incarnation,
+                            record.record_version,
+                        )?;
+                        if renewable {
+                            // Diagnostics only: they must not keep the vault from starting.
+                            onset = store
+                                .record_transient_refresh_failure(
+                                    id,
+                                    &incarnation,
+                                    record.record_version,
+                                    INTERRUPTED,
+                                    None,
+                                    now,
+                                )
+                                .ok();
+                        }
+                        Reconciliation::LeftToNextRead {
+                            credential_id: id.to_string(),
+                        }
                     }
-                    Reconciliation::LeftToNextRead {
-                        credential_id: id.to_string(),
+                    // The check proved the stored grant still valid, including if an
+                    // earlier check left it in needs_reauth.
+                    Some(Ok(ValidityOutcome::Valid)) => {
+                        store.settle_refresh_intent(
+                            &intent,
+                            &incarnation,
+                            record.record_version,
+                        )?;
+                        Reconciliation::ClearedValid {
+                            credential_id: id.to_string(),
+                        }
                     }
-                }
-                // The check proved the stored grant still valid, including if an
-                // earlier check left it in needs_reauth.
-                Some(Ok(ValidityOutcome::Valid)) => {
-                    store.settle_refresh_intent(
-                        &intent,
-                        &incarnation,
-                        record.record_version,
-                    )?;
-                    Reconciliation::ClearedValid {
-                        credential_id: id.to_string(),
+                    // The check proved it invalid: needs_reauth.
+                    Some(Ok(ValidityOutcome::Invalid)) => {
+                        store.invalidate(id)?;
+                        Reconciliation::NeedsReauth {
+                            credential_id: id.to_string(),
+                            reason: ReauthReason::CheckInvalid,
+                        }
                     }
-                }
-                // The check proved it invalid: needs_reauth.
-                Some(Ok(ValidityOutcome::Invalid)) => {
-                    store.invalidate(id)?;
-                    Reconciliation::NeedsReauth {
-                        credential_id: id.to_string(),
-                        reason: ReauthReason::CheckInvalid,
-                    }
-                }
-            };
-            Ok((outcome, onset))
-        })
-        .await?;
+                };
+                Ok((outcome, onset))
+            })
+            .await?;
         if let Some(onset) = onset {
             log_refresh_failure_onset(id, INTERRUPTED, onset);
         }

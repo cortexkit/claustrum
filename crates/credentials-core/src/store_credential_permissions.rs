@@ -239,7 +239,8 @@ impl EncryptedStore {
                 continue;
             };
             let stored_state = RecordState::from_str(&row.get::<_, String>(4)?);
-            let state = crate::health::state_by_clock(stored_state, metadata::over_from_ms(&record), now);
+            let state =
+                crate::health::state_by_clock(stored_state, metadata::over_from_ms(&record), now);
             let categories = crate::store::metadata::split_categories(row.get(5)?);
             let incarnation: String = row.get(3)?;
             let resource = if state != RecordState::Corrupt {

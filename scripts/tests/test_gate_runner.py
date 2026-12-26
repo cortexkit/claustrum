@@ -399,6 +399,10 @@ exec "$REAL_PYTHON" "$@"
         git("commit", "-qm", "initial")
         (source / "file").write_text("dirty")
         (source / "untracked").write_text("new")
+        note = Path(".cortexkit/release-notes/v1.0.0.md")
+        (source / note.parent).mkdir(parents=True)
+        (source / note).write_text("`ck auth status`")
+        (source / ".cortexkit/private").write_text("not a test input")
         copy = self.bin / "copy"
         # The cache lives outside the snapshot and needn't exist yet: a sibling
         # snapshot carries no writable target/ of its own.
@@ -408,6 +412,11 @@ exec "$REAL_PYTHON" "$@"
         self.assertEqual((copy / "target").resolve(), cache.resolve())
         self.assertEqual((copy / "file").read_text(), "dirty")
         self.assertEqual((copy / "untracked").read_text(), "new")
+        windows = self.bin / "windows"
+        remote.copy_windows_snapshot(source, windows, cache)
+        for checkout in (copy, windows):
+            self.assertEqual((checkout / note).read_text(), "`ck auth status`")
+            self.assertFalse((checkout / ".cortexkit/private").exists())
         self.assertTrue((copy / ".git").is_dir())
         subprocess.run(["git", "-C", str(copy), "checkout", "--", "file"], check=True)
         self.assertEqual((source / "file").read_text(), "dirty")

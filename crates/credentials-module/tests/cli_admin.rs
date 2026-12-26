@@ -2117,14 +2117,11 @@ fn every_dispatchable_verb_appears_in_the_top_level_verb_table() {
         verbs.len()
     );
     // Offline recovery dispatches before normal global resolution can inspect the key source.
-    let before_custody = src
+    let before_dispatch = src[..start]
         .split_once("fn run_args(")
-        .unwrap()
-        .1
-        .split_once("let global = resolve_globals(&globals)?;")
-        .unwrap()
-        .0;
-    let offline_verbs: Vec<_> = before_custody
+        .expect("run_args must contain the dispatcher")
+        .1;
+    let offline_verbs: Vec<_> = before_dispatch
         .lines()
         .filter_map(|line| line.trim().strip_prefix("if command == \""))
         .filter_map(|rest| rest.split_once('"').map(|(verb, _)| verb))

@@ -12,6 +12,16 @@ import tempfile
 import time
 
 
+def copy_sources(source, destination):
+    shutil.copytree(source, destination, dirs_exist_ok=True,
+                    ignore=shutil.ignore_patterns(*COPY_IGNORED))
+    # The CLI tests parse the commands in the latest public release notes. Keep
+    # the rest of the agent's working files out of the test checkout.
+    notes = Path('.cortexkit/release-notes')
+    if (source / notes).is_dir():
+        shutil.copytree(source / notes, destination / notes)
+
+
 def copy_checkout(source, destination, target):
     # Copy the history with the working tree: the worker carries out its own git
     # operations (the floor ratchet compares against a merge target), and cloning
@@ -23,8 +33,7 @@ def copy_checkout(source, destination, target):
                     "clone", "--quiet", "--no-hardlinks", "--no-checkout",
                     str(source), str(destination)], check=True)
     subprocess.run(["git", "-C", str(destination), "read-tree", "HEAD"], check=True)
-    shutil.copytree(source, destination, dirs_exist_ok=True,
-                    ignore=shutil.ignore_patterns(".git", "target", "node_modules", ".cortexkit", "__pycache__"))
+    copy_sources(source, destination)
     # Build output goes to a writable cache outside the read-only snapshot, so it
     # survives between runs. A sibling snapshot's own target/ is read-only (and may not
     # exist), so each checkout names its cache directory explicitly.
@@ -35,8 +44,7 @@ def copy_checkout(source, destination, target):
 def copy_windows_snapshot(source, destination, target):
     # Windows snapshots contain staged files, not a Git repository. Preserve
     # those exact files without following a worktree's host-only .git pointer.
-    shutil.copytree(source, destination, dirs_exist_ok=True,
-                    ignore=shutil.ignore_patterns(".git", "target", "node_modules", ".cortexkit", "__pycache__"))
+    copy_sources(source, destination)
     target.mkdir(parents=True, exist_ok=True)
     link_target(destination / "target", target)
 

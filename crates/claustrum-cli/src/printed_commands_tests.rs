@@ -10,7 +10,9 @@ const PAGES: [&str; 5] = [
 ];
 
 fn files(dir: &Path) -> impl Iterator<Item = PathBuf> {
-    fs::read_dir(dir).unwrap().map(|e| e.unwrap().path())
+    fs::read_dir(dir)
+        .unwrap_or_else(|e| panic!("cannot scan {}: {e}", dir.display()))
+        .map(|e| e.unwrap().path())
 }
 
 fn sources(dir: &Path, out: &mut Vec<PathBuf>) {

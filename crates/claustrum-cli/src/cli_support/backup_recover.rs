@@ -54,6 +54,11 @@ pub(crate) mod flow {
     const BACKUP_MAX_BROWSES: usize = 5;
     const STORE_ENTRY: &str = "claustrum/store";
     const RECOVERY_ENTRY: &str = "claustrum/recovery";
+    /// Said with every refusal that this conflict can cause.
+    const CANT_FINISH_YET: &str =
+        "Recovery from Backup and Restore can't finish yet: this command needs a stopped \
+         vault, and Backup and Restore needs a running one. A vault folder that you have, \
+         from a disk backup or another computer, opens with ck auth recover --data-dir <folder>.";
     const OPTIONAL_ENTRIES: [&str; 2] = ["claustrum/signed-payloads", "claustrum/signed-envelopes"];
 
     pub(crate) struct PreparedBackup {
@@ -268,7 +273,8 @@ pub(crate) mod flow {
         ) {
             return Err(CliError::DaemonRunning {
                 route_path_exists: false,
-            });
+            }
+            .with_hint(CANT_FINISH_YET.into()));
         }
         match route_client::catalog_module_presence(stream, ENGRAM_MODULE_ID)
             .await
@@ -287,7 +293,9 @@ pub(crate) mod flow {
     }
 
     fn engram_unavailable(detail: &'static str) -> CliError {
-        RecoveryRefusal::BackupEngramUnavailable.with_detail(detail)
+        RecoveryRefusal::BackupEngramUnavailable
+            .with_detail(detail)
+            .with_hint(CANT_FINISH_YET.into())
     }
 
     async fn recover_engram(
@@ -395,14 +403,19 @@ pub(crate) mod flow {
 
     fn backup_refused(code: &str) -> CliError {
         // Fallback error messages are not protocol codes and may contain operator input.
-        let detail = if code == "restored_database_damaged" {
-            "the vault in this computer's newest backup is damaged. Nothing was changed".into()
-        } else if is_protocol_code(code) {
+        if code == "restored_database_damaged" {
+            return RecoveryRefusal::BackupRestoreFailed.with_detail(
+                "the vault in this computer's newest backup is damaged. Nothing was changed",
+            );
+        }
+        let detail = if is_protocol_code(code) {
             format!("Backup and Restore refused the request: {code}")
         } else {
             "Backup and Restore refused the request".into()
         };
-        RecoveryRefusal::BackupRestoreFailed.with_detail(detail)
+        RecoveryRefusal::BackupRestoreFailed
+            .with_detail(detail)
+            .with_hint(CANT_FINISH_YET.into())
     }
 
     fn is_protocol_code(code: &str) -> bool {

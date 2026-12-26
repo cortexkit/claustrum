@@ -670,6 +670,11 @@ fn recover_preflight_help_and_usage_do_not_expose_misplaced_words() {
     let help = String::from_utf8(help.stdout).unwrap();
     assert!(help.starts_with("ck auth recover [--data-dir <folder>] [--key-path <file>]"));
     assert!(help.contains("--recovery-file <file>"));
+    assert!(help.contains(
+        "--from-backup can't finish yet: it needs a stopped vault, and Backup and\n\
+         Restore needs a running one."
+    ));
+    assert!(help.contains("opens with ck auth recover --data-dir <folder>."));
     assert!(help.lines().all(|line| line.chars().count() <= 80));
 
     let misplaced = Secret::new("misplacedrecoveryword".to_string());

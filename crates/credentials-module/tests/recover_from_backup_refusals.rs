@@ -771,6 +771,18 @@ fn refusal<'a>(output: &'a Output, status: i32, code: Option<&str>, detail: &str
     stderr
 }
 
+/// The refusal says why the restore can't finish and what works, as its own line.
+fn says_it_cant_finish_yet(stderr: &str) {
+    let line = "Recovery from Backup and Restore can't finish yet: this command needs a stopped \
+                vault, and Backup and Restore needs a running one. A vault folder that you have, \
+                from a disk backup or another computer, opens with ck auth recover --data-dir <folder>.";
+    assert_eq!(
+        stderr.lines().filter(|shown| *shown == line).count(),
+        1,
+        "{stderr}"
+    );
+}
+
 fn quoted(path: &Path) -> String {
     #[cfg(unix)]
     let escape = "'\\''";
@@ -876,12 +888,13 @@ fn a_destination_created_during_the_catalog_recheck_is_not_changed() {
 fn claustrum_running_at_start_refuses_before_input() {
     let fixture = Fixture::new();
     let (output, target) = run_script(&fixture, vec![catalog(true, true)], None, false);
-    refusal(
+    let stderr = refusal(
         &output,
         3,
         None,
         "Stop the daemon (ck module stop claustrum)",
     );
+    says_it_cant_finish_yet(stderr);
     no_leftover(&fixture, &output, target);
     fixture.assert_unpublished();
 }
@@ -933,12 +946,13 @@ fn stopped_engram_refuses_before_input() {
         None,
         false,
     );
-    refusal(
+    let stderr = refusal(
         &output,
         33,
         Some("backup_engram_unavailable"),
         "Backup and Restore isn't running",
     );
+    says_it_cant_finish_yet(stderr);
     no_leftover(&fixture, &output, target);
     fixture.assert_unpublished();
 }
@@ -1225,6 +1239,7 @@ fn older_engram_without_private_restore_support_uses_the_restore_failure_exit() 
             Some("backup_restore_failed"),
             "Backup and Restore refused the request: unsupported",
         );
+        says_it_cant_finish_yet(stderr);
         let target = kept_target(&fixture, stderr, target);
         assert!(fs::read_dir(target).unwrap().next().is_none());
         fixture.assert_unpublished();
@@ -1265,6 +1280,7 @@ fn a_backup_with_a_damaged_vault_is_refused_in_plain_words_and_changes_nothing()
         Some("backup_restore_failed"),
         "the vault in this computer's newest backup is damaged. Nothing was changed",
     );
+    assert!(!stderr.contains("can't finish yet"), "{stderr}");
     kept_target(&fixture, stderr, target);
     fixture.assert_unpublished();
 }

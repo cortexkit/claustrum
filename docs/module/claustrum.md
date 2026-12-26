@@ -222,7 +222,7 @@ Doctor can check a stopped vault's saved data, including changes saved just befo
 
 1. Run `ck auth key status`. Go on only if it says "It is open now", and if `ck auth status` names no unfinished change of the recovery key.
 2. Stop the vault: `ck module stop claustrum`.
-3. Run `ck auth recover` without `--data-dir` and enter the words. `already_recovered` means that they are right. If they aren't, the command says so. Either way the vault stays as it was.
+3. Run `ck auth recover` without `--data-dir` and enter the words. `already_recovered` means that they are right. If they aren't, the command says so. Either way the vault stays as it was. A list of access to check, which the command may add, matters only after a restore.
 4. Start the vault: `ck module start claustrum`.
 
 **Common problems:**

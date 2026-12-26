@@ -288,7 +288,10 @@ fn enrollment_grants(effects: &[&WideningEffect], incomplete: bool) -> Option<St
                 let target = match *selector_kind {
                     "exact" => selector.clone(),
                     "category" => {
-                        format!("the group \"{}\"", group_label(selector).unwrap_or(selector))
+                        format!(
+                            "the group \"{}\"",
+                            group_label(selector).unwrap_or(selector)
+                        )
                     }
                     kind => format!("{kind} {selector}"),
                 };

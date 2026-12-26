@@ -1,8 +1,9 @@
 use super::super::{
-    declared_grants, enrollment, federation_store, gateway, grants, metadata_tables_for, read_grants_from_conn,
-    read_schema_version, registered_providers, settings_refs, DeclaredGrant, MetadataTables,
-    RegisteredProviderSettings, SelectorKind, SettingsRefSet, AGENT_SECRET_SCHEMA_VERSION,
-    ENROLLMENT_DISPLAY_NAME_SCHEMA_VERSION, MODULE_SECRET_SCHEMA_VERSION,
+    declared_grants, enrollment, federation_store, gateway, grants, metadata_tables_for,
+    read_grants_from_conn, read_schema_version, registered_providers, settings_refs, DeclaredGrant,
+    MetadataTables, RegisteredProviderSettings, SelectorKind, SettingsRefSet,
+    AGENT_SECRET_SCHEMA_VERSION, ENROLLMENT_DISPLAY_NAME_SCHEMA_VERSION,
+    MODULE_SECRET_SCHEMA_VERSION,
 };
 use super::*;
 use crate::federation::MemberGrantOperation;
@@ -69,7 +70,7 @@ pub(super) fn unread_effects(op: &AdminOpBody) -> Draft {
         Classification::Always(effect) => {
             draft.effects.insert(effect);
         }
-        Classification::EnrollApprove(approval) => {
+        Classification::Enrollment(approval) => {
             draft.effects.insert(approval.effect());
             draft.incomplete = approval.gives_grants();
         }
@@ -99,7 +100,7 @@ pub(super) fn effects(
             let result = conditional(store, conn, &mut draft, predicate);
             draft.lookup(result);
         }
-        Classification::EnrollApprove(approval) => {
+        Classification::Enrollment(approval) => {
             draft.effects.insert(approval.effect());
             let result = enrollment_grants(conn, &mut draft, &approval);
             draft.lookup(result);
@@ -233,15 +234,14 @@ fn enrollment_grants(
     approval: &EnrollApproval<'_>,
 ) -> rusqlite::Result<()> {
     let principal = Principal::new("enrolled", approval.final_name);
-    let grant = |kind: SelectorKind, selector: &str, operation: GrantOperation| {
-        WideningEffect::Grant {
+    let grant =
+        |kind: SelectorKind, selector: &str, operation: GrantOperation| WideningEffect::Grant {
             principal: principal.clone(),
             selector_kind: kind.as_str(),
             selector: selector.into(),
             operation: operation.as_str(),
             may_activate: false,
-        }
-    };
+        };
     if approval.grant_requested {
         let requested: Option<String> = conn
             .query_row(
@@ -263,12 +263,7 @@ fn enrollment_grants(
     }
     if approval.keep_grants {
         let schema = read_schema_version(conn)?;
-        let kept = read_grants_from_conn(
-            conn,
-            Some(&principal.kind),
-            Some(&principal.id),
-            schema,
-        )?;
+        let kept = read_grants_from_conn(conn, Some(&principal.kind), Some(&principal.id), schema)?;
         for kept in kept {
             draft
                 .effects

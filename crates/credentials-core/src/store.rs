@@ -249,7 +249,6 @@ use grants::{
 };
 pub use grants::{list_read_grants_read_only, list_read_grants_read_only_with_schema};
 pub use handles::{handle_hash, mint_handle, other_live_handles_read_only};
-pub(crate) use metadata::{keys_with_live_handles, restore_resurrection};
 pub use metadata::{
     auth_methods_read_only, check_replacement_kind_read_only, count_refresh_intents_read_only,
     credential_inventory_read_only, detected_plans_read_only, list_meta_read_only,
@@ -262,6 +261,7 @@ use metadata::{
     provider_ids_column, provider_ids_from_conn, split_categories, split_provider_ids,
     table_exists, write_plan_tier_in_tx, write_plan_tier_tx, write_token_end_tx, MetadataTables,
 };
+pub(crate) use metadata::{keys_with_live_handles, restore_resurrection};
 #[cfg(any(test, feature = "test-support"))]
 pub use migrations::migrate_through_for_test;
 pub use migrations::newest_migration_version;

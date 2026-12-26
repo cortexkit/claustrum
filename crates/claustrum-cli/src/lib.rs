@@ -2028,7 +2028,8 @@ fn help_verb(verb: &str) -> String {
              \x20                      accept: replace an existing record of the same kind\n\
              \x20 --id <credential>    the static key to send\n\
              \x20 --to <member>        the receiving member\n\
-             \x20 --resume <id>        deliver a stored transfer again, byte for byte\n\
+             \x20 --resume <id>        deliver a stored transfer again, byte for byte,\n\
+             \x20                      unless its key was deleted or replaced here\n\
              \x20 --from <member>      the sending member (transfer ids are per sender)\n\
              \n\
              NOTES\n\

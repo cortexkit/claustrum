@@ -16,8 +16,9 @@ use crate::federation::{
     PendingTransferCounts, RecoveredIncoming, RecoveredOutgoing, RemoteHomeState,
     RemoteHomeSuccess, RemoteInventoryRow, RemoteRecord, RemoteRecordSource, RemoteRecordWrite,
     SealedTransfer, TransferAcceptOutcome, TransferAcceptance, TransferKeyRecovery,
-    VaultSharingMember, MEMBER_MAPPING_SETTING, REJECT_REMOTE_SEAL_INVALID,
-    REJECT_CREDENTIAL_CHANGED, REJECT_SENDER_KEY_REPLACED, SELF_MEMBER_SETTING, TRANSFER_RETENTION_MS,
+    VaultSharingMember, MEMBER_MAPPING_SETTING, REJECT_CREDENTIAL_CHANGED,
+    REJECT_REMOTE_SEAL_INVALID, REJECT_SENDER_KEY_REPLACED, SELF_MEMBER_SETTING,
+    TRANSFER_RETENTION_MS,
 };
 use crate::federation::{
     remote_watch_payload_hash, validate_remote_watch_row, RemoteWatchApplyMode,

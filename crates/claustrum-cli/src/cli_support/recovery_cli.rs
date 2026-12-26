@@ -16,7 +16,10 @@ use credentials_core::{
     admin_ops::{AdminOpBody, ADMIN_OP_SCHEMA_V2},
     recovery::{
         self,
-        recover::{AuthenticatedRecovery, CopiedAccess, PreflightError, RecoveryPreflight, WrongRecoveryKey},
+        recover::{
+            AuthenticatedRecovery, CopiedAccess, PreflightError, RecoveryPreflight,
+            WrongRecoveryKey,
+        },
     },
     resolver::{RecoveryCustody, RecoveryCustodyError},
     secret::Secret,
@@ -641,7 +644,11 @@ fn copied_access_notice(access: &CopiedAccess, folder: &str) -> Option<String> {
     }
     let keys = &access.keys_with_handles;
     if !keys.is_empty() {
-        let what = counted(access.counts.live_handles, "access handle", "access handles");
+        let what = counted(
+            access.counts.live_handles,
+            "access handle",
+            "access handles",
+        );
         let named = keys.len().min(NAMED_HANDLE_KEYS);
         let mut names = keys[..named].join(", ");
         if keys.len() > named {

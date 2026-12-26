@@ -1189,6 +1189,45 @@ async fn a_key_kept_on_this_computer_only_is_not_transferred() {
     assert_eq!(rig.deliveries().len(), delivered);
 }
 
+/// The first try didn't arrive, and the key was deleted or replaced before the second.
+#[tokio::test]
+async fn resume_sends_no_key_that_was_deleted_or_replaced_since() {
+    let rig = Rig::new("transfer-changed-key").await;
+    rig.api_key_on_a(API_ID, b"sk-one");
+    let store = rig.a.store();
+    for replace in [true, false] {
+        rig.then(Step::Unreachable("fed_target_unavailable"));
+        let sent = rig.a.transfers.send(API_ID, &rig.b.member).await.unwrap();
+        assert!(sent.row_kept);
+        if replace {
+            store
+                .overwrite_unconditional_audited(
+                    API_ID,
+                    &VaultRecord::new_static(
+                        CredentialKind::ApiKey,
+                        "operator",
+                        b"sk-two".to_vec(),
+                        None,
+                    ),
+                    AuditCtx::admin(AuditOp::Overwrite),
+                )
+                .unwrap();
+        } else {
+            store
+                .remove_audited(API_ID, AuditCtx::admin(AuditOp::Remove))
+                .unwrap();
+        }
+        let delivered = rig.deliveries().len();
+        let refused = rig.a.transfers.resume(&sent.transfer_id).await.unwrap_err();
+        assert_eq!(
+            refused.body(),
+            json!({"code": "transfer_abandoned", "class": "permanent"})
+        );
+        assert_eq!(rig.deliveries().len(), delivered, "resume sent nothing");
+    }
+    assert!(rig.b.incoming().is_empty());
+}
+
 /// `send` refuses every ineligible record before anything is looked up or committed.
 #[tokio::test]
 async fn send_refuses_logins_and_vault_held_keys() {

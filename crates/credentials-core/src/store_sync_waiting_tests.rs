@@ -920,3 +920,42 @@ fn nothing_of_a_waiting_item_but_its_id_is_shown_or_logged() {
     assert!(!shown.contains("canary"), "{shown}");
     assert!(!shown.contains(&newer), "{shown}");
 }
+
+#[test]
+fn a_change_or_deletion_that_comes_by_sync_ends_an_open_transfer_of_the_key() {
+    use crate::federation::{NewOutgoingTransfer, OutgoingTransferState, SealedTransfer};
+    let (_root, store) = setup("sync-ends-transfer");
+    let send = |transfer_id: &str| {
+        store
+            .commit_outgoing_transfer_audited(&NewOutgoingTransfer {
+                transfer_id: transfer_id.into(),
+                receiver_member: format!("fed-computer:{A}"),
+                credential_id: KEY.into(),
+                sealed: SealedTransfer {
+                    enc: vec![1; 32],
+                    ciphertext: vec![2; 48],
+                    aad: transfer_id.as_bytes().to_vec(),
+                },
+                created_at_ms: 1,
+            })
+            .unwrap();
+    };
+    let state = |transfer_id| {
+        let row = store.outgoing_transfer(transfer_id).unwrap();
+        row.unwrap().state
+    };
+    receive(&store, B, 1, &[item(Y, B, KEY, 1, b"first")], &[]);
+    send(X);
+    let mut moved = item(Y, B, KEY, 2, b"first");
+    moved["value"]["provider_ids"] = json!(["example"]);
+    receive(&store, B, 2, &[moved], &[]);
+    assert_eq!(state(X), OutgoingTransferState::Pending, "the same value");
+    receive(&store, B, 3, &[item(Y, B, KEY, 3, b"second")], &[]);
+    assert_eq!(state(X), OutgoingTransferState::Abandoned);
+
+    send(Z);
+    let note = json!({"owner":B,"item_id":Y,"version":3});
+    receive(&store, A, 1, &[], &[note]);
+    assert_eq!(serves(&store, KEY), None);
+    assert_eq!(state(Z), OutgoingTransferState::Abandoned);
+}

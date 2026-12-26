@@ -127,7 +127,7 @@ fn member_grant(
 enum Classification<'a> {
     Never,
     Always(WideningEffect),
-    EnrollApprove(EnrollApproval<'a>),
+    Enrollment(EnrollApproval<'a>),
     EnrollReissue(&'a str),
     ModuleSecretMove { from: &'a str, to: &'a str },
     Conditional(Predicate<'a>),
@@ -368,7 +368,7 @@ fn classify(op: &AdminOpBody) -> Classification<'_> {
             keep_grants,
             grant_requested,
             ..
-        } => Classification::EnrollApprove(EnrollApproval {
+        } => Classification::Enrollment(EnrollApproval {
             request_id,
             final_name,
             keep_grants: *keep_grants,
@@ -508,7 +508,7 @@ impl AdminOpBody {
         match classify(self) {
             Classification::Never => WideningClass::Never,
             Classification::Always(_)
-            | Classification::EnrollApprove(_)
+            | Classification::Enrollment(_)
             | Classification::EnrollReissue(_)
             | Classification::ModuleSecretMove { .. } => WideningClass::Always,
             Classification::Conditional(_) => WideningClass::Conditional,

@@ -1159,7 +1159,12 @@ fn approving_a_plugin_names_the_grants_that_it_asked_for_and_those_it_takes_over
             requested.to_vec(),
             ". It can then read the group \"Model provider logins and keys\", list apikey:one",
         ),
-        (true, false, kept.to_vec(), ". It can then sign with signing:old"),
+        (
+            true,
+            false,
+            kept.to_vec(),
+            ". It can then sign with signing:old",
+        ),
         (
             true,
             true,
@@ -1317,7 +1322,7 @@ fn a_switched_off_or_damaged_key_counts_when_the_hosts_of_its_provider_change() 
     )
     .unwrap();
     store
-        .retire_and_revoke_all_audited(CUSTOM, AuditCtx::admin(AuditOp::Logout))
+        .retire_and_revoke_all_audited(CUSTOM, AuditCtx::admin(AuditOp::Invalidate))
         .unwrap();
     for state in ["retired", "corrupt"] {
         store
@@ -1340,7 +1345,10 @@ fn a_switched_off_or_damaged_key_counts_when_the_hosts_of_its_provider_change() 
         );
         assert_eq!(
             store
-                .plan_admin_widening(&op("provider_remove", json!({"service":"custom-work"})), &[])
+                .plan_admin_widening(
+                    &op("provider_remove", json!({"service":"custom-work"})),
+                    &[]
+                )
                 .effects,
             BTreeSet::from([WideningEffect::DropDescriptor("custom-work".into())]),
             "{state}"

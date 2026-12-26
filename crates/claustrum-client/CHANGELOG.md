@@ -8,9 +8,12 @@
   one gives `Stop`. `WatchAction::after_refusal(&error)` answers the same for a refused list.
   How long a `Transient` refusal lasts is not promised: pause longer each time, and look at
   `ck health` if it goes on.
-- New `WatchTracker::refusal(&error)` for callers with their own subscription. `refused()` and
+- New `WatchTracker::refusal(&error)` for callers with their own subscription, and
+  `decode_watch_refusal(&body)` for the final reply that it judges. `refused()` and
   `list_result(false)` still always give `Stop`, so a caller that used them for a passing
   refusal stopped for good.
+- Both go by the class that the vault sent, as the TypeScript client does. The error's own
+  `class` still calls every `not_found` and `auth_required` final.
 - A watch that is refused with `not_found` before its first notice is confirmed with one
   `list_scoped`. A vault without room for another watch answers the same, and now ends as
   `NotAccepting` instead of `Refused`.

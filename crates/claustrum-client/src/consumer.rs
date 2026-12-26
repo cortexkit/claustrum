@@ -117,6 +117,7 @@ fn classify_route_credit_exhausted(
         missing: None,
         established_route_dead: false,
         sdk_route_credit_exhausted: true,
+        wire_class: None,
     }
 }
 

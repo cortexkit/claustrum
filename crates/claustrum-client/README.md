@@ -249,11 +249,12 @@ Call `opened()` for every new subscription, then feed each decoded notice to
 | Subscription closes after notices | `ResubscribeAndReread` once; duplicate close observations return `Stop`. |
 | Subscription closes with zero notices | `ReadListOnce`, never re-subscribe blindly. |
 | Confirming list succeeds | `list_result(true)` → `RetryLater`; caller supplies backoff/reconnect. |
-| Confirming list refuses | `refusal(&error)` → `RetryLater` for a `Transient` error, otherwise `Stop`. |
+| Confirming list refuses | `refusal(&error)` → `RetryLater` if the vault's class is `transient`, otherwise `Stop`. |
 | Route lost (including `route_closed`) | `route_lost()` → `ReconnectAndReread`; duplicate loss after closure → `Stop`. |
 | `unknown_method` | `unknown_method()` → named `Fallback` (keep polling). |
-| A visible Response refusal | `refusal(&error)` → `RetryLater` for a `Transient` error, otherwise `Stop`. `not_found` with zero notices → `ReadListOnce`, because a vault without room for another watch answers it too. |
+| A visible Response refusal | `refusal(&error)` → `RetryLater` if the vault's class is `transient`, otherwise `Stop`. `not_found` with zero notices → `ReadListOnce`, because a vault without room for another watch answers it too. |
 | A refusal that you know is final | `refused()` or `list_result(false)` → `Stop`. |
+| `decode_watch_refusal(&body)` gives `Err` (no refusal, or one without a code or a known class) | `Stop`, and report the error. |
 | Notice after closure | `Stop`. |
 
 `Subscription::ended()` of `subc-client-rs` keeps the vault's final reply; its `closed()`
@@ -275,9 +276,9 @@ while let Some(bytes) = subscription.events().recv().await {
 }
 let action = match subscription.ended().await {
     SubscriptionEnd::Response(body) => {
-        match decode_list_scoped_reply(serde_json::from_slice(&body)?) {
-            Err(error) => tracker.refusal(&error),
-            Ok(_) => WatchAction::Stop, // the vault never ends a watch with a listing
+        match decode_watch_refusal(&body) {
+            Ok(error) => tracker.refusal(&error),
+            Err(unreadable) => return Err(unreadable.into()), // stop and report it
         }
     }
     SubscriptionEnd::StreamEnd => tracker.closed(),

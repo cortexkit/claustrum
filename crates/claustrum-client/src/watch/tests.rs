@@ -542,7 +542,6 @@ async fn an_answer_that_cannot_be_read_stops_the_watch() {
 
 /// Neither a refusal that can be judged nor a listing. `packages/client/src/tests/watch.test.ts`
 /// has the same list: both clients must give the same advice for the same bytes.
-#[cfg(feature = "transport")]
 const UNREADABLE_ENDINGS: [&str; 8] = [
     "not json",
     "",
@@ -553,6 +552,84 @@ const UNREADABLE_ENDINGS: [&str; 8] = [
     r#"{"result":{"error":{"code":"not_found"}}}"#,
     r#"{"result":{"error":{"code":"grant_revocations_pending","class":"future"}}}"#,
 ];
+
+/// Readable refusals with the code and class that the vault could send, and what follows:
+/// whether it is confirmed with a list before the first notice, and what the caller does.
+/// `packages/client/src/tests/watch.test.ts` has the same list. The class alone decides, also
+/// where the code sounds final.
+const JUDGED_REFUSALS: [(&str, &str, bool, WatchAction); 8] = [
+    ("not_found", "permanent", true, WatchAction::Stop),
+    ("not_found", "transient", true, WatchAction::RetryLater),
+    ("auth_required", "auth_required", false, WatchAction::Stop),
+    ("auth_required", "permanent", false, WatchAction::Stop),
+    ("auth_required", "transient", false, WatchAction::RetryLater),
+    (
+        "grant_revocations_pending",
+        "transient",
+        false,
+        WatchAction::RetryLater,
+    ),
+    (
+        "grant_revocations_pending",
+        "permanent",
+        false,
+        WatchAction::Stop,
+    ),
+    ("any_code", "context_overflow", false, WatchAction::Stop),
+];
+
+fn refusal_bytes(code: &str, class: &str) -> Vec<u8> {
+    serde_json::to_vec(&json!({"result":{"error":{"code":code, "class":class}}})).unwrap()
+}
+
+#[cfg(feature = "transport")]
+#[tokio::test(start_paused = true)]
+async fn the_class_that_the_vault_sent_decides_what_follows_a_refusal() {
+    let first = || transport::WatchFrame::Data(serde_json::to_vec(&notice(1, "a")).unwrap());
+    for (code, class, confirmed, action) in JUDGED_REFUSALS {
+        let body = refusal_bytes(code, class);
+        let answer = || transport::WatchFrame::Response(body.clone());
+        for (frames, list, list_reads) in [
+            (
+                vec![answer()],
+                confirmed.then_some(&body[..]),
+                u64::from(confirmed),
+            ),
+            (vec![first(), answer()], None, 0),
+            (vec![transport::WatchFrame::End], Some(&body[..]), 1),
+        ] {
+            let (outcome, read) = scripted_ending(frames, list).await;
+            assert!(
+                matches!(outcome, ScopedWatchOutcome::Refused(_)),
+                "{code} {class}: {outcome:?}"
+            );
+            assert_eq!(outcome.next_action(), action, "{code} {class}");
+            assert_eq!(read, list_reads, "{code} {class}");
+        }
+    }
+}
+
+/// The same with the parts that a caller uses over its own connection.
+#[test]
+fn tracker_judges_a_decoded_refusal_by_the_class_that_the_vault_sent() {
+    for (code, class, confirmed, action) in JUDGED_REFUSALS {
+        let error = decode_watch_refusal(&refusal_bytes(code, class)).unwrap();
+        assert_eq!(tracked().refusal(&error), action, "{code} {class}");
+        let mut unexplained = WatchTracker::default();
+        if confirmed {
+            assert_eq!(unexplained.refusal(&error), WatchAction::ReadListOnce);
+        } else {
+            unexplained.closed();
+        }
+        assert_eq!(unexplained.refusal(&error), action, "{code} {class}");
+    }
+    for unreadable in UNREADABLE_ENDINGS {
+        assert!(
+            decode_watch_refusal(unreadable.as_bytes()).is_err(),
+            "{unreadable}"
+        );
+    }
+}
 
 #[cfg(feature = "transport")]
 #[tokio::test]

@@ -2972,7 +2972,7 @@ Clients distinguish three endings:
   `grant_revocations_pending`, may pass without a person: pause, longer each time, re-read
   the scoped account list and re-subscribe. How long it lasts is not promised; look at the
   vault's health if it goes on. Every other class is final: stop and do not reconnect for
-  that refusal.
+  that refusal. The class as sent decides, whatever the code is.
   `not_found` before the first notice may also mean that the cap is reached or the vault is
   draining, so confirm it with one `credential.list_scoped`: if that answers, pause and
   re-subscribe.
@@ -2998,7 +2998,7 @@ process; every other byte is what the vault sent. They are pinned by
 `watch_scoped_wire_fixture_is_producer_generated`. Request-path tests in
 `watch_scoped_tests.rs` cover both flag forms, metadata/key changes, refresh silence,
 coalescing, per-caller visibility, uniform refusals, revocation, immediate snapshots,
-replacement/grant loss, the 64/65 boundary and cancellation/close capacity recovery,
+replacement/grant loss, the 512/513 boundary and cancellation/close capacity recovery,
 and termination before drain/shutdown.
 
 ## 12. Account worker token (`credential.account_token`)
@@ -8130,8 +8130,8 @@ A store failure is `result.error {code:"store_error", class:"transient"}`.
 
 ### Watching
 
-`connectors.watch {}` uses the same held watch registry, 64-subscription budget,
-blocking-snapshot budget, 250 ms commit-burst coalescing, cancellation, replacement,
+`connectors.watch {}` uses the same held watch registry, the same limits (512 open
+watches together, of which 64 read the store at a time), 250 ms commit-burst coalescing, cancellation, replacement,
 route teardown and drain/shutdown behavior as `auth.watch_scoped`. The first
 `StreamData` notice has `seq:1`; subsequent notices increment `seq` only if the
 projected version changes:

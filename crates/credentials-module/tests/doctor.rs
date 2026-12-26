@@ -404,7 +404,8 @@ fn login_needs_reauth_maps_real_provider_and_id_without_exposing_key_rows() {
 /// of that provider. A store that a vault hasn't upgraded yet can't tell, so it says as little.
 #[test]
 fn login_needs_reauth_shows_no_command_when_the_id_does_not_tell_whose_login_it_is() {
-    let detail = Some("Where no command is shown, run ck auth usable. It says how to sign in again.");
+    let detail =
+        Some("Where no command is shown, run ck auth usable. It says how to sign in again.");
     let vault = Vault::new();
     let conn = vault.seed();
     conn.execute_batch(

@@ -16,7 +16,8 @@ pub(crate) fn command_id(id: &str) -> Option<&str> {
 /// `arg` must already be a shell-safe spelling of `id` for the caller's surface.
 pub(crate) fn login_command(id: &str, arg: &str) -> Option<String> {
     use credentials_core::catalog::{API_KEY_PROVIDERS, LOGIN_PROVIDERS};
-    use credentials_core::refresh_adapters::{mcp, snowflake};
+    use credentials_core::health::sign_in_saves_under;
+    use credentials_core::refresh_adapters::mcp;
 
     let provider = if id.starts_with("apikey:") {
         API_KEY_PROVIDERS
@@ -26,17 +27,7 @@ pub(crate) fn login_command(id: &str, arg: &str) -> Option<String> {
     } else {
         LOGIN_PROVIDERS
             .iter()
-            .find(|row| {
-                if row.key == "snowflake" {
-                    id.strip_prefix("oauth:snowflake:")
-                        .and_then(|suffix| suffix.split(':').next())
-                        .is_some_and(|account| {
-                            snowflake::validate_credential_id(account, id).is_ok()
-                        })
-                } else {
-                    login_id_is_valid(row.default_id, id)
-                }
-            })?
+            .find(|row| sign_in_saves_under(row, id))?
             .key
     };
     // The terminal needs the server's address too, and this line doesn't know it.
@@ -337,9 +328,7 @@ fn sign_in_summary(health: &VaultHealth) -> String {
             }
         }
     }
-    let command = commands
-        .first()
-        .map_or(fallback, String::as_str);
+    let command = commands.first().map_or(fallback, String::as_str);
     if health.token_ends_soon > 0 {
         let full = render(login_ids, corrupt_ids, command, 0, false);
         if let Some(summary) = with_token_end(&full, health) {
@@ -504,9 +493,7 @@ mod tests {
         };
         assert_summary(
             &health,
-            &format!(
-                "1 login needs signing in again: {wrong}. To see how, run `ck auth usable`"
-            ),
+            &format!("1 login needs signing in again: {wrong}. To see how, run `ck auth usable`"),
             Some("ck auth usable"),
         );
 

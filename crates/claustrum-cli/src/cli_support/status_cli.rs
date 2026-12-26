@@ -1,9 +1,9 @@
 //! Status, inventory, audit, event, and usability-report commands.
 
 use super::{
-    admin_client, has_flag, login_id_is_valid, optional, print_read_grants, resolve_data_dir,
-    resolve_store_key, resolver, resolver_config, store_path, store_path_in, AdminOpBody, CliError,
-    EncryptedStore, GlobalArgs, MasterKey, ParsedOptions, StoreOpError, ADMIN_OP_SCHEMA_V1,
+    admin_client, has_flag, optional, print_read_grants, resolve_data_dir, resolve_store_key,
+    resolver, resolver_config, store_path, store_path_in, AdminOpBody, CliError, EncryptedStore,
+    GlobalArgs, MasterKey, ParsedOptions, StoreOpError, ADMIN_OP_SCHEMA_V1,
 };
 use credentials_core::store::{StoreAuditCheckError, StoreDatabaseCheck};
 
@@ -463,8 +463,8 @@ fn token_end_note(
     use credentials_core::{health, refresh_adapters::mcp};
 
     let date = health::token_end_date_utc(ends_at_ms);
-    let keeps_date = health::is_claude(refresh_adapter)
-        || refresh_adapter == Some(mcp::GENERIC_ADAPTER_NAME);
+    let keeps_date =
+        health::is_claude(refresh_adapter) || refresh_adapter == Some(mcp::GENERIC_ADAPTER_NAME);
     if now_ms < ends_at_ms || !matches!(state, "active" | "needs_reauth") || keeps_date {
         return format!("token ends {date}");
     }
@@ -482,10 +482,10 @@ fn sign_in_again_command(
     refresh_adapter: &str,
     resource: Option<&str>,
 ) -> Option<String> {
-    use credentials_core::refresh_adapters::mcp;
+    use credentials_core::{health::sign_in_saves_under, refresh_adapters::mcp};
 
     let provider = credentials_core::LOGIN_PROVIDERS.iter().find(|provider| {
-        provider.adapter_name == refresh_adapter && login_id_is_valid(provider.default_id, id)
+        provider.adapter_name == refresh_adapter && sign_in_saves_under(provider, id)
     })?;
     let argument = |text: &str| {
         let plain = |b: u8| b.is_ascii_alphanumeric() || b"._:@+-/".contains(&b);
@@ -1630,8 +1630,12 @@ fn usable_report(rows: &[credentials_core::usable::RecordUsability], now: i64) -
         let adapter = row.refresh_adapter.as_deref().unwrap_or_default();
         let resource = row.resource.as_deref();
         let refused = row.state == "needs_reauth";
-        // Health sends the person here when it can't name the provider itself.
-        let again = if refused && !adapter.is_empty() {
+        // Health sends the person here when it can't name the provider itself. A GitHub App
+        // has an adapter, too, but no sign-in.
+        let signs_in = credentials_core::LOGIN_PROVIDERS
+            .iter()
+            .any(|provider| provider.adapter_name == adapter);
+        let again = if refused && signs_in {
             let (whose, how) = how_to_sign_in_again(id, adapter, resource);
             format!(". {whose}Sign {how}")
         } else {
@@ -1724,7 +1728,7 @@ fn usable_report(rows: &[credentials_core::usable::RecordUsability], now: i64) -
                         None => "no expiry declared".to_string(),
                     };
                     let again = if refused {
-                        ". The provider refused it: save a new one with ck auth put --replace"
+                        ". It no longer works: save a new one with ck auth put --replace"
                     } else {
                         ""
                     };
@@ -2281,6 +2285,11 @@ mod tests {
             sign_in_again_command("oauth:devin:one:two", "devin", None),
             None
         );
+        // A Snowflake id has the account before the label.
+        assert_eq!(
+            sign_in_again_command("oauth:snowflake:acct-1:work", "snowflake", None).unwrap(),
+            "ck auth login --provider snowflake --id oauth:snowflake:acct-1:work --replace"
+        );
     }
 
     /// The same Devin login under three ids that no Devin sign-in saves to. A `--replace`
@@ -2376,7 +2385,8 @@ mod tests {
         assert!(before.contains("serviceable: 4 "), "{before}");
 
         let at_the_end = usable_report(&rows, END);
-        let served = "its announced end was 2031-01-01. It is served until the provider refuses it.";
+        let served =
+            "its announced end was 2031-01-01. It is served until the provider refuses it.";
         for (id, expected) in [
             (
                 "oauth:anthropic:year",
@@ -2474,10 +2484,13 @@ mod tests {
             ),
             (
                 "dsn:warehouse",
-                ". The provider refused it: save a new one with ck auth put --replace",
+                ". It no longer works: save a new one with ck auth put --replace",
             ),
         ] {
-            let line = report.lines().find(|line| line.contains(&format!("  {id} "))).unwrap();
+            let line = report
+                .lines()
+                .find(|line| line.contains(&format!("  {id} ")))
+                .unwrap();
             assert!(line.ends_with(end), "{line}");
         }
     }

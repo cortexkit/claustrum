@@ -86,7 +86,8 @@ pub use push_keys::{
 #[cfg(feature = "transport")]
 pub use watch::ScopedWatch;
 pub use watch::{
-    decode_watch_refusal, ScopedWatchKind, ScopedWatchNotice, ScopedWatchOutcome, WatchAction, WatchNotice, WatchTracker,
+    decode_watch_refusal, ScopedWatchKind, ScopedWatchNotice, ScopedWatchOutcome, WatchAction,
+    WatchNotice, WatchTracker,
 };
 
 #[cfg(feature = "transport")]

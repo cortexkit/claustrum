@@ -2770,7 +2770,11 @@ async fn a_store_from_before_the_vault_noted_the_provider_is_right_for_every_rea
         assert_eq!(row.refresh_adapter.as_deref(), Some(adapter), "{id}");
         assert_eq!(row.token_ends_at_ms, keeps_date.then_some(END), "{id}");
     }
-    let rows = scan(&open_store_read_only(&root.join("store.db")).unwrap(), &key()).unwrap();
+    let rows = scan(
+        &open_store_read_only(&root.join("store.db")).unwrap(),
+        &key(),
+    )
+    .unwrap();
     for (id, adapter, _) in logins {
         let row = rows.iter().find(|row| row.credential_id == id).unwrap();
         assert_eq!(row.refresh_adapter.as_deref(), Some(adapter), "{id}");

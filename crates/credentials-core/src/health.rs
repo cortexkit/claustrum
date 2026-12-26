@@ -118,9 +118,24 @@ pub fn is_claude(refresh_adapter: Option<&str>) -> bool {
     refresh_adapter == Some(crate::refresh_adapters::anthropic::ADAPTER_NAME)
 }
 
-/// Whether the id tells whose login the record holds, so that a new sign-in may be offered
-/// under it. Under any other id, the sign-in would put another provider's login where
-/// programs read this one, so the person is sent to `ck auth usable`, which opens the record.
+/// Whether a sign-in at this provider can save its login under the id.
+pub fn sign_in_saves_under(provider: &crate::LoginProvider, id: &str) -> bool {
+    use crate::{oauth_login::login_id_is_valid, refresh_adapters::snowflake};
+
+    if provider.adapter_name != snowflake::ADAPTER_NAME {
+        return login_id_is_valid(provider.default_id, id);
+    }
+    // The account is part of every Snowflake id.
+    id.strip_prefix(provider.default_id)
+        .and_then(|rest| rest.strip_prefix(':'))
+        .and_then(|rest| rest.split(':').next())
+        .is_some_and(|account| snowflake::validate_credential_id(account, id).is_ok())
+}
+
+/// Whether the id tells whose login the record holds and its provider can save there again,
+/// so that a new sign-in may be offered under it. Under any other id, the sign-in would be
+/// refused or put another provider's login where programs read this one, so the person is
+/// sent to `ck auth usable`, which opens the record.
 ///
 /// `refresh_adapter` is what the vault noted from the record: empty for one without an
 /// adapter, such as an API key, and `None` as long as it hasn't looked.
@@ -128,7 +143,9 @@ pub fn id_fits_the_record(id: &str, refresh_adapter: Option<&str>) -> bool {
     match refresh_adapter {
         None => false,
         Some("") => id.starts_with("apikey:"),
-        Some(adapter) => provider_named_by(id).is_some_and(|named| named.adapter_name == adapter),
+        Some(adapter) => crate::LOGIN_PROVIDERS
+            .iter()
+            .any(|own| own.adapter_name == adapter && sign_in_saves_under(own, id)),
     }
 }
 
@@ -569,17 +586,22 @@ mod tests {
     fn an_id_fits_only_a_record_that_the_vault_has_looked_at_and_that_is_from_its_provider() {
         for provider in crate::LOGIN_PROVIDERS {
             let adapter = Some(provider.adapter_name);
-            assert!(
-                id_fits_the_record(provider.default_id, adapter),
-                "{}",
-                provider.key
-            );
-            assert!(!id_fits_the_record(provider.default_id, None));
-            assert_eq!(
-                id_fits_the_record(provider.default_id, Some("")),
-                provider.default_id.starts_with("apikey:")
-            );
-            assert!(!id_fits_the_record("a name of my own", adapter));
+            let id = match provider.key {
+                "snowflake" => "oauth:snowflake:acct-1:work",
+                _ => provider.default_id,
+            };
+            assert!(id_fits_the_record(id, adapter), "{id}");
+            assert!(!id_fits_the_record(id, None), "{id}");
+            assert_eq!(id_fits_the_record(id, Some("")), id.starts_with("apikey:"));
+            assert!(!id_fits_the_record("a name of my own", adapter), "{id}");
+        }
+        // These name the right provider, but its sign-in can't save under them.
+        for (id, adapter) in [
+            ("devin:work", "devin"),
+            ("oauth:devin:one:two", "devin"),
+            ("oauth:snowflake", "snowflake"),
+        ] {
+            assert!(!id_fits_the_record(id, Some(adapter)), "{id}");
         }
         assert!(id_fits_the_record("apikey:exa:work", Some("")));
         assert!(!id_fits_the_record("apikey:exa:work", None));

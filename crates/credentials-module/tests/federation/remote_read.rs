@@ -2321,7 +2321,10 @@ async fn a_fetch_that_breaks_off_does_not_block_the_next_read() {
     );
     let calls = AtomicUsize::new(0);
     assert!(rig.reader.before_apply_for_test(Arc::new(move |_: &str| {
-        assert!(calls.fetch_add(1, Ordering::SeqCst) > 0, "the fetch breaks off here");
+        assert!(
+            calls.fetch_add(1, Ordering::SeqCst) > 0,
+            "the fetch breaks off here"
+        );
     })));
 
     let refusal = rig.refused(TOKEN_ID, None).await;

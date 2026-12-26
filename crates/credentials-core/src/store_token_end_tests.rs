@@ -646,7 +646,9 @@ fn a_login_under_the_id_of_another_provider_gets_no_end_date() {
 fn every_write_of_a_record_notes_whose_login_it_is() {
     let (_root, store) = tmp_store(59);
     let noted = || store.meta(ID).unwrap().refresh_adapter;
-    store.create(ID, &login_without_renewal("devin", END)).unwrap();
+    store
+        .create(ID, &login_without_renewal("devin", END))
+        .unwrap();
     assert_eq!(noted().as_deref(), Some("devin"));
     store
         .overwrite_unconditional_audited(

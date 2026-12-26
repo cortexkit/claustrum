@@ -424,7 +424,9 @@ fn sign_in_finding(id: &str, summary: &str, evidence: Vec<Evidence>) -> Finding 
     let found = finding(id, Severity::Warning, summary, evidence);
     if without_command {
         found
-            .with_detail("Where no command is shown, run ck auth usable. It says how to sign in again.")
+            .with_detail(
+                "Where no command is shown, run ck auth usable. It says how to sign in again.",
+            )
             .expect("fixed detail")
     } else {
         found

@@ -143,7 +143,7 @@ Shares this computer's logins with your paired computers, and accepts the logins
 { "login_sharing": false }
 ```
 
-Turning it off also removes the shared copies this computer received; access you granted by hand stays. Turning it on again restores sharing. An invalid value never turns sharing on.
+Turning it off also removes the shared copies this computer received; access you granted by hand stays. It stops the [sync of saved keys and secrets](#secrets_sync) too, even while that setting is on: this computer keeps the keys it has, and no changes come or go. Turning it on again restores both. An invalid value never turns sharing on.
 
 ### `/secrets_sync`
 
@@ -154,6 +154,8 @@ Syncs saved keys and secrets between your paired computers. Default: `true`. Set
 ```
 
 You can set it for all your paired computers; a value in this computer's file wins here.
+
+While keys don't sync, your phone can still sign out, turn a login on again, clear a problem and remove access on this computer, and change keys that only this computer has. To delete a synced key or change its plan or charge label, turn the sync on again first.
 
 ## Commands
 

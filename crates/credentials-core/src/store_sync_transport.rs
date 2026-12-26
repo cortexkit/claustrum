@@ -182,6 +182,11 @@ impl EncryptedStore {
         Ok(self.store.with_conn(Self::secrets_sync_read_only)?)
     }
 
+    /// [`Self::sync_off`] without the writer lease.
+    pub fn sync_off_read_only(conn: &Connection) -> rusqlite::Result<Option<SyncOff>> {
+        sync_off(conn)
+    }
+
     /// Why this computer exchanges no synced items, or `None` while it does. A phone's
     /// change to a synced item is refused then, because it would not reach the other
     /// computers.

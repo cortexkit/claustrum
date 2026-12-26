@@ -52,9 +52,11 @@ computers' value arrives.
 computer. A change made on another computer, even a new value, does not switch the key
 on again here. Use `ck auth reactivate --id <id>`, or save the key here again.
 
-**To pause:** turning off mapping or login sharing stops sending item values and
-applying lists; it does not delete synced item rows. The last good lists stay
-frozen. If an empty abandonment list already has a reserved generation, the
+**To pause:** turning off `secrets_sync`, mapping or login sharing stops sending item values
+and applying lists; `ck auth status` says which setting it is. A phone can still make every
+change that doesn't travel by sync. Deleting a synced key, its plan, its charge label and the
+choice between two versions wait until the sync is on again (`sync_not_ready`). Pausing does
+not delete synced item rows. The last good lists stay frozen. If an empty abandonment list already has a reserved generation, the
 vault sends that value-free list before `ended`. If a startup check is pending,
 the vault leaves any existing outgoing entry in place rather than letting
 `ended` erase evidence of a restore. Turning off the `vault` share for a peer

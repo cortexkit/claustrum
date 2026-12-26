@@ -5,7 +5,7 @@ use super::{
     resolver, resolver_config, store_path, store_path_in, AdminOpBody, CliError, EncryptedStore,
     GlobalArgs, MasterKey, ParsedOptions, StoreOpError, ADMIN_OP_SCHEMA_V1,
 };
-use credentials_core::store::{StoreAuditCheckError, StoreDatabaseCheck};
+use credentials_core::store::{StoreAuditCheckError, StoreDatabaseCheck, SyncOff};
 
 pub(super) fn request_admin_status(global: &GlobalArgs) -> Result<serde_json::Value, CliError> {
     request_admin_status_with_schema(global).map(|(result, _)| result)
@@ -786,6 +786,14 @@ pub(super) fn cmd_status(global: &GlobalArgs, args: &[String]) -> Result<(), Cli
         media.as_str(),
         widening.as_str(),
     );
+    if let Some((_, text)) = db
+        .as_ref()
+        .and_then(|db| EncryptedStore::sync_off_read_only(db).ok().flatten())
+        .filter(|off| matches!(off, SyncOff::SecretsSync | SyncOff::LoginSharing))
+        .and_then(SyncOff::setting)
+    {
+        println!("saved keys: {text}");
+    }
     if let Some(line) = db.as_ref().and_then(|db| {
         // A report without a schema version came from the running vault.
         let running = store_schema.is_none().then_some(global);

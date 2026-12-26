@@ -1881,7 +1881,8 @@ fn help_verb(verb: &str) -> String {
               Says when another computer has a login of the same name as one here, which\n\
               isn't used here, unless both are the same account and the one here works.\n\
                Shows the safety settings recorded in the store, not the settings file.\n\
-               JSON includes secrets_sync: false when saved keys and secrets sync is off.\n\
+               Says when the sync of saved keys is off, or stopped because login sharing\n\
+               is off. JSON has secrets_sync: false only when its own setting is off.\n\
                Reads the running daemon when one is up, otherwise the offline store.\n\
                Offline JSON: fleet recovery key id is null, conflict is false."
         }

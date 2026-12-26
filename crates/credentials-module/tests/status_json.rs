@@ -461,6 +461,35 @@ fn status_json_reports_secrets_sync_only_when_applied_off() {
 }
 
 #[test]
+fn status_says_which_setting_stops_the_sync_of_saved_keys() {
+    let vault = Vault::new("sync-stopped");
+    let line = || {
+        let output = vault.status(&[]);
+        assert!(output.status.success(), "{output:?}");
+        let text = String::from_utf8(output.stdout).unwrap();
+        text.lines()
+            .find_map(|line| line.strip_prefix("saved keys: "))
+            .map(str::to_owned)
+    };
+    assert_eq!(line(), None);
+    vault
+        .store
+        .set_login_sharing_audited(false, "test")
+        .unwrap();
+    assert_eq!(
+        line().as_deref(),
+        Some("Sharing logins is off on this computer. That also stops the sync of saved keys.")
+    );
+    // The setting for the keys themselves is still on.
+    assert!(vault.json_status().get("secrets_sync").is_none());
+    vault.store.record_secrets_sync(false).unwrap();
+    assert_eq!(
+        line().as_deref(),
+        Some("Sync of saved keys is off on this computer.")
+    );
+}
+
+#[test]
 fn status_json_reports_the_recovery_key_state_for_setup() {
     // The writer holds the lease and the subprocess has no master key source.
     let vault = Vault::new("state");

@@ -2165,6 +2165,10 @@ is none.
 When saved keys and secrets sync is off, the JSON also includes `"secrets_sync": false`
 after `safety`. Health detail says `saved keys and secrets sync is off` without
 degrading health for that choice alone. Both report the applied setting, not a file edit.
+Turning off login sharing stops this sync, too. Health detail then says `saved keys and
+secrets don't sync, because login sharing is off`, and the JSON has no `secrets_sync`,
+because that setting is still on. Without `--json`, status says either in a line that
+starts with `saved keys:`.
 
 If the vault has a saved Model Catalog copy, status also reports its
 `catalog_copy_rates_version` and `catalog_copy_age_ms`. JSON includes

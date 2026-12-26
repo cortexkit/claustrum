@@ -979,7 +979,6 @@ fn verb_flags(command: &str, subcommand: &str) -> FlagSpec {
             "--auth-scheme",
             "--fusiform-id",
         ],
-        "github" => &["--repo", "--to", "--agent", "--app"],
         "mint-signing-key" | "mint-kem-key" | "public-key" => &["--id"],
         "sign" => &["--id", "--payload-file"],
         "import" => &[
@@ -1263,14 +1262,6 @@ fn scan_verb_args(
         let subcommand = args.first().map(String::as_str).unwrap_or_default();
         let (value_flags, bool_flags) = cli_support::secret_switch_cli::flag_spec(&path)
             .unwrap_or_else(|| verb_flags(&command, subcommand));
-        let bool_flags = if matches!(
-            path.as_str(),
-            "policy migrate dry-run" | "policy migrate status"
-        ) {
-            &["--json"][..]
-        } else {
-            bool_flags
-        };
         if GLOBAL_FLAGS.contains(&arg.as_str()) {
             let value = flag_value(&arg, &mut input, |next| {
                 next.starts_with("--") || HELP_FLAGS.contains(&next)

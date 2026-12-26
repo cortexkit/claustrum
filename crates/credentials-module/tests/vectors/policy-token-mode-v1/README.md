@@ -20,12 +20,10 @@ errors.
 
 The once-approval refusal case was removed with `policy.request_action` and `policy.approve_action`.
 
-From the repository root, regenerate `cases.json` and `SHA256SUMS` with:
+This set doesn't change any more. From the repository root, compare it with fresh replies of
+the real handler:
 
 ```sh
-CK_EMIT_SECRET_VECTORS=1 cargo test --locked -p claustrum-daemon --features test-support \
-  --lib policy_token_mode_samples_regenerate_byte_for_byte
+cargo test --locked -p claustrum-daemon --features test-support \
+  --lib policy_token_grants_samples_match_the_published_cases
 ```
-
-Without `CK_EMIT_SECRET_VECTORS=1`, the test verifies the checksum of the pinned transcript
-and compares its bytes with a fresh recording.

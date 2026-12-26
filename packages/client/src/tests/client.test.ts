@@ -70,6 +70,50 @@ class LosableDaemon extends FakeDaemon {
   }
 }
 
+type WatchSends = 'a notice' | 'a final reply' | 'only a confirming list'
+
+/** Holds a watch as well. On it the vault sends what `watchSends` says, and `notify` one more notice. */
+class WatchedDaemon extends LosableDaemon {
+  notify: () => void = () => { throw new Error('no watch is open') }
+
+  constructor(readonly watchSends: WatchSends) {
+    super()
+  }
+
+  override async call(...call: Parameters<FakeDaemon['call']>): Promise<unknown> {
+    const reply = await super.call(...call)
+    return call[1] === 'credential.list_scoped' ? { result: { credentials: [], view: 'view' } } : reply
+  }
+
+  async routeOpen(): Promise<unknown> { return { channel: 1, epoch: 1 } }
+  async closeRoute(): Promise<void> {}
+
+  subscribe(_route: unknown, _body: unknown, onEvent: (bytes: Uint8Array) => void): unknown {
+    const encode = (value: unknown) => new TextEncoder().encode(JSON.stringify(value))
+    this.notify = () => onEvent(encode({ kind: 'changed', epoch: 'epoch', seq: 1, view: 'view', keys: 'keys' }))
+    if (this.watchSends === 'a notice') {
+      queueMicrotask(this.notify)
+      const held = new Promise<never>(() => {})
+      return { closed: held, ended: held, unsubscribe: () => {} }
+    }
+    const refusal = { result: { error: { code: 'auth_required', class: 'auth_required' } } }
+    const end = this.watchSends === 'a final reply'
+      ? { kind: 'response', body: encode(refusal) } : { kind: 'stream_end' }
+    return { closed: Promise.resolve(), ended: Promise.resolve(end), unsubscribe: () => {} }
+  }
+}
+
+/** Loses the first connection under a call that is sent only once, and waits for the new one. */
+async function replaceInBackground(client: ClaustrumClient, daemons: WatchedDaemon[]): Promise<void> {
+  daemons[0]!.lost = true
+  expect(await rejectionOf(client.reportUsageScoped({ credentialId: 'key', reading: {} })))
+    .toMatchObject({ code: 'module_timeout' })
+  // The fake connects within a few microtasks. The bound only keeps a broken client from hanging.
+  for (let turns = 0; turns < 100 && !daemons[0]!.closed; turns++) await Promise.resolve()
+  expect(daemons[0]!.closed).toBe(true)
+  expect(daemons).toHaveLength(2)
+}
+
 const tempDirs: string[] = []
 const originalSubcConnection = process.env.SUBC_CONNECTION_FILE
 const originalConnection = process.env.CLAUSTRUM_SUBC_CONNECTION
@@ -259,6 +303,64 @@ describe('ClaustrumClient', () => {
       expect(daemons).toHaveLength(4)
       const usage = daemons.flatMap(({ calls }) => calls).filter(({ method }) => method === 'usage.report_scoped')
       expect(usage).toHaveLength(1)
+    } finally {
+      client.close()
+      now.mockRestore()
+    }
+  })
+
+  for (const sends of ['a notice', 'a final reply', 'only a confirming list'] as const) {
+    test(`a new connection that carried ${sends} of a watch is repaired at once when it is lost`, async () => {
+      const now = spyOn(Date, 'now').mockReturnValue(1_000_000)
+      const daemons: WatchedDaemon[] = []
+      const client = await ClaustrumClient.connect({
+        connector: async () => {
+          daemons.push(new WatchedDaemon(sends))
+          return daemons.at(-1)! as never
+        },
+      })
+      try {
+        await replaceInBackground(client, daemons)
+        const noticed = Promise.withResolvers<string>()
+        const watch = client.watchScoped(() => noticed.resolve('notice'))
+        const seen = await Promise.race([noticed.promise, watch.closed.then(({ kind }) => kind)])
+        expect(seen).toBe({ 'a notice': 'notice', 'a final reply': 'refused', 'only a confirming list': 'not_accepting' }[sends])
+        // The confirming list is a single read on the watch's own connection.
+        expect(daemons[1]!.calls.map(({ method }) => method))
+          .toEqual(sends === 'only a confirming list' ? ['credential.list_scoped'] : [])
+
+        // The clock hasn't moved, so only the watch can have ended the pause.
+        daemons[1]!.lost = true
+        expect(await client.getCredential('a')).toMatchObject({ material: 'ok' })
+        expect(daemons).toHaveLength(3)
+      } finally {
+        client.close()
+        now.mockRestore()
+      }
+    })
+  }
+
+  test('a late notice from a replaced connection does not end the pause of the new one', async () => {
+    const now = spyOn(Date, 'now').mockReturnValue(1_000_000)
+    const daemons: WatchedDaemon[] = []
+    const client = await ClaustrumClient.connect({
+      connector: async () => {
+        daemons.push(new WatchedDaemon('a notice'))
+        return daemons.at(-1)! as never
+      },
+    })
+    try {
+      const first = Promise.withResolvers<void>()
+      let notices = 0
+      client.watchScoped(() => { notices++; first.resolve() })
+      await first.promise
+      await replaceInBackground(client, daemons)
+      daemons[0]!.notify()
+      expect(notices).toBe(2)
+
+      daemons[1]!.lost = true
+      expect(await rejectionOf(client.getCredential('a'))).toMatchObject({ code: 'module_timeout' })
+      expect(daemons).toHaveLength(2)
     } finally {
       client.close()
       now.mockRestore()

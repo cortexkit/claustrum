@@ -2964,8 +2964,10 @@ Clients distinguish three endings:
 
 - A `RESPONSE` with a refusal settles the subscription. Decode it with the existing
   `credential.list_scoped` refusal decoder and judge it by its class. `transient`, such as
-  `grant_revocations_pending`, passes by itself: pause, re-read the scoped account list and
-  re-subscribe. Every other class is final: stop and do not reconnect for that refusal.
+  `grant_revocations_pending`, may pass without a person: pause, longer each time, re-read
+  the scoped account list and re-subscribe. How long it lasts is not promised; look at the
+  vault's health if it goes on. Every other class is final: stop and do not reconnect for
+  that refusal.
   `not_found` before the first notice may also mean that the cap is reached or the vault is
   draining, so confirm it with one `credential.list_scoped`: if that answers, pause and
   re-subscribe.
@@ -2973,6 +2975,11 @@ Clients distinguish three endings:
   Re-subscribe and re-read the scoped account list.
 - A subscription rejected with `route_closed` means the route was lost. Reconnect,
   re-read the scoped account list and re-watch.
+
+An answer that can't be read is none of these: a `RESPONSE` without a refusal, a refusal
+without a `code` or without one of the four classes, or a confirming list that doesn't
+decode. Stop and report it. A confirming list that gets no answer in the ordinary time limit
+of a call, or whose route closes, is a lost route.
 
 Older vaults answer this unknown operation on the `ERROR` lane with code
 `unknown_method`. That unchanged response is the client's fallback signal to poll

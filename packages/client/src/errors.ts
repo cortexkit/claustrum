@@ -93,6 +93,16 @@ export function asCredentialError(
   return new ClaustrumCredentialError(code, errorClass, credentialErrorAction(errorClass), details)
 }
 
+/**
+ * Whether a refusal has a code and one of the known classes, so that a caller can judge it.
+ * `asCredentialError` calls every other one `transient`.
+ */
+export function isReadableRefusal(response: unknown): boolean {
+  if (!isRecord(response) || !isRecord(response.result) || !isRecord(response.result.error)) return false
+  const { class: errorClass, code } = response.result.error
+  return typeof code === 'string' && (ERROR_CLASS_WIRE_SET as readonly unknown[]).includes(errorClass)
+}
+
 export function hasCredentialError(response: unknown): boolean {
   return (
     isRecord(response) &&

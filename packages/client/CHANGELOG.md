@@ -4,11 +4,19 @@
 
 - New `scopedWatchNext(outcome)`: what to do after a `watchScoped` watch has ended (`reopen`,
   `reopen_after_pause`, `reconnect`, `poll` or `stop`). It judges a refusal by its class.
-  `grant_revocations_pending` is `transient` and passes within seconds, but the README's
-  example stopped for good on every refusal. If you copied that loop, use the helper.
+  `grant_revocations_pending` is `transient` and may pass without a person, but the README's
+  example stopped for good on every refusal. If you copied that loop, use the helper. How
+  long it lasts is not promised: pause longer each time, and look at `ck health` if it goes
+  on.
 - A watch reads the vault's final reply. A refusal after notices now ends the watch as
   `refused` with its error at once; before, it was `ended` and only a second watch found it.
   The confirming `listScoped` read is made only when the ending gives no clear reason.
+- An answer that can't be read now ends a watch the same way in both client libraries: the
+  promise `closed` rejects with `ScopedWatchError('invalid_response')`, which means stop and
+  report. Before, a broken final reply looked like an ordinary end (`ended` or
+  `not_accepting`), a confirming list that isn't JSON looked like `transport_lost`, and a
+  refusal with a `class` that this client doesn't know looked like a passing one. **If your
+  loop opens a new watch whenever `closed` rejects, make it stop for this error.**
 - A watch that ends without a notice is confirmed with the `enrollmentToken` it was opened
   with, also when the caller has changed its options object since.
 - `listScoped` rows (`ScopedInventoryRow`) carry optional `chargeAllowance`: the monthly
@@ -18,7 +26,8 @@
 - A connection that is lost again shortly after a reconnect is repaired at once. Before, the
   client reconnected at most once a minute, so calls kept failing although the vault was
   back. Now only reconnects in a row without an answer from the vault are spaced out, by
-  1 second at first and by at most 60 seconds.
+  1 second at first and by at most 60 seconds. A notice, a final reply or the confirming
+  list of a watch counts as an answer too.
 
 ## 0.27.3
 

@@ -28,7 +28,8 @@ credential caching, refresh, account scheduling, and retry policy.
   as a version older than every real one.
 • Unknown server error classes are bounded to `transient`; callers must retry them
   rather than treating a forward-compatible class as permanent. A malformed success
-  reply is not retryable.
+  reply is not retryable. The end of a [watch](#watching-for-changes) is stricter: a class
+  that this client doesn't know stops it, because nobody can say when it would pass.
 • Account pools use the refresh adapter from `list_scoped` plus opaque `accountId`.
   Use `recordVersion` to invalidate cached material, never as part of a pool key:
   a token refresh must not split one account into a new pool.
@@ -143,26 +144,39 @@ On every notice, re-read if `view` differs from the last listing actually read,
 those keys when that digest changes, independently of the inventory view.
 
 **`scopedWatchNext(outcome)` says what to do after a watch has ended.** It judges a refusal
-by its class: `transient` passes by itself within seconds, `permanent` and `auth_required`
-need a person. The original error stays in `outcome.error`.
+by its class: `transient` may pass without a person, `permanent` and `auth_required` need
+one. The original error stays in `outcome.error`.
+
+Nobody can promise how long a `transient` refusal lasts. `grant_revocations_pending` often
+clears within seconds, but it stays for as long as the vault can't read the delayed
+removals. So make each pause longer than the last, up to a limit such as a minute, and start
+again with a short pause after a notice. If it goes on for minutes, tell the person to run
+`ck health`.
 
 | `closed` outcome | `scopedWatchNext` | Caller action |
 | --- | --- | --- |
 | `ended` (the vault closed the watch after notices) | `reopen` | Re-read and open one new watch. |
-| `refused`, with a `transient` `error`, such as `grant_revocations_pending` | `reopen_after_pause` | Pause, re-read and open a new watch. |
+| `refused`, with a `transient` `error`, such as `grant_revocations_pending` | `reopen_after_pause` | Pause, longer each time, re-read and open a new watch. |
 | `refused`, with any other `error` | `stop` | Stop. Never open again for that refusal. |
 | `not_accepting` (no notice, but `listScoped` answers) | `reopen_after_pause` | The vault is stopping or has no room for another watch. Pause, re-read and open a new watch, never in a tight loop. |
 | `transport_lost`, with the original SDK `error` (including `route_closed`) | `reconnect` | Reconnect, re-read, then open a new watch. |
 | `unsupported` (`unknown_method`) | `poll` | Fall back to polling `listScoped`. |
 | `stopped` | `stop` | You called `stop()`. |
+| `closed` rejects with `ScopedWatchError` | none, there is no outcome | Stop and report the error. A new watch or connection would meet the same bytes or the same bug. |
 
 The client reads the vault's final reply, so a revocation in the middle of a watch is
 `refused` at once. An ending before the first notice can be unclear: a stream end without a
 reply, or `not_found`, which a vault without room for another watch also answers. Only then
 the client makes exactly one `listScoped` read with the same enrollment token: its refusal
 becomes `refused`, its success becomes `not_accepting`. There is no automatic retry or
-reconnection in that read. A malformed list rejects `closed` with
-`ScopedWatchError('invalid_response')`.
+reconnection in that read. If it gets no answer in time, or the connection is lost under it,
+the watch is `transport_lost`.
+
+An answer that can't be read rejects `closed` with `ScopedWatchError('invalid_response')`:
+a final reply or list that isn't JSON, a final reply without a refusal, a refusal without a
+`code` or with a `class` that this client doesn't know, or a malformed list. The Rust client
+draws the same line, except that it accepts a list whose `view` is empty or whose grants are
+malformed.
 
 ```ts
 let client = await ClaustrumClient.connect(connectionOptions)
@@ -170,12 +184,12 @@ for (;;) {
   let outcome: ScopedWatchOutcome
   try { outcome = await followOnce(client, token) }
   catch (error) {
-    if (!(error instanceof ClaustrumCredentialError)) throw error // malformed notice, own bug
+    if (!(error instanceof ClaustrumCredentialError)) throw error // unreadable answer, own bug
     outcome = { kind: 'refused', error } // a refused list is judged like a refused watch
   }
   const next = scopedWatchNext(outcome)
   if (next === 'reopen') continue // one new watch per close, never hidden retries
-  if (next === 'reopen_after_pause') { await callerBackoff(); continue }
+  if (next === 'reopen_after_pause') { await callerBackoff(); continue } // longer each time
   if (next === 'reconnect') {
     client.close()
     client = await ClaustrumClient.connect(connectionOptions)

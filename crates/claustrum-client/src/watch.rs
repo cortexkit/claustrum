@@ -43,8 +43,9 @@ pub enum WatchAction {
 
 impl WatchAction {
     /// What a refused watch or a refused scoped list means for the caller, judged by the
-    /// error's class: a passing refusal gives `RetryLater` (pause, read the list, open a new
-    /// watch). Every other refusal needs a person and gives `Stop`.
+    /// error's class: a passing refusal gives `RetryLater` (pause, longer each time, read the
+    /// list, open a new watch), and nobody can say when it passes. Every other refusal needs a
+    /// person and gives `Stop`.
     pub fn after_refusal(error: &CredentialResolverError) -> Self {
         if error.retryable() {
             Self::RetryLater
@@ -328,12 +329,10 @@ async fn read_scoped_watch(
             }
             transport::WatchFrame::Response(body) => {
                 let value = serde_json::from_slice(&body).unwrap_or(Value::Null);
-                if value.get("result").and_then(|r| r.get("error")).is_none() {
-                    return ScopedWatchOutcome::InvalidResponse(invalid_listing(
-                        "unexpected watch response",
-                    ));
-                }
-                let error = decode_list_scoped_reply(value).unwrap_err();
+                let error = match decode_refusal(value) {
+                    Ok(error) => error,
+                    Err(unreadable) => return ScopedWatchOutcome::InvalidResponse(unreadable),
+                };
                 if tracker.refusal(&error) == WatchAction::ReadListOnce {
                     return confirm_with_list(transport, enrollment_token, &mut tracker).await;
                 }
@@ -357,33 +356,69 @@ async fn read_scoped_watch(
     }
 }
 
+/// The refusal in an answer of the vault. `Err` is an answer that a caller can't act on: it
+/// isn't a refusal, or it lacks a code or one of the four classes that the vault sends. The
+/// TypeScript client draws the same line, so that both give the same advice.
+#[cfg(feature = "transport")]
+fn decode_refusal(value: Value) -> Result<CredentialResolverError, CredentialResolverError> {
+    let refused = value.pointer("/result/error").is_some();
+    let said = |member| value.pointer(member).and_then(Value::as_str);
+    let readable = said("/result/error/code").is_some()
+        && matches!(
+            said("/result/error/class"),
+            Some("transient" | "permanent" | "auth_required" | "context_overflow")
+        );
+    match decode_list_scoped_reply(value) {
+        Err(error) if readable => Ok(error),
+        Err(error) if refused => Err(error),
+        _ => Err(CredentialResolverError::new(
+            CredentialErrorClass::InvalidResponse,
+            "auth.watch_scoped ended with a reply that is not a refusal",
+        )),
+    }
+}
+
 /// The one list read that explains an ending without a reason: the vault either refuses this
-/// caller, or serves it and just has no room for a watch now.
+/// caller, or serves it and just has no room for a watch now. It has the time limit of every
+/// other call, because an answer that never comes would leave the watch without an ending.
 #[cfg(feature = "transport")]
 async fn confirm_with_list(
     transport: &mut impl transport::CredentialTransport,
     enrollment_token: Option<&str>,
     tracker: &mut WatchTracker,
 ) -> ScopedWatchOutcome {
-    let response = transport::credential_request(
+    let read = transport::credential_request(
         transport,
         json!({"method":CREDENTIAL_LIST_SCOPED_OP, "params":params(enrollment_token)}),
         CREDENTIAL_LIST_SCOPED_OP,
-    )
-    .await;
+    );
+    let response = tokio::time::timeout(CREDENTIAL_CALL_DEADLINE, read)
+        .await
+        .unwrap_or_else(|_| {
+            Err(LiveCredentialGetTarget::deadline_error(
+                CREDENTIAL_LIST_SCOPED_OP,
+            ))
+        });
     let value = match response {
         Ok(value) => value,
+        Err(error) if error.class == CredentialErrorClass::InvalidResponse => {
+            return ScopedWatchOutcome::InvalidResponse(error)
+        }
         Err(error) => return ScopedWatchOutcome::TransportLost(error),
     };
-    let refused = value.get("result").and_then(|r| r.get("error")).is_some();
+    if value.pointer("/result/error").is_some() {
+        return match decode_refusal(value) {
+            Ok(error) => {
+                tracker.refusal(&error);
+                ScopedWatchOutcome::Refused(error)
+            }
+            Err(unreadable) => ScopedWatchOutcome::InvalidResponse(unreadable),
+        };
+    }
     match decode_list_scoped_reply(value) {
         Ok(_) => {
             tracker.list_result(true);
             ScopedWatchOutcome::NotAccepting
-        }
-        Err(error) if refused => {
-            tracker.refusal(&error);
-            ScopedWatchOutcome::Refused(error)
         }
         Err(error) => ScopedWatchOutcome::InvalidResponse(error),
     }

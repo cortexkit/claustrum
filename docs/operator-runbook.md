@@ -3181,8 +3181,8 @@ ck auth grants          # end one with: ck auth revoke-grant
 ck auth enroll list     # end one with: ck auth enroll revoke --name <name>
 ```
 
-`recover` counts them at its end and names the keys that have access handles. If you opened the
-store without `recover`, end the handles of each key whose handles you don't know:
+`recover` counts them at its end and names the keys that have access handles. If it can't read
+them, it says so; check them yourself then. If you opened the store without `recover`, end the handles of each key whose handles you don't know:
 `ck auth revoke-all-handles --id <id>`. A program that still needs one gets a new one with
 `ck auth mint-handle`.
 

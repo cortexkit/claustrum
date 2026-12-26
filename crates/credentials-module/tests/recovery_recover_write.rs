@@ -785,6 +785,7 @@ fn recover_names_the_access_that_a_restored_copy_grants_again() {
     let quiet = vault.copy("access-again-none").recover(&words, None);
     quiet.success("recovered", master_id);
     assert!(!quiet.screen.expose().contains(NOTICE));
+    assert!(!quiet.screen.expose().contains("ck auth grants"));
 
     vault.run(&["mint-handle", "--id", CREDENTIAL]);
     vault.run(&[
@@ -814,7 +815,7 @@ fn recover_names_the_access_that_a_restored_copy_grants_again() {
         let folder = copy.data.to_str().unwrap();
         for line in [
             format!("{NOTICE} the backup counts again. Check:"),
-            format!("  1 permission of programs to use keys: ck auth grants --data-dir '{folder}'"),
+            format!("  1 program permission: ck auth grants --data-dir '{folder}'"),
             format!("  1 connected plugin: ck auth enroll list --data-dir '{folder}'"),
             format!(
                 "  1 access handle for {CREDENTIAL}. To end the handles of a key: \
@@ -824,6 +825,39 @@ fn recover_names_the_access_that_a_restored_copy_grants_again() {
             assert!(
                 output.screen.expose().lines().any(|shown| shown == line),
                 "{verb}: missing {line}\n{}",
+                output.screen.expose()
+            );
+        }
+    }
+}
+
+/// A damaged row must not stop the recovery, and must not look like a vault without access.
+#[test]
+fn recover_says_when_it_could_not_check_the_access() {
+    let vault = Vault::provisioned("access-unread");
+    let (_, words) = vault.create(false);
+    let master_id = vault.current().unwrap().key_id();
+    vault.run(&["mint-handle", "--id", CREDENTIAL]);
+    let copy = vault.copy("access-unread-copy");
+    Connection::open(copy.db())
+        .unwrap()
+        .execute_batch(
+            "PRAGMA foreign_keys = OFF;
+             UPDATE handles SET credential_id = x'ff';",
+        )
+        .unwrap();
+    for verb in ["recovered", "already_recovered"] {
+        let output = copy.recover(&words, None);
+        output.success(verb, master_id);
+        let folder = copy.data.to_str().unwrap();
+        for text in [
+            "The access that programs have in this vault couldn't be checked.".to_owned(),
+            format!("ck auth grants --data-dir '{folder}'"),
+            format!("ck auth enroll list --data-dir '{folder}'"),
+        ] {
+            assert!(
+                output.screen.expose().contains(&text),
+                "{verb}: missing {text}\n{}",
                 output.screen.expose()
             );
         }

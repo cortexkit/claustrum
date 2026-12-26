@@ -41,6 +41,9 @@ impl Vault {
             .unwrap();
         store.write_grants_compatibility_setting().unwrap();
         store.fill_in_token_ends().unwrap();
+        store
+            .settle_local_programs(Some("00112233445566778899aabbccddeeff"))
+            .unwrap();
         drop(store);
         vault
     }

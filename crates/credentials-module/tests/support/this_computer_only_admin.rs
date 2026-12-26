@@ -381,7 +381,8 @@ async fn secret_this_computer_only_prompts_only_for_a_synced_secret_and_refuses_
     const NEVER: &str = "admin-never-synced";
     const SYNCED: &str = "admin-synced";
     const LOCAL: &str = "admin-local-program";
-    // NEVER and LOCAL are saved before sync starts, so they have no sync items.
+    // NEVER and LOCAL are saved before sync starts, so they have no sync items. The vault
+    // wasn't told the id of its computer either, without which LOCAL can't sync later.
     let rig = Rig::new(vec![]);
     rig.db().execute("DELETE FROM sync_state", []).unwrap();
     rig.store

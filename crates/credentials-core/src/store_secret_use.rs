@@ -1450,6 +1450,11 @@ impl EncryptedStore {
                 addressed: true,
             }))
         };
+        // The password of another computer is no secret of this one, whatever put the row
+        // here: its sender gets the answer for a name that isn't saved.
+        if kind == "local_program" && !local_programs::usable_here(conn, &incarnation)? {
+            return refused("unknown_name");
+        }
         if state != "active" {
             return refused("corrupt");
         }

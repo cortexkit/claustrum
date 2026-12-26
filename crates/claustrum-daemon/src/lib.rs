@@ -1508,6 +1508,12 @@ async fn build_surface(
         .with_refresh_adapter_names(adapter_names)
         .with_recovery_health_details(recovery_health_details);
     surface.note_earlier_recovery_key(&resolver_config.data_dir);
+    // Before any request is served: a vault from another computer still has that computer's
+    // sudo passwords, and they must not answer here.
+    surface
+        .store()
+        .settle_local_programs(surface.fleet_record_guard().map(|guard| guard.machine_id()))
+        .map_err(|e| ModuleError::Message(format!("settle local-program secrets: {e}")))?;
     let admin = admin_surface::AdminSurface::new(
         Arc::clone(&engine),
         admin_mac_key,

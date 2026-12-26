@@ -521,8 +521,9 @@ async fn keeping_works_while_sync_is_off_and_sharing_does_not() {
     }
 }
 
-/// Save a login made in the browser and a secret only a local program can use. Neither
-/// ever syncs, so neither can carry the mark.
+/// Save a login made in the browser and a secret only a local program can use. The login
+/// never syncs. The secret syncs only under the id of its computer, which this vault was
+/// never told. So neither can carry the mark.
 fn never_shared(store: &EncryptedStore) {
     use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
     use credentials_core::agent_secret::{deposit_plaintext, SecretMaterial};

@@ -66,13 +66,28 @@ impl Domain {
 }
 
 #[derive(Clone, Deserialize, Serialize, Eq, Ord, PartialEq, PartialOrd)]
-pub(super) struct ItemName {
-    pub(super) domain: Domain,
-    pub(super) id: String,
+pub(in crate::store) struct ItemName {
+    pub(in crate::store) domain: Domain,
+    pub(in crate::store) id: String,
 }
 
 impl ItemName {
-    pub(super) fn as_name(&self) -> SyncName<'_> {
+    /// The name under which a row takes part in sync. It differs from the row's own name
+    /// only for a secret for a local program: see [`local_programs::synced_id`].
+    pub(in crate::store) fn of(conn: &Connection, name: SyncName<'_>) -> rusqlite::Result<Self> {
+        Ok(match name {
+            SyncName::Credential(id) => Self {
+                domain: Domain::Credential,
+                id: id.to_owned(),
+            },
+            SyncName::Secret(name) => Self {
+                domain: Domain::Secret,
+                id: local_programs::synced_id(conn, name)?,
+            },
+        })
+    }
+
+    pub(in crate::store) fn as_name(&self) -> SyncName<'_> {
         self.domain.name(&self.id)
     }
 }
@@ -628,8 +643,9 @@ pub(in crate::store) fn discard_peer_name_tx(
     key: &MasterKey,
     name: SyncName<'_>,
 ) -> rusqlite::Result<()> {
-    let (domain_text, id) = name.parts();
-    let domain = Domain::from_db(domain_text)?;
+    let name = ItemName::of(tx, name)?;
+    let domain = name.domain;
+    let (domain_text, id) = (name.as_name().parts().0, name.id.as_str());
     for peer in load_retained(tx, key)? {
         let Some(mut list) = peer.list else { continue };
         let mut discarded = Vec::new();

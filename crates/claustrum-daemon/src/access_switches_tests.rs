@@ -122,6 +122,47 @@ async fn the_switches_are_on_before_any_route_can_be_served_and_stay_as_they_are
     assert_eq!((switches(&db), vault_audits(&db)), (all("false"), 6));
 }
 
+/// The vault's folder came to another computer. The first one's sudo password must be out of
+/// use before the vault serves its first route there.
+#[tokio::test]
+async fn a_start_on_another_computer_takes_the_first_ones_sudo_password_out_of_use() {
+    use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
+    use credentials_core::agent_secret::{deposit_plaintext, SecretMaterial, SecretPut};
+    let (root, _db, mut ack) = fresh_home("moved");
+    let config = root.join("claustrum.jsonc");
+    let first = crate::build_surface(&ack, config.clone()).await.unwrap();
+    let material = SecretMaterial::LocalProgram(credentials_core::secret::Secret::new("pw".into()));
+    let put = SecretPut {
+        port: None,
+        name: "sudo".into(),
+        kind: "local_program".into(),
+        host: None,
+        path_prefix: None,
+        location: None,
+        origin: None,
+        rules: None,
+        origins: None,
+        program: Some("sudo".into()),
+        r#use: Some("sudo_password".into()),
+        targets: Some(json!([{"user": "root"}])),
+        material_b64url: URL_SAFE_NO_PAD.encode(deposit_plaintext(&material).expose()),
+    };
+    let store = first.0.store();
+    store.secret_put_audited(&put, "operator").unwrap();
+    let list = store.secret_desktop_list(|| 0).unwrap();
+    assert_eq!(list["secrets"][0]["name"], "sudo");
+    assert!(list.get("other_computers").is_none(), "{list}");
+    drop(first);
+
+    ack.machine_id = Some(PEER_BOX.into());
+    let second = crate::build_surface(&ack, config).await.unwrap();
+    let list = second.0.store().secret_desktop_list(|| 0).unwrap();
+    assert_eq!(list["secrets"], json!([]));
+    let elsewhere = &list["other_computers"][0];
+    assert_eq!(elsewhere["computer"], format!("fed-computer:{OWN_BOX}"));
+    assert_eq!(elsewhere["secrets"][0]["name"], "sudo");
+}
+
 #[tokio::test]
 async fn a_failed_write_is_one_warning_and_the_next_start_tries_again() {
     let (root, db, ack) = fresh_home("refused");

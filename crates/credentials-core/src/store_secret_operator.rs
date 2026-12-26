@@ -419,16 +419,20 @@ impl EncryptedStore {
     ) -> Result<serde_json::Value, StoreOpError> {
         agent_secret::validate_name(&put.name).map_err(secret_validation_error)?;
         let (scope, material) = put.scope_and_material().map_err(secret_validation_error)?;
-        // Local-program secrets never sync, so the mark does not apply to them.
-        if this_computer_only && matches!(scope, SecretScope::LocalProgram { .. }) {
-            return Err(StoreOpError::ThisComputerOnlyNotApplicable);
-        }
         let audit_key = self.audit_key.clone();
         self.fenced_write_or_refuse_approved(approval, |tx| {
             if let Err(refusal) = secret_home_role_conn(tx).local_create_allowed() {
                 return Ok(Err(refusal));
             }
             gate();
+            // While the vault doesn't know the id of its computer, such a secret can't sync,
+            // and there is nothing to keep back.
+            if this_computer_only
+                && matches!(scope, SecretScope::LocalProgram { .. })
+                && local_programs::own_computer(tx)?.is_none()
+            {
+                return Ok(Err(StoreOpError::ThisComputerOnlyNotApplicable));
+            }
             if matches!(scope, SecretScope::LocalProgram { .. }) && !super::phone::local_programs_enabled(tx) {
                 return Ok(Err(StoreOpError::SecretLocalProgramsDisabled));
             }
@@ -462,6 +466,9 @@ impl EncryptedStore {
             let (host, prefix, location, origin) = super::phone::columns(&scope);
             tx.execute("INSERT INTO agent_secrets (name,kind,incarnation,state,host,path_prefix,location,origin,record_version,key_id,envelope,created_at_ms,scope_json) VALUES (?1,?2,?3,'active',?4,?5,?6,?7,1,?8,?9,?10,?11)",
                 rusqlite::params![put.name,scope.kind(),incarnation,host,prefix,location,origin,self.key_id.to_hex(),blob,now_ms(),scope_json])?;
+            if matches!(scope, SecretScope::LocalProgram { .. }) {
+                local_programs::bind_new_row_tx(tx, &incarnation)?;
+            }
             if this_computer_only {
                 let ctx = AuditCtx::route_admin(AuditOp::SetThisComputerOnly, actor);
                 self.mark_created_secret_tx(tx, &put.name, ctx)?;
@@ -639,7 +646,8 @@ pub struct OperatorSecretRow {
     pub name: String,
     pub kind: String,
     pub incarnation: String,
-    /// `active` or `corrupt`.
+    /// `active`, `corrupt`, or `other_computer` for a secret for a local program that
+    /// came here with the vault of another computer and works only there.
     pub state: String,
     pub host: Option<String>,
     pub path_prefix: Option<String>,
@@ -713,6 +721,9 @@ pub struct OperatorPhoneRow {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct OperatorSecretListing {
     pub secrets: Vec<OperatorSecretRow>,
+    /// Secrets for local programs that work only on other computers. Only a listing with
+    /// the master key has them.
+    pub other_computers: Vec<OtherComputerSecret>,
     pub ssh_keys: Vec<OperatorSshKeyRow>,
     pub phones: Vec<OperatorPhoneRow>,
 }
@@ -811,6 +822,12 @@ pub fn agent_secret_inventory_read_only(
         None => Default::default(),
     };
     for secret in &mut secrets {
+        if secret.kind == "local_program"
+            && secret.state == "active"
+            && !local_programs::usable_here(&conn, &secret.incarnation).map_err(map)?
+        {
+            secret.state = "other_computer".into();
+        }
         if let Some(sync) = inventory.remove(&secret.name) {
             secret.sync_conflict = sync.conflict;
             secret.sync = Some(sync.live);
@@ -925,8 +942,13 @@ pub fn agent_secret_inventory_read_only(
         .map_err(map)?
         .collect::<rusqlite::Result<Vec<_>>>()
         .map_err(map)?;
+    let other_computers = match key {
+        Some(key) => sync::elsewhere_from_snapshot(&conn, key).map_err(map)?,
+        None => Vec::new(),
+    };
     Ok(Some(OperatorSecretListing {
         secrets,
+        other_computers,
         ssh_keys,
         phones,
     }))

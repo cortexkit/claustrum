@@ -26,6 +26,10 @@ pub use resolve::{present_sync_items, valid_sync_items, SyncResolve, SyncResolve
 #[path = "store_sync_status.rs"]
 mod status;
 pub use status::{SyncHeldRow, SyncPeerStatus, SyncStatus, SYNC_HANDOVER_UNAVAILABLE};
+#[path = "store_sync_local_programs.rs"]
+mod local_program_items;
+pub use local_program_items::OtherComputerSecret;
+pub(super) use local_program_items::{elsewhere_from_snapshot, elsewhere_named};
 #[path = "store_sync_rotation.rs"]
 mod rotation;
 #[path = "store_sync_transport.rs"]
@@ -33,7 +37,7 @@ mod transport;
 
 pub use abandon::{SyncAbandonOutcome, SyncAbandonPeer, SyncRestoreOutcome};
 pub(super) use apply::discard_peer_name_tx;
-pub(super) use apply::Domain as ConflictDomain;
+pub(super) use apply::{Domain as ConflictDomain, ItemName as SyncItemName};
 pub use apply::{
     SyncApplyOutcome, SyncFeedback, SyncReadContext, SyncRejection, SyncRestoreFeedback,
 };

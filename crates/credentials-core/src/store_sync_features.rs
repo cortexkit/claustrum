@@ -2,7 +2,10 @@
 //! those that don't.
 
 use super::{apply::Item, *};
-use crate::agent_secret::{SecretScope, PORT_RULE_CAPABILITY};
+use crate::{
+    agent_secret::{SecretScope, PORT_RULE_CAPABILITY},
+    sync_seal::LOCAL_PROGRAM_CAPABILITY,
+};
 use rusqlite::Connection;
 use serde_json::Value;
 
@@ -73,6 +76,20 @@ fn needs_port_rules(value: &Value) -> bool {
         && rules_known)
 }
 
+/// The capability that a vault must declare before it gets this item.
+fn needed_capability(item: &Item) -> Option<&'static str> {
+    let name = item.name.as_ref()?;
+    if name.domain != apply::Domain::Secret {
+        return None;
+    }
+    // A vault without this one would hold the item back, and say that it needs an update
+    // for a secret that it could never use.
+    if name.id.contains('@') || item.value["kind"] == "local_program" {
+        return Some(LOCAL_PROGRAM_CAPABILITY);
+    }
+    needs_port_rules(&item.value).then_some(PORT_RULE_CAPABILITY)
+}
+
 /// Leave out what the recipient's vault can't read. An item it already holds stays in the
 /// list, because leaving that out would delete it there.
 pub(super) fn hold_back_unreadable(
@@ -82,18 +99,19 @@ pub(super) fn hold_back_unreadable(
     stream_key: &str,
     items: &mut Vec<Item>,
 ) -> rusqlite::Result<()> {
-    let held_back = |item: &Item| {
-        let name = item.name.as_ref();
-        name.is_some_and(|name| name.domain == apply::Domain::Secret)
-            && needs_port_rules(&item.value)
-    };
-    if !items.iter().any(held_back) {
+    let mut undeclared = items
+        .iter()
+        .filter_map(needed_capability)
+        .collect::<BTreeSet<_>>();
+    if undeclared.is_empty() {
         return Ok(());
     }
-    let declared = read(conn)?.iter().any(|(fp, stream, capabilities)| {
-        fp == fingerprint && stream == stream_key && reads_ports(capabilities)
-    });
-    if declared {
+    for (fp, stream, capabilities) in read(conn)? {
+        if fp == fingerprint && stream == stream_key {
+            undeclared.retain(|needed| !capabilities.iter().any(|name| name == needed));
+        }
+    }
+    if undeclared.is_empty() {
         return Ok(());
     }
     let retained = apply::load_retained(conn, key)?;
@@ -103,7 +121,8 @@ pub(super) fn hold_back_unreadable(
         .and_then(|peer| peer.list.as_ref())
         .map(|list| &list.for_you);
     items.retain(|item| {
-        !held_back(item) || feedback.is_some_and(|feedback| feedback.shows(&item.item_id))
+        needed_capability(item).is_none_or(|needed| !undeclared.contains(needed))
+            || feedback.is_some_and(|feedback| feedback.shows(&item.item_id))
     });
     Ok(())
 }

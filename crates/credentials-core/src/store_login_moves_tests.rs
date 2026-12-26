@@ -1338,6 +1338,40 @@ fn only_other_tokens_from_outside_give_a_sign_in_a_new_name() {
     }
 }
 
+fn replacement_statement_count(source: &str) -> usize {
+    // Rust accepts continuations with LF and CRLF line endings. Strip the
+    // line ending before looking for the backslash so it never becomes a SQL word.
+    let text = source
+        .lines()
+        .map(|line| line.strip_suffix('\\').unwrap_or(line))
+        .flat_map(str::split_whitespace)
+        .collect::<Vec<_>>()
+        .join(" ");
+    ["UPDATE credentials SET ", "INSERT INTO credentials ("]
+        .iter()
+        .flat_map(|start| text.split(start).skip(1))
+        .filter(|rest| {
+            let statement = rest.split('"').next().unwrap();
+            statement.contains("envelope = ?") || statement.contains("envelope = excluded")
+        })
+        .count()
+}
+
+#[test]
+fn replacement_statements_are_counted_with_either_checkout_line_ending() {
+    for ending in ["\n", "\r\n"] {
+        let source = [
+            "\"UPDATE credentials \\",
+            " SET envelope = ?2 WHERE credential_id = ?1\"",
+            "\"UPDATE credentials SET stale_pending = 1\"",
+            "\"INSERT INTO credentials (credential_id, envelope) VALUES (?1, ?2) \\",
+            " ON CONFLICT(credential_id) DO UPDATE SET envelope = excluded.envelope\"",
+        ]
+        .join(ending);
+        assert_eq!(replacement_statement_count(&source), 2, "{ending:?}");
+    }
+}
+
 /// A new statement that puts another record in the place of a stored one fails here, so
 /// that its author decides: does it store a login's tokens from outside? Then it calls
 /// `note_replaced_login_tx`. If not, count it below and say why.
@@ -1371,16 +1405,7 @@ fn every_statement_that_replaces_a_stored_record_is_known() {
         if !name.ends_with(".rs") || name.ends_with("tests.rs") {
             continue;
         }
-        let text = std::fs::read_to_string(&path).unwrap().replace("\\\n", " ");
-        let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
-        let count = ["UPDATE credentials SET ", "INSERT INTO credentials ("]
-            .iter()
-            .flat_map(|start| text.split(start).skip(1))
-            .filter(|rest| {
-                let statement = rest.split('"').next().unwrap();
-                statement.contains("envelope = ?") || statement.contains("envelope = excluded")
-            })
-            .count();
+        let count = replacement_statement_count(&std::fs::read_to_string(&path).unwrap());
         if count > 0 {
             found.insert(name, count);
         }

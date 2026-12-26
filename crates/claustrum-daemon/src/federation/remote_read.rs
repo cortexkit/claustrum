@@ -23,8 +23,10 @@
 //! - **Home demand.** The home is asked for the caller's `min_ttl_ms` plus 62.5 s (the
 //!   60 s skew and this vault's 2.5 s budget), saturating rather than wrapping, so a
 //!   reply the home considers fresh also passes the lifetime test here.
-//! - **Single-flight.** Concurrent reads of one id share one fetch when their demand is
-//!   no larger than the fetch's, keyed on (id, incarnation, cache generation). The
+//! - **Single-flight.** Concurrent reads of one id share one fetch when they demand the
+//!   same lifetime, keyed on (id, incarnation, cache generation, demand). A read with a
+//!   smaller demand doesn't join: the home answers a demand that it can't meet with a
+//!   refusal instead of a token, although the token would do for the other read. The
 //!   generation moves on every failure report and every applied verdict that is not
 //!   `active`, so no read joins a fetch started before either.
 //! - **One repeated question.** When the home answers `home_unavailable`, the fetch asks it
@@ -670,6 +672,7 @@ struct FlightResult {
 struct Flight {
     seq: u64,
     generation: u64,
+    /// The lifetime asked of the home. Only a read that asks for the same one joins.
     demand: i64,
     done: watch::Receiver<Option<Arc<FlightResult>>>,
     /// Set as soon as the home has answered `home_unavailable` once. The result comes only
@@ -1004,7 +1007,7 @@ impl RemoteReader {
             let joinable = state
                 .flights
                 .iter()
-                .find(|flight| flight.generation == generation && flight.demand >= demand);
+                .find(|flight| flight.generation == generation && flight.demand == demand);
             let (done, home_busy) = match joinable {
                 Some(flight) => (flight.done.clone(), Arc::clone(&flight.home_busy)),
                 None => {

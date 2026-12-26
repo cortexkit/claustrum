@@ -1286,6 +1286,61 @@ async fn the_consumers_expiry_runs_on_bs_clock_whatever_the_wall_offset() {
     }
 }
 
+/// One program asks for more than the provider gives, and another asks for nothing special
+/// at the same time. Only the first is refused, and only reads with the same demand share a
+/// question to the home.
+#[tokio::test(start_paused = true)]
+async fn a_lifetime_that_the_home_cannot_give_is_refused_only_to_the_reads_that_asked_for_it() {
+    let rig = Rig::new("remote-demand-refused").await;
+    rig.login(
+        TOKEN_ID,
+        oauth_record("anthropic", "access-0", "refresh-0", Some(HOUR_MS)),
+    );
+    let too_long = json!({
+        "error": { "code": "ttl_unsatisfiable", "class": "context_overflow" }
+    });
+    let long_question = rig.hold(Step::Body(too_long));
+    let plain_question = rig.hold(Step::Forward);
+
+    let long = [
+        spawn_get(&rig, TOKEN_ID, Some(HOUR_MS)),
+        spawn_get(&rig, TOKEN_ID, Some(HOUR_MS)),
+    ];
+    long_question.arrived().await;
+    wait_until(|| rig.reader.reads_waiting_for_test(TOKEN_ID) == 2).await;
+    let plain = [
+        spawn_get(&rig, TOKEN_ID, None),
+        spawn_get(&rig, TOKEN_ID, Some(0)),
+    ];
+    plain_question.arrived().await;
+    wait_until(|| rig.reader.reads_waiting_for_test(TOKEN_ID) == 2).await;
+    let demands: Vec<_> = rig
+        .fetch_params()
+        .iter()
+        .map(|params| params["min_ttl_ms"].clone())
+        .collect();
+    assert_eq!(demands, [json!(HOUR_MS + 62_500), json!(62_500)]);
+
+    long_question.release();
+    for read in long {
+        let RemoteAnswer::Refused(refusal) = resolved_before_deadline(read).await else {
+            panic!("expected a refusal");
+        };
+        assert_eq!(
+            code(&refusal),
+            ("ttl_unsatisfiable", "context_overflow", None)
+        );
+    }
+    plain_question.release();
+    for read in plain {
+        let RemoteAnswer::Served(got) = resolved_before_deadline(read).await else {
+            panic!("a read without a demand was refused for another one's");
+        };
+        assert_eq!(got.payload, b"access-0");
+    }
+    assert_eq!(rig.fetches(), 2);
+}
+
 /// B's running time stands still while its computer sleeps (Linux, macOS), and only its wall
 /// clock goes on. A cached token must not outlive its end or the five minutes for that. A
 /// person who sets the clock looks the same, so then B asks the home again, too.

@@ -3655,7 +3655,9 @@ request transmission; using that earlier origin errs on the side of shorter vali
 Cache residence is at most 300 s from that origin, shortened by
 `recheck_in_ms` when present. There is no cross-machine wall-clock comparison; consumer
 `expires_at_ms` is B's wall clock at that origin plus `expires_in_ms`. A fresh but insufficient
-reply is `ttl_unsatisfiable` without another question to the home. A still-servable cached
+reply is `ttl_unsatisfiable` without another question to the home. Reads at the same time share
+one question only when they forward the same `min_ttl_ms`, so a lifetime that the home can't
+give is refused to the reads that asked for it and to no other. A still-servable cached
 token works during a partition; no-expiry tokens are still bounded by the 300 s residence cap.
 
 Both limits count real time, also while B's computer sleeps. B measures the elapsed time on its

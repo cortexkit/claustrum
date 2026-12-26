@@ -470,7 +470,16 @@ impl Carrier {
         let mut recheck_failed = false;
         let mut answers_waiting = false;
         let mut resync_at = None;
+        let mut leftovers_wait = true;
         loop {
+            // Once for each start, but only when the fleet's records are here. Their arrival is
+            // a store write, which wakes this loop.
+            if leftovers_wait {
+                match guard.end_leftover_secret_permissions(surface.store(), now_ms) {
+                    Ok(done) => leftovers_wait = !done,
+                    Err(_) => recheck_failed = true,
+                }
+            }
             // A wake after a deadline must not make that deadline disappear
             // from the schedule before evaluation notices the elapsed time.
             let work = guard.recheck_work(surface.store(), last_rechecked);

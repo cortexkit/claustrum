@@ -6546,6 +6546,11 @@ computer ends only its own permissions. A new value or address that arrives by s
 the secret here, so it ends them too. A secret saved later under the same name starts without
 permissions.
 
+Earlier versions left such permissions behind. After each start a vault in fleet mode ends, in
+the same way, those whose secret isn't saved here any more. It waits with that until the fleet's
+records have arrived, so never while the fleet is [paused](#pause-after-recovery-and-adoption).
+A damaged secret counts as saved.
+
 For a synced name, step 1 issues `ck-secret-delete-statement/v2`: the same
 `request_id`, `member_id`, `secret` and `request_expires_at_ms` as v1, plus
 the exact reviewed `items` and `all_computers: true`. A name whose versions all hold
@@ -13441,8 +13446,8 @@ delete items, list names in envelope order without duplicates. The prompts are:
 | Connect a key to a flow | `Allow the automation {flow} to use the {provider} key you connect to it.` |
 | Plugin approval | `Approve the plugin {display name} with {n} permissions.` If no display name was stored, use the stored final name. |
 | Added access | `Give {principal's plain name} {operation} access to {selector}.` |
-| Single delete | `Delete the secret {name} and its {n} grants.` Count live grants. |
-| Batch delete | `Delete {n} secrets and their {g} grants: {name}, {name}, …` Count live grants across all targets. A delete envelope that includes a use item is refused before prompting. |
+| Single delete | `Delete the secret {name} and its {n} grants.` Count live grants, in fleet mode also this computer's fleet permissions that the [deletion ends](#deleting-a-secret-ends-its-permissions), as `secret.list` shows them. |
+| Batch delete | `Delete {n} secrets and their {g} grants: {name}, {name}, …` Count live grants as above, across all targets. A delete envelope that includes a use item is refused before prompting. |
 
 <a id="a-fonsos-name-in-the-prompt"></a>**A Fonso's name in the prompt.** After the checks and
 before the prompt, with no transaction open, the vault asks Agents and Projects

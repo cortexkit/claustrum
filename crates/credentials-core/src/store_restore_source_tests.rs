@@ -407,6 +407,21 @@ fn missing_fence_table_is_empty_but_a_failed_reset_refuses() {
 
     source
         .working()
+        .execute_batch(
+            "DROP TRIGGER fence_delete_refusal; \
+             CREATE TRIGGER skip_reset BEFORE DELETE ON cortexkit_fence \
+             BEGIN SELECT RAISE(IGNORE); END;",
+        )
+        .unwrap();
+    source.assert_refused(
+        &destination,
+        &source.wrap(),
+        &recovery_key,
+        FenceResetFailed,
+    );
+    assert_eq!(source.fence_epoch(), INHERITED_EPOCH);
+    source
+        .working()
         .execute_batch("DROP TABLE cortexkit_fence")
         .unwrap();
     destination

@@ -199,6 +199,12 @@ fn reset_working_copy_fence(sqlite: &SqliteStore) -> Result<(), RestoreSourceErr
             let tx = conn.transaction()?;
             if table_exists(&tx, "cortexkit_fence")? {
                 tx.execute("DELETE FROM cortexkit_fence", [])?;
+                // A successful statement does not guarantee that the old rows are gone.
+                if tx.query_row("SELECT EXISTS(SELECT 1 FROM cortexkit_fence)", [], |row| {
+                    row.get::<_, bool>(0)
+                })? {
+                    return Err(Error::InvalidQuery);
+                }
             }
             tx.commit()
         })

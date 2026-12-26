@@ -54,8 +54,9 @@ pub(crate) mod flow {
     const BACKUP_MAX_BROWSES: usize = 5;
     const STORE_ENTRY: &str = "claustrum/store";
     const RECOVERY_ENTRY: &str = "claustrum/recovery";
-    /// Said with every refusal that this conflict can cause.
-    const CANT_FINISH_YET: &str =
+    /// Said with every refusal that this conflict can cause, and before anything is asked or
+    /// moved for a recovery that can't finish.
+    pub(crate) const CANT_FINISH_YET: &str =
         "Recovery from Backup and Restore can't finish yet: this command needs a stopped \
          vault, and Backup and Restore needs a running one. A vault folder that you have, \
          from a disk backup or another computer, opens with ck auth recover --data-dir <folder>.";
@@ -151,7 +152,11 @@ pub(crate) mod flow {
             globals,
             options,
         };
-        let room = check_destination(&place)?;
+        let room = check_destination(&place).map_err(|error| match error {
+            // The person said no to the move. The warning already stood above that question.
+            asked @ CliError::Reported(_) => asked,
+            error => error.with_hint(CANT_FINISH_YET.into()),
+        })?;
 
         let account = read_account_file(Path::new(&account_file)).map_err(|code| {
             code.with_detail(

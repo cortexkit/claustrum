@@ -826,7 +826,7 @@ fn an_unreadable_store_at_the_destination_counts_as_a_vault_that_holds_something
     let store = fixture.data.join("store.db");
     fs::write(&store, b"existing store").unwrap();
     let (output, target) = run_script_answering(&fixture, vec![], None, NO_TO_MOVING);
-    refusal(
+    let stderr = refusal(
         &output,
         32,
         Some("backup_vault_exists"),
@@ -835,6 +835,13 @@ fn an_unreadable_store_at_the_destination_counts_as_a_vault_that_holds_something
             quoted(&fixture.data),
         ),
     );
+    says_it_cant_finish_yet(stderr);
+    if let Some(question) = stderr.find("Move this vault aside") {
+        assert!(
+            stderr.find("can't finish yet").unwrap() < question,
+            "{stderr}"
+        );
+    }
     assert_eq!(fs::read(store).unwrap(), b"existing store");
     no_leftover(&fixture, &output, target);
 }
@@ -845,7 +852,7 @@ fn empty_destination_is_refused_without_input_or_daemon_requests() {
     fs::create_dir(&fixture.data).unwrap();
     // The test supplies no input and the daemon expects not even a catalog request.
     let (output, target) = run_script(&fixture, vec![], None, false);
-    refusal(
+    let stderr = refusal(
         &output,
         32,
         Some("backup_vault_exists"),
@@ -854,7 +861,37 @@ fn empty_destination_is_refused_without_input_or_daemon_requests() {
             quoted(&fixture.data),
         ),
     );
+    says_it_cant_finish_yet(stderr);
     assert_eq!(fs::read_dir(&fixture.data).unwrap().count(), 0);
+    no_leftover(&fixture, &output, target);
+}
+
+/// The running vault is found before the catalog is asked for, so the script is empty.
+#[test]
+fn a_running_vault_at_the_destination_refuses_with_the_reason_that_nothing_else_helps() {
+    let fixture = Fixture::new();
+    fs::create_dir(&fixture.data).unwrap();
+    let store = fixture.data.join("store.db");
+    fs::write(&store, b"existing store").unwrap();
+    let lease = cortexkit_store::acquire_store_lease(&StorageDescriptor {
+        module_id: MODULE_ID.into(),
+        storage_namespace: STORAGE_NAMESPACE.into(),
+        isolation: Isolation::Module,
+        backend: StorageBackend::Sqlite {
+            path: store.to_str().unwrap().into(),
+        },
+    })
+    .unwrap();
+    let (output, target) = run_script(&fixture, vec![], None, false);
+    let stderr = refusal(
+        &output,
+        3,
+        None,
+        "Stop the daemon (ck module stop claustrum)",
+    );
+    says_it_cant_finish_yet(stderr);
+    drop(lease);
+    assert_eq!(fs::read(store).unwrap(), b"existing store");
     no_leftover(&fixture, &output, target);
 }
 

@@ -5639,8 +5639,8 @@ itself. The setting no longer counts, so `secret_home_elsewhere`,
 - `admin.secret_put`, so a secret can be saved in the terminal and in the desktop app of
   every computer;
 - `secret.approve` (phone and confirmed desktop) and the recovery file for a passkey
-  (`recovery.passkey_seal_phone`). v0.6.0 still refused these and `admin.secret_put` when the
-  setting named another computer.
+  (`recovery.passkey_seal_phone`). Before v0.7.0 a vault refused these and `admin.secret_put`
+  when the setting named another computer.
 
 Each operation reads the mode in the same transaction as its work. A vault still in
 forwarded mode answers exactly as the table above says.
@@ -5839,7 +5839,7 @@ reply unchanged.
 | `manage.remove` | `id`, `incarnation`, `items`¹ | `admin.remove` | always |
 | `manage.reactivate` | `id`, `incarnation` | `admin.reactivate` | always |
 | `manage.set_plan` | `credential_id`, `plan_tier`, `since_ms` (optional), `incarnation`, `items`¹ | `admin.set_plan` | never |
-| `manage.set_charge_basis` | `credential_id`, `incarnation`, `charge_basis`, `allowance` (optional), `items`¹ | `admin.set_charge_basis` (v3) | never. v0.6.0 asked at Careful and Locked when the key could cost more afterwards |
+| `manage.set_charge_basis` | `credential_id`, `incarnation`, `charge_basis`, `allowance` (optional), `items`¹ | `admin.set_charge_basis` (v3) | never. Vaults before v0.7.0 asked at Careful and Locked when the key could cost more afterwards |
 | `manage.clear_condition` | `credential_id`, `incarnation` | `admin.clear_condition` | always |
 | `manage.revoke_grant` | `grant_id`: a `cg_` id from a row's `permissions` | Approvals' `permissions.revoke` for a non-`fleet:` id; success is `{"outcome":"revoked"}` | always |
 | `manage.sync_resolve` | `id`, `keep`, `candidates` | `admin.sync_resolve` | always |
@@ -5948,7 +5948,7 @@ Every refusal is a `Response` whose result is `{"error":{"code","class",...}}`:
 | `phone_not_registered` | `permanent` | the device is absent from the pairing roster |
 | `phone_not_attested` | `permanent` | not a production build |
 | `sync_not_ready` | `permanent` | somebody turned the sync off on this computer, and the change would have to reach the others. `error.reason` is `secrets_sync_off`, `login_sharing_off` or `member_mapping_off`, and `error.message` is a text for the person, such as "Sync of saved keys is off on this computer." Treat an unknown reason like none |
-| `sync_not_ready` | `transient` | the vault hasn't started to sync yet; no `reason`. v0.6.0 and older sent this for a setting that is off, too, and refused every operation then |
+| `sync_not_ready` | `transient` | the vault hasn't started to sync yet; no `reason`. Vaults before v0.7.0 sent this for a setting that is off, too, and refused every operation then |
 | `invalid_params` | `permanent` | malformed body, missing field, bearer, `items` where refused |
 | `manage_home_elsewhere` | `permanent` | the row is a copy; `error.detail` is `{"home_computer":"fed-computer:<32 hex>"}` |
 | `row_changed` | `permanent` | the row's `incarnation` differs from the request |

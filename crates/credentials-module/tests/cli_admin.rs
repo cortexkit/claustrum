@@ -9670,7 +9670,7 @@ fn plan_cli_import_replace_keeps_same_account_but_clears_a_new_or_removed_accoun
     assert_eq!(refused.status.code(), Some(1));
     let text = String::from_utf8(refused.stderr).unwrap();
     for part in [
-        "the login you import belongs to new@example.com",
+        "login you import belongs to new@example.com",
         "Nothing was saved.",
         "--replace-account",
     ] {

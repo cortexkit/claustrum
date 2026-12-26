@@ -464,8 +464,8 @@ fn a_sign_in_to_another_account_is_saved_only_after_a_yes() {
         ("anthropic", anna, anna_elsewhere, Some(Is::Organization)),
         ("anthropic", anna, anna, None),
         ("anthropic", Some(ANNA), anna, None),
-        // The helper takes the part before the colon as the person.
-        ("openai", Some("desk"), Some("other"), Some(Is::Workspace)),
+        // Two addresses tell a person more than two workspaces without a name.
+        ("openai", Some("desk"), Some("other"), Some(Is::Account)),
         ("openai", Some("desk"), Some("desk"), None),
     ] {
         let case = format!("{adapter} {saved:?} {signed_in:?}");
@@ -500,7 +500,7 @@ fn a_sign_in_to_another_account_is_saved_only_after_a_yes() {
             assert_eq!(error.wire_class(), Some("permanent"));
             let text = error.to_string();
             let names = match other {
-                Is::Organization | Is::Workspace => |account: &str| format!("team of {account}"),
+                Is::Organization => |account: &str| format!("team of {account}"),
                 _ => |account: &str| format!("{account}@example.com"),
             };
             for account in [saved, signed_in].into_iter().flatten() {
@@ -563,6 +563,31 @@ fn a_colleague_in_the_same_workspace_is_another_account() {
         }
         assert_eq!(store.get(id).unwrap().record_version, 2, "{case}");
     }
+}
+
+/// One person with a private and a company workspace has the same address in both.
+#[test]
+fn another_workspace_of_the_same_person_is_another_account() {
+    let login_to = |workspace: &str| {
+        let mut record = login_as("openai", Some(workspace));
+        record.identity.person_id = Some("anna".into());
+        record.identity.email = Some("anna@example.com".into());
+        record.identity.org_name = None;
+        record
+    };
+    let (_root, store) = rig("account-workspace", 93);
+    let id = "chatgpt:openai";
+    store
+        .create_audited(id, &login_to("company"), login())
+        .unwrap();
+    let error =
+        sign_in_again(&store, id, &login_to("private"), AdminAuditOp::Login, None).unwrap_err();
+    assert!(
+        error.to_string().starts_with(
+            "'chatgpt:openai' belongs to another workspace than the one you signed in for."
+        ),
+        "{error}"
+    );
 }
 
 /// The token of a login can say whose it is although the entry doesn't.

@@ -900,8 +900,9 @@ pub(super) fn cmd_import(global: &GlobalArgs, args: &[String]) -> Result<(), Cli
 
     // `--replace` overwrites an existing credential in any state (re-seal at version+1,
     // reset to active, keep the handle), for fixing a credential imported from the wrong
-    // source. Only a login of another account needs a yes first. Without it, import is CREATE-ONLY (an existing id is an
-    // error), so a fresh credential can never be silently clobbered.
+    // source. Only a login of another account needs a yes first. Without `--replace`,
+    // import is CREATE-ONLY (an existing id is an error), so a fresh credential can never
+    // be silently clobbered.
     if has_flag(args, "--replace") {
         commit_import_replacement(
             global,

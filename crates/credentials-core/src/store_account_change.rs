@@ -169,6 +169,10 @@ pub(super) fn account_change(
     let difference = match Account::of_record(credential_id, old) {
         None => AccountDifference::SavedUnknown,
         Some(saved) => match saved.compare(&new_account) {
+            // Workspaces rarely have a name. Two addresses say more than that they differ.
+            Compared::Other(AccountDifference::Workspace) if other_address(old, new) => {
+                AccountDifference::Account
+            }
             Compared::Other(difference) => difference,
             Compared::Same | Compared::Unsure => return None,
         },
@@ -184,6 +188,11 @@ pub(super) fn account_change(
         new: account_name(&new.identity, difference),
         imported,
     })
+}
+
+fn other_address(old: &VaultRecord, new: &VaultRecord) -> bool {
+    let (old, new) = (&old.identity.email, &new.identity.email);
+    old.is_some() && new.is_some() && old != new
 }
 
 impl AccountChange {
@@ -205,8 +214,8 @@ impl AccountChange {
             };
         }
         let kind = match self.difference {
-            AccountDifference::Organization => "organization ",
-            AccountDifference::Workspace => "workspace ",
+            AccountDifference::Organization => "the organization ",
+            AccountDifference::Workspace => "the workspace ",
             _ => "",
         };
         if let (Some(saved), Some(new)) = (&self.saved, &self.new) {
@@ -216,9 +225,8 @@ impl AccountChange {
                 } else {
                     ""
                 };
-                let the = if kind.is_empty() { "" } else { "the " };
                 return format!(
-                    "'{id}' belongs to {the}{kind}{saved}, but {}{same_workspace}.",
+                    "'{id}' belongs to {kind}{saved}, but {}{same_workspace}.",
                     signed_in(new)
                 );
             }

@@ -88,6 +88,11 @@ fn the_question_names_what_differs_and_never_an_id() {
              Both have the name Acme.",
         ),
         (
+            text(Workspace, Some("Acme"), None, false),
+            "'oauth:example' belongs to another workspace than the one you signed in for. The \
+             saved one belongs to the workspace Acme.",
+        ),
+        (
             text(Workspace, None, None, false),
             "'oauth:example' belongs to another workspace than the one you signed in for.",
         ),

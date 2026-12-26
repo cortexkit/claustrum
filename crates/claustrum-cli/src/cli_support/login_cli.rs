@@ -336,15 +336,33 @@ fn provider_logins<'a>(
 
 /// A provider's line in the picker, with what is already saved for it.
 fn picker_line(name: &str, logins: &[(&str, &str)]) -> String {
-    let badge = match logins {
-        [] => return name.to_owned(),
-        [(_, "active")] => "logged in",
-        [(_, "retired")] => "signed out",
-        [(_, "needs_reauth")] => "needs signing in again",
-        [_] => "can't be read",
-        more => return format!("{name}  ● {} accounts", more.len()),
-    };
-    format!("{name}  ● {badge}")
+    match logins {
+        [] => name.to_owned(),
+        [(_, state)] => format!("{name}  ● {}", login_state_text(state)),
+        more => format!("{name}  ● {} accounts", more.len()),
+    }
+}
+
+fn login_state_text(state: &str) -> &'static str {
+    match state {
+        "active" => "logged in",
+        "retired" => "signed out",
+        "needs_reauth" => "needs signing in again",
+        _ => "can't be read",
+    }
+}
+
+/// The choices for a provider with saved logins: another account first, then the
+/// replacement of each login in the order of `logins`.
+fn account_choices(default_id: &str, logins: &[(&str, &str)]) -> Vec<String> {
+    let mut choices = vec![format!(
+        "Add another account (a new labeled id like {default_id}:work)"
+    )];
+    choices.extend(logins.iter().map(|(id, state)| {
+        let state = login_state_text(state);
+        format!("Replace {id}  ● {state} (re-login; keeps its handles)")
+    }));
+    choices
 }
 
 pub(super) fn sign_in_warning_text(warning: &SignInWarning) -> String {
@@ -473,10 +491,7 @@ fn pick_login_interactively(
     }
     google_login::validate_client_flags(args, provider)?;
     let default_id = default_id.as_str();
-    let existing: Vec<&str> = provider_logins(&inventory, default_id)
-        .into_iter()
-        .map(|(id, _)| id)
-        .collect();
+    let existing = provider_logins(&inventory, default_id);
 
     if existing.is_empty() {
         // Carry the picked row's default id so the dispatch keys on the credential
@@ -492,16 +507,9 @@ fn pick_login_interactively(
     }
 
     // The account already exists: make the multi-account path a menu, not a flag.
-    let mut actions = vec![format!(
-        "Add another account (a new labeled id like {}:work)",
-        default_id
-    )];
-    for id in &existing {
-        actions.push(format!("Replace {id} (re-login; keeps its handles)"));
-    }
     let action = Select::with_theme(&theme)
         .with_prompt("This provider already has a credential")
-        .items(&actions)
+        .items(account_choices(default_id, &existing))
         .default(0)
         .interact()
         .map_err(|e| CliError::Usage(format!("interactive login cancelled: {e}")))?;
@@ -532,7 +540,7 @@ fn pick_login_interactively(
         })
     } else {
         Ok(InteractiveChoice {
-            id_override: Some(existing[action - 1].to_string()),
+            id_override: Some(existing[action - 1].0.to_string()),
             provider: provider.clone(),
             replace: true,
         })
@@ -1779,6 +1787,25 @@ mod login_regressions {
         assert_eq!(
             picker_line("Name", &[("apikey:zai", "corrupt")]),
             "Name  ● can't be read"
+        );
+        // With several accounts, each choice says how that account is.
+        assert_eq!(
+            account_choices("apikey:xai", &provider_logins(&inventory, "apikey:xai")),
+            [
+                "Add another account (a new labeled id like apikey:xai:work)",
+                "Replace apikey:xai  ● signed out (re-login; keeps its handles)",
+                "Replace apikey:xai:work  ● logged in (re-login; keeps its handles)",
+            ]
+        );
+        assert_eq!(
+            account_choices(
+                "apikey:xai",
+                &[("apikey:xai", "active"), ("apikey:xai:work", "needs_reauth")]
+            )[1..],
+            [
+                "Replace apikey:xai  ● logged in (re-login; keeps its handles)",
+                "Replace apikey:xai:work  ● needs signing in again (re-login; keeps its handles)",
+            ]
         );
     }
 

@@ -11,6 +11,7 @@ use crate::federation::{
 };
 use crate::secret::Secret;
 use crate::store::taxonomy_tests::{api_record, rig, sqlite};
+use crate::store::tests::EXPECTED_LATEST_SCHEMA;
 
 const HOME: &str = "fed-computer:0123456789abcdef0123456789abcdef";
 const OTHER: &str = "fed-computer:fedcba9876543210fedcba9876543210";
@@ -4155,7 +4156,7 @@ fn remote_record_source_readers_default_to_operator_at_schema_38() {
         store.store.with_conn(read_schema_version).unwrap(),
         newest_migration_version()
     );
-    assert_eq!(newest_migration_version(), 90);
+    assert_eq!(newest_migration_version(), EXPECTED_LATEST_SCHEMA);
     for record in &expected {
         assert_eq!(
             store.remote_record(&record.credential_id).unwrap().as_ref(),

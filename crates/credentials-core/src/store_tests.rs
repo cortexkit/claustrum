@@ -5854,6 +5854,10 @@ fn workspace_login_transaction_checks_newer_scope_grant_and_keeps_refresh_token(
     assert_eq!(store.read_audit(None).unwrap(), audit);
 }
 
+/// The newest migration step, written down once for every test of this store. It is not
+/// derived from the migration list: each new step must change it by hand.
+pub(super) const EXPECTED_LATEST_SCHEMA: u32 = 90;
+
 /// PINS THE LITERAL, deliberately, so adding a migration REDDENS rather than
 /// silently changing what this binary declares to the supervisor.
 ///
@@ -5865,7 +5869,7 @@ fn workspace_login_transaction_checks_newer_scope_grant_and_keeps_refresh_token(
 fn the_newest_migration_version_is_pinned_because_the_manifest_declares_it() {
     assert_eq!(
         newest_migration_version(),
-        90,
+        EXPECTED_LATEST_SCHEMA,
         "the newest migration changed. This value is DECLARED in the module manifest \
              as store_schema_version, so a supervisor comparing declared-against-actual \
              sees it. Update the literal, and note the manifest consequence."

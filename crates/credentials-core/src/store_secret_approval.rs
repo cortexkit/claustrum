@@ -159,23 +159,24 @@ pub(super) fn kept_reply(
     )
 }
 
-/// The latest expiry among the stored requests an envelope names, whichever table holds
-/// them. Read it before applying the envelope: a delete removes its own request row.
-fn latest_request_expiry(
+/// When the stored requests that an envelope names end, whichever table holds them. Read it
+/// before applying the envelope: a delete removes its own request row.
+pub(super) fn request_expiries(
     conn: &rusqlite::Connection,
     envelope: &ApprovalEnvelope,
-) -> rusqlite::Result<Option<i64>> {
+) -> rusqlite::Result<Vec<i64>> {
     let mut statement = conn.prepare(
-        "SELECT MAX(request_expires_at_ms) FROM (
-             SELECT request_expires_at_ms FROM secret_pending_requests WHERE request_id=?1
-             UNION ALL SELECT request_expires_at_ms FROM flow_entry_requests WHERE request_id=?1
-             UNION ALL SELECT request_expires_at_ms FROM secret_filed_requests WHERE request_id=?1)",
+        "SELECT request_expires_at_ms FROM secret_pending_requests WHERE request_id=?1
+         UNION ALL SELECT request_expires_at_ms FROM flow_entry_requests WHERE request_id=?1
+         UNION ALL SELECT request_expires_at_ms FROM secret_filed_requests WHERE request_id=?1",
     )?;
-    let mut latest = None;
+    let mut expiries = Vec::with_capacity(envelope.items.len());
     for item in &envelope.items {
-        latest = latest.max(statement.query_row([&item.request_id], |r| r.get(0))?);
+        for expiry in statement.query_map([&item.request_id], |r| r.get(0))? {
+            expiries.push(expiry?);
+        }
     }
-    Ok(latest)
+    Ok(expiries)
 }
 
 /// Below every shared permission while the fleet is paused. Approvals' contract gives these
@@ -441,7 +442,7 @@ impl EncryptedStore {
                 return Ok(Ok(reply));
             }
         }
-        let latest_request_expiry = latest_request_expiry(tx, &envelope)?;
+        let latest_request_expiry = request_expiries(tx, &envelope)?.into_iter().max();
         // Delete envelopes stay on the per-vault registered key and take no fleet checks. Only
         // a fleet vault's own commit chooses the fleet authority, in this transaction.
         let fleet = !delete && crate::store::fleet_records::secrets::permission_mode_is_fleet(tx)?;

@@ -4,6 +4,10 @@
 //! Projects; the dry run then reports what a start would prepare without writing, and
 //! the start prepares and commits the switch in one op. `admin.secret_switch_status`
 //! reads only the store, so it runs through the shared `apply` path instead.
+//!
+//! Each of the two asks up to four other modules, one after the other, under one deadline
+//! for all of them. The `ck auth` command that sent the op waits a few seconds longer than
+//! that for the reply. So it hears the outcome, and no start begins after it has given up.
 
 use std::{collections::BTreeSet, sync::Arc, time::Duration};
 
@@ -16,6 +20,7 @@ use credentials_core::{
     StoreOpError,
 };
 use serde_json::{json, Value};
+use tokio::time::Instant;
 
 use super::{refused, store_err, AdminOutcome, AdminSurface};
 use crate::{
@@ -239,20 +244,30 @@ impl AdminSurface {
         self.fleet_machine.clone()
     }
 
-    async fn switch_preflight(&self, confirmed: BTreeSet<String>) -> Preflight {
+    async fn switch_preflight(
+        &self,
+        confirmed: BTreeSet<String>,
+        deadline: Instant,
+    ) -> Preflight {
         let readiness = preflight::gather(preflight::Inputs {
             store: Arc::clone(self.engine.store()),
             outbound: self.home.outbound(),
             outgoing: &self.sync_outgoing,
             confirmed_readers: confirmed,
             budget: self.federation_budget,
+            deadline: Some(deadline),
         })
         .await;
         preflight::check(&readiness)
     }
 
-    async fn switch_heads(&self) -> Option<Vec<VerifiedHead>> {
-        live_heads(self.home.outbound()?, self.federation_budget).await
+    /// The live heads, or `None` when they can't be read before `deadline`.
+    async fn switch_heads(&self, deadline: Instant) -> Option<Vec<VerifiedHead>> {
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return None;
+        }
+        live_heads(self.home.outbound()?, left).await
     }
 
     /// Report what a start would do, writing nothing: the readiness checks' outcome,
@@ -260,7 +275,11 @@ impl AdminSurface {
     /// mode, and the inventory with each permission mapped or not and the card's rows.
     /// The report lists the first refusal a start would answer with; `ready` is true
     /// when there is none.
-    pub(super) async fn secret_switch_dry_run(&self, readers: Vec<String>) -> AdminOutcome {
+    pub(super) async fn secret_switch_dry_run(
+        &self,
+        readers: Vec<String>,
+        deadline: Instant,
+    ) -> AdminOutcome {
         let confirmed = match confirmed_readers(readers) {
             Ok(confirmed) => confirmed,
             Err(refusal) => return refusal,
@@ -283,7 +302,7 @@ impl AdminSurface {
             "permissions": null,
             "card": null,
         });
-        let refusal = match self.switch_preflight(confirmed).await {
+        let refusal = match self.switch_preflight(confirmed, deadline).await {
             Preflight::Complete { catch_up, peers } => {
                 report["switched"] = json!(true);
                 report["catch_up"] = json!(catch_up.as_str());
@@ -301,7 +320,7 @@ impl AdminSurface {
                 Some(preflight_refusal_json(&refusal))
             }
         };
-        let planned = match (self.switch_machine(), self.switch_heads().await) {
+        let planned = match (self.switch_machine(), self.switch_heads(deadline).await) {
             (None, _) => Err(json!({"code": "machine_id_unavailable"})),
             (_, None) => Err(json!({"code": "agent_heads_unavailable"})),
             (Some(machine), Some(heads)) => {
@@ -332,13 +351,18 @@ impl AdminSurface {
     /// `inventory_changed` commit discards its own run, and any other failed commit is
     /// followed by discarding the open run here. On success the mode is `fleet`, the old
     /// grant rows are retired, and the re-approval card waits for the Approvals pass,
-    /// which this op wakes but does not wait for.
-    pub(super) async fn secret_switch_start(&self, readers: Vec<String>) -> AdminOutcome {
+    /// which this op wakes but does not wait for. Nothing is prepared after `deadline`; what
+    /// began before it is finished.
+    pub(super) async fn secret_switch_start(
+        &self,
+        readers: Vec<String>,
+        deadline: Instant,
+    ) -> AdminOutcome {
         let confirmed = match confirmed_readers(readers) {
             Ok(confirmed) => confirmed,
             Err(refusal) => return refusal,
         };
-        match self.switch_preflight(confirmed).await {
+        match self.switch_preflight(confirmed, deadline).await {
             Preflight::Complete { .. } => {
                 return switch_refusal(&SecretSwitchRefusal::AlreadySwitched)
             }
@@ -348,16 +372,22 @@ impl AdminSurface {
         let Some(machine) = self.switch_machine() else {
             return refused("machine_id_unavailable", "permanent", None);
         };
-        let Some(heads) = self.switch_heads().await else {
-            return refused("agent_heads_unavailable", "transient", None);
+        let heads_unavailable = || refused("agent_heads_unavailable", "transient", None);
+        let Some(heads) = self.switch_heads(deadline).await else {
+            return heads_unavailable();
         };
         let store = Arc::clone(self.engine.store());
         let switched = tokio::task::spawn_blocking(move || {
+            // The list may have come at the last moment, or this task may have waited for a
+            // thread. Whoever asked could be gone by the time a start from now on ends.
+            if Instant::now() >= deadline {
+                return Ok(None);
+            }
             let guard = FleetRecordGuard::new(machine);
             let now = crate::secret_phone::wall_now_ms();
             let preparation = match guard.prepare_secret_switch(&store, now, &heads)? {
                 Ok(preparation) => preparation,
-                Err(refusal) => return Ok(Err(refusal)),
+                Err(refusal) => return Ok(Some(Err(refusal))),
             };
             let at = u64::try_from(now)
                 .map_err(|_| StoreOpError::Store("switch commit time is negative".into()))?;
@@ -368,12 +398,14 @@ impl AdminSurface {
             ) {
                 guard.discard_open_secret_switch_runs(&store, at)?;
             }
-            Ok(committed?.map(|step| (preparation, step)))
+            Ok(Some(committed?.map(|step| (preparation, step))))
         })
         .await;
         let (preparation, step) = match switched {
-            Ok(Ok(Ok(switched))) => switched,
-            Ok(Ok(Err(refusal))) => return switch_refusal(&refusal),
+            Ok(Ok(Some(Ok(switched)))) => switched,
+            Ok(Ok(Some(Err(refusal)))) => return switch_refusal(&refusal),
+            // A list too late to start with counts as none.
+            Ok(Ok(None)) => return heads_unavailable(),
             Ok(Err(error)) => return store_err(error),
             Err(_) => return store_err(StoreOpError::Store("secret switch task failed".into())),
         };

@@ -27,6 +27,20 @@ impl DesktopApprovalBatch {
     pub fn summary(&self) -> &str {
         &self.summary
     }
+
+    /// The first millisecond at which one of the answers is late, and with it all of them.
+    pub fn late_from_ms(&self) -> i64 {
+        self.plans
+            .iter()
+            .map(DesktopApproval::late_from_ms)
+            .min()
+            .unwrap_or_default()
+    }
+
+    /// The reply when an answer no longer counts by the time of the commit.
+    pub fn stale_reply() -> Value {
+        json!({"error":{"code":"approval_stale","class":"permanent"}})
+    }
 }
 
 #[derive(Eq, Hash, PartialEq)]
@@ -202,6 +216,10 @@ impl EncryptedStore {
                         }
                         Err(error) => return Ok(Err(error)),
                     };
+                    let late_from_ms = match late_from_ms(&read, item.op, &computer, item.bytes)? {
+                        Ok(late_from_ms) => late_from_ms,
+                        Err(error) => return Ok(Err(error)),
+                    };
                     names.push(name);
                     plans.push(DesktopApproval {
                         op: item.op,
@@ -211,6 +229,7 @@ impl EncryptedStore {
                         summary: text,
                         // Only automations and plugins ask in a batch, never a Fonso.
                         card: None,
+                        late_from_ms,
                     });
                 }
                 Ok(Ok(DesktopBatchCheck::Confirm(DesktopApprovalBatch {
@@ -264,8 +283,7 @@ impl EncryptedStore {
                 Ok(Ok(json!({"status":"approved","applied":batch.plans.len()})))
             })
             .map_err(|_| SecretError::StoreError)?;
-        Ok(applied
-            .unwrap_or_else(|()| json!({"error":{"code":"approval_stale","class":"permanent"}})))
+        Ok(applied.unwrap_or_else(|()| DesktopApprovalBatch::stale_reply()))
     }
 }
 

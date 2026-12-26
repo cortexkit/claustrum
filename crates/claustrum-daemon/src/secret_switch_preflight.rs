@@ -48,6 +48,7 @@ use credentials_core::{
     sync_seal::SecretsMode,
 };
 use serde_json::{json, Value};
+use tokio::time::Instant;
 
 use crate::federation::{
     self, management_surface,
@@ -654,6 +655,21 @@ pub(crate) struct Inputs<'a> {
     pub(crate) confirmed_readers: BTreeSet<String>,
     /// The time each outbound read may take.
     pub(crate) budget: Duration,
+    /// When all outbound reads together must have ended, for a caller somebody waits for.
+    pub(crate) deadline: Option<Instant>,
+}
+
+impl<'a> Inputs<'a> {
+    /// The client and the time for the next read, or `None` when there is nobody to ask or
+    /// no time left to ask in.
+    fn next_read(&self) -> Option<(&'a OutboundClient, Duration)> {
+        let left = self.deadline.map_or(self.budget, |deadline| {
+            deadline
+                .saturating_duration_since(Instant::now())
+                .min(self.budget)
+        });
+        self.outbound.filter(|_| !left.is_zero()).zip(Some(left))
+    }
 }
 
 /// Read every source once. Only reads: no store write and no filing.
@@ -668,9 +684,9 @@ pub(crate) async fn gather(inputs: Inputs<'_>) -> Readiness<'_> {
     .ok();
     let (local, sync) = local.unwrap_or_default();
     let read_at = wall_ms();
-    let catalog = match inputs.outbound {
-        Some(outbound) => outbound
-            .control_request(&json!({"op":"catalog.list"}), inputs.budget)
+    let catalog = match inputs.next_read() {
+        Some((outbound, budget)) => outbound
+            .control_request(&json!({"op":"catalog.list"}), budget)
             .await
             .ok(),
         None => None,
@@ -688,9 +704,11 @@ pub(crate) async fn gather(inputs: Inputs<'_>) -> Readiness<'_> {
         observed_at_ms: wall_ms(),
     });
     // Asked only when it can matter: an older Approvals does not know the method.
-    let apps = match (inputs.outbound, &approvals_capabilities) {
-        (Some(outbound), Some(declared)) if declared.value.contains(APP_FEATURES_CAPABILITY) => {
-            read_apps(outbound, inputs.budget).await
+    let apps = match (inputs.next_read(), &approvals_capabilities) {
+        (Some((outbound, budget)), Some(declared))
+            if declared.value.contains(APP_FEATURES_CAPABILITY) =>
+        {
+            read_apps(outbound, budget).await
         }
         _ => None,
     }
@@ -698,13 +716,18 @@ pub(crate) async fn gather(inputs: Inputs<'_>) -> Readiness<'_> {
         value,
         observed_at_ms: wall_ms(),
     });
-    let devices = federation::callosum_lookup(
-        inputs.outbound,
-        PAIRED_DEVICES_READ,
-        tokio::time::Instant::now() + inputs.budget,
-    )
-    .await
-    .ok()
+    let devices = match inputs.next_read() {
+        Some((outbound, budget)) => {
+            federation::callosum_lookup(
+                Some(outbound),
+                PAIRED_DEVICES_READ,
+                Instant::now() + budget,
+            )
+            .await
+            .ok()
+        }
+        None => None,
+    }
     .as_ref()
     .and_then(decode_paired_computers)
     .map(|value| Observed {

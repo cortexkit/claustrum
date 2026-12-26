@@ -836,6 +836,7 @@ async fn preflight_without_writes(
         outgoing,
         confirmed_readers: READERS.iter().map(|(id, _)| id.to_string()).collect(),
         budget: Duration::from_millis(50),
+        deadline: None,
     })
     .await;
     let outcome = check(&readiness);

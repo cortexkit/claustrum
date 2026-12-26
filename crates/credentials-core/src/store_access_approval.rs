@@ -100,6 +100,19 @@ impl ApprovalAuthority<'_> {
     }
 }
 
+/// When the stored request ends, or `None` without one.
+pub(super) fn access_request_expiry(
+    conn: &Connection,
+    request_id: &str,
+) -> rusqlite::Result<Option<i64>> {
+    conn.query_row(
+        "SELECT expires_at_ms FROM access_requests WHERE request_id = ?1",
+        [request_id],
+        |row| row.get(0),
+    )
+    .optional()
+}
+
 struct StoredRequest {
     state: String,
     live: bool,

@@ -23,6 +23,7 @@ use credentials_core::gateway::{
 };
 use credentials_core::google_login::{self as google_login, GoogleLoginProvider};
 use credentials_core::granted_scopes::{self, MoreAccess};
+use credentials_core::http::REQUEST_TIMEOUT;
 use credentials_core::oauth_login::{
     generate_pkce, generate_state, login_id_is_valid, Callback, LoginError,
 };
@@ -536,8 +537,17 @@ struct Live {
     abort: watch::Sender<()>,
     target: Target,
     input: Option<InputMode>,
-    deadline: Instant,
+    /// When the session ends as `expired`. `None` while a device session polls: the
+    /// provider's code ends that, and the poll itself keeps the time. The poll also
+    /// redeems an approval, which may go on after the code has ended.
+    deadline: Option<Instant>,
     listener: Option<TcpListener>,
+}
+
+impl Live {
+    fn expired(&self, now: Instant) -> bool {
+        self.deadline.is_some_and(|deadline| now >= deadline)
+    }
 }
 
 struct Browser {
@@ -748,7 +758,7 @@ impl Registry {
         key: &SessionKey,
         target: Target,
         input: InputMode,
-        deadline: Instant,
+        deadline: Option<Instant>,
         listener: Option<TcpListener>,
     ) -> Option<()> {
         let entry = self.entry(key)?;
@@ -803,7 +813,7 @@ impl Registry {
     fn cancel(&mut self, route: Route, id: &str, now: Instant) -> Result<(), Refusal> {
         let entry = self.owned(route, id)?;
         if let Phase::Live(live) = &entry.phase {
-            let reason = if now >= live.deadline {
+            let reason = if live.expired(now) {
                 "expired"
             } else {
                 "cancelled"
@@ -866,7 +876,7 @@ impl Registry {
             ..
         }) = self.entry(key)
         {
-            let event = if now >= live.deadline {
+            let event = if live.expired(now) {
                 failure("expired")
             } else {
                 event
@@ -887,7 +897,11 @@ impl Registry {
         let Phase::Live(live) = &mut entry.phase else {
             return Err(Refusal::SessionClosed);
         };
-        if now >= live.deadline {
+        // A device session, the only one without a time here, takes no input.
+        let Some(deadline) = live.deadline else {
+            return Err(Refusal::InvalidParams);
+        };
+        if now >= deadline {
             self.terminal(id, failure("expired"));
             return Err(Refusal::SessionClosed);
         }
@@ -923,9 +937,20 @@ impl Registry {
                 route,
             },
             abort: live.abort.subscribe(),
-            deadline: live.deadline,
+            deadline,
             input,
         })
+    }
+
+    /// The device was approved: give the work that is left until the commit its deadline.
+    fn device_approved(&mut self, key: &SessionKey, deadline: Instant) {
+        if let Some(Entry {
+            phase: Phase::Live(live),
+            ..
+        }) = self.entry(key)
+        {
+            live.deadline = Some(deadline);
+        }
     }
 
     fn claim_commit(&mut self, key: &SessionKey, now: Instant) -> Option<Target> {
@@ -933,7 +958,7 @@ impl Registry {
         let Phase::Live(live) = &entry.phase else {
             return None;
         };
-        if now >= live.deadline {
+        if live.expired(now) {
             self.terminal(&key.id, failure("expired"));
             return None;
         }
@@ -1594,7 +1619,7 @@ async fn start(
                     key,
                     target,
                     InputMode::Key(row, account),
-                    deadline,
+                    Some(deadline),
                     None,
                 )
             })
@@ -1731,7 +1756,6 @@ async fn start(
             if clock.now() >= deadline || authorization.verification_uri.trim().is_empty() {
                 return Err(Refusal::ProviderError);
             }
-            let deadline = authorization.deadline();
             let mut reply = json!({"session": key.id, "mode": "device", "url": authorization.verification_uri, "user_code": authorization.user_code});
             if let Some(url) = &authorization.verification_uri_complete {
                 reply["url_complete"] = json!(url);
@@ -1739,7 +1763,7 @@ async fn start(
             bind.while_live(&routes.0, || {
                 sessions
                     .registry()
-                    .publish(key, target, InputMode::Device, deadline, None)
+                    .publish(key, target, InputMode::Device, None, None)
             })
             .flatten()
             .ok_or(Refusal::Retired)?;
@@ -1886,7 +1910,7 @@ fn publish_browser(
             key,
             target,
             InputMode::Browser(Box::new(browser)),
-            deadline,
+            Some(deadline),
             listener,
         )
         .ok_or(Refusal::Retired)?;
@@ -1926,19 +1950,25 @@ async fn poll_device(
 ) {
     let (wire, kind) = provider;
     let clock = routes.3.clock();
-    let deadline = authorization.deadline();
+    let code_ends = authorization.deadline();
     let result = {
         let stopped = abort.clone();
         let aborted = || stopped.has_changed().is_err();
+        // The poll itself stops when the device code ends. No timer here may stop it
+        // then: an approval that came in time is redeemed with a time limit of its own,
+        // and dropping the poll would throw the approval away.
         tokio::select! {
             biased;
             _ = abort.changed() => return,
-            _ = clock.sleep_until(deadline) => Err(DeviceFlowError::Expired(credentials_core::device_flow::DeviceExpiry::Deadline)),
             result = authorization.poll(http.as_ref(), clock, &aborted) => result,
         }
     };
     match result {
         Ok(tokens) => {
+            // Some providers need one more request to turn the tokens into a login. It
+            // gets the time of one request even when the code ends meanwhile.
+            let deadline = code_ends.max(clock.now() + REQUEST_TIMEOUT);
+            routes.3.registry().device_approved(&key, deadline);
             complete_claimed(
                 routes,
                 admin,

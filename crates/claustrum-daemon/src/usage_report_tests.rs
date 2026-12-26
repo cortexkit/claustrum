@@ -1,5 +1,5 @@
 use super::federation_fixture_support::{
-    self as support, Held, Ledger, Reply, SharedCallosumStandIn,
+    self as support, Held, Ledger, Reply, Responder, SharedCallosumStandIn,
 };
 use super::*;
 use crate::usage_forwarder::{self, UsageForwarder};
@@ -465,18 +465,164 @@ fn usage_row(id: &str, reading: serde_json::Value) -> serde_json::Value {
 }
 
 #[test]
-fn usage_report_scoped_queue_holds_16_credentials_and_evicts_only_on_the_17th() {
+fn usage_report_scoped_queue_holds_256_credentials_and_evicts_only_on_the_257th() {
     let queue = UsageForwarder::default();
-    for id in 0..16 {
+    enqueue_credentials(&queue, 0..256);
+    assert_eq!(queue.pending().len(), 256);
+    assert_eq!(queue.metrics()["usageDroppedRows"], 0);
+    enqueue_credentials(&queue, 256..257);
+    assert_eq!(queue.pending().len(), 256);
+    assert_eq!(queue.pending()[0]["credentialId"], "credential-1");
+    assert_eq!(queue.pending()[255]["credentialId"], "credential-256");
+    assert_eq!(queue.metrics()["usageDroppedRows"], 1);
+}
+
+fn enqueue_credentials(queue: &UsageForwarder, ids: std::ops::Range<usize>) {
+    for id in ids {
         queue.enqueue(usage_row(&format!("credential-{id}"), json!({})));
     }
-    assert_eq!(queue.pending().len(), 16);
+}
+
+/// Insula, taking every reading.
+fn takes_everything() -> Reply {
+    Reply::Handler(Responder(Arc::new(|params: serde_json::Value| {
+        Box::pin(async move {
+            let rows = params["observations"].as_array().unwrap().len();
+            Reply::Ok(json!({"accepted":rows,"ignored":[]}))
+        })
+    })))
+}
+
+/// The credentials in each batch that insula received, in order.
+fn batches(stand_in: &SharedCallosumStandIn) -> Vec<Vec<String>> {
+    stand_in
+        .ledger()
+        .into_iter()
+        .filter_map(|entry| match entry {
+            Ledger::Request { target, params, .. } if target == "insula" => Some(
+                params["observations"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|row| row["credentialId"].as_str().unwrap().to_owned())
+                    .collect(),
+            ),
+            _ => None,
+        })
+        .collect()
+}
+
+fn credentials(ids: std::ops::Range<usize>) -> Vec<String> {
+    ids.map(|id| format!("credential-{id}")).collect()
+}
+
+/// Full batches go out without waiting for the cadence; the clock doesn't move here before
+/// the incomplete one.
+#[tokio::test(start_paused = true)]
+async fn usage_report_scoped_burst_of_84_logins_arrives_whole_in_batches_of_16() {
+    let root = support::temp_root("usage-burst");
+    let stand_in = SharedCallosumStandIn::start(&root).await;
+    stand_in.answer(support::TARGET_MODULE, "usage.observe", takes_everything());
+    let client = federation::OutboundClient::for_daemon(
+        stand_in.connection_file(),
+        "claustrum",
+        Some("usage-nonce"),
+    );
+    let queue = Arc::new(UsageForwarder::default());
+    let _guard = AbortOnDrop(Arc::clone(&queue).spawn(client));
+    enqueue_credentials(&queue, 0..15);
+    for _ in 0..8 {
+        tokio::task::yield_now().await;
+    }
+    assert_eq!(queue.pending().len(), 15, "one short of a batch still waits");
+
+    enqueue_credentials(&queue, 15..84);
+    support::wait_until(|| queue.metrics()["usageForwardedRows"] == 80).await;
+    assert_eq!(queue.pending().len(), 4);
+    tokio::time::advance(usage_forwarder::USAGE_FLUSH_INTERVAL).await;
+    support::wait_until(|| queue.metrics()["usageForwardedRows"] == 84).await;
+    assert_eq!(
+        batches(&stand_in),
+        [0..16, 16..32, 32..48, 48..64, 64..80, 80..84].map(credentials)
+    );
     assert_eq!(queue.metrics()["usageDroppedRows"], 0);
-    queue.enqueue(usage_row("credential-16", json!({})));
-    assert_eq!(queue.pending().len(), 16);
-    assert_eq!(queue.pending()[0]["credentialId"], "credential-1");
-    assert_eq!(queue.pending()[15]["credentialId"], "credential-16");
-    assert_eq!(queue.metrics()["usageDroppedRows"], 1);
+}
+
+/// An unreachable insula costs one batch per try. The readings behind it wait, newer ones
+/// replace them, and they all arrive when it is back.
+#[tokio::test(start_paused = true)]
+async fn usage_report_scoped_keeps_the_rest_of_the_queue_while_insula_is_away() {
+    let root = support::temp_root("usage-away");
+    let stand_in = SharedCallosumStandIn::start(&root).await;
+    let held = Held::new();
+    stand_in.answer(support::TARGET_MODULE, "usage.observe", Reply::Hold(held.clone()));
+    let client = federation::OutboundClient::for_daemon(
+        stand_in.connection_file(),
+        "claustrum",
+        Some("usage-nonce"),
+    );
+    let queue = Arc::new(UsageForwarder::default());
+    enqueue_credentials(&queue, 0..40);
+    let _guard = AbortOnDrop(Arc::clone(&queue).spawn(client));
+    support::wait_for_signal(held.arrived()).await;
+    tokio::time::advance(usage_forwarder::USAGE_DELIVERY_DEADLINE).await;
+    support::wait_until(|| queue.metrics()["usageDroppedRows"] == 16).await;
+    assert_eq!(queue.pending().len(), 24);
+
+    // More readings start no further try before the cadence does.
+    stand_in.answer(support::TARGET_MODULE, "usage.observe", takes_everything());
+    queue.enqueue(usage_row("credential-20", json!({"observedAtMs":2})));
+    for _ in 0..8 {
+        tokio::task::yield_now().await;
+    }
+    assert_eq!(batches(&stand_in).len(), 1);
+    assert_eq!(queue.metrics()["usageDroppedRows"], 17, "the replaced reading");
+
+    let left = usage_forwarder::USAGE_FLUSH_INTERVAL - usage_forwarder::USAGE_DELIVERY_DEADLINE;
+    tokio::time::advance(left).await;
+    support::wait_until(|| queue.metrics()["usageForwardedRows"] == 24).await;
+    let sent = batches(&stand_in);
+    assert_eq!(sent.iter().map(Vec::len).collect::<Vec<_>>(), [16, 16, 8]);
+    assert_eq!(sent[0], credentials(0..16));
+    let mut arrived = sent[1..].concat();
+    assert_eq!(arrived.pop().unwrap(), "credential-20", "the newest reading is last");
+    let mut expected = credentials(16..40);
+    expected.retain(|id| id != "credential-20");
+    assert_eq!(arrived, expected);
+    assert_eq!(queue.metrics()["usageDroppedRows"], 17);
+}
+
+#[test]
+fn usage_observe_counts_16_reasons_of_64_bytes_by_name_and_the_rest_together() {
+    let queue = UsageForwarder::default();
+    let ignore = |reason: &str| {
+        let reply = json!({"accepted":0,"ignored":[{"reason":reason}]});
+        assert!(queue.record_reply(1, usage_forwarder::decode_reply(reply).ok()));
+    };
+    let longest = "r".repeat(64);
+    ignore(&longest);
+    ignore(&format!("{longest}r"));
+    ignore("other");
+    for n in 0..15 {
+        ignore(&format!("reason-{n}"));
+    }
+    let reasons = queue.metrics()["usageIgnoredReasons"].clone();
+    assert_eq!(reasons.as_object().unwrap().len(), 17);
+    assert_eq!(reasons[&longest], 1);
+    assert_eq!(reasons["reason-14"], 1);
+    assert_eq!(reasons["other"], 2);
+
+    for n in 0..1_000 {
+        ignore(&format!("new-reason-{n}"));
+    }
+    ignore("reason-14");
+    let metrics = queue.metrics();
+    let reasons = metrics["usageIgnoredReasons"].as_object().unwrap();
+    assert_eq!(reasons.len(), 17);
+    assert_eq!(reasons["reason-14"], 2);
+    assert_eq!(reasons["other"], 1_002);
+    let total: u64 = reasons.values().map(|count| count.as_u64().unwrap()).sum();
+    assert_eq!(metrics["usageForwardedRows"], total);
 }
 
 #[tokio::test(start_paused = true)]

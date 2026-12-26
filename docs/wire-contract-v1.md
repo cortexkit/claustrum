@@ -2395,18 +2395,21 @@ Golden response:
 
 The vault adds `credentialId` from its checked id and
 `vouched: {principal: "enrolled:<name>" | "reserved:<module>", credentialId: <checked id>}`.
-It sends one `usage.observe` batch to insula about every five seconds over its outbound
-module-attested connection as `reserved:claustrum`. The pending queue holds at most 16
+It sends `usage.observe` batches of at most 16 rows to insula, one after the other, over its
+outbound module-attested connection as `reserved:claustrum`: a full batch at once, the rest
+about every five seconds. The pending queue holds at most 256
 credentials and coalesces each credential's readings: the greatest numeric
 `observedAtMs` wins, with the latest received winning a tie. If either timestamp is
 missing or non-numeric, the latest received wins and insula judges its validity. At
 capacity a new credential evicts the least recently received pending credential.
 
 Each batch gets one delivery attempt with a two-second deadline. No retries or disk
-storage are involved. Reports and credential reads never wait for insula. Health
+storage are involved. After a failed batch the next one waits for the five-second cadence,
+and the readings behind it stay in the queue. Reports and credential reads never wait for insula. Health
 metrics include `usageForwardedRows` (rows in batches with a complete insula reply,
 including ignored rows), `usageDroppedRows` (coalesced, evicted or failed-delivery rows),
-and `usageIgnoredReasons` (insula's ignored counts keyed by reason). Invalid or
+and `usageIgnoredReasons` (insula's ignored counts keyed by reason: the first 16 different
+reasons of at most 64 bytes each, and all others together as `other`). Invalid or
 incomplete replies count the whole batch as dropped. These counters are process-local.
 
 `usage_report_scoped_wire_contract_goldens_are_checked` checks the golden examples;
@@ -2942,7 +2945,9 @@ same body bytes, including after notices have been sent. Domain refusals do not 
 the transport `ERROR` lane. No account enumeration is disclosed by a refusal.
 
 There is one watch per route: opening another replaces it and ends the old
-correlation with `STREAM_END`. The daemon-wide cap is **64** open watches. Both
+correlation with `STREAM_END`. The daemon-wide cap is **512** open watches. The health
+metric `watchesRefusedForRoom` counts the opens refused at the cap since the start; the
+refused caller can't tell. Both
 `CANCEL` and route close stop the watch and free its slot, but route close is silent.
 For `CANCEL` on a live watch the vault sends one terminal `ERROR` on the same
 channel, route epoch and correlation, with body
@@ -9120,7 +9125,9 @@ vault cannot observe and the operator confirms, are `cingulate-grant-0.4.0`,
 `phone-secret-home-mode` and `desktop-secret-home-mode`.
 
 `dry_run` and `start` need the running vault: offline they refuse
-`federation_requires_daemon`. Both first run the readiness checks, in this
+`federation_requires_daemon`. All the modules that one of them asks share ten seconds; a
+module that has not answered by then counts as one that can't be read, and `start` begins
+nothing any more. Both first run the readiness checks, in this
 order; the first one that fails names the refusal:
 
 | Code | Detail in the dry run | Condition |
@@ -12724,7 +12731,10 @@ the deposit. After the claim the commit finishes; route close then prevents
 delivery and retention of its outcome, not the write.
 
 Live sessions other than device expire after five minutes. A device session
-uses the provider's `expires_in` (900 seconds when absent). Terminal entries
+uses the provider's `expires_in` (900 seconds when absent), which is the time to
+approve. An approval that came in time still gets up to 30 seconds per provider
+request to become a login, also when `expires_in` ends meanwhile. Too slow an answer
+to such a request ends the session as `provider_error`. Terminal entries
 keep only the outcome, not the port, slot or secrets. At most four are retained
 per route, oldest evicted first. Route close or rebind drops that route's
 entries. An evicted, never-issued or other-route id is `login_session_unknown`.
@@ -13082,7 +13092,10 @@ neither `kind` nor `operation`. The vault holds no SQLite transaction open while
 the person answers. Only `{"op":"operator.confirm","outcome":"confirmed"}`
 allows the vault to proceed. It rechecks admission and the requests in the
 shared approval transaction; for example, a request consumed or expired while
-waiting gets the normal refusal, with no writes. An exact single-envelope resend returns
+waiting gets the normal refusal, with no writes. The vault withdraws an unanswered
+question as soon as a yes would come too late: when one of the requests ends, or when the
+submitted envelope is more than 120 s old. The reply is then the same refusal that such a
+late yes gets. An exact single-envelope resend returns
 the stored reply without another prompt: for [`secret.approve`](#secretapprove) and the
 `secret.delete` commit as long as that section says, and for `access.approve` within
 the 120 s issue-time window.
@@ -13188,7 +13201,9 @@ On confirmation, the vault rechecks and applies the items in one write transacti
 If an item is no longer valid, `approval_stale` (permanent) rolls back the entire
 batch: no grants, request consumption, decisions (including `failed`), or audit
 rows are added. Otherwise all items apply with their normal audit rows and the
-reply is `{"status":"approved","applied":N}`.
+reply is `{"status":"approved","applied":N}`. An unanswered question is withdrawn, with the
+reply `approval_stale`, as soon as one item's request ends or its envelope is more than
+120 s old.
 
 Recorded handler replies in
 `crates/credentials-module/tests/vectors/desktop-confirm-v1/` use the

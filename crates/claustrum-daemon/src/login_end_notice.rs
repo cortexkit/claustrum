@@ -13,7 +13,6 @@ use sha2::{Digest, Sha256};
 use crate::federation::{management_surface, OutboundClient, OutboundError, RouteCall};
 
 /// The person's own choice of 25 November 2026: a year-long login needs no earlier notice.
-// THRESHOLD: how long before its end a Claude login gets its notice.
 const NOTICE_BEFORE_END_MS: i64 = 3 * 24 * 60 * 60 * 1000;
 const LOOK_INTERVAL: Duration = Duration::from_secs(60 * 60);
 /// An Agent Coordination that doesn't take notices from the vault yet learns it by an update.

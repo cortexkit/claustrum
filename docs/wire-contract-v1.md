@@ -10208,8 +10208,8 @@ deletion write one audit row; a signature's row (`approver_tap_signed`) holds th
 of `input`.
 
 Recorded calls:
-[`approver-tap-key-v1`](../crates/credentials-module/tests/fixtures/approver-tap-key-v1/).
-The SHA-256 of its `SHA256SUMS` is `247c33c14635d73d996e4df452c4c370936bf9278603fd51e9454fedf4ff74ef`.
+[`approver-tap-key-v1.1`](../crates/credentials-module/tests/fixtures/approver-tap-key-v1.1/).
+The SHA-256 of its `SHA256SUMS` is `453198d43068307fa236c7464af569a59c2b1c2e6e5248286c823fba3fd790d5`.
 
 ### Fleet record guard (`fleet-guard/v1`)
 

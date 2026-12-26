@@ -137,6 +137,8 @@ const APPROVER_TAP_KEY_SCHEMA_VERSION: u32 = 90;
 const BOT_CARD_DROPPED_REPOS_SCHEMA_VERSION: u32 = 91;
 /// The reference of a connection that an automation asks for after it has its key.
 const BOUND_CONNECT_REF_SCHEMA_VERSION: u32 = 92;
+/// Whether a yes for "once" or "for a day" also covers pressing a website's sign-in button.
+const SECRET_GRANT_SIGN_IN_SCHEMA_VERSION: u32 = 93;
 #[path = "store_this_computer_only.rs"]
 mod this_computer_only;
 pub(crate) use this_computer_only::ReviewedRow;

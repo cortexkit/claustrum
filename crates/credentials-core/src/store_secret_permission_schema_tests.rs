@@ -133,6 +133,11 @@ fn migration_77_preserves_legacy_grants_requests_and_bot_revokes() {
             rows(conn, "SELECT provenance FROM secret_grants")?,
             [vec![unproved]]
         );
+        // The person who gave the old grant was not asked about signing in.
+        assert_eq!(
+            rows(conn, "SELECT sign_in FROM secret_grants")?,
+            [vec![Value::Integer(0)]]
+        );
         Ok(())
     })
     .unwrap();
@@ -201,6 +206,9 @@ fn migration_77_pins_new_table_columns_and_retired_row_shapes() {
             }
             if with_provenance && table == "retired_flow_entry_grants" {
                 expected.push("bound_at_request");
+            }
+            if with_provenance && table == "retired_secret_grants" {
+                expected.push("sign_in");
             }
             let actual: Vec<String> = columns
                 .query_map([table], |row| row.get(0))?

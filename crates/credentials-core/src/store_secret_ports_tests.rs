@@ -274,6 +274,7 @@ fn with_fleet_permissions_ports_are_taken_only_if_the_record_can_sign_them() {
             agent_id: "agent-A",
             duration: AgentPermissionDuration::Hour,
             destination: &scope,
+            sign_in: false,
         };
         let signed = FleetRecordGuard::new(FP.into())
             .build_secret_permission(&"a".repeat(32), 1_700_000_000_000, vec![], input)

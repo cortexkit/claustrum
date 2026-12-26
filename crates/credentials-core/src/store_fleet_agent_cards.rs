@@ -9,11 +9,13 @@ use super::{phone, use_secret::Record};
 use crate::{
     agent_secret::{
         fleet_approval_statement, fleet_local_approval_statement, request_id, AskingScope,
-        LocalUse, SecretError, SecretUse, SecretUseRefusal, UseRefusalReason, UseTarget,
-        MAX_SECRET_PENDING_PER_SCOPE, MAX_SECRET_PENDING_TOTAL, SECRET_PENDING_LIFETIME_LIMIT_MS,
+        LocalUse, SecretError, SecretScope, SecretUse, SecretUseRefusal, UseRefusalReason,
+        UseTarget, MAX_SECRET_PENDING_PER_SCOPE, MAX_SECRET_PENDING_TOTAL,
+        SECRET_PENDING_LIFETIME_LIMIT_MS,
     },
     fleet_record_guard::{
-        AgentPermissionDuration, FleetRecordGuard, SecretPermissionInput, VerifiedAgentStamp,
+        AgentPermissionDuration, BuiltSecretPermission, FleetRecordGuard, SecretPermissionInput,
+        VerifiedAgentStamp,
     },
 };
 use base64::{prelude::BASE64_URL_SAFE_NO_PAD, Engine as _};
@@ -29,6 +31,8 @@ pub(in crate::store) use asks::CardAsks;
 #[path = "store_secret_card_cleanup.rs"]
 mod cleanup;
 pub(in crate::store) use cleanup::NEVER_CLEANED;
+#[path = "store_fleet_agent_card_sign_in.rs"]
+mod sign_in;
 
 #[cfg(test)]
 #[path = "store_fleet_ssh_card_tests.rs"]
@@ -141,6 +145,63 @@ pub(super) fn ssh_local_use(local: &LocalUse, name: &str, fingerprint: &str) -> 
     let mut members = local.members();
     members["key"] = json!({"credential_id":name,"fingerprint":fingerprint});
     members.to_string()
+}
+
+/// What the card of a head asks for. All its lasting choices sign the same action.
+struct HeadAsks<'a> {
+    fleet: &'a str,
+    agent_id: &'a str,
+    name: &'a str,
+    scope: &'a SecretScope,
+    /// Whether the card also offers a permission that covers the head's workers.
+    workers: bool,
+    sign_in: bool,
+}
+
+impl HeadAsks<'_> {
+    /// The unsigned record of each lasting choice, in the order of the card.
+    fn alternatives(
+        &self,
+        guard: &FleetRecordGuard,
+        now: i64,
+    ) -> Result<Vec<BuiltSecretPermission>, SecretError> {
+        [
+            AgentPermissionDuration::Hour,
+            AgentPermissionDuration::Permanent { workers: false },
+        ]
+        .into_iter()
+        .chain(
+            self.workers
+                .then_some(AgentPermissionDuration::Permanent { workers: true }),
+        )
+        .map(|duration| {
+            guard.build_secret_permission(
+                self.fleet,
+                now,
+                vec![],
+                SecretPermissionInput::Agent {
+                    name: self.name,
+                    agent_id: self.agent_id,
+                    duration,
+                    destination: self.scope,
+                    sign_in: self.sign_in,
+                },
+            )
+        })
+        .collect()
+    }
+}
+
+fn encoded_alternatives(alternatives: &[BuiltSecretPermission]) -> Value {
+    alternatives
+        .iter()
+        .map(|alternative| {
+            json!({
+                "record_b64url": BASE64_URL_SAFE_NO_PAD.encode(&alternative.record_bytes),
+                "payload_b64url": BASE64_URL_SAFE_NO_PAD.encode(&alternative.payload_bytes),
+            })
+        })
+        .collect()
 }
 
 /// Store the statement and all unsigned alternatives in the transaction that found no live grant.
@@ -283,32 +344,20 @@ pub(super) fn prepare(
         let CardSubject::Secret(secret) = &subject else {
             return Ok(Err(SecretError::InvalidParams.into()));
         };
-        let durations = [
-            AgentPermissionDuration::Hour,
-            AgentPermissionDuration::Permanent { workers: false },
-        ]
-        .into_iter()
-        .chain(
-            (call.coverage == "agent_and_workers")
-                .then_some(AgentPermissionDuration::Permanent { workers: true }),
-        );
-        for duration in durations {
-            let built = match guard.build_secret_permission(
-                &fleet,
-                now,
-                vec![],
-                SecretPermissionInput::Agent {
-                    name: &call.name,
-                    agent_id: head,
-                    duration,
-                    destination: &secret.scope,
-                },
-            ) {
-                Ok(built) => built,
-                Err(error) => return Ok(Err(error.into())),
-            };
+        let asks = HeadAsks {
+            fleet: &fleet,
+            agent_id: head,
+            name: &call.name,
+            scope: &secret.scope,
+            workers: call.coverage == "agent_and_workers",
+            sign_in: false,
+        };
+        alternatives = match asks.alternatives(guard, now) {
+            Ok(alternatives) => alternatives,
+            Err(error) => return Ok(Err(error.into())),
+        };
+        for built in &alternatives {
             expiry = expiry.min(built.deliver_until_ms);
-            alternatives.push(built);
         }
     }
     let statement = match subject.statement(&id, &member, call, expiry) {
@@ -343,10 +392,7 @@ pub(super) fn prepare(
             )?;
         }
         json!({"kind":"grant", "dedup_key":dedup_key, "grant":{
-            "alternatives": alternatives.iter().map(|alternative| json!({
-                "record_b64url":BASE64_URL_SAFE_NO_PAD.encode(&alternative.record_bytes),
-                "payload_b64url":BASE64_URL_SAFE_NO_PAD.encode(&alternative.payload_bytes),
-            })).collect::<Vec<_>>(),
+            "alternatives": encoded_alternatives(&alternatives),
             "local_choices":["once","session"], "local_statement_b64url":statement_b64url,
         }})
     } else {
@@ -469,11 +515,16 @@ impl EncryptedStore {
         }).map_err(store_error)
     }
 
+    /// Claim one attempt to send a card, and get the body to send. `sign_in` says that
+    /// Approvals and every app of the person can show a card whose yes also covers pressing a
+    /// website's sign-in button. It decides about a card for a saved login at its first
+    /// attempt. Every later attempt repeats the same bytes, whatever `sign_in` says then.
     pub fn claim_agent_card_filing(
         &self,
         id: &str,
         now: i64,
         feed_read: bool,
+        sign_in: bool,
     ) -> Result<Option<AgentCardAttempt>, SecretError> {
         self.fenced_write(|tx| {
             // A card saved before this computer was removed from the account isn't shown any
@@ -490,9 +541,14 @@ impl EncryptedStore {
                 params![id, now, feed_read, CURRENT_FLEET_SETTING, removed],
                 |r| Ok((r.get::<_,Vec<u8>>(0)?, r.get::<_,bool>(1)?)),
             ).optional()?;
-            let Some((bytes, retry)) = claimed else { return Ok(None); };
+            let Some((mut bytes, retry)) = claimed else { return Ok(None); };
             if !retry {
                 super::approval::record_counting_keys(tx, id)?;
+                if sign_in {
+                    if let Some(changed) = sign_in::ask_to_sign_in(self, tx, id, now)? {
+                        bytes = changed;
+                    }
+                }
             }
             let body = serde_json::from_slice(&bytes).map_err(|_| rusqlite_err("fleet card body corrupt"))?;
             Ok(Some(AgentCardAttempt { body, retry }))

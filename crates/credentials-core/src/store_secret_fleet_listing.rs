@@ -16,8 +16,8 @@ use crate::fleet_record_guard::{
     record_duration, InertSecretCopy, OwnSecretGrant,
 };
 use crate::store::fleet_records::{
-    CopyKey, FleetRecordTransaction, GrantStateReport, GrantStateReports, ReportedGrantState,
-    SecretCatchUpStatus,
+    secrets::grant_sign_in_column, CopyKey, FleetRecordTransaction, GrantStateReport,
+    GrantStateReports, ReportedGrantState, SecretCatchUpStatus,
 };
 
 /// What the fleet-mode Secrets page needs from the daemon. The default (neither) lists no
@@ -53,11 +53,12 @@ pub(super) fn fleet_list(
         _ => Vec::new(),
     };
     let mut secrets = secret_rows(tx)?;
-    let mut local = tx.prepare(
-        "SELECT grant_id, duration, expires_at_ms, last_use_ms, agent_id, local_use
+    let sign_in = grant_sign_in_column(tx)?;
+    let mut local = tx.prepare(&format!(
+        "SELECT grant_id, duration, expires_at_ms, last_use_ms, agent_id, local_use, {sign_in}
          FROM secret_grants WHERE secret_name = ?1 AND incarnation = ?2
-           AND asking_member_id = '' AND duration IN ('once', 'session')",
-    )?;
+           AND asking_member_id = '' AND duration IN ('once', 'session')"
+    ))?;
     for secret in &mut secrets {
         let name = secret["name"].as_str().expect("secret name").to_owned();
         let incarnation = secret["incarnation"]
@@ -126,13 +127,16 @@ fn own_grant(grant: &OwnSecretGrant) -> Option<Sorted> {
     if let Some(last_use_ms) = grant.last_use_ms {
         value["last_use_ms"] = json!(last_use_ms);
     }
+    if grant.sign_in {
+        value["sign_in"] = json!(true);
+    }
     Some(((grant.key.id.clone(), grant.key.digest.clone()), value))
 }
 
 /// A local `once` or `session` grant settled on this computer. It serves only here, so
 /// it is always `live` while it lasts, and it covers only the asking agent, never its
 /// workers. `agent_id` stays present (null) when the grant names no agent, as in the
-/// forwarded listing.
+/// forwarded listing. Column 6 is whether it also covers signing in to a website.
 fn local_grant(r: &rusqlite::Row<'_>) -> rusqlite::Result<Sorted> {
     let id: String = r.get(0)?;
     let mut value = json!({
@@ -148,13 +152,16 @@ fn local_grant(r: &rusqlite::Row<'_>) -> rusqlite::Result<Sorted> {
     if let Some(raw) = r.get::<_, Option<String>>(5)? {
         value["local_use"] = listing_local_use(&raw)?;
     }
+    if r.get(6)? {
+        value["sign_in"] = json!(true);
+    }
     Ok(((id, String::new()), value))
 }
 
 /// SSH keys with the local `once` or `session` signing grants settled here, by key.
 fn ssh_keys(tx: &rusqlite::Transaction<'_>) -> rusqlite::Result<Vec<Value>> {
     let mut stmt = tx.prepare(
-        "SELECT grant_id, duration, expires_at_ms, last_use_ms, agent_id, local_use,
+        "SELECT grant_id, duration, expires_at_ms, last_use_ms, agent_id, local_use, 0 + 0,
                 secret_name, incarnation
          FROM secret_grants WHERE secret_name GLOB 'signing:*' AND local_use IS NOT NULL
            AND asking_member_id = '' AND duration IN ('once', 'session')
@@ -169,8 +176,8 @@ fn ssh_keys(tx: &rusqlite::Transaction<'_>) -> rusqlite::Result<Vec<Value>> {
             .ok_or_else(|| rusqlite_err("missing SSH grant fingerprint"))?
             .to_owned();
         Ok((
-            r.get::<_, String>(6)?,
             r.get::<_, String>(7)?,
+            r.get::<_, String>(8)?,
             fingerprint,
             local_grant(r)?.1,
         ))
@@ -259,6 +266,9 @@ fn other_computers(copies: &[InertSecretCopy], page: FleetPageInputs<'_>, now: i
             }
             if let Some(methods) = &row.methods {
                 value["methods"] = json!(methods);
+            }
+            if row.sign_in {
+                value["sign_in"] = json!(true);
             }
             let entry = computers
                 .entry(member.clone())

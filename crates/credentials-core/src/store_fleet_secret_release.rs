@@ -239,7 +239,11 @@ impl EncryptedStore {
                         } else if grant_revoke_barrier::fleet_grant_is_gated(raw, self, &state.key)?
                         {
                             gated = true;
-                        } else if selected.is_none() {
+                        } else if selected.as_ref().is_none_or(|first: &FleetSecretUse| {
+                            // One that also covers signing in is enough, and the audit then
+                            // names the permission that really allowed it.
+                            state.signs_in() && !first.signs_in()
+                        }) {
                             selected = Some(state);
                         }
                     }
@@ -247,7 +251,19 @@ impl EncryptedStore {
                         for state in mismatched {
                             state.hold(&records)?;
                         }
-                        let reply = release(&record, now)
+                        if let (Some(asking), false, true) = (
+                            asking_scope,
+                            state.signs_in(),
+                            record.scope.is_site_login(),
+                        ) {
+                            let wanted = LocalGrants::ForADayWithSignIn;
+                            let local = self
+                                .release_fleet_local_grant(raw, call, asking, &record, wanted, now)?;
+                            if let Ok(Some(outcome)) = local {
+                                return Ok(Ok(FleetAgentUse::Released(outcome)));
+                            }
+                        }
+                        let reply = release_with_sign_in(&record, state.signs_in(), now)
                             .map_err(|_| rusqlite_err("secret release failed"))?;
                         self.commit_fleet_secret_release(
                             raw,
@@ -266,7 +282,14 @@ impl EncryptedStore {
                         let local = if fresh_card {
                             Ok(None)
                         } else {
-                            self.release_fleet_local_grant(raw, call, asking_scope, &record, now)?
+                            self.release_fleet_local_grant(
+                                raw,
+                                call,
+                                asking_scope,
+                                &record,
+                                LocalGrants::Any,
+                                now,
+                            )?
                         };
                         match local {
                             Ok(Some(outcome)) => {

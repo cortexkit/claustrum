@@ -300,6 +300,8 @@ fn fleet_agent_card_seed(f: &Fixture) {
     )).unwrap();
     f.stand
         .set_catalog_modules(fleet_agent_catalog(FLEET_AGENT_CARD_CAPABILITIES));
+    // The vault asks this for the card of a saved login, also at an older Approvals.
+    f.answer(APP_FEATURES, apps(&[("phone", &["secret-sign-in"])]));
     f.answer(ANSWERS, page(0, vec![]));
 }
 
@@ -515,14 +517,14 @@ fn fleet_agent_card_claim_lost_reply(f: &Fixture, now: i64) -> (String, Value) {
     let claim = f
         .rig
         .store
-        .claim_agent_card_filing(&id, now, false)
+        .claim_agent_card_filing(&id, now, false, false)
         .unwrap()
         .unwrap();
     assert!(!claim.retry);
     assert!(f
         .rig
         .store
-        .claim_agent_card_filing(&id, now, false)
+        .claim_agent_card_filing(&id, now, false, false)
         .unwrap()
         .is_none());
     (id, claim.body)

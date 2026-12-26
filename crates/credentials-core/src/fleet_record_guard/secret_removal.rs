@@ -10,7 +10,7 @@ use std::collections::BTreeSet;
 
 use super::{
     effect, fixed_ids, flow_bindings::applied_flow_rows, list_inert_secret_copies,
-    secret_delivery::PUBLISHED_ACTION, secret_preparation::is_checked_use,
+    secret_preparation::{action_survives, is_checked_use},
 };
 use crate::store::fleet_records::{AcceptedGrant, FleetRecordTransaction};
 
@@ -52,15 +52,7 @@ pub(super) fn live_own_grants(
         let rows: Vec<String> = grant
             .rows
             .iter()
-            .filter(|row| {
-                is_checked_use(row)
-                    && effect::includes_action(
-                        &actions,
-                        &grant.key.id,
-                        &row.row_key,
-                        &PUBLISHED_ACTION.id,
-                    )
-            })
+            .filter(|row| is_checked_use(row) && action_survives(&actions, &grant.key.id, row))
             .map(|row| row.row_key.clone())
             .collect();
         if !rows.is_empty() {

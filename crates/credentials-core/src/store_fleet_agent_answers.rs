@@ -8,11 +8,15 @@
 //! `secret.use` files a fresh card.
 
 use crate::agent_secret::{
-    verify_approval_signature, ApprovalEnvelope, AskingScope, LocalUse, SecretError, SecretUse,
-    RSA_APPROVAL_SIGNATURE_BYTES, SECRET_ISSUE_SKEW_LIMIT_MS, SECRET_PENDING_LIFETIME_LIMIT_MS,
+    statement_signs_in, verify_approval_signature, ApprovalEnvelope, AskingScope, LocalUse,
+    SecretError, SecretUse, RSA_APPROVAL_SIGNATURE_BYTES, SECRET_ISSUE_SKEW_LIMIT_MS,
+    SECRET_PENDING_LIFETIME_LIMIT_MS,
 };
 use crate::fleet_record_guard::MAX_CONTAINER_B64URL;
-use crate::store::{grant_install_ms, rusqlite_err, sha256_hex_of_bytes, sql_i64, EncryptedStore};
+use crate::store::{
+    fleet_records::secrets::grant_sign_in_present, grant_install_ms, rusqlite_err,
+    sha256_hex_of_bytes, sql_i64, EncryptedStore,
+};
 use base64::{prelude::BASE64_URL_SAFE_NO_PAD, Engine as _};
 use cortexkit_fleet_records::{self as records, KeyBook, Record};
 use rusqlite::{params, Connection, OptionalExtension, Transaction};
@@ -573,6 +577,13 @@ impl EncryptedStore {
                 card.filing_destination,
             ],
         )?;
+        // From the filed statement alone: it is what the person signed.
+        if statement_signs_in(&statement) && grant_sign_in_present(tx)? {
+            tx.execute(
+                "UPDATE secret_grants SET sign_in = 1 WHERE grant_id = ?1",
+                [&id],
+            )?;
+        }
         super::super::approval::envelope_audit(
             tx,
             &self.audit_key,

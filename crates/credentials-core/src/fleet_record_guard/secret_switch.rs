@@ -181,6 +181,7 @@ impl FleetRecordGuard {
                 agent_id,
                 duration: AgentPermissionDuration::Permanent { workers: *workers },
                 destination: scope,
+                sign_in: false,
             },
             SwitchPlan::FlowSecret {
                 name,

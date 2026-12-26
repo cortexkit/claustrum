@@ -10,6 +10,9 @@ use crate::secret_phone::APPROVAL_TEST_CLOCK_MS;
 use credentials_core::store::{ReleaseRequest, SealedRelease};
 use subc_protocol::Principal;
 
+#[path = "secret_sign_in_release_samples.rs"]
+mod sign_in_release_samples;
+
 const SAMPLES: &str = "tests/fixtures/secret-use-fleet-v1";
 const NOW: i64 = 1_766_000_000_000;
 /// How long a caller waits before it repeats its call.
@@ -303,7 +306,7 @@ async fn secret_use_fleet_samples_are_the_replies_of_the_vault() {
         approved_once("cerebellum", login.clone(), "site_login_approved_once").await,
         said_no("cerebellum", login, "site_login_declined").await,
     ];
-    pin(&with_fixed_request_ids(&samples));
+    pin(SAMPLES, &with_fixed_request_ids(&samples));
 }
 
 #[tokio::test]
@@ -467,12 +470,12 @@ async fn other_callers_and_forwarded_calls_learn_neither_the_card_nor_the_no() {
     unchanged(&story, 1);
 }
 
-fn pin(samples: &[Value]) {
+fn pin(set: &str, samples: &[Value]) {
     let dir = std::path::Path::new(concat!(
         env!("CARGO_MANIFEST_DIR"),
         "/../credentials-module"
     ))
-    .join(SAMPLES);
+    .join(set);
     let bytes = format!("{}\n", serde_json::to_string_pretty(samples).unwrap());
     let readme = std::fs::read(dir.join("README.md")).unwrap();
     let sums = format!(

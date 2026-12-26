@@ -2,14 +2,14 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use cingulate_grant::{Decision, Holder, SubjectKind};
+use cingulate_grant::{Decision, Holder, Row, SubjectKind};
 use cortexkit_fleet_records::{self as records, Cancel, Computers, Kind, Record, Refusal, Signer};
 
 use super::{
     answer,
     delivery::{decode_grant_payload, Delivery},
     effect::fleet_gate,
-    secret_delivery::is_secret,
+    secret_delivery::{is_secret, signed_sign_in},
     Evaluation, Step,
 };
 use crate::store::{
@@ -180,17 +180,34 @@ pub struct InertSecretCopyRow {
     pub holder: Holder,
     /// The HTTP methods an API key's flow grant allows, as signed.
     pub methods: Option<Vec<String>>,
+    /// Whether the signed row also covers pressing the website's sign-in button.
+    pub sign_in: bool,
     pub removed: bool,
 }
 
-#[derive(Default)]
-struct Selectors {
-    whole_or_action_wide: bool,
-    row_keys: BTreeSet<String>,
+/// What one cancel takes from a grant: one row or, without a key, every row, and one action
+/// or, without an id, every action.
+#[derive(Eq, Ord, PartialEq, PartialOrd)]
+struct Selector {
+    row_key: Option<String>,
+    action_id: Option<String>,
+}
+
+impl Selector {
+    /// A secret's row has one action, so a cancel of that action takes the whole row.
+    fn covers(&self, row: &Row) -> bool {
+        self.row_key
+            .as_deref()
+            .is_none_or(|key| key == row.row_key())
+            && self
+                .action_id
+                .as_deref()
+                .is_none_or(|id| row.actions().iter().any(|action| action.id == id))
+    }
 }
 
 /// Selectors by grant id.
-type ByGrant = BTreeMap<String, Selectors>;
+type ByGrant = BTreeMap<String, BTreeSet<Selector>>;
 
 #[derive(Default)]
 struct Revocations {
@@ -200,14 +217,14 @@ struct Revocations {
 }
 
 impl Revocations {
-    fn removed(&self, target: &str, grant_id: &str, row_key: &str) -> bool {
+    fn removed(&self, target: &str, grant_id: &str, row: &Row) -> bool {
         [
             self.by_target.get(target).and_then(|g| g.get(grant_id)),
             self.fleet_wide.get(grant_id),
         ]
         .into_iter()
         .flatten()
-        .any(|s| s.whole_or_action_wide || s.row_keys.contains(row_key))
+        .any(|selectors| selectors.iter().any(|selector| selector.covers(row)))
     }
 }
 
@@ -219,14 +236,10 @@ fn select(grants: &mut ByGrant, cancels: Vec<Cancel>) {
             action_id,
         } = cancel
         {
-            if action_id.as_deref().is_none_or(|action| action == "use") {
-                let selectors = grants.entry(grant_id).or_default();
-                if let Some(row_key) = row_key {
-                    selectors.row_keys.insert(row_key);
-                } else {
-                    selectors.whole_or_action_wide = true;
-                }
-            }
+            grants
+                .entry(grant_id)
+                .or_default()
+                .insert(Selector { row_key, action_id });
         }
     }
 }
@@ -292,20 +305,14 @@ pub(crate) fn list_inert_secret_copies(
             let rows: Vec<_> = payload
                 .rows()
                 .iter()
-                .map(|row| {
-                    let row_key = row.row_key().to_owned();
-                    InertSecretCopyRow {
-                        removed: revocations.removed(
-                            &copy.target_computer_id,
-                            &copy.key.id,
-                            &row_key,
-                        ),
-                        row_key,
-                        subject_kind: row.subject().kind,
-                        subject_id: row.subject().id.clone(),
-                        holder: row.holder().clone(),
-                        methods: row.methods().map(<[String]>::to_vec),
-                    }
+                .map(|row| InertSecretCopyRow {
+                    removed: revocations.removed(&copy.target_computer_id, &copy.key.id, row),
+                    row_key: row.row_key().to_owned(),
+                    subject_kind: row.subject().kind,
+                    subject_id: row.subject().id.clone(),
+                    holder: row.holder().clone(),
+                    methods: row.methods().map(<[String]>::to_vec),
+                    sign_in: signed_sign_in(row),
                 })
                 .collect();
             Ok(InertSecretCopy {

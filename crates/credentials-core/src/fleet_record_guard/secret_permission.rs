@@ -8,7 +8,7 @@ use cingulate_grant::{
 use cortexkit_fleet_records::{fingerprint, Computers, Grant, Record};
 use serde_json::json;
 
-use super::{secret_delivery::PUBLISHED_ACTION, FleetRecordGuard};
+use super::{secret_delivery::SECRET_ACTIONS, FleetRecordGuard};
 use crate::agent_secret::{
     FlowIdentity, SecretError, SecretScope, FLOW_SECRET_PENDING_LIFETIME_LIMIT_MS,
 };
@@ -36,6 +36,8 @@ pub enum SecretPermissionInput<'a> {
         agent_id: &'a str,
         duration: AgentPermissionDuration,
         destination: &'a SecretScope,
+        /// Also cover pressing the website's sign-in button. Only a saved login takes this.
+        sign_in: bool,
     },
     FlowSecret {
         name: &'a str,
@@ -164,13 +166,21 @@ impl SecretPermissionInput<'_> {
         machine: &str,
         issued_at_ms: i64,
     ) -> Result<(RowInput, SecretDestination, Option<i64>), SecretError> {
+        let mut action = &SECRET_ACTIONS.only_use;
         let (holder, kind, id, destination, methods, expires_at_ms) = match self {
             Self::Agent {
                 name,
                 agent_id,
                 duration,
                 destination,
+                sign_in,
             } => {
+                if sign_in {
+                    if !destination.is_site_login() {
+                        return Err(SecretError::InvalidParams);
+                    }
+                    action = &SECRET_ACTIONS.sign_in;
+                }
                 let (workers, expires_at_ms) = match duration {
                     AgentPermissionDuration::Hour => (
                         false,
@@ -248,7 +258,7 @@ impl SecretPermissionInput<'_> {
                 destination: Some(destination.clone()),
             },
             resource: None,
-            actions: vec![PUBLISHED_ACTION.clone()],
+            actions: vec![action.clone()],
             groups: Vec::new(),
             methods,
         };
@@ -283,6 +293,7 @@ fn record_signs(rules: &serde_json::Value) -> bool {
         agent_id: "agent-example",
         duration: AgentPermissionDuration::Permanent { workers: false },
         destination: &scope,
+        sign_in: false,
     };
     input.into_row(&machine, 1).is_ok_and(|(row, _, _)| {
         let grant = GrantInput {

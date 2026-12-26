@@ -61,7 +61,7 @@ pub(crate) use off_target::list_inert_secret_copies;
 pub use off_target::{InertSecretCopy, InertSecretCopyRow};
 pub use record_sign::{sign_record, RecordSignRefusal, SignedRecord};
 pub use secret_agent_holder::VerifiedAgentStamp;
-pub(crate) use secret_delivery::is_secret_row;
+pub(crate) use secret_delivery::{is_secret_row, SECRET_ACTIONS};
 pub(crate) use secret_listing::{
     listed_holder, listed_payload_holder, own_secret_grants, record_duration, OwnGrantState,
     OwnSecretGrant,
@@ -141,6 +141,7 @@ struct Evaluation<'a> {
     now: u64,
     keys: Option<&'a dyn KeyBook>,
     vocabulary: &'a Vocabulary,
+    /// The published action `use`. A test can put another one in its place.
     secret_action: &'a cingulate_grant::Action,
     secret_catalog: claustrum_providers::catalog::ProviderCatalog<'a>,
 }
@@ -354,7 +355,7 @@ impl FleetRecordGuard {
         ) -> rusqlite::Result<Step<T>>,
     ) -> Result<Option<T>, StoreOpError> {
         let mut dispatch = self.lock()?;
-        let secret_action = &*secret_delivery::PUBLISHED_ACTION;
+        let secret_action = &secret_delivery::SECRET_ACTIONS.only_use;
         #[cfg(test)]
         let secret_action = self.secret_action.unwrap_or(secret_action);
         let step = store.with_fleet_record_transaction_at(now_ms, |tx, now| {

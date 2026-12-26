@@ -264,6 +264,29 @@ pub fn secret_row(holder: Holder, host: &str) -> RowInput {
     }
 }
 
+/// A Fonso's permission for the login `example-login` on `origins`.
+pub fn login_row(origins: &[&str], workers: bool, sign_in: bool) -> RowInput {
+    let holder = Holder::Agent {
+        agent_id: AGENT.into(),
+        workers: Some(workers),
+    };
+    let mut row = secret_row(holder, "");
+    let scope = login_scope(origins);
+    row.subject.id = "example-login".into();
+    row.subject.destination = Some(SecretDestination {
+        kind: SecretKind::SiteLogin,
+        r#use: scope.use_fields(),
+        machine_id: None,
+    });
+    let actions = crate::agent_policy::secret_vocabulary::load().unwrap();
+    row.actions = vec![if sign_in {
+        actions.sign_in
+    } else {
+        actions.only_use
+    }];
+    row
+}
+
 pub fn flow_holder() -> Holder {
     let flow = flow();
     Holder::Flow {
@@ -424,6 +447,17 @@ pub fn api_scope(host: &str) -> SecretScope {
     }
 }
 
+pub fn login_scope(origins: &[&str]) -> SecretScope {
+    match origins {
+        [origin] => SecretScope::SiteLogin {
+            origin: (*origin).into(),
+        },
+        origins => SecretScope::SiteLoginOrigins {
+            origins: origins.iter().map(|origin| (*origin).into()).collect(),
+        },
+    }
+}
+
 pub fn flow() -> FlowIdentity {
     FlowIdentity {
         flow_id: "daily-report".into(),
@@ -478,6 +512,17 @@ pub fn fleet_use_statement(n: u8, call: &SecretUse, scope: &SecretScope) -> Vec<
         &agent_secret::fleet_approval_statement(&id, MEMBER, INCARNATION, call, scope, EXPIRY)
             .unwrap(),
     )
+}
+
+/// The same for the login `example-login`, whose yes also covers signing in.
+pub fn sign_in_statement(n: u8, agent: &str, origins: &[&str]) -> Vec<u8> {
+    let call = SecretUse {
+        name: "example-login".into(),
+        ..web_call(Some(agent))
+    };
+    let statement = fleet_use_statement(n, &call, &login_scope(origins));
+    let statement = serde_json::from_slice(&statement).unwrap();
+    jcs(&agent_secret::statement_with_sign_in(statement).unwrap())
 }
 
 pub fn sudo() -> LocalUse {

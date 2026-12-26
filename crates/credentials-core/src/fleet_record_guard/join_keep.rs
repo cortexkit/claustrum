@@ -18,8 +18,8 @@ use super::{
     secret_switch::{
         card_request, MAX_SWITCH_CARD_PAYLOAD_BYTES, MAX_SWITCH_CARD_RECORDS, MAX_SWITCH_CARD_ROWS,
     },
-    FleetRecordGuard, FleetSecretUse, Vocabulary, DEFAULT_GITHUB_VOCABULARY,
-    SECRET_GRANT_DELIVER_WINDOW_MS,
+    AgentPermissionDuration, BuiltSecretPermission, FleetRecordGuard, FleetSecretUse,
+    SecretPermissionInput, Vocabulary, DEFAULT_GITHUB_VOCABULARY, SECRET_GRANT_DELIVER_WINDOW_MS,
 };
 use crate::store::{
     bot_grant_row,
@@ -310,11 +310,16 @@ impl FleetRecordGuard {
     /// Make the next card of a join, if one may be made now. `heads` are the Fonsos that
     /// Agents and Projects lists as live. Rows that don't fit any more leave the list, and
     /// rows that find no room stay for the next card. Returns whether there is a card.
+    ///
+    /// `sign_in` says that Approvals and every app of the person can show a permission that
+    /// also covers pressing a website's sign-in button. Without it, such a permission is
+    /// asked for like any other, and the browser asks again before it presses the button.
     pub fn make_join_card(
         &self,
         store: &EncryptedStore,
         now: i64,
         heads: &[VerifiedHead],
+        sign_in: bool,
     ) -> Result<bool, StoreOpError> {
         let now_unsigned =
             u64::try_from(now).map_err(|_| StoreOpError::Store("card time is negative".into()))?;
@@ -328,7 +333,7 @@ impl FleetRecordGuard {
                 if !tx.join_card_due(&fleet, signed(now)?)? {
                     return Ok(false);
                 }
-                let made = self.make_join_card_in(tx, &fleet, now, heads)?;
+                let made = self.make_join_card_in(tx, &fleet, now, heads, sign_in)?;
                 tx.sweep_join(signed(now)?)?;
                 Ok(made)
             },
@@ -341,6 +346,7 @@ impl FleetRecordGuard {
         fleet: &str,
         now: u64,
         heads: &[VerifiedHead],
+        sign_in: bool,
     ) -> rusqlite::Result<bool> {
         let heads: BTreeSet<&str> = heads.iter().map(|head| head.agent_id.as_str()).collect();
         let waiting = tx.waiting_join_rows()?;
@@ -402,7 +408,17 @@ impl FleetRecordGuard {
                 break;
             }
             let ends_at_ms = key.key.expires_at_ms.map(signed).transpose()?;
-            let built = match self.build_switch_record(fleet, signed(now)?, &key.plan, ends_at_ms) {
+            let issued_at_ms = signed(now)?;
+            let with_sign_in = if sign_in {
+                self.kept_with_sign_in(fleet, issued_at_ms, &key, ends_at_ms)
+            } else {
+                None
+            };
+            let built = match with_sign_in {
+                Some(built) => Ok(built),
+                None => self.build_switch_record(fleet, issued_at_ms, &key.plan, ends_at_ms),
+            };
+            let built = match built {
                 Ok(built) => built,
                 Err(_) => {
                     for row in &key.rows {
@@ -462,6 +478,40 @@ impl FleetRecordGuard {
             }
         }
         Ok(true)
+    }
+
+    /// The record that asks to keep a permission together with signing in, or `None` for one
+    /// that doesn't cover signing in. A permission that covers only the use of its secret is
+    /// never asked for with more than that.
+    fn kept_with_sign_in(
+        &self,
+        fleet: &str,
+        now: i64,
+        ask: &KeyAsk,
+        ends_at_ms: Option<i64>,
+    ) -> Option<BuiltSecretPermission> {
+        let SwitchPlan::Agent {
+            name,
+            agent_id,
+            workers,
+            scope,
+            ..
+        } = &ask.plan
+        else {
+            return None;
+        };
+        if !ask.key.signs_in() {
+            return None;
+        }
+        let input = SecretPermissionInput::Agent {
+            name,
+            agent_id,
+            duration: AgentPermissionDuration::Permanent { workers: *workers },
+            destination: scope,
+            sign_in: true,
+        };
+        self.build_kept_secret_permission(fleet, now, ends_at_ms, input)
+            .ok()
     }
 
     fn bot_fits(
@@ -887,12 +937,14 @@ fn coverage(key: &FleetSecretUse) -> (bool, u64) {
 }
 
 /// One ask for each agent and key, the one that allows the most, and one for each entry of
-/// an automation, its newest version. Rows that the chosen one covers go with it.
+/// an automation, its newest version. Rows that the chosen one covers go with it. Between two
+/// that last equally long, the one that also covers signing in is chosen.
 fn best_of_each(mut asks: Vec<KeyAsk>) -> Vec<KeyAsk> {
     let version = |ask: &KeyAsk| ask.key.row.holder["version"].as_u64().unwrap_or_default();
     asks.sort_by(|a, b| {
         coverage(&b.key)
             .cmp(&coverage(&a.key))
+            .then_with(|| b.key.signs_in().cmp(&a.key.signs_in()))
             .then_with(|| version(b).cmp(&version(a)))
     });
     let mut kept: Vec<KeyAsk> = Vec::new();

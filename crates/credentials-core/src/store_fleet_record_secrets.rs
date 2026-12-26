@@ -11,7 +11,9 @@ use crate::fleet_record_guard::{
     secret_permission::secret_destination, signed_scope, BuiltSecretPermission,
 };
 use crate::store::flow_entries::{EntryPin, FlowProvider};
-use crate::store::{read_schema_version, SECRET_PERMISSION_SCHEMA_VERSION};
+use crate::store::{
+    read_schema_version, SECRET_GRANT_SIGN_IN_SCHEMA_VERSION, SECRET_PERMISSION_SCHEMA_VERSION,
+};
 
 /// Whether the store has the secret permission tables. A binary must still read,
 /// serve and remove on a store one migration behind; such a store holds no
@@ -21,6 +23,21 @@ pub(in crate::store) fn secret_permission_schema_present(
     conn: &Connection,
 ) -> rusqlite::Result<bool> {
     Ok(read_schema_version(conn)? >= SECRET_PERMISSION_SCHEMA_VERSION)
+}
+
+/// Whether the store records which local grants also cover signing in. On a store from before
+/// that, none does.
+pub(in crate::store) fn grant_sign_in_present(conn: &Connection) -> rusqlite::Result<bool> {
+    Ok(read_schema_version(conn)? >= SECRET_GRANT_SIGN_IN_SCHEMA_VERSION)
+}
+
+/// The SQL expression for a `secret_grants` row's mark that it covers signing in.
+pub(in crate::store) fn grant_sign_in_column(conn: &Connection) -> rusqlite::Result<&'static str> {
+    Ok(if grant_sign_in_present(conn)? {
+        "sign_in"
+    } else {
+        "0 + 0"
+    })
 }
 
 pub(in crate::store) fn invalidate_secret_incarnation(

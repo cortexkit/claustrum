@@ -256,6 +256,79 @@ fn approver_text_questions_for_every_kind() {
     assert!(asked.iter().all(|(_, text)| text.chars().count() <= 200));
 }
 
+/// The question names signing in, and first the websites, because those are what the person
+/// knows. A permission for the use of the login alone keeps its words.
+#[test]
+fn approver_text_says_when_a_yes_also_covers_signing_in() {
+    let rig = Rig::new("approver-sign-in");
+    let fp = rig.fingerprint.as_str();
+    let named = |text: &ApproverText| {
+        rig.read_named(text, NOW as u64, &|_| Some("Fern".into()))
+            .unwrap()
+            .question()
+            .to_owned()
+    };
+    let permission = |origins: &[&str], workers, sign_in, decision| {
+        let mut input = texts::grant_of(vec![texts::login_row(origins, workers, sign_in)]);
+        input.decision = decision;
+        texts::permission(fp, input)
+    };
+    let one = ["https://example.com"];
+    let two = ["https://a.example.com", "https://b.example.com"];
+    let answer = |origins: &[&str], duration| {
+        let statement = texts::sign_in_statement(1, AGENT, origins);
+        texts::secret_envelope(fp, vec![statement], "allow", duration)
+    };
+    for (text, question) in [
+        (
+            permission(&one, false, true, Decision::Use),
+            "Allow Fern (agent …4444) to sign in to https://example.com with the secret \
+             example-login until you remove it.",
+        ),
+        (
+            permission(&two, true, true, Decision::Use),
+            "Allow Fern (agent …4444) and its workers to sign in to https://a.example.com and \
+             https://b.example.com with the secret example-login until you remove it.",
+        ),
+        (
+            permission(&one, false, true, Decision::KeepExisting),
+            "Let Fern (agent …4444) keep signing in to https://example.com with the secret \
+             example-login until you remove it.",
+        ),
+        (
+            permission(&one, false, false, Decision::Use),
+            "Allow Fern (agent …4444) to use the secret example-login for https://example.com \
+             until you remove it.",
+        ),
+        (
+            answer(&one, "once"),
+            "Allow Fern (agent …4444) to sign in to https://example.com with the secret \
+             example-login once.",
+        ),
+        (
+            answer(&two, "session"),
+            "Allow Fern (agent …4444) to sign in to https://a.example.com and \
+             https://b.example.com with the secret example-login for a day.",
+        ),
+    ] {
+        assert_eq!(named(&text), question);
+    }
+
+    // No other decision has words for it, so the text isn't signed.
+    for decision in [Decision::Install, Decision::InstallAndUse] {
+        rig.refuses(
+            &permission(&one, false, true, decision),
+            "a decision without words for signing in",
+        );
+    }
+    // The member stands only with `true`.
+    let statement = texts::sign_in_statement(1, AGENT, &one);
+    let mut denied: Value = serde_json::from_slice(&statement).unwrap();
+    denied["sign_in"] = json!(false);
+    let denied = texts::secret_envelope(fp, vec![texts::jcs(&denied)], "allow", "once");
+    rig.refuses(&denied, "a statement that says false");
+}
+
 /// Every change of what is allowed gives another question.
 #[test]
 fn approver_text_questions_follow_the_holder_place_decision_and_duration() {

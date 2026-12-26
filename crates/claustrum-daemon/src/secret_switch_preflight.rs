@@ -75,7 +75,7 @@ const APP_FEATURES_CAPABILITY: &str = "consent-app-features/v1";
 
 /// What an app must read to show and answer a card that the vault files for a first use: a
 /// grant card for a secret, with alternatives and a signed local choice.
-const CARD_FEATURES: [&str; 4] = [
+pub(crate) const CARD_FEATURES: [&str; 4] = [
     "grant-card",
     "grant-card-secrets",
     "grant-card-alternatives",

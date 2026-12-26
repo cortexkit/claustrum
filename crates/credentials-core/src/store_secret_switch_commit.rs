@@ -19,7 +19,7 @@ use crate::store::{append_audit_tx, sha256_hex_of_bytes, sql_i64};
 const SECRET_GRANT_COLUMNS: &str = "grant_id, secret_name, incarnation, scope_owner, scope_kind,
     scope_ref, coverage, duration, expires_at_ms, granted_at_ms, envelope_sha256, agent_id,
     card_ref, first_released, last_use_ms, asking_member_id, local_use, session_epoch,
-    settlement_destination, provenance";
+    settlement_destination, provenance, sign_in";
 
 /// The columns `secret_flow_grants` and `retired_secret_flow_grants` share.
 const SECRET_FLOW_GRANT_COLUMNS: &str = "grant_id, secret_name, incarnation, flow_id,

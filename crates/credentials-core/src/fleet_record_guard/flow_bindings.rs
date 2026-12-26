@@ -7,8 +7,7 @@
 
 use super::{
     effect,
-    secret_delivery::PUBLISHED_ACTION,
-    secret_preparation::{is_checked_use, serves_on},
+    secret_preparation::{action_survives, is_checked_use, serves_on},
 };
 use crate::agent_secret::FlowIdentity;
 use crate::store::fleet_records::{
@@ -59,12 +58,7 @@ pub(crate) fn applied_flow_rows(
         for row in &grant.rows {
             if install_id.is_some_and(|install| row.holder["install_id"] != install)
                 || !is_checked_use(row)
-                || !effect::includes_action(
-                    &actions,
-                    &grant.key.id,
-                    &row.row_key,
-                    &PUBLISHED_ACTION.id,
-                )
+                || !action_survives(&actions, &grant.key.id, row)
             {
                 continue;
             }

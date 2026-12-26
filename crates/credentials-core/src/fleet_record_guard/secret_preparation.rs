@@ -1,15 +1,16 @@
 //! Persist the exact reviewed permission and recheck its local binding without granting use.
 
-use cingulate_grant::{Holder, SecretDestination};
+use cingulate_grant::{Action, Holder, SecretDestination};
 use claustrum_providers::catalog::{ProviderCatalog, PROVIDER_CATALOG};
-use cortexkit_fleet_records::Computers;
+use cortexkit_fleet_records::{Computers, EffectiveSet};
 use serde_json::Value;
 
 use super::{
+    effect,
     flow_bindings::{
         applied_flow_binding, other_binding_holds_selector, retire_stale_flow_preparations,
     },
-    secret_delivery::PUBLISHED_ACTION,
+    secret_delivery::SECRET_ACTIONS,
     FleetRecordGuard, VerifiedAgentStamp,
 };
 use crate::agent_secret::{self, FlowIdentity, SecretError, SecretFlowApproval, UseTarget};
@@ -191,6 +192,7 @@ impl FleetRecordGuard {
                         agent_id,
                         duration,
                         destination: &scope,
+                        sign_in: false,
                     },
                 ) {
                     Ok(record) => record,
@@ -462,13 +464,35 @@ pub(super) fn serves_on(grant: &AcceptedGrant, machine: &str, now: u64) -> bool 
         && matches!(&grant.computers, Computers::Listed(ids) if matches!(ids.as_slice(), [box_id] if box_id == machine))
 }
 
+/// Whether an accepted row lets its holder use its secret. Both published actions do.
 pub(super) fn is_checked_use(row: &GrantRow) -> bool {
     super::secret_delivery::is_secret_row(row)
-        && row.actions.iter().any(|a| {
-            a.checked
-                && a.id == PUBLISHED_ACTION.id
-                && a.definition_digest == PUBLISHED_ACTION.definition_digest
-                && a.label == PUBLISHED_ACTION.label
-                && a.effect == PUBLISHED_ACTION.effect.as_str()
-        })
+        && (has_checked(row, &SECRET_ACTIONS.only_use) || signs_in(row))
+}
+
+/// Whether an accepted row also lets its holder press the website's sign-in button without
+/// asking the person again.
+pub(crate) fn signs_in(row: &GrantRow) -> bool {
+    row.subject["kind"] == "secret"
+        && row.subject["destination"]["kind"] == "site_login"
+        && row.holder["kind"] == "agent"
+        && has_checked(row, &SECRET_ACTIONS.sign_in)
+}
+
+fn has_checked(row: &GrantRow, published: &Action) -> bool {
+    row.actions.iter().any(|a| {
+        a.checked
+            && a.id == published.id
+            && a.definition_digest == published.definition_digest
+            && a.label == published.label
+            && a.effect == published.effect.as_str()
+    })
+}
+
+/// Whether the row's action is still among `actions`, which are left after replacements and
+/// removals. A row of a secret has one action, and either kind counts the same here.
+pub(super) fn action_survives(actions: &EffectiveSet, grant: &str, row: &GrantRow) -> bool {
+    row.actions
+        .iter()
+        .any(|action| effect::includes_action(actions, grant, &row.row_key, &action.id))
 }

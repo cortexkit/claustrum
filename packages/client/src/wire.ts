@@ -356,7 +356,7 @@ export class ClaustrumClient {
   readonly #identity: BindIdentity
   readonly #logger: (errorClass: string) => void
   #reconnecting: Promise<void> | null = null
-  /** Reconnects since the vault last answered on the current connection. */
+  /** Reconnects since the vault was last heard on the current connection. */
   #unprovenReconnects = 0
   #nextReconnectAt = 0
   #closed = false
@@ -462,9 +462,9 @@ export class ClaustrumClient {
     const { enrollmentToken } = options
     const opened: ScopedWatchOptions = enrollmentToken === undefined ? {} : { enrollmentToken }
     return openScopedWatch(client, this.#identity, onNotice, opened, {
-      readList: () => client.call(CLAUSTRUM_MODULE_ID, 'credential.list_scoped',
-        enrollmentToken === undefined ? {} : { enrollment_token: enrollmentToken },
-        { identity: this.#identity, consumerIdentity: null }),
+      readList: () => this.#send(client, 'credential.list_scoped',
+        enrollmentToken === undefined ? {} : { enrollment_token: enrollmentToken }),
+      heard: () => this.#heardFrom(client),
       decodeList: (reply) => decodeScopedInventory(reply, this.#logger),
       logUnknownClass: this.#logger,
     })
@@ -707,17 +707,23 @@ export class ClaustrumClient {
     this.#client.close()
   }
 
+  /**
+   * Whatever the vault sends, a refusal too, proves that this connection works, so the next
+   * loss is repaired at once. Something late from a replaced connection proves nothing.
+   */
+  #heardFrom(client: ClaustrumTransport): void {
+    if (client !== this.#client) return
+    this.#unprovenReconnects = 0
+    this.#nextReconnectAt = 0
+  }
+
+  /** Sends one request on this connection, never again on another. */
   async #send(client: ClaustrumTransport, method: string, params: unknown): Promise<unknown> {
     const response = await client.call(CLAUSTRUM_MODULE_ID, method, params, {
       identity: this.#identity,
       consumerIdentity: null,
     })
-    // Any answer, a refusal too, proves that this connection works, so the next loss is
-    // repaired at once. A late answer on a replaced connection proves nothing.
-    if (client === this.#client) {
-      this.#unprovenReconnects = 0
-      this.#nextReconnectAt = 0
-    }
+    this.#heardFrom(client)
     return response
   }
 
@@ -808,7 +814,7 @@ export class ClaustrumClient {
       previous.close()
     } finally {
       // Also after a successful connect: the service can accept connections while the vault
-      // behind it is still away. Only an answer in `#send` ends the pause early.
+      // behind it is still away. Only `#heardFrom` ends the pause early.
       this.#nextReconnectAt = Date.now() + Math.min(
         FIRST_RECONNECT_PAUSE_MS * 2 ** this.#unprovenReconnects,
         MAX_RECONNECT_PAUSE_MS,

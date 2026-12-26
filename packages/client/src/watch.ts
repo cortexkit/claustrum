@@ -106,6 +106,8 @@ type WatchHost = {
   readList: () => Promise<unknown>
   /** Throws for a reply that isn't a listing. */
   decodeList: (reply: unknown) => unknown
+  /** The vault sent a notice or a final reply, so the connection of this watch works. */
+  heard: () => void
   logUnknownClass: (errorClass: string) => void
 }
 
@@ -157,6 +159,7 @@ export function openScopedWatch(
       if (settled) { await client.closeRoute(route); return }
       subscription = client.subscribe(route, request, (bytes) => {
         if (settled) return
+        host.heard()
         let notice: ScopedWatchNotice
         try { notice = decodeScopedWatchNotice(bytes) }
         catch { finish(new ScopedWatchError('invalid_notice')); return }
@@ -176,6 +179,7 @@ export function openScopedWatch(
         else await confirmWithList()
         return
       }
+      host.heard()
       const refusal = decodeRefusal(parseReply(end.body), host.logUnknownClass)
       if (refusal instanceof ScopedWatchError) finish(refusal)
       // Before the first notice, `not_found` doesn't tell a caller without permission from a

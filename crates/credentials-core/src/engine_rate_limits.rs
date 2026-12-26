@@ -59,7 +59,9 @@ impl RateLimits {
         retry_after_ms: Option<u64>,
     ) {
         let mut pauses = self.0.lock().unwrap_or_else(|p| p.into_inner());
-        pauses.retain(|_, pause| pause.covers(now_ms));
+        // Only what is over. Another login's pause can start later than `now_ms`, because
+        // its renewal read the clock after this one did and took the map first.
+        pauses.retain(|_, pause| now_ms < pause.until_ms);
         pauses.insert(
             credential_id.to_owned(),
             Pause {
@@ -70,13 +72,18 @@ impl RateLimits {
         );
     }
 
-    /// Whether a renewal of exactly `row` has to wait.
+    /// Whether a renewal of exactly `row` has to wait. A pause that is found ended is
+    /// forgotten, so a clock that is set back and then right again can't bring it back.
     pub(super) fn holds_back(&self, credential_id: &str, row: &RenewedRow, now_ms: i64) -> bool {
-        self.0
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .get(credential_id)
-            .is_some_and(|pause| pause.row == *row && pause.covers(now_ms))
+        let mut pauses = self.0.lock().unwrap_or_else(|p| p.into_inner());
+        let Some(pause) = pauses.get(credential_id).filter(|pause| pause.row == *row) else {
+            return false;
+        };
+        let held = pause.covers(now_ms);
+        if !held {
+            pauses.remove(credential_id);
+        }
+        held
     }
 }
 
@@ -260,9 +267,26 @@ mod tests {
             assert!(held(NOW), "{named:?}");
             assert!(held(NOW + lasts_ms - 1), "{named:?}");
             assert!(!held(NOW + lasts_ms), "{named:?}");
-            // The clock was set back after the pause began.
-            assert!(!held(NOW - 1), "{named:?}");
         }
+    }
+
+    #[test]
+    fn a_renewal_pause_that_a_clock_set_back_has_ended_does_not_come_back() {
+        let limits = RateLimits::default();
+        limits.pause(LOGIN, row("first", 3), NOW, None);
+        assert!(!limits.holds_back(LOGIN, &row("first", 3), NOW - 1));
+        assert!(!limits.holds_back(LOGIN, &row("first", 3), NOW));
+    }
+
+    /// Two logins are refused at almost the same time. The one that read the clock first
+    /// comes to the map last.
+    #[test]
+    fn a_renewal_pause_does_not_end_one_that_another_login_began_a_moment_later() {
+        let limits = RateLimits::default();
+        limits.pause("oauth:other", row("other", 1), NOW + 1, None);
+        limits.pause(LOGIN, row("first", 3), NOW, None);
+        assert!(limits.holds_back("oauth:other", &row("other", 1), NOW + 2));
+        assert!(limits.holds_back(LOGIN, &row("first", 3), NOW + 2));
     }
 
     #[test]

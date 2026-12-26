@@ -11146,9 +11146,12 @@ grant that first arrives later is refused, also if it was held for a while first
 - An arrival more than ten minutes before the signed `issued_at_ms` shows that the vault's
   clock was behind. It doesn't count, and the next look sets the time. A clock that was ahead
   never makes a late grant timely.
-- A delivery that the vault refused with `machine_id_unavailable` counts as the arrival. The
-  vault forgets it when the same bytes come again and are held or judged, or 30 days after
-  `deliver_until_ms`.
+- The CortexKit service supplies the computer id at registration, before delivery starts.
+  If a test service omits the id
+  (`machine_id_unavailable`), the vault keeps only the arrival time and a hash of the bytes.
+  Only those exact bytes can use that time on redelivery, and only while the record has no
+  final answer. The vault forgets the entry 30 days after `deliver_until_ms` if the bytes
+  never return. This is not a held record and cannot keep another delivery waiting.
 - A grant held by a vault from before schema 96 has no arrival time. It gets the time of the
   first look after the update.
 - Not a matter of the window, and unchanged: a removal, the permission's own end, a changed or

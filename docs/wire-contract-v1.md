@@ -2395,18 +2395,21 @@ Golden response:
 
 The vault adds `credentialId` from its checked id and
 `vouched: {principal: "enrolled:<name>" | "reserved:<module>", credentialId: <checked id>}`.
-It sends one `usage.observe` batch to insula about every five seconds over its outbound
-module-attested connection as `reserved:claustrum`. The pending queue holds at most 16
+It sends `usage.observe` batches of at most 16 rows to insula, one after the other, over its
+outbound module-attested connection as `reserved:claustrum`: a full batch at once, the rest
+about every five seconds. The pending queue holds at most 256
 credentials and coalesces each credential's readings: the greatest numeric
 `observedAtMs` wins, with the latest received winning a tie. If either timestamp is
 missing or non-numeric, the latest received wins and insula judges its validity. At
 capacity a new credential evicts the least recently received pending credential.
 
 Each batch gets one delivery attempt with a two-second deadline. No retries or disk
-storage are involved. Reports and credential reads never wait for insula. Health
+storage are involved. After a failed batch the next one waits for the five-second cadence,
+and the readings behind it stay in the queue. Reports and credential reads never wait for insula. Health
 metrics include `usageForwardedRows` (rows in batches with a complete insula reply,
 including ignored rows), `usageDroppedRows` (coalesced, evicted or failed-delivery rows),
-and `usageIgnoredReasons` (insula's ignored counts keyed by reason). Invalid or
+and `usageIgnoredReasons` (insula's ignored counts keyed by reason: the first 16 different
+reasons of at most 64 bytes each, and all others together as `other`). Invalid or
 incomplete replies count the whole batch as dropped. These counters are process-local.
 
 `usage_report_scoped_wire_contract_goldens_are_checked` checks the golden examples;

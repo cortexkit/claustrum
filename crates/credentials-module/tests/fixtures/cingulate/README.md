@@ -12,7 +12,7 @@ including the set's own `README.md`, so don't edit anything inside a folder.
 | `secret-rule-port-v1` | `test-vectors/secret-rule-port-v1`, tag `secret-rule-port-v1` | `4fd447fcbff75e9ac42d8dbf44315298dab7101432f5f159d00a81e028b58d8e` |
 | `vault-late-answers-v1` | `test-vectors/vault-late-answers-v1`, tag `vault-late-answers-v1` | `fdb65375895d945412c3a3a711ab3624bc5d0c9831aeca17e33d18addf004ead` |
 | `consent-app-features-v1` | `test-vectors/consent-app-features-v1`, tag `consent-app-features-v1.1` | `5e32e93fc7b34903858a9ac30141066c8e92c6ad2c4378b0fce4e9b7fdc43393` |
-| `secret-sign-in-v1` | `test-vectors/secret-sign-in-v1`, recorded for Approvals 0.87.0 and not tagged yet; the checksum pins it | `fcb22081a009aaf963c64827fd0d39547a103b49dec90cbee9a6de5eb7e51eea` |
+| `secret-sign-in-v1` | `test-vectors/secret-sign-in-v1`, tag `secret-sign-in-v1` | `fcb22081a009aaf963c64827fd0d39547a103b49dec90cbee9a6de5eb7e51eea` |
 
 `grant-card-batch-v2` and `flow-install-grants-v2` show a card that a device answered
 with one signature for all its permissions. The vault delivers their record containers in

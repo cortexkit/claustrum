@@ -2,7 +2,9 @@
 //! by the daemon and operator CLI. A file backend records its absolute path.
 
 use super::{
-    fsync_parent_dir, write_key_file, KeySource, MasterKeyError, RecoveryCustody, ResolverConfig,
+    choice::{unrecorded_source, Backends},
+    fsync_parent_dir, write_key_file, KeyId, KeySource, MasterKeyError, RecoveryCustody,
+    ResolverConfig,
 };
 use crate::store::AUDIT_KEY_SECRET_NAME;
 use rusqlite::{Connection, OpenFlags};
@@ -130,18 +132,39 @@ pub fn key_source_with_overrides(
     flag_path: Option<&Path>,
     env_path: Option<&Path>,
 ) -> Result<KeySource, MasterKeyError> {
-    key_source_for_platform(data_dir, flag_path, env_path, std::env::consts::OS)
+    key_source_with(
+        data_dir,
+        flag_path,
+        env_path,
+        std::env::consts::OS,
+        &KeySource::backend,
+    )
 }
 
-fn key_source_for_platform(
+fn key_source_with(
     data_dir: &Path,
     flag_path: Option<&Path>,
     env_path: Option<&Path>,
     platform: &str,
+    backends: Backends,
 ) -> Result<KeySource, MasterKeyError> {
-    select_source(data_dir, flag_path, env_path, platform, || {
-        store_was_keyed(data_dir)
+    select_source(data_dir, flag_path, env_path, platform, backends, || {
+        Ok(inspect_store(data_dir, sealed)?.flatten())
     })
+}
+
+/// A store whose records are sealed under some key.
+struct Sealed {
+    /// The key's id, unless the store can't tell it.
+    under: Option<KeyId>,
+}
+
+/// Bootstrap opens the database before provisioning a key. Only the sealed audit-key row
+/// proves that an unrecorded store was ever opened with a key.
+fn sealed(conn: &Connection) -> rusqlite::Result<Option<Sealed>> {
+    Ok(has_audit_key(conn)?.then(|| Sealed {
+        under: crate::usable::read_db_key_id_read_only(conn),
+    }))
 }
 
 fn select_source(
@@ -149,18 +172,16 @@ fn select_source(
     flag_path: Option<&Path>,
     env_path: Option<&Path>,
     platform: &str,
-    was_keyed: impl FnOnce() -> Result<bool, MasterKeyError>,
+    backends: Backends,
+    sealed: impl FnOnce() -> Result<Option<Sealed>, MasterKeyError>,
 ) -> Result<KeySource, MasterKeyError> {
     if let Some(source) = recorded_or_requested_source(data_dir, flag_path, env_path)? {
         return Ok(source);
     }
-    // Bootstrap opens the database before provisioning a key. Only the sealed
-    // audit-key row proves that an unrecorded store was ever opened with a key.
-    if was_keyed()? {
-        Ok(KeySource::Keychain)
-    } else {
-        Ok(super::native_source_for(platform))
-    }
+    Ok(match sealed()? {
+        Some(sealed) => unrecorded_source(data_dir, sealed.under, platform, backends),
+        None => super::native_source_for(platform),
+    })
 }
 
 pub(super) fn recorded_or_requested_source(
@@ -187,10 +208,6 @@ pub(super) fn recorded_or_requested_source(
         return Ok(Some(recorded));
     }
     Ok(requested)
-}
-
-fn store_was_keyed(data_dir: &Path) -> Result<bool, MasterKeyError> {
-    Ok(inspect_store(data_dir, has_audit_key)?.unwrap_or(false))
 }
 
 fn schema_has_object(conn: &Connection, name: &str) -> rusqlite::Result<bool> {
@@ -221,7 +238,7 @@ pub(super) enum StoreKeyState {
 }
 
 /// The id of the key that the store is sealed under. It stands there in plain text.
-pub(super) fn store_key_id(data_dir: &Path) -> Result<Option<crate::KeyId>, MasterKeyError> {
+pub(super) fn store_key_id(data_dir: &Path) -> Result<Option<KeyId>, MasterKeyError> {
     let id = inspect_store(data_dir, |conn| {
         Ok(crate::usable::read_db_key_id_read_only(conn))
     })?;
@@ -307,7 +324,8 @@ pub fn key_source_for_open_store(
         flag_path,
         env_path.as_deref(),
         std::env::consts::OS,
-        || has_audit_key(conn).map_err(|e| inspection_error(&data_dir.join("store.db"), &e)),
+        &KeySource::backend,
+        || sealed(conn).map_err(|e| inspection_error(&data_dir.join("store.db"), &e)),
     )
 }
 
@@ -447,8 +465,8 @@ mod tests {
     use super::*;
     use crate::key::MasterKey;
     use crate::resolver::{
-        bootstrap, resolve, resolve_for_db, resolve_for_startup, resolve_with_backend, KeySlot,
-        MasterKeyStore,
+        bootstrap, memory_stores::Stores, native_source_for, resolve, resolve_for_db,
+        resolve_for_startup, resolve_with_backend, KeySlot, MasterKeyStore,
     };
     use crate::store::EncryptedStore;
     use crate::test_support::open_ready_sqlite;
@@ -467,6 +485,19 @@ mod tests {
             },
         };
         (root, config)
+    }
+
+    /// The choice on a computer whose key stores are all empty.
+    fn key_source_for_platform(
+        data_dir: &Path,
+        flag_path: Option<&Path>,
+        env_path: Option<&Path>,
+        platform: &str,
+    ) -> Result<KeySource, MasterKeyError> {
+        let stores = Stores::new(&[]);
+        key_source_with(data_dir, flag_path, env_path, platform, &|source| {
+            stores.backend(source)
+        })
     }
 
     fn descriptor(data_dir: &Path) -> StorageDescriptor {
@@ -653,21 +684,15 @@ mod tests {
         }
     }
 
+    /// Only macOS has vaults from before the record. Elsewhere such a store came back from a
+    /// backup, which never has the record, so its key is in one of this system's own ways.
     #[test]
-    fn fresh_native_default_does_not_reinterpret_legacy_database() {
+    fn a_sealed_store_without_a_record_is_a_macs_only_on_macos() {
         let (_root, config) = fixture("native-default");
         write_keyed_store(&config.data_dir, MasterKey::from_bytes([7; 32]));
         for platform in ["macos", "linux", "windows"] {
             let source = key_source_for_platform(&config.data_dir, None, None, platform).unwrap();
-            assert_eq!(source, KeySource::Keychain);
-            let refusal = super::super::refuse_unsupported_bootstrap(&source, false, platform);
-            if platform == "macos" {
-                refusal.unwrap();
-            } else {
-                let error = refusal.unwrap_err();
-                assert!(matches!(error, MasterKeyError::KeySourceInvalid(_)));
-                assert_eq!(error.to_string(), "invalid key-source: this vault predates the key-source record; start it with --key-path <its key file> or CK_MASTER_KEY_PATH=<its key file> (no new key was generated)");
-            }
+            assert_eq!(source, native_source_for(platform));
             let KeySource::OperatorPath { path } = &config.source else {
                 unreachable!()
             };

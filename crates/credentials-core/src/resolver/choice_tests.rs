@@ -160,6 +160,39 @@ fn a_sealed_store_without_a_record_never_gets_a_new_key() {
     ));
 }
 
+/// `bootstrap` finds the key of a vault that came back from a backup, which has no record,
+/// and doesn't say that the key is gone.
+#[test]
+fn a_sealed_store_without_a_record_keeps_the_way_that_has_its_key() {
+    let root = TestTempDir::new("choice-restored");
+    let vault = root.join("vault");
+    fs::create_dir(&vault).unwrap();
+    seal(&vault, 1);
+    for (source, platform) in [
+        (KeySource::SecretService, "linux"),
+        (KeySource::SystemCredential, "linux"),
+        (KeySource::Password, "linux"),
+        (KeySource::CredentialManager, "windows"),
+    ] {
+        let stores = Stores::new(&[]);
+        stores.put(&source, &vault, KeySlot::Current, 1);
+        let choice = stores.choose(&vault, platform).unwrap();
+        assert_eq!(choice.source, Some(source));
+        assert!(choice.existing);
+    }
+    let locked = Stores::new(&[("password", Fails::Locked)]);
+    let choice = locked.choose(&vault, "linux").unwrap();
+    assert_eq!(choice.source, Some(KeySource::Password));
+    assert!(choice.existing);
+
+    // The keyring isn't open. That doesn't hide the way that has the key.
+    let shut = Stores::new(&[("secret-service", Fails::Load)]);
+    shut.put(&KeySource::SystemCredential, &vault, KeySlot::Next, 1);
+    let choice = shut.choose(&vault, "linux").unwrap();
+    assert_eq!(choice.source, Some(KeySource::SystemCredential));
+    assert!(!vault.join("key-source").exists());
+}
+
 #[test]
 fn a_setup_stopped_before_its_record_is_finished_by_the_next_one() {
     let root = TestTempDir::new("choice-unrecorded");

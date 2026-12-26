@@ -111,12 +111,27 @@ pub(super) fn choose(
         return Ok(found(source, existing));
     }
     if state != StoreKeyState::NeverKeyed {
-        // Without a record only a macOS vault from before the record can have its key here.
-        let source = KeySource::Keychain;
-        if platform == "macos" && has_key(backends(&source).as_ref(), data_dir)? {
-            return Ok(found(source, true));
-        }
-        return Err(sealed_elsewhere(data_dir, state));
+        let source = if native_source_for(platform) == KeySource::Keychain {
+            let source = KeySource::Keychain;
+            (platform == "macos" && has_key(backends(&source).as_ref(), data_dir)?)
+                .then_some(source)
+        } else if state == StoreKeyState::Unverified {
+            None
+        } else {
+            match unrecorded(
+                data_dir,
+                source_record::store_key_id(data_dir)?,
+                platform,
+                backends,
+            ) {
+                Unrecorded::Found(source) => Some(source),
+                Unrecorded::Locked => Some(KeySource::Password),
+                Unrecorded::Missing(_) => None,
+            }
+        };
+        return source
+            .map(|source| found(source, true))
+            .ok_or_else(|| sealed_elsewhere(data_dir, state));
     }
     let mut refused = Vec::new();
     for source in sources_for(platform) {
@@ -142,6 +157,75 @@ pub(super) fn choose(
     })
 }
 
+/// Where a sealed vault without a `key-source` record has its key.
+#[derive(Debug, PartialEq)]
+pub(super) enum Unrecorded {
+    /// The key is there and opens now.
+    Found(KeySource),
+    /// There is a file behind a password. Whose key is in it shows once somebody enters it.
+    Locked,
+    /// No key here opens the vault. The source is where it most likely was.
+    Missing(KeySource),
+}
+
+/// Look for the key of a sealed vault without a record in every way that this system has.
+/// A backup never has the record, so a vault that came back from one is such a vault. This
+/// only reads, and no way asks a person anything. It isn't for macOS, where such a vault is
+/// older than the record and has its key in the keychain, which could show a window.
+///
+/// Nothing is recorded here: the start records the source after it opened the key.
+pub(super) fn unrecorded(
+    data_dir: &Path,
+    key_id: Option<KeyId>,
+    platform: &str,
+    backends: Backends,
+) -> Unrecorded {
+    let mut sources = sources_for(platform);
+    if platform == "linux" {
+        sources.push(KeySource::Password);
+    }
+    let (mut locked, mut unopenable) = (false, false);
+    for source in sources {
+        let backend = backends(&source);
+        for slot in [KeySlot::Current, KeySlot::Next] {
+            match backend.load_slot(data_dir, slot) {
+                Ok(Some(key)) if Some(key.key_id()) == key_id => return Unrecorded::Found(source),
+                Err(MasterKeyError::PasswordNeeded) => locked = true,
+                // This way says so only of a key file that is there and doesn't open.
+                Err(MasterKeyError::NativeStoreUnavailable { .. })
+                    if source == KeySource::SystemCredential =>
+                {
+                    unopenable = true;
+                }
+                _ => {}
+            }
+        }
+    }
+    if locked {
+        Unrecorded::Locked
+    } else if unopenable {
+        Unrecorded::Missing(KeySource::SystemCredential)
+    } else {
+        Unrecorded::Missing(native_source_for(platform))
+    }
+}
+
+/// The source to use for a sealed vault without a record, also on macOS.
+pub(super) fn unrecorded_source(
+    data_dir: &Path,
+    key_id: Option<KeyId>,
+    platform: &str,
+    backends: Backends,
+) -> KeySource {
+    if native_source_for(platform) == KeySource::Keychain {
+        return KeySource::Keychain;
+    }
+    match unrecorded(data_dir, key_id, platform, backends) {
+        Unrecorded::Found(source) | Unrecorded::Missing(source) => source,
+        Unrecorded::Locked => KeySource::Password,
+    }
+}
+
 /// Where the vault keeps its key, and whether the key can be read now. `None` for a vault
 /// without one. Changes nothing.
 #[allow(clippy::type_complexity)]
@@ -153,9 +237,12 @@ pub fn key_status(
     let source =
         source_record::recorded_or_requested_source(data_dir, flag_path, env_path.as_deref())?;
     let key_id = source_record::store_key_id(data_dir)?;
-    // Only a macOS vault from before the record can be sealed without having one.
-    let Some(source) = source.or(key_id.map(|_| KeySource::Keychain)) else {
-        return Ok(None);
+    let source = match (source, key_id) {
+        (Some(source), _) => source,
+        (None, None) => return Ok(None),
+        (None, key_id) => {
+            unrecorded_source(data_dir, key_id, std::env::consts::OS, &KeySource::backend)
+        }
     };
     let config = ResolverConfig {
         data_dir: data_dir.into(),

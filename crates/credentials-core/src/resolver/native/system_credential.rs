@@ -5,7 +5,10 @@
 //! of the child, where other programs of the account could read it. The encrypted text
 //! goes into the key folder beside the vault, one file for each slot.
 
-use super::{super::key_folder::KeyFolder, *};
+use super::{
+    super::{key_folder::KeyFolder, MadeFor},
+    *,
+};
 use std::{
     io::{Read, Write},
     os::unix::process::CommandExt,
@@ -58,6 +61,14 @@ fn credential_name(dir: &Path, slot: KeySlot) -> Result<String, MasterKeyError> 
 
 fn file_name(slot: KeySlot) -> String {
     format!("{}.cred", KeychainCli::account_for(slot))
+}
+
+/// Whether the key file was made for the folder that the vault is in now.
+pub(in crate::resolver) fn made_for(dir: &Path) -> MadeFor {
+    let folder = KeyFolder::for_vault(dir);
+    folder.map_or(MadeFor::Unknown, |folder| {
+        folder.made_for(&file_name(KeySlot::Current))
+    })
 }
 
 impl SystemCredential {

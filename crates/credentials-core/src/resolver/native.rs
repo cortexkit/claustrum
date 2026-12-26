@@ -7,6 +7,8 @@
 
 #[cfg(any(windows, target_os = "linux", test))]
 use super::KeychainCli;
+#[cfg(not(target_os = "linux"))]
+use super::MadeFor;
 use super::{KeySlot, MasterKeyError, MasterKeyStore};
 use crate::key::MasterKey;
 use std::path::Path;
@@ -114,6 +116,14 @@ mod linux;
 mod system_credential;
 #[cfg(target_os = "linux")]
 pub use system_credential::SystemCredential;
+
+#[cfg(target_os = "linux")]
+pub(super) use system_credential::made_for as system_credential_made_for;
+
+#[cfg(not(target_os = "linux"))]
+pub(super) fn system_credential_made_for(_: &Path) -> MadeFor {
+    MadeFor::Unknown
+}
 
 /// A key file encrypted by systemd. Only a Linux build can use it.
 #[cfg(not(target_os = "linux"))]

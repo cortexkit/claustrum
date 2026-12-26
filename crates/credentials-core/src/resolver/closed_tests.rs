@@ -236,6 +236,120 @@ fn the_login_keychain_is_only_asked_whether_there_is_an_entry() {
     assert_eq!(closed(look(false)).source, KeySource::Keychain);
 }
 
+/// A backup never has the `key-source` record, so a vault that came back from one lacks it.
+#[test]
+fn a_restored_vault_without_a_record_finds_its_key_in_this_systems_ways() {
+    let restored = |tag: &str| {
+        let vault = Vault::new(tag);
+        seal(&vault.dir, OWN);
+        vault
+    };
+    for (source, platform) in [
+        (KeySource::CredentialManager, "windows"),
+        (KeySource::SecretService, "linux"),
+        (KeySource::SystemCredential, "linux"),
+        (KeySource::Password, "linux"),
+    ] {
+        let vault = restored(&format!("restored-{}", source.name()));
+        // Another vault's key is no key for this one, and no other way is ruled out by it.
+        let stores = Stores::new(&[]);
+        stores.put(&source, &vault.dir, KeySlot::Current, OTHER);
+        let before = vault.files();
+        let missing = closed(vault.look(&stores, platform));
+        assert_eq!(missing.metric(), "key_missing");
+        // Also behind an unfinished rotation.
+        stores.put(&source, &vault.dir, KeySlot::Next, OWN);
+        assert!(found(vault.look(&stores, platform)), "{source:?}");
+        assert_eq!(vault.files(), before, "a look changed a file");
+    }
+
+    let vault = restored("restored-locked");
+    let locked = [("secret-service", Fails::Load), ("password", Fails::Locked)];
+    match vault.look(&Stores::new(&locked), "linux").unwrap() {
+        StartLook::Closed(vault, MasterKeyError::PasswordNeeded) => {
+            assert_eq!(vault.metric(), "password_needed");
+            assert_eq!(vault.sentence(), LOCKED_SENTENCE);
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
+/// The folder of a Mac's vault, from a backup without the record or copied with it.
+#[test]
+fn a_macs_vault_on_another_system_leads_to_the_recovery_key() {
+    for (platform, shut) in [
+        ("linux", "secret-service"),
+        ("linux", "none"),
+        ("windows", "none"),
+    ] {
+        for copied_record in [false, true] {
+            let vault = Vault::new("from-a-mac");
+            seal(&vault.dir, OWN);
+            vault.hold(Holds::RecoveryKey);
+            if copied_record {
+                source_record::record_source(&vault.dir, &KeySource::Keychain).unwrap();
+            }
+            // An error of the keyring must not end the vault, or hide the way back.
+            let vault = closed(vault.look(&Stores::new(&[(shut, Fails::Load)]), platform));
+            assert_eq!(vault.metric(), "key_missing");
+            assert!(vault.sentence().ends_with("run `ck auth recover`."));
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_moved_folder_is_named_when_the_systems_key_file_does_not_open() {
+    use crate::resolver::SystemCredential;
+    let vault = Vault::sealed("moved", &KeySource::SystemCredential);
+    let program = vault.root.canonicalize().unwrap().join("systemd-creds");
+    let stand_in = "tests/fixtures/systemd-creds-stand-in.sh";
+    let stand_in = Path::new(env!("CARGO_MANIFEST_DIR")).join(stand_in);
+    std::os::unix::fs::symlink(stand_in, &program).unwrap();
+    let store = || SystemCredential::with_program(&program, std::time::Duration::from_secs(10));
+    let look = |dir: &Path| {
+        look(dir, None, None, "linux", &|source| match source {
+            KeySource::SystemCredential => Box::new(store()),
+            source => Stores::new(&[("secret-service", Fails::Load)]).backend(source),
+        })
+    };
+    let key = MasterKey::from_bytes([OWN; 32]);
+    store()
+        .store_slot(&vault.dir, KeySlot::Current, &key)
+        .unwrap();
+    assert!(found(look(&vault.dir)));
+    vault.hold(Holds::Credential);
+
+    let moved = vault.dir.with_file_name("moved");
+    fs::rename(&vault.dir, &moved).unwrap();
+    fs::rename(
+        vault.dir.with_file_name("vault-key"),
+        moved.with_file_name("moved-key"),
+    )
+    .unwrap();
+    // Without the record it says the same: the file that doesn't open is the vault's.
+    for recorded in [true, false] {
+        if !recorded {
+            fs::remove_file(moved.join("key-source")).unwrap();
+        }
+        let closed = closed(look(&moved));
+        assert_eq!(closed.metric(), "key_missing");
+        assert_eq!(
+            closed.sentence(),
+            format!(
+                "CortexKit's folder has moved: it was at {}. The key opens only there. Give the \
+                 folder its old path back (a mount, not a link).",
+                vault.dir.display()
+            )
+        );
+        assert_eq!(
+            closed.sentence_without_path(),
+            "CortexKit's folder has moved. The key opens only at its old path. Give the folder \
+             its old path back (a mount, not a link)."
+        );
+    }
+}
+
 #[test]
 fn a_vault_that_was_never_set_up_is_not_closed() {
     let fails = [
@@ -417,10 +531,14 @@ fn a_closed_vault_says_what_brings_its_key_back() {
     };
     let recover = "Bring it back with your recovery key: run `ck auth recover`.";
     let missing = "The vault's key can't be found on this computer";
-    let no_key = format!(
-        "{missing}, and this vault has no recovery key. Restore the key from a backup of this \
-         computer."
-    );
+    // It promises no command, because there is none for a vault that holds something.
+    let lost = |rest: &str| {
+        format!(
+            "{missing}, and this vault has no recovery key.{rest} Without the key, nothing in it \
+             can be opened."
+        )
+    };
+    let no_key = lost(" If a backup of this computer has the key, restore it.");
     for source in [KeySource::SecretService, KeySource::Password] {
         assert_eq!(
             sentence(&source, Holds::RecoveryKey),
@@ -436,13 +554,22 @@ fn a_closed_vault_says_what_brings_its_key_back() {
         );
     }
     let windows = KeySource::CredentialManager;
+    let reset = " Windows forgets it when somebody else resets your password.";
     assert_eq!(
         sentence(&windows, Holds::RecoveryKey),
-        format!("{missing}. Windows forgets it when somebody else resets your password. {recover}")
+        format!("{missing}.{reset} {recover}")
     );
-    assert_eq!(sentence(&windows, Holds::Credential), no_key);
+    assert_eq!(sentence(&windows, Holds::Credential), lost(reset));
     // An empty vault can't be replaced there while its module runs.
-    assert_eq!(sentence(&windows, Holds::Nothing), no_key);
+    assert_eq!(sentence(&windows, Holds::Nothing), lost(reset));
+
+    let system = KeySource::SystemCredential;
+    let firmware = " An update of this computer's firmware or of Secure Boot can do this.";
+    assert_eq!(
+        sentence(&system, Holds::RecoveryKey),
+        format!("{missing}.{firmware} {recover}")
+    );
+    assert_eq!(sentence(&system, Holds::Credential), lost(firmware));
 
     let file = Vault::new("words-file");
     seal(&file.dir, OWN);
@@ -480,6 +607,51 @@ fn a_closed_vault_says_what_brings_its_key_back() {
         "This computer's password store is locked or doesn't answer. Unlock it, then the vault \
          opens by itself."
     );
+}
+
+/// The service and the doctor drop a longer sentence.
+#[test]
+fn a_sentence_without_a_path_has_at_most_200_characters() {
+    let folder = PathBuf::from("/home/somebody/.local/share/cortexkit/claustrum");
+    for source in [
+        KeySource::Keychain,
+        KeySource::CredentialManager,
+        KeySource::SecretService,
+        KeySource::SystemCredential,
+        KeySource::Password,
+        KeySource::OperatorPath {
+            path: folder.clone(),
+        },
+    ] {
+        for state in [
+            ClosedState::PasswordNeeded,
+            ClosedState::KeyMissing,
+            ClosedState::KeyStoreUnavailable,
+        ] {
+            for (has_recovery_key, never_used, moved) in [
+                (false, false, false),
+                (false, true, false),
+                (true, false, false),
+                (false, false, true),
+                (true, false, true),
+            ] {
+                let vault = ClosedVault {
+                    state,
+                    source: source.clone(),
+                    has_recovery_key,
+                    never_used,
+                    made_for: if moved {
+                        MadeFor::Elsewhere(folder.clone())
+                    } else {
+                        MadeFor::Unknown
+                    },
+                };
+                let sentence = vault.sentence_without_path();
+                assert!(sentence.chars().count() <= 200, "{sentence}");
+                assert!(!sentence.contains("/home"), "{sentence}");
+            }
+        }
+    }
 }
 
 #[test]

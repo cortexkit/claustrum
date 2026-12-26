@@ -25,6 +25,8 @@ pub(super) enum Fails {
     LoadFor(PathBuf),
     OtherValue,
     Clear,
+    /// Every slot has a key that waits for its password.
+    Locked,
 }
 
 /// The source, the vault's folder, and whether it is the Next slot.
@@ -65,6 +67,7 @@ impl MasterKeyStore for Memory {
         match &self.fails {
             Fails::Load => Err(no()),
             Fails::LoadFor(folder) if folder == dir => Err(no()),
+            Fails::Locked => Err(MasterKeyError::PasswordNeeded),
             Fails::OtherValue => Ok(Some(MasterKey::from_bytes([0; 32]))),
             _ => {
                 let keys = self.stores.keys.borrow();

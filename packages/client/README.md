@@ -256,7 +256,9 @@ const outcome = await client.enrollPoll({ requestId, requestSecret })
 
 The persistence functions above are caller-provided. Re-proposing the same name
 with the same persisted secret/hash recovers the request id after a lost reply.
-Only `pending` means poll again; an approved outcome returns the token once, so
+Only `pending` means poll again. A person may take an hour to answer, and longer if the
+desktop asks a second time, so poll until the reply changes rather than for a fixed time.
+An approved outcome returns the token once, so
 persist it with `writeEnrollmentTokenFile` before using it. Never log the request
 secret or token.
 

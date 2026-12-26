@@ -14,7 +14,7 @@ use super::{append_audit_tx, rusqlite_err, ApplyAuthority, EncryptedStore, Store
 use crate::admin_ops::enrollment_approve_result;
 use crate::agent_secret::{verify_approval_signature, SecretError, SECRET_ISSUE_SKEW_LIMIT_MS};
 use crate::audit::{AuditOp, AuditRecord};
-use crate::enrollment::{is_lower_hex_32, ENROLLMENT_PENDING_TTL_MS};
+use crate::enrollment::{is_lower_hex_32, ENROLLMENT_COLLECT_MS};
 use crate::federation::is_lower_hex_sha256;
 use crate::gh_manifest::{sha256_hex, MAX_MANIFEST_JSON_INTEGER};
 use crate::AdminOpBody;
@@ -430,7 +430,7 @@ impl EncryptedStore {
                 // The CLI's `ck auth enroll approve` leaves the enrollment expiry unchanged.
                 tx.execute(
                     "UPDATE pending_enrollments SET expires_at_ms = MAX(expires_at_ms, ?2) WHERE request_id = ?1",
-                    params![request_id, decision.now.saturating_add(ENROLLMENT_PENDING_TTL_MS)],
+                    params![request_id, decision.now.saturating_add(ENROLLMENT_COLLECT_MS)],
                 )?;
                 Ok(Ok(enrollment_approve_result(
                     &enrollment_id,

@@ -14,12 +14,16 @@ use super::{
 };
 use crate::agent_secret::SecretError;
 use crate::audit::{AuditOp, AuditRecord};
-use crate::enrollment::{valid_enrollment_name, RequestedGrant, ENROLLMENT_PENDING_TTL_MS};
+use crate::enrollment::{
+    valid_enrollment_name, RequestedGrant, ENROLLMENT_CARD_LIMIT_MS, ENROLLMENT_PENDING_TTL_MS,
+};
 use crate::federation::{is_lower_hex_sha256, valid_member_id, SELF_MEMBER_SETTING};
 use crate::gh_manifest::sha256_hex;
 use crate::AdminOpBody;
 
 const MAX_ACCESS_REQUEST_AGE_MS: i64 = 60 * 60 * 1000;
+// A person can answer a card for its whole hour, so the plugin must still be asking then.
+const _: () = assert!(ENROLLMENT_PENDING_TTL_MS >= MAX_ACCESS_REQUEST_AGE_MS);
 const MAX_LIVE_ACCESS_REQUESTS: i64 = 16;
 const MIN_ACCESS_REQUEST_KEY_BYTES: usize = 16;
 const MAX_ACCESS_REQUEST_KEY_BYTES: usize = 64;
@@ -667,7 +671,7 @@ impl EncryptedStore {
             Err(error) => return Ok(Ok(AccessRequestOutcome::Reply(error.reply()))),
         };
         if let AccessTarget::Enroll { created_at_ms, .. } = &target {
-            if now >= created_at_ms.saturating_add(ENROLLMENT_PENDING_TTL_MS) {
+            if now >= created_at_ms.saturating_add(ENROLLMENT_CARD_LIMIT_MS) {
                 return Ok(Ok(refused("enrollment_hold_exhausted", "permanent")));
             }
         }
@@ -738,9 +742,12 @@ impl EncryptedStore {
                 expires_at_ms, decided_at_ms, reply_json, card_state],
         )?;
         if let Some(enrollment_request_id) = enrollment_request_id {
+            // The plugin's request outlives the card. If nobody answers the card, the
+            // desktop can ask again while the plugin goes on waiting.
+            let held_until_ms = expires_at_ms.saturating_add(ENROLLMENT_PENDING_TTL_MS);
             tx.execute(
                 "UPDATE pending_enrollments SET expires_at_ms = MAX(expires_at_ms, ?1) WHERE request_id = ?2",
-                params![expires_at_ms, enrollment_request_id],
+                params![held_until_ms, enrollment_request_id],
             )?;
         }
         append_audit_tx(

@@ -1,7 +1,7 @@
 use super::*;
 use crate::admin_ops::ADMIN_OP_SCHEMA_V2;
 use crate::agent_secret::SECRET_ISSUE_SKEW_LIMIT_MS;
-use crate::enrollment::{RequestedGrant, RequestedGrantSelector};
+use crate::enrollment::{RequestedGrant, RequestedGrantSelector, ENROLLMENT_PENDING_TTL_MS};
 use crate::federation::SELF_MEMBER_SETTING;
 use crate::store::store_agent_secrets::{
     DesktopApprovalCheck, DesktopApprovalOp, PhoneOperation, DESKTOP_CONFIRM_SETTING,
@@ -345,7 +345,7 @@ fn signed_phone_approval_applies_enrollment_and_grants_once_as_the_phone_actor()
     }
     assert_eq!(
         scalar::<i64>(&store, "SELECT expires_at_ms FROM pending_enrollments"),
-        request.expires_at_ms
+        request.expires_at_ms + ENROLLMENT_PENDING_TTL_MS
     );
     store.with_raw_conn(|conn| {
         let mut stmt = conn.prepare("SELECT op, actor FROM audit_log WHERE op IN ('access_approval', 'enroll.approve', 'grant_create') ORDER BY op")?;
@@ -456,6 +456,16 @@ fn confirmed_desktop_approval_without_phone_keys_extends_the_token_window() {
         panic!("a pending request must ask for confirmation");
     };
     assert_no_apply(&store);
+    // A card filed by an earlier vault kept the plugin's request open only for as long as
+    // the card, which would leave no time to collect the token now.
+    store
+        .with_raw_conn(|conn| {
+            conn.execute(
+                "UPDATE pending_enrollments SET expires_at_ms = ?1",
+                [request.expires_at_ms],
+            )
+        })
+        .unwrap();
     let actual = store.commit_desktop_approval(checked, || now).unwrap();
     assert_eq!(actual["state"], "approved");
     assert_recorded(
@@ -467,7 +477,7 @@ fn confirmed_desktop_approval_without_phone_keys_extends_the_token_window() {
         now,
         &actual,
     );
-    let extended = now + ENROLLMENT_PENDING_TTL_MS;
+    let extended = now + ENROLLMENT_COLLECT_MS;
     assert_eq!(
         scalar::<i64>(&store, "SELECT expires_at_ms FROM pending_enrollments"),
         extended

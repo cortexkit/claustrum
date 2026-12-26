@@ -7367,7 +7367,7 @@ fn assert_unknown_enrollment_approval(name: Option<&str>) {
         "{stderr}"
     );
     assert!(
-        stderr.contains("15 minutes after it is proposed"),
+        stderr.contains("60 minutes after it is proposed"),
         "{stderr}"
     );
     assert!(

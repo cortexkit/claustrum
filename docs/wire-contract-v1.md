@@ -526,8 +526,11 @@ The ceremony is `auth.enroll_propose` → operator approval → `auth.enroll_pol
    the first request's list and display name; it cannot widen or remove either.
 2. **Wait.** An operator approves with the master key (`ck auth enroll approve`),
    or the person approves from the Alfonso desktop with a signed approval (§ 20a).
-   A desktop approval moves the request's expiry to at least 15 minutes after the
-   approval, so keep polling until then.
+   A request waits one hour for an answer. Each card that the desktop files about it keeps
+   it waiting until one hour after the card ends, so the person can be asked again. The
+   last card can be filed 12 hours after the proposal. A desktop approval leaves at least
+   15 minutes to collect the token. Don't count these times yourself: keep polling for
+   as long as the reply is `pending`.
    `ck auth enroll list` shows the proposed display name. Approval admits a NAME and mints nothing — which is what stops a squatter who proposed
    a name it does not hold from collecting a token even if approval is granted by mistake.
 3. **Poll.** Send `request_secret` as the original 64 lowercase hex characters,
@@ -12309,9 +12312,10 @@ No Cingulate call is made while it is open.
      access only to a plugin name that has enrolled; a plugin still asking to
      enroll gets its access with its enrollment card (`grant_requested`).
      `admin.op` does not run this last check.
-5. **Hold window.** An enrollment request is accepted only before the pending
-   enrollment's original expiry (created plus 15 minutes). One kept pending past
-   that by an earlier request is `enrollment_hold_exhausted`; nothing is stored.
+5. **Hold window.** A card about a pending enrollment is accepted until 12 hours after the
+   plugin asked, also after an earlier card that nobody answered. A plugin that earlier
+   cards kept pending longer than that is `enrollment_hold_exhausted`; nothing is stored,
+   and the plugin has to ask again.
 6. **Already live.** A grant whose row already exists answers at once with the
    op's result and no card: `{"grant_created":false,"already_granted":true}`,
    plus `"declared_covers":true` when a module's declared grants cover it. The
@@ -12324,8 +12328,9 @@ No Cingulate call is made while it is open.
 
 The transaction stores the request (card unfiled), its statement and an
 `access_request` audit row with the actor `operator_app:alfonso-desktop`. For an
-enrollment it moves the pending enrollment's expiry to the request's expiry if
-that is later; it never shortens it. The plugin keeps polling `auth.enroll_poll`
+enrollment it moves the pending enrollment's expiry to one hour after the request's
+expiry if that is later; it never shortens it. After a card that ran out, the desktop can
+therefore ask again with a new key while the plugin waits. The plugin keeps polling `auth.enroll_poll`
 unchanged.
 
 After the commit the vault files the card. When the filing call succeeds the

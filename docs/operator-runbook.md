@@ -1935,7 +1935,8 @@ Limits to know:
   [desktop confirmation](#desktop-confirmation) switch. Without one, the desktop gets `no_approver` and nothing
   is stored.
 - A request stays open **one hour**. A decline in the app refuses it; an unanswered
-  one expires. At most 16 requests are pending at a time. Approving an enrollment
+  one expires, and the desktop can ask again: the plugin's own request waits one more hour
+  after each card. Twelve hours after the plugin asked, it has to ask anew. At most 16 requests are pending at a time. Approving an enrollment
   gives the plugin at least 15 minutes to collect its token.
 
 Every request writes an `access_request` audit row with the actor

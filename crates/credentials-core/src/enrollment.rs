@@ -13,7 +13,16 @@ use subtle::ConstantTimeEq;
 use crate::store::StoreOpError;
 
 pub const ENROLLMENT_LIVE_LIMIT: i64 = 16;
-pub const ENROLLMENT_PENDING_TTL_MS: i64 = 15 * 60 * 1_000;
+/// How long a plugin's request waits for an answer: after the plugin asked, and again after
+/// each approval card about it. It must be at least as long as a card stays open.
+pub const ENROLLMENT_PENDING_TTL_MS: i64 = 60 * 60 * 1_000;
+/// The time an approval on a card leaves the plugin at least to collect its token.
+pub const ENROLLMENT_COLLECT_MS: i64 = 15 * 60 * 1_000;
+/// THRESHOLD: how long after a plugin asked the desktop can still file a card about it.
+/// Cards keep a request open, and its name taken, for a plugin that may be gone. Collected
+/// requests are deleted a day after the plugin asked, so the last card has to end, and the
+/// plugin has to collect its token, well before that.
+pub const ENROLLMENT_CARD_LIMIT_MS: i64 = 12 * 60 * 60 * 1_000;
 /// THRESHOLD: how long after a plugin first collected its token the same request can
 /// still collect a replacement, for a plugin whose reply was lost on the way. Counted from
 /// the first collection only, so collecting again never extends it.

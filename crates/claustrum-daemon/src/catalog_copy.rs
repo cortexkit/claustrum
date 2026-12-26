@@ -1032,6 +1032,25 @@ mod tests {
             CatalogCopyStatus::new(&saved, confirmed_at_ms, next_refetch).notices,
             ["catalog_copy_stale"]
         );
+
+        // The clock was a year ahead when the copy was fetched, and is right again.
+        let set_right = first_fetch;
+        poll_once_with_clock(
+            &store,
+            |method, _| {
+                ready(Ok::<_, ()>(if method == "catalog.status" {
+                    status.clone()
+                } else {
+                    after.clone()
+                }))
+            },
+            || set_right,
+        )
+        .await
+        .unwrap();
+        let saved = store.catalog_copy().unwrap().unwrap();
+        assert_eq!(saved.fetched_at_ms, set_right);
+        assert_eq!(store.catalog_copy_confirmed_at_ms(&saved), set_right);
     }
 }
 

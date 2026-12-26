@@ -438,6 +438,7 @@ async fn what_a_newer_home_adds_costs_at_most_the_login_that_has_it() {
     wrapper["hint"] = json!("ignored");
     rig.put_seen(&serde_json::to_vec(&wrapper).unwrap()).await;
     assert_eq!(rig.generation(), Some(2));
+    assert_eq!(rig.state().unwrap().unread_ids, [ID, NEW]);
     assert_eq!(rig.row(ID), Some(before), "the copy stays as it was");
     assert!(rig.row(NEW).is_none(), "and none is made");
     let other = rig.row(OTHER).unwrap();
@@ -1213,6 +1214,55 @@ async fn an_upgraded_member_does_not_reapply_a_list_after_a_re_pair_or_with_shar
     }
     assert!(rig.store.list_remote_records().unwrap().is_empty());
     assert_eq!(rig.generation(), Some(5));
+}
+
+/// This build left out a row that it couldn't read. A later one reads the same list, for which
+/// the home sends nothing. The test stands in for it with a list of the same generation whose
+/// row is readable.
+#[tokio::test(start_paused = true)]
+async fn a_row_left_out_by_an_earlier_version_is_taken_from_the_same_list_after_the_update() {
+    let mut rig = Rig::new(true);
+    rig.start();
+    rig.opened(1).await;
+    let mut unread = row(ID, 1);
+    unread["state"] = json!("a_state_of_a_later_version");
+    let mut also_unread = row(MCP, 1);
+    also_unread["state"] = json!("a_state_of_a_later_version");
+    rig.put_seen(&login(5, vec![unread, also_unread.clone(), row(OTHER, 1)]))
+        .await;
+    assert!(rig.row(ID).is_none());
+    assert_eq!(rig.state().unwrap().unread_ids, [ID, MCP]);
+    assert_eq!(
+        credentials_core::store::unread_shared_logins_read_only(&rig.raw).unwrap(),
+        [ID, MCP],
+        "what doctor names"
+    );
+
+    rig.stop().await;
+    let revision = rig.put(&login(
+        5,
+        vec![row(ID, 1), also_unread.clone(), row(OTHER, 1)],
+    ));
+    rig.start();
+    until(|| rig.row(ID).is_some()).await;
+    assert!(rig.row(MCP).is_none(), "this one is still unreadable");
+    let state = rig.state().unwrap();
+    assert_eq!((state.generation.get(), state.unread_ids), (5, vec![MCP.to_owned()]));
+
+    // One that can't be read is no reason to apply the list again and again.
+    let mut writes = rig.store.subscribe_writes();
+    writes.borrow_and_update();
+    rig.stop().await;
+    rig.start();
+    rig.seen(revision).await;
+    for _ in 0..5 {
+        tick().await;
+    }
+    assert!(!writes.has_changed().unwrap());
+
+    // A newer list without such a row ends the note.
+    rig.put_seen(&login(6, vec![row(ID, 1), row(OTHER, 1)])).await;
+    assert!(rig.state().unwrap().unread_ids.is_empty());
 }
 
 /// The people-facing notice depends on why the copies went: a computer that is only paired

@@ -1326,6 +1326,25 @@ async fn an_open_move_is_finished_after_a_restart_with_pauses_of_60_seconds_at_m
     task.abort();
 }
 
+/// A list that can't be read isn't an empty one. Nobody writes to the store meanwhile, so
+/// only the task itself can look again.
+#[tokio::test(start_paused = true)]
+async fn an_open_move_is_found_after_the_first_look_failed() {
+    let net = Net::with_login(&['a', 'b']);
+    let (a, b) = (net.vault('a'), net.vault('b'));
+    let plan = a.moves.prepare(ID, &b.member, budget()).await.unwrap();
+    a.begin(&plan).await;
+    net.sql('a', "ALTER TABLE login_moves RENAME TO unreadable");
+    let _task = Task(tokio::spawn(Arc::clone(&a.moves).run()));
+    tokio::time::sleep(Duration::from_secs(10)).await;
+    assert_eq!(net.count(OP_LOGIN_MOVE_TAKE), 0);
+    net.sql('a', "ALTER TABLE unreadable RENAME TO login_moves");
+    until("the move ends", || {
+        a.state(&plan.move_id) == LoginMoveState::Moved
+    })
+    .await;
+}
+
 /// The third computer has only a copy. It learns the new home from that vault's list,
 /// each time the login goes on, and nobody does anything there.
 #[tokio::test(start_paused = true)]

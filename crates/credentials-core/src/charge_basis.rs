@@ -460,5 +460,8 @@ mod tests {
             .notices,
             ["catalog_copy_stale"]
         );
+        let ahead = CatalogCopyStatus::new(&copy, confirmed, confirmed - 1);
+        assert_eq!(ahead.notices, ["catalog_copy_stale"], "a wrong clock");
+        assert!(ahead.catalog_copy_age_ms > CATALOG_COPY_STALE_LIMIT_MS);
     }
 }

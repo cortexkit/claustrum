@@ -1100,6 +1100,13 @@ fn health_counts_intents_and_states_without_inventory_or_intent_details() {
     assert_eq!(health.active, 1);
     assert_eq!(health.open_intents, Some(1));
     store.clear_writer_authorizer().unwrap();
+
+    // Renewals that can't be counted aren't none.
+    store
+        .with_raw_conn(|conn| conn.execute("ALTER TABLE refresh_intent RENAME TO gone", []))
+        .unwrap();
+    let health = store.health_snapshot();
+    assert_eq!((health.active, health.open_intents), (1, None));
 }
 
 #[test]

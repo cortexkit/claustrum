@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """Run one part of the workspace's tests, so that GitHub can spread them over several jobs.
 
-    test-parts.py run PART        run the part with `cargo test`
+    test-parts.py run PART [--one-at-a-time]
+                                  build the part with `cargo test` and run its programs,
+                                  integration programs two at once (see test_programs.py)
     test-parts.py packages PART   print the packages and features it builds, for a step
                                   that runs single tests of them in the same job
 
@@ -18,8 +20,12 @@ The examples belong to the parts too: some hold tests. `cargo metadata` calls th
 `test` false, and still Cargo runs those tests when a command names the examples.
 """
 import json
+from pathlib import Path
 import subprocess
 import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import test_programs
 
 # The vault's module: its two programs with the tests that need both, the daemon, the
 # command, and what these two share.
@@ -122,8 +128,9 @@ def targets(part, packages):
 
 
 def main(arguments):
+    *arguments, one_at_a_time = arguments if arguments[-1:] == ['--one-at-a-time'] else [*arguments, '']
     if len(arguments) != 2 or arguments[0] not in ('run', 'packages') or arguments[1] not in PARTS:
-        sys.exit(f"usage: test-parts.py run|packages PART\nparts: {', '.join(PARTS)}")
+        sys.exit(f"usage: test-parts.py run PART [--one-at-a-time] | packages PART\nparts: {', '.join(PARTS)}")
     action, part = arguments
     if action == 'packages':
         # Bytes, because Python would end the line with a carriage return on Windows and the
@@ -133,7 +140,10 @@ def main(arguments):
     # One run names every failing test, not only those in the first failing target.
     command = ['cargo', 'test', '--locked', '--no-fail-fast', *cargo_arguments(part, workspace())]
     print('+', *command, flush=True)
-    return subprocess.run(command).returncode
+    groups = NAMED[part][1] if part in NAMED else SELECT
+    if one_at_a_time or test_programs.AT_ONCE == 1 or 'integration' not in groups:
+        return subprocess.run(command).returncode
+    return test_programs.run(command)
 
 
 if __name__ == '__main__':

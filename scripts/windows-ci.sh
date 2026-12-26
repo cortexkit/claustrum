@@ -12,7 +12,8 @@ windows_ci() {
     *) fail "Windows CI lane refuses to run on this host" ;;
   esac
   local shard="${CK_WINDOWS_CI_SHARD-}" offline=0
-  local packages=(--workspace)
+  # Only GitHub's jobs run two test programs at once; the full gate runs them as always.
+  local packages=(--workspace) one_at_a_time=(--one-at-a-time)
   # The full gate's Windows runner stays offline even if it inherits GitHub's environment.
   if [[ "${GITHUB_ACTIONS:-}" != true || "${CK_WINDOWS_GATE_OFFLINE:-}" = 1 ]]; then
     offline=1
@@ -28,6 +29,7 @@ windows_ci() {
     esac
     [[ "$offline" = 0 && "${CARGO_NET_OFFLINE:-}" != true ]] ||
       fail "CK_WINDOWS_CI_SHARD requires online GitHub Actions"
+    one_at_a_time=()
   fi
   # CI invokes this Bash lane directly rather than through the motor launcher.
   # Preserve native paths on all child argv, including Cargo and Python probes.
@@ -46,7 +48,7 @@ windows_ci() {
   fi
   if [[ "$shard" != checks ]]; then
     WINDOWS_CARGO_TEST_PROGRESS="$((1 - offline))" \
-      run_expect 1 "Test" python3 scripts/test-parts.py run "${shard:-all}"
+      run_expect 1 "Test" python3 scripts/test-parts.py run "${shard:-all}" ${one_at_a_time[@]+"${one_at_a_time[@]}"}
   fi
   if [[ -z "$shard" || "$shard" = rest ]]; then
     run_check "Client without transport" windows_client_without_transport
@@ -98,22 +100,30 @@ windows_pre_test_checks() {
 # Rebuild Cargo/libtest notices from their metadata, not from whole output lines:
 # executable directories and test output belong only in the usual captured log.
 windows_cargo_test_progress() {
-  local LC_ALL=C line clean binary='' running=0 failure_dump=0 named=' '
+  local LC_ALL=C line clean binary='' running=0 failure_dump=0 named=' ' reported=0
   local sgr=$'\033''\[[0-9;]*m'
   local start='^[[:blank:]]*Running[[:blank:]]+[^[:cntrl:]]+\.rs[[:blank:]]+\(([^[:cntrl:]]*[/\\])?([a-zA-Z0-9_-]+(\.exe)?)\)$'
   local suite='^running [0-9]+ tests?$'
+  local name='[a-zA-Z0-9_-]+' test='[a-zA-Z_][a-zA-Z0-9_:]*'
+  local report="^  \\[test progress\\] (running $name|$name ended|$name: $test (running for over [0-9]+ seconds|finished))$"
   local finished='^test ([a-zA-Z_][a-zA-Z0-9_:]*) \.\.\. (ok|FAILED)'
   local slow='^test ([a-zA-Z_][a-zA-Z0-9_]*(::[a-zA-Z_][a-zA-Z0-9_]*)*) has been running for over ([0-9]+) seconds$'
 
   while IFS= read -r line || [[ -n "$line" ]]; do
     printf '%s\n' "$line" || return
-    # Once libtest dumps captured output for a failure, Cargo stops at that binary.
-    # Do not mistake lines in a panic's output for live progress.
-    [[ "$failure_dump" == 0 ]] || continue
     clean="${line%$'\r'}"
     while [[ "$clean" =~ $sgr ]]; do
       clean="${clean/"${BASH_REMATCH[0]}"/}"
     done
+    # test_programs.py reports every program itself, and prints one that shared the machine
+    # only after it ended. So pass its reports on and look for no others.
+    if [[ "$clean" =~ $report ]]; then
+      reported=1
+      printf '%s\n' "$clean" >&3
+    fi
+    # Once libtest dumps captured output for a failure, Cargo stops at that binary.
+    # Do not mistake lines in a panic's output for live progress.
+    [[ "$failure_dump" == 0 && "$reported" == 0 ]] || continue
     if [[ "$clean" == failures: || "$clean" == 'failures (time limit exceeded):' ]]; then
       failure_dump=1
     elif [[ "$clean" =~ $start ]]; then
@@ -124,6 +134,8 @@ windows_cargo_test_progress() {
       running=1
     elif [[ "$clean" == 'test result:'* ]]; then
       running=0
+      [[ -z "$binary" ]] || printf '  [test progress] %s ended\n' "$binary" >&3
+      binary=''
     elif [[ "$running" == 1 && "$clean" =~ $slow ]]; then
       printf '  [test progress] %s: %s running for over %s seconds\n' \
         "$binary" "${BASH_REMATCH[1]}" "${BASH_REMATCH[3]}" >&3

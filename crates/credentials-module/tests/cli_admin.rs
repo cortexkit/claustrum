@@ -49,6 +49,10 @@ mod route_client;
 /// `scripts/release-build.sh` sets this after staging.
 const CLI_BIN_ENV: &str = "CRED_CLI_BIN";
 
+/// Ends a wait that would never end. It isn't a measurement: a machine that runs two test
+/// programs at once may take seconds to start one more process.
+const HANG_GUARD: std::time::Duration = std::time::Duration::from_secs(60);
+
 #[path = "support/isolated_cli.rs"]
 mod isolated_cli;
 
@@ -803,9 +807,7 @@ fn verify_github_apps_releases_the_wal_snapshot_before_contacting_github() {
         .stderr(std::process::Stdio::null())
         .spawn()
         .unwrap();
-    entered
-        .recv_timeout(std::time::Duration::from_secs(5))
-        .unwrap();
+    entered.recv_timeout(HANG_GUARD).unwrap();
     store.create("github_app:other", &record).unwrap();
     let conn = rusqlite::Connection::open(vault.data_dir.join("store.db")).unwrap();
     conn.busy_timeout(std::time::Duration::ZERO).unwrap();
@@ -8885,9 +8887,9 @@ impl ProviderRoutePeer {
                         _ = &mut stopped => break,
                         accepted = listener.accept() => accepted.unwrap(),
                     };
-                    authenticate_server(&mut stream, &transport_key, &daemon_id, "test", std::time::Duration::from_secs(3)).await.unwrap();
+                    authenticate_server(&mut stream, &transport_key, &daemon_id, "test", HANG_GUARD).await.unwrap();
                     loop {
-                        let request = match tokio::time::timeout(std::time::Duration::from_secs(3), read_frame(&mut stream)).await {
+                        let request = match tokio::time::timeout(HANG_GUARD, read_frame(&mut stream)).await {
                             Ok(Ok(Some(frame))) => frame,
                             Ok(Ok(None)) => break,
                             other => panic!("route read: {other:?}"),
@@ -9069,7 +9071,6 @@ fn github_app_cli_reconciles_when_route_peer_commits_and_disconnects() {
         io::{BufRead, BufReader, Read, Write},
         net::TcpStream,
         process::Stdio,
-        time::Duration,
     };
 
     if std::env::var_os(CLI_BIN_ENV).is_some() {
@@ -9106,7 +9107,7 @@ fn github_app_cli_reconciles_when_route_peer_commits_and_disconnects() {
         }
         output
     });
-    let start = match address_in.recv_timeout(Duration::from_secs(10)) {
+    let start = match address_in.recv_timeout(HANG_GUARD) {
         Ok(start) => start,
         Err(_) => {
             let _ = child.kill();
@@ -9124,9 +9125,7 @@ fn github_app_cli_reconciles_when_route_peer_commits_and_disconnects() {
         .unwrap();
     let request = |path: &str| {
         let mut socket = TcpStream::connect(address).unwrap();
-        socket
-            .set_read_timeout(Some(Duration::from_secs(5)))
-            .unwrap();
+        socket.set_read_timeout(Some(HANG_GUARD)).unwrap();
         write!(socket, "GET {path} HTTP/1.1\r\nHost: {address}\r\n\r\n").unwrap();
         let mut response = String::new();
         socket.read_to_string(&mut response).unwrap();
@@ -11159,9 +11158,7 @@ fn drive_anthropic_oauth_login(
         let (mut stream, _) = token_listener
             .accept()
             .expect("token exchange was not reached");
-        stream
-            .set_read_timeout(Some(Duration::from_secs(5)))
-            .unwrap();
+        stream.set_read_timeout(Some(HANG_GUARD)).unwrap();
         let mut reader = BufReader::new(stream.try_clone().unwrap());
         let mut request_line = String::new();
         reader.read_line(&mut request_line).unwrap();
@@ -11228,7 +11225,7 @@ fn drive_anthropic_oauth_login(
     });
 
     let mut output = String::new();
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now() + HANG_GUARD;
     let mut state: Option<String> = None;
     while Instant::now() < deadline {
         match rx.recv_timeout(Duration::from_millis(100)) {

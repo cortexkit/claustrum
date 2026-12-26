@@ -14,9 +14,16 @@ import os, re, shutil, signal, subprocess, sys, threading, time
 limit, command = float(sys.argv[1]) * 60, sys.argv[2:]
 limit -= min(60, limit / 10)
 started = time.monotonic()
-program, running, partial, stopped = '', {}, '', []
+# The program whose output is being read, the programs that run, and the slow tests in them.
+program, programs, running, partial, stopped = '', {}, {}, '', []
 lock = threading.Lock()
 DONE = r'(?:ok|FAILED|ignored\b.*)(?: <[\d.]+s>)?$'
+
+
+def ended(name):
+    programs.pop(name, None)
+    for key in [key for key in running if key[0] == name]:
+        del running[key]
 
 
 def read(line):
@@ -24,23 +31,34 @@ def read(line):
     test thread it prints `test NAME ... ` first and the result on the same line later."""
     global program
     line = re.sub(r'\x1b\[[0-9;]*m', '', line).rstrip('\r\n')
-    # The Windows lane keeps the output back and reports these lines of its own meanwhile.
-    lane = re.match(r'  \[test progress\] (?:running (\S+)$|(\S+): (\S+) (running for over|finished))', line)
-    if lane and lane[1] or re.match(r'\s+Running \S', line) or line.startswith('test result:'):
-        running.clear()
-        path = lane[1] if lane else line.rstrip(')') if 'Running' in line else ''
-        program = re.sub(r'(-[0-9a-f]{16})?(\.exe)?$', '', re.split(r'[/\\]', path)[-1])
-    elif lane:
-        running.pop(lane[3], None) if lane[4] == 'finished' else running.setdefault(lane[3], time.monotonic() - 60)
+    clean = lambda path: re.sub(r'(-[0-9a-f]{16})?(\.exe)?$', '', re.split(r'[/\\]', path)[-1])
+    now = time.monotonic()
+    # test_programs.py keeps the output of a program back until it ends when two run at once,
+    # and the Windows lane always does. Both report in lines of this form meanwhile.
+    if line.startswith('  [test progress] '):
+        news = line[18:]
+        if start := re.match(r'running (\S+)$', news):
+            programs.setdefault(clean(start[1]), now)
+        elif end := re.match(r'(\S+) ended$', news):
+            ended(clean(end[1]))
+        elif test := re.match(r'(\S+): (\S+) (running for over|finished)', news):
+            key = clean(test[1]), test[2]
+            running.pop(key, None) if test[3] == 'finished' else running.setdefault(key, now - 60)
+    elif start := re.match(r'\s+Running \S.*\((.*)\)$', line):
+        ended(program)
+        program = clean(start[1])
+        programs.setdefault(program, now)
+    elif line.startswith('test result:'):
+        ended(program)
     elif slow := re.search(r'test (\S+) has been running for over', line):
-        running.setdefault(slow[1], time.monotonic() - 60)
+        running.setdefault((program, slow[1]), now - 60)
     elif test := re.match(r'test (\S+)(?: - should panic)? \.\.\. (.*)$', line):
         if re.match(DONE, test[2]):
-            running.pop(test[1], None)
+            running.pop((program, test[1]), None)
         else:
-            running.setdefault(test[1], time.monotonic())
-    elif re.match(DONE, line) and running:
-        running.popitem()
+            running.setdefault((program, test[1]), now)
+    elif re.match(DONE, line) and (mine := [key for key in running if key[0] == program]):
+        del running[mine[-1]]
 
 
 def copy():
@@ -85,13 +103,16 @@ if not stopped:
 with lock:
     if partial:
         read(partial)
-    if stopped or process.returncode and running:
+    if stopped or process.returncode and (running or programs):
         why = stopped[0] if stopped else f'the command ended with {process.returncode}'
         print(f'\n=== {why} ===')
-        for test, since in running.items():
-            print(f'  STILL RUNNING: {program and program + ": "}{test} (for {(time.monotonic() - since) / 60:.1f} minutes)')
-        if stopped and not running:
-            print('  No test had run for a minute, so a build or another command was at work.')
+        for (name, test), since in running.items():
+            print(f'  STILL RUNNING: {name and name + ": "}{test} (for {(time.monotonic() - since) / 60:.1f} minutes)')
+        for name, since in programs.items():
+            if name not in {key[0] for key in running}:
+                print(f'  STILL RUNNING: {name}, no test in it for a minute (for {(time.monotonic() - since) / 60:.1f} minutes)')
+        if stopped and not running and not programs:
+            print('  No test program was running, so a build or another command was at work.')
         sys.stdout.flush()
 if stopped:
     stop_everything()

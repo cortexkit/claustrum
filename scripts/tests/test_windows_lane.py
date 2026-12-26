@@ -142,7 +142,8 @@ windows_ci
             "cargo", "clippy", "--locked", "--workspace", "--all-targets", "--features",
             "kill9-test-seam,rotate-test-seam,login-test-seam,migration-tools,import-prompt-seam,windows-runtime-test-seam",
             "--", "-D", "warnings"])
-        self.assertEqual(commands["Test"], ["python3", "scripts/test-parts.py", "run", "all"])
+        # The full gate runs one test program after another.
+        self.assertEqual(commands["Test"], ["python3", "scripts/test-parts.py", "run", "all", "--one-at-a-time"])
         self.assertEqual(commands["Windows Credential Manager round trips"], [
             "env", "CK_NATIVE_STORE_TESTS=1", "bash", "scripts/ci-test-step.sh", "10", "cargo", "test", "--locked", "--workspace",
             "--test", "native_store", "--", "--ignored", "--nocapture", "--test-threads=1"])
@@ -162,7 +163,7 @@ windows_ci
 
     def test_windows_ci_shards_run_every_command_once(self):
         full = self.windows_rows(github="true", forced="")
-        full_test = ["expect", "1", "Test", "python3", "scripts/test-parts.py", "run", "all"]
+        full_test = ["expect", "1", "Test", "python3", "scripts/test-parts.py", "run", "all", "--one-at-a-time"]
         self.assertEqual(full.count(full_test), 1)
         setup = ["check", "Windows setup", "python3", "scripts/windows-setup.py"]
         ran = []

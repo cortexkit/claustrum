@@ -26,7 +26,17 @@ class CiTestStep(unittest.TestCase):
             # What the Windows lane reports while it keeps the output back.
             'windows lane': (rf'{LANE}running b.exe\n{LANE}b.exe: m::slow running for over 60 seconds\n'
                              rf'{LANE}b.exe: m::hung running for over 60 seconds\n{LANE}b.exe: m::slow finished\n', ['b: m::hung']),
-            'an earlier program': (HEAD + rf'test old {SLOW}\ntest result: FAILED.\n' + HEAD, []),
+            # Two programs at once. The first one's output is printed after it ended; the
+            # third runs, but no test in it has taken a minute yet.
+            'two at once': (rf'{LANE}running first\n{LANE}running second\n{LANE}first: m::slow running for over 60 seconds\n'
+                            rf'{LANE}second: m::hung running for over 60 seconds\n{LANE}first: m::slow finished\n'
+                            rf'     Running tests/a.rs (target/debug/deps/first-0123456789abcdef)\ntest m::slow {SLOW}\n'
+                            rf'test m::slow ... ok\ntest result: ok.\n{LANE}first ended\n{LANE}running third\n',
+                            ['second: m::hung', 'third, no test in it for a minute']),
+            # A crash leaves no result line, so the end that the runner reports must count.
+            'a crashed program': (rf'{LANE}running first\n{LANE}first: m::cut running for over 60 seconds\n'
+                                  rf'     Running tests/a.rs (target/debug/deps/first-0123456789abcdef)\ntest m::cut {SLOW}\n{LANE}first ended\n', []),
+            'an earlier program': (HEAD + rf'test old {SLOW}\ntest result: FAILED.\n' + HEAD, ['the_program, no test in it for a minute']),
         }
         for name, (output, expected) in cases.items():
             for ending, status in (('the step reached its limit', 124), ('the step was cancelled', 124)):

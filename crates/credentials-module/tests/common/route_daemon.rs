@@ -9,6 +9,10 @@ use std::{future::Future, ops::Deref};
 
 use serde_json::{json, Value};
 
+/// Ends a wait that would never end. It isn't a measurement: a machine that runs two test
+/// programs at once may take seconds to start one more process.
+const HANG_GUARD: std::time::Duration = std::time::Duration::from_secs(60);
+
 /// A running fake daemon. Dereferences to its connection-file path; dropping it
 /// stops the daemon thread and surfaces any assertion that failed inside it.
 pub struct TestDaemon {
@@ -169,15 +173,9 @@ where
                     _ = &mut stopped => return,
                     accepted = listener.accept() => accepted.expect("accept"),
                 };
-                authenticate_server(
-                    &mut stream,
-                    &key,
-                    &daemon_id,
-                    "test",
-                    std::time::Duration::from_secs(3),
-                )
-                .await
-                .expect("handshake");
+                authenticate_server(&mut stream, &key, &daemon_id, "test", HANG_GUARD)
+                    .await
+                    .expect("handshake");
                 handler(stream).await;
             }
         });

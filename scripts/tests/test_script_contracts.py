@@ -288,6 +288,7 @@ os.write(1, b'test result: ok. 1 passed; 0 failed\n')
                 for expected in ('', '=== probe ===',
                                  '  [test progress] running claustrum-a123.exe',
                                  '  [test progress] claustrum-a123.exe: module::case running for over 60 seconds',
+                                 '  [test progress] claustrum-a123.exe ended',
                                  '  [test progress] running second-a456'):
                     self.assertEqual(lines.get(timeout=10), expected)
                 self.assertIsNone(proc.poll())
@@ -307,10 +308,10 @@ os.write(1, b'test result: ok. 1 passed; 0 failed\n')
             while not lines.empty():
                 remainder.append(lines.get_nowait())
         self.assertEqual(proc.returncode, 0, remainder)
-        self.assertEqual(remainder[:2], ['test result: ok. 1 passed; 0 failed'] * 2)
-        self.assertEqual(len(remainder), 3, remainder)
-        self.assertTrue(remainder[2].startswith('CK_GATE_ARM '), remainder)
-        arm = json.loads(remainder[2].removeprefix('CK_GATE_ARM '))
+        self.assertEqual(remainder[:3], ['  [test progress] second-a456 ended', *['test result: ok. 1 passed; 0 failed'] * 2])
+        self.assertEqual(len(remainder), 4, remainder)
+        self.assertTrue(remainder[3].startswith('CK_GATE_ARM '), remainder)
+        arm = json.loads(remainder[3].removeprefix('CK_GATE_ARM '))
         self.assertEqual((arm['status'], arm['passed'], arm['floor']), ('passed', 2, 1))
 
     def test_windows_cargo_progress_keeps_the_failure_status_and_diagnostics(self):
@@ -332,11 +333,33 @@ sys.exit(101)
         result = self.run_shell(shell, env)
         self.assertEqual(result.returncode, 1, result.stdout)
         self.assertEqual([line for line in result.stdout.splitlines() if '[test progress]' in line], [
-            '  [test progress] running first-a123.exe', '  [test progress] running second-a456.exe'])
+            '  [test progress] running first-a123.exe', '  [test progress] first-a123.exe ended',
+            '  [test progress] running second-a456.exe'])
         for diagnostic in ('---- module::case stdout ----', 'test unrelated::lookalike has been running for over 60 seconds',
                            'test result: FAILED. 0 passed; 1 failed', 'synthetic failure diagnostic without a final newline',
                            'GATE FAILED: probe', '"status": "failed"'):
             self.assertIn(diagnostic, result.stdout)
+
+    def test_windows_cargo_progress_passes_the_runners_own_reports_on(self):
+        # The output of a program that shared the machine comes after its end, so nothing in it
+        # may look like progress. A line that only resembles a report stays in the log.
+        shell, env = self.progressive_cargo_probe(r'''
+print('  [test progress] running first')
+print('  [test progress] first: m::slow running for over 60 seconds')
+print('     Running tests/first.rs (target/debug/deps/first-a123.exe)')
+print('running 1 test')
+print('test m::slow has been running for over 60 seconds')
+print('test m::slow ... ok')
+print('test result: ok. 1 passed; 0 failed')
+print('  [test progress] first: m::slow finished')
+print('  [test progress] first ended')
+print('  [test progress] running $(second)')
+''')
+        result = self.run_shell(shell, env)
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertEqual([line for line in result.stdout.splitlines() if '[test progress]' in line], [
+            '  [test progress] running first', '  [test progress] first: m::slow running for over 60 seconds',
+            '  [test progress] first: m::slow finished', '  [test progress] first ended'])
 
     def test_windows_cargo_progress_keeps_skip_and_count_checks(self):
         for output, failure in (('SKIPPING probe\ntest result: ok. 1 passed', 'probe skipped an arm'),

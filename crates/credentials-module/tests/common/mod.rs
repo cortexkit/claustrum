@@ -117,7 +117,7 @@ pub async fn connect_consumer(connection_file_path: &Path) -> TcpStream {
     let mut stream = TcpStream::connect((endpoint.host.as_str(), endpoint.port))
         .await
         .unwrap();
-    authenticate_client(&mut stream, &conn, Duration::from_secs(2))
+    authenticate_client(&mut stream, &conn, SETUP_TIMEOUT)
         .await
         .unwrap();
     stream

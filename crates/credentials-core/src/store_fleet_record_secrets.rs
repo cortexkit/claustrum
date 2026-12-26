@@ -756,13 +756,16 @@ impl FleetRecordTransaction<'_, '_> {
         }
     }
 
-    /// The ids of the accepted grants whose saved secret is gone. A damaged secret still
-    /// counts as there, and a grant for a credential never counts.
+    /// The ids of the accepted grants whose saved secret, or whose key under Sign-ins & keys, is
+    /// gone. A damaged one still counts as there. So does a key that was replaced: its grant
+    /// stays listed until a person approves the new key or removes the grant.
     pub(crate) fn grants_of_missing_secrets(&self) -> rusqlite::Result<BTreeSet<String>> {
         let mut stmt = self.tx.prepare(
             "SELECT u.grant_id FROM fleet_secret_grant_use u
-             WHERE u.credential_id IS NULL
-               AND NOT EXISTS (SELECT 1 FROM agent_secrets s WHERE s.incarnation = u.incarnation)",
+             WHERE (u.credential_id IS NULL
+                    AND NOT EXISTS (SELECT 1 FROM agent_secrets s WHERE s.incarnation = u.incarnation))
+                OR (u.credential_id IS NOT NULL
+                    AND NOT EXISTS (SELECT 1 FROM credentials c WHERE c.credential_id = u.credential_id))",
         )?;
         let ids = stmt.query_map([], |row| row.get(0))?;
         ids.collect()

@@ -378,13 +378,25 @@ async fn a_permission_for_an_earlier_secret_or_a_credential_is_left_alone() {
     store
         .secret_operator_delete_audited("sample", "operator")
         .unwrap();
-    // Its permission isn't a leftover either: no saved secret has that incarnation any more.
+    // Its permission isn't a leftover either, although no saved secret has that incarnation any
+    // more.
     assert!(guard
         .end_leftover_secret_permissions(&store, || NOW as u64)
         .unwrap());
+    let listed = || {
+        let list = store.secret_permissions_list(None, NOW).unwrap();
+        list["grants"].as_array().unwrap().len()
+    };
     assert_eq!(rows(&store, "fleet_local_revoke_intents"), 0);
-    let list = store.secret_permissions_list(None, NOW).unwrap();
-    assert_eq!(list["grants"].as_array().unwrap().len(), 1);
+    assert_eq!(listed(), 1);
+
+    // It is one when an earlier version removed the credential itself.
+    execute(&store, "DELETE FROM credentials");
+    assert!(guard
+        .end_leftover_secret_permissions(&store, || NOW as u64)
+        .unwrap());
+    assert_eq!(rows(&store, "fleet_local_revoke_intents"), 1);
+    assert_eq!(listed(), 0);
 }
 
 /// The person is told how many permissions go. Those that `secret.list` shows for the secret

@@ -6564,9 +6564,10 @@ the secret here, so it ends them too. A secret saved later under the same name s
 permissions.
 
 Earlier versions left such permissions behind. After each start a vault in fleet mode ends, in
-the same way, those whose secret isn't saved here any more. It waits with that until the fleet's
+the same way, those whose secret, or whose key under Sign-ins & keys, isn't saved here any more.
+It waits with that until the fleet's
 records have arrived, so never while the fleet is [paused](#pause-after-recovery-and-adoption).
-A damaged secret counts as saved.
+A damaged one counts as saved.
 
 For a synced name, step 1 issues `ck-secret-delete-statement/v2`: the same
 `request_id`, `member_id`, `secret` and `request_expires_at_ms` as v1, plus

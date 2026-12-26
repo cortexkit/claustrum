@@ -52,6 +52,7 @@ pub use use_secret::{
 mod operator;
 #[path = "store_secret_ports.rs"]
 mod ports;
+pub(super) use ports::DayCardSenders;
 #[allow(unused_imports)]
 pub use operator::*;
 

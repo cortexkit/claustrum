@@ -2,7 +2,7 @@ use super::*;
 use crate::agent_secret::{
     AskingScope, SecretError, SecretMaterial, SecretScope, SecretSender, SecretUse,
     SecretUseRefusal, UseRefusalReason, MAX_SECRET_PENDING_PER_SCOPE, MAX_SECRET_PENDING_TOTAL,
-    SECRET_PENDING_LIFETIME_LIMIT_MS,
+    SECRET_PENDING_LIFETIME_LIMIT_MS, USE_SECRET_PENDING_LIFETIME_LIMIT_MS,
 };
 use crate::store::fleet_records::{
     secrets::{grant_sign_in_column, permission_mode_is_fleet},
@@ -409,6 +409,62 @@ impl EncryptedStore {
         }
     }
 
+    /// Whether this call from a module on this computer would make a new request whose card the
+    /// module files itself. Reads only, and says nothing about a call that would be refused.
+    pub fn makes_own_card(&self, call: &SecretUse, now: i64) -> Result<bool, SecretError> {
+        self.store
+            .with_conn(|conn| self.makes_own_card_in(conn, call, now))
+            .map_err(|_| SecretError::StoreError)
+    }
+
+    /// [`Self::makes_own_card`] for a call that names no secret.
+    pub fn makes_own_card_by_target(
+        &self,
+        call: &agent_secret::SecretUseByTarget,
+        now: i64,
+    ) -> Result<bool, SecretError> {
+        self.store
+            .with_conn(|conn| match self.select_basic_auth(conn, call)? {
+                Ok(named) => self.makes_own_card_in(conn, &named, now),
+                Err(_) => Ok(false),
+            })
+            .map_err(|_| SecretError::StoreError)
+    }
+
+    fn makes_own_card_in(
+        &self,
+        conn: &rusqlite::Connection,
+        call: &SecretUse,
+        now: i64,
+    ) -> rusqlite::Result<bool> {
+        if permission_mode_is_fleet(conn)?
+            || matches!(call.target, agent_secret::UseTarget::LocalProgram(_))
+        {
+            return Ok(false);
+        }
+        let Ok(record) = self.check_secret_use(conn, call)? else {
+            return Ok(false);
+        };
+        let grant = choose_grant(
+            conn,
+            self,
+            call,
+            LOCAL_ASKING_MEMBER,
+            &record.incarnation,
+            now,
+        )?;
+        Ok(!matches!(grant, GrantChoice::Available(_))
+            && open_request(
+                conn,
+                call,
+                LOCAL_ASKING_MEMBER,
+                &record.incarnation,
+                None,
+                now,
+            )?
+            .is_none())
+    }
+
     fn secret_use_tx(
         &self,
         tx: &rusqlite::Transaction<'_>,
@@ -445,6 +501,7 @@ impl EncryptedStore {
         }
         pending(
             tx,
+            self,
             call,
             asking_member,
             &record.incarnation,
@@ -736,7 +793,7 @@ impl EncryptedStore {
                 if card.is_some() {
                     return Ok(Forwarded::Answer(Ok(ForwardedUse::Reply(OpenCard::approval_required(card.as_ref())))));
                 }
-                return Ok(Forwarded::Answer(pending(tx, &call, asking_member, &record.incarnation, None, Some(&record.fingerprint), now)?.map(|o| ForwardedUse::Reply(o.reply))));
+                return Ok(Forwarded::Answer(pending(tx, self, &call, asking_member, &record.incarnation, None, Some(&record.fingerprint), now)?.map(|o| ForwardedUse::Reply(o.reply))));
             };
             let pem = std::str::from_utf8(record.record.payload.expose()).map_err(|_| rusqlite_err("invalid signing key"))?;
             let prepared = crate::signing::prepare_ed25519(pem, ssh.data.as_bytes()).map_err(|_| rusqlite_err("invalid signing key"))?;
@@ -1320,6 +1377,7 @@ impl EncryptedStore {
             return Ok(Forwarded::Answer(
                 pending(
                     tx,
+                    self,
                     call,
                     request.requester,
                     &record.incarnation,
@@ -1761,9 +1819,39 @@ fn approval_reply(id: &str, statement: &[u8], expiry: i64) -> SecretUseOutcome {
     }
 }
 
+/// The id, statement and end of the open request of forwarded mode for exactly this use.
+fn open_request(
+    conn: &rusqlite::Connection,
+    call: &SecretUse,
+    asking_member: &str,
+    incarnation: &str,
+    local_use: Option<&str>,
+    now: i64,
+) -> rusqlite::Result<Option<(String, Vec<u8>, i64)>> {
+    conn.query_row(
+        "SELECT request_id,statement_bytes,request_expires_at_ms FROM secret_pending_requests
+          WHERE request_kind='approve' AND flow_id IS NULL AND consumed=0 AND request_expires_at_ms>?8
+            AND incarnation=?1 AND mapped_owner=?2 AND mapped_kind=?3 AND mapped_ref=?4
+            AND coverage=?5 AND asking_member_id=?6 AND local_use IS ?7",
+        rusqlite::params![
+            incarnation,
+            call.scope.owner,
+            call.scope.kind,
+            call.scope.scope_ref,
+            call.coverage,
+            asking_member,
+            local_use,
+            now
+        ],
+        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+    )
+    .optional()
+}
+
 #[allow(clippy::too_many_arguments)]
 fn pending(
     tx: &rusqlite::Transaction<'_>,
+    store: &EncryptedStore,
     call: &SecretUse,
     asking_member: &str,
     incarnation: &str,
@@ -1803,19 +1891,39 @@ fn pending(
         tx.execute("DELETE FROM secret_pending_requests WHERE consumed!=0 OR request_expires_at_ms<=?1 OR member_id!=?2",rusqlite::params![now,member])?;
         // A request is reused only for the same asker, so two computers whose agents carry
         // the same scope stamp each get their own approval, never a shared one.
-        let prior=tx.query_row("SELECT request_id,statement_bytes,request_expires_at_ms FROM secret_pending_requests WHERE request_kind='approve' AND flow_id IS NULL AND incarnation=?1 AND mapped_owner=?2 AND mapped_kind=?3 AND mapped_ref=?4 AND coverage=?5 AND asking_member_id=?6 AND local_use IS ?7",rusqlite::params![incarnation,call.scope.owner,call.scope.kind,call.scope.scope_ref,call.coverage,asking_member,local_use],|r|Ok((r.get::<_,String>(0)?,r.get::<_,Vec<u8>>(1)?,r.get::<_,i64>(2)?))).optional()?;
+        let prior = open_request(
+            tx,
+            call,
+            asking_member,
+            incarnation,
+            local_use.as_deref(),
+            now,
+        )?;
         if let Some((id, bytes, expiry)) = prior {
             return Ok(Ok(approval_reply(&id, &bytes, expiry)));
         }
         // The per-scope limit counts this asker's requests only, so another computer
         // cannot use up the quota of a scope stamp it happens to share.
+        // At a limit no open request gives way, as one does in fleet mode. The caller filed the
+        // card itself and doesn't ask again while it waits, so the vault can't tell a card that
+        // the person is looking at from one that nobody waits for, nor take it back.
         let (total,scope_count):(usize,usize)=tx.query_row("SELECT COUNT(*),COALESCE(SUM(mapped_owner=?1 AND mapped_kind=?2 AND mapped_ref=?3 AND asking_member_id=?4),0) FROM secret_pending_requests WHERE request_kind='approve' AND flow_id IS NULL",rusqlite::params![call.scope.owner,call.scope.kind,call.scope.scope_ref,asking_member],|r|Ok((super::get_sql_uint(r, 0)?,super::get_sql_uint(r, 1)?)))?;
         if total >= MAX_SECRET_PENDING_TOTAL || scope_count >= MAX_SECRET_PENDING_PER_SCOPE {
             return Ok(Err(SecretError::PendingLimit));
         }
         let id = agent_secret::request_id(now)
             .map_err(|_| rusqlite_err("request id generation failed"))?;
-        let expiry = now + SECRET_PENDING_LIFETIME_LIMIT_MS;
+        // The caller files the card here, so it decides how long the card can stay open. What
+        // the caller of another computer can do isn't known.
+        let waits_a_day = local_use.is_none()
+            && asking_member == LOCAL_ASKING_MEMBER
+            && store.keeps_card_a_day(call.sender);
+        let expiry = now
+            + if waits_a_day {
+                USE_SECRET_PENDING_LIFETIME_LIMIT_MS
+            } else {
+                SECRET_PENDING_LIFETIME_LIMIT_MS
+            };
         // The statement has fixed ASCII keys, no floats, and integers in JSON's exact range.
         // Sorted serde_json maps therefore use JCS key ordering; string values such as
         // `agent` and `scope.ref` retain their UTF-8 bytes without normalization.

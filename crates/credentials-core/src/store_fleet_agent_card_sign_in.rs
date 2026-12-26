@@ -7,30 +7,30 @@
 //! written again here, with new records and a new statement. No one has seen the first ones.
 
 use base64::{prelude::BASE64_URL_SAFE_NO_PAD, Engine as _};
-use rusqlite::{params, OptionalExtension, Transaction};
+use rusqlite::{OptionalExtension, Transaction};
 use serde_json::{json, Value};
 
-use super::{encode, encoded_alternatives, store_error, HeadAsks};
+use super::{encode, encoded_alternatives, rewrite, store_error, HeadAsks};
 use crate::agent_secret::{statement_with_sign_in, SecretError};
-use crate::fleet_record_guard::FleetRecordGuard;
+use crate::fleet_record_guard::{BuiltSecretPermission, FleetRecordGuard};
 use crate::store::{
     fleet_records::{secrets::SecretPin, FleetRecordTransaction},
-    get_sql_uint, sha256_hex_of_bytes, EncryptedStore,
+    get_sql_uint, EncryptedStore,
 };
 
-struct Unsent {
-    fleet: String,
-    computer: String,
-    head: Option<String>,
-    name: String,
-    incarnation: String,
-    workers: bool,
-    expires_at_ms: i64,
-    body: Vec<u8>,
-    statement: Vec<u8>,
+pub(super) struct Unsent {
+    pub fleet: String,
+    pub computer: String,
+    pub head: Option<String>,
+    pub name: String,
+    pub incarnation: String,
+    pub workers: bool,
+    pub expires_at_ms: i64,
+    pub body: Vec<u8>,
+    pub statement: Vec<u8>,
 }
 
-fn load(tx: &Transaction<'_>, request_id: &str) -> rusqlite::Result<Option<Unsent>> {
+pub(super) fn load(tx: &Transaction<'_>, request_id: &str) -> rusqlite::Result<Option<Unsent>> {
     tx.query_row(
         "SELECT c.fleet_id, c.computer_id, c.head_agent_id, c.secret_name, c.incarnation,
                 c.coverage = 'agent_and_workers', c.expires_at_ms, c.request_body, f.statement_bytes
@@ -52,6 +52,44 @@ fn load(tx: &Transaction<'_>, request_id: &str) -> rusqlite::Result<Option<Unsen
         },
     )
     .optional()
+}
+
+/// Replace the prepared records of a card that nobody has seen yet. `false` changes nothing:
+/// the card has none.
+pub(super) fn prepare_again(
+    records: &FleetRecordTransaction<'_, '_>,
+    tx: &Transaction<'_>,
+    request_id: &str,
+    card: &Unsent,
+    alternatives: &[BuiltSecretPermission],
+) -> rusqlite::Result<bool> {
+    let generation: Option<u64> = tx
+        .query_row(
+            "SELECT generation FROM secret_prepared_records
+              WHERE request_id = ?1 AND active = 1 AND generation IS NOT NULL LIMIT 1",
+            [request_id],
+            |r| get_sql_uint(r, 0),
+        )
+        .optional()?;
+    let Some(generation) = generation else {
+        return Ok(false);
+    };
+    tx.execute(
+        "DELETE FROM secret_prepared_records WHERE request_id = ?1 AND flow_install_id IS NULL",
+        [request_id],
+    )?;
+    let pin = SecretPin::Secret(card.incarnation.clone());
+    for alternative in alternatives {
+        records.save_secret_preparation(
+            alternative,
+            &pin,
+            &card.name,
+            None,
+            None,
+            Some((request_id, generation)),
+        )?;
+    }
+    Ok(true)
 }
 
 /// Write the card again so that every choice on it also covers signing in, and return the
@@ -88,8 +126,7 @@ pub(super) fn ask_to_sign_in(
     let Ok(statement) = statement_with_sign_in(statement) else {
         return Ok(None);
     };
-    let statement = encode(&statement)?;
-    let statement_b64url = BASE64_URL_SAFE_NO_PAD.encode(&statement);
+    let statement_b64url = BASE64_URL_SAFE_NO_PAD.encode(encode(&statement)?);
 
     if let Some(head) = &card.head {
         let asks = HeadAsks {
@@ -99,6 +136,7 @@ pub(super) fn ask_to_sign_in(
             scope: &scope,
             workers: card.workers,
             sign_in: true,
+            waits_a_day: false,
         };
         let guard = FleetRecordGuard::new(card.computer.clone());
         let Ok(alternatives) = asks.alternatives(&guard, now) else {
@@ -112,31 +150,8 @@ pub(super) fn ask_to_sign_in(
         {
             return Ok(None);
         }
-        let generation: Option<u64> = tx
-            .query_row(
-                "SELECT generation FROM secret_prepared_records
-                  WHERE request_id = ?1 AND active = 1 AND generation IS NOT NULL LIMIT 1",
-                [request_id],
-                |r| get_sql_uint(r, 0),
-            )
-            .optional()?;
-        let Some(generation) = generation else {
+        if !prepare_again(&records, tx, request_id, &card, &alternatives)? {
             return Ok(None);
-        };
-        tx.execute(
-            "DELETE FROM secret_prepared_records WHERE request_id = ?1 AND flow_install_id IS NULL",
-            [request_id],
-        )?;
-        let pin = SecretPin::Secret(card.incarnation.clone());
-        for alternative in &alternatives {
-            records.save_secret_preparation(
-                alternative,
-                &pin,
-                &card.name,
-                None,
-                None,
-                Some((request_id, generation)),
-            )?;
         }
         body["grant"]["alternatives"] = encoded_alternatives(&alternatives);
         body["grant"]["local_statement_b64url"] = json!(statement_b64url);
@@ -144,17 +159,7 @@ pub(super) fn ask_to_sign_in(
         body["secret_use"]["items"] =
             json!([{"request_id": request_id, "statement_b64url": statement_b64url}]);
     }
-    tx.execute(
-        "UPDATE secret_filed_requests SET statement_bytes = ?2, statement_sha256 = ?3
-          WHERE request_id = ?1",
-        params![request_id, statement, sha256_hex_of_bytes(&statement)],
-    )?;
-    let body = encode(&body)?;
-    tx.execute(
-        "UPDATE secret_agent_cards SET request_body = ?2 WHERE request_id = ?1",
-        params![request_id, body],
-    )?;
-    Ok(Some(body))
+    rewrite(tx, request_id, &statement, &body, card.expires_at_ms).map(Some)
 }
 
 impl EncryptedStore {

@@ -4,9 +4,11 @@
 //!
 //! This is kept in memory only. After a start every open card counts as just asked for, so
 //! Approvals may hear about the same card a second time, which changes nothing there.
+//!
+//! The same times decide which open card gives way when there are too many of them.
 
 use super::{observe_feed_record, store_error, EncryptedStore, OpenCard};
-use crate::agent_secret::SecretError;
+use crate::agent_secret::{SecretError, MAX_SECRET_PENDING_PER_SCOPE, MAX_SECRET_PENDING_TOTAL};
 use serde_json::Value;
 use std::{
     collections::HashMap,
@@ -19,8 +21,29 @@ use tokio::time::Instant;
 pub const CARD_WAIT_LIMIT: Duration = Duration::from_secs(30);
 
 /// The open agent cards by request id.
-#[derive(Default)]
-pub(in crate::store) struct CardAsks(Mutex<HashMap<String, Ask>>);
+pub(in crate::store) struct CardAsks {
+    asks: Mutex<HashMap<String, Ask>>,
+    /// A card that no call has asked for since then counts as last asked for at this time.
+    started: Instant,
+}
+
+impl Default for CardAsks {
+    fn default() -> Self {
+        Self {
+            asks: Mutex::default(),
+            started: Instant::now(),
+        }
+    }
+}
+
+/// One open card, as far as the limits on open cards are concerned.
+pub(in crate::store) struct CountedCard {
+    pub request_id: String,
+    /// Whether the scope that wants to file a new card asked for this one.
+    pub same_scope: bool,
+    /// Whether the person has answered it and the answer is still being checked.
+    pub answered: bool,
+}
 
 struct Ask {
     last: Instant,
@@ -48,7 +71,30 @@ impl Ask {
 
 impl CardAsks {
     fn lock(&self) -> MutexGuard<'_, HashMap<String, Ask>> {
-        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+        self.asks.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Whether one more card may be filed beside `open`, which is in the order of filing.
+    /// At a limit, the oldest one that no call has asked for during [`CARD_WAIT_LIMIT`] gives
+    /// way: the caller ends the one that is returned. If every one is still being asked
+    /// for, the new one is refused.
+    pub fn room(&self, open: &[CountedCard]) -> Result<Option<String>, SecretError> {
+        let in_scope = open.iter().filter(|request| request.same_scope).count();
+        let scope_full = in_scope >= MAX_SECRET_PENDING_PER_SCOPE;
+        if !scope_full && open.len() < MAX_SECRET_PENDING_TOTAL {
+            return Ok(None);
+        }
+        let asks = self.lock();
+        let now = Instant::now();
+        let waited_for = |id: &str| {
+            let last = asks.get(id).map_or(self.started, |ask| ask.last);
+            now < last + CARD_WAIT_LIMIT
+        };
+        open.iter()
+            .filter(|request| (request.same_scope || !scope_full) && !request.answered)
+            .find(|request| !waited_for(&request.request_id))
+            .map(|request| Some(request.request_id.clone()))
+            .ok_or(SecretError::PendingLimit)
     }
 }
 

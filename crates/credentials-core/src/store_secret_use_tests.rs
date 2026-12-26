@@ -315,13 +315,13 @@ fn secret_pending_reuse_caps_cleanup_and_member_binding() {
     assert_eq!(
         use_reply(&store, &c, NOW),
         SecretError::PendingLimit.body(),
-        "65th approval is refused"
+        "257th approval is refused"
     );
     sql(&store,"UPDATE secret_pending_requests SET consumed=1 WHERE request_id=(SELECT request_id FROM secret_pending_requests LIMIT 1)");
     assert_eq!(use_reply(&store, &c, NOW)["status"], "approval_required");
     assert_eq!(
         count(&store, "SELECT COUNT(*) FROM secret_pending_requests"),
-        64
+        256
     );
     let member = "fed-computer:33333333333333333333333333333333";
     store
@@ -348,9 +348,126 @@ fn secret_pending_reuse_caps_cleanup_and_member_binding() {
         assert_eq!(
             count(&store, "SELECT COUNT(*) FROM secret_pending_requests"),
             1,
-            "more than 64 expired requests are removed, not retained"
+            "expired requests are removed, not retained"
         );
     }
+}
+
+const DAY: i64 = 86_400_000;
+
+/// The module that files its card itself says whether the card stays open after its call ended.
+#[tokio::test(start_paused = true)]
+async fn a_forwarded_request_waits_a_day_only_for_a_module_whose_card_does() {
+    let ends = |reply: &Value| {
+        assert_eq!(reply["status"], "approval_required");
+        let statement = base64::engine::general_purpose::URL_SAFE_NO_PAD
+            .decode(reply["statement_b64url"].as_str().unwrap())
+            .unwrap();
+        let statement: Value = serde_json::from_slice(&statement).unwrap();
+        assert_eq!(statement["request_expires_at_ms"], reply["expires_at_ms"]);
+        reply["expires_at_ms"].as_i64().unwrap() - NOW
+    };
+    let (_root, store) = setup("secret-day-card");
+    // Each call comes from another conversation, so each makes a request of its own.
+    let mut conversations = 0;
+    let mut ask = |now| {
+        conversations += 1;
+        let mut c = call();
+        c.scope.scope_ref = format!("H{conversations}");
+        (use_reply(&store, &c, now), c)
+    };
+    assert_eq!(ends(&ask(NOW).0), SECRET_PENDING_LIFETIME_LIMIT_MS);
+    store.set_day_card_senders(vec![SecretSender::Cerebellum]);
+    assert_eq!(ends(&ask(NOW).0), SECRET_PENDING_LIFETIME_LIMIT_MS);
+    store.set_day_card_senders(vec![SecretSender::Aft]);
+    let (day, asked) = ask(NOW);
+    assert_eq!(ends(&day), DAY);
+
+    // The answer about the module counts for 30 seconds.
+    tokio::time::advance(std::time::Duration::from_millis(29_999)).await;
+    assert_eq!(ends(&ask(NOW).0), DAY);
+    tokio::time::advance(std::time::Duration::from_millis(1)).await;
+    assert_eq!(ends(&ask(NOW).0), SECRET_PENDING_LIFETIME_LIMIT_MS);
+
+    // The request keeps its end and its bytes, whatever the module can do by then.
+    store.set_day_card_senders(Vec::new());
+    for now in [NOW, NOW + SECRET_PENDING_LIFETIME_LIMIT_MS, NOW + DAY - 1] {
+        assert_eq!(use_reply(&store, &asked, now), day);
+    }
+    assert_ne!(
+        use_reply(&store, &asked, NOW + DAY)["request_id"],
+        day["request_id"]
+    );
+
+    // What the module of another computer does with its card isn't known here.
+    store.set_day_card_senders(vec![SecretSender::Aft]);
+    let forwarded = store
+        .secret_use_from(&call(), "fed-computer:11111111111111111111111111111111", || NOW)
+        .unwrap();
+    assert_eq!(ends(&forwarded.reply), SECRET_PENDING_LIFETIME_LIMIT_MS);
+}
+
+/// The caller filed the card and doesn't ask again while it waits, so the vault must not end a
+/// request whose card the person may be looking at.
+#[tokio::test(start_paused = true)]
+async fn no_forwarded_request_gives_way_to_a_new_one() {
+    let (_root, store) = setup("secret-forwarded-limit");
+    let requests: Vec<_> = (0..=MAX_SECRET_PENDING_PER_SCOPE)
+        .map(|i| {
+            let mut c = call();
+            c.name = format!("key{i}");
+            seed(
+                &store,
+                &c.name,
+                &scope(),
+                &SecretMaterial::ApiKey(Secret::new(vec![1])),
+            );
+            c
+        })
+        .collect();
+    let (last, first) = requests.split_last().unwrap();
+    let open: Vec<_> = first
+        .iter()
+        .map(|c| {
+            store.set_day_card_senders(vec![SecretSender::Aft]);
+            use_reply(&store, c, NOW)
+        })
+        .collect();
+    for now in [NOW, NOW + DAY - 1] {
+        tokio::time::advance(std::time::Duration::from_secs(3_600)).await;
+        assert_eq!(
+            use_reply(&store, last, now),
+            SecretError::PendingLimit.body()
+        );
+        for (c, reply) in first.iter().zip(&open) {
+            assert_eq!(&use_reply(&store, c, now), reply);
+        }
+    }
+}
+
+/// The daemon asks the supervisor only for a call that makes a new request.
+#[test]
+fn only_a_call_that_makes_a_new_request_makes_its_own_card() {
+    let (_root, store) = setup("secret-makes-card");
+    let makes = |c: &SecretUse, now| store.makes_own_card(c, now).unwrap();
+    assert!(makes(&call(), NOW));
+    use_reply(&store, &call(), NOW);
+    assert!(!makes(&call(), NOW + SECRET_PENDING_LIFETIME_LIMIT_MS - 1));
+    assert!(makes(&call(), NOW + SECRET_PENDING_LIFETIME_LIMIT_MS));
+    let mut unknown = call();
+    unknown.name = "missing".into();
+    assert!(!makes(&unknown, NOW));
+    let mut other_kind = call();
+    other_kind.sender = SecretSender::Cerebellum;
+    assert!(!makes(&other_kind, NOW));
+    grant(&store, "g", "permanent", 0, NOW);
+    let mut other_path = call();
+    other_path.coverage = "agent_and_workers".into();
+    assert!(!makes(&other_path, NOW));
+    sql(&store, "DELETE FROM secret_grants");
+    assert!(makes(&other_path, NOW));
+    sql(&store, "UPDATE secret_permission_state SET mode='fleet'");
+    assert!(!makes(&other_path, NOW));
 }
 
 #[test]

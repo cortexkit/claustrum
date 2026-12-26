@@ -87,6 +87,25 @@ pub(crate) async fn serve_secret_call(
             _ => admin.serve_revoke_flow_grants(principal.as_ref(), &params),
         })
     };
+    // Before the switch to fleet permissions the module files the card itself. How long that
+    // card may wait is decided when the request is made, so it is asked only then.
+    if method == "secret.use" {
+        let store = Arc::clone(surface.store());
+        let principal = principal.cloned();
+        let params = params.clone();
+        let makes_card = blocking_task(move || {
+            crate::secret_use::makes_own_card(
+                &store,
+                principal.as_ref(),
+                &params,
+                crate::federation::sync_status::wall_ms(),
+            )
+        })
+        .await?;
+        if makes_card {
+            secret_ports::refresh_day_card_senders(surface.store(), admin.home().outbound()).await;
+        }
+    }
     let mut answer = Deadline::current()
         .recheck(surface.store().grant_revoke_barrier(), attempt, pending)
         .await;

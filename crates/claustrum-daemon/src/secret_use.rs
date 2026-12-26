@@ -881,6 +881,50 @@ pub fn sender_call<'a>(
     }
 }
 
+/// Whether this `secret.use` of a module on this computer would make a new request whose
+/// approval card the module files itself. `false` for every call that would be refused.
+#[allow(dead_code, reason = "only the daemon's own route asks")]
+pub(crate) fn makes_own_card(
+    store: &EncryptedStore,
+    principal: Option<&Principal>,
+    params: &Value,
+    now: i64,
+) -> bool {
+    let sender = match principal {
+        Some(Principal::Reserved { module_id }) => match module_id.as_str() {
+            "aft" => SecretSender::Aft,
+            "cerebellum" => SecretSender::Cerebellum,
+            _ => return false,
+        },
+        _ => return false,
+    };
+    if is_local_use(params) || store.secret_release_mode_is_fleet() != Ok(false) {
+        return false;
+    }
+    match parse_value_use(store, sender, params) {
+        Ok(ParsedUse::Named(call)) => store.makes_own_card(&call, now),
+        Ok(ParsedUse::ByTarget(call)) => store.makes_own_card_by_target(&call, now),
+        Err(_) => return false,
+    }
+    .unwrap_or(false)
+}
+
+/// A `secret.use` that ends before the store is asked, with the detail of its diagnostic, if it
+/// writes one.
+struct Unparsed {
+    refused: Refused,
+    detail: Option<&'static str>,
+}
+
+impl From<Refused> for Unparsed {
+    fn from(refused: Refused) -> Self {
+        Self {
+            refused,
+            detail: None,
+        }
+    }
+}
+
 /// Parse and validate `secret.use` params from an agent sender (AFT or Cerebellum) into
 /// the call the store authorizes, or the answer that ends the request. Every refusal
 /// on the legacy path writes its diagnostic under `sender`. Local targets have silent
@@ -893,20 +937,36 @@ fn parse_use(
     if is_local_use(params) {
         return parse_local_use(store, sender, params).map(ParsedUse::Named);
     }
+    parse_value_use(store, sender, params).map_err(|unparsed| {
+        if let Some(detail) = unparsed.detail {
+            store.record_secret_use_refusal(sender, None, detail);
+        }
+        unparsed.refused
+    })
+}
+
+/// [`parse_use`] for an API key or a site login. It writes nothing.
+fn parse_value_use(
+    store: &EncryptedStore,
+    sender: SecretSender,
+    params: &Value,
+) -> Result<ParsedUse, Unparsed> {
     let invalid = |error: ValidationError| {
-        store.record_secret_use_refusal(
-            sender,
-            None,
-            if error == ValidationError::LimitExceeded {
-                "limit"
-            } else {
-                "grammar"
-            },
-        );
-        Refused::from(match error {
-            ValidationError::InvalidParams => UseAnswer::InvalidParams,
-            ValidationError::LimitExceeded => UseAnswer::Reply(SecretError::LimitExceeded.body()),
-        })
+        let (answer, detail) = match error {
+            ValidationError::InvalidParams => (UseAnswer::InvalidParams, "grammar"),
+            ValidationError::LimitExceeded => (
+                UseAnswer::Reply(SecretError::LimitExceeded.body()),
+                "limit",
+            ),
+        };
+        Unparsed {
+            refused: answer.into(),
+            detail: Some(detail),
+        }
+    };
+    let unmapped = || Unparsed {
+        refused: Refused::not_found(UseRefusalReason::NoFonso),
+        detail: Some("unmapped"),
     };
     if params.get("name").is_some_and(|name| !name.is_string()) {
         return Err(invalid(ValidationError::InvalidParams));
@@ -932,19 +992,17 @@ fn parse_use(
     }
     let stamp = match decode_stamp(params.stamp) {
         Ok(s) => s,
-        Err(StampError::Unmapped) => {
-            store.record_secret_use_refusal(sender, None, "unmapped");
-            return Err(Refused::not_found(UseRefusalReason::NoFonso));
-        }
+        Err(StampError::Unmapped) => return Err(unmapped()),
         Err(StampError::Invalid) => return Err(invalid(ValidationError::InvalidParams)),
     };
     let Some((scope, worker_parent)) = asking(&stamp) else {
-        store.record_secret_use_refusal(sender, None, "unmapped");
-        return Err(Refused::not_found(UseRefusalReason::NoFonso));
+        return Err(unmapped());
     };
     if params.coverage == "agent_and_workers" && scope.kind != "head" {
-        store.record_secret_use_refusal(sender, None, "coverage");
-        return Err(UseAnswer::InvalidParams.into());
+        return Err(Unparsed {
+            refused: UseAnswer::InvalidParams.into(),
+            detail: Some("coverage"),
+        });
     }
     // Until this vault switches to fleet permissions, a yes that covers the workers can only be
     // a lasting one, so asking for it would take the shorter choices off the card. A caller asks
@@ -952,7 +1010,7 @@ fn parse_use(
     let coverage = if params.coverage == "agent_and_workers"
         && !store
             .secret_release_mode_is_fleet()
-            .map_err(|error| UseAnswer::Reply(error.body()))?
+            .map_err(|error| Refused::from(UseAnswer::Reply(error.body())))?
     {
         default_coverage()
     } else {
@@ -975,7 +1033,7 @@ fn parse_use(
         }
         // Only Basic sign-in keys can be used without a name, and none of those covers
         // a site login.
-        None => Err(Refused::not_found(UseRefusalReason::UnknownName)),
+        None => Err(Refused::not_found(UseRefusalReason::UnknownName).into()),
     }
 }
 

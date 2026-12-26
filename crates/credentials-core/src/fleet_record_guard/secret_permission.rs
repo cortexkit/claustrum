@@ -53,6 +53,13 @@ pub enum SecretPermissionInput<'a> {
     },
 }
 
+/// How long a signed record can still be delivered to this vault.
+enum Delivery {
+    /// For [`SECRET_GRANT_DELIVER_WINDOW_MS`], but not after the permission's own end.
+    WhileItCounts,
+    WholeWindow,
+}
+
 pub struct BuiltSecretPermission {
     pub record_id: String,
     pub record_digest: String,
@@ -76,7 +83,35 @@ impl FleetRecordGuard {
         replaces: Vec<String>,
         input: SecretPermissionInput<'_>,
     ) -> Result<BuiltSecretPermission, SecretError> {
-        self.build_permission(Decision::Use, fleet_id, issued_at_ms, None, replaces, input)
+        self.build_permission(
+            Decision::Use,
+            fleet_id,
+            issued_at_ms,
+            None,
+            replaces,
+            input,
+            Delivery::WhileItCounts,
+        )
+    }
+
+    /// The same record for a card that stays open for a day. It can be delivered for the whole
+    /// day, also when the permission ends sooner: Approvals closes a card when the first of its
+    /// records can no longer be delivered. An answer after the permission's end gives nothing.
+    pub fn build_secret_permission_for_a_day(
+        &self,
+        fleet_id: &str,
+        issued_at_ms: i64,
+        input: SecretPermissionInput<'_>,
+    ) -> Result<BuiltSecretPermission, SecretError> {
+        self.build_permission(
+            Decision::Use,
+            fleet_id,
+            issued_at_ms,
+            None,
+            Vec::new(),
+            input,
+            Delivery::WholeWindow,
+        )
     }
 
     /// The same record for a permission this vault already granted before its secrets switch
@@ -97,9 +132,11 @@ impl FleetRecordGuard {
             ends_at_ms,
             Vec::new(),
             input,
+            Delivery::WhileItCounts,
         )
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn build_permission(
         &self,
         decision: Decision,
@@ -108,6 +145,7 @@ impl FleetRecordGuard {
         ends_at_ms: Option<i64>,
         replaces: Vec<String>,
         input: SecretPermissionInput<'_>,
+        delivery: Delivery,
     ) -> Result<BuiltSecretPermission, SecretError> {
         let record_id = super::fixed_ids::record_id().map_err(|_| SecretError::StoreError)?;
         let machine = self.machine_id();
@@ -116,7 +154,12 @@ impl FleetRecordGuard {
         let window_end = issued_at_ms
             .checked_add(SECRET_GRANT_DELIVER_WINDOW_MS)
             .ok_or(SecretError::InvalidParams)?;
-        let deliver_until_ms = expires_at_ms.map_or(window_end, |expires| expires.min(window_end));
+        let deliver_until_ms = match delivery {
+            Delivery::WhileItCounts => {
+                expires_at_ms.map_or(window_end, |expires| expires.min(window_end))
+            }
+            Delivery::WholeWindow => window_end,
+        };
         let computers = vec![machine.to_owned()];
         let payload = GrantPayload::encode(
             GrantInput {

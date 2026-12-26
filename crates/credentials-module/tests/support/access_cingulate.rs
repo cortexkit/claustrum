@@ -519,14 +519,14 @@ fn fleet_agent_card_claim_lost_reply(f: &Fixture, now: i64) -> (String, Value) {
     let claim = f
         .rig
         .store
-        .claim_agent_card_filing(&id, now, false, false)
+        .claim_agent_card_filing(&id, now, false, false, false)
         .unwrap()
         .unwrap();
     assert!(!claim.retry);
     assert!(f
         .rig
         .store
-        .claim_agent_card_filing(&id, now, false, false)
+        .claim_agent_card_filing(&id, now, false, false, false)
         .unwrap()
         .is_none());
     (id, claim.body)

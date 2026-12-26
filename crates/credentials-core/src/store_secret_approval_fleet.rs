@@ -22,7 +22,8 @@
 
 use crate::agent_secret::{
     use_statement_mode, ApprovalEnvelope, SecretError, UseStatementMode,
-    FLOW_CONNECT_STATEMENT_TAG, LOCAL_USE_STATEMENT_FLEET,
+    FLOW_CONNECT_STATEMENT_TAG, LOCAL_USE_STATEMENT_FLEET, SECRET_PENDING_LIFETIME_LIMIT_MS,
+    USE_SECRET_PENDING_LIFETIME_LIMIT_MS,
 };
 use crate::audit::AuditOp;
 use crate::store::flow_entries::MODE_CHANGED;
@@ -204,7 +205,7 @@ fn filed_after_last_recovery(conn: &Connection, request_id: &str) -> rusqlite::R
 }
 
 /// The millisecond time in the first ten characters of a request id, which is a ULID.
-fn request_time_ms(request_id: &str) -> Option<i64> {
+pub(in crate::store) fn request_time_ms(request_id: &str) -> Option<i64> {
     if !valid_ulid(request_id) {
         return None;
     }
@@ -214,6 +215,15 @@ fn request_time_ms(request_id: &str) -> Option<i64> {
             .position(|known| *known == c)?;
         Some((time << 5) | i64::try_from(digit).ok()?)
     })
+}
+
+/// When a request for a secret that ends at `expires_at_ms` was made. Requests wait for ten
+/// minutes or for a day, so the end alone doesn't tell; the request id holds the time. An id
+/// without a readable time counts as one of ten minutes.
+pub(in crate::store) fn requested_at_ms(request_id: &str, expires_at_ms: i64) -> i64 {
+    let latest = expires_at_ms - SECRET_PENDING_LIFETIME_LIMIT_MS;
+    let earliest = expires_at_ms - USE_SECRET_PENDING_LIFETIME_LIMIT_MS;
+    request_time_ms(request_id).map_or(latest, |made| made.clamp(earliest, latest))
 }
 
 /// Record the registration generation of every key that counts now, as the request is filed.

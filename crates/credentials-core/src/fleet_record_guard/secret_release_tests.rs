@@ -783,7 +783,7 @@ fn a_card_saved_before_the_removal_is_sent_only_after_the_return() {
     };
     let claim = |now, feed_read| {
         store
-            .claim_agent_card_filing(&card.request_id, now, feed_read, false)
+            .claim_agent_card_filing(&card.request_id, now, feed_read, false, false)
             .unwrap()
     };
     store.record_removal_from_account(true).unwrap();

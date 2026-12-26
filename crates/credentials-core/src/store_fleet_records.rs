@@ -169,6 +169,12 @@ pub(super) fn pause_adopted_fleet(
     pause_fleet(tx, new_fleet)
 }
 
+impl FleetRecordTransaction<'_, '_> {
+    pub(super) fn vault(&self) -> &EncryptedStore {
+        self.store
+    }
+}
+
 impl EncryptedStore {
     pub fn with_fleet_record_transaction<T>(
         &self,

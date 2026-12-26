@@ -1,9 +1,16 @@
+//! What the supervisor's list of modules says about saved secrets.
+//!
 //! Whether Approvals and Code Tools on this computer read a rule that names a port or an IP
-//! address. The store refuses to save such a secret, or to file a card for it, until both do.
+//! address: the store refuses to save such a secret, or to file a card for it, until both do.
+//!
+//! And whether a module that files its own approval card leaves it open for a day.
 
 use std::{sync::Arc, time::Duration};
 
-use credentials_core::{agent_secret::PORT_RULE_CAPABILITY, store::EncryptedStore};
+use credentials_core::{
+    agent_secret::{SecretSender, PORT_RULE_CAPABILITY},
+    store::EncryptedStore,
+};
 use serde_json::{json, Value};
 
 use crate::{federation::OutboundClient, supervisor_catalog::declares};
@@ -46,6 +53,33 @@ pub(crate) async fn refresh(
     let ready = read_catalog(outbound).await.as_ref().is_some_and(declared);
     store.set_port_rules_ready(ready);
     ready
+}
+
+/// What a module declares when the approval card that it files itself stays open after its call
+/// ended. Without it, the module takes the card back, and Approvals would refuse every new card
+/// for the same request until that ends.
+const DAY_CARD_CAPABILITY: &str = "secret-card-day/v1";
+
+/// The modules that use saved secrets for a Fonso and may file such a card.
+fn day_card_senders(catalog: &Value) -> Vec<SecretSender> {
+    [
+        ("aft", SecretSender::Aft),
+        ("cerebellum", SecretSender::Cerebellum),
+    ]
+    .into_iter()
+    .filter(|(module, _)| declares(catalog, module, &[DAY_CARD_CAPABILITY]))
+    .map(|(_, sender)| sender)
+    .collect()
+}
+
+/// Ask the supervisor whose card may stay open for a day, and record the answer. No answer
+/// means that nobody's may.
+pub(crate) async fn refresh_day_card_senders(
+    store: &EncryptedStore,
+    outbound: Option<&OutboundClient>,
+) {
+    let catalog = read_catalog(outbound).await;
+    store.set_day_card_senders(catalog.as_ref().map(day_card_senders).unwrap_or_default());
 }
 
 /// Whether a reply says that a module here can't read the secret's address.

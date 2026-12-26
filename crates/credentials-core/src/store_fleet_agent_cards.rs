@@ -12,8 +12,7 @@ use crate::{
     agent_secret::{
         fleet_approval_statement, fleet_local_approval_statement, request_id, AskingScope,
         LocalUse, SecretError, SecretScope, SecretUse, SecretUseRefusal, UseRefusalReason,
-        UseTarget, MAX_SECRET_PENDING_PER_SCOPE, MAX_SECRET_PENDING_TOTAL,
-        SECRET_PENDING_LIFETIME_LIMIT_MS,
+        UseTarget, SECRET_PENDING_LIFETIME_LIMIT_MS, USE_SECRET_PENDING_LIFETIME_LIMIT_MS,
     },
     fleet_record_guard::{
         AgentPermissionDuration, BuiltSecretPermission, FleetRecordGuard, SecretPermissionInput,
@@ -29,12 +28,14 @@ mod answers;
 pub(in crate::store) use answers::CardItem;
 #[path = "store_fleet_agent_card_asks.rs"]
 mod asks;
-pub(in crate::store) use asks::CardAsks;
+pub(in crate::store) use asks::{CardAsks, CountedCard};
 #[path = "store_secret_card_cleanup.rs"]
 mod cleanup;
 pub(in crate::store) use cleanup::NEVER_CLEANED;
 #[path = "store_fleet_agent_card_sign_in.rs"]
 mod sign_in;
+#[path = "store_fleet_agent_card_waits.rs"]
+mod waits;
 
 #[cfg(test)]
 #[path = "store_fleet_ssh_card_tests.rs"]
@@ -158,6 +159,8 @@ struct HeadAsks<'a> {
     /// Whether the card also offers a permission that covers the head's workers.
     workers: bool,
     sign_in: bool,
+    /// Whether the card stays open for a day.
+    waits_a_day: bool,
 }
 
 impl HeadAsks<'_> {
@@ -177,18 +180,18 @@ impl HeadAsks<'_> {
                 .then_some(AgentPermissionDuration::Permanent { workers: true }),
         )
         .map(|duration| {
-            guard.build_secret_permission(
-                self.fleet,
-                now,
-                vec![],
-                SecretPermissionInput::Agent {
-                    name: self.name,
-                    agent_id: self.agent_id,
-                    duration,
-                    destination: self.scope,
-                    sign_in: self.sign_in,
-                },
-            )
+            let input = SecretPermissionInput::Agent {
+                name: self.name,
+                agent_id: self.agent_id,
+                duration,
+                destination: self.scope,
+                sign_in: self.sign_in,
+            };
+            if self.waits_a_day {
+                guard.build_secret_permission_for_a_day(self.fleet, now, input)
+            } else {
+                guard.build_secret_permission(self.fleet, now, vec![], input)
+            }
         })
         .collect()
     }
@@ -213,9 +216,10 @@ fn encoded_alternatives(alternatives: &[BuiltSecretPermission]) -> Value {
 /// Returns the card the call waits for, new or already open, or `None` when none was saved:
 /// the group of computers has no name yet, or the caller's stamp is older than one already
 /// seen. A pending card for the same request is reused until it expires, also while its
-/// answer is being checked. At the pending limits, and for a minute after the person declined
-/// (with the reason `declined`, whatever else is open), no card is filed and the answer is
-/// `pending_limit`, so an `approval_required` that names a card never stands for one nobody
+/// answer is being checked. At the pending limits, the oldest request that no call waits for
+/// any more ends, and its card is taken back. If there is none, and for a minute after the
+/// person declined (with the reason `declined`, whatever else is open), no card is filed and
+/// the answer is `pending_limit`, so an `approval_required` that names a card never stands for one nobody
 /// can see. A computer that was removed from the person's account files no card either.
 ///
 /// Keep a pending card's filed bytes intact: direct approval can refuse an old issuer with
@@ -322,15 +326,27 @@ pub(super) fn prepare(
     if answers::declined_just_now(tx, machine, agent, &call.name, incarnation, now)? {
         return Ok(Err(SecretUseRefusal::declined()));
     }
-    let (total, scope_count): (usize, usize) = tx.query_row(
-        "SELECT COUNT(*), COALESCE(SUM(asking_owner=?1 AND asking_ref=?2 AND asking_kind=?3),0)
-           FROM secret_agent_cards WHERE active=1",
-        params![asking.owner, asking.scope_ref, asking.kind],
-        |r| Ok((get_sql_uint(r, 0)?, get_sql_uint(r, 1)?)),
-    )?;
-    if total >= MAX_SECRET_PENDING_TOTAL || scope_count >= MAX_SECRET_PENDING_PER_SCOPE {
-        return Ok(Err(SecretError::PendingLimit.into()));
-    }
+    let open = tx
+        .prepare(
+            "SELECT request_id, asking_owner=?1 AND asking_ref=?2 AND asking_kind=?3,
+                    settled_card_id IS NOT NULL
+               FROM secret_agent_cards WHERE active=1 ORDER BY request_id",
+        )?
+        .query_map(
+            params![asking.owner, asking.scope_ref, asking.kind],
+            |r| {
+                Ok(CountedCard {
+                    request_id: r.get(0)?,
+                    same_scope: r.get(1)?,
+                    answered: r.get(2)?,
+                })
+            },
+        )?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    let gives_way = match records.vault().agent_card_asks.room(&open) {
+        Ok(gives_way) => gives_way,
+        Err(error) => return Ok(Err(error.into())),
+    };
 
     let member = match phone::self_member(tx) {
         Ok(member) => member,
@@ -338,7 +354,13 @@ pub(super) fn prepare(
         Err(error) => return Ok(Err(error.into())),
     };
     let id = request_id(now).map_err(|_| rusqlite_err("request id generation failed"))?;
-    let Some(mut expiry) = now.checked_add(SECRET_PENDING_LIFETIME_LIMIT_MS) else {
+    // The card of a head gets the longer end when it is sent, if Approvals can show it then.
+    let lifetime = if local_program || head.is_some() {
+        SECRET_PENDING_LIFETIME_LIMIT_MS
+    } else {
+        USE_SECRET_PENDING_LIFETIME_LIMIT_MS
+    };
+    let Some(mut expiry) = now.checked_add(lifetime) else {
         return Ok(Err(SecretError::InvalidParams.into()));
     };
     let mut alternatives = Vec::new();
@@ -353,6 +375,7 @@ pub(super) fn prepare(
             scope: &secret.scope,
             workers: call.coverage == "agent_and_workers",
             sign_in: false,
+            waits_a_day: false,
         };
         alternatives = match asks.alternatives(guard, now) {
             Ok(alternatives) => alternatives,
@@ -366,6 +389,9 @@ pub(super) fn prepare(
         Ok(statement) => statement,
         Err(error) => return Ok(Err(error.into())),
     };
+    if let Some(oldest) = gives_way {
+        close(tx, &oldest)?;
+    }
     let bytes = encode(&statement)?;
     let statement_b64url = BASE64_URL_SAFE_NO_PAD.encode(&bytes);
     let body = if let Some(head) = head {
@@ -422,6 +448,29 @@ pub(super) fn prepare(
 
 fn encode(value: &Value) -> rusqlite::Result<Vec<u8>> {
     serde_json::to_vec(value).map_err(|_| rusqlite_err("fleet card encoding failed"))
+}
+
+/// Replace the statement, the body and the end of a card that nobody has seen yet, and return
+/// the body to send.
+fn rewrite(
+    tx: &Transaction<'_>,
+    id: &str,
+    statement: &Value,
+    body: &Value,
+    expires_at_ms: i64,
+) -> rusqlite::Result<Vec<u8>> {
+    let statement = encode(statement)?;
+    let body = encode(body)?;
+    tx.execute(
+        "UPDATE secret_filed_requests SET statement_bytes=?2, statement_sha256=?3, request_expires_at_ms=?4
+          WHERE request_id=?1",
+        params![id, statement, sha256_hex_of_bytes(&statement), expires_at_ms],
+    )?;
+    tx.execute(
+        "UPDATE secret_agent_cards SET request_body=?2, expires_at_ms=?3 WHERE request_id=?1",
+        params![id, body, expires_at_ms],
+    )?;
+    Ok(body)
 }
 
 fn close(tx: &Transaction<'_>, id: &str) -> rusqlite::Result<()> {
@@ -554,14 +603,16 @@ impl EncryptedStore {
 
     /// Claim one attempt to send a card, and get the body to send. `sign_in` says that
     /// Approvals and every app of the person can show a card whose yes also covers pressing a
-    /// website's sign-in button. It decides about a card for a saved login at its first
-    /// attempt. Every later attempt repeats the same bytes, whatever `sign_in` says then.
+    /// website's sign-in button. `waits_a_day` says that Approvals can show a card with
+    /// prepared permissions after one of them ran out. Both decide at the first attempt. Every
+    /// later one repeats the same bytes, whatever they say then.
     pub fn claim_agent_card_filing(
         &self,
         id: &str,
         now: i64,
         feed_read: bool,
         sign_in: bool,
+        waits_a_day: bool,
     ) -> Result<Option<AgentCardAttempt>, SecretError> {
         self.fenced_write(|tx| {
             // A card saved before this computer was removed from the account isn't shown any
@@ -585,6 +636,11 @@ impl EncryptedStore {
                 super::approval::record_counting_keys(tx, id)?;
                 if sign_in {
                     if let Some(changed) = sign_in::ask_to_sign_in(self, tx, id, now)? {
+                        bytes = changed;
+                    }
+                }
+                if waits_a_day {
+                    if let Some(changed) = waits::wait_a_day(self, tx, id, now)? {
                         bytes = changed;
                     }
                 }

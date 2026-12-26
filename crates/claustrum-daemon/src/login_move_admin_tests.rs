@@ -289,6 +289,40 @@ async fn the_signed_route_moves_a_login_too_and_names_a_refusal_in_words() {
     assert_eq!(moved["result"]["state"], "moved", "{moved}");
 }
 
+/// Sending a saved key gives another computer the key itself, so it asks as a move does.
+#[tokio::test]
+async fn careful_asks_before_a_key_is_sent_to_another_computer() {
+    let net = Net::with_login(&['a', 'b']);
+    let rig = desktop(&net).await;
+    let send = json!({ "op": "admin.transfer_send", "v": 2, "credential_id": "apikey:groq",
+        "to": member('b') });
+    let run = async || {
+        let params = rig.signed_admin_params(&send).await;
+        let frame = rig.request(crate::OP_ADMIN_OP, params).await;
+        String::from_utf8(frame.body.to_vec()).unwrap()
+    };
+    let person = StandIn::attach(
+        &rig.admin,
+        Ok(declined("operator_declined", json!({"reason":"person"}))),
+        None,
+    );
+    let reply = run().await;
+    assert!(!reply.contains("approval_declined"), "{reply}");
+    assert!(person.requests.lock().unwrap().is_empty());
+
+    careful(&rig.store);
+    let reply = run().await;
+    assert!(reply.contains("approval_declined/permanent"), "{reply}");
+    let question = person.requests.lock().unwrap()[0].summary.clone();
+    assert_eq!(question, "Give Mac Studio its own copy of apikey:groq?");
+    crate::operator_admission::assert_portable_summary(&question);
+
+    person.set_reply(Ok(confirmed()));
+    let reply = run().await;
+    assert!(!reply.contains("approval_"), "{reply}");
+    assert_eq!(person.requests.lock().unwrap().len(), 2);
+}
+
 // ---- recorded samples ---------------------------------------------------------------------
 
 /// Replace what differs from run to run, so that the file shows the shape and stays the same.

@@ -1517,6 +1517,10 @@ impl AdminSurface {
                 Ok(prepared) => prepared,
                 Err(refusal) => return login_move::admin_refusal(refusal),
             };
+            let question = match question {
+                Some(question) => Some(question),
+                None => self.transfer_question(&body).await,
+            };
             let store = Arc::clone(self.engine.store());
             let binds = Arc::clone(&self.binds);
             return match tokio::task::spawn_blocking(move || {
@@ -1577,6 +1581,33 @@ impl AdminSurface {
         }
     }
 
+    /// The question before a key is sent to another computer, with that computer's name.
+    /// `None` when nobody is asked, or when the name isn't known: the store's own wording
+    /// then names the member id.
+    async fn transfer_question(&self, op: &AdminOpBody) -> Option<String> {
+        use crate::manage_phone::{Fill, Sentence};
+        let AdminOpBody::TransferSend {
+            credential_id, to, ..
+        } = op
+        else {
+            return None;
+        };
+        let store = Arc::clone(self.engine.store());
+        let settings = tokio::task::spawn_blocking(move || store.advisory_safety_settings());
+        if settings.await.ok()?.terminal_widening != TerminalWidening::Approve {
+            return None;
+        }
+        let budget = tokio::time::Instant::now() + self.federation_budget;
+        let names = self.login_moves().computer_names(budget).await;
+        let question = Sentence::default()
+            .words("Give ")
+            .name(Fill::Computer, names.name(to)?)
+            .words(" its own copy of ")
+            .name(Fill::Row, credential_id)
+            .words("?");
+        Some(question.fit())
+    }
+
     pub(crate) async fn prepare_admin(
         &self,
         op: AdminOpBody,
@@ -1587,6 +1618,10 @@ impl AdminSurface {
             .prepare_login_move(op)
             .await
             .map_err(AdminPreparationFailure::LoginMove)?;
+        let question = match question {
+            Some(question) => Some(question),
+            None => self.transfer_question(&op).await,
+        };
         let store = Arc::clone(self.engine.store());
         let binds = Arc::clone(&self.binds);
         let plan = tokio::task::spawn_blocking(move || {

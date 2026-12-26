@@ -1607,8 +1607,8 @@ an SSH key only.
 
 | When an admin operation widens | Operations |
 |---|---|
-| Never | Reads, status and previews; invalidating, logging out, removing credentials or remote copies, revoking handles or grants, denying or revoking enrollments, denying SSH use, deleting secrets and rejecting a transfer. Also enrollment labels, setting identity or plan, clearing conditions, operator signing, setting the federation self id, sending/resuming/receiving a transfer, preparing a GitHub App manifest, opening/retrying a relay slot and rotating the App webhook. Old prefix-grant create/revoke requests are refused before approval. |
-| Always | Creating a grant, approving or reissuing enrollment, minting a handle, completing GitHub App creation, accepting a transfer, recovering the transfer key, adding a remote credential, granting member access and moving module secrets. |
+| Never | Reads, status and previews; invalidating, logging out, removing credentials or remote copies, revoking handles or grants, denying or revoking enrollments, denying SSH use, deleting secrets and rejecting a transfer. Also enrollment labels, setting identity or plan, clearing conditions, operator signing, setting the federation self id, resuming/receiving a transfer, preparing a GitHub App manifest, opening/retrying a relay slot and rotating the App webhook. Old prefix-grant create/revoke requests are refused before approval. |
+| Always | Creating a grant, approving or reissuing enrollment, minting a handle, completing GitHub App creation, sending a key to another computer (`ck auth transfer send`), accepting a transfer, recovering the transfer key, adding a remote credential, granting member access and moving module secrets. |
 | When a switch changes | Turning on multi-host secrets, Basic sign-in, local-program secrets or desktop confirmation. Changing the phone gate or federation gate widens in **either** direction. Turning on the federation gate can activate stored member grants; the summary lists them as `may activate`. |
 | When the operation meets a condition | Reactivating a record that is not active; initializing a transfer key when none exists; adding an SSH target; putting a secret under a new name; setting secret home to a target other than this vault or unset. An invalid secret put or one using an existing name is refused without a confirmation. |
 | When a provider descriptor changes for a service with an active or needs-reauth key | Editing `auth_header`, `auth_scheme` or `fusiform_provider_id` (including clearing one), adding or replacing hosts, clearing all hosts, or removing a registration that has a descriptor. Removing hosts while leaving a nonempty subset, editing only category or route defaults, and removing a registration without a descriptor do not widen. |
@@ -3774,7 +3774,8 @@ an existing transfer key. `ck auth secret phone-gate status` shows member mappin
 For a static credential, B's vault-sharing switch for A already lets A deliver a sealed key
 to B's queue. With the switch off, B grants A `transfer_deliver` without a selector. Sending
 and accepting a key remain manual. A runs
-`ck auth transfer send --id <id> --to <B>`. B inspects `ck auth transfer receive` and runs
+`ck auth transfer send --id <id> --to <B>`. At Careful, A asks you to verify it's you first:
+B gets the key itself and keeps it. B inspects `ck auth transfer receive` and runs
 `ck auth transfer accept <transfer-id> --from <A>` or `reject <transfer-id> --from <A>`.
 Nothing becomes a credential on B before accept. A uses
 `ck auth transfer send --resume <transfer-id>` after uncertainty or to learn acceptance;

@@ -263,7 +263,6 @@ fn classify(op: &AdminOpBody) -> Classification<'_> {
         | SyncClearCondition { .. }
         | OperatorSign { .. }
         | FederationSelfSet { .. }
-        | TransferSend { .. }
         | LoginMoveCancel { .. }
         | TransferResume { .. }
         | TransferReceive { .. }
@@ -353,6 +352,11 @@ fn classify(op: &AdminOpBody) -> Classification<'_> {
         GitHubAppCreateComplete { agent, .. } => {
             Always(item("Create a GitHub App for", &[agent], None))
         }
+        // The other computer gets the key itself and keeps it. A resume only delivers again
+        // what was approved here.
+        TransferSend {
+            credential_id, to, ..
+        } => Always(item("Give", &[to, "its own copy of"], Some(credential_id))),
         TransferAccept {
             transfer_id, from, ..
         } => Always(item("Accept key transfer", &[transfer_id, from], None)),

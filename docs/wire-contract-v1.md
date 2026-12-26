@@ -4277,6 +4277,10 @@ The permanent-code mapping also applies to channel-zero Error frames, whether re
 `route.open` or a correlated delivery request. A transfer send or resume deletes its outgoing
 row on that `federation_setup_invalid` result, just as for a routed permanent refusal.
 
+At Careful and Locked, `admin.transfer_send` asks with `operator.confirm` before it seals
+anything: `Give <computer> its own copy of <credential-id>?`. `admin.transfer_resume` doesn't
+ask again.
+
 `invalid_params` is a protocol Error-frame code with no credential class, including for
 malformed federation params/member/aad and forbidden bearers. Master-key admin helpers
 can also return `invalid_params` / permanent in their separate admin refusal body; that

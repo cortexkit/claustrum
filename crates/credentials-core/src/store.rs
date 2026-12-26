@@ -1928,8 +1928,8 @@ pub struct RestoreResurrection {
     /// Milder than the rest because a stale grant is visible in `ck auth grants`, which
     /// is a verb an operator actually runs.
     pub read_grants: usize,
-    /// Enrollments whose token the copy accepts, absent when the table is missing. Like a
-    /// handle, one that was revoked after the capture works again with its old token.
+    /// Enrollments that aren't revoked in the copy, absent when the table is missing. Like
+    /// a handle, one that was revoked after the capture works again with its old token.
     pub enrollments: Option<usize>,
 }
 

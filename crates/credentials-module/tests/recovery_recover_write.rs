@@ -803,8 +803,8 @@ fn recover_names_the_access_that_a_restored_copy_grants_again() {
         .execute(
             "INSERT INTO enrolled_consumers
                  (enrollment_id, name, token_hash, token_generation, approved_at_ms, approved_by)
-             VALUES ('enrollment', 'notes-helper', NULL, 0, 1, 'operator')",
-            [],
+             VALUES ('enrollment', 'notes-helper', ?1, 1, 1, 'operator')",
+            ["a".repeat(64)],
         )
         .unwrap();
     let copy = vault.copy("access-again-copy");

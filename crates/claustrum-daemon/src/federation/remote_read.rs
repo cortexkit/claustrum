@@ -674,6 +674,9 @@ struct Flight {
     generation: u64,
     /// The lifetime asked of the home. Only a read that asks for the same one joins.
     demand: i64,
+    /// When the fetch began. If the computer has slept since then, no later read joins,
+    /// because the token of this fetch will be refused.
+    t0: Moment,
     done: watch::Receiver<Option<Arc<FlightResult>>>,
     /// Set as soon as the home has answered `home_unavailable` once. The result comes only
     /// after its outcome is stored, so a read that runs out of time first looks here.
@@ -1017,10 +1020,11 @@ impl RemoteReader {
                 }
             }
             let generation = state.generation;
-            let joinable = state
-                .flights
-                .iter()
-                .find(|flight| flight.generation == generation && flight.demand == demand);
+            let joinable = state.flights.iter().find(|flight| {
+                flight.generation == generation
+                    && flight.demand == demand
+                    && flight.t0.elapsed_ms(now).is_some()
+            });
             let (done, home_busy) = match joinable {
                 Some(flight) => (flight.done.clone(), Arc::clone(&flight.home_busy)),
                 None => {
@@ -1032,6 +1036,7 @@ impl RemoteReader {
                         seq,
                         generation,
                         demand,
+                        t0: now,
                         done: done.clone(),
                         home_busy: Arc::clone(&home_busy),
                     });
@@ -1044,6 +1049,7 @@ impl RemoteReader {
                         seq,
                         generation,
                         demand,
+                        now,
                         flight_budget,
                         Arc::clone(&home_busy),
                         publish,
@@ -1108,8 +1114,8 @@ impl RemoteReader {
         match &result.fetched {
             Fetched::Token(reply) => {
                 let Some(elapsed_ms) = result.t0.elapsed_ms(now) else {
-                    // The computer slept during the fetch, or its clock was set. This caller is
-                    // told that no answer came in time, and its next read asks again.
+                    // The computer slept after the token was stored, or its clock was set. This
+                    // caller is told that no answer came in time, and its next read asks again.
                     return RemoteAnswer::Refused(Failure::home_unreachable().refusal);
                 };
                 if lifetime_ok(reply, elapsed_ms, min_ttl) {
@@ -1165,16 +1171,15 @@ impl RemoteReader {
         seq: u64,
         generation: u64,
         demand: i64,
+        t0: Moment,
         budget: tokio::time::Instant,
         home_busy: Arc<AtomicBool>,
         publish: watch::Sender<Option<Arc<FlightResult>>>,
     ) {
         let reader = &lease.reader;
-        let t0 = reader.now();
         let fetched = reader.fetch(&record, demand, budget, &home_busy).await;
-        let result = Arc::new(FlightResult { fetched, t0 });
+        let mut result = FlightResult { fetched, t0 };
         let state = Arc::clone(lease.slot()).lock_owned().await;
-        let apply_result = Arc::clone(&result);
         let applied = tokio::task::spawn_blocking(move || {
             let mut state = state;
             let reader = &lease.reader;
@@ -1182,22 +1187,29 @@ impl RemoteReader {
             if let Some(hook) = reader.before_apply.get() {
                 hook(&record.credential_id);
             }
+            // The computer slept during the fetch, or its clock was set. Every reader of this
+            // token is refused, so it must not count as a success here either.
+            if matches!(result.fetched, Fetched::Token(_)) && t0.elapsed_ms(reader.now()).is_none()
+            {
+                result.fetched = Fetched::Failed(Failure::home_unreachable());
+            }
             if let Fetched::Failed(Failure {
                 diagnostic: Some(detail),
                 ..
-            }) = &apply_result.fetched
+            }) = &result.fetched
             {
                 reader.note_event(&record.credential_id, &record.home_member, detail);
             }
             if state.incarnation == record.incarnation {
-                reader.apply(&mut state, &record, seq, generation, &apply_result);
+                reader.apply(&mut state, &record, seq, generation, &result);
                 state.flights.retain(|flight| flight.seq != seq);
             }
             drop(state);
             drop(lease);
+            Arc::new(result)
         })
         .await;
-        if applied.is_ok() {
+        if let Ok(result) = applied {
             publish.send_replace(Some(result));
         }
     }
@@ -1655,14 +1667,17 @@ impl RemoteReader {
             prelude: None,
             request: json!({ "method": method, "params": params }),
         };
+        let budget = tokio::time::Instant::now() + self.deadline;
         // The outgoing request is admitted against this lifetime and home. The
         // connection may wait, but it must never resolve the copy again.
-        self.check_incarnation(record, true).await?;
-        let Some(client) = self.outbound.get() else {
+        tokio::time::timeout_at(budget, self.check_incarnation(record, true))
+            .await
+            .map_err(|_| Failure::home_unreachable().refusal)??;
+        let (Some(client), Some(left)) = (self.outbound.get(), Self::left(budget)) else {
             return Err(Failure::home_unreachable().refusal);
         };
         let reply = client
-            .call(&home_route_key(home), call, self.deadline)
+            .call(&home_route_key(home), call, left)
             .await
             .map_err(|error| map_outbound_error(error).refusal)?;
         map_condition_reply(&reply, field)
@@ -1676,6 +1691,9 @@ impl RemoteReader {
     /// reported version (a newer one is kept), the generation moves so no later read
     /// joins a fetch started before the report, and the stored unresolved report is
     /// raised to the reported version, never lowered. Only then is the report sent.
+    ///
+    /// The caller's time also covers the wait for this. If it ends first, the report is
+    /// still stored here, but it isn't sent.
     pub async fn report(
         self: &Arc<Self>,
         record: &RemoteRecord,
@@ -1695,18 +1713,21 @@ impl RemoteReader {
         let incarnation = record.incarnation.clone();
         let source = reporter_source.map(ReporterSource::from_wire);
         let principal = principal.map(OwnedPrincipal::from);
-        // Once admitted, the local report must finish even if the caller goes away
-        // while another fetch is still applying its outcome for this id.
-        tokio::spawn(Self::persist_report(
+        // Once admitted, the local report must finish even if the caller goes away or runs
+        // out of time while another fetch is still applying its outcome for this id. So the
+        // time limit is on the wait for this task, which goes on without it.
+        let stored = tokio::spawn(Self::persist_report(
             lease,
             incarnation,
             record_version,
             provider_status,
             source,
             principal,
-        ))
-        .await
-        .map_err(|_| Failure::store_error().refusal)??;
+        ));
+        tokio::time::timeout_at(budget, stored)
+            .await
+            .map_err(|_| Failure::home_unreachable().refusal)?
+            .map_err(|_| Failure::store_error().refusal)??;
         let Some(client) = self.outbound.get() else {
             return Err(Failure::home_unreachable().refusal);
         };

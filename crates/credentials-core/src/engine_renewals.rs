@@ -11,18 +11,24 @@ use tokio::sync::watch;
 use crate::record::VaultRecord;
 
 /// How early a token served to another computer is renewed: when less than this is left
-/// of it, and only if the vault stored it at least this long ago.
+/// of it, and the vault stored it at least [`EARLY_RENEWAL_MIN_AGE_MS`] ago.
 ///
-/// The other computer keeps a token for up to 300 seconds. Then it asks for one that lives
-/// 62.5 seconds longer than its program wants, and some programs want 120 seconds. So a
-/// token that is served without a renewal must have at least 300 + 62.5 + 120 = 482.5
-/// seconds left, or the next question has to wait for the provider. Ten minutes covers
-/// programs that want up to 237.5 seconds.
+/// The next question of that computer can come almost 600 seconds later. It keeps a token
+/// for up to 300 seconds, so a program that reads every five minutes can get the kept token
+/// once more a moment before that, and only its read after that asks here. The question then
+/// is for a token that lives 62.5 seconds longer than the program wants, and some programs
+/// want 120 seconds. So a token that is served without a renewal must have at least
+/// 600 + 62.5 + 120 = 782.5 seconds left, or the next question has to wait for the provider.
+pub const EARLY_RENEWAL_LIMIT_MS: i64 = 900_000;
+
+/// How long ago the vault must have stored a token before it renews it early. It bounds how
+/// often a login is renewed when many computers ask for it.
 ///
-/// The second condition is for providers whose tokens live only a few minutes: without it
-/// every read would renew. A token that lives ten minutes or less is therefore never
-/// renewed early. It has ended before it is old enough.
-pub const EARLY_RENEWAL_LIMIT_MS: i64 = 600_000;
+/// The value must be small, because a token that lives 15 minutes always ends inside
+/// [`EARLY_RENEWAL_LIMIT_MS`]. One that is too young for a renewal at one question must
+/// still have the 182.5 seconds above left at the next one, 600 seconds later. For a token
+/// that lives 900 seconds this allows an age of up to 117.5 seconds.
+pub const EARLY_RENEWAL_MIN_AGE_MS: i64 = 60_000;
 
 /// Whether the token of a login that the vault can renew ends inside
 /// [`EARLY_RENEWAL_LIMIT_MS`].
@@ -37,7 +43,7 @@ pub(super) fn ends_soon(record: &VaultRecord, now_ms: i64) -> bool {
 /// Whether a record written `age_ms` ago is old enough to be renewed early. A negative
 /// age, after the clock was set back, is not: the renewal at the token's end still comes.
 pub(super) fn old_enough(age_ms: i64) -> bool {
-    age_ms >= EARLY_RENEWAL_LIMIT_MS
+    age_ms >= EARLY_RENEWAL_MIN_AGE_MS
 }
 
 /// The stored row a renewal started from.
@@ -141,6 +147,11 @@ impl Renewals {
         })
     }
 
+    #[cfg(any(test, feature = "test-support"))]
+    pub(super) fn is_claimed_early(&self, credential_id: &str) -> bool {
+        self.0.borrow().early.contains(credential_id)
+    }
+
     /// Whether an early renewal that started from exactly `row` is still running. The
     /// refresh intent on that row is then its own, not one left behind by a failure.
     pub(super) fn runs_early(&self, credential_id: &str, row: &RenewedRow) -> bool {
@@ -215,7 +226,7 @@ mod tests {
     }
 
     #[test]
-    fn a_renewal_is_early_below_ten_minutes_left_and_from_ten_minutes_of_age() {
+    fn a_renewal_is_early_below_fifteen_minutes_left_and_from_one_minute_of_age() {
         let record = |expires_at_ms: Option<i64>| {
             VaultRecord::new_oauth(
                 "test",
@@ -234,15 +245,11 @@ mod tests {
             )
         };
         let now = 1_000_000;
-        assert_eq!(EARLY_RENEWAL_LIMIT_MS, 10 * 60 * 1_000);
-        assert!(ends_soon(
-            &record(Some(now + EARLY_RENEWAL_LIMIT_MS - 1)),
-            now
-        ));
-        assert!(!ends_soon(&record(Some(now + EARLY_RENEWAL_LIMIT_MS)), now));
+        assert!(ends_soon(&record(Some(now + 899_999)), now));
+        assert!(!ends_soon(&record(Some(now + 900_000)), now));
         assert!(!ends_soon(&record(None), now));
-        assert!(!old_enough(EARLY_RENEWAL_LIMIT_MS - 1));
-        assert!(old_enough(EARLY_RENEWAL_LIMIT_MS));
+        assert!(!old_enough(59_999));
+        assert!(old_enough(60_000));
     }
 
     #[test]

@@ -613,7 +613,10 @@ fn put(global: &GlobalArgs, args: &[String]) -> Result<(), CliError> {
         }
     }
 
-    let material = match optional(args, "--material-file") {
+    let material_file = optional(args, "--material-file");
+    #[cfg(windows)]
+    let others_can_read = material_file.as_deref().is_some_and(others_can_read);
+    let material = match material_file {
         Some(path) => read_material_file(&path, &kind)?,
         None => prompt_material(if kind == "local-program" {
             local_use.as_deref().expect("validated local use")
@@ -659,7 +662,30 @@ fn put(global: &GlobalArgs, args: &[String]) -> Result<(), CliError> {
         "stored secret {name} (incarnation {})",
         reply["incarnation"].as_str().unwrap_or("unknown")
     );
+    #[cfg(windows)]
+    if others_can_read {
+        eprintln!(
+            "Other people with an account on this computer can read the file you gave. \
+             The secret is saved, so delete that file."
+        );
+    }
     Ok(())
+}
+
+/// Whether Windows says for certain that other accounts have access to the file. Many
+/// ordinary files there are open to others, so this gives a hint and refuses nothing.
+/// When the owner or an unusual rule leaves the answer open, it is false.
+#[cfg(windows)]
+fn others_can_read(path: &str) -> bool {
+    std::fs::File::open(path)
+        .and_then(|file| subc_os::windows_acl::verify_owner_only(&file))
+        .is_err_and(|error| {
+            [
+                "DACL grants access to another user or group",
+                "null DACL grants unrestricted access",
+            ]
+            .contains(&error.to_string().as_str())
+        })
 }
 
 fn explain_put_refusal(error: CliError) -> CliError {
@@ -859,10 +885,7 @@ fn prompt_material(kind: &str) -> Result<Material, CliError> {
     let interactive = std::io::stdin().is_terminal();
     let prompt = |label: &str, secret: bool| -> Result<String, CliError> {
         if interactive && secret {
-            return dialoguer::Password::new()
-                .with_prompt(label)
-                .allow_empty_password(true)
-                .interact()
+            return super::browser_login::password(&dialoguer::theme::SimpleTheme, label, true)
                 .map_err(|_| CliError::Usage("cannot read from the terminal".into()));
         }
         eprint!("{label}: ");

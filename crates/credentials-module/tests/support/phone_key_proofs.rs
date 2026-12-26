@@ -181,7 +181,6 @@ async fn android_signed_answers_need_a_row_that_names_the_stored_key() {
             // The access approval was already recorded, so this one is a retry.
             ("access.approve", &access),
             ("secret.approve", &secret),
-            ("manifest.approve", &secret),
             ("secret.delete", &secret),
             ("secret.delete", &json!({"name":"sample-secret"})),
             ("recovery.passkey_seal_phone", &seal),

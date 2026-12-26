@@ -799,7 +799,7 @@ fn stored_corruption_precedes_time_and_absence_and_never_reserves_a_new_id() {
             GrantRevokeApplication::AwaitingProof
         );
         match mutation {
-            "invalid-computers" => sql(&store, "UPDATE fleet_accepted_grants SET computers='{'"),
+            "invalid-computers" => {}
             "non-listed" => {
                 store
                     .with_raw_conn(|db| {
@@ -862,6 +862,11 @@ fn stored_corruption_precedes_time_and_absence_and_never_reserves_a_new_id() {
         let audit = store.audit_tip().unwrap();
         drop(store);
         let store = reopen(&root, 76);
+        // Opening a grants vault refreshes its inventory and would detect this
+        // corruption before the revoke endpoint could see it.
+        if mutation == "invalid-computers" {
+            sql(&store, "UPDATE fleet_accepted_grants SET computers='{'");
+        }
         assert_eq!(
             run(&store, &initial, None, NOW + 1),
             Rejected(StoreIntegrity),

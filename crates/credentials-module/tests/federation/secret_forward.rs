@@ -22,15 +22,15 @@ use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
 
 use base64::Engine as _;
-use claustrum_module_probe::federation::ingress::{
+use claustrum_daemon::test_access::federation::ingress::{
     secret_call_sha256, OP_REMOTE_TOKEN, OP_SECRET_GRANT_STATES, OP_SECRET_REQUEST_FLOW_APPROVAL,
     OP_SECRET_REVOKE_FLOW_GRANTS, OP_SECRET_TARGETS, OP_SECRET_USE, OP_TRANSFER_DELIVER,
     SECRET_RELEASE_INFO,
 };
-use claustrum_module_probe::federation::remote_read::{
+use claustrum_daemon::test_access::federation::remote_read::{
     fed_provider_module, SecretForwardAnswer, SecretRoute,
 };
-use claustrum_module_probe::federation::{
+use claustrum_daemon::test_access::federation::{
     management_surface, HomeAnswer, HomeVault, RemoteReader, RouteCall,
 };
 use credentials_core::agent_secret::{deposit_plaintext, SecretMaterial, SecretPut};
@@ -588,7 +588,7 @@ impl Rig {
     /// The same `secret.use` made by `sender` on A itself, served from A's own store.
     fn use_on_home(&self, sender: &str, call: &Value) -> Value {
         let clock = self.vaults.a.clock.clone();
-        match claustrum_module_probe::secret_use::serve(
+        match claustrum_daemon::test_access::secret_use::serve(
             &self.a.store,
             Some(&Principal::Reserved {
                 module_id: sender.into(),
@@ -596,8 +596,8 @@ impl Rig {
             call,
             move || clock.wall_ms(),
         ) {
-            claustrum_module_probe::secret_use::UseAnswer::Reply(reply) => reply,
-            claustrum_module_probe::secret_use::UseAnswer::InvalidParams => {
+            claustrum_daemon::test_access::secret_use::UseAnswer::Reply(reply) => reply,
+            claustrum_daemon::test_access::secret_use::UseAnswer::InvalidParams => {
                 panic!("the home refused the call's params")
             }
         }
@@ -751,8 +751,9 @@ async fn ask_through(reader: &RemoteReader, sender: &str, method: &str, params: 
     let principal = Principal::Reserved {
         module_id: sender.into(),
     };
-    let call = claustrum_module_probe::secret_use::sender_call(method, Some(&principal), params)
-        .unwrap_or_else(|| panic!("{sender} is not admitted to {method}"));
+    let call =
+        claustrum_daemon::test_access::secret_use::sender_call(method, Some(&principal), params)
+            .unwrap_or_else(|| panic!("{sender} is not admitted to {method}"));
     match reader.route_secret_call(call).await {
         SecretRoute::Answer(SecretForwardAnswer::Reply(reply)) => reply,
         SecretRoute::Answer(SecretForwardAnswer::InvalidParams) => {
@@ -858,15 +859,18 @@ async fn forwarded_worker_statements_name_only_on_behalf_of_agent() {
 }
 
 #[tokio::test]
-async fn forwarded_secret_and_manifest_calls_keep_the_modules_invalid_params_refusal() {
+async fn forwarded_secret_calls_keep_the_modules_invalid_params_refusal() {
     let rig = Rig::new("forward-invalid-params").await;
     let principal = Principal::Reserved {
         module_id: "aft".into(),
     };
     let params = golden("use.request.api_key");
-    let call =
-        claustrum_module_probe::secret_use::sender_call("secret.use", Some(&principal), &params)
-            .unwrap();
+    let call = claustrum_daemon::test_access::secret_use::sender_call(
+        "secret.use",
+        Some(&principal),
+        &params,
+    )
+    .unwrap();
     rig.vaults.callosum.answer(
         crate::support::TARGET_MODULE,
         OP_SECRET_USE,
@@ -876,31 +880,6 @@ async fn forwarded_secret_and_manifest_calls_keep_the_modules_invalid_params_ref
         rig.reader.route_secret_call(call).await,
         SecretRoute::Answer(SecretForwardAnswer::InvalidParams)
     ));
-
-    let method = "manifest.latest";
-    rig.vaults.callosum.answer(
-        crate::support::TARGET_MODULE,
-        method,
-        Reply::RouteRefusal("invalid_params".into()),
-    );
-    assert!(matches!(
-        rig.reader.route_manifest_call(method, &json!({})).await,
-        Some(SecretForwardAnswer::InvalidParams)
-    ));
-    rig.vaults.callosum.answer(
-        crate::support::TARGET_MODULE,
-        method,
-        Reply::RouteRefusal("unknown_method".into()),
-    );
-    let Some(SecretForwardAnswer::Reply(reply)) =
-        rig.reader.route_manifest_call(method, &json!({})).await
-    else {
-        panic!("expected a transient refusal");
-    };
-    assert_eq!(
-        reply,
-        json!({"error":{"code":"home_unavailable","class":"transient"}})
-    );
 }
 
 /// An AFT `secret.use` on B is answered `approval_required` with a v2 statement naming
@@ -947,7 +926,7 @@ async fn an_agent_key_asked_on_a_member_is_approved_on_the_home_and_released_sea
 
 #[tokio::test]
 async fn flow_entry_approval_selectors_stay_local_while_named_use_forwards_without_query() {
-    use claustrum_module_probe::secret_use::{sender_call, serve_flow_approval, UseAnswer};
+    use claustrum_daemon::test_access::secret_use::{sender_call, serve_flow_approval, UseAnswer};
     use credentials_core::catalog::PROVIDER_CATALOG;
 
     let rig = Rig::new("flow-entry-remote-routing").await;
@@ -1072,7 +1051,7 @@ async fn flow_entry_approval_selectors_stay_local_while_named_use_forwards_witho
 #[tokio::test]
 async fn flow_entry_release_remote_revoke_commits_locally_before_forward_and_retries_only_the_home()
 {
-    use claustrum_module_probe::secret_use::{serve_flow_approval, UseAnswer};
+    use claustrum_daemon::test_access::secret_use::{serve_flow_approval, UseAnswer};
     use credentials_core::store::{DesktopApprovalCheck, DesktopApprovalOp};
     use std::sync::atomic::{AtomicBool, Ordering};
 

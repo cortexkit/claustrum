@@ -9,7 +9,6 @@ mod secret_approve_digests_samples;
 
 use super::*;
 use crate::{
-    manifest_propose::tests::manifest_binding_vectors,
     operator_op_tests::Rig,
     secret_phone::APPROVAL_TEST_CLOCK_MS,
     tests::{
@@ -655,20 +654,9 @@ async fn record_app_approval_samples() {
     }
 
     let (hour, hour_statement) = record_hour_sample(&f).await;
-    let (manifest, manifest_statement, at, expected) =
-        manifest_binding_vectors::app_approval_request(&f.rig.store, &db, FP, &signer());
-    let manifest = record_phone_sample(
-        &f,
-        "app_manifest_approval",
-        manifest["method"].as_str().unwrap(),
-        manifest["params"].clone(),
-        at,
-        expected,
-    )
-    .await;
     let (flow, [flow_api_key, flow_site_login]) =
         record_flow_sample(&register, &valid_roster).await;
-    cases.extend([hour, manifest, flow]);
+    cases.extend([hour, flow]);
 
     let audit = f.rig.store.read_audit(None).unwrap();
     let mut new_deposit_only = register_params(key.as_bytes());
@@ -764,7 +752,6 @@ async fn record_app_approval_samples() {
             "matching":valid_roster, "missing":roster(None, PAIRING), "different":roster(Some(&changed), PAIRING),
         },
         "statement_b64url":{"access":access_statement,"secret":secret_statement,"secret_hour":hour_statement,
-            "manifest":manifest_statement,
             "flow_api_key":flow_api_key,"flow_site_login":flow_site_login},
         "cases":cases,
     })).unwrap();
@@ -838,9 +825,12 @@ async fn app_key_replacement_rolls_back_without_audit_and_pending_answers_use_th
 fn pin_samples(set: &str, bytes: &mut Vec<u8>) {
     bytes.push(b'\n');
     let sums = format!("{}  cases.json\n", digest(bytes));
-    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/vectors")
-        .join(set);
+    let dir = PathBuf::from(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../credentials-module"
+    ))
+    .join("tests/vectors")
+    .join(set);
     let emit = std::env::var("CK_EMIT_SECRET_VECTORS").as_deref() == Ok("1");
     for (name, bytes) in [
         ("cases.json", bytes.as_slice()),
@@ -1015,8 +1005,11 @@ async fn app_approval_samples_rsa_v2_regenerate_byte_for_byte() {
 fn callosum_desktop_approver_rows_decode_through_paired_device_reader() {
     use credentials_core::federation::{ApproverClass, ApproverDevice};
 
-    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/vectors/callosum-desktop-approver-v1");
+    let dir = PathBuf::from(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../credentials-module"
+    ))
+    .join("tests/vectors/callosum-desktop-approver-v1");
     // The vendored bytes must match SOURCE, so a changed file fails here.
     let source = std::fs::read_to_string(dir.join("SOURCE"))
         .expect("callosum-desktop-approver-v1/SOURCE must exist");
@@ -1158,8 +1151,11 @@ fn callosum_desktop_approver_rows_decode_through_paired_device_reader() {
 fn callosum_desktop_approver_v2_rsa_rows_decode_through_paired_device_reader() {
     use credentials_core::federation::{ApproverClass, ApproverDevice};
 
-    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/vectors/callosum-desktop-approver-v2");
+    let dir = PathBuf::from(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../credentials-module"
+    ))
+    .join("tests/vectors/callosum-desktop-approver-v2");
     // The vendored bytes must match SOURCE, so a changed file fails here.
     let source = std::fs::read_to_string(dir.join("SOURCE"))
         .expect("callosum-desktop-approver-v2/SOURCE must exist");

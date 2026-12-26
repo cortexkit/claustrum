@@ -1,0 +1,1070 @@
+//! The isolated paired-device channel: grammar, an uncached pairing lookup, then dispatch.
+use crate::{
+    federation::{self, Lookup, OutboundClient},
+    push_keys,
+};
+use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
+use credentials_core::{
+    agent_secret::{self, SecretError, SecretScope},
+    catalog::PROVIDER_CATALOG,
+    federation::{ApproverClass, ApproverDevice, ApproverPairing},
+    recovery::passkey_phone::SealParams,
+    store::{
+        fleet_records::GrantStateReports, flow_entries::valid_connect_ref, EncryptedStore,
+        FleetPageInputs, KeyDeposit, KeyDepositEnvelope, PhoneDeposit, PhoneOperation,
+        SignedDesktopApproval,
+    },
+    MAX_PROVIDER_ID_LEN,
+};
+use serde_json::{json, Value};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    future::Future,
+    pin::Pin,
+    sync::Arc,
+    time::{SystemTime, UNIX_EPOCH},
+};
+
+pub const PHONE_OP_DEADLINE_LIMIT_MS: u64 = 1500;
+pub const PHONE_OP_DEADLINE: std::time::Duration =
+    std::time::Duration::from_millis(PHONE_OP_DEADLINE_LIMIT_MS);
+pub const MAX_DEPOSIT_CIPHERTEXT: usize = 16384;
+pub const MAX_SECRET_CARD_REF_BYTES: usize = 64;
+pub(crate) const OP_ACCESS_APPROVE: &str = "access.approve";
+pub(crate) const OP_PASSKEY_SEAL_PHONE: &str = "recovery.passkey_seal_phone";
+pub(crate) const LIST_OP: &str = "secret.list";
+pub(crate) const DELETE_OP: &str = "secret.delete";
+pub(crate) const KEY_DEPOSIT_OP: &str = "key.deposit";
+pub(crate) const OP_CONNECT_DESCRIBE: &str = "connect.describe";
+// THRESHOLD: bound the number of provider descriptions resolved by one request.
+const MAX_DESCRIBED_PROVIDERS: usize = 32;
+// THRESHOLD: bound the number of MCP resources resolved by one request.
+const MAX_DESCRIBED_RESOURCES: usize = 32;
+// THRESHOLD: limit the byte length of a user-supplied credential id suffix.
+const MAX_KEY_LABEL_BYTES: usize = 64;
+pub const PHONE_OPS: [&str; 12] = [
+    "secret.phone_keys_register",
+    "secret.deposit_keys",
+    "secret.deposit",
+    KEY_DEPOSIT_OP,
+    OP_CONNECT_DESCRIBE,
+    "secret.approve",
+    OP_ACCESS_APPROVE,
+    OP_PASSKEY_SEAL_PHONE,
+    LIST_OP,
+    DELETE_OP,
+    "secret.revoke_grant",
+    push_keys::SECRETS_READ,
+];
+
+pub fn is_phone_op(method: &str) -> bool {
+    PHONE_OPS.contains(&method)
+}
+
+/// These operations establish signing authority or act on it. Delete's
+/// statement request is gated too, so an untrusted build cannot create pending work.
+pub const ATTESTED_PHONE_OPS: [&str; 5] = [
+    "secret.phone_keys_register",
+    "secret.approve",
+    DELETE_OP,
+    OP_ACCESS_APPROVE,
+    OP_PASSKEY_SEAL_PHONE,
+];
+
+/// The phone and trusted desktop query that says where this account's agent secrets
+/// live. Unlike [`PHONE_OPS`], it answers even when the secrets live elsewhere.
+pub const HOME_OP: &str = "secret.home";
+
+/// Every op the phone route serves, including [`HOME_OP`].
+pub fn is_phone_route_op(method: &str) -> bool {
+    is_phone_op(method) || method == HOME_OP
+}
+
+fn before_deadline(now: tokio::time::Instant, deadline: tokio::time::Instant) -> bool {
+    now < deadline
+}
+
+pub(crate) fn wall_now_ms() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as i64
+}
+
+#[cfg(test)]
+thread_local! {
+    pub(crate) static APPROVAL_TEST_CLOCK_MS: std::cell::Cell<Option<i64>> = const { std::cell::Cell::new(None) };
+}
+
+pub(crate) fn approval_clock() -> impl Fn() -> i64 {
+    // Capture the test override before the transaction moves to the blocking pool.
+    #[cfg(test)]
+    let fixed = APPROVAL_TEST_CLOCK_MS.get();
+    move || {
+        #[cfg(test)]
+        if let Some(fixed) = fixed {
+            return fixed;
+        }
+        wall_now_ms()
+    }
+}
+
+/// What a fleet-mode `secret.list` needs from the daemon besides the store: this
+/// computer's machine id, the other computers' latest grant-state reports, and the paired
+/// computers' fingerprints by machine id.
+#[derive(Default)]
+pub struct SecretPage {
+    pub machine: Option<String>,
+    pub reports: GrantStateReports,
+    pub paired: BTreeMap<String, String>,
+}
+
+impl SecretPage {
+    fn inputs(&self) -> FleetPageInputs<'_> {
+        FleetPageInputs {
+            machine: self.machine.as_deref(),
+            reports: Some(&self.reports),
+            paired: Some(&self.paired),
+        }
+    }
+}
+
+/// Builds the [`SecretPage`] for one `secret.list`, refreshing stale reports first. It runs
+/// only for that op, after the caller is admitted.
+pub type SecretPageSource<'a> =
+    Box<dyn FnOnce() -> Pin<Box<dyn Future<Output = SecretPage> + Send + 'a>> + Send + 'a>;
+
+pub enum PhoneAnswer {
+    Reply(Value),
+    ConnectDescription {
+        providers: Vec<String>,
+        resources: Option<Vec<String>>,
+        connected: credentials_core::store::CatalogConnections,
+    },
+    PushSecrets(push_keys::PhoneSecrets),
+    InvalidParams(String),
+    PermissionsOperatorRequired,
+}
+
+pub(crate) fn answer(result: Result<Value, SecretError>) -> PhoneAnswer {
+    match result {
+        Ok(body) => PhoneAnswer::Reply(body),
+        Err(SecretError::InvalidParams) => {
+            PhoneAnswer::InvalidParams("invalid secret params".to_owned())
+        }
+        Err(error) => PhoneAnswer::Reply(error.body()),
+    }
+}
+
+pub(crate) fn parse_desktop_confirmation(
+    method: &str,
+    params: &Value,
+) -> Result<(Vec<u8>, Option<String>), SecretError> {
+    keys(
+        params,
+        &["envelope_b64url"],
+        if method == "secret.approve" {
+            &["card_ref"]
+        } else {
+            &[]
+        },
+    )?;
+    let envelope = base64(text(params, "envelope_b64url")?)?;
+    Ok((envelope, card_ref(params)?.map(str::to_owned)))
+}
+
+/// The trusted desktop app's own answer to a card with several signed things. Every member
+/// is required, so a list without its signature is a mistyped call and never a question to
+/// the person.
+pub(crate) fn parse_signed_desktop_approval(
+    params: &Value,
+) -> Result<SignedDesktopApproval, SecretError> {
+    keys(
+        params,
+        &["envelope_b64url", "signature_b64url", "digests"],
+        &["card_ref"],
+    )?;
+    Ok(SignedDesktopApproval {
+        envelope: base64(text(params, "envelope_b64url")?)?,
+        signature: base64(text(params, "signature_b64url")?)?,
+        digests: text_list(&params["digests"])?,
+        card_ref: card_ref(params)?.map(str::to_owned),
+    })
+}
+
+// THRESHOLD: maximum number of permissions admitted by one desktop batch.
+const MAX_DESKTOP_APPROVAL_BATCH_ITEMS: usize = 32;
+
+pub(crate) fn parse_desktop_approval_batch(
+    params: &Value,
+) -> Result<Vec<credentials_core::store::DesktopBatchItem>, SecretError> {
+    use credentials_core::store::DesktopBatchItem;
+    keys(params, &["items"], &[])?;
+    let items = params["items"]
+        .as_array()
+        .ok_or(SecretError::InvalidParams)?;
+    if items.is_empty() || items.len() > MAX_DESKTOP_APPROVAL_BATCH_ITEMS {
+        return Err(SecretError::InvalidParams);
+    }
+    items
+        .iter()
+        .map(|item| match text(item, "kind")? {
+            "flow" => {
+                keys(item, &["kind", "envelope_b64url"], &["card_ref"])?;
+                Ok(DesktopBatchItem::Flow {
+                    bytes: base64(text(item, "envelope_b64url")?)?,
+                    card_ref: card_ref(item)?.map(str::to_owned),
+                })
+            }
+            "access" => {
+                keys(item, &["kind", "envelope_b64url"], &[])?;
+                Ok(DesktopBatchItem::Access {
+                    bytes: base64(text(item, "envelope_b64url")?)?,
+                })
+            }
+            _ => Err(SecretError::InvalidParams),
+        })
+        .collect()
+}
+
+/// Serve a phone request from the federation probe library.
+#[allow(
+    dead_code,
+    reason = "the daemon dispatches both classes through serve_approver"
+)]
+pub async fn serve(
+    store: Arc<EncryptedStore>,
+    client: Option<&OutboundClient>,
+    fingerprint: &str,
+    peer_build: Option<&str>,
+    method: &str,
+    params: &Value,
+) -> PhoneAnswer {
+    let caller = federation::ingress::PhoneCaller {
+        peer_build: peer_build.map(str::to_owned),
+        ..fingerprint.into()
+    };
+    serve_approver(store, client, &caller, method, params).await
+}
+
+pub(crate) async fn serve_approver(
+    store: Arc<EncryptedStore>,
+    client: Option<&OutboundClient>,
+    caller: &federation::ingress::PhoneCaller,
+    method: &str,
+    params: &Value,
+) -> PhoneAnswer {
+    serve_approver_with_page(store, client, caller, method, params, None).await
+}
+
+/// [`serve_approver`] with the daemon's source for a fleet-mode `secret.list` page.
+pub(crate) async fn serve_approver_with_page(
+    store: Arc<EncryptedStore>,
+    client: Option<&OutboundClient>,
+    caller: &federation::ingress::PhoneCaller,
+    method: &str,
+    params: &Value,
+    page: Option<SecretPageSource<'_>>,
+) -> PhoneAnswer {
+    serve_with_passkey_and_page(store, client, caller, method, params, None, page).await
+}
+
+type PasskeySealClock = Box<dyn FnOnce() -> i64 + Send>;
+
+// The probe library shares admission but does not have the daemon's route state.
+pub(crate) type PasskeySealContinuation<'a> = Box<
+    dyn FnOnce(
+            SealParams,
+            Vec<u8>,
+            PasskeySealClock,
+        ) -> Pin<Box<dyn Future<Output = PhoneAnswer> + Send + 'a>>
+        + Send
+        + 'a,
+>;
+
+#[allow(
+    dead_code,
+    reason = "the daemon's passkey route calls it; the probe library does not"
+)]
+pub(crate) async fn serve_with_passkey(
+    store: Arc<EncryptedStore>,
+    client: Option<&OutboundClient>,
+    caller: &federation::ingress::PhoneCaller,
+    method: &str,
+    params: &Value,
+    passkey_seal: Option<PasskeySealContinuation<'_>>,
+) -> PhoneAnswer {
+    serve_with_passkey_and_page(store, client, caller, method, params, passkey_seal, None).await
+}
+
+async fn serve_with_passkey_and_page(
+    store: Arc<EncryptedStore>,
+    client: Option<&OutboundClient>,
+    caller: &federation::ingress::PhoneCaller,
+    method: &str,
+    params: &Value,
+    passkey_seal: Option<PasskeySealContinuation<'_>>,
+    page: Option<SecretPageSource<'_>>,
+) -> PhoneAnswer {
+    let deadline = tokio::time::Instant::now() + PHONE_OP_DEADLINE;
+    let device = caller.device();
+    let ports_store = Arc::clone(&store);
+    serve_with_pairing(
+        store,
+        device,
+        caller.peer_build.as_deref(),
+        method,
+        params,
+        deadline,
+        async {
+            let reply =
+                federation::callosum_lookup(client, "callosum.paired_devices_read", deadline).await;
+            let pairing = federation::ingress::lookup_approver_pairing(&reply, device);
+            if matches!(pairing, Lookup::Found(_))
+                && (method == LIST_OP || deposits_port_or_address(method, params))
+            {
+                crate::secret_ports::refresh(&ports_store, client).await;
+            }
+            pairing
+        },
+        passkey_seal,
+        page,
+    )
+    .await
+}
+
+/// Whether the phone deposits a secret that this computer's Approvals must be able to show
+/// with its port or IP address.
+fn deposits_port_or_address(method: &str, params: &Value) -> bool {
+    method == "secret.deposit"
+        && matches!(parse(method, params, false),
+            Ok(PhoneOperation::Deposit(deposit)) if deposit.scope.names_port_or_address())
+}
+
+/// The trusted desktop bind replaces pairing and phone registration for these
+/// operations. A delete statement alone cannot remove anything.
+#[allow(
+    dead_code,
+    reason = "the daemon serves the trusted desktop through its admin surface"
+)]
+pub async fn serve_trusted_desktop(
+    store: Arc<EncryptedStore>,
+    method: &str,
+    params: &Value,
+) -> PhoneAnswer {
+    serve_trusted_desktop_with_page(store, method, params, None).await
+}
+
+/// [`serve_trusted_desktop`] with the daemon's source for a fleet-mode `secret.list` page.
+pub async fn serve_trusted_desktop_with_page(
+    store: Arc<EncryptedStore>,
+    method: &str,
+    params: &Value,
+    page: Option<SecretPageSource<'_>>,
+) -> PhoneAnswer {
+    let op = match parse(method, params, false) {
+        Ok(op) => op,
+        Err(error) => return answer(Err(error)),
+    };
+    if let PhoneOperation::ConnectedProviders(catalog, providers, resources) = op {
+        return tokio::task::spawn_blocking(move || {
+            match store.connected_catalog_entries(
+                catalog,
+                &providers,
+                resources.as_deref().unwrap_or_default(),
+            ) {
+                Ok(connected) => PhoneAnswer::ConnectDescription {
+                    providers,
+                    resources,
+                    connected,
+                },
+                Err(_) => answer(Err(SecretError::StoreError)),
+            }
+        })
+        .await
+        .unwrap_or_else(|_| answer(Err(SecretError::StoreError)));
+    }
+    let page = match (page, &op) {
+        (Some(source), PhoneOperation::List) => source().await,
+        _ => SecretPage::default(),
+    };
+    let clock = approval_clock();
+    answer(
+        tokio::task::spawn_blocking(move || match op {
+            PhoneOperation::Home => store.secret_desktop_home_reply(),
+            PhoneOperation::List => store.secret_desktop_list_with(page.inputs(), clock),
+            PhoneOperation::DeleteRequest { name } => {
+                store.secret_desktop_delete_request(&name, clock)
+            }
+            _ => Err(SecretError::NotFound),
+        })
+        .await
+        .unwrap_or(Err(SecretError::StoreError)),
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+#[cfg(test)]
+pub(crate) async fn serve_with_lookup(
+    store: Arc<EncryptedStore>,
+    fingerprint: &str,
+    peer_build: Option<&str>,
+    method: &str,
+    params: &Value,
+    deadline: tokio::time::Instant,
+    lookup: impl std::future::Future<Output = Option<Value>>,
+) -> PhoneAnswer {
+    serve_with_lookup_and_page(
+        store,
+        fingerprint,
+        peer_build,
+        method,
+        params,
+        deadline,
+        lookup,
+        None,
+    )
+    .await
+}
+
+/// [`serve_with_lookup`] with a source for a fleet-mode `secret.list` page.
+#[allow(clippy::too_many_arguments)]
+#[cfg(test)]
+pub(crate) async fn serve_with_lookup_and_page(
+    store: Arc<EncryptedStore>,
+    fingerprint: &str,
+    peer_build: Option<&str>,
+    method: &str,
+    params: &Value,
+    deadline: tokio::time::Instant,
+    lookup: impl std::future::Future<Output = Option<Value>>,
+    page: Option<SecretPageSource<'_>>,
+) -> PhoneAnswer {
+    let device = ApproverDevice {
+        class: ApproverClass::Phone,
+        fingerprint,
+    };
+    serve_with_pairing(
+        store,
+        device,
+        peer_build,
+        method,
+        params,
+        deadline,
+        async {
+            match lookup.await {
+                Some(body) => federation::ingress::decode_approver_pairing(&body, device),
+                None => Lookup::Unavailable,
+            }
+        },
+        Some(Box::new(|_, _, _| {
+            Box::pin(async { answer(Err(SecretError::NotFound)) })
+        })),
+        page,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn serve_with_pairing(
+    store: Arc<EncryptedStore>,
+    device: ApproverDevice<'_>,
+    peer_build: Option<&str>,
+    method: &str,
+    params: &Value,
+    deadline: tokio::time::Instant,
+    pairing: impl std::future::Future<Output = Lookup<ApproverPairing>>,
+    passkey_seal: Option<PasskeySealContinuation<'_>>,
+    page: Option<SecretPageSource<'_>>,
+) -> PhoneAnswer {
+    if method == OP_PASSKEY_SEAL_PHONE && passkey_seal.is_none() {
+        return answer(Err(SecretError::NotFound));
+    }
+    // Every phone needs the route's release mark, including one whose approval key the
+    // pairing row decides. An app may lack App Attest, so Callosum records its
+    // approval-key hash after platform attestation or a confirmation of the key on
+    // the desktop that holds it.
+    if device.class == ApproverClass::Phone
+        && ATTESTED_PHONE_OPS.contains(&method)
+        && peer_build != Some("production")
+    {
+        return answer(Err(SecretError::PhoneNotAttested));
+    }
+    if federation::carries_bearer(params) {
+        return answer(Err(SecretError::InvalidParams));
+    }
+    if matches!(method, "permissions.list" | "permissions.revoke") {
+        return PhoneAnswer::PermissionsOperatorRequired;
+    }
+    if !is_phone_route_op(method)
+        || (device.class == ApproverClass::App
+            && matches!(
+                method,
+                "secret.deposit" | KEY_DEPOSIT_OP | push_keys::SECRETS_READ
+            ))
+    {
+        return answer(Err(SecretError::NotFound));
+    }
+    let op = match parse_phone_operation(method, params, device.class) {
+        Ok(op) => op,
+        Err(reply) => return reply,
+    };
+    let pairing = if matches!(&op, RoutedOperation::Store(op) if matches!(**op, PhoneOperation::DepositKeys))
+    {
+        None
+    } else {
+        match tokio::time::timeout_at(deadline, pairing).await {
+            Ok(Lookup::Found(pairing)) => Some(pairing),
+            Ok(Lookup::Absent) => None,
+            Ok(Lookup::Unavailable) | Err(_) => {
+                return answer(Err(SecretError::PairingUnavailable));
+            }
+        }
+    };
+    let shared_clock = approval_clock();
+    // Recorded samples can fix the clock shared with the desktop variants.
+    let fixable_clock = matches!(
+        method,
+        OP_ACCESS_APPROVE
+            | OP_PASSKEY_SEAL_PHONE
+            | LIST_OP
+            | DELETE_OP
+            | KEY_DEPOSIT_OP
+            | OP_CONNECT_DESCRIBE
+            | "secret.approve"
+            | "secret.phone_keys_register"
+    );
+    let clock = move || {
+        if fixable_clock {
+            shared_clock()
+        } else {
+            wall_now_ms()
+        }
+    };
+    let op = match op {
+        RoutedOperation::Store(op) => *op,
+        // This computer's own keys: neither the secrets home nor the keys the phone
+        // registered for secrets matter here.
+        RoutedOperation::PushSecrets => {
+            if pairing.is_none() {
+                return answer(Err(SecretError::PhoneNotRegistered));
+            }
+            return match push_keys::phone_secrets(store, device).await {
+                Ok(secrets) => PhoneAnswer::PushSecrets(secrets),
+                Err(error) => answer(Err(error)),
+            };
+        }
+        RoutedOperation::Passkey(params) => {
+            let Some(seal) = passkey_seal else {
+                return answer(Err(SecretError::NotFound));
+            };
+            return continue_passkey_seal(
+                store,
+                device,
+                pairing,
+                deadline,
+                *params,
+                Box::new(clock),
+                seal,
+            )
+            .await;
+        }
+    };
+    // A paired caller's fleet-mode `secret.list` first refreshes the other computers'
+    // grant-state reports, which waits at most two seconds. That wait is not taken from
+    // the op's own admission budget: the budget is moved back by the time it took.
+    let (page, deadline) = match (page, &op) {
+        (Some(source), PhoneOperation::List) if pairing.is_some() => {
+            let started = tokio::time::Instant::now();
+            let page = source().await;
+            (page, deadline + started.elapsed())
+        }
+        _ => (SecretPage::default(), deadline),
+    };
+    let now = clock();
+    let fingerprint = device.fingerprint.to_owned();
+    let class = device.class;
+    // Do not timeout the blocking job: it checks admission after acquiring SQLite's
+    // write transaction, and an admitted transaction must finish even after the budget.
+    let Ok((op, result)) = tokio::task::spawn_blocking(move || {
+        let result = store.secret_approver_operation_with_page(
+            ApproverDevice {
+                class,
+                fingerprint: &fingerprint,
+            },
+            pairing.as_ref(),
+            now,
+            &op,
+            page.inputs(),
+            || before_deadline(tokio::time::Instant::now(), deadline),
+            clock,
+        );
+        (op, result)
+    })
+    .await
+    else {
+        return answer(Err(SecretError::StoreError));
+    };
+    match (op, result) {
+        // The store returns role refusals unchanged; the daemon projects a
+        // successful set of connected ids through the same catalog as the desktop.
+        (PhoneOperation::ConnectedProviders(_, providers, resources), Ok(value))
+            if value.get("providers").is_some() =>
+        {
+            match serde_json::from_value(value) {
+                Ok(connected) => PhoneAnswer::ConnectDescription {
+                    providers,
+                    resources,
+                    connected,
+                },
+                Err(_) => answer(Err(SecretError::StoreError)),
+            }
+        }
+        (_, result) => answer(result),
+    }
+}
+
+async fn continue_passkey_seal(
+    store: Arc<EncryptedStore>,
+    device: ApproverDevice<'_>,
+    pairing: Option<ApproverPairing>,
+    deadline: tokio::time::Instant,
+    params: SealParams,
+    clock: PasskeySealClock,
+    seal: PasskeySealContinuation<'_>,
+) -> PhoneAnswer {
+    let fingerprint = device.fingerprint.to_owned();
+    let class = device.class;
+    let approval_key = tokio::task::spawn_blocking(move || {
+        store.secret_approver_approval_key(
+            ApproverDevice {
+                class,
+                fingerprint: &fingerprint,
+            },
+            pairing.as_ref(),
+            || before_deadline(tokio::time::Instant::now(), deadline),
+        )
+    })
+    .await;
+    match approval_key {
+        Ok(Ok(key)) => seal(params, key, clock).await,
+        Ok(Err(refusal)) => PhoneAnswer::Reply(refusal),
+        Err(_) => answer(Err(SecretError::StoreError)),
+    }
+}
+
+fn text<'a>(params: &'a Value, key: &str) -> Result<&'a str, SecretError> {
+    params
+        .get(key)
+        .and_then(Value::as_str)
+        .ok_or(SecretError::InvalidParams)
+}
+
+fn text_list(value: &Value) -> Result<Vec<String>, SecretError> {
+    value
+        .as_array()
+        .ok_or(SecretError::InvalidParams)?
+        .iter()
+        .map(|item| item.as_str().map(str::to_owned))
+        .collect::<Option<_>>()
+        .ok_or(SecretError::InvalidParams)
+}
+
+fn card_ref(params: &Value) -> Result<Option<&str>, SecretError> {
+    let Some(value) = params.get("card_ref") else {
+        return Ok(None);
+    };
+    let card = value.as_str().ok_or(SecretError::InvalidParams)?;
+    if card.is_empty()
+        || card.len() > MAX_SECRET_CARD_REF_BYTES
+        || !card.bytes().all(|b| b.is_ascii_graphic())
+    {
+        return Err(SecretError::InvalidParams);
+    }
+    Ok(Some(card))
+}
+
+fn keys(params: &Value, required: &[&str], optional: &[&str]) -> Result<(), SecretError> {
+    let object = params.as_object().ok_or(SecretError::InvalidParams)?;
+    if required.iter().any(|key| !object.contains_key(*key))
+        || object
+            .keys()
+            .any(|key| !required.contains(&key.as_str()) && !optional.contains(&key.as_str()))
+    {
+        return Err(SecretError::InvalidParams);
+    }
+    Ok(())
+}
+
+fn hex(value: &str, bytes: usize) -> Result<Vec<u8>, SecretError> {
+    if value.len() != bytes * 2
+        || !value
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    {
+        return Err(SecretError::InvalidParams);
+    }
+    (0..value.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&value[i..i + 2], 16).map_err(|_| SecretError::InvalidParams))
+        .collect()
+}
+
+fn base64(value: &str) -> Result<Vec<u8>, SecretError> {
+    URL_SAFE_NO_PAD
+        .decode(value)
+        .map_err(|_| SecretError::InvalidParams)
+}
+
+pub use credentials_core::valid_ulid;
+
+pub(crate) fn valid_label(label: &str) -> bool {
+    !label.is_empty() && label.len() <= MAX_KEY_LABEL_BYTES && label.bytes().all(label_byte)
+}
+
+fn label_byte(byte: u8) -> bool {
+    byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-')
+}
+
+fn provider_id_valid(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= MAX_PROVIDER_ID_LEN
+        && id.bytes().all(|byte| {
+            byte.is_ascii_lowercase() || byte.is_ascii_digit() || matches!(byte, b'.' | b'_' | b'-')
+        })
+}
+
+pub(crate) struct ConnectDescribeParams {
+    providers: Vec<String>,
+    resources: Option<Vec<String>>,
+}
+
+pub(crate) fn parse_connect_describe(params: &Value) -> Result<ConnectDescribeParams, SecretError> {
+    keys(params, &["providers"], &["resources"])?;
+    let list = params["providers"]
+        .as_array()
+        .ok_or(SecretError::InvalidParams)?;
+    if list.is_empty() || list.len() > MAX_DESCRIBED_PROVIDERS {
+        return Err(SecretError::InvalidParams);
+    }
+    let mut ids = BTreeSet::new();
+    for item in list {
+        let id = item
+            .as_str()
+            .filter(|id| provider_id_valid(id))
+            .ok_or(SecretError::InvalidParams)?;
+        if !ids.insert(id) {
+            return Err(SecretError::InvalidParams);
+        }
+    }
+    let resources = params
+        .get("resources")
+        .map(|list| {
+            list.as_array()
+                .filter(|list| list.len() <= MAX_DESCRIBED_RESOURCES)
+                .ok_or(SecretError::InvalidParams)?
+                .iter()
+                .map(|item| {
+                    let exact = item.as_str().ok_or(SecretError::InvalidParams)?;
+                    credentials_core::refresh_adapters::mcp::Resource::parse(exact.to_owned())
+                        .map_err(|_| SecretError::InvalidParams)?;
+                    Ok(exact.to_owned())
+                })
+                .collect::<Result<Vec<_>, SecretError>>()
+        })
+        .transpose()?;
+    Ok(ConnectDescribeParams {
+        providers: ids.into_iter().map(str::to_owned).collect(),
+        resources,
+    })
+}
+
+enum RoutedOperation {
+    Store(Box<PhoneOperation>),
+    Passkey(Box<SealParams>),
+    PushSecrets,
+}
+
+fn parse_phone_operation(
+    method: &str,
+    params: &Value,
+    class: ApproverClass,
+) -> Result<RoutedOperation, PhoneAnswer> {
+    let params_error = |error| answer(Err(error));
+    let store_op = |op| RoutedOperation::Store(Box::new(op));
+    match method {
+        push_keys::SECRETS_READ => keys(params, &[], &[])
+            .map(|()| RoutedOperation::PushSecrets)
+            .map_err(params_error),
+        OP_PASSKEY_SEAL_PHONE => SealParams::parse(params)
+            .map(|params| RoutedOperation::Passkey(Box::new(params)))
+            .map_err(params_error),
+        KEY_DEPOSIT_OP => {
+            let envelope = parse_key_deposit(params).map_err(params_error)?;
+            KeyDeposit::prepare(envelope, PROVIDER_CATALOG)
+                .map(|deposit| store_op(PhoneOperation::KeyDeposit(deposit)))
+                .map_err(PhoneAnswer::Reply)
+        }
+        _ => parse(method, params, class == ApproverClass::App)
+            .map(store_op)
+            .map_err(params_error),
+    }
+}
+
+fn parse_key_deposit(params: &Value) -> Result<KeyDepositEnvelope, SecretError> {
+    keys(
+        params,
+        &[
+            "deposit_id",
+            "member_id",
+            "provider",
+            "enc_b64url",
+            "ciphertext_b64url",
+        ],
+        &["label", "connect_ref"],
+    )?;
+    let deposit_id = text(params, "deposit_id")?;
+    let member_id = text(params, "member_id")?;
+    let provider = text(params, "provider")?;
+    let label = params
+        .get("label")
+        .map(|_| text(params, "label"))
+        .transpose()?;
+    let connect_ref = params
+        .get("connect_ref")
+        .map(|_| text(params, "connect_ref"))
+        .transpose()?;
+    if !valid_ulid(deposit_id)
+        || !credentials_core::federation::valid_member_id(member_id)
+        || !provider_id_valid(provider)
+        || label.is_some_and(|label| !valid_label(label))
+        || connect_ref.is_some_and(|reference| !valid_connect_ref(reference))
+    {
+        return Err(SecretError::InvalidParams);
+    }
+    let enc = base64(text(params, "enc_b64url")?)?;
+    if enc.len() != 32 {
+        return Err(SecretError::InvalidParams);
+    }
+    let ciphertext = base64(text(params, "ciphertext_b64url")?)?;
+    if ciphertext.len() > MAX_DEPOSIT_CIPHERTEXT {
+        return Err(SecretError::LimitExceeded);
+    }
+    Ok(KeyDepositEnvelope {
+        deposit_id: deposit_id.to_owned(),
+        member_id: member_id.to_owned(),
+        provider: provider.to_owned(),
+        label: label.map(str::to_owned),
+        connect_ref: connect_ref.map(str::to_owned),
+        enc,
+        ciphertext,
+    })
+}
+
+pub(crate) fn parse(
+    method: &str,
+    params: &Value,
+    allow_rsa: bool,
+) -> Result<PhoneOperation, SecretError> {
+    match method {
+        OP_CONNECT_DESCRIBE => parse_connect_describe(params).map(|params| {
+            PhoneOperation::ConnectedProviders(PROVIDER_CATALOG, params.providers, params.resources)
+        }),
+        "secret.deposit_keys" | LIST_OP | HOME_OP => {
+            keys(params, &[], &[])?;
+            Ok(match method {
+                LIST_OP => PhoneOperation::List,
+                HOME_OP => PhoneOperation::Home,
+                _ => PhoneOperation::DepositKeys,
+            })
+        }
+        "secret.phone_keys_register" => {
+            keys(params, &["deposit_pub", "approval_pub"], &[])?;
+            let deposit_pub = hex(text(params, "deposit_pub")?, 32)?;
+            let approval_hex = text(params, "approval_pub")?;
+            let bytes = match approval_hex.len() {
+                len if len == 2 * agent_secret::P256_APPROVAL_PUBLIC_KEY_BYTES => {
+                    agent_secret::P256_APPROVAL_PUBLIC_KEY_BYTES
+                }
+                len if allow_rsa && len == 2 * agent_secret::RSA_APPROVAL_PUBLIC_KEY_BYTES => {
+                    agent_secret::RSA_APPROVAL_PUBLIC_KEY_BYTES
+                }
+                _ => return Err(SecretError::InvalidParams),
+            };
+            let approval_pub = hex(approval_hex, bytes)?;
+            agent_secret::validate_approval_key(&approval_pub)?;
+            Ok(PhoneOperation::Register {
+                deposit_pub,
+                approval_pub,
+            })
+        }
+        "secret.deposit" => {
+            let kind = text(params, "kind")?;
+            let (fields, location) = match kind {
+                "local_program" => {
+                    keys(
+                        params,
+                        &[
+                            "deposit_id",
+                            "member_id",
+                            "name",
+                            "kind",
+                            "program",
+                            "use",
+                            "targets",
+                            "enc_b64url",
+                            "ciphertext_b64url",
+                        ],
+                        &[],
+                    )?;
+                    (
+                        json!({"program": text(params, "program")?, "use": text(params, "use")?, "targets": params["targets"]}),
+                        None,
+                    )
+                }
+                "agent_api_key" => {
+                    let extended = params.get("rules").is_some();
+                    keys(
+                        params,
+                        &[
+                            "deposit_id",
+                            "member_id",
+                            "name",
+                            "kind",
+                            if extended { "rules" } else { "host" },
+                            "location",
+                            "enc_b64url",
+                            "ciphertext_b64url",
+                        ],
+                        if extended { &[] } else { &["path_prefix"] },
+                    )?;
+                    let fields = if extended {
+                        json!({"rules": params["rules"]})
+                    } else {
+                        let mut fields = json!({"host": text(params, "host")?});
+                        if params.get("path_prefix").is_some() {
+                            fields["path_prefix"] = json!(text(params, "path_prefix")?);
+                        }
+                        fields
+                    };
+                    (fields, Some(text(params, "location")?))
+                }
+                "site_login" => {
+                    let extended = params.get("origins").is_some();
+                    keys(
+                        params,
+                        &[
+                            "deposit_id",
+                            "member_id",
+                            "name",
+                            "kind",
+                            if extended { "origins" } else { "origin" },
+                            "enc_b64url",
+                            "ciphertext_b64url",
+                        ],
+                        &[],
+                    )?;
+                    (
+                        if extended {
+                            json!({"origins": params["origins"]})
+                        } else {
+                            json!({"origin": text(params, "origin")?})
+                        },
+                        None,
+                    )
+                }
+                _ => return Err(SecretError::InvalidParams),
+            };
+            let name = text(params, "name")?;
+            agent_secret::validate_name(name)?;
+            let scope = SecretScope::from_input(kind, &fields, location)?;
+            let deposit_id = text(params, "deposit_id")?;
+            if !valid_ulid(deposit_id) {
+                return Err(SecretError::InvalidParams);
+            }
+            let member_id = text(params, "member_id")?;
+            if !credentials_core::federation::valid_member_id(member_id) {
+                return Err(SecretError::InvalidParams);
+            }
+            let enc = base64(text(params, "enc_b64url")?)?;
+            if enc.len() != 32 {
+                return Err(SecretError::InvalidParams);
+            }
+            let ciphertext = base64(text(params, "ciphertext_b64url")?)?;
+            if ciphertext.len() > MAX_DEPOSIT_CIPHERTEXT {
+                return Err(SecretError::LimitExceeded);
+            }
+            Ok(PhoneOperation::Deposit(PhoneDeposit {
+                deposit_id: deposit_id.to_owned(),
+                member_id: member_id.to_owned(),
+                name: name.to_owned(),
+                scope,
+                enc,
+                ciphertext,
+            }))
+        }
+        OP_ACCESS_APPROVE => {
+            keys(params, &["envelope_b64url", "signature_b64url"], &[])?;
+            let envelope = base64(text(params, "envelope_b64url")?)?;
+            let signature = base64(text(params, "signature_b64url")?)?;
+            Ok(PhoneOperation::AccessApprove {
+                envelope,
+                signature,
+            })
+        }
+        "secret.approve" | DELETE_OP if params.get("envelope_b64url").is_some() => {
+            keys(
+                params,
+                &["envelope_b64url", "signature_b64url"],
+                match method {
+                    "secret.approve" => &["card_ref", "digests"],
+                    _ => &[],
+                },
+            )?;
+            let envelope = base64(text(params, "envelope_b64url")?)?;
+            let signature = base64(text(params, "signature_b64url")?)?;
+            let card_ref = card_ref(params)?;
+            Ok(match method {
+                "secret.approve" => PhoneOperation::Approve {
+                    envelope,
+                    signature,
+                    digests: params.get("digests").map(text_list).transpose()?,
+                    card_ref: card_ref.map(str::to_owned),
+                },
+                _ => PhoneOperation::DeleteCommit {
+                    envelope,
+                    signature,
+                },
+            })
+        }
+        DELETE_OP => {
+            keys(params, &["name"], &[])?;
+            agent_secret::validate_name(text(params, "name")?)?;
+            Ok(PhoneOperation::DeleteRequest {
+                name: text(params, "name")?.to_owned(),
+            })
+        }
+        "secret.revoke_grant" => {
+            keys(params, &["grant_id"], &[])?;
+            let grant_id = text(params, "grant_id")?;
+            // A local grant id is a ULID; a fleet grant id is the record id, 32 lowercase
+            // hex digits. The vault answers not_found for a fleet id until it
+            // uses fleet permissions.
+            if !valid_ulid(grant_id) && !is_fleet_record_id(grant_id) {
+                return Err(SecretError::InvalidParams);
+            }
+            Ok(PhoneOperation::Revoke {
+                grant_id: grant_id.to_owned(),
+            })
+        }
+        _ => Err(SecretError::InvalidParams),
+    }
+}
+
+fn is_fleet_record_id(id: &str) -> bool {
+    id.len() == 32 && id.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+#[cfg(test)]
+#[path = "secret_phone_tests.rs"]
+mod tests;

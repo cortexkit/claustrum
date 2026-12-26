@@ -657,7 +657,8 @@ fn doctor_check_creates_no_files_in_stopped_wal_store() {
 /// The command that writes `doctor-manifest.json`, printed when the committed file is stale.
 const REGENERATE_MANIFEST: &str =
     "cargo install cortexkit-log-manifest --version 0.3.5 --locked && \
-    cortexkit-log-manifest --crate crates/credentials-module --module-id claustrum \
+    cortexkit-log-manifest --crate crates/claustrum-daemon --crate crates/claustrum-outbound \
+    --out crates/credentials-module/doctor-manifest.json --module-id claustrum \
     --repository https://github.com/cortexkit/claustrum --log-glob 'logs/claustrum.*.log'";
 
 // The doctor scan matches log lines against the templates in the committed manifest,
@@ -672,10 +673,21 @@ fn doctor_manifest_matches_the_log_templates_in_source() {
         "https://github.com/cortexkit/claustrum",
         vec![cortexkit_doctor::LogSource::new("logs/claustrum.*.log").unwrap()],
     );
-    let (manifest, _skipped_sites) = cortexkit_log_manifest::generate(crate_dir, &metadata)
+    // The crates whose lines the daemon writes. The command writes no log.
+    let sources = [
+        crate_dir.join("../claustrum-daemon"),
+        crate_dir.join("../claustrum-outbound"),
+    ];
+    let (manifest, _skipped_sites) = cortexkit_log_manifest::generate_many(&sources, &metadata)
         .unwrap_or_else(|err| panic!("generating the doctor manifest failed: {err}"));
     let generated = manifest.to_canonical_bytes().unwrap();
     let committed = fs::read(crate_dir.join("doctor-manifest.json")).unwrap();
+    // A line without a `target:` is recorded under its crate's name. These names are public:
+    // the daemon's own module paths begin with `ck_claustrum::`, whatever its crate is called.
+    assert!(
+        !String::from_utf8_lossy(&generated).contains("\"target\":\"claustrum_"),
+        "a daemon log line has no explicit target: \"ck_claustrum::<module>\""
+    );
     assert!(
         committed == generated,
         "crates/credentials-module/doctor-manifest.json does not match the log call sites \

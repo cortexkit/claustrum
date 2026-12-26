@@ -15,6 +15,14 @@
 # The `cortexkit-credentials` prefix is the PRE-RENAME module id. Updating it
 # to `claustrum` for consistency is the destructive edit this file exists to
 # catch. A separator only ever changes as a deliberate, migrated format bump.
+crates/claustrum-daemon/src/federation/hub_recovery_key.rs ck-vault-hub/recovery-key/v1\0 ck-vault-hub/recovery-key/v1\0
+crates/claustrum-daemon/src/federation/hub_recovery_key_tests.rs ck-vault-hub/recovery-key/v1\0 ck-vault-hub/recovery-key/v1\0
+crates/claustrum-daemon/src/federation/ingress.rs cortexkit/claustrum/remote-token/v1 cortexkit/claustrum/remote-token/v1
+crates/claustrum-daemon/src/federation/ingress.rs cortexkit/claustrum/secret-release/v1 cortexkit/claustrum/secret-release/v1
+crates/claustrum-daemon/src/federation/ingress.rs cortexkit/claustrum/ssh-sign-release/v1 cortexkit/claustrum/ssh-sign-release/v1
+crates/claustrum-daemon/src/federation/transfer.rs cortexkit/claustrum/transfer/v1 cortexkit/claustrum/transfer/v1
+crates/claustrum-daemon/src/policy_token_tests.rs ck-agent-policy/v1\0 ck-agent-policy/v1\0
+crates/claustrum-daemon/src/read_surface.rs ck-fleet-record/v1\n ck-fleet-record/v1\n
 crates/claustrum-model/src/agent_secret.rs ck-secret-delete-statement/v1 ck-secret-delete-statement/v1
 crates/claustrum-model/src/agent_secret.rs ck-secret-deposit-aad/v1 ck-secret-deposit-aad/v1
 crates/claustrum-model/src/agent_secret.rs ck-secret-deposit-aad/v2 ck-secret-deposit-aad/v2
@@ -39,7 +47,6 @@ crates/claustrum-model/src/key.rs cortexkit-credentials/key-id/v1 cortexkit-cred
 crates/credentials-core/src/admin_auth.rs cortexkit-credentials/admin-mac-key/v1 cortexkit-credentials/admin-mac-key/v1
 crates/credentials-core/src/admin_auth.rs cortexkit-credentials/admin-op/v1\0 cortexkit-credentials/admin-op/v1\0
 crates/credentials-core/src/admin_auth.rs cortexkit-credentials/vault-id/v1 cortexkit-credentials/vault-id/v1
-crates/credentials-core/src/agent_policy.rs ck-agent-policy/v1\0 ck-agent-policy/v1\0
 crates/credentials-core/src/audit.rs cortexkit-credentials/audit-payload-key/v1 cortexkit-credentials/audit-payload-key/v1
 crates/credentials-core/src/deposit_cookie.rs ck-deposit-cookie/v1 ck-deposit-cookie/v1
 crates/credentials-core/src/federation.rs ck-bus-seal/v1/ckbus/ ck-bus-seal/v1/ckbus/
@@ -49,14 +56,13 @@ crates/credentials-core/src/fleet.rs ck-fleet-epoch-aad/prefrontal/v1 ck-fleet-e
 crates/credentials-core/src/fleet.rs ck-fleet-epoch-aad/v1 ck-fleet-epoch-aad/v1
 crates/credentials-core/src/fleet.rs ck-fleet-epoch-store/v1 ck-fleet-epoch-store/v1
 crates/credentials-core/src/fleet.rs ck-fleet-epoch-wrap/v1 ck-fleet-epoch-wrap/v1
-crates/credentials-core/src/gh_manifest.rs ck-manifest-binding-envelope/v1 ck-manifest-binding-envelope/v1
-crates/credentials-core/src/gh_manifest.rs ck-manifest-binding-statement/v1 ck-manifest-binding-statement/v1
 crates/credentials-core/src/kem.rs cortexkit/claustrum/hub-logins/v1 cortexkit/claustrum/hub-logins/v1
 crates/credentials-core/src/recovery/derive.rs claustrum/master-key-wrap/v1 claustrum/master-key-wrap/v1
 crates/credentials-core/src/recovery/derive.rs engram/recovery-copy/v1 engram/recovery-copy/v1
 crates/credentials-core/src/recovery/export_file.rs ck-recovery-export/v1\n ck-recovery-export/v1\n
 crates/credentials-core/src/recovery/wrap_file.rs ck-recovery-wrap/v1\n ck-recovery-wrap/v1\n
 crates/credentials-core/src/signing.rs TLS\x201.3,\x20server\x20CertificateVerify\0 TLS\x201.3,\x20server\x20CertificateVerify\0
+crates/credentials-core/src/signing.rs ck-agent-policy/v1\0 ck-agent-policy/v1\0
 crates/credentials-core/src/store.rs cortexkit-credentials/refresh-token-hash/v1 cortexkit-credentials/refresh-token-hash/v1
 crates/credentials-core/src/store_access_approval.rs ck-vault-access-envelope/v1 ck-vault-access-envelope/v1
 crates/credentials-core/src/store_agent_moves/capsule.rs ck-claustrum-agent-move/v1\0 ck-claustrum-agent-move/v1\0
@@ -72,14 +78,6 @@ crates/credentials-core/src/sync_seal.rs ck-vault-hub/sync-key/v1\0 ck-vault-hub
 crates/credentials-core/src/sync_seal.rs ck-vault-hub/sync-list/v1\0 ck-vault-hub/sync-list/v1\0
 crates/credentials-core/src/sync_seal.rs cortexkit/claustrum/sync-key-id/v1 cortexkit/claustrum/sync-key-id/v1
 crates/credentials-core/src/sync_seal.rs cortexkit/claustrum/sync-seal/v1 cortexkit/claustrum/sync-seal/v1
-crates/credentials-module/src/federation/hub_manifest.rs ck-vault-hub/manifest-active/v1\0 ck-vault-hub/manifest-active/v1\0
-crates/credentials-module/src/federation/hub_recovery_key.rs ck-vault-hub/recovery-key/v1\0 ck-vault-hub/recovery-key/v1\0
-crates/credentials-module/src/federation/hub_recovery_key_tests.rs ck-vault-hub/recovery-key/v1\0 ck-vault-hub/recovery-key/v1\0
-crates/credentials-module/src/federation/ingress.rs cortexkit/claustrum/remote-token/v1 cortexkit/claustrum/remote-token/v1
-crates/credentials-module/src/federation/ingress.rs cortexkit/claustrum/secret-release/v1 cortexkit/claustrum/secret-release/v1
-crates/credentials-module/src/federation/ingress.rs cortexkit/claustrum/ssh-sign-release/v1 cortexkit/claustrum/ssh-sign-release/v1
-crates/credentials-module/src/federation/transfer.rs cortexkit/claustrum/transfer/v1 cortexkit/claustrum/transfer/v1
-crates/credentials-module/src/read_surface.rs ck-fleet-record/v1\n ck-fleet-record/v1\n
 crates/recovery-file/src/answer.rs claustrum/passkey-phone-transport/v1 claustrum/passkey-phone-transport/v1
 crates/recovery-file/src/envelope.rs ck-vault-recovery-passkey-envelope/v1 ck-vault-recovery-passkey-envelope/v1
 crates/recovery-file/src/key.rs claustrum/recovery-key-id/v1 claustrum/recovery-key-id/v1

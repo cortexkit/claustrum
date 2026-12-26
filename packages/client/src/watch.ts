@@ -9,12 +9,6 @@ export type ScopedWatchNotice = {
   keys: string
 }
 
-export type PolicyWatchNotice = {
-  kind: 'changed'
-  epoch: string
-  seq: number
-} & ({ version: null; policySha256: null } | { version: number; policySha256: string })
-
 export type ScopedWatchOutcome =
   | { kind: 'refused'; error: ClaustrumCredentialError }
   | { kind: 'ended' }
@@ -32,7 +26,6 @@ export class ScopedWatchError extends Error {
 
 export type ScopedWatch = { stop(): void; closed: Promise<ScopedWatchOutcome> }
 export type ScopedWatchOptions = { enrollmentToken?: string }
-export type PolicyWatch = ScopedWatch
 
 /** Decode only the notice schema; sequence gaps and new epochs belong to the consumer. */
 export function decodeScopedWatchNotice(bytes: Uint8Array): ScopedWatchNotice {
@@ -51,32 +44,6 @@ export function decodeScopedWatchNotice(bytes: Uint8Array): ScopedWatchNotice {
   }
 }
 
-export function decodePolicyWatchNotice(bytes: Uint8Array): PolicyWatchNotice {
-  try {
-    const value = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes))
-    if (
-      value === null || typeof value !== 'object' || Array.isArray(value) ||
-      Object.keys(value).sort().join(',') !== 'epoch,kind,policy_sha256,seq,version' ||
-      value.kind !== 'changed' || !isLowerHex(value.epoch, 32) ||
-      !Number.isSafeInteger(value.seq) || value.seq <= 0
-    ) throw new ScopedWatchError('invalid_notice')
-    const snapshot = { kind: 'changed' as const, epoch: value.epoch, seq: value.seq }
-    if (value.version === null && value.policy_sha256 === null) {
-      return { ...snapshot, version: null, policySha256: null }
-    }
-    if (!Number.isSafeInteger(value.version) || value.version <= 0 || !isLowerHex(value.policy_sha256, 64)) {
-      throw new ScopedWatchError('invalid_notice')
-    }
-    return { ...snapshot, version: value.version, policySha256: value.policy_sha256 }
-  } catch {
-    throw new ScopedWatchError('invalid_notice')
-  }
-}
-
-export function isLowerHex(value: unknown, length: number): value is string {
-  return typeof value === 'string' && value.length === length && !/[^0-9a-f]/.test(value)
-}
-
 export function openScopedWatch(
   client: Pick<SubcClient, 'routeOpen' | 'subscribe' | 'closeRoute'>,
   identity: BindIdentity,
@@ -88,16 +55,6 @@ export function openScopedWatch(
     method: 'auth.watch_scoped',
     params: options.enrollmentToken === undefined ? {} : { enrollment_token: options.enrollmentToken },
   }, decodeScopedWatchNotice, onNotice, readScoped)
-}
-
-export function openPolicyWatch(
-  client: Pick<SubcClient, 'routeOpen' | 'subscribe' | 'closeRoute'>,
-  identity: BindIdentity,
-  onNotice: (notice: PolicyWatchNotice) => void,
-  readActive: () => Promise<unknown>,
-): PolicyWatch {
-  return openWatch(client, identity, { method: 'policy.watch', params: {} },
-    decodePolicyWatchNotice, onNotice, readActive)
 }
 
 function openWatch<Notice>(

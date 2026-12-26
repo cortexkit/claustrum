@@ -266,7 +266,7 @@ async fn consumer_condition_producer_replies_and_local_outcomes_are_pinned() {
 
 fn pin_samples(filename: &str, samples: &BTreeMap<&str, Value>) {
     let path =
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/login-conditions-v1");
+        std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../credentials-module")).join("tests/fixtures/login-conditions-v1");
     let bytes = format!("{}\n", serde_json::to_string_pretty(samples).unwrap());
     let suffix = format!("  {filename}");
     let sums = format!("{:x}{suffix}", Sha256::digest(bytes.as_bytes()));

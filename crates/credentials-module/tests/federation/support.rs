@@ -24,7 +24,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use claustrum_module_probe::federation::{OutboundClient, RouteCall, CONSUMER_FACING_DEADLINE};
+use claustrum_daemon::test_access::federation::{
+    OutboundClient, RouteCall, CONSUMER_FACING_DEADLINE,
+};
 use credentials_core::test_support::TestTempDir;
 use serde_json::{json, Value};
 use subc_protocol::{Flags, Frame, FrameType, Priority};
@@ -258,16 +260,17 @@ pub struct RoutedReply {
 /// The vault's production management catalogue: every operation its manifest declares,
 /// with its kind, in declaration order.
 ///
-/// The catalogue is built in the daemon binary (`fn manifest` in `src/main.rs`), which a
-/// test cannot link, so it is read from that source: each `ManagementOperation { .. }`
+/// The catalogue is built by the daemon's private `fn manifest` in its `src/lib.rs`, so it
+/// is read from that source: each `ManagementOperation { .. }`
 /// between the manifest's `operations: vec![` and its `config_schema:`. A name written
-/// as a constant is resolved from `main.rs`'s own `const` lines, from
+/// as a constant is resolved from that file's own `const` lines, from
 /// `src/callosum_fleet.rs` for `callosum_fleet::` constants, or, for the
 /// `federation::ingress::` constants, from the library this test links. Anything the
 /// reader cannot resolve fails the test rather than being guessed.
 /// Resolve a `callosum_fleet::NAME` operation constant from that module's source.
 fn callosum_fleet_constant(name: &str) -> String {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/callosum_fleet.rs");
+    let path =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../claustrum-daemon/src/callosum_fleet.rs");
     let source = std::fs::read_to_string(&path).expect("read src/callosum_fleet.rs");
     let marker = format!("const {name}: &str = \"");
     let at = source
@@ -281,8 +284,8 @@ fn callosum_fleet_constant(name: &str) -> String {
 pub fn production_catalogue() -> &'static [(String, OpKind)] {
     static CATALOGUE: std::sync::OnceLock<Vec<(String, OpKind)>> = std::sync::OnceLock::new();
     CATALOGUE.get_or_init(|| {
-        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/main.rs");
-        let source = std::fs::read_to_string(&path).expect("read src/main.rs");
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../claustrum-daemon/src/lib.rs");
+        let source = std::fs::read_to_string(&path).expect("read claustrum-daemon/src/lib.rs");
         parse_catalogue(&source)
     })
 }
@@ -296,7 +299,7 @@ pub fn catalogue_kind(method: &str) -> Option<OpKind> {
 }
 
 fn parse_catalogue(source: &str) -> Vec<(String, OpKind)> {
-    use claustrum_module_probe::federation::ingress;
+    use claustrum_daemon::test_access::federation::ingress;
     let start = source
         .find("operations: manage_phone::with_operations(vec![")
         .or_else(|| source.find("operations: vec!["))
@@ -382,7 +385,8 @@ fn parse_catalogue(source: &str) -> Vec<(String, OpKind)> {
     // `manage_phone::with_operations` appends the phone's `manage.*` mutations, each
     // named by a `manage.` constant in that file.
     if region.starts_with("operations: manage_phone::with_operations(") {
-        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/manage_phone.rs");
+        let path =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../claustrum-daemon/src/manage_phone.rs");
         let manage = std::fs::read_to_string(&path).expect("read src/manage_phone.rs");
         for line in manage.lines() {
             let name = line
@@ -461,7 +465,6 @@ pub enum Reply {
     /// and returns what it answered, so the requester's fetch crosses a real route.
     Handler(Responder),
     /// Relay a real home's watch through the same socket as ordinary routed calls.
-    HomeWatch(HomeWatchRelay),
     /// Accept the request, signal [`Held::arrived`], and answer only when the test
     /// calls [`Held::release`]. This is how a test orders its steps against an
     /// outstanding call without sleeping: it knows the call is in flight, and it
@@ -588,35 +591,6 @@ pub async fn answer_on_test_runtime(
     test_runtime.spawn(answer).await.unwrap_or(Reply::Stall)
 }
 
-#[derive(Clone)]
-pub struct HomeWatchRelay {
-    home: Arc<claustrum_module_probe::federation::HomeVault>,
-    member: String,
-    runtime: tokio::runtime::Handle,
-    frames: Arc<Mutex<Vec<Frame>>>,
-}
-
-impl std::fmt::Debug for HomeWatchRelay {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("HomeWatchRelay").finish_non_exhaustive()
-    }
-}
-
-impl HomeWatchRelay {
-    pub fn new(home: Arc<claustrum_module_probe::federation::HomeVault>, member: &str) -> Self {
-        Self {
-            home,
-            member: member.into(),
-            runtime: tokio::runtime::Handle::current(),
-            frames: Arc::default(),
-        }
-    }
-
-    pub fn frames(&self) -> Vec<Frame> {
-        self.frames.lock().unwrap().clone()
-    }
-}
-
 pub fn reexport_manifest_watch_frame(home_frame: Frame) -> Frame {
     let header = home_frame.header;
     // Callosum fed-reexport-watch-v1.0 §8.9 drops a Response body on completion.
@@ -663,22 +637,6 @@ pub fn reexport_manifest_watch_frame(home_frame: Frame) -> Frame {
             .unwrap()
         }
         _ => home_frame,
-    }
-}
-
-struct LiveHomeWatch {
-    relay: HomeWatchRelay,
-    header: subc_protocol::EnvelopeHeader,
-    forward: tokio::task::JoinHandle<()>,
-}
-
-impl Drop for LiveHomeWatch {
-    fn drop(&mut self) {
-        self.relay
-            .home
-            .manifest_watches
-            .cancel(self.header.channel, self.header.corr);
-        self.forward.abort();
     }
 }
 
@@ -1247,7 +1205,6 @@ async fn serve_one(
     // Requests a test answered with `Reply::Stall`: recorded and never replied to.
     let mut stalled: Vec<(u16, u32, u64)> = Vec::new();
     let mut watches = HashMap::<(u16, u64), u32>::new();
-    let mut home_watches = HashMap::<(u16, u64), LiveHomeWatch>::new();
     // Tests waiting for this connection to end after `close_connections`.
     let mut closing: Vec<tokio::sync::oneshot::Sender<()>> = Vec::new();
     let (command_sender, mut commands) = tokio::sync::mpsc::unbounded_channel();
@@ -1314,7 +1271,6 @@ async fn serve_one(
                             .collect();
                         for channel in &channels {
                             watches.retain(|(on, _), _| on != channel);
-                            home_watches.retain(|(on, _), _| on != channel);
                             open_routes.remove(channel);
                             let epoch = route_epochs.remove(channel).unwrap_or(1);
                             closed_routes.insert(*channel, (target.clone(), epoch));
@@ -1339,7 +1295,6 @@ async fn serve_one(
             }
         };
         if frame.header.ty == FrameType::Cancel {
-            home_watches.remove(&(frame.header.channel, frame.header.corr));
             if watches
                 .remove(&(frame.header.channel, frame.header.corr))
                 .is_some()
@@ -1556,44 +1511,6 @@ async fn serve_one(
             continue;
         };
         match reply {
-            Reply::HomeWatch(relay) => {
-                assert_eq!(method, "federation.manifest_watch");
-                let header = frame.header;
-                let pending = relay.home.manifest_watches.register(header);
-                let (tx, mut rx) = tokio::sync::mpsc::channel::<Frame>(32);
-                let home = Arc::clone(&relay.home);
-                let member = relay.member.clone();
-                relay.runtime.spawn(async move {
-                    home.manifest_watches
-                        .open(&home, pending, &tx, header, &member, &params)
-                        .await
-                        .expect("home manifest watch open");
-                });
-                let writer = Arc::clone(&writer);
-                let observed = Arc::clone(&relay.frames);
-                let forward = tokio::spawn(async move {
-                    while let Some(home_frame) = rx.recv().await {
-                        observed.lock().unwrap().push(home_frame.clone());
-                        let forwarded = reexport_manifest_watch_frame(home_frame);
-                        let terminal = forwarded.header.ty != FrameType::StreamData;
-                        if write_frame(&mut *writer.lock().await, &forwarded)
-                            .await
-                            .is_err()
-                            || terminal
-                        {
-                            break;
-                        }
-                    }
-                });
-                home_watches.insert(
-                    (header.channel, header.corr),
-                    LiveHomeWatch {
-                        relay,
-                        header,
-                        forward,
-                    },
-                );
-            }
             Reply::Watch(body) => {
                 watches.insert(
                     (frame.header.channel, frame.header.corr),
@@ -1617,22 +1534,21 @@ async fn serve_one(
                 note.record(&body);
                 // Callosum treats a home watch Response as clean completion and
                 // drops its body instead of forwarding it to the origin.
-                let reply =
-                    if method == "federation.manifest_watch" && ledger_target.starts_with("fed:") {
-                        watch_frame(
-                            frame.header.channel,
-                            frame.header.epoch,
-                            frame.header.corr,
-                            None,
-                        )
-                    } else {
-                        response_on_channel(
-                            frame.header.channel,
-                            frame.header.epoch,
-                            frame.header.corr,
-                            body,
-                        )
-                    };
+                let reply = if method == "fixture.watch" && ledger_target.starts_with("fed:") {
+                    watch_frame(
+                        frame.header.channel,
+                        frame.header.epoch,
+                        frame.header.corr,
+                        None,
+                    )
+                } else {
+                    response_on_channel(
+                        frame.header.channel,
+                        frame.header.epoch,
+                        frame.header.corr,
+                        body,
+                    )
+                };
                 let _ = write_frame(&mut *writer.lock().await, &reply).await;
             }
             Reply::Permanent(code) | Reply::RetrySafe(code) => {
@@ -1953,7 +1869,7 @@ pub struct VaultFixture {
     pub data_dir: PathBuf,
     pub connection_file: PathBuf,
     pub clock: FakeClock,
-    pub outbound: claustrum_module_probe::federation::OutboundClient,
+    pub outbound: claustrum_daemon::test_access::federation::OutboundClient,
 }
 
 impl VaultFixture {
@@ -1977,7 +1893,7 @@ impl VaultFixture {
             data_dir,
             connection_file: connection_file.clone(),
             clock: FakeClock::at(1_760_000_000_000),
-            outbound: claustrum_module_probe::federation::OutboundClient::for_daemon(
+            outbound: claustrum_daemon::test_access::federation::OutboundClient::for_daemon(
                 connection_file,
                 "claustrum",
                 Some("harness-launch-nonce"),
@@ -2033,8 +1949,8 @@ impl TwoVaults {
 pub fn computer_identity(index: usize) -> (String, String) {
     let key = format!("{:064x}", index + 1);
     let body = serde_json::json!({"self": {"static_public_key_hex": key}, "devices": []});
-    let claustrum_module_probe::federation::Lookup::Found(member) =
-        claustrum_module_probe::federation::decode_self_member(&body)
+    let claustrum_daemon::test_access::federation::Lookup::Found(member) =
+        claustrum_daemon::test_access::federation::decode_self_member(&body)
     else {
         panic!("a stand-in static key has a member id");
     };

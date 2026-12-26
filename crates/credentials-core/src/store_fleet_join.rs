@@ -15,7 +15,7 @@ use super::{
     EncryptedStore, FleetRecordTransaction, StoreOpError,
 };
 use crate::store::{
-    read_schema_version, MigrationFilingOutcome, OpenCard, FLEET_JOIN_SCHEMA_VERSION,
+    read_schema_version, GrantCardFilingOutcome, OpenCard, FLEET_JOIN_SCHEMA_VERSION,
 };
 
 /// How long after the join the vault still asks. Then the list is deleted.
@@ -646,12 +646,12 @@ impl EncryptedStore {
     pub fn record_fleet_join_card(
         &self,
         card_key: &str,
-        outcome: MigrationFilingOutcome<'_>,
+        outcome: GrantCardFilingOutcome<'_>,
         now: i64,
     ) -> Result<(), StoreOpError> {
         self.fenced_write(|tx| {
             match outcome {
-                MigrationFilingOutcome::Filed(card_id) => {
+                GrantCardFilingOutcome::Filed(card_id) => {
                     tx.execute(
                         "UPDATE fleet_join_cards SET card_id = ?2,
                            state = CASE state WHEN 'attempted' THEN 'filed' ELSE state END
@@ -659,8 +659,8 @@ impl EncryptedStore {
                         [card_key, card_id],
                     )?;
                 }
-                MigrationFilingOutcome::Unknown => {}
-                MigrationFilingOutcome::Failed => {
+                GrantCardFilingOutcome::Unknown => {}
+                GrantCardFilingOutcome::Failed => {
                     let open: bool = tx.query_row(
                         "SELECT EXISTS(SELECT 1 FROM fleet_join_cards WHERE card_key = ?1 AND state = 'attempted')",
                         [card_key],

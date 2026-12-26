@@ -33,5 +33,5 @@ both JSON files byte for byte.
 Regenerate on Linux from the repository root:
 
 ```sh
-CK_EMIT_SECRET_VECTORS=1 cargo test --locked -p credentials-module --features test-support --bin ck-claustrum key_deposit_v1_known_answer_vectors
+CK_EMIT_SECRET_VECTORS=1 cargo test --locked -p claustrum-daemon --features test-support --lib key_deposit_v1_known_answer_vectors
 ```

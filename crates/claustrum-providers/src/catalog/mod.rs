@@ -5007,7 +5007,7 @@ mod source_ownership_tests {
     fn api_key_catalog_has_no_bin_local_second_copy() {
         let source = include_str!(concat!(
             env!("CARGO_MANIFEST_DIR"),
-            "/../credentials-module/src/bin/cli_support/api_key_login.rs"
+            "/../claustrum-cli/src/cli_support/api_key_login.rs"
         ));
         assert!(!source.contains("pub struct ApiKeyProvider"));
         assert!(!source.contains("pub const API_KEY_PROVIDERS"));
@@ -5017,7 +5017,7 @@ mod source_ownership_tests {
     fn login_catalog_has_no_bin_local_second_copy() {
         let source = include_str!(concat!(
             env!("CARGO_MANIFEST_DIR"),
-            "/../credentials-module/src/bin/credentials_cli.rs"
+            "/../claustrum-cli/src/lib.rs"
         ));
         assert!(!source.contains("struct LoginProvider"));
         assert!(!source.contains("fn login_provider("));

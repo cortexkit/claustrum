@@ -18,6 +18,6 @@ To regenerate these exact bytes and `SHA256SUMS`, run both commands from the
 repository root in order:
 
 ```sh
-CK_EMIT_SECRET_VECTORS=1 cargo test --locked -p credentials-module --features credentials-core/test-support,credentials-module/test-support --bin ck-claustrum publishes_signed_none_until_the_recovery_key_is_confirmed
+CK_EMIT_SECRET_VECTORS=1 cargo test --locked -p claustrum-daemon --features credentials-core/test-support,claustrum-daemon/test-support --lib publishes_signed_none_until_the_recovery_key_is_confirmed
 CK_EMIT_SECRET_VECTORS=1 cargo test --locked -p credentials-module --features credentials-core/test-support,credentials-module/test-support --test status_json fleet_status_json_samples_distinguish_known_none_from_not_known_yet
 ```

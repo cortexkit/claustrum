@@ -12,7 +12,7 @@ In every scenario the Credential Vault asks for the features `grant-card` and
 |---|---|---|
 | `nobody yet` | `nobody-yet.json` | No app has looked since this version was installed: an empty list. The module goes on with the older kind of card. |
 | `Alfonso alone` | `desktop-alone.json` | The app on this computer named both features: `lacks` is empty. |
-| `the phone lacks a feature` | `phone-updated.json` | The phone looked last, so it comes first. It didn't name `grant-card-alternatives`, so the module goes on with the older kind of card. |
+| `the phone lacks a feature` | `phone-updated.json` | The phone looked last, so it comes first. It didn't name `grant-card-alternatives`, so the module goes on with the older kind of card. Since 0.86.0, `name` says which device it waits for. |
 | `after the phone was updated` | `phone-updated.json` | The new version named both. Now every app can show the newer card. |
 | `three apps` | `phone-unpaired.json` | Alfonso on this computer, Alfonso on a paired computer, and a phone with an older version. |
 | `after the phone was unpaired` | `phone-unpaired.json` | The same question after Connected Devices removed the phone: it's left out. |

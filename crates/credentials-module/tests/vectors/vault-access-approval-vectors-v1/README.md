@@ -15,12 +15,12 @@ login id. The contract is `docs/wire-contract-v1.md`, sections 16a, 20a and 21.
 
 These files are written by
 `access_approval_samples_tests::vault_access_approval_samples_regenerate_byte_for_byte`
-(`crates/credentials-module/src/access_approval_samples_tests.rs`), which fails
+(`crates/claustrum-daemon/src/access_approval_samples_tests.rs`), which fails
 when a file differs from what the handlers produce. Never edit them by hand;
 regenerate with:
 
 ```sh
-CK_EMIT_SECRET_VECTORS=1 cargo test --locked -p credentials-module --features test-support --bin ck-claustrum access_approval_samples_tests::vault_access_approval_samples_regenerate_byte_for_byte -- --exact
+CK_EMIT_SECRET_VECTORS=1 cargo test --locked -p claustrum-daemon --features test-support --lib access_approval_samples_tests::vault_access_approval_samples_regenerate_byte_for_byte -- --exact
 ```
 
 ## `cases.json`

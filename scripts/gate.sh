@@ -133,9 +133,9 @@ run_check "clippy" \
 run_check "clippy (seam features)" \
   cargo clippy --locked --workspace --all-targets \
      --features credentials-core/test-support,kill9-test-seam,rotate-test-seam,login-test-seam,migration-tools,import-prompt-seam,windows-runtime-test-seam -- -D warnings
-# Test targets activate the self dev-dependency's test-support feature.
+# Test targets activate the test-support feature through dev-dependencies.
 run_check "vault release warnings (default features)" \
-  cargo clippy --locked --release -p credentials-module --lib --bins --no-deps -- -D warnings
+  cargo clippy --locked --release -p credentials-module -p claustrum-daemon -p claustrum-cli -p claustrum-outbound --lib --bins --no-deps -- -D warnings
 }
 
 # Run a cargo invocation and require at least `min` tests to have PASSED, and that

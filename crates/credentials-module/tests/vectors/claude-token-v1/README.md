@@ -18,6 +18,6 @@ tests compare the recorded bytes without updating the older sample sets.
 Regenerate only these samples with:
 
 ```sh
-CK_EMIT_SECRET_VECTORS=1 cargo test --locked -p credentials-module --features test-support --bin ck-claustrum claude_token_
+CK_EMIT_SECRET_VECTORS=1 cargo test --locked -p claustrum-daemon --features test-support --lib claude_token_
 CK_EMIT_SECRET_VECTORS=1 cargo test --locked -p credentials-module --features test-support --test cli_list_json claude_token_list_json_sample_is_recorded_through_cli
 ```

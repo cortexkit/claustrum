@@ -1,9 +1,8 @@
 use super::super::{
-    agent_policy, declared_grants, federation_store, gateway, grants, metadata_tables_for,
-    read_grants_from_conn, read_schema_version, registered_providers, settings_refs, DeclaredGrant,
-    MetadataTables, RegisteredProviderSettings, SelectorKind, SettingsRefSet,
-    AGENT_SECRET_SCHEMA_VERSION, ENROLLMENT_DISPLAY_NAME_SCHEMA_VERSION,
-    MODULE_SECRET_SCHEMA_VERSION,
+    declared_grants, federation_store, gateway, grants, metadata_tables_for, read_grants_from_conn,
+    read_schema_version, registered_providers, settings_refs, DeclaredGrant, MetadataTables,
+    RegisteredProviderSettings, SelectorKind, SettingsRefSet, AGENT_SECRET_SCHEMA_VERSION,
+    ENROLLMENT_DISPLAY_NAME_SCHEMA_VERSION, MODULE_SECRET_SCHEMA_VERSION,
 };
 use super::*;
 use crate::federation::MemberGrantOperation;
@@ -357,39 +356,6 @@ fn conditional(
                     host: target.host.clone(),
                     port: target.port,
                 });
-            }
-        }
-        Predicate::GitHubBinding(GitHubBindingChange::Remove { .. }) => {}
-        Predicate::GitHubBinding(GitHubBindingChange::Move { repo, to }) => {
-            draft.effects.insert(item(
-                "Give repository access to",
-                &[to, "for", &repo.to_ascii_lowercase()],
-                None,
-            ));
-        }
-        Predicate::GitHubBinding(GitHubBindingChange::App { agent, slug }) => {
-            let id = format!("github_app:{slug}");
-            draft.ids.insert(id.clone());
-            let policy = agent_policy::head_agent_policy_conn(conn)
-                .map_err(|_| rusqlite::Error::InvalidQuery)?;
-            let binding = policy.as_ref().and_then(|policy| {
-                policy
-                    .bindings
-                    .iter()
-                    .find(|binding| binding.agent == *agent)
-            });
-            if let Some(binding) = binding.filter(|binding| !binding.resources.is_empty()) {
-                for repo in &binding.resources {
-                    draft.effects.insert(item(
-                        "Bind GitHub App to",
-                        &[agent, "for", repo],
-                        Some(&id),
-                    ));
-                }
-            } else {
-                draft
-                    .effects
-                    .insert(item("Bind GitHub App to", &[agent], Some(&id)));
             }
         }
         Predicate::SecretPut { name, kind } => {

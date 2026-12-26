@@ -22,8 +22,8 @@ and is otherwise unchanged. The tests use a fixed clock.
 From the workspace root:
 
 ```sh
-cargo test --locked -p credentials-module --features credentials-core/test-support \
-  --bin ck-claustrum -- subject_names
+cargo test --locked -p claustrum-daemon --features credentials-core/test-support \
+  --lib -- subject_names
 cd crates/credentials-module/tests/fixtures/grant-subject-names-v1
 shasum -a 256 -c SHA256SUMS
 ```

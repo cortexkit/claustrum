@@ -49,6 +49,10 @@ pub(crate) fn release_kind(kind: &str) -> Option<&'static Kind> {
     release_rules(V1_5_RULES_RELEASE)?.kind(kind)
 }
 
+pub(crate) fn release_kinds() -> Option<&'static [Kind]> {
+    Some(&release_rules(V1_5_RULES_RELEASE)?.kinds)
+}
+
 type DisplayEntry = (&'static str, &'static str, Effect);
 type PreReads = &'static [(&'static str, &'static [&'static str])];
 

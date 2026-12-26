@@ -45,7 +45,7 @@ not part of any reply.
 From the repository root, regenerate `cases.json` and `SHA256SUMS` with:
 
 ```sh
-CK_EMIT_SECRET_VECTORS=1 cargo test --locked -p credentials-module --bin ck-claustrum --features credentials-core/test-support permissions_secret_fleet_samples_are_pinned
+CK_EMIT_SECRET_VECTORS=1 cargo test --locked -p claustrum-daemon --lib --features credentials-core/test-support permissions_secret_fleet_samples_are_pinned
 ```
 
 Without the environment variable, the same test compares both files byte for byte.

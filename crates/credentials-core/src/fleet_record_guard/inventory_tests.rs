@@ -3,7 +3,7 @@ use std::collections::BTreeSet;
 use super::*;
 use crate::store::{
     fleet_records::{LocalRevokeSubmission, PendingLocalRevoke},
-    AuthorizationMode, GrantOperation, PolicyTokenCandidate, PolicyTokenDecision, PolicyTokenError,
+    GrantOperation, PolicyTokenCandidate, PolicyTokenDecision, PolicyTokenError,
     PolicyTokenFailure, PolicyTokenHandoff, PolicyTokenPlan, PolicyTokenRequest, SelectorKind,
 };
 use serde_json::json;
@@ -426,10 +426,7 @@ async fn group_only_grants_authorize_exact_pairs_at_prepare_and_handoff() {
             || now,
         )
     };
-    assert!(matches!(
-        handoff(20),
-        Ok((PolicyTokenHandoff::Released, AuthorizationMode::Grants))
-    ));
+    assert!(matches!(handoff(20), Ok(PolicyTokenHandoff::Released)));
 
     let removal = revoke(
         2,
@@ -446,7 +443,7 @@ async fn group_only_grants_authorize_exact_pairs_at_prepare_and_handoff() {
         handoff(21).err(),
         Some(PolicyTokenFailure {
             error: PolicyTokenError::GrantNotInEffect,
-            mode: Some(AuthorizationMode::Grants),
+            mode: Some("grants"),
         })
     );
 }
@@ -684,9 +681,7 @@ fn token_plan(
 }
 
 fn assert_token_allowed(f: &Fixture, request: &PolicyTokenRequest, now: i64) -> PolicyTokenPlan {
-    let (plan, mode) = token_plan(f, request, now).expect("matching grant must authorize prepare");
-    assert_eq!(mode, AuthorizationMode::Grants);
-    plan
+    token_plan(f, request, now).expect("matching grant must authorize prepare")
 }
 
 fn assert_token_refused(
@@ -699,7 +694,7 @@ fn assert_token_refused(
         token_plan(f, request, now).err(),
         Some(PolicyTokenFailure {
             error,
-            mode: Some(AuthorizationMode::Grants),
+            mode: Some("grants"),
         }),
         "request for {} on {} using {}",
         request.kind,
@@ -867,7 +862,7 @@ async fn policy_token_grants_handoff_checks_scope_and_fences_writers() {
             .err(),
         Some(PolicyTokenFailure {
             error: PolicyTokenError::ScopeUnavailable,
-            mode: Some(AuthorizationMode::Grants),
+            mode: Some("grants"),
         })
     );
 
@@ -890,10 +885,7 @@ async fn policy_token_grants_handoff_checks_scope_and_fences_writers() {
             );
         },
     );
-    assert!(matches!(
-        result,
-        Ok((PolicyTokenHandoff::Released, AuthorizationMode::Grants))
-    ));
+    assert!(matches!(result, Ok(PolicyTokenHandoff::Released)));
 }
 
 #[tokio::test]

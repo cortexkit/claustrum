@@ -174,7 +174,9 @@ windows_ci
             ran += [row for row in rows[1:] if row not in tests]
         # The rest's last command names the packages that its tests were built with, so that
         # nothing shared is compiled again. The core's tests in it are the same.
-        packages = "--workspace --exclude credentials-module --features credentials-core/test-support".split()
+        packages = subprocess.check_output([sys.executable, "scripts/test-parts.py", "packages", "rest"],
+                                           cwd=ROOT, text=True).split()
+        self.assertGreater(len(packages), 1)
         last = [packages if word == ["--workspace"] else word for word in ([w] for w in full[-1])]
         expected = [row for row in full[:-1] if row not in (setup, full_test)] + [[w for part in last for w in part]]
         # test_test_parts.py checks that the three parts together are the whole test.

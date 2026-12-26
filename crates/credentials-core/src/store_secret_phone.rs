@@ -189,10 +189,6 @@ pub enum PhoneOperation {
         digests: Option<Vec<String>>,
         card_ref: Option<String>,
     },
-    ManifestApprove {
-        envelope: Vec<u8>,
-        signature: Vec<u8>,
-    },
     AccessApprove {
         envelope: Vec<u8>,
         signature: Vec<u8>,
@@ -660,7 +656,6 @@ impl EncryptedStore {
                 op,
                 PhoneOperation::Register { .. }
                     | PhoneOperation::Approve { .. }
-                    | PhoneOperation::ManifestApprove { .. }
                     | PhoneOperation::AccessApprove { .. }
                     | PhoneOperation::DeleteCommit { .. }
                     | PhoneOperation::DeleteRequest { .. }
@@ -796,7 +791,6 @@ impl EncryptedStore {
                 // connects the two and a list can't answer.
                 PhoneOperation::Approve { digests: Some(_), .. } => Ok(Err(SecretError::ApprovalInvalid)),
                 PhoneOperation::Approve { envelope, signature, digests: None, card_ref } => self.secret_approval_tx(tx, fingerprint, authority(signature), envelope, card_ref.as_deref(), false, op_now),
-                PhoneOperation::ManifestApprove { envelope, signature } => self.gh_manifest_approval_tx(tx, fingerprint, authority(signature), envelope, op_now),
                 PhoneOperation::AccessApprove { envelope, signature } => self.access_approval_tx(tx, fingerprint, authority(signature), envelope, op_now),
                 PhoneOperation::DeleteCommit { envelope, signature } => self.secret_approval_tx(tx, fingerprint, authority(signature), envelope, None, true, op_now),
                 PhoneOperation::DeleteRequest { name } => self.secret_delete_request_tx(tx, name, op_now),

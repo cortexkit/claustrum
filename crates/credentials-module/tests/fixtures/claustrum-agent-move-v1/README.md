@@ -22,5 +22,5 @@ the role does not accept it there.
 Regenerate on Linux with:
 
 ```sh
-CK_EMIT_SECRET_VECTORS=1 cargo test --locked -p credentials-module --features test-support --bin ck-claustrum agent_move_offline_copied_stores_and_recorded_client_samples
+CK_EMIT_SECRET_VECTORS=1 cargo test --locked -p claustrum-daemon --features test-support --lib agent_move_offline_copied_stores_and_recorded_client_samples
 ```

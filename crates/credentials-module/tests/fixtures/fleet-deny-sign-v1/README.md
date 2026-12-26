@@ -35,7 +35,7 @@ seed is 32 bytes of `0x07`. Its public key as unpadded base64url is
 From the repository root, regenerate `cases.json` and `SHA256SUMS` with:
 
 ```sh
-CK_EMIT_FLEET_DENY_VECTORS=1 cargo test --locked -p credentials-module --bin ck-claustrum --features credentials-core/test-support fleet_deny_sign_producer_samples_are_pinned
+CK_EMIT_FLEET_DENY_VECTORS=1 cargo test --locked -p claustrum-daemon --lib --features credentials-core/test-support fleet_deny_sign_producer_samples_are_pinned
 ```
 
 Without the environment variable, the same test compares both files byte for byte.

@@ -529,7 +529,7 @@ async fn dispatch(
         serde_json::to_vec(&json!({"method":method, "params":params})).unwrap(),
     )
     .unwrap();
-    crate::dispatch_route_request(frame, &writer, surface, admin, caller, None)
+    crate::dispatch_route_request(frame, &writer, surface, admin, caller)
         .await
         .unwrap();
     crate::operator_op_tests::desktop_samples::sample(&replies.recv().await.unwrap())
@@ -997,9 +997,12 @@ fn pin(files: &[(&str, &[u8])]) {
 
 /// [`pin`] for another sample set directory under `tests/fixtures`.
 fn pin_set(set: &str, files: &[(&str, &[u8])]) {
-    let directory = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/fixtures")
-        .join(set);
+    let directory = Path::new(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../credentials-module"
+    ))
+    .join("tests/fixtures")
+    .join(set);
     let emit = std::env::var("CK_EMIT_SECRET_VECTORS").as_deref() == Ok("1");
     let mut sums = String::new();
     for (filename, bytes) in files {

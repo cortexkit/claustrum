@@ -11,7 +11,7 @@ confirmation fingerprint, not the machine id.
 Regenerate `cases.json` and `SHA256SUMS` with:
 
 ```sh
-CK_EMIT_SECRET_VECTORS=1 cargo test --locked -p credentials-module --features credentials-core/test-support --bin ck-claustrum connect_flow_v2_samples_are_pinned
+CK_EMIT_SECRET_VECTORS=1 cargo test --locked -p claustrum-daemon --features credentials-core/test-support --lib connect_flow_v2_samples_are_pinned
 ```
 
 Without the environment variable, the test compares both files byte for byte.

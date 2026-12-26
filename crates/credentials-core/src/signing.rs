@@ -109,7 +109,7 @@ pub(crate) fn bus_key_purpose(id: &str) -> Option<BusKeyPurpose> {
 /// Check the protocol input before any vault-key signature or audit write.
 /// Ordinary signing keys can sign arbitrary bytes outside reserved signing domains.
 pub fn validate_signing_input(id: &str, payload: &[u8]) -> Result<(), &'static str> {
-    if payload.starts_with(crate::agent_policy::AGENT_POLICY_SEPARATOR) {
+    if payload.starts_with(b"ck-agent-policy/v1\0") {
         return Err("Fonso policy payloads require the policy signer");
     }
     let base64url = |bytes: &[u8]| {
@@ -281,10 +281,6 @@ pub struct PreparedEd25519Signature<'a> {
 impl PreparedEd25519Signature<'_> {
     pub(crate) fn public_key(&self) -> &[u8] {
         self.key.public_key().as_ref()
-    }
-
-    pub(crate) fn key_id(&self) -> &str {
-        &self.key_id
     }
 
     /// Produce the signature only after any caller-required audit write succeeds.

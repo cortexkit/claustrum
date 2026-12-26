@@ -150,18 +150,30 @@ class TestParts(unittest.TestCase):
                         self.assertIn("runner.os == 'Linux'", step['if'], 'only the Linux jobs build the whole workspace')
 
     def test_a_named_package_that_left_the_workspace_is_refused(self):
-        renamed = [p for p in self.packages if p['name'] != 'credentials-module']
-        for part in ('rest', 'module', 'module-unit', 'module-integration'):
-            with self.subTest(part=part), self.assertRaisesRegex(SystemExit, 'credentials-module'):
-                parts.cargo_arguments(part, renamed)
+        for name in parts.MODULE:
+            renamed = [p for p in self.packages if p['name'] != name]
+            for part in ('rest', 'module', 'module-unit', 'module-integration'):
+                with self.subTest(package=name, part=part), self.assertRaisesRegex(SystemExit, name):
+                    parts.cargo_arguments(part, renamed)
+
+    def test_the_parts_of_the_module_build_no_tests_of_other_packages(self):
+        # The core's own tests take minutes to build and run in `rest`.
+        for part in ('module', 'module-unit', 'module-integration'):
+            self.assertLessEqual({package for package, _, _ in parts.targets(part, self.packages)}, set(parts.MODULE))
+        self.assertLessEqual({('claustrum-daemon', 'lib', 'claustrum_daemon'), ('claustrum-cli', 'lib', 'claustrum_cli'),
+                              ('claustrum-outbound', 'lib', 'claustrum_outbound')},
+                             parts.targets('module-unit', self.packages))
+        self.assertEqual({kind for _, kind, _ in parts.targets('module-integration', self.packages)}, {'test'})
 
     def test_the_parts_give_cargo_these_arguments(self):
+        module = '-p credentials-module -p claustrum-daemon -p claustrum-cli -p claustrum-outbound'
         for part, expected in {
             'all': '--workspace --lib --bins --examples --test *',
-            'rest': '--workspace --exclude credentials-module --features credentials-core/test-support --lib --bins --examples --test *',
-            'module': '-p credentials-module --lib --bins --examples --test *',
-            'module-unit': '-p credentials-module --lib --bins --examples',
-            'module-integration': '-p credentials-module --test *',
+            'rest': '--workspace --exclude claustrum-cli --exclude claustrum-daemon --exclude claustrum-outbound '
+                    '--exclude credentials-module --features credentials-core/test-support --lib --bins --examples --test *',
+            'module': f'{module} --lib --bins --examples --test *',
+            'module-unit': f'{module} --lib --bins --examples',
+            'module-integration': f'{module} --test *',
         }.items():
             self.assertEqual(' '.join(parts.cargo_arguments(part, self.packages)), expected)
         with self.assertRaisesRegex(SystemExit, 'usage'):
@@ -175,6 +187,13 @@ class TestParts(unittest.TestCase):
         packages = [package('base', ('lib', 'base')),
                     package('credentials-module', ('lib', 'm'), dependencies=needs)]
         self.assertEqual(parts.features_for_rest(packages), ['base/slow', 'base/test-support'])
+        # A feature can also come through one of another package that is left out, or through
+        # a default feature. One that nothing turns on stays off.
+        packages[1]['dependencies'] = [{'name': 'claustrum-daemon', 'features': ['seams'], 'optional': False}]
+        daemon = package('claustrum-daemon', ('lib', 'd'))
+        daemon['features'] = {'default': ['base/quick'], 'seams': ['inner', 'dep:serde'], 'inner': ['base?/deep'],
+                              'unused': ['base/never']}
+        self.assertEqual(parts.features_for_rest([*packages, daemon]), ['base/deep', 'base/quick'])
 
     def test_targets_that_need_a_feature_are_named_by_a_step(self):
         steps = job(CI, 'test')['steps']

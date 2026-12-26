@@ -8,7 +8,7 @@ mod shared_login_copies {
         hub::stand_in::StandIn, hub_binding::HubBindings, hub_home_writer, hub_member_watcher,
         sharing::decode_snapshot,
     };
-    use claustrum_module_probe::federation::{HomeAnswer, HomeVault};
+    use claustrum_daemon::test_access::federation::{HomeAnswer, HomeVault};
     use credentials_core::{
         federation::{MemberGrantOperation, MemberGrantSelector, RemoteRecord, VAULT_TRANSFER_ID},
         plan_detection::DetectedPlan,

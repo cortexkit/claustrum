@@ -203,9 +203,6 @@ pub struct SecretSwitchLocalState {
     /// `Forwarded` until this vault's switch commits, then the catch-up state.
     pub catch_up: crate::store::fleet_records::SecretCatchUpStatus,
     pub role: SecretHomeRole,
-    /// Whether the bot permission switch has moved this vault to grants mode; `None`
-    /// when the stored bot permission mode is not one this build knows.
-    pub bot_switch_run: Option<bool>,
     /// The applied `secrets_sync` setting.
     pub secrets_sync: bool,
     /// Whether Connected Devices has reported the current fleet's records caught up to
@@ -230,9 +227,8 @@ impl EncryptedStore {
     }
 
     /// What the secrets switch's preflight reads from this vault, all from one snapshot.
-    /// Writes nothing. A failed read is an error; an unusable home setting is the role's
-    /// own `StoreError`, and an unknown bot permission mode is `bot_switch_run: None`, so
-    /// a switched vault can still report its mode and catch-up state.
+    /// Writes nothing. A failed read reports `StoreError`; an unusable home setting
+    /// is reflected in the returned role.
     pub fn secret_switch_local_state(&self) -> Result<SecretSwitchLocalState, StoreOpError> {
         Ok(self.store.with_conn(|conn| {
             let read = conn.unchecked_transaction()?;
@@ -245,12 +241,10 @@ impl EncryptedStore {
         &self,
         tx: &rusqlite::Transaction<'_>,
     ) -> rusqlite::Result<SecretSwitchLocalState> {
-        use crate::store::policy_token::{authorization_mode, AuthorizationMode};
         let records = crate::store::fleet_records::FleetRecordTransaction::for_read(tx, self);
         Ok(SecretSwitchLocalState {
             catch_up: records.secret_catch_up_status()?,
             role: secret_home_role_conn(tx),
-            bot_switch_run: authorization_mode(tx)?.map(|mode| mode == AuthorizationMode::Grants),
             secrets_sync: Self::secrets_sync_read_only(tx)?,
             fleet_records_arrive: records.caught_up_in_current_fleet()?,
         })

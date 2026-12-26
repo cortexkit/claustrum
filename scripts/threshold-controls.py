@@ -54,10 +54,12 @@ NAME_RULE_BLIND = {
     "AUTH_EVENTS_PER_CREDENTIAL": "crates/credentials-core/src/store.rs",
     # A time window, not a size: "COOLDOWN" is not one of the threshold words.
     "REPORT_REFRESH_COOLDOWN_MS": "crates/credentials-core/src/engine.rs",
-    "PHONE_POLL_INTERVAL": "crates/credentials-module/src/bin/cli_support/recovery_cli.rs",
+    "PHONE_POLL_INTERVAL": "crates/claustrum-cli/src/cli_support/recovery_cli.rs",
     "KEM_PUBLIC_BYTES": "crates/recovery-file/src/statement.rs",
     "KEM_CIPHERTEXT_BYTES": "crates/recovery-file/src/answer.rs",
     "SEALED_PRF_BYTES": "crates/recovery-file/src/answer.rs",
+    # The store has a wider limit of the same name; the recorded one is the sender's.
+    "MAX_REPLY_CODE_LEN": "crates/claustrum-daemon/src/federation/transfer.rs",
 }
 
 NOT_THRESHOLDS = {

@@ -35,7 +35,7 @@ mod this_computer_only_admin;
 #[path = "this_computer_only_desktop_samples.rs"]
 mod this_computer_only_desktop_samples;
 
-#[cfg(all(debug_assertions, feature = "test-support"))]
+#[cfg(debug_assertions)]
 #[path = "desktop_operator_samples.rs"]
 pub(crate) mod desktop_samples;
 
@@ -1492,13 +1492,7 @@ async fn check_operator_failures(mut capture: impl FnMut(&'static str, &Frame)) 
     StandIn::attach(&rig.admin, Ok(confirmed()), None);
     rig.put_key();
     rig.bind_desktop().await;
-    let root = admin_surface::apply_unlocked(
-        &rig.store,
-        credentials_core::admin_ops::AdminOpBody::PolicyRootInit { v: 1 },
-        "fixture",
-        credentials_core::admin_approval::ApprovalContext::Exempt,
-    )
-    .unwrap();
+    let root = "signing:policy-root:1";
     let (declared, _) = credentials_core::store::parse_declared_grants(
         "fixture",
         &json!({"v":1,
@@ -1546,7 +1540,7 @@ async fn check_operator_failures(mut capture: impl FnMut(&'static str, &Frame)) 
             "This grant is managed by its module.",
         ),
         (
-            remove(root["credential_id"].as_str().unwrap()),
+            remove(root),
             "policy_root_protected",
             "The policy root cannot be changed by this operation.",
         ),

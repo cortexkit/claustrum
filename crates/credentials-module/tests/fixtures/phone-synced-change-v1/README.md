@@ -75,7 +75,7 @@ phone's key is test-only: P-256 with every private key byte `0x1f`.
 From the repository root, regenerate `cases.json` and `SHA256SUMS` with:
 
 ```sh
-CK_EMIT_PHONE_SYNCED_CHANGE_VECTORS=1 cargo test --locked -p credentials-module --bin ck-claustrum --features credentials-core/test-support phone_synced_change_samples_are_pinned
+CK_EMIT_PHONE_SYNCED_CHANGE_VECTORS=1 cargo test --locked -p claustrum-daemon --lib --features credentials-core/test-support phone_synced_change_samples_are_pinned
 ```
 
 Without the environment variable, the same test compares both files byte for byte.

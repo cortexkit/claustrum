@@ -227,19 +227,6 @@ async fn cards_of_bots_automations_and_plugins_are_never_detached() {
     store
         .record_access_filing(&plugin.request_id, "plugin-card", wall_now_ms)
         .unwrap();
-    // The permissions of all bots, and of one bot.
-    let (all_bots, _) = seed_migration(&t.f, 1, t.now);
-    store
-        .claim_migration_filing(&all_bots, || t.now)
-        .unwrap()
-        .unwrap();
-    store
-        .record_migration_filing(
-            &all_bots,
-            MigrationFilingOutcome::Filed("bots-card"),
-            || t.now,
-        )
-        .unwrap();
     t.f.rig
         .db()
         .execute(
@@ -279,7 +266,6 @@ async fn cards_of_bots_automations_and_plugins_are_never_detached() {
     assert_eq!(detach_calls(&t.f), [card]);
     let open = |sql: &str| t.count(&format!("SELECT count(*) FROM {sql}"));
     assert_eq!(open("access_requests WHERE card_state = 'open'"), 1);
-    assert_eq!(open("agent_policy_migration WHERE card_state = 'open'"), 1);
     assert_eq!(open("bot_grant_proposals WHERE card_state = 'open'"), 1);
 }
 
@@ -506,8 +492,11 @@ fn the_vendored_late_answer_samples_are_the_reviewed_ones() {
         sha256_hex(SAMPLE_SUMS.as_bytes()),
         "fdb65375895d945412c3a3a711ab3624bc5d0c9831aeca17e33d18addf004ead"
     );
-    let set = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/fixtures/cingulate/vault-late-answers-v1");
+    let set = std::path::Path::new(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../credentials-module"
+    ))
+    .join("tests/fixtures/cingulate/vault-late-answers-v1");
     for line in SAMPLE_SUMS.lines() {
         let (expected, name) = line.split_once("  ").unwrap();
         assert_eq!(

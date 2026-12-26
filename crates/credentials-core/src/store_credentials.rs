@@ -804,22 +804,24 @@ impl EncryptedStore {
         })
     }
 
-    /// Deposit a legacy manifest root after migration has already run in a test vault.
+    /// Simulate a policy root left in a test vault by an earlier release.
     #[cfg(any(test, feature = "test-support"))]
-    pub fn put_legacy_manifest_root_for_tests(
+    pub fn put_policy_root_for_tests(
         &self,
+        id: &str,
         record: &VaultRecord,
         ctx: AuditCtx<'_>,
     ) -> Result<(), StoreOpError> {
+        assert!(super::is_policy_root_id(id));
         self.fenced_write_or_refuse(|tx| {
             let now = now_ms();
-            if let Err(error) = self.create_audited_in_tx(tx, GH_MANIFEST_ROOT_KEY_ID, record, ctx, now)? {
+            if let Err(error) = self.create_audited_in_tx(tx, id, record, ctx, now)? {
                 return Ok(Err(error));
             }
             tx.execute(
                 "INSERT INTO settings (name, value, updated_at_ms) VALUES (?1, ?2, ?3) \
                  ON CONFLICT(name) DO UPDATE SET value=excluded.value, updated_at_ms=excluded.updated_at_ms",
-                rusqlite::params![super::gh_manifests::POLICY_ROOT_CREDENTIAL_SETTING, GH_MANIFEST_ROOT_KEY_ID, now],
+                rusqlite::params![super::gh_manifests::POLICY_ROOT_CREDENTIAL_SETTING, id, now],
             )?;
             Ok(Ok(()))
         })

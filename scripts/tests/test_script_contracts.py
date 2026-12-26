@@ -620,6 +620,7 @@ sys.exit(101)
         hosts = []
         domains = []
         for crates in [('credentials-core', 'credentials-module'),
+                       ('claustrum-daemon', 'claustrum-cli', 'claustrum-outbound'),
                        ('claustrum-model', 'claustrum-providers')]:
             for crate in crates:
                 relative = f'crates/{crate}/src/probe.rs'

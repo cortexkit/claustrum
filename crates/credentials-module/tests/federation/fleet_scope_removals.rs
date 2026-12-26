@@ -5,7 +5,7 @@ use super::{
     member, name, open_in, peers, refused, Pair, Vault, F_A, F_B, OTHER,
 };
 use crate::support::{wait_for_signal, wait_until, Reply, SharedCallosumStandIn, TARGET_MODULE};
-use claustrum_module_probe::federation::sharing::{
+use claustrum_daemon::test_access::federation::sharing::{
     run_with_retry_timing_for_test, RetryTimingForTest,
 };
 use rusqlite::Connection;

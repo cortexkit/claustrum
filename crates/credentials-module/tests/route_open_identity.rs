@@ -21,9 +21,9 @@
 // helpers then read as unused).
 #![allow(dead_code, unused_imports)]
 
-#[path = "../src/bin/cli_support/credential_client.rs"]
+#[path = "../../claustrum-cli/src/cli_support/credential_client.rs"]
 mod credential_client;
-#[path = "../src/bin/cli_support/route_client.rs"]
+#[path = "../../claustrum-cli/src/cli_support/route_client.rs"]
 mod route_client;
 
 mod common;

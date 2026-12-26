@@ -464,16 +464,19 @@ async fn suppression_seeded_legacy_acceptance_binds_a_marker_after_recovery() {
     fleet(&store, FLEET);
     app(&store, "demo", "20418", Some(AGENT));
     // Populate the old storage shape before running the migration, without re-verifying it.
-    store.with_fleet_record_transaction(|tx| {
-        tx.test_execute(
+    let payload_json: serde_json::Value = serde_json::from_slice(&payload).unwrap();
+    let row_payload = &payload_json["rows"][0];
+    store.with_raw_conn(|conn| {
+        conn.execute(
             "INSERT INTO fleet_accepted_grants (grant_id,record_digest,issuer,fleet_id,computers,
                  issued_at_ms,deliver_until_ms,replaces,accepted_at_ms)
              VALUES (?1,?2,'claustrum',?3,?4,10,100,'[]',11)",
             params![key.id, key.digest, FLEET, serde_json::to_string(&Computers::Listed(vec![MACHINE.into()])).unwrap()],
         )?;
-        tx.test_execute(
+        conn.execute(
             "INSERT INTO fleet_grant_rows (grant_id,row_key,holder,subject,resource,actions,groups)
-             VALUES (?1,?2,'{}','{}','{}','[]','[]')", params![key.id, row],
+             VALUES (?1,?2,?3,?4,?5,'[]','[]')",
+            params![key.id, row, row_payload["holder"].to_string(), row_payload["subject"].to_string(), row_payload["resource"].to_string()],
         )
     }).unwrap();
     drop(store);

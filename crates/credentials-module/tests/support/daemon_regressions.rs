@@ -248,7 +248,7 @@ async fn malformed_control_requests_do_not_stop_dispatch_or_goodbye() {
 
 #[test]
 fn health_liveness_uses_no_wall_clock() {
-    let source = include_str!("../../src/read_surface.rs");
+    let source = include_str!("../../../claustrum-daemon/src/read_surface.rs");
     let health_methods = source
         .split("pub fn health_snapshot")
         .nth(1)

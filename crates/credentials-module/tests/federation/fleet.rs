@@ -5,7 +5,7 @@ use crate::support::{
     TARGET_MODULE,
 };
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
-use claustrum_module_probe::fleet_ops::{self, Answer};
+use claustrum_daemon::test_access::fleet_ops::{self, Answer};
 use credentials_core::audit::{AuditCtx, AuditOp};
 use credentials_core::fleet::{FleetRemoval, WRAP_KEY_ID};
 use credentials_core::store::EncryptedStore;
@@ -194,7 +194,7 @@ async fn fleet_entorhinal_mints_and_commits_after_learning_self_from_callosum() 
         "callosum.paired_devices_watch",
         Reply::Watch(snapshot),
     );
-    let worker = tokio::spawn(claustrum_module_probe::federation::sharing::run(
+    let worker = tokio::spawn(claustrum_daemon::test_access::federation::sharing::run(
         Arc::clone(&vault.store),
         vault.fixture.outbound.clone(),
     ));

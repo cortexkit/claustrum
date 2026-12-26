@@ -687,7 +687,7 @@ mod tests {
     }
     #[test]
     fn signing_decoder_uses_padded_strict_standard_base64() {
-        assert!(include_str!("../../credentials-module/src/read_surface.rs")
+        assert!(include_str!("../../claustrum-daemon/src/read_surface.rs")
             .contains("let payload = base64::engine::general_purpose::STANDARD"));
         let decoder = base64::engine::general_purpose::STANDARD;
         assert_eq!(decoder.decode("YQ==").unwrap(), b"a");
@@ -705,8 +705,8 @@ mod tests {
 
     #[test]
     fn sender_helper_has_no_route_dispatch_or_cli_verb() {
-        let daemon = include_str!("../../credentials-module/src/main.rs");
-        let cli = include_str!("../../credentials-module/src/bin/credentials_cli.rs");
+        let daemon = include_str!("../../claustrum-daemon/src/lib.rs");
+        let cli = include_str!("../../claustrum-cli/src/lib.rs");
         let helper = "seal_base";
         assert!(include_str!("kem.rs").contains("pub fn seal_base("));
         for (surface, source) in [("route dispatch", daemon), ("CLI verbs", cli)] {

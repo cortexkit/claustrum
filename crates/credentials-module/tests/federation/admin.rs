@@ -11,9 +11,9 @@ use std::sync::atomic::{AtomicU16, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
-use claustrum_module_probe::admin_surface::{AdminOutcome, AdminSurface};
-use claustrum_module_probe::federation::ingress::{OP_REMOTE_TOKEN, OP_TRANSFER_DELIVER};
-use claustrum_module_probe::federation::{HomeAnswer, RemoteReader};
+use claustrum_daemon::test_access::admin_surface::{AdminOutcome, AdminSurface};
+use claustrum_daemon::test_access::federation::ingress::{OP_REMOTE_TOKEN, OP_TRANSFER_DELIVER};
+use claustrum_daemon::test_access::federation::{HomeAnswer, RemoteReader};
 use credentials_core::admin_auth::{AdminMacKey, TranscriptParts};
 use credentials_core::admin_ops::{
     AdminAuditOp, AdminOpBody, SecretHomeTarget, StoreMode, ADMIN_OP_SCHEMA_V1, ADMIN_OP_SCHEMA_V2,
@@ -1662,7 +1662,7 @@ async fn remote_add_stores_the_home_description_and_refuses_an_unregistered_adap
 
 #[tokio::test]
 async fn remote_add_decline_makes_no_outbound_calls() {
-    use claustrum_module_probe::operator_confirmation::{refused, StandIn};
+    use claustrum_daemon::test_access::operator_confirmation::{refused, StandIn};
     let (_root, vaults, _a, b) = remote_rig("admin-remote-decline", LOGIN_ID, "anthropic").await;
     assert!(b
         .admin
@@ -1836,17 +1836,15 @@ async fn offline_runs_of_the_outbound_admin_ops_answer_federation_requires_daemo
 /// trigger a send. A new source file fails the manifest until it is classified here.
 #[test]
 fn the_manifest_shows_no_read_surface_op_can_trigger_a_send() {
-    let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../claustrum-daemon/src");
     let may_send = [
         "admin_surface.rs",
         "federation/mod.rs",
         "federation/transfer.rs",
     ];
     let may_not_send = [
-        "main.rs",
-        "data_home.rs",
+        "test_access.rs",
         "doctor.rs",
-        "engram_catalog.rs",
         "agent_move.rs",
         "agent_move_door.rs",
         "agent_move_recordings.rs",
@@ -1883,7 +1881,6 @@ fn the_manifest_shows_no_read_surface_op_can_trigger_a_send() {
         "access_cingulate_agent_cards.rs",
         "access_cingulate_join.rs",
         "access_approval_samples_tests.rs",
-        "login_shared.rs",
         "login_daemon.rs",
         "config_gate.rs",
         "config_gate_tests.rs",
@@ -1904,8 +1901,6 @@ fn the_manifest_shows_no_read_surface_op_can_trigger_a_send() {
         "consumer_conditions.rs",
         "limiter.rs",
         "manifest.rs",
-        "manifest_active_report.rs",
-        "manifest_binding_vectors_tests.rs",
         "manifest_identity.rs",
         "manifest_propose.rs",
         "manifest_propose_bindings.rs",
@@ -1942,7 +1937,6 @@ fn the_manifest_shows_no_read_surface_op_can_trigger_a_send() {
         "grant_revocations_pending_samples.rs",
         "grant_revoke_consumer.rs",
         "grant_revoke_request.rs",
-        "supervisor_catalog.rs",
         "secret_call_route.rs",
         "account_finish.rs",
         "account_finish_tests.rs",
@@ -1995,10 +1989,7 @@ fn the_manifest_shows_no_read_surface_op_can_trigger_a_send() {
         "federation/hub_binding.rs",
         "federation/hub_home_writer.rs",
         "federation/hub_home_writer_tests.rs",
-        "federation/hub_manifest.rs",
-        "federation/hub_manifest_collector.rs",
-        "federation/hub_manifest_reporter.rs",
-        "federation/hub_manifest_tests.rs",
+        "federation/hub_work.rs",
         "federation/hub_logins.rs",
         "federation/hub_member_watcher.rs",
         "federation/hub_member_watcher_tests.rs",
@@ -2008,7 +1999,6 @@ fn the_manifest_shows_no_read_surface_op_can_trigger_a_send() {
         "federation/hub_tasks.rs",
         "federation/hub_wire_tests.rs",
         "federation/hub_stand_in.rs",
-        "federation/outbound.rs",
         "federation/remote_read.rs",
         "federation/secret_grant_states.rs",
         "federation/secret_grant_states_tests.rs",
@@ -2021,11 +2011,8 @@ fn the_manifest_shows_no_read_surface_op_can_trigger_a_send() {
         "federation/sync_status.rs",
         "federation/sync_writer.rs",
         "federation/login_sharing.rs",
-        "federation/manifest_watch_ingress.rs",
         "federation/home_watch_projection_tests.rs",
-        "federation/home_watch_route_tests.rs",
         "federation/long_lived_remote_tests.rs",
-        "federation/manifest_watch.rs",
     ];
     let mut on_disk = Vec::new();
     for dir in ["", "callosum_fleet", "federation"] {
@@ -2053,10 +2040,38 @@ fn the_manifest_shows_no_read_surface_op_can_trigger_a_send() {
         "a daemon source file was added or removed: classify it in this manifest"
     );
 
+    // What the daemon shares with the command is in a crate of its own. No file there may
+    // name the transfer sender.
+    let shared = src.join("../../claustrum-outbound/src");
+    let mut shared_on_disk: Vec<_> = std::fs::read_dir(&shared)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .collect();
+    shared_on_disk.sort();
+    let shared_may_not_send = [
+        "data_home.rs",
+        "desktop_confirm.rs",
+        "engram_catalog.rs",
+        "lib.rs",
+        "login_shared.rs",
+        "outbound.rs",
+        "supervisor_catalog.rs",
+        "switch_readers.rs",
+    ];
+    assert_eq!(
+        shared_on_disk, shared_may_not_send,
+        "a shared source file was added or removed: classify it in this manifest"
+    );
+
     // Built by concatenation, so this file's own text is never what the scan finds.
     let sender = format!("{}{}", "Trans", "fers");
-    for name in may_not_send {
-        let text = std::fs::read_to_string(src.join(name)).unwrap();
+    let may_not_send = may_not_send
+        .iter()
+        .map(|name| src.join(name))
+        .chain(shared_may_not_send.iter().map(|name| shared.join(name)));
+    for path in may_not_send {
+        let name = path.display();
+        let text = std::fs::read_to_string(&path).unwrap();
         assert!(
             !text.contains(&sender),
             "{name} names the transfer sender; only the admin surface may dispatch a send"

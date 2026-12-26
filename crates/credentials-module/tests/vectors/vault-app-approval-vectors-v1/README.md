@@ -18,7 +18,6 @@ The successful approval answers use the fixed statements included in the sample:
 - `access.approve` for an access grant.
 - `secret.approve` for one item with a permanent grant.
 - `secret.approve` for one item with a one-hour grant.
-- `manifest.approve` for a bot repository binding manifest.
 - `secret.approve` for two secret requests from one flow install, signed together.
 
 The broker action approval case was removed with `policy.approve_action`.
@@ -33,16 +32,14 @@ After the approval cases, three `secret.phone_keys_register` cases record:
 
 The one-hour reply carries no expiry; the one-hour bound is in the signed envelope and the stored grant.
 Cases with their own `at_ms` reuse the statements and clocks from the phone's
-[one-hour secret approval], [manifest binding], and
-[flow secret approval] samples. Use the per-case `at_ms` instead of the
+[one-hour secret approval] and [flow secret approval] samples. Use the per-case `at_ms` instead of the
 top-level clock for these requests. The hour and flow samples use separate
 vault fixtures because their original request IDs overlap.
 
 [one-hour secret approval]: ../../../../credentials-core/tests/vectors/secret-approval-v1.json
-[manifest binding]: ../manifest-binding-v1.json
 [flow secret approval]: ../../../../credentials-core/tests/vectors/secret-flow-approval-v1.json
 
-Regenerate with `CK_EMIT_SECRET_VECTORS=1 cargo test --locked -p credentials-module
+Regenerate with `CK_EMIT_SECRET_VECTORS=1 cargo test --locked -p claustrum-daemon
 --features credentials-core/test-support app_approval_samples_regenerate_byte_for_byte`.
 The same test without the environment variable checks the recordings and their
 `SHA256SUMS` byte for byte.

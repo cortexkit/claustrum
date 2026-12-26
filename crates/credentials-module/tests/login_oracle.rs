@@ -1,5 +1,5 @@
 //! Replay legacy login replies through `ck-auth` and compare the durable results.
-#![cfg(all(debug_assertions, feature = "test-support"))]
+#![cfg(debug_assertions)]
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::process::{Command, Stdio};

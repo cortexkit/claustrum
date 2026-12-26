@@ -20,7 +20,7 @@ use base64::{
     engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD},
     Engine as _,
 };
-use claustrum_module_probe::hub_test_support::{HubFixture, RunningVault};
+use claustrum_daemon::test_access::hub_test_support::{HubFixture, RunningVault};
 use credentials_core::{
     agent_secret::{deposit_plaintext, SecretMaterial, SecretPut},
     audit::{AuditCtx, AuditOp},

@@ -34,7 +34,7 @@ serializing cargo commands:
 
 ```sh
 cargo test --locked --offline -p credentials-module --test federation federation_producer -- --nocapture
-cargo test --locked --offline -p credentials-module --bin ck-claustrum federation_read_fixture -- --nocapture
+cargo test --locked --offline -p claustrum-daemon --lib federation_read_fixture -- --nocapture
 cargo test --locked --offline -p cortexkit-claustrum-client --test federation_fixtures
 ```
 

@@ -11,7 +11,7 @@ including the set's own `README.md`, so don't edit anything inside a folder.
 | `flow-install-grants-v2` | `test-vectors/flow-install-grants-v2`, tag `flow-install-grants-v2` | `00e8985baacc6228eeef1ecdf1151d8c3fba11374117771186aaa523f4700030` |
 | `secret-rule-port-v1` | `test-vectors/secret-rule-port-v1`, tag `secret-rule-port-v1` | `4fd447fcbff75e9ac42d8dbf44315298dab7101432f5f159d00a81e028b58d8e` |
 | `vault-late-answers-v1` | `test-vectors/vault-late-answers-v1`, tag `vault-late-answers-v1` | `fdb65375895d945412c3a3a711ab3624bc5d0c9831aeca17e33d18addf004ead` |
-| `consent-app-features-v1` | `test-vectors/consent-app-features-v1`, tag `consent-app-features-v1` | `c2a5eb64218b98ed156c8f3ebed98a8ea418f748619e44046a3a2664a1d1833b` |
+| `consent-app-features-v1` | `test-vectors/consent-app-features-v1`, tag `consent-app-features-v1.1` | `5e32e93fc7b34903858a9ac30141066c8e92c6ad2c4378b0fce4e9b7fdc43393` |
 
 `grant-card-batch-v2` and `flow-install-grants-v2` show a card that a device answered
 with one signature for all its permissions. The vault delivers their record containers in
@@ -25,5 +25,5 @@ vault's own form.
 vault replays its calls and Approvals' replies in
 `crates/credentials-module/tests/support/access_cingulate_late_answers.rs`.
 `consent-app-features-v1` shows what Approvals tells the vault about the person's apps. The
-vault reads each recorded reply in `crates/credentials-module/src/secret_switch_preflight_tests.rs`.
+vault reads each recorded reply in `crates/claustrum-daemon/src/secret_switch_preflight_tests.rs`.
 `served-revoke-this-computer.json` is a single recorded reply, not a sample set.

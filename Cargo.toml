@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/claustrum-model", "crates/claustrum-providers", "crates/credentials-core", "crates/credentials-module", "crates/claustrum-client", "crates/recovery-file"]
+members = ["crates/claustrum-model", "crates/claustrum-providers", "crates/credentials-core", "crates/claustrum-outbound", "crates/claustrum-daemon", "crates/claustrum-cli", "crates/credentials-module", "crates/claustrum-client", "crates/recovery-file"]
 
 [workspace.metadata.release]
 requires_core = "0.25.37"
@@ -27,8 +27,13 @@ store_format = 90
 #                         Depends on both leaf crates. No subc dep.
 #
 # Module boundary and consumer:
-#   credentials-module = the thin subc-wire binary: read surface + admin surface,
-#                        capability handles, fault isolation, audit.
+#   claustrum-outbound = what the daemon and the command share: the client that calls
+#                        other modules, and the sign-in exchanges.
+#   claustrum-daemon   = the daemon: read surface + admin surface, capability handles,
+#                        fault isolation, audit.
+#   claustrum-cli      = the `ck auth` command. Must not depend on the daemon.
+#   credentials-module = the programs `ck-claustrum` and `ck-auth`, a few lines each,
+#                        and the integration tests that need both.
 #   claustrum-client   = publishable Rust consumer for supervised modules.
 #
 # Shared with apps:

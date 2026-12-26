@@ -28,6 +28,8 @@ pub struct FleetPageInputs<'a> {
     pub machine: Option<&'a str>,
     /// The targets' latest grant-state reports for the copies this vault keeps.
     pub reports: Option<&'a GrantStateReports>,
+    /// Machine id to pairing fingerprint of the computers paired now.
+    pub paired: Option<&'a BTreeMap<String, String>>,
 }
 
 /// A listed grant with the key it sorts by: grant id, then record digest (empty for a
@@ -91,7 +93,7 @@ pub(super) fn fleet_list(
     let fleet = records.current_fleet()?;
     if !fleet.is_empty() {
         let copies = list_inert_secret_copies(&records, &fleet)?;
-        let other = other_computers(&copies, page.reports, now);
+        let other = other_computers(&copies, page, now);
         if !other.is_empty() {
             reply["other_computers"] = json!(other);
         }
@@ -196,11 +198,7 @@ fn ssh_keys(tx: &rusqlite::Transaction<'_>) -> rusqlite::Result<Vec<Value>> {
 /// target reports that it no longer holds it. That stays true, so such a report doesn't age.
 /// Until then it carries `removing: true` beside its state: the target may still serve it.
 /// Expired copies and saved-key (credential) rows are left out.
-fn other_computers(
-    copies: &[InertSecretCopy],
-    reports: Option<&GrantStateReports>,
-    now: i64,
-) -> Vec<Value> {
+fn other_computers(copies: &[InertSecretCopy], page: FleetPageInputs<'_>, now: i64) -> Vec<Value> {
     #[derive(Default)]
     struct Entry<'a> {
         grants: Vec<Sorted>,
@@ -211,7 +209,7 @@ fn other_computers(
         if copy.expires_at_ms.is_some_and(|end| end <= now) {
             continue;
         }
-        let last = reports.and_then(|reports| {
+        let last = page.reports.and_then(|reports| {
             reports.get(&CopyKey {
                 computer: copy.target_computer_id.clone(),
                 key: copy.key.clone(),
@@ -219,10 +217,15 @@ fn other_computers(
         });
         let gone = last.is_some_and(|report| report.state == ReportedGrantState::Absent);
         let report = last.filter(|report| report.fresh_at(now));
+        // A record names its computer by machine id, but `fed-computer:` ids are pairing
+        // fingerprints. A computer that isn't paired here has none, and its machine id
+        // then matches no computer that a reader knows.
         let member = format!(
             "{}{}",
             crate::federation::MEMBER_ID_PREFIX,
-            copy.target_computer_id
+            page.paired
+                .and_then(|paired| paired.get(&copy.target_computer_id))
+                .unwrap_or(&copy.target_computer_id)
         );
         for row in &copy.rows {
             if row.subject_kind != SubjectKind::Secret {

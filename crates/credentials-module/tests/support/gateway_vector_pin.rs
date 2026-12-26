@@ -1,5 +1,5 @@
 fn pin_gateway_vectors(produced: &[(&str, Vec<u8>)]) {
-    let directory = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/vectors");
+    let directory = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../credentials-module")).join("tests/vectors");
     let digest = |bytes: &[u8]| -> String {
         ring::digest::digest(&ring::digest::SHA256, bytes)
             .as_ref()

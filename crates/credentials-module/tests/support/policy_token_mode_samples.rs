@@ -31,63 +31,24 @@ async fn record(cases: &mut Vec<Value>, rig: &mut Rig, name: &str, params: Value
     }));
 }
 
-async fn policy_cases(cases: &mut Vec<Value>) {
-    let (mut rig, github, _) = setup();
-    rig.store.set_authorization_mode_for_test("policy").unwrap();
+async fn grants_cases(cases: &mut Vec<Value>) {
+    let (mut rig, github, _) = setup_grants().await;
     pin_clock(&rig);
-    let request = params_with_action();
-    record(
-        cases,
-        &mut rig,
-        "policy_mint",
-        request.clone(),
-        mint("policy"),
-    )
-    .await;
-
-    let mut without_version = request.clone();
-    without_version
+    let mut mint_params = params_with_action();
+    mint_params
         .as_object_mut()
         .unwrap()
         .remove("policy_version");
     record(
         cases,
         &mut rig,
-        "policy_without_version",
-        without_version,
-        policy_refusal("policy_version_not_active", "permanent"),
-    )
-    .await;
-
-    rig.sql(&format!(
-        "UPDATE credentials SET state = 'needs_reauth' WHERE credential_id = '{APP}'"
-    ));
-    record(
-        cases,
-        &mut rig,
-        "policy_needs_reauth",
-        request,
-        policy_refusal("needs_reauth", "auth_required"),
-    )
-    .await;
-    github.counts(1, 1);
-}
-
-async fn grants_cases(cases: &mut Vec<Value>) {
-    let (mut rig, github, _) = setup_grants().await;
-    pin_clock(&rig);
-    let mut request = params_with_action();
-    request.as_object_mut().unwrap().remove("policy_version");
-    record(
-        cases,
-        &mut rig,
         "grants_mint",
-        request.clone(),
+        mint_params.clone(),
         mint("grants"),
     )
     .await;
 
-    let mut unmatched = request.clone();
+    let mut unmatched = mint_params.clone();
     unmatched["resource"] = json!("org/unbound");
     record(
         cases,
@@ -103,7 +64,7 @@ async fn grants_cases(cases: &mut Vec<Value>) {
         cases,
         &mut rig,
         "grants_paused",
-        request.clone(),
+        mint_params.clone(),
         grants_refusal("grant_paused", "transient"),
     )
     .await;
@@ -123,19 +84,25 @@ async fn grants_cases(cases: &mut Vec<Value>) {
     github.counts(1, 1);
 
     // Use the second granted repository so the mint for org/r cannot satisfy this request.
-    request["resource"] = json!("org/s");
+    // The installation holds every requested permission, so the live handler now answers
+    // `reason: "repository_not_accessible"`. `policy-token-mode-v1` keeps its published
+    // plain-form reply for `grants_scope_unavailable` as a superseded old form, pinned
+    // below by the file checksum and an explicit assertion rather than re-recording.
+    mint_params["resource"] = json!("org/s");
     github.exchange_faults.lock().unwrap().push_back((
         422,
         json!({"message":"Permission is not granted to the GitHub App"}),
     ));
-    record(
-        cases,
-        &mut rig,
-        "grants_scope_unavailable",
-        request,
-        grants_refusal("policy_token_scope_unavailable", "permanent"),
-    )
-    .await;
+    let ingress = Ingress::new(&rig);
+    ingress.bind(&rig, 1, "aft");
+    ingress
+        .dispatch(&rig, request(OP_POLICY_TOKEN, mint_params, 1, 1))
+        .await;
+    let response = frame(&mut rig).await;
+    assert_eq!(response.header.ty, FrameType::Response);
+    let mut expected = grants_refusal("policy_token_scope_unavailable", "permanent");
+    expected["error"]["reason"] = json!("repository_not_accessible");
+    assert_eq!(body(&response)["result"], expected);
     github.counts(2, 2);
 }
 
@@ -144,26 +111,230 @@ fn checksum(cases: &[u8]) -> String {
 }
 
 #[tokio::test]
-async fn policy_token_mode_samples_regenerate_byte_for_byte() {
+async fn policy_token_grants_samples_match_the_published_cases() {
     let mut cases = Vec::new();
-    policy_cases(&mut cases).await;
     grants_cases(&mut cases).await;
-    let mut generated = serde_json::to_vec_pretty(&json!({"cases": cases})).unwrap();
-    generated.push(b'\n');
+    let dir = PathBuf::from(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../credentials-module"
+    ))
+    .join("tests/vectors/policy-token-mode-v1");
+    let pinned = fs::read(dir.join("cases.json")).unwrap();
+    assert_eq!(
+        fs::read_to_string(dir.join("SHA256SUMS")).unwrap(),
+        checksum(&pinned)
+    );
+    let pinned: Value = serde_json::from_slice(&pinned).unwrap();
+    let pinned_cases = pinned["cases"].as_array().unwrap();
+    let superseded = pinned_cases
+        .iter()
+        .find(|case| case["name"] == "grants_scope_unavailable")
+        .expect("policy-token-mode-v1 has grants_scope_unavailable");
+    assert_eq!(
+        superseded["body"]["result"],
+        grants_refusal("policy_token_scope_unavailable", "permanent"),
+        "the superseded case keeps the old plain form"
+    );
+    let surviving: Vec<_> = pinned_cases
+        .iter()
+        .filter(|case| {
+            case["name"].as_str().unwrap().starts_with("grants_")
+                && case["name"] != "grants_scope_unavailable"
+        })
+        .cloned()
+        .collect();
+    assert_eq!(cases, surviving);
+}
 
-    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/vectors/policy-token-mode-v1");
-    let cases_path = dir.join("cases.json");
-    let sums_path = dir.join("SHA256SUMS");
+async fn comment_scope_rig() -> (Rig, Arc<Github>, Value) {
+    let (rig, github, _) = setup_grants().await;
+    grant(&rig, "plexus", APP, GrantOperation::PolicyToken);
+    pin_clock(&rig);
+    let mut request = params_with_action();
+    request.as_object_mut().unwrap().remove("policy_version");
+    (rig, github, request)
+}
+
+async fn actions_scope_rig() -> (Rig, Arc<Github>, Value) {
+    const V1_5: &[u8] =
+        include_bytes!("../../../../test-vectors/github-vocabulary-v1.5/github-vocabulary.json");
+    const RERUN: &str = "github.actions.run.rerun";
+    let rig = Rig::new();
+    rig.store.create(APP, &app_record(None)).unwrap();
+    grant(&rig, "plexus", APP, GrantOperation::PolicyToken);
+    let fleet = FleetGrantFixture::new(&rig);
+    let github = Arc::new(Github::default());
+    *rig.surface.policy_tokens.http.lock().unwrap() = Some(github.clone());
+    pin_clock(&rig);
+
+    let mut input = fixtures::grant_input("03".repeat(16), GRANT_MACHINE);
+    input.rows = vec![fixtures::bot_row("agent_example_a", "20418", "org/r")];
+    let vocabulary: Value = serde_json::from_slice(V1_5).unwrap();
+    let test_runs = vocabulary["groups"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|group| group["id"] == "github.group.test_runs")
+        .unwrap();
+    let mut group = input.rows[0]
+        .groups
+        .iter()
+        .find(|group| test_runs["effect"].as_str() == Some(group.effect.as_str()))
+        .unwrap()
+        .clone();
+    group.id = test_runs["id"].as_str().unwrap().into();
+    group.digest = test_runs["digest"].as_str().unwrap().into();
+    group.label = test_runs["label"].as_str().unwrap().into();
+    input.rows[0].groups.push(group);
+    let (_, signed) = fixtures::device_grant(input, GRANT_FLEET, 10, 100, &fleet.key);
+    fleet.deliver(&rig, &signed).await;
+    rig.store.fleet_records_caught_up(GRANT_FLEET, 20).unwrap();
+
+    let mut request = params_with_published_action(V1_5, RERUN);
+    request["kind"] = json!(RERUN);
+    request.as_object_mut().unwrap().remove("policy_version");
+    (rig, github, request)
+}
+
+struct ScopeReasonCase {
+    name: &'static str,
+    installation_permissions: Value,
+    exchange_message: &'static str,
+    expected_error: Value,
+}
+
+async fn record_scope_reason(
+    cases: &mut Vec<Value>,
+    mut rig: Rig,
+    github: Arc<Github>,
+    params: Value,
+    case: ScopeReasonCase,
+) {
+    let ScopeReasonCase {
+        name,
+        installation_permissions,
+        exchange_message,
+        expected_error,
+    } = case;
+    *github.installation_permissions.lock().unwrap() = Some(installation_permissions);
+    github.exchange_faults.lock().unwrap().push_back((
+        422,
+        json!({"message": exchange_message, "errors": [{"detail": "must-not-leak-provider-detail"}]}),
+    ));
+    let ingress = Ingress::new(&rig);
+    ingress.bind(&rig, 1, "plexus");
+    ingress
+        .dispatch(&rig, request(OP_POLICY_TOKEN, params.clone(), 1, 1))
+        .await;
+    let response = frame(&mut rig).await;
+    assert_eq!(response.header.ty, FrameType::Response, "{name}");
+    let reply = body(&response);
+    assert_eq!(reply["result"], json!({"error": expected_error}), "{name}");
+    assert!(first_uses(&rig).is_empty(), "{name}");
+    github.counts(1, 1);
+    cases.push(json!({
+        "name": name, "method": OP_POLICY_TOKEN, "route": "reserved:plexus", "at_ms": AT_MS,
+        "params": params, "frame": "response", "body": reply
+    }));
+}
+
+async fn scope_reason_cases() -> Vec<Value> {
+    let mut cases = Vec::new();
+
+    let (rig, github, request) = actions_scope_rig().await;
+    record_scope_reason(
+        &mut cases,
+        rig,
+        github,
+        request,
+        ScopeReasonCase {
+            name: "permission_not_granted_one_missing",
+            installation_permissions: json!({"metadata":"read","contents":"read"}),
+            exchange_message: "must-not-leak-provider-detail: Repository not found",
+            expected_error: json!({
+                "code":"policy_token_scope_unavailable", "class":"permanent", "mode":"grants",
+                "reason":"permission_not_granted", "missing":["actions:write"]
+            }),
+        },
+    )
+    .await;
+
+    let (rig, github, request) = comment_scope_rig().await;
+    record_scope_reason(
+        &mut cases,
+        rig,
+        github,
+        request,
+        ScopeReasonCase {
+            name: "permission_not_granted_two_missing_one_held_lower",
+            installation_permissions: json!({"pull_requests":"read","metadata":"read"}),
+            exchange_message: "must-not-leak-provider-detail: Validation Failed",
+            expected_error: json!({
+                "code":"policy_token_scope_unavailable", "class":"permanent", "mode":"grants",
+                "reason":"permission_not_granted", "missing":["issues:write","pull_requests:write"]
+            }),
+        },
+    )
+    .await;
+
+    let (rig, github, request) = comment_scope_rig().await;
+    record_scope_reason(
+        &mut cases,
+        rig,
+        github,
+        request,
+        ScopeReasonCase {
+            name: "repository_not_accessible",
+            installation_permissions: json!({"issues":"write","pull_requests":"admin","metadata":"read"}),
+            exchange_message: "must-not-leak-provider-detail: Permission is not granted to the GitHub App",
+            expected_error: json!({
+                "code":"policy_token_scope_unavailable", "class":"permanent", "mode":"grants",
+                "reason":"repository_not_accessible"
+            }),
+        },
+    )
+    .await;
+
+    let (rig, github, request) = comment_scope_rig().await;
+    record_scope_reason(
+        &mut cases,
+        rig,
+        github,
+        request,
+        ScopeReasonCase {
+            name: "installation_permissions_unreadable",
+            installation_permissions: Value::Null,
+            exchange_message: "must-not-leak-provider-detail: Permission is not granted",
+            expected_error: grants_refusal("policy_token_scope_unavailable", "permanent")["error"]
+                .clone(),
+        },
+    )
+    .await;
+
+    cases
+}
+
+#[tokio::test]
+async fn policy_token_scope_reason_samples_match_the_published_cases() {
+    let cases = scope_reason_cases().await;
+    let bytes = format!(
+        "{}\n",
+        serde_json::to_string_pretty(&json!({"cases":cases})).unwrap()
+    )
+    .into_bytes();
+    assert!(!String::from_utf8_lossy(&bytes).contains("must-not-leak"));
+    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../credentials-module/tests/vectors/policy-token-scope-reason-v1");
     if std::env::var("CK_EMIT_SECRET_VECTORS").as_deref() == Ok("1") {
         fs::create_dir_all(&dir).unwrap();
-        fs::write(cases_path, &generated).unwrap();
-        fs::write(sums_path, checksum(&generated)).unwrap();
-    } else {
-        let pinned = fs::read(cases_path).unwrap();
-        assert_eq!(fs::read_to_string(sums_path).unwrap(), checksum(&pinned));
-        assert!(
-            pinned == generated,
-            "cases.json differs; regenerate with CK_EMIT_SECRET_VECTORS=1"
-        );
+        fs::write(dir.join("cases.json"), &bytes).unwrap();
+        fs::write(dir.join("SHA256SUMS"), checksum(&bytes)).unwrap();
+        return;
     }
+    let pinned = fs::read(dir.join("cases.json")).unwrap();
+    assert_eq!(
+        fs::read_to_string(dir.join("SHA256SUMS")).unwrap(),
+        checksum(&pinned)
+    );
+    assert_eq!(pinned, bytes);
 }

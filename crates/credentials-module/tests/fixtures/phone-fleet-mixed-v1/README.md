@@ -60,7 +60,7 @@ vault had already issued for the same statement is reused, so it keeps its place
 From the repository root, regenerate `cases.json` and `SHA256SUMS` with:
 
 ```sh
-CK_EMIT_PHONE_FLEET_MIXED_VECTORS=1 cargo test --locked -p credentials-module --bin ck-claustrum --features credentials-core/test-support phone_fleet_mixed_samples_are_pinned
+CK_EMIT_PHONE_FLEET_MIXED_VECTORS=1 cargo test --locked -p claustrum-daemon --lib --features credentials-core/test-support phone_fleet_mixed_samples_are_pinned
 ```
 
 Without the environment variable, the same test compares both files byte for byte.

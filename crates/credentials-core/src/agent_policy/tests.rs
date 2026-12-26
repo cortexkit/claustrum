@@ -12,12 +12,6 @@ fn node_repository() -> Value {
 
 fn sample() -> Value {
     json!({
-        "schema":"ck-agent-policy/v1", "version":7, "issued_at_unix_secs":1795000000,
-        "root_key_id":"c9ad111282d1da10",
-        "bindings":[
-            {"service":"github","agent":"alpha","identity":"github_app:alpha-bot","resources":["org/a","org/b"]},
-            {"service":"github","agent":"beta","identity":"github_app:beta-bot","resources":["org/c"]}
-        ],
         "rule_sets":{"github":{
             "rule_set":"github", "revision":1, "source":{"release":"defaults.1","sha256":"b".repeat(64)},
             "extractor":"github-rest-graphql/v1", "hosts":["api.github.com","uploads.github.com"],
@@ -44,22 +38,16 @@ fn sample() -> Value {
     })
 }
 
-fn parse(value: &Value) -> Result<AgentPolicy, PolicyError> {
-    AgentPolicy::parse_canonical(&canonical_bytes(value).unwrap())
+fn parse(value: &Value) -> Result<RuleSet, PolicyError> {
+    RuleSet::parse_canonical(&canonical_bytes(&value["rule_sets"]["github"]).unwrap())
 }
 
 #[test]
 fn sample_round_trips_byte_for_byte() {
     // The sample uses only ASCII keys, so serde_json's object ordering also gives JCS.
-    let input = serde_json::to_vec(&sample()).unwrap();
-    let policy = AgentPolicy::parse_canonical(&input).unwrap();
-    assert_eq!(policy.canonical_bytes().unwrap(), input);
-    let rules = &policy.rule_sets["github"];
-    assert_eq!(
-        RuleSet::parse_canonical(&rules.canonical_bytes().unwrap()).unwrap(),
-        *rules
-    );
-    assert_eq!(policy.github_projection()["org/b"], "alpha");
+    let input = serde_json::to_vec(&sample()["rule_sets"]["github"]).unwrap();
+    let rules = RuleSet::parse_canonical(&input).unwrap();
+    assert_eq!(rules.canonical_bytes().unwrap(), input);
 }
 
 #[test]
@@ -69,7 +57,7 @@ fn jcs_sorts_object_keys_by_utf16_and_leaves_array_order_intact() {
         "fixed":{"\u{e000}":"x\n\u{0001}","😀":true,"Å":null},
         "optional":["z","a"]
     });
-    let lexical_utf8 = serde_json::to_string(&input).unwrap();
+    let lexical_utf8 = serde_json::to_string(&input["rule_sets"]["github"]).unwrap();
     let jcs = lexical_utf8.replace(
         r#""Å":null,"":"x\n\u0001","😀":true"#,
         r#""Å":null,"😀":true,"":"x\n\u0001""#,
@@ -80,22 +68,22 @@ fn jcs_sorts_object_keys_by_utf16_and_leaves_array_order_intact() {
         jcs.as_bytes()
     );
     assert_eq!(
-        AgentPolicy::parse_canonical(lexical_utf8.as_bytes()),
+        RuleSet::parse_canonical(lexical_utf8.as_bytes()),
         Err(PolicyError::NotCanonical)
     );
 }
 
 #[test]
 fn refuses_noncanonical_bytes() {
-    let input = serde_json::to_string(&sample()).unwrap();
+    let input = serde_json::to_string(&sample()["rule_sets"]["github"]).unwrap();
     for bytes in [
         format!("{input}\n"),
         format!(" {input}"),
-        input.replace("alpha", "\\u0061lpha"),
-        input.replace("\"version\":7", "\"version\": 7"),
+        input.replace("api.github.com", r"\u0061pi.github.com"),
+        input.replace("\"revision\":1", "\"revision\": 1"),
     ] {
         assert_eq!(
-            AgentPolicy::parse_canonical(bytes.as_bytes()),
+            RuleSet::parse_canonical(bytes.as_bytes()),
             Err(PolicyError::NotCanonical)
         );
     }
@@ -103,12 +91,14 @@ fn refuses_noncanonical_bytes() {
 
 #[test]
 fn refuses_duplicate_keys_in_dynamic_maps() {
-    let input = serde_json::to_string(&sample()).unwrap().replace(
-        r#""github_permissions":{"issues":"write"}"#,
-        r#""github_permissions":{"issues":"write","issues":"read"}"#,
-    );
+    let input = serde_json::to_string(&sample()["rule_sets"]["github"])
+        .unwrap()
+        .replace(
+            r#""github_permissions":{"issues":"write"}"#,
+            r#""github_permissions":{"issues":"write","issues":"read"}"#,
+        );
     assert_eq!(
-        AgentPolicy::parse_canonical(input.as_bytes()),
+        RuleSet::parse_canonical(input.as_bytes()),
         Err(PolicyError::InvalidJson)
     );
 }
@@ -116,8 +106,6 @@ fn refuses_duplicate_keys_in_dynamic_maps() {
 #[test]
 fn refuses_unknown_members_at_every_object_layer() {
     for pointer in [
-        "",
-        "/bindings/0",
         "/rule_sets/github",
         "/rule_sets/github/source",
         "/rule_sets/github/kinds/0",
@@ -149,7 +137,7 @@ fn refuses_unknown_members_at_every_object_layer() {
 #[test]
 fn refuses_positional_structs_null_optionals_and_missing_nullables() {
     let mut input = sample();
-    input["bindings"][0] = json!(["github", "alpha", "github_app:alpha-bot", ["org/a"]]);
+    input["rule_sets"]["github"]["source"] = json!(["defaults.1", "b".repeat(64)]);
     assert_eq!(parse(&input), Err(PolicyError::InvalidShape));
     let mut input = sample();
     input["rule_sets"]["github"]["kinds"][0]["requests"][0]["rest"]["query"] = Value::Null;
@@ -165,7 +153,7 @@ fn refuses_positional_structs_null_optionals_and_missing_nullables() {
 #[test]
 fn exact_integer_bound_and_no_fraction_or_exponent() {
     use PolicyError::InvalidInteger;
-    let base = serde_json::to_string(&sample()).unwrap();
+    let base = serde_json::to_string(&sample()["rule_sets"]["github"]).unwrap();
     for (literal, accepted) in [
         ("9007199254740991", true),
         ("-9007199254740991", true),
@@ -175,61 +163,29 @@ fn exact_integer_bound_and_no_fraction_or_exponent() {
         ("1e0", false),
         ("0.5", false),
     ] {
-        let file = base.replace("1795000000", literal);
-        let actual = AgentPolicy::parse_canonical(file.as_bytes());
+        let file = base.replace(r#""state":"closed""#, &format!(r#""state":{literal}"#));
+        let actual = RuleSet::parse_canonical(file.as_bytes());
         if accepted {
             assert!(actual.is_ok(), "{literal}: {actual:?}");
         } else {
             assert_eq!(actual, Err(InvalidInteger), "{literal}");
         }
     }
-    let file = base.replace(r#""state":"closed""#, r#""state":9007199254740992"#);
-    assert_eq!(
-        AgentPolicy::parse_canonical(file.as_bytes()),
-        Err(InvalidInteger)
-    );
 }
 
 #[test]
 fn policy_document_cap_accepts_1_mib_and_refuses_one_more_byte() {
-    let base = serde_json::to_string(&sample()).unwrap();
+    let base = serde_json::to_string(&sample()["rule_sets"]["github"]).unwrap();
     let title = "a".repeat(MAX_POLICY_DOCUMENT_BYTES - base.len() + "title".len());
     let input = base.replace("\"title\"", &format!("\"{title}\""));
     assert_eq!(input.len(), MAX_POLICY_DOCUMENT_BYTES);
-    assert!(AgentPolicy::parse_canonical(input.as_bytes()).is_ok());
+    assert!(RuleSet::parse_canonical(input.as_bytes()).is_ok());
     let long = input.replace(&title, &(title.clone() + "a"));
     assert_eq!(long.len(), MAX_POLICY_DOCUMENT_BYTES + 1);
     assert_eq!(
-        AgentPolicy::parse_canonical(long.as_bytes()),
+        RuleSet::parse_canonical(long.as_bytes()),
         Err(PolicyError::TooLarge)
     );
-}
-
-#[test]
-fn signed_input_checks_the_separator_and_both_sides_of_the_signer_cap() {
-    let cap = MAX_SIGN_PAYLOAD - 19;
-    assert_eq!(check_signed_input_len(cap), Ok(MAX_SIGN_PAYLOAD));
-    assert_eq!(check_signed_input_len(cap + 1), Err(PolicyError::TooLarge));
-    assert_eq!(
-        check_signed_input_len(usize::MAX),
-        Err(PolicyError::TooLarge)
-    );
-    assert_eq!(PolicyError::TooLarge.to_string(), "policy_too_large");
-    assert_eq!(
-        signed_input(b"{}"),
-        Ok("ck-agent-policy/v1\0{}".as_bytes().to_vec())
-    );
-}
-
-#[test]
-fn envelope_keeps_the_exact_policy_text() {
-    let policy = serde_json::to_string(&sample()).unwrap();
-    let envelope = AgentPolicyEnvelope::new(policy.clone(), "c9ad111282d1da10".into(), &[0; 64]);
-    let json = serde_json::to_value(&envelope).unwrap();
-    assert_eq!(json["v"], 1);
-    assert_eq!(json["policy"], policy);
-    assert_eq!(json["key_id"], "c9ad111282d1da10");
-    assert_eq!(json["signature_b64"], format!("{}==", "A".repeat(86)));
 }
 
 macro_rules! refuses {
@@ -243,25 +199,6 @@ macro_rules! refuses {
     };
 }
 
-refuses!(
-    wrong_schema,
-    WrongSchema,
-    p,
-    p["schema"] = json!("ck-agent-policy/v2")
-);
-refuses!(version_zero, InvalidVersion, p, p["version"] = json!(0));
-refuses!(
-    uppercase_root,
-    InvalidRootKeyId,
-    p,
-    p["root_key_id"] = json!("A9ad111282d1da10")
-);
-refuses!(
-    other_service,
-    UnsupportedService,
-    p,
-    p["rule_sets"]["npm"] = p["rule_sets"]["github"].clone()
-);
 refuses!(
     wrong_rule_set_name,
     WrongRuleSetName,
@@ -486,10 +423,10 @@ fn denied_kind_has_only_get_requests_and_no_credential_ownership_or_consent() {
         .unwrap()
         .push(denied.clone());
     assert!(parse(&doc).is_ok());
-    let policy = parse(&doc).unwrap();
+    let rules = parse(&doc).unwrap();
     assert_eq!(
-        policy.canonical_bytes().unwrap(),
-        canonical_bytes(&doc).unwrap(),
+        rules.canonical_bytes().unwrap(),
+        canonical_bytes(&doc["rule_sets"]["github"]).unwrap(),
         "denied GET requests round-trip in canonical JSON"
     );
 
@@ -753,75 +690,6 @@ refuses!(denied_action_leg, DeniedActionLeg, p, {
     kind["credential"] = Value::Null;
     kind["requests"] = json!([]);
 });
-refuses!(
-    agent_name_required,
-    EmptyAgentName,
-    p,
-    p["bindings"][0]["agent"] = json!("")
-);
-refuses!(
-    binding_agent_unique,
-    DuplicateBinding,
-    p,
-    p["bindings"][1]["agent"] = json!("alpha")
-);
-refuses!(
-    github_app_identity,
-    InvalidIdentity,
-    p,
-    p["bindings"][0]["identity"] = json!("api_key:alpha-bot")
-);
-refuses!(
-    identity_cannot_be_shared,
-    SharedIdentity,
-    p,
-    p["bindings"][1]["identity"] = json!("github_app:alpha-bot")
-);
-refuses!(
-    binding_order,
-    BindingOrder,
-    p,
-    p["bindings"].as_array_mut().unwrap().swap(0, 1)
-);
-refuses!(
-    resources_nonempty,
-    EmptyResources,
-    p,
-    p["bindings"][0]["resources"] = json!([])
-);
-refuses!(
-    resource_lowercase,
-    InvalidResource,
-    p,
-    p["bindings"][0]["resources"][0] = json!("Org/a")
-);
-refuses!(
-    resource_owner_and_repo,
-    InvalidResource,
-    p,
-    p["bindings"][0]["resources"][0] = json!("org/team/repo")
-);
-refuses!(
-    resource_in_only_one_binding,
-    DuplicateResource,
-    p,
-    p["bindings"][1]["resources"][0] = json!("org/a")
-);
-refuses!(
-    resource_unique_within_binding,
-    DuplicateResource,
-    p,
-    p["bindings"][0]["resources"][1] = json!("org/a")
-);
-refuses!(
-    resource_order,
-    ResourceOrder,
-    p,
-    p["bindings"][0]["resources"]
-        .as_array_mut()
-        .unwrap()
-        .swap(0, 1)
-);
 
 #[test]
 fn account_level_read_must_be_anonymous() {
@@ -842,8 +710,7 @@ fn action_requirements_derive_from_all_legs_including_optional_ones() {
     doc["rule_sets"]["github"]["kinds"][0]["class"] = json!("operator");
     doc["rule_sets"]["github"]["kinds"][0]["approval"] = json!("once");
     doc["rule_sets"]["github"]["kinds"][0]["consent"] = json!({"fields":["owner","repo","title"]});
-    let policy = parse(&doc).unwrap();
-    let rules = &policy.rule_sets["github"];
+    let rules = &parse(&doc).unwrap();
     assert_eq!(
         rules.actions[0].requirements(rules),
         Ok((Class::Operator, Approval::Once))
@@ -883,7 +750,7 @@ fn issue_read() -> Value {
     kind
 }
 
-fn parse_with(kinds: impl IntoIterator<Item = Value>) -> Result<AgentPolicy, PolicyError> {
+fn parse_with(kinds: impl IntoIterator<Item = Value>) -> Result<RuleSet, PolicyError> {
     let mut doc = sample();
     doc["rule_sets"]["github"]["kinds"]
         .as_array_mut()
@@ -894,16 +761,16 @@ fn parse_with(kinds: impl IntoIterator<Item = Value>) -> Result<AgentPolicy, Pol
 
 #[test]
 fn fallback_kind_may_overlap_ordinary_kinds_and_round_trips() {
-    let policy = parse_with([issue_read(), fallback_kind()]).unwrap();
-    let marked: Vec<_> = policy.rule_sets["github"]
+    let rules = parse_with([issue_read(), fallback_kind()]).unwrap();
+    let marked: Vec<_> = rules
         .kinds
         .iter()
         .filter(|kind| kind.fallback)
         .map(|kind| kind.kind.as_str())
         .collect();
     assert_eq!(marked, ["other_reads"]);
-    let bytes = policy.canonical_bytes().unwrap();
-    assert_eq!(AgentPolicy::parse_canonical(&bytes).unwrap(), policy);
+    let bytes = rules.canonical_bytes().unwrap();
+    assert_eq!(RuleSet::parse_canonical(&bytes).unwrap(), rules);
 
     let mut deeper = fallback_kind();
     deeper["requests"][0]["rest"]["path"] = json!("/repos/{owner}/{repo}/contents/{path*}");
@@ -1135,28 +1002,4 @@ fn graphql_read_kinds_with_different_authorization_cannot_share_a_shape() {
         .last_mut()
         .unwrap()["identity"] = json!("anonymous");
     assert_eq!(parse(&doc), Err(PolicyError::RequestOverlap), "identity");
-}
-
-#[test]
-fn manifest_projection_lowercases_keys_and_refuses_a_collision() {
-    fn manifest(bindings: &[(&str, &str)]) -> GhManifest {
-        let bindings = bindings.iter().copied().collect::<BTreeMap<_, _>>();
-        let mut bytes = serde_json::to_vec_pretty(&json!({
-            "manifest_version":42, "issued_at_unix_secs":1, "bindings":bindings
-        }))
-        .unwrap();
-        bytes.push(b'\n');
-        GhManifest::parse_reproducible(&bytes).unwrap()
-    }
-    let policy = parse(&sample()).unwrap();
-    let valid = manifest(&[("Org/A", "alpha"), ("org/B", "alpha"), ("org/c", "beta")]);
-    assert_eq!(
-        manifest_projection(&valid).unwrap(),
-        policy.github_projection()
-    );
-    let collision = manifest(&[("Org/A", "alpha"), ("org/a", "alpha")]);
-    assert_eq!(
-        manifest_projection(&collision),
-        Err(PolicyError::ManifestProjectionCollision)
-    );
 }

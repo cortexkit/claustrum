@@ -208,8 +208,23 @@ mod native {
         let (_, prompt): (
             Vec<zbus::zvariant::OwnedObjectPath>,
             zbus::zvariant::OwnedObjectPath,
-        ) = service.call("Lock", &(vec![collection],)).unwrap();
+        ) = service.call("Lock", &(vec![&collection],)).unwrap();
         assert_eq!(prompt.as_str(), "/", "locking must not require a prompt");
+        // Right after locking, the keyring service has answered that there is no default
+        // collection. That is another refusal than the one tested here.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        loop {
+            let default: zbus::zvariant::OwnedObjectPath =
+                service.call("ReadAlias", &("default",)).unwrap();
+            if default == collection {
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the locked collection is no longer the default one: {default:?}"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
         let start = std::time::Instant::now();
         for result in [
             backend

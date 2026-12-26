@@ -14,7 +14,7 @@ use cortexkit_store::open_sqlite;
 use cortexkit_test_support::{ckdev_binary, dev_command};
 use credentials_core::{
     admin_auth::{generate_admin_nonce, AdminMacKey, TranscriptParts},
-    recovery::{self, RecoveryKey},
+    recovery::{self, RecoveryChange, RecoveryChangeActor, RecoveryKey},
     resolver::{self, KeySource},
     secret::Secret,
     store::EncryptedStore,
@@ -697,6 +697,54 @@ async fn recovery_online_approval_unavailable_always_exits_eight_and_says_to_sto
         assert!(output.stdout.is_empty());
         assert!(!rig.destination.exists());
     }
+}
+
+#[tokio::test]
+async fn an_existing_recovery_key_is_named_before_anybody_is_asked() {
+    let rig = Rig::new("recovery-online-key-exists").await;
+    let store = rig.hold_lease();
+    let key = RecoveryKey::new([0x53; 32]);
+    store
+        .stage_recovery_key(RecoveryChange::Imported, &key)
+        .unwrap();
+    store
+        .publish_recovery_wrap(&rig.vault.config.data_dir, &key)
+        .unwrap();
+    store
+        .confirm_recovery_key(RecoveryChangeActor::OfflineCli)
+        .unwrap();
+    let output = rig
+        .cli(&["recovery-key", "create"])
+        .arg("--to")
+        .arg(&rig.destination)
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(11));
+    assert_eq!(
+        String::from_utf8(output.stderr).unwrap(),
+        "refused: recovery_key_exists\nThis vault already has a recovery key. If you lost the \
+         words, make a new one:\n    ck auth recovery-key create --replace\n"
+    );
+    assert!(output.stdout.is_empty());
+}
+
+#[tokio::test]
+async fn a_recovery_question_that_nobody_answered_in_time_is_asked_again() {
+    let rig = Rig::new("recovery-online-approval-timeout").await;
+    let _lease = rig.hold_lease();
+    let output = script(
+        &rig,
+        rig.file_cli("export"),
+        Ui::FilePassword,
+        vec![Step::new(
+            file_op(false),
+            Answer::Refusal("approval_unavailable/transient: reason=timeout".into()),
+        )],
+    )
+    .await;
+    output.assert_exit(8);
+    assert!(output.saw("Nobody answered in time. Run the command again."));
+    assert!(!output.saw("Stop the vault"));
 }
 
 #[tokio::test]

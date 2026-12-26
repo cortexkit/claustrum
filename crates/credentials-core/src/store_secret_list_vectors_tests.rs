@@ -327,6 +327,7 @@ fn forwarded_secret_list_ignores_the_fleet_page_inputs_byte_for_byte() {
     let emitted = emit(FleetPageInputs {
         machine: Some("deadbeef100000000000000000000000"),
         reports: Some(&reports),
+        paired: None,
     });
     assert_eq!(
         emitted,

@@ -64,7 +64,7 @@ The ids are random and the signatures aren't part of the set, so the test compar
 and every fixed value, not the bytes.
 
 ```sh
-cargo test --locked -p credentials-module --bin ck-claustrum --features credentials-core/test-support join_keep_permissions_samples_are_pinned
+cargo test --locked -p claustrum-daemon --lib --features credentials-core/test-support join_keep_permissions_samples_are_pinned
 ```
 
 Set `CK_EMIT_SECRET_VECTORS=1` for the same command to record `samples.json` again. Then

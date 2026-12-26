@@ -132,7 +132,6 @@ pub struct RecheckWork {
 struct Evaluation<'a> {
     machine: &'a str,
     fleet: &'a str,
-    migration_id: Option<&'a str>,
     /// The record ids of this vault's own secrets switch runs.
     secret_switch_records: BTreeSet<String>,
     /// Digests by record id of the records that ask to keep a former fleet's permissions.
@@ -294,11 +293,7 @@ impl FleetRecordGuard {
     ) -> Result<EffectiveSet, StoreOpError> {
         let run = |keys| {
             self.transact(store, sink, &now_ms, keys, |tx, env, loaded, dispatch| {
-                let mut held = if tx.grants_mode()? {
-                    tx.held_in_delivery_order()?
-                } else {
-                    tx.held_records()?
-                };
+                let held = tx.held_in_delivery_order()?;
                 if !loaded && !env.fleet.is_empty() {
                     if tx.has_off_target_containers(env.fleet)? {
                         return Ok(Step::NeedKeys);
@@ -323,10 +318,6 @@ impl FleetRecordGuard {
                     None,
                     env.now,
                 )?;
-                // The batch compares against the inventory left by all other held rows.
-                if let Some(id) = env.migration_id {
-                    held.sort_by_key(|row| row.header.key.id == id);
-                }
                 for row in held
                     .into_iter()
                     .filter(|row| row.phase == RecordPhase::Held)
@@ -367,13 +358,11 @@ impl FleetRecordGuard {
         #[cfg(test)]
         let secret_action = self.secret_action.unwrap_or(secret_action);
         let step = store.with_fleet_record_transaction_at(now_ms, |tx, now| {
-            let migration_id = tx.frozen_migration_id()?;
             evaluate(
                 tx,
                 &Evaluation {
                     machine: &self.machine,
                     fleet: &tx.current_fleet()?,
-                    migration_id: migration_id.as_deref(),
                     secret_switch_records: tx.secret_switch_record_ids()?,
                     join_records: tx.join_card_records()?,
                     recovered_grants: tx.recovered_grants()?,

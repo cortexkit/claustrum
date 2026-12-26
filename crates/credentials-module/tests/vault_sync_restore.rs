@@ -12,7 +12,7 @@ use std::{
     time::Duration,
 };
 
-use claustrum_module_probe::hub_test_support::{HubFixture, RunningVault};
+use claustrum_daemon::test_access::hub_test_support::{HubFixture, RunningVault};
 use credentials_core::{
     audit::{AuditCtx, AuditOp},
     fleet::RECORD_KEY_ID,

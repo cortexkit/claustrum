@@ -18,7 +18,7 @@ incarnation ids so the recordings can be reproduced.
 `SHA256SUMS` pins `cases.json`. Regenerate on the build server with:
 
 ```sh
-CK_EMIT_SYNC_CONFLICT_LISTING_FIXTURES=1 cargo test --locked -p credentials-module --features credentials-core/test-support --bin ck-claustrum sync_conflict_listing_desktop_routes_emit_v1_1_samples
+CK_EMIT_SYNC_CONFLICT_LISTING_FIXTURES=1 cargo test --locked -p claustrum-daemon --features credentials-core/test-support --lib sync_conflict_listing_desktop_routes_emit_v1_1_samples
 ```
 
 Return `cases.json` and `SHA256SUMS` from the build. With the variable unset,

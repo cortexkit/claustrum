@@ -3,6 +3,7 @@
 //! Projects, Service Connections' callers and GitHub. The last test records the samples
 //! in `tests/fixtures/join-keep-permissions-v1`.
 
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use std::path::Path;
 
 use super::*;
@@ -676,8 +677,11 @@ async fn join_keep_permissions_samples_are_pinned() {
         &Value::Array(cases),
         &[KEY_VALUE],
     );
-    assert!(Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join(SAMPLES)
-        .join("README.md")
-        .exists());
+    assert!(Path::new(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../credentials-module"
+    ))
+    .join(SAMPLES)
+    .join("README.md")
+    .exists());
 }

@@ -241,16 +241,6 @@ async fn start_refuses_each_failed_check_and_leaves_nothing_prepared() {
     );
     assert!(nothing_prepared(&f));
 
-    f.rig
-        .store
-        .set_authorization_mode_for_test("unknown")
-        .unwrap();
-    assert!(refused(start(&f, &all_readers()).await).starts_with("store_error/"));
-    f.rig
-        .store
-        .set_authorization_mode_for_test("grants")
-        .unwrap();
-
     f.rig.store.record_secrets_sync(false).unwrap();
     assert!(refused(start(&f, &all_readers()).await).starts_with("secrets_sync_disabled/"));
     f.rig.store.record_secrets_sync(true).unwrap();

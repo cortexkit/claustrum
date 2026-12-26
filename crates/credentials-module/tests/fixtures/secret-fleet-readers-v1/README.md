@@ -9,7 +9,7 @@ Record again with `CK_EMIT_SECRET_VECTORS=1` and the test named under each file,
 review the diff:
 
 ```
-CK_EMIT_SECRET_VECTORS=1 cargo test --locked -p credentials-module --bin ck-claustrum reader_samples
+CK_EMIT_SECRET_VECTORS=1 cargo test --locked -p claustrum-daemon --lib reader_samples
 ```
 
 Ids, clocks, digests and signatures change on every recording, so the tests compare

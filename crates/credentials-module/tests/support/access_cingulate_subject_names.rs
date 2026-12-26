@@ -6,11 +6,7 @@ use credentials_core::{
     agent_policy::policy_sha256,
     fleet_record_guard::{with_fixed_ids, FleetRecordGuard},
     record::{CredentialKind, VaultRecord},
-    store::{
-        fleet_records::VerifiedHead, BotGrantProposalOutcome, GhManifestProposalInput,
-        GhManifestSource, GhManifestVersion,
-    },
-    test_support::fleet_records::{bot_row, grant, grant_input, Decision},
+    store::{fleet_records::VerifiedHead, BotGrantListInput, InstallationRepository},
 };
 
 #[path = "../fixtures/grant-subject-names-v1/check.rs"]
@@ -19,7 +15,6 @@ mod samples;
 const NOW: i64 = 1_794_355_300_123;
 const ONE: (&str, &str) = ("example-one-alfonso", "20418");
 const TWO: (&str, &str) = ("example-two-alfonso", "20419");
-const THREE: (&str, &str) = ("example-three-alfonso", "20420");
 const AGENTS: [&str; 3] = ["agent_example_a", "agent_example_b", "agent_example_c"];
 const SAVED_KEY: &str = "apikey:openai:example-team";
 const SAVED_KEY_NAME: &str = "OpenAI (example-team)";
@@ -57,71 +52,6 @@ fn seed_app(f: &Fixture, (slug, app_id): (&str, &str), agent: Option<&str>) {
         .unwrap();
 }
 
-/// A frozen migration with two rows for the first bot and one for each of the others.
-async fn migration_fixture() -> Fixture {
-    let f = Fixture::new().await;
-    assert!(f
-        .rig
-        .admin
-        .attach_phone_requests(f.rig.routes.phone_requests().clone()));
-    for (app, agent) in [ONE, TWO, THREE].into_iter().zip(AGENTS) {
-        seed_app(&f, app, Some(agent));
-    }
-    let id = format!("{:032x}", 1);
-    let mut input = grant_input(id.clone(), MIGRATION_MACHINE);
-    // The migration card asks the person to keep what the bots can already do.
-    input.decision = Decision::KeepExisting;
-    input.rows = [
-        (AGENTS[0], ONE.1, "example-org/demo"),
-        (AGENTS[0], ONE.1, "example-org/site"),
-        (AGENTS[1], TWO.1, "example-org/tools"),
-        (AGENTS[2], THREE.1, "example-org/docs"),
-    ]
-    .map(|(agent, app_id, repository)| bot_row(agent, app_id, repository))
-    .into();
-    let until = NOW + MIGRATION_DELIVERY_WINDOW_MS;
-    let (record, payload) = grant(input, MIGRATION_FLEET, NOW as u64, until as u64);
-    f.rig
-        .db()
-        .execute(
-            "INSERT INTO agent_policy_migration
-             (singleton, phase, policy_version, policy_sha256, grant_id, record_bytes,
-              payload_bytes, deliver_until_ms, filing, card_state, frozen_at_ms)
-             VALUES (1, 'frozen', 1, ?1, ?2, ?3, ?4, ?5, 'pending', 'none', ?6)",
-            rusqlite::params![
-                "a".repeat(64),
-                id,
-                record.canonical_bytes().unwrap(),
-                payload,
-                until,
-                NOW
-            ],
-        )
-        .unwrap();
-    // A reply without a card id leaves the filing unknown, so every start files again.
-    f.answer(FILINGS, Reply::Ok(json!({})));
-    f.answer(ANSWERS, page(0, vec![]));
-    f
-}
-
-/// Start or retry the migration on the admin route and return the card it filed.
-async fn file_migration(f: &Fixture, capabilities: &[&str]) -> Value {
-    let _clock = FixedClock::at(NOW);
-    f.stand
-        .set_catalog_modules(fleet_agent_catalog(capabilities));
-    let before = f.requests(FILINGS).len();
-    let op = json!({"op":"admin.agent_policy_migrate_start","v":2});
-    let params = f.rig.signed_admin_params(&op).await;
-    let response = wait_for_signal(f.rig.request("admin.op", params)).await;
-    assert_eq!(
-        response.header.ty,
-        subc_protocol::FrameType::Response,
-        "{}",
-        String::from_utf8_lossy(&response.body)
-    );
-    last_filing(f, before)
-}
-
 fn last_filing(f: &Fixture, before: usize) -> Value {
     let mut filed = f.requests(FILINGS);
     assert_eq!(filed.len(), before + 1, "one card is filed");
@@ -137,106 +67,11 @@ fn split_names(mut filed: Value) -> (Option<Value>, Value) {
     (names, filed)
 }
 
-#[tokio::test]
-async fn migration_card_names_each_bot_once_beside_unchanged_bytes() {
-    let f = migration_fixture().await;
-    let plain = file_migration(&f, &[GRANTS]).await;
-    let (record, payload): (Vec<u8>, Vec<u8>) = f
-        .rig
-        .db()
-        .query_row(
-            "SELECT record_bytes, payload_bytes FROM agent_policy_migration",
-            [],
-            |row| Ok((row.get(0)?, row.get(1)?)),
-        )
-        .unwrap();
-    assert_eq!(
-        plain,
-        json!({"kind":"grant", "dedup_key":format!("{:032x}", 1), "grant":{
-            "record_b64url":BASE64_URL_SAFE_NO_PAD.encode(record),
-            "payload_b64url":BASE64_URL_SAFE_NO_PAD.encode(payload),
-        }})
-    );
-
-    let named = file_migration(&f, &[GRANTS, NAMES]).await;
-    samples::pin("migration-consent-request", &named);
-    assert_eq!(
-        file_migration(&f, &[GRANTS, NAMES]).await,
-        named,
-        "the same state again"
-    );
-    let (names, rest) = split_names(named);
-    assert_eq!(
-        names.unwrap(),
-        json!({
-            "github_app:20418":ONE.0, "github_app:20419":TWO.0, "github_app:20420":THREE.0,
-        })
-    );
-    assert_eq!(rest, plain);
-}
-
-#[tokio::test]
-async fn migration_card_is_filed_without_names_when_one_bot_has_none() {
-    for (case, spoil) in [
-        (
-            "no active App",
-            "UPDATE credentials SET state = 'retired' WHERE github_app_id = '20419'",
-        ),
-        (
-            "two active Apps",
-            "UPDATE credentials SET github_app_id = '20419' WHERE github_app_id = '20420'",
-        ),
-        (
-            "malformed slug",
-            "UPDATE credentials SET credential_id = 'github_app:bad name',
-                    github_app_slug = 'bad name' WHERE github_app_id = '20419'",
-        ),
-    ] {
-        let f = migration_fixture().await;
-        let plain = file_migration(&f, &[GRANTS]).await;
-        let db = f.rig.db();
-        db.pragma_update(None, "foreign_keys", false).unwrap();
-        assert_eq!(db.execute(spoil, []).unwrap(), 1);
-        assert_eq!(file_migration(&f, &[GRANTS, NAMES]).await, plain, "{case}");
-    }
-}
-
 /// A pending proposal of the first bot for one new repository.
 async fn proposal_fixture() -> (Fixture, BotGrantProposal) {
     let f = Fixture::new().await;
     seed_app(&f, ONE, Some(AGENTS[0]));
     let store = &f.rig.store;
-    store
-        .put_legacy_manifest_root_for_tests(
-            &VaultRecord::new_static(CredentialKind::SigningKey, "test", b"root".to_vec(), None),
-            AuditCtx::admin(AuditOp::Put),
-        )
-        .unwrap();
-    store
-        .set_federation_self_member_audited(
-            MIGRATION_MEMBER,
-            AuditCtx::admin(AuditOp::FederationSelfSet),
-        )
-        .unwrap();
-    let manifest = include_bytes!("../../../credentials-core/tests/fixtures/gh-manifest-v28.json");
-    store
-        .store_gh_manifest(
-            &GhManifestVersion {
-                version: 28,
-                manifest_bytes: manifest,
-                manifest_sha256: &policy_sha256(manifest),
-                key_id: "0123456789abcdef",
-                signature: &[7; 64],
-                signed_at_ms: NOW,
-                source: GhManifestSource::Import,
-                approval_audit_seq: None,
-            },
-            AuditCtx::admin(AuditOp::GhManifestStore),
-        )
-        .unwrap();
-    store
-        .set_manifest_one_tap_audited(true, AuditCtx::admin(AuditOp::GhManifestOneTapSet))
-        .unwrap();
     f.rig
         .db()
         .execute(
@@ -244,20 +79,21 @@ async fn proposal_fixture() -> (Fixture, BotGrantProposal) {
             [MIGRATION_FLEET],
         )
         .unwrap();
-    store.set_authorization_mode_for_test("grants").unwrap();
-    let input = GhManifestProposalInput {
+    let input = BotGrantListInput {
         agent_id: AGENTS[0].into(),
         app_id: ONE.1.parse().unwrap(),
         app_slug: ONE.0.into(),
-        repo: "example-org/new-repo".into(),
+        repos: vec![(
+            "example-org/new-repo".into(),
+            InstallationRepository::Usable,
+        )],
         installation_permissions: Default::default(),
     };
-    let BotGrantProposalOutcome::Pending(proposal) = store
-        .propose_bot_grant(&input, Some(MIGRATION_MACHINE), || true, || NOW)
+    let proposal = store
+        .propose_bot_grants(&input, Some(MIGRATION_MACHINE), || true, || NOW)
         .unwrap()
-    else {
-        panic!("expected a pending proposal");
-    };
+        .card
+        .unwrap();
     f.answer(FILINGS, Reply::Ok(json!({})));
     f.answer(ANSWERS, page(0, vec![]));
     (f, proposal)

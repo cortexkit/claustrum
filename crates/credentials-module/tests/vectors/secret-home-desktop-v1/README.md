@@ -21,12 +21,12 @@ desktop `secret.home` section and "Desktop-confirmed answers". The phone's
 | `SHA256SUMS` | SHA-256 of the nine JSON files. |
 
 All ten are written by the `secret_home_desktop_*` tests in
-`crates/credentials-module/src/secret_home_vectors_tests.rs`, which fail when a
+`crates/claustrum-daemon/src/secret_home_vectors_tests.rs`, which fail when a
 file differs from what the handlers produce. Never edit them by hand;
 regenerate with:
 
 ```sh
-CK_EMIT_SECRET_VECTORS=1 cargo test --locked -p credentials-module --features test-support --bin ck-claustrum secret_home_desktop
+CK_EMIT_SECRET_VECTORS=1 cargo test --locked -p claustrum-daemon --features test-support --lib secret_home_desktop
 ```
 
 Tag `secret-home-desktop-v1` holds the first six-file set, from before

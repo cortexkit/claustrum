@@ -182,7 +182,7 @@ async fn narrowed_mint_refuses_unusable_local_material_without_network() {
             )
             .await
             .unwrap_err(),
-            MintError::ScopeUnavailable,
+            MintError::ScopeUnavailable(None),
         );
     }
     assert!(http.requests().is_empty());
@@ -394,7 +394,7 @@ async fn narrowed_exchange_classifies_status_without_forwarding_provider_body() 
     let body = json_bytes(&json!({"message": format!("suspended; echoed {TOKEN_MARKER}")}));
     assert_eq!(
         refused_exchange(422, body.clone()).await,
-        MintError::ScopeUnavailable
+        MintError::ScopeUnavailable(Some(GithubScopeUnavailableReason::RepositoryNotAccessible,))
     );
     for status in [200, 401, 403, 404, 429, 500, 503] {
         assert_eq!(
@@ -423,4 +423,266 @@ async fn narrowed_mint_treats_transport_failures_as_retryable_at_either_stage() 
         assert!(!format!("{error:?}").contains(TOKEN_MARKER));
         assert_eq!(http.requests().len(), expected_requests);
     }
+}
+
+fn installations_with_permissions(permissions: Option<Value>) -> Vec<u8> {
+    let mut installations: Value = serde_json::from_slice(INSTALLATIONS).unwrap();
+    set_field(&mut installations[0], "permissions", permissions);
+    json_bytes(&installations)
+}
+
+async fn mint_with_installation_permissions(
+    installation_permissions: Option<Value>,
+    requested: &BTreeMap<String, String>,
+    status: u16,
+    body: Value,
+) -> Result<GithubNarrowedInstallationToken, MintError> {
+    let http = FixtureTransport::new(vec![
+        response(
+            200,
+            installations_with_permissions(installation_permissions),
+        ),
+        response(status, json_bytes(&body)),
+    ]);
+    let result = mint_narrowed_installation_token(
+        RECORD_ID,
+        &credential(),
+        &[REPO.into()],
+        requested,
+        &http,
+    )
+    .await;
+    assert_eq!(
+        http.requests().len(),
+        2,
+        "one discovery read and one exchange, never an extra request"
+    );
+    result
+}
+
+#[tokio::test]
+async fn narrowed_422_reports_only_unheld_requested_permissions_sorted() {
+    use GithubScopeUnavailableReason as Reason;
+    let requested = BTreeMap::from([
+        ("actions".to_owned(), "write".to_owned()),
+        ("issues".to_owned(), "write".to_owned()),
+        ("metadata".to_owned(), "read".to_owned()),
+        ("pull_requests".to_owned(), "write".to_owned()),
+    ]);
+    // `issues` is held above the requested level and `metadata` at it, so neither is
+    // missing. `actions` is absent and `pull_requests` is held too low.
+    let installation = json!({
+        "issues": "admin",
+        "metadata": "read",
+        "pull_requests": "read",
+        "unrequested_github_permission": "admin",
+    });
+    let error = mint_with_installation_permissions(
+        Some(installation),
+        &requested,
+        422,
+        json!({
+            "message": format!("Repository not found; {TOKEN_MARKER}"),
+            "errors": [{"resource": "actions", "message": TOKEN_MARKER}],
+            "permissions": {"forged_key": "admin"},
+        }),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(
+        error,
+        MintError::ScopeUnavailable(Some(Reason::PermissionNotGranted {
+            missing: vec!["actions:write".to_owned(), "pull_requests:write".to_owned()],
+        }))
+    );
+    assert!(!format!("{error:?}").contains(TOKEN_MARKER));
+    assert!(!format!("{error:?}").contains("forged_key"));
+}
+
+#[tokio::test]
+async fn narrowed_422_missing_entries_are_sorted_as_formatted_strings() {
+    use GithubScopeUnavailableReason as Reason;
+    // Map order puts "a" before "a0", but ':' (0x3a) sorts after '0' (0x30) in the
+    // formatted strings, so the entries must be sorted after joining.
+    let requested = BTreeMap::from([
+        ("a".to_owned(), "write".to_owned()),
+        ("a0".to_owned(), "read".to_owned()),
+    ]);
+    let error = mint_with_installation_permissions(Some(json!({})), &requested, 422, json!({}))
+        .await
+        .unwrap_err();
+    assert_eq!(
+        error,
+        MintError::ScopeUnavailable(Some(Reason::PermissionNotGranted {
+            missing: vec!["a0:read".to_owned(), "a:write".to_owned()],
+        }))
+    );
+}
+
+#[tokio::test]
+async fn narrowed_422_level_comparison_holds_at_or_above_only() {
+    use GithubScopeUnavailableReason as Reason;
+    let cases = [
+        (None, "read", false),
+        (None, "write", false),
+        (None, "admin", false),
+        (Some("read"), "read", true),
+        (Some("write"), "read", true),
+        (Some("admin"), "read", true),
+        (Some("read"), "write", false),
+        (Some("write"), "write", true),
+        (Some("admin"), "write", true),
+        (Some("read"), "admin", false),
+        (Some("write"), "admin", false),
+        (Some("admin"), "admin", true),
+    ];
+    for (granted, requested_level, holds) in cases {
+        let mut installation = serde_json::Map::new();
+        installation.insert("metadata".to_owned(), json!("read"));
+        if let Some(level) = granted {
+            installation.insert("actions".to_owned(), json!(level));
+        }
+        let requested = BTreeMap::from([("actions".to_owned(), requested_level.to_owned())]);
+        let error = mint_with_installation_permissions(
+            Some(Value::Object(installation)),
+            &requested,
+            422,
+            json!({}),
+        )
+        .await
+        .unwrap_err();
+        let expected_reason = if holds {
+            Reason::RepositoryNotAccessible
+        } else {
+            Reason::PermissionNotGranted {
+                missing: vec![format!("actions:{requested_level}")],
+            }
+        };
+        assert_eq!(
+            error,
+            MintError::ScopeUnavailable(Some(expected_reason)),
+            "granted {granted:?}, requested {requested_level}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn narrowed_422_unreadable_or_missing_installation_permissions_keep_plain_form() {
+    let requested = BTreeMap::from([("actions".to_owned(), "write".to_owned())]);
+    for permissions in [
+        None,
+        Some(Value::Null),
+        Some(json!("write")),
+        Some(json!(["read"])),
+        Some(json!(7)),
+        Some(json!(true)),
+        Some(json!({"actions": 1})),
+        Some(json!({"actions": "super"})),
+        Some(json!({"actions": "write", "issues": "super"})),
+    ] {
+        let error = mint_with_installation_permissions(
+            permissions.clone(),
+            &requested,
+            422,
+            json!({"message": "Permission is not granted"}),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(
+            error,
+            MintError::ScopeUnavailable(None),
+            "installation permissions {permissions:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn narrowed_non_422_refusals_never_carry_a_scope_reason() {
+    let installation = json!({"metadata": "read"});
+    let requested = BTreeMap::from([("actions".to_owned(), "write".to_owned())]);
+    let body =
+        json!({"message": "Permission is not granted to the GitHub App", "errors": ["actions"]});
+    for status in [400, 401, 403, 404, 409, 429, 500, 502, 503, 504] {
+        let error = mint_with_installation_permissions(
+            Some(installation.clone()),
+            &requested,
+            status,
+            body.clone(),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(error, MintError::GithubUnavailable, "status {status}");
+    }
+
+    let http = FixtureTransport::new(vec![
+        response(
+            200,
+            installations_with_permissions(Some(installation.clone())),
+        ),
+        Err(RefreshError::Transport(TOKEN_MARKER.into())),
+    ]);
+    let error = mint_narrowed_installation_token(
+        RECORD_ID,
+        &credential(),
+        &[REPO.into()],
+        &requested,
+        &http,
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(error, MintError::GithubUnavailable);
+    assert!(!format!("{error:?}").contains(TOKEN_MARKER));
+
+    // Repository listing shares the exchange helper but keeps its own refusal form.
+    let http = FixtureTransport::new(vec![
+        response(200, installations_with_permissions(Some(installation))),
+        response(422, json_bytes(&body)),
+    ]);
+    let listing_error = list_installation_repositories(RECORD_ID, &credential(), &http)
+        .await
+        .unwrap_err();
+    assert!(matches!(
+        listing_error,
+        GithubInstallationRepositoriesError::Mint(MintError::GithubUnavailable)
+    ));
+}
+
+#[tokio::test]
+async fn narrowed_422_reason_never_comes_from_github_message_text() {
+    use GithubScopeUnavailableReason as Reason;
+    let requested = BTreeMap::from([("actions".to_owned(), "write".to_owned())]);
+
+    // Message claims a missing permission, but the installation holds it.
+    let error = mint_with_installation_permissions(
+        Some(json!({"actions": "write", "metadata": "read"})),
+        &requested,
+        422,
+        json!({"message": format!("Permission is not granted: actions:write {TOKEN_MARKER}")}),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(
+        error,
+        MintError::ScopeUnavailable(Some(Reason::RepositoryNotAccessible))
+    );
+    assert!(!format!("{error:?}").contains("actions"));
+    assert!(!format!("{error:?}").contains(TOKEN_MARKER));
+
+    // Message claims the repository is inaccessible, but a permission is missing.
+    let error = mint_with_installation_permissions(
+        Some(json!({"metadata": "read"})),
+        &requested,
+        422,
+        json!({"message": format!("Repository not accessible: {TOKEN_MARKER}")}),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(
+        error,
+        MintError::ScopeUnavailable(Some(Reason::PermissionNotGranted {
+            missing: vec!["actions:write".to_owned()],
+        }))
+    );
+    assert!(!format!("{error:?}").contains("Repository not accessible"));
+    assert!(!format!("{error:?}").contains(TOKEN_MARKER));
 }

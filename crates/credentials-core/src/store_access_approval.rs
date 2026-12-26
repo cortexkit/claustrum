@@ -339,7 +339,7 @@ impl EncryptedStore {
             return Ok(Ok(DesktopPreview::AccessSummary { text, name }));
         };
         Ok(self
-            .decide_access_request(tx, &decision, &op, &authority.actor(fingerprint, false))?
+            .decide_access_request(tx, &decision, &op, &authority.actor(fingerprint))?
             .map(DesktopPreview::Reply))
     }
 

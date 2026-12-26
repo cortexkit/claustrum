@@ -1,4 +1,6 @@
-use rusqlite::{params, Connection, OptionalExtension};
+use std::collections::BTreeMap;
+
+use rusqlite::{params, Connection, OptionalExtension, Transaction};
 use zeroize::Zeroizing;
 
 use super::store_agent_secrets::secret_home_role_conn;
@@ -7,7 +9,9 @@ use super::{
     write_token_end_tx, AuditCtx, AuditOp, AuditRecord, EncryptedStore, GrantOperation,
     GrantProvenance, SelectorKind, StoreOpError, StoredRead,
 };
-use crate::agent_policy::{valid_app_slug, valid_github_app_agent};
+use crate::agent_policy::{
+    github_vocabulary::release_kinds, valid_app_slug, valid_github_app_agent, Kind,
+};
 use crate::oauth::OAuthCredential;
 use crate::record::{CredentialKind, VaultRecord};
 use crate::refresh_adapters::github_app::{GithubAppAdapter, ADAPTER_NAME};
@@ -144,19 +148,6 @@ pub(super) fn github_app_for_agent_conn(
     .optional()
 }
 
-pub(super) fn github_app_attested_agent(
-    conn: &Connection,
-    credential_id: &str,
-) -> rusqlite::Result<Option<String>> {
-    conn.query_row(
-        "SELECT github_app_agent FROM credentials WHERE credential_id = ?1",
-        [credential_id],
-        |row| row.get::<_, Option<String>>(0),
-    )
-    .optional()
-    .map(Option::flatten)
-}
-
 /// Material from a validated GitHub manifest conversion. The relay slot and the
 /// webhook secret, when present, belong to the same conversion.
 pub struct GitHubAppCreation<'a> {
@@ -183,6 +174,54 @@ pub struct GitHubAppInstallMaterial {
 }
 
 impl EncryptedStore {
+    pub(crate) fn prepare_github_app_manifest(
+        &self,
+        agent: &str,
+        machine: Option<&str>,
+    ) -> Result<serde_json::Value, StoreOpError> {
+        if !valid_github_app_agent(agent) {
+            return Err(StoreOpError::Encode(
+                "agent_invalid: expected agent_ followed by 8 or 16 lowercase hex digits".into(),
+            ));
+        }
+        let (app, card_refusal) = self
+            .store
+            .with_conn(|conn| {
+                let tx = conn.unchecked_transaction()?;
+                github_app_operator_role(&tx).map_err(|_| rusqlite::Error::InvalidQuery)?;
+                let app = github_app_for_agent_conn(&tx, agent)?;
+                let card_refusal = if app.is_some() {
+                    None
+                } else {
+                    card_refusal(self, &tx, machine)?
+                };
+                tx.commit()?;
+                Ok((app, card_refusal))
+            })
+            .map_err(|_| manifest_policy_unavailable())?;
+        if let Some(app) = app {
+            let slug = app
+                .id
+                .strip_prefix("github_app:")
+                .ok_or_else(manifest_policy_unavailable)?;
+            return Ok(serde_json::json!({
+                "status": if app.pending { "pending" } else { "installed" },
+                "slug": slug,
+            }));
+        }
+        if let Some(refusal) = card_refusal {
+            return Err(StoreOpError::Encode(refusal.into()));
+        }
+        let kinds = release_kinds().ok_or_else(manifest_policy_unavailable)?;
+
+        Ok(serde_json::json!({
+            "status": "absent",
+            "default_permissions": github_app_manifest_permissions(kinds),
+            "default_events": ["issues", "issue_comment", "pull_request", "pull_request_review",
+                "pull_request_review_comment", "release", "workflow_job", "workflow_run"],
+        }))
+    }
+
     pub fn check_github_app_operator_role(&self) -> Result<(), StoreOpError> {
         self.store
             .with_read(|conn| Ok(github_app_operator_role(conn)))?
@@ -249,7 +288,7 @@ impl EncryptedStore {
             if let Err(error) = super::agent_moves::check_conversion(conn, agent) {
                 return Ok(Err(error));
             }
-            Ok(github_app_agent_exists_conn(conn, agent).map_err(super::gh_admin::sql))
+            Ok(github_app_agent_exists_conn(conn, agent).map_err(super::store_sql_error))
         })?
     }
 
@@ -797,6 +836,42 @@ pub enum WebhookRotation {
     Stage(SecretString),
     ConfirmPut,
     Promote,
+}
+
+/// What a bot's approval card still lacks. Without a fleet
+/// name or this computer's id no card can be written, so the new App would stay without
+/// permission. An App that is already saved may still finish its installation.
+fn card_refusal(
+    store: &EncryptedStore,
+    tx: &Transaction<'_>,
+    machine: Option<&str>,
+) -> rusqlite::Result<Option<&'static str>> {
+    if machine.is_none() {
+        return Ok(Some(
+            "machine_id_missing: this computer has no id for an approval card yet",
+        ));
+    }
+    let unnamed = super::fleet_records::FleetRecordTransaction::for_read(tx, store)
+        .current_fleet()?
+        .is_empty();
+    Ok(unnamed.then_some("fleet_unnamed: Connected Devices has not named the fleet yet"))
+}
+
+fn manifest_policy_unavailable() -> StoreOpError {
+    StoreOpError::Encode("policy_unavailable: could not read the serving GitHub policy".into())
+}
+
+fn github_app_manifest_permissions(kinds: &[Kind]) -> BTreeMap<&str, &str> {
+    let mut permissions = BTreeMap::new();
+    for credential in kinds.iter().filter_map(|kind| kind.credential.as_ref()) {
+        for (name, level) in &credential.github_permissions {
+            let existing = permissions.entry(name.as_str()).or_insert(level.as_str());
+            if level == "admin" || (level == "write" && *existing == "read") {
+                *existing = level.as_str();
+            }
+        }
+    }
+    permissions
 }
 
 #[cfg(test)]

@@ -21,12 +21,16 @@ import json
 import subprocess
 import sys
 
+# The vault's module: its two programs with the tests that need both, the daemon, the
+# command, and what these two share.
+MODULE = ('credentials-module', 'claustrum-daemon', 'claustrum-cli', 'claustrum-outbound')
+
 # Parts that name their packages. `unit` is the tests inside the sources and the examples;
-# `integration` is the files in the package's tests folder.
+# `integration` is the files in the packages' tests folders.
 NAMED = {
-    'module': (('credentials-module',), ('unit', 'integration')),
-    'module-unit': (('credentials-module',), ('unit',)),
-    'module-integration': (('credentials-module',), ('integration',)),
+    'module': (MODULE, ('unit', 'integration')),
+    'module-unit': (MODULE, ('unit',)),
+    'module-integration': (MODULE, ('integration',)),
 }
 PARTS = ('all', 'rest', *NAMED)
 
@@ -52,15 +56,31 @@ def features_for_rest(packages):
 
     Cargo joins the features of everything it builds together. The module's tests turn on
     the core's `test-support`, so without the module the core's tests behind that feature
-    would compile to nothing and pass as zero tests.
+    would compile to nothing and pass as zero tests. A package left out can turn a feature
+    on itself or through a feature of another one that is left out too.
     """
+    tables = {package['name']: package.get('features', {}) for package in packages}
     left_out = set(named_packages())
-    remaining = {package['name'] for package in packages} - left_out
-    return sorted({f"{dependency['name']}/{feature}"
-                   for package in packages if package['name'] in left_out
-                   for dependency in package['dependencies']
-                   if dependency['name'] in remaining and not dependency['optional']
-                   for feature in dependency['features']})
+    found, seen = set(), set()
+    waiting = [(name, 'default') for name in left_out]
+    waiting += [(dependency['name'], feature)
+                for package in packages if package['name'] in left_out
+                for dependency in package['dependencies'] if not dependency['optional']
+                for feature in dependency['features']]
+    while waiting:
+        name, feature = waiting.pop()
+        if (name, feature) in seen or name not in tables:
+            continue
+        seen.add((name, feature))
+        if name not in left_out:
+            found.add(f'{name}/{feature}')
+            continue
+        for entry in tables[name].get(feature, []):
+            if '/' in entry:
+                waiting.append(tuple(entry.replace('?', '').split('/')))
+            elif not entry.startswith('dep:'):
+                waiting.append((name, entry))
+    return sorted(found)
 
 
 def package_arguments(part, packages):

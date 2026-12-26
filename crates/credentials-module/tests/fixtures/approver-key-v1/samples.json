@@ -702,33 +702,6 @@
       },
       "body": {
         "result": {
-          "signature_b64url": "MEYCIQDmEtXjq984mECnDsO8mo8YjFqPCTVw4LF2zntzBSv2lAIhAIXgDP9dTjNbRFwUG5w8NELMcgc0FCNvjChznF3llcZ7"
-        }
-      },
-      "caller": "alfonso-desktop",
-      "case": "sign-bot-repository",
-      "connected_devices_calls": [],
-      "frame": "Response",
-      "question": "Allow Cedar (agent …4444) to use the bot example-bot in example-org/demo until you remove it. Allowed: contents write, metadata read",
-      "request": {
-        "method": "approver.sign",
-        "params": {
-          "input_b64url": "eyJkZWNpc2lvbiI6ImFsbG93IiwiZGV2aWNlX2ZpbmdlcnByaW50IjoiYmRhMGQ5YzQ0ODU3OWRmYmM0NWVlYWFhMDkwN2Q2ODJiOTE1Zjc4MzEzNjYxMjhhYmU3MTczZDRkMWJhYWQ1NSIsImlzc3VlZF9hdF9tcyI6MTcwMDAwMDAwMDAwMCwicHJvcG9zYWxfaWQiOiIwMUhGN1lBVDAwMDAwMDAwMDAwMDAwMDAwMSIsInN0YXRlbWVudF9zaGEyNTYiOiJkOWQyYTU2MmU3ODdlYzZhMTY3MTM3NTc4MDdhOGUzM2ZlMmRlYTBjYmU1M2MxOTVkMmI0M2YyZGQxMjY1MmY0IiwidiI6ImNrLW1hbmlmZXN0LWJpbmRpbmctZW52ZWxvcGUvdjEifQ",
-          "statements_b64url": [
-            "eyJhZ2VudF9pZCI6ImFnZW50XzQ0NDQ0NDQ0NDQ0NDQ0NDQiLCJhcHBfc2x1ZyI6ImV4YW1wbGUtYm90IiwiZXhwaXJlc19hdF9tcyI6MTcwMDAwMDYwMDAwMCwiaW5zdGFsbGF0aW9uX3Blcm1pc3Npb25zIjp7ImNvbnRlbnRzIjoid3JpdGUiLCJtZXRhZGF0YSI6InJlYWQifSwibWFuaWZlc3Rfc2hhMjU2IjoiMWExYTFhMWExYTFhMWExYTFhMWExYTFhMWExYTFhMWExYTFhMWExYTFhMWExYTFhMWExYTFhMWExYTFhMWExYSIsIm1hbmlmZXN0X3ZlcnNpb24iOjI5LCJwcmlvcl9zaGEyNTYiOiIyYjJiMmIyYjJiMmIyYjJiMmIyYjJiMmIyYjJiMmIyYjJiMmIyYjJiMmIyYjJiMmIyYjJiMmIyYjJiMmIyYjJiIiwicHJpb3JfdmVyc2lvbiI6MjgsInByb3Bvc2FsX2lkIjoiMDFIRjdZQVQwMDAwMDAwMDAwMDAwMDAwMDEiLCJyZXBvIjoiZXhhbXBsZS1vcmcvZGVtbyIsInYiOiJjay1tYW5pZmVzdC1iaW5kaW5nLXN0YXRlbWVudC92MSJ9"
-          ]
-        }
-      }
-    },
-    {
-      "answer": {
-        "answered_at": "this_computer",
-        "interactive": true,
-        "op": "operator.confirm",
-        "outcome": "confirmed"
-      },
-      "body": {
-        "result": {
           "signature_b64url": "MEUCIQDXKnXUGsL_UTXHqRTOc1k97L93n6XeL_xt0_wSDEdLaQIgEzVucR7mqSUmJuzLZPfvZztoTTvP5IURKWH1DeTA1EI"
         }
       },

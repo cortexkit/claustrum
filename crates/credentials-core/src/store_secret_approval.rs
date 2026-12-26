@@ -448,7 +448,7 @@ impl EncryptedStore {
         if fleet_signature.is_some() && !fleet {
             return Ok(Err(SecretError::ApprovalInvalid));
         }
-        let actor = authority.actor(fingerprint, false);
+        let actor = authority.actor(fingerprint);
         // Only replies to envelopes whose signature verified, or that carry no signature
         // by design, answer a later exact resend.
         let mut verified = fleet_signature.is_none();

@@ -43,16 +43,27 @@ const fn seed() -> [u8; 64] {
 }
 
 pub(crate) fn fixtures() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/recovery-passkey-phone-v2")
+    PathBuf::from(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../credentials-module"
+    ))
+    .join("tests/fixtures/recovery-passkey-phone-v2")
 }
 
 pub(crate) fn local_desktop_fixtures() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/recovery-passkey-phone-v3")
+    PathBuf::from(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../credentials-module"
+    ))
+    .join("tests/fixtures/recovery-passkey-phone-v3")
 }
 
 pub(crate) fn android_fixtures() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/fixtures/recovery-passkey-phone-android-v1")
+    PathBuf::from(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../credentials-module"
+    ))
+    .join("tests/fixtures/recovery-passkey-phone-android-v1")
 }
 
 pub(crate) fn desktop_vector() -> Value {

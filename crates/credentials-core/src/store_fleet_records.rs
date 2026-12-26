@@ -130,7 +130,6 @@ pub struct FleetRecordTransaction<'tx, 'conn> {
     tx: &'tx Transaction<'conn>,
     store: &'tx EncryptedStore,
     audit_key: &'tx [u8; 32],
-    rolled_back_changes: Cell<u64>,
     revoke_evidence_changed: Cell<bool>,
 }
 
@@ -191,8 +190,7 @@ impl EncryptedStore {
                 let tx = FleetRecordTransaction::for_read(tx, self);
                 let now = clock();
                 let value = f(&tx, now)?;
-                // SQLite counts even the writes rolled back by the inventory savepoint.
-                let changed = tx.tx.total_changes() - before > tx.rolled_back_changes.get();
+                let changed = tx.tx.total_changes() > before;
                 if changed {
                     self.refresh_dirty_bot_grants(tx.tx, || now)?;
                 }
@@ -335,14 +333,6 @@ pub(super) fn held(conn: &Connection, key: &RecordKey) -> rusqlite::Result<Optio
     .optional()
 }
 
-pub(super) fn records_for_id(conn: &Connection, id: &str) -> rusqlite::Result<Vec<HeldRecord>> {
-    let mut query = conn.prepare(&format!(
-        "{HELD_SELECT} WHERE record_id = ?1 ORDER BY record_digest"
-    ))?;
-    let rows = query.query_map([id], read_held)?;
-    rows.collect()
-}
-
 fn answer_json(answer: &RecordAnswer) -> rusqlite::Result<String> {
     // A bad signature belongs to a container's reply, never to the held record.
     if answer.reason.as_deref() == Some("signature_invalid") {
@@ -361,17 +351,8 @@ impl FleetRecordTransaction<'_, '_> {
             tx,
             store,
             audit_key: &store.audit_key,
-            rolled_back_changes: Cell::new(0),
             revoke_evidence_changed: Cell::new(false),
         }
-    }
-
-    pub(crate) fn frozen_migration_id(&self) -> rusqlite::Result<Option<String>> {
-        self.tx.query_row(
-            "SELECT grant_id FROM agent_policy_migration WHERE singleton = 1 AND phase = 'frozen'",
-            [],
-            |row| row.get(0),
-        ).optional()
     }
 
     pub(crate) fn proposal_record_superseded(&self, key: &RecordKey) -> rusqlite::Result<bool> {
@@ -380,65 +361,6 @@ impl FleetRecordTransaction<'_, '_> {
 
     pub(crate) fn refuse_proposal_record(&self, key: &RecordKey, now: u64) -> rusqlite::Result<()> {
         super::bot_grant_proposals::settle_proposal_record(self.tx, key, false, sql_i64(now)?)
-    }
-
-    pub(crate) fn check_migration_batch(
-        &self,
-        key: &RecordKey,
-        raw: &[u8],
-        payload: &cingulate_grant::GrantPayload,
-        machine: &str,
-        vocabulary: &crate::agent_policy::github_vocabulary::CarriedGithubVocabulary,
-    ) -> rusqlite::Result<Option<&'static str>> {
-        super::agent_policy_migration::check_migration_batch(
-            self.tx, key, raw, payload, machine, vocabulary,
-        )
-    }
-
-    pub(crate) fn record_migration_refusal(
-        &self,
-        key: &RecordKey,
-        reason: &str,
-        now: u64,
-        redelivered: bool,
-    ) -> rusqlite::Result<()> {
-        // An unchanged result on a background recheck must not wake that recheck again.
-        self.tx.execute(
-            "INSERT INTO agent_policy_migration_refusals
-                (grant_id, record_digest, code, reason, refused_at_ms)
-             VALUES (?1, ?2, 'migration_held', ?3, ?4)
-             ON CONFLICT(grant_id, record_digest) DO UPDATE
-                SET reason = excluded.reason, refused_at_ms = excluded.refused_at_ms
-             WHERE reason <> excluded.reason OR (?5 AND refused_at_ms <> excluded.refused_at_ms)",
-            params![key.id, key.digest, reason, sql_i64(now)?, redelivered],
-        )?;
-        Ok(())
-    }
-
-    pub(crate) fn try_migration_inventory(
-        &self,
-        accept_and_check: impl FnOnce() -> rusqlite::Result<bool>,
-    ) -> rusqlite::Result<bool> {
-        let before = self.tx.total_changes();
-        self.tx.execute_batch("SAVEPOINT migration_inventory")?;
-        let matches = accept_and_check()?;
-        if !matches {
-            self.tx.execute_batch("ROLLBACK TO migration_inventory")?;
-            self.rolled_back_changes
-                .set(self.rolled_back_changes.get() + (self.tx.total_changes() - before));
-        }
-        self.tx.execute_batch("RELEASE migration_inventory")?;
-        Ok(matches)
-    }
-
-    pub(crate) fn switch_migration_batch(&self, grant: &AcceptedGrant) -> rusqlite::Result<()> {
-        super::agent_policy_migration::switch_migration_batch(
-            self.tx,
-            self.audit_key,
-            &grant.key.id,
-            grant.rows.len(),
-            sql_i64(grant.accepted_at_ms)?,
-        )
     }
 
     #[cfg(any(test, feature = "test-support"))]
@@ -491,14 +413,6 @@ impl FleetRecordTransaction<'_, '_> {
             )
             .optional()?
             .unwrap_or_default())
-    }
-
-    pub(crate) fn grants_mode(&self) -> rusqlite::Result<bool> {
-        use super::policy_token::{authorization_mode, AuthorizationMode};
-        Ok(
-            authorization_mode(self.tx)?.ok_or(rusqlite::Error::InvalidQuery)?
-                == AuthorizationMode::Grants,
-        )
     }
 
     pub(crate) fn fleet_is_paused(&self, fleet: &str) -> rusqlite::Result<bool> {

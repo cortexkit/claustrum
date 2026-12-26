@@ -4,7 +4,7 @@
 use super::*;
 use credentials_core::{
     fleet_record_guard::FleetRecordGuard,
-    store::{fleet_records::VerifiedHead, MigrationFilingOutcome},
+    store::{fleet_records::VerifiedHead, GrantCardFilingOutcome},
 };
 
 const SWITCH_CAPABILITIES: &[&str] = &["grant-card-alternatives/v1", "grant-card-batch/v1"];
@@ -105,7 +105,7 @@ fn lose_first_reply(f: &Fixture, now: i64) -> Value {
     assert!(!attempt.retry);
     f.rig
         .store
-        .record_secret_switch_card_filing(&attempt.run_id, MigrationFilingOutcome::Unknown)
+        .record_secret_switch_card_filing(&attempt.run_id, GrantCardFilingOutcome::Unknown)
         .unwrap();
     attempt.body
 }

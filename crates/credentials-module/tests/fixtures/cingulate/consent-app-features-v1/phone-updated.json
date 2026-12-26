@@ -51,7 +51,8 @@
               "kind": "phone",
               "lacks": [
                 "grant-card-alternatives"
-              ]
+              ],
+              "name": "Zoe's device"
             },
             {
               "kind": "desktop",

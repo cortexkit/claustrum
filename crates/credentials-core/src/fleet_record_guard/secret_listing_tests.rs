@@ -27,6 +27,7 @@ fn page(store: &EncryptedStore, reports: &GrantStateReports) -> Value {
             FleetPageInputs {
                 machine: Some(MACHINE),
                 reports: Some(reports),
+                paired: None,
             },
             || PAGE_NOW,
         )
@@ -602,6 +603,24 @@ async fn copies_list_one_entry_per_digest_sorted_by_computer_name_id_and_digest(
             .collect::<Vec<_>>(),
         [member(OTHER), member(THIRD)]
     );
+    // A paired computer goes by its pairing's fingerprint, the id that apps and removals
+    // know it by. The other one isn't paired, so only its machine id is known.
+    let fingerprint = "f00dcafe200000000000000000000000";
+    let paired = [(OTHER.to_owned(), fingerprint.to_owned())].into();
+    let named = store
+        .secret_desktop_list_with(
+            FleetPageInputs {
+                machine: Some(MACHINE),
+                reports: None,
+                paired: Some(&paired),
+            },
+            || PAGE_NOW,
+        )
+        .unwrap();
+    let mut expected = listed["other_computers"].clone();
+    expected[0]["computer"] = json!(member(fingerprint));
+    expected.as_array_mut().unwrap().reverse();
+    assert_eq!(named["other_computers"], expected);
     let names: Vec<_> = computers[0]["secrets"]
         .as_array()
         .unwrap()

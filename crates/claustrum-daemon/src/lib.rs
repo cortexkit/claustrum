@@ -181,6 +181,7 @@ use health_check::health_report;
 use health_check::{health_report_with_usage, spawn_health_refresher};
 use limiter::{Caps, FetchLimiter};
 mod usage_forwarder;
+mod wall_deadline;
 use read_surface::{
     DepositCookieParams, EnrollPollParams, EnrollProposeParams, EnrollRotateParams, GetManyParams,
     GetParams, GetScopedParams, ListScopedParams, PublicKeyParams, ReadSurface,

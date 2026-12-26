@@ -441,7 +441,7 @@ impl Subscription {
                 _ = self.stopped.changed() => break,
                 result = self.writes.changed() => { if result.is_err() { break; } }
                 result = self.readiness.changed(), if observes_readiness => { if result.is_err() { break; } }
-                _ = wait_for_expiry(next_expiry_ms, || match self.inventory {
+                _ = crate::wall_deadline::reached(next_expiry_ms, || match self.inventory {
                     Inventory::Scoped { .. } | Inventory::Connectors(_) => self.surface.watches.charge_basis_now(),
                     _ => self.surface.watches.bot_grants_now(),
                 }) => { next_expiry_ms = None; }
@@ -473,15 +473,6 @@ async fn wait_for_retry(delay: Option<Duration>) {
     match delay {
         Some(delay) => tokio::time::sleep(delay).await,
         None => std::future::pending().await,
-    }
-}
-
-async fn wait_for_expiry(expiry_ms: Option<u64>, now: impl FnOnce() -> u64) {
-    if let Some(expiry_ms) = expiry_ms {
-        let remaining = expiry_ms.saturating_sub(now());
-        tokio::time::sleep(Duration::from_millis(remaining)).await;
-    } else {
-        std::future::pending::<()>().await;
     }
 }
 

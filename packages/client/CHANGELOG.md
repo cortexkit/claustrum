@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.27.4 (not published yet)
+## 0.28.0 (not published yet)
 
 - New `scopedWatchNext(outcome)`: what to do after a `watchScoped` watch has ended (`reopen`,
   `reopen_after_pause`, `reconnect`, `poll` or `stop`). It judges a refusal by its class.

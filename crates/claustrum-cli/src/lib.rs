@@ -549,7 +549,7 @@ impl CliError {
             // code stays 3 — only the message changes to "try again".
             CliError::VaultRestarting(_) | CliError::RecoverWhileRunning(_) => ExitCode::from(3),
             CliError::MasterKey(MasterKeyError::PasswordTooShort) => ExitCode::from(51),
-            CliError::MasterKey(MasterKeyError::WrongPassword) => ExitCode::from(52),
+            CliError::MasterKey(MasterKeyError::WrongPassword(_)) => ExitCode::from(52),
             CliError::MasterKey(_) | CliError::VaultClosed(_) => ExitCode::from(4),
             CliError::PasswordNeeded => ExitCode::from(50),
             CliError::VaultNotEmpty => ExitCode::from(53),
@@ -630,7 +630,7 @@ impl std::fmt::Display for CliError {
             CliError::MasterKey(
                 e @ (MasterKeyError::PasswordNeeded
                 | MasterKeyError::PasswordTooShort
-                | MasterKeyError::WrongPassword),
+                | MasterKeyError::WrongPassword(_)),
             ) => write!(f, "{e}"),
             // Also how a sandbox that closes the vault's folder shows itself.
             CliError::MasterKey(MasterKeyError::Io(e))

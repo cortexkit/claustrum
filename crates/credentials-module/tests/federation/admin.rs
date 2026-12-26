@@ -2055,6 +2055,7 @@ fn the_manifest_shows_no_read_surface_op_can_trigger_a_send() {
         .collect();
     shared_on_disk.sort();
     let shared_may_not_send = [
+        "admin_refusal.rs",
         "data_home.rs",
         "desktop_confirm.rs",
         "engram_catalog.rs",

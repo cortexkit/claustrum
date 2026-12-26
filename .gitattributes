@@ -42,3 +42,6 @@ docs/fusiform-provider-ids.txt -text
 # The doctor helper refuses an embedded manifest whose bytes are not canonical, and a
 # CRLF checkout on Windows changes them.
 crates/credentials-module/doctor-manifest.json -text
+
+# The byte-exact fixtures of the copied cingulate-grant. This goes together with vendor/.
+vendor/cingulate-grant-0.6.6/tests/fixtures/** -text

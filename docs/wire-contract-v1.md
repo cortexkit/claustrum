@@ -7155,7 +7155,8 @@ approval above is a separate route.
 
 For an in-place replacement that changes a key used by live pinned automations,
 the vault asks `operator.confirm` on the replacing route. The summary gives the
-number of installed automations using the key. If the operation already needs a
+number of installed automations using the key, whether their permission is an entry
+grant or, on a fleet vault, a signed record. An automation with several counts once. If the operation already needs a
 computer check, the same prompt covers both decisions; that operation's existing
 confirmation requirements still apply.
 
@@ -7164,6 +7165,11 @@ grant updates, and one `flow_pins_carried` audit row commit together. Existing f
 grants and by-provider requests use the new key without changing the client or
 renewing the grants. Outstanding approval requests for the old key do not carry.
 Deleting a key and creating one at the same id never carries pins.
+
+A signed record names the key by its id, not by its value, so it stays as the person signed
+it. The vault keeps the pin beside the record and moves only the pin, on this computer.
+A permission that is held, removed or already marked replaced isn't counted and isn't
+carried.
 
 If the check was only for the carry and is declined or unavailable, the vault
 still replaces the key and marks the pins replaced. Offline CLI writes never carry
@@ -7179,7 +7185,14 @@ the key-mode `login.watch` done event) may add exactly one of these members:
 | `automations_waiting: N` | N automations lost their pin and wait for a fresh approval. |
 
 Both members are absent when no live automation was affected. The CLI reports a
-nonzero count in plain language. See the [replacement samples](../crates/credentials-module/tests/fixtures/connect-flow-v1.2/README.md).
+nonzero count in plain language. See the [replacement samples](../crates/credentials-module/tests/fixtures/connect-flow-v1.2/README.md)
+and the [samples of the `done` event](../crates/credentials-module/tests/fixtures/key-replace-done-v1/README.md).
+
+<a id="removing-a-key-ends-its-permissions"></a>**Permissions of a removed key.** Removing a key
+under Sign-ins & keys, here or by sync, also ends this computer's fleet permissions for it in
+the same transaction, as for a [deleted secret](#deleting-a-secret-ends-its-permissions).
+That includes permissions that a replacement had marked before. A replaced key's permission
+stays accepted and listed until the automation gets a new one or a person removes it.
 
 #### `secret.use` from a flow run
 
@@ -7328,7 +7341,8 @@ Each pair gets the first applicable state:
 
 - `granted`: a current fleet record was accepted by the fleet guard, or an entry grant can
   use its key now (see below). A revoked or superseded fleet record does not count as a
-  current grant.
+  current grant. A saved-key record doesn't either once its key was replaced without
+  [keeping the automations](#keeping-automations-on-a-replaced-key), or removed.
 - `pending`: not granted, but an active, uncancelled prepared record is still within
   its delivery window (`now <= deliver_until_ms`), or an entry request is unconsumed,
   unexpired (`now < request_expires_at_ms`) and can still be approved, or an entry grant is
@@ -7337,6 +7351,8 @@ Each pair gets the first applicable state:
   answer can still arrive.
 - `ended`: rows remain, but none is granted or pending, for example after expiry, cancellation,
   revocation, or consumption without a grant. Older rows do not override a better state.
+  A saved-key record is `ended` when its key was removed, and when its key was replaced and
+  the automation needs a new approval. Asking again makes the item `pending`.
 
 For an entry grant the vault makes the checks of `secret.use`, so a grant that
 `secret.use` refuses for good is never `granted`. It checks the grant's own pin, not the
@@ -13069,7 +13085,9 @@ A retained ended session sends only the terminal event. Data frames are
 `StreamData` with one of these bodies (not wrapped in `result`):
 
 - `{"event":"waiting"}`
-- `{"event":"done","id":…, "identity":{account_id?,person_id?,org_id?,email?,org_name?},"notes":[…]}`
+- `{"event":"done","id":…, "identity":{account_id?,person_id?,org_id?,email?,org_name?},"notes":[…]}`,
+  after a key replacement also with
+  [`automations_kept` or `automations_waiting`](#keeping-automations-on-a-replaced-key)
 - `{"event":"failed","reason":<code>}`; with reason `scope_not_granted` also
   `"missing_scopes":[…]`, sorted; with reason `store_error` also `message` and `detail` when
   the id now belongs to a login on another computer

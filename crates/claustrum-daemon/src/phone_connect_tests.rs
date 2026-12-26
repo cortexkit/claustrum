@@ -1117,6 +1117,75 @@ async fn flow_pin_carry_confirmed_replacement_resolves_to_new_key() {
     }));
 }
 
+/// Accept a signed permission on the shared key for `install`, as if its record had passed the
+/// guard. Returns the request that the person said yes to.
+fn accept_fleet_permission(rig: &Rig, install: &str) -> SecretFlowApproval {
+    use credentials_core::fleet_record_guard::{FleetRecordGuard, SecretPreparation};
+    let provider = PROVIDER_CATALOG.api_key_provider("openai").unwrap();
+    let target = UseTarget::ApiKey {
+        scheme: "https".into(), host: provider.hosts[0].into(), port: 443, path: "/apps".into(), query: None,
+    };
+    let call = batch_flow_call("key", "daily-fetch", install, target);
+    FleetRecordGuard::new("deadbeef100000000000000000000000".into())
+        .prepare_flow_install_grant(&rig.store, NOW, SecretPreparation::FlowCredential {
+            call: &call, credential_id: SHARED_BOUND_ID, provider: provider.key,
+        })
+        .unwrap();
+    db(rig).execute_batch(
+        "BEGIN;
+         INSERT INTO fleet_accepted_grants (grant_id, record_digest, issuer, fleet_id, computers,
+             issued_at_ms, deliver_until_ms, replaces, accepted_at_ms)
+           SELECT record_id, record_digest, 'claustrum', json_extract(CAST(record AS TEXT), '$.fleet_id'),
+             json_extract(CAST(record AS TEXT), '$.computers'), 1, 2, '[]', 1
+           FROM secret_prepared_records WHERE active = 1;
+         INSERT INTO fleet_grant_rows (grant_id, row_key, holder, subject, resource, actions)
+           SELECT record_id, 'flow:' || flow_install_id, json_extract(CAST(payload AS TEXT), '$.rows[0].holder'),
+             json_extract(CAST(payload AS TEXT), '$.rows[0].subject'), 'null',
+             (SELECT json_group_array(json_set(value, '$.checked', json('true')))
+              FROM json_each(CAST(payload AS TEXT), '$.rows[0].actions'))
+           FROM secret_prepared_records WHERE active = 1;
+         INSERT INTO fleet_secret_grant_use (grant_id, row_key, destination, methods, incarnation,
+             credential_id, entry_fingerprint, entry_replaced, binding_name, resolved_provider)
+           SELECT record_id, 'flow:' || flow_install_id, destination, '[\"GET\"]', incarnation,
+             credential_id, entry_fingerprint, 0, binding_name, resolved_provider
+           FROM secret_prepared_records WHERE active = 1;
+         UPDATE secret_prepared_records SET active = 0;
+         COMMIT;",
+    ).unwrap();
+    call
+}
+
+#[tokio::test]
+async fn flow_pin_carry_asks_once_for_the_signed_permissions_of_a_fleet_vault() {
+    let no_presence = refused(subc_protocol::error_codes::OPERATOR_PRESENCE_UNAVAILABLE, json!({"reason":"no_presence"}));
+    for (answer, member, state) in [
+        (confirmed(), "automations_kept", "granted"),
+        (no_presence, "automations_waiting", "ended"),
+    ] {
+        let (rig, stand) = setup(true, true, answer).await;
+        rig.store.create(SHARED_BOUND_ID, &VaultRecord::new_static(
+            credentials_core::record::CredentialKind::ApiKey, "fixture", b"fixture one".to_vec(), None,
+        )).unwrap();
+        credentials_core::test_support::secret_page::switched(&rig.store, "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", true);
+        let calls = ["install-A", "install-B"].map(|install| accept_fleet_permission(&rig, install));
+        let status = |call: &SecretFlowApproval| {
+            let flow = &call.flow;
+            let status = rig.store.flow_install_status(&flow.install_id, flow.version, &flow.code_hash, || NOW).unwrap();
+            status["items"][0]["state"].clone()
+        };
+        for call in &calls {
+            assert_eq!(status(call), "granted");
+        }
+        let mut expected = json!({"stored":true});
+        expected[member] = json!(2);
+        assert_eq!(result(&carry_admin_replace(&rig).await), expected);
+        assert_eq!(carry_summaries(&stand), ["Replace apikey:openai:work and keep 2 automations using the new key."]);
+        for call in &calls {
+            assert_eq!(status(call), state);
+        }
+    }
+}
+
 async fn flow_pin_carry_skipped(reply: Result<Value, &'static str>) -> Value {
     let (rig, stand) = setup(true, true, confirmed()).await;
     let (ask, deposits, _) = prepare_shared_flow_with_two_entries(&rig).await;

@@ -1,0 +1,61 @@
+{
+  "login.complete": {
+    "params": {
+      "key": "<api-key>",
+      "session": "01010101010101010101010101010101"
+    },
+    "reply": {
+      "body": {
+        "result": {}
+      },
+      "frame": "Response"
+    }
+  },
+  "login.start": {
+    "params": {
+      "id": "apikey:openai:work",
+      "provider": "openai",
+      "replace": true
+    },
+    "reply": {
+      "body": {
+        "result": {
+          "mode": "key",
+          "session": "01010101010101010101010101010101"
+        }
+      },
+      "frame": "Response"
+    }
+  },
+  "login.watch": {
+    "params": {
+      "session": "01010101010101010101010101010101"
+    },
+    "replies": [
+      {
+        "body": {
+          "event": "waiting"
+        },
+        "frame": "StreamData"
+      },
+      {
+        "body": {
+          "automations_kept": 1,
+          "event": "done",
+          "id": "apikey:openai:work",
+          "identity": {},
+          "notes": []
+        },
+        "frame": "StreamData"
+      },
+      {
+        "body": null,
+        "frame": "StreamEnd"
+      }
+    ]
+  },
+  "operator.confirm": {
+    "outcome": "confirmed",
+    "summary": "Replace apikey:openai:work and keep 1 automation using the new key."
+  }
+}

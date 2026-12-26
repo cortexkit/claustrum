@@ -19,6 +19,9 @@ mod phone;
 #[path = "connect_ref_bound_samples.rs"]
 mod bound;
 
+#[path = "key_replace_samples.rs"]
+mod key_replace;
+
 async fn capture(rig: &Rig, method: &str, params: Value) -> Value {
     let reply = sample(&raw_reply(rig, method, params.clone()).await);
     assert_eq!(reply["frame"], "Response", "{method}");

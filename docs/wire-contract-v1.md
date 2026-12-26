@@ -6815,7 +6815,7 @@ shape `secret.use` answers in the same case:
 | 2 | a name over its limit | `limit_exceeded` (`context_overflow`) |
 | 3 | unknown name, `corrupt` record, sealed-scope mismatch, or target mismatch | uniform `not_found` |
 | 4 | an identical (incarnation, flow identity, methods) request is still live | the same request id and bytes |
-| 4 | 16 live flow requests for this `flow_install_id`, or 256 flow requests in total, counted separately from Fonso requests | `pending_limit` (`transient`) |
+| 4 | 16 live flow requests for this `flow_install_id`, or 256 flow requests in total, counted separately from Fonso requests. A Sign-ins & keys request that can't be approved any more doesn't count (see [the states](#secretflow_install_status)) | `pending_limit` (`transient`) |
 | 4 | this vault's member id is unset | `secret_setup_incomplete` (`permanent`) |
 | 4 | otherwise | `approval_required` with a new request |
 | any | a store failure | `store_error` (`transient`); no request is created |
@@ -6842,7 +6842,7 @@ The selector form does not look up a Fonso secret. Its checks are ordered:
 | 3 | Resolve the provider key in the API-key or token-key catalog, or resolve the exact id to a local, active entry of one of those kinds with a usable catalog descriptor | `unknown_provider`, `provider_not_flow_usable` (provider row has no usable descriptor), or `needs_connect` (the id does not resolve to a usable entry) |
 | 4 | Target is HTTPS on port 443, on a receiving host of the catalog row | `host_not_allowed`. A token key also requires `GET`, `POST`, `PUT`, `PATCH` or `DELETE` and each `METHOD path` at most 512 bytes, else transport `invalid_params` |
 | 5 | For `provider`, use a live binding to an active, flow-usable entry first; treat a dead binding as absent and otherwise choose among local, active, flow-usable entries | A usable bound entry or a usable exact `credential` makes a `cred` request. When choosing among entries: multiple entries give `entry_choice_required`, with `candidates` sorted by id, each `{id,label}` (label is null for the default id); no entry and no `connect_ref` gives `needs_connect`, with `provider`; no entry with `connect_ref` makes a `connect` request; exactly one entry makes a `cred` request |
-| 6 | Check the current live grant and any unconsumed, unexpired pending entry requests for this flow identity and provider, without blocking reuse of an identical request | `grant_conflict` for a different name, a different pinned id or incarnation, or a switch between a pinned entry and an unbound `connect`. Two unbound `connect`s conflict if their `connect_ref`s differ. A replaced pin does not block the request, and a `cred` may follow a same-named unbound `connect` |
+| 6 | Check the current live grant and any unconsumed, unexpired pending entry requests for this flow identity and provider, without blocking reuse of an identical request | `grant_conflict` for a different name, a different pinned id or incarnation, or a switch between a pinned entry and an unbound `connect`. Two unbound `connect`s conflict if their `connect_ref`s differ. A replaced pin does not block the request, nor does a grant or request that a fleet vault reports `ended` because it has no connection reference. A `cred` may follow a same-named unbound `connect` |
 | 7 | Reuse an identical live request if its credential pin and signed catalog scope still match | The same request id and statement bytes |
 | 8 | Check setup and capacity as for the name form, counting both kinds of flow requests toward the same limits | `secret_setup_incomplete` or `pending_limit` (`transient`) |
 | 9 | Otherwise | `approval_required` with a new request, expiring in 24 hours |
@@ -7088,8 +7088,9 @@ Each pair gets the first applicable state:
   use its key now (see below). A revoked or superseded fleet record does not count as a
   current grant.
 - `pending`: not granted, but an active, uncancelled prepared record is still within
-  its delivery window (`now <= deliver_until_ms`), or an entry request is unconsumed and
-  unexpired (`now < request_expires_at_ms`), or an entry grant is pending (see below).
+  its delivery window (`now <= deliver_until_ms`), or an entry request is unconsumed,
+  unexpired (`now < request_expires_at_ms`) and can still be approved, or an entry grant is
+  pending (see below).
   A refused fleet signature does not end an otherwise deliverable preparation: a valid
   answer can still arrive.
 - `ended`: rows remain, but none is granted or pending, for example after expiry, cancellation,
@@ -7108,6 +7109,11 @@ state:
   matches the current key: `ended`. Reusing the reference does not revive that grant or let it release the new key.
 - On a fleet vault, a `credential` grant or request without a connection reference, from
   before the vault kept it: `ended`. The automation has to ask again.
+
+A `credential` request names one exact key. If that key is replaced or removed before the
+approval, the vault refuses the approval with `credential_replaced`, so the request is
+`ended` at once and the automation has to ask again. Such a request no longer blocks a signed
+grant for the same name or provider.
 
 Only a `connect` item that is `pending` without `bound` can take a new key; add it on this
 vault with the same `provider` and `connect_ref` (phone `key.deposit` with `connect_ref`, or

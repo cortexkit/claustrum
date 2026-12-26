@@ -189,26 +189,200 @@ async fn a_request_without_its_reference_cannot_replace_a_working_grant() {
     assert_eq!(key_use(&store, &next).await, Ok(()));
 }
 
+/// Requests from before the vault kept the connection's reference can't be approved any more,
+/// and the automation is told to ask again. They stay for a late answer and must not use up
+/// the limit.
 #[tokio::test]
-async fn a_second_approval_ends_with_the_key_it_was_given_for() {
-    let replaced = |store: &EncryptedStore| {
+async fn requests_without_their_reference_dont_fill_the_limit() {
+    let (_root, store) = connected("bound-old-limit");
+    let limit = crate::agent_secret::MAX_FLOW_SECRET_PENDING_PER_INSTALL;
+    let calls: Vec<SecretFlowApproval> = (0..=limit)
+        .map(|n| {
+            let mut call = next_version();
+            call.flow.version += n as u64;
+            call
+        })
+        .collect();
+    let (one_too_many, calls) = calls.split_last().unwrap();
+    let file_all = || -> Vec<Value> {
+        let replies = calls
+            .iter()
+            .map(|call| request(&store, call, &card()))
+            .collect();
+        assert_eq!(
+            store.request_entry_flow_approval(one_too_many, &card(), PROVIDER_CATALOG, || NOW),
+            Err(SecretError::PendingLimit.into())
+        );
+        replies
+    };
+    let old = file_all();
+    store
+        .fenced_write(|tx| tx.execute("UPDATE flow_entry_requests SET bound_connect_ref=NULL", []))
+        .unwrap();
+
+    let new = file_all();
+    approve(&store, &new[0]);
+    for (old, new) in old.iter().zip(&new) {
+        assert_ne!(old["request_id"], new["request_id"]);
+        assert_eq!(
+            refusal(&store, old)["results"][0]["code"],
+            "approval_invalid"
+        );
+    }
+    assert_eq!(status_of(&store, &calls[0]), credential_item("granted"));
+    assert_eq!(key_use(&store, &calls[0]).await, Ok(()));
+}
+
+/// An automation that has to ask again may choose another key or name.
+#[test]
+fn a_grant_or_request_without_its_reference_doesnt_block_another_key_or_name() {
+    let rows = [
+        (
+            "DELETE FROM flow_entry_requests",
+            "UPDATE flow_entry_grants SET connect_ref=NULL",
+        ),
+        (
+            "DELETE FROM flow_entry_grants",
+            "UPDATE flow_entry_requests SET bound_connect_ref=NULL",
+        ),
+    ];
+    for (only, lose_reference) in rows {
+        for (name, reference) in [("review-key", "other-card"), ("other-name", CARD)] {
+            let (_root, store) = connected("bound-old-conflict");
+            request(&store, &call(KEY, "/apps"), &card());
+            connect_api_key(&store, &format!("{}:other", key_id()), "other-card");
+            let run = |sql: &str| store.fenced_write(|tx| tx.execute(sql, [])).unwrap();
+            let mut next = call(KEY, "/apps");
+            next.name = name.into();
+            let selector = provider(KEY, Some(reference));
+
+            run(only);
+            assert_eq!(
+                store.request_entry_flow_approval(&next, &selector, PROVIDER_CATALOG, || NOW),
+                Err(EntryFlowError::GrantConflict),
+                "{only}, {name}: a working one still holds its place"
+            );
+            assert_eq!(run(lose_reference), 1, "{lose_reference}");
+            approve(&store, &request(&store, &next, &selector));
+            let items = status_of(&store, &next);
+            assert!(
+                items
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|item| item["name"] == name && item["state"] == "granted"),
+                "{lose_reference}, {name}: {items}"
+            );
+        }
+    }
+}
+
+fn replace_key(store: &EncryptedStore) {
+    store
+        .overwrite_unconditional_audited(
+            key_id(),
+            &record(CredentialKind::ApiKey, b"another fixture"),
+            AuditCtx::admin(AuditOp::Overwrite),
+        )
+        .unwrap();
+}
+
+fn remove_key(store: &EncryptedStore) {
+    store
+        .remove_audited(key_id(), AuditCtx::admin(AuditOp::Remove))
+        .unwrap();
+}
+
+/// Nobody can approve a request for a key that is gone, so the automation has to ask again
+/// instead of waiting, and the request must not stand in the way of the new one.
+#[test]
+fn a_request_ends_when_its_key_changes_before_the_approval() {
+    let changes: [(&str, fn(&EncryptedStore)); 2] =
+        [("replaced", replace_key), ("removed", remove_key)];
+    for (label, change) in changes {
+        let (_root, store) = connected(&format!("bound-pending-{label}"));
         store
-            .overwrite_unconditional_audited(
-                key_id(),
-                &record(CredentialKind::ApiKey, b"another fixture"),
-                AuditCtx::admin(AuditOp::Overwrite),
+            .fenced_write(|tx| {
+                tx.execute(
+                    "INSERT INTO settings (name, value, updated_at_ms) VALUES ('fleet.current', ?1, 0)
+                     ON CONFLICT(name) DO UPDATE SET value = excluded.value",
+                    ["a".repeat(32)],
+                )
+            })
+            .unwrap();
+        let approved = call(KEY, "/apps");
+        let mut waiting = call(KEY, "/apps");
+        waiting.flow.install_id = "install-two".into();
+        let asked = [&approved, &waiting].map(|call| request(&store, call, &card()));
+        let connection = |state: &str| json!({"kind":"connect", "name":"review-key", "state":state, "bound":true});
+        let credential = |state: &str, reply: &Value| {
+            json!({"kind":"credential", "name":"review-key", "state":state,
+                "request_id":reply["request_id"]})
+        };
+        let holds_fence = |call: &SecretFlowApproval| {
+            store
+                .with_fleet_record_transaction(|tx| {
+                    tx.connection_holds_fence(&call.flow, &call.name, Some(KEY), Some(NOW))
+                })
+                .unwrap()
+        };
+        assert_eq!(
+            status_of(&store, &approved),
+            json!([connection("granted"), credential("pending", &asked[0])])
+        );
+        assert_eq!(
+            status_of(&store, &waiting),
+            json!([credential("pending", &asked[1])])
+        );
+        assert!(holds_fence(&waiting));
+
+        change(&store);
+        for reply in &asked {
+            assert_eq!(
+                refusal(&store, reply),
+                EntryFlowError::CredentialReplaced.body(),
+                "{label}"
+            );
+        }
+        assert_eq!(
+            status_of(&store, &approved),
+            json!([connection("ended"), credential("ended", &asked[0])]),
+            "{label}"
+        );
+        assert_eq!(
+            status_of(&store, &waiting),
+            json!([credential("ended", &asked[1])]),
+            "{label}"
+        );
+        assert!(holds_fence(&approved), "{label}: its grant is still there");
+        assert!(!holds_fence(&waiting), "{label}");
+
+        // A replaced key is now a saved key, which a signed grant gives. Without a key the
+        // connection waits for a new one.
+        let again = store
+            .request_entry_flow_approval_on_machine(
+                Some("deadbeef100000000000000000000000"),
+                &waiting,
+                &card(),
+                true,
+                PROVIDER_CATALOG,
+                || NOW,
             )
             .unwrap();
-    };
+        assert_ne!(again["request_id"], asked[1]["request_id"], "{label}");
+        assert_eq!(again["grant"].is_object(), label == "replaced");
+    }
+}
+
+#[tokio::test]
+async fn a_second_approval_ends_with_the_key_it_was_given_for() {
     let removed = |store: &EncryptedStore| {
-        store
-            .remove_audited(key_id(), AuditCtx::admin(AuditOp::Remove))
-            .unwrap();
+        remove_key(store);
         // The reference gets a new key, which nobody has approved for the automation.
         connect_api_key(store, key_id(), CARD);
     };
     let changes: [(&str, &dyn Fn(&EncryptedStore)); 2] =
-        [("replaced", &replaced), ("removed", &removed)];
+        [("replaced", &replace_key), ("removed", &removed)];
     for (label, change) in changes {
         let (_root, store) = connected(&format!("bound-{label}"));
         let approval = call(KEY, "/apps");

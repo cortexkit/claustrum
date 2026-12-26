@@ -34,8 +34,10 @@ settings, deposit receipts, and master and recovery keys don't sync. Observed
 identity and plan details stay local too, except the account id of a key that is
 useless without it (Cloudflare Workers AI). OAuth refresh and serving, `secret.use`,
 forwarding, `secret.home`, grants, approvals and phone deposit rules are unchanged.
-An incoming change applies without a local approval prompt; safety levels still
-govern local `ck auth` operations.
+An incoming change applies without a local approval prompt, also when it puts a key into
+another group and so lets programs here use it. The safety level of the computer where
+the change was made counts, or the one set for all your computers. The local safety level
+still governs local `ck auth` operations.
 
 **Sudo passwords** sync too, but each works only on the computer where it was saved. Every
 computer can have its own secret named `sudo`; they never become duplicates. The other

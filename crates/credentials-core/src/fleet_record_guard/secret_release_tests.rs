@@ -710,37 +710,85 @@ async fn a_removed_computer_releases_no_shared_secret_and_asks_for_none() {
     assert_removed(store.fleet_agent_use_fresh_card(MACHINE, head, &asking, &named, || 4));
     assert_eq!(asked_cards(&store), before, "nobody is asked");
 
-    // The person gave this one for this conversation alone, not for all computers.
-    store
-        .with_fleet_record_transaction(|tx| {
-            tx.test_execute(
-                "INSERT INTO secret_grants (grant_id, secret_name, incarnation, scope_owner,
-                     scope_kind, scope_ref, coverage, duration, expires_at_ms, granted_at_ms,
-                     envelope_sha256, agent_id, session_epoch, settlement_destination)
-                 VALUES ('session', 'sample', ?1, 'reserved:prefrontal', 'head', 'H', 'scope',
-                         'session', 100, 1, 'digest', ?2, 1, ?3)",
-                params![
-                    SECRET_INC,
-                    AGENT,
-                    SecretScope::ApiKey {
-                        host: "x.test".into(),
-                        path_prefix: Some("/repos/a".into()),
-                        location: ORIGINAL.into(),
-                    }
-                    .use_fields()
-                    .to_string()
-                ],
-            )
-        })
-        .unwrap();
-    assert!(matches!(
-        store.fleet_agent_use_for_card(MACHINE, head, &asking, &named, || 99),
-        Ok(FleetAgentUse::Released(_))
-    ));
-    assert_removed(store.fleet_agent_use_for_card(MACHINE, head, &asking, &named, || 100));
-
     store.record_removal_from_account(false).unwrap();
-    assert_released(101);
+    assert_released(5);
+}
+
+/// The person gives these at a card for this computer alone. They wait, too, while the
+/// computer isn't in the account.
+#[test]
+fn a_removed_computer_uses_no_permission_for_a_day_or_one_use_until_it_returns() {
+    let (dir, _, store) = secret_rig();
+    set_scope(&store, ORIGINAL);
+    let asking = AskingScope {
+        owner: "reserved:prefrontal".into(),
+        kind: "head".into(),
+        scope_ref: "H".into(),
+        epoch: 1,
+    };
+    let stamp = VerifiedAgentStamp::Head {
+        scope: &asking,
+        agent_id: Some(AGENT),
+    };
+    let call = SecretUseByTarget {
+        sender: SecretSender::Aft,
+        scope: asking.clone(),
+        worker_parent: None,
+        coverage: "scope".into(),
+        agent_id: Some(AGENT.into()),
+        target: flow_call().target,
+    }
+    .with_name("sample".into());
+    let ask = |now| store.fleet_agent_use_for_card(MACHINE, stamp, &asking, &call, || now);
+    let granted = || {
+        rusqlite::Connection::open(dir.join("store.db"))
+            .unwrap()
+            .query_row("SELECT count(*) FROM secret_grants", [], |row| {
+                row.get::<_, i64>(0)
+            })
+            .unwrap()
+    };
+    for (duration, left) in [("session", 1), ("once", 0)] {
+        store
+            .with_fleet_record_transaction(|tx| {
+                tx.test_execute("DELETE FROM secret_grants", [])?;
+                tx.test_execute(
+                    "INSERT INTO secret_grants (grant_id, secret_name, incarnation, scope_owner,
+                         scope_kind, scope_ref, coverage, duration, expires_at_ms, granted_at_ms,
+                         envelope_sha256, agent_id, session_epoch, settlement_destination)
+                     VALUES ('here', 'sample', ?1, 'reserved:prefrontal', 'head', 'H', 'scope',
+                             ?4, 100, 1, 'digest', ?2, 1, ?3)",
+                    params![
+                        SECRET_INC,
+                        AGENT,
+                        SecretScope::ApiKey {
+                            host: "x.test".into(),
+                            path_prefix: Some("/repos/a".into()),
+                            location: ORIGINAL.into(),
+                        }
+                        .use_fields()
+                        .to_string(),
+                        duration,
+                    ],
+                )
+            })
+            .unwrap();
+        store.record_removal_from_account(true).unwrap();
+        assert_eq!(
+            ask(50).err(),
+            Some(SecretUseRefusal::not_found(
+                UseRefusalReason::ComputerRemoved
+            )),
+            "{duration}"
+        );
+        assert_eq!(granted(), 1, "{duration}: nothing is deleted or used up");
+        store.record_removal_from_account(false).unwrap();
+        assert!(
+            matches!(ask(60), Ok(FleetAgentUse::Released(_))),
+            "{duration}"
+        );
+        assert_eq!(granted(), left, "{duration}");
+    }
 }
 
 #[test]

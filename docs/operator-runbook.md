@@ -1477,10 +1477,14 @@ ck auth reclassify --from-registry                   # refill EMPTY sets from th
 ck auth reclassify --from-registry --force           # also replace differing non-empty sets
 ```
 
-The Alfonso desktop app can change a key's groups, too. Wherever it is done, at Careful and
-Locked a change that lets a program use a key it couldn't use before asks you to verify it's
-you. The question names the key and the group, for example
+The Alfonso desktop app can change a key's groups, too. On the computer where you change
+them, at Careful and Locked a change that lets a program use a key it couldn't use before asks
+you to verify it's you. The question names the key and the group, for example
 `Add apikey:openai:work to the group "Embedding model keys"`. Taking a group away never asks.
+
+The groups of a synced key change on your other computers, too, and these don't ask again,
+whatever their own safety level is. What counts is the level of the computer where you made
+the change, or the one you set for all your computers.
 
 `reclassify --force` refuses if it would remove a category an active grant selects on. A
 category set an operator deliberately cleared is refilled by a later `reclassify`, so keep it
@@ -1662,7 +1666,7 @@ an SSH key only.
 | Always | Creating a grant, approving or reissuing enrollment, minting a handle, creating a GitHub App (asked before GitHub opens), sending a key to another computer (`ck auth transfer send`), accepting a transfer, recovering the transfer key, adding a remote credential, granting member access and moving module secrets. |
 | When a switch changes | Turning on multi-host secrets, Basic sign-in, local-program secrets or desktop confirmation. Changing the phone gate or federation gate widens in **either** direction. Turning on the federation gate can activate stored member grants; the summary lists them as `may activate`. |
 | When the operation meets a condition | Reactivating a record that is not active; initializing a transfer key when none exists; adding an SSH target; putting a secret under a new name; setting secret home to a target other than this vault or unset. An invalid secret put or one using an existing name is refused without a confirmation. |
-| When a provider descriptor changes for a service with an active or needs-reauth key | Editing `auth_header`, `auth_scheme` or `fusiform_provider_id` (including clearing one), adding or replacing hosts, clearing all hosts, or removing a registration that has a descriptor. Removing hosts while leaving a nonempty subset, editing only category or route defaults, and removing a registration without a descriptor do not widen. |
+| When a provider descriptor changes for a service with a saved key, also one that is switched off or damaged | Editing `auth_header`, `auth_scheme` or `fusiform_provider_id` (including clearing one), adding or replacing hosts, clearing all hosts, or removing a registration that has a descriptor. Removing hosts while leaving a nonempty subset, editing only category or route defaults, and removing a registration without a descriptor do not widen. |
 | When new reach is added | Storing or replacing a credential (including explicit category, media choice and identity-policy variants), creating a gateway, setting categories or provider ids, and reclassifying. A replacement that revives a retired or corrupt record also widens, even without a grant. |
 
 Reach means a principal gains a permitted operation on an active or needs-reauth
@@ -1683,7 +1687,7 @@ goes ahead; the automations need fresh approval. Replacing a key offline never
 carries automation pins.
 
 **Before a service's first key:** saving a registered provider's hosts and auth
-settings does not ask if there is no active or needs-reauth key for that service.
+settings does not ask if no key is saved for that service, not even a switched-off one.
 The first key may not ask either: its create asks only if it adds reach, and a
 desktop create is exempt. Any check for the first key approves the key's reach,
 not the hosts saved earlier.
@@ -1947,6 +1951,12 @@ An unused name may still have grants from an older revocation or from preprovisi
 ```sh
 ck auth enroll approve --request-id <id> [--name <name>] --keep-grants
 ```
+
+If the vault asks you to verify it's you, the question names the grants that the plugin gets
+with either option, for example `Approve enrollment <id> notes-helper. It can then read the
+group "Model provider logins and keys"`. If there are too many for the prompt, it names the
+first ones and says how many more there are. A grant that is added after the question stops
+the approval; run the command again.
 
 Token rotation (`auth.enroll_rotate`) keeps the same consumer and preserves its grants.
 `reissue` also keeps grants and writes a new token; the previous one stops working the
@@ -2623,7 +2633,7 @@ remain visible in history and can still be verified; no new rows use this value.
 | `remote_issue` | The home issued an access token to a member; durable dedup bounds this to one row per member, credential, home version and encrypted material. |
 | `transfer_out` | Commit a sealed outgoing transfer before delivery; resuming it adds no second row. |
 | `transfer_in` | Accept a sealed transfer and create or replace the local static credential atomically. |
-| `transfer_reject` | Reject a pending transfer, or abandon an outgoing envelope after replacing its sender key. |
+| `transfer_reject` | Reject a pending transfer, or abandon an outgoing envelope because its sender key was replaced, or because its key was deleted or got another value. |
 | `login_move_out` | A sign-in began its way to another computer's vault; from here on this vault renews it no more. The actor is the person who asked. |
 | `login_move_in` | This vault took a sign-in from the vault named as actor, and renews it from here on. |
 | `login_moved` | A sign-in that left is now a copy; the actor is the vault that holds it. Also written when a store from before the move learned of it from that vault's list. |
@@ -2648,7 +2658,7 @@ remain visible in history and can still be verified; no new rows use this value.
 | `fleet_desktop_key_register` | The trusted local desktop registers its proven fleet key; no target, payload hash is the new public key's SHA-256 fingerprint. |
 | `fleet_desktop_key_replace` | The trusted local desktop replaces its fleet key after proving the new key; no target, payload hash is the new public key's SHA-256 fingerprint. |
 | `fleet_desktop_key_remove` | The trusted local desktop removes its held fleet key; no target, payload hash is the removed public key's SHA-256 fingerprint. |
-| `fleet_computer_removed` | Connected Devices said that this computer was removed from the person's CortexKit account, so permissions given for all their computers stop counting here; no target or payload. |
+| `fleet_computer_removed` | Connected Devices said that this computer was removed from the person's CortexKit account, so permissions given for all their computers stop counting here until it returns, and so do those for one use or a day that were given here for a secret; no target or payload. |
 | `fleet_computer_returned` | Connected Devices no longer says that this computer was removed, so those permissions count again; no target or payload. |
 | `approver_key_create` | The trusted local desktop had the vault make this computer's approval key; no target, payload hash is the public key's SHA-256 fingerprint. |
 | `approver_key_sign` | The vault signed one approval text after the person answered "Verify it's you" at this computer; no target, payload hash is the SHA-256 of the signed bytes. |
@@ -3184,6 +3194,22 @@ running `recover`, set the id yourself with `ck auth federation self <member>`.
 of that computer. It holds the computer's identity, and Connected Devices doesn't start on
 another one with it. See
 [The vault of another computer](vault-sync-runbook.md#the-vault-of-another-computer).
+
+**A restored vault brings back access that you took away after the backup.** That holds for
+grants, for plugins (enrollments) and for access handles, also after `recover`: nothing in the
+backup shows that they were revoked, and the vault can't notice that its store is an older one.
+A program that still has its old token or handle can then use your keys again. So check after
+every restore:
+
+```sh
+ck auth grants          # end one with: ck auth revoke-grant
+ck auth enroll list     # end one with: ck auth enroll revoke --name <name>
+```
+
+`recover` counts them at its end and names the keys that have access handles. If it can't read
+them, it says so; check them yourself then. If you opened the store without `recover`, end the handles of each key whose handles you don't know:
+`ck auth revoke-all-handles --id <id>`. A program that still needs one gets a new one with
+`ck auth mint-handle`.
 
 ### Backup timing and recovery-key replacement
 
@@ -3863,7 +3889,8 @@ B gets the key itself and keeps it. B inspects `ck auth transfer receive` and ru
 Nothing becomes a credential on B before accept. A uses
 `ck auth transfer send --resume <transfer-id>` after uncertainty or to learn acceptance;
 it resends identical sealed bytes. Do not create a new send merely because an acknowledgement
-was lost. Transfers are operator-approved copies, not ongoing synchronization.
+was lost. If the key was deleted or replaced on A in the meantime, also by sync, `--resume`
+sends nothing and says so; `send` gives B the current key. Transfers are operator-approved copies, not ongoing synchronization.
 
 Outbound admin operations require the running daemon (`federation_requires_daemon` offline).
 If a transfer key is damaged and found off `active`, use `ck auth transfer init --replace`.

@@ -2388,3 +2388,19 @@ fn a_removed_computer_files_no_ssh_card_and_refuses_without_a_reason() {
     assert_eq!(sign_at(&store, &call, NOW), Ok(approval_required()));
     assert_eq!(cards(), 1);
 }
+
+#[test]
+fn a_removed_computer_signs_with_no_ssh_permission_for_one_use_until_it_returns() {
+    let (_root, store) = setup("ssh-removed-once", SSH_MACHINE);
+    assert_eq!(sign(&store), approval_required());
+    settle_open_card_once(&store, "card-1");
+    store.record_removal_from_account(true).unwrap();
+    assert_eq!(
+        sign_at(&store, &ssh_call(), NOW),
+        Err(agent_secret::SecretError::NotFound.into())
+    );
+    assert_eq!(once_grants(&store), 1, "nothing is deleted or used up");
+    store.record_removal_from_account(false).unwrap();
+    assert_signed(&sign(&store));
+    assert_eq!(once_grants(&store), 0);
+}

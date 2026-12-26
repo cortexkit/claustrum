@@ -8,7 +8,7 @@ use super::{
 };
 use crate::{
     resolver::{install_recovered, KeySlot, MasterKeyStore, RecoveryCustody, RecoveryCustodyError},
-    store::EncryptedStore,
+    store::{keys_with_live_handles, restore_resurrection, EncryptedStore, RestoreResurrection},
     usable::read_db_key_id_read_only,
     KeyId, MasterKey,
 };
@@ -58,7 +58,17 @@ pub struct AuthenticatedRecovery {
     pub confirmed_matches: bool,
     pub pending_exists: bool,
     matching_pending_change: Option<RecoveryChange>,
+    /// The access that this copy of the vault grants, or `None` when it can't be read. If the
+    /// copy is a backup, it includes what the person took away after the backup.
+    pub access: Option<CopiedAccess>,
     lease: StoreLease,
+}
+
+/// What programs can use with this copy of the vault, for the person to check.
+pub struct CopiedAccess {
+    pub counts: RestoreResurrection,
+    /// The keys that have live handles.
+    pub keys_with_handles: Vec<String>,
 }
 
 /// A kept key adopted from the authenticated wrap, not from either database row.
@@ -137,6 +147,13 @@ impl RecoveryPreflight {
             Err(RecoveryRowError::Unreadable) => None,
             Err(_) => return Err(StoreUnreadable),
         };
+        let access = restore_resurrection(conn)
+            .ok()
+            .zip(keys_with_live_handles(conn).ok())
+            .map(|(counts, keys_with_handles)| CopiedAccess {
+                counts,
+                keys_with_handles,
+            });
         drop(self.conn);
         Ok(AuthenticatedRecovery {
             master_key,
@@ -145,6 +162,7 @@ impl RecoveryPreflight {
             confirmed_matches,
             pending_exists,
             matching_pending_change,
+            access,
             lease: self.lease,
         })
     }

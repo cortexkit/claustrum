@@ -53,7 +53,7 @@ pub(super) fn subcommand_help(path: &str) -> Option<String> {
         ),
         "transfer send" => (
             " (--id <credential> --to <member> | --resume <transfer-id>)",
-            "  --id <credential>      static credential to send (not a rotating login, nor\n                         a key marked this computer only)\n  --to <member>          member that should receive it\n  --resume <transfer-id> deliver a saved transfer again\n\nSend a sealed copy of a credential to another vault.\nThe daemon must be running. The receiving operator must accept the transfer.",
+            "  --id <credential>      static credential to send (not a rotating login, nor\n                         a key marked this computer only)\n  --to <member>          member that should receive it\n  --resume <transfer-id> deliver a saved transfer again, unless its key was\n                         deleted or replaced here\n\nSend a sealed copy of a credential to another vault.\nThe daemon must be running. The receiving operator must accept the transfer.",
         ),
         "transfer receive" => ("", "List incoming transfers awaiting a decision."),
         "transfer accept" => (

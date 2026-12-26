@@ -1,8 +1,9 @@
 use super::super::{
-    declared_grants, federation_store, gateway, grants, metadata_tables_for, read_grants_from_conn,
-    read_schema_version, registered_providers, settings_refs, DeclaredGrant, MetadataTables,
-    RegisteredProviderSettings, SelectorKind, SettingsRefSet, AGENT_SECRET_SCHEMA_VERSION,
-    ENROLLMENT_DISPLAY_NAME_SCHEMA_VERSION, MODULE_SECRET_SCHEMA_VERSION,
+    declared_grants, enrollment, federation_store, gateway, grants, metadata_tables_for,
+    read_grants_from_conn, read_schema_version, registered_providers, settings_refs, DeclaredGrant,
+    MetadataTables, RegisteredProviderSettings, SelectorKind, SettingsRefSet,
+    AGENT_SECRET_SCHEMA_VERSION, ENROLLMENT_DISPLAY_NAME_SCHEMA_VERSION,
+    MODULE_SECRET_SCHEMA_VERSION,
 };
 use super::*;
 use crate::federation::MemberGrantOperation;
@@ -69,6 +70,10 @@ pub(super) fn unread_effects(op: &AdminOpBody) -> Draft {
         Classification::Always(effect) => {
             draft.effects.insert(effect);
         }
+        Classification::Enrollment(approval) => {
+            draft.effects.insert(approval.effect());
+            draft.incomplete = approval.gives_grants();
+        }
         Classification::Conditional(_)
         | Classification::Reach(_)
         | Classification::EnrollReissue(_)
@@ -93,6 +98,11 @@ pub(super) fn effects(
         }
         Classification::Conditional(predicate) => {
             let result = conditional(store, conn, &mut draft, predicate);
+            draft.lookup(result);
+        }
+        Classification::Enrollment(approval) => {
+            draft.effects.insert(approval.effect());
+            let result = enrollment_grants(conn, &mut draft, &approval);
             draft.lookup(result);
         }
         Classification::EnrollReissue(name) => {
@@ -213,6 +223,54 @@ pub(super) fn display_names(conn: &Connection, draft: &Draft) -> BTreeMap<Princi
             label.map(|label| (principal, label))
         })
         .collect()
+}
+
+/// The grants that the approved plugin gets: those its request asked for, and those that
+/// already stand under its name. A missing or ended request gives none, because the write
+/// refuses it.
+fn enrollment_grants(
+    conn: &Connection,
+    draft: &mut Draft,
+    approval: &EnrollApproval<'_>,
+) -> rusqlite::Result<()> {
+    let principal = Principal::new("enrolled", approval.final_name);
+    let grant =
+        |kind: SelectorKind, selector: &str, operation: GrantOperation| WideningEffect::Grant {
+            principal: principal.clone(),
+            selector_kind: kind.as_str(),
+            selector: selector.into(),
+            operation: operation.as_str(),
+            may_activate: false,
+        };
+    if approval.grant_requested {
+        let requested: Option<String> = conn
+            .query_row(
+                "SELECT requested_grants_json FROM pending_enrollments \
+                 WHERE request_id = ?1 AND state = 'pending'",
+                [approval.request_id],
+                |row| row.get(0),
+            )
+            .optional()?
+            .flatten();
+        if let Some(requested) = requested {
+            for request in enrollment::decode_requested_grants(&requested)? {
+                let (kind, selector) = request.selector.parts();
+                draft
+                    .effects
+                    .insert(grant(kind, selector, request.operation));
+            }
+        }
+    }
+    if approval.keep_grants {
+        let schema = read_schema_version(conn)?;
+        let kept = read_grants_from_conn(conn, Some(&principal.kind), Some(&principal.id), schema)?;
+        for kept in kept {
+            draft
+                .effects
+                .insert(grant(kept.selector_kind, &kept.selector, kept.operation));
+        }
+    }
+    Ok(())
 }
 
 fn module_secret_move(
@@ -387,9 +445,9 @@ fn provider_descriptor(
     service: &str,
     input: Option<DescriptorInput<'_>>,
 ) -> rusqlite::Result<()> {
-    let mut stmt = conn.prepare(
-        "SELECT credential_id FROM credentials WHERE state IN ('active', 'needs_reauth')",
-    )?;
+    // A key in any state counts. One that is switched off or damaged can serve again later,
+    // and the question asked at that moment names the key, not its provider's new address.
+    let mut stmt = conn.prepare("SELECT credential_id FROM credentials")?;
     for row in stmt.query_map([], |row| row.get::<_, String>(0))? {
         let id = row?;
         if registered_providers::api_key_service(&id) == Some(service) {

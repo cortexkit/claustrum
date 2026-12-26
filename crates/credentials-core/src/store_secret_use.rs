@@ -5,6 +5,7 @@ use crate::agent_secret::{
     SECRET_PENDING_LIFETIME_LIMIT_MS, USE_SECRET_PENDING_LIFETIME_LIMIT_MS,
 };
 use crate::store::fleet_records::{
+    computer_was_removed,
     secrets::{grant_sign_in_column, permission_mode_is_fleet},
     TIMED_START_GRACE_MS,
 };
@@ -1116,7 +1117,9 @@ impl EncryptedStore {
         Ok(())
     }
 
-    /// Fleet local grants belong to the original asking scope, not its mapped parent.
+    /// Fleet local grants belong to the original asking scope, not its mapped parent. On a
+    /// computer that was removed from the person's account none serves. The rows stay, so
+    /// one that hasn't ended serves again when the computer is back.
     fn release_fleet_local_grant(
         &self,
         tx: &rusqlite::Transaction<'_>,
@@ -1126,6 +1129,9 @@ impl EncryptedStore {
         wanted: LocalGrants,
         now: i64,
     ) -> rusqlite::Result<Result<Option<SecretUseOutcome>, SecretError>> {
+        if computer_was_removed(tx)? {
+            return Ok(Ok(None));
+        }
         let local_use = match &call.target {
             agent_secret::UseTarget::LocalProgram(local) => Some(local.members().to_string()),
             _ => None,

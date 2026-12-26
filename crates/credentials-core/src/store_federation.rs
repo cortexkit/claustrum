@@ -16,8 +16,9 @@ use crate::federation::{
     PendingTransferCounts, RecoveredIncoming, RecoveredOutgoing, RemoteHomeState,
     RemoteHomeSuccess, RemoteInventoryRow, RemoteRecord, RemoteRecordSource, RemoteRecordWrite,
     SealedTransfer, TransferAcceptOutcome, TransferAcceptance, TransferKeyRecovery,
-    VaultSharingMember, MEMBER_MAPPING_SETTING, REJECT_REMOTE_SEAL_INVALID,
-    REJECT_SENDER_KEY_REPLACED, SELF_MEMBER_SETTING, TRANSFER_RETENTION_MS,
+    VaultSharingMember, MEMBER_MAPPING_SETTING, REJECT_CREDENTIAL_CHANGED,
+    REJECT_REMOTE_SEAL_INVALID, REJECT_SENDER_KEY_REPLACED, SELF_MEMBER_SETTING,
+    TRANSFER_RETENTION_MS,
 };
 use crate::federation::{
     remote_watch_payload_hash, validate_remote_watch_row, RemoteWatchApplyMode,
@@ -2218,6 +2219,39 @@ fn reject_incoming_tx(
     Ok(true)
 }
 
+/// Abandon the open outgoing transfers of `credential_id`, or all of them for `None`, with
+/// one `transfer_reject` row each. A resume of an abandoned transfer is refused.
+fn abandon_outgoing_tx(
+    tx: &rusqlite::Transaction,
+    audit_key: &[u8; 32],
+    credential_id: Option<&str>,
+    reason: &str,
+) -> rusqlite::Result<Vec<OutgoingTransfer>> {
+    let open = tx
+        .prepare(
+            "SELECT * FROM outgoing_transfers \
+             WHERE state = 'pending' AND (?1 IS NULL OR credential_id = ?1) \
+             ORDER BY created_at_ms, transfer_id",
+        )?
+        .query_map([credential_id], outgoing_from_row)?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    for row in &open {
+        tx.execute(
+            "UPDATE outgoing_transfers SET state = 'abandoned' WHERE transfer_id = ?1",
+            [&row.transfer_id],
+        )?;
+        append_transfer_reject_tx(
+            tx,
+            audit_key,
+            &row.credential_id,
+            &row.transfer_id,
+            reason,
+            &row.receiver_member,
+        )?;
+    }
+    Ok(open)
+}
+
 fn check_transfer_kind(id: &str, kind: &str) -> Result<(), StoreOpError> {
     // The receive side admits exactly the static kinds a transfer may carry; the column
     // records which one, so nothing else can be written there.
@@ -2268,6 +2302,39 @@ impl EncryptedStore {
                 None => Err(StoreOpError::from(error)),
             },
         }
+    }
+
+    /// End the open transfers of a credential that is deleted here or gets another value, in
+    /// the same transaction: a resume would still deliver the old value.
+    pub(super) fn end_transfers_of_changed_credential_tx(
+        &self,
+        tx: &rusqlite::Transaction,
+        credential_id: &str,
+    ) -> rusqlite::Result<()> {
+        if read_schema_version(tx)? >= OUTGOING_TRANSFERS_SCHEMA_VERSION {
+            abandon_outgoing_tx(
+                tx,
+                &self.audit_key,
+                Some(credential_id),
+                REJECT_CREDENTIAL_CHANGED,
+            )?;
+        }
+        Ok(())
+    }
+
+    /// [`Self::end_transfers_of_changed_credential_tx`] for a replacement. Saving the same
+    /// value again leaves the transfers open; a value that can't be read counts as another.
+    pub(super) fn end_transfers_if_value_changed_tx(
+        &self,
+        tx: &rusqlite::Transaction,
+        credential_id: &str,
+        previous: Option<&VaultRecord>,
+        next: &VaultRecord,
+    ) -> rusqlite::Result<()> {
+        if previous.is_some_and(|previous| previous.payload == next.payload) {
+            return Ok(());
+        }
+        self.end_transfers_of_changed_credential_tx(tx, credential_id)
     }
 
     /// Commit an outgoing transfer: the row with its sealed envelope and the
@@ -2801,6 +2868,7 @@ impl EncryptedStore {
                             previous: current.as_ref(), next: &record, actor: &acceptance.sender_member,
                         }, approval.confirmed_flow_pins())?;
                     }
+                    self.end_transfers_if_value_changed_tx(tx, id, current.as_ref(), &record)?;
                     (current_version as u64).saturating_add(1)
                 }
             };
@@ -3013,29 +3081,9 @@ impl EncryptedStore {
                         });
                     }
                 }
-                let outgoing = {
-                    let mut stmt = tx.prepare(
-                        "SELECT * FROM outgoing_transfers WHERE state = 'pending' \
-                         ORDER BY created_at_ms, transfer_id",
-                    )?;
-                    let rows = stmt
-                        .query_map([], outgoing_from_row)?
-                        .collect::<rusqlite::Result<Vec<_>>>()?;
-                    rows
-                };
-                for row in outgoing {
-                    tx.execute(
-                        "UPDATE outgoing_transfers SET state = 'abandoned' WHERE transfer_id = ?1",
-                        [&row.transfer_id],
-                    )?;
-                    append_transfer_reject_tx(
-                        tx,
-                        &audit_key,
-                        &row.credential_id,
-                        &row.transfer_id,
-                        REJECT_SENDER_KEY_REPLACED,
-                        &row.receiver_member,
-                    )?;
+                for row in
+                    abandon_outgoing_tx(tx, &audit_key, None, REJECT_SENDER_KEY_REPLACED)?
+                {
                     recovery.abandoned_outgoing.push(RecoveredOutgoing {
                         transfer_id: row.transfer_id,
                         credential_id: row.credential_id,

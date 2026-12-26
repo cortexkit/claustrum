@@ -263,6 +263,63 @@ pub(super) fn added_groups(
     valid_summary(&question).then_some(question)
 }
 
+/// The question for a plugin that gets grants with its approval. `None` for any other
+/// change, or when not even the first grant can be shown.
+fn enrollment_grants(effects: &[&WideningEffect], incomplete: bool) -> Option<String> {
+    use super::super::store_agent_secrets::credential_permissions::group_label;
+
+    let mut approval = None;
+    let mut grants = Vec::new();
+    for effect in effects {
+        match effect {
+            WideningEffect::Item {
+                action: super::ENROLL_ACTION,
+                ..
+            } => approval = Some(render_item(effect, &BTreeMap::new())),
+            WideningEffect::Grant {
+                selector_kind,
+                selector,
+                operation,
+                ..
+            } => {
+                let verb = operation
+                    .parse()
+                    .map_or(*operation, |operation| access_verb(operation));
+                let target = match *selector_kind {
+                    "exact" => selector.clone(),
+                    "category" => {
+                        format!(
+                            "the group \"{}\"",
+                            group_label(selector).unwrap_or(selector)
+                        )
+                    }
+                    kind => format!("{kind} {selector}"),
+                };
+                grants.push(format!("{verb} {target}"));
+            }
+            _ => return None,
+        }
+    }
+    let approval = approval?;
+    // A grant with characters that a prompt can't show safely must not disappear behind
+    // "and 1 more". The caller then uses the general wording.
+    if grants.iter().any(|grant| grant.chars().any(forbidden)) {
+        return None;
+    }
+    (1..=grants.len()).rev().find_map(|shown| {
+        let rest = match grants.len() - shown {
+            0 => String::new(),
+            rest => format!(" and {rest} more"),
+        };
+        let question = format!(
+            "{approval}. It can then {}{rest}{}",
+            grants[..shown].join(", "),
+            if incomplete { INCOMPLETE } else { "" }
+        );
+        valid_summary(&question).then_some(question)
+    })
+}
+
 pub(super) fn render(
     class: WideningClass,
     effects: &WideningEffects,
@@ -288,6 +345,9 @@ pub(super) fn render(
             }
         )
     });
+    if let Some(question) = enrollment_grants(&known, incomplete) {
+        return Some(question);
+    }
     // A single principal and permission can be stated once, followed by its keys.
     let shared_access = known.first().and_then(|first| match first {
         WideningEffect::Access { principal, operation, .. } if known.iter().all(|effect| matches!(effect,

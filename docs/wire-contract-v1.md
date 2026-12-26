@@ -4160,7 +4160,9 @@ body categories (not catalog defaults), provider ids, accepted marker and `trans
 in one transaction. Receiver assigns version, state and source `transfer`. Key-lookup
 failure keeps pending with no rejection audit; a confirmed opening failure rejects it.
 Replacing a damaged non-active transfer key rejects pending envelopes and abandons outgoing
-envelopes; active replacement is protected. Abandoned resume sends nothing: use a fresh id.
+envelopes; active replacement is protected. Deleting a credential, or giving it another value,
+abandons its outgoing envelopes in the same transaction, also when the change comes by sync;
+saving the same value again doesn't. Abandoned resume sends nothing: use a fresh id.
 
 ### Moving a login to another computer: `federation.login_move_*`
 
@@ -4323,7 +4325,7 @@ Error, as described in § 2.
 | `transfer_body_invalid` | permanent | Ineligible or invalid transfer body. |
 | `transfer_ineligible` | permanent | Send refused an ineligible kind/OAuth payload/adapter, a gateway credential, or a key marked "this computer only"; optional `reason` describes the eligibility failure (`gateway` for a gateway, `this_computer_only` for a marked key, also on resume). |
 | `transfer_gone` | permanent | Resume names an outgoing row no longer stored. |
-| `transfer_abandoned` | permanent | Resume names an envelope abandoned when its sender key was replaced; send afresh. |
+| `transfer_abandoned` | permanent | Resume names an envelope abandoned when its sender key was replaced, or when the credential in it was deleted on the sender or got another value, also by sync; send afresh. |
 | `credential_exists` | permanent | Accept would replace an existing local id without `--replace`. |
 | `credential_id_is_remote` | permanent | Accept would collide with a remote id; local/remote replacement is not implicit. |
 | `kind_mismatch` | permanent | Accept replacement or transfer-key recovery would change the stored kind. |
@@ -11192,8 +11194,9 @@ row, `fleet_computer_removed` or `fleet_computer_returned`.
   answers to signed records and the reports about them stay as they are.
 - Nobody is asked for a new permission. `secret.use` for a Fonso answers `not_found` with the
   reason `computer_removed`, `secret.ssh_sign` and every other caller get the plain
-  `not_found`. A permission for once or for the session that was given on this computer goes on
-  until its end.
+  `not_found`. That holds also for a permission for once or for the session that was given on
+  this computer. It stays stored, and if it hasn't ended, it serves again when the computer
+  is back.
 - What prepares or files a fleet permission refuses as it does while the current fleet has no
   name: `manifest.propose_bindings` with `fleet_unnamed` for a non-empty list,
   `secret.request_flow_approval` with `invalid_params`, and the secrets switch with

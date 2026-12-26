@@ -3556,6 +3556,119 @@ fn a_crash_after_the_outgoing_commit_leaves_the_identical_bytes_for_resume() {
     assert!(store.verify_audit_chain().is_ok());
 }
 
+/// A resume delivers the sealed value again, so it must not outlive that value here.
+#[test]
+fn deleting_or_replacing_a_credential_ends_its_open_transfers_and_no_other() {
+    use crate::federation::{OutgoingTransferState, REJECT_CREDENTIAL_CHANGED};
+    const ID: &str = "apikey:openai";
+    const COOKIE: &str = "cookie:x.test:work";
+    const OWNER: &str = "reserved:browser-cookies";
+    let value = |kind, value: &[u8]| VaultRecord::new_static(kind, "test", value.to_vec(), None);
+    let key = |bytes: &[u8]| value(CredentialKind::ApiKey, bytes);
+    let cookie = |store: &EncryptedStore, value: &str| {
+        store
+            .deposit_cookie(
+                COOKIE,
+                &crate::secret::Secret::new(value.to_owned()),
+                "consent",
+                None,
+                OWNER,
+            )
+            .unwrap();
+    };
+    type Change<'a> = &'a dyn Fn(&EncryptedStore);
+    let changes: [(&str, &str, bool, Change<'_>); 8] = [
+        ("delete", ID, true, &|store| {
+            store
+                .remove_audited(ID, AuditCtx::admin(AuditOp::Remove))
+                .unwrap();
+        }),
+        ("replace", ID, true, &|store| {
+            store
+                .overwrite_unconditional_audited(
+                    ID,
+                    &key(b"new"),
+                    AuditCtx::admin(AuditOp::Overwrite),
+                )
+                .unwrap();
+        }),
+        ("the same value again", ID, false, &|store| {
+            store
+                .overwrite_unconditional_audited(
+                    ID,
+                    &key(b"old"),
+                    AuditCtx::admin(AuditOp::Overwrite),
+                )
+                .unwrap();
+        }),
+        ("compare and set", ID, true, &|store| {
+            store
+                .overwrite_cas_audited(
+                    ID,
+                    &key(b"new"),
+                    &payload_hash(b"old"),
+                    AuditCtx::admin(AuditOp::Overwrite),
+                )
+                .unwrap();
+        }),
+        ("accept a transfer", ID, true, &|store| {
+            store
+                .insert_incoming_transfer(&new_incoming(HOME, TRANSFER_ID, 7))
+                .unwrap();
+            let mut accepted = acceptance(TRANSFER_ID, 7, vec![]);
+            accepted.replace = true;
+            store.accept_incoming_transfer_audited(&accepted).unwrap();
+        }),
+        ("another key", ID, false, &|store| {
+            store.create("apikey:other", &key(b"other")).unwrap();
+            store
+                .remove_audited("apikey:other", AuditCtx::admin(AuditOp::Remove))
+                .unwrap();
+        }),
+        ("deposit a new cookie", COOKIE, true, &|store| {
+            cookie(store, "new")
+        }),
+        ("deposit the same cookie", COOKIE, false, &|store| {
+            cookie(store, "old")
+        }),
+    ];
+    for (index, (what, id, ends, change)) in changes.into_iter().enumerate() {
+        let (_root, store) = rig(&format!("transfer-ended-{index}"), 240);
+        if id == COOKIE {
+            cookie(&store, "old");
+        } else {
+            store.create(ID, &key(b"old")).unwrap();
+        }
+        let mut open = new_outgoing(TRANSFER_ID_2, 5);
+        open.credential_id = id.into();
+        store.commit_outgoing_transfer_audited(&open).unwrap();
+        change(&store);
+        let row = store.outgoing_transfer(TRANSFER_ID_2).unwrap().unwrap();
+        let rejects = audit_rows(&store, AuditOp::TransferReject);
+        if ends {
+            assert_eq!(row.state, OutgoingTransferState::Abandoned, "{what}");
+            assert_eq!(rejects.len(), 1, "{what}");
+            assert_eq!(rejects[0].credential_id.as_deref(), Some(id), "{what}");
+            assert_eq!(rejects[0].actor, OTHER, "{what}: the receiver");
+            assert_eq!(
+                rejects[0].payload_hash,
+                Some(
+                    crate::federation::transfer_reject_payload_hash(
+                        TRANSFER_ID_2,
+                        REJECT_CREDENTIAL_CHANGED
+                    )
+                    .unwrap()
+                ),
+                "{what}"
+            );
+        } else {
+            assert_eq!(row.state, OutgoingTransferState::Pending, "{what}");
+            assert!(rejects.is_empty(), "{what}");
+        }
+        assert_eq!(store.verify_audit_chain().unwrap(), None, "{what}");
+    }
+}
+
 /// Send commits before delivery: the outgoing row and `transfer_out` commit together or
 /// not at all. A fault between the two leaves neither, so nothing is ever sent for it.
 #[test]

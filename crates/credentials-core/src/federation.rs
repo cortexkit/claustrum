@@ -798,6 +798,10 @@ pub const REJECT_BY_OPERATOR: &str = "rejected_by_operator";
 /// under a transfer key this vault has since replaced.
 pub const REJECT_SENDER_KEY_REPLACED: &str = "sender_key_replaced";
 
+/// The `transfer_reject` reason written on the SENDER for an outgoing transfer whose
+/// credential was deleted here, or got another value, since the transfer was sealed.
+pub const REJECT_CREDENTIAL_CHANGED: &str = "credential_changed";
+
 /// One sealed transfer envelope exactly as it travels: the HPKE encapsulation, the
 /// ciphertext and the authenticated `aad` bytes. Nothing in it is plaintext.
 #[derive(Clone, PartialEq, Eq)]
@@ -941,8 +945,9 @@ impl PendingTransferCounts {
 pub enum OutgoingTransferState {
     /// Waiting for a terminal reply from the receiver.
     Pending,
-    /// Sealed under a transfer key this vault has since replaced: it can only fail at
-    /// the receiver, so it is never delivered again.
+    /// Never delivered again: this vault has since replaced the transfer key that sealed
+    /// it, so it can only fail at the receiver, or the credential in it was deleted here
+    /// or got another value.
     Abandoned,
 }
 

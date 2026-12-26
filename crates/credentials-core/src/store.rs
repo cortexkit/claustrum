@@ -261,6 +261,7 @@ use metadata::{
     provider_ids_column, provider_ids_from_conn, split_categories, split_provider_ids,
     table_exists, write_plan_tier_in_tx, write_plan_tier_tx, write_token_end_tx, MetadataTables,
 };
+pub(crate) use metadata::{keys_with_live_handles, restore_resurrection};
 #[cfg(any(test, feature = "test-support"))]
 pub use migrations::migrate_through_for_test;
 pub use migrations::newest_migration_version;
@@ -1927,6 +1928,9 @@ pub struct RestoreResurrection {
     /// Milder than the rest because a stale grant is visible in `ck auth grants`, which
     /// is a verb an operator actually runs.
     pub read_grants: usize,
+    /// Enrollments that aren't revoked in the copy, absent when the table is missing. Like
+    /// a handle, one that was revoked after the capture works again with its old token.
+    pub enrollments: Option<usize>,
 }
 
 /// What a compound lifecycle transition and handle revocation actually changed.

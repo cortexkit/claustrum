@@ -7,10 +7,13 @@
 //! nothing here takes a name out of a notice. State lives in memory only.
 
 use super::{ReadSurface, DAEMON_PRINCIPAL};
-use crate::account_token_mint::{candidate, canonical_id, AccountTokenResult, CandidateError};
+use crate::account_token_mint::{
+    candidate_of, canonical_id, AccountTokenResult, CandidateError, Machine,
+};
 use credentials_core::{
     http::{ReqwestTransport, MAX_RESPONSE_BODY_BYTES},
     refresh_adapters::{BoundedHttpResponse, HttpTransport},
+    resolver::MasterKeyError,
 };
 use ring::rand::{SecureRandom, SystemRandom};
 use serde_json::{json, Value};
@@ -40,7 +43,9 @@ const FAILURE_WAITS: [Duration; 4] = [
     Duration::from_secs(20 * 60),
     Duration::from_secs(60 * 60),
 ];
-/// The wait after a refused sign-in, and the longest `Retry-After` that is followed.
+/// The wait once the account or the key is gone, or once a fresh token was refused as well, and
+/// the longest `Retry-After` that is followed. One refusal can also come from a proxy or from a
+/// short fault of the service, and a day without warnings is long.
 const REFUSED_WAIT: Duration = Duration::from_secs(24 * 60 * 60);
 
 /// In the order in which one of several open requests is named.
@@ -132,7 +137,7 @@ struct Notice {
 }
 
 /// The newest state of one request, and the notice that brought it.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 struct Operation {
     kind: Kind,
     state_version: u64,
@@ -173,7 +178,7 @@ impl Notice {
 }
 
 /// Everything read from the inbox of one sign-in.
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 struct Inbox {
     /// Where the next reading resumes, also after an empty page.
     cursor: Option<String>,
@@ -233,6 +238,9 @@ impl Failure {
 
 const NOT_SIGNED_IN: &str = "account_login_required";
 
+/// The reading stopped at [`MAX_NOTICE_PAGES`], and more notices may follow.
+const MORE_PAGES: &str = "more_pages";
+
 /// Refusals that say this computer's account or key no longer exists there. The service
 /// writes no final notice for these, so what was read before has to go with them.
 const GONE: [&str; 3] = ["account_deleted", "machine_revoked", "machine_not_found"];
@@ -251,37 +259,46 @@ struct SignIn {
     file: Vec<u8>,
 }
 
-/// `Ok(None)` without a usable sign-in, `Err` when the vault couldn't read its store.
-async fn sign_in(surface: &Arc<ReadSurface>) -> Result<Option<SignIn>, ()> {
+/// `Ok(None)` without a usable sign-in. `Err` with the reason when the vault couldn't look,
+/// which says nothing about the sign-in.
+async fn sign_in(surface: &Arc<ReadSurface>) -> Result<Option<SignIn>, &'static str> {
     let surface = Arc::clone(surface);
     tokio::task::spawn_blocking(move || {
         let Some(path) = surface.account_tokens.path() else {
             return Ok(None);
         };
-        let Ok(file) = credentials_core::resolver::read_owner_only_file(&path, 8192) else {
-            return Ok(None);
+        let file = match credentials_core::resolver::read_owner_only_file(&path, 8192) {
+            Ok(file) => file,
+            Err(MasterKeyError::Io(error)) if error.kind() == std::io::ErrorKind::NotFound => {
+                return Ok(None)
+            }
+            Err(_) => return Err("machine_file_unreadable"),
         };
-        match candidate(&surface.engine, &path) {
+        // The key is looked up for these very bytes: a second reading could find another file.
+        let machine = Machine::read(&file).ok_or("machine_file_unreadable")?;
+        match candidate_of(&surface.engine, machine) {
             Ok(key) => Ok(Some(SignIn {
                 identity: key.identity,
                 file,
             })),
-            Err(CandidateError::Store) => Err(()),
+            Err(CandidateError::Store) => Err("store_error"),
             Err(CandidateError::NoMachineKey | CandidateError::Unusable) => Ok(None),
         }
     })
     .await
-    .unwrap_or(Err(()))
+    .unwrap_or(Err("store_error"))
 }
 
-/// Wait until the sign-in is another one than `identity`.
-async fn sign_in_changed(surface: Arc<ReadSurface>, identity: String) -> Option<SignIn> {
+/// Wait until the sign-in is another one than `identity`, or can't be read.
+async fn sign_in_changed(
+    surface: Arc<ReadSurface>,
+    identity: String,
+) -> Result<Option<SignIn>, &'static str> {
     loop {
         tokio::time::sleep(SIGN_IN_CHECK_INTERVAL).await;
-        if let Ok(now) = sign_in(&surface).await {
-            if now.as_ref().map(|now| &now.identity) != Some(&identity) {
-                return now;
-            }
+        let now = sign_in(&surface).await?;
+        if now.as_ref().map(|now| &now.identity) != Some(&identity) {
+            return Ok(now);
         }
     }
 }
@@ -298,65 +315,140 @@ fn spread(most: Duration) -> Duration {
 
 /// Read the inbox until the task is dropped.
 pub(crate) async fn run(surface: Arc<ReadSurface>) {
+    run_with_clock(surface, Box::new(crate::callosum_fleet::now_ms)).await;
+}
+
+async fn run_with_clock(surface: Arc<ReadSurface>, wall_clock: WallClock) {
+    let due = Due::after(Duration::ZERO, &wall_clock);
     Reader {
         surface,
+        wall_clock,
         sign_in: None,
         looked: false,
         inbox: Inbox::default(),
-        due: Instant::now(),
+        before: None,
+        due,
         failures: 0,
         failing: false,
         refused: false,
+        unknown: false,
     }
     .run()
     .await;
 }
 
+type WallClock = Box<dyn Fn() -> u64 + Send + Sync>;
+
+/// When the next reading is due: after a wait by the running time or by the time of day,
+/// whichever comes first. The running time stands still while a Mac or a Linux computer
+/// sleeps, so on it alone a day could take several. The time of day alone could be set back.
+#[derive(Clone, Copy)]
+struct Due {
+    at: Instant,
+    wall_ms: u64,
+}
+
+impl Due {
+    fn after(wait: Duration, wall_clock: &WallClock) -> Self {
+        let wait_ms = u64::try_from(wait.as_millis()).unwrap_or(u64::MAX);
+        Self {
+            at: Instant::now() + wait,
+            wall_ms: wall_clock().saturating_add(wait_ms),
+        }
+    }
+
+    fn passed(&self, wall_clock: &WallClock) -> bool {
+        Instant::now() >= self.at || wall_clock() >= self.wall_ms
+    }
+}
+
 struct Reader {
     surface: Arc<ReadSurface>,
+    wall_clock: WallClock,
     sign_in: Option<SignIn>,
     /// Whether the sign-in has been looked at since the start.
     looked: bool,
     inbox: Inbox,
-    due: Instant,
+    /// The inbox as it was before the reading that is on its way, until the sign-in was found
+    /// to be the same after it.
+    before: Option<Inbox>,
+    due: Due,
     /// Failed readings in a row, for the length of the next wait.
     failures: usize,
     /// Whether the failure has been logged.
     failing: bool,
-    /// Whether the service refused this sign-in.
+    /// Whether the service refused this sign-in and no reading has worked since. The next
+    /// reading then takes a fresh token, because the cached one may be the reason.
     refused: bool,
+    /// Whether the vault couldn't find out if it is signed in, and has logged that.
+    unknown: bool,
 }
 
 impl Reader {
     async fn run(mut self) {
         loop {
-            if let Ok(now) = sign_in(&self.surface).await {
-                self.note_sign_in(now);
-            }
+            let looked = sign_in(&self.surface).await;
             let next_look = Instant::now() + SIGN_IN_CHECK_INTERVAL;
+            match looked {
+                Ok(now) => {
+                    self.unknown = false;
+                    self.note_sign_in(now);
+                }
+                Err(reason) => {
+                    // What was read stays, but nothing is asked for a sign-in that may have
+                    // ended.
+                    self.note_unknown(reason);
+                    sleep_until(next_look).await;
+                    continue;
+                }
+            }
             let Some(current) = &self.sign_in else {
                 sleep_until(next_look).await;
                 continue;
             };
-            if Instant::now() < self.due {
-                sleep_until(self.due.min(next_look)).await;
+            // The look at the sign-in twice a minute also notices when the time of day has
+            // passed the due time while the computer slept.
+            if !self.due.passed(&self.wall_clock) {
+                sleep_until(self.due.at.min(next_look)).await;
                 continue;
             }
             // Without waiting for the old reading: its calls may hang until their
             // deadlines while the person has already signed in with another key.
             let changed = sign_in_changed(Arc::clone(&self.surface), current.identity.clone());
             let changed = tokio::select! {
-                () = self.reading() => None,
+                read = self.reading() => read.err().map(Err),
                 now = changed => Some(now),
             };
-            if let Some(now) = changed {
-                self.note_sign_in(now);
+            match changed {
+                None => {}
+                Some(Ok(now)) => self.note_sign_in(now),
+                Some(Err(reason)) => {
+                    self.note_unknown(reason);
+                    // Nobody can tell whether these pages belong to the account whose
+                    // warnings are shown, so they are read again later.
+                    if let Some(before) = self.before.take() {
+                        self.inbox = before;
+                    }
+                    let wait = self.failure_wait();
+                    self.due_in(wait);
+                }
             }
         }
     }
 
     fn show(&self, open: Option<OpenRequests>) {
         self.surface.account_tokens.warnings.set(open);
+    }
+
+    fn due_in(&mut self, wait: Duration) {
+        self.due = Due::after(wait, &self.wall_clock);
+    }
+
+    /// The vault couldn't look, so what it knows about the sign-in stays as it is.
+    fn note_unknown(&mut self, reason: &'static str) {
+        if !std::mem::replace(&mut self.unknown, true) {
+            tracing::warn!(target: "claustrum.account", reason, "can't tell whether this computer is signed in to an account; its warnings may be missing");
+        }
     }
 
     /// Take over what `machine.json` says now. Another key or account drops everything
@@ -366,29 +458,32 @@ impl Reader {
         let identity = |sign_in: &Option<SignIn>| sign_in.as_ref().map(|s| s.identity.clone());
         if !at_start && identity(&self.sign_in) == identity(&now) {
             if let (Some(old), Some(new)) = (&self.sign_in, &now) {
-                if self.refused && old.file != new.file {
-                    self.due = Instant::now();
+                if self.failing && old.file != new.file {
+                    self.due_in(Duration::ZERO);
                 }
             }
             self.sign_in = now;
             return;
         }
         self.inbox = Inbox::default();
+        self.before = None;
         self.show(None);
         self.failures = 0;
         self.failing = false;
         self.refused = false;
-        self.due = Instant::now();
+        self.due_in(Duration::ZERO);
         if now.is_none() {
             tracing::debug!(target: "claustrum.account", "not signed in to an account; its warnings aren't read");
         } else if at_start {
-            self.due += spread(FIRST_READING_SPREAD);
+            self.due_in(spread(FIRST_READING_SPREAD));
         }
         self.sign_in = now;
     }
 
-    /// Read once, show the result and send the receipts for it.
-    async fn reading(&mut self) {
+    /// Read once, show the result and send the receipts for it. `Err` with the reason when the
+    /// sign-in can't be read afterwards; nothing of this reading was shown then.
+    async fn reading(&mut self) -> Result<(), &'static str> {
+        self.before = Some(self.inbox.clone());
         let outcome = self.read().await;
         // `machine.json` may have changed since the last look. Nothing that the old key
         // or account brought may be shown then.
@@ -396,13 +491,14 @@ impl Reader {
             Ok(now) => {
                 let identity = |s: &SignIn| s.identity.clone();
                 if now.as_ref().map(identity) != self.sign_in.as_ref().map(identity) {
-                    return self.note_sign_in(now);
+                    self.note_sign_in(now);
+                    return Ok(());
                 }
+                self.before = None;
                 outcome
             }
-            Err(()) => Err(Failure::new(0, "store_error")),
+            Err(reason) => return Err(reason),
         };
-        let now = Instant::now();
         let failure = match outcome {
             Ok((http, token)) => {
                 if std::mem::take(&mut self.failing) {
@@ -412,24 +508,27 @@ impl Reader {
                 self.refused = false;
                 let open = self.inbox.open();
                 self.show(Some(open));
-                self.due = now
-                    + if open.total() > 0 {
-                        OPEN_INTERVAL
-                    } else {
-                        SHORTEST_INTERVAL + spread(INTERVAL_SPREAD)
-                    };
-                return self.send_receipts(http.as_ref(), &token).await;
+                self.due_in(if open.total() > 0 {
+                    OPEN_INTERVAL
+                } else {
+                    SHORTEST_INTERVAL + spread(INTERVAL_SPREAD)
+                });
+                self.send_receipts(http.as_ref(), &token).await;
+                return Ok(());
             }
             Err(failure) => failure,
         };
         if failure.reason == NOT_SIGNED_IN {
-            // The vault can't use the key of this sign-in, which is like having none.
-            tracing::debug!(target: "claustrum.account", "the sign-in can't be used; the account's warnings aren't read");
+            // The vault can't use the key of this sign-in, which is like having none. Nobody
+            // refused anything, and looking again asks no service.
+            if !std::mem::replace(&mut self.failing, true) {
+                tracing::debug!(target: "claustrum.account", "the sign-in can't be used; the account's warnings aren't read");
+            }
             self.inbox = Inbox::default();
             self.show(None);
-            self.refused = true;
-            self.due = now + REFUSED_WAIT;
-            return;
+            let wait = self.failure_wait();
+            self.due_in(wait);
+            return Ok(());
         }
         if !std::mem::replace(&mut self.failing, true) {
             tracing::warn!(target: "claustrum.account", status = failure.status, reason = failure.reason, "the account's warnings can't be read; trying again later");
@@ -443,16 +542,28 @@ impl Reader {
             // and the next reading corrects one that has ended since.
             self.show(Some(self.inbox.open()));
         }
-        self.refused = gone || matches!(failure.status, 401 | 403);
-        self.due = now
-            + if self.refused {
-                REFUSED_WAIT
-            } else {
-                let wait = FAILURE_WAITS[self.failures.min(FAILURE_WAITS.len() - 1)];
-                self.failures += 1;
-                let asked = Duration::from_millis(failure.retry_after_ms.unwrap_or(0));
-                wait.max(asked.min(REFUSED_WAIT))
-            };
+        let refusal = gone || matches!(failure.status, 401 | 403);
+        // This reading had a fresh token if the last one was refused.
+        let refused_before = self.refused;
+        self.refused |= refusal;
+        let wait = if gone || (refusal && refused_before) {
+            REFUSED_WAIT
+        } else if failure.reason == MORE_PAGES {
+            // The reading went forward and goes on from there.
+            FAILURE_WAITS[0]
+        } else {
+            let asked = Duration::from_millis(failure.retry_after_ms.unwrap_or(0));
+            self.failure_wait().max(asked.min(REFUSED_WAIT))
+        };
+        self.due_in(wait);
+        Ok(())
+    }
+
+    /// The next, longer wait after a failure.
+    fn failure_wait(&mut self) -> Duration {
+        let wait = FAILURE_WAITS[self.failures.min(FAILURE_WAITS.len() - 1)];
+        self.failures += 1;
+        wait
     }
 
     /// A token from the cache, or with `fresh` always from a new exchange.
@@ -482,14 +593,18 @@ impl Reader {
             }
         };
         let (mut unfit, mut unknown) = (0_usize, 0_usize);
-        let mut outcome = Ok(());
+        // Without the empty page at the end, a request may still be unread.
+        let mut outcome = Err(Failure::new(0, MORE_PAGES));
         for _ in 0..MAX_NOTICE_PAGES {
             match self
                 .read_page(http.as_ref(), &token, &mut unfit, &mut unknown)
                 .await
             {
                 Ok(true) => {}
-                Ok(false) => break,
+                Ok(false) => {
+                    outcome = Ok(());
+                    break;
+                }
                 Err(failure) => {
                     outcome = Err(failure);
                     break;
@@ -504,7 +619,7 @@ impl Reader {
         {
             // The inbox answers a revoked key like any bad token. Only the exchange says
             // that the key is gone, and a cached token has skipped it. Without asking, the
-            // text would stay until the next reading, a day later.
+            // text would stay until the next reading.
             if let Err(failure) = self.token(true).await {
                 if GONE.contains(&failure.reason) {
                     outcome = Err(failure);

@@ -990,7 +990,8 @@ installing. The App is hidden from other modules until this step finishes;
 `ck auth list` shows it as **waiting for install**. The command waits five minutes. If you
 install the App later, the running vault notices it by itself: it looks every minute in the
 first hour after the creation, every ten minutes in the first day and every hour in the first
-week. After that it looks once at each start. To check at once, re-run the same command for the same Fonso. It won't create a
+week. After that it looks once at each start. A start also finds an installed App whose Fonso
+has no GitHub identity yet, and records it. To check at once, re-run the same command for the same Fonso. It won't create a
 second App. Both the vault and the command also record the installed App as the
 Fonso's GitHub identity in Agents and Projects, and try again if that isn't reachable. A failure there does not undo the
 installation.
@@ -2242,7 +2243,8 @@ If the vault has a saved Model Catalog copy, status also reports its
 `catalog_copy_fetched_at_ms` and `catalog_copy_confirmed_at_ms`; age is measured
 from the last successful fetch or confirmation of the same version. After a
 vault restart or when read offline, the fetch time is used until the running
-vault confirms the version. More than 24 hours without a confirmation adds
+vault confirms the version. More than 24 hours without a confirmation, or a time in the
+future because the clock was wrong, adds
 `catalog_copy_stale` (in JSON, a member of `notices`). This is not a degraded
 vault: it still uses the saved copy. Check that the Model Catalog module is
 running and answering. The vault fetches prices when the version changes or
@@ -2308,8 +2310,12 @@ it in Alfonso or with the command in the line: `ck account devices list`, or
 anything. It looks about once an hour, and every 5 minutes while a request is open, so the
 warning goes away a few minutes after somebody answers the request. It also goes away when
 the account is deleted or this computer's key is no longer valid there. If the vault can't read the notices for any
-other reason, its health stays as it was. One log line under `claustrum.account` gives the
-reason.
+other reason, its health stays as it was, and it tries again after a few minutes, or after a day
+if the service refused it twice. One log line under `claustrum.account` gives the
+reason. The line `can't tell whether this computer is signed in to an account` with the reason
+`machine_file_unreadable` means that `machine.json` in the account folder is there but can't be
+read or understood: check that it belongs to you and that only you can read it. If it still says
+so, sign in again with `ck account login`.
 
 **A new computer that waits to join your account** gets in by itself after 48 hours if nobody
 can approve it. The running vault then finishes the sign-in, so nobody has to type
@@ -2463,6 +2469,7 @@ when the store can be read. Neither mode waits for a running vault or applies re
 | `store.newer_than_program` | The store was migrated past this build's newest migration. Run `ck upgrade` to install the newest release. |
 | `login.needs_reauth` | The listed sign-ins need replacement. Run each `ck auth login --provider … --id … --replace` command shown in the evidence. An entry with only an id is a login whose id doesn't tell its provider: `ck auth usable` says how to sign in again. |
 | `refresh.intent_left` | The vault stopped during a refresh. On the next start it reconciles the intent and may require signing in again. Use the login command shown for the interrupted refresh. |
+| `login.shared_unread` | Your other computers share logins that this version of the vault can't read. They are missing here, or their copy is out of date. Run `ck upgrade`; the updated vault takes them from the same list, and nothing has to be sent again. |
 | `store.corrupt_rows` | Some credential records are quarantined. Replace a signing key with `ck auth mint-signing-key --id <id> --replace`, put a new API key with `ck auth put --replace`, or sign in again with `ck auth login --replace`, keeping the existing credential id and handles. |
 | `store.corrupt` | A full check found that SQLite could not verify the stopped store. Send a doctor report before changing anything. Keep the vault stopped when restoring a known-good copy; see [Restore the vault](#restore-the-vault) if the copy needs its master key recovered. |
 
@@ -2757,7 +2764,7 @@ The active outage survives daemon restarts and does not depend on diagnostic ret
 | Value | Meaning |
 | --- | --- |
 | `refresh_failed` | A provider refresh attempt failed without producing a committed replacement. |
-| `stale_nonrefreshable_latch` | A login that can't be renewed was latched as `needs_reauth`: after a stale report, or, with the detail `token_ended`, because its token reached its known end. |
+| `stale_nonrefreshable_latch` | A login that can't be renewed was latched as `needs_reauth`: after a stale report. The detail `token_ended` is in rows of v0.6.0 and earlier only: that version also latched a login at its known end. |
 | `consumer_report_stale` | A consumer report marked a refreshable credential stale for its next read. For a login from another of your computers, the detail is `forwarded_to_home` when the report went on to that computer, and `stored_not_sent` when it stayed here because the time was over or there was no connection. |
 | `consumer_report_latch` | A consumer report immediately latched a non-refreshable credential. |
 | `consumer_report_condition` | An admitted consumer condition report with its applied or unapplied outcome. No detail. |

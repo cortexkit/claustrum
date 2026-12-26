@@ -13,7 +13,7 @@ mod meta_tests;
 mod rate_limit_tests;
 
 use std::collections::{BTreeMap, VecDeque};
-use std::sync::atomic::{AtomicI64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
@@ -2718,7 +2718,7 @@ async fn long_lived_anthropic_reads_serve_stored_record_without_refresh() {
     }
 }
 
-/// Earlier versions stored an end date for a login also under the id of another provider, and
+/// Earlier versions showed an end date for a login also under the id of another provider, and
 /// didn't note whose login a record is. After the upgrade a read, `ck auth usable`, health
 /// and the lists must agree on such a store.
 #[tokio::test]
@@ -2727,7 +2727,7 @@ async fn a_store_from_before_the_vault_noted_the_provider_is_right_for_every_rea
     use crate::usable::{open_store_read_only, scan, Usability};
 
     const END: i64 = 1_924_992_000_000;
-    // The id, the login under it, and whether its date may stay.
+    // The id, the login under it, and whether its date may be shown.
     let logins = [
         ("oauth:anthropic:work", "devin", false),
         ("oauth:digitalocean:work", "anthropic", false),
@@ -2768,14 +2768,14 @@ async fn a_store_from_before_the_vault_noted_the_provider_is_right_for_every_rea
     // Nothing is known yet, so nothing is claimed.
     let unknown = store.health_snapshot_at(END);
     assert_eq!((unknown.active, unknown.token_ends_soon), (5, 0));
-    assert_eq!(store.fill_in_token_ends().unwrap(), 3);
+    assert_eq!(store.fill_in_token_ends().unwrap(), 4);
     assert_eq!(store.fill_in_token_ends().unwrap(), 0);
 
     let list = list_meta_read_only(&root.join("store.db")).unwrap();
-    for (id, adapter, keeps_date) in logins {
+    for (id, adapter, shows_date) in logins {
         let row = &list.iter().find(|(listed, _)| listed == id).unwrap().1;
         assert_eq!(row.refresh_adapter.as_deref(), Some(adapter), "{id}");
-        assert_eq!(row.token_ends_at_ms, keeps_date.then_some(END), "{id}");
+        assert_eq!(row.token_ends_at_ms, shows_date.then_some(END), "{id}");
     }
     let rows = scan(
         &open_store_read_only(&root.join("store.db")).unwrap(),
@@ -2797,19 +2797,20 @@ async fn a_store_from_before_the_vault_noted_the_provider_is_right_for_every_rea
     assert_eq!((before.active, before.needs_reauth), (5, 0));
     assert_eq!(before.token_ends_soon_ids, ["my claude"]);
     let ended = store.health_snapshot_at(END);
-    assert_eq!(ended.active, 3);
-    assert_eq!(ended.needs_reauth_ids, ["a name of my own", "oauth:devin"]);
+    assert_eq!(ended.active, 2);
     assert_eq!(
-        ended.ids_without_provider,
-        ["a name of my own".to_owned()].into()
+        ended.needs_reauth_ids,
+        ["a name of my own", "oauth:anthropic:work", "oauth:devin"]
     );
 
+    let now = Arc::new(AtomicI64::new(END));
+    let clock = Arc::clone(&now);
     let eng = RefreshEngine::new(
         Arc::new(store),
         crate::refresh_adapters::registered_refresh_adapters(Default::default()),
         Arc::new(NoHttp),
     )
-    .with_expiry_clock(Arc::new(|| END));
+    .with_expiry_clock(Arc::new(move || clock.load(Ordering::SeqCst)));
     for (id, adapter, _) in logins {
         let read = eng.get(id, None, false).await;
         if adapter == "anthropic" {
@@ -2821,7 +2822,13 @@ async fn a_store_from_before_the_vault_noted_the_provider_is_right_for_every_rea
             );
         }
     }
-    // The read also ended the login whose id is wrong. Its advice still names no provider.
+    // The refused reads wrote nothing: the clock may be wrong.
+    now.store(END - 1, Ordering::SeqCst);
+    for (id, _, _) in logins {
+        assert!(eng.get(id, None, false).await.is_ok(), "{id}");
+    }
+    assert_eq!(eng.store().health_snapshot_at(END - 1).needs_reauth, 0);
+    // The advice for the login whose id is wrong names no provider.
     let read = eng.store().health_snapshot_at(END);
     assert_eq!(
         read.needs_reauth_ids,
@@ -2878,13 +2885,14 @@ async fn an_mcp_login_without_a_refresh_token_ends_with_its_token_or_at_a_401() 
     };
     assert!(eng.get(fresh, None, true).await.is_ok());
     assert!(needs_reauth(eng.get(ended, None, false).await));
+    assert_eq!(eng.store().meta(ended).unwrap().state, RecordState::Active);
     // Without a known end, only the server's refusal ends it.
     assert!(eng.get(open, Some(i64::MAX), true).await.is_ok());
     report_stale(eng.store(), open, 1);
     assert!(needs_reauth(eng.get(open, None, false).await));
     for (id, state) in [
         (fresh, RecordState::Active),
-        (ended, RecordState::NeedsReauth),
+        (ended, RecordState::Active),
         (open, RecordState::NeedsReauth),
     ] {
         assert_eq!(eng.store().meta(id).unwrap().state, state, "{id}");
@@ -2920,7 +2928,14 @@ async fn a_forced_read_never_ends_a_valid_login_that_cannot_be_renewed() {
             .create(&format!("{name}:ended"), &record(name, now_ms()))
             .unwrap();
     }
-    let eng = RefreshEngine::new(Arc::new(store), adapters, Arc::new(NoHttp));
+    let ahead = Arc::new(AtomicBool::new(false));
+    let clock = Arc::clone(&ahead);
+    let eng = RefreshEngine::new(Arc::new(store), adapters, Arc::new(NoHttp)).with_expiry_clock(
+        Arc::new(move || {
+            let year_ms = 365 * 24 * 3_600_000;
+            now_ms() + i64::from(clock.load(Ordering::SeqCst)) * year_ms
+        }),
+    );
     for name in &names {
         for (min_ttl_ms, force_refresh) in [(None, true), (Some(i64::MAX), false)] {
             let served = eng.get(name, min_ttl_ms, force_refresh).await.unwrap();
@@ -2929,26 +2944,22 @@ async fn a_forced_read_never_ends_a_valid_login_that_cannot_be_renewed() {
         let state = |id: &str| eng.store().meta(id).unwrap().state;
         assert_eq!(state(name), RecordState::Active, "{name}");
 
-        // Once the token has ended, every program is told to sign in again.
+        // Once the token has ended, every program is told to sign in again. The clock can be
+        // wrong, so nothing is written.
         let ended = format!("{name}:ended");
-        assert!(matches!(
-            eng.get(&ended, None, false).await,
-            Err(EngineError::Store(StoreOpError::NeedsReauth))
-        ));
-        assert_eq!(state(&ended), RecordState::NeedsReauth, "{name}");
+        ahead.store(true, Ordering::SeqCst);
+        for id in [name, &ended] {
+            assert!(matches!(
+                eng.get(id, None, false).await,
+                Err(EngineError::Store(StoreOpError::NeedsReauth))
+            ));
+            assert_eq!(state(id), RecordState::Active, "{id}");
+        }
+        ahead.store(false, Ordering::SeqCst);
+        assert!(eng.get(name, None, false).await.is_ok(), "{name}");
+        assert!(eng.get(&ended, None, false).await.is_err(), "{name}");
     }
-    let details: Vec<_> = eng
-        .store()
-        .recent_auth_events(10)
-        .unwrap()
-        .into_iter()
-        .map(|event| (event.kind, event.detail))
-        .collect();
-    let latched = (
-        "stale_nonrefreshable_latch".to_owned(),
-        Some("token_ended".to_owned()),
-    );
-    assert_eq!(details, [latched.clone(), latched]);
+    assert!(eng.store().recent_auth_events(10).unwrap().is_empty());
 }
 
 #[tokio::test]

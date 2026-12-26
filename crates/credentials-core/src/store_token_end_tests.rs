@@ -600,8 +600,8 @@ fn a_very_long_id_counts_an_ended_login_like_a_short_one() {
 /// Programs that get the date know only the id. They would send the person to the provider
 /// that the id names, and that is the wrong one here.
 #[test]
-fn a_login_under_the_id_of_another_provider_gets_no_end_date() {
-    use crate::health::VaultHealthStatus;
+fn a_login_under_the_id_of_another_provider_shows_no_end_date_and_is_over_at_it_all_the_same() {
+    use crate::health::{VaultHealth, VaultHealthStatus};
 
     let (_root, store) = tmp_store(59);
     let logins = [
@@ -614,15 +614,53 @@ fn a_login_under_the_id_of_another_provider_gets_no_end_date() {
             .create(id, &login_without_renewal(adapter, END))
             .unwrap();
     }
-    let ends = || logins.map(|(id, _)| store.meta(id).unwrap().token_ends_at_ms);
-    assert_eq!(ends(), [None; 3]);
-    let health = store.health_snapshot_at(END);
-    assert_eq!(health.status, VaultHealthStatus::Ok);
-    assert_eq!((health.active, health.token_ends_soon), (3, 0));
+    let over = ["oauth:anthropic:work", "oauth:digitalocean:work"];
+    let check = || {
+        let rows = store.list_meta().unwrap();
+        for (id, meta) in &rows {
+            assert_eq!(meta.token_ends_at_ms, None, "{id}");
+            assert_eq!(store.meta(id).unwrap(), *meta, "{id}");
+        }
+        // The last time is a clock that was set right again.
+        for (now, ended) in [(END - 1, false), (END, true), (END - 1, false)] {
+            for health in [
+                store.health_snapshot_at(now),
+                VaultHealth::summarize_at(&rows, 0, false, now),
+            ] {
+                // The Claude token is served until Anthropic refuses it.
+                let counts = if ended { (1, 2, 0) } else { (3, 0, 0) };
+                assert_eq!(
+                    (health.active, health.needs_reauth, health.token_ends_soon),
+                    counts
+                );
+                assert_eq!(health.status == VaultHealthStatus::Ok, !ended);
+                if ended {
+                    assert_eq!(health.needs_reauth_ids, over);
+                    // So the advice names no provider.
+                    assert_eq!(health.ids_without_provider, over.map(str::to_owned).into());
+                }
+            }
+        }
+        for (id, _) in logins {
+            assert_eq!(store.meta(id).unwrap().state, RecordState::Active, "{id}");
+        }
+    };
+    check();
 
-    // Nor does the pass over logins that an earlier version stored.
+    // The version before this one noted no date for them, and that it was done.
+    store
+        .with_raw_conn(|conn| {
+            conn.execute_batch(
+                "DELETE FROM credential_token_ends;
+                 INSERT OR REPLACE INTO settings (name, value, updated_at_ms)
+                 VALUES ('token_ends.filled', '2', 0);",
+            )
+        })
+        .unwrap();
+    assert_eq!(store.health_snapshot_at(END).needs_reauth, 0);
+    assert_eq!(store.fill_in_token_ends().unwrap(), 2);
+    check();
     assert_eq!(store.fill_in_token_ends().unwrap(), 0);
-    assert_eq!(ends(), [None; 3]);
 
     // The same login under an id that names no provider keeps its date. Whether it is over
     // at that date depends on the login, not on the id.
@@ -633,7 +671,7 @@ fn a_login_under_the_id_of_another_provider_gets_no_end_date() {
         assert_eq!(store.meta(own_name).unwrap().token_ends_at_ms, Some(END));
     }
     let health = store.health_snapshot_at(END);
-    assert_eq!(health.needs_reauth_ids, ["my devin"]);
+    assert_eq!(health.needs_reauth_ids, ["my devin", over[0], over[1]]);
     assert_eq!(health.token_ends_soon_ids, ["my claude"]);
     let rows = store.list_meta().unwrap();
     let listed = crate::health::VaultHealth::summarize_at(&rows, 0, false, END);

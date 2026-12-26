@@ -138,12 +138,14 @@ pub(crate) fn health_report(
             "tokenEndsSoonIds": health.token_ends_soon_ids,
             "retiredIds": health.retired_ids,
             "corruptIds": health.corrupt_ids,
-            "openIntents": health.open_intents,
         });
         if let (Some(target), Some(source)) = (metrics.as_object_mut(), counted.as_object()) {
             for (k, v) in source {
                 target.insert(k.clone(), v.clone());
             }
+        }
+        if let (Some(count), Some(target)) = (health.open_intents, metrics.as_object_mut()) {
+            target.insert("openIntents".to_string(), json!(count));
         }
         // The witness needs the sequence and the row MAC as one atomic observation.
         // Omitting either half would let a sequence-only comparison miss a truncated

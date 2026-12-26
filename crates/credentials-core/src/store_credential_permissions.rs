@@ -194,6 +194,7 @@ impl EncryptedStore {
         }
         let permissions = PermissionIndex::new(grants);
         let mut local = Vec::new();
+        let now = now_ms();
         let schema_version = read_schema_version(conn)?;
         let mut sync =
             sync::inventory_from_snapshot(conn, &self.key, sync::ConflictDomain::Credential)?;
@@ -237,7 +238,9 @@ impl EncryptedStore {
             let Some(kind) = connector_kind(&record) else {
                 continue;
             };
-            let state = RecordState::from_str(&row.get::<_, String>(4)?);
+            let stored_state = RecordState::from_str(&row.get::<_, String>(4)?);
+            let state =
+                crate::health::state_by_clock(stored_state, metadata::over_from_ms(&record), now);
             let categories = crate::store::metadata::split_categories(row.get(5)?);
             let incarnation: String = row.get(3)?;
             let resource = if state != RecordState::Corrupt {
@@ -245,6 +248,8 @@ impl EncryptedStore {
             } else {
                 None
             };
+            let token_ends_at_ms =
+                metadata::shown_end(&id, record.refresh_adapter.as_deref(), row.get(7)?);
             let synced = sync.remove(&id);
             let this_computer_only = local_only.contains(&id);
             local.push(ConnectorRow {
@@ -253,6 +258,8 @@ impl EncryptedStore {
                 permissions: permissions.ids_for(&id, &categories),
                 auth_reason: if state == RecordState::Active {
                     None
+                } else if state != stored_state {
+                    Some(TOKEN_ENDED.to_owned())
                 } else {
                     connector_auth_reason(conn, &id)?
                 },
@@ -282,7 +289,7 @@ impl EncryptedStore {
                     identity: record.identity,
                     detected_plan: record.detected_plan,
                     plan_tier: row.get(6)?,
-                    token_ends_at_ms: row.get(7)?,
+                    token_ends_at_ms,
                     this_computer_only,
                 },
             });
@@ -352,6 +359,10 @@ fn connector_kind(record: &VaultRecord) -> Option<&'static str> {
         | CredentialKind::KemKey => None,
     }
 }
+
+/// The reason that a row gives for a login that is over at its known end. The refusals of the
+/// provider have their own reasons, from the diagnostics.
+const TOKEN_ENDED: &str = "token_ended";
 
 fn connector_auth_reason(
     conn: &rusqlite::Connection,

@@ -1062,12 +1062,12 @@ fn refresh_intent_is_healthy_at_the_age_limit_and_overdue_one_ms_later() {
     let started_at_ms = store.read_intent(id).unwrap().unwrap().started_at_ms;
     let at_limit = store.health_snapshot_at(started_at_ms + MAX_REFRESH_INTENT_AGE_MS);
     assert_eq!(at_limit.status, VaultHealthStatus::Ok);
-    assert_eq!(at_limit.open_intents, 1);
+    assert_eq!(at_limit.open_intents, Some(1));
     assert_eq!(at_limit.overdue_intents, 0);
 
     let past_limit = store.health_snapshot_at(started_at_ms + MAX_REFRESH_INTENT_AGE_MS + 1);
     assert_eq!(past_limit.status, VaultHealthStatus::Degraded);
-    assert_eq!(past_limit.open_intents, 1);
+    assert_eq!(past_limit.open_intents, Some(1));
     assert_eq!(past_limit.overdue_intents, 1);
     assert_eq!(past_limit.overdue_intent_ids, [id]);
 }
@@ -1098,8 +1098,15 @@ fn health_counts_intents_and_states_without_inventory_or_intent_details() {
     let health = store.health_snapshot();
     assert_eq!(health.status, crate::health::VaultHealthStatus::Ok);
     assert_eq!(health.active, 1);
-    assert_eq!(health.open_intents, 1);
+    assert_eq!(health.open_intents, Some(1));
     store.clear_writer_authorizer().unwrap();
+
+    // Renewals that can't be counted aren't none.
+    store
+        .with_raw_conn(|conn| conn.execute("ALTER TABLE refresh_intent RENAME TO gone", []))
+        .unwrap();
+    let health = store.health_snapshot();
+    assert_eq!((health.active, health.open_intents), (1, None));
 }
 
 #[test]

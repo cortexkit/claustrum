@@ -641,8 +641,12 @@ pub struct RecordMeta {
     pub provider_ids: Vec<String>,
     /// Operator-asserted subscription tier, unknown when absent.
     pub plan_tier: Option<String>,
-    /// End date of a login that the vault can't renew, if known.
+    /// End date of a login that the vault can't renew, if known and if it may be shown.
     pub token_ends_at_ms: Option<i64>,
+    /// The end date of a login whose id names another provider. It decides about
+    /// [`Self::state_at`] and is never shown: with the id beside it, it would send the person
+    /// to the wrong provider.
+    pub hidden_end_ms: Option<i64>,
     /// The renewal adapter of the sealed record: empty for a record without one, `None` until
     /// the vault has noted it.
     pub refresh_adapter: Option<String>,
@@ -659,6 +663,27 @@ pub struct RecordMeta {
     /// The scopes an MCP server granted, readable without a master key; `None` when
     /// unknown and for every other kind of sign-in.
     pub mcp_granted_scopes: Option<Vec<String>>,
+}
+
+impl RecordMeta {
+    /// The state to show at `now_ms`. A login that is over at its end needs a new sign-in from
+    /// then on, although [`Self::state`] stays `active` ([`crate::health::state_by_clock`]).
+    pub fn state_at(&self, now_ms: i64) -> RecordState {
+        let over_from_ms = self
+            .token_ends_at_ms
+            .or(self.hidden_end_ms)
+            .filter(|_| crate::health::over_at_its_end(self.refresh_adapter.as_deref()));
+        crate::health::state_by_clock(self.state, over_from_ms, now_ms)
+    }
+
+    /// Move an end date that may not be shown beside `id` out of [`Self::token_ends_at_ms`].
+    fn hide_misleading_end(&mut self, id: &str) {
+        let end = self.token_ends_at_ms;
+        self.token_ends_at_ms = metadata::shown_end(id, self.refresh_adapter.as_deref(), end);
+        if self.token_ends_at_ms.is_none() {
+            self.hidden_end_ms = end;
+        }
+    }
 }
 
 pub type DetectedPlanListing =
@@ -2684,6 +2709,12 @@ impl EncryptedStore {
         if changed {
             self.writes.send_replace(());
         }
+    }
+
+    /// Wake everybody who waits for a write, because the time has changed what the store says:
+    /// a login reached its end, or a wrong clock was set right.
+    pub fn signal_clock_change(&self) {
+        self.signal_commit(true);
     }
 
     pub fn subscribe_writes(&self) -> tokio::sync::watch::Receiver<()> {

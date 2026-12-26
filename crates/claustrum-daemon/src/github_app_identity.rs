@@ -178,6 +178,16 @@ impl RemovedApp {
     }
 }
 
+/// Whether Agents and Projects keeps no GitHub identity at all for this Fonso. Any other one
+/// counts as recorded: a person may have chosen it.
+pub(super) async fn has_no_identity(
+    outbound: &OutboundClient,
+    agent: &str,
+    deadline: Instant,
+) -> Result<bool, &'static str> {
+    Ok(read_identity(outbound, agent, deadline).await?.is_none())
+}
+
 /// Clear the identity of an App after its removal was committed. This runs on its own task,
 /// so it neither delays nor fails the removal. A missed one does no harm: creating the
 /// Fonso's next App replaces the old identity.
@@ -226,13 +236,15 @@ pub(super) async fn clear_identity(
 }
 
 /// Skip an unchanged identity. Replace the identity of another App only if
-/// [`check_replacement`] allows it, and only while that App is still the recorded one.
+/// [`check_replacement`] allows it, and only while that App is still the recorded one. With
+/// `only_if_missing` no other identity is ever replaced.
 pub(super) async fn record_entorhinal_identity(
     outbound: &OutboundClient,
     store: &Arc<EncryptedStore>,
     agent: &str,
     app_id: i64,
     identity: &GithubIdentity,
+    only_if_missing: bool,
     deadline: Instant,
 ) -> Result<(), &'static str> {
     let condition = match read_identity(outbound, agent, deadline).await? {
@@ -242,6 +254,7 @@ pub(super) async fn record_entorhinal_identity(
         Some(GithubIdentity::App {
             app_id: current_id, ..
         }) if current_id == app_id => None,
+        Some(_) if only_if_missing => return Err("github_identity_conflict"),
         Some(GithubIdentity::App {
             app_id: old_id,
             app_slug,

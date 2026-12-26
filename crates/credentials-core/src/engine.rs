@@ -905,10 +905,8 @@ impl RefreshEngine {
         let stale_pending = initial.mark.pending;
         let renewal = self.renewal(&initial.record);
         let can_refresh = renewal == Some(Renewal::Renewable);
-        let ended =
-            matches!(renewal, Some(Renewal::SignInAgainAt(end)) if self.expiry_clock_ms() >= end);
         // An early renewal only ever renews; ending the login is left to a read.
-        if renew != RenewWhen::Early && (ended || (stale_pending && !can_refresh)) {
+        if renew != RenewWhen::Early && stale_pending && !can_refresh {
             // A stale marker means a consumer already refused this exact token. A
             // non-refreshable record cannot replace it, so defer to the existing
             // version-fenced terminal transition rather than serving it again.
@@ -925,7 +923,7 @@ impl RefreshEngine {
                         Some(AuthObservation {
                             kind: AuthEventKind::StaleNonrefreshableLatch.as_str(),
                             provider_status: None,
-                            detail: ended.then_some("token_ended"),
+                            detail: None,
                             reporter_source: None,
                             principal: None,
                         }),
@@ -945,6 +943,12 @@ impl RefreshEngine {
                 refresh_deferred_until_ms: None,
                 stored_digest_hex: replacement.stored_digest_hex,
             });
+        }
+        // Over by this computer's clock. The read is refused, but nothing is written: the
+        // clock may be wrong, and then the login works again as soon as the clock is right.
+        // Health and the lists compare the end with the clock each time they are asked.
+        if matches!(renewal, Some(Renewal::SignInAgainAt(end)) if self.expiry_clock_ms() >= end) {
+            return Err(StoreOpError::NeedsReauth.into());
         }
         let record_written_at_ms = initial.mark.record_written_at_ms;
         let served = initial;

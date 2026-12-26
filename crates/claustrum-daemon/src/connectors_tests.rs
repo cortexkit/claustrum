@@ -2098,6 +2098,107 @@ mod connectors_contract {
         }
     }
 
+    /// A login that can't be renewed is over at its known end by the computer's clock, which
+    /// can be wrong. So nothing is stored, and everything that shows the login or sends it to
+    /// other computers compares the end with the clock.
+    #[tokio::test]
+    async fn a_login_that_is_over_by_the_clock_is_shown_so_everywhere_and_stored_nowhere() {
+        const OVER: &str = "oauth:devin:over";
+        const GOOD: &str = "oauth:devin:good";
+        const CLAUDE: &str = "oauth:anthropic:year";
+        // The id names Anthropic, and the login is Devin's.
+        const MISNAMED: &str = "oauth:anthropic:misnamed";
+
+        fn state<'a>(rows: &'a serde_json::Value, id: &str) -> &'a serde_json::Value {
+            let rows = rows.as_array().unwrap();
+            &rows.iter().find(|row| row["id"] == id).unwrap()["state"]
+        }
+
+        let (surface, admin, store, db, _root) = rig(219);
+        let past = chrono::Utc::now().timestamp_millis() - 1;
+        let login = |adapter: &str, refresh_token: &str, end: i64| {
+            let mut record = oauth_record_with_adapter(adapter);
+            record.expires_at_ms = Some(end);
+            let oauth = record.oauth.as_mut().unwrap();
+            oauth.expires_at_ms = Some(end);
+            oauth.refresh_token = refresh_token.to_owned().into();
+            record
+        };
+        // Devin repeats its access token where other logins have the one for renewals.
+        store.create(OVER, &login("devin", "opaque-access", past)).unwrap();
+        store.create(GOOD, &login("devin", "opaque-access", i64::MAX)).unwrap();
+        store.create(MISNAMED, &login("devin", "opaque-access", past)).unwrap();
+        // The vault serves a one-year Claude token until Anthropic refuses it.
+        store.create(CLAUDE, &login("anthropic", "", past)).unwrap();
+        admin.record_bind_at(78, 1, reserved("reader"), "");
+        for id in [OVER, GOOD, CLAUDE, MISNAMED] {
+            grant_for(&store, "reader", id, GrantOperation::Read);
+        }
+
+        let expected = [
+            (OVER, "needs_reauth"), (GOOD, "active"), (CLAUDE, "active"), (MISNAMED, "needs_reauth"),
+        ];
+        let status =
+            credentials_core::admin_ops::status_result(&store.list_meta().unwrap(), &[], 0, false);
+        let listing = routed_json(&surface, &admin, 78, OP_LIST_SCOPED, json!({})).await;
+        let connectors = reply(&surface, &admin).await;
+        let shared = store.home_watch_candidates().unwrap();
+        let mut cache = Default::default();
+        // The second scan opens nothing again and still looks at the clock.
+        for _ in 0..2 {
+            assert_eq!(store.home_watch_candidates_cached(&mut cache).unwrap(), shared);
+        }
+        for (id, state_now) in expected {
+            assert_eq!(state(&status["credentials"], id), state_now, "{id}");
+            assert_eq!(state(&listing["result"]["credentials"], id), state_now, "{id}");
+            let sent = shared.iter().find(|row| row.credential_id == id).unwrap();
+            assert_eq!(sent.state.as_str(), state_now, "{id}");
+            let params = json!({"credential_id": id});
+            let one = routed_json(&surface, &admin, 78, OP_STATUS, params).await["result"].clone();
+            let good = state_now == "active";
+            assert_eq!(one["ready"], good, "{id}: {one}");
+            assert_eq!(one["last_error_code"] == "needs_reauth", !good, "{id}: {one}");
+            assert_eq!(store.meta(id).unwrap().state, RecordState::Active, "{id}");
+        }
+        let row = |id: &str| {
+            let rows = connectors["rows"].as_array().unwrap();
+            rows.iter().find(|row| row["id"] == id).unwrap()["status"].clone()
+        };
+        for id in [OVER, MISNAMED] {
+            assert_eq!(row(id), json!({"state":"needs_sign_in", "reason":"token_ended"}), "{id}");
+        }
+        // With its date, a program would send the person to the provider that the id names.
+        for rows in [&status["credentials"], &listing["result"]["credentials"], &connectors["rows"]] {
+            for (id, _) in expected {
+                let row = rows.as_array().unwrap().iter().find(|row| row["id"] == id).unwrap();
+                assert_eq!(row.get("token_ends_at_ms").is_some(), id != MISNAMED, "{row}");
+            }
+        }
+        let health = store.health_snapshot();
+        assert_eq!(health.needs_reauth_ids, [MISNAMED, OVER]);
+        let report = serde_json::to_value(crate::health_report(&health, None)).unwrap();
+        let summary = report["summary"].as_str().unwrap();
+        assert!(!summary.contains("--provider anthropic"), "{summary}");
+        assert_eq!(row(GOOD), json!({"state":"ok"}));
+
+        // Nobody writes when a login reaches its end. The regular look of the health check
+        // tells those who wait for a change, once.
+        surface.refresh_health();
+        let mut writes = store.subscribe_writes();
+        writes.borrow_and_update();
+        surface.refresh_health();
+        assert!(!writes.has_changed().unwrap());
+        rusqlite::Connection::open(db).unwrap().execute(
+            "UPDATE credential_token_ends SET ends_at_ms = ?1 WHERE credential_id = ?2",
+            rusqlite::params![past, GOOD],
+        ).unwrap();
+        surface.refresh_health();
+        assert!(writes.has_changed().unwrap());
+        writes.borrow_and_update();
+        surface.refresh_health();
+        assert!(!writes.has_changed().unwrap());
+    }
+
     #[tokio::test]
     async fn connectors_fusiform_provider_id_matches_list_scoped() {
         use credentials_core::store::{RegisteredProviderSettings, SetProvidersMode};

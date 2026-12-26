@@ -1601,6 +1601,92 @@ async fn remote_token_uses_the_live_peer_watch_and_reads_again_after_it_ends() {
     );
 }
 
+/// Connected Devices can lose sight of its keys and say in its watch that nobody has one. The
+/// vault checks that by one direct question for all reads of a minute, before it tells a
+/// program that the setup is incomplete.
+#[tokio::test(start_paused = true)]
+async fn a_watched_list_without_the_home_is_confirmed_by_one_direct_question_a_minute() {
+    const PEER_KEYS_READ: &str = "callosum.peer_keys_read";
+    let ids = ["one", "two", "three"].map(|name| format!("oauth:anthropic:{name}"));
+    let rig = Rig::new("remote-confirmed-keys").await;
+    for id in &ids {
+        rig.login(
+            id,
+            oauth_record("anthropic", "access", "refresh", Some(HOUR_MS)),
+        );
+    }
+    let home = rig.home_member();
+    let fingerprint = home.strip_prefix("fed-computer:").unwrap();
+    let paired = json!({
+        "self": {"static_public_key_hex": "ab".repeat(32)},
+        "devices": [{"fingerprint": fingerprint, "class": "computer", "pairing_id": PAIRING, "shares": []}]
+    });
+    for (method, reply) in [
+        ("callosum.paired_devices_read", Reply::Ok(paired.clone())),
+        ("callosum.paired_devices_watch", Reply::Watch(paired)),
+        (
+            "callosum.peer_keys_watch",
+            Reply::Watch(json!({"peers": []})),
+        ),
+    ] {
+        rig.vaults
+            .callosum
+            .answer(crate::support::TARGET_MODULE, method, reply);
+    }
+    let (observed_tx, mut observed) = tokio::sync::watch::channel(None);
+    let feed = tokio::spawn(
+        claustrum_daemon::test_access::observe_hub_bindings_for_test(
+            Arc::clone(&rig.b.store),
+            rig.vaults.b.outbound.clone(),
+            "00000000000000000000000000000001",
+            observed_tx,
+        ),
+    );
+    wait_for_signal(observed.changed()).await.unwrap();
+    let answer = || Step::Token {
+        version: 1,
+        payload: "access",
+        expires_in_ms: Some(HOUR_MS),
+        recheck_in_ms: None,
+    };
+    for id in &ids[..2] {
+        rig.then(answer());
+        assert_eq!(rig.served(id, None).await.payload, b"access");
+        assert_eq!(rig.requests(PEER_KEYS_READ).len(), 1, "{id}");
+    }
+
+    // A minute later the direct answer is that the home has no key either.
+    tokio::time::advance(Duration::from_secs(60)).await;
+    rig.vaults.callosum.answer(
+        crate::support::TARGET_MODULE,
+        PEER_KEYS_READ,
+        Reply::Ok(json!({"peers": []})),
+    );
+    for _ in 0..3 {
+        assert_eq!(
+            code(&rig.refused(&ids[2], None).await),
+            ("remote_setup_incomplete", "permanent", Some(home.as_str()))
+        );
+        assert_eq!(rig.requests(PEER_KEYS_READ).len(), 2);
+    }
+
+    // Without an answer nobody knows, and the next read asks again.
+    tokio::time::advance(Duration::from_secs(60)).await;
+    rig.vaults.callosum.answer(
+        crate::support::TARGET_MODULE,
+        PEER_KEYS_READ,
+        Reply::RouteRefusal("fed_internal".into()),
+    );
+    for asked in [3, 4] {
+        assert_eq!(
+            code(&rig.refused(&ids[2], None).await),
+            ("home_unreachable", "transient", None)
+        );
+        assert_eq!(rig.requests(PEER_KEYS_READ).len(), asked);
+    }
+    feed.abort();
+}
+
 #[tokio::test]
 async fn repeated_remote_fetch_outcome_does_not_signal_a_store_write() {
     use credentials_core::federation::RemoteRecordWrite;
@@ -1721,6 +1807,7 @@ async fn peer_key_module_refusals_keep_the_discovery_outcome() {
     let home = rig.home_member();
     for (wire, expected) in [
         ("fed_not_ready", ("home_unreachable", "transient", None)),
+        ("fed_internal", ("home_unreachable", "transient", None)),
         (
             "fed_bad_request",
             ("remote_setup_incomplete", "permanent", Some(home.as_str())),

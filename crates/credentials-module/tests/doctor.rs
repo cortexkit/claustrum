@@ -532,6 +532,79 @@ fn login_needs_reauth_bounds_evidence_and_quotes_labels() {
     assert_eq!(finding.evidence()[15].value(), &EvidenceValue::Count(1));
 }
 
+/// A Devin login can't be renewed, and the vault knows when its token ends. After that time
+/// the person has to sign in again, although the stored state is still `active`. A one-year
+/// Claude token is served until Anthropic refuses it, so its end alone asks for nothing.
+#[test]
+fn a_login_that_is_over_at_its_known_end_needs_a_new_sign_in() {
+    let vault = Vault::new();
+    let conn = vault.seed();
+    let now = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH);
+    let now = now.unwrap().as_millis() as i64;
+    conn.execute_batch(&format!(
+        "ALTER TABLE credentials ADD COLUMN incarnation TEXT DEFAULT 'a';
+         ALTER TABLE credentials ADD COLUMN record_version INTEGER DEFAULT 1;
+         CREATE TABLE credential_token_ends (credential_id TEXT, incarnation TEXT,
+           record_version INTEGER, ends_at_ms INTEGER);
+         INSERT INTO credentials (credential_id, state, refresh_adapter) VALUES
+           ('oauth:devin:over', 'active', 'devin'), ('oauth:devin:good', 'active', 'devin'),
+           ('oauth:devin:renewed', 'active', 'devin'), ('oauth:anthropic:work', 'active', 'devin'),
+           ('oauth:anthropic:year', 'active', 'anthropic'), ('apikey:exa', 'active', '');
+         INSERT INTO credential_token_ends VALUES ('oauth:devin:over', 'a', 1, {now}),
+           ('oauth:devin:good', 'a', 1, {later}), ('oauth:devin:renewed', 'a', 0, {now}),
+           ('oauth:anthropic:work', 'a', 1, {now}), ('oauth:anthropic:year', 'a', 1, {now}),
+           ('apikey:exa', 'a', 1, {now});",
+        later = now + 3_600_000,
+    ))
+    .unwrap();
+    drop(conn);
+    let output = vault.check(Mode::Quick);
+    let finding = get(&output, "login.needs_reauth", Severity::Warning);
+    let values: Vec<_> = finding.evidence().iter().map(|e| e.value()).collect();
+    let command = "ck auth login --provider devin --id oauth:devin:over --replace";
+    // The first id names another provider than the login is from, so it gets no command.
+    let expected = ["oauth:anthropic:work", command].map(|text| EvidenceValue::Ref(text.into()));
+    assert_eq!(values, expected.iter().collect::<Vec<_>>());
+}
+
+#[test]
+fn shared_logins_that_this_version_can_not_read_are_named() {
+    let vault = Vault::new();
+    let conn = vault.seed();
+    conn.execute_batch(
+        "CREATE TABLE settings (name TEXT PRIMARY KEY, value TEXT, updated_at_ms INTEGER);
+         CREATE TABLE hub_login_homes (home_member TEXT PRIMARY KEY, generation INTEGER,
+           pairing_id TEXT, skipped_ids_json TEXT, reapply INTEGER);
+         INSERT INTO hub_login_homes VALUES ('home', 7, 'pair', '[]', 0), ('gone', 7, NULL, '[]', 0),
+           ('newer', 8, 'pair', '[]', 0);
+         INSERT INTO settings VALUES ('hub_logins.unread',
+           '{\"home\":{\"generation\":7,\"ids\":[\"oauth:openai:work\"]},
+             \"gone\":{\"generation\":7,\"ids\":[\"oauth:gone\"]},
+             \"newer\":{\"generation\":7,\"ids\":[\"oauth:newer\"]}}', 0);",
+    )
+    .unwrap();
+    drop(conn);
+    let output = vault.check(Mode::Quick);
+    let finding = get(&output, "login.shared_unread", Severity::Warning);
+    let evidence: Vec<_> = finding
+        .evidence()
+        .iter()
+        .map(|entry| (entry.name(), entry.value()))
+        .collect();
+    let id = EvidenceValue::Ref("oauth:openai:work".into());
+    assert_eq!(evidence, [("login_1", &id)]);
+
+    // With login sharing off, a later version of the vault wouldn't take these logins either.
+    let conn = Connection::open(vault.dir().join("store.db")).unwrap();
+    conn.execute(
+        "INSERT INTO settings VALUES ('federation.login_sharing', 'false', 0)",
+        [],
+    )
+    .unwrap();
+    drop(conn);
+    assert!(vault.check(Mode::Quick).findings().is_empty());
+}
+
 #[test]
 fn refresh_intent_left_lists_the_real_login_command() {
     let vault = Vault::new();

@@ -19,12 +19,13 @@ impl EncryptedStore {
             let schema = read_schema_version(&tx)?;
             let adapter = refresh_adapter_column(schema);
             // Intent diagnostics are optional. Keep state counts even if the intent
-            // table cannot be read, as the credential table may still be serviceable.
+            // table cannot be read, as the credential table may still be serviceable. The
+            // number of intents then stays unknown.
             if let Ok((open, overdue)) = tx.query_row(
                 "SELECT COUNT(*), COUNT(CASE WHEN started_at_ms < ?1 THEN 1 END) FROM refresh_intent",
                 [cutoff], |row| Ok((super::get_sql_uint(row, 0)?, super::get_sql_uint(row, 1)?)),
             ) {
-                summary.health.open_intents = open;
+                summary.health.open_intents = Some(open);
                 summary.health.overdue_intents = overdue;
                 if overdue > 0 {
                     let _ = sample_overdue_intents(&tx, cutoff, &mut summary);
@@ -57,7 +58,8 @@ impl EncryptedStore {
                 let id: Option<String> = row.get(0)?;
                 let mut state = RecordState::from_str(&row.get::<_, String>(1)?);
                 let whose: Option<String> = row.get(3)?;
-                // Such a login needs a new sign-in even if no program has read it since.
+                // The same decision as `RecordMeta::state_at`. The comparison with the clock is in
+                // the query, which sends the id only for a row that is listed.
                 if state == RecordState::Active
                     && row.get::<_, bool>(2)?
                     && crate::health::over_at_its_end(whose.as_deref())
@@ -351,22 +353,40 @@ fn open_adapter(record: &VaultRecord) -> &str {
     record.refresh_adapter.as_deref().unwrap_or_default()
 }
 
-/// The end of a login that the vault can't renew, as its provider's adapter decides.
+/// The end of a login that the vault can't renew, as its provider's adapter decides. It is the
+/// true one whatever the id says, because reads refuse the login from then on. Before it is
+/// shown it goes through [`shown_end`].
 ///
-/// `None` if the id names another provider than the login is from. Programs that get the date
-/// know only the id, so they would tell the person to sign in to the wrong provider. Without
-/// one, the first read after the end finds that the login is over.
+/// A one-year Claude token under the id of another provider has none: it isn't over at its
+/// end, and a warning before the end would name the wrong provider.
 fn known_end(id: &str, record: &VaultRecord) -> Option<i64> {
-    if crate::health::id_names_another_provider(id, record.refresh_adapter.as_deref()?) {
-        return None;
+    let adapter = record.refresh_adapter.as_deref();
+    let ends_at_ms = crate::refresh_adapters::record_renewal(record)?.ends_at_ms();
+    if crate::health::is_claude(adapter) {
+        shown_end(id, adapter, ends_at_ms)
+    } else {
+        ends_at_ms
     }
-    crate::refresh_adapters::record_renewal(record)?.ends_at_ms()
+}
+
+/// The end that may leave the vault. `None` if the id names another provider than the login is
+/// from: programs that get the date know only the id, so they would tell the person to sign in
+/// to the wrong provider.
+pub(super) fn shown_end(
+    id: &str,
+    refresh_adapter: Option<&str>,
+    ends_at_ms: Option<i64>,
+) -> Option<i64> {
+    ends_at_ms.filter(|_| {
+        !refresh_adapter
+            .is_some_and(|adapter| crate::health::id_names_another_provider(id, adapter))
+    })
 }
 
 /// Which rule the vault has noted adapters and end dates by. Raise [`TOKEN_ENDS_RULE`] when
 /// either would be another one for a record that is stored already.
 pub(super) const TOKEN_ENDS_FILLED_SETTING: &str = "token_ends.filled";
-pub(super) const TOKEN_ENDS_RULE: &str = "2";
+pub(super) const TOKEN_ENDS_RULE: &str = "3";
 
 /// What a stored record says about itself, for the row with this incarnation and version.
 struct OpenedRecord {
@@ -382,8 +402,8 @@ impl EncryptedStore {
     /// return how many have a date. Every later write does that by itself, so this opens the
     /// records once: the next start finds the note that it is done.
     ///
-    /// A date that the record doesn't confirm is removed. Earlier versions also stored one
-    /// for a login under the id of another provider. A record that can't be opened keeps what
+    /// A date that the record doesn't confirm is removed. Earlier versions also kept none for a
+    /// login under the id of another provider. A record that can't be opened keeps what
     /// it has and doesn't stop the others.
     pub fn fill_in_token_ends(&self) -> Result<usize, StoreOpError> {
         let candidates: Option<Vec<String>> = self.store.with_read(|conn| {
@@ -732,10 +752,21 @@ pub(super) fn detected_plans_from_conn(
     Ok(plans)
 }
 
+/// From when on a login is over at its end, read from the opened record. Readers that have
+/// only the open columns use [`RecordMeta::state_at`].
+pub(super) fn over_from_ms(record: &VaultRecord) -> Option<i64> {
+    use crate::refresh_adapters::{record_renewal, Renewal};
+    match record_renewal(record) {
+        Some(Renewal::SignInAgainAt(end)) => Some(end),
+        _ => None,
+    }
+}
+
 pub(super) fn home_watch_candidates_from_conn(
     conn: &rusqlite::Connection,
     key: &MasterKey,
 ) -> rusqlite::Result<Vec<HomeWatchCandidate>> {
+    let now = now_ms();
     let pending = super::github_app_store::install_pending_column(read_schema_version(conn)?);
     let mut stmt = conn.prepare(&format!(
         "SELECT credential_id, state, record_version, envelope, incarnation FROM credentials \
@@ -770,10 +801,15 @@ pub(super) fn home_watch_candidates_from_conn(
         let condition = super::conditions::local_condition_conn(conn, &id, &incarnation)?;
         let resource =
             crate::refresh_adapters::mcp::generic_record_resource(&record).map(str::to_owned);
+        let state = crate::health::state_by_clock(
+            RecordState::from_str(&state),
+            over_from_ms(&record),
+            now,
+        );
         candidates.push(HomeWatchCandidate {
             resource,
             credential_id: id,
-            state: RecordState::from_str(&state),
+            state,
             record_version: version,
             kind: record.kind,
             refresh_adapter: record.refresh_adapter,
@@ -1092,6 +1128,7 @@ pub(super) fn list_meta_from_conn(
                     plan_tier_observed_at_ms: row.get(10)?,
                     plan_tier_since_ms: row.get(11)?,
                     token_ends_at_ms: row.get(12)?,
+                    hidden_end_ms: None,
                     waiting_for_install: row.get(13)?,
                     gateway: None,
                     resource: row.get(14)?,
@@ -1103,6 +1140,9 @@ pub(super) fn list_meta_from_conn(
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     rows.retain(|(id, _)| !is_github_app_companion_id(id));
+    for (id, meta) in &mut rows {
+        meta.hide_misleading_end(id);
+    }
     for (id, meta) in &mut rows {
         meta.gateway = gateway::from_conn(conn, id, schema_version)?;
     }
@@ -1334,6 +1374,7 @@ impl EncryptedStore {
                             provider_ids: Vec::new(),
                             plan_tier: None,
                             token_ends_at_ms: row.get(9)?,
+                            hidden_end_ms: None,
                             waiting_for_install: row.get(10)?,
                             gateway: None,
                              resource: row.get(11)?,
@@ -1346,6 +1387,7 @@ impl EncryptedStore {
                 .optional()?;
                 match meta {
                     Some(mut meta) => {
+                        meta.hide_misleading_end(credential_id);
                         meta.provider_ids = provider_ids_from_conn(
                             conn,
                             credential_id,

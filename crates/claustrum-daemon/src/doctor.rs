@@ -416,7 +416,8 @@ fn inspect_tables(conn: &Connection, findings: &mut Vec<Finding>) -> rusqlite::R
         }
     }
     if has_table(conn, "credentials")? {
-        if let Some(evidence) = login_evidence(conn, "credentials", "state = 'needs_reauth'")? {
+        let needs_sign_in = needs_sign_in_condition(conn)?;
+        if let Some(evidence) = login_evidence(conn, "credentials", &needs_sign_in)? {
             findings.push(sign_in_finding(
                 "login.needs_reauth",
                 "Some sign-ins need signing in again. Run the command shown for each.",
@@ -434,6 +435,14 @@ fn inspect_tables(conn: &Connection, findings: &mut Vec<Finding>) -> rusqlite::R
                 "Some saved keys or sign-ins can't be read. Sign in again, replace a signing key with `ck auth mint-signing-key --replace`, or replace an API key with `ck auth put --replace`.", evidence));
         }
     }
+    if has_table(conn, "hub_login_homes")? && has_table(conn, "settings")? {
+        let unread = credentials_core::store::unread_shared_logins_read_only(conn)?;
+        if !unread.is_empty() {
+            findings.push(finding("login.shared_unread", Severity::Warning,
+                "This version of the vault can't read some logins that your other computers share. They are missing here, or what is shown of them is out of date. Run `ck upgrade`: the vault then reads them by itself.",
+                login_names(unread)));
+        }
+    }
     if has_table(conn, "refresh_intent")? {
         if let Some(evidence) = login_evidence(conn, "refresh_intent", "1")? {
             findings.push(sign_in_finding("refresh.intent_left",
@@ -441,6 +450,43 @@ fn inspect_tables(conn: &Connection, findings: &mut Vec<Finding>) -> rusqlite::R
         }
     }
     Ok(())
+}
+
+/// Logins that a read refuses until the person signs in again: the provider refused them, or
+/// they are over at their known end. Nothing is stored for the second kind, because the clock
+/// may be wrong.
+fn needs_sign_in_condition(conn: &Connection) -> rusqlite::Result<String> {
+    let noted: bool = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('credentials') \
+           WHERE name = 'refresh_adapter')",
+        [],
+        |row| row.get(0),
+    )?;
+    let refused = "state = 'needs_reauth'";
+    if !noted || !has_table(conn, "credential_token_ends")? {
+        return Ok(refused.to_owned());
+    }
+    let mut over = Vec::new();
+    let now_ms = chrono::Utc::now().timestamp_millis();
+    let mut stmt = conn.prepare(
+        "SELECT DISTINCT refresh_adapter FROM credentials WHERE refresh_adapter IS NOT NULL",
+    )?;
+    let mut rows = stmt.query([])?;
+    while let Some(row) = rows.next()? {
+        let adapter: String = row.get(0)?;
+        if credentials_core::health::over_at_its_end(Some(&adapter)) {
+            over.push(format!("'{}'", adapter.replace('\'', "''")));
+        }
+    }
+    Ok(format!(
+        "({refused} OR (state = 'active' AND refresh_adapter IN ({}) AND EXISTS( \
+           SELECT 1 FROM credential_token_ends AS token_end \
+           WHERE token_end.credential_id = credentials.credential_id \
+             AND token_end.incarnation = credentials.incarnation \
+             AND token_end.record_version = credentials.record_version \
+             AND token_end.ends_at_ms <= {now_ms})))",
+        over.join(", ")
+    ))
 }
 
 /// A finding whose evidence has a command for each login, or only the id of a login whose id
@@ -461,6 +507,30 @@ fn sign_in_finding(id: &str, summary: &str, evidence: Vec<Evidence>) -> Finding 
 
 fn count(name: &str, value: u64) -> Evidence {
     Evidence::new(name, EvidenceValue::Count(value.min((1 << 53) - 1))).expect("bounded count")
+}
+
+/// The ids of `logins` as evidence, without those that must not be printed.
+fn login_names(logins: Vec<String>) -> Vec<Evidence> {
+    let total = logins.len();
+    // Keep one of the sixteen evidence slots for the omitted count.
+    let mut evidence: Vec<_> = logins
+        .into_iter()
+        .filter(|id| id.len() <= 256 && printable_id(id))
+        .take(15)
+        .enumerate()
+        .filter_map(|(index, id)| {
+            Evidence::new(format!("login_{}", index + 1), EvidenceValue::Ref(id)).ok()
+        })
+        .collect();
+    let more = total - evidence.len();
+    if more > 0 {
+        evidence.push(count("more", more as u64));
+    }
+    evidence
+}
+
+fn printable_id(id: &str) -> bool {
+    !id.chars().any(char::is_control) && cortexkit_doctor::redact_secrets(id) == id
 }
 
 fn login_evidence(
@@ -514,9 +584,7 @@ fn row_evidence(
         // Keep one of the sixteen evidence slots for the omitted count.
         if evidence.len() < 15 {
             let (id, whose): (Option<String>, Option<String>) = (row.get(0)?, row.get(1)?);
-            if let Some(id) = id.filter(|id| {
-                !id.chars().any(char::is_control) && cortexkit_doctor::redact_secrets(id) == *id
-            }) {
+            if let Some(id) = id.filter(|id| printable_id(id)) {
                 let index = evidence.len() + 1;
                 let action = command(&id, whose.as_deref()).and_then(|cmd| {
                     Evidence::new(format!("command_{index}"), EvidenceValue::Ref(cmd)).ok()

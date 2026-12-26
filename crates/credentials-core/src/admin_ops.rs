@@ -4129,12 +4129,13 @@ pub fn status_result(
     fenced_out: bool,
 ) -> serde_json::Value {
     let health = crate::health::VaultHealth::summarize(metas, open_intents, fenced_out);
+    let now_ms = crate::store::now_ms();
     let credentials: Vec<serde_json::Value> = metas
         .iter()
         .map(|(id, m)| {
             let mut row = serde_json::json!({
                 "id": id,
-                "state": m.state.as_str(),
+                "state": m.state_at(now_ms).as_str(),
                 "record_version": m.record_version,
                 "categories": m.categories,
                 "provider_ids": m.provider_ids,
@@ -4306,6 +4307,7 @@ mod tests {
             plan_tier_observed_at_ms: None,
             plan_tier_since_ms: None,
             token_ends_at_ms: None,
+            hidden_end_ms: None,
             refresh_adapter: None,
             waiting_for_install: false,
             record_version: 1,

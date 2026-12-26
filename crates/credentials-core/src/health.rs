@@ -124,6 +124,17 @@ pub fn over_at_its_end(refresh_adapter: Option<&str>) -> bool {
     refresh_adapter.is_some_and(|adapter| !adapter.is_empty() && !is_claude(Some(adapter)))
 }
 
+/// The state that every reader shows at `now_ms` for a login that is over from `over_from_ms`
+/// on. It needs a new sign-in from then on, but the stored state stays `active`, because the
+/// clock may be wrong: once it is right again, the login works as before.
+pub fn state_by_clock(stored: RecordState, over_from_ms: Option<i64>, now_ms: i64) -> RecordState {
+    if stored == RecordState::Active && over_from_ms.is_some_and(|end| end <= now_ms) {
+        RecordState::NeedsReauth
+    } else {
+        stored
+    }
+}
+
 /// Whether the login is Anthropic's, whatever its id says.
 pub fn is_claude(refresh_adapter: Option<&str>) -> bool {
     refresh_adapter == Some(crate::refresh_adapters::anthropic::ADAPTER_NAME)
@@ -271,8 +282,9 @@ pub struct VaultHealth {
     pub retired_ids: Vec<String>,
     /// The ids of `corrupt` (quarantined) credentials, same cap and rationale.
     pub corrupt_ids: Vec<String>,
-    /// Open refresh intents, including exchanges that are still in flight.
-    pub open_intents: usize,
+    /// Open refresh intents, including exchanges that are still in flight. `None` when they
+    /// couldn't be counted, which is no zero.
+    pub open_intents: Option<usize>,
     /// Intents that outlived the refresh budget and may need operator attention.
     pub overdue_intents: usize,
     pub overdue_intent_ids: Vec<String>,
@@ -316,7 +328,7 @@ impl VaultHealth {
             earliest_token_end: None,
             retired_ids: Vec::new(),
             corrupt_ids: Vec::new(),
-            open_intents: 0,
+            open_intents: None,
             overdue_intents: 0,
             overdue_intent_ids: Vec::new(),
             failing_renewals: 0,
@@ -378,8 +390,9 @@ impl VaultHealth {
                 .token_ends_at_ms
                 .filter(|_| meta.state == RecordState::Active);
             let adapter = meta.refresh_adapter.as_deref();
-            if over_at_its_end(adapter) && end.is_some_and(|end| end <= now_ms) {
-                accumulator.add_record(Some(id), adapter, RecordState::NeedsReauth);
+            let state = meta.state_at(now_ms);
+            if state != meta.state {
+                accumulator.add_record(Some(id), adapter, state);
                 accumulator.health.over_at_end += 1;
                 continue;
             }
@@ -392,7 +405,7 @@ impl VaultHealth {
         for (end, id) in ending_soon {
             accumulator.add_token_end(Some(id), end, now_ms);
         }
-        accumulator.health.open_intents = open_intents;
+        accumulator.health.open_intents = Some(open_intents);
         accumulator.finish(fenced_out)
     }
 }
@@ -553,6 +566,7 @@ mod tests {
                 plan_tier_observed_at_ms: None,
                 plan_tier_since_ms: None,
                 token_ends_at_ms: None,
+                hidden_end_ms: None,
                 refresh_adapter: None,
                 waiting_for_install: false,
                 record_version: 1,
@@ -765,7 +779,7 @@ mod tests {
         let metas = vec![meta(RecordState::Active)];
         let h = VaultHealth::summarize(&metas, 3, false);
         assert_eq!(h.status, VaultHealthStatus::Ok);
-        assert_eq!(h.open_intents, 3);
+        assert_eq!(h.open_intents, Some(3));
     }
 
     #[test]

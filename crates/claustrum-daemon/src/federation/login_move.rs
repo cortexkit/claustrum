@@ -806,37 +806,48 @@ impl LoginMoves {
         let mut waiting: HashMap<String, Waiting> = HashMap::new();
         let mut attempts = JoinSet::new();
         let mut starting = true;
+        let mut unread = Backoff::default();
         loop {
             writes.borrow_and_update();
-            let open = self.store().open_login_moves().unwrap_or_default();
-            waiting.retain(|move_id, wait| {
-                wait.attempt.is_some() || open.iter().any(|row| row.move_id == *move_id)
-            });
-            for row in &open {
-                waiting.entry(row.move_id.clone()).or_insert_with(|| {
-                    let mut wait = Waiting::now();
-                    // The person's command makes the first attempt of a new move itself.
-                    if !starting {
-                        wait.later();
+            let mut next = None;
+            match self.store().open_login_moves() {
+                Ok(open) => {
+                    waiting.retain(|move_id, wait| {
+                        wait.attempt.is_some() || open.iter().any(|row| row.move_id == *move_id)
+                    });
+                    for row in &open {
+                        waiting.entry(row.move_id.clone()).or_insert_with(|| {
+                            let mut wait = Waiting::now();
+                            // The person's command makes the first attempt of a new move itself.
+                            if !starting {
+                                wait.later();
+                            }
+                            wait
+                        });
                     }
-                    wait
-                });
+                    starting = false;
+                    unread.reset();
+                }
+                // Nobody could look, so nothing is known about new or ended moves. Those that
+                // wait go on, and the list is read again without a write that asks for it.
+                Err(_) => {
+                    let pause = unread.next_delay_capped(MAX_LOGIN_MOVE_PAUSE_SECONDS);
+                    next = Some(Instant::now() + pause);
+                }
             }
-            starting = false;
 
             let mut idle: Vec<_> = waiting
                 .iter_mut()
                 .filter(|(_, wait)| wait.attempt.is_none())
                 .collect();
             idle.sort_by_key(|(_, wait)| wait.due);
-            let mut next = None;
             for (move_id, wait) in idle {
                 if attempts.len() >= MAX_LOGIN_MOVES_AT_ONCE {
                     // The end of an attempt wakes this loop.
                     break;
                 }
                 if wait.due > Instant::now() {
-                    next = Some(wait.due);
+                    next = Some(next.map_or(wait.due, |read: Instant| read.min(wait.due)));
                     break;
                 }
                 let (moves, move_id) = (Arc::clone(&self), move_id.clone());

@@ -53,7 +53,7 @@ Lifecycle states (`RecordState`) are a closed set:
 | state | meaning | health effect |
 |---|---|---|
 | `active` | served | none |
-| `needs_reauth` | the provider refused the credential, or a report latched it | `degraded` |
+| `needs_reauth` | the provider refused the credential, or a report latched it. The computer's clock alone never writes it (see [Refreshing](#refreshing-a-credential)) | `degraded` |
 | `corrupt` | the record failed to decrypt or parse and is quarantined | `degraded` |
 | `retired` | an operator stopped it on purpose with `ck auth logout` | none |
 
@@ -151,6 +151,12 @@ helper process between the provider response and the commit). The old access tok
 working is not evidence, because it can outlive a rotated refresh token. The residual cost
 is stated rather than hidden: a crash in that narrow window costs one re-login, never a
 silently dead token.
+
+A login that can't be renewed and has a known end (Devin, DigitalOcean, an MCP login without
+a refresh token) is refused with `needs_reauth` once the computer's clock has passed that end.
+Nothing is written, because the clock may be wrong; when it is right again, the login works
+as before. The lists, the health report, `ck doctor` and the login's copies on other computers
+compare the end with the clock in the same way (`health::state_by_clock`).
 
 The same intent gate applies without a restart: reads first check for an intent
 without taking the per-credential lock. Fresh reads with no intent serve without

@@ -17076,7 +17076,7 @@ mod tests {
             .unwrap();
         surface.refresh_health();
         let snapshot = surface.health_snapshot();
-        assert_eq!(snapshot.open_intents, 1);
+        assert_eq!(snapshot.open_intents, Some(1));
         let ModuleControlResponse::HealthCheck { status, detail, .. } =
             health_report(&snapshot, None)
         else {
@@ -18554,6 +18554,7 @@ mod tests {
                     plan_tier_observed_at_ms: None,
                     plan_tier_since_ms: None,
                     token_ends_at_ms: None,
+                    hidden_end_ms: None,
                     refresh_adapter: None,
                     waiting_for_install: false,
                     record_version: 1,
@@ -24967,6 +24968,8 @@ mod tests {
     ///   debug!    vault sync features entry not written: fixed text and the hub error
     ///             kind only
     ///
+    ///   warn!     it isn't known whether this computer is signed in to an account: one of two
+    ///             fixed reasons, nothing from `machine.json`
     ///   warn/info/debug! the account's warnings can't be read, can be again, aren't read
     ///             without a sign-in, or hold notices this vault can't use: fixed text,
     ///             HTTP status, fixed reason codes and counts only; never notice content
@@ -25096,7 +25099,7 @@ mod tests {
         let observed = (println, eprintln, writeln, tracing, other);
         assert_eq!(
             observed,
-            (3, 4, 1, 77, 0),
+            (3, 4, 1, 78, 0),
             "the daemon's output sites changed (println, eprintln, writeln, tracing, other). Before \
              updating this count, confirm the new site logs no secret and bounds any \
              request field -- then add it to the list in \

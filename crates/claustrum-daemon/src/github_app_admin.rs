@@ -36,7 +36,7 @@ use crate::{federation::OutboundClient, manifest_identity::GithubIdentity};
 #[path = "github_app_identity.rs"]
 mod identity;
 pub(super) use identity::{clear_after_removal, RemovedApp};
-use identity::{record_entorhinal_identity, replaceable_app};
+use identity::{has_no_identity, record_entorhinal_identity, replaceable_app};
 
 #[path = "github_app_install_watch.rs"]
 mod install_watch;
@@ -408,7 +408,10 @@ impl GitHubAppAdmin {
                     outbound,
                     engine.store(),
                     &app,
-                    agent,
+                    ForFonso {
+                        agent,
+                        only_if_missing: false,
+                    },
                     id,
                     deadline,
                 ),
@@ -757,12 +760,19 @@ impl GitHubAppAdmin {
 
 type AppLock = tokio::sync::OwnedMutexGuard<()>;
 
+/// The Fonso that an App is recorded for.
+struct ForFonso<'a> {
+    agent: &'a str,
+    /// Leave every other identity that the Fonso has by now as it is.
+    only_if_missing: bool,
+}
+
 async fn record_app_identity(
     http: &dyn HttpTransport,
     outbound: Option<&OutboundClient>,
     store: &Arc<EncryptedStore>,
     app: &GitHubAppInstallMaterial,
-    agent: &str,
+    fonso: ForFonso<'_>,
     installation_id: u64,
     deadline: Instant,
 ) -> Result<(), &'static str> {
@@ -798,7 +808,16 @@ async fn record_app_identity(
             app.slug, app.slug
         ),
     };
-    record_entorhinal_identity(outbound, store, agent, app_id, &identity, deadline).await
+    record_entorhinal_identity(
+        outbound,
+        store,
+        fonso.agent,
+        app_id,
+        &identity,
+        fonso.only_if_missing,
+        deadline,
+    )
+    .await
 }
 
 async fn app_store_task<T: Send + 'static>(

@@ -5,7 +5,7 @@
 //! DigitalOcean needs an explicit fragment-capture listener.
 
 use credentials_core::oauth::OAuthCredential;
-use credentials_core::oauth_login::{generate_pkce, generate_state, Callback};
+use credentials_core::oauth_login::{generate_pkce, generate_state, Callback, LoginTokens};
 use credentials_core::record::VaultRecord;
 use credentials_core::refresh_adapters::{cursor, devin, digitalocean, snowflake};
 use credentials_core::ReqwestTransport;
@@ -26,6 +26,32 @@ impl SpecialLogin {
         } else {
             "stored"
         }
+    }
+}
+
+fn build_login(
+    id: String,
+    replace: bool,
+    tokens: LoginTokens,
+    adapter: &str,
+    token_url: String,
+    client_id: Option<&str>,
+    scopes: &[&str],
+) -> SpecialLogin {
+    let oauth = OAuthCredential {
+        access_token: tokens.access_token.clone().into(),
+        refresh_token: tokens.refresh_token.into(),
+        expires_at_ms: tokens.expires_at_ms,
+        token_url,
+        client_id: client_id.map(str::to_owned),
+        client_secret: None,
+        service_resource: None,
+        scopes: scopes.iter().map(|&scope| scope.to_owned()).collect(),
+    };
+    SpecialLogin {
+        id,
+        record: VaultRecord::new_oauth("login", adapter, oauth, tokens.access_token.into_bytes()),
+        replace,
     }
 }
 
@@ -85,7 +111,8 @@ fn run_cursor(
             cursor::DEFAULT_ID
         )));
     }
-    preflight(&id, has_flag(args, "--replace") || selected_replace)?;
+    let replace = has_flag(args, "--replace") || selected_replace;
+    preflight(&id, replace)?;
     let pkce = generate_pkce().map_err(|e| CliError::Io(format!("csprng: {e}")))?;
     let start = cursor::start_login(&pkce)
         .map_err(|e| CliError::Io(format!("building Cursor login URL: {e}")))?;
@@ -96,34 +123,24 @@ fn run_cursor(
         Some("the Cursor account"),
     )?;
     println!("Waiting for browser sign-in…");
-    let poller = cursor::ReqwestCursorPollTransport::new()
-        .map_err(|e| CliError::Io(format!("starting Cursor login poll: {e}")))?;
+    let poller = ReqwestTransport::new().map_err(|_| {
+        CliError::Io("starting Cursor login poll: Cursor login poll transport failed".into())
+    })?;
     let tokens = block_on(cursor::run_cursor_login(
         &poller,
         &start.uuid,
         &start.verifier,
     ))
     .map_err(|e| CliError::Io(e.to_string()))?;
-    let oauth = OAuthCredential {
-        access_token: tokens.access_token.clone().into(),
-        refresh_token: tokens.refresh_token.into(),
-        expires_at_ms: tokens.expires_at_ms,
-        token_url: cursor::TOKEN_URL.to_string(),
-        client_id: None,
-        client_secret: None,
-        service_resource: None,
-        scopes: Vec::new(),
-    };
-    Ok(SpecialLogin {
+    Ok(build_login(
         id,
-        record: VaultRecord::new_oauth(
-            "login",
-            cursor::ADAPTER_NAME,
-            oauth,
-            tokens.access_token.into_bytes(),
-        ),
-        replace: has_flag(args, "--replace") || selected_replace,
-    })
+        replace,
+        tokens,
+        cursor::ADAPTER_NAME,
+        cursor::TOKEN_URL.to_string(),
+        None,
+        &[],
+    ))
 }
 
 fn run_devin(
@@ -142,7 +159,8 @@ fn run_devin(
             devin::DEFAULT_ID
         )));
     }
-    preflight(&id, has_flag(args, "--replace") || selected_replace)?;
+    let replace = has_flag(args, "--replace") || selected_replace;
+    preflight(&id, replace)?;
     let pkce = generate_pkce().map_err(|e| CliError::Io(format!("csprng: {e}")))?;
     let state = generate_state().map_err(|e| CliError::Io(format!("csprng: {e}")))?;
     let authorize_url = devin::authorize_url(devin::LOGIN_REDIRECT_URI, &state, &pkce.challenge)
@@ -171,26 +189,15 @@ fn run_devin(
         chrono::Utc::now().timestamp_millis(),
     ))
     .map_err(|e| CliError::Io(e.to_string()))?;
-    let oauth = OAuthCredential {
-        access_token: tokens.access_token.clone().into(),
-        refresh_token: tokens.refresh_token.into(),
-        expires_at_ms: tokens.expires_at_ms,
-        token_url: devin::TOKEN_URL.to_string(),
-        client_id: None,
-        client_secret: None,
-        service_resource: None,
-        scopes: Vec::new(),
-    };
-    Ok(SpecialLogin {
+    Ok(build_login(
         id,
-        record: VaultRecord::new_oauth(
-            "login",
-            devin::ADAPTER_NAME,
-            oauth,
-            tokens.access_token.into_bytes(),
-        ),
-        replace: has_flag(args, "--replace") || selected_replace,
-    })
+        replace,
+        tokens,
+        devin::ADAPTER_NAME,
+        devin::TOKEN_URL.to_string(),
+        None,
+        &[],
+    ))
 }
 
 fn run_snowflake(
@@ -224,7 +231,8 @@ fn run_snowflake(
         .unwrap_or_else(|| default_id.clone());
     snowflake::validate_credential_id(&account, &id).map_err(account_usage)?;
 
-    preflight(&id, has_flag(args, "--replace") || selected_replace)?;
+    let replace = has_flag(args, "--replace") || selected_replace;
+    preflight(&id, replace)?;
 
     // Snowflake requires the actual callback port in the authorize URL. Reserve it
     // before opening the browser, then keep the listener alive through the redirect.
@@ -269,26 +277,15 @@ fn run_snowflake(
         chrono::Utc::now().timestamp_millis(),
     ))
     .map_err(|e| CliError::Io(e.to_string()))?;
-    let oauth = OAuthCredential {
-        access_token: tokens.access_token.clone().into(),
-        refresh_token: tokens.refresh_token.into(),
-        expires_at_ms: tokens.expires_at_ms,
-        token_url,
-        client_id: Some(snowflake::CLIENT_ID.to_string()),
-        client_secret: None,
-        service_resource: None,
-        scopes: Vec::new(),
-    };
-    Ok(SpecialLogin {
+    Ok(build_login(
         id,
-        record: VaultRecord::new_oauth(
-            "login",
-            snowflake::ADAPTER_NAME,
-            oauth,
-            tokens.access_token.into_bytes(),
-        ),
-        replace: has_flag(args, "--replace") || selected_replace,
-    })
+        replace,
+        tokens,
+        snowflake::ADAPTER_NAME,
+        token_url,
+        Some(snowflake::CLIENT_ID),
+        &[],
+    ))
 }
 
 fn run_digitalocean(
@@ -307,7 +304,8 @@ fn run_digitalocean(
             digitalocean::DEFAULT_ID
         )));
     }
-    preflight(&id, has_flag(args, "--replace") || selected_replace)?;
+    let replace = has_flag(args, "--replace") || selected_replace;
+    preflight(&id, replace)?;
     let approve_on = location.map_or_else(|| browser_login::approve_on(args), Ok)?;
     let state = generate_state().map_err(|e| CliError::Io(format!("csprng: {e}")))?;
     let authorize_url = digitalocean::authorize_url(&state);
@@ -331,29 +329,15 @@ fn run_digitalocean(
         "After approving DigitalOcean, copy the full callback URL (including the #fragment) and paste it here:",
         &state,
     ))?;
-    let oauth = OAuthCredential {
-        access_token: tokens.access_token.clone().into(),
-        refresh_token: tokens.refresh_token.into(),
-        expires_at_ms: tokens.expires_at_ms,
-        token_url: digitalocean::AUTHORIZE_URL.to_string(),
-        client_id: Some(digitalocean::CLIENT_ID.to_string()),
-        client_secret: None,
-        service_resource: None,
-        scopes: digitalocean::SCOPES
-            .iter()
-            .map(|scope| (*scope).to_string())
-            .collect(),
-    };
-    Ok(SpecialLogin {
+    Ok(build_login(
         id,
-        record: VaultRecord::new_oauth(
-            "login",
-            digitalocean::ADAPTER_NAME,
-            oauth,
-            tokens.access_token.into_bytes(),
-        ),
-        replace: has_flag(args, "--replace") || selected_replace,
-    })
+        replace,
+        tokens,
+        digitalocean::ADAPTER_NAME,
+        digitalocean::AUTHORIZE_URL.to_string(),
+        Some(digitalocean::CLIENT_ID),
+        digitalocean::SCOPES,
+    ))
 }
 
 fn open_and_read_callback(
@@ -390,6 +374,66 @@ fn block_on<F: std::future::Future>(future: F) -> F::Output {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn special_login_records_keep_the_provider_fields_and_token_payload() {
+        let snowflake_url = snowflake::token_url("org-account").unwrap();
+        let cases = [
+            (cursor::ADAPTER_NAME, cursor::TOKEN_URL, None, &[][..]),
+            (devin::ADAPTER_NAME, devin::TOKEN_URL, None, &[][..]),
+            (
+                snowflake::ADAPTER_NAME,
+                snowflake_url.as_str(),
+                Some(snowflake::CLIENT_ID),
+                &[][..],
+            ),
+            (
+                digitalocean::ADAPTER_NAME,
+                digitalocean::AUTHORIZE_URL,
+                Some(digitalocean::CLIENT_ID),
+                digitalocean::SCOPES,
+            ),
+        ];
+        for (adapter, url, client_id, scopes) in cases {
+            let id = format!("oauth:{adapter}:fixture");
+            let tokens = LoginTokens {
+                access_token: "fixture-access".into(),
+                refresh_token: "fixture-refresh".into(),
+                expires_at_ms: Some(1234),
+                id_token: None,
+                account: None,
+                organization: None,
+                scope: Default::default(),
+            };
+            let login = build_login(
+                id.clone(),
+                true,
+                tokens,
+                adapter,
+                url.into(),
+                client_id,
+                scopes,
+            );
+            let expected = VaultRecord::new_oauth(
+                "login",
+                adapter,
+                OAuthCredential {
+                    access_token: "fixture-access".into(),
+                    refresh_token: "fixture-refresh".into(),
+                    expires_at_ms: Some(1234),
+                    token_url: url.into(),
+                    client_id: client_id.map(String::from),
+                    client_secret: None,
+                    service_resource: None,
+                    scopes: scopes.iter().copied().map(String::from).collect(),
+                },
+                b"fixture-access".to_vec(),
+            );
+            assert_eq!(login.record, expected, "{adapter}");
+            assert_eq!(login.id, id);
+            assert!(login.replace);
+        }
+    }
 
     #[test]
     fn special_login_replacement_receipt_says_replaced() {

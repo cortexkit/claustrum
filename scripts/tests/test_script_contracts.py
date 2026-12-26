@@ -1985,12 +1985,11 @@ printf '{"packages":[{"name":"other","version":"9.9.9"},{"name":"credentials-mod
         self.assertIn('./scripts/train-push.sh <train-name>', post)
         self.assertIn('reuse', post)
 
-    def test_contributor_docs_match_enabled_windows_offline_bun_cache(self):
+    def test_contributor_docs_require_windows_offline_bun_cache(self):
         document = ' '.join(text('CONTRIBUTING.md').split())
         self.assertIn('Windows Bun install/build/typecheck and package tests run in both GitHub CI and the full gate', document)
-        self.assertIn('WINDOWS_MOTOR_HAS_OFFLINE_BUN_CACHE=0', document)
         self.assertIn('--frozen-lockfile --offline', document)
-        self.assertNotIn('not yet available', document)
+        self.assertIn('Missing required tools or cache entries fail the offline job rather than fetching.', document)
 
     def test_operator_docs_require_workspace_core_floor(self):
         version = workspace_core_version()

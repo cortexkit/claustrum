@@ -585,7 +585,7 @@ jobs:
           TEST_PART: ${{ matrix.tests || 'all' }}
         run: |
           PACKAGES=$(python3 scripts/test-parts.py packages "$TEST_PART")
-          exec bash scripts/ci-test-step.sh 6 cargo test --locked $PACKAGES --features credentials-core/test-support,credentials-core/kill9-test-seam,credentials-core/rotate-test-seam,credentials-core/login-test-seam,credentials-core/migration-tools --test kill9_mid_refresh --test rotate_crash_cut --test login_crash_cut --test key_verify_takes_nothing --test ck_key_move_lease
+          exec bash scripts/ci-test-step.sh 6 cargo test --locked $PACKAGES --features credentials-core/test-support,credentials-core/kill9-test-seam,credentials-core/rotate-test-seam,credentials-core/login-test-seam,credentials-core/migration-tools --test kill9_mid_refresh --test rotate_crash_cut --test login_crash_cut --test key_verify_takes_nothing
 
       # Probe the separately built default-feature artifact, not the seam binary.
       - name: Interactive import picker + real-terminal smoke

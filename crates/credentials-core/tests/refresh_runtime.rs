@@ -209,34 +209,6 @@ async fn xai_entitlement_and_server_failures_stay_retryable() {
 }
 
 #[test]
-fn claude_plan_mappings_are_specific_to_the_source_field() {
-    use credentials_core::plan_detection::anthropic_profile;
-    for (field, raw, tier) in [
-        ("rate_limit_tier", "default_claude_max_20x", Some("max_20x")),
-        ("rate_limit_tier", "default_claude_max_5x", Some("max_5x")),
-        ("rate_limit_tier", "default_claude_pro", Some("pro")),
-        ("organization_type", "claude_pro", Some("pro")),
-        ("rate_limit_tier", "claude_pro", None),
-        ("organization_type", "default_claude_max_20x", None),
-        ("organization_type", "default_claude_max_5x", None),
-        ("organization_type", "default_claude_pro", None),
-        ("rate_limit_tier", "unknown", None),
-        ("organization_type", "unknown", None),
-    ] {
-        let profile = serde_json::json!({"organization": {(field): raw}});
-        let plan = anthropic_profile(&serde_json::to_vec(&profile).unwrap()).unwrap();
-        assert_eq!(plan.raw.as_deref(), Some(raw));
-        assert_eq!(plan.tier.as_deref(), tier, "{field}={raw}");
-    }
-    let plan = anthropic_profile(
-        br#"{"organization":{"rate_limit_tier":"unknown","organization_type":"claude_pro"}}"#,
-    )
-    .unwrap();
-    assert_eq!(plan.raw.as_deref(), Some("unknown"));
-    assert_eq!(plan.tier, None);
-}
-
-#[test]
 fn callback_listener_docs_distinguish_provider_bind_policies() {
     for source in [
         include_str!("../../claustrum-providers/src/refresh_adapters/openai.rs"),

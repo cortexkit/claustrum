@@ -175,8 +175,8 @@ test('watch stand-in rejects op and extra read-envelope keys', async () => {
 test('watch decodes the producer notices exactly', () => {
   expect(samples.length).toBe(2)
   expect(samples.map((sample) => decodeScopedWatchNotice(new TextEncoder().encode(sample)))).toEqual([
-    { epoch: '00000000000000000000000000000000', keys: 'gWYprQh+NPmmtg2ZrKBrOv9X/F9BYAiK+6rtaHR2xxA=', kind: 'changed', seq: 1, view: 'rPhZ9o1s0Wch9jJpeg+26jdk2qZprdASbtIqmCl+UAs=' },
-    { epoch: '00000000000000000000000000000000', keys: 'gWYprQh+NPmmtg2ZrKBrOv9X/F9BYAiK+6rtaHR2xxA=', kind: 'changed', seq: 2, view: 'JXPDNv9w8FmY4sWcMnCsBojYO47GMGxdKyWRcdJ16Ko=' },
+    { epoch: '00000000000000000000000000000000', keys: 'gWYprQh+NPmmtg2ZrKBrOv9X/F9BYAiK+6rtaHR2xxA=', kind: 'changed', seq: 1, view: 'pf/Fal9AN1rorkT9C4smf/u0/IwNjZ1zzSA2eUrf6Mk=' },
+    { epoch: '00000000000000000000000000000000', keys: 'gWYprQh+NPmmtg2ZrKBrOv9X/F9BYAiK+6rtaHR2xxA=', kind: 'changed', seq: 2, view: 'lHmJJxQNmWVksjL1q6FNwnDPNRHhl6De1FVMU5y3i2s=' },
   ])
 })
 

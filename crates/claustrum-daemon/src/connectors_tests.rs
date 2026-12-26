@@ -1446,7 +1446,10 @@ mod connectors_contract {
                 | federation::ingress::OP_SECRET_SSH_SIGN
                 | federation::ingress::OP_SECRET_REQUEST_FLOW_APPROVAL
                 | federation::ingress::OP_SECRET_REVOKE_FLOW_GRANTS
-                | federation::ingress::OP_SECRET_GRANT_STATES => None,
+                | federation::ingress::OP_SECRET_GRANT_STATES
+                | federation::ingress::OP_LOGIN_MOVE_READY
+                | federation::ingress::OP_LOGIN_MOVE_TAKE
+                | federation::ingress::OP_LOGIN_MOVE_CANCEL => None,
                 // Fleet admission uses the attested caller and method, not a grant selector.
                 name if crate::fleet_ops::OPS.contains(&name) => None,
                 // The fleet record guard and signing operations admit only Connected

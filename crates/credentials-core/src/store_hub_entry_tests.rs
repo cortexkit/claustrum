@@ -136,8 +136,10 @@ fn hub_member_applies_restores_and_ends_atomically_with_stored_generation() {
         .unwrap();
     let meta = store.meta(VAULT_TRANSFER_ID).unwrap();
     let moved_from_here = std::collections::BTreeMap::new();
+    let earlier_homes = std::collections::BTreeMap::new();
     let mut apply = HubLoginApply {
         moved_from_here: &moved_from_here,
+        earlier_homes: &earlier_homes,
         home_member: HOME,
         recipient_member: PEER,
         pairing_id: "pair",

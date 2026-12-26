@@ -14,8 +14,8 @@ use credentials_core::{
         RemoteHomeState, RemoteWatchApplyMode, RemoteWatchRow, VaultSharingMember,
         VAULT_TRANSFER_ID,
     },
-    key::MasterKey,
     kem,
+    key::MasterKey,
     oauth::OAuthCredential,
     record::{CredentialKind, RecordIdentity, VaultRecord},
     refresh_adapters::{
@@ -201,7 +201,7 @@ impl Net {
             SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
         ));
         let net = Self {
-            root: root,
+            root,
             provider: Arc::new(Mutex::new(Provider {
                 current: "refresh-0".into(),
                 lifetime_ms: HOUR_MS,
@@ -481,7 +481,8 @@ impl Net {
         for vault in vaults {
             let answers = self.answers(&vault.member);
             let own_box = box_of(&vault.member);
-            let pairs = Arc::new(decode_snapshot(&answers("callosum.paired_devices_read")).unwrap());
+            let pairs =
+                Arc::new(decode_snapshot(&answers("callosum.paired_devices_read")).unwrap());
             let bindings = self.bindings(&vault.member);
             let client = Arc::new(hub.client(&own_box));
             let (bindings, bindings_seen) = tokio::sync::watch::channel(Some(bindings));
@@ -644,7 +645,10 @@ async fn a_login_goes_there_and_back_and_programs_on_both_sides_get_tokens_all_t
         // The new home renews now, and both sides get the token it got.
         to.engine.get(ID, None, true).await.unwrap();
         let token = to.read().await.unwrap();
-        assert_eq!(token, format!("access-{}", net.provider.lock().unwrap().exchanges));
+        assert_eq!(
+            token,
+            format!("access-{}", net.provider.lock().unwrap().exchanges)
+        );
         from.read().await.unwrap();
         assert!(matches!(from.store().get(ID), Err(StoreOpError::NotFound)));
         net.assert_login_alive();
@@ -840,9 +844,8 @@ async fn a_move_counts_as_unsent_only_after_a_refusal_that_proves_it() {
 async fn the_command_says_what_is_missing_before_the_login_leaves() {
     let net = Net::with_login(&['a', 'b']);
     let (a, b) = (net.vault('a'), net.vault('b'));
-    let refused = async |id: &str, to: &str| {
-        code(a.moves.prepare(id, to, budget()).await.unwrap_err())
-    };
+    let refused =
+        async |id: &str, to: &str| code(a.moves.prepare(id, to, budget()).await.unwrap_err());
     assert_eq!(refused(ID, &member('c')).await, "member_not_paired");
     assert_eq!(refused(ID, "studio").await, "invalid_params");
     assert_eq!(refused(ID, &a.member).await, "invalid_params");
@@ -869,7 +872,9 @@ async fn the_command_says_what_is_missing_before_the_login_leaves() {
     assert_eq!(refused(ID, &b.member).await, "home_unreachable");
 
     // The other computer doesn't share back.
-    b.store().set_login_sharing_audited(false, "operator").unwrap();
+    b.store()
+        .set_login_sharing_audited(false, "operator")
+        .unwrap();
     assert_eq!(refused(ID, &b.member).await, "login_move_sharing_off");
     assert!(a.store().open_login_moves().unwrap().is_empty());
     assert_eq!(net.count(OP_LOGIN_MOVE_TAKE), 0);
@@ -898,9 +903,16 @@ async fn the_new_home_answers_only_a_paired_vault_with_the_permission_for_transf
     b.store().reconcile_vault_sharing_audited(&[]).unwrap();
     for (method, params) in all {
         let answer = serve(&b, &a.member, method, params).await;
-        assert_eq!(answer["error"]["code"], "not_found", "{method}: no permission");
+        assert_eq!(
+            answer["error"]["code"], "not_found",
+            "{method}: no permission"
+        );
     }
-    assert!(b.store().incoming_login_move(&a.member, &plan.move_id).unwrap().is_none());
+    assert!(b
+        .store()
+        .incoming_login_move(&a.member, &plan.move_id)
+        .unwrap()
+        .is_none());
     assert!(b.store().get(ID).is_err());
 }
 
@@ -913,7 +925,10 @@ async fn a_delivery_is_opened_only_for_the_two_vaults_it_names() {
     net.fail_next(OP_LOGIN_MOVE_TAKE, [Fault::LoseCall]);
     a.moves.attempt(&plan.move_id, budget()).await;
     let sent = net.last_params(OP_LOGIN_MOVE_TAKE);
-    assert!(!sent.to_string().contains("refresh-0"), "the login is sealed");
+    assert!(
+        !sent.to_string().contains("refresh-0"),
+        "the login is sealed"
+    );
 
     let refused = async |vault: &Vault, from: &str, params: &Value| {
         serve(vault, from, OP_LOGIN_MOVE_TAKE, params).await["error"]["code"].clone()
@@ -925,7 +940,10 @@ async fn a_delivery_is_opened_only_for_the_two_vaults_it_names() {
     aad["move_id"] = json!("f".repeat(32));
     let mut changed = sent.clone();
     changed["aad"] = json!(aad.to_string());
-    assert_eq!(refused(&b, &a.member, &changed).await, "remote_seal_invalid");
+    assert_eq!(
+        refused(&b, &a.member, &changed).await,
+        "remote_seal_invalid"
+    );
     let malformed = serve(&b, &a.member, OP_LOGIN_MOVE_TAKE, &json!({ "enc": "!" })).await;
     assert_eq!(malformed["code"], "invalid_params");
     let answer = serve(&b, &a.member, OP_LOGIN_MOVE_TAKE, &sent).await;
@@ -968,8 +986,17 @@ async fn readers_are_told_to_wait_once_the_last_token_has_ended() {
     a.read().await.unwrap();
     b.read().await.unwrap();
     assert_eq!(c.read().await.unwrap_err(), "credential_moving");
-    let state = c.store().remote_record(ID).unwrap().unwrap().last_home_state;
-    assert_eq!(state, RemoteHomeState::Active, "nothing is wrong with the login");
+    let state = c
+        .store()
+        .remote_record(ID)
+        .unwrap()
+        .unwrap()
+        .last_home_state;
+    assert_eq!(
+        state,
+        RemoteHomeState::Active,
+        "nothing is wrong with the login"
+    );
     net.assert_login_alive();
 }
 
@@ -992,7 +1019,11 @@ async fn a_new_sign_in_on_the_old_home_ends_the_move_there() {
         a.moves.attempt(&plan.move_id, budget()).await,
         LoginMoveProgress::Replaced
     );
-    assert_eq!(net.count(OP_LOGIN_MOVE_TAKE), 1, "the old login isn't sent again");
+    assert_eq!(
+        net.count(OP_LOGIN_MOVE_TAKE),
+        1,
+        "the old login isn't sent again"
+    );
     let kept = a.store().get(ID).unwrap().oauth.unwrap();
     assert_eq!(kept.refresh_token.expose(), "another-grant");
 }

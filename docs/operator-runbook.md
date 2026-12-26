@@ -3426,6 +3426,42 @@ on the connected hub can be left in place. Seeing the same hub id again, or
 connecting through an older ck-bus that does not report a hub id, does not queue
 a re-seed.
 
+#### Let another computer renew a sign-in
+
+Each sign-in is renewed by one computer, and the others get short-lived access from it.
+Before that computer goes away for a while, for example for a repair, let another one renew
+its sign-ins:
+
+```sh
+ck auth move --all --to "Mac Studio"      # or --id <id> for one of them
+```
+
+Run it on the computer that renews them now. To move them back, run it on the other one.
+Nothing needs signing in again, and programs on both computers go on.
+
+It needs both computers on, connected in Connected Devices, and sharing their sign-ins with
+each other. The command says what is missing. If programs read a sign-in with a
+[handle](#capability-handles), it lists the handles and stops. `--drop-handles` goes on and
+ends them. Grants stay on each computer as they are.
+
+If the other computer doesn't answer in the middle, the vault keeps trying, also after a
+restart. `ck auth status` names the sign-in and says why it waits (`moving` with `--json`).
+Until it has arrived, this computer serves the access it still has, then `credential_moving`.
+
+```sh
+ck auth move --cancel --id <id>
+```
+
+stops a move that hasn't arrived. Once something was sent, only the other computer knows
+whether it has the sign-in, so the command needs its answer. If that computer never comes
+back, sign in again here with `ck auth login --provider <provider> --id <id> --replace`. That
+is a new sign-in, which the other computer can't disturb.
+
+**A backup from before a move** still has the old sign-in. As soon as the restored vault
+reads the other computer's list, it turns that sign-in into a copy. If it renews first, the
+provider may end the sign-in on both. So before you restore such a backup, stop the vault on
+the computer that has the sign-ins now, or be ready to sign in again.
+
 #### Pause syncing saved keys and secrets
 
 Saved keys and secrets sync between your paired computers by default. Sync needs member

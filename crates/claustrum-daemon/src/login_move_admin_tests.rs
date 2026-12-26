@@ -2,7 +2,9 @@
 //! vault and back.
 
 use super::*;
-use crate::federation::login_move::tests::{login, member, serve, Fault, Net, StubAdapter, Vault, ID};
+use crate::federation::login_move::tests::{
+    login, member, serve, Fault, Net, StubAdapter, Vault, ID,
+};
 use crate::operator_confirmation::{confirmed, refused as declined, StandIn};
 use crate::operator_op_tests::Rig;
 use credentials_core::audit::{AuditCtx, AuditOp};
@@ -128,7 +130,10 @@ fn the_question_stays_readable_with_long_and_missing_names() {
         question("oauth:claude-work", None),
         "Let another computer renew the sign-in claude-work from now on?"
     );
-    let long = question(&format!("oauth:{}", "x".repeat(400)), Some(&"n".repeat(400)));
+    let long = question(
+        &format!("oauth:{}", "x".repeat(400)),
+        Some(&"n".repeat(400)),
+    );
     crate::operator_admission::assert_portable_summary(&long);
     assert!(long.ends_with(" from now on?"));
 }
@@ -144,7 +149,10 @@ async fn an_impossible_move_is_refused_before_the_question() {
     let code = async |op: Value| ask(&rig, op).await["error"]["code"].clone();
 
     assert_eq!(code(move_to("Tower")).await, "computer_not_found");
-    net.names.lock().unwrap().insert(member('c'), "MAC STUDIO".into());
+    net.names
+        .lock()
+        .unwrap()
+        .insert(member('c'), "MAC STUDIO".into());
     assert_eq!(code(move_to("Mac Studio")).await, "computer_name_ambiguous");
     let off = (member('a'), member('b'));
     net.switched_off.lock().unwrap().push(off);
@@ -164,7 +172,10 @@ async fn an_impossible_move_is_refused_before_the_question() {
         .put_handle_hash(&handle.hash, ID, AuditCtx::admin(AuditOp::MintHandle))
         .unwrap();
     let asked_before = net.count(READY);
-    assert_eq!(code(move_to(&member('b'))).await, "login_move_handles_exist");
+    assert_eq!(
+        code(move_to(&member('b'))).await,
+        "login_move_handles_exist"
+    );
     assert_eq!(net.count(READY), asked_before);
 
     assert!(asked.requests.lock().unwrap().is_empty());
@@ -277,7 +288,12 @@ async fn call_samples() -> Vec<Value> {
 
     let net = Net::with_login(&['a', 'b']);
     let b = net.vault('b');
-    add("ready", READY, &ready, serve(&b, &from, READY, &ready).await);
+    add(
+        "ready",
+        READY,
+        &ready,
+        serve(&b, &from, READY, &ready).await,
+    );
     let stranger = serve(&b, &member('c'), READY, &ready).await;
     add("ready_not_paired_or_not_shared", READY, &ready, stranger);
     let unknown = json!({ "credential_id": ID, "refresh_adapter": "newer" });
@@ -304,7 +320,12 @@ async fn call_samples() -> Vec<Value> {
     let reply = serve(&b, &from, TAKE, &damaged).await;
     add("take_not_for_this_vault", TAKE, &damaged, reply);
     add("take", TAKE, &take, serve(&b, &from, TAKE, &take).await);
-    add("take_again", TAKE, &take, serve(&b, &from, TAKE, &take).await);
+    add(
+        "take_again",
+        TAKE,
+        &take,
+        serve(&b, &from, TAKE, &take).await,
+    );
     let stop = json!({ "move_id": aad["move_id"] });
     let reply = serve(&b, &from, CANCEL, &stop).await;
     add("cancel_too_late", CANCEL, &stop, reply);
@@ -341,7 +362,12 @@ async fn call_samples() -> Vec<Value> {
     let take = net.last_params(TAKE);
     let aad: Value = serde_json::from_str(take["aad"].as_str().unwrap()).unwrap();
     let stop = json!({ "move_id": aad["move_id"] });
-    add("cancel", CANCEL, &stop, serve(&b, &from, CANCEL, &stop).await);
+    add(
+        "cancel",
+        CANCEL,
+        &stop,
+        serve(&b, &from, CANCEL, &stop).await,
+    );
     let reply = serve(&b, &from, TAKE, &take).await;
     add("take_after_cancel", TAKE, &take, reply);
     b.store().reconcile_vault_sharing_audited(&[]).unwrap();
@@ -370,7 +396,10 @@ async fn operator_samples() -> (Vec<Value>, Value, Value) {
     run("older_vault", move_to("Mac Studio")).await;
     net.fail_next(READY, [Fault::Refuse("fed_partition")]);
     run("computer_away", move_to("Mac Studio")).await;
-    asked.set_reply(Ok(declined("operator_declined", json!({"reason":"person"}))));
+    asked.set_reply(Ok(declined(
+        "operator_declined",
+        json!({"reason":"person"}),
+    )));
     run("declined", move_to("Mac Studio")).await;
     asked.set_reply(Ok(confirmed()));
     net.fail_next(TAKE, [Fault::LoseCall]);

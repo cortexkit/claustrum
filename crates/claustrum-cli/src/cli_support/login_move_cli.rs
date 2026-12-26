@@ -75,9 +75,8 @@ fn refusal(message: &str) -> Option<(&str, &str, Option<&str>)> {
         None => (message, None),
     };
     let (code, class) = head.split_once('/')?;
-    let word = |part: &str| {
-        !part.is_empty() && part.bytes().all(|b| b.is_ascii_lowercase() || b == b'_')
-    };
+    let word =
+        |part: &str| !part.is_empty() && part.bytes().all(|b| b.is_ascii_lowercase() || b == b'_');
     (word(code) && word(class)).then_some((code, class, text))
 }
 
@@ -193,7 +192,10 @@ pub fn cmd_move(global: &GlobalArgs, args: &[String]) -> Result<(), CliError> {
     if as_json {
         println!("{}", json!({ "v": 1, "moves": answers }));
     } else if answers.is_empty() {
-        println!("no sign-in to {}", if to.is_some() { "move" } else { "stop" });
+        println!(
+            "no sign-in to {}",
+            if to.is_some() { "move" } else { "stop" }
+        );
     }
     if refused {
         return Err(CliError::Reported(ExitCode::FAILURE));
@@ -202,8 +204,8 @@ pub fn cmd_move(global: &GlobalArgs, args: &[String]) -> Result<(), CliError> {
 }
 
 fn print_handles(global: &GlobalArgs, id: &str) {
-    for (hash, minted) in other_live_handles_read_only(&store_path(global), id, "")
-        .unwrap_or_default()
+    for (hash, minted) in
+        other_live_handles_read_only(&store_path(global), id, "").unwrap_or_default()
     {
         eprintln!("  handle {hash}, made {}", format_ts_ms(minted));
     }

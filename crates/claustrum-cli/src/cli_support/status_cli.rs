@@ -574,7 +574,10 @@ pub(super) fn cmd_status(global: &GlobalArgs, args: &[String]) -> Result<(), Cli
             fleet_recovery_key_conflict,
             fleet_recovery_key_known: result["fleet_recovery_key_known"].as_bool() == Some(true),
             catalog_copy,
-            moving: leaving.iter().map(super::login_move_cli::status_json).collect(),
+            moving: leaving
+                .iter()
+                .map(super::login_move_cli::status_json)
+                .collect(),
         };
         let json = serde_json::to_string(&report)
             .map_err(|error| CliError::Io(format!("could not serialize status: {error}")))?;

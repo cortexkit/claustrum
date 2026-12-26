@@ -20,6 +20,7 @@ crates/claustrum-daemon/src/federation/hub_recovery_key_tests.rs ck-vault-hub/re
 crates/claustrum-daemon/src/federation/ingress.rs cortexkit/claustrum/remote-token/v1 cortexkit/claustrum/remote-token/v1
 crates/claustrum-daemon/src/federation/ingress.rs cortexkit/claustrum/secret-release/v1 cortexkit/claustrum/secret-release/v1
 crates/claustrum-daemon/src/federation/ingress.rs cortexkit/claustrum/ssh-sign-release/v1 cortexkit/claustrum/ssh-sign-release/v1
+crates/claustrum-daemon/src/federation/login_move.rs cortexkit/claustrum/login-move/v1 cortexkit/claustrum/login-move/v1
 crates/claustrum-daemon/src/federation/transfer.rs cortexkit/claustrum/transfer/v1 cortexkit/claustrum/transfer/v1
 crates/claustrum-daemon/src/policy_token_tests.rs ck-agent-policy/v1\0 ck-agent-policy/v1\0
 crates/claustrum-daemon/src/read_surface.rs ck-fleet-record/v1\n ck-fleet-record/v1\n

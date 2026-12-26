@@ -101,9 +101,7 @@ fn malformed(_: impl std::fmt::Display) -> Refusal {
 fn map_move_error(error: StoreOpError) -> Refusal {
     match error {
         StoreOpError::LoginMove(refusal) => Refusal::Local(refusal.code(), "permanent"),
-        StoreOpError::CredentialIdIsLocal => {
-            Refusal::Local("credential_id_is_local", "permanent")
-        }
+        StoreOpError::CredentialIdIsLocal => Refusal::Local("credential_id_is_local", "permanent"),
         _ => STORE_ERROR,
     }
 }
@@ -220,9 +218,7 @@ impl HomeVault {
             Err(_) => return Err(STORE_ERROR),
         };
         let sender_key = self.peer_key(member, budget).await?;
-        if aad.sender != member
-            || aad.receiver != own.self_id
-            || aad.recipient_key_id != own.key_id
+        if aad.sender != member || aad.receiver != own.self_id || aad.recipient_key_id != own.key_id
         {
             return Err(SEAL_INVALID);
         }
@@ -238,7 +234,7 @@ impl HomeVault {
             .map_err(|_| SEAL_INVALID)?,
         );
         let unusable = || map_move_error(StoreOpError::LoginMove(LoginMoveRefusal::BodyInvalid));
-        let body: LoginMoveBody = 
+        let body: LoginMoveBody =
             serde_json::from_slice(plaintext.expose()).map_err(|_| unusable())?;
         if body.v != LOGIN_MOVE_BODY_VERSION {
             return Err(unusable());
@@ -324,7 +320,10 @@ enum Reply {
     Answer(Value),
     /// The other vault, or Connected Devices for it, refused. A refusal from the other
     /// vault is about this very call; an earlier delivery may still be on its way.
-    Refused { code: String, class: &'static str },
+    Refused {
+        code: String,
+        class: &'static str,
+    },
     NoAnswer,
 }
 
@@ -349,12 +348,7 @@ fn classify(reply: Result<Value, OutboundError>) -> Reply {
     match reply {
         Ok(body) => {
             let error = body.get("error").filter(|error| error.is_object());
-            let code = |value: &Value| {
-                value
-                    .get("code")
-                    .and_then(Value::as_str)
-                    .map(str::to_owned)
-            };
+            let code = |value: &Value| value.get("code").and_then(Value::as_str).map(str::to_owned);
             match (error, code(&body)) {
                 (Some(error), _) => refused(
                     &code(error).unwrap_or_default(),
@@ -640,9 +634,8 @@ impl LoginMoves {
             recipient_key_id: peer.key_id.clone(),
         })
         .map_err(|_| "store_error".to_owned())?;
-        let plaintext = Secret::new(
-            serde_json::to_vec(&body).map_err(|_| "store_error".to_owned())?,
-        );
+        let plaintext =
+            Secret::new(serde_json::to_vec(&body).map_err(|_| "store_error".to_owned())?);
         drop(body);
         let (enc, ciphertext) = credentials_core::kem::seal_auth(
             own.pem.expose(),
@@ -815,7 +808,6 @@ fn ended(row: &LoginMoveOut) -> Option<LoginMoveProgress> {
         LoginMoveState::Moved | LoginMoveState::Taken => Some(LoginMoveProgress::Moved),
     }
 }
-
 
 #[cfg(test)]
 #[path = "login_move_tests.rs"]

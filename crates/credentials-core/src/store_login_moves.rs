@@ -996,6 +996,35 @@ impl EncryptedStore {
         )
     }
 
+    /// This vault has a copy of a login from a home that gave it to `home` since. Drop it,
+    /// so that the row of `home` takes its place.
+    ///
+    /// The earlier home's own list can't be relied on for that. When the login passes
+    /// through that vault quickly, its list is the same before and after, so it isn't
+    /// sent again, and a copy made in between would point there for good.
+    ///
+    /// The record version grows with each renewal and each move. A list from before the
+    /// login went back to the earlier home therefore has a lower one, and changes nothing.
+    pub(super) fn leave_earlier_home_tx(
+        &self,
+        tx: &rusqlite::Transaction<'_>,
+        home: &str,
+        row: &RemoteWatchRow,
+        earlier: &[String],
+    ) -> rusqlite::Result<()> {
+        let outdated =
+            federation_store::remote_record_conn(tx, &row.credential_id)?.filter(|copy| {
+                copy.source == RemoteRecordSource::HomeWatch
+                    && copy.home_member != home
+                    && earlier.contains(&copy.home_member)
+                    && copy.last_home_version < row.home_version
+            });
+        match outdated {
+            Some(copy) => remove_remote_watch_tx(tx, &self.audit_key, &copy),
+            None => Ok(()),
+        }
+    }
+
     /// Cancel a move that was never sent. False when an attempt was made: then only the
     /// other vault can say whether it has the login.
     pub fn cancel_unsent_login_move_audited(
@@ -1292,7 +1321,9 @@ pub fn leaving_logins_read_only(
     leaving_logins_conn(conn).map_err(store_sql_error)
 }
 
-pub(super) fn leaving_logins_conn(conn: &rusqlite::Connection) -> rusqlite::Result<Vec<LeavingLogin>> {
+pub(super) fn leaving_logins_conn(
+    conn: &rusqlite::Connection,
+) -> rusqlite::Result<Vec<LeavingLogin>> {
     if !has_schema(conn)? {
         return Ok(Vec::new());
     }

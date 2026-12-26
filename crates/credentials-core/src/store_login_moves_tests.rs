@@ -790,6 +790,21 @@ fn the_store_itself_refuses_a_renewal_intent_of_a_leaving_login() {
 
 /// Apply `home`'s list to `store`, naming the moves away from this very vault.
 fn apply_list(store: &EncryptedStore, home: &str, version: u64, moved: Option<MovedFromHere>) {
+    apply_list_after(store, home, version, moved, &[]);
+}
+
+/// The same, naming the other vaults that held the login before.
+fn apply_list_after(
+    store: &EncryptedStore,
+    home: &str,
+    version: u64,
+    moved: Option<MovedFromHere>,
+    earlier: &[&str],
+) {
+    let earlier: BTreeMap<String, Vec<String>> = BTreeMap::from([(
+        ID.into(),
+        earlier.iter().map(|home| (*home).to_owned()).collect(),
+    )]);
     if store.meta(VAULT_TRANSFER_ID).is_err() {
         store
             .create(
@@ -823,6 +838,7 @@ fn apply_list(store: &EncryptedStore, home: &str, version: u64, moved: Option<Mo
                 recipient_key_incarnation: key.incarnation.as_deref().unwrap(),
                 recipient_key_record_version: key.record_version,
                 moved_from_here: &moved,
+                earlier_homes: &earlier,
             },
             HubLoginApplyMode::NewSnapshot {
                 rows: &[row(version)],
@@ -1028,6 +1044,29 @@ fn every_earlier_home_travels_with_the_login() {
     assert!(third.past_homes_of_logins().unwrap().is_empty());
 }
 
+/// A copy leaves an earlier home when the present one lists the login, and goes back with
+/// it. A list from before the way back has a lower version and doesn't turn it round.
+#[test]
+fn a_copy_follows_the_present_home_and_not_a_late_list() {
+    let third = Vault::new(44, THIRD);
+    third.set_login_sharing_audited(true, "test").unwrap();
+    third.copy_from(OLD);
+    let home = || home_of(&third).unwrap();
+    // Without the earlier home named, two vaults claim one id, and the first stays.
+    apply_list(&third, NEW, 2, None);
+    assert_eq!(home(), OLD);
+    apply_list_after(&third, NEW, 2, None, &[OLD]);
+    assert_eq!(home(), NEW);
+    apply_list_after(&third, OLD, 3, None, &[NEW]);
+    assert_eq!(home(), OLD);
+    for late in [2, 3] {
+        apply_list_after(&third, NEW, late, None, &[OLD]);
+        assert_eq!(home(), OLD, "version {late}");
+    }
+    apply_list_after(&third, NEW, 4, None, &[OLD]);
+    assert_eq!(home(), NEW);
+}
+
 /// Tokens that come from outside are another sign-in. Whatever else changes a login, it
 /// stays the same one, or an old store could keep what it gave away.
 #[test]
@@ -1077,7 +1116,9 @@ fn only_other_tokens_from_outside_give_a_sign_in_a_new_name() {
     ];
     let same: [(&str, Change); 9] = [
         ("a renewal", |vault| vault.renew("renewed")),
-        ("the same token stored again", |vault| vault.sign_in("first")),
+        ("the same token stored again", |vault| {
+            vault.sign_in("first")
+        }),
         ("another master key", |vault| {
             vault
                 .store
@@ -1150,7 +1191,11 @@ fn only_other_tokens_from_outside_give_a_sign_in_a_new_name() {
                 }
                 let before = old.sign_in_name();
                 change(&mut old);
-                assert_eq!(old.sign_in_name() == before, keeps, "{name}, named: {named}");
+                assert_eq!(
+                    old.sign_in_name() == before,
+                    keeps,
+                    "{name}, named: {named}"
+                );
             }
         }
     }
@@ -1203,8 +1248,7 @@ fn every_statement_that_replaces_a_stored_record_is_known() {
             found.insert(name, count);
         }
     }
-    let known: BTreeMap<String, usize> =
-        known.map(|(name, count)| (name.into(), count)).into();
+    let known: BTreeMap<String, usize> = known.map(|(name, count)| (name.into(), count)).into();
     assert_eq!(found, known);
 }
 

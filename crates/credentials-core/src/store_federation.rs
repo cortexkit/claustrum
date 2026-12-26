@@ -277,6 +277,8 @@ pub struct HubLoginApply<'a> {
     pub recipient_key_record_version: u64,
     /// Rows of this value whose login left this very vault earlier.
     pub moved_from_here: &'a BTreeMap<String, super::MovedFromHere>,
+    /// The other vaults that held a row's login earlier, by the row's id.
+    pub earlier_homes: &'a BTreeMap<String, Vec<String>>,
 }
 
 pub enum HubLoginApplyMode<'a> {
@@ -1368,6 +1370,7 @@ impl EncryptedStore {
             recipient_key_incarnation,
             recipient_key_record_version,
             moved_from_here,
+            earlier_homes,
         } = *apply;
         check_member_id(home_member)?;
         check_member_id(recipient_member)?;
@@ -1409,6 +1412,9 @@ impl EncryptedStore {
             for row in rows {
                 if let Some(moved) = moved_from_here.get(&row.credential_id) {
                     self.apply_moved_from_here_tx(tx, home_member, pairing_id, row, moved)?;
+                }
+                if let Some(earlier) = earlier_homes.get(&row.credential_id) {
+                    self.leave_earlier_home_tx(tx, home_member, row, earlier)?;
                 }
             }
             let result = match mode {

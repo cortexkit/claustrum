@@ -29,6 +29,7 @@ crates/claustrum-daemon/src/federation/home_watch_projection_tests.rs MCP_ADDRES
 crates/claustrum-daemon/src/federation/hub_home_writer_tests.rs ADDRESS server.example.test
 crates/claustrum-daemon/src/federation/hub_member_watcher_tests.rs ADDRESS server.example.test
 crates/claustrum-daemon/src/federation/hub_member_watcher_tests.rs INLINE_001 server.example.test
+crates/claustrum-daemon/src/federation/login_move_tests.rs INLINE_001 t.test
 crates/claustrum-daemon/src/flow_approval_grant_replies_tests.rs INLINE_001 login.example.test
 crates/claustrum-daemon/src/flow_approval_grant_replies_tests.rs INLINE_002 login.example.test
 crates/claustrum-daemon/src/frame_loop_tests.rs INLINE_001 api.example.com
@@ -1455,6 +1456,7 @@ crates/credentials-core/src/store_flow_install_grant_tests.rs INLINE_002 login.t
 crates/credentials-core/src/store_flow_install_grant_tests.rs INLINE_003 login.test
 crates/credentials-core/src/store_flow_install_grant_tests.rs INLINE_004 other.test
 crates/credentials-core/src/store_installation_token.rs CORTEXKIT_GITHUB_RELAY_ORIGIN hooks.cortexkit.io
+crates/credentials-core/src/store_login_moves_tests.rs INLINE_001 t.test
 crates/credentials-core/src/store_migration_10_tests.rs INLINE_001 a.test\
 crates/credentials-core/src/store_migration_10_tests.rs INLINE_002 b.test\
 crates/credentials-core/src/store_migration_10_tests.rs INLINE_003 x.test

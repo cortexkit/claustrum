@@ -14,8 +14,8 @@ use credentials_core::{
     kem::MAX_HUB_LOGINS_PLAINTEXT,
     signing::key_id_for_public,
     store::{
-        EncryptedStore, HomeWatchCache, HubLoginKind, HubLoginRecipient, HubLoginTarget,
-        PastHomes, StoreOpError,
+        EncryptedStore, HomeWatchCache, HubLoginKind, HubLoginRecipient, HubLoginTarget, PastHomes,
+        StoreOpError,
     },
 };
 use serde_json::json;

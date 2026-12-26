@@ -177,9 +177,8 @@ impl AdminSurface {
                 };
                 // The lock that a renewal holds, so a running one ends first.
                 let begin = self.engine.with_admin_lock(credential_id, |store| {
-                    approval.write(|guard| {
-                        store.begin_login_move_audited_approved(&new, actor, guard)
-                    })
+                    approval
+                        .write(|guard| store.begin_login_move_audited_approved(&new, actor, guard))
                 });
                 let row = tokio::time::timeout_at(budget, begin)
                     .await

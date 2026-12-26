@@ -934,7 +934,9 @@ async fn apply(
         }))) => Some(home_elsewhere(&home_member)),
         AdminDispatch::Local(Err(error)) => Some(apply_refusal(&error)),
         AdminDispatch::BindChanged => None,
-        AdminDispatch::Daemon(_) | AdminDispatch::LoginMove(_) => Some(refusal("operator_op_not_allowed", "permanent")),
+        AdminDispatch::Daemon(_) | AdminDispatch::LoginMove(_) => {
+            Some(refusal("operator_op_not_allowed", "permanent"))
+        }
     }
 }
 

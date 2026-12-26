@@ -1110,8 +1110,7 @@ where
         admin.github_relay().1.agent_app_writes.clone(),
         outbound.clone(),
     )));
-    let _login_move_guard =
-        AbortOnDrop(tokio::spawn(Arc::clone(admin.login_moves()).run()));
+    let _login_move_guard = AbortOnDrop(tokio::spawn(Arc::clone(admin.login_moves()).run()));
     let _access_card_guard = AbortOnDrop(access_cingulate::spawn(
         Arc::clone(surface.store()),
         outbound.clone(),
@@ -5535,9 +5534,15 @@ mod tests {
                 "Clear a shared sign-in problem",
             ),
             ("federation.transfer_deliver", "Receive a transferred key"),
-            ("federation.login_move_ready", "Ask before a sign-in moves here"),
+            (
+                "federation.login_move_ready",
+                "Ask before a sign-in moves here",
+            ),
             ("federation.login_move_take", "Take over a sign-in"),
-            ("federation.login_move_cancel", "Stop a sign-in from moving here"),
+            (
+                "federation.login_move_cancel",
+                "Stop a sign-in from moving here",
+            ),
             ("federation.secret_use", "Share a secret with a computer"),
             (
                 "federation.secret_targets",

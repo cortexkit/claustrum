@@ -1,7 +1,9 @@
 //! Desktop admission and the unsigned forms of the shared approval envelopes.
 use super::fonso_label::named_fonso;
 use super::*;
-use crate::agent_secret::{verify_approval_signature, ApprovalEnvelope, SecretError};
+use crate::agent_secret::{
+    verify_approval_signature, ApprovalEnvelope, SecretError, SECRET_ISSUE_SKEW_LIMIT_MS,
+};
 use serde_json::{json, Value};
 
 #[path = "store_secret_batch.rs"]
@@ -150,9 +152,16 @@ pub struct DesktopApproval {
     computer: String,
     summary: String,
     card: Option<Box<SecretCard>>,
+    late_from_ms: i64,
 }
 
 impl DesktopApproval {
+    /// The first millisecond at which [`EncryptedStore::commit_desktop_approval`] refuses
+    /// this answer as late. Whoever still asks the person then asks for nothing.
+    pub fn late_from_ms(&self) -> i64 {
+        self.late_from_ms
+    }
+
     /// The sentence that describes the stored request, with whole Fonso ids.
     pub fn summary(&self) -> &str {
         &self.summary
@@ -205,6 +214,40 @@ fn desktop_fingerprint(computer: &str) -> Result<&str, SecretError> {
         .strip_prefix(crate::federation::MEMBER_ID_PREFIX)
         .filter(|fp| *fp != RESERVED_FINGERPRINT)
         .ok_or(SecretError::SecretSetupIncomplete)
+}
+
+/// The first millisecond at which the previews refuse the answer in `bytes` as late: the
+/// answer has got too old, or one of the requests that it answers has ended.
+fn late_from_ms(
+    conn: &rusqlite::Connection,
+    op: DesktopApprovalOp,
+    computer: &str,
+    bytes: &[u8],
+) -> rusqlite::Result<Result<i64, SecretError>> {
+    use crate::store::access_approval;
+    let read = || -> Result<_, SecretError> {
+        let route = desktop_fingerprint(computer)?;
+        Ok(match op {
+            DesktopApprovalOp::Secret | DesktopApprovalOp::Delete => {
+                let envelope = ApprovalEnvelope::parse_canonical(bytes, route)?;
+                let expiries = super::approval::request_expiries(conn, &envelope);
+                (envelope.issued_at_ms, expiries)
+            }
+            DesktopApprovalOp::Access => {
+                let envelope = access_approval::parse_desktop_access_envelope(bytes, route)?;
+                let expiry = access_approval::access_request_expiry(conn, &envelope.request_id);
+                (envelope.issued_at_ms, expiry.map(Vec::from_iter))
+            }
+        })
+    };
+    let (issued_at_ms, expiries) = match read() {
+        Ok(read) => read,
+        Err(error) => return Ok(Err(error)),
+    };
+    // An answer still counts at the last millisecond of its window, a request no longer
+    // does at its expiry.
+    let too_old_from = (issued_at_ms as i64).saturating_add(SECRET_ISSUE_SKEW_LIMIT_MS + 1);
+    Ok(Ok(expiries?.into_iter().fold(too_old_from, i64::min)))
 }
 
 fn secret_desktop_confirm_enabled(conn: &rusqlite::Connection) -> bool {
@@ -635,35 +678,43 @@ impl EncryptedStore {
                     Ok(computer) => computer,
                     Err(reply) => return Ok(reply.map(DesktopApprovalCheck::Reply)),
                 };
-                Ok(self
-                    .desktop_preview(&read, op, &computer, &bytes, now)?
-                    .map(|preview| match preview {
-                        DesktopPreview::Reply(reply) | DesktopPreview::Replay(reply) => {
-                            DesktopApprovalCheck::Reply(reply)
+                let (summary, card) =
+                    match self.desktop_preview(&read, op, &computer, &bytes, now)? {
+                        Ok(DesktopPreview::Reply(reply) | DesktopPreview::Replay(reply)) => {
+                            return Ok(Ok(DesktopApprovalCheck::Reply(reply)))
                         }
-                        DesktopPreview::Summary { text, card } => {
-                            DesktopApprovalCheck::Confirm(DesktopApproval {
-                                op,
-                                bytes,
-                                card_ref,
-                                computer,
-                                summary: text,
-                                card: card.map(Box::new),
-                            })
-                        }
-                        DesktopPreview::AccessSummary { text, .. } => {
-                            DesktopApprovalCheck::Confirm(DesktopApproval {
-                                op,
-                                bytes,
-                                card_ref,
-                                computer,
-                                summary: text,
-                                card: None,
-                            })
-                        }
-                    }))
+                        Ok(DesktopPreview::Summary { text, card }) => (text, card.map(Box::new)),
+                        Ok(DesktopPreview::AccessSummary { text, .. }) => (text, None),
+                        Err(error) => return Ok(Err(error)),
+                    };
+                Ok(late_from_ms(&read, op, &computer, &bytes)?.map(|late_from_ms| {
+                    DesktopApprovalCheck::Confirm(DesktopApproval {
+                        op,
+                        bytes,
+                        card_ref,
+                        computer,
+                        summary,
+                        card,
+                        late_from_ms,
+                    })
+                }))
             })
             .map_err(|_| SecretError::StoreError)?
+    }
+
+    /// The reply to an answer that nobody confirmed until [`DesktopApproval::late_from_ms`],
+    /// the same that a commit gives from then on. This method only reads the store: without
+    /// the person's yes nothing may be granted, also if the clock was set back meanwhile.
+    pub fn refuse_late_desktop_approval(
+        &self,
+        plan: DesktopApproval,
+        now: i64,
+    ) -> Result<Value, SecretError> {
+        let now = now.max(plan.late_from_ms);
+        match self.check_desktop_approval(plan.op, plan.bytes, plan.card_ref, now)? {
+            DesktopApprovalCheck::Reply(reply) => Ok(reply),
+            DesktopApprovalCheck::Confirm(_) => Err(SecretError::ApprovalInvalid),
+        }
     }
 
     /// Invoke only after the daemon confirmed the plan's summary on the admitted route.

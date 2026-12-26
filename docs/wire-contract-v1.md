@@ -13085,7 +13085,10 @@ neither `kind` nor `operation`. The vault holds no SQLite transaction open while
 the person answers. Only `{"op":"operator.confirm","outcome":"confirmed"}`
 allows the vault to proceed. It rechecks admission and the requests in the
 shared approval transaction; for example, a request consumed or expired while
-waiting gets the normal refusal, with no writes. An exact single-envelope resend returns
+waiting gets the normal refusal, with no writes. The vault withdraws an unanswered
+question as soon as a yes would come too late: when one of the requests ends, or when the
+submitted envelope is more than 120 s old. The reply is then the same refusal that such a
+late yes gets. An exact single-envelope resend returns
 the stored reply without another prompt: for [`secret.approve`](#secretapprove) and the
 `secret.delete` commit as long as that section says, and for `access.approve` within
 the 120 s issue-time window.
@@ -13191,7 +13194,9 @@ On confirmation, the vault rechecks and applies the items in one write transacti
 If an item is no longer valid, `approval_stale` (permanent) rolls back the entire
 batch: no grants, request consumption, decisions (including `failed`), or audit
 rows are added. Otherwise all items apply with their normal audit rows and the
-reply is `{"status":"approved","applied":N}`.
+reply is `{"status":"approved","applied":N}`. An unanswered question is withdrawn, with the
+reply `approval_stale`, as soon as one item's request ends or its envelope is more than
+120 s old.
 
 Recorded handler replies in
 `crates/credentials-module/tests/vectors/desktop-confirm-v1/` use the

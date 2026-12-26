@@ -40,6 +40,13 @@ async fn setup_with_hook(
     reply: Value,
     hook: Option<Box<dyn Fn() + Send + Sync>>,
 ) -> (Rig, Arc<StandIn>) {
+    let rig = unasked_rig(stamped, enabled).await;
+    let stand = StandIn::attach(&rig.admin, Ok(reply), hook);
+    (rig, stand)
+}
+
+/// A desktop route without anybody to ask yet.
+async fn unasked_rig(stamped: bool, enabled: bool) -> Rig {
     let rig = Rig::new(FIXTURE_SEED).await;
     rig.set_self(SELF_MEMBER);
     rig.bind_direct_at(stamped.then_some(DESKTOP_APP), CONFIRM_EPOCH)
@@ -50,8 +57,7 @@ async fn setup_with_hook(
             AuditCtx::admin(AuditOp::SecretDesktopConfirmSet),
         )
         .unwrap();
-    let stand = StandIn::attach(&rig.admin, Ok(reply), hook);
-    (rig, stand)
+    rig
 }
 
 fn db(rig: &Rig) -> rusqlite::Connection {
@@ -262,8 +268,12 @@ async fn route(rig: &Rig, method: &str, params: Value) -> Frame {
 }
 
 async fn route_frame(rig: &Rig, method: &str, params: Value) -> Frame {
+    route_frame_at(rig, method, params, NOW).await
+}
+
+async fn route_frame_at(rig: &Rig, method: &str, params: Value, now: i64) -> Frame {
     use crate::secret_phone::APPROVAL_TEST_CLOCK_MS;
-    let old = APPROVAL_TEST_CLOCK_MS.replace(Some(NOW));
+    let old = APPROVAL_TEST_CLOCK_MS.replace(Some(now));
     let reply = rig
         .route_at(DESKTOP_CHANNEL, CONFIRM_EPOCH, method, params)
         .await;
@@ -751,6 +761,106 @@ async fn desktop_confirm_wrong_fingerprint_is_refused_before_prompting() {
     assert_eq!(result(&reply)["error"]["code"], "approval_invalid");
     no_prompt(&stand);
     assert_eq!(snapshot(&rig), before);
+}
+
+/// Submit an answer at `NOW` to a person who says yes after `yes_after_ms`. Returns the reply
+/// and, if the question was withdrawn before the yes, how long it was open.
+async fn asked_until(
+    rig: &Rig,
+    prompts: &mut tokio::sync::mpsc::UnboundedReceiver<tokio::sync::oneshot::Sender<()>>,
+    method: &str,
+    submitted: Value,
+    yes_after_ms: i64,
+) -> (Frame, Option<u128>) {
+    let person = async {
+        let mut prompt = prompts.recv().await.expect("the person is asked");
+        let asked = tokio::time::Instant::now();
+        let yes_after = std::time::Duration::from_millis(yes_after_ms as u64);
+        tokio::select! {
+            biased;
+            () = prompt.closed() => Some(asked.elapsed().as_millis()),
+            () = tokio::time::sleep(yes_after) => {
+                crate::secret_phone::APPROVAL_TEST_CLOCK_MS.set(Some(NOW + yes_after_ms));
+                prompt.send(()).expect("the question is still open");
+                None
+            }
+        }
+    };
+    tokio::join!(route_frame(rig, method, submitted), person)
+}
+
+/// A yes counts up to the last millisecond of the answer's two minutes, or up to the end of
+/// the request if that comes first. Then the question goes away, and the app hears what a
+/// late yes would have told it.
+#[tokio::test(start_paused = true)]
+async fn desktop_confirm_withdraws_the_question_when_a_yes_would_be_late() {
+    const LIFETIME: i64 = agent_secret::SECRET_PENDING_LIFETIME_LIMIT_MS;
+    for (filed, late_from) in [(NOW, 120_001), (NOW + 5_000 - LIFETIME, 5_000)] {
+        for yes_after in [late_from - 1, 600_000] {
+            let in_time = yes_after < late_from;
+            let rig = unasked_rig(true, true).await;
+            let (stand, mut prompts) = StandIn::hold(&rig.admin);
+            seed_api(&rig, NAME, 1);
+            let item = secret_item(&rig, NAME, Some(AGENT), 1, filed);
+            let submitted = use_params(std::slice::from_ref(&item), COMPUTER_FP, NOW, "hour");
+            let before = snapshot(&rig);
+            let (reply, withdrawn) =
+                asked_until(&rig, &mut prompts, "secret.approve", submitted.clone(), yes_after).await;
+            if in_time {
+                assert_eq!(withdrawn, None, "{late_from}");
+                assert_eq!(result(&reply)["results"][0]["outcome"], "granted", "{late_from}");
+                continue;
+            }
+            assert_eq!(withdrawn, Some(late_from as u128));
+            assert_eq!(
+                result(&reply),
+                json!({"results":[{"request_id":item["request_id"],"outcome":"refused","code":"approval_invalid"}]})
+            );
+            assert_eq!(snapshot(&rig), before);
+            // The same bytes again get the same refusal, and nobody is asked again.
+            let again = route_frame_at(&rig, "secret.approve", submitted, NOW + late_from).await;
+            assert_eq!(again.body, reply.body);
+            assert_eq!(snapshot(&rig), before);
+            one_summary(&stand);
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn desktop_confirm_withdraws_late_access_delete_and_batch_questions() {
+    let rig = unasked_rig(true, true).await;
+    let (stand, mut prompts) = StandIn::hold(&rig.admin);
+    seed_phone(&rig);
+    seed_api(&rig, NAME, 1);
+    let access = access_params(&rig, &added_access(), "late-access-key-0001", 1);
+    let (delete, expiry) = delete_item(&rig, NAME, 2);
+    let request = delete["request_id"].clone();
+    let flow = batch_flow(flow_item(&rig, NAME, "late flow", 3));
+    let before = snapshot(&rig);
+    for (method, submitted, refusal) in [
+        (
+            secret_phone::OP_ACCESS_APPROVE,
+            access.clone(),
+            json!({"error":{"code":"approval_invalid","class":"permanent"}}),
+        ),
+        (
+            secret_phone::DELETE_OP,
+            delete_params(&[delete], expiry),
+            json!({"results":[{"request_id":request,"outcome":"refused","code":"approval_invalid"}]}),
+        ),
+        (
+            crate::desktop_confirm::BATCH_OP,
+            json!({"items":[batch_item("access", access), flow]}),
+            json!({"error":{"code":"approval_stale","class":"permanent"}}),
+        ),
+    ] {
+        let (reply, withdrawn) =
+            asked_until(&rig, &mut prompts, method, submitted, 600_000).await;
+        assert_eq!(withdrawn, Some(120_001), "{method}");
+        assert_eq!(result(&reply), refusal, "{method}");
+        assert_eq!(snapshot(&rig), before, "{method}");
+    }
+    assert_eq!(stand.requests.lock().unwrap().len(), 3);
 }
 
 #[tokio::test]

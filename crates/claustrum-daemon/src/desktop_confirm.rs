@@ -3,8 +3,8 @@ use crate::secret_phone::{self, PhoneAnswer};
 use credentials_core::{
     agent_secret::SecretError,
     store::{
-        flow_entries::FlowPinCarryPlan, DesktopApprovalCheck, DesktopApprovalOp, DesktopBatchCheck,
-        EncryptedStore,
+        flow_entries::FlowPinCarryPlan, DesktopApprovalBatch, DesktopApprovalCheck,
+        DesktopApprovalOp, DesktopBatchCheck, EncryptedStore,
     },
 };
 use serde_json::{json, Value};
@@ -230,8 +230,18 @@ where
     };
     let question = checked.question(&|id| names.get(id).cloned());
     let request = OperatorConfirmRequest::new(question, route.channel, route.epoch);
-    if let Err(refusal) = require_confirmation(daemon, request, method).await {
-        return Some(PhoneAnswer::Reply(refusal));
+    match ask_while_it_counts(daemon, request, method, checked.late_from_ms()).await {
+        Some(Ok(())) => {}
+        Some(Err(refusal)) => return Some(PhoneAnswer::Reply(refusal)),
+        None => {
+            let now = secret_phone::approval_clock()();
+            let refusal = tokio::task::spawn_blocking(move || {
+                store.refuse_late_desktop_approval(checked, now)
+            })
+            .await
+            .unwrap_or(Err(SecretError::StoreError));
+            return Some(secret_phone::answer(refusal));
+        }
     }
 
     let clock = secret_phone::approval_clock();
@@ -284,8 +294,10 @@ pub(crate) async fn serve_batch(
         Err(error) => return secret_phone::answer(Err(error)),
     };
     let request = OperatorConfirmRequest::new(batch.summary(), route.channel, route.epoch);
-    if let Err(refusal) = require_confirmation(daemon, request, BATCH_OP).await {
-        return PhoneAnswer::Reply(refusal);
+    match ask_while_it_counts(daemon, request, BATCH_OP, batch.late_from_ms()).await {
+        Some(Ok(())) => {}
+        Some(Err(refusal)) => return PhoneAnswer::Reply(refusal),
+        None => return PhoneAnswer::Reply(DesktopApprovalBatch::stale_reply()),
     }
     let clock = secret_phone::approval_clock();
     let result =
@@ -293,6 +305,31 @@ pub(crate) async fn serve_batch(
             .await
             .unwrap_or(Err(SecretError::StoreError));
     secret_phone::answer(result)
+}
+
+/// Ask the person, but only as long as a yes would count. `None` when it no longer does: the
+/// question has then been withdrawn, so nobody is asked for nothing.
+async fn ask_while_it_counts(
+    daemon: Option<&dyn OperatorConfirmation>,
+    request: OperatorConfirmRequest,
+    method: &str,
+    late_from_ms: i64,
+) -> Option<Result<(), Value>> {
+    let clock = secret_phone::approval_clock();
+    let late = crate::wall_deadline::reached(Some(clock_ms(late_from_ms)), || clock_ms(clock()));
+    // Dropping the unanswered question is what withdraws it.
+    tokio::select! {
+        biased;
+        answer = require_confirmation(daemon, request, method) => Some(answer),
+        () = late => {
+            log_outcome(method, false);
+            None
+        }
+    }
+}
+
+fn clock_ms(at_ms: i64) -> u64 {
+    u64::try_from(at_ms).unwrap_or(0)
 }
 
 pub(crate) async fn require_confirmation(

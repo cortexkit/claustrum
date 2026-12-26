@@ -19,6 +19,9 @@ use base64::Engine as _;
 use p256::ecdsa::{signature::Signer, Signature, SigningKey};
 use serde_json::{json, Value};
 
+#[path = "store_fleet_agent_card_sign_in_tests.rs"]
+mod sign_in_card_tests;
+
 const NOW: i64 = 1_700_000_000_000;
 /// The computer Approvals' SSH and sudo samples name as the issuing vault.
 const SSH_MACHINE: &str = "22222222222222222222222222222222";
@@ -369,7 +372,7 @@ fn adopt_request_id(store: &EncryptedStore, id: &str) -> Vec<u8> {
 /// registration generation, and return the body sent.
 fn file_with_approvals(store: &EncryptedStore, id: &str, card_id: &str) -> Value {
     let attempt = store
-        .claim_agent_card_filing(id, NOW, false)
+        .claim_agent_card_filing(id, NOW, false, false)
         .unwrap()
         .unwrap();
     store

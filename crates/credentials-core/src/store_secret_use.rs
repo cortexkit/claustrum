@@ -4,7 +4,7 @@ use crate::agent_secret::{
     SecretUseRefusal, UseRefusalReason, MAX_SECRET_PENDING_PER_SCOPE, MAX_SECRET_PENDING_TOTAL,
     SECRET_PENDING_LIFETIME_LIMIT_MS,
 };
-use crate::store::fleet_records::secrets::permission_mode_is_fleet;
+use crate::store::fleet_records::secrets::{grant_sign_in_column, permission_mode_is_fleet};
 use base64::Engine;
 use serde_json::{json, Value};
 
@@ -84,6 +84,15 @@ struct Grant {
     id: String,
     first: bool,
     duration: String,
+}
+
+/// Which of a fleet vault's local grants a call may be released on.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum LocalGrants {
+    Any,
+    /// Only one for a day that also covers signing in. A lasting permission covers the call
+    /// already but doesn't cover that. A yes for "once" is not used up for it.
+    ForADayWithSignIn,
 }
 
 enum GrantChoice {
@@ -1030,6 +1039,7 @@ impl EncryptedStore {
         call: &SecretUse,
         asking: &AskingScope,
         record: &Record,
+        wanted: LocalGrants,
         now: i64,
     ) -> rusqlite::Result<Result<Option<SecretUseOutcome>, SecretError>> {
         let local_use = match &call.target {
@@ -1041,26 +1051,35 @@ impl EncryptedStore {
         } else {
             "0 + 0"
         };
+        let sign_in = grant_sign_in_column(tx)?;
+        let only = match wanted {
+            LocalGrants::Any => String::new(),
+            LocalGrants::ForADayWithSignIn => {
+                format!("AND duration = 'session' AND {sign_in} = 1 AND NOT {gated}")
+            }
+        };
         let grant = tx.query_row(
-            &format!("SELECT grant_id, duration, first_released, {gated} FROM secret_grants
+            &format!("SELECT grant_id, duration, first_released, {gated}, {sign_in} FROM secret_grants
               WHERE secret_name = ?1 AND incarnation = ?2 AND expires_at_ms > ?3
                 AND asking_member_id = '' AND coverage = 'scope'
                 AND scope_owner = ?4 AND scope_kind = ?5 AND scope_ref = ?6
                 AND settlement_destination = ?7 AND local_use IS ?8
                 AND (duration = 'once' OR (duration = 'session' AND local_use IS NULL AND session_epoch = ?9))
-               ORDER BY {gated}, (duration = 'once'), CASE WHEN duration = 'session' THEN expires_at_ms ELSE 0 END DESC,
+                {only}
+               ORDER BY {gated}, (duration = 'once'), {sign_in} DESC, CASE WHEN duration = 'session' THEN expires_at_ms ELSE 0 END DESC,
                  granted_at_ms, grant_id LIMIT 1"),
             rusqlite::params![call.name, record.incarnation, now, asking.owner, asking.kind,
                 asking.scope_ref, record.scope.use_fields().to_string(), local_use, super::sql_i64(asking.epoch)?],
-            |r| Ok((Grant { id: r.get(0)?, duration: r.get(1)?, first: r.get(2)? }, r.get::<_, bool>(3)?)),
+            |r| Ok((Grant { id: r.get(0)?, duration: r.get(1)?, first: r.get(2)? }, r.get::<_, bool>(3)?, r.get::<_, bool>(4)?)),
         ).optional()?;
-        let Some((grant, gated)) = grant else {
+        let Some((grant, gated, sign_in)) = grant else {
             return Ok(Ok(None));
         };
         if gated {
             return Ok(Err(SecretError::GrantRevocationsPending));
         }
-        let reply = release(record, now).map_err(|_| rusqlite_err("secret release failed"))?;
+        let reply = release_with_sign_in(record, sign_in, now)
+            .map_err(|_| rusqlite_err("secret release failed"))?;
         self.commit_agent_release(tx, call, LOCAL_ASKING_MEMBER, &grant, record, now)?;
         Ok(Ok(Some(SecretUseOutcome {
             reply,
@@ -1703,6 +1722,17 @@ fn release(record: &Record, now: i64) -> Result<Value, SecretError> {
         }
         _ => Err(SecretError::StoreError),
     }
+}
+
+/// [`release`] under a permission of a fleet vault. The reply has `sign_in: true` when that
+/// permission also covers pressing the website's sign-in button, and no such member otherwise.
+/// A reader then asks the person, as it did before.
+fn release_with_sign_in(record: &Record, sign_in: bool, now: i64) -> Result<Value, SecretError> {
+    let mut reply = release(record, now)?;
+    if sign_in && record.scope.is_site_login() {
+        reply["sign_in"] = json!(true);
+    }
+    Ok(reply)
 }
 
 fn approval_reply(id: &str, statement: &[u8], expiry: i64) -> SecretUseOutcome {

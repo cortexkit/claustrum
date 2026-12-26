@@ -4,8 +4,19 @@ use super::{
     approval_clock, read_feed, store_call, Cingulate, EncryptedStore, GrantFilingReply,
     OutboundError, PhoneRequests, CALL_TIMEOUT,
 };
+use crate::secret_switch_preflight::CARD_FEATURES;
 use serde_json::{json, Value};
-use std::sync::Arc;
+use std::{future::Future, sync::Arc, time::Duration};
+
+/// What Approvals declares when it takes a card whose yes also covers pressing a website's
+/// sign-in button.
+const SIGN_IN_CAPABILITY: &str = "secret-sign-in/v1";
+/// What an app names when it can show and answer such a card.
+const SIGN_IN_FEATURE: &str = "secret-sign-in";
+/// THRESHOLD: how long a card waits for Approvals to say whether the person's apps can show
+/// that a yes also covers signing in. Without an answer the card asks only for the use of the
+/// secret, and the browser asks again before it presses the button.
+const APP_FEATURES_WAIT_LIMIT: Duration = Duration::from_secs(3);
 
 /// Whether the installed Approvals declares every one of `required`.
 fn declares(catalog: &Value, required: &[&str]) -> bool {
@@ -21,6 +32,47 @@ fn declares(catalog: &Value, required: &[&str]) -> bool {
                     })
         })
     })
+}
+
+/// Whether the installed Approvals takes a card that also covers signing in.
+pub(super) fn takes_sign_in(catalog: &Value) -> bool {
+    declares(catalog, &[SIGN_IN_CAPABILITY])
+}
+
+/// Read a `consent.app_features` reply. At least one app has looked at cards lately, and none
+/// of them lacks what a card that covers signing in needs. An app that lacks it couldn't show
+/// what the person agrees to, and Approvals would refuse its yes.
+fn every_app_shows_sign_in(reply: &Value) -> bool {
+    let shows = |app: &Value| {
+        app["lacks"].as_array().is_some_and(|lacks| {
+            lacks
+                .iter()
+                .all(|feature| feature.as_str().is_some_and(|name| name != SIGN_IN_FEATURE))
+        })
+    };
+    reply["apps"]
+        .as_array()
+        .is_some_and(|apps| !apps.is_empty() && apps.iter().all(shows))
+}
+
+/// Every doubt is a no: no answer in time, a refusal, or a reply that can't be read.
+async fn sign_in_is_shown(asking: impl Future<Output = Result<Value, OutboundError>>) -> bool {
+    match tokio::time::timeout(APP_FEATURES_WAIT_LIMIT, asking).await {
+        Ok(Ok(reply)) => every_app_shows_sign_in(&reply),
+        Ok(Err(_)) | Err(_) => false,
+    }
+}
+
+impl Cingulate<'_> {
+    /// Whether every app with which the person answers cards can show that a yes also covers
+    /// signing in. The caller also has to check [`takes_sign_in`].
+    pub(super) async fn apps_show_sign_in(&self) -> bool {
+        let features: Vec<&str> = CARD_FEATURES
+            .into_iter()
+            .chain([SIGN_IN_FEATURE])
+            .collect();
+        sign_in_is_shown(self.call_raw("consent.app_features", json!({"features": features}))).await
+    }
 }
 
 fn advertised(catalog: &Value) -> bool {
@@ -136,23 +188,31 @@ pub(super) async fn run_pass(
         return;
     }
     let clock = approval_clock();
-    let Ok(candidates) = store_call(store, move |store| {
-        store.agent_card_filing_candidates(clock())
+    let Ok((candidates, for_login)) = store_call(store, move |store| {
+        let now = clock();
+        Ok((
+            store.agent_card_filing_candidates(now)?,
+            store.unsent_login_card(now)?,
+        ))
     })
     .await
     else {
         return;
     };
-    let catalog = if candidates.is_empty() {
-        None
+    let (catalog, apps_show_sign_in) = if candidates.is_empty() {
+        (None, false)
     } else {
         let request = json!({"op":"catalog.list"});
-        cingulate
-            .0
-            .control_request(&request, CALL_TIMEOUT)
-            .await
-            .ok()
+        // Both at once, so that a card for a saved login doesn't wait for a second answer.
+        tokio::join!(
+            async {
+                let catalog = cingulate.0.control_request(&request, CALL_TIMEOUT);
+                catalog.await.ok()
+            },
+            async { for_login && cingulate.apps_show_sign_in().await }
+        )
     };
+    let sign_in = apps_show_sign_in && catalog.as_ref().is_some_and(takes_sign_in);
     if let Some(catalog) = &catalog {
         // Approvals may have been replaced by an older version since the last look.
         crate::secret_ports::note_catalog(store, Some(catalog));
@@ -162,7 +222,7 @@ pub(super) async fn run_pass(
             let claim_id = id.clone();
             let clock = approval_clock();
             let Ok(Some(attempt)) = store_call(store, move |store| {
-                store.claim_agent_card_filing(&claim_id, clock(), feed_read)
+                store.claim_agent_card_filing(&claim_id, clock(), feed_read, sign_in)
             })
             .await
             else {
@@ -226,6 +286,57 @@ pub(super) async fn run_pass(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_card_covers_signing_in_only_when_every_app_seen_can_show_it() {
+        let app = |lacks: Value| json!({"kind":"phone", "lacks":lacks});
+        let reply = |apps: &[Value]| json!({"apps":apps});
+        let shows = app(json!([]));
+        let lacks = app(json!([SIGN_IN_FEATURE]));
+        assert!(every_app_shows_sign_in(&reply(&[shows.clone()])));
+        assert!(every_app_shows_sign_in(&reply(&[shows.clone(), shows.clone()])));
+        // An app that lacks something else shows neither form of the card.
+        let other = app(json!(["grant-card-secrets"]));
+        assert!(every_app_shows_sign_in(&reply(&[shows.clone(), other])));
+        for no in [
+            reply(&[]),
+            reply(&[lacks.clone()]),
+            reply(&[shows.clone(), lacks.clone()]),
+            reply(&[lacks, shows.clone()]),
+            reply(&[shows.clone(), app(json!([7]))]),
+            reply(&[shows.clone(), json!({"kind":"phone"})]),
+            json!({"apps":{}}),
+            json!({"error":{"code":"unknown_method"}}),
+            Value::Null,
+        ] {
+            assert!(!every_app_shows_sign_in(&no), "{no}");
+        }
+    }
+
+    #[test]
+    fn a_card_covers_signing_in_only_at_an_approvals_that_declares_it() {
+        let catalog = |module: &str, provides: &[&str]| {
+            json!({"modules":[{"module_id":module, "capabilities":{"provides":provides}}]})
+        };
+        assert!(takes_sign_in(&catalog("cingulate", &[SIGN_IN_CAPABILITY])));
+        for other in [
+            catalog("cingulate", &["secret-use-envelope/v1"]),
+            catalog("aft", &[SIGN_IN_CAPABILITY]),
+            json!({}),
+        ] {
+            assert!(!takes_sign_in(&other), "{other}");
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn approvals_may_answer_about_the_apps_after_3000_ms_and_not_after_3001() {
+        let answer_after = |ms| async move {
+            tokio::time::sleep(Duration::from_millis(ms)).await;
+            Ok(json!({"apps":[{"kind":"phone", "lacks":[]}]}))
+        };
+        assert!(sign_in_is_shown(answer_after(3_000)).await);
+        assert!(!sign_in_is_shown(answer_after(3_001)).await);
+    }
 
     #[test]
     fn a_detach_reply_about_another_card_says_nothing() {

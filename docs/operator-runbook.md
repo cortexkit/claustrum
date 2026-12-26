@@ -2353,6 +2353,10 @@ column. `PRINCIPAL` is `-` on consumer reports because the read surface does not
   record stays active, so without this row nothing would show the attempt happened.
   If the credential is unchanged, reads already queued behind that exchange get the same
   transient failure rather than each retrying it. A later read can attempt another exchange.
+  After `429 status` (too many requests) the vault waits before it asks that provider again
+  for this login: as long as the provider's `Retry-After` says, but an hour at most, or 30
+  seconds if it names no time. Reads that need a new token meanwhile fail the same way
+  without another row here. A new sign-in, a replacement or a restart ends the wait.
 - **`applied`** says whether the event changed the credential. `no` on a report means the
   version it named had already been replaced, so the report was correctly ignored; a run of
   those is a consumer working from stale state.

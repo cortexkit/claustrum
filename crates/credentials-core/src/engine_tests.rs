@@ -7,6 +7,8 @@
 
 #[path = "engine_early_renewal_tests.rs"]
 mod early_renewal_tests;
+#[path = "engine_rate_limit_tests.rs"]
+mod rate_limit_tests;
 #[path = "refresh_adapters/meta/engine_tests.rs"]
 mod meta_tests;
 

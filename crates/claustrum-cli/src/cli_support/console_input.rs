@@ -1,34 +1,19 @@
 //! The only reader of the Windows console for browser sign-ins, the question after them
 //! and everything that is typed without being shown.
 //!
-//! A read of the console can't be interrupted. When the browser finishes a sign-in, the
-//! read that waited for a pasted code therefore stays behind and takes the next key. A
-//! question that started its own read would compete with it, and the person would have to
-//! answer twice. So one thread reads single keys, one only when somebody asks for it, and
-//! whoever asks next gets the key that the waiting read brings.
+//! A blocking read can't be interrupted. When a browser or Ctrl-C can end a prompt,
+//! read only events already in the console. That leaves no background read to steal
+//! the next answer or hand over part of a pasted code as a yes or a no.
 //!
 //! Nothing here shows what is typed; each caller decides that. Hidden prompts don't use
-//! the `console` library's own line reader, for two reasons: after a browser sign-in it
-//! would lose its first key to the waiting read, and it ignores Backspace, so a corrected
-//! typing mistake would stay in the password without a sign.
+//! the `console` library's line reader because it ignores Backspace.
 
 use std::io;
-use std::sync::mpsc::{channel, Sender};
+use std::time::Duration;
 
 use console::{Key, Term};
 use crossterm_winapi::{Console, Handle, InputRecord};
 use dialoguer::theme::{SimpleTheme, Theme};
-use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver};
-use tokio::sync::Mutex;
-
-struct Reader {
-    wanted: Sender<()>,
-    keys: UnboundedReceiver<io::Result<Keystroke>>,
-    /// A key was asked for and nobody has taken it yet.
-    waiting: bool,
-}
-
-static READER: Mutex<Option<Reader>> = Mutex::const_new(None);
 
 /// Windows may combine several repeats of a held key into one event. Apply them
 /// to the current line only: a held Enter must never answer the next prompt.
@@ -43,44 +28,39 @@ impl Keystroke {
     }
 }
 
-impl Reader {
-    fn start() -> Self {
-        let (wanted, requests) = channel();
-        let (found, keys) = unbounded_channel();
-        std::thread::spawn(move || {
-            while requests.recv().is_ok() {
-                if found.send(read_key()).is_err() {
-                    break;
-                }
-            }
-        });
-        Self {
-            wanted,
-            keys,
-            waiting: false,
-        }
-    }
+fn input() -> io::Result<Console> {
+    output()?;
+    Ok(Console::from(Handle::input_handle()?))
+}
+
+/// A callback can win while part of a paste is still queued in Windows.
+/// Discard that input *before* showing a new question, never after it.
+pub(crate) fn begin_question() -> io::Result<()> {
+    input()?.read_console_input()?;
+    Ok(())
+}
+
+#[derive(Default)]
+struct Decoder {
+    high: Option<(u16, u16)>,
 }
 
 /// A Windows pseudo console can paste a character outside the keyboard layout
 /// as an Alt code. Its text arrives only on release of Alt. `Term::read_key`
 /// skips all releases, silently changing even two matching password entries.
-fn read_key() -> io::Result<Keystroke> {
-    const VK_MENU: u16 = 0x12;
-    output()?;
-    let input = Console::from(Handle::input_handle()?);
-    let mut high = None;
-    let invalid = || io::Error::new(io::ErrorKind::InvalidData, "invalid console input");
-    loop {
-        let InputRecord::KeyEvent(event) = input.read_single_input_event()? else {
-            continue;
+impl Decoder {
+    fn decode(&mut self, record: InputRecord) -> io::Result<Option<Keystroke>> {
+        const VK_MENU: u16 = 0x12;
+        let invalid = || io::Error::new(io::ErrorKind::InvalidData, "invalid console input");
+        let InputRecord::KeyEvent(event) = record else {
+            return Ok(None);
         };
         if event.u_char == 0 || (!event.key_down && event.virtual_key_code != VK_MENU) {
-            continue;
+            return Ok(None);
         }
         let unit = event.u_char;
         let count = event.repeat_count.max(1);
-        let character = if let Some((first, repeats)) = high {
+        let character = if let Some((first, repeats)) = self.high.take() {
             if count != repeats {
                 return Err(invalid());
             }
@@ -88,8 +68,8 @@ fn read_key() -> io::Result<Keystroke> {
                 .next()
                 .and_then(Result::ok)
         } else if (0xd800..=0xdbff).contains(&unit) {
-            high = Some((unit, count));
-            continue;
+            self.high = Some((unit, count));
+            return Ok(None);
         } else {
             char::from_u32(u32::from(unit))
         };
@@ -101,28 +81,32 @@ fn read_key() -> io::Result<Keystroke> {
             '\x1b' => Key::Escape,
             c => Key::Char(c),
         };
-        return Ok(Keystroke { key, count });
+        Ok(Some(Keystroke { key, count }))
+    }
+
+    fn blocking(&mut self, input: &Console) -> io::Result<Keystroke> {
+        loop {
+            if let Some(stroke) = self.decode(input.read_single_input_event()?)? {
+                return Ok(stroke);
+            }
+        }
+    }
+
+    async fn interruptible(&mut self, input: &Console) -> io::Result<Keystroke> {
+        loop {
+            while input.number_of_console_input_events()? == 0 {
+                tokio::time::sleep(Duration::from_millis(16)).await;
+            }
+            if let Some(stroke) = self.decode(input.read_single_input_event()?)? {
+                return Ok(stroke);
+            }
+        }
     }
 }
 
-/// The next key. A caller that stops waiting loses nothing: the next caller gets the key.
-/// Ctrl-C isn't among the keys. It arrives as a signal, which ends the command unless
-/// something listens for it.
+/// Ctrl-C arrives separately as a signal.
 pub(crate) async fn next_key() -> io::Result<Key> {
-    Ok(next_stroke().await?.key)
-}
-
-async fn next_stroke() -> io::Result<Keystroke> {
-    let ended = || io::Error::other("the console reader ended");
-    let mut reader = READER.lock().await;
-    let reader = reader.get_or_insert_with(Reader::start);
-    if !reader.waiting {
-        reader.wanted.send(()).map_err(|_| ended())?;
-        reader.waiting = true;
-    }
-    let key = reader.keys.recv().await.ok_or_else(ended)?;
-    reader.waiting = false;
-    key
+    Ok(Decoder::default().interruptible(&input()?).await?.key)
 }
 
 /// The console that shows the line break after a hidden line.
@@ -140,12 +124,19 @@ pub(crate) fn output() -> io::Result<Term> {
 #[derive(Default)]
 pub(crate) struct HiddenLine {
     typed: String,
+    decoder: Decoder,
 }
 
 impl HiddenLine {
     /// A caller that stops waiting can call this again and goes on with the same line.
     pub(crate) async fn read(&mut self) -> io::Result<String> {
-        while next_stroke().await?.type_into(&mut self.typed) {}
+        let input = input()?;
+        while self
+            .decoder
+            .interruptible(&input)
+            .await?
+            .type_into(&mut self.typed)
+        {}
         output()?.write_line("")?;
         Ok(std::mem::take(&mut self.typed))
     }
@@ -169,19 +160,10 @@ fn type_key(line: &mut String, key: Key) -> bool {
 /// Add one typed line to `line`, without its end and without showing anything, also no
 /// line break.
 pub(crate) fn read_hidden_line(line: &mut String) -> io::Result<()> {
-    // Some callers already run in an async command, where this thread can't wait for a
-    // second runtime.
-    std::thread::scope(|scope| {
-        scope
-            .spawn(|| {
-                crate::tokio_block_on(async {
-                    while next_stroke().await?.type_into(line) {}
-                    Ok::<(), io::Error>(())
-                })
-            })
-            .join()
-            .unwrap_or_else(|_| Err(io::Error::other("the console reader ended")))
-    })
+    let input = input()?;
+    let mut decoder = Decoder::default();
+    while decoder.blocking(&input)?.type_into(line) {}
+    Ok(())
 }
 
 /// `dialoguer::Password`, drawn the same way, but answered with keys from this module's
@@ -230,12 +212,15 @@ pub(crate) fn confirm(question: &str) -> dialoguer::Result<bool> {
         let mut text = String::new();
         write(&mut text).map(|()| text).map_err(io::Error::other)
     };
+    let input = input()?;
+    let mut decoder = Decoder::default();
+    begin_question()?;
     term.write_str(&draw(&|text| {
         SimpleTheme.format_confirm_prompt(text, question, Some(false))
     })?)?;
     term.hide_cursor()?;
     let yes = loop {
-        match crate::tokio_block_on(next_key())? {
+        match decoder.blocking(&input)?.key {
             Key::Char('y' | 'Y') => break true,
             Key::Char('n' | 'N') | Key::Enter => break false,
             _ => {}

@@ -1,4 +1,4 @@
-//! Browser sign-ins in a real Windows console, where a read can't be interrupted. A pipe
+//! Browser sign-ins in a real Windows console, where a blocking read can't be interrupted. A pipe
 //! can't stand in for the console, so each test opens a pseudo console.
 #![cfg(all(windows, debug_assertions))]
 #![forbid(unsafe_code)]
@@ -378,7 +378,7 @@ fn a_half_typed_code_does_not_answer_the_question_after_it() {
     console.press("not a callback\r");
     console.until("Could not parse the login callback");
     console.press("nnn");
-    // A callback that doesn't fit is explained, which takes longer than reading three keys.
+    // The browser can answer while some or all of these keys are still queued.
     browser(&url, "from-browser", "another-state");
     console.until("callback state does not match");
     browser(&url, "from-browser", &param(&url, "state"));
@@ -389,6 +389,43 @@ fn a_half_typed_code_does_not_answer_the_question_after_it() {
     assert!(!shown.contains("nnn"), "{shown}");
     tokens.join().unwrap();
     assert_eq!(fixture.stored_version(), Some(2));
+}
+
+#[test]
+fn a_yes_in_the_same_paste_as_a_code_cannot_replace_the_saved_account() {
+    let fixture = Fixture::with_anna();
+    let tokens = fixture.exchange_as("user-ben");
+    let command = fixture.login(&["--approve-on", "this", "--replace"]);
+    let mut console = Console::start(&command);
+    let url = authorize_url(&console.until(PASTE_PROMPT));
+    console.press(&format!("pasted-code#{}\ry", param(&url, "state")));
+    console.until(REPLACE);
+    console.press("n");
+    let (code, shown) = console.finish();
+    assert_ne!(code, 0, "{shown}");
+    assert!(shown.contains("Nothing was saved."), "{shown}");
+    assert!(tokens.join().unwrap().contains("pasted-code"));
+    assert_eq!(fixture.stored_version(), Some(1));
+}
+
+#[test]
+fn a_yes_in_the_same_paste_as_a_code_cannot_install_a_program() {
+    let fixture = Fixture::new();
+    let service = Service::start(&fixture.root, Some(vec![missing_program()]));
+    let tokens = fixture.exchange_as("user-anna");
+    let mut command = fixture.login(&["--approve-on", "this"]);
+    command.arg("--subc").arg(&service.connection);
+    let mut console = Console::start(&command);
+    let url = authorize_url(&console.until(PASTE_PROMPT));
+    console.press(&format!("pasted-code#{}\ry\r", param(&url, "state")));
+    console.until(INSTALL);
+    console.press("n\r");
+    let (code, shown) = console.finish();
+    assert_eq!(code, 0, "{shown}");
+    assert!(shown.contains(NEED_CLAUDE), "{shown}");
+    assert!(tokens.join().unwrap().contains("pasted-code"));
+    assert_eq!(fixture.stored_version(), Some(1));
+    assert_eq!(service.finish(), ["harness.status"]);
 }
 
 #[test]
@@ -454,7 +491,7 @@ fn ctrl_c_at_the_install_question_keeps_the_sign_in_successful() {
 }
 
 #[test]
-fn a_browser_sign_in_ends_while_the_console_read_still_waits() {
+fn a_browser_sign_in_ends_while_the_console_is_idle() {
     let fixture = Fixture::new();
     let tokens = fixture.exchange_as("user-anna");
     let mut console = Console::start(&fixture.login(&["--approve-on", "this"]));

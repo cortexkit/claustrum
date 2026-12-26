@@ -528,6 +528,30 @@ fn categories(
     .collect()
 }
 
+/// The key and the groups it isn't in yet, for a change that gives a key groups.
+pub(super) fn added_groups<'a>(
+    conn: &Connection,
+    op: &'a AdminOpBody,
+) -> Option<(&'a str, BTreeSet<String>)> {
+    let AdminOpBody::SetCategory {
+        credential_id,
+        mode: SetCategoryMode::Set | SetCategoryMode::Add,
+        categories: requested,
+        ..
+    } = op
+    else {
+        return None;
+    };
+    let tables = metadata_tables_for(conn, credential_id).ok()??;
+    let current = categories(conn, tables, credential_id).ok()?;
+    let added = requested
+        .iter()
+        .filter(|group| !current.contains(*group))
+        .cloned()
+        .collect();
+    Some((credential_id, added))
+}
+
 fn category_transition(
     conn: &Connection,
     id: &str,

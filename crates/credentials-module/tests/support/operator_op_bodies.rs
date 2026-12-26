@@ -26,6 +26,10 @@ pub(super) fn bodies() -> Vec<(Value, bool)> {
             "set_providers",
             json!({"credential_id":id,"mode":"add","provider_ids":[]}),
         ),
+        (
+            "set_category",
+            json!({"credential_id":id,"mode":"add","categories":[]}),
+        ),
         ("clear_condition", json!({"credential_id":id})),
         ("lost_login_drop", json!({"credential_id":id})),
         ("login_move", json!({"credential_id":id,"to":member})),
@@ -118,10 +122,6 @@ pub(super) fn bodies() -> Vec<(Value, bool)> {
         ),
         ("enroll_label", json!({"name":"fixture"})),
         ("enroll_reissue", json!({"name":"fixture"})),
-        (
-            "set_category",
-            json!({"credential_id":id,"mode":"add","categories":[]}),
-        ),
         ("reclassify", json!({"force":false})),
         (
             "approval",

@@ -208,6 +208,61 @@ fn plural(number: usize, one: &str, many: &str) -> String {
     format!("{number} {}", if number == 1 { one } else { many })
 }
 
+/// The question for a key that gets new groups. `None` when it can't be shown in full
+/// on one line; the caller then keeps the general wording.
+pub(super) fn added_groups(
+    id: &str,
+    added: &BTreeSet<String>,
+    effects: &WideningEffects,
+    names: &BTreeMap<Principal, String>,
+) -> Option<String> {
+    use super::super::store_agent_secrets::credential_permissions::group_label;
+
+    let labels: Vec<_> = added
+        .iter()
+        .map(|group| format!("\"{}\"", group_label(group).unwrap_or(group)))
+        .collect();
+    let groups = match labels.as_slice() {
+        [] => return None,
+        [only] => format!("the group {only}"),
+        [first @ .., last] => format!("the groups {} and {last}", first.join(", ")),
+    };
+    let access: Vec<_> = effects
+        .iter()
+        .filter_map(|effect| match effect {
+            WideningEffect::Access {
+                principal,
+                operation,
+                ..
+            } => Some((principal, *operation)),
+            _ => None,
+        })
+        .collect();
+    let readers: BTreeSet<_> = access.iter().map(|(principal, _)| *principal).collect();
+    let verb = match access.first() {
+        Some((_, first)) if access.iter().all(|(_, operation)| operation == first) => {
+            access_verb(*first)
+        }
+        _ => "use",
+    };
+    let mut question = format!("Add {id} to {groups}");
+    match readers.iter().next() {
+        Some(only) if readers.len() == 1 => question.push_str(&format!(
+            ". {} can then {verb} it",
+            display_principal(only, names)
+        )),
+        Some(_) => question.push_str(&format!(". {} programs can then {verb} it", readers.len())),
+        None => {}
+    }
+    if effects
+        .iter()
+        .any(|effect| matches!(effect, WideningEffect::Incomplete { .. }))
+    {
+        question.push_str(INCOMPLETE);
+    }
+    valid_summary(&question).then_some(question)
+}
+
 pub(super) fn render(
     class: WideningClass,
     effects: &WideningEffects,

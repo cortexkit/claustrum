@@ -35,6 +35,9 @@ mod this_computer_only_admin;
 #[path = "this_computer_only_desktop_samples.rs"]
 mod this_computer_only_desktop_samples;
 
+#[path = "operator_key_groups.rs"]
+mod key_groups;
+
 #[cfg(debug_assertions)]
 #[path = "desktop_operator_samples.rs"]
 pub(crate) mod desktop_samples;

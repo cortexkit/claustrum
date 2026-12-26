@@ -1429,6 +1429,11 @@ ck auth reclassify --from-registry                   # refill EMPTY sets from th
 ck auth reclassify --from-registry --force           # also replace differing non-empty sets
 ```
 
+The Alfonso desktop app can change a key's groups, too. Wherever it is done, at Careful and
+Locked a change that lets a program use a key it couldn't use before asks you to verify it's
+you. The question names the key and the group, for example
+`Add apikey:openai:work to the group "Embedding model keys"`. Taking a group away never asks.
+
 `reclassify --force` refuses if it would remove a category an active grant selects on. A
 category set an operator deliberately cleared is refilled by a later `reclassify`, so keep it
 empty by not rerunning reclassify, or clear it again afterward. With

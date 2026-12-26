@@ -1643,6 +1643,18 @@ impl AdminSurface {
                 &op,
                 pins.as_ref().map_or(0, FlowPinCarryPlan::count),
             );
+            // The write checks this set again, but a person must not confirm a change
+            // that is then refused because the synced values were not reviewed.
+            if let AdminOpBody::SetCategory {
+                credential_id,
+                items,
+                ..
+            } = &op
+            {
+                if plan.as_ref().is_some_and(|plan| !plan.effects.is_empty()) {
+                    store.check_credential_sync_change(credential_id, items.as_deref())?;
+                }
+            }
             Ok::<_, StoreOpError>((op, plan, pins))
         })
         .await;

@@ -150,6 +150,7 @@ pub async fn execute_operator_op(
         AdminOpBody::SetChargeBasis { .. }
             | AdminOpBody::SetThisComputerOnly { .. }
             | AdminOpBody::SecretSetThisComputerOnly { .. }
+            | AdminOpBody::SetCategory { .. }
             | AdminOpBody::LoginMove { .. }
             | AdminOpBody::LoginMoveCancel { .. }
     ) {
@@ -321,6 +322,7 @@ fn allowed_op(op: &AdminOpBody) -> bool {
             | AdminOpBody::SetPlan { .. }
             | AdminOpBody::SetChargeBasis { .. }
             | AdminOpBody::SetProviders { .. }
+            | AdminOpBody::SetCategory { .. }
             | AdminOpBody::ClearCondition { .. }
             | AdminOpBody::LostLoginDrop { .. }
             | AdminOpBody::GrantRevokeV2 { .. }

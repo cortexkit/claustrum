@@ -624,7 +624,16 @@ impl EncryptedStore {
         let result = self.store.with_read(|conn| {
             let plan = lookup::effects(self, conn, op, live);
             let display_names = lookup::display_names(conn, &plan);
-            Ok(plan.finish(&display_names, automations))
+            let mut plan = plan.finish(&display_names, automations);
+            // The effects name programs and a key, but the person chose a group.
+            if plan.summary.is_some() {
+                if let Some(question) = lookup::added_groups(conn, op).and_then(|(id, groups)| {
+                    summary::added_groups(id, &groups, &plan.effects, &display_names)
+                }) {
+                    plan.summary = Some(question);
+                }
+            }
+            Ok(plan)
         });
         result
             .unwrap_or_else(|_| lookup::unread_effects(op).finish(&Default::default(), automations))

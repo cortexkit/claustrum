@@ -1019,6 +1019,62 @@ fn incomplete_inventory_does_not_replace_known_reach_or_approve_a_new_reader() {
     assert!(rechecked.contains(&fallback));
 }
 
+#[test]
+fn giving_a_key_groups_asks_with_the_names_of_the_new_groups_only() {
+    let (_dir, store) = rig();
+    store.create(CUSTOM, &api_record()).unwrap();
+    grant(
+        &store,
+        "searcher",
+        SelectorKind::Category,
+        "embedding-provider",
+    );
+    let set = |mode: &str, groups: &[&str]| {
+        op(
+            "set_category",
+            json!({"credential_id":CUSTOM,"mode":mode,"categories":groups}),
+        )
+    };
+    let question = |change: &AdminOpBody| store.plan_admin_widening(change, &[]).summary;
+
+    assert_eq!(
+        question(&set("add", &["embedding-provider"])).as_deref(),
+        Some(
+            format!(
+                "Add {CUSTOM} to the group \"Embedding model keys\". \
+                 reserved:searcher can then read it"
+            )
+            .as_str()
+        )
+    );
+    grant(&store, "second", SelectorKind::Category, "team-search");
+    assert_eq!(
+        question(&set("add", &["team-search", "embedding-provider"])).as_deref(),
+        Some(
+            format!(
+                "Add {CUSTOM} to the groups \"Embedding model keys\" and \"team-search\". \
+                 2 programs can then read it"
+            )
+            .as_str()
+        )
+    );
+    // No program may use this group, so the change gives nobody anything.
+    assert_eq!(question(&set("add", &["web-search"])), None);
+    assert_eq!(question(&set("remove", &["embedding-provider"])), None);
+
+    // A question that doesn't fit on the prompt falls back to the general wording.
+    let long = "g".repeat(31);
+    let names: Vec<String> = (0..6).map(|n| format!("{long}{n}")).collect();
+    for name in &names {
+        grant(&store, "searcher", SelectorKind::Category, name);
+    }
+    let names: Vec<&str> = names.iter().map(String::as_str).collect();
+    assert_eq!(
+        question(&set("add", &names)).as_deref(),
+        Some(format!("Let reserved:searcher read {CUSTOM}").as_str())
+    );
+}
+
 fn provider_set(hosts: &[&str], fusiform: Option<&str>, categories: &[&str]) -> AdminOpBody {
     op(
         "provider_set",

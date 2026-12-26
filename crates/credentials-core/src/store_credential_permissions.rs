@@ -526,22 +526,30 @@ fn credential_permission_id(columns: [&str; 5]) -> String {
     format!("cg_{:x}", hash.finalize())
 }
 
+/// The name a person sees for a built-in group. A group somebody made up has none.
+pub(in crate::store) fn group_label(group: &str) -> Option<&'static str> {
+    Some(match group {
+        "llm-provider" => "Model provider logins and keys",
+        "llm-gateway" => "Company AI gateway keys",
+        "web-search" => "Web search keys",
+        "media-provider" => "Speech and media keys",
+        "embedding-provider" => "Embedding model keys",
+        "connector" => "Connector sign-ins",
+        "browser-session" => "Browser sign-ins",
+        "github-app-native" => "GitHub App keys",
+        "anthropic-native" => "Claude logins",
+        "openai-native" => "ChatGPT logins",
+        "antigravity-native" => "Antigravity logins",
+        _ => return None,
+    })
+}
+
 fn credential_subject_label(selector_kind: &str, selector: &str) -> String {
     match selector_kind {
-        "category" => match selector {
-            "llm-provider" => "Model provider logins and keys".into(),
-            "llm-gateway" => "Company AI gateway keys".into(),
-            "web-search" => "Web search keys".into(),
-            "media-provider" => "Speech and media keys".into(),
-            "embedding-provider" => "Embedding model keys".into(),
-            "connector" => "Connector sign-ins".into(),
-            "browser-session" => "Browser sign-ins".into(),
-            "github-app-native" => "GitHub App keys".into(),
-            "anthropic-native" => "Claude logins".into(),
-            "openai-native" => "ChatGPT logins".into(),
-            "antigravity-native" => "Antigravity logins".into(),
-            other => format!("Credentials in the {other} group"),
-        },
+        "category" => group_label(selector).map_or_else(
+            || format!("Credentials in the {selector} group"),
+            str::to_owned,
+        ),
         "audience" => format!("CortexKit account tokens for {selector}"),
         _ => selector.into(),
     }

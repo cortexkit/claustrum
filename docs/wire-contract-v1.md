@@ -11974,6 +11974,7 @@ serialized body cap (1 MiB) applies. The complete allow-list is:
 | `admin.set_charge_basis` | 2 | `credential_id`, `charge_basis` (value or `null`), `incarnation?`, `items?` |
 | `admin.set_charge_basis` | 3 | `credential_id`, `charge_basis` (value or `null`), `allowance?`, `incarnation?`, `items?` |
 | `admin.set_providers` | 2 | `credential_id`, `mode`, `provider_ids`, `items` for a synced name |
+| `admin.set_category` | 2 | `credential_id`, `mode`, `categories`, `items` for a synced name |
 | `admin.clear_condition` | 1 | `credential_id` |
 | `admin.lost_login_drop` | 1 | `credential_id` |
 | `admin.grant_revoke_v2` | 2 | `principal_kind`, `principal_id`, `selector_kind`, `selector`, `operation` |
@@ -12011,6 +12012,16 @@ its `admin_refused` Error frame, with `secret_key_unusable/permanent: reason=<re
 in `message` and a ` min_length=16` suffix only for `too_short`.
 `admin.secret_revoke_grant` uses the same apply as
 `ck auth secret revoke-grant` and leaves the secret in place.
+
+`admin.set_category` changes the groups of a saved key. `mode` is `set`, `add` or `remove`,
+as on `admin.set_providers`, and a synced name needs the same reviewed `items`. At Careful
+and Locked, a change that lets a program use the key it couldn't use before asks first, with
+the same `operator.confirm` as below:
+`Add <credential-id> to the group "Embedding model keys". <program> can then read it`, or
+`<n> programs can then read it`. The group names are the category labels that
+`permissions.list` shows; a group without a label is shown as it is. A change that takes a group away never asks, and neither does a group that no
+program may use. A missing or outdated `items` is refused before the question. The result is
+`{"category_changed": <bool>}`. The question is the same for `admin.op`.
 
 The two [this-computer-only setters](#adminset_this_computer_only) and
 `admin.set_charge_basis` are prepared exactly as on `admin.op`: the same target

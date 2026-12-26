@@ -982,22 +982,136 @@ async fn an_installation_with_1000_repositories_is_read_and_1001_are_too_many() 
     }
 }
 
-/// With the longest names that GitHub allows: 39 characters for an account and 100 for a
-/// repository.
+/// Names of the longest form that GitHub allows, 39 characters for an account and 100 for a
+/// repository, in the order that a card lists them.
+fn long_names(count: usize) -> Vec<String> {
+    (0..count)
+        .map(|n| format!("{}/{}{n:04}", "o".repeat(39), "r".repeat(96)))
+        .collect()
+}
+
+fn long_card(id: &str, names: &[String]) -> (String, Vec<String>) {
+    (id.into(), names.to_vec())
+}
+
+impl Rig {
+    fn install(&self, names: &[String]) {
+        self.github.change(ONE, |app| {
+            app.repos = names.iter().map(|name| (name.clone(), false)).collect();
+        });
+    }
+
+    async fn look_at(&self, names: &[String]) -> Value {
+        let names: Vec<&str> = names.iter().map(String::as_str).collect();
+        self.look(ONE, &names).await
+    }
+}
+
 #[tokio::test]
-async fn bot_grant_list_accepts_64_repositories_and_refuses_65() {
+async fn a_card_asks_for_64_repositories_and_the_65th_waits_for_the_next() {
+    for (answer, settled) in [("allow", "already_bound"), ("decline", "declined")] {
+        let rig = Rig::new().await;
+        let names = long_names(65);
+        rig.install(&names);
+
+        // 64 fit, and one more changes nothing about the card.
+        let full = rig.look_at(&names[..64]).await;
+        assert_eq!(statuses(&full), ["pending"; 64]);
+        assert_eq!(rig.open_cards(), [long_card("card-1", &names[..64])]);
+        let one_more = rig.look_at(&names).await;
+        assert_eq!(statuses(&one_more), ["pending"; 65]);
+        assert_eq!(one_more["grant_id"], full["grant_id"]);
+        assert_eq!(rig.open_cards(), [long_card("card-1", &names[..64])]);
+
+        rig.settle("card-1", "answered", Some(answer));
+        rig.pass().await;
+        if answer == "allow" {
+            rig.deliver("card-1").await;
+        }
+        let rest = rig.look_at(&names).await;
+        assert_eq!(rest["card_id"], "card-2");
+        assert_eq!(statuses(&rest)[..64], [settled; 64]);
+        assert_eq!(statuses(&rest)[64], "pending");
+        assert_eq!(rig.open_cards(), [long_card("card-2", &names[64..])]);
+        assert_eq!(rig.look_at(&names).await, rest);
+    }
+}
+
+/// The first card takes the first names, whatever the order of the list.
+#[tokio::test]
+async fn the_first_card_of_a_long_list_asks_for_the_first_names() {
     let rig = Rig::new().await;
-    let names: Vec<String> = (0..65)
-        .map(|n| format!("{}/{}{n:02}", "o".repeat(39), "r".repeat(98)))
-        .collect();
-    rig.github.change(ONE, |app| {
-        app.repos = names.iter().map(|name| (name.clone(), false)).collect();
-    });
-    let names: Vec<&str> = names.iter().map(String::as_str).collect();
-    let reply = rig.look(ONE, &names[..64]).await;
-    assert_eq!(statuses(&reply), ["pending"; 64]);
-    assert_eq!(rig.open_cards()[0].1.len(), 64);
-    let (kind, body) = rig.call_as(plexus(), OP, params(ONE, &names)).await;
+    let names = long_names(65);
+    rig.install(&names);
+    let backwards: Vec<String> = names.iter().rev().cloned().collect();
+    let reply = rig.look_at(&backwards).await;
+    assert_eq!(reply["repos"][0]["repo"], names[64].as_str());
+    assert_eq!(statuses(&reply), ["pending"; 65]);
+    assert_eq!(rig.open_cards(), [long_card("card-1", &names[..64])]);
+}
+
+/// More names than fit on one card are declined, and none of them is asked again.
+#[tokio::test]
+async fn declined_repositories_beyond_the_first_64_stay_declined() {
+    let rig = Rig::new().await;
+    let names = long_names(66);
+    rig.install(&names);
+    for (card, asked) in [("card-1", 0..64), ("card-2", 64..65)] {
+        rig.look_at(&names[..65]).await;
+        assert_eq!(rig.open_cards(), [long_card(card, &names[asked])]);
+        rig.settle(card, "answered", Some("decline"));
+        rig.pass().await;
+    }
+    let none = rig.look_at(&names[..65]).await;
+    assert_eq!(none["status"], "none");
+    assert_eq!(statuses(&none), ["declined"; 65]);
+
+    let new = rig.look_at(&names).await;
+    assert_eq!(statuses(&new)[..65], ["declined"; 65]);
+    assert_eq!(statuses(&new)[65], "pending");
+    assert_eq!(rig.open_cards(), [long_card("card-3", &names[65..])]);
+}
+
+#[tokio::test]
+async fn a_full_card_is_replaced_only_when_something_on_it_is_settled() {
+    let rig = Rig::new().await;
+    let names = long_names(65);
+    rig.install(&names);
+    let full = rig.look_at(&names[1..]).await;
+    assert_eq!(rig.open_cards(), [long_card("card-1", &names[1..])]);
+
+    // The new name comes before all the others.
+    let grown = rig.look_at(&names).await;
+    assert_eq!(statuses(&grown), ["pending"; 65]);
+    assert_eq!(grown["grant_id"], full["grant_id"]);
+    assert_eq!(rig.open_cards(), [long_card("card-1", &names[1..])]);
+
+    // A repository of the card is gone, so the next card asks for the first 64 that are left.
+    let left = &names[..64];
+    let replaced = rig.look_at(left).await;
+    assert_ne!(replaced["grant_id"], full["grant_id"]);
+    assert_eq!(rig.open_cards(), [long_card("card-2", left)]);
+}
+
+/// The request and the reply of the longest list stay far below what a frame can carry.
+#[tokio::test]
+async fn a_list_may_have_1000_repositories_and_not_1001() {
+    let rig = Rig::new().await;
+    let names = long_names(1_001);
+    rig.install(&names[..1_000]);
+    let reply = rig.look_at(&names[..1_000]).await;
+    assert_eq!(statuses(&reply), ["pending"; 1_000]);
+    assert_eq!(rig.open_cards(), [long_card("card-1", &names[..64])]);
+    let bytes = serde_json::to_vec(&reply).unwrap().len();
+    assert!(bytes < subc_protocol::MAX_DELIVERED_FRAME_LEN / 8, "{bytes}");
+
+    let (kind, body) = rig
+        .call_as(
+            plexus(),
+            OP,
+            json!({"agent_id":ONE.agent, "app_id":ONE.app_id, "app_slug":ONE.slug, "repos":names}),
+        )
+        .await;
     assert_eq!(
         (kind, &body["code"]),
         (FrameType::Error, &json!("invalid_params"))

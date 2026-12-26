@@ -16,6 +16,7 @@ use super::{
 use crate::{
     agent_policy::github_vocabulary::{DEFAULT_GITHUB_VOCABULARY, START_RUNS_GROUP},
     fleet_record_guard::{fleet_inventory_for, FleetInventoryPair},
+    refresh_adapters::github_app::MAX_INSTALLATION_REPOSITORIES,
 };
 
 #[path = "store_bot_group_proposals.rs"]
@@ -35,8 +36,9 @@ pub enum BotGrantProposalError {
 }
 use BotGrantProposalError as Error;
 
-/// A card is one signed grant, and a grant holds at most this many rows.
-pub const MAX_BOT_GRANT_REPOSITORIES: usize = 64;
+/// A card is one signed grant, and a grant holds at most this many rows. The list that a
+/// card is made from may be longer: the rest is asked on later cards.
+const MAX_BOT_GRANT_REPOSITORIES: usize = 64;
 
 #[derive(Debug)]
 pub struct BotGrantProposal {
@@ -55,7 +57,9 @@ pub struct BotGrantListInput {
     pub agent_id: String,
     pub app_id: i64,
     pub app_slug: String,
-    /// Names without two that differ only in case, at most [`MAX_BOT_GRANT_REPOSITORIES`].
+    /// The complete list, without two names that differ only in case, and at most
+    /// [`MAX_INSTALLATION_REPOSITORIES`] of them. A repository missing here is forgotten as
+    /// declined, so the list is never cut to what fits on one card.
     pub repos: Vec<(String, InstallationRepository)>,
     /// The GitHub permissions of the App's installation. Empty when `repos` is empty,
     /// because the installation isn't read then.
@@ -72,6 +76,8 @@ pub enum InstallationRepository {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BotGrantRepositoryStatus {
+    /// The open card asks for it, or it waits for a later one because that card is full or
+    /// already answered.
     Pending,
     AlreadyBound,
     Declined,
@@ -134,8 +140,9 @@ impl EncryptedStore {
             .ok_or(Error::InstallationUnusable)
     }
 
-    /// Make the bot's one open card ask for exactly the repositories of this list that
-    /// still need the person: keep the card, replace it, or take it back.
+    /// Make the bot's one open card ask for the repositories of this list that still need
+    /// the person: keep the card, replace it, or take it back. When they don't all fit on
+    /// one card, it asks for the first ones by name, and the others wait for the next card.
     pub fn propose_bot_grants(
         &self,
         input: &BotGrantListInput,
@@ -190,7 +197,7 @@ impl EncryptedStore {
             .iter()
             .map(|(name, state)| (name.to_ascii_lowercase(), *state))
             .collect();
-        if names.len() != input.repos.len() || names.len() > MAX_BOT_GRANT_REPOSITORIES {
+        if names.len() != input.repos.len() || names.len() > MAX_INSTALLATION_REPOSITORIES {
             return Err(invalid());
         }
 
@@ -242,12 +249,13 @@ impl EncryptedStore {
         if let Some(open) = open_card(tx, &bot)? {
             // The signed record of an answered card is on its way. Another card now would
             // ask the person about the same repositories again.
-            if open.answered || open.repos == pending {
+            if open.answered || open.still_asks_for(&pending) {
                 return list(Some(open.into_proposal()), ended);
             }
             ended.push(end_card(tx, open.grant_id, EndedState::Withdrawn)?);
         }
-        if pending.is_empty() {
+        let asked = first_card(&pending);
+        if asked.is_empty() {
             return list(None, ended);
         }
         let Some(machine) = machine else {
@@ -256,7 +264,7 @@ impl EncryptedStore {
         let card = insert_card(
             tx,
             &bot,
-            &pending,
+            &asked,
             &input.installation_permissions,
             fleet,
             machine,
@@ -508,6 +516,15 @@ struct OpenCard {
 }
 
 impl OpenCard {
+    /// Whether the card may stay: it asks for what a new card would ask for now, or it is
+    /// full and nothing on it is settled. A repository that appears while the card is full
+    /// waits for the next one, even if its name comes first: replacing the card would only
+    /// swap one repository for another under the person's hands.
+    fn still_asks_for(&self, pending: &BTreeSet<String>) -> bool {
+        self.repos == first_card(pending)
+            || (self.repos.len() >= MAX_BOT_GRANT_REPOSITORIES && self.repos.is_subset(pending))
+    }
+
     fn into_proposal(self) -> BotGrantProposal {
         BotGrantProposal {
             proposal_id: self.proposal_id,
@@ -517,6 +534,15 @@ impl OpenCard {
             ended_grant_ids: Vec::new(),
         }
     }
+}
+
+/// The repositories that one card asks for: the first ones by name, as many as fit.
+fn first_card(pending: &BTreeSet<String>) -> BTreeSet<String> {
+    pending
+        .iter()
+        .take(MAX_BOT_GRANT_REPOSITORIES)
+        .cloned()
+        .collect()
 }
 
 /// The bot's open card. A renamed App keeps its card, because the signed record names the

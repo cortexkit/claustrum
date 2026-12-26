@@ -183,6 +183,41 @@ async fn manifest_propose_bindings_pins_producer_samples() {
     pin(&record.cases);
 }
 
+/// The replies for a list that doesn't fit on one card.
+#[tokio::test]
+async fn manifest_propose_bindings_1000_pins_producer_samples() {
+    let mut record = Recorder::default();
+    let rig = Rig::new().await;
+    let names: Vec<String> = (1..=66)
+        .map(|n| format!("example-org/repo-{n:02}"))
+        .collect();
+    rig.install(&names);
+    let names: Vec<&str> = names.iter().map(String::as_str).collect();
+    record
+        .call(&rig, "more-than-64-names", params(ONE, &names))
+        .await;
+    rig.settle("card-1", "answered", Some("decline"));
+    rig.pass().await;
+    record
+        .call(&rig, "the-rest-after-the-first-64", params(ONE, &names))
+        .await;
+
+    let replies = &record.cases;
+    assert_eq!(
+        replies[0]["open_cards_after"],
+        json!([{"card_id":"card-1", "repos":names[..64]}])
+    );
+    assert_eq!(
+        replies[1]["open_cards_after"],
+        json!([{"card_id":"card-2", "repos":names[64..]}])
+    );
+    crate::phone_sample_pin::pin(
+        "manifest-propose-bindings-1000-v1",
+        "CK_EMIT_SECRET_VECTORS",
+        &json!(replies),
+    );
+}
+
 async fn record_refusals(record: &mut Recorder) {
     let one = params(ONE, &[ALPHA]);
     let rig = Rig::new().await;

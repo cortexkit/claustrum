@@ -8301,10 +8301,9 @@ completed the secrets switch to fleet mode. Admission precedes parameter decodin
 #### One card for each bot
 
 `manifest.propose_bindings` keeps one approval card for each bot and makes it ask for
-exactly the repositories that still need a permission. Service Connections calls it
-for every bot each time it compares the bot's repositories with its permissions, also
-with an empty list and without a change. It does not
-call when it could not read the installation or when the Fonso lives on another
+the repositories that still need a permission, at most 64 at a time. Service Connections
+calls it for every bot each time it compares the bot's repositories with its permissions,
+also with an empty list and without a change. It does not call when it could not read the installation or when the Fonso lives on another
 computer, so an empty list always means that there are none.
 
 The parameters are exactly:
@@ -8313,9 +8312,18 @@ The parameters are exactly:
 - `app_id`: a positive integer.
 - `app_slug`: 1–100 bytes from `[a-z0-9-]`.
 - `repos`: the complete list of `owner/name`, each time: every repository that the App
-  can see and that has no permission yet, without archived ones. 0 to 64 names. Two
-  names that differ only in case are the same name, and a repeated name is
-  `invalid_params`, as is a 65th.
+  can see and that has no permission yet, without archived ones. 0 to 1,000 names, as
+  many as the vault reads of an installation. The list must never be cut to what fits on
+  one card, because a declined repository that is missing from it is forgotten and asked
+  again. Two names that differ only in case are the same name, and a repeated name is
+  `invalid_params`, as is a 1,001st.
+
+A vault that accepts more than 64 names advertises `bot-binding-proposals-1000/v1`. An
+older vault answers `invalid_params` to a 65th.
+
+The operation has no size limit of its own below the frame's. A name has at most 201 bytes,
+so the longest valid list takes about 204 KB; a request frame can carry 64 MiB. The longest
+reply takes about 300 KB of the 4 MiB that a reply frame can have.
 
 The vault checks Entorhinal’s `agent.github_identity` for the supplied Fonso. The
 reply must be an App identity with the same id, slug and `github_app:<app_slug>`
@@ -8337,16 +8345,22 @@ Each repository gets the first status that fits:
 | `refused`, `code: "repository_unsupported"` | Permission cards can't name this repository yet. | no |
 | `refused`, `code: "bound_to_other_agent"` | Another Fonso has it. | no |
 | `refused`, `code: "repository_pending_other_agent"` | The open card of another Fonso's bot asks for it. | no |
-| `pending` | It is asked on the card that the reply names, or by a later call when that card is already answered. | yes |
+| `pending` | It is asked on the card that the reply names, or by a later call when that card is already answered or full. | yes, if it fits |
 
 Every `refused` entry has `class: "permanent"`. A refused repository does not affect the
 others.
 
-For the `pending` repositories the vault keeps at most one open card for each `app_id`:
+For the `pending` repositories the vault keeps at most one open card for each `app_id`. A
+card asks for at most 64 repositories, the first ones in the byte order of their lower-case
+names. The others wait for the next card and are `pending` as well; the reply doesn't say
+which ones wait.
 
-- The same repositories as on the open card: that card, and nothing new.
-- Other repositories: a new card for the new list, and the old card is withdrawn.
-- None: the open card is withdrawn.
+- No `pending` repository: the open card is withdrawn.
+- The open card asks for the same repositories as a new one would: that card, and nothing
+  new.
+- The open card is full and all its repositories are still `pending`: that card, also when
+  a new repository comes before them by name.
+- Otherwise: a new card, and the old card is withdrawn.
 - A card that the person has answered but whose signed record has not arrived is neither
   replaced nor withdrawn. The reply names it, also for an empty list.
 - While a card asks to [keep the permissions from before a join](#keeping-permissions-after-a-join)
@@ -8381,7 +8395,8 @@ The vault repeats a withdrawal that did not get through until the card's own del
 deadline. If the filing reply of such a card was lost, the vault reads the answer feed and
 sends the same filing again to learn the card's id, and then withdraws it.
 
-See the [recorded replies](../crates/credentials-module/tests/fixtures/manifest-propose-bindings-v1/).
+See the [recorded replies](../crates/credentials-module/tests/fixtures/manifest-propose-bindings-v1/)
+and those [for more than 64 names](../crates/credentials-module/tests/fixtures/manifest-propose-bindings-1000-v1/).
 
 #### One card for new groups
 

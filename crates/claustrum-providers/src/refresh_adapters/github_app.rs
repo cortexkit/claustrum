@@ -41,7 +41,9 @@ const GITHUB_API_VERSION: &str = "2022-11-28";
 const USER_AGENT: &str = "claustrum";
 const JWT_BACKDATE_SECS: i64 = 60;
 const JWT_LIFETIME_SECS: i64 = 9 * 60;
-const MAX_INSTALLATION_REPOSITORIES: usize = 1_000;
+/// An installation with more repositories is refused as a whole. A list of an App's
+/// repositories can't be longer than this either.
+pub const MAX_INSTALLATION_REPOSITORIES: usize = 1_000;
 const MAX_REPOSITORY_PAGES: usize = 10;
 const MAX_INSTALLATION_REPOSITORIES_PER_PAGE: usize = 100;
 

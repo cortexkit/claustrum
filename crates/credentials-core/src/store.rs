@@ -2204,7 +2204,7 @@ pub(crate) use bot_grant_proposals::bot_grant_row;
 pub use bot_grant_proposals::{
     BotGrantCard, BotGrantList, BotGrantListInput, BotGrantProposal, BotGrantProposalError,
     BotGrantRepositoryStatus, BotGroupCard, BotLackingGroups, InstallationPermissions,
-    InstallationRepository, MAX_BOT_GRANT_REPOSITORIES,
+    InstallationRepository,
 };
 
 #[path = "store_approver_key.rs"]

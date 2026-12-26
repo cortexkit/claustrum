@@ -4172,6 +4172,8 @@ fn manifest(module_id: &str, launch_nonce_source: Option<LaunchNonceSource>) -> 
             "policy-token-action/v1".to_owned(),
             "policy-token-mode/v1".to_owned(),
             "installation-repositories/v1".to_owned(),
+            // `manifest.propose_bindings` takes lists of up to 1,000 repositories.
+            "bot-binding-proposals-1000/v1".to_owned(),
             "bot-group-proposals/v1".to_owned(),
             // Accepts `client_features` on `secret.request_flow_approval`.
             "flow-install-grants/v1".to_owned(),
@@ -5120,6 +5122,7 @@ mod tests {
                 "policy-token-action/v1",
                 "policy-token-mode/v1",
                 "installation-repositories/v1",
+                "bot-binding-proposals-1000/v1",
                 "bot-group-proposals/v1",
                 "flow-install-grants/v1",
                 "secret-flow-install-status/v1",

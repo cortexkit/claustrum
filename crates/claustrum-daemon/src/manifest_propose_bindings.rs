@@ -1,14 +1,14 @@
-//! `manifest.propose_bindings`: one approval card for each bot, asking for exactly the
-//! repositories that the caller lists and that still need a permission.
+//! `manifest.propose_bindings`: one approval card for each bot, asking for the repositories
+//! that the caller lists and that still need a permission. The list is always complete; what
+//! doesn't fit on one card is asked on the next.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use credentials_core::{
-    refresh_adapters::github_app::{read_github_repositories, GithubRepositoryListing},
-    store::{
-        BotGrantListInput, BotGrantRepositoryStatus as Status, InstallationRepository,
-        MAX_BOT_GRANT_REPOSITORIES,
+    refresh_adapters::github_app::{
+        read_github_repositories, GithubRepositoryListing, MAX_INSTALLATION_REPOSITORIES,
     },
+    store::{BotGrantListInput, BotGrantRepositoryStatus as Status, InstallationRepository},
 };
 
 use super::{groups::InstallationReads, *};
@@ -34,7 +34,7 @@ impl ListParams {
             .map(|repo| repo.to_ascii_lowercase())
             .collect();
         valid_bot(&self.agent_id, self.app_id, &self.app_slug)
-            && self.repos.len() <= MAX_BOT_GRANT_REPOSITORIES
+            && self.repos.len() <= MAX_INSTALLATION_REPOSITORIES
             && self.repos.iter().all(|repo| valid_repo(repo))
             && distinct.len() == self.repos.len()
     }

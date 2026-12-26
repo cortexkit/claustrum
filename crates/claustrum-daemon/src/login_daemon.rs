@@ -430,7 +430,7 @@ impl StartParams {
         let keep_granted_scopes = more_scopes.is_some();
         let google_id = GoogleLoginProvider::parse(provider).map(GoogleLoginProvider::default_id);
         let key = sessions.key_row(provider);
-        let proprietary = matches!(provider, "cursor" | "devin" | "snowflake" | "digitalocean");
+        let proprietary = proprietary(provider);
         let default = wire
             .map(|p| p.default_id)
             .or(google_id)
@@ -1375,6 +1375,21 @@ async fn provider_for_record(
         (Some(key), None) => Ok(key.to_owned()),
         _ => Err(Refusal::ProviderRequired),
     }
+}
+
+/// Whether the provider has a sign-in of its own kind, which only `ck auth login` can do.
+fn proprietary(provider: &str) -> bool {
+    matches!(provider, "cursor" | "devin" | "snowflake" | "digitalocean")
+}
+
+/// The `provider` with which `login.start` offers a new sign-in under `id`, for a login that
+/// `refresh_adapter` renewed. `None` if an app can't start one.
+pub(crate) fn provider_to_start(id: &str, refresh_adapter: &str) -> Option<&'static str> {
+    let provider = credentials_core::health::sign_in_provider(id, refresh_adapter)?;
+    let startable = !proprietary(provider.key)
+        && new_sign_in_offered(provider.default_id)
+        && login_shared::labelled_login_id_is_valid(provider.default_id, id);
+    startable.then_some(provider.key)
 }
 
 /// The `login.providers` reply, sorted by id. Token-key entries use `key.create`;

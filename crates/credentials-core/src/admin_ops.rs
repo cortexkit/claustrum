@@ -3703,6 +3703,9 @@ fn apply_op(
             attach_sync_inventory(&mut result, &inventory.sync);
             let remote = store.remote_inventory()?;
             attach_remote_credentials(&mut result, &remote, &store.computer_names()?);
+            if let Ok(hidden) = store.hidden_logins() {
+                attach_hidden_logins(&mut result, &hidden);
+            }
             attach_login_conditions(
                 &mut result,
                 &remote,
@@ -3934,6 +3937,14 @@ pub fn attach_remote_credentials(
         })
         .collect();
     result["remote_credentials"] = serde_json::json!(rows);
+}
+
+/// Say which logins of other computers a login here hides. The member is left out when there
+/// are none.
+pub fn attach_hidden_logins(result: &mut serde_json::Value, hidden: &[crate::store::HiddenLogin]) {
+    if !hidden.is_empty() {
+        result["hidden_logins"] = serde_json::json!(hidden);
+    }
 }
 
 /// Add only conditions that still belong to the local or shared row's lifetime.

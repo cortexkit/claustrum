@@ -9,7 +9,8 @@ use credentials_core::{
     fusiform_providers::fusiform_providers,
     plan_detection::{effective_plan, DetectedPlan},
     record::{RecordIdentity, RecordState},
-    store::{Condition, EncryptedStore, StoreOpError},
+    refresh_adapters::mcp,
+    store::{Condition, EncryptedStore, LostLogin, StoreOpError},
     ListAuthMethod, PermissionHolder,
 };
 use serde_json::{json, Value};
@@ -571,6 +572,28 @@ fn attach_condition(row: &mut Value, condition: Option<Condition>) {
     }
 }
 
+/// A login that went from here with its computer. `sign_in` holds what `login.start` needs to
+/// bring it back under the same id. It is left out when an app can't start that sign-in.
+fn lost_login(lost: &LostLogin) -> Value {
+    let mut value = json!({
+        "id":lost.credential_id, "home_computer":lost.home_member, "lost_at_ms":lost.lost_at_ms,
+    });
+    if let Some(name) = &lost.computer {
+        value["home_computer_name"] = json!(name);
+    }
+    let provider = lost
+        .adapter()
+        .and_then(|adapter| crate::login_daemon::provider_to_start(&lost.credential_id, adapter));
+    if let Some(provider) = provider {
+        value["sign_in"] = json!({"provider":provider});
+        // Only a sign-in to a server that the vault has no entry for takes an address.
+        if let (mcp::GENERIC_ADAPTER_NAME, Some(resource)) = (provider, &lost.resource) {
+            value["sign_in"]["resource"] = json!(resource);
+        }
+    }
+    value
+}
+
 pub(crate) fn list(store: &EncryptedStore, now_ms: u64) -> Result<(Value, Option<u64>), ReadError> {
     list_with_holders(store, now_ms).map(|(reply, expiry, _)| (reply, expiry))
 }
@@ -770,6 +793,13 @@ pub(crate) fn list_with_holders(store: &EncryptedStore, now_ms: u64) -> Result<L
     let mut reply = json!({"version":version,"watch":true,"rows":rows});
     if let Some(computer) = inventory.computer {
         reply["computer"] = json!(computer);
+    }
+    if !inventory.hidden_logins.is_empty() {
+        reply["hidden_logins"] = json!(inventory.hidden_logins);
+    }
+    if !inventory.lost_logins.is_empty() {
+        let lost: Vec<_> = inventory.lost_logins.iter().map(lost_login).collect();
+        reply["lost_logins"] = json!(lost);
     }
     Ok((reply, next_expiry, holders))
 }

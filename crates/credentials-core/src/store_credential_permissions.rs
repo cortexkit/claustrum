@@ -322,6 +322,11 @@ impl EncryptedStore {
                 .into_iter()
                 .map(|leaving| (leaving.credential_id.clone(), leaving))
                 .collect(),
+            hidden_logins: super::hidden_logins::hidden_logins_conn(conn, Some(&self.key))?
+                .into_iter()
+                .filter(|hidden| !runtime.contains(&hidden.credential_id))
+                .collect(),
+            lost_logins: super::shared_copies::lost_logins_conn(conn, now_ms())?,
         })
     }
 }

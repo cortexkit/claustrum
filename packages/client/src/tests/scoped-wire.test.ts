@@ -161,6 +161,33 @@ test('list_scoped decodes the learned organization sample and refuses malformed 
   }
 })
 
+test('list_scoped says which row is a copy and refuses only a row with a malformed mark', async () => {
+  const vector = JSON.parse(readFileSync(join(
+    import.meta.dir,
+    '../../../../crates/credentials-module/tests/vectors/list-scoped-v2.json',
+  ), 'utf8')) as { cases: { case: string; reply: { result: { credentials: Record<string, unknown>[] } } }[] }
+  const reply = vector.cases.find((entry) => entry.case === 'shared_copy')!.reply
+  const client = await clientFor('credential.list_scoped', undefined, () => reply)
+  try {
+    const { rows } = await client.listScoped()
+    expect(rows.map((row) => [row.id, row.sharedCopy])).toEqual([
+      ['oauth:anthropic', true],
+      ['oauth:anthropic:laptop', undefined],
+    ])
+    expect(rows[1]).not.toHaveProperty('sharedCopy')
+
+    const copy = reply.result.credentials[0]!
+    for (const malformed of [null, 'yes', 1]) {
+      copy.shared_copy = malformed
+      const listing = await client.listScoped()
+      expect(listing.rows.map((row) => row.id)).toEqual(['oauth:anthropic:laptop'])
+      expect(listing.undecodableRows).toEqual(['oauth:anthropic: invalid_response'])
+    }
+  } finally {
+    client.close()
+  }
+})
+
 test('ChatGPT person samples decode present, absent and two-seat identities', async () => {
   let listReply = chatGptReply('before_list_scoped')
   const listClient = await clientFor('credential.list_scoped', undefined, () => listReply)

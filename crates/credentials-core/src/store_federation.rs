@@ -638,6 +638,7 @@ impl EncryptedStore {
                 if read_schema_version(tx)? >= HUB_ENTRIES_SCHEMA_VERSION {
                     tx.execute("UPDATE hub_login_homes SET reapply = 1", [])?;
                 }
+                hidden_logins::forget_skipped_accounts_tx(tx)?;
                 for grant in member_grants_conn(tx)?
                     .into_iter()
                     .filter(|g| g.source == MemberGrantSource::SharingSwitch)
@@ -1435,6 +1436,7 @@ impl EncryptedStore {
                     self.apply_remote_watch_diff_tx(tx, home_member, pairing_id, diff)?
                 }
             };
+            hidden_logins::note_skipped_accounts_tx(tx, home_member, rows, &result.skipped)?;
             let skipped = serde_json::to_string(&result.skipped).map_err(|error| bad_column(error.to_string()))?;
             tx.execute("INSERT INTO hub_login_homes (home_member, generation, pairing_id, skipped_ids_json, reapply) \
                 VALUES (?1, ?2, ?3, ?4, 0) ON CONFLICT(home_member) DO UPDATE SET generation = excluded.generation, \
@@ -1446,7 +1448,7 @@ impl EncryptedStore {
 
     /// Pairing loss removes automatic copies from the lost pairing and forgets
     /// collision and restoration state, but never the accepted generation. Without a pairing
-    /// to keep, the computer is gone, and its logins are noted for `ck auth status`.
+    /// to keep, the computer is gone, and its logins are noted for the person.
     /// The caller serializes this with hub applies and drops its pending value.
     pub fn remove_hub_login_home_audited(
         &self,
@@ -1463,9 +1465,12 @@ impl EncryptedStore {
             if keep_pairing.is_none() {
                 shared_copies::note_lost_logins_tx(tx, &records)?;
             }
-            tx.execute("UPDATE hub_login_homes SET pairing_id = NULL, skipped_ids_json = '[]', reapply = 0 \
+            let forgotten = tx.execute("UPDATE hub_login_homes SET pairing_id = NULL, skipped_ids_json = '[]', reapply = 0 \
                 WHERE home_member = ?1 AND pairing_id IS NOT NULL AND (?2 IS NULL OR pairing_id != ?2)",
                 rusqlite::params![home_member, keep_pairing])?;
+            if forgotten > 0 {
+                hidden_logins::note_skipped_accounts_tx(tx, home_member, &[], &[])?;
+            }
             Ok(records)
         })?)
     }

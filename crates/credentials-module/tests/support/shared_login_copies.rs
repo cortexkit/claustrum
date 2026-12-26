@@ -356,6 +356,12 @@ mod shared_login_copies {
             ALL,
             "each vault names its own row; the copy's changes when the copy is made again",
         ),
+        (
+            "list_scoped",
+            "shared_copy",
+            ALL,
+            "only a copy says that another computer renews it",
+        ),
         ("list_scoped", "person_id", &[CLAUDE], CLAUDE_UUIDS),
         ("list_scoped", "org_id", &[CLAUDE], CLAUDE_UUIDS),
         ("list_scoped", "scopes", &[WORKSPACE], SCOPES),

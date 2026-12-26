@@ -87,6 +87,7 @@ fn scoped_remote_rows(
             github_app: None,
             scopes: None,
             signed_in_at_ms: None,
+            shared_copy: true,
             resource: record
                 .mcp_resource()
                 .filter(|_| disclose)
@@ -1414,6 +1415,7 @@ impl EncryptedStore {
                          resource,
                          scopes,
                          signed_in_at_ms: if disclose_identity && state != RecordState::Corrupt { signed_in_at_ms } else { None },
+                         shared_copy: false,
                         token_ends_at_ms: if disclose_identity { token_ends_at_ms } else { None },
                         plan_tier_since_ms: if plan_tier_source.as_deref() == Some("operator") { operator_since_ms } else { None },
                         provider: RegisteredProvider::service_for_id(&registered_providers, &id).map(str::to_owned),

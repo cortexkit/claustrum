@@ -432,6 +432,7 @@ async fn list_scoped_v2_vectors_are_emitted_by_real_handlers_and_pinned() {
     cases.push(github_app_identity_listing_vector().await);
     cases.push(github_app_attestation_listing_vector().await);
     cases.push(learned_org_listing_vector().await);
+    cases.push(shared_copy_listing_vector().await);
     let emitted =
         serde_json::to_vec_pretty(&json!({"v":"ck-list-scoped-vectors/v2", "cases":cases}))
             .unwrap();
@@ -595,6 +596,61 @@ async fn learned_org_listing_vector() -> serde_json::Value {
     ).unwrap();
     let other_after = rig.notice(2, 2, 2).await;
     assert_ne!(other_after["view"], other_before["view"]);
+    case
+}
+
+/// One account twice: a copy under the default name, and a sign-in of this computer under
+/// another one. Only `shared_copy` tells a program which of the two still works while the
+/// other computer is off.
+async fn shared_copy_listing_vector() -> serde_json::Value {
+    const COPY: &str = "oauth:anthropic";
+    const OWN: &str = "oauth:anthropic:laptop";
+    const STUDIO: &str = "fed-computer:0123456789abcdef0123456789abcdef";
+    let mut rig = Rig::new();
+    let mut own = roster_oauth_record();
+    own.identity = credentials_core::record::RecordIdentity {
+        account_id: Some("example-account".into()),
+        ..Default::default()
+    };
+    // An import stores the login without the time of a sign-in, which would differ each time.
+    rig.store.create_audited(OWN, &own, AuditCtx::admin(AuditOp::Import)).unwrap();
+    rig.store.force_credential_incarnation_for_test(OWN, &format!("{:032x}", 1));
+    rig.store.remote_watch_apply_audited(
+        STUDIO,
+        "pair",
+        &[credentials_core::federation::RemoteWatchRow {
+            credential_id: COPY.into(),
+            state: credentials_core::federation::RemoteHomeState::Active,
+            refresh_adapter: Some("anthropic".into()),
+            identity: own.identity.clone(),
+            categories: vec!["anthropic-native".into(), "llm-provider".into()],
+            provider_ids: Some(Vec::new()),
+            detected_plan: None,
+            home_version: 4,
+            condition: None,
+            resource: None,
+        }],
+        credentials_core::federation::RemoteWatchApplyMode::Full,
+        &[],
+    ).unwrap();
+    rig.store.force_remote_incarnation_for_test(COPY, &format!("{:032x}", 2));
+    rig.bind(1, reserved("copy-reader"));
+    // With no more than the right to list, the row still says that it is a copy.
+    for id in [COPY, OWN] {
+        grant_for(&rig.store, "copy-reader", id, GrantOperation::List);
+    }
+    rig.dispatch(1, 1, FrameType::Request, OP_LIST_SCOPED, json!({})).await;
+    let frame = rig.next().await;
+    assert_eq!(frame.header.ty, FrameType::Response);
+    let case = list_vector_case("shared_copy", OP_LIST_SCOPED, frame);
+    let rows = case["reply"]["result"]["credentials"].as_array().unwrap();
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0]["id"], COPY);
+    assert_eq!(rows[0]["shared_copy"], true);
+    assert_eq!(rows[1]["id"], OWN);
+    assert!(rows[1].get("shared_copy").is_none(), "never `false`: {}", rows[1]);
+    // Which computer it is, is none of a program's business.
+    assert!(!case["reply"].to_string().contains("fed-computer"));
     case
 }
 
@@ -1231,7 +1287,18 @@ async fn chatgpt_person_identity_v1_samples() {
     copies.open(1, 3, json!({})).await;
     let copies_watch = chatgpt_watch_sample("shared_copies_watch_scoped", copies.next().await, 1);
     cases.push(copies_watch);
-    let copies_list = chatgpt_list_sample(&mut copies, "shared_copies_list_scoped", 1).await;
+    // This set was published before rows carried `shared_copy`, so it is taken out again. The
+    // newer `shared_copy` case of `list-scoped-v2.json` shows it.
+    copies.dispatch(1, 1, FrameType::Request, OP_LIST_SCOPED, json!({})).await;
+    let mut listed = copies.next().await;
+    let mut reply: Value = serde_json::from_slice(&listed.body).unwrap();
+    for row in reply["result"]["credentials"].as_array_mut().unwrap() {
+        let mark = row.as_object_mut().unwrap().remove("shared_copy");
+        assert_eq!(mark, Some(json!(true)));
+    }
+    listed.body = serde_json::to_vec(&reply).unwrap();
+    let copies_list =
+        chatgpt_wire_sample("shared_copies_list_scoped", OP_LIST_SCOPED, json!({}), listed);
     let sent = chatgpt_list_row(&copies_list, COPY);
     let unsent = chatgpt_list_row(&copies_list, COPY_UNKNOWN);
     assert_eq!(sent["account_id"], ACCOUNT);

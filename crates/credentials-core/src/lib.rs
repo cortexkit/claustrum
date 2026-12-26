@@ -201,6 +201,10 @@ pub struct ConnectorInventory {
     pub computer: Option<String>,
     /// Logins on their way to another vault, by id.
     pub moving: std::collections::BTreeMap<String, store::LeavingLogin>,
+    /// Logins of other computers that aren't here because a login here has their id.
+    pub hidden_logins: Vec<store::HiddenLogin>,
+    /// Logins that went from here with a computer that was removed.
+    pub lost_logins: Vec<store::LostLogin>,
 }
 pub use refresh_adapters::anthropic::AnthropicAdapter;
 pub use refresh_adapters::antigravity::AntigravityAdapter;

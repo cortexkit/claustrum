@@ -10,8 +10,12 @@ object keys in lexicographic order, then SHA-256 in lowercase hex (§ 16). It
 changes whenever any row changes. `SHA256SUMS` pins each whole recording, so the
 `version` inside it is pinned too. `inventory-groups.json` is a second
 `connectors.list` Response body from a fresh store holding only a DeepSeek key
-and a fal key, recorded the same way. The other route recordings remain
-in `connectors-v1`.
+and a fal key, recorded the same way. `other-computers.json` is a third one, from a
+fresh store with one Claude login. It shows the two members beside `rows`:
+`hidden_logins`, for a login of the Mac Studio with the same id, and `lost_logins`,
+for three logins that went with a removed computer. Cursor has no `sign_in`,
+because an app can't start that sign-in. Each `lost_at_ms` is replaced by a fixed
+value after recording. The other route recordings remain in `connectors-v1`.
 
 Regenerate on Linux with:
 

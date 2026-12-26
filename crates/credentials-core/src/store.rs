@@ -167,6 +167,9 @@ pub use shared_copies::{
     computer_names_read_only, lost_login_lines, lost_logins_read_only, shared_copies_read_only,
     shared_copy_read_only, LostLogin, LOST_LOGIN_NOTICE_LIMIT_MS,
 };
+#[path = "store_hidden_logins.rs"]
+mod hidden_logins;
+pub use hidden_logins::{hidden_login_lines, hidden_logins_read_only, HiddenLogin};
 #[path = "store_manage_fence.rs"]
 mod manage_fence;
 pub use manage_fence::{IncarnationFence, ManageTarget};
@@ -912,6 +915,8 @@ pub struct ScopedListRow {
     pub scopes: Option<Vec<String>>,
     /// When a person's OAuth sign-in was last saved here; disclosed like `scopes`.
     pub signed_in_at_ms: Option<i64>,
+    /// Whether the login lives on another computer, which renews it, and is only copied here.
+    pub shared_copy: bool,
     /// App identity disclosed only with read or list coverage.
     pub github_app: Option<ListedGitHubApp>,
     pub incarnation: String,

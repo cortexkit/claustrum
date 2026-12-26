@@ -1830,7 +1830,9 @@ fn help_verb(verb: &str) -> String {
               Local logins that the vault can't renew show when the token ends (UTC).\n\
               Once it has ended, the row names the command to sign in again.\n\
               Names a login of another of your computers that needs a new sign-in, and\n\
-              for 30 days the logins that went with a computer you removed.\n\
+              for 90 days the logins that went with a computer you removed.\n\
+              Says when another computer has a login of the same name as one here, which\n\
+              isn't used here, unless both are the same account and the one here works.\n\
                Shows the safety settings recorded in the store, not the settings file.\n\
                JSON includes secrets_sync: false when saved keys and secrets sync is off.\n\
                Reads the running daemon when one is up, otherwise the offline store.\n\

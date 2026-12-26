@@ -462,6 +462,91 @@
         "method": "credential.list_scoped",
         "params": {}
       }
+    },
+    {
+      "case": "shared_copy",
+      "frame_type": "Response",
+      "reply": {
+        "result": {
+          "credentials": [
+            {
+              "account_id": "example-account",
+              "auth_method": "oauth",
+              "categories": [
+                "anthropic-native",
+                "llm-provider"
+              ],
+              "fusiform_provider_id": "anthropic",
+              "hosts": [
+                "api.anthropic.com"
+              ],
+              "id": "oauth:anthropic",
+              "incarnation": "00000000000000000000000000000002",
+              "operations": [
+                "list"
+              ],
+              "plan_tier_observed_at_ms": null,
+              "provider": "anthropic",
+              "provider_ids": [],
+              "record_version": 4,
+              "refresh_adapter": "anthropic",
+              "serves": [
+                "anthropic"
+              ],
+              "shared_copy": true,
+              "state": "active",
+              "type": "oauth"
+            },
+            {
+              "account_id": "example-account",
+              "auth_method": "oauth",
+              "categories": [
+                "anthropic-native",
+                "llm-provider"
+              ],
+              "fusiform_provider_id": "anthropic",
+              "hosts": [
+                "api.anthropic.com"
+              ],
+              "id": "oauth:anthropic:laptop",
+              "incarnation": "00000000000000000000000000000001",
+              "operations": [
+                "list"
+              ],
+              "plan_tier_observed_at_ms": null,
+              "provider": "anthropic",
+              "provider_ids": [],
+              "record_version": 1,
+              "refresh_adapter": "anthropic",
+              "serves": [
+                "anthropic"
+              ],
+              "state": "active",
+              "type": "oauth"
+            }
+          ],
+          "grant_tuples": [
+            {
+              "operation": "list",
+              "selector": "oauth:anthropic",
+              "selector_kind": "exact"
+            },
+            {
+              "operation": "list",
+              "selector": "oauth:anthropic:laptop",
+              "selector_kind": "exact"
+            }
+          ],
+          "grants": 2,
+          "view": "PRZi4iLvgvTVhVKMo1etL+LJHHdYgf9FDeU1VVSaLnc="
+        }
+      },
+      "reply_b64url": "eyJyZXN1bHQiOnsiY3JlZGVudGlhbHMiOlt7ImFjY291bnRfaWQiOiJleGFtcGxlLWFjY291bnQiLCJhdXRoX21ldGhvZCI6Im9hdXRoIiwiY2F0ZWdvcmllcyI6WyJhbnRocm9waWMtbmF0aXZlIiwibGxtLXByb3ZpZGVyIl0sImZ1c2lmb3JtX3Byb3ZpZGVyX2lkIjoiYW50aHJvcGljIiwiaG9zdHMiOlsiYXBpLmFudGhyb3BpYy5jb20iXSwiaWQiOiJvYXV0aDphbnRocm9waWMiLCJpbmNhcm5hdGlvbiI6IjAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAyIiwib3BlcmF0aW9ucyI6WyJsaXN0Il0sInBsYW5fdGllcl9vYnNlcnZlZF9hdF9tcyI6bnVsbCwicHJvdmlkZXIiOiJhbnRocm9waWMiLCJwcm92aWRlcl9pZHMiOltdLCJyZWNvcmRfdmVyc2lvbiI6NCwicmVmcmVzaF9hZGFwdGVyIjoiYW50aHJvcGljIiwic2VydmVzIjpbImFudGhyb3BpYyJdLCJzaGFyZWRfY29weSI6dHJ1ZSwic3RhdGUiOiJhY3RpdmUiLCJ0eXBlIjoib2F1dGgifSx7ImFjY291bnRfaWQiOiJleGFtcGxlLWFjY291bnQiLCJhdXRoX21ldGhvZCI6Im9hdXRoIiwiY2F0ZWdvcmllcyI6WyJhbnRocm9waWMtbmF0aXZlIiwibGxtLXByb3ZpZGVyIl0sImZ1c2lmb3JtX3Byb3ZpZGVyX2lkIjoiYW50aHJvcGljIiwiaG9zdHMiOlsiYXBpLmFudGhyb3BpYy5jb20iXSwiaWQiOiJvYXV0aDphbnRocm9waWM6bGFwdG9wIiwiaW5jYXJuYXRpb24iOiIwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMSIsIm9wZXJhdGlvbnMiOlsibGlzdCJdLCJwbGFuX3RpZXJfb2JzZXJ2ZWRfYXRfbXMiOm51bGwsInByb3ZpZGVyIjoiYW50aHJvcGljIiwicHJvdmlkZXJfaWRzIjpbXSwicmVjb3JkX3ZlcnNpb24iOjEsInJlZnJlc2hfYWRhcHRlciI6ImFudGhyb3BpYyIsInNlcnZlcyI6WyJhbnRocm9waWMiXSwic3RhdGUiOiJhY3RpdmUiLCJ0eXBlIjoib2F1dGgifV0sImdyYW50X3R1cGxlcyI6W3sib3BlcmF0aW9uIjoibGlzdCIsInNlbGVjdG9yIjoib2F1dGg6YW50aHJvcGljIiwic2VsZWN0b3Jfa2luZCI6ImV4YWN0In0seyJvcGVyYXRpb24iOiJsaXN0Iiwic2VsZWN0b3IiOiJvYXV0aDphbnRocm9waWM6bGFwdG9wIiwic2VsZWN0b3Jfa2luZCI6ImV4YWN0In1dLCJncmFudHMiOjIsInZpZXciOiJQUlppNGlMdmd2VFZoVktNbzFldEwrTEpISGRZZ2Y5RkRlVTFWVlNhTG5jPSJ9fQ",
+      "reply_sha256": "f07d8870cd74cd02d94b4a6b3176ae506846d93abc767a8db921797e2d6515e0",
+      "request": {
+        "method": "credential.list_scoped",
+        "params": {}
+      }
     }
   ],
   "v": "ck-list-scoped-vectors/v2"

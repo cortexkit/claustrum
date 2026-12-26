@@ -655,6 +655,7 @@ fn producer_list_scoped_reply_decodes_every_metadata_field_and_grant() {
                     plan_tier_since_ms: None,
                     token_ends_at_ms: None,
                     signed_in_at_ms: None,
+                    shared_copy: None,
                     condition: None,
                     github_app: None,
                     fusiform_provider_id: Some("google".into()),
@@ -692,6 +693,7 @@ fn producer_list_scoped_reply_decodes_every_metadata_field_and_grant() {
                     plan_tier_since_ms: None,
                     token_ends_at_ms: None,
                     signed_in_at_ms: None,
+                    shared_copy: None,
                     condition: None,
                     github_app: None,
                     fusiform_provider_id: Some("openrouter".into()),
@@ -746,6 +748,7 @@ fn producer_list_scoped_reply_decodes_every_metadata_field_and_grant() {
                     plan_tier_since_ms: None,
                     token_ends_at_ms: None,
                     signed_in_at_ms: None,
+                    shared_copy: None,
                     condition: None,
                     github_app: None,
                     fusiform_provider_id: Some("openai".into()),
@@ -780,6 +783,7 @@ fn producer_list_scoped_reply_decodes_every_metadata_field_and_grant() {
                     plan_tier_since_ms: None,
                     token_ends_at_ms: None,
                     signed_in_at_ms: None,
+                    shared_copy: None,
                     condition: None,
                     github_app: Some(ListedGitHubApp {
                         app_id: "4617236".into(),
@@ -820,6 +824,7 @@ fn producer_list_scoped_reply_decodes_every_metadata_field_and_grant() {
                     plan_tier_since_ms: None,
                     token_ends_at_ms: None,
                     signed_in_at_ms: None,
+                    shared_copy: None,
                     condition: None,
                     github_app: None,
                     fusiform_provider_id: Some("anthropic".into()),
@@ -1175,6 +1180,7 @@ fn producer_list_only_reply_preserves_list_operation_and_identity() {
                 plan_tier_since_ms: None,
                 token_ends_at_ms: None,
                 signed_in_at_ms: None,
+                shared_copy: None,
                 condition: None,
                 github_app: None,
                 fusiform_provider_id: Some("anthropic".into()),
@@ -1275,6 +1281,43 @@ fn producer_list_scoped_decodes_mcp_grants_and_sign_in_times() {
     let listing = decode_list_scoped_reply(json!({"result": odd})).unwrap();
     assert!(listing.credentials.is_empty());
     assert_eq!(listing.undecodable_credentials.len(), 1);
+}
+
+/// A copy of a login, and a login of this computer for the same account.
+#[test]
+fn producer_list_scoped_says_which_row_is_a_copy() {
+    let vectors: Value = serde_json::from_slice(include_bytes!(
+        "../../credentials-module/tests/vectors/list-scoped-v2.json"
+    ))
+    .unwrap();
+    let mut reply = vectors["cases"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|case| case["case"] == "shared_copy")
+        .unwrap()["reply"]
+        .clone();
+    let listing = decode_list_scoped_reply(reply.clone()).unwrap();
+    assert!(listing.undecodable_credentials.is_empty());
+    assert_eq!(
+        listing
+            .credentials
+            .iter()
+            .map(|row| (row.id.as_str(), row.shared_copy))
+            .collect::<Vec<_>>(),
+        [
+            ("oauth:anthropic", Some(true)),
+            ("oauth:anthropic:laptop", None)
+        ]
+    );
+    // A malformed value costs its own row and no other.
+    for malformed in [json!("yes"), json!(1), Value::Null] {
+        reply["result"]["credentials"][0]["shared_copy"] = malformed;
+        let listing = decode_list_scoped_reply(reply.clone()).unwrap();
+        assert_eq!(listing.credentials.len(), 1);
+        assert_eq!(listing.credentials[0].id, "oauth:anthropic:laptop");
+        assert_eq!(listing.undecodable_credentials.len(), 1);
+    }
 }
 
 #[test]
@@ -1883,7 +1926,7 @@ fn without_member(result: &Value, path: &str) -> Value {
 /// Another value that the vault could send, or `None` where it knows only one.
 fn other_value(path: &str, value: &Value) -> Option<Value> {
     Some(match (path, value) {
-        ("credentials[].github_app.created_by", _) => return None,
+        ("credentials[].github_app.created_by" | "credentials[].shared_copy", _) => return None,
         ("credentials[].charge_basis", _) => json!("subscription_included"),
         ("credentials[].charge_basis_source", _) => json!("plan"),
         ("credentials[].charge_allowance.amount", _) => json!("2500.00"),
@@ -1948,6 +1991,7 @@ fn public_value(listing: &ScopedCredentialListing, path: &str) -> Value {
         "credentials[].resource" => json!(row.resource),
         "credentials[].scopes" => json!(row.scopes),
         "credentials[].serves" => json!(row.serves),
+        "credentials[].shared_copy" => json!(row.shared_copy),
         "credentials[].signed_in_at_ms" => json!(row.signed_in_at_ms),
         "credentials[].state" => json!(row.state),
         "credentials[].token_ends_at_ms" => json!(row.token_ends_at_ms),

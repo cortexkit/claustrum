@@ -2845,6 +2845,58 @@ mod connectors_contract {
         }
     }
 
+    /// A sign-in here that hides one of the Mac Studio, and three logins that went with an old
+    /// desk computer.
+    async fn other_computers_sample() -> serde_json::Value {
+        const DESK: &str = "fed-computer:33333333333333333333333333333333";
+        let (surface, admin, store, db, _root) = rig(235);
+        store
+            .set_federation_self_member_audited(
+                "fed-computer:11111111111111111111111111111111",
+                AuditCtx::admin(AuditOp::FederationSelfSet),
+            )
+            .unwrap();
+        store
+            .create("oauth:anthropic", &oauth_record_with_adapter("anthropic"))
+            .unwrap();
+        store.force_credential_incarnation_for_test("oauth:anthropic", &format!("{:032x}", 1));
+        rusqlite::Connection::open(db)
+            .unwrap()
+            .execute(
+                "UPDATE credentials SET created_at_ms = 1767571200000 \
+                 WHERE credential_id = 'oauth:anthropic'",
+                [],
+            )
+            .unwrap();
+        computer_lists(
+            &store,
+            STUDIO,
+            1,
+            &[shared_login("oauth:anthropic", "anthropic")],
+        );
+        computer_lists(
+            &store,
+            DESK,
+            1,
+            &[
+                shared_login("chatgpt:openai", "openai"),
+                shared_login("oauth:cursor", "cursor"),
+                shared_login("oauth:mcp:tools", "mcp"),
+            ],
+        );
+        let names = [(STUDIO, "Mac Studio"), (DESK, "Old desk")]
+            .map(|(home, name)| (home.to_owned(), name.to_owned()));
+        store.record_computer_names(&names.into()).unwrap();
+        store.remove_hub_login_home_audited(DESK, None).unwrap();
+        let mut body = reply(&surface, &admin).await;
+        // The vault's clock decides when they went, so use a fixed sample value.
+        for lost in body["lost_logins"].as_array_mut().unwrap() {
+            assert!(lost["lost_at_ms"].as_i64().unwrap() > 0);
+            lost["lost_at_ms"] = json!(1_767_657_600_000i64);
+        }
+        body
+    }
+
     fn assert_v2_groups_rows(body: &serde_json::Value) {
         let rows = body["rows"].as_array().unwrap();
         assert_eq!(
@@ -2956,6 +3008,10 @@ mod connectors_contract {
             [
                 ("inventory.json", json!({"result":body})),
                 ("inventory-groups.json", json!({"result":groups_body})),
+                (
+                    "other-computers.json",
+                    json!({"result":other_computers_sample().await}),
+                ),
             ]
             .into(),
             "connectors-v2",
@@ -3274,6 +3330,222 @@ mod connectors_contract {
             wrap_result(json!({"error":{"code":"phone_access_off","class":"permanent"}}))
         );
     }
+
+    const STUDIO: &str = "fed-computer:22222222222222222222222222222222";
+
+    fn shared_login(id: &str, adapter: &str) -> credentials_core::federation::RemoteWatchRow {
+        credentials_core::federation::RemoteWatchRow {
+            credential_id: id.into(),
+            state: credentials_core::federation::RemoteHomeState::Active,
+            refresh_adapter: Some(adapter.into()),
+            identity: RecordIdentity::default(),
+            categories: Vec::new(),
+            provider_ids: None,
+            detected_plan: None,
+            home_version: 1,
+            condition: None,
+            resource: (adapter == "mcp").then(|| "https://tools.example.test/mcp".into()),
+        }
+    }
+
+    /// Take the login list of the computer `home` as the vault takes it from the hub.
+    fn computer_lists(
+        store: &EncryptedStore,
+        home: &str,
+        generation: i64,
+        rows: &[credentials_core::federation::RemoteWatchRow],
+    ) {
+        use credentials_core::{
+            federation::VAULT_TRANSFER_ID,
+            hub_counters::HubGeneration,
+            store::{HubLoginApply, HubLoginApplyMode},
+        };
+
+        if store.meta(VAULT_TRANSFER_ID).is_err() {
+            let key = VaultRecord::new_static(
+                CredentialKind::KemKey,
+                "operator",
+                credentials_core::kem::generate_key().unwrap().into_bytes(),
+                None,
+            );
+            store
+                .create_audited(VAULT_TRANSFER_ID, &key, AuditCtx::admin(AuditOp::Put))
+                .unwrap();
+        }
+        let key = store.meta(VAULT_TRANSFER_ID).unwrap();
+        let here = store.federation_self_member().unwrap().unwrap();
+        let (moved_from_here, earlier_homes) = Default::default();
+        let apply = HubLoginApply {
+            home_member: home,
+            recipient_member: &here,
+            pairing_id: "pair",
+            generation: HubGeneration::new(generation).unwrap(),
+            recipient_key_incarnation: key.incarnation.as_deref().unwrap(),
+            recipient_key_record_version: key.record_version,
+            moved_from_here: &moved_from_here,
+            earlier_homes: &earlier_homes,
+        };
+        let mode = HubLoginApplyMode::NewSnapshot {
+            rows,
+            retained_ids: &[],
+        };
+        store
+            .apply_hub_login_audited(&apply, mode, || true)
+            .unwrap()
+            .expect("the list is taken");
+    }
+
+    fn name_the_studio(store: &EncryptedStore) {
+        let names = [(STUDIO.to_owned(), "Mac Studio".to_owned())].into();
+        store.record_computer_names(&names).unwrap();
+    }
+
+    /// The person signed in to one account on each computer, under the same name.
+    #[tokio::test]
+    async fn connectors_name_a_login_that_one_of_the_same_name_hides() {
+        let (surface, admin, store, db, _root) = rig(233);
+        let _ = seed(&store, &db);
+        let before = reply(&surface, &admin).await;
+        assert!(before.get("hidden_logins").is_none(), "{before}");
+
+        let mut other = shared_login("oauth:anthropic", "anthropic");
+        other.identity.account_id = Some("account-2".into());
+        computer_lists(&store, STUDIO, 1, std::slice::from_ref(&other));
+        let hidden = reply(&surface, &admin).await;
+        assert_eq!(
+            hidden["hidden_logins"],
+            json!([{"id":"oauth:anthropic", "home_computer":STUDIO}])
+        );
+        // The rows are what they were, so no watcher is woken.
+        assert_eq!(hidden["rows"], before["rows"]);
+        assert_eq!(hidden["version"], before["version"]);
+        name_the_studio(&store);
+        assert_eq!(
+            reply(&surface, &admin).await["hidden_logins"],
+            json!([{"id":"oauth:anthropic", "home_computer":STUDIO, "home_computer_name":"Mac Studio"}])
+        );
+
+        // The same account on both: nothing is missing while the login here works.
+        other.identity.account_id = Some("account-1".into());
+        computer_lists(&store, STUDIO, 2, &[other]);
+        assert!(reply(&surface, &admin).await.get("hidden_logins").is_none());
+        rusqlite::Connection::open(&db)
+            .unwrap()
+            .execute(
+                "UPDATE credentials SET state='needs_reauth' WHERE credential_id='oauth:anthropic'",
+                [],
+            )
+            .unwrap();
+        assert_eq!(
+            reply(&surface, &admin).await["hidden_logins"][0]["id"],
+            "oauth:anthropic"
+        );
+    }
+
+    #[tokio::test]
+    async fn connectors_name_the_logins_that_went_with_a_removed_computer() {
+        let (surface, admin, store, _db, _root) = rig(234);
+        store
+            .set_federation_self_member_audited(
+                "fed-computer:11111111111111111111111111111111",
+                AuditCtx::admin(AuditOp::FederationSelfSet),
+            )
+            .unwrap();
+        // What `login.start` needs for each, or nothing if an app can't start the sign-in.
+        let logins = [
+            (
+                "oauth:anthropic:work",
+                "anthropic",
+                json!({"provider":"anthropic"}),
+            ),
+            ("oauth:cursor", "cursor", json!(null)),
+            ("oauth:google", "google", json!(null)),
+            // The vault knows the address of a hosted server, and `login.start` takes none.
+            (
+                "oauth:linear",
+                "hosted-mcp",
+                json!({"provider":"linear"}),
+            ),
+            (
+                "oauth:mcp:tools",
+                "mcp",
+                json!({"provider":"mcp", "resource":"https://tools.example.test/mcp"}),
+            ),
+        ];
+        let rows: Vec<_> = logins
+            .iter()
+            .map(|(id, adapter, _)| shared_login(id, adapter))
+            .collect();
+        computer_lists(&store, STUDIO, 1, &rows);
+        name_the_studio(&store);
+        let shared = reply(&surface, &admin).await;
+        assert_eq!(shared["rows"].as_array().unwrap().len(), logins.len());
+        assert!(shared.get("lost_logins").is_none(), "{shared}");
+
+        store.remove_hub_login_home_audited(STUDIO, None).unwrap();
+        let gone = reply(&surface, &admin).await;
+        assert_eq!(gone["rows"], json!([]));
+        // The copies left the rows at the same moment, which wakes the watchers.
+        assert_ne!(gone["version"], shared["version"]);
+        let lost_at_ms = gone["lost_logins"][0]["lost_at_ms"].clone();
+        assert!(lost_at_ms.as_i64().unwrap() > 0);
+        let expected: Vec<_> = logins
+            .iter()
+            .map(|(id, _, sign_in)| {
+                let mut row = json!({
+                    "id":id, "home_computer":STUDIO, "home_computer_name":"Mac Studio",
+                    "lost_at_ms":lost_at_ms,
+                });
+                if !sign_in.is_null() {
+                    row["sign_in"] = sign_in.clone();
+                }
+                row
+            })
+            .collect();
+        assert_eq!(gone["lost_logins"], json!(expected));
+
+        // One line goes as soon as a login of that id is here again.
+        store
+            .create(
+                "oauth:anthropic:work",
+                &oauth_record_with_adapter("anthropic"),
+            )
+            .unwrap();
+        let back = reply(&surface, &admin).await;
+        assert_eq!(back["lost_logins"], json!(expected[1..]));
+    }
+
+    /// A sign-in is offered for a lost login exactly when the sign-in list has its provider.
+    #[test]
+    fn a_lost_login_offers_the_sign_ins_that_the_list_offers() {
+        let listed: std::collections::BTreeSet<_> = crate::login_daemon::providers()["providers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|row| matches!(row["mode"].as_str(), Some("browser" | "device")))
+            .map(|row| {
+                (
+                    row["id"].as_str().unwrap().to_owned(),
+                    row["provider"].as_str().unwrap().to_owned(),
+                )
+            })
+            .collect();
+        let offered: std::collections::BTreeSet<_> = credentials_core::LOGIN_PROVIDERS
+            .iter()
+            .filter_map(|login| {
+                let provider =
+                    crate::login_daemon::provider_to_start(login.default_id, login.adapter_name)?;
+                Some((login.default_id.to_owned(), provider.to_owned()))
+            })
+            .collect();
+        assert!(offered.len() > 3, "{offered:?}");
+        assert_eq!(offered, listed);
+        assert_eq!(
+            crate::login_daemon::provider_to_start("oauth:anthropic:two words", "anthropic"),
+            None
+        );
+    }
+
     /// A phone's `manage.*` change names `computer`, a row's `incarnation`, a grant id
     /// from `permissions` and a copy's `home_computer`; its own `connectors.list` reply
     /// carries all four.

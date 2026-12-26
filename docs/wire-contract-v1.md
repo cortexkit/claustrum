@@ -781,7 +781,7 @@ fields; no existing Status field changes:
 | `admin.status` (`Status`) | Optional `declared_grants_incomplete: true` if the table cannot be read or any stored `grants_json` fails to parse. Unreadable rows are omitted with a WARN; a table failure omits `declared_grants`, without hiding existing status or hand grants. |
 | `admin.status` (`Status`) | Optional `settings_grants`: last-seen rows `{module_id, selector_kind:"exact", selector, operation:"read", first_seen_ms, source:"settings"}`, sorted by module and id; omitted when empty. `first_seen_ms` is the arrival time of the last changed snapshot. |
 | `admin.status` (`Status`) | Optional `settings_grants_incomplete: true` if the table cannot be read or a stored snapshot fails validation. Unreadable snapshots are omitted without hiding other status fields. |
-| `admin.status` (`Status`) | `remote_credentials` rows, one for each shared copy, carry beside `id` and `categories`: `state` (`active`, `needs_reauth` or `corrupt`, as the home last said it), `home_computer` (`fed-computer:<32 lowercase hex>`, as in `connectors.list`), optional `home_computer_name` (what the person calls that computer; absent when the vault doesn't know it) and optional `needs_sign_in: true`. The last is present only when a new sign-in on the home is what helps: a home that refuses this computer leaves `needs_reauth` too. None of them changes `status`, the counts or `needs_reauth_ids`. |
+| `admin.status` (`Status`) | `remote_credentials` rows, one for each shared copy, carry beside `id` and `categories`: `state` (`active`, `needs_reauth` or `corrupt`, as the home last said it), `home_computer` (`fed-computer:<32 lowercase hex>`, as in `connectors.list`), optional `home_computer_name` (what the person calls that computer; absent when the vault doesn't know it) and optional `needs_sign_in: true`. The last is present only when a new sign-in on the home is what helps: a home that refuses this computer leaves `needs_reauth` too. None of them changes `status`, the counts or `needs_reauth_ids`. Optional `hidden_logins` beside them names the logins of other computers that aren't used here because their id is taken, exactly as in [`connectors.list`](#logins-that-have-no-row). It is absent when there are none, and from older vaults. |
 | `admin.grant_create_v2` (`GrantCreateV2`) | Optional `declared_covers: true` when the module's last-seen stored set already contains the tuple; the hand grant is still created normally. |
 | `admin.grant_revoke_v2` (`GrantRevokeV2`) | Optional success field `declared_still_listed: true` when a matching hand-made row was revoked but the stored declaration still lists the tuple. |
 
@@ -1390,6 +1390,18 @@ the scopes are the same. The member is absent on sign-ins older than itself, on
 copies, on keys, and after `ck auth import` or an accepted transfer stored the
 tokens, also when that replaced a sign-in. The Rust client reads it as
 `signed_in_at_ms`, the TypeScript client as `signedInAtMs`.
+
+`credential.list_scoped` marks a shared copy with `shared_copy: true`: the login lives on
+another computer, which renews it, so this vault can't get a new token while that computer is
+off or can't be reached. A consumer that finds a login of this computer for the same account
+should take that one. Absent means a login or key of this computer; the vault never sends
+`false`. Older vaults send the member on no row. It is on every row the caller sees, whatever
+operation its grant allows, and names no computer: `connectors.list` has `home_computer` for
+people. The Rust client reads it as `shared_copy`, the TypeScript client as `sharedCopy`; a
+value that isn't a boolean makes both drop the row as undecodable. The member adds no bytes to
+`view`, because a login that becomes a copy, or stops being one, gets another `incarnation`,
+which does. The [`shared_copy` case](../crates/credentials-module/tests/vectors/list-scoped-v2.json)
+shows a copy beside a login of this computer with the same account.
 
 Provider-id and tier edits do not bump `record_version`: observers use `view`. Its domain stays
 `claustrum.list_scoped.view.v1`. Inside each credential frame, immediately after the
@@ -3735,19 +3747,24 @@ diagnostic row, and one result for every read that joined it. `ck auth remote ad
 question the same way. Forwarded reports are never repeated.
 
 **Early renewal at the home.** After the home has answered `federation.remote_token` with a
-token that has less than 15 minutes left and that it stored at least 1 minute ago, it renews
-the login in the background, so B's next question finds the new token stored. A consumer on B
-then doesn't wait for the provider, except perhaps at its first read, if all of this holds:
+token that has less than 22 minutes left, it renews the login in the background, so B's next
+question finds the new token stored. It does so only once the token has used up an eighth of
+its life, and not in the first minute after it was stored. So the logins of a provider with
+short-lived tokens aren't renewed at every question, however many computers ask: at most eight
+times in the life of one token. A consumer on B then doesn't wait for the provider, except
+perhaps at its first read, if all of this holds:
 
-- the provider's tokens live 15 minutes or longer;
-- the consumer reads at least every 5 minutes, and asks for a `min_ttl_ms` of at most 170 s;
+- the consumer reads at least every 5 minutes;
+- it asks for a `min_ttl_ms` of at most 600 s, and the provider's tokens live 25 minutes or
+  longer; or of at most 120 s, and they live 15 minutes or longer;
 - the home can be reached, each early renewal succeeds, and it ends before the next question;
 - nobody reports the token as refused.
 
 B's cache is why the home starts so early. A read just before the cached token is 5 minutes
 old is still served from the cache, so B's questions can be up to 10 minutes apart, and each
-asks for 62.5 s more than the consumer's `min_ttl_ms`. For tokens that live less than 15
-minutes the home does the same, but some reads still wait.
+asks for 62.5 s more than the consumer's `min_ttl_ms`. For a consumer that wants 600 s, the
+token it gets must therefore have 600 + 62.5 + 600 = 1262.5 s left. For tokens that live
+shorter than the list says the home does the same, but some reads still wait.
 
 The answer never waits for an early renewal, and a failure doesn't change the answer that was
 already given. What comes after a failure depends on what the provider's adapter in the home
@@ -3756,7 +3773,7 @@ makes of it:
 - If the provider can't be reached, or the adapter takes the answer for a passing failure, the
   stored token stays in service, and a later question starts another try.
 - If the adapter takes the answer for the end of the login, or if the home can't save the new
-  token, the login needs a new sign-in from that moment, up to 15 minutes before its old token
+  token, the login needs a new sign-in from that moment, up to 22 minutes before its old token
   would have ended. Such an answer is, for example, `invalid_grant` or a missing subscription.
   For an MCP server it is also a success without usable tokens, because the old refresh token
   may be used up. The home answers the next question with `needs_reauth`. B serves the token
@@ -8302,12 +8319,20 @@ other non-admitted caller receives the desktop carrier refusal (OCR in the table
   "version": "<64 lowercase hex SHA-256>",
   "watch": true,
   "computer": "fed-computer:<32 lowercase hex>",
-  "rows": []
+  "rows": [],
+  "hidden_logins": [
+    {"id": "oauth:anthropic", "home_computer": "fed-computer:<32 hex>", "home_computer_name": "Mac Studio"}
+  ],
+  "lost_logins": [
+    {"id": "chatgpt:openai", "home_computer": "fed-computer:<32 hex>", "home_computer_name": "Old desk",
+     "lost_at_ms": 1767657600000, "sign_in": {"provider": "openai"}}
+  ]
 }
 ```
 
 `computer` is the vault's recorded federation self member, read as by `ck auth`,
-and is omitted when none is recorded. `version` hashes only the canonical rows:
+and is omitted when none is recorded. [`hidden_logins` and
+`lost_logins`](#logins-that-have-no-row) are omitted when empty. `version` hashes only the canonical rows:
 sort rows by `id`, serialize compact UTF-8 JSON with lexicographically ordered object
 keys and no whitespace, then lowercase-hex encode SHA-256 of those bytes. Token
 bytes, refresh timestamps and record versions do not enter the projection.
@@ -8352,6 +8377,36 @@ and the vault's health counts.
 
 Readers must accept replies without `label`, `added_at_ms`, or `plan.name`.
 Access a module has through a key picked in its approved settings is not listed here.
+
+#### Logins that have no row
+
+Two optional members beside `rows` name logins that a person may miss. Older vaults omit both.
+In each entry, `id` is the credential id, `home_computer` has the form it has on a row, and
+`home_computer_name` is what the person calls that computer; it is omitted when the vault
+doesn't know the name. Neither member says anything about the account.
+
+**`hidden_logins`**: another computer shares a login whose id is taken here, so it isn't used
+here. Usually a login of this computer has the id; it can also be the copy of a login from a
+third computer. To have both, the person signs in to one of them under another id, on either
+computer. An entry is left out when both logins are surely the same account and the login here
+is active, because nothing is missing then. As soon as the login here isn't active, the next
+read has the entry. Surely the same means: this vault knows both account ids and they are
+equal, and for ChatGPT, whose account id is the workspace, both person ids too. If the vault
+doesn't know one of them, it lists the login. For a login that was skipped by a vault from
+before this member, that is so until this vault has read the other computer's list again.
+
+**`lost_logins`**: the login lived on a computer that is no longer paired, and its copy went
+from here at `lost_at_ms` (Unix milliseconds). An entry stays for 90 days, or until a login
+with that id is here again, signed in here or shared by another computer. `sign_in` is what
+[`login.start`](#loginstart) takes beside this `id` and `replace: false` to sign in to it here:
+`{provider, resource?}`, with `resource` only for a generic MCP server whose address the vault
+knows. The provider's entry in `login.providers` says what else the person must give. `sign_in`
+is omitted when an app can't start that sign-in, as with Cursor or Devin; `ck auth login` may
+still offer it.
+
+`version` covers neither member. A login that goes with its computer takes its row along, which
+changes `version`. But **a login that becomes hidden wakes no watcher**, and a new name for its
+computer doesn't either: both show at the next read. Read again when the person opens the page.
 
 Status maps `active` to `ok`, `needs_reauth` to `needs_sign_in` for accounts and
 `key_refused` for API keys and token keys, `retired` to `signed_out`, and `corrupt` to `damaged`.
@@ -8408,6 +8463,7 @@ The current inventory recording and its `SHA256SUMS` are in
 key, two individually labeled and dated OpenAI keys, recognized and unlisted
 plan tiers, and a retired key with a Model Catalog name. `inventory-groups.json`
 shows a DeepSeek key in both the models and search groups and a media-only fal key.
+`other-computers.json` shows `hidden_logins` and `lost_logins`.
 
 Remote MCP servers that use static header keys instead of OAuth store
 `apikey:mcp-remote:<label>` in the `connector` group by default, with no default

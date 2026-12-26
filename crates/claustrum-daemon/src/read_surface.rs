@@ -398,6 +398,11 @@ pub struct ListScopedCredential {
     /// `record_version`, a token refresh doesn't change it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub signed_in_at_ms: Option<i64>,
+    /// `true` on a login that lives on another computer, which renews it. This vault holds a
+    /// copy, so it can serve a token for long only while that computer can be reached. Left
+    /// out on every other row, never `false`. It doesn't say which computer.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub shared_copy: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
@@ -2705,6 +2710,8 @@ pub(crate) fn list_scoped_view(
             digest_input.push(15);
             push_string(&mut digest_input, &signed_in_at_ms.to_string());
         }
+        // `shared_copy` adds no bytes of its own. A login that becomes a copy, or stops being
+        // one, is a new row with another incarnation, which is above.
     }
     digest_input.push(2);
     push_u32(&mut digest_input, grants.len());
@@ -2918,6 +2925,7 @@ fn project_list_scoped_with_providers(
                 resource: row.resource,
                 scopes: row.scopes,
                 signed_in_at_ms: row.signed_in_at_ms,
+                shared_copy: row.shared_copy.then_some(true),
                 provider: row.provider,
                 github_app: row.github_app,
                 condition: conditions
@@ -6620,6 +6628,7 @@ mod list_scoped_tests {
         ScopedListRow {
             scopes: None,
             signed_in_at_ms: None,
+            shared_copy: false,
             resource: None,
             github_app: None,
             org_id: None,
@@ -6705,6 +6714,7 @@ mod list_scoped_tests {
         ScopedListRow {
             scopes: None,
             signed_in_at_ms: None,
+            shared_copy: false,
             resource: None,
             github_app: None,
             org_id: None,
@@ -7064,6 +7074,7 @@ mod list_scoped_tests {
                 resource: Some("https://server.example.invalid/mcp".into()),
                 scopes: Some(vec!["user:read".into()]),
                 signed_in_at_ms: Some(1755000000006),
+                shared_copy: Some(true),
             }],
             grants: 1,
             grant_tuples: vec![GrantTuple {
@@ -7102,6 +7113,7 @@ mod list_scoped_tests {
         let credential = |provider_ids: &[&str], auth_method: Option<&str>| ListScopedCredential {
             scopes: None,
             signed_in_at_ms: None,
+            shared_copy: None,
             resource: None,
             github_app: None,
             org_id: None,

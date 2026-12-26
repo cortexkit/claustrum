@@ -2014,7 +2014,8 @@ printf '{"packages":[{"name":"other","version":"9.9.9"},{"name":"credentials-mod
         parse = module('lib/workflow-gates').parse_workflow
         ci = parse(os.fspath(ROOT / '.github/workflows/ci.yml'))
         release = parse(os.fspath(ROOT / '.github/workflows/release.yml'))
-        self.assertEqual(ci['env']['CARGO_PROFILE_DEV_DEBUG'], 'line-tables-only')
+        self.assertEqual(ci['jobs']['test']['env']['CARGO_PROFILE_DEV_DEBUG'],
+                         "${{ matrix.os == 'macos' && '0' || 'line-tables-only' }}")
         tools = self.release_step('Prepare the test tools')
         self.assertEqual(tools['if'], 'matrix.tests')
         self.assertIn("echo 'CARGO_PROFILE_DEV_DEBUG=line-tables-only' >> \"$GITHUB_ENV\"", tools['run'])
@@ -2026,7 +2027,7 @@ printf '{"packages":[{"name":"other","version":"9.9.9"},{"name":"credentials-mod
     def test_only_the_windows_tests_build_an_sqlite_that_never_waits_for_the_disk(self):
         parse = module('lib/workflow-gates').parse_workflow
         job = parse(os.fspath(ROOT / '.github/workflows/ci.yml'))['jobs']['test']
-        self.assertEqual(job['env'], {'LIBSQLITE3_FLAGS': "${{ matrix.os == 'windows' && '-DSQLITE_NO_SYNC' || '' }}"})
+        self.assertEqual(job['env']['LIBSQLITE3_FLAGS'], "${{ matrix.os == 'windows' && '-DSQLITE_NO_SYNC' || '' }}")
         cache = next(step for step in job['steps'] if 'rust-cache' in step.get('uses', ''))
         self.assertEqual(cache['with']['env-vars'], 'LIBSQLITE3_FLAGS')
         # The programs that ci.yml builds like released ones come from Linux.

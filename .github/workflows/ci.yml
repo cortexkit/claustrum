@@ -42,10 +42,6 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: always
-  # Line tables keep file and line in a panic's backtrace. The rest of the debug info serves
-  # an interactive debugger, which no job runs, and made up over a third of the compile time
-  # of our own crates. Only test builds use this profile; released programs don't.
-  CARGO_PROFILE_DEV_DEBUG: line-tables-only
 
 jobs:
   # Run natively on GitHub-hosted Linux, Windows, and Apple Silicon macOS.
@@ -112,6 +108,12 @@ jobs:
       # data. The tests end processes, never the computer, so they check the same as before.
       # Only for tests: a contract test keeps this out of release.yml.
       LIBSQLITE3_FLAGS: ${{ matrix.os == 'windows' && '-DSQLITE_NO_SYNC' || '' }}
+      # Line tables keep file and line in a backtrace. The rest of the debug info serves an
+      # interactive debugger, which no job runs, and made up over a third of the compile time
+      # of our own crates. GitHub's Macs have so little memory that even the line tables are
+      # left out there; a panic's own message still names its file and line.
+      # Only test builds use this profile; released programs don't.
+      CARGO_PROFILE_DEV_DEBUG: ${{ matrix.os == 'macos' && '0' || 'line-tables-only' }}
     defaults:
       run:
         working-directory: claustrum

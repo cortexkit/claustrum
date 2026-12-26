@@ -5913,15 +5913,18 @@ Checks run in this order and the first failure answers:
    (`pairing_unavailable` for no answer, a transient refusal or the deadline;
    `phone_not_registered` for an absent device);
 4. the route's `peer_build` is exactly `"production"` (`phone_not_attested`);
-5. this computer's sync can exchange items: the member gate is on, login sharing is
-   not off and `secrets_sync` is on (`sync_not_ready`). Each operation says whether it
-   needs this. All do, except the two this-computer-only operations with
-   `this_computer_only: true`: that only takes the row out of sync, so it works while
-   sync is off, and the delete notes for the other computers wait until it is on again.
-   Sharing a row promises a copy on every computer, so it needs sync;
+5. this computer's sync can exchange items (`sync_not_ready`): the member gate is on, login
+   sharing is not off and `secrets_sync` is on. `sync_resolve` always needs it. The two
+   this-computer-only operations need it to share a row, which promises a copy on every
+   computer. With `this_computer_only: true` they only take the row out of sync, so they
+   work while sync is off, and the delete notes for the other computers wait until it is on
+   again. The other operations are checked at step 7 or not at all;
 6. the body has exactly the keys above, no `v`, `op` or bearer (`invalid_params`);
 7. the row is held here as a row or a copy, the grant is a visible `cg_` grant, or the
-   name has a live same-name choice (`not_found`); `items` presence (`invalid_params`);
+   name has a live same-name choice (`not_found`); for `remove`, `set_plan` and
+   `set_charge_basis` on a synced name, sync as in step 5 (`sync_not_ready`), because these
+   changes travel with the key; `items` presence (`invalid_params`). `logout`, `reactivate`,
+   `clear_condition` and `revoke_grant` concern only this computer and never need sync;
 8. a sign-in copy (`manage_home_elsewhere`, for the operations that name a
    `connectors.list` row by `id` or `credential_id`; not `sync_resolve`);
 9. the row's `incarnation` (`row_changed`) and the reviewed set (the Desktop
@@ -5942,7 +5945,8 @@ Every refusal is a `Response` whose result is `{"error":{"code","class",...}}`:
 | `pairing_unavailable` | `transient` | pairing lookup unavailable or past the deadline |
 | `phone_not_registered` | `permanent` | the device is absent from the pairing roster |
 | `phone_not_attested` | `permanent` | not a production build |
-| `sync_not_ready` | `transient` | sync can't exchange items on this computer |
+| `sync_not_ready` | `permanent` | somebody turned the sync off on this computer, and the change would have to reach the others. `error.reason` is `secrets_sync_off`, `login_sharing_off` or `member_mapping_off`, and `error.message` is a text for the person, such as "Sync of saved keys is off on this computer." Treat an unknown reason like none |
+| `sync_not_ready` | `transient` | the vault hasn't started to sync yet; no `reason`. v0.6.0 and older sent this for a setting that is off, too, and refused every operation then |
 | `invalid_params` | `permanent` | malformed body, missing field, bearer, `items` where refused |
 | `manage_home_elsewhere` | `permanent` | the row is a copy; `error.detail` is `{"home_computer":"fed-computer:<32 hex>"}` |
 | `row_changed` | `permanent` | the row's `incarnation` differs from the request |

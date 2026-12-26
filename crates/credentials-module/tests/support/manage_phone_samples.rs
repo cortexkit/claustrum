@@ -133,10 +133,10 @@ async fn from_phone(rig: &Rig, given: &str, method: &str, params: Value) -> Valu
     exchange(rig, (&phone(), Ok(roster())), given, method, params).await
 }
 
-/// The refusals the handler gives before it reads the body (steps 2 to 5 in
+/// The refusals the handler gives before it reads the body (steps 2 to 4 in
 /// `manage_phone.rs`): a caller that is not a phone, the pairing roster unread or
-/// missing the phone, a build mark other than production, and sync not ready. `body`
-/// is a request the phone would otherwise be served.
+/// missing the phone, and a build mark other than production. `body` is a request the
+/// phone would otherwise be served.
 async fn record_admission(record: &mut Recorder, rig: &Rig, op: &str, body: &Value) {
     let paired = phone();
     let app = PhoneCaller {
@@ -183,8 +183,13 @@ async fn record_admission(record: &mut Recorder, rig: &Rig, op: &str, body: &Val
         let case = exchange(rig, (caller, roster), given, op, body.clone()).await;
         record.refusal(op, name, code, case);
     }
+}
+
+/// The refusal of a change that would have to reach the other computers. `body` is a
+/// request the phone would otherwise be served.
+async fn record_sync_not_ready(record: &mut Recorder, rig: &Rig, op: &str, body: &Value) {
     rig.store.record_secrets_sync(false).unwrap();
-    let given = "This computer's secrets_sync is off.";
+    let given = "This computer's secrets_sync is off, and the change would travel by sync.";
     let case = from_phone(rig, given, op, body.clone()).await;
     record.refusal(op, "sync_not_ready", "sync_not_ready", case);
     rig.store.record_secrets_sync(true).unwrap();
@@ -362,6 +367,7 @@ async fn record_reviewed_set(record: &mut Recorder, op: &'static str, seed: u8) 
     record.refusal(op, "invalid_params.items", "invalid_params", case);
     let mut reviewed_body = body;
     reviewed_body["items"] = reviewed(&synced.store, SYNCED);
+    record_sync_not_ready(record, &synced, op, &reviewed_body).await;
     let given = if op == REMOVE {
         "A synced key with the reviewed set the phone read; the phone confirms."
     } else {
@@ -478,6 +484,7 @@ async fn record_sync_resolve(record: &mut Recorder, seed: u8) {
     let rig = rig(seed);
     let (body, _) = prepare(&rig.store, SYNC_RESOLVE);
     record_admission(record, &rig, SYNC_RESOLVE, &body).await;
+    record_sync_not_ready(record, &rig, SYNC_RESOLVE, &body).await;
     let mut missing = body.clone();
     missing.as_object_mut().unwrap().remove("candidates");
     let given = "The body has no candidates.";

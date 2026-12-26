@@ -75,9 +75,10 @@ mod sync;
 pub use sync::{
     present_sync_items, valid_sync_items, KeepHereReach, ReservedSyncWrite, SyncAbandonOutcome,
     SyncAbandonPeer, SyncApplyOutcome, SyncCandidate, SyncConflict, SyncFeedback, SyncHeldRow,
-    SyncInventory, SyncItem, SyncPeerStatus, SyncReadContext, SyncRejection, SyncRemovalTarget,
-    SyncResolve, SyncResolveCandidate, SyncRestoreFeedback, SyncRestoreOutcome, SyncRowInventory,
-    SyncStatus, SyncTransportCondition, SyncWrite, SyncWriteTarget, SYNC_HANDOVER_UNAVAILABLE,
+    SyncInventory, SyncItem, SyncOff, SyncPeerStatus, SyncReadContext, SyncRejection,
+    SyncRemovalTarget, SyncResolve, SyncResolveCandidate, SyncRestoreFeedback, SyncRestoreOutcome,
+    SyncRowInventory, SyncStatus, SyncTransportCondition, SyncWrite, SyncWriteTarget,
+    SYNC_HANDOVER_UNAVAILABLE,
 };
 #[path = "store_sync_local.rs"]
 mod sync_local;

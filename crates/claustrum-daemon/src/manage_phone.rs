@@ -9,9 +9,10 @@
 //! 2. the caller is a phone (`ApproverClass::Phone`), else uniform `not_found`;
 //! 3. the phone is in Callosum's pairing roster, read within `PHONE_OP_DEADLINE`;
 //! 4. the route carries the `production` build mark;
-//! 5. this computer's sync can exchange items, unless the operation works without it;
+//! 5. this computer's sync can exchange items, for an operation that is only about them;
 //! 6. the body parses and carries no bearer;
-//! 7. the target exists here, and `items` is present exactly for a synced name;
+//! 7. the target exists here, sync can exchange items if the change to it travels by
+//!    sync, and `items` is present exactly for a synced name;
 //! 8. a sign-in copy is refused with the computer that holds it;
 //! 9. the row incarnation and reviewed set still match;
 //! 10. the safety level's widening plan is computed (no level refuses these ops);
@@ -32,7 +33,7 @@ use credentials_core::charge_basis::ChargeBasis;
 use credentials_core::federation::{ApproverClass, MEMBER_ID_PREFIX};
 use credentials_core::store::{
     EncryptedStore, GrantOperation, KeepHereReach, ManageTarget, ReadGrant, SelectorKind,
-    StoreOpError, SyncResolve, SyncResolveCandidate,
+    StoreOpError, SyncOff, SyncResolve, SyncResolveCandidate,
 };
 use credentials_core::PermissionHolder;
 use serde_json::{json, Map, Value};
@@ -275,12 +276,9 @@ async fn admit(
     }
     if NeedsSync::of(method).applies_to(params) {
         let store = std::sync::Arc::clone(admin.manage_store());
-        let ready = tokio::task::spawn_blocking(move || store.sync_exchange_ready()).await;
-        match ready {
-            Ok(Ok(true)) => {}
-            Ok(Ok(false)) => {
-                return Err(json!({"error":{"code":"sync_not_ready","class":"transient"}}))
-            }
+        match tokio::task::spawn_blocking(move || store.sync_off()).await {
+            Ok(Ok(None)) => {}
+            Ok(Ok(Some(off))) => return Err(sync_not_ready(off)),
             _ => return Err(SecretError::StoreError.body()),
         }
     }
@@ -326,9 +324,15 @@ struct MarkChange {
     items: Option<Vec<SyncResolveCandidate>>,
 }
 
-/// Whether step 5 refuses a change while this computer's sync can't exchange items.
-#[derive(Clone, Copy)]
+/// When a change is refused while this computer's sync can't exchange items.
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum NeedsSync {
+    /// The change concerns only this computer, also on a synced key: signing out, turning
+    /// on again, clearing a problem or removing a permission.
+    Never,
+    /// The change travels with a synced key and stays here for every other row. Step 7
+    /// checks it, once it knows the row.
+    ForSynced,
     Always,
     /// Only a change that shares the row needs sync. Setting the mark takes the row out
     /// of sync, so it works while sync is off, and the delete notes for the other
@@ -338,11 +342,19 @@ enum NeedsSync {
 
 impl NeedsSync {
     fn of(method: &str) -> Self {
-        shape(method).map_or(Self::Always, |shape| shape.needs_sync)
+        match method {
+            LOGOUT | REACTIVATE | CLEAR_CONDITION | REVOKE_GRANT => Self::Never,
+            REMOVE | SET_PLAN | SET_CHARGE_BASIS => Self::ForSynced,
+            SET_THIS_COMPUTER_ONLY | SECRET_SET_THIS_COMPUTER_ONLY => Self::ToShare,
+            // The choice between versions of a synced key.
+            _ => Self::Always,
+        }
     }
 
+    /// Whether step 5 checks it, before the body is read.
     fn applies_to(self, params: &Value) -> bool {
         match self {
+            Self::Never | Self::ForSynced => false,
             Self::Always => true,
             Self::ToShare => params.get("this_computer_only") != Some(&Value::Bool(true)),
         }
@@ -350,7 +362,7 @@ impl NeedsSync {
 }
 
 /// The counterpart's name and version, the field naming the row, whether `items` is
-/// accepted, the other fields the body may carry, and whether the change needs sync.
+/// accepted, and the other fields the body may carry.
 struct Shape {
     counterpart: &'static str,
     v: u32,
@@ -358,7 +370,6 @@ struct Shape {
     takes_items: bool,
     required: &'static [&'static str],
     optional: &'static [&'static str],
-    needs_sync: NeedsSync,
 }
 
 fn shape(method: &str) -> Option<Shape> {
@@ -369,11 +380,9 @@ fn shape(method: &str) -> Option<Shape> {
         takes_items,
         required,
         optional,
-        needs_sync: NeedsSync::Always,
     };
-    let mark = |counterpart, v, id_field| Shape {
-        needs_sync: NeedsSync::ToShare,
-        ..row(counterpart, v, id_field, true, &["this_computer_only"], &[])
+    let mark = |counterpart, v, id_field| {
+        row(counterpart, v, id_field, true, &["this_computer_only"], &[])
     };
     Some(match method {
         LOGOUT => row("admin.logout", 1, "id", false, &[], &[]),
@@ -709,6 +718,11 @@ impl Change {
                     store.check_sync_update_needed("credential", &id)?;
                 }
                 let synced = takes_items && store.credential_is_synced(&id)?;
+                if synced && NeedsSync::of(method) == NeedsSync::ForSynced {
+                    if let Some(off) = store.sync_off()? {
+                        return Ok(Err(sync_not_ready(off)));
+                    }
+                }
                 if takes_items && synced != items.is_some() {
                     return Ok(Err(invalid_params()));
                 }
@@ -938,6 +952,18 @@ async fn apply(
             Some(refusal("operator_op_not_allowed", "permanent"))
         }
     }
+}
+
+/// The refusal of a change that would have to reach the other computers. Asking again
+/// helps only if nobody turned the sync off.
+fn sync_not_ready(off: SyncOff) -> Value {
+    let mut error = json!({"code":"sync_not_ready","class":"transient"});
+    if let Some((reason, message)) = off.setting() {
+        error["class"] = json!("permanent");
+        error["reason"] = json!(reason);
+        error["message"] = json!(message);
+    }
+    json!({ "error": error })
 }
 
 /// The refusal for a login copy. It names the `fed-computer:` member that holds the

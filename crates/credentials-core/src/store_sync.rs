@@ -48,7 +48,9 @@ pub use live::{
 };
 pub(super) use reread::request_reread_tx;
 pub(super) use rotation::rotate_sync_values_tx;
-pub use transport::{ReservedSyncWrite, SyncTransportCondition, SyncWrite, SyncWriteTarget};
+pub use transport::{
+    ReservedSyncWrite, SyncOff, SyncTransportCondition, SyncWrite, SyncWriteTarget,
+};
 
 pub(super) const MAX_ITEM_VERSION: u64 = (1 << 53) - 1;
 

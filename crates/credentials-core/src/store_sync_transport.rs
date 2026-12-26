@@ -112,19 +112,61 @@ fn stream(conn: &Connection, target: &SyncWriteTarget<'_>) -> rusqlite::Result<O
     ).optional()
 }
 
-pub(super) fn can_exchange(conn: &Connection) -> rusqlite::Result<bool> {
+/// Why this computer doesn't exchange saved keys with the person's other computers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SyncOff {
+    /// The setting for the sync of saved keys is off.
+    SecretsSync,
+    /// The setting for sharing logins is off, which stops the keys, too.
+    LoginSharing,
+    /// `ck auth federation mapping off` closed the vault to other computers.
+    MemberMapping,
+    /// The vault hasn't opened to other computers yet. It does so by itself.
+    NotStarted,
+}
+
+impl SyncOff {
+    /// The reason and the text for a person, if somebody turned the sync off. Nothing
+    /// changes then until that person turns it on again.
+    pub fn setting(self) -> Option<(&'static str, &'static str)> {
+        match self {
+            Self::SecretsSync => Some((
+                "secrets_sync_off",
+                "Sync of saved keys is off on this computer.",
+            )),
+            Self::LoginSharing => Some((
+                "login_sharing_off",
+                "Sharing logins is off on this computer. That also stops the sync of saved keys.",
+            )),
+            Self::MemberMapping => Some((
+                "member_mapping_off",
+                "This computer doesn't work with your other computers, so saved keys don't sync.",
+            )),
+            Self::NotStarted => None,
+        }
+    }
+}
+
+fn sync_off(conn: &Connection) -> rusqlite::Result<Option<SyncOff>> {
     use crate::federation::MEMBER_MAPPING_SETTING;
-    use federation_store::read_setting;
+    use federation_store::{login_sharing_conn, read_setting};
 
     // These are the applied values, not the file setting or a pairing notice.
-    Ok(
-        read_setting(conn, MEMBER_MAPPING_SETTING)?.as_deref() == Some("true")
-            && matches!(
-                read_setting(conn, "federation.login_sharing")?.as_deref(),
-                None | Some("true")
-            )
-            && EncryptedStore::secrets_sync_read_only(conn)?,
-    )
+    Ok(if !EncryptedStore::secrets_sync_read_only(conn)? {
+        Some(SyncOff::SecretsSync)
+    } else if !login_sharing_conn(conn)? {
+        Some(SyncOff::LoginSharing)
+    } else {
+        match read_setting(conn, MEMBER_MAPPING_SETTING)?.as_deref() {
+            Some("true") => None,
+            Some(_) => Some(SyncOff::MemberMapping),
+            None => Some(SyncOff::NotStarted),
+        }
+    })
+}
+
+pub(super) fn can_exchange(conn: &Connection) -> rusqlite::Result<bool> {
+    Ok(sync_off(conn)?.is_none())
 }
 
 impl EncryptedStore {
@@ -140,11 +182,11 @@ impl EncryptedStore {
         Ok(self.store.with_conn(Self::secrets_sync_read_only)?)
     }
 
-    /// Whether this computer may exchange synced items at all: the member gate is on,
-    /// login sharing is not off and `secrets_sync` is on. Paired-device changes are
-    /// refused while it is not, because a change made here would not reach the others.
-    pub fn sync_exchange_ready(&self) -> Result<bool, StoreOpError> {
-        Ok(self.store.with_conn(can_exchange)?)
+    /// Why this computer exchanges no synced items, or `None` while it does. A phone's
+    /// change to a synced item is refused then, because it would not reach the other
+    /// computers.
+    pub fn sync_off(&self) -> Result<Option<SyncOff>, StoreOpError> {
+        Ok(self.store.with_conn(sync_off)?)
     }
 
     pub(in crate::store) fn write_secrets_sync_tx(

@@ -120,7 +120,9 @@ causes:
 - `pairing_unavailable`: the pairing roster can't be read before the deadline.
 - `phone_not_registered`: the phone is absent from the pairing roster.
 - `phone_not_attested`: the route's build mark is not `production`.
-- `sync_not_ready`: this computer's `secrets_sync` is off.
+- `sync_not_ready`: this computer's `secrets_sync` is off, and the change would travel
+  by sync. `reason` and `message` say which setting is off. Only deleting a synced key,
+  its plan and its charge label, and the choice between two versions get this.
 - `invalid_params`: a required field is missing. `invalid_params.items`: a
   synced key without `items`, or `items` on an operation that never takes them.
 - `not_found.target`: no row, copy, permission or same-name choice with that id

@@ -139,6 +139,7 @@ async fn record_row_refusals(record: &mut Recorder, kind: Kind) {
     // refuses only sharing.
     let share = kind.request(&shared.store, false);
     record_admission(record, &shared, op, &share).await;
+    record_sync_not_ready(record, &shared, op, &share).await;
 }
 
 /// The refusals that come from the state of sync.

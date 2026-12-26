@@ -173,9 +173,15 @@ refusal is `Refused`, success is `NotAccepting`. That read has the time limit of
 Without an answer, or when the route closes under it, the watch is `TransportLost`.
 
 `outcome.next_action()` says what to do after an ending. It judges a refusal by its class:
-`Transient`, such as `grant_revocations_pending`, passes by itself within seconds and gives
+`Transient`, such as `grant_revocations_pending`, may pass without a person and gives
 `RetryLater`; `Permanent` and `AuthRequired` give `Stop`. The error stays readable in the
 outcome. `WatchAction::after_refusal(&error)` answers the same for a refused `list_scoped`.
+
+Nobody can promise how long a `Transient` refusal lasts. `grant_revocations_pending` often
+clears within seconds, but it stays for as long as the vault can't read the delayed
+removals. So make each pause longer than the last, up to a limit such as a minute, and start
+again with a short pause after a notice. If it goes on for minutes, tell the person to run
+`ck health`.
 
 ```rust,no_run
 use cortexkit_claustrum_client::{
@@ -184,7 +190,7 @@ use cortexkit_claustrum_client::{
 
 async fn follow(
     resolver: &ClaustrumCredentialResolver,
-    pause: impl AsyncFn(),
+    pause: impl AsyncFn(), // longer each time
     poll: impl AsyncFn() -> Result<(), CredentialResolverError>,
 ) -> Result<(), CredentialResolverError> {
     loop {

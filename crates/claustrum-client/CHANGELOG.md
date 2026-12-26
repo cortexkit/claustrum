@@ -4,8 +4,10 @@
 
 - New `ScopedWatchOutcome::next_action()`: what to do after a scoped watch has ended, as a
   `WatchAction`. It judges a refusal by its class: a `Transient` one, such as
-  `grant_revocations_pending`, passes within seconds and gives `RetryLater`, every other one
-  gives `Stop`. `WatchAction::after_refusal(&error)` answers the same for a refused list.
+  `grant_revocations_pending`, may pass without a person and gives `RetryLater`, every other
+  one gives `Stop`. `WatchAction::after_refusal(&error)` answers the same for a refused list.
+  How long a `Transient` refusal lasts is not promised: pause longer each time, and look at
+  `ck health` if it goes on.
 - New `WatchTracker::refusal(&error)` for callers with their own subscription. `refused()` and
   `list_result(false)` still always give `Stop`, so a caller that used them for a passing
   refusal stopped for good.

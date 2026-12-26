@@ -144,13 +144,19 @@ On every notice, re-read if `view` differs from the last listing actually read,
 those keys when that digest changes, independently of the inventory view.
 
 **`scopedWatchNext(outcome)` says what to do after a watch has ended.** It judges a refusal
-by its class: `transient` passes by itself within seconds, `permanent` and `auth_required`
-need a person. The original error stays in `outcome.error`.
+by its class: `transient` may pass without a person, `permanent` and `auth_required` need
+one. The original error stays in `outcome.error`.
+
+Nobody can promise how long a `transient` refusal lasts. `grant_revocations_pending` often
+clears within seconds, but it stays for as long as the vault can't read the delayed
+removals. So make each pause longer than the last, up to a limit such as a minute, and start
+again with a short pause after a notice. If it goes on for minutes, tell the person to run
+`ck health`.
 
 | `closed` outcome | `scopedWatchNext` | Caller action |
 | --- | --- | --- |
 | `ended` (the vault closed the watch after notices) | `reopen` | Re-read and open one new watch. |
-| `refused`, with a `transient` `error`, such as `grant_revocations_pending` | `reopen_after_pause` | Pause, re-read and open a new watch. |
+| `refused`, with a `transient` `error`, such as `grant_revocations_pending` | `reopen_after_pause` | Pause, longer each time, re-read and open a new watch. |
 | `refused`, with any other `error` | `stop` | Stop. Never open again for that refusal. |
 | `not_accepting` (no notice, but `listScoped` answers) | `reopen_after_pause` | The vault is stopping or has no room for another watch. Pause, re-read and open a new watch, never in a tight loop. |
 | `transport_lost`, with the original SDK `error` (including `route_closed`) | `reconnect` | Reconnect, re-read, then open a new watch. |
@@ -183,7 +189,7 @@ for (;;) {
   }
   const next = scopedWatchNext(outcome)
   if (next === 'reopen') continue // one new watch per close, never hidden retries
-  if (next === 'reopen_after_pause') { await callerBackoff(); continue }
+  if (next === 'reopen_after_pause') { await callerBackoff(); continue } // longer each time
   if (next === 'reconnect') {
     client.close()
     client = await ClaustrumClient.connect(connectionOptions)

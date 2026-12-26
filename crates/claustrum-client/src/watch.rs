@@ -43,8 +43,9 @@ pub enum WatchAction {
 
 impl WatchAction {
     /// What a refused watch or a refused scoped list means for the caller, judged by the
-    /// error's class: a passing refusal gives `RetryLater` (pause, read the list, open a new
-    /// watch). Every other refusal needs a person and gives `Stop`.
+    /// error's class: a passing refusal gives `RetryLater` (pause, longer each time, read the
+    /// list, open a new watch), and nobody can say when it passes. Every other refusal needs a
+    /// person and gives `Stop`.
     pub fn after_refusal(error: &CredentialResolverError) -> Self {
         if error.retryable() {
             Self::RetryLater

@@ -24,13 +24,14 @@ export type ScopedWatchNext = 'reopen' | 'reopen_after_pause' | 'reconnect' | 'p
  * What to do after a watch has ended.
  *
  * - `reopen`: read `listScoped`, then open one new watch.
- * - `reopen_after_pause`: the same, after a pause that you choose.
+ * - `reopen_after_pause`: the same, after a pause that you choose. Make it longer each time.
  * - `reconnect`: connect again, read `listScoped`, then open a new watch.
  * - `poll`: this vault has no watch. Poll `listScoped`.
  * - `stop`: open no new watch.
  *
- * A refusal is judged by its class, not its code: `transient` passes by itself, every other
- * class needs a person. The original error stays in `outcome.error`.
+ * A refusal is judged by its class, not its code: `transient` may pass without a person, but
+ * nobody can say when; every other class needs a person. The original error stays in
+ * `outcome.error`.
  *
  * A watch whose `closed` rejects has no outcome: stop, and report the error.
  */

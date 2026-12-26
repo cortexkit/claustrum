@@ -2964,8 +2964,10 @@ Clients distinguish three endings:
 
 - A `RESPONSE` with a refusal settles the subscription. Decode it with the existing
   `credential.list_scoped` refusal decoder and judge it by its class. `transient`, such as
-  `grant_revocations_pending`, passes by itself: pause, re-read the scoped account list and
-  re-subscribe. Every other class is final: stop and do not reconnect for that refusal.
+  `grant_revocations_pending`, may pass without a person: pause, longer each time, re-read
+  the scoped account list and re-subscribe. How long it lasts is not promised; look at the
+  vault's health if it goes on. Every other class is final: stop and do not reconnect for
+  that refusal.
   `not_found` before the first notice may also mean that the cap is reached or the vault is
   draining, so confirm it with one `credential.list_scoped`: if that answers, pause and
   re-subscribe.

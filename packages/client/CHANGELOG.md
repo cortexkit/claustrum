@@ -4,8 +4,10 @@
 
 - New `scopedWatchNext(outcome)`: what to do after a `watchScoped` watch has ended (`reopen`,
   `reopen_after_pause`, `reconnect`, `poll` or `stop`). It judges a refusal by its class.
-  `grant_revocations_pending` is `transient` and passes within seconds, but the README's
-  example stopped for good on every refusal. If you copied that loop, use the helper.
+  `grant_revocations_pending` is `transient` and may pass without a person, but the README's
+  example stopped for good on every refusal. If you copied that loop, use the helper. How
+  long it lasts is not promised: pause longer each time, and look at `ck health` if it goes
+  on.
 - A watch reads the vault's final reply. A refusal after notices now ends the watch as
   `refused` with its error at once; before, it was `ended` and only a second watch found it.
   The confirming `listScoped` read is made only when the ending gives no clear reason.

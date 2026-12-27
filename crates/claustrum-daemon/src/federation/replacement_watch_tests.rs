@@ -467,6 +467,52 @@ async fn queued_transitions_retry_in_order_at_the_original_deadline_without_a_su
     wait_for_signal(task).await.unwrap();
 }
 
+#[tokio::test(start_paused = true)]
+async fn losing_the_writer_lease_stops_the_feed_on_the_first_write_or_a_retry() {
+    for on_retry in [false, true] {
+        let rig = Rig::new("lease-lost").await;
+        rig.advertise();
+        seed_login(&rig.store);
+        let sql = Connection::open(&rig.database).unwrap();
+        let advance_epoch = || {
+            assert_eq!(
+                sql.execute(
+                    "UPDATE cortexkit_fence SET epoch = epoch + 1 WHERE id = 0",
+                    []
+                )
+                .unwrap(),
+                1
+            );
+        };
+        if on_retry {
+            drop(fail_ledger_writes(&rig));
+        } else {
+            advance_epoch();
+        }
+        rig.answer(Reply::Watch(notice(A, 1, "replaced")));
+        let (_stop, task, mut timing) = rig.start();
+        if on_retry {
+            let retry = store_backoff(&mut timing).await;
+            assert!(!rig.store.is_fenced_out());
+            sql.execute_batch("DROP TRIGGER reject_notice;").unwrap();
+            advance_epoch();
+            advance_to(retry).await;
+        }
+        // The channel closes when the watch ends. A new backoff would mean the old
+        // writer is still trying to update a store that another process now owns.
+        assert_eq!(wait_for_signal(timing.recv()).await, None);
+        wait_for_signal(task).await.unwrap();
+        wait_until(|| rig.peer.cancelled_watches() == 1).await;
+        assert!(rig.store.is_fenced_out());
+        assert!(rig.audit().is_empty());
+        assert_eq!(rig.requests(), 1);
+        assert!(matches!(
+            rig.store.get(LOGIN),
+            Err(StoreOpError::NeedsReauth)
+        ));
+    }
+}
+
 async fn stop_with_store_paused(pause_retry: bool) {
     let rig = Rig::new("stop").await;
     let sql = pause_retry.then(|| fail_ledger_writes(&rig));

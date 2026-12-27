@@ -338,11 +338,11 @@ async fn replacement_write_hold_and_keep_survive_reopen() {
             assert!(matches!(
                 refusal(&store, || store
                     .overwrite_unconditional_audited(ID, &fresh, login_ctx)),
-                StoreOpError::NeedsReauth
+                StoreOpError::ReplacementLoginBlocked(ReplacementLoginBlock::Held)
             ));
             assert!(matches!(
                 refusal(&store, || store.create(NEW, &fresh)),
-                StoreOpError::NeedsReauth
+                StoreOpError::ReplacementLoginBlocked(ReplacementLoginBlock::Held)
             ));
         }
     }
@@ -392,7 +392,10 @@ fn replacement_write_preserves_inactive_cas_and_checks_active_edits() {
     ));
     replace_bytes(&store, id, &saved);
     assert_eq!(apply(&store, A, 10, Kept), Applied);
-    assert!(matches!(refusal(&store, edit), StoreOpError::NeedsReauth));
+    assert!(matches!(
+        refusal(&store, edit),
+        StoreOpError::ReplacementLoginBlocked(ReplacementLoginBlock::Fenced)
+    ));
     store
         .overwrite_unconditional_audited(id, &next, AuditCtx::admin(AuditOp::Login))
         .unwrap();
@@ -400,7 +403,7 @@ fn replacement_write_preserves_inactive_cas_and_checks_active_edits() {
     let hash = payload_hash(next.payload.expose());
     assert!(matches!(
         refusal(&store, || store.overwrite_cas(id, &original, &hash)),
-        StoreOpError::NeedsReauth
+        StoreOpError::ReplacementLoginBlocked(ReplacementLoginBlock::Fenced)
     ));
     store.overwrite_cas(id, &next, &hash).unwrap();
 }
@@ -451,7 +454,7 @@ fn replacement_write_fails_closed_on_first_ledger_or_fence_read_after_reopen() {
         assert_eq!(store.read_audit(None).unwrap().len(), before[6].len() + 2);
         assert!(matches!(
             refusal(&store, || store.create("oauth:empty", &record)),
-            StoreOpError::NeedsReauth
+            StoreOpError::ReplacementLoginBlocked(ReplacementLoginBlock::Held)
         ));
         assert_eq!(apply(&store, A, 10, Kept), Applied);
         store.create("oauth:empty", &record).unwrap();
@@ -475,7 +478,7 @@ async fn replacement_write_refuses_cross_id_import_and_paste_after_keep() {
             &same_refresh,
             import
         )),
-        StoreOpError::NeedsReauth
+        StoreOpError::ReplacementLoginBlocked(ReplacementLoginBlock::Fenced)
     ));
     store
         .remove_audited("oauth:original", AuditCtx::admin(AuditOp::Remove))
@@ -486,7 +489,7 @@ async fn replacement_write_refuses_cross_id_import_and_paste_after_keep() {
             &old,
             import
         )),
-        StoreOpError::NeedsReauth
+        StoreOpError::ReplacementLoginBlocked(ReplacementLoginBlock::Fenced)
     ));
     store
         .create_audited("oauth:original", &fresh, import)
@@ -509,7 +512,7 @@ async fn replacement_write_refuses_cross_id_import_and_paste_after_keep() {
             &same_refresh,
             AuditCtx::admin(AuditOp::Put)
         )),
-        StoreOpError::NeedsReauth
+        StoreOpError::ReplacementLoginBlocked(ReplacementLoginBlock::Fenced)
     ));
     assert_eq!(
         store.get("oauth:original").unwrap().payload.expose(),
@@ -552,7 +555,7 @@ fn replacement_write_refuses_reactivation_and_profile_update_by_identity_alone()
     assert!(matches!(
         refusal(&store, || store
             .reactivate_audited(ID, AuditCtx::admin(AuditOp::Reactivate))),
-        StoreOpError::NeedsReauth
+        StoreOpError::ReplacementLoginBlocked(ReplacementLoginBlock::Fenced)
     ));
     store
         .with_raw_conn(|conn| {
@@ -617,7 +620,7 @@ async fn replacement_write_workspace_cannot_take_a_parked_refresh_token() {
     assert!(matches!(
         refusal(&store, || store
             .overwrite_unconditional_audited(id, &missing, ctx)),
-        StoreOpError::NeedsReauth
+        StoreOpError::ReplacementLoginBlocked(ReplacementLoginBlock::Fenced)
     ));
     store
         .overwrite_unconditional_audited(id, &workspace("fresh", "new-refresh"), ctx)
@@ -655,7 +658,7 @@ fn replacement_write_recovers_fingerprint_before_removal_or_replacement() {
             &record,
             AuditCtx::admin(AuditOp::Import)
         )),
-        StoreOpError::NeedsReauth
+        StoreOpError::ReplacementLoginBlocked(ReplacementLoginBlock::Fenced)
     ));
     assert!(fence_rows(&store).iter().all(|(_, fp)| fp.is_none()));
     store
@@ -674,7 +677,7 @@ fn replacement_write_recovers_fingerprint_before_removal_or_replacement() {
             &record,
             AuditCtx::admin(AuditOp::Import)
         )),
-        StoreOpError::NeedsReauth
+        StoreOpError::ReplacementLoginBlocked(ReplacementLoginBlock::Fenced)
     ));
     replace_bytes(&store, "oauth:to-replace", &originals[1]);
     store

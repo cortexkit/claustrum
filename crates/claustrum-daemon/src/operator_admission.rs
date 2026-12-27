@@ -339,6 +339,9 @@ fn allowed_op(op: &AdminOpBody) -> bool {
 pub(crate) fn store_refusal(error: &StoreOpError) -> Value {
     use StoreOpError as E;
 
+    if let E::ReplacementLoginBlocked(block) = error {
+        return replacement_login_refusal(*block);
+    }
     if let E::SecretKeyUnusable(reason) = error {
         return credentials_core::agent_secret::SecretError::UnusableKey(*reason).body();
     }
@@ -408,6 +411,7 @@ pub(crate) fn store_refusal(error: &StoreOpError) -> Value {
         // Refuse safely if that mapping is missing; listing the variants here makes
         // a new variant require an explicit mapping decision.
         E::ModuleSecret(_)
+        | E::ReplacementLoginBlocked(_)
         | E::ApprovalStale
         | E::ApprovalRequiresVault
         | E::InvalidAgentSsh
@@ -458,6 +462,16 @@ pub(crate) fn store_refusal(error: &StoreOpError) -> Value {
         | E::LoginMove(_) => ("store_error", "transient"),
     };
     refusal(code, class)
+}
+
+pub(crate) fn replacement_login_refusal(
+    block: credentials_core::store::ReplacementLoginBlock,
+) -> Value {
+    json!({"error": {
+        "code": "needs_reauth",
+        "class": "auth_required",
+        "message": block.message(),
+    }})
 }
 
 /// The refusal to save something under the id of a login that lives on another computer.

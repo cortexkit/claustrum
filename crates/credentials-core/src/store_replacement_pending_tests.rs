@@ -89,6 +89,13 @@ async fn pending_hold_refuses_reads_admission_public_commit_new_login_and_outbou
     let writes = store.subscribe_writes();
     failed_notice(store, A, 10, Replaced);
     assert_eq!(store.apply_replacement(None).unwrap(), Ignored);
+    assert!(!held(store));
+    assert!(matches!(
+        store.check_provider_sign_in_start(),
+        Err(StoreOpError::ReplacementLoginBlocked(
+            ReplacementLoginBlock::Held
+        ))
+    ));
     for id in [ROTATING, YEAR, LEAVING] {
         assert_eq!(store.meta(id).unwrap().state, RecordState::Active);
         assert!(matches!(
@@ -116,7 +123,9 @@ async fn pending_hold_refuses_reads_admission_public_commit_new_login_and_outbou
     }
     assert!(matches!(
         store.create("oauth:new", &new),
-        Err(StoreOpError::NeedsReauth)
+        Err(StoreOpError::ReplacementLoginBlocked(
+            ReplacementLoginBlock::Held
+        ))
     ));
     assert!(matches!(
         begin(store, ROTATING, B),
@@ -318,7 +327,7 @@ fn a_queued_transition_holds_through_notification_and_while_its_write_fails() {
         assert!(matches!(
             refusal(&probe_store, || probe_store
                 .create(ROTATING, &callback_login)),
-            StoreOpError::NeedsReauth
+            StoreOpError::ReplacementLoginBlocked(ReplacementLoginBlock::Held)
         ));
     }));
     assert!(store
@@ -330,7 +339,7 @@ fn a_queued_transition_holds_through_notification_and_while_its_write_fails() {
     assert_ledger_audit(&store, &[("computer_kept", A, "kept")]);
     assert!(matches!(
         refusal(&store, || store.create(ROTATING, &new)),
-        StoreOpError::NeedsReauth
+        StoreOpError::ReplacementLoginBlocked(ReplacementLoginBlock::Held)
     ));
     allow_ledger_writes(&store);
     assert_eq!(store.retry_replacement().unwrap(), Applied);
@@ -470,7 +479,7 @@ fn pending_capture_survives_removal_static_reuse_and_sent_move_settlement() {
             assert!(!held(&store));
             assert!(matches!(
                 refusal(&store, || store.create("oauth:import", &old)),
-                StoreOpError::NeedsReauth
+                StoreOpError::ReplacementLoginBlocked(ReplacementLoginBlock::Fenced)
             ));
             store
                 .create("oauth:import", &login("stub", "new-access", "new-renewal"))

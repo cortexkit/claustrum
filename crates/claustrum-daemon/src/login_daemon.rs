@@ -37,7 +37,7 @@ use credentials_core::settings::MediaKeysForNewKeys;
 use credentials_core::shared_copy::SharedCopy;
 use credentials_core::store::{
     flow_entries::{valid_connect_ref, FlowPinCarryPlan},
-    AccountChange, EncryptedStore, RecordMeta, StoreOpError,
+    AccountChange, EncryptedStore, RecordMeta, ReplacementLoginBlock, StoreOpError,
 };
 use ring::rand::{SecureRandom, SystemRandom};
 use serde::Deserialize;
@@ -54,7 +54,9 @@ use crate::login_shared::browser_page;
 use crate::login_shared::{
     self, CallbackInput, DepositError, LoginWirePlan, McpTarget, ValidationOutcome,
 };
-use crate::operator_admission::{store_refusal, while_live, OperatorBind};
+use crate::operator_admission::{
+    replacement_login_refusal, store_refusal, while_live, OperatorBind,
+};
 use crate::token_key_create;
 use crate::{
     route_result_frame, send_live_operator_carrier_required, uniform_not_found, wrap_result,
@@ -131,6 +133,7 @@ enum Refusal {
     PortBusy,
     ProviderError,
     StartFailed,
+    ReplacementLoginBlocked(ReplacementLoginBlock),
     CallbackInvalid,
     Retired,
     NotFound,
@@ -229,6 +232,9 @@ impl Refusal {
                 "transient",
                 "The vault could not start login.",
             ),
+            Self::ReplacementLoginBlocked(block) => {
+                return wrap_result(replacement_login_refusal(block))
+            }
             Self::CallbackInvalid => (
                 "callback_invalid",
                 "permanent",
@@ -1620,6 +1626,18 @@ async fn start(
                 refusal => refusal,
             })?;
     let store = Arc::clone(admin.login_engine().store());
+    if matches!(selection, Selection::Browser(..) | Selection::Device(..)) {
+        let store = Arc::clone(&store);
+        tokio::task::spawn_blocking(move || store.check_provider_sign_in_start())
+            .await
+            .map_err(|_| Refusal::StartFailed)?
+            .map_err(|error| match error {
+                StoreOpError::ReplacementLoginBlocked(block) => {
+                    Refusal::ReplacementLoginBlocked(block)
+                }
+                _ => Refusal::StartFailed,
+            })?;
+    }
     if let Some(reference) = target.connect_ref.clone() {
         let store = Arc::clone(&store);
         let id = target.id.clone();
@@ -2588,6 +2606,9 @@ fn commit_locked(
             return account_changed(&change)
         }
         Err(DepositError::Store(AdminApplyError::Store(
+            StoreOpError::NeedsReauth | StoreOpError::ReplacementLoginBlocked(_),
+        ))) => return failure("needs_reauth"),
+        Err(DepositError::Store(AdminApplyError::Store(
             error @ (StoreOpError::OwnClientClientMismatch
             | StoreOpError::OwnClientRefreshTokenMissing
             | StoreOpError::OwnClientIdentityMissing),
@@ -2741,3 +2762,304 @@ async fn serve_watch(
 #[cfg(debug_assertions)]
 #[path = "../../credentials-module/tests/support/login_daemon.rs"]
 mod tests;
+
+#[cfg(all(test, debug_assertions))]
+mod replacement_tests {
+    use super::*;
+    use crate::operator_op_tests::Rig;
+    use credentials_core::google_workspace as workspace;
+    use credentials_core::record::RecordIdentity;
+    use credentials_core::refresh_adapters::fixture::FixtureTransport;
+    use credentials_core::refresh_adapters::HttpResponse;
+    use credentials_core::OAuthCredential;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use tokio::sync::Notify;
+
+    const NOTICE: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    const HELD: &str =
+        "This computer was replaced. Keep it as a new computer before signing in again.";
+    const FENCED: &str = "Sign in again on this computer.";
+    const CLIENT: &str = "fixture-client";
+    const SECRET: &str = "fixture-client-secret";
+    const SUBJECT: &str = "fixture-subject";
+
+    fn seed_held(rig: &Rig) {
+        rig.db()
+            .execute(
+                "INSERT INTO replacement_ledger (id, at_ms, original_state, state) \
+             VALUES (?1, 10, 'replaced', 'replaced')",
+                [NOTICE],
+            )
+            .unwrap();
+    }
+
+    fn keep(rig: &Rig) {
+        rig.db()
+            .execute(
+                "UPDATE replacement_ledger SET state = 'kept' WHERE id = ?1",
+                [NOTICE],
+            )
+            .unwrap();
+    }
+
+    async fn call(rig: &Rig, method: &str, params: Value) -> Value {
+        let frame = tokio::time::timeout(Duration::from_secs(5), rig.request(method, params))
+            .await
+            .expect("login route reply");
+        assert_eq!(frame.header.ty, FrameType::Response);
+        serde_json::from_slice::<Value>(&frame.body).unwrap()["result"].clone()
+    }
+
+    fn refusal(message: &str) -> Value {
+        json!({"error":{"code":"needs_reauth", "class":"auth_required", "message":message}})
+    }
+
+    fn workspace_record() -> VaultRecord {
+        VaultRecord::new_oauth(
+            "fixture",
+            workspace::PROVIDER,
+            OAuthCredential {
+                access_token: "fixture-access".to_owned().into(),
+                refresh_token: "fixture-original-refresh".to_owned().into(),
+                expires_at_ms: None,
+                token_url: workspace::TOKEN_URL.into(),
+                client_id: Some(CLIENT.into()),
+                client_secret: Some(SECRET.to_owned().into()),
+                service_resource: None,
+                scopes: vec!["openid".into(), "email".into()],
+            },
+            b"fixture-access".to_vec(),
+        )
+        .with_identity(RecordIdentity {
+            account_id: Some(SUBJECT.into()),
+            ..Default::default()
+        })
+    }
+
+    #[tokio::test]
+    async fn replacement_login_start_refuses_browser_and_device_before_reserving() {
+        let mut rig = Rig::new(vec![]);
+        let draws = Arc::new(AtomicUsize::new(0));
+        rig.routes = Arc::new(RouteEpochs {
+            3: LoginSessions {
+                hooks: TestHooks {
+                    entropy: Some(Arc::new({
+                        let draws = Arc::clone(&draws);
+                        move || Some([draws.fetch_add(1, Ordering::SeqCst) as u8; 16])
+                    })),
+                    fail_listener: true,
+                    transport: Some(Arc::new(crate::test_support::NoHttp)),
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+            ..Default::default()
+        });
+        rig.bind_desktop().await;
+        seed_held(&rig);
+        for params in [
+            json!({"provider":"openai", "replace":false}),
+            json!({"provider":"github-copilot", "replace":false, "device":true}),
+        ] {
+            assert_eq!(call(&rig, "login.start", params).await, refusal(HELD));
+        }
+        assert_eq!(draws.load(Ordering::SeqCst), 0);
+        let key = call(
+            &rig,
+            "login.start",
+            json!({
+                "provider":"google", "id":"apikey:google", "replace":false,
+            }),
+        )
+        .await;
+        assert_eq!(key["mode"], "key");
+    }
+
+    #[test]
+    fn replacement_login_generic_save_accepts_a_static_key_and_github_app_while_held() {
+        let rig = Rig::new(vec![]);
+        seed_held(&rig);
+        let mut app = workspace_record();
+        app.refresh_adapter =
+            Some(credentials_core::refresh_adapters::github_app::ADAPTER_NAME.into());
+        let key = VaultRecord::new_static(
+            CredentialKind::ApiKey,
+            "fixture",
+            b"fixture-key".to_vec(),
+            None,
+        );
+        for (id, record, key) in [
+            ("apikey:fixture", key, true),
+            ("oauth:app-fixture", app, false),
+        ] {
+            let event = commit_locked(
+                &rig.store,
+                Target {
+                    id: id.into(),
+                    replace: false,
+                    items: None,
+                    connect_ref: None,
+                    media: None,
+                    keep_granted_scopes: false,
+                    replace_account: false,
+                    actor: "fixture",
+                },
+                PreparedRecord {
+                    record,
+                    key,
+                    notes: Vec::new(),
+                },
+                None,
+                None,
+            );
+            assert_eq!(event["event"], "done", "{event}");
+            assert!(rig.store.get(id).is_ok());
+        }
+    }
+
+    #[tokio::test]
+    async fn replacement_login_workspace_terminal_keeps_the_authoritative_save_refusal() {
+        for (replacement, refresh, terminal) in [
+            ("kept", None, Some("needs_reauth")),
+            (
+                "replaced",
+                Some("fixture-new-refresh"),
+                Some("needs_reauth"),
+            ),
+            ("kept", Some("fixture-new-refresh"), None),
+        ] {
+            let mut token = json!({"access_token":"fixture-new-access", "scope":"openid email",
+                                   "expires_in":3600});
+            if let Some(refresh) = refresh {
+                token["refresh_token"] = json!(refresh);
+            }
+            let http = Arc::new(FixtureTransport::new(
+                [token, json!({"sub":SUBJECT})]
+                    .into_iter()
+                    .map(|body| {
+                        Ok(HttpResponse {
+                            status: 200,
+                            body: body.to_string().into_bytes(),
+                        })
+                    })
+                    .collect(),
+            ));
+            let finished = Arc::new(Notify::new());
+            let mut rig = Rig::new(vec![]);
+            rig.routes = Arc::new(RouteEpochs {
+                3: LoginSessions {
+                    hooks: TestHooks {
+                        listener_port: Some(0),
+                        transport: Some(http.clone()),
+                        finished: Some(Arc::new({
+                            let finished = Arc::clone(&finished);
+                            move || finished.notify_one()
+                        })),
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                },
+                ..Default::default()
+            });
+            let id = workspace::DEFAULT_ID;
+            rig.store.create(id, &workspace_record()).unwrap();
+            rig.bind_desktop().await;
+            let started = call(
+                &rig,
+                "login.start",
+                json!({
+                    "provider":"google-workspace", "replace":true,
+                    "client_id":CLIENT, "client_secret":SECRET,
+                }),
+            )
+            .await;
+            assert_eq!(started["mode"], "loopback", "{started}");
+            let session = started["session"].as_str().unwrap();
+            let authorize = reqwest::Url::parse(started["url"].as_str().unwrap()).unwrap();
+            let (_, state) = authorize.query_pairs().find(|(k, _)| k == "state").unwrap();
+
+            // The test drives only the session. Install the durable snapshot that
+            // would be visible to its save after a replacement notice arrives.
+            seed_held(&rig);
+            rig.store.invalidate(id).unwrap();
+            rig.db().execute(
+                "INSERT INTO replacement_sign_in_fence (sign_in_id) \
+                 SELECT COALESCE(sign_in_id, incarnation) FROM credentials WHERE credential_id = ?1",
+                [id],
+            ).unwrap();
+            if replacement == "kept" {
+                keep(&rig);
+            }
+
+            assert_eq!(
+                call(
+                    &rig,
+                    "login.complete",
+                    json!({
+                        "session":session, "callback":format!("fixture-code#{state}"),
+                    })
+                )
+                .await,
+                json!({})
+            );
+            tokio::time::timeout(Duration::from_secs(5), finished.notified())
+                .await
+                .unwrap();
+            let frame = rig.request("login.watch", json!({"session":session})).await;
+            assert_eq!(frame.header.ty, FrameType::StreamData);
+            let event: Value = serde_json::from_slice(&frame.body).unwrap();
+            if let Some(reason) = terminal {
+                assert_eq!(event, json!({"event":"failed", "reason":reason}));
+            } else {
+                assert_eq!(event["event"], "done");
+                assert_eq!(
+                    rig.store.get(id).unwrap().payload.expose(),
+                    b"fixture-new-access"
+                );
+            }
+            assert_eq!(http.requests().len(), 2);
+        }
+    }
+
+    #[test]
+    fn replacement_login_operator_refusal_does_not_change_after_keep() {
+        use crate::operator_admission::apply_refusal;
+
+        let rig = Rig::new(vec![]);
+        let id = workspace::DEFAULT_ID;
+        let apply = || {
+            apply_unlocked_with_deposit_identity(
+                &rig.store,
+                login_shared::store_op(
+                    id,
+                    workspace_record(),
+                    AdminAuditOp::Login,
+                    StoreMode::Create,
+                ),
+                "fixture",
+                ApprovalContext::Exempt,
+                None,
+            )
+        };
+        seed_held(&rig);
+        let Err(refused) = apply() else {
+            panic!("the held store accepted a sign-in")
+        };
+        keep(&rig);
+        assert!(apply().is_ok(), "a newly allowed sign-in can now be saved");
+        assert_eq!(apply_refusal(&refused), refusal(HELD));
+        assert_eq!(
+            store_refusal(&StoreOpError::NeedsReauth),
+            refusal("Sign in again to use this credential.")
+        );
+        assert_eq!(
+            store_refusal(&StoreOpError::ReplacementLoginBlocked(
+                ReplacementLoginBlock::Fenced
+            )),
+            refusal(FENCED)
+        );
+        let missing = store_refusal(&StoreOpError::OwnClientRefreshTokenMissing);
+        assert_eq!(missing["error"]["code"], "refresh_token_missing");
+        assert_eq!(missing["error"]["class"], "permanent");
+    }
+}

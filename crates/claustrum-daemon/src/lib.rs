@@ -11672,7 +11672,9 @@ mod tests {
 
     #[tokio::test]
     async fn held_startup_bootstraps_the_builtin_row_even_if_the_ledger_cannot_be_read() {
-        use credentials_core::store::{StoreOpError, CORTEXKIT_GITHUB_RECORD_ID};
+        use credentials_core::store::{
+            ReplacementLoginBlock, StoreOpError, CORTEXKIT_GITHUB_RECORD_ID,
+        };
 
         for (label, unreadable) in [("readable", false), ("unreadable", true)] {
             let (root, db_path, ack) = held_startup_fixture(label, false);
@@ -11710,7 +11712,9 @@ mod tests {
             }
             assert!(matches!(
                 store.create("oauth:first", &held_startup_login()),
-                Err(StoreOpError::NeedsReauth)
+                Err(StoreOpError::ReplacementLoginBlocked(
+                    ReplacementLoginBlock::Held
+                ))
             ));
             assert!(matches!(
                 store.meta("oauth:first"),

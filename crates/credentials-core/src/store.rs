@@ -2688,16 +2688,23 @@ impl EncryptedStore {
         f: impl FnOnce(&rusqlite::Transaction) -> rusqlite::Result<(T, bool)>,
         after_commit: impl FnOnce(&T),
     ) -> Result<T, StoreError> {
-        let out = self.store.with_conn_fenced(f);
-        if matches!(out, Err(StoreError::Fenced { .. })) {
-            self.fenced_out.store(true, Ordering::Relaxed);
-        }
-        out.map(|(value, changed)| {
+        self.epoch_fenced_transaction(f).map(|(value, changed)| {
             after_commit(&value);
             self.signal_queued_fleet_revoke();
             self.signal_commit(changed);
             value
         })
+    }
+
+    fn epoch_fenced_transaction<T>(
+        &self,
+        f: impl FnOnce(&rusqlite::Transaction) -> rusqlite::Result<T>,
+    ) -> Result<T, StoreError> {
+        let out = self.store.with_conn_fenced(f);
+        if matches!(out, Err(StoreError::Fenced { .. })) {
+            self.fenced_out.store(true, Ordering::Relaxed);
+        }
+        out
     }
 
     /// Abort on a domain refusal as well as on a SQLite error. Use only when a

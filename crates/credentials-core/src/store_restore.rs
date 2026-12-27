@@ -1,4 +1,7 @@
-//! Check portable rows from one verified source against one destination snapshot.
+//! Check and apply portable rows from a verified source snapshot.
+
+#[path = "store_restore_writer.rs"]
+mod writer;
 
 use super::{
     restore_items::{
@@ -23,10 +26,12 @@ use crate::recovery::{
 use cortexkit_store::StorageDescriptor;
 use rusqlite::Transaction;
 use std::fmt;
+use writer::RestoreWriter;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum RestoreMode {
     Check,
+    Apply,
 }
 
 #[derive(Debug, Eq, PartialEq)]
@@ -86,7 +91,7 @@ impl From<RestoreSummaryError> for RestoreError {
 }
 
 impl EncryptedStore {
-    /// Check what a confirmed restore would add to this vault without writing to it.
+    /// Check what a confirmed restore would add, or apply it atomically to this vault.
     /// A matching receipt returns the committed summary without opening the source.
     ///
     /// The caller must freshly authorize the run (including a replay), obtain consent,
@@ -117,22 +122,70 @@ impl EncryptedStore {
             });
         }
 
-        self.with_restore_source(source, wrap, recovery_key, |source| match mode {
-            RestoreMode::Check => {
-                let summary = self
-                    .store
-                    .with_conn(|conn| {
-                        let dest = conn.unchecked_transaction()?;
-                        Ok(self.classify_restore(&source, &dest, context))
-                    })
-                    .map_err(|_| RestoreError::Storage)??;
-                Ok(RestoreReport {
+        self.with_restore_source(source, wrap, recovery_key, |source| {
+            let summary = self
+                .store
+                .with_conn(|conn| {
+                    let dest = conn.unchecked_transaction()?;
+                    Ok(self.classify_restore(&source, &dest, context, None))
+                })
+                .map_err(|_| RestoreError::Storage)??;
+            match mode {
+                RestoreMode::Check => Ok(RestoreReport {
                     summary,
                     replay: false,
-                })
+                }),
+                RestoreMode::Apply => self.apply_restore(&source, context),
             }
         })
         .map_err(RestoreError::Source)?
+    }
+
+    fn apply_restore(
+        &self,
+        source: &RestoreSourceSnapshot<'_>,
+        context: &RestoreRunContext,
+    ) -> Result<RestoreReport, RestoreError> {
+        let actor = format!("restore:{}", source.key.key_id().to_hex());
+        let mut no_commit = None;
+        let committed = self.epoch_fenced_transaction(|tx| {
+            let work = || -> Result<_, RestoreError> {
+                if let Some(RestoreReplay(summary)) = restore_receipt::lookup(tx, context)? {
+                    return Ok((
+                        RestoreReport {
+                            summary,
+                            replay: true,
+                        },
+                        false,
+                    ));
+                }
+                let mut writer = RestoreWriter::new(self, tx, &actor);
+                let summary = self.classify_restore(source, tx, context, Some(&mut writer))?;
+                restore_receipt::insert(tx, context, &summary)?;
+                Ok((
+                    RestoreReport {
+                        summary,
+                        replay: false,
+                    },
+                    writer.inserted,
+                ))
+            };
+            match work() {
+                Ok((report, inserted)) if !report.replay => Ok((report, inserted)),
+                result => {
+                    // Even a replay found under the fence must leave the vault untouched.
+                    // Set aside the replay report or refusal before forcing a rollback.
+                    no_commit = Some(result.map(|(report, _)| report));
+                    Err(rusqlite::Error::InvalidQuery)
+                }
+            }
+        });
+        if let Some(result) = no_commit {
+            return result;
+        }
+        let (report, inserted) = committed.map_err(|_| RestoreError::Storage)?;
+        self.signal_commit(inserted);
+        Ok(report)
     }
 
     fn classify_restore(
@@ -140,6 +193,7 @@ impl EncryptedStore {
         source: &RestoreSourceSnapshot<'_>,
         dest: &Transaction<'_>,
         context: &RestoreRunContext,
+        mut writer: Option<&mut RestoreWriter<'_, '_>>,
     ) -> Result<RestoreSummary, RestoreError> {
         let names = RestoreNames::read(dest, &self.key).map_err(RestoreItemReadError::from)?;
         let mut places = RestoreModulePlaces::default();
@@ -162,7 +216,12 @@ impl EncryptedStore {
                         (outcome, None)
                     } else {
                         match candidate.prepare() {
-                            Ok(_) => (RestoreOutcome::Restored, None),
+                            Ok(key) => {
+                                if let Some(writer) = writer.as_deref_mut() {
+                                    writer.key(source, key)?;
+                                }
+                                (RestoreOutcome::Restored, None)
+                            }
                             Err(reason) => (RestoreOutcome::Skipped, Some(reason)),
                         }
                     };
@@ -184,7 +243,12 @@ impl EncryptedStore {
                     outcome, reason, ..
                 } => (outcome, Some(reason)),
                 RestoreItemRow::Candidate(candidate) => {
-                    preparation_decision(candidate.prepare(self, &names)?)
+                    preparation_decision(candidate.prepare(self, &names)?, |secret| {
+                        if let Some(writer) = writer.as_deref_mut() {
+                            writer.saved_secret(source, secret)?;
+                        }
+                        Ok(())
+                    })?
                 }
             };
             Ok(summary.record(
@@ -208,8 +272,15 @@ impl EncryptedStore {
                     } => (outcome, Some(reason), owner),
                     RestoreItemRow::Candidate(candidate) => {
                         let owner = candidate.owner.clone();
-                        let (outcome, reason) =
-                            preparation_decision(candidate.prepare(&names, &mut places)?);
+                        let (outcome, reason) = preparation_decision(
+                            candidate.prepare(&names, &mut places)?,
+                            |item| {
+                                if let Some(writer) = writer.as_deref_mut() {
+                                    writer.module_item(source, context, item)?;
+                                }
+                                Ok(())
+                            },
+                        )?;
                         (outcome, reason, Some(owner))
                     }
                 };
@@ -232,12 +303,16 @@ impl EncryptedStore {
 
 fn preparation_decision<T>(
     preparation: RestoreItemPreparation<T>,
-) -> (RestoreOutcome, Option<RestoreReason>) {
-    match preparation {
-        RestoreItemPreparation::Ready(_) => (RestoreOutcome::Restored, None),
+    ready: impl FnOnce(T) -> Result<(), RestoreError>,
+) -> Result<(RestoreOutcome, Option<RestoreReason>), RestoreError> {
+    Ok(match preparation {
+        RestoreItemPreparation::Ready(item) => {
+            ready(item)?;
+            (RestoreOutcome::Restored, None)
+        }
         RestoreItemPreparation::AlreadyHere => (RestoreOutcome::AlreadyHere, None),
         RestoreItemPreparation::Skipped(reason) => (RestoreOutcome::Skipped, Some(reason)),
-    }
+    })
 }
 
 #[cfg(test)]

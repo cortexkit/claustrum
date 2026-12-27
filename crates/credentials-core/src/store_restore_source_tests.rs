@@ -200,6 +200,59 @@ impl Source {
 }
 
 #[test]
+fn restore_apply_accepts_v0_5_0_schema_64_and_preserves_the_prepared_backup() {
+    use crate::{
+        recovery::restore_context::{
+            RestoreDocumentDigest, RestoreMachineId, RestoreModulePrefixes, RestorePlanDigest,
+            RestoreRunContext, RestoreRunId,
+        },
+        store::RestoreMode,
+    };
+
+    let dest_key = MasterKey::from_bytes([1; 32]);
+    let destination = Destination::new(MasterKey::from_bytes([1; 32]));
+    let source_key = MasterKey::from_bytes([2; 32]);
+    let recovery_key = RecoveryKey::new([3; 32]);
+    let source = Source::new(V0_5_0_SCHEMA, &source_key, &recovery_key);
+    source.clear_inherited_fence();
+    let prepared = fs::read(&source.prepared_db).unwrap();
+    let wrap = source.wrap();
+    let ctx = RestoreRunContext::new(
+        RestoreRunId::new("legacy-restore").unwrap(),
+        RestorePlanDigest::from_hex(&"12".repeat(32)).unwrap(),
+        RestoreDocumentDigest::from_hex(&"34".repeat(32)).unwrap(),
+        RestoreMachineId::new("source").unwrap(),
+        RestoreMachineId::new("destination").unwrap(),
+        RestoreModulePrefixes::new(Default::default()).unwrap(),
+    )
+    .unwrap();
+    // Apply starts with a schema-64 copy, not a copy that a previous Check migrated.
+    let applied = destination
+        .store
+        .restore_running_vault(
+            &source.descriptor,
+            &wrap,
+            &recovery_key,
+            &ctx,
+            RestoreMode::Apply,
+        )
+        .unwrap();
+    assert!(!applied.replay);
+    assert_eq!(applied.summary.entries().len(), 1);
+    assert!(fs::read(&source.prepared_db).unwrap() == prepared);
+    let Destination { store, _root: root } = destination;
+    drop(store);
+    let reopened = EncryptedStore::open_for_recovery(
+        open_ready_sqlite(&descriptor(&root.join("store.db"))).unwrap(),
+        dest_key,
+    )
+    .unwrap();
+    let imported = reopened.get(CREDENTIAL_ID).unwrap();
+    assert!(imported.payload.expose() == b"fixture");
+    assert_eq!(reopened.verify_audit_chain().unwrap(), None);
+}
+
+#[test]
 fn opens_v0_5_0_and_current_copies_with_or_without_the_inherited_fence() {
     let destination = Destination::new(MasterKey::from_bytes([1; 32]));
     let source_key = MasterKey::from_bytes([2; 32]);

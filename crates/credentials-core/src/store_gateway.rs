@@ -217,7 +217,6 @@ impl EncryptedStore {
             &audit_key,
             record.payload.expose(),
         ));
-        let digest = gateway_settings_digest(settings);
         let headers_json = serde_json::to_string(&settings.headers)
             .map_err(|error| StoreOpError::Encode(error.to_string()))?;
 
@@ -233,20 +232,7 @@ impl EncryptedStore {
             if n == 0 {
                 return Ok(Err(StoreOpError::AlreadyExists));
             }
-            let incarnation = tx.query_row(
-                "INSERT INTO credential_gateway_settings \
-                 (credential_id, incarnation, base_url, auth_header, auth_scheme, headers_json) \
-                 SELECT credential_id, incarnation, ?2, ?3, ?4, ?5 FROM credentials \
-                 WHERE credential_id = ?1 RETURNING incarnation",
-                rusqlite::params![
-                    credential_id,
-                    settings.base_url,
-                    settings.auth.header,
-                    settings.auth.scheme,
-                    headers_json
-                ],
-                |row| row.get::<_, String>(0),
-            )?;
+            let incarnation = insert_gateway_settings_tx(tx, credential_id, settings, &headers_json)?;
             tx.execute(
                 "INSERT INTO credential_categories (credential_id, category) VALUES (?1, 'llm-gateway')",
                 [credential_id],
@@ -276,18 +262,52 @@ impl EncryptedStore {
                     alarm: ctx.alarm,
                 },
             )?;
-            append_audit_tx(
-                tx,
-                &audit_key,
-                &AuditRecord {
-                    op: AuditOp::GatewayCreate,
-                    credential_id: Some(format!("gateway:{credential_id}|{digest}")),
-                    payload_hash: None,
-                    actor: ctx.actor.to_string(),
-                    alarm: ctx.alarm,
-                },
-            )?;
+            self.audit_gateway_create_tx(tx, credential_id, settings, ctx)?;
             Ok(Ok(incarnation))
         })
     }
+
+    pub(super) fn audit_gateway_create_tx(
+        &self,
+        tx: &rusqlite::Transaction<'_>,
+        credential_id: &str,
+        settings: &GatewaySettings,
+        ctx: AuditCtx<'_>,
+    ) -> rusqlite::Result<()> {
+        let digest = gateway_settings_digest(settings);
+        append_audit_tx(
+            tx,
+            &self.audit_key,
+            &AuditRecord {
+                op: AuditOp::GatewayCreate,
+                credential_id: Some(format!("gateway:{credential_id}|{digest}")),
+                payload_hash: None,
+                actor: ctx.actor.to_owned(),
+                alarm: ctx.alarm,
+            },
+        )?;
+        Ok(())
+    }
+}
+
+pub(super) fn insert_gateway_settings_tx(
+    tx: &rusqlite::Transaction<'_>,
+    credential_id: &str,
+    settings: &GatewaySettings,
+    headers_json: &str,
+) -> rusqlite::Result<String> {
+    tx.query_row(
+        "INSERT INTO credential_gateway_settings \
+         (credential_id, incarnation, base_url, auth_header, auth_scheme, headers_json) \
+         SELECT credential_id, incarnation, ?2, ?3, ?4, ?5 FROM credentials \
+         WHERE credential_id = ?1 RETURNING incarnation",
+        rusqlite::params![
+            credential_id,
+            settings.base_url,
+            settings.auth.header,
+            settings.auth.scheme,
+            headers_json
+        ],
+        |row| row.get(0),
+    )
 }

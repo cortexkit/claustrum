@@ -1979,21 +1979,13 @@ impl EncryptedStore {
             [id],
         )?;
         if let Some(label) = &next.label {
-            tx.execute(
-                "INSERT INTO sync_credential_labels VALUES (?1, ?2)",
-                params![id, label],
-            )?;
+            insert_credential_label_tx(tx, id, label)?;
         }
         tx.execute(
             "DELETE FROM credential_provider_ids WHERE credential_id = ?1",
             [id],
         )?;
-        for provider in &next.provider_ids {
-            tx.execute(
-                "INSERT INTO credential_provider_ids (credential_id, provider_id) VALUES (?1, ?2)",
-                params![id, provider],
-            )?;
-        }
+        insert_credential_provider_ids_tx(tx, id, &next.provider_ids)?;
         tx.execute(
             "DELETE FROM credential_gateway_settings WHERE credential_id = ?1",
             [id],
@@ -2003,11 +1995,7 @@ impl EncryptedStore {
                 serde_json::to_string(&gateway.headers)
                     .map_err(|_| rusqlite_err("sync gateway encoding failed"))?,
             );
-            tx.execute(
-                "INSERT INTO credential_gateway_settings (credential_id, incarnation, base_url, auth_header, auth_scheme, headers_json)
-                 SELECT credential_id, incarnation, ?2, ?3, ?4, ?5 FROM credentials WHERE credential_id = ?1",
-                params![id, gateway.base_url, gateway.auth.header, gateway.auth.scheme, headers.as_str()],
-            )?;
+            super::super::gateway::insert_gateway_settings_tx(tx, id, gateway, &headers)?;
         }
         let old_plan = plan_parts(existing.and_then(|old| old.plan.as_ref()));
         let next_plan = plan_parts(next.plan.as_ref());
@@ -2033,6 +2021,32 @@ impl EncryptedStore {
         }
         Ok(true)
     }
+}
+
+pub(in crate::store) fn insert_credential_label_tx(
+    tx: &Transaction<'_>,
+    id: &str,
+    label: &str,
+) -> rusqlite::Result<()> {
+    tx.execute(
+        "INSERT INTO sync_credential_labels (credential_id, label) VALUES (?1, ?2)",
+        params![id, label],
+    )?;
+    Ok(())
+}
+
+pub(in crate::store) fn insert_credential_provider_ids_tx(
+    tx: &Transaction<'_>,
+    id: &str,
+    providers: &[String],
+) -> rusqlite::Result<()> {
+    for provider in providers {
+        tx.execute(
+            "INSERT INTO credential_provider_ids (credential_id, provider_id) VALUES (?1, ?2)",
+            params![id, provider],
+        )?;
+    }
+    Ok(())
 }
 
 /// Credentials a person switched off here whose rows sync then removed. Another

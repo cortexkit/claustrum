@@ -277,6 +277,16 @@ fn validate_expected_version(version: Option<u64>) -> Result<(), ModuleSecretErr
     Ok(())
 }
 
+struct ModuleSecretWrite<'a> {
+    owner: &'a ModuleSecretOwner,
+    name: &'a str,
+    value: &'a [u8],
+    version: u64,
+    protected: bool,
+    created_at_ms: i64,
+    created: bool,
+}
+
 impl EncryptedStore {
     // Convert domain refusals into rollback, not a successful no-op commit. Neither
     // SQL diagnostics nor cryptographic errors become part of the public error.
@@ -318,7 +328,10 @@ impl EncryptedStore {
                     if protected == Some(true) {
                         return Err(ModuleSecretError::InvalidParams);
                     }
-                    let version = row.version.checked_add(1).filter(|v| *v <= i64::MAX as u64)
+                    let version = row
+                        .version
+                        .checked_add(1)
+                        .filter(|v| *v <= i64::MAX as u64)
                         .ok_or(ModuleSecretError::Store)?;
                     (version, row.protected, row.created_at_ms, false)
                 }
@@ -333,30 +346,110 @@ impl EncryptedStore {
                     (1, protected.unwrap_or(false), now_ms(), true)
                 }
             };
-            let id = binding_id(owner.as_str(), name);
-            let sealed = envelope::seal(&self.key, value, &RecordBinding {
+            let actor = owner.actor();
+            let op = if created {
+                AuditOp::ModuleSecretCreate
+            } else {
+                AuditOp::ModuleSecretReplace
+            };
+            self.write_module_secret_tx(
+                tx,
+                ModuleSecretWrite {
+                    owner,
+                    name,
+                    value,
+                    version,
+                    protected,
+                    created_at_ms,
+                    created,
+                },
+                AuditCtx {
+                    actor: &actor,
+                    ..AuditCtx::vault(op)
+                },
+            )?;
+            Ok(ModuleSecretWritten {
+                name: name.to_owned(),
+                version,
+                created,
+            })
+        })
+    }
+
+    /// Create-only after the restore classifier has validated the item and reserved a place.
+    pub(super) fn insert_prepared_module_secret_tx(
+        &self,
+        tx: &rusqlite::Transaction<'_>,
+        owner: &ModuleSecretOwner,
+        name: &str,
+        value: &[u8],
+        ctx: AuditCtx<'_>,
+    ) -> Result<(), ModuleSecretError> {
+        self.write_module_secret_tx(
+            tx,
+            ModuleSecretWrite {
+                owner,
+                name,
+                value,
+                version: 1,
+                protected: false,
+                created_at_ms: now_ms(),
+                created: true,
+            },
+            ctx,
+        )
+    }
+
+    fn write_module_secret_tx(
+        &self,
+        tx: &rusqlite::Transaction<'_>,
+        row: ModuleSecretWrite<'_>,
+        ctx: AuditCtx<'_>,
+    ) -> Result<(), ModuleSecretError> {
+        let ModuleSecretWrite {
+            owner,
+            name,
+            value,
+            version,
+            protected,
+            created_at_ms,
+            created,
+        } = row;
+        let id = binding_id(owner.as_str(), name);
+        let sealed = envelope::seal(
+            &self.key,
+            value,
+            &RecordBinding {
                 credential_id: &id,
                 record_version: version,
-            }).map_err(|_| ModuleSecretError::Store)?;
-            tx.execute(
-                "INSERT INTO module_secrets
-                 (module_id, name, version, protected, state, key_id, envelope, created_at_ms, updated_at_ms)
-                 VALUES (?1, ?2, ?3, ?4, 'active', ?5, ?6, ?7, ?8)
-                 ON CONFLICT(module_id, name) DO UPDATE SET
-                 version = excluded.version, state = 'active', key_id = excluded.key_id,
-                 envelope = excluded.envelope, updated_at_ms = excluded.updated_at_ms",
-                rusqlite::params![owner.as_str(), name, version as i64, protected,
-                    self.key_id.to_hex(), sealed, created_at_ms, now_ms()],
-            )?;
-            append_audit_tx(tx, &self.audit_key, &AuditRecord {
-                op: if created { AuditOp::ModuleSecretCreate } else { AuditOp::ModuleSecretReplace },
+            },
+        )
+        .map_err(|_| ModuleSecretError::Store)?;
+        let changed = tx.execute(
+            "INSERT INTO module_secrets
+             (module_id, name, version, protected, state, key_id, envelope, created_at_ms, updated_at_ms)
+             VALUES (?1, ?2, ?3, ?4, 'active', ?5, ?6, ?7, ?8)
+             ON CONFLICT(module_id, name) DO UPDATE SET
+              version = excluded.version, state = 'active', key_id = excluded.key_id,
+              envelope = excluded.envelope, updated_at_ms = excluded.updated_at_ms WHERE NOT ?9",
+            rusqlite::params![owner.as_str(), name, version as i64, protected,
+                self.key_id.to_hex(), sealed, created_at_ms, now_ms(), created],
+        )?;
+        if changed != 1 {
+            return Err(ModuleSecretError::Store);
+        }
+        append_audit_tx(
+            tx,
+            &self.audit_key,
+            &AuditRecord {
+                op: ctx.op,
                 credential_id: Some(id),
                 payload_hash: Some(hex32(&audit::payload_fingerprint(&self.audit_key, value))),
-                actor: owner.actor(),
-                alarm: None,
-            })?;
-            Ok(ModuleSecretWritten { name: name.to_owned(), version, created })
-        })
+                actor: ctx.actor.to_owned(),
+                alarm: ctx.alarm,
+            },
+        )?;
+        Ok(())
     }
 
     pub fn get_module_secret(

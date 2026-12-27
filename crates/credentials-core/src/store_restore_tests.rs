@@ -26,6 +26,9 @@ use std::{
 };
 use zeroize::Zeroizing;
 
+#[path = "store_restore_apply_tests.rs"]
+mod apply;
+
 const RUN: &str = "restore-run-sentinel";
 const OLD_MACHINE: &str = "old-machine-sentinel";
 const NEW_MACHINE: &str = "new-machine-sentinel";
@@ -100,12 +103,21 @@ impl WorkingCopy {
         dest: &EncryptedStore,
         context: &RestoreRunContext,
     ) -> Result<RestoreReport, RestoreError> {
+        self.run(dest, context, RestoreMode::Check)
+    }
+
+    fn run(
+        &self,
+        dest: &EncryptedStore,
+        context: &RestoreRunContext,
+        mode: RestoreMode,
+    ) -> Result<RestoreReport, RestoreError> {
         dest.restore_running_vault(
             &descriptor(&self.db),
             &self.wrap,
             &self.recovery_key,
             context,
-            RestoreMode::Check,
+            mode,
         )
     }
 }
@@ -163,6 +175,10 @@ fn put_key(store: &EncryptedStore, id: &str, kind: CredentialKind, state: &str, 
         ),
         _ => VaultRecord::new_static(kind, "provenance-sentinel", payload.to_vec(), None),
     };
+    put_record(store, id, state, &record);
+}
+
+fn put_record(store: &EncryptedStore, id: &str, state: &str, record: &VaultRecord) {
     let body = Zeroizing::new(record.encode().unwrap());
     let envelope = envelope::seal(
         &store.key,

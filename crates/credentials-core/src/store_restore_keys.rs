@@ -16,7 +16,7 @@ const CHAT_PREFIX: &str = "opaque:broca-deployment:";
 const COLUMNS: &str = "SELECT credential_id, state, record_version, envelope, this_computer_only \
                       FROM credentials";
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum RestoreKeyKind {
     Static,
     Chat(u64),
@@ -49,18 +49,15 @@ pub(super) struct RestoreKeyCandidate<'a> {
 }
 
 pub(super) struct RestoreKeyMetadata {
-    #[allow(dead_code)] // Only apply uses the prepared label.
     pub(super) label: Option<String>,
     pub(super) groups: Vec<String>,
     pub(super) provider_ids: Vec<String>,
     pub(super) gateway: Option<GatewaySettings>,
     pub(super) plan: Option<sync::live::SyncPlan>,
     pub(super) payment: Option<charge_basis_store::SyncChargeBasis>,
-    #[allow(dead_code)] // Only apply uses the prepared mark.
     pub(super) this_computer_only: bool,
 }
 
-#[allow(dead_code)] // Only apply uses the prepared contents.
 pub(super) struct PreparedRestoreKey<'a> {
     pub(super) id: &'a str,
     pub(super) kind: RestoreKeyKind,
@@ -92,7 +89,6 @@ pub(super) fn visit_restore_keys<E: From<RestoreItemReadError>>(
 }
 
 /// Reread in the same source snapshot. A missing row is a failed reread, not a skip.
-#[allow(dead_code)] // Only apply rereads to insert.
 pub(super) fn reread_restore_key<'a>(
     source: &RestoreSourceSnapshot<'_>,
     id: &'a str,

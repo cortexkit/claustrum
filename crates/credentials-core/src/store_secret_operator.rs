@@ -485,7 +485,6 @@ impl EncryptedStore {
     ) -> Result<serde_json::Value, StoreOpError> {
         agent_secret::validate_name(&put.name).map_err(secret_validation_error)?;
         let (scope, material) = put.scope_and_material().map_err(secret_validation_error)?;
-        let audit_key = self.audit_key.clone();
         self.fenced_write_or_refuse_approved(approval, |tx| {
             if let Err(refusal) = serving_home_role_conn(tx).local_create_allowed() {
                 return Ok(Err(refusal));
@@ -499,13 +498,16 @@ impl EncryptedStore {
             {
                 return Ok(Err(StoreOpError::ThisComputerOnlyNotApplicable));
             }
-            if matches!(scope, SecretScope::LocalProgram { .. }) && !super::phone::local_programs_enabled(tx) {
+            if matches!(scope, SecretScope::LocalProgram { .. })
+                && !super::phone::local_programs_enabled(tx)
+            {
                 return Ok(Err(StoreOpError::SecretLocalProgramsDisabled));
             }
-            if let Some(refusal) = self.secret_put_scope_refusal(
-                tx, &put.name, &scope, &material,
-                |conn, name| Ok(super::phone::setting_enabled(conn, name)),
-            )? {
+            if let Some(refusal) =
+                self.secret_put_scope_refusal(tx, &put.name, &scope, &material, |conn, name| {
+                    Ok(super::phone::setting_enabled(conn, name))
+                })?
+            {
                 return Ok(Err(refusal));
             }
             let exists: bool = tx.query_row(
@@ -516,56 +518,82 @@ impl EncryptedStore {
             if exists {
                 return Ok(Err(secret_store_error(SecretError::NameExists)));
             }
-            let mut random = [0u8; 16];
-            getrandom::getrandom(&mut random)
-                .map_err(|_| rusqlite_err("secret incarnation generation failed"))?;
-            let incarnation = hex_of(&random);
-            let blob = agent_secret::seal(&self.key, &incarnation, &put.name, &scope, &material)
-                .map_err(|_| rusqlite_err("secret seal failed"))?;
-            let scope_json = scope.scope_json().map_err(|_| rusqlite_err("secret scope encoding failed"))?;
-            let (host, prefix, location, origin) = super::phone::columns(&scope);
-            tx.execute("INSERT INTO agent_secrets (name,kind,incarnation,state,host,path_prefix,location,origin,record_version,key_id,envelope,created_at_ms,scope_json) VALUES (?1,?2,?3,'active',?4,?5,?6,?7,1,?8,?9,?10,?11)",
-                rusqlite::params![put.name,scope.kind(),incarnation,host,prefix,location,origin,self.key_id.to_hex(),blob,now_ms(),scope_json])?;
-            if matches!(scope, SecretScope::LocalProgram { .. }) {
-                local_programs::bind_new_row_tx(tx, &incarnation)?;
-            }
-            if this_computer_only {
-                let ctx = AuditCtx::route_admin(AuditOp::SetThisComputerOnly, actor);
-                self.mark_created_secret_tx(tx, &put.name, ctx)?;
-            }
-            self.sync_local_create_tx(tx, SyncName::Secret(&put.name))?;
-            // The payload names the same fields a phone store does, minus the deposit id
-            // an operator put never had. Material and any digest of it stay out.
-            let mut fields: Vec<&[u8]> = vec![scope.kind().as_bytes(), incarnation.as_bytes()];
-            match &scope {
-                SecretScope::ApiKey {
-                    host,
-                    path_prefix,
-                    location,
-                } => fields.extend([
-                    host.as_bytes(),
-                    path_prefix.as_deref().unwrap_or("").as_bytes(),
-                    location.as_bytes(),
-                ]),
-                SecretScope::SiteLogin { origin } => fields.push(origin.as_bytes()),
-                SecretScope::ApiKeyRules { location, .. } => fields.extend([
-                    super::phone::extended_scope_json(&scope_json)?,
-                    location.as_bytes(),
-                ]),
-                SecretScope::SiteLoginOrigins { .. } | SecretScope::LocalProgram { .. } => {
-                    fields.push(super::phone::extended_scope_json(&scope_json)?)
-                }
-            }
-            super::phone::audit(
+            let ctx = AuditCtx::route_admin(AuditOp::SecretStore, actor);
+            let incarnation = self.insert_prepared_secret_tx(
                 tx,
-                &audit_key,
-                AuditOp::SecretStore,
-                Some(format!("secret|{}", put.name)),
-                actor,
-                &fields,
+                &put.name,
+                &scope,
+                &material,
+                this_computer_only,
+                ctx,
             )?;
-            Ok(Ok(serde_json::json!({"status":"stored","incarnation":incarnation})))
+            Ok(Ok(
+                serde_json::json!({"status":"stored","incarnation":incarnation}),
+            ))
         })
+    }
+
+    /// Insert after the caller has checked scope, material, home role and occupancy.
+    pub(in crate::store) fn insert_prepared_secret_tx(
+        &self,
+        tx: &rusqlite::Transaction<'_>,
+        name: &str,
+        scope: &SecretScope,
+        material: &SecretMaterial,
+        this_computer_only: bool,
+        ctx: AuditCtx<'_>,
+    ) -> rusqlite::Result<String> {
+        let mut random = [0u8; 16];
+        getrandom::getrandom(&mut random)
+            .map_err(|_| rusqlite_err("secret incarnation generation failed"))?;
+        let incarnation = hex_of(&random);
+        let blob = agent_secret::seal(&self.key, &incarnation, name, scope, material)
+            .map_err(|_| rusqlite_err("secret seal failed"))?;
+        let scope_json = scope
+            .scope_json()
+            .map_err(|_| rusqlite_err("secret scope encoding failed"))?;
+        let (host, prefix, location, origin) = super::phone::columns(scope);
+        tx.execute("INSERT INTO agent_secrets (name,kind,incarnation,state,host,path_prefix,location,origin,record_version,key_id,envelope,created_at_ms,scope_json) VALUES (?1,?2,?3,'active',?4,?5,?6,?7,1,?8,?9,?10,?11)",
+            rusqlite::params![name,scope.kind(),incarnation,host,prefix,location,origin,self.key_id.to_hex(),blob,now_ms(),scope_json])?;
+        if matches!(scope, SecretScope::LocalProgram { .. }) {
+            local_programs::bind_new_row_tx(tx, &incarnation)?;
+        }
+        if this_computer_only {
+            let mark = AuditCtx::route_admin(AuditOp::SetThisComputerOnly, ctx.actor);
+            self.mark_created_secret_tx(tx, name, mark)?;
+        }
+        self.sync_local_create_tx(tx, SyncName::Secret(name))?;
+        // The payload names the same fields a phone store does, minus the deposit id
+        // an operator put never had. Material and any digest of it stay out.
+        let mut fields: Vec<&[u8]> = vec![scope.kind().as_bytes(), incarnation.as_bytes()];
+        match scope {
+            SecretScope::ApiKey {
+                host,
+                path_prefix,
+                location,
+            } => fields.extend([
+                host.as_bytes(),
+                path_prefix.as_deref().unwrap_or("").as_bytes(),
+                location.as_bytes(),
+            ]),
+            SecretScope::SiteLogin { origin } => fields.push(origin.as_bytes()),
+            SecretScope::ApiKeyRules { location, .. } => fields.extend([
+                super::phone::extended_scope_json(&scope_json)?,
+                location.as_bytes(),
+            ]),
+            SecretScope::SiteLoginOrigins { .. } | SecretScope::LocalProgram { .. } => {
+                fields.push(super::phone::extended_scope_json(&scope_json)?)
+            }
+        }
+        super::phone::audit(
+            tx,
+            &self.audit_key,
+            ctx.op,
+            Some(format!("secret|{name}")),
+            ctx.actor,
+            &fields,
+        )?;
+        Ok(incarnation)
     }
 
     /// Remove a secret, its grants and its pending requests.

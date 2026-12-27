@@ -83,7 +83,6 @@ fn check_details(
 
 /// The caller inserts only after the transaction's lookup returns a miss. A uniqueness
 /// failure aborts the transaction instead of replacing the previously committed receipt.
-#[allow(dead_code)] // Only apply inserts receipts.
 pub(crate) fn insert(
     tx: &Transaction<'_>,
     context: &RestoreRunContext,

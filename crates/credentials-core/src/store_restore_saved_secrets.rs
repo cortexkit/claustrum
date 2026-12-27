@@ -23,7 +23,6 @@ pub(in crate::store) struct RestoreSavedSecretCandidate<'a> {
     this_computer_only: bool,
 }
 
-#[allow(dead_code)] // Only apply uses the prepared contents.
 pub(in crate::store) struct PreparedRestoreSavedSecret<'a> {
     pub(in crate::store) name: &'a str,
     pub(in crate::store) scope: SecretScope,
@@ -53,7 +52,6 @@ pub(in crate::store) fn visit_restore_saved_secrets<E: From<RestoreItemReadError
 }
 
 /// Reread in the same source snapshot. Missing data is a failed reread, not a skip.
-#[allow(dead_code)] // Only apply rereads to insert.
 pub(in crate::store) fn reread_restore_saved_secret<'a>(
     source: &RestoreSourceSnapshot<'_>,
     name: &'a str,
@@ -163,11 +161,16 @@ impl<'a> RestoreSavedSecretCandidate<'a> {
         if !destination.restore_secret_put_accepted(conn, self.name, &self.scope, &self.material)? {
             return Ok(Skipped(RestoreReason::NotAcceptedHere));
         }
-        Ok(Ready(PreparedRestoreSavedSecret {
+        Ok(Ready(self.into_prepared()))
+    }
+
+    /// A reread of an already accepted row uses the same immutable source snapshot.
+    pub(in crate::store) fn into_prepared(self) -> PreparedRestoreSavedSecret<'a> {
+        PreparedRestoreSavedSecret {
             name: self.name,
             scope: self.scope,
             material: self.material,
             this_computer_only: self.this_computer_only,
-        }))
+        }
     }
 }

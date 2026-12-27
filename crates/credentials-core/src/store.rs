@@ -1240,6 +1240,8 @@ pub enum StoreOpError {
     Quarantined,
     /// The record is `needs_reauth` and must not be served until re-authenticated.
     NeedsReauth,
+    /// A credential write or provider sign-in start was refused by replacement.
+    ReplacementLoginBlocked(ReplacementLoginBlock),
     /// The id is held by a remote record (a login whose home is another member's vault),
     /// so no local record may be created under it. The database check knows only that;
     /// [`EncryptedStore::name_shared_copy`] adds which login it is and where it lives.
@@ -1502,6 +1504,7 @@ impl std::fmt::Display for StoreOpError {
             }
             StoreOpError::Quarantined => f.write_str("credential is quarantined (corrupt)"),
             StoreOpError::NeedsReauth => f.write_str("credential needs re-authentication"),
+            StoreOpError::ReplacementLoginBlocked(block) => f.write_str(block.message()),
             StoreOpError::CredentialIdIsRemote(copy) => f.write_str(&copy.as_ref().map_or_else(
                 crate::shared_copy::unknown_copy_refusal,
                 |copy| copy.refusal(),
@@ -1609,6 +1612,7 @@ impl StoreOpError {
                 Some("scope_not_granted")
             }
             StoreOpError::OwnClientRefreshTokenMissing => Some("refresh_token_missing"),
+            StoreOpError::ReplacementLoginBlocked(_) => Some("needs_reauth"),
             StoreOpError::OwnClientIdentityMissing => Some("identity_missing"),
             StoreOpError::InvalidCredentialId => Some("invalid_credential_id"),
             StoreOpError::InvalidCategoryName => Some("invalid_category_name"),
@@ -1661,6 +1665,7 @@ impl StoreOpError {
                 Some("transient")
             }
             Self::ModuleSecret(error) => Some(error.class()),
+            Self::ReplacementLoginBlocked(_) => Some("auth_required"),
             _ => self.wire_code().map(|_| "permanent"),
         }
     }

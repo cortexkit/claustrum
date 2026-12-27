@@ -2723,6 +2723,7 @@ pub(crate) fn store_err(e: StoreOpError) -> AdminOutcome {
                 | StoreOpError::SyncUpdateNeeded
                 | StoreOpError::SyncConflictUnresolved { .. }
                 | StoreOpError::CredentialIdIsRemote(_)
+                | StoreOpError::ReplacementLoginBlocked(_)
         ) {
             outcome.with_detail(&e.to_string())
         } else {

@@ -196,6 +196,18 @@ struct PendingNotice {
 type CapturedIdentity = (String, Option<[u8; 32]>);
 
 impl EncryptedStore {
+    /// Refuse a known provider sign-in before it contacts the provider. The store
+    /// still checks the final record at the write, when it can recognize an old sign-in.
+    pub fn check_provider_sign_in_start(&self) -> Result<(), StoreOpError> {
+        let _order = self.replacement.write_order.lock().unwrap();
+        self.store.with_read(|tx| {
+            Ok(match self.replacement_login_block_tx(tx, None, None)? {
+                Some(block) => Err(StoreOpError::ReplacementLoginBlocked(block)),
+                None => Ok(()),
+            })
+        })?
+    }
+
     pub(super) fn replacement_pending(&self) -> bool {
         self.replacement.pending.load(Ordering::Acquire)
     }
@@ -408,42 +420,64 @@ impl EncryptedStore {
         .optional()
     }
 
+    /// Renewal and moves already use an ordinary reauthentication error without a message.
     pub(super) fn check_replacement_login_write_tx(
         &self,
         tx: &rusqlite::Transaction<'_>,
         record: &VaultRecord,
         sign_in_id: Option<&str>,
     ) -> rusqlite::Result<Result<(), StoreOpError>> {
-        let Some(fingerprint) = login_fingerprint(&self.audit_key, record) else {
-            return Ok(Ok(()));
-        };
-        if read_schema_version(tx)? < REPLACEMENT_SCHEMA_VERSION {
-            return Ok(Ok(()));
-        }
-        self.seed_replacement_ledger_tx(tx)?;
-        if self.replacement_pending() {
-            return Ok(Err(StoreOpError::NeedsReauth));
-        }
-        self.backfill_replacement_fingerprints_tx(tx, None)?;
         Ok(
-            if Self::read_replacement_blocks_tx(tx, sign_in_id, Some(&fingerprint))? {
-                Err(StoreOpError::NeedsReauth)
-            } else {
-                Ok(())
+            match self.replacement_login_write_block_tx(tx, record, sign_in_id)? {
+                Some(_) => Err(StoreOpError::NeedsReauth),
+                None => Ok(()),
             },
         )
     }
 
-    pub(super) fn can_inherit_replacement_token_tx(
+    /// Credential writes report the exact reason decided in the write transaction.
+    pub(super) fn check_replacement_credential_write_tx(
+        &self,
+        tx: &rusqlite::Transaction<'_>,
+        record: &VaultRecord,
+        sign_in_id: Option<&str>,
+    ) -> rusqlite::Result<Result<(), StoreOpError>> {
+        Ok(
+            match self.replacement_login_write_block_tx(tx, record, sign_in_id)? {
+                Some(block) => Err(StoreOpError::ReplacementLoginBlocked(block)),
+                None => Ok(()),
+            },
+        )
+    }
+
+    fn replacement_login_write_block_tx(
+        &self,
+        tx: &rusqlite::Transaction<'_>,
+        record: &VaultRecord,
+        sign_in_id: Option<&str>,
+    ) -> rusqlite::Result<Option<ReplacementLoginBlock>> {
+        let Some(fingerprint) = login_fingerprint(&self.audit_key, record) else {
+            return Ok(None);
+        };
+        if read_schema_version(tx)? < REPLACEMENT_SCHEMA_VERSION {
+            return Ok(None);
+        }
+        self.seed_replacement_ledger_tx(tx)?;
+        if self.replacement_pending() {
+            return Ok(Some(ReplacementLoginBlock::Held));
+        }
+        self.backfill_replacement_fingerprints_tx(tx, None)?;
+        Self::read_replacement_login_block(tx, sign_in_id, Some(&fingerprint))
+    }
+
+    pub(super) fn check_replacement_token_inheritance_tx(
         &self,
         tx: &rusqlite::Transaction<'_>,
         credential_id: &str,
         previous: &VaultRecord,
-    ) -> rusqlite::Result<bool> {
+    ) -> rusqlite::Result<Result<(), StoreOpError>> {
         let id = self.replacement_sign_in_id(tx, credential_id)?;
-        Ok(self
-            .check_replacement_login_write_tx(tx, previous, id.as_deref())?
-            .is_ok())
+        self.check_replacement_credential_write_tx(tx, previous, id.as_deref())
     }
 
     // The watch is the sole source of replacement events; there is no operator mutation.

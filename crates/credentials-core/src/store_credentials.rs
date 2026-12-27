@@ -1027,7 +1027,7 @@ impl EncryptedStore {
             Ok(record) => record,
             Err(error) => return Ok(Err(error)),
         };
-        if let Err(error) = self.check_replacement_login_write_tx(tx, &record, None)? {
+        if let Err(error) = self.check_replacement_credential_write_tx(tx, &record, None)? {
             return Ok(Err(error));
         }
         self.insert_prepared_record_in_tx(tx, credential_id, &record, now, categories)
@@ -1554,12 +1554,8 @@ impl EncryptedStore {
                 };
                 if let Err(error) = merge_own_client_login(
                     credential_id, &mut sealed, Some(previous), login.replace_account, |previous| {
-                        if self.can_inherit_replacement_token_tx(tx, credential_id, previous)
-                            .map_err(|error| StoreOpError::Store(error.to_string()))? {
-                            Ok(())
-                        } else {
-                            Err(StoreOpError::NeedsReauth)
-                        }
+                        self.check_replacement_token_inheritance_tx(tx, credential_id, previous)
+                            .map_err(|error| StoreOpError::Store(error.to_string()))?
                     },
                 ) {
                     return Ok(Err(error));
@@ -1734,7 +1730,7 @@ impl EncryptedStore {
         } else {
             None
         };
-        self.check_replacement_login_write_tx(tx, next, retained_id.as_deref())
+        self.check_replacement_credential_write_tx(tx, next, retained_id.as_deref())
     }
 
     pub fn replace_login_key_reviewed(
@@ -1857,7 +1853,7 @@ impl EncryptedStore {
             if super::login_moves::check_movable(&updated).is_ok() {
                 let id = self.replacement_sign_in_id(tx, credential_id)?;
                 if let Err(error) =
-                    self.check_replacement_login_write_tx(tx, &updated, id.as_deref())?
+                    self.check_replacement_credential_write_tx(tx, &updated, id.as_deref())?
                 {
                     *typed_error.borrow_mut() = Some(error);
                     return Err(rusqlite::Error::InvalidQuery);
@@ -3201,7 +3197,7 @@ impl EncryptedStore {
             {
                 let id = self.replacement_sign_in_id(tx, credential_id)?;
                 if let Err(error) =
-                    self.check_replacement_login_write_tx(tx, &record, id.as_deref())?
+                    self.check_replacement_credential_write_tx(tx, &record, id.as_deref())?
                 {
                     return Ok(Err(error));
                 }

@@ -8,6 +8,7 @@ use super::{
     call::{ManagedCall, WrongCall},
     destination::Destination,
     handoff::VerifiedHandoff,
+    place::PlaceInputs,
     plan::{AdmittedPlan, BackupSelection},
     refusal::Refusal,
     scratch::with_verified_copy,
@@ -53,6 +54,28 @@ impl CheckedBinding {
             folder: step.folder().as_os_str().to_owned(),
         }
     }
+
+    pub(super) fn require_match(&self, plan: &AdmittedPlan<'_>) -> Result<(), Refusal> {
+        let step = plan.step();
+        let approved = step.plan();
+        if self.run == step.run()
+            && self.plan_sha256 == step.plan_sha256()
+            && self.document_sha256 == step.document_sha256()
+            && self.module_prefixes == approved.secrets
+            && self.backup_device == approved.backup.device
+            && self.backup_manifest_id == approved.backup.manifest_id
+            && self.backup_commit_hash == approved.backup.commit_hash
+            && self.source_machine == plan.source_machine()
+            && self.target_machine == approved.here.machine_id
+            && self.account_id == approved.backup.account_id
+            && &self.registered_storage == step.registered_storage()
+            && self.folder == step.folder().as_os_str()
+        {
+            Ok(())
+        } else {
+            Err(Refusal::binding_changed())
+        }
+    }
 }
 
 impl fmt::Debug for CheckedBinding {
@@ -89,6 +112,7 @@ pub(super) fn run(
     reply_bytes: Option<&[u8]>,
     scratch_parent: Option<&Path>,
     recovery_key: Option<&RecoveryKey>,
+    place: Option<PlaceInputs<'_>>,
 ) -> Result<Outcome, WrongCall> {
     let call = ManagedCall::try_from(call)?;
     Ok(execute(
@@ -98,6 +122,7 @@ pub(super) fn run(
         reply_bytes,
         scratch_parent,
         recovery_key,
+        place,
     )
     .unwrap_or_else(|refusal| Outcome::finish(Err(refusal), false)))
 }
@@ -109,6 +134,7 @@ fn execute(
     reply_bytes: Option<&[u8]>,
     scratch_parent: Option<&Path>,
     recovery_key: Option<&RecoveryKey>,
+    place: Option<PlaceInputs<'_>>,
 ) -> Result<Outcome, Refusal> {
     let step = VerifiedStep::read(call, destination, reply_bytes)?;
     let plan = AdmittedPlan::admit(&step, selection)?;
@@ -123,14 +149,26 @@ fn execute(
         return Ok(Outcome::finish(Ok((answer, None)), false));
     }
 
-    if !check {
-        // A place without a receipt needs a checked binding, which this entry point has not received.
-        return Err(Refusal::missing_check());
-    }
+    let place = if check {
+        None
+    } else {
+        let place = place.ok_or_else(Refusal::missing_check)?;
+        place.require_checked_plan(&plan)?;
+        Some(place)
+    };
     let key = recovery_key.ok_or_else(Refusal::missing_recovery_key)?;
     let handoff = VerifiedHandoff::open(&plan)?;
     let (result, cleanup_failed) = with_verified_copy(scratch_parent, &handoff, |copy| {
         let source = WorkingSource::prepare(copy)?;
+        if let Some(place) = place {
+            // Core can still commit if the run expires after this callback. Checking later
+            // would require a service query inside core's source transaction.
+            place.revalidate(call, destination, selection)?;
+            #[cfg(test)]
+            super::test_support::record_restore_event(super::test_support::RestoreEvent::Apply);
+            let report = source.restore(destination, key, plan.context(), RestoreMode::Apply)?;
+            return Ok((answer::placed(&report.summary)?, None));
+        }
         let report = source.restore(destination, key, plan.context(), RestoreMode::Check)?;
         if report.replay {
             // A place committed while we prepared the source; preview its receipt instead.

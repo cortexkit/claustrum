@@ -3,6 +3,7 @@ mod call;
 mod check;
 mod destination;
 mod handoff;
+mod place;
 mod plan;
 mod refusal;
 mod scratch;

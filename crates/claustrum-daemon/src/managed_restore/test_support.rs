@@ -1,19 +1,42 @@
-use std::{cell::RefCell, path::Path};
+use std::{
+    cell::RefCell,
+    fs,
+    path::{Path, PathBuf},
+};
 
 use cortexkit_restore::{
+    answer::{read_lines, AnswerResult, CountRow},
+    call::Call,
+    folder::{Computer, FolderEntry, Handoff, DOCUMENT_NAME},
+    manifest::How,
     plan::Plan,
     run::{Phase, RestoreRunReply, RunState, Step, OP_RESTORE_RUN},
 };
 use cortexkit_store::{Isolation, StorageBackend, StorageDescriptor};
 use credentials_core::{
-    contract::MODULE_ID,
-    store::EncryptedStore,
+    contract::{MODULE_ID, STORAGE_NAMESPACE},
+    record::{CredentialKind, VaultRecord},
+    recovery::{seal_wrap_file, RecoveryKey},
+    store::{EncryptedStore, RestoreMode, RestoreReport},
     test_support::{open_ready_sqlite, TestTempDir},
     MasterKey,
 };
-use serde_json::json;
+use rusqlite::Connection;
+use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
+use subc_os::create_private_directory_exclusive;
 
-use super::destination::Destination;
+use super::{
+    call::ManagedCall,
+    check::{run, Outcome},
+    destination::Destination,
+    handoff::VerifiedHandoff,
+    place::PlaceInputs,
+    plan::{AdmittedPlan, BackupSelection, RECOVERY_ENTRY, STORE_ENTRY},
+    scratch::with_verified_copy,
+    step::VerifiedStep,
+    working_source::WorkingSource,
+};
 
 pub(super) const RUN: &str = "rr_9da95001c17845e88500869270afb3ab";
 pub(super) const MACHINE: &str = "synthetic-here-machine";
@@ -29,6 +52,8 @@ pub(super) const DOCUMENT_SHA256: &str =
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum RestoreEvent {
     CopyVerified,
+    Callback,
+    Apply,
 }
 
 #[derive(Default)]
@@ -186,4 +211,269 @@ pub(super) fn running_reply(
         }),
         extra: Default::default(),
     }
+}
+
+pub(super) const ITEM: &str = "opaque:synthetic-restored-item";
+pub(super) const OLD_MACHINE: &str = "synthetic-lost-machine";
+
+pub(super) struct Fixture {
+    _root: TestTempDir,
+    pub(super) prepared: PathBuf,
+    pub(super) scratch: PathBuf,
+    pub(super) database: PathBuf,
+    pub(super) wrap: PathBuf,
+    pub(super) document_digest: String,
+    recovery_key: RecoveryKey,
+    pub(super) live: TestDestination,
+}
+
+impl Fixture {
+    pub(super) fn new() -> Self {
+        let root = TestTempDir::new("managed-restore-fixture");
+        let prepared = root.join("prepared");
+        let scratch = root.join("scratch");
+        create_private_directory_exclusive(&prepared).unwrap();
+        create_private_directory_exclusive(&scratch).unwrap();
+        fs::create_dir(prepared.join("backup-db")).unwrap();
+        fs::create_dir(prepared.join("backup-wraps")).unwrap();
+
+        let seed = root.join("seed.db");
+        let master = MasterKey::from_bytes([61; 32]);
+        let descriptor = StorageDescriptor {
+            module_id: MODULE_ID.into(),
+            storage_namespace: STORAGE_NAMESPACE.into(),
+            isolation: Isolation::Module,
+            backend: StorageBackend::Sqlite {
+                path: seed.to_str().unwrap().into(),
+            },
+        };
+        let source = EncryptedStore::open(
+            open_ready_sqlite(&descriptor).unwrap(),
+            MasterKey::from_bytes([61; 32]),
+        )
+        .unwrap();
+        let record = VaultRecord::new_static(
+            CredentialKind::Opaque,
+            "synthetic-provenance",
+            b"synthetic-private-value".to_vec(),
+            None,
+        );
+        source.create(ITEM, &record).unwrap();
+        drop(source);
+        Connection::open(&seed)
+            .unwrap()
+            .execute(
+                "INSERT INTO credentials (credential_id, record_version, key_id, state, envelope,
+                                          updated_at_ms, created_at_ms)
+                 VALUES ('opaque:synthetic-damaged', 1, ?1, 'corrupt', x'', 1, 1)",
+                [master.key_id().to_hex()],
+            )
+            .unwrap();
+        let database = prepared.join("backup-db/source.sqlite");
+        fs::copy(seed, &database).unwrap();
+
+        let recovery_key = RecoveryKey::new([63; 32]);
+        let wrap = prepared
+            .join("backup-wraps")
+            .join(format!("master-key.{}.wrapped", master.key_id().to_hex()));
+        fs::write(&wrap, seal_wrap_file(&recovery_key, &master).unwrap()).unwrap();
+        Handoff::new(
+            MODULE_ID,
+            vec![
+                single_file_entry(STORE_ENTRY, "backup-db", "store.db", "file", &database),
+                single_file_entry(RECOVERY_ENTRY, "backup-wraps", "recovery", "folder", &wrap),
+            ],
+        )
+        .with_restore_run(RUN)
+        .with_computer(Computer {
+            machine_id: Some(OLD_MACHINE.into()),
+            ..Computer::default()
+        })
+        .write(&prepared)
+        .unwrap();
+        let document_digest = format!(
+            "{:x}",
+            Sha256::digest(fs::read(prepared.join(DOCUMENT_NAME)).unwrap())
+        );
+
+        Self {
+            _root: root,
+            prepared,
+            scratch,
+            database,
+            wrap,
+            document_digest,
+            recovery_key,
+            live: TestDestination::new("fixture-live"),
+        }
+    }
+
+    pub(super) fn call(&self, phase: Phase) -> Call {
+        let mut args = vec![self.prepared.to_str().unwrap(), "--run", RUN, "--json"];
+        if phase == Phase::Check {
+            args.push("--check");
+        }
+        Call::parse(args).unwrap()
+    }
+
+    pub(super) fn reply(&self, phase: Phase, live: &TestDestination) -> RestoreRunReply {
+        let mut reply = running_reply(phase, &self.prepared, &live.destination());
+        reply.step.as_mut().unwrap().document_sha256 = Some(self.document_digest.clone());
+        let plan = reply.plan.as_mut().unwrap();
+        let mut other = plan.modules[0].clone();
+        other.module = "synthetic-other".into();
+        other.how = How::Command;
+        other.entries.clear();
+        plan.modules.push(other);
+        plan.secrets
+            .insert("synthetic-other".into(), vec!["other.".into()]);
+        reply.plan_sha256 = Some(plan.canonical_digest().unwrap());
+        reply
+    }
+
+    pub(super) fn run(
+        &self,
+        call: &Call,
+        reply: &RestoreRunReply,
+        with_copy_inputs: bool,
+    ) -> Outcome {
+        self.run_with_place(call, reply, with_copy_inputs, None)
+    }
+
+    pub(super) fn run_with_place(
+        &self,
+        call: &Call,
+        reply: &RestoreRunReply,
+        with_copy_inputs: bool,
+        place: Option<PlaceInputs<'_>>,
+    ) -> Outcome {
+        run(
+            call,
+            &self.live.destination(),
+            &selection(),
+            Some(&serde_json::to_vec(reply).unwrap()),
+            with_copy_inputs.then_some(self.scratch.as_path()),
+            with_copy_inputs.then_some(&self.recovery_key),
+            place,
+        )
+        .unwrap()
+    }
+
+    // Commit independently of the adapter dispatch to simulate a competing place.
+    pub(super) fn commit_receipt(&self) -> RestoreReport {
+        let destination = self.live.destination();
+        let call = self.call(Phase::Place);
+        let call = ManagedCall::try_from(&call).unwrap();
+        let bytes = serde_json::to_vec(&self.reply(Phase::Place, &self.live)).unwrap();
+        let step = VerifiedStep::read(&call, &destination, Some(&bytes)).unwrap();
+        let plan = AdmittedPlan::admit(&step, &selection()).unwrap();
+        let handoff = VerifiedHandoff::open(&plan).unwrap();
+        let (report, cleanup_failed) = with_verified_copy(Some(&self.scratch), &handoff, |copy| {
+            Ok(WorkingSource::prepare(copy)?.restore(
+                &destination,
+                &self.recovery_key,
+                plan.context(),
+                RestoreMode::Apply,
+            )?)
+        });
+        assert!(!cleanup_failed);
+        let report = report.unwrap();
+        assert!(!report.replay);
+        assert_eq!(report.summary.totals().restored, 1);
+        assert_eq!(report.summary.totals().unreadable, 1);
+        report
+    }
+
+    pub(super) fn inspect_destination(&self) -> Connection {
+        credentials_core::usable::open_store_read_only(&self.live.root().join("store.db")).unwrap()
+    }
+}
+
+pub(super) fn selection() -> BackupSelection<'static> {
+    BackupSelection::new(BACKUP_DEVICE, MANIFEST_ID, COMMIT_HASH)
+}
+
+fn single_file_entry(id: &str, directory: &str, to: &str, to_is: &str, file: &Path) -> FolderEntry {
+    let leaf = file.file_name().unwrap().to_str().unwrap();
+    let hash = Sha256::digest(fs::read(file).unwrap());
+    let listing = format!("{hash:x}  {leaf}\n");
+    FolderEntry {
+        to: Some(to.into()),
+        to_is: Some(to_is.into()),
+        digest: Some(format!("{:x}", Sha256::digest(listing))),
+        ..FolderEntry::new(id, directory)
+    }
+}
+
+pub(super) fn destination_state(db: &Connection) -> (i64, i64, i64, i64) {
+    db.query_row(
+        "SELECT (SELECT data_version FROM pragma_data_version),
+                (SELECT count(*) FROM credentials),
+                (SELECT count(*) FROM audit_log),
+                (SELECT count(*) FROM restore_receipts)",
+        [],
+        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+    )
+    .unwrap()
+}
+
+fn wire(outcome: &Outcome, call: &Call, exit: i32) -> Value {
+    let mut bytes = Vec::new();
+    assert_eq!(outcome.answer.write_to(&mut bytes).unwrap(), exit);
+    let decoded = read_lines(bytes.as_slice(), call, exit).unwrap();
+    assert!(decoded.progress.is_empty());
+    assert_eq!(decoded.answer, outcome.answer);
+    let line = std::str::from_utf8(&bytes).unwrap();
+    assert_eq!(line.lines().count(), 1);
+    let debug = format!("{outcome:?}");
+    for private in [
+        "synthetic",
+        RUN,
+        ACCOUNT,
+        OLD_MACHINE,
+        BACKUP_DEVICE,
+        "backup-wraps",
+    ] {
+        assert!(!line.contains(private) && !debug.contains(private));
+    }
+    serde_json::from_slice(&bytes).unwrap()
+}
+
+pub(super) fn assert_check(outcome: &Outcome, call: &Call, needs_bytes: u64) {
+    assert_eq!(outcome.answer.result, AnswerResult::WouldPlace);
+    assert_eq!(outcome.answer.comes_back, [CountRow::new("credentials", 1)]);
+    assert_eq!(outcome.answer.needs_bytes, Some(needs_bytes));
+    assert_eq!(
+        outcome.answer.sentence,
+        "The restore would bring back 1 credential. The backup contains 1 damaged item."
+    );
+    let wire = wire(outcome, call, 0);
+    assert_eq!(wire["needs_bytes"], needs_bytes);
+    assert!(wire.get("todo").is_none());
+    assert!(wire.get("lost_here").is_none());
+}
+
+pub(super) fn assert_refusal(outcome: &Outcome, call: &Call, code: &str) {
+    assert_eq!(outcome.answer.result, AnswerResult::Refused);
+    assert!(outcome.checked.is_none());
+    let wire = wire(outcome, call, 1);
+    assert_eq!(wire["code"], code);
+    assert!(wire.get("todo").is_none());
+}
+
+pub(super) fn assert_placed(outcome: &Outcome, call: &Call) {
+    assert_eq!(outcome.answer.result, AnswerResult::Placed);
+    assert!(outcome.checked.is_none());
+    let wire = wire(outcome, call, 0);
+    assert_eq!(
+        wire["comes_back"],
+        json!([{"what": "credentials", "count": 1}])
+    );
+    assert_eq!(
+        wire["todo"],
+        json!([
+            {"code": "restore_unreadable", "group": "disk", "values": {"count": 1}}
+        ])
+    );
+    assert!(wire.get("needs_bytes").is_none());
 }

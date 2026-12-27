@@ -1,4 +1,4 @@
-use cortexkit_causes::{Cause, Group, Value};
+use cortexkit_causes::Value;
 use cortexkit_restore::{
     answer::{Answer, AnswerResult, CountRow},
     What,
@@ -9,6 +9,7 @@ use credentials_core::{
 };
 
 use super::refusal::Refusal;
+use crate::causes::fact;
 
 #[cfg(test)]
 #[path = "answer_tests.rs"]
@@ -45,22 +46,14 @@ fn placed_from_totals(totals: RestoreTotals) -> Result<Answer, Refusal> {
         format!("The restore brought back {restored} credentials.")
     };
     let mut answer = credentials_answer(AnswerResult::Placed, restored, sentence);
-    for (code, group, count) in [
-        (
-            "restore_sign_in_again",
-            Group::SIGN_IN,
-            totals.sign_in_again,
-        ),
-        (
-            "restore_chat_key_conflict",
-            Group::OTHER,
-            totals.chat_key_conflict,
-        ),
-        ("restore_unreadable", Group::DISK, totals.unreadable),
-        ("restore_not_accepted", Group::OTHER, totals.not_accepted),
+    for (code, count) in [
+        ("restore_sign_in_again", totals.sign_in_again),
+        ("restore_chat_key_conflict", totals.chat_key_conflict),
+        ("restore_unreadable", totals.unreadable),
+        ("restore_not_accepted", totals.not_accepted),
     ] {
         if count != 0 {
-            let cause = Cause::new(code, group).with_value("count", Value::count(count));
+            let cause = fact(code).with_value("count", Value::count(count));
             // Refuse the entire answer if the task count cannot be encoded.
             answer = answer
                 .with_todo(cause)

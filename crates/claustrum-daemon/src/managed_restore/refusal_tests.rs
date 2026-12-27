@@ -1,6 +1,6 @@
 use super::*;
 use cortexkit_restore::answer::AnswerResult;
-use serde_json::json;
+use serde_json::{json, Value};
 
 const PRIVATE_INPUT: &str = "synthetic-private-input";
 
@@ -164,6 +164,16 @@ fn assert_refused(refusal: Refusal, code: &str, values: Option<Value>) {
     let json: Value = serde_json::from_str(&line).unwrap();
     assert_eq!(json["result"], "refused");
     assert_eq!(json["code"], code);
+    let group = match code {
+        "needs_recovery_key" => Some("vault_locked"),
+        "recovery_key_wrong" => Some("input"),
+        "recovery_write_failed" => Some("disk"),
+        _ => None,
+    };
+    assert_eq!(
+        json.get("causes"),
+        group.map(|g| json!([{"code":code,"group":g}])).as_ref()
+    );
     assert!(!json["sentence"].as_str().unwrap().is_empty());
     assert!(json.get("todo").is_none());
     assert!(json.get("needs_bytes").is_none());

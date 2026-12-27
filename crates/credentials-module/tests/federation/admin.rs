@@ -1887,6 +1887,8 @@ fn the_manifest_shows_no_read_surface_op_can_trigger_a_send() {
         "managed_restore/plan_tests.rs",
         "managed_restore/refusal.rs",
         "managed_restore/refusal_tests.rs",
+        "managed_restore/scratch.rs",
+        "managed_restore/scratch_tests.rs",
         "managed_restore/step.rs",
         "managed_restore/step_tests.rs",
         "managed_restore/test_support.rs",

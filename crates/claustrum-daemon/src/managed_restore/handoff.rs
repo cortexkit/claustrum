@@ -25,6 +25,9 @@ use super::{
 pub(super) struct VerifiedHandoff {
     store: (FolderEntry, PathBuf),
     recovery: (FolderEntry, PathBuf),
+    original_root: PathBuf,
+    prepared: DirectoryLocation,
+    live: LiveVault,
 }
 
 impl VerifiedHandoff {
@@ -94,6 +97,9 @@ impl VerifiedHandoff {
         Ok(Self {
             store: store.ok_or_else(Refusal::invalid_handoff)?,
             recovery: recovery.ok_or_else(Refusal::invalid_handoff)?,
+            original_root: handoff.root().to_owned(),
+            prepared: files.location,
+            live: files.live,
         })
     }
 
@@ -106,11 +112,74 @@ impl VerifiedHandoff {
     pub(super) fn recovery(&self) -> (&FolderEntry, &Path) {
         (&self.recovery.0, &self.recovery.1)
     }
+
+    pub(super) fn check_scratch_parent(
+        &self,
+        parent: &Path,
+        id: RetainedFileIdentity,
+    ) -> Result<(), Refusal> {
+        let parent = DirectoryLocation {
+            path: parent.to_owned(),
+            id,
+        };
+        let overlaps = |other| {
+            parent
+                .overlaps(other)
+                .map_err(|_| Refusal::unsuitable_scratch_parent())
+        };
+        if overlaps(&self.prepared)? || overlaps(&self.live.directory)? {
+            return Err(Refusal::unsuitable_scratch_parent());
+        }
+        Ok(())
+    }
+
+    pub(super) fn prepared_directory(&self) -> (&Path, RetainedFileIdentity) {
+        (&self.prepared.path, self.prepared.id)
+    }
+
+    pub(super) fn relative_source<'a>(&self, path: &'a Path) -> Result<&'a Path, Refusal> {
+        checked(path.strip_prefix(&self.original_root))
+    }
+
+    pub(super) fn check_copy_directory(&self, id: RetainedFileIdentity) -> Result<(), Refusal> {
+        if id == self.live.directory.id {
+            return Err(Refusal::invalid_handoff());
+        }
+        Ok(())
+    }
+
+    pub(super) fn live_database_id(&self) -> RetainedFileIdentity {
+        self.live.database_id
+    }
+}
+
+struct DirectoryLocation {
+    path: PathBuf,
+    id: RetainedFileIdentity,
+}
+
+impl DirectoryLocation {
+    fn overlaps(&self, other: &Self) -> Result<bool, Refusal> {
+        Ok(self.id == other.id || self.has_ancestor(other.id)? || other.has_ancestor(self.id)?)
+    }
+
+    fn has_ancestor(&self, id: RetainedFileIdentity) -> Result<bool, Refusal> {
+        for path in self
+            .path
+            .ancestors()
+            .skip(1)
+            .take_while(|path| path.is_absolute())
+        {
+            if directory_id(path)? == id {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
 }
 
 struct LiveVault {
-    directory: PathBuf,
-    directory_id: RetainedFileIdentity,
+    directory: DirectoryLocation,
     database_id: RetainedFileIdentity,
 }
 
@@ -125,8 +194,10 @@ impl LiveVault {
             .filter(|path| !path.as_os_str().is_empty());
         let directory = checked(fs::canonicalize(parent.unwrap_or(Path::new("."))))?;
         Ok(Self {
-            directory_id: directory_id(&directory)?,
-            directory,
+            directory: DirectoryLocation {
+                id: directory_id(&directory)?,
+                path: directory,
+            },
             database_id: live_database_id(database)?,
         })
     }
@@ -153,6 +224,7 @@ fn directory_id(path: &Path) -> Result<RetainedFileIdentity, Refusal> {
 
 struct HandoffFiles {
     root: File,
+    location: DirectoryLocation,
     live: LiveVault,
     directories: HashMap<RetainedFileIdentity, PathBuf>,
     spellings: HashMap<String, PathBuf>,
@@ -172,28 +244,18 @@ impl HandoffFiles {
         let anchor = checked(open_directory_nofollow_all(&parent))?;
         let root = open_child_directory(&anchor, leaf)?;
         let id = checked(retained_file_identity(&root))?;
-        if id == live.directory_id {
-            return Err(Refusal::invalid_handoff());
-        }
+        let location = DirectoryLocation {
+            path: parent.join(leaf),
+            id,
+        };
         // Compare object identities in both directions, including on case-insensitive volumes.
-        for ancestor in parent.ancestors().take_while(|path| path.is_absolute()) {
-            if directory_id(ancestor)? == live.directory_id {
-                return Err(Refusal::invalid_handoff());
-            }
-        }
-        for ancestor in live
-            .directory
-            .ancestors()
-            .skip(1)
-            .take_while(|path| path.is_absolute())
-        {
-            if directory_id(ancestor)? == id {
-                return Err(Refusal::invalid_handoff());
-            }
+        if location.overlaps(&live.directory)? {
+            return Err(Refusal::invalid_handoff());
         }
 
         let mut files = Self {
             root,
+            location,
             live,
             directories: HashMap::from([(id, PathBuf::new())]),
             spellings: HashMap::new(),
@@ -220,7 +282,7 @@ impl HandoffFiles {
 
     fn register_directory(&mut self, directory: &File, relative: &Path) -> Result<(), Refusal> {
         let id = checked(retained_file_identity(directory))?;
-        if id == self.live.directory_id {
+        if id == self.live.directory.id {
             return Err(Refusal::invalid_handoff());
         }
         // Distinct declared roots can share a parent. Check its spelling even if the
@@ -305,7 +367,10 @@ impl HandoffFiles {
     }
 }
 
-fn check_child_name(name: &OsStr, siblings: &mut HashSet<String>) -> Result<(), Refusal> {
+pub(super) fn check_child_name(
+    name: &OsStr,
+    siblings: &mut HashSet<String>,
+) -> Result<(), Refusal> {
     let name = name.to_str().ok_or_else(Refusal::invalid_handoff)?;
     // The shared verifier hashes descendants but applies its lexical path rules only to
     // declared roots. Ask its parser to check each original name before making an OS path.

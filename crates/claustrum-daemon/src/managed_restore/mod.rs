@@ -4,6 +4,7 @@ mod destination;
 mod handoff;
 mod plan;
 mod refusal;
+mod scratch;
 mod step;
 
 #[cfg(test)]

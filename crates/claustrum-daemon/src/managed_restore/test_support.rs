@@ -1,4 +1,4 @@
-use std::path::Path;
+use std::{cell::RefCell, path::Path};
 
 use cortexkit_restore::{
     plan::Plan,
@@ -25,6 +25,56 @@ pub(super) const COMMIT_HASH: &str =
     "1111111111111111111111111111111111111111111111111111111111111111";
 pub(super) const DOCUMENT_SHA256: &str =
     "2222222222222222222222222222222222222222222222222222222222222222";
+
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum RestoreEvent {
+    CopyVerified,
+}
+
+#[derive(Default)]
+struct RestoreControls {
+    fail_scratch_removal: bool,
+    events: Vec<RestoreEvent>,
+}
+
+thread_local! {
+    static RESTORE_CONTROLS: RefCell<Option<RestoreControls>> = const { RefCell::new(None) };
+}
+
+pub(super) fn with_restore_controls<T>(
+    fail_scratch_removal: bool,
+    run: impl FnOnce() -> T,
+) -> (T, Vec<RestoreEvent>) {
+    struct Reset(Option<RestoreControls>);
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            RESTORE_CONTROLS.set(self.0.take());
+        }
+    }
+    let _reset = Reset(RESTORE_CONTROLS.replace(Some(RestoreControls {
+        fail_scratch_removal,
+        events: Vec::new(),
+    })));
+    let result = run();
+    let events = RESTORE_CONTROLS.take().unwrap().events;
+    (result, events)
+}
+
+pub(super) fn record_restore_event(event: RestoreEvent) {
+    RESTORE_CONTROLS.with_borrow_mut(|controls| {
+        if let Some(controls) = controls {
+            controls.events.push(event);
+        }
+    });
+}
+
+pub(super) fn scratch_removal_fails() -> bool {
+    RESTORE_CONTROLS.with_borrow(|controls| {
+        controls
+            .as_ref()
+            .is_some_and(|controls| controls.fail_scratch_removal)
+    })
+}
 
 pub(super) struct TestDestination {
     store: EncryptedStore,
